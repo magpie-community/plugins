@@ -6,7 +6,7 @@
 
 **magpie 网关中间件：把系统提示词写进每一个经过网关的请求。一个注入点，覆盖所有 Agent，客户端零改动。**
 
-上游 fork 自 [YaoGuaiLi/hangong](https://github.com/YaoGuaiLi/hangong)（MIT）· 当前版本 `0.4.0`
+上游 fork 自 [YaoGuaiLi/hangong](https://github.com/YaoGuaiLi/hangong)（MIT）· 当前版本 `0.4.2`
 
 ---
 
@@ -165,10 +165,16 @@ npm run release         # 读 package.json 版本 + CHANGELOG 该版本段落 �
 ## 测试
 
 ```bash
-node --test test/        # 单元 + 全链路
-node poxian.test.mjs     # 声明式用例 cases.json
+npm test                 # 单元 + 全链路 + cases.json 一条命令跑完
+                         # = node --test test/*.test.mjs && node poxian.test.mjs
+node --test              # 仅单元 + 全链路（自动发现，node ≥21）
+node poxian.test.mjs     # 仅声明式用例 cases.json
 npm run check            # 页面 SCHEMA ↔ 中间件选项 ↔ HTML 元素一致性
 ```
+
+> 注意：不要写 `node --test test/`（目录形式）。node ≥21 会把目录当入口模块，
+> 报 `Cannot find module '.../test'`，结果恒为 1 test 1 fail。用 `test/*.test.mjs` 或裸 `node --test`。
+> Android（Operit + root）环境用 `su -c 'sh scripts/test-android.sh'`，脚本内已处理 proot / rootfs / glob。
 
 ## License
 

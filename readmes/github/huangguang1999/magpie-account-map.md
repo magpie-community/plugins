@@ -51,6 +51,24 @@ Default local loopback port is `3507`. If `3507` is in use on your machine, chan
 magpie plugin options @magpie-community/page-account-map '{"port": 3508}'
 ```
 
+### Sync Between Computers / 多台电脑同步
+
+To use one ledger on several computers, give each of them a sync folder with the `syncDir` option. No server is involved: each computer writes only its own file (`<machine id>.json`, its whole ledger) into the folder, and something you choose copies the folder's files between the computers. When the page loads, the plugin merges the other computers' files item by item: the latest edit of a card, billing account, subscription, payment or device wins, and deletions reach the other computers too. A computer that was away catches up the next time it reads. Before a merge or a replace removes anything on a computer, its `ledger.json` is copied to `backups/` next to it (the newest 10 are kept). Replacing, loading demo data and clearing all data reach every computer as well; to bring a backup back everywhere, paste it into **Settings → Replace Import**.
+
+`syncDir` is a folder path; `~/` is your home folder and a relative path is inside the plugin's data folder, so `"sync"` means `<magpie-config-dir>/magpie-account-map/sync`. Leave it empty to turn sync off. Keep the `port` in the same JSON if you changed it:
+
+```bash
+magpie plugin options @magpie-community/page-account-map '{"syncDir": "sync"}'
+```
+
+Any tool that copies files works (a Dropbox or Syncthing folder, a mounted drive). [`scripts/sync-over-ssh.sh`](scripts/sync-over-ssh.sh) does it over SSH with `rsync`: it sends this computer's file to the other computer and brings the others' back, and prints nothing unless something fails. Run it every few minutes on one of the computers, for example with launchd or cron:
+
+```bash
+scripts/sync-over-ssh.sh ~/.config/magpie/magpie-account-map/sync other-mac:.config/magpie/magpie-account-map/sync
+```
+
+**Settings → Sync Between Computers** shows this computer, the sync folder, when each other computer last wrote, and any file that couldn't be read. Don't copy `machine.json` from one computer to another: it holds the computer's sync identity.
+
 ---
 
 ## Getting Started / 快速上手
@@ -65,7 +83,7 @@ When opening an empty ledger, the onboarding banner gives you three quick starts
 
 ## Privacy & Security / 隐私与安全
 
-- **Strictly local storage**: your ledger is stored locally at `<magpie-config-dir>/magpie-account-map/ledger.json` (typically `~/.config/magpie/magpie-account-map/ledger.json`, file mode `0600`). Zero telemetry, zero cloud sync.
+- **Strictly local storage**: your ledger is stored locally at `<magpie-config-dir>/magpie-account-map/ledger.json` (typically `~/.config/magpie/magpie-account-map/ledger.json`, file mode `0600`), with backups in `backups/` beside it. Zero telemetry and no cloud service. With `syncDir` set, it also writes its own copy of the ledger into that folder (`0600`, folder `0700`) and reads the other computers' copies there; where those files travel is up to the tool you pick.
 - **No secrets stored**: only tracks subscription metadata, renewal days, prices, and optional card last-4 digits — never passwords, CVVs, full card numbers, or OAuth tokens.
 - **Loopback & per-boot key isolation**: always listens on `127.0.0.1` and serves only connections from this computer; every `/api/*` request requires a per-boot cryptographic `X-Plugin-Key` injected into the page, enforces strict origin checks, refuses non-loopback `Host` headers (DNS-rebinding protection), and runs cleanly inside `<iframe sandbox="allow-scripts">`. Inside Magpie it reads no `HOST` / `PORT` / `PAGE_KEY`-style environment variables.
 - **Reads nothing secret from Magpie**: the only thing it asks Magpie is the gateway's quota list; it never opens `providers.json` or any other Magpie file.
@@ -80,7 +98,7 @@ When opening an empty ledger, the onboarding banner gives you three quick starts
 npm test
 
 # Run standalone local server (default http://127.0.0.1:3507).
-# Only this standalone mode reads PORT, GATEWAY / MAGPIE_GATEWAY and MAGPIE_KEY.
+# Only this standalone mode reads PORT, GATEWAY / MAGPIE_GATEWAY, MAGPIE_KEY and SYNC_DIR.
 node server.mjs
 ```
 

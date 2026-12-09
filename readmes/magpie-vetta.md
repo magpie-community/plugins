@@ -66,4 +66,4 @@ npm trust github magpie-vetta --file publish.yml --repo openvetta/magpie-vetta -
 
 ## 许可证
 
-本项目采用 [MIT License](LICENSE)，版权归原作者 wshiqyuan 与 openvetta 共同所有。Vetta 图标取自 Vetta Desktop 仓库的 `apps/desktop/src/renderer/public/icon.png`，来源代码版本为 [`1793f66`](https://github.com/openvetta/open-vetta/tree/1793f66d177a5cb30b7b4e0e6593eacce69d513c)，遵循其 MIT 许可证。
+本项目采用 [MIT License](LICENSE)，版权归原作者 wshiqyuan 与 openvetta 共同所有。Vetta 图标取自 Vetta Desktop 仓库的 `apps/desktop/src/renderer/public/icon.png`，来源代码版本为 [`9c67e2e`](https://github.com/openvetta/open-vetta/tree/9c67e2e130c263135058415063c04584f71941fd)，遵循其 MIT 许可证。
