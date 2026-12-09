@@ -933,6 +933,26 @@ function creditsWindow(batches, now = Date.now()) {
   }
 }
 
+// onCredits is the plan's windows with the Credits window cw after them.
+// Beside an M Plan the credits are aside: the plan is spent first. A plan
+// window used up while credits are left doesn't stop the account: MiniMax
+// spends the credits after the plan's limit, for its language, image,
+// video and speech models alike ("达到上限后，超出的用量默认从积分包中扣除积分",
+// platform.minimax.cn's Token Plan FAQ; "当 Token Plan 额度耗尽…扣除
+// Credits", code.minimax.cn's billing page). So it is sent credits, with
+// aside for a magpie that doesn't know the flag (plugins#2214, iSaddam).
+// Only the plan's own windows, which routing counts: a model's window
+// ("Video · 7 days") and Unlimited are aside already. With no credits
+// left a window used up stops the account, as before.
+function onCredits(windows, cw, hasPlan) {
+  if (!hasPlan) return [...windows, cw]
+  const left = cw.used < 100
+  return [
+    ...windows.map((w) => (left && !w.aside && w.used >= 100 ? { ...w, credits: true, aside: true } : w)),
+    { ...cw, aside: true },
+  ]
+}
+
 // usageOf is the card: the plan (the console's title, else its tier, else
 // Free), the credits left, and the plan's windows when there are any. Plus,
 // Max and Ultra are Token Plan's tiers, which M Plan's Go, Explore and Build
@@ -1022,14 +1042,57 @@ async function checkinOf(site, access, userID) {
 // QUOTA says a refusal is about the account's credits or plan running out.
 const QUOTA = /insufficient|balance|credit|quota|exhaust|limit|余额|积分|额度|不足|用完|上限/i
 
+// PLAN_LIMIT is MiniMax's 2056, the plan's usage limit reached with no
+// credits spent on the request: "已达到 Token Plan 用量上限：请升级 Token
+// Plan 套餐或购买积分补充用量。 (2056)" (plugins#2214). Its code is in the
+// message, or in the body's own code fields.
+const PLAN_LIMIT = /\(2056\)|"(?:status_)?code"\s*:\s*2056\b/
+
+// requestModel is the model a request body names, or undefined.
+function requestModel(body) {
+  try {
+    const text = typeof body === "string" ? body
+      : body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new TextDecoder().decode(body)
+      : undefined
+    if (!text || !text.includes('"model"')) return undefined
+    const m = JSON.parse(text)?.model
+    return typeof m === "string" && m.trim() && m.length <= 128 && !/[\x00-\x1f]/.test(m) ? m.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// namingModel is a 2056 refusal's body with the request's model named in
+// its message, "… (2056) (model: MiniMax-M4)". The refusal names none, and
+// it may be one model's: MiniMax-M3.1-Flash went on to the account's
+// credits while MiniMax-M4 was refused on the same account (plugins#2214).
+// magpie rests a quota refusal that names the request's model for that
+// model alone, so the account's other models are still asked. Any other
+// refusal, or one that names the model already, is left as it came.
+function namingModel(text, model) {
+  if (!model || !PLAN_LIMIT.test(text) || text.includes(model)) return text
+  const tag = ` (model: ${model})`
+  try {
+    const v = JSON.parse(text)
+    if (typeof v?.error?.message === "string") v.error.message += tag
+    else if (typeof v?.message === "string") v.message += tag
+    else if (typeof v?.base_resp?.status_msg === "string") v.base_resp.status_msg += tag
+    else return text + tag
+    return JSON.stringify(v)
+  } catch {
+    return text.trimEnd() + tag
+  }
+}
+
 // answer is the upstream's answer as magpie reads it: a refusal for running
 // out of credits a 429 (so another account can take over), the sign-in
-// noted as kept, or renewed when this request refreshed it.
-async function answer(res, renewed) {
+// noted as kept, or renewed when this request refreshed it. A plan-limit
+// refusal names the request's model (namingModel).
+async function answer(res, renewed, model) {
   const headers = new Headers(res.headers)
   headers.set("X-Magpie-Sign-In", renewed && res.ok ? "renewed" : "kept")
   if (res.status !== 402 && res.status !== 403 && res.status !== 429) return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
-  const text = await res.text()
+  const text = namingModel(await res.text(), model)
   headers.delete("content-length")
   headers.delete("content-encoding")
   if (res.status === 429 || !QUOTA.test(text)) return new Response(text, { status: res.status, statusText: res.statusText, headers })
@@ -1357,7 +1420,7 @@ function makePlugin(site) {
                   headers: init?.headers ?? req?.headers,
                   signal: init?.signal ?? req?.signal,
                 }, { request: mediaRequest, siteId: site.id })
-                if (res) return answer(res, did)
+                if (res) return answer(res, did, requestModel(body))
                 res = await send(a)
                 if (res.status === 401) {
                   // the token was turned away before its end: a newer one
@@ -1376,7 +1439,7 @@ function makePlugin(site) {
                   headers: { "content-type": "application/json", "X-Magpie-Sign-In": did ? "renewed" : "kept" },
                 })
               }
-              return answer(res, did)
+              return answer(res, did, requestModel(body))
             },
           }
         },
@@ -1411,12 +1474,13 @@ function makePlugin(site) {
             }
             const resets = resetsOf(cards)
             // the credits as a share of what the live batches granted
-            // (#393); beside an M Plan they are its fallback, aside. A
+            // (#393); beside an M Plan they are its fallback, aside, and
+            // the plan's windows used up go on to them (onCredits). A
             // ledger that can't be read leaves the balance alone.
             try {
               const b = await ledgerBatches(site, a.access, who.realUserID)
               const cw = b && creditsWindow(b)
-              if (cw) windows = [...windows, m.hasTokenPlan ? { ...cw, aside: true } : cw]
+              if (cw) windows = onCredits(windows, cw, m.hasTokenPlan)
             } catch {}
             return {
               ...usageOf(title ? { ...m, title } : m, windows),
@@ -1715,4 +1779,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }

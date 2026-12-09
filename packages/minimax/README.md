@@ -209,7 +209,10 @@ the events as they come.
 
 A refusal that says the credits or quota ran out goes on as a 429. The 402,
 403 or 429 statuses count, when the body says so. That way magpie can move
-the conversation to another account.
+the conversation to another account. MiniMax's plan-limit refusal (2056)
+names no model, so the request's model is added to its message
+(`… (2056) (model: MiniMax-M4)`), and magpie rests that model alone, not
+the whole account.
 
 ## The international site from mainland China
 
@@ -281,7 +284,9 @@ The usage card shows:
   console's `token_plan/remains_percent`, so what MiniMax granted the account
   is what shows: `126 / 150 %` left for its `总额度 150% · 已用 24%`, and
   Unlimited for a window it doesn't limit. `coding_plan/remains` is the
-  fallback.
+  fallback. A plan window used up while credits are left goes on to the
+  credits (MiniMax spends them after the plan's limit), so the account
+  isn't held as used up; with no credits left it is.
 
 These are read the way MiniMax Code reads them, with its signed account API.
 
