@@ -2297,6 +2297,66 @@ function refusedError(why) {
   return error
 }
 
+// agy answering session/prompt with "Invalid prompt: …" (plugins#2249,
+// Sor85): it turned the prompt away as sent, before any model call, so the
+// same prompt is turned away again on every account and every model. Sor85's
+// was "Invalid prompt: prompt[3]: image: invalid image/jpeg payload: invalid
+// or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence": a
+// progressive JPEG browsers show and agy's Go decoder can't read. It was a
+// plain 502 the client and magpie asked again, and each try replayed the
+// conversation, image and all, into a new session (52 in 50 minutes).
+const INVALID_PROMPT = /\bInvalid prompt: /
+const UNDECODABLE_IMAGE = /\bprompt\[(\d+)\]: image: invalid (image\/[\w.+-]+) payload\b/
+// the images agy said it can't decode, by their data's digest: each later
+// prompt has a note in the place of one (leaveOutUndecodable), so one bad
+// sticker doesn't end a conversation that goes on carrying it
+const undecodableImages = new Map()
+const UNDECODABLE_KEPT = 256
+
+function leaveOutUndecodable(parts) {
+  if (!undecodableImages.size || !Array.isArray(parts) || !parts.some((part) => part?.type === "image")) return parts
+  return parts.map((part) => part?.type === "image" && typeof part.data === "string" && undecodableImages.has(digest(part.data))
+    ? { type: "text", text: `[An image (${part.mimeType || "image"}) was here; agy could not decode it, so it was left out]` }
+    : part)
+}
+
+// promptRefusal is the error a session/prompt answered with, given parts,
+// the prompt sent: agy's "Invalid prompt" as a 400 invalid_request_error no
+// retry gets past, which magpie reads as the request's fault, not the
+// account's (no rest, no next account asked). The agy is let go, as for
+// any failed prompt: the session never took this one, and a fresh session
+// replays what it should hold. An image agy names as undecodable is left
+// out of every later prompt, and the message says so.
+function promptRefusal(error, parts) {
+  const said = String(error?.acpError?.message ?? "")
+  if (!error?.acpError || !INVALID_PROMPT.test(said)) return error
+  const named = UNDECODABLE_IMAGE.exec(said)
+  let image = null
+  if (named) {
+    const images = (parts ?? []).filter((part) => part?.type === "image" && typeof part.data === "string")
+    const at = parts?.[Number(named[1])]
+    image = at?.type === "image" && typeof at.data === "string" ? at
+      : images.filter((part) => part.mimeType === named[2]).length === 1 ? images.find((part) => part.mimeType === named[2])
+      : null
+  }
+  if (image) {
+    const key = digest(image.data)
+    undecodableImages.delete(key)
+    undecodableImages.set(key, true)
+    while (undecodableImages.size > UNDECODABLE_KEPT) undecodableImages.delete(undecodableImages.keys().next().value)
+  }
+  const refusal = new AgentTurnError(`agy bridge: agy turned this request away as sent (${error.message}). ` + (image
+    ? `agy can't decode that ${image.mimeType || "image"} image, so sent again unchanged the request is turned away again: ` +
+      "from the next request on, the image is left out, with a note in its place. Send the request again to go on without it, " +
+      "or send the image again saved another way (as a PNG, say)"
+    : "Sent again unchanged it is turned away again: change what it names, or start a new conversation"),
+  "invalid_request_error")
+  refusal.httpStatus = 400
+  refusal.noRetry = true
+  refusal.keepProcess = false
+  return refusal
+}
+
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`
 }
@@ -4255,13 +4315,14 @@ class Proc {
         turn.arm()
         this.sessionPrompts++
         let ended = false
-        const reply = this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: userTurnParts(parts, this.slashCommands) })
+        const sent = leaveOutUndecodable(userTurnParts(parts, this.slashCommands))
+        const reply = this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: sent })
         reply.then(() => { ended = true }, () => { ended = true })
         while (!ended) {
           await new Promise((resolve) => setTimeout(resolve, SEED_CANCEL_EVERY_MS))
           if (!ended && !this.dead) this.conn.notify("session/cancel", { sessionId: this.sessionId })
         }
-        await reply
+        await reply.catch((error) => { throw promptRefusal(error, sent) })
       }
       await new Promise((resolve) => setTimeout(resolve, SEED_SETTLE_MS))
       return !turn.cancelRequested
@@ -4480,7 +4541,7 @@ class Proc {
         // (cloak.mjs, USER_TURNED_AWAY), and
         // reads a command name anywhere in it as the user running that
         // command (cloak.mjs, defuseSlashCommands)
-        promptParts = userTurnParts(promptParts, this.slashCommands)
+        promptParts = leaveOutUndecodable(userTurnParts(promptParts, this.slashCommands))
         const promptNumber = turn.beginPrompt(promptParts, lateCalls)
         turn.promptInFlight = true
         this.sessionPrompts++
@@ -4488,10 +4549,9 @@ class Proc {
         let result, respondedAt
         const retryWatch = this.#watchRetries(turn)
         try {
-          result = await this.conn.request("session/prompt", {
-            sessionId: this.sessionId,
-            prompt: promptParts.length ? promptParts : [{ type: "text", text: "" }],
-          })
+          const sent = promptParts.length ? promptParts : [{ type: "text", text: "" }]
+          result = await this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: sent })
+            .catch((error) => { throw promptRefusal(error, sent) })
           respondedAt = Date.now()
         } finally {
           turn.promptInFlight = false

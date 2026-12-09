@@ -422,6 +422,10 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   把 agy 升级到 1.5.19 或更新版本。
 - **图片请求返回 HTTP 400**：当前 agy 没有声明图片能力。另外只接受
   内联 base64，URL 图片会被拒绝。
+- **HTTP 400 "agy turned this request away as sent"**：agy 回了 "Invalid prompt"，拒绝的是提示本身，
+  原样再发还会被拒，所以不重试，也不记在账号头上（plugins#2249）。它点名一张 agy 解不开的图片
+  （如 "invalid image/jpeg payload"）时，之后每次提示都不再带这张图，原处换成一行说明：再发一次请求
+  就能不带它继续，或者把图片另存为 PNG 再发。
 - **文档**：文本文档（纯文本，或 base64 的文本/JSON/XML）按文字发过去；URL 文档发的是网址，
   由模型用工具去取。直接附在消息里的 PDF 见上面的“PDF 输入”。工具读到的 PDF 会变成一条说明，
   提示模型换个方式提取文字；其他二进制文件返回 HTTP 400 并说明原因。

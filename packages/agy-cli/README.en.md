@@ -637,6 +637,12 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
 - **Image requests return HTTP 400**: the running agy does not advertise image
   support (1.5.0 or later is needed). Only inline base64 is accepted; image URLs
   are rejected.
+- **HTTP 400 "agy turned this request away as sent"**: agy answered "Invalid
+  prompt", a refusal of the prompt itself that sending it again can't get past,
+  so it isn't retried and no account is held against it (plugins#2249). When it
+  names an image agy can't decode (as "invalid image/jpeg payload"), that image
+  is left out of every later prompt, with a note in its place: send the request
+  again to go on without it, or send the image again saved as a PNG.
 - **Documents**: a text document (plain text, base64 text/JSON/XML) goes as
   its text, and a URL document goes as its URL, for the model to fetch with a
   tool. A PDF attached to the message: see PDF input above. A PDF read by a
