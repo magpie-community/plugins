@@ -8,7 +8,6 @@
   var form = byId("settings")
   var factorEl = byId("factor")
   var slowEl = byId("slowMs")
-  var ttlEl = byId("ttlMin")
   var exampleEl = byId("example")
   var saveButton = byId("save")
   var message = byId("message")
@@ -24,7 +23,7 @@
     balanced: { factor: 2, minMs: 5, slowMs: 15 },
     strict: { factor: 1.5, minMs: 3, slowMs: 8 },
   }
-  var DEFAULTS = { factor: 2, minMs: 5, slowMs: 15, ttlMin: 60 }
+  var DEFAULTS = { factor: 2, minMs: 5, slowMs: 15 }
 
   var current = {}
   var saved = ""
@@ -46,7 +45,6 @@
       preferFast: fastEl.checked,
       factor: factorEl.value,
       slowMs: slowEl.value,
-      ttlMin: ttlEl.value,
     })
   }
 
@@ -85,9 +83,9 @@
     fastEl.checked = current.prefer !== "pace"
     factorEl.value = String(positive(current.factor, DEFAULTS.factor))
     slowEl.value = asSeconds(current.slowMs, DEFAULTS.slowMs)
-    ttlEl.value = String(positive(current.ttlMs, DEFAULTS.ttlMin * 60000) / 60000)
     renderExample()
     applyEnabled()
+    markPreset()
     saved = state()
     update()
   }
@@ -137,7 +135,6 @@
     next.prefer = fastEl.checked ? "fast" : "pace"
     next.factor = positive(factorEl.value, DEFAULTS.factor)
     next.slowMs = Math.round(positive(slowEl.value, DEFAULTS.slowMs) * 1000)
-    next.ttlMs = Math.round(positive(ttlEl.value, DEFAULTS.ttlMin) * 60000)
     saving = true
     setMessage("Saving…")
     update()
@@ -172,7 +169,7 @@
     update()
   })
 
-  ;[factorEl, slowEl, ttlEl].forEach(function (el) {
+  ;[factorEl, slowEl].forEach(function (el) {
     el.addEventListener("input", function () {
       renderExample()
       markPreset()

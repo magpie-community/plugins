@@ -48,10 +48,11 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 ## Panel
 
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
-options through magpie's page bridge. The page asks three things: whether speed should count at all
-(a switch: off, the allowance alone decides), how strict to be (three presets that fill two numbers),
-and what counts as slow (a multiple of the fastest, and an absolute number of seconds). One folded section holds how long a sample is kept. The starting values (`seeds`) and `debug` stay
-JSON options for troubleshooting, not switches on the page. The page reads the cutoff back as a
+options through magpie's page bridge. The page asks two things: whether speed counts at all (a switch; off, the allowance alone decides),
+and what counts as slow (a multiple of the fastest, or an absolute number of seconds). Everything
+else — the sample memory, the starting values (`seeds`) and `debug` — is a JSON option, not something
+the page asks. The page reads the cutoff back as a sentence and follows the host language; the JSON
+editor in the plugin row edits the same object. The page reads the cutoff back as a
 sentence and follows the host language; the JSON editor in the plugin row edits the same object.
 
 ## Seeing the order
@@ -162,7 +163,7 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 
 ### 面板
 
-包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问三件事：要不要按速度排（关掉就只按额度）、要多严格（三个档位，负责填两个数字）、什么算慢（最快那个的几倍，以及一个绝对的秒数）。折叠的「更多」里只放记住多久。初始值（`seeds`）和日志开关（`debug`）留在 JSON 里，属于排查工具，不放在设置页。界面跟随 magpie 的语言。
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要不要按速度排（关掉就只按额度），什么算慢（最快那个的几倍，或一个绝对的秒数）。其余 —— 记住多久、初始值（`seeds`）、日志开关（`debug`）—— 都是 JSON 选项，页面不问。界面跟随 magpie 的语言。
 
 ### 看当前排序
 

@@ -7,7 +7,7 @@ const i18nSource = readFileSync(new URL("./page/i18n.js", import.meta.url), "utf
 const html = readFileSync(new URL("./page/index.html", import.meta.url), "utf8")
 const css = readFileSync(new URL("./page/style.css", import.meta.url), "utf8")
 
-const IDS = ["settings", "preferFast", "presetRow", "cutoffRow", "factor", "minMs", "slowMs", "ttlMin", "debug", "seeds", "example", "save", "message"]
+const IDS = ["settings", "preferFast", "presetRow", "cutoffRow", "factor", "minMs", "slowMs", "debug", "seeds", "ttlMin", "example", "save", "message"]
 
 function element(id) {
   const listeners = {}
@@ -94,7 +94,6 @@ test("fills the fields from the options the routing has now", async () => {
   })
   expect(nodes.factor.value).toBe("3")
   expect(nodes.slowMs.value).toBe("20")
-  expect(nodes.ttlMin.value).toBe("30")
   expect(nodes.save.disabled).toBe(true)
 })
 

@@ -171,11 +171,6 @@ h1 {
   gap: 6px;
 }
 
-.field.wide {
-  width: 100%;
-  margin-top: 12px;
-}
-
 .field > span {
   color: var(--muted);
   font-size: 12px;
@@ -232,18 +227,6 @@ button:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-details.advanced > summary {
-  font-size: 14.5px;
-  font-weight: 600;
-  cursor: pointer;
-  list-style-position: inside;
-}
-
-details.advanced > .row-body {
-  grid-column: 1 / -1;
-  margin-top: 12px;
 }
 
 .footnote {

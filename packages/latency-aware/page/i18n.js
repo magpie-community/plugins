@@ -24,8 +24,6 @@
     "s": "秒",
     "This only fills the two numbers below. Press Save to apply them.": "只填入下面两个数字，按「保存」才会生效。",
     "Either line counts as slow. With the fastest at 3 s, anything above {n} s is slow.": "两条线任一超过就算慢。以最快的 3 秒为例，超过 {n} 秒就算慢。",
-    "More (usually left alone)": "更多（一般不用改）",
-    "Remember answers for (minutes)": "记住多久（分钟）",
     "Remember answers for this many minutes": "记住最近多少分钟的快慢",
     "See the current order in the log: magpie log -f | grep latency-aware (one line every 15 minutes).": "当前排序在日志里看：magpie log -f | grep latency-aware（每 15 分钟一行）。",
     "Loading…": "正在加载…",
