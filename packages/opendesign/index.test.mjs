@@ -81,9 +81,39 @@ const PREFLIGHT = {
 
 test("the plan's windows become magpie's, shortest first", () => {
   expect(I.allowances(PREFLIGHT.codingPlan)).toEqual([
-    { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits" },
-    { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits" },
+    { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits", amount: 16251, limit: 50000, unit: "credits" },
+    { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits", amount: 16251, limit: 150000, unit: "credits" },
   ])
+})
+
+test("a window tells its exact count in credits, a zero and a decimal kept (plugins#2221)", () => {
+  const ws = (w) => I.allowances({ windows: [{ durationSeconds: 18000, resetsAt: "2026-10-11T11:36:14.000Z", ...w }] })
+  // the card's "16.3k" is rounded; the count is the vendor's own figure
+  expect(ws({ usedCredits: "16251", limitCredits: "50000" })[0]).toMatchObject({ amount: 16251, limit: 50000, unit: "credits", used: 32.5 })
+  // nothing used yet is a count of 0, not a count left out
+  expect(ws({ usedCredits: "0", limitCredits: "50000" })[0]).toMatchObject({ amount: 0, limit: 50000, unit: "credits", used: 0 })
+  expect(ws({ usedCredits: "12.5", limitCredits: "50000.25" })[0]).toMatchObject({ amount: 12.5, limit: 50000.25, unit: "credits" })
+  expect(ws({ usedCredits: 7, limitCredits: 100 })[0]).toMatchObject({ amount: 7, limit: 100, unit: "credits" })
+})
+
+test("a figure that isn't a count leaves the window its share and display alone (plugins#2221)", () => {
+  const ws = (w) => I.allowances({ windows: [{ durationSeconds: 18000, ...w }] })
+  // Number("") and Number(null) are 0: neither may read as nothing used
+  for (const usedCredits of ["", null, "lots", "-5", -5, "1e3", "0x10"]) {
+    for (const w of ws({ usedCredits, limitCredits: "50000" })) {
+      expect(w).not.toHaveProperty("amount")
+      expect(w).not.toHaveProperty("limit")
+      expect(w).not.toHaveProperty("unit")
+      expect(w.display).toEndWith(" / 50k credits")
+    }
+  }
+  // a limit of nothing, or not a number, has no share either: left out as before
+  expect(ws({ usedCredits: "3", limitCredits: "0" })).toEqual([])
+  expect(ws({ usedCredits: "3", limitCredits: "many" })).toEqual([])
+  expect(I.creditCount("16251")).toBe(16251)
+  expect(I.creditCount(" 0 ")).toBe(0)
+  expect(I.creditCount(Number.NaN)).toBe(null)
+  expect(I.creditCount(Infinity)).toBe(null)
 })
 
 test("a window with nothing to divide is left out", () => {
@@ -559,8 +589,8 @@ test("usage reads the plan, the wallet and the windows at the control key", asyn
     until: "2026-11-11T06:36:14.000Z",
     renew: "auto",
     windows: [
-      { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits" },
-      { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits" },
+      { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits", amount: 16251, limit: 50000, unit: "credits" },
+      { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits", amount: 16251, limit: 150000, unit: "credits" },
     ],
     signIn: "kept",
   })

@@ -548,20 +548,43 @@ const when = (v) => {
   return Number.isFinite(t) ? new Date(t).toISOString() : undefined
 }
 
+// creditCount is one of the preflight's credit figures as a number: the
+// control plane sends them as strings of digits ("16251"), and a decimal
+// is kept as it is. Anything else (empty, null, a word, below zero) is
+// not a count, so null, never 0: Number("") and Number(null) are 0, and
+// a window must not be told as unused for want of a figure.
+function creditCount(v) {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : null
+  const s = text(v)
+  if (!/^\d+(\.\d+)?$/.test(s)) return null
+  const n = Number(s)
+  return Number.isFinite(n) ? n : null
+}
+
 // allowances() turns the Design Plan's windows into magpie's, shortest
-// first, as the vendor's card lists them.
+// first, as the vendor's card lists them. Each window also tells its
+// exact count (amount of limit, in credits) where both figures are real
+// ones and the limit is above zero, as magpie's host reads a window's
+// own count (plugin.UsageWindow amount/limit/unit): the card's "16.3k"
+// is rounded, and a count is what a cap in credits and the card's
+// exact figure go by (plugins#2221). A window whose figures aren't both
+// real keeps its share and display alone, as before.
 function allowances(plan) {
   const out = []
   for (const w of plan?.windows ?? []) {
     const used = usedPercent(w?.usedCredits, w?.limitCredits)
     if (used === null) continue
-    out.push({
+    const row = {
       name: windowName(w?.durationSeconds),
       used,
       span: Math.max(0, Number(w?.durationSeconds) || 0),
       resetsAt: when(w?.resetsAt),
       display: `${credits(w?.usedCredits)} / ${credits(w?.limitCredits)} credits`,
-    })
+    }
+    const amount = creditCount(w?.usedCredits)
+    const limit = creditCount(w?.limitCredits)
+    if (amount !== null && limit !== null && limit > 0) Object.assign(row, { amount, limit, unit: "credits" })
+    out.push(row)
   }
   return out.sort((a, b) => a.span - b.span)
 }
@@ -1282,6 +1305,14 @@ export const OpenDesignAuthPlugin = async (input) => {
       // (only its own updatedAt and usageCount do), so none is sent
       const summary = await api(CONTROL, "/api/v1/billing/summary", { key: controlKey, signal })
       const plan = preflight.body?.codingPlan ?? null
+      // preflight's `funding` (coding_plan, wallet or gateway in Open
+      // Design's own client) is not passed on: it forecasts what would pay
+      // the next request, read here with no model, which Open Design's
+      // client says tells the member's quota and not a model's coverage;
+      // it doesn't say what paid the calls already made, and this repo's
+      // fixture reads "wallet" beside an eligible plan with credits left.
+      // Until a real reading settles what it says, magpie is told nothing
+      // rather than a guess (plugins#2221).
       const out = {
         plan: thePlan(summary.ok ? summary.body : null, ""),
         user: text(a?.email) || text(a?.accountId),
@@ -1706,4 +1737,4 @@ export const OpenDesignAuthPlugin = async (input) => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }

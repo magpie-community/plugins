@@ -425,6 +425,14 @@ allowance is out, an exhausted window holds the account rather than spending
 the wallet. Set the account to spend its credits, or cap the windows, to
 choose which of the two magpie does.
 
+Each window also tells its exact count, `amount` of `limit` in `credits`
+(16251 of 50000, where the card rounds to 16.3k / 50k), whenever both of the
+preflight's figures are real numbers and the limit is above zero; a figure
+that isn't one leaves the window its share and text as before. The
+preflight's `funding` is not passed on: it forecasts what would pay the next
+request rather than what paid the calls made, and what it says for a read
+with no model hasn't been checked against a real account (plugins#2221).
+
 ## Reset cards
 
 A reset card clears the plan's usage windows once; the answer to a spend names
