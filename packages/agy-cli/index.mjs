@@ -3501,7 +3501,8 @@ class Proc {
     this.stepUsageTrusted = true
     // Turns that ended here whose final response never settled: the next
     // response books what agy counted of them (withOwed), and the turns
-    // still here when this agy stops go to owedUsage (oweTurn)
+    // still here when this agy stops go to owedUsage (oweTurn); with
+    // AGY_BRIDGE_OWED_CARRY=0 neither is booked, only logged
     this.endedTurns = []
     this.configOptions = []
     this.configMethodUnsupported = false
@@ -11467,7 +11468,8 @@ async function settleUsage(proc, turn, step, content, result) {
   if (step.settled) return step.usage
   const usage = await settledUsage(proc, turn, step, content, result)
   // its agy stopped, before or while this settled, and what it ran went to
-  // owedUsage (oweTurn): told, not booked
+  // owedUsage (oweTurn), or with AGY_BRIDGE_OWED_CARRY=0 only to its log
+  // row: told, not booked
   return turn.owedOnEnd ? bookAs(usage, { input: 0, read: 0, write: 0, output: 0 }) : usage
 }
 
@@ -11521,15 +11523,18 @@ function estimateBooked(turn, usage, result) {
 // what it booked, or with no count (a cancel that reported none) the
 // windows they told, as a tool step was booked before. A turn of another
 // model, and what an agy that stopped owed (owedUsage), go with the next
-// response on the same account and model.
+// response on the same account and model. With AGY_BRIDGE_OWED_CARRY=0
+// (owedCarry) none of them goes with a later response.
 function withOwed(proc, turn, step, usage) {
   if (turn.owedOnEnd) return usage
+  const carry = owedCarry()
   const ended = proc.endedTurns.splice(0)
   const owed = { input: 0, read: 0, write: 0, output: 0 }
   for (const done of ended) {
     if (done === turn || done.finalSettled) continue
-    if (owesSteps(done) || done.endedModel !== proc.currentModel) {
-      oweTurn(proc, done, owesSteps(done) ? "next_turn" : "model_changed")
+    const otherModel = done.endedModel !== proc.currentModel
+    if (!carry || owesSteps(done) || otherModel) {
+      oweTurn(proc, done, otherModel && !owesSteps(done) ? "model_changed" : "next_turn")
       continue
     }
     for (const [key, count] of Object.entries(owedOf(done).owed)) owed[key] += count
@@ -11560,9 +11565,19 @@ function withOwed(proc, turn, step, usage) {
 // SELF_POLL_LIMIT times), and the turn ends by stopping its agy
 // (timeoutTurn, reclaimStaleTurn, an error), so the next response of that
 // agy (Proc.endedTurns) never came, and a measured turn was never owed at
-// all (plugins#2136).
+// all (plugins#2136). Nothing is kept with AGY_BRIDGE_OWED_CARRY=0.
 const owedUsage = []
 const OWED_USAGE_MAX = 256
+
+// AGY_BRIDGE_OWED_CARRY=0: what a turn ran that no response of it booked
+// goes with no later response; it is only in the turn's model_usage row
+// (oweTurn). The carry keeps an account's count whole, but an idle agy
+// takes any conversation, so the next response on the same account and
+// model can be another conversation's, or another gateway key's: wrong
+// for a setup that bills each request on its own (plugins#1917).
+function owedCarry() {
+  return process.env.AGY_BRIDGE_OWED_CARRY !== "0"
+}
 
 // A measured turn owes the store's rows after its cursor
 function owesSteps(turn) {
@@ -11602,10 +11617,13 @@ function oweTurn(proc, turn, reason) {
   turn.owedOnEnd = true
   if (!COUNT_KEYS.some((key) => owed[key] > 0)) return
   const model = turn.endedModel ?? proc.currentModel
+  const carry = owedCarry()
   logBridgeEvent(proc, turn, "model_usage", reason, {}, {
-    source, owed: true, ending: turn.failure ?? null, model, model_calls: calls,
+    source, owed: true, ...(carry ? {} : { carried: false }), ending: turn.failure ?? null, model, model_calls: calls,
     input_tokens: owed.input, cache_read_tokens: owed.read, cache_write_tokens: owed.write, output_tokens: owed.output,
   })
+  // AGY_BRIDGE_OWED_CARRY=0: logged above, booked on no response
+  if (!carry) return
   owedUsage.push({ home: proc.home ?? null, signIn: proc.signIn ?? null, model, owed })
   if (owedUsage.length > OWED_USAGE_MAX) owedUsage.splice(0, owedUsage.length - OWED_USAGE_MAX)
 }

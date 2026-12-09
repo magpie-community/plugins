@@ -166,6 +166,50 @@ test("#1917: with no count from agy, a left turn's tool step is booked as it tol
   })
 })
 
+// the plugin's log rows ([agy-bridge] lines on stderr)
+function captureRows() {
+  const rows = []
+  const original = process.stderr.write
+  process.stderr.write = function write(chunk, ...rest) {
+    const text = String(chunk)
+    if (text.startsWith("[agy-bridge] ")) {
+      rows.push(JSON.parse(text.slice("[agy-bridge] ".length)))
+      return true
+    }
+    return original.call(this, chunk, ...rest)
+  }
+  return { rows, restore: () => { process.stderr.write = original } }
+}
+
+// The next response on an agy can be another conversation's, or another
+// gateway key's: AGY_BRIDGE_OWED_CARRY=0 books a left turn on no later
+// response, and its count is only in the plugin's model_usage row.
+test("#1917: with AGY_BRIDGE_OWED_CARRY=0 the next response books nothing of a left turn", { timeout: TEST_TIMEOUT }, async () => {
+  for (const carry of [undefined, "0"]) {
+    const log = captureRows()
+    try {
+      await withKit({ env: { AGY_BRIDGE_OWED_CARRY: carry } }, async (kit) => {
+        const { first, reply } = await abandonAfterToolStep(kit, RAW)
+        assert.deepEqual(counts(reply.usage), { input_tokens: 1_000, cache_read_input_tokens: 200, cache_creation_input_tokens: 0, output_tokens: 7 })
+        if (carry === undefined) {
+          // the default: the left turn goes with the next response
+          assert.deepEqual(plain(reply.usage.magpie_deferred), COUNTED)
+          return
+        }
+        // old code: the left turn, as agy counted it, as magpie_deferred
+        assert.equal(reply.usage.magpie_deferred, undefined)
+        assert.deepEqual(booked([first.usage, reply.usage]), counts(reply.usage))
+        const row = log.rows.find((item) => item.action === "model_usage" && item.owed)
+        assert.ok(row, "no model_usage row for the left turn")
+        assert.equal(row.carried, false)
+        assert.deepEqual([row.input_tokens, row.cache_read_tokens, row.cache_write_tokens, row.output_tokens], [10_000, 30_000, 0, 5_000])
+      })
+    } finally {
+      log.restore()
+    }
+  }
+})
+
 let openSqlite = null
 try {
   const { Database } = createRequire(import.meta.url)("bun:sqlite")
