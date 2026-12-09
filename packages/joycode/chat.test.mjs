@@ -660,24 +660,72 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
   }
 }
 
-test('Responses keeps a comment between a wrapped event name and its data inside the event', async t => {
+test('Responses passes a heartbeat on at once while a wrapped event name waits for its data', async t => {
+  const created = { type: 'response.created', sequence_number: 0 }
+  const completed = { type: 'response.completed', sequence_number: 1, response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const untilTheHeartbeat = `data: event: response.created\n\n: heartbeat\n\n`
+  const rest = `data: data: ${JSON.stringify(created)}\n\n`
+    + `data: event: response.completed\n\ndata: data: ${JSON.stringify(completed)}\n\n`
+  let source
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(new ReadableStream({
+      start(controller) {
+        source = controller
+        controller.enqueue(new TextEncoder().encode(untilTheHeartbeat))
+      },
+    }), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+  })
+  const reader = r.body.getReader()
+  const decoder = new TextDecoder()
+  let body = ''
+  while (!body.includes(': heartbeat\n')) {
+    const { value, done } = await reader.read()
+    assert.equal(done, false, 'the heartbeat is held back until the data arrives')
+    body += decoder.decode(value, { stream: true })
+  }
+  source.enqueue(new TextEncoder().encode(rest))
+  source.close()
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    body += decoder.decode(value, { stream: true })
+  }
+  assert.equal(body, [
+    ': heartbeat\n',
+    `event: response.created\ndata: ${JSON.stringify(created)}\n\n`,
+    `event: response.completed\ndata: ${JSON.stringify(completed)}\n\n`,
+  ].join(''))
+})
+
+test('Responses joins a wrapped event name to its data when a comment comes right before the name', async t => {
   const upstreamText = [
+    ': heartbeat\n',
     'data: event: response.created\n\n',
-    ': heartbeat\n\n',
     'data: data: {"type":"response.created","sequence_number":0}\n\n',
     'data: event: response.completed\n\n',
     'data: data: {"type":"response.completed","sequence_number":1,"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n',
   ].join('')
-  const split = upstreamText.indexOf('heartbeat') + 4
-  const r = await request(t, new Response(chunks([upstreamText.slice(0, split), upstreamText.slice(split)]), {
+  const r = await request(t, new Response(upstreamText, {
     headers: { 'content-type': 'text/event-stream' },
   }), {
     input: 'https://api-ai.jd.com/v1/responses',
     payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
   })
   assert.equal(await r.text(), [
-    'event: response.created\n',
     ': heartbeat\n',
+    'event: response.created\n',
     'data: {"type":"response.created","sequence_number":0}\n\n',
     'event: response.completed\n',
     'data: {"type":"response.completed","sequence_number":1,"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n',
@@ -738,13 +786,42 @@ test('Responses leaves nothing unparseable at any cut of a wrapped stream', asyn
     for (const frame of body.split('\n\n').filter(text => text.trim())) {
       const lines = frame.split('\n')
       const data = lines.filter(line => line.startsWith('data:'))
-      // A frame with data has a JSON payload; a frame without one names no event either.
-      if (!data.length) assert.deepEqual(lines, [], `cut at ${at}: ${JSON.stringify(frame)}`)
-      for (const line of data) events.push(JSON.parse(line.slice(5)))
+      // A frame with data has a JSON payload; a frame without one names no event.
+      if (!data.length) assert.ok(!lines.some(line => line.startsWith('event:')), `cut at ${at}: ${JSON.stringify(frame)}`)
+      for (const line of data) {
+        try {
+          events.push(JSON.parse(line.slice(5)))
+        } catch (error) {
+          assert.fail(`cut at ${at}: unparseable frame ${JSON.stringify(frame)}: ${error.message}`)
+        }
+      }
     }
     const last = events.at(-1)?.type
     assert.ok(last === 'response.completed' || last === 'error', `cut at ${at}: ends with ${last}`)
   }
+})
+
+test('Responses keeps the text of a stream whose lines end at a lone CR', async t => {
+  const upstreamText = 'event: response.output_text.delta\rdata: {"type":"response.output_text.delta","delta":"OK"}\r\r'
+    + 'event: response.completed\rdata: {"type":"response.completed","sequence_number":1}\r\r'
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
+test('Responses leaves out a standard terminal event that lacks its closing blank line', async t => {
+  const upstreamText = 'event: response.completed\ndata: {"type":"response.completed","response":{"output":[]}}'
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
 test('Responses preserves standard CRLF events byte for byte', async t => {

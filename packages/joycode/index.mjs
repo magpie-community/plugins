@@ -579,6 +579,7 @@ function normalizeResponsesSse(source) {
   const encoder = new TextEncoder()
   let pending = ''
   let frameLines = []
+  let awaitingData = false
   let sawOutput = false
   let terminalSeen = false
   let stopAfterError = false
@@ -647,6 +648,7 @@ function normalizeResponsesSse(source) {
     if (!frameLines.length) return
     const lines = frameLines
     frameLines = []
+    awaitingData = false
     atEventBoundary = delimited
     if (stopAfterError) return
 
@@ -669,9 +671,9 @@ function normalizeResponsesSse(source) {
       return
     }
 
-    // A frame that is not ended by a blank line is the cut end of the stream. SSE only
-    // hands a client a frame at its blank line, so it is left out and the error flush
-    // appends ends the stream on its own.
+    // A frame not ended by a blank line is where the stream was cut. SSE only hands a
+    // client a frame at its blank line, so it is left out and the error flush appends
+    // ends the stream on its own. This applies to standard and JoyCode-wrapped streams.
     if (!delimited) {
       atEventBoundary = true
       return
@@ -706,39 +708,60 @@ function normalizeResponsesSse(source) {
     const ending = line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : line.endsWith('\r') ? '\r' : ''
     const body = ending ? line.slice(0, -ending.length) : line
     const unwrappedEvent = body.startsWith('data: event: ')
+    const comment = body.startsWith(':')
+    // A comment names no event, so one that arrives while a wrapped event name waits for
+    // its data goes on at once instead of being held with the name.
+    if (comment && awaitingData) {
+      controller.enqueue(encoder.encode(line))
+      return
+    }
     const normalizedBody = body.startsWith('data: data: ')
       ? `data: ${body.slice('data: data: '.length)}`
       : unwrappedEvent
         ? `event: ${body.slice('data: event: '.length)}`
         : body
-    if (!body && frameLines.length && frameLines[0].unwrappedEvent
-        && frameLines.slice(1).every(entry => entry.comment)) {
+    if (!body && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) {
       // The unwrapped event name is followed by a blank line of its own. Hold that
-      // separator back so the name and its data leave as one standard SSE event, with
-      // any comment the gateway sends in between kept inside it.
+      // separator back so the name and its data leave as one standard SSE event.
       return
     }
-    frameLines.push({
-      text: `${normalizedBody}${ending}`, body: normalizedBody, ending,
-      unwrappedEvent, comment: body.startsWith(':'),
-    })
+    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending })
+    if (unwrappedEvent) awaitingData = true
     if (ending) lineEnding = ending
     lastLineEnding = ending
     if (!body) processFrame(controller)
     else atEventBoundary = false
   }
 
+  // SSE permits LF, CRLF, and a lone CR as line endings. A CR at the end of the
+  // current chunk may be joined by LF in the next one, so wait unless flushing.
+  const nextLineEnd = (atEnd = false) => {
+    for (let i = 0; i < pending.length; i++) {
+      if (pending[i] === '\n') return i + 1
+      if (pending[i] !== '\r') continue
+      if (i + 1 < pending.length) return i + (pending[i + 1] === '\n' ? 2 : 1)
+      if (atEnd) return i + 1
+      return -1
+    }
+    return -1
+  }
+
   return source.pipeThrough(new TransformStream({
     transform(chunk, controller) {
       pending += decoder.decode(chunk, { stream: true })
-      let newline
-      while ((newline = pending.indexOf('\n')) !== -1) {
-        processLine(pending.slice(0, newline + 1), controller)
-        pending = pending.slice(newline + 1)
+      let end
+      while ((end = nextLineEnd()) !== -1) {
+        processLine(pending.slice(0, end), controller)
+        pending = pending.slice(end)
       }
     },
     flush(controller) {
       pending += decoder.decode()
+      let end
+      while ((end = nextLineEnd(true)) !== -1) {
+        processLine(pending.slice(0, end), controller)
+        pending = pending.slice(end)
+      }
       if (pending) processLine(pending, controller)
       if (frameLines.length) processFrame(controller, false)
       if (!terminalSeen) {
