@@ -1,0 +1,67 @@
+{
+  "name": "@magpie-community/page-tools",
+  "version": "0.1.0",
+  "description": "MCP Toolbox control panel and local MCP sidecar for Magpie: 4-tier priority web search, ChatGPT Image generation/editing, gemini-api CLI wrapper, and SEP-2640 skills distribution.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "page",
+    "static",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "bun run index.mjs",
+    "test": "bun test test/"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "mcp",
+    "web-search",
+    "image-gen",
+    "gemini-api",
+    "skills"
+  ],
+  "author": "ClickPM",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-tools"
+  },
+  "homepage": "https://github.com/ClickPM/magpie-plugins#readme",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "magpie": {
+    "name": "MCP Tools",
+    "summary": {
+      "en": "Local MCP Toolbox and control panel inside Magpie: 4-tier priority web search (Codex Responses, search-only agy acp, Perplexity /search, Magpie keyless search), ChatGPT Image generation/editing with signed local media URLs, official gemini-api CLI wrapper with key rotation, and hot-reloading SEP-2640 skills distribution.",
+      "zh": "内置于 Magpie 的本地 MCP 工具箱与控制面板：四梯队优先级联网搜索（Codex Responses、只读搜索模式 agy acp、Perplexity /search、Magpie 免 Key 搜索）、ChatGPT Image 文生图/改图与签名本地媒体链接、官方 gemini-api CLI 多 Key 轮询封装，以及支持热更新的 SEP-2640 技能手册分发。"
+    },
+    "page": {
+      "title": "MCP Tools",
+      "titles": {
+        "zh": "MCP 工具箱",
+        "zh-TW": "MCP 工具箱"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3432,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3432
+    }
+  }
+}

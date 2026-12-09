@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="magpie-page-token" content="__MAGPIE_PAGE_TOKEN__">
+  <title>MCP Tools</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="title-group">
+        <h1 id="page-title">MCP Tools</h1>
+        <span id="hub-badge" class="pill mono">:3432</span>
+      </div>
+      <div class="controls">
+        <span id="updated-at" class="muted mono"></span>
+        <button id="refresh-btn" type="button" class="btn">Refresh</button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="banner error" hidden></div>
+
+    <div class="section-head">
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="search" id="tab-search">Web Search</button>
+        <button type="button" class="tab" data-tab="image" id="tab-image">Image Gen</button>
+        <button type="button" class="tab" data-tab="gemini" id="tab-gemini">Gemini API</button>
+        <button type="button" class="tab" data-tab="activity" id="tab-activity">Activity</button>
+      </div>
+    </div>
+
+    <section id="panel-search" class="section">
+      <div class="tester">
+        <input id="test-query" type="text" placeholder="Search query…" autocomplete="off">
+        <select id="test-backend" aria-label="Backend">
+          <option value="auto">auto</option>
+          <option value="codex">codex</option>
+          <option value="agy">agy</option>
+          <option value="perplexity">perplexity</option>
+          <option value="magpie">magpie</option>
+        </select>
+        <button id="test-search-btn" type="button" class="btn primary">Run</button>
+      </div>
+      <div id="search-result" class="result-drawer" hidden></div>
+      <div id="tier-grid" class="tier-grid"></div>
+    </section>
+
+    <section id="panel-image" class="section" hidden>
+      <div class="tier-grid" id="image-settings"></div>
+      <div class="tester">
+        <input id="test-image-prompt" type="text" placeholder="Image prompt…" autocomplete="off">
+        <button id="test-image-btn" type="button" class="btn primary">Generate</button>
+      </div>
+      <div id="image-result" class="result-drawer" hidden></div>
+    </section>
+
+    <section id="panel-gemini" class="section" hidden>
+      <div class="tier-grid" id="gemini-settings"></div>
+    </section>
+
+    <section id="panel-activity" class="section" hidden>
+      <div id="activity-table" class="table-wrap"></div>
+    </section>
+  </div>
+</body>
+</html>
