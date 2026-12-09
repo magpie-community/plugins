@@ -478,6 +478,16 @@
         "en": "Lightweight, read-only Antigravity (agy) quota monitor powered strictly by the official `agy usage --json` CLI across your default CLI login and T3 Code isolated multi-instance profiles, with optional T3 Code sidebar sync, custom aliases, per-window filters, and configurable refresh intervals. Runs a local service on 127.0.0.1:37412 gated by a per-start token; never reads or sends OAuth tokens directly (uses isolated virtual HOME symlinks to invoke `agy usage --json`), stores cache and preferences under `~/.config/magpie/plugin-data/magpie-agy-usage/`, and writes only its own `usageLimitSources` entry to `~/.t3/userdata/settings.json` when you enable T3 Code sync. Published as `magpie-agy-usage` and maintained in its own repository.",
         "zh": "轻量只读的 Antigravity（agy）额度监控面板：严格通过官方 `agy usage --json` 查询本机默认 CLI 与 T3 Code 隔离多实例的剩余额度，支持自定义别名、固定排序、窗口过滤、可调自动刷新间隔，以及可选的 T3 Code 右侧栏同步。在 127.0.0.1:37412 运行本地服务（每次启动生成随机令牌鉴权）；不读取或直接发送 OAuth 令牌（通过隔离虚拟 HOME 软链接调用官方 `agy usage --json`），缓存与偏好保存在 `~/.config/magpie/plugin-data/magpie-agy-usage/`，仅在你手动开启 T3 Code 同步时向 `~/.t3/userdata/settings.json` 写入/移除自己的 `usageLimitSources` 条目。以 `magpie-agy-usage` 发布，由独立仓库维护。"
       }
+    },
+    {
+      "package": "magpie-plugin-openminds",
+      "name": "OpenMinds",
+      "providers": ["openminds"],
+      "community": true,
+      "summary": {
+        "en": "OpenMinds (openminds.one) provider plugin: browser CDP & web-token sign-in, automatic group API keys with model-aware routing, single-flight token refresh, balance & Astra credit windows, and verified daily credit claiming. Published as `magpie-plugin-openminds` and maintained in its own repository.",
+        "zh": "OpenMinds（openminds.one）原生插件：支持浏览器 CDP 与网站令牌登录、自动分组 API Key 与按模型路由、单飞自动续期、普通余额与 Astra 专属额度面板，以及领取后二次复核的每日补额签到。以 `magpie-plugin-openminds` 发布，由独立仓库维护。"
+      }
     }
   ]
 }
