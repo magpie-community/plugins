@@ -1,0 +1,13 @@
+/node_modules/
+/page/.quality-ops/
+/page/quality-page-access.js
+/.env*
+/.npmrc
+/.magpie/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+*.tgz
+*.bak

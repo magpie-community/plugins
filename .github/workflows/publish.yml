@@ -26,12 +26,19 @@ concurrency: publish
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/quality-ops-browsers
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Prepare Quality Ops browser tests
+        working-directory: packages/page-quality-ops
+        run: |
+          npm install --workspaces=false --package-lock=false --ignore-scripts --no-audit --no-fund
+          node node_modules/playwright-core/cli.js install --with-deps chromium
       - name: test
         # the tests refuse a real home: no real sign-in is ever read
         run: HOME=$(mktemp -d) bun test
@@ -48,6 +55,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Install Quality Ops bundle dependencies
+        working-directory: packages/page-quality-ops
+        run: npm install --workspaces=false --package-lock=false --ignore-scripts --no-audit --no-fund
       - name: pack
         run: |
           git config --global user.name "github-actions[bot]"
@@ -87,6 +97,9 @@ jobs:
         with:
           node-version: 24 # npm 11.5+, which speaks trusted publishing
           registry-url: https://registry.npmjs.org
+      - name: Install Quality Ops bundle dependencies
+        working-directory: packages/page-quality-ops
+        run: npm install --workspaces=false --package-lock=false --ignore-scripts --no-audit --no-fund
       - name: publish
         run: scripts/publish.sh
         env:
