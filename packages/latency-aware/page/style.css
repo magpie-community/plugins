@@ -242,6 +242,10 @@ details.advanced > .row-body {
   margin-top: 12px;
 }
 
+.footnote {
+  margin: 14px 2px 0;
+}
+
 .bar {
   position: sticky;
   bottom: 0;

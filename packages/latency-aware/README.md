@@ -52,6 +52,19 @@ seconds). One folded section holds how long a sample is kept. The starting value
 JSON options for troubleshooting, not switches on the page. The page reads the cutoff back as a
 sentence and follows the host language; the JSON editor in the plugin row edits the same object.
 
+## Seeing the order
+
+Once a seat has been measured, the plugin writes one line to magpie's log every 15 minutes:
+
+```text
+latency-aware order: officeace 3.3s > trae-cn 4.1s > workbuddy untried > loomy 21.9s slow
+```
+
+`exportMs` sets how often (0 turns it off); `debug` writes it on every request instead, with each
+seat's median and group. The log is where the order lives: a page's sandbox may only ask for
+`usage:summary`, `usage:day` and `providers:list`, none of which carries a routing's state, and a
+middleware has no storage to publish into. magpie's own Usage page shows measured speed per model.
+
 ## Options
 
 ```json
@@ -147,6 +160,18 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 ### 面板
 
 包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要多严格（三个档位，负责填两个数字），什么算慢（最快那个的几倍，以及一个绝对的秒数）。折叠的「更多」里只放记住多久。初始值（`seeds`）和日志开关（`debug`）留在 JSON 里，属于排查工具，不放在设置页。界面跟随 magpie 的语言。
+
+### 看当前排序
+
+只要测到过东西，插件每 15 分钟往日志里写一行：
+
+```text
+latency-aware order: officeace 3.3s > trae-cn 4.1s > workbuddy untried > loomy 21.9s slow
+```
+
+`exportMs` 控制间隔（0 关闭）；`debug` 则改成每次请求一行，带每个通道的中位与分档。排序只存在日志里：
+页面沙箱只能申请 `usage:summary`、`usage:day`、`providers:list` 三种读取，都不含路由状态；中间件也没有
+可供发布的存储。magpie 自己的「用量」页按模型显示实测速度。
 
 ### 选项
 

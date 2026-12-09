@@ -211,6 +211,28 @@ function trace(options, now, pool, seats, med, tier, order) {
   }))
 }
 
+// report writes the decision in one readable line, at most every exportMs,
+// so the order can be seen in the markdown-free log without turning `debug`
+// on for every request. The page cannot read a routing's state: a page's
+// sandbox may only ask for usage:summary, usage:day and providers:list, and
+// this module has no storage to publish into.
+let lastReport = 0
+
+function report(options, now, seats, med, tier, order, live) {
+  if (!live) return
+  const every = Number(options.exportMs)
+  if (every === 0) return
+  const period = Number.isFinite(every) && every > 0 ? every : 900000
+  if (now - lastReport < period) return
+  lastReport = now
+  const parts = order.map((i) => {
+    const ms = med[i]
+    const how = tier[i] === 3 ? "resting" : ms === null ? "untried" : (ms / 1000).toFixed(1) + "s" + (tier[i] === 2 ? " slow" : "")
+    return seats[i].key + " " + how
+  })
+  console.log("latency-aware order: " + parts.join(" > "))
+}
+
 function option(v, fallback) {
   const n = Number(v)
   return Number.isFinite(n) && n > 0 ? n : fallback
@@ -230,6 +252,7 @@ export const strategies = {
     const seeds = new Map(Object.entries(seedsFrom(o.seeds)))
     maybeExport(o, now)
 
+    const live = seats.some((s) => samplesFor(s.key, now, ttl).length > 0)
     const med = seats.map((s) => median(s.key, now, ttl, seeds))
     let best = Infinity
     for (const v of med) if (v !== null && v < best) best = v
@@ -249,6 +272,7 @@ export const strategies = {
         a - b,
     )
 
+    report(o, now, seats, med, tier, order, live)
     trace(o, now, pool, seats, med, tier, order)
     return order
   },

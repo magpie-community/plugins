@@ -174,6 +174,28 @@ test("debug logs the answer and leaves it as it was", () => {
   if (lines.length) expect(lines[0]).toContain("test-pool")
 })
 
+test("the order can be read in the log once a period, without debug", async () => {
+  feed("t12-a", [3000, 3000, 3000])
+  feed("t12-b", [9000, 9000, 9000])
+  const log = console.log
+  const lines = []
+  let order = []
+  let silent = -1
+  console.log = (line) => lines.push(line)
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    route("p", seats([["t12-b", 900], ["t12-a", 100]]), { exportMs: 1 })
+    order = lines.filter((line) => line.startsWith("latency-aware order:"))
+    lines.length = 0
+    route("p", seats([["t12-b", 900], ["t12-a", 100]]), { exportMs: 0 })
+    silent = lines.length
+  } finally {
+    console.log = log
+  }
+  expect(order).toEqual(["latency-aware order: t12-a 3.0s > t12-b 9.0s slow"])
+  expect(silent).toBe(0)
+})
+
 // --- boundaries: what magpie may hand a strategy and what it does with the answer ---
 
 test("an empty pool is an empty order", () => {

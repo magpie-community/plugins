@@ -23,6 +23,7 @@
     "More (usually left alone)": "更多（一般不用改）",
     "Remember answers for (minutes)": "记住多久（分钟）",
     "Remember answers for this many minutes": "记住最近多少分钟的快慢",
+    "See the current order in the log: magpie log -f | grep latency-aware (one line every 15 minutes).": "当前排序在日志里看：magpie log -f | grep latency-aware（每 15 分钟一行）。",
     "Loading…": "正在加载…",
     "Save": "保存",
     "JavaScript is required to change settings.": "需要启用 JavaScript 才能更改设置。",
