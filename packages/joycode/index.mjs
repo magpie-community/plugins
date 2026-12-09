@@ -746,6 +746,7 @@ function normalizeResponsesSse(source) {
   // preserve it in the stored line (or emit it when the line was already forwarded),
   // without letting it be parsed as another line.
   let crTail = null
+  let scanFrom = 0
   const decodeChunk = (chunk, controller) => {
     let text = decoder.decode(chunk, { stream: true })
     if (!text) return text
@@ -765,11 +766,12 @@ function normalizeResponsesSse(source) {
     return text
   }
   const nextLineEnd = () => {
-    for (let i = 0; i < pending.length; i++) {
+    for (let i = scanFrom; i < pending.length; i++) {
       if (pending[i] === '\n') return i + 1
       if (pending[i] !== '\r') continue
       return i + (pending[i + 1] === '\n' ? 2 : 1)
     }
+    scanFrom = pending.length
     return -1
   }
 
@@ -782,6 +784,7 @@ function normalizeResponsesSse(source) {
         const atTrailingCR = end === pending.length && line.endsWith('\r')
         const disposition = processLine(line, controller)
         pending = pending.slice(end)
+        scanFrom = 0
         crTail = atTrailingCR ? disposition : null
       }
     },
@@ -791,6 +794,7 @@ function normalizeResponsesSse(source) {
       while ((end = nextLineEnd()) !== -1) {
         processLine(pending.slice(0, end), controller)
         pending = pending.slice(end)
+        scanFrom = 0
       }
       if (pending) processLine(pending, controller)
       if (frameLines.length) processFrame(controller, false)
