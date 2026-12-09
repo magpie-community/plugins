@@ -5,7 +5,7 @@
 
   var ZH = {
     "Latency-Aware Pace": "延迟感知额度路由",
-    "Decides which account or key a group's request goes to first. It prefers the ones that have been answering fast; among those, the one whose allowance expires soonest goes first. A provider that has been slow lately is not disabled — it is tried only after the others.": "决定一个组里的请求先发给谁：优先给最近回得快的账号或 key；同一批里，额度快到期作废的先上。最近变慢的不会被停用，只是排到最后，前面的都用不了才轮到它。",
+    "Picks which account or key a group's request goes to first. Fast ones first, and among them the allowance that expires soonest. A provider that went slow lately is not turned off — it is tried after the others.": "决定一个组里的请求先发给谁：先给最近回得快的账号或 key；同一批里，额度快到期作废的先上。最近变慢的不会被停用，只是排到最后，前面的都用不了才轮到它。",
     "Speed first": "速度优先",
     "Off, the allowance alone decides.": "关掉后只按额度排。",
     "Order by how fast each has answered lately": "按最近回得快慢排序",
@@ -24,9 +24,10 @@
     "s": "秒",
     "This only fills the two numbers below. Press Save to apply them.": "只填入下面两个数字，按「保存」才会生效。",
     "Either line counts as slow. With the fastest at 3 s, anything above {n} s is slow.": "两条线任一超过就算慢。以最快的 3 秒为例，超过 {n} 秒就算慢。",
-    "Remember answers for this many minutes": "记住最近多少分钟的快慢",
-    "See recent orders": "看最近的排序",
-    " or read it in the log: magpie log -f | grep latency-aware": "，或在日志里看：magpie log -f | grep latency-aware",
+    "What it decided": "它做了什么决定",
+    "Which sessions it routed, which seat each request went to, and how often a conversation changed seats.": "它路由过哪些会话、每个请求发到了哪个通道、一段会话换了多少次通道。",
+    "Open the record": "打开记录",
+    "Read-only, from magpie's own record of its requests. Nothing here is sent anywhere.": "只读，读自 magpie 自己的请求记录，不会发往任何地方。",
     "Loading…": "正在加载…",
     "Save": "保存",
     "JavaScript is required to change settings.": "需要启用 JavaScript 才能更改设置。",

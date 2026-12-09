@@ -5,7 +5,7 @@
   "type": "module",
   "files": [
     "latency-aware.gateway.js",
-    "index.mjs",
+    "service.mjs",
     "lib/*.mjs",
     "page/*.html",
     "page/*.js",
@@ -53,5 +53,5 @@
       "port": 3488
     }
   },
-  "main": "./index.mjs"
+  "main": "./service.mjs"
 }

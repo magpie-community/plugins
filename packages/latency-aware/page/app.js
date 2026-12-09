@@ -11,7 +11,8 @@
   var exampleEl = byId("example")
   var saveButton = byId("save")
   var message = byId("message")
-  var statusEl = byId("status")
+  var recordEl = byId("record")
+  var whereEl = byId("where")
   var chips = document.querySelectorAll("[data-preset]")
   var fastEl = byId("preferFast")
   var presetRow = byId("presetRow")
@@ -53,6 +54,25 @@
 
   function trim(value) { return String(Math.round(value * 10) / 10) }
 
+  // Where the record of decisions is. magpie web proxies a page's service on
+  // magpie's own address (magpie.service, set once the bridge has said
+  // hello); a desktop window has none and reaches it on loopback at the port
+  // the service was started with — the same option, so they can't disagree.
+  // the record is another origin (the service's, or magpie's own through
+  // magpie web), so the way back is this page's whole address, not its path
+  function recordURL(options) {
+    var base = "http://127.0.0.1:" + positive(options.port, 3488) + "/"
+    var service = globalThis.magpie && globalThis.magpie.service
+    if (typeof service === "string" && service) base = service
+    var back = typeof location === "undefined" ? "" : String(location.href).split("#")[0].split("?")[0]
+    return base + (base.indexOf("?") >= 0 ? "&" : "?") +
+      "lang=" + (i18n ? i18n.lang : "en") + (back ? "&back=" + encodeURIComponent(back) : "")
+  }
+
+  function updateRecord() {
+    if (recordEl) recordEl.href = recordURL(current)
+  }
+
   // Turns the fields into one sentence. The floor the routing carries (5 s,
   // not shown here) keeps a fast pool from splitting over a few hundred ms;
   // the earlier line of the two is the one that counts.
@@ -81,7 +101,8 @@
 
   function fill(options) {
     current = options && typeof options === "object" ? options : {}
-    if (statusEl) statusEl.href = "http://127.0.0.1:" + positive(current.port, 3488) + "/"
+    if (recordEl) recordEl.href = recordURL(current)
+    if (whereEl) whereEl.textContent = t("Read-only, from magpie's own record of its requests. Nothing here is sent anywhere.")
     fastEl.checked = current.prefer !== "pace"
     factorEl.value = String(positive(current.factor, DEFAULTS.factor))
     slowEl.value = asSeconds(current.slowMs, DEFAULTS.slowMs)
@@ -183,10 +204,12 @@
   if (i18n) i18n.onChange(function () {
     renderExample()
     setMessage(lastMessage[0], lastMessage[1])
+    updateRecord()
     update()
   })
 
   renderExample()
+  updateRecord()
 
   var host = globalThis.magpie
   if (!host || !host.options || typeof host.options.get !== "function" || typeof host.options.set !== "function") {

@@ -7,7 +7,7 @@ const i18nSource = readFileSync(new URL("./page/i18n.js", import.meta.url), "utf
 const html = readFileSync(new URL("./page/index.html", import.meta.url), "utf8")
 const css = readFileSync(new URL("./page/style.css", import.meta.url), "utf8")
 
-const IDS = ["settings", "preferFast", "presetRow", "cutoffRow", "factor", "minMs", "slowMs", "debug", "seeds", "ttlMin", "example", "save", "message"]
+const IDS = ["settings", "preferFast", "presetRow", "cutoffRow", "factor", "slowMs", "example", "nowRow", "record", "where", "save", "message"]
 
 function element(id) {
   const listeners = {}
@@ -16,6 +16,7 @@ function element(id) {
     value: "",
     checked: false,
     disabled: false,
+    href: "",
     textContent: "",
     className: "",
     addEventListener(type, fn) {
@@ -36,7 +37,7 @@ async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-async function boot({ current, failGet = false, failSet = false, lang = "en" } = {}) {
+async function boot({ current, failGet = false, failSet = false, lang = "en", service = "" } = {}) {
   const nodes = Object.fromEntries(IDS.map((id) => [id, element(id)]))
   const chips = ["relaxed", "balanced", "strict"].map((name) => {
     const chip = element(`preset-${name}`)
@@ -57,9 +58,11 @@ async function boot({ current, failGet = false, failSet = false, lang = "en" } =
   const sandbox = {
     console,
     document,
+    location: { href: "http://127.0.0.1:3425/_magpie/plugin/tok/page/index.html" },
     magpie: {
       theme: { lang },
       ready: Promise.resolve({ lang }),
+      service,
       onTheme(fn) { onTheme = fn },
       options: {
         get() {
@@ -198,6 +201,26 @@ test("follows the host language", async () => {
   // zh-TW keeps the English text, as magpie's own pages do; only the lang tag changes
   setLang("zh-TW")
   expect(nodes.save.textContent).toBe("Save")
+})
+
+test("the record link is the service on this computer, at the port the options name", async () => {
+  const { nodes } = await boot({ current: { port: 3599 } })
+  expect(nodes.record.href).toBe(
+    "http://127.0.0.1:3599/?lang=en&back=" + encodeURIComponent("http://127.0.0.1:3425/_magpie/plugin/tok/page/index.html"),
+  )
+  expect(nodes.where.textContent).toBe("Read-only, from magpie's own record of its requests. Nothing here is sent anywhere.")
+})
+
+test("through magpie web the record goes by the address magpie proxies it on", async () => {
+  const { nodes } = await boot({ current: { port: 3599 }, service: "http://127.0.0.1:3425/_magpie/plugin/tok/_magpie/service/" })
+  expect(nodes.record.href.startsWith("http://127.0.0.1:3425/_magpie/plugin/tok/_magpie/service/?lang=en")).toBe(true)
+})
+
+test("the record link follows the language", async () => {
+  const { nodes, setLang } = await boot({ current: {}, lang: "zh-CN" })
+  expect(nodes.record.href).toContain("lang=zh")
+  setLang("en")
+  expect(nodes.record.href).toContain("lang=en")
 })
 
 test("the page stays inside magpie's sandbox rules", () => {

@@ -207,6 +207,10 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+a {
+  color: var(--accent);
+}
+
 .check {
   display: flex;
   align-items: center;

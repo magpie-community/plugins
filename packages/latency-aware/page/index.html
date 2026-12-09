@@ -12,7 +12,7 @@
       <img class="mark" src="icon.svg" alt="" width="40" height="40">
       <div class="head-copy">
         <h1>Latency-Aware Pace</h1>
-        <p class="lede">Decides which account or key a group's request goes to first. It prefers the ones that have been answering fast; among those, the one whose allowance expires soonest goes first. A provider that has been slow lately is not disabled — it is tried only after the others.</p>
+        <p class="lede">Picks which account or key a group's request goes to first. Fast ones first, and among them the allowance that expires soonest. A provider that went slow lately is not turned off — it is tried after the others.</p>
       </div>
     </header>
 
@@ -64,14 +64,22 @@
         </div>
       </div>
 
+      <div class="row" id="nowRow">
+        <div class="row-label">
+          <h2>What it decided</h2>
+          <p>Which sessions it routed, which seat each request went to, and how often a conversation changed seats.</p>
+        </div>
+        <div class="row-body">
+          <p><a id="record" href="http://127.0.0.1:3488/">Open the record</a></p>
+          <p class="note" id="where"></p>
+        </div>
+      </div>
 
       <footer class="bar">
         <p id="message" role="status" aria-live="polite">Loading…</p>
         <button id="save" type="submit" disabled>Save</button>
       </footer>
     </form>
-
-    <p class="note footnote"><a id="status" href="http://127.0.0.1:3488/">See recent orders</a><span> or read it in the log: magpie log -f | grep latency-aware</span></p>
   </main>
 
   <script src="_magpie/bridge.js"></script>

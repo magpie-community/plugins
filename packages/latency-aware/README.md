@@ -50,28 +50,44 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
 options through magpie's page bridge. The page asks two things: whether speed counts at all (a switch; off, the allowance alone decides),
 and what counts as slow (a multiple of the fastest, or an absolute number of seconds), and links to a
-read-only view of the current order served by the plugin's host part. Everything else — the sample
-memory, the starting values (`seeds`) and `debug` — is a JSON option, not something the page asks. The page reads the cutoff back as a sentence and follows the host language; the JSON
-editor in the plugin row edits the same object. The page reads the cutoff back as a
-sentence and follows the host language; the JSON editor in the plugin row edits the same object.
+read-only record of what the routing decided, served by the plugin's host part. Everything else — the
+sample memory, the starting values (`seeds`) and `debug` — is a JSON option, not something the page
+asks. The page reads the cutoff back as a sentence and follows the host language; the JSON editor in
+the plugin row edits the same object.
 
-## Seeing the order
+## Seeing what it decided
 
-The page links to a record of the last orders, served by the plugin's host part on
-`http://127.0.0.1:3488/` (`?n=20` for more, up to 50). It reads the order lines out of magpie's log,
-newest first, and says when each was taken: it is history, not a live view, so it is rendered when
-opened and refreshes nothing by itself.
+The page links to a record of what this routing did, served by the plugin's host part on
+`http://127.0.0.1:3488/` (through magpie web, at the address magpie proxies the service on). It
+answers the question the settings cannot: **which sessions this routing touched, which seat each
+request went to, and how often a conversation changed seats.**
 
-The line itself is written every `exportMs` (15 minutes) once a seat has been measured, and on every
-request with `debug`:
+It reads two of magpie's own records over HTTP — nothing is parsed out of a log, nothing is stored:
+
+- `GET /v1/magpie/trace` says which groups route with `latency-aware/pace`, and the order it weighed
+  the seats in. It holds only the last 60 requests.
+- `GET /v1/magpie/usage/requests` is the day's ledger: every request, the seat that answered it, the
+  time to the first token, and the session. It holds the whole day, so it is what counts the
+  sessions and their switches; the trace supplies the order for the requests it still has.
+
+A switch is a request answered by a different provider than the one before it in the same session.
+That is what a routing change costs a conversation: the vendor's prompt cache is read again rather
+than hit. On the group this was written for, one session of 1,300 calls switched 35 times in a day.
+
+The page says so in both languages, refreshes itself every 30 s, and is read-only. Its frame has
+`connect-src 'none'` and may read only `usage:summary`, `usage:day` and `providers:list`, none of
+which carries a routing decision — which is why the record is a page of its own, rendered by the
+plugin's host part, and the settings page links to it.
+
+The log line is still written every `exportMs` (15 minutes) once a seat has been measured, and on
+every request with `debug`, for `grep`:
 
 ```text
 latency-aware order: officeace=0.9s > trae-cn=3.2s > workbuddy=untried > loomy=21.9s*
 ```
 
 `=` separates a seat's key from how it was weighed, so an account name with a space reads back whole;
-a trailing `*` marks a seat measured slow. The page's frame has no network and no fs, so it cannot show
-this itself: it links to the local record, which is the part of the plugin that can read the log.
+a trailing `*` marks a seat measured slow.
 
 ## Options
 
@@ -168,22 +184,28 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 
 ### 面板
 
-包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要不要按速度排（关掉就只按额度），什么算慢（最快那个的几倍，或一个绝对的秒数），并链接到一个只读的「当前排序」视图（由插件的宿主部分提供）。其余 —— 记住多久、初始值（`seeds`）、日志开关（`debug`）—— 都是 JSON 选项，页面不问。界面跟随 magpie 的语言。
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要不要按速度排（关掉就只按额度），什么算慢（最快那个的几倍，或一个绝对的秒数），并链接到一个只读的「它做了什么决定」记录（由插件的宿主部分提供）。其余 —— 记住多久、初始值（`seeds`）、日志开关（`debug`）—— 都是 JSON 选项，页面不问。界面跟随 magpie 的语言。
 
-### 看排序记录
+### 看它做了什么决定
 
-页面上的链接会打开最近的排序记录：插件的宿主部分在 `http://127.0.0.1:3488/` 上渲染（`?n=20` 看更多，
-最多 50 条），从 magpie 的日志里按时间倒序读出，并标明每条是什么时候记的。它是历史记录，不是实时视图：
-打开时渲染一次，自己不会刷新。
+页面上的链接会打开这份记录：插件的宿主部分在 `http://127.0.0.1:3488/` 上渲染（走 magpie web 时是 magpie 转发这个服务的地址）。它回答设置页回答不了的问题：**这个路由碰过哪些会话、每个请求发到了哪个通道、一段会话换了多少次通道。**
 
-排序行每 `exportMs`（15 分钟）写一条，打开 `debug` 则每次请求一条：
+它从 HTTP 读 magpie 自己的两份记录，不解析日志、不落盘：
+
+- `GET /v1/magpie/trace`：哪些组在用 `latency-aware/pace` 路由，以及它给每个请求排的通道顺序。只保留最近 60 个请求。
+- `GET /v1/magpie/usage/requests`：当天的请求账本 —— 每个请求、应答它的通道、首字耗时、所属会话。账本保留一整天，所以会话数和切换次数由它来数；trace 只补上它还留着的那些请求的排序。
+
+「切换」指同一会话里，一个请求由和上一个不同的通道应答 —— 这就是一次路由变动让会话付出的代价：厂商的提示缓存要重新读，而不是命中。写这个插件时用的那个组，有一段会话一天 1300 次调用里切换了 35 次。
+
+记录页中英双语、每 30 秒自动刷新、只读。设置页的框架 `connect-src 'none'`，只能读 `usage:summary`、`usage:day`、`providers:list`，这三样都不带路由决定 —— 所以记录做成单独一页，由插件的宿主部分渲染，设置页链接过去。
+
+日志行仍然每 `exportMs`（15 分钟）写一条（测过之后），打开 `debug` 则每次请求一条，方便 `grep`：
 
 ```text
 latency-aware order: officeace=0.9s > trae-cn=3.2s > workbuddy=untried > loomy=21.9s*
 ```
 
 `=` 前面是通道的 key、后面是它被怎么算的，所以带空格的账号名也能整段读回；末尾的 `*` 表示测过偏慢。
-页面的框架既没有网络也没有文件系统，所以它链接到这个本机记录 —— 能读日志的是插件的宿主部分。
 
 ### 选项
 
