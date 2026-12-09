@@ -1887,8 +1887,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
-  // what a stream's client gets: each content delta, and when it came
-  const readStream = async (res) => {
+  // what a stream's client gets: each content delta, and when it came.
+  // gated (the fake's FAKE_TUI_STREAM_GATE): each delta also has how many
+  // pieces agy had committed when it came, and the fake is told what the
+  // client has, so agy commits its next piece only after
+  const readStream = async (res, gated = false) => {
     const reader = res.body.getReader()
     const dec = new TextDecoder()
     const deltas = []
@@ -1908,6 +1911,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
         if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
         if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
+        if (!gated || !(delta?.content || delta?.reasoning_content)) continue
+        deltas.at(-1).commits = fs.readFileSync(`${record}.commits`, "utf8").split("\n").filter(Boolean).length
+        const has = (k) => deltas.map((d) => d[k] ?? "").join("")
+        fs.writeFileSync(`${record}.seen`, JSON.stringify({ reasoning: has("reasoning"), content: has("content") }))
       }
     }
     return { deltas, events }
@@ -1916,20 +1923,19 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   test("streamed, the reply comes piece by piece as agy commits it to its store, before the transcript has it", async () => {
     set("AGY_PATH", current)
     set("FAKE_TUI_STREAM", JSON.stringify(["# Title\n\n", "Some **bold** ", "words, and", "\n\n| a | b |\n|---|---|\n| 1 | 2 |"]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     try {
       const res = await handle(home, "agy-tui://local/chat/completions", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "stream it" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       expect(deltas.every((d) => d.content)).toBe(true)
       // the model's own markdown, whole, not agy's drawing of it
       expect(deltas.map((d) => d.content).join("")).toBe("# Title\n\nSome **bold** words, and\n\n| a | b |\n|---|---|\n| 1 | 2 |")
-      // as it came: several deltas, the first well before the last
-      expect(deltas.length).toBeGreaterThanOrEqual(3)
-      expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
+      // as it came: each piece before agy committed the next
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       // what the model call took, as agy wrote it to its store: the prompt
       // its input, cache read and cache write
@@ -1943,7 +1949,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
     }
   }, 30_000)
 
@@ -1951,7 +1957,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     set("AGY_PATH", current)
     set("FAKE_TUI_THINK", JSON.stringify(["**Weighing** it. ", "Then deciding."]))
     set("FAKE_TUI_STREAM", JSON.stringify(["The ", "answer."]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     // agy flushing its telemetry on the way out
     set("FAKE_TUI_EXIT_MS", "4000")
     try {
@@ -1960,16 +1966,16 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "think first" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       const ended = Date.now()
       const thinking = deltas.filter((d) => d.reasoning)
       const content = deltas.filter((d) => d.content)
       expect(thinking.map((d) => d.reasoning).join("")).toBe("**Weighing** it. Then deciding.")
       expect(content.map((d) => d.content).join("")).toBe("The answer.")
-      // the thinking as it came, all of it before the first word
+      // the thinking as it came, each piece before agy committed the next,
+      // all of it before the first word
       expect(thinking.length).toBe(2)
-      expect(thinking.at(-1).at - thinking[0].at).toBeGreaterThanOrEqual(300)
-      expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(600)
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(deltas.indexOf(content[0])).toBe(thinking.length)
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       expect(events.at(-1)).toBe("[DONE]")
@@ -1984,7 +1990,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     } finally {
       delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
       delete process.env.FAKE_TUI_EXIT_MS
     }
   }, 30_000)
