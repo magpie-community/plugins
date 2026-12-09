@@ -388,7 +388,7 @@ test("a client whose tools run on another system is told to use that system's pa
   expect(p.text).not.toContain(start.cwd)
 })
 
-test("a client's tool is called through Vibe's question, and the turn goes on with its result", async () => {
+test.each(["same tool list", "omitted tool list"])("a client's tool is called through Vibe's question, and the turn goes on with its result (%s)", async (toolList) => {
   const tools = [{ name: "echo.tool", description: "Echo text", input_schema: { type: "object", properties: { text: { type: "string" } } } }]
   const messages = [{ role: "user", content: 'TOOL echo.tool {"text":"hi"}' }]
   const r1 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages })
@@ -401,7 +401,8 @@ test("a client's tool is called through Vibe's question, and the turn goes on wi
   expect(stubLog().some((e) => e.kind === "permission")).toBe(false) // held
 
   const id = out1.tools[0].id
-  const r2 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [
+  const continuationTools = toolList === "same tool list" ? { tools } : {}
+  const r2 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, ...continuationTools, messages: [
     ...messages,
     { role: "assistant", content: [{ type: "tool_use", id, name: "echo.tool", input: { text: "hi" } }] },
     { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "pong" }] }] },
@@ -414,6 +415,93 @@ test("a client's tool is called through Vibe's question, and the turn goes on wi
   // one turn of Vibe's over both responses
   expect(stubLog().filter((e) => e.kind === "prompt").length).toBe(1)
 })
+
+test("a tool search continuation uses the expanded MCP tool list and replays the search result once", async () => {
+  const schema = { type: "object", properties: { text: { type: "string" } } }
+  const search = { name: "tool_search", description: "Find tools", input_schema: schema }
+  const found = { name: "workspace.lookup", description: "Look up text", input_schema: schema }
+  const body = { model: "mistral-medium-3.5", stream: true, system: SYSTEM }
+  const searchInput = { text: "workspace tools" }
+  const foundInput = { text: "README" }
+  const user = { role: "user", content: `ON_REPLAY TOOL ${found.name} ${JSON.stringify(foundInput)}\nTOOL ${search.name} ${JSON.stringify(searchInput)}` }
+  const r1 = await send({ ...body, tools: [search], messages: [user] }, { headers: S1 })
+  expect(r1.status).toBe(200)
+  const out1 = streamed(events(await r1.text()))
+  expect(out1.stop).toBe("tool_use")
+  expect(out1.tools).toEqual([expect.objectContaining({ name: search.name, input: searchInput })])
+  expect(stubLog().find((e) => e.kind === "tools")?.tools).toEqual(["tool_search"])
+
+  const searchId = out1.tools[0].id
+  const searchResult = "Discovered workspace.lookup (search hit 731)"
+  const image = { type: "image", source: { type: "base64", media_type: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5S0AAAAASUVORK5CYII=" } }
+  const history = [
+    user,
+    { role: "assistant", content: [{ type: "tool_use", id: searchId, name: search.name, input: searchInput }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: searchId, content: [{ type: "text", text: searchResult }, image] }] },
+  ]
+  const tools = [search, found]
+  const r2 = await send({ ...body, tools, messages: history }, { headers: S1 })
+  expect(r2.status).toBe(200)
+  const out2 = streamed(events(await r2.text()))
+  expect(stubLog().filter((e) => e.kind === "tools").at(-1)?.tools.slice().sort()).toEqual(["tool_search", "workspace_lookup"])
+  const replay = prompts().at(-1)
+  expect(replay.text).toContain(`[tool result (${searchId}): ${searchResult}`)
+  expect(replay.text.split(searchResult)).toHaveLength(2)
+  expect(replay.images).toBe(1)
+  expect(out2.stop).toBe("tool_use")
+  expect(out2.tools).toEqual([expect.objectContaining({ name: found.name, input: foundInput })])
+
+  const foundId = out2.tools[0].id
+  expect(foundId).not.toBe(searchId)
+  const r3 = await send({ ...body, tools, messages: [
+    ...history,
+    { role: "assistant", content: [{ type: "tool_use", id: foundId, name: found.name, input: foundInput }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: foundId, content: "Found README" }] },
+  ] }, { headers: S1 })
+  expect(r3.status).toBe(200)
+  const out3 = streamed(events(await r3.text()))
+  expect(out3.stop).toBe("end_turn")
+  expect(out3.text).toBe("RESULT: Found README")
+  // The old call was left behind. Only the newly discovered tool ran over MCP.
+  const ran = stubLog().filter((e) => e.kind === "tool-result")
+  expect(ran.map((e) => e.tool)).toEqual(["workspace_lookup"])
+}, STARTS_MS)
+
+test("a tool search continuation with a changed system clears the old waiting turn", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home-tool-search"), maxProcs: 1 })
+  try {
+    const schema = { type: "object", properties: { text: { type: "string" } } }
+    const search = { name: "tool_search", description: "Find tools", input_schema: schema }
+    const found = { name: "workspace.lookup", description: "Look up text", input_schema: schema }
+    const user = { role: "user", content: 'ON_REPLAY TOOL workspace.lookup {"text":"README"}\nTOOL tool_search {"text":"workspace tools"}' }
+    const options = { apiKey: "k" }
+    const body = { model: "mistral-medium-3.5", stream: true, system: "SYS-A", tools: [search], messages: [user] }
+    const first = await bridge.handle(body, options)
+    expect(first.status).toBe(200)
+    const searchCall = streamed(events(await first.text())).tools[0]
+    expect(searchCall.name).toBe(search.name)
+    const oldTurn = bridge.byToolUse.get(searchCall.id).turn
+    expect(oldTurn.waiting).toBe(true)
+
+    const next = await bridge.handle({ ...body, system: "SYS-B", tools: [search, found], messages: [
+      user,
+      { role: "assistant", content: [{ type: "tool_use", id: searchCall.id, name: searchCall.name, input: searchCall.input }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: searchCall.id, content: "Discovered workspace.lookup" }] },
+    ] }, options)
+    expect(next.status).toBe(200)
+    const out = streamed(events(await next.text()))
+    expect(oldTurn.waiting).toBe(false)
+    expect(bridge.byToolUse.has(searchCall.id)).toBe(false)
+    expect(oldTurn.conv.turn).toBeNull()
+    expect(oldTurn.conv.proc).toBeNull()
+    expect(out.stop).toBe("tool_use")
+    expect(out.tools).toEqual([expect.objectContaining({ name: found.name, input: { text: "README" } })])
+    expect(prompts().at(-1).text).toContain("SYS-B")
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
 
 // what a streamed response reported: its message_delta's usage
 const usageIn = (evs) => evs.find((e) => e.type === "message_delta").usage
