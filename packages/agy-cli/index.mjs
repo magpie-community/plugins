@@ -8,7 +8,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, INELIGIBLE_READ, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
 import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
@@ -12707,6 +12707,22 @@ function withPlan(result) {
   return plan && result && !result.plan ? { ...result, plan } : result
 }
 
+// servedIneligible words a usage read's eligibility refusal again for an
+// account agy acp named a tier for (its chats are served): magpie reads
+// its quota only through agy's usage command, never agy acp or agy's TUI
+// (plugins#1824), so the card stays empty while that command refuses it,
+// and the reading says so rather than that the account isn't served
+// (kkunkunya, plugins#2258: a g1-ultra-lite-tier account whose chats work)
+export function servedIneligible(plan) {
+  return `agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it${plan ? ` (${plan})` : ""}. ` +
+    "magpie reads the quota only through agy's usage command and doesn't start agy's TUI for it (plugins#1824), so the card stays empty while that command refuses; /usage in agy's own TUI shows it. Chats don't go through that command."
+}
+
+function withServedNote(result) {
+  if (typeof result?.error !== "string" || !result.error.startsWith(INELIGIBLE_READ) || !ms().acpTier) return result
+  return { ...result, error: servedIneligible(tierPlan(ms().acpTier, ms().acpTierName)) + result.error.slice(INELIGIBLE_READ.length) }
+}
+
 // The accounts of agy's own told agy holds another (by email, lower case):
 // a read once agy holds them again says the sign-in works.
 const toldNotHeld = new Set()
@@ -12755,7 +12771,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = withPlan(await read({ printOnly, asked, renew, usageCmdOnly }))
+    const result = withServedNote(withPlan(await read({ printOnly, asked, renew, usageCmdOnly })))
     if (email && !result.error && !result.notRead && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }

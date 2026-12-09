@@ -436,7 +436,10 @@ A usage call with `printOnly` (what magpie sends for the one reading it makes
 when you ask for it) runs `agy usage` on agy 1.5.22+ (`agy -p /usage` before)
 and nothing else: the refusal
 stands, and neither agy acp nor agy's terminal UI is started for it
-(plugins#1824). The `auth` hook declares `usageCmdOnly: true` (magpie
+(plugins#1824). For an account agy acp has named a tier for (its chats are
+served), the refusal says so: the quota is read only through agy's usage
+command, and agy's own /usage in its terminal UI shows it (0.1.241,
+plugins#2258). The `auth` hook declares `usageCmdOnly: true` (magpie
 v0.1.6021 and later send the option only to a plugin that declares it,
 yetone/magpie#9577): a call with `usageCmdOnly` (what magpie sends for its own
 10-minute auto-read of the account agy is on) runs `agy usage` alone on the

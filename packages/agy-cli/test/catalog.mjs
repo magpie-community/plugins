@@ -1010,6 +1010,71 @@ test("the usage reading names the plan of the tier agy acp named for the account
   }
 })
 
+// kkunkunya, plugins#2258: agy's usage command refuses a g1-ultra-lite-tier
+// account as ineligible while its chats work. magpie's reads stay on that
+// command alone (plugins#1824: no agy acp or TUI for the quota), so the
+// refusal stands, but once agy acp has named a tier for the account the
+// reading says that agy serves it and where its quota shows, after a
+// restart too (the saved catalog), rather than only that it isn't eligible.
+test("an eligibility refusal for an account agy acp named a tier for says the quota is read through agy's usage command alone", { timeout: 60_000 }, async () => {
+  const keyring = "go-keyring-base64:" + Buffer.from(JSON.stringify({
+    token: { access_token: "ya29.a", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
+    auth_method: "consumer", id_token_email: "a@example.com",
+  })).toString("base64") + "\n"
+  const refusal = JSON.stringify({ status: "ERROR", response: "", error: "Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location." })
+  const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
+  const refusing = (runs) => (_file, args) => {
+    runs.push(args[0])
+    if (args[0] === "--version") return { code: 0, stdout: "1.5.27\n" }
+    // agy usage on an agy that has it, agy -p /usage before
+    if (args[0] === "-p" || args[0] === "usage") return { code: 1, stdout: refusal + "\n" }
+    return 1
+  }
+  const net = noFetch()
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-served-"))
+  try {
+    const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
+    fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
+    const env = { XDG_STATE_HOME: path.join(shared, "state") }
+    const runs = []
+    const options = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring, sessionTier: { name: "Google AI Ultra", id: "g1-ultra-lite-tier" } }
+    options.onSpawn = refusing(runs)
+    await withKit(options, async (kit) => {
+      const before = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.match(before.error, /^agy reports that this account is not eligible for Antigravity\./, JSON.stringify(before))
+      assertFallbackPresent(await kit.models())
+      await warmed(kit)
+      kit.clock.advance(60_000)
+      await kit.refresh()
+      await warmed(kit)
+      assert.ok(kit.acpSpawns.length >= 1, "agy acp never opened a session")
+      const acpBefore = kit.acpSpawns.length
+      kit.clock.advance(60 * 60_000)
+      const after = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.match(after.error, /^agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it \(Google AI Ultra\)\./, JSON.stringify(after))
+      assert.match(after.error, /plugins#1824/)
+      assert.match(after.error, /\/usage in agy's own TUI/)
+      assert.equal(after.plan, "Google AI Ultra")
+      assert.deepEqual(after.windows, [])
+      assert.equal(kit.acpSpawns.length, acpBefore, "a printOnly read started agy acp")
+      await warmed(kit)
+    })
+    const restarted = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring }
+    const again = []
+    restarted.onSpawn = refusing(again)
+    await withKit(restarted, async (kit) => {
+      const u = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.match(u.error, /^agy's usage command reports .* \(Google AI Ultra\)\./, JSON.stringify(u))
+      assert.equal(kit.acpSpawns.length, 0, "agy acp started for the quota")
+      assert.ok(!again.some(r => !["--version", "-p", "usage", "--help"].includes(r)), JSON.stringify(again))
+      await warmed(kit)
+    })
+  } finally {
+    fs.rmSync(shared, { recursive: true, force: true })
+    net.restore()
+  }
+})
+
 // #1086（yinbing-666）：重启后就列出上次的完整目录，而不是只有 Gemini；
 // 12-03 起重启也不再问 agy：保存的列表、开放型号和档位照旧用。慢会话 1.5s，给 15s。
 test("#1086 重启后第一次 models() 就给上次 agy 列出并开放的目录，一个子进程都不起；坏文件和别的 agy 仍给静态目录", { timeout: 15_000 }, async () => {

@@ -186,6 +186,11 @@ export function agyRefusal(output) {
     "Antigravity isn't offered in every region, and Google goes by where the request reaches it from: send agy through a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't, or use an account Google serves there."
 }
 
+// INELIGIBLE_READ is what a usage read says when agy's usage command
+// stops at Google's eligibility check (index.mjs words it again for an
+// account agy acp named a tier for, plugins#2258)
+export const INELIGIBLE_READ = "agy reports that this account is not eligible for Antigravity."
+
 function commandFailure(output) {
   if (/not (?:logged|signed) in(?:to)?\b|unauthenticated|authentication required|login required|please (?:log|sign) in|sign in again|\binvalid_grant\b/i.test(withoutDiagnostics(output))) {
     return new UsageError("agy usage needs authentication. Run `agy` in a terminal to sign in again.", { kind: "auth" })
@@ -194,7 +199,7 @@ function commandFailure(output) {
   const eligibility = ELIGIBILITY.test(output)
   const network = NETWORK.test(output)
   if (network) return new UsageError(`agy usage ${eligibility ? "eligibility check " : ""}failed on a network request. Check network or proxy settings.`)
-  if (eligibility) return Object.assign(new UsageError("agy reports that this account is not eligible for Antigravity."), { ineligible: true })
+  if (eligibility) return Object.assign(new UsageError(INELIGIBLE_READ), { ineligible: true })
   return new UsageError("agy could not read usage. Run `agy` in a terminal to check its status.")
 }
 
