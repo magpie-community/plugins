@@ -486,8 +486,8 @@
       "community": true,
       "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/page-fleet/page/icon.svg",
       "summary": {
-        "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie, with the magpie-fleet CLI bundled in the same package for atomic nine-client sync and rollback. Runs a zero-dependency Bun + SQLite local service on 127.0.0.1 (port 3431 by default); LAN mode requires TLS and explicit non-loopback Fleet/Magpie URLs. UI routes use a per-start page token and Host checks, device admin is served only over an owner-only 0600 Unix socket, and provisioned gateway keys are restricted to the magpie MCP server.",
-        "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关），同一包内内置 magpie-fleet CLI，支持 9 种 AI 客户端原子同步与回滚。零依赖 Bun + SQLite 服务默认仅监听 127.0.0.1（默认端口 3431；局域网模式强制 TLS 并要求显式配置可访问的 Fleet 与 Magpie 地址）。页面路由由每次启动随机生成的页面口令与 Host 校验保护，设备管理仅经 0600 Unix Socket 执行，下发的网关 Key 仅可访问 magpie MCP 服务。"
+        "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie, with the magpie-fleet CLI bundled in the same package for atomic nine-client sync and rollback. Runs a zero-dependency Bun + SQLite local service on 127.0.0.1 (port 3431 by default); LAN mode requires TLS and explicit non-loopback Fleet/Magpie URLs. UI routes use a per-start page token and Host checks, device admin is served only over an owner-only 0600 Unix socket, and provisioned gateway keys block all models (models: [\"-\"]) while reaching every Library MCP server by default (or only the Library servers/tools listed in mcpServers).",
+        "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关），同一包内内置 magpie-fleet CLI，支持 9 种 AI 客户端原子同步与回滚。零依赖 Bun + SQLite 服务默认仅监听 127.0.0.1（默认端口 3431；局域网模式强制 TLS 并要求显式配置可访问的 Fleet 与 Magpie 地址）。页面路由由每次启动随机生成的页面口令与 Host 校验保护，设备管理仅经 0600 Unix Socket 执行；下发的设备网关 Key 禁用全部模型（models: [\"-\"]），默认可访问所有库 MCP 服务，亦可通过 mcpServers 限定特定库服务或工具。"
       }
     }
   ]

@@ -14,6 +14,9 @@ const plugin = {
     const listenLan = Boolean(options?.listenLan);
     const stringOption = (name) =>
       typeof options?.[name] === "string" && options[name].trim() ? options[name].trim() : undefined;
+    const mcpServersOption = Array.isArray(options?.mcpServers)
+      ? options.mcpServers
+      : stringOption("mcpServers");
     const configDir =
       typeof input?.directory === "string" && input.directory.trim()
         ? input.directory.trim()
@@ -32,6 +35,7 @@ const plugin = {
             magpieLocalUrl: stringOption("magpieLocalUrl"),
             magpiePublicUrl: stringOption("magpiePublicUrl"),
             fleetPublicUrl: stringOption("fleetPublicUrl"),
+            mcpServers: mcpServersOption,
             tlsCertFile: stringOption("tlsCertFile"),
             tlsKeyFile: stringOption("tlsKeyFile"),
           }),

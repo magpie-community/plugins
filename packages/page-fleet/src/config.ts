@@ -18,6 +18,27 @@ export const DEFAULT_AGENTS = [
 
 export const DEVICE_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 export const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+// Library server name ("github") or server/tool pair ("github/create_issue").
+export const MCP_SERVER_ENTRY_RE = /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)?$/;
+
+export function parseMcpServers(input: string | string[] | undefined): string[] {
+  const rawList = Array.isArray(input)
+    ? input
+    : typeof input === "string"
+      ? input.split(",")
+      : [];
+  const out: string[] = [];
+  for (const item of rawList) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim();
+    if (!clean) continue;
+    if (!MCP_SERVER_ENTRY_RE.test(clean)) {
+      throw new Error(`Invalid MCP allow-list entry: ${clean}`);
+    }
+    if (!out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
 
 export interface FleetConfig {
   port: number;
@@ -28,6 +49,7 @@ export interface FleetConfig {
   fleetPublicUrl: string;
   magpieLocalUrl: string;
   magpiePublicUrl: string;
+  mcpServers: string[];
   tlsCertFile?: string;
   tlsKeyFile?: string;
   adminKeyFile: string;
@@ -56,6 +78,7 @@ export function loadConfig(overrides?: {
   magpieLocalUrl?: string;
   magpiePublicUrl?: string;
   fleetPublicUrl?: string;
+  mcpServers?: string | string[];
   tlsCertFile?: string;
   tlsKeyFile?: string;
 }): FleetConfig {
@@ -67,6 +90,9 @@ export function loadConfig(overrides?: {
     const cleaned = (value || "").trim().replace(/\/+$/, "");
     return cleaned || fallback;
   };
+  const mcpServers = parseMcpServers(
+    overrides?.mcpServers !== undefined ? overrides.mcpServers : process.env.FLEET_MCP_SERVERS,
+  );
   const tlsCertFile = overrides?.tlsCertFile || process.env.FLEET_TLS_CERT_FILE || undefined;
   const tlsKeyFile = overrides?.tlsKeyFile || process.env.FLEET_TLS_KEY_FILE || undefined;
   return {
@@ -78,6 +104,7 @@ export function loadConfig(overrides?: {
     fleetPublicUrl: cleanUrl(overrides?.fleetPublicUrl || process.env.FLEET_PUBLIC_URL, `http://127.0.0.1:${port}`),
     magpieLocalUrl: cleanUrl(overrides?.magpieLocalUrl || process.env.MAGPIE_LOCAL_URL, "http://127.0.0.1:3425"),
     magpiePublicUrl: cleanUrl(overrides?.magpiePublicUrl || process.env.MAGPIE_PUBLIC_URL, "http://127.0.0.1:3425"),
+    mcpServers,
     tlsCertFile,
     tlsKeyFile,
     adminKeyFile: process.env.MAGPIE_ADMIN_KEY_FILE || path.join(dataDir, "magpie-admin-key"),

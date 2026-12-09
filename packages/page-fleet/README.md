@@ -12,7 +12,7 @@ The package includes both halves of the feature:
 - **Devices × Agents board**: sync status (`In sync`, `Pending`, `Dry-run`, `Error`), applied vs desired config version, and 24h / 7d MCP and model call metrics per device and agent.
 - **Sync History & Requests**: filterable CLI sync reports and merged MCP + model request logs.
 - **Bundled CLI**: atomically syncs `claude`, `claude-desktop`, `cursor`, `zed`, `codex`, `pi`, `dsh` (CLI target `harness`), `antigravity`, and `devin`, with backups and rollback.
-- **Least-privilege gateway keys**: each device/agent key is restricted to no models and only the `magpie` MCP server.
+- **MCP-only gateway keys**: each device/agent key sets `models: ["-"]` (no model access). By default its MCP allow-list is left empty so it reaches every Library MCP server through the hub; set `options.mcpServers` (or `FLEET_MCP_SERVERS` / per-device `mcpServers`) to restrict provisioned keys to specific Library servers or `<server>/<tool>` entries.
 
 ## Installation
 
@@ -44,7 +44,7 @@ This prevents device tokens, per-agent MCP keys, and model gateway keys from bei
 }
 ```
 
-Environment equivalents: `FLEET_PORT`, `FLEET_LISTEN_LAN=1`, `FLEET_PUBLIC_URL`, `MAGPIE_LOCAL_URL`, `MAGPIE_PUBLIC_URL`, `FLEET_TLS_CERT_FILE`, and `FLEET_TLS_KEY_FILE`.
+Environment equivalents: `FLEET_PORT`, `FLEET_LISTEN_LAN=1`, `FLEET_PUBLIC_URL`, `MAGPIE_LOCAL_URL`, `MAGPIE_PUBLIC_URL`, `FLEET_MCP_SERVERS`, `FLEET_TLS_CERT_FILE`, and `FLEET_TLS_KEY_FILE`.
 
 ## Security & Data Disclosure
 
@@ -52,7 +52,7 @@ Environment equivalents: `FLEET_PORT`, `FLEET_LISTEN_LAN=1`, `FLEET_PUBLIC_URL`,
 - **Per-start page token**: `index.html` embeds an in-memory 32-byte random token (`Cache-Control: no-store`, no `Access-Control-Allow-Origin`). Every `/api/ui/*` request requires `X-Page-Token`; CORS headers are emitted only after the token is verified.
 - **Admin Unix socket only**: device provisioning, bundle rotation, and revocation are served **only** at the owner-only `0600` Unix socket `<magpie-config-dir>/plugin-data/page-fleet/admin.sock`. The TCP listener returns `404` for `/api/admin/*`. Admin mutations also reject browser `Origin` / `Sec-Fetch-*` headers, and device creation requires `Content-Type: application/json`.
 - **Private storage**: the data directory is `0700`; `fleet.db`, WAL/SHM files, and the admin socket are `0600`. Device bearer tokens are stored only as SHA-256 hashes. Provisioned Magpie key secrets are stored in SQLite to serve desired state, so the database must remain private.
-- **Scoped keys**: provisioned gateway keys use Magpie's `NoModels` sentinel and an MCP allow-list containing only `magpie`. Revocation deletes only key IDs recorded in `agent_keys`; it never sweeps user-created keys by name.
+- **Scoped keys**: provisioned gateway keys always set Magpie's `models: ["-"]` (`NoModels`) sentinel so they cannot call LLM models. By default the key's MCP allow-list is left empty, meaning it reaches every MCP server in your Magpie Library through `/mcp/magpie/hub`; set `options.mcpServers` (comma-separated Library server names or `<server>/<tool>` entries), `FLEET_MCP_SERVERS`, or `mcpServers` on `POST /api/admin/devices` to restrict keys to specific Library servers/tools. Revocation deletes only key IDs recorded in `agent_keys`; it never sweeps user-created keys by name.
 - **No secret config writes**: the service writes nothing directly to Magpie's own config files.
 
 ### Which credentials go where
@@ -62,7 +62,7 @@ Environment equivalents: `FLEET_PORT`, `FLEET_LISTEN_LAN=1`, `FLEET_PUBLIC_URL`,
 | Magpie admin key (`magpie-admin-key`, `0600`) | Fleet service only | local `MAGPIE_LOCAL_URL` `/v1/magpie/admin/*` and `/v1/magpie/usage/requests?purpose=kind:mcp` |
 | Remote `reader` token (`model-keys.json`, `0600`) | Fleet service only | `${base}/v1/magpie/usage/requests` on the configured poll interval (default 60s); never sent to devices |
 | Per-device model key (`model-keys.json.devices.<device>`) | Remote device | `${base}/v1/models` for catalog reads, then `${base}/agent/{agent}/v1` for model calls |
-| Per-device/agent MCP key (`agent_keys.secret`) | Remote device | `${magpiePublicUrl}/mcp/magpie/hub`, restricted to the `magpie` MCP server |
+| Per-device/agent MCP key (`agent_keys.secret`) | Remote device | `${magpiePublicUrl}/mcp/magpie/hub` (no model access via `models: ["-"]`; reaches every Library MCP server by default, or only the Library servers/tools listed in `mcpServers`) |
 | Device bearer token | Remote CLI | Fleet `/api/v1/desired` and `/api/v1/reports` over loopback or TLS |
 
 `model-keys.json` is optional. Without it, the model section is reported as unavailable and no model key is sent to devices.
@@ -104,7 +104,7 @@ curl --unix-socket "$SOCK" -X POST \
 
 ```sh
 # Page/service tests (also run by the repository root suite)
-HOME=$(mktemp -d) bun test packages/page-fleet/test/
+HOME=$(mktemp -d) bun test packages/page-fleet/test/fleet.test.ts
 
 # Bundled CLI tests
 cd packages/page-fleet/cli && npm ci && npm run check && npm test

@@ -15,7 +15,7 @@
   ],
   "scripts": {
     "start": "bun run index.mjs",
-    "test": "bun test test/"
+    "test": "bun test ./test/fleet.test.ts"
   },
   "engines": {
     "magpie": ">=0.1.1340"
@@ -43,8 +43,8 @@
   "magpie": {
     "name": "Fleet",
     "summary": {
-      "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie. Runs a zero-dependency Bun + SQLite service on 127.0.0.1 (port 3431 by default); LAN listening is opt-in and requires TLS plus explicit reachable Fleet and Magpie URLs. UI routes use a per-start page token and Host checks; device management is available only over an owner-only 0600 Unix socket. Includes the magpie-fleet CLI for atomic multi-client sync and rollback.",
-      "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关）：零依赖 Bun + SQLite 本地服务默认仅监听 127.0.0.1（默认端口 3431；局域网模式需显式开启 TLS 并配置可访问的 Fleet 与 Magpie 地址）。页面路由由每次启动随机生成的页面口令与 Host 校验保护，设备管理仅经 0600 Unix Socket 执行；内置 magpie-fleet CLI，支持多客户端原子同步与回滚。"
+      "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie. Runs a zero-dependency Bun + SQLite service on 127.0.0.1 (port 3431 by default); LAN listening is opt-in and requires TLS plus explicit reachable Fleet and Magpie URLs. UI routes use a per-start page token and Host checks; device management is available only over an owner-only 0600 Unix socket. Provisioned keys block all models (models: [\"-\"]) and reach every Library MCP server by default (or only the Library servers/tools listed in mcpServers). Includes the magpie-fleet CLI for atomic multi-client sync and rollback.",
+      "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关）：零依赖 Bun + SQLite 本地服务默认仅监听 127.0.0.1（默认端口 3431；局域网模式需显式开启 TLS 并配置可访问的 Fleet 与 Magpie 地址）。页面路由由每次启动随机生成的页面口令与 Host 校验保护，设备管理仅经 0600 Unix Socket 执行；下发的设备密钥默认禁用模型（models: [\"-\"]）并可访问所有库 MCP 服务（亦可通过 mcpServers 限定特定库服务/工具）。内置 magpie-fleet CLI，支持多客户端原子同步与回滚。"
     },
     "page": {
       "title": "Fleet",
@@ -66,6 +66,7 @@
       "magpieLocalUrl": "http://127.0.0.1:3425",
       "magpiePublicUrl": "http://127.0.0.1:3425",
       "fleetPublicUrl": "",
+      "mcpServers": "",
       "tlsCertFile": "",
       "tlsKeyFile": ""
     }

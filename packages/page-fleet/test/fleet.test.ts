@@ -84,8 +84,19 @@ function unixRequest(
 }
 
 async function startFakeMagpie() {
+  const libraryTools = [
+    { server: "github", tool: "create_issue", hubName: "github__create_issue" },
+    { server: "fs", tool: "read", hubName: "fs__read" },
+  ];
+  const allowedByKey = (key: { mcp: string[] }, entry: { server: string; tool: string }) => {
+    // Mirrors magpie's internal/access/mcp.go + internal/gateway/hub_mcp.go:
+    // an empty mcp list allows all Library servers; a non-empty list matches
+    // exact Library server names ("github") or "<server>/<tool>" entries.
+    if (!key.mcp || key.mcp.length === 0) return true;
+    return key.mcp.includes(entry.server) || key.mcp.includes(`${entry.server}/${entry.tool}`);
+  };
   const keys: Array<{ id: string; name: string; models: string[]; mcp: string[] }> = [
-    { id: "user-personal", name: "laptop/personal", models: ["*"], mcp: ["*"] },
+    { id: "user-personal", name: "laptop/personal", models: ["*"], mcp: [] },
   ];
   const calls: Array<{ action: string; body: any }> = [];
   let nextKey = 1;
@@ -94,6 +105,31 @@ async function startFakeMagpie() {
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/mcp/magpie/hub" && req.method === "POST") {
+        const auth = req.headers.get("authorization") || "";
+        const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+        const key = keys.find((k) => `secret-${k.id}` === token);
+        if (!key) return Response.json({ error: "Unauthorized" }, { status: 401 });
+        const rpc = await req.json() as { id?: unknown; method?: string; params?: any };
+        if (rpc.method === "initialize") {
+          return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-06-18" } });
+        }
+        if (rpc.method === "tools/list") {
+          const tools = libraryTools
+            .filter((t) => allowedByKey(key, t))
+            .map((t) => ({ name: t.hubName, description: `${t.server}/${t.tool}` }));
+          return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tools } });
+        }
+        if (rpc.method === "tools/call") {
+          const name = String(rpc.params?.name || "");
+          const entry = libraryTools.find((t) => t.hubName === name);
+          if (!entry || !allowedByKey(key, entry)) {
+            return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "tool not allowed" } });
+          }
+          return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: `ok:${name}` }] } });
+        }
+        return Response.json({ jsonrpc: "2.0", id: rpc.id, result: {} });
+      }
       if (url.pathname === "/v1/models" && req.method === "GET") {
         return Response.json({
           data: [
@@ -370,10 +406,24 @@ describe("admin lifecycle and desired payload", () => {
 
       const provisioned = fake.keys.find((k) => k.name === "laptop/claude");
       expect(provisioned).toBeTruthy();
+
+      // Verify provisioned key sees Library tools through /mcp/magpie/hub
+      const hubList = await fetch(`${fake.url}/mcp/magpie/hub`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer secret-${provisioned!.id}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(hubList.status).toBe(200);
+      const hubTools = ((await hubList.json()) as any).result.tools.map((t: any) => t.name);
+      expect(hubTools).toEqual(["github__create_issue", "fs__read"]);
+
       expect(provisioned!.models).toEqual(["-"]);
-      expect(provisioned!.mcp).toEqual(["magpie"]);
+      expect(provisioned!.mcp).toEqual([]);
       expect(fake.calls.some((c) => c.action === "models-key" && c.body.models?.[0] === "-")).toBe(true);
-      expect(fake.calls.some((c) => c.action === "mcp-key" && c.body.mcp?.[0] === "magpie")).toBe(true);
+      expect(fake.calls.some((c) => c.action === "mcp-key")).toBe(false);
 
       const bundled = await app.handleRequest(
         adminRequest("/api/admin/devices/laptop/bundle", { method: "POST" }),
@@ -408,6 +458,86 @@ describe("admin lifecycle and desired payload", () => {
       expect(revokeBody.keysRemoved).toBe(1);
       expect(fake.keys.some((k) => k.id === provisioned!.id)).toBe(false);
       expect(fake.keys.some((k) => k.id === "user-personal" && k.name === "laptop/personal")).toBe(true);
+    } finally {
+      app.close();
+    }
+  });
+
+  test("optional mcpServers allow-list scopes hub tools to named Library servers and tools", async () => {
+    const fake = await startFakeMagpie();
+    configureFakeMagpie(fake);
+    const app = createFleetApp({
+      configDir: tmpDir,
+      port: 3431,
+      boundPort: 3431,
+      magpieLocalUrl: fake.url,
+      mcpServers: "github",
+    });
+    try {
+      const addDefault = await app.handleRequest(
+        adminRequest("/api/admin/devices", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "dev-a", agents: ["claude"] }),
+        }),
+        true,
+        true,
+      );
+      expect(addDefault.status).toBe(201);
+      const keyA = fake.keys.find((k) => k.name === "dev-a/claude")!;
+      expect(keyA.models).toEqual(["-"]);
+      expect(keyA.mcp).toEqual(["github"]);
+
+      const listA = await (
+        await fetch(`${fake.url}/mcp/magpie/hub`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer secret-${keyA.id}` },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        })
+      ).json() as any;
+      expect(listA.result.tools.map((t: any) => t.name)).toEqual(["github__create_issue"]);
+
+      const deniedCall = await (
+        await fetch(`${fake.url}/mcp/magpie/hub`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer secret-${keyA.id}` },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "fs__read" } }),
+        })
+      ).json() as any;
+      expect(deniedCall.error).toBeTruthy();
+
+      // Per-device override can narrow to a single server/tool entry
+      const addOverride = await app.handleRequest(
+        adminRequest("/api/admin/devices", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "dev-b", agents: ["claude"], mcpServers: ["fs/read"] }),
+        }),
+        true,
+        true,
+      );
+      expect(addOverride.status).toBe(201);
+      const keyB = fake.keys.find((k) => k.name === "dev-b/claude")!;
+      const listB = await (
+        await fetch(`${fake.url}/mcp/magpie/hub`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer secret-${keyB.id}` },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        })
+      ).json() as any;
+      expect(listB.result.tools.map((t: any) => t.name)).toEqual(["fs__read"]);
+
+      // Invalid allow-list entry is rejected
+      const bad = await app.handleRequest(
+        adminRequest("/api/admin/devices", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "dev-c", agents: ["claude"], mcpServers: ["bad server name"] }),
+        }),
+        true,
+        true,
+      );
+      expect(bad.status).toBe(400);
     } finally {
       app.close();
     }

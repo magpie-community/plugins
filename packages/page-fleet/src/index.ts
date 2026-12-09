@@ -8,6 +8,7 @@ import {
   DEFAULT_PORT,
   DEVICE_NAME_RE,
   loadConfig,
+  parseMcpServers,
   type FleetConfig,
 } from "./config.ts";
 import {
@@ -184,6 +185,7 @@ export function createFleetApp(opts?: {
   magpieLocalUrl?: string;
   magpiePublicUrl?: string;
   fleetPublicUrl?: string;
+  mcpServers?: string | string[];
   tlsCertFile?: string;
   tlsKeyFile?: string;
 }): FleetApp {
@@ -194,6 +196,7 @@ export function createFleetApp(opts?: {
     magpieLocalUrl: opts?.magpieLocalUrl,
     magpiePublicUrl: opts?.magpiePublicUrl,
     fleetPublicUrl: opts?.fleetPublicUrl,
+    mcpServers: opts?.mcpServers,
     tlsCertFile: opts?.tlsCertFile,
     tlsKeyFile: opts?.tlsKeyFile,
   });
@@ -299,11 +302,25 @@ export function createFleetApp(opts?: {
       if (!agents.includes(clean)) agents.push(clean);
     }
 
+    let deviceMcpServers: string[];
+    try {
+      if (body?.mcpServers !== undefined) {
+        if (!Array.isArray(body.mcpServers) && typeof body.mcpServers !== "string") {
+          return jsonResponse({ error: "mcpServers must be an array of Library server names or a comma-separated string" }, 400);
+        }
+        deviceMcpServers = parseMcpServers(body.mcpServers);
+      } else {
+        deviceMcpServers = cfg.mcpServers;
+      }
+    } catch (err) {
+      return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+
     const createdMagpieKeys: Array<{ agent: string; id: string; keyName: string; secret: string }> = [];
     try {
       for (const agent of agents) {
         const keyName = `${name}/${agent}`;
-        const { id, secret } = await magpieAdmin.createMcpOnlyKey(keyName);
+        const { id, secret } = await magpieAdmin.createMcpOnlyKey(keyName, deviceMcpServers);
         createdMagpieKeys.push({ agent, id, keyName, secret });
       }
     } catch (err) {
@@ -535,6 +552,7 @@ export async function startFleetServer(opts?: {
   magpieLocalUrl?: string;
   magpiePublicUrl?: string;
   fleetPublicUrl?: string;
+  mcpServers?: string | string[];
   tlsCertFile?: string;
   tlsKeyFile?: string;
 }): Promise<{ port: number; pageToken: string; close: () => Promise<void> }> {
@@ -546,6 +564,7 @@ export async function startFleetServer(opts?: {
     magpieLocalUrl: opts?.magpieLocalUrl,
     magpiePublicUrl: opts?.magpiePublicUrl,
     fleetPublicUrl: opts?.fleetPublicUrl,
+    mcpServers: opts?.mcpServers,
     tlsCertFile: opts?.tlsCertFile,
     tlsKeyFile: opts?.tlsKeyFile,
   });
