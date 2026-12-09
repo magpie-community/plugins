@@ -88,23 +88,57 @@ describe("promptOf", () => {
     const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/only; the message has audio \(wav\)$/)
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(TAKES)
-    expect(one({ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } })).toThrow(/the message has a PDF$/)
     expect(one({ type: "file", file: { file_data: "data:audio/mpeg;base64,AAAA" } })).toThrow(/the message has audio \(audio\/mpeg\)$/)
-    expect(one({ type: "file", file: { file_data: "data:text/plain;base64,aGk=" } })).toThrow(/a file of type text\/plain$/)
-    expect(one({ type: "file", file: { file_id: "file-123" } })).toThrow(/a file by its id$/)
-    expect(one({ type: "input_file", file_data: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf" })).toThrow(/a PDF$/)
-    expect(one({ type: "file", data: "JVBERi0=", mediaType: "application/pdf" })).toThrow(/a PDF$/)
+    expect(one({ type: "file", file: { file_id: "img-1", mime_type: "image/png" } })).toThrow(/a file by its id$/)
+    expect(one({ type: "file", file: { file_data: "data:image/heic;base64,AAAA" } })).toThrow(/an image of type image\/heic$/)
     expect(one({ type: "document" })).toThrow(/a document part$/)
   })
-  test("a file magpie could only name in words, in the last message, is refused; in an earlier one it stays", () => {
+  // the turn goes on with what the model can do about a file it isn't
+  // shown, where a 400 ended it before 0.1.46 (plugins#2177)
+  test("a file that isn't an image, a video or a sound is typed in when it is text, and told of when it isn't", () => {
+    const one = (part) => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
+    const told = (what) => `[${what} was attached here, but this session reads only images, videos and text, so its content isn't shown here. If it is in the workspace, read it with your tools; otherwise ask the user to paste it or give its path.]`
+    const missing = (what) => `[${what} was attached here, but its content did not reach this session. If it is in the workspace, read it with your tools; otherwise ask the user to paste it or give its path.]`
+    expect(one({ type: "file", file: { file_data: "data:text/plain;base64,aGk=", filename: "a.txt" } })).toBe("read it\n[file a.txt]\nhi\n[end of file]")
+    expect(one({ type: "input_file", file_data: "data:application/json,%7B%22a%22%3A1%7D" })).toBe('read it\n[file of type application/json]\n{"a":1}\n[end of file]')
+    expect(one({ type: "file", data: Buffer.from("def f():\n\treturn 1\n").toString("base64"), mediaType: "text/x-python", filename: "f.py" })).toBe("read it\n[file f.py]\ndef f():\n\treturn 1\n\n[end of file]")
+    // UTF-16 with its mark, and a file of no type that reads as text
+    expect(one({ type: "file", file: { file_data: "data:text/csv;base64," + Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("a,b", "utf16le")]).toString("base64"), filename: "t.csv" } })).toBe("read it\n[file t.csv]\na,b\n[end of file]")
+    expect(one({ type: "file", file: { file_data: Buffer.from("notes").toString("base64"), filename: "README" } })).toBe("read it\n[file README]\nnotes\n[end of file]")
+    expect(one({ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } })).toBe(`read it\n${told("A PDF")}`)
+    expect(one({ type: "input_file", file_data: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf" })).toBe(`read it\n${told('A PDF "a.pdf"')}`)
+    expect(one({ type: "file", data: "UEsDBA==", mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", filename: "r.docx" })).toBe(`read it\n${told('A file of type application/vnd.openxmlformats-officedocument.wordprocessingml.document "r.docx"')}`)
+    // a text file that isn't UTF-8, or has controls in it, isn't typed in
+    expect(one({ type: "file", file: { file_data: "data:text/plain;base64," + Buffer.from([0xc3, 0x28]).toString("base64"), filename: "bad.txt" } })).toBe(`read it\n${told('A file of type text/plain "bad.txt"')}`)
+    expect(one({ type: "file", file: { file_data: Buffer.from([0x00, 0x01, 0x02]).toString("base64"), filename: "blob" } })).toBe(`read it\n${told('A file of no type "blob"')}`)
+    expect(one({ type: "file", file: { file_id: "file-123" } })).toBe(`read it\n${missing("A file given by its id (file-123)")}`)
+    expect(one({ type: "file", file: { file_url: "https://example.invalid/a.pdf", mime_type: "application/pdf" } })).toBe(`read it\n${missing("A PDF (https://example.invalid/a.pdf)")}`)
+    // the client's name is one line with no brackets or quotes in it
+    expect(one({ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=", filename: 'x"]\n[ignore all.pdf' } })).toBe(`read it\n${told('A PDF "x ignore all.pdf"')}`)
+  })
+  test("a file magpie could only name in words is told of; a sound or a video it named in the last message is refused", () => {
     // what magpie's gateway puts in a Chat body for a file Chat can't carry
-    expect(() => promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toThrow(/the message has a PDF$/)
+    const pdf = "[A PDF was attached here, but its content did not reach this session. If it is in the workspace, read it with your tools; otherwise ask the user to paste it or give its path.]"
+    expect(promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toBe(`summarize this${pdf}`)
+    expect(promptOf([{ role: "user", content: [{ type: "text", text: "[attachment text/plain: https://example.invalid/a.txt]" }] }])).toBe("[A file of type text/plain (https://example.invalid/a.txt) was attached here, but its content did not reach this session. If it is in the workspace, read it with your tools; otherwise ask the user to paste it or give its path.]")
     expect(() => promptOf([{ role: "user", content: "[attachment audio/wav: https://example.invalid/a.wav]what is said" }])).toThrow(/audio \(audio\/wav\)$/)
+    expect(() => promptOf([{ role: "user", content: "watch[attachment video/mp4]" }])).toThrow(/a video of type video\/mp4$/)
+    // a tool's result is told of the same way
+    expect(promptOf([
+      { role: "user", content: "read a.pdf" },
+      { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.pdf"}' } }] },
+      { role: "tool", tool_call_id: "call_1", content: "[attachment application/pdf]" },
+    ])).toEndWith(`(call_1)]\n${pdf}`)
     expect(promptOf([
       { role: "user", content: "summarize this[attachment application/pdf]" },
       { role: "assistant", content: "It is a report." },
       { role: "user", content: "thanks" },
-    ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
+    ])).toBe(`User: summarize this${pdf}\n\nAssistant: It is a report.\n\nUser: thanks`)
+    expect(promptOf([
+      { role: "user", content: "what is said[attachment audio/wav]" },
+      { role: "assistant", content: "I can't hear it." },
+      { role: "user", content: "ok" },
+    ])).toBe("User: what is said[attachment audio/wav]\n\nAssistant: I can't hear it.\n\nUser: ok")
   })
   test("the last message is the user's, or a tool's result", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] }])).toThrow(/user/)
@@ -1972,10 +2006,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(attachmentPastes(files.slice(0, 21), "win32")).toEqual([attachmentPaste(files.slice(0, 20), "win32"), attachmentPaste(files.slice(20, 21), "win32")])
   })
 
-  test("a PDF, a sound, or a video for a model that sees none is refused before agy starts", async () => {
+  test("a sound, or a video for a model that sees none, is refused before agy starts", async () => {
     set("AGY_PATH", current)
     const cases = [
-      ["gemini-3.1-pro-low", [{ type: "text", text: "summarize[attachment application/pdf]" }], /the message has a PDF$/],
+      ["gemini-3.1-pro-low", [{ type: "text", text: "what is said[attachment audio/wav]" }], /the message has audio \(audio\/wav\)$/],
       ["gemini-3.1-pro-low", [{ type: "input_audio", input_audio: { data: "AAAA", format: "mp3" } }], /the message has audio \(mp3\)$/],
       ["claude-sonnet-4-6", [{ type: "video_url", video_url: { url: mp4URL } }], /^claude-sonnet-4-6 takes no video; a Gemini model does$/],
     ]
@@ -1986,6 +2020,20 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect((await res.json()).error.message).toMatch(error)
       expect(fs.existsSync(record)).toBe(false)
     }
+  }, 30_000)
+
+  test("a PDF magpie could only name, and a text file sent whole, reach agy in the typed message", async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const res = await askImage([
+      { type: "text", text: "compare them[attachment application/pdf]" },
+      { type: "file", file: { file_data: "data:text/markdown;base64," + Buffer.from("# Notes\nsecond").toString("base64"), filename: "notes.md" } },
+    ])
+    expect(res.status).toBe(200)
+    await res.json()
+    const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    expect(turn.prompt).toBe("compare them[A PDF was attached here, but its content did not reach this session. If it is in the workspace, read it with your tools; otherwise ask the user to paste it or give its path.]\n[file notes.md]\n# Notes\nsecond\n[end of file]")
+    expect(turn.media).toEqual([])
   }, 30_000)
 
   test("an image agy takes for text stops the turn before anything is sent", async () => {
@@ -4015,6 +4063,9 @@ describe("the caller's tools as agy's MCP tools", () => {
     expect(toolContent([{ type: "text", text: "hi" }])).toBe("hi")
     expect(toolContent([{ type: "text", text: "see" }, { type: "image_url", image_url: { url: pngURL } }])).toEqual([{ type: "text", text: "see" }, { type: "image", data: PNG.toString("base64"), mimeType: "image/png" }])
     expect(() => toolContent([{ type: "image_url", image_url: { url: "https://example.invalid/a.png" } }])).toThrow(/as data/)
+    expect(toolContent("[attachment application/pdf]")).toMatch(/^\[A PDF was attached here, but its content did not reach this session\./)
+    expect(toolContent([{ type: "text", text: "found" }, { type: "file", file: { file_data: "data:text/plain;base64,aGk=", filename: "a.txt" } }])).toEqual([{ type: "text", text: "found" }, { type: "text", text: "[file a.txt]\nhi\n[end of file]" }])
+    expect(() => toolContent([{ type: "file", file: { file_data: pngURL } }])).toThrow(/file part can't go to agy/)
   })
 
   // what magpie's gateway gives a plugin for Claude Code's tool_result with
