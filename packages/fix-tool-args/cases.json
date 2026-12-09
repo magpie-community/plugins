@@ -3004,5 +3004,191 @@
     ]
    }
   ]
+ },
+ {
+  "name": "hold: an unnamed whole call after a complete call with the same id starts a new call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "function": {
+           "arguments": "{\"x\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "",
+          "arguments": "{\"x\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a repairable whole call and a new whole call with the same id stay two calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{x:1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"y\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"y\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
  }
 ]

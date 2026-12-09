@@ -252,13 +252,17 @@ function holdFragment(ctx, ch, tc) {
       if (k.slice(0, k.lastIndexOf('|')) !== key0) continue;
       const h = st.hold[k];
       if (!h || !h.id || h.id !== tc.id) continue;
-      // Some relays reuse one id for several calls. A fragment that names the
-      // function, while the matching hold already has a name and its joined
-      // arguments already parse as an object, is a new call: the previous one
-      // is complete. A continuation piece (the usual repeated-id case) carries
-      // no name, so it still joins.
+      // Some relays reuse one id for several calls. A hold whose joined
+      // arguments are already a complete object is closed: a piece carrying a
+      // non-whitespace argument run — or a named piece — can never extend that
+      // object into valid JSON, so it starts a new call. An unnamed piece with
+      // no arguments (or only whitespace) still joins; a normal continuation
+      // of an incomplete object joins because the hold is not complete yet.
+      // Complete here uses the same repair the emitter applies, so a call
+      // whose arguments are only valid after repair still counts as complete.
       const fragName = f && typeof f.name === 'string' ? f.name : '';
-      if (fragName && h.name && parsesAsObject(h.frags.join(''))) break;
+      const fragArgs = f && typeof f.arguments === 'string' ? f.arguments : '';
+      if (((fragName && h.name) || fragArgs.trim()) && completeObject(h.frags.join(''))) break;
       sameId = k;
       break;
     }
@@ -295,6 +299,18 @@ function parsesAsObject(s) {
     const v = JSON.parse(s);
     return v !== null && typeof v === 'object' && !Array.isArray(v);
   } catch (_) { return false; }
+}
+
+// completeObject tells whether a joined arguments run already is a complete
+// JSON object under the same repair repairedArgs would apply at emission. It
+// is used only where "is this call finished?" decides whether a repeated-id
+// piece starts a new call. A run that repairJsonLoose cannot close (an
+// unterminated string or brace, a bare prefix) stays incomplete; an object
+// whose bare keys/values are fixable counts as complete, because the emitter
+// would send exactly that repaired object.
+function completeObject(s) {
+  if (!s || !s.trim()) return false;
+  return parsesAsObject(s) || parsesAsObject(repairJsonLoose(s));
 }
 
 // repairJsonLoose rewrites only what it can prove is broken. One pass,
