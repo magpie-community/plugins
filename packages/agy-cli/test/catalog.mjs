@@ -950,23 +950,32 @@ test("#1064 慢 agy：第一次 models() 给静态目录，后台列完只列 Ge
 // showing Google AI Pro after it became Ultra. agy acp named g1-ultra-tier,
 // but the usage reading named no plan, and magpie keeps the last plan it
 // was told. The reading now names the plan of the tier agy acp last named,
-// after a restart too (the saved catalog), and none for a tier it doesn't
-// know.
-test("the usage reading names the plan of the tier agy acp named for the account, after a restart too", { timeout: 30_000 }, async () => {
+// after a restart too (the saved catalog). plugins#2210 (TODD257): Ultra 5x
+// is g1-ultra-lite-tier, named "Google AI Ultra" (the reporter's literal
+// _meta), which had no plan. A tier TIER_PLANS doesn't list has the name
+// agy acp gives it; a listed one keeps the table's, whatever its name; a
+// tier with no name has none.
+test("the usage reading names the plan of the tier agy acp named for the account, after a restart too", { timeout: 60_000 }, async () => {
   const keyring = email => "go-keyring-base64:" + Buffer.from(JSON.stringify({
     token: { access_token: "ya29." + email, refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
     auth_method: "consumer", id_token_email: email,
   })).toString("base64") + "\n"
   const net = noFetch()
   try {
-    for (const [tier, plan] of [["g1-ultra-tier", "Google AI Ultra"], ["g1-pro-tier", "Google AI Pro"], ["g1-someday-tier", undefined]]) {
+    for (const [tier, name, plan] of [
+      ["g1-ultra-tier", "Google AI Ultra", "Google AI Ultra"],
+      ["g1-ultra-lite-tier", "Google AI Ultra", "Google AI Ultra"],
+      ["g1-pro-tier", "Gemini Code Assist in Google One AI Pro", "Google AI Pro"],
+      ["g1-someday-tier", "  Google AI\nSomeday ", "Google AI Someday"],
+      ["g1-nameless-tier", "", undefined],
+    ]) {
       const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plan-"))
       try {
         const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
         fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
         const env = { XDG_STATE_HOME: path.join(shared, "state") }
         const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
-        const options = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring("a@example.com"), sessionTier: { id: tier, name: plan ?? "Someday" } }
+        const options = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring("a@example.com"), sessionTier: { name, id: tier, upgradeUri: "https://antigravity.google/g1-upgrade" } }
         options.onSpawn = usageThroughAgy(options, { asked: [] })
         await withKit(options, async (kit) => {
           const before = await kit.plugin.auth.usage(async () => a, {})

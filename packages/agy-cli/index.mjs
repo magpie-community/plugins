@@ -1061,7 +1061,7 @@ const OFFER_RECHECK_MS = 5 * 60 * 1000
 //   the catalog keeps to that. Before any session has said, only Gemini
 //   models are served.
 // - acpTier: the tier agy acp's session/new names for the account
-//   (plugins#1602).
+//   (plugins#1602); acpTierName: the name it gives that tier (plugins#2210).
 // - offeredStale: acpOfferedModels is in doubt (a session's update dropped
 //   models, `agy models` listed something else, or a request found it short
 //   of a model another account has): it is still served, but no request is
@@ -1083,6 +1083,7 @@ function ms() {
       acpOfferedModels: null,
       acpOfferedKey: "",
       acpTier: null,
+      acpTierName: null,
       offeredStale: false,
       offerAskPromise: null,
       offeredGen: 0,
@@ -1112,11 +1113,16 @@ function offeredFamily(id) {
 // update: the offer comes from a session's config_option_update, not from
 // a session agy just opened. tier: the tier the opened session names
 // (_meta.antigravity.tier.id), null when it names none; left out, the
-// tier known stays (a resumed session, an update).
-function noteOfferedModels(configOptions, models, { update = false, tier } = {}) {
+// tier known stays (a resumed session, an update). tierName: the name the
+// session gives that tier (_meta.antigravity.tier.name).
+function noteOfferedModels(configOptions, models, { update = false, tier, tierName } = {}) {
   const offered = offeredModelsOf(configOptions, models)
-  const tierChanged = tier !== undefined && (tier || null) !== ms().acpTier
-  if (tierChanged) ms().acpTier = tier || null
+  const name = tier ? tierNameOf(tierName) : null
+  const tierChanged = tier !== undefined && ((tier || null) !== ms().acpTier || name !== ms().acpTierName)
+  if (tierChanged) {
+    ms().acpTier = tier || null
+    ms().acpTierName = name
+  }
   if (!offered.length) return
   const names = new Map(offered.map(model => [model.id, typeof model.name === "string" && model.name ? model.name : model.id]))
   const key = [...names.keys()].sort().join("\n")
@@ -1146,7 +1152,7 @@ function noteOfferedModels(configOptions, models, { update = false, tier } = {})
   ms().acpOfferedModels = names
   ms().acpOfferedKey = key
   if (ms().cachedModelCatalog?.agyPath) {
-    saveCatalog(ms().cachedModelCatalog.agyPath, { offered: [...names].map(([id, name]) => ({ id, name })), tier: ms().acpTier })
+    saveCatalog(ms().cachedModelCatalog.agyPath, { offered: [...names].map(([id, name]) => ({ id, name })), tier: ms().acpTier, tierName: ms().acpTierName })
   }
 }
 
@@ -1178,6 +1184,7 @@ function forgetOffered() {
   ms().acpOfferedModels = null
   ms().acpOfferedKey = ""
   ms().acpTier = null
+  ms().acpTierName = null
   ms().offeredStale = false
   ms().offerAskPromise = null
   ms().offerRecheckAt = null
@@ -1249,8 +1256,8 @@ async function askOffer(agyPath) {
       if (gen === state.offeredGen) {
         inAccount(home, () => {
           // the tier agy acp says the account is served on (plugins#1602)
-          const tier = session?._meta?.antigravity?.tier?.id
-          noteOfferedModels(session?.configOptions, session?.models, { tier: typeof tier === "string" && tier ? tier : null })
+          const tier = session?._meta?.antigravity?.tier
+          noteOfferedModels(session?.configOptions, session?.models, { tier: typeof tier?.id === "string" && tier.id ? tier.id : null, tierName: tier?.name })
         })
       }
       const caps = init?.agentCapabilities ?? {}
@@ -1754,7 +1761,8 @@ function readSavedCatalog(agyPath) {
     // a file written before fetchedAt was kept: listed when it was written
     const fetchedAt = Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : entry.at
     const tier = typeof entry.tier === "string" && entry.tier ? entry.tier : null
-    return { list: entry.list.map(savedRow), offered: offered && offered.map(({ id, name }) => ({ id, name })), fetchedAt, tier }
+    const tierName = tier ? tierNameOf(entry.tierName) : null
+    return { list: entry.list.map(savedRow), offered: offered && offered.map(({ id, name }) => ({ id, name })), fetchedAt, tier, tierName }
   } catch {
     return null
   }
@@ -1783,6 +1791,8 @@ function saveCatalog(agyPath, change) {
       if (change.tier !== undefined) {
         if (change.tier) entry.tier = change.tier
         else delete entry.tier
+        if (change.tier && change.tierName) entry.tierName = change.tierName
+        else delete entry.tierName
       }
       if (!Array.isArray(entry.list)) return
       byAgy[key] = entry
@@ -1838,7 +1848,10 @@ function startingModelCatalog(agyPath) {
     ms().acpOfferedKey = [...ms().acpOfferedModels.keys()].sort().join("\n")
     ms().offeredStale = false
   }
-  if (saved.tier && !ms().acpTier) ms().acpTier = saved.tier
+  if (saved.tier && !ms().acpTier) {
+    ms().acpTier = saved.tier
+    ms().acpTierName = saved.tierName
+  }
   // The usage reader names ids on its windows from the catalog being served.
   storeCatalogRows(saved.list)
   // fetchedAt stays 0 here: a list this run hasn't heard from agy doesn't
@@ -3855,9 +3868,9 @@ class Proc {
     // what agy acp offers the account, and the tier it names, as the turn's
     // own session says: kept for listings (models.json), so agy acp is
     // never asked apart from a turn but at a sign-in or the user's refresh
-    const tier = session?._meta?.antigravity?.tier?.id
+    const tier = session?._meta?.antigravity?.tier
     this.offeredHere = offeredModelsOf(this.configOptions, session?.models).map(model => model.id)
-    inAccount(this.home, () => noteOfferedModels(this.configOptions, session?.models, typeof tier === "string" && tier ? { tier } : {}))
+    inAccount(this.home, () => noteOfferedModels(this.configOptions, session?.models, typeof tier?.id === "string" && tier.id ? { tier: tier.id, tierName: tier.name } : {}))
     const configured = Date.now()
     if (this.model) await this.#setModel(this.model, this.selection, this.resumed)
     this.phases.set_model_ms = Date.now() - configured
@@ -12576,14 +12589,34 @@ const usageReaders = new Map()
 // /usage names no plan, so the plan an account came with stayed: one
 // moved from the Antigravity plugin as Google AI Pro read so after it
 // became Ultra (mayne_wong on X: g1-ultra-tier from acp). A tier not here
-// gives no plan rather than a made-up one.
-export const TIER_PLANS = { "g1-ultra-tier": "Google AI Ultra", "g1-pro-tier": "Google AI Pro" }
+// has the name agy acp gives it (tier.name, which is Google's paidTier.name
+// passed on, as the Antigravity plugin shows it), so a tier Google adds
+// gets a plan without a release: g1-ultra-lite-tier (Ultra 5x, named
+// "Google AI Ultra") had none and kept the Pro plan it came with
+// (TODD257, plugins#2210). Only a tier with neither gives no plan.
+export const TIER_PLANS = { "g1-ultra-tier": "Google AI Ultra", "g1-ultra-lite-tier": "Google AI Ultra", "g1-pro-tier": "Google AI Pro" }
+
+// tierNameOf is a tier's name as agy acp gives it, on one line and at most
+// 80 characters, or null when it gives none
+function tierNameOf(name) {
+  if (typeof name !== "string") return null
+  const one = name.replace(/\s+/g, " ").trim()
+  return one ? one.slice(0, 80) : null
+}
+
+// tierPlan is the plan of a tier: TIER_PLANS' for one it lists, else the
+// name agy acp gave it, else none
+export function tierPlan(tier, name) {
+  if (!tier) return undefined
+  if (Object.hasOwn(TIER_PLANS, tier)) return TIER_PLANS[tier]
+  return tierNameOf(name) ?? undefined
+}
 
 // withPlan is a usage reading with the plan of the tier agy acp last named
-// for the account (ms().acpTier, kept in its saved catalog), when it is
-// one of TIER_PLANS and the reading names none
+// for the account (ms().acpTier and acpTierName, kept in its saved
+// catalog), when the reading names none
 function withPlan(result) {
-  const plan = TIER_PLANS[ms().acpTier]
+  const plan = tierPlan(ms().acpTier, ms().acpTierName)
   return plan && result && !result.plan ? { ...result, plan } : result
 }
 
