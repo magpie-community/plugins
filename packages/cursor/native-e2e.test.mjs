@@ -213,6 +213,45 @@ async function agent(options = {}) {
         // as AgentServerMessage.interaction_query (7); the search is run
         // once the client answers (AgentClientMessage.interaction_response, 6)
         const q = options.search
+        if (Array.isArray(q.calls)) {
+          let at = 0, stepCount = 0
+          const sendNext = () => {
+            if (at >= q.calls.length) {
+              if (q.thenTool) {
+                send(update(27, uint(1, 1 + stepCount)))
+                send(tool(firstID, "call_a\nfc_b", "seed", options))
+                state(true)
+                if (options.ownCounts?.[0]) delay(() => send(update(31, options.ownCounts[0])), 10)
+                return
+              }
+              send(update(1, text(1, "searched answer")))
+              send(update(14, message(uint(1, 5), uint(2, 3))))
+              stream.end(end())
+              return
+            }
+            const cur = q.calls[at]
+            const id = cur.id ?? "ws" + (at + 1)
+            const kind = cur.toolKind ?? 18
+            const args = message(text(1, cur.term ?? "term-" + id), text(2, id))
+            const call = (n, result) => update(n, message(text(1, id), bin(2, bin(kind, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
+            send(call(7))
+            if (cur.started) send(call(2))
+            send(envelope(bin(7, message(uint(1, 3 + at), bin(cur.query ?? (kind === 37 ? 9 : 2), bin(1, args))))))
+            a.searched = () => {
+              const ref = cur.ref ?? "ref-" + id
+              send(call(3, bin(1, bin(1, message(text(1, ref), text(2, "https://" + ref + ".invalid"))))))
+              stepCount++
+              if (cur.endStep) {
+                send(update(27, uint(1, stepCount)))
+                stepCount = 0
+              }
+              at++
+              sendNext()
+            }
+          }
+          sendNext()
+          return
+        }
         const args = message(text(1, q.term), text(2, "ws1"))
         const kind = q.toolKind ?? 18
         const call = (n, result) => update(n, message(text(1, "ws1"), bin(2, bin(kind, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
@@ -3576,3 +3615,109 @@ test("native: a continued Run that goes quiet after the caller's results ends wi
   expect(second.body.error.message).toContain("Cursor went quiet: no message for")
   expect(a.runs).toHaveLength(1)
 })
+
+// yetone/magpie#9584: each reply's usage tells magpie how many of Cursor's own
+// web_search_tool_call (18) calls completed in that reply, as magpie_searches,
+// omitting web_fetch_tool_call (37) and omitting the field when zero.
+const streamUsageOf = async (response) => {
+  const sse = await sseOf(response)
+  const chunks = sse.split("\n\n").filter((s) => s.startsWith("data: {")).map((s) => JSON.parse(s.slice(6)))
+  return chunks.findLast((c) => c.usage)?.usage
+}
+
+for (const path of ["native", "stateless"]) {
+  for (const stream of [false, true]) {
+    const mode = stream ? "stream" : "whole"
+    test(`${path} (${mode}): magpie_searches counts completed web_search_tool_call (18), excludes web_fetch_tool_call (37), and omits zero (#9584)`, async () => {
+      if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+      const input = { magpie: { chatSearches: true, option: () => false } }
+
+      // 1 search -> magpie_searches: 1
+      const a1 = await agent(searchFixture("one"))
+      const r1 = await a1.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const u1 = stream ? await streamUsageOf(r1) : r1.body.usage
+      expect(u1.magpie_searches).toBe(1)
+
+      // 2 searches (one with started (2) and step boundary) + 1 fetch (37) -> magpie_searches: 2
+      const a2 = await agent({
+        search: {
+          calls: [
+            { id: "ws1", toolKind: 18, started: true, endStep: true },
+            { id: "wf1", toolKind: 37, query: 9, started: true },
+            { id: "ws2", toolKind: 18 },
+          ],
+        },
+      })
+      const r2 = await a2.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const u2 = stream ? await streamUsageOf(r2) : r2.body.usage
+      expect(u2.magpie_searches).toBe(2)
+
+      // 1 fetch (37) only -> magpie_searches omitted
+      const af = await agent(searchFixture("fetch-only", { toolKind: 37, query: 9 }))
+      const rf = await af.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const uf = stream ? await streamUsageOf(rf) : rf.body.usage
+      expect("magpie_searches" in uf).toBe(false)
+
+      // 0 searches -> magpie_searches omitted
+      const a0 = await agent({ finalOnly: true })
+      const r0 = await a0.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const u0 = stream ? await streamUsageOf(r0) : r0.body.usage
+      expect("magpie_searches" in u0).toBe(false)
+    })
+  }
+}
+
+for (const accounting of ["counted", "pending", "estimated"]) {
+  test(`native (${accounting}): a search in a tool handoff is reported once on that segment, omitted on continuation and replay (#9584)`, async () => {
+    NATIVE_LIMITS.usageWait = 30
+    const estimate = accounting === "estimated"
+    const input = { magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "estimate_tool_steps" && estimate } }
+    const a = await agent({
+      finalAfterFirst: true,
+      ownCounts: accounting === "counted" ? [ownCounts[0], ownCounts[2]] : [null, ownCounts[2]],
+      search: {
+        thenTool: true,
+        calls: [
+          { id: "ws1", toolKind: 18, started: true },
+          { id: "wf1", toolKind: 37, query: 9 },
+        ],
+      },
+    })
+    const account = auth(), chat = initial({ web_search_options: {} })
+    const first = await a.ask(account, chat, { input })
+    expect(first.status).toBe(200)
+    expect(choice(first).finish_reason).toBe("tool_calls")
+    expect(first.body.usage.magpie_searches).toBe(1)
+
+    const next = continueWith(chat, first.body, ["tool-done"])
+    const second = await a.ask(account, next, { input })
+    expect(second.status).toBe(200)
+    expect("magpie_searches" in second.body.usage).toBe(false)
+
+    // identical replay of the completed continuation omits magpie_searches too
+    const replay = await a.ask(account, next, { input })
+    expect(replay.status).toBe(200)
+    expect(replay.body.usage.magpie_native).toEqual({ accounting: "replayed" })
+    expect("magpie_searches" in replay.body.usage).toBe(false)
+  })
+}
+
+for (const estimate of [false, true]) {
+  test(`stateless (estimate=${estimate}): a search before a client tool call is reported on that step's usage (#9584)`, async () => {
+    Object.assign(NATIVE_LIMITS, { perProcess: 0, usageWait: 20 })
+    const input = { magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "estimate_tool_steps" && estimate } }
+    const a = await agent({
+      search: {
+        thenTool: true,
+        calls: [
+          { id: "ws1", toolKind: 18, started: true, endStep: true },
+          { id: "wf1", toolKind: 37, query: 9 },
+        ],
+      },
+    })
+    const first = await a.ask(auth(), initial({ web_search_options: {} }), { input })
+    expect(first.status).toBe(200)
+    expect(choice(first).finish_reason).toBe("tool_calls")
+    expect(first.body.usage.magpie_searches).toBe(1)
+  })
+}
