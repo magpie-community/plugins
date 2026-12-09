@@ -69833,6 +69833,91 @@
       "latest": "0.2.4",
       "readme": "# Magpie Fingerprint\n\n[简体中文](README.zh-CN.md) · [Magpie](https://github.com/yetone/magpie) · [lm-detector](https://github.com/Ikaleio/lm-detector)\n\nInvestigate suspected model substitution directly in Magpie. Compare numeric\nresponse fingerprints across providers or repeat a run after a service changes.\nThe page reuses Magpie’s configured models and gateway; the pinned\n`lmfpd-sdk` detector ranks nearby reference-bank models. Rankings are evidence\nfor investigation, not proof of model identity.\n\n![Fingerprint workspace (explicit demo data)](docs/preview.png)\n\n- Select up to 24 models across providers, with the same three challenges per batch.\n- Reuse Magpie authentication and native endpoint metadata; optionally pin an account.\n- Follow live sample counts, cancel work, and inspect the actual response route.\n- Compare ranked candidates, including partial and unscorable outcomes.\n- Keep raw replies and data versions in local history; export or copy JSON.\n- Magpie's native page bridge, controls and design tokens; follows the host's theme and language.\n- Compact model lists, keyboard-accessible view tabs, and narrow-screen layouts.\n\n## Install\n\nInstall **Fingerprint** from **Plugins → Discover**, or use the CLI. Requires\na current Magpie release with `page.service` support and Bun 1.4.2+:\n\n```sh\nmagpie plugin add @magpie-community/page-fingerprint\n```\n\nOpen **Fingerprint** in the sidebar, or choose **Fingerprint** from a provider's menu.\nStarting a detection sends three requests per selected model and uses that provider's quota.\n\n## Development\n\nRun these commands from `packages/fingerprint/`. Source, tests and the built\n`dist/` assets are checked in. Installation and the offline tests do not need\npackage downloads: `vendor/lmfpd-sdk` pins the MIT SDK at 0.2.0. Only rebuilding\nthe UI and running the type checker require the development dependencies.\nDirect build-tool versions are exact in `package.json`; `bun.lock` fixes the\ncomplete dependency graph using `registry.npmjs.org`. Builds use Bun 1.4.4.\nThere are no install/pack lifecycle scripts. After a source change, rebuild\nand commit the resulting `dist/` files.\n\nThe standalone project and release history are at\n[KaranocaVe/magpie-fingerprint](https://github.com/KaranocaVe/magpie-fingerprint).\n\n```sh\nbun run rebuild\nbun start\n```\n\n`rebuild` installs with `--frozen-lockfile --ignore-scripts` in an isolated\ncopy, runs typecheck/tests/build, and copies `dist/` back. This avoids Bun\nresolving the parent monorepo's workspaces; its temporary directory is removed\non completion. In a standalone copy of this package, `bun install\n--frozen-lockfile --registry https://registry.npmjs.org` and `bun run check`\nproduce the same build.\n\nThe plugin page service listens on `3488` by default and uses Magpie's gateway\nat `http://127.0.0.1:3425`. Opening or refreshing the page never downloads\nreference data. **Download reference data** explicitly fetches a fresh snapshot;\nstarting a run downloads one only when no usable snapshot is cached. There is\nno background refresh. The default primary source is\n`https://lm.ikale.io/data/`; its fallback is\n`https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client's\nIP address. Reference downloads carry no provider credentials, model ids,\nprompts or replies. Only an explicitly started job sends sampling prompts\nthrough the configured gateway. See [integration.md](integration.md) for gateway\nauthentication, `magpie web`, environment variables, local reference sources,\nand the explicit `--demo` fixture.\n\n## Scope and limits\n\nThe first release supports numeric fingerprinting. Each run retains its loaded\nreference snapshot and records its `builtAt` value. The remote reference data\nis not version-pinned or authenticated by a locally pinned hash; the fallback\nuses `@latest`. Runs use three shared challenges per batch, bounded work, and\ncancellation. It records proposed, observed, and failed evidence separately;\nit does not prove provider identity, authenticate a model, or infer hidden\ntokenizers. `--demo` runs an isolated illustrative workflow without model calls.\n\nMagpie middleware and protocol adapters still apply. A changed actual provider/model\ninvalidates that target's aggregate score. Account pinning is optional; it does not\nturn a routed channel into an upstream identity guarantee. Tokenizer probing is deferred.\n\nMIT licensed. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).\n"
     },
+    "@magpie-community/page-fleet": {
+      "versions": {
+        "0.1.0": {
+          "file": "tgz/magpie-community-page-fleet-0.1.0.tgz",
+          "integrity": "sha512-AhENsxVg3kUJcN3snrEsbrC5rhbnq5eATPHgn94q3FCaRej22zyc2KEROqtTQX01kHmsciWzyUPMV/qTNhwOUg==",
+          "time": "2026-12-09T06:02:54.248Z",
+          "manifest": {
+            "name": "@magpie-community/page-fleet",
+            "version": "0.1.0",
+            "description": "Multi-device agent configuration sync board and dual-source (MCP + model) request ledger plugin for Magpie.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "src",
+              "page",
+              "static",
+              "cli",
+              "README.md",
+              "LICENSE"
+            ],
+            "scripts": {
+              "start": "bun run index.mjs",
+              "test": "bun test ./test/fleet.test.ts"
+            },
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "fleet",
+              "sync",
+              "mcp",
+              "usage"
+            ],
+            "author": "ClickPM",
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-fleet"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-fleet",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "Fleet",
+              "summary": {
+                "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie. Runs a zero-dependency Bun + SQLite service on 127.0.0.1 (port 3431 by default); LAN listening is opt-in and requires TLS plus explicit reachable Fleet and Magpie URLs. UI routes use a per-start page token and Host checks; device management is available only over an owner-only 0600 Unix socket. Provisioned keys block all models (models: [\"-\"]) and reach every Library MCP server by default (or only the Library servers/tools listed in mcpServers). Includes the magpie-fleet CLI for atomic multi-client sync and rollback.",
+                "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关）：零依赖 Bun + SQLite 本地服务默认仅监听 127.0.0.1（默认端口 3431；局域网模式需显式开启 TLS 并配置可访问的 Fleet 与 Magpie 地址）。页面路由由每次启动随机生成的页面口令与 Host 校验保护，设备管理仅经 0600 Unix Socket 执行；下发的设备密钥默认禁用模型（models: [\"-\"]）并可访问所有库 MCP 服务（亦可通过 mcpServers 限定特定库服务/工具）。内置 magpie-fleet CLI，支持多客户端原子同步与回滚。"
+              },
+              "page": {
+                "title": "Fleet",
+                "titles": {
+                  "zh": "设备同步",
+                  "zh-TW": "設備同步"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3431,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3431,
+                "listenLan": false,
+                "magpieLocalUrl": "http://127.0.0.1:3425",
+                "magpiePublicUrl": "http://127.0.0.1:3425",
+                "fleetPublicUrl": "",
+                "mcpServers": "",
+                "tlsCertFile": "",
+                "tlsKeyFile": ""
+              }
+            }
+          }
+        }
+      },
+      "latest": "0.1.0",
+      "readme": "# @magpie-community/page-fleet\n\n**Fleet（设备同步）** — a Magpie sidebar page plugin and zero-dependency Bun + SQLite service for tracking multi-device AI client configuration sync and dual-source (local MCP Hub + optional remote model gateway) request statistics.\n\nThe package includes both halves of the feature:\n\n- the **Fleet page and local service** under `src/` / `static/`;\n- the cross-platform **`magpie-fleet` CLI** under `cli/`, which writes desired model and MCP configuration into nine AI coding clients in one rollback-able transaction.\n\n## Features\n\n- **Devices × Agents board**: sync status (`In sync`, `Pending`, `Dry-run`, `Error`), applied vs desired config version, and 24h / 7d MCP and model call metrics per device and agent.\n- **Sync History & Requests**: filterable CLI sync reports and merged MCP + model request logs.\n- **Bundled CLI**: atomically syncs `claude`, `claude-desktop`, `cursor`, `zed`, `codex`, `pi`, `dsh` (CLI target `harness`), `antigravity`, and `devin`, with backups and rollback.\n- **MCP-only gateway keys**: each device/agent key sets `models: [\"-\"]` (no model access). By default its MCP allow-list is left empty so it reaches every Library MCP server through the hub; set `options.mcpServers` (or `FLEET_MCP_SERVERS` / per-device `mcpServers`) to restrict provisioned keys to specific Library servers or `<server>/<tool>` entries.\n\n## Installation\n\n```sh\nmagpie plugin add @magpie-community/page-fleet\n```\n\nBy default the local service binds **only to `127.0.0.1:3431`** (configurable via `options.port`). The admin API is not exposed on TCP.\n\n### LAN devices\n\n`listenLan: true` is intentionally strict. It refuses to start unless all of the following are configured:\n\n- `tlsCertFile` and `tlsKeyFile` — PEM certificate and key for the Fleet HTTPS listener;\n- `fleetPublicUrl` — the non-loopback `https://` URL remote devices use to reach Fleet;\n- `magpiePublicUrl` — the non-loopback `https://` URL remote devices use to reach the Magpie MCP Hub.\n\nThis prevents device tokens, per-agent MCP keys, and model gateway keys from being sent over plain HTTP.\n\n```json\n{\n  \"port\": 3431,\n  \"listenLan\": true,\n  \"fleetPublicUrl\": \"https://fleet.example:3431\",\n  \"magpieLocalUrl\": \"http://127.0.0.1:3425\",\n  \"magpiePublicUrl\": \"https://magpie.example:3425\",\n  \"tlsCertFile\": \"/path/to/fleet.crt\",\n  \"tlsKeyFile\": \"/path/to/fleet.key\"\n}\n```\n\nEnvironment equivalents: `FLEET_PORT`, `FLEET_LISTEN_LAN=1`, `FLEET_PUBLIC_URL`, `MAGPIE_LOCAL_URL`, `MAGPIE_PUBLIC_URL`, `FLEET_MCP_SERVERS`, `FLEET_TLS_CERT_FILE`, and `FLEET_TLS_KEY_FILE`.\n\n## Security & Data Disclosure\n\n- **Loopback by default**: UI, health, static, and CLI routes reject non-loopback peers unless `listenLan` is enabled. UI and static routes also validate the `Host` header to block DNS rebinding.\n- **Per-start page token**: `index.html` embeds an in-memory 32-byte random token (`Cache-Control: no-store`, no `Access-Control-Allow-Origin`). Every `/api/ui/*` request requires `X-Page-Token`; CORS headers are emitted only after the token is verified.\n- **Admin Unix socket only**: device provisioning, bundle rotation, and revocation are served **only** at the owner-only `0600` Unix socket `<magpie-config-dir>/plugin-data/page-fleet/admin.sock`. The TCP listener returns `404` for `/api/admin/*`. Admin mutations also reject browser `Origin` / `Sec-Fetch-*` headers, and device creation requires `Content-Type: application/json`.\n- **Private storage**: the data directory is `0700`; `fleet.db`, WAL/SHM files, and the admin socket are `0600`. Device bearer tokens are stored only as SHA-256 hashes. Provisioned Magpie key secrets are stored in SQLite to serve desired state, so the database must remain private.\n- **Scoped keys**: provisioned gateway keys always set Magpie's `models: [\"-\"]` (`NoModels`) sentinel so they cannot call LLM models. By default the key's MCP allow-list is left empty, meaning it reaches every MCP server in your Magpie Library through `/mcp/magpie/hub`; set `options.mcpServers` (comma-separated Library server names or `<server>/<tool>` entries), `FLEET_MCP_SERVERS`, or `mcpServers` on `POST /api/admin/devices` to restrict keys to specific Library servers/tools. Revocation deletes only key IDs recorded in `agent_keys`; it never sweeps user-created keys by name.\n- **No secret config writes**: the service writes nothing directly to Magpie's own config files.\n\n### Which credentials go where\n\n| Credential | Used by | Destination |\n|---|---|---|\n| Magpie admin key (`magpie-admin-key`, `0600`) | Fleet service only | local `MAGPIE_LOCAL_URL` `/v1/magpie/admin/*` and `/v1/magpie/usage/requests?purpose=kind:mcp` |\n| Remote `reader` token (`model-keys.json`, `0600`) | Fleet service only | `${base}/v1/magpie/usage/requests` on the configured poll interval (default 60s); never sent to devices |\n| Per-device model key (`model-keys.json.devices.<device>`) | Remote device | `${base}/v1/models` for catalog reads, then `${base}/agent/{agent}/v1` for model calls |\n| Per-device/agent MCP key (`agent_keys.secret`) | Remote device | `${magpiePublicUrl}/mcp/magpie/hub` (no model access via `models: [\"-\"]`; reaches every Library MCP server by default, or only the Library servers/tools listed in `mcpServers`) |\n| Device bearer token | Remote CLI | Fleet `/api/v1/desired` and `/api/v1/reports` over loopback or TLS |\n\n`model-keys.json` is optional. Without it, the model section is reported as unavailable and no model key is sent to devices.\n\n## Bundled CLI\n\nThe CLI source, lockfile, and tests are part of this PR/package so the complete sync path can be reviewed and tested here.\n\n```sh\ncd cli\nnpm ci\nnpm run check\nnpm test\n\n# On a device, validate and store the bundle produced by the admin socket:\nnode bin/magpie-fleet.mjs remote set --bundle ./laptop.json\nnode bin/magpie-fleet.mjs check\nnode bin/magpie-fleet.mjs sync\nnode bin/magpie-fleet.mjs status\nnode bin/magpie-fleet.mjs backups\nnode bin/magpie-fleet.mjs rollback latest\n```\n\nThe CLI refuses non-loopback `http://` Fleet URLs; LAN bundles must use `https://`.\n\n### Admin socket example\n\n```sh\nSOCK=\"$MAGPIE_CONFIG_DIR/plugin-data/page-fleet/admin.sock\"\ncurl --unix-socket \"$SOCK\" http://localhost/api/admin/devices\ncurl --unix-socket \"$SOCK\" -H 'Content-Type: application/json' \\\n  -d '{\"name\":\"laptop\",\"agents\":[\"claude\",\"codex\",\"pi\"]}' \\\n  http://localhost/api/admin/devices\ncurl --unix-socket \"$SOCK\" -X POST \\\n  http://localhost/api/admin/devices/laptop/bundle\n```\n\n## Tests\n\n```sh\n# Page/service tests (also run by the repository root suite)\nHOME=$(mktemp -d) bun test packages/page-fleet/test/fleet.test.ts\n\n# Bundled CLI tests\ncd packages/page-fleet/cli && npm ci && npm run check && npm test\n```\n\nThe service tests cover TCP admin rejection, Unix-socket admin access, browser/header and content-type guards, revocation scope, database permissions, desired payloads, MCP key scoping, ephemeral-port bundle URLs, and LAN TLS startup validation.\n"
+    },
     "@magpie-community/page-free-tokens": {
       "versions": {
         "0.1.0": {
