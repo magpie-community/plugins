@@ -1,0 +1,67 @@
+{
+  "name": "@magpie-community/page-fleet",
+  "version": "0.1.0",
+  "description": "Multi-device agent configuration sync board and dual-source (MCP + model) request ledger plugin for Magpie.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "page",
+    "static",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "bun run index.mjs",
+    "test": "bun test test/"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "fleet",
+    "sync",
+    "mcp",
+    "usage"
+  ],
+  "author": "ClickPM",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-fleet"
+  },
+  "homepage": "https://github.com/ClickPM/magpie-plugins#readme",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "magpie": {
+    "name": "Fleet",
+    "summary": {
+      "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie. Runs a zero-dependency Bun + SQLite service on 127.0.0.1 (port 3431 by default; LAN listening for companion CLI devices is opt-in via listenLan) guarded by a per-start page token and Host checks, with device management over an owner-only 0600 Unix socket.",
+      "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关）：零依赖 Bun + SQLite 本地服务默认仅监听 127.0.0.1（默认端口 3431；多机 CLI 局域网同步需手动开启 listenLan 选项），由每次启动随机生成的页面口令与 Host 校验保护，设备注册与吊销仅经 0600 Unix Socket 执行。"
+    },
+    "page": {
+      "title": "Fleet",
+      "titles": {
+        "zh": "设备同步",
+        "zh-TW": "設備同步"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3431,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3431,
+      "listenLan": false
+    }
+  }
+}

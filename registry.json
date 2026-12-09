@@ -478,6 +478,17 @@
         "en": "Lightweight, read-only Antigravity (agy) quota monitor powered strictly by the official `agy usage --json` CLI across your default CLI login and T3 Code isolated multi-instance profiles, with optional T3 Code sidebar sync, custom aliases, per-window filters, and configurable refresh intervals. Runs a local service on 127.0.0.1:37412 gated by a per-start token; never reads or sends OAuth tokens directly (uses isolated virtual HOME symlinks to invoke `agy usage --json`), stores cache and preferences under `~/.config/magpie/plugin-data/magpie-agy-usage/`, and writes only its own `usageLimitSources` entry to `~/.t3/userdata/settings.json` when you enable T3 Code sync. Published as `magpie-agy-usage` and maintained in its own repository.",
         "zh": "轻量只读的 Antigravity（agy）额度监控面板：严格通过官方 `agy usage --json` 查询本机默认 CLI 与 T3 Code 隔离多实例的剩余额度，支持自定义别名、固定排序、窗口过滤、可调自动刷新间隔，以及可选的 T3 Code 右侧栏同步。在 127.0.0.1:37412 运行本地服务（每次启动生成随机令牌鉴权）；不读取或直接发送 OAuth 令牌（通过隔离虚拟 HOME 软链接调用官方 `agy usage --json`），缓存与偏好保存在 `~/.config/magpie/plugin-data/magpie-agy-usage/`，仅在你手动开启 T3 Code 同步时向 `~/.t3/userdata/settings.json` 写入/移除自己的 `usageLimitSources` 条目。以 `magpie-agy-usage` 发布，由独立仓库维护。"
       }
+    },
+    {
+      "package": "@magpie-community/page-fleet",
+      "name": "Fleet",
+      "kind": "page",
+      "community": true,
+      "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/page-fleet/page/icon.svg",
+      "summary": {
+        "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie: displays per-device and per-agent sync status, sync report history, and 24h/7d MCP and model usage metrics, pairing with the cross-platform magpie-fleet CLI in ClickPM/magpie-plugins. Runs a zero-dependency Bun + SQLite local service strictly on 127.0.0.1 (port 3431 by default; opt-in listenLan for LAN CLI sync) guarded by a per-start page token and Host checks, with device admin over an owner-only 0600 Unix socket under <magpie-config-dir>/plugin-data/page-fleet/.",
+        "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关）：展示各设备 × Agent 同步状态、CLI 同步历史报告及 24h/7d MCP 与模型调用明细，可配合 ClickPM/magpie-plugins 中的跨平台 magpie-fleet CLI 原子同步 9 种 AI 客户端。零依赖 Bun + SQLite 服务默认仅监听 127.0.0.1（默认端口 3431；局域网多机 CLI 同步需手动开启 listenLan），由每次启动随机生成的页面口令与 Host 校验保护，设备管理仅经 <magpie-config-dir>/plugin-data/page-fleet/ 下的 0600 Unix Socket 进行。"
+      }
     }
   ]
 }

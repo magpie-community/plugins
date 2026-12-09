@@ -1,0 +1,106 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const DEFAULT_PORT = 3431;
+
+export const DEFAULT_AGENTS = [
+  "claude",
+  "claude-desktop",
+  "codex",
+  "cursor",
+  "pi",
+  "dsh",
+  "antigravity",
+  "devin",
+] as const;
+
+export const DEVICE_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+export const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+export interface FleetConfig {
+  port: number;
+  listenLan: boolean;
+  dbPath: string;
+  adminSockPath: string;
+  pageDir: string;
+  fleetPublicUrl: string;
+  magpieLocalUrl: string;
+  magpiePublicUrl: string;
+  adminKeyFile: string;
+  modelKeysFile: string;
+  pollIntervalMs: number;
+  modelCacheTtlMs: number;
+}
+
+export interface ModelKeysConfig {
+  base: string;
+  reader?: string;
+  defaultKey?: string;
+  devices: Record<string, string>;
+}
+
+export function resolveDefaultDataDir(configDir?: string): string {
+  if (configDir) return path.join(configDir, "plugin-data", "page-fleet");
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+  return path.join(xdg, "magpie", "plugin-data", "page-fleet");
+}
+
+export function loadConfig(overrides?: { port?: number; listenLan?: boolean; configDir?: string }): FleetConfig {
+  const dataDir = process.env.FLEET_DATA_DIR || resolveDefaultDataDir(overrides?.configDir);
+  const defaultPageDir = path.resolve(import.meta.dir, "../static");
+  const port = overrides?.port ?? Number(process.env.FLEET_PORT || String(DEFAULT_PORT));
+  const listenLan = overrides?.listenLan ?? process.env.FLEET_LISTEN_LAN === "1";
+  return {
+    port,
+    listenLan,
+    dbPath: process.env.FLEET_DB || path.join(dataDir, "fleet.db"),
+    adminSockPath: process.env.FLEET_ADMIN_SOCK || path.join(dataDir, "admin.sock"),
+    pageDir: process.env.FLEET_PAGE_DIR || defaultPageDir,
+    fleetPublicUrl: (process.env.FLEET_PUBLIC_URL || `http://127.0.0.1:${port}`).replace(/\/+$/, ""),
+    magpieLocalUrl: (process.env.MAGPIE_LOCAL_URL || "http://127.0.0.1:3425").replace(/\/+$/, ""),
+    magpiePublicUrl: (process.env.MAGPIE_PUBLIC_URL || "http://127.0.0.1:3425").replace(/\/+$/, ""),
+    adminKeyFile: process.env.MAGPIE_ADMIN_KEY_FILE || path.join(dataDir, "magpie-admin-key"),
+    modelKeysFile: process.env.MODEL_KEYS_FILE || path.join(dataDir, "model-keys.json"),
+    pollIntervalMs: Number(process.env.LEDGER_POLL_MS || "60000"),
+    modelCacheTtlMs: Number(process.env.MODEL_CACHE_TTL_MS || String(5 * 60 * 1000)),
+  };
+}
+
+export function readAdminKey(filePath: string): string | null {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    return raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readModelKeys(filePath: string): ModelKeysConfig | null {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const base = typeof parsed.base === "string" ? parsed.base.trim().replace(/\/+$/, "") : "";
+    if (!base) return null;
+    const reader = typeof parsed.reader === "string" && parsed.reader.trim() ? parsed.reader.trim() : undefined;
+    const defaultKey =
+      typeof parsed.defaultKey === "string" && parsed.defaultKey.trim() ? parsed.defaultKey.trim() : undefined;
+    const devices: Record<string, string> = {};
+    if (parsed.devices && typeof parsed.devices === "object" && !Array.isArray(parsed.devices)) {
+      for (const [k, v] of Object.entries(parsed.devices)) {
+        if (typeof v === "string" && v.trim()) {
+          devices[k] = v.trim();
+        }
+      }
+    }
+    return { base, reader, defaultKey, devices };
+  } catch {
+    return null;
+  }
+}
