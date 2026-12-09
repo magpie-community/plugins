@@ -633,25 +633,32 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
   }
 }
 
-test('Responses leaves out a wrapped terminal event whose data line is cut, and ends with incomplete_response', async t => {
+{
   const upstreamText = [
     'data: event: response.created\n\n',
     'data: data: {"type":"response.created","sequence_number":0}\n\n',
     'data: event: response.completed\n\n',
-    'data: data: {"type":"response.completed","sequence_number":2,"resp',
+    'data: data: {"type":"response.completed","sequence_number":2,"response":{"output":[]}}',
   ].join('')
-  const r = await request(t, new Response(upstreamText, {
-    headers: { 'content-type': 'text/event-stream' },
-  }), {
-    input: 'https://api-ai.jd.com/v1/responses',
-    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
-  })
-  const body = await r.text()
-  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
-    ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
-    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
-  ])
-})
+  for (const [label, length] of [
+    ['is cut inside its data line', upstreamText.length - 40],
+    ['lacks its closing blank line', upstreamText.length],
+  ]) {
+    test(`Responses leaves out a wrapped terminal event that ${label}, and ends with incomplete_response`, async t => {
+      const r = await request(t, new Response(upstreamText.slice(0, length), {
+        headers: { 'content-type': 'text/event-stream' },
+      }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+      })
+      const body = await r.text()
+      assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+        ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
+        ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+      ])
+    })
+  }
+}
 
 test('Responses leaves nothing unparseable at any cut of a wrapped stream', async t => {
   const upstreamText = [
@@ -681,6 +688,8 @@ test('Responses leaves nothing unparseable at any cut of a wrapped stream', asyn
       body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
     })
     const body = await r.text()
+    // Only a frame that a blank line ended reaches a client, so the body ends with one.
+    assert.ok(body.endsWith('\n\n'), `cut at ${at}: ends without a blank line`)
     const events = []
     for (const frame of body.split('\n\n').filter(text => text.trim())) {
       const lines = frame.split('\n')

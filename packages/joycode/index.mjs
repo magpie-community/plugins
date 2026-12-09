@@ -669,10 +669,10 @@ function normalizeResponsesSse(source) {
       return
     }
 
-    // A frame that is not ended by a blank line is the cut end of the stream. Without a
-    // payload a client can do nothing with it, so it is left out and the error flush
+    // A frame that is not ended by a blank line is the cut end of the stream. SSE only
+    // hands a client a frame at its blank line, so it is left out and the error flush
     // appends ends the stream on its own.
-    if (!delimited && payload === undefined && data.join('\n') !== '[DONE]') {
+    if (!delimited && data.join('\n') !== '[DONE]') {
       atEventBoundary = true
       return
     }
