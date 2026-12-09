@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.2.12
+
+- JoyCode 的 Responses 流现在把事件名也多包一层，写成 `data: event: …`，并用一个单独的空行结束。`normalizeResponsesSse` 此前只还原 `data: data: {…}`，事件名那行原样发出，成为一个数据不是 JSON 的事件；官方 OpenAI SDK 读到它的第一帧即报 `JSONDecodeError`（`Expecting value: line 1 column 1 (char 0)`），收不到任何后续事件。现在事件名还原为 `event: …`，并与紧随其后的数据合并为一个标准 SSE 事件；标准 Responses SSE 仍逐字节通过。
+- 验证：新增 14 项回归测试（12 个分块边界、CRLF 事件名、标准 `event:` 独立成块时保持逐字节不变），其中 13 项在 0.2.11 上失败；`bun test` 与 `node --test` 全部通过。2026-12-09 经真实 JoyCode 账号和 magpie 0.1.6003 实测：`GPT-6.2 Astra`、`GPT-6.2 Sol` 的流式请求均返回完整事件和文本，由 OpenAI SDK 读取正常；`GLM-5.4` 走 Chat Completions，不受影响。
+
 ## 0.2.11
 
 - 账号目录里的 `DeepSeek-V4.1-Flash-1017-agent` 按目录 `extJson.contextWindowByPlatform['JoyCode Desktop']`（1,048,576）声明 500,000 的保守上下文：该精确 id 上完成了 519,490 输入 Token 的 Chat 请求，向下取整到 100k。`Kimi-K3.1-agent` 目录同样声明 1,000,000，但本次没有该 id 的成功请求，暂不提高。`GLM-5.3-agent` 等未列入的 id 仍保持 `maxTotalTokens`。

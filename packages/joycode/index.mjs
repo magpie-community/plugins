@@ -569,8 +569,9 @@ function normalizeAnthropicSse(source) {
 }
 
 /**
- * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}`.
- * Remove that extra layer without waiting for the response to finish.
+ * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}` and each event
+ * name as `data: event: …`, ended by a blank line of its own. Remove that extra layer and
+ * join each event name to its data without waiting for the response to finish.
  * Standard Responses SSE, and every other line, is passed through unchanged.
  */
 function normalizeResponsesSse(source) {
@@ -695,10 +696,18 @@ function normalizeResponsesSse(source) {
     if (stopAfterError) return
     const ending = line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : line.endsWith('\r') ? '\r' : ''
     const body = ending ? line.slice(0, -ending.length) : line
+    const unwrappedEvent = body.startsWith('data: event: ')
     const normalizedBody = body.startsWith('data: data: ')
       ? `data: ${body.slice('data: data: '.length)}`
-      : body
-    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending })
+      : unwrappedEvent
+        ? `event: ${body.slice('data: event: '.length)}`
+        : body
+    if (!body && frameLines.length === 1 && frameLines[0].unwrappedEvent) {
+      // The unwrapped event name is followed by a blank line of its own. Hold that
+      // separator back so the name and its data leave as one standard SSE event.
+      return
+    }
+    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending, unwrappedEvent })
     if (ending) lineEnding = ending
     lastLineEnding = ending
     if (!body) processFrame(controller)

@@ -450,6 +450,79 @@ test('Responses double-wrapped SSE is normalized across chunk boundaries', async
   ].join(''))
 })
 
+{
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.output_text.delta\n\n',
+    'data: data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":2}\n\n',
+  ].join('')
+  const expected = [
+    'event: response.created\n',
+    'data: {"type":"response.created","sequence_number":0}\n\n',
+    'event: response.output_text.delta\n',
+    'data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'event: response.completed\n',
+    'data: {"type":"response.completed","sequence_number":2}\n\n',
+  ].join('')
+  const payload = { model: 'GPT-6 Astra', input: 'OK', stream: true }
+  for (const split of [1, 8, 20, 29, 41, 55, 62, 83, 97, 110, 130, 150]) {
+    test(`Responses joins a double-wrapped event name to its data: chunk split at ${split}`, async t => {
+      const r = await request(t, new Response(chunks([
+        upstreamText.slice(0, split),
+        upstreamText.slice(split),
+      ]), { headers: { 'content-type': 'text/event-stream' } }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload,
+      })
+      assert.equal(r.status, 200)
+      assert.equal(await r.text(), expected)
+    })
+  }
+}
+
+test('Responses joins a double-wrapped CRLF event name to its data', async t => {
+  const upstreamText = [
+    'data: event: response.created\r\n\r\n',
+    'data: data: {"type":"response.created","sequence_number":0}\r\n\r\n',
+    'data: event: response.output_text.delta\r\n\r\n',
+    'data: data: {"type":"response.output_text.delta","delta":"OK"}\r\n\r\n',
+    'data: event: response.completed\r\n\r\n',
+    'data: data: {"type":"response.completed","sequence_number":2}\r\n\r\n',
+  ].join('')
+  const r = await request(t, new Response(chunks([upstreamText.slice(0, 21), upstreamText.slice(21)]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), [
+    'event: response.created\r\n',
+    'data: {"type":"response.created","sequence_number":0}\r\n\r\n',
+    'event: response.output_text.delta\r\n',
+    'data: {"type":"response.output_text.delta","delta":"OK"}\r\n\r\n',
+    'event: response.completed\r\n',
+    'data: {"type":"response.completed","sequence_number":2}\r\n\r\n',
+  ].join(''))
+})
+
+test('Responses keeps a standard event-only block byte for byte', async t => {
+  const upstreamText = [
+    'event: ping\n\n',
+    'data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'data: {"type":"response.completed","sequence_number":1}\n\n',
+  ].join('')
+  const r = await request(t, new Response(chunks([upstreamText]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
 test('Responses malformed completed payload emits one empty_response without throwing', async t => {
   const r = await request(t, new Response('event: response.completed\ndata: oops\n\n', {
     headers: { 'content-type': 'text/event-stream' },
