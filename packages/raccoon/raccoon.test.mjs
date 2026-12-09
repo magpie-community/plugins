@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -20,6 +20,9 @@ let topDir = null
 // depend on the network — review #486, point 1.)
 beforeEach(() => {
   process.env.RACCOON_MAIN_SITE_URL = "http://127.0.0.1:9"
+  // a check-in in Beijing daytime would open the claim page: keep tests on the
+  // hint path, and say where the credits wait, the same whatever the hour is
+  process.env.RACCOON_NO_BROWSER = "1"
   // the top balance a past host saw is kept on disk: never the real ~/.config
   topDir = mkdtempSync(join(tmpdir(), "raccoon-top-"))
   process.env.RACCOON_TOP_BALANCE_FILE = join(topDir, "raccoon-top-balance.json")
@@ -28,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   server?.stop(true)
   server = null
+  setSystemTime()
   if (tempDir) {
     rmSync(tempDir, { recursive: true, force: true })
     tempDir = null
@@ -41,6 +45,12 @@ afterEach(() => {
   _internal.renewed.clear()
   _internal.renewing.clear()
   _internal.unsaved.clear()
+  for (const page of _internal.claimPages.values()) {
+    page.server?.close()
+    page.server?.closeIdleConnections?.()
+  }
+  _internal.claimPages.clear()
+  delete process.env.RACCOON_NO_BROWSER
 })
 
 function startServer(routes) {
@@ -867,6 +877,147 @@ test("checkin returns failed instead of throwing when upstream errors", async ()
     onboardingSettled: true,
   }))
   expect(r.outcome).toBe("failed")
+})
+
+// ---- the plugin's own claim page (plugins #2211) ---------------------------
+
+// claimStubs answer as the vendor does once the day's credits are claimed by
+// hand: setting_info says claimable until the claim lands, then claimed.
+function claimStubs(claim, today = _internal.beijingTodayKey()) {
+  return {
+    "GET /api/web/office/v3/setting_info": () =>
+      Response.json({ code: 0, data: { daily_point_claim: { enabled: true, status: claim.claimed ? "claimed" : "claimable" } } }),
+    "GET /api/web/points/v2/bills": () => Response.json({ code: 0, data: { items: [] } }),
+    "POST /api/web/desktop/v1/login/points/grant": () => Response.json({ code: 0, data: { granted: false } }),
+    "POST /api/web/points/v2/daily-claim/prepare": () =>
+      Response.json({ code: 0, data: { claim_token: "ct-1", business_date: today, points: 300 } }),
+    "POST /api/web/points/v2/daily-claim": async (req) => {
+      const body = await req.json()
+      if (body?.claim_token !== "ct-1" || !body?.captcha_param) {
+        return Response.json({ code: 1000201, message: "captcha_invalid", details: "验证失败，请重新验证" }, { status: 400 })
+      }
+      claim.claimed = true
+      return Response.json({ code: 0, data: { points: 300 } })
+    },
+  }
+}
+
+function claimTestAuth() {
+  const tok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+  return { type: "oauth", access: tok, refresh: "", expires: Date.now() + 3600_000, onboardingSettled: true }
+}
+
+test("a check-in that finds the credits waiting opens a claim page that claims them (plugins #2211)", async () => {
+  setSystemTime(new Date("2026-12-09T10:00:00+08:00"))
+  const claim = { claimed: false }
+  startServer(claimStubs(claim))
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const stored = claimTestAuth()
+
+  const r = await hooks.auth.checkin(async () => stored)
+  expect(r.outcome).toBe("captcha")
+  expect(r.message).toContain("127.0.0.1")
+  const [page] = [..._internal.claimPages.values()]
+  expect(page.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?key=[0-9a-f]{32}$/)
+
+  const base = page.url.replace(/\?.*$/, "")
+  const home = await fetch(page.url)
+  expect(home.status).toBe(200)
+  expect(await home.text()).toContain("领取每日积分")
+
+  // another page's key opens nothing, and an empty answer claims nothing
+  expect((await fetch(`${base}/status?key=not-the-key`)).status).toBe(403)
+  const empty = await (
+    await fetch(`${base}/claim?key=${page.key}`, { method: "POST", body: JSON.stringify({}) })
+  ).json()
+  expect(empty).toEqual({ error: "验证没有完成，请再点一次" })
+  expect(claim.claimed).toBe(false)
+
+  const status = await (await fetch(`${base}/status?key=${page.key}`)).json()
+  expect(status).toEqual({ points: 300 })
+
+  const claimed = await (
+    await fetch(`${base}/claim?key=${page.key}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ captcha_param: "answer" }),
+    })
+  ).json()
+  expect(claimed).toEqual({ points: 300 })
+  expect(claim.claimed).toBe(true)
+
+  // the day is in: the next check-in reads setting_info's claimed
+  expect(await hooks.auth.checkin(async () => stored)).toMatchObject({ outcome: "done" })
+})
+
+test("the claim page shows the vendor's refusal and stays open for another answer (plugins #2211)", async () => {
+  setSystemTime(new Date("2026-12-09T10:00:00+08:00"))
+  startServer({
+    ...claimStubs({ claimed: false }),
+    "POST /api/web/points/v2/daily-claim": () =>
+      Response.json({ code: 1000201, message: "captcha_invalid", details: "验证失败，请重新验证" }, { status: 400 }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async () => {} } } })
+  await hooks.auth.checkin(async () => claimTestAuth())
+
+  const [page] = [..._internal.claimPages.values()]
+  const base = page.url.replace(/\?.*$/, "")
+  const refused = await (
+    await fetch(`${base}/claim?key=${page.key}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ captcha_param: "dummy" }),
+    })
+  ).json()
+  expect(refused.error).toBeTruthy()
+  expect(_internal.claimPages.size).toBe(1)
+})
+
+test("a check-in before 08:00 Beijing opens no page and asks again at 08:00 (plugins #2211)", async () => {
+  setSystemTime(new Date("2026-12-09T02:00:00+08:00"))
+  // the hour, not the browser switch, is what stops the page here
+  delete process.env.RACCOON_NO_BROWSER
+  startServer(claimStubs({ claimed: false }))
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async () => {} } } })
+
+  const r = await hooks.auth.checkin(async () => claimTestAuth())
+  expect(r.outcome).toBe("captcha")
+  expect(r.until).toBe(new Date("2026-12-09T08:00:00+08:00").toISOString())
+  expect(r.message).toContain("xiaohuanxiong.com/work")
+  expect(_internal.claimPages.size).toBe(0)
+})
+
+test("the claim page opens once: a press reuses it, and one opened within 6 hours opens nothing (plugins #2211)", async () => {
+  setSystemTime(new Date("2026-12-09T10:00:00+08:00"))
+  const saves = []
+  startServer(claimStubs({ claimed: false }))
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async ({ body }) => saves.push(body) } } })
+  const stored = claimTestAuth()
+
+  await hooks.auth.checkin(async () => stored)
+  const [page] = [..._internal.claimPages.values()]
+  expect(saves.at(-1).claimPageAt).toBe(Date.now())
+
+  // a press asked again reuses the page that is open
+  const again = await hooks.auth.checkin(async () => ({ ...stored, claimPageAt: saves.at(-1).claimPageAt }))
+  expect(again.message).toContain(page.url)
+  expect(_internal.claimPages.size).toBe(1)
+
+  // one opened earlier today, its port gone, opens nothing: the plain hint says where
+  page.server.close()
+  _internal.claimPages.clear()
+  const later = await hooks.auth.checkin(async () => ({ ...stored, claimPageAt: Date.now() - 3600_000 }))
+  expect(later.message).toContain("xiaohuanxiong.com/work")
+  expect(_internal.claimPages.size).toBe(0)
+})
+
+test("the claim page's script parses and asks for the vendor's captcha (plugins #2211)", () => {
+  const html = _internal.claimPageHtml("k3y")
+  const script = html.split("<script>")[1].split("</script>")[0]
+  expect(() => new Function(script)).not.toThrow()
+  expect(script).not.toContain("${")
+  expect(html).toContain("SceneId: \"1pkmy0x3\"")
+  expect(script).toContain('var Q = "?key=k3y"')
 })
 
 test("60s renewed cache persists tokens via save without calling /refresh twice", async () => {

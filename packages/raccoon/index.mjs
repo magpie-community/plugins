@@ -6,6 +6,7 @@
 // (read-only; desktopAuthCandidates lists where). Chats are OpenAI-compatible
 // chat completions at /api/web/llm/v2/chat/completions.
 
+import { spawn } from "node:child_process"
 import { createHash, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
@@ -883,7 +884,7 @@ function rewriteSseModel(res, requestedModel, signInHeader) {
 
 // ---- Usage, Check-in & Onboarding -------------------------------------------
 
-async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
+async function apiGetJson(path, token, extraHeaders = {}, method = "GET", body) {
   const res = await fetch(`${mainOrigin()}${path}`, {
     method,
     headers: {
@@ -891,6 +892,7 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
       Authorization: "Bearer " + stripBearer(token),
       ...extraHeaders,
     },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(20_000),
   })
   const text = await res.text()
@@ -1348,17 +1350,284 @@ async function grantBillsToday(token, today) {
   return bills.items.filter((x) => isCheckinGrantBill(x, today))
 }
 
-// DAILY_CLAIM_HINT is where the day's credits are claimed by hand (plugins
-// #2211). From 2026-12-09 Raccoon no longer grants them on its own: the
-// user presses 「领取积分」 in the day's popup or 「每日积分领取」 under
-// 资源用量 › 积分明细, before 24:00 Beijing time. The press is
-// POST /api/web/points/v2/daily-claim/prepare, then an Aliyun captcha, then
-// POST /api/web/points/v2/daily-claim with the claim token and the
-// captcha's answer (captcha_param), as client 1.3.0 does it. A claim
-// needs a human to answer that captcha, so the plugin never claims: it
-// says the credits wait, and where.
+// DAILY_CLAIM_HINT is where the day's credits are claimed in Raccoon itself
+// (plugins #2211), kept for when the plugin's own page can't open. From
+// 2026-12-09 Raccoon no longer grants them on its own: the user presses
+// 「领取积分」 in the day's popup or 「每日积分领取」 under 资源用量 › 积分
+// 明细, before 24:00 Beijing time, behind an Aliyun captcha. The press is
+// POST /api/web/points/v2/daily-claim/prepare, then the captcha, then POST
+// /api/web/points/v2/daily-claim with the claim token and its answer
+// (captcha_param), as client 1.3.0 does it. The captcha needs a person, so
+// the plugin claims nothing on its own: it opens its own page for that press
+// (below) and says where the credits wait when it can't.
 const DAILY_CLAIM_HINT =
   "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+
+// The claim is two calls: prepare hands out a claim token and the points it
+// offers, and the claim itself takes that token with the captcha's answer.
+const claimHeaders = () => ({ ...desktopHeaders(), "Content-Type": "application/json", "X-Raccoon-Language": "zh" })
+
+async function prepareDailyClaim(token) {
+  return await apiGetJson("/api/web/points/v2/daily-claim/prepare", token, claimHeaders(), "POST", {})
+}
+
+// claimDailyCredits claims the day with the captcha answer the page posted,
+// and answers what landed, the claim's own points or the prepared offer.
+async function claimDailyCredits(token, captchaParam) {
+  const prepared = await prepareDailyClaim(token)
+  const claimed = await apiGetJson("/api/web/points/v2/daily-claim", token, claimHeaders(), "POST", {
+    claim_token: prepared?.claim_token,
+    captcha_param: captchaParam,
+  })
+  return Math.floor(Number(claimed?.points ?? prepared?.points) || 0)
+}
+
+// ---- The plugin's own claim page (plugins #2211) ----------------------------
+//
+// The captcha is the vendor's and only a person may answer it, so the plugin
+// never claims on its own. What it can do is put the vendor's own captcha SDK
+// (the SceneId and prefix client 1.3.0 uses) on a page of its own, so the
+// press that says "claim them in Raccoon" costs one click here: the page runs
+// on 127.0.0.1 only, carries a random key in its url, and the account's token
+// never leaves this process — the page posts the finished answer back to it
+// and it does prepare + claim.
+const CLAIM_SCENE_ID = "1pkmy0x3"
+const CLAIM_SCENE_PREFIX = "hk1r5l"
+const CLAIM_SDK_URL = "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"
+// The credits wait until 24:00 Beijing, but a browser at midnight is no
+// favour: the page opens between these hours, and a check-in before the first
+// says it waits until then (until), so magpie asks again at 08:00 and opens
+// it in daylight.
+const CLAIM_FIRST_HOUR = 8
+const CLAIM_LAST_HOUR = 23
+const CLAIM_OPEN_GAP_MS = 6 * 3600_000
+const claimPages = new Map() // account key -> { url, key, token, server }
+
+const accountKey = (a) => String(a?.uid || a?.accountId || a?.access || "")
+
+const beijingHourNow = () => new Date(Date.now() + 8 * 3600_000).getUTCHours()
+
+// beijingHour today at hour, as an instant (the machine's zone doesn't matter).
+function beijingHour(hour) {
+  const d = new Date(Date.now() + 8 * 3600_000)
+  d.setUTCHours(hour, 0, 0, 0)
+  return new Date(d.getTime() - 8 * 3600_000)
+}
+
+// openInBrowser hands a url to the user's own browser: the vendor's captcha
+// SDK needs a real page, and the check-in can't hand one to magpie (a card
+// action keeps only https urls). The host refuses a command that opens
+// nothing, so the url always comes along.
+function openInBrowser(url) {
+  // the tests never open a browser
+  if (process.env.RACCOON_NO_BROWSER) return
+  const [cmd, args] =
+    process.platform === "win32"
+      ? ["cmd", ["/c", "start", "", url]]
+      : process.platform === "darwin"
+        ? ["open", [url]]
+        : ["xdg-open", [url]]
+  try {
+    const child = spawn(cmd, args, { stdio: "ignore", detached: true })
+    child.on("error", () => {})
+    child.unref()
+  } catch {}
+}
+
+// serveClaimPage listens on 127.0.0.1 and answers the page's own requests.
+// It refuses any Host but its own (a page that resolves 127.0.0.1 to reach it
+// is DNS rebinding) and any url without the key.
+async function serveClaimPage(a) {
+  const key = randomBytes(16).toString("hex")
+  const page = { url: "", key, token: a?.access, server: null }
+  let origin = ""
+  const send = (res, status, type, body) => {
+    res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" })
+    res.end(body)
+  }
+  const sendJson = (res, obj) => send(res, 200, "application/json", JSON.stringify(obj))
+  const readBody = (req) =>
+    new Promise((resolve) => {
+      let b = ""
+      req.on("data", (c) => {
+        b += c
+        if (b.length > 64 * 1024) req.destroy()
+      })
+      req.on("end", () => {
+        try {
+          resolve(JSON.parse(b || "{}"))
+        } catch {
+          resolve({})
+        }
+      })
+      req.on("error", () => resolve({}))
+    })
+  const server = createServer(async (req, res) => {
+    if (req.headers.host !== origin) return send(res, 403, "text/plain; charset=utf-8", "forbidden")
+    const url = new URL(req.url || "/", `http://${origin}`)
+    if (url.searchParams.get("key") !== key) return send(res, 403, "text/plain; charset=utf-8", "forbidden")
+    if (url.pathname === "/" && req.method === "GET") {
+      return send(res, 200, "text/html; charset=utf-8", claimPageHtml(key))
+    }
+    if (url.pathname === "/status" && req.method === "GET") {
+      try {
+        const prepared = await prepareDailyClaim(page.token)
+        return sendJson(res, { points: Math.floor(Number(prepared?.points) || 0) })
+      } catch (e) {
+        return sendJson(res, { error: e?.message ?? String(e) })
+      }
+    }
+    if (url.pathname === "/claim" && req.method === "POST") {
+      const body = await readBody(req)
+      const param = typeof body?.captcha_param === "string" ? body.captcha_param.trim() : ""
+      if (!param) return sendJson(res, { error: "验证没有完成，请再点一次" })
+      try {
+        const points = await claimDailyCredits(page.token, param)
+        sendJson(res, { points })
+        // the day is in: the page says so and the port goes
+        setTimeout(() => {
+          server.close()
+          server.closeIdleConnections?.()
+          claimPages.delete(accountKey(a))
+        }, 3000).unref?.()
+      } catch (e) {
+        sendJson(res, { error: e?.message ?? String(e) })
+      }
+      return
+    }
+    return send(res, 404, "text/plain; charset=utf-8", "not found")
+  })
+  await new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", resolve)
+  })
+  origin = `127.0.0.1:${server.address().port}`
+  page.url = `http://${origin}/?key=${key}`
+  page.server = server
+  return page
+}
+
+// claimPageHtml is the page: it reads what the day offers, runs the vendor's
+// captcha on the press, and posts the answer home.
+function claimPageHtml(key) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>小浣熊 · 领取每日积分</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;padding:40px 16px;background:#f5f6fa;color:#1f2329;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.card{max-width:420px;margin:0 auto;background:#fff;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.08);padding:32px}
+h1{font-size:19px;margin:0 0 10px}
+p{font-size:14px;color:#5c6470;line-height:1.7;margin:0 0 16px}
+.points{font-size:15px;color:#1f2329;margin:0 0 18px}
+button{width:100%;padding:13px;border:0;border-radius:10px;background:#ff6b35;color:#fff;font-size:15px;cursor:pointer}
+button:disabled{background:#e2e6ee;color:#8a919c;cursor:not-allowed}
+#msg{font-size:13px;margin-top:14px;min-height:18px}
+.ok{color:#1a9c5b}.err{color:#d43c3c}.warn{color:#c98a00}
+</style></head>
+<body><div class="card">
+<h1>小浣熊每日积分</h1>
+<p>点一下「领取每日积分」，完成验证后积分立刻到账。页面由 Magpie 在这台电脑上打开，账号凭证不会离开本机。</p>
+<p class="points" id="points">正在读取今日积分…</p>
+<button id="claim" disabled>领取每日积分</button>
+<div id="msg"></div>
+<div id="captcha-element" style="display:none"></div>
+</div>
+<script>
+var Q = "?key=${key}"
+function el(id){ return document.getElementById(id) }
+function msg(t, k){ var m = el("msg"); m.className = k || ""; m.textContent = t }
+async function status(){
+  try{
+    var r = await fetch("/status" + Q, { headers: { Accept: "application/json" } })
+    var j = await r.json()
+    if (j.error) { el("points").textContent = "今日没有可领取的积分"; msg(j.error, "warn"); return }
+    el("points").textContent = "今日可领 " + j.points + " 积分"
+    loadCaptcha()
+  }catch(e){ msg("读不到今日积分：" + e.message + "，请回到 Magpie 重新签到", "err") }
+}
+function loadCaptcha(){
+  window.AliyunCaptchaConfig = window.AliyunCaptchaConfig || { region: "cn", prefix: "${CLAIM_SCENE_PREFIX}" }
+  var s = document.createElement("script")
+  s.src = "${CLAIM_SDK_URL}"
+  s.async = true
+  s.onload = init
+  s.onerror = function(){ msg("验证组件加载失败（网络或广告拦截），请刷新重试", "err") }
+  document.head.appendChild(s)
+}
+function init(){
+  if (!window.initAliyunCaptcha) { msg("验证组件加载失败，请刷新重试", "err"); return }
+  window.initAliyunCaptcha({
+    SceneId: "${CLAIM_SCENE_ID}",
+    prefix: "${CLAIM_SCENE_PREFIX}",
+    mode: "popup",
+    element: "#captcha-element",
+    button: "#claim",
+    captchaVerifyCallback: function(param){
+      var answer = typeof param === "string" ? param : (param && (param.captchaVerifyParam || param.captcha_param)) || ""
+      claim(answer)
+      return { captchaResult: true }
+    },
+    onBizResultCallback: function(){},
+    getInstance: function(){},
+    slideStyle: { width: 320, height: 40 },
+    language: "cn",
+    onError: function(e){ msg("验证出错：" + ((e && e.message) || "请再点一次"), "err") }
+  })
+  // the captcha needs a moment to warm up: a press before that pops an empty box
+  msg("正在准备验证…", "warn")
+  setTimeout(function(){ el("claim").disabled = false; msg("", "") }, 2500)
+}
+async function claim(answer){
+  var b = el("claim")
+  if (!answer) { msg("验证没有完成，请再点一次", "err"); return }
+  b.disabled = true; b.textContent = "领取中…"
+  try{
+    var r = await fetch("/claim" + Q, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ captcha_param: answer }) })
+    var j = await r.json()
+    if (j.error) { msg(j.error, "err"); b.disabled = false; b.textContent = "再试一次"; return }
+    if (!j.points) { el("points").textContent = "今天已经领过了"; b.textContent = "已领取"; msg("可以关闭此页 ✓", "ok"); setTimeout(function(){ try { window.close() } catch(e) {} }, 1500); return }
+    el("points").textContent = "已领取 +" + j.points + " 积分"
+    b.textContent = "已领取"
+    msg("到账了，可以关闭此页 ✓", "ok")
+    setTimeout(function(){ try { window.close() } catch(e) {} }, 1500)
+  }catch(e){ msg("领取请求失败：" + e.message, "err"); b.disabled = false; b.textContent = "再试一次" }
+}
+status()
+</script>
+</body></html>`
+}
+
+// openClaimPage opens the account's page once and says where the credits wait.
+// Where it can't open one (night, or one opened within CLAIM_OPEN_GAP_MS, or
+// no browser), the check-in keeps the plain hint.
+async function openClaimPage(a, save) {
+  const key = accountKey(a)
+  const opened = claimPages.get(key)
+  if (opened) {
+    opened.token = a?.access
+    return `今日每日积分待领取：领取页已打开 ${opened.url} ，点一下「领取每日积分」即可到账`
+  }
+  const openedAt = Number(a?.claimPageAt) || 0
+  if (openedAt && Date.now() - openedAt < CLAIM_OPEN_GAP_MS) return DAILY_CLAIM_HINT
+  try {
+    const page = await serveClaimPage(a)
+    claimPages.set(key, page)
+    openInBrowser(page.url)
+    if (save) await save({ ...a, claimPageAt: Date.now() }).catch(() => {})
+    return `今日每日积分待领取：已在浏览器打开领取页，点一下「领取每日积分」即可到账（${page.url}）`
+  } catch {
+    return DAILY_CLAIM_HINT
+  }
+}
+
+// claimHintOf is what the check-in says about the day's credits: the page it
+// opened, or the plain hint, plus until when it waits instead of opening.
+async function claimHintOf(a, save) {
+  const hour = beijingHourNow()
+  const until = hour < CLAIM_FIRST_HOUR ? { until: beijingHour(CLAIM_FIRST_HOUR).toISOString() } : {}
+  if (hour < CLAIM_FIRST_HOUR || hour >= CLAIM_LAST_HOUR) return { message: DAILY_CLAIM_HINT, ...until }
+  return { message: await openClaimPage(a, save) }
+}
 
 // dailyClaimOf is the day's claim as setting_info says it
 // (daily_point_claim, which client 1.3.0 reads to open its claim popup):
@@ -1376,7 +1645,8 @@ function dailyClaimOf(info) {
 // claimed by hand (plugins #2211), and claims the desktop onboarding grant
 // once. Where setting_info says the day's credits are claimed by hand
 // (dailyClaimOf), that decides the day: claimable is a captcha (the user
-// claims them in Raccoon, the plugin never does), claimed is done.
+// completes it, never the plugin: it opens its own page that runs the
+// vendor's SDK, openClaimPage), claimed is done.
 // Otherwise setting_info answering is no proof of a grant (plugins #1809:
 // accounts with no daily_grant today read "今日已签到"), so what it comes
 // to is read from the income bills:
@@ -1426,13 +1696,14 @@ async function performCheckIn(a, save) {
     if (e?.status === 401) throw e
     // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
+      const claimNote = claim === "claimable" ? `；${(await claimHintOf(a, save)).message}` : ""
       return {
         outcome: "claimed",
         credit: onboardingPts,
-        message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
+        message: `桌面端首次登录奖励 +${onboardingPts}${claimNote}`,
       }
     }
-    if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+    if (claim === "claimable") return { outcome: "captcha", ...(await claimHintOf(a, save)) }
     if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
@@ -1464,14 +1735,15 @@ async function performCheckIn(a, save) {
 
   const totalCredit = newlyGranted
   if (totalCredit > 0) {
+    // the onboarding grant came, and the day's credits still wait
+    const claimNote = claim === "claimable" ? `；${(await claimHintOf(a, save)).message}` : ""
     return {
       outcome: "claimed",
       credit: totalCredit,
-      // the onboarding grant came, and the day's credits still wait
-      message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
+      message: `${names.join(" + ") || "今日积分"} +${totalCredit}${claimNote}`,
     }
   }
-  if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+  if (claim === "claimable") return { outcome: "captcha", ...(await claimHintOf(a, save)) }
   if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
@@ -2019,6 +2291,8 @@ export const RaccoonAuthPlugin = async ({ client }) => {
 
 export const _internal = {
   settleMs: SETTLE_MS,
+  claimPages,
+  claimPageHtml,
   unsaved,
   topBalance,
   browserSignIn,
