@@ -341,7 +341,7 @@ export async function CloudflareWorkersAIPlugin(_input, options = {}) {
               /\/embeddings\/?$/.test(parsed.pathname) &&
               parsedBody?.model === "@cf/google/embeddinggemma-2";
             if (embeddingGemma2) {
-              targetURL = effectiveBaseURL.replace(/\/v1$/, "") + "/run/" + parsedBody.model;
+              targetURL = effectiveBaseURL.replace(/\/v1$/, "") + "/run/" + parsedBody.model + parsed.search;
             }
 
             const resp = await fetchImpl(targetURL, {
