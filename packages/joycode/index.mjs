@@ -740,21 +740,32 @@ function normalizeResponsesSse(source) {
     else atEventBoundary = false
   }
 
-  // SSE permits LF, CRLF, and a lone CR as line endings. A trailing CR is already a
-  // complete lone-CR line: if the next chunk turns out to supply an LF, swallow it,
-  // rather than delaying this line until another chunk or EOF arrives.
-  let eatLeadingLF = false
-  const decodeChunk = chunk => {
+  // SSE permits LF, CRLF, and a lone CR as line endings. Treat a trailing CR as a line
+  // end right away. If the next chunk supplies an LF, it belongs to that exact ending:
+  // preserve it in the stored line (or emit it when the line was already forwarded),
+  // without letting it be parsed as another line.
+  let crTail = null
+  const decodeChunk = (chunk, controller) => {
     let text = decoder.decode(chunk, { stream: true })
-    if (eatLeadingLF && text.startsWith('\n')) text = text.slice(1)
-    eatLeadingLF = false
+    if (crTail && text.startsWith('\n')) {
+      if (crTail === 'append' && frameLines.length) {
+        const last = frameLines.at(-1)
+        last.text += '\n'
+        last.ending = '\r\n'
+        lineEnding = '\r\n'
+        lastLineEnding = '\r\n'
+      } else if (crTail === 'emit') {
+        controller.enqueue(encoder.encode('\n'))
+      }
+      text = text.slice(1)
+    }
+    crTail = null
     return text
   }
   const nextLineEnd = () => {
     for (let i = 0; i < pending.length; i++) {
       if (pending[i] === '\n') return i + 1
       if (pending[i] !== '\r') continue
-      if (i + 1 === pending.length) eatLeadingLF = true
       return i + (pending[i + 1] === '\n' ? 2 : 1)
     }
     return -1
@@ -762,11 +773,22 @@ function normalizeResponsesSse(source) {
 
   return source.pipeThrough(new TransformStream({
     transform(chunk, controller) {
-      pending += decodeChunk(chunk)
+      pending += decodeChunk(chunk, controller)
       let end
       while ((end = nextLineEnd()) !== -1) {
-        processLine(pending.slice(0, end), controller)
+        const line = pending.slice(0, end)
+        const atTrailingCR = end === pending.length && line.endsWith('\r')
+        const forwardedComment = line.startsWith(':') && awaitingData
+        processLine(line, controller)
         pending = pending.slice(end)
+        if (atTrailingCR) {
+          const storedLine = frameLines.at(-1)?.text
+          const normalizedLine = line.startsWith('data: event: ') ? line.replace('data: ', '') : line
+          // A blank line whose separator was held back gets no LF continuation either.
+          if (line === '\r' && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) crTail = 'discard'
+          else if (!forwardedComment && storedLine === normalizedLine) crTail = 'append'
+          else crTail = 'emit'
+        } else crTail = null
       }
     },
     flush(controller) {

@@ -691,6 +691,42 @@ test('Responses leaves out a comment cut mid-line after a wrapped event name', a
   assert.deepEqual(await r.text(), 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
+test('Responses keeps a cross-chunk CRLF separate from an LF event separator', async t => {
+  const upstreamText = 'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"OK"}\r\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n'
+  const split = upstreamText.indexOf('}\r\n\n') + 2
+  const r = await request(t, new Response(chunks([upstreamText.slice(0, split), upstreamText.slice(split)]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
+test('Responses preserves a standard CRLF stream byte-for-byte at every split', async t => {
+  const completed = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"OK"}\r\n\r\nevent: response.completed\r\ndata: ${JSON.stringify(completed)}\r\n\r\n`
+  let split = 1
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(chunks([upstreamText.slice(0, split), upstreamText.slice(split)]), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  for (; split < upstreamText.length; split++) {
+    const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+    })
+    assert.equal(await r.text(), upstreamText, `split at ${split} changes the standard stream`)
+  }
+})
+
 test('Responses delivers a frame ended by a lone CR before more chunks arrive', async t => {
   const completed = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
   const first = `event: response.completed\rdata: ${JSON.stringify(completed)}\r\r`
