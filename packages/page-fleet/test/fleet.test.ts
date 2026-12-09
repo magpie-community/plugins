@@ -1,25 +1,163 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
+import { DEFAULT_AGENTS, loadConfig } from "../src/config.ts";
 import { computeDesiredVersion, normalizeMagpieModels } from "../src/models.ts";
-import { createFleetApp } from "../src/index.ts";
+import { createFleetApp, startFleetServer } from "../src/index.ts";
 import pageFleetPlugin from "../index.mjs";
 
 let tmpDir: string;
+let fakeServers: Array<ReturnType<typeof Bun.serve>> = [];
+
+const ENV_KEYS = [
+  "FLEET_DATA_DIR",
+  "FLEET_DB",
+  "FLEET_ADMIN_SOCK",
+  "FLEET_PAGE_DIR",
+  "FLEET_PORT",
+  "FLEET_LISTEN_LAN",
+  "FLEET_PUBLIC_URL",
+  "FLEET_TLS_CERT_FILE",
+  "FLEET_TLS_KEY_FILE",
+  "MAGPIE_LOCAL_URL",
+  "MAGPIE_PUBLIC_URL",
+  "MAGPIE_ADMIN_KEY_FILE",
+  "MODEL_KEYS_FILE",
+  "LEDGER_POLL_MS",
+  "MODEL_CACHE_TTL_MS",
+];
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "page-fleet-test-"));
-  delete process.env.FLEET_DATA_DIR;
-  delete process.env.FLEET_DB;
-  delete process.env.FLEET_ADMIN_SOCK;
-  delete process.env.FLEET_PAGE_DIR;
+  fakeServers = [];
+  for (const key of ENV_KEYS) delete process.env[key];
 });
 
 afterEach(() => {
+  for (const server of fakeServers) {
+    try { server.stop(true); } catch {}
+  }
+  fakeServers = [];
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+function writePrivate(file: string, content: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, content, { mode: 0o600 });
+}
+
+function adminRequest(pathname: string, init: RequestInit = {}): Request {
+  return new Request(`http://127.0.0.1:3431${pathname}`, init);
+}
+
+function unixRequest(
+  socketPath: string,
+  pathname: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string } = {},
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        socketPath,
+        path: pathname,
+        method: init.method || "GET",
+        headers: init.headers || {},
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode || 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(init.body);
+  });
+}
+
+async function startFakeMagpie() {
+  const keys: Array<{ id: string; name: string; models: string[]; mcp: string[] }> = [
+    { id: "user-personal", name: "laptop/personal", models: ["*"], mcp: ["*"] },
+  ];
+  const calls: Array<{ action: string; body: any }> = [];
+  let nextKey = 1;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/models" && req.method === "GET") {
+        return Response.json({
+          data: [
+            {
+              id: "google/models/gemini-test",
+              display_name: "Gemini Test",
+              context_window: 1000000,
+              max_output_tokens: 65536,
+              modalities: ["text", "image"],
+            },
+          ],
+        });
+      }
+      if (url.pathname === "/v1/magpie/usage/requests" && req.method === "GET") {
+        return Response.json({ rows: [], next_cursor: "start", has_more: false });
+      }
+      if (url.pathname === "/v1/magpie/admin/gateway-keys" && req.method === "GET") {
+        return Response.json({ keys });
+      }
+      if (url.pathname === "/v1/magpie/admin/gateway-keys/add-key" && req.method === "POST") {
+        const body = await req.json() as { name: string };
+        const id = `key-${nextKey++}`;
+        const key = { id, name: body.name, models: [], mcp: [] };
+        keys.push(key);
+        calls.push({ action: "add-key", body });
+        return Response.json({ secret: `secret-${id}`, keys });
+      }
+      if (url.pathname === "/v1/magpie/admin/gateway-keys/models-key" && req.method === "POST") {
+        const body = await req.json() as { key: string; models: string[] };
+        const key = keys.find((k) => k.id === body.key);
+        if (key) key.models = body.models;
+        calls.push({ action: "models-key", body });
+        return Response.json({ keys });
+      }
+      if (url.pathname === "/v1/magpie/admin/gateway-keys/mcp-key" && req.method === "POST") {
+        const body = await req.json() as { key: string; mcp: string[] };
+        const key = keys.find((k) => k.id === body.key);
+        if (key) key.mcp = body.mcp;
+        calls.push({ action: "mcp-key", body });
+        return Response.json({ keys });
+      }
+      if (url.pathname === "/v1/magpie/admin/gateway-keys/remove-key" && req.method === "POST") {
+        const body = await req.json() as { key: string };
+        const idx = keys.findIndex((k) => k.id === body.key);
+        if (idx >= 0) keys.splice(idx, 1);
+        calls.push({ action: "remove-key", body });
+        return Response.json({ keys });
+      }
+      return Response.json({ error: "Not Found" }, { status: 404 });
+    },
+  });
+  fakeServers.push(server);
+  return { server, url: `http://127.0.0.1:${server.port}`, keys, calls };
+}
+
+function configureFakeMagpie(fake: Awaited<ReturnType<typeof startFakeMagpie>>): string {
+  const dataDir = path.join(tmpDir, "plugin-data", "page-fleet");
+  writePrivate(path.join(dataDir, "magpie-admin-key"), "admin-key\n");
+  writePrivate(
+    path.join(dataDir, "model-keys.json"),
+    JSON.stringify({ base: fake.url, reader: "reader-key", devices: { laptop: "model-key" } }),
+  );
+  return dataDir;
+}
 
 describe("models normalization and version hashing", () => {
   test("normalizeMagpieModels strips provider/models/ prefix and skips groups", () => {
@@ -50,6 +188,19 @@ describe("models normalization and version hashing", () => {
   });
 });
 
+describe("configuration", () => {
+  test("default agents match the nine bundled CLI clients", () => {
+    expect(DEFAULT_AGENTS).toHaveLength(9);
+    expect(DEFAULT_AGENTS).toContain("zed");
+    expect(DEFAULT_AGENTS).toContain("dsh");
+  });
+
+  test("magpieLocalUrl is configurable instead of hard-coded", () => {
+    const cfg = loadConfig({ configDir: tmpDir, magpieLocalUrl: "http://127.0.0.1:4444/" });
+    expect(cfg.magpieLocalUrl).toBe("http://127.0.0.1:4444");
+  });
+});
+
 describe("fleet access control and security probes", () => {
   test("rejects non-loopback peers and DNS-rebound Host with 403 and no ACAO", async () => {
     const app = createFleetApp({ configDir: tmpDir, port: 3431, boundPort: 3431 });
@@ -61,7 +212,7 @@ describe("fleet access control and security probes", () => {
       expect(nonLoop.status).toBe(403);
       expect(nonLoop.headers.get("Access-Control-Allow-Origin")).toBeNull();
 
-      for (const p of ["/", "/healthz", "/api/ui/overview", "/api/admin/devices"]) {
+      for (const p of ["/", "/healthz", "/api/ui/overview"]) {
         const rebound = await app.handleRequest(
           new Request(`http://127.0.0.1:3431${p}`, {
             headers: { Host: "evil.example:3431", "X-Page-Token": app.pageToken },
@@ -71,6 +222,14 @@ describe("fleet access control and security probes", () => {
         expect(rebound.status).toBe(403);
         expect(rebound.headers.get("Access-Control-Allow-Origin")).toBeNull();
       }
+
+      const tcpAdmin = await app.handleRequest(
+        new Request("http://127.0.0.1:3431/api/admin/devices", { headers: { Host: "evil.example:3431" } }),
+        true,
+        false,
+      );
+      expect(tcpAdmin.status).toBe(404);
+      expect(tcpAdmin.headers.get("Access-Control-Allow-Origin")).toBeNull();
     } finally {
       app.close();
     }
@@ -122,8 +281,147 @@ describe("fleet access control and security probes", () => {
     }
   });
 
-  test("plugin server() starts on ephemeral port 0, creates 0600 admin socket, serves UI and closes cleanly", async () => {
-    const handle = await pageFleetPlugin.server({ directory: tmpDir }, { port: 0, listenLan: false });
+  test("admin API is socket-only and rejects browser headers and non-JSON mutations", async () => {
+    const app = createFleetApp({ configDir: tmpDir, port: 3431, boundPort: 3431 });
+    try {
+      const tcp = await app.handleRequest(adminRequest("/api/admin/devices"), true, false);
+      expect(tcp.status).toBe(404);
+
+      const socket = await app.handleRequest(adminRequest("/api/admin/devices"), true, true);
+      expect(socket.status).toBe(200);
+
+      const evilOrigin = await app.handleRequest(
+        adminRequest("/api/admin/devices", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+          body: JSON.stringify({ name: "laptop", agents: ["claude"] }),
+        }),
+        true,
+        true,
+      );
+      expect(evilOrigin.status).toBe(403);
+
+      const fetchMeta = await app.handleRequest(
+        adminRequest("/api/admin/devices", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "cross-site" },
+          body: JSON.stringify({ name: "laptop", agents: ["claude"] }),
+        }),
+        true,
+        true,
+      );
+      expect(fetchMeta.status).toBe(403);
+
+      const textPlain = await app.handleRequest(
+        adminRequest("/api/admin/devices", {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: JSON.stringify({ name: "laptop", agents: ["claude"] }),
+        }),
+        true,
+        true,
+      );
+      expect(textPlain.status).toBe(415);
+    } finally {
+      app.close();
+    }
+  });
+
+  test("data directory and SQLite files are private", async () => {
+    const app = createFleetApp({ configDir: tmpDir, port: 3431, boundPort: 3431 });
+    try {
+      const dir = path.dirname(app.cfg.dbPath);
+      expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(app.cfg.dbPath).mode & 0o777).toBe(0o600);
+      for (const suffix of ["-wal", "-shm"]) {
+        const file = `${app.cfg.dbPath}${suffix}`;
+        if (fs.existsSync(file)) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      app.close();
+    }
+  });
+});
+
+describe("admin lifecycle and desired payload", () => {
+  test("provisions scoped keys, serves desired secrets, and revokes only recorded key ids", async () => {
+    const fake = await startFakeMagpie();
+    configureFakeMagpie(fake);
+    const app = createFleetApp({
+      configDir: tmpDir,
+      port: 3431,
+      boundPort: 3431,
+      listenLan: true,
+      magpieLocalUrl: fake.url,
+      magpiePublicUrl: "https://magpie.example",
+      fleetPublicUrl: "https://fleet.example",
+    });
+    try {
+      const created = await app.handleRequest(
+        adminRequest("/api/admin/devices", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "laptop", agents: ["claude"] }),
+        }),
+        true,
+        true,
+      );
+      expect(created.status).toBe(201);
+
+      const provisioned = fake.keys.find((k) => k.name === "laptop/claude");
+      expect(provisioned).toBeTruthy();
+      expect(provisioned!.models).toEqual(["-"]);
+      expect(provisioned!.mcp).toEqual(["magpie"]);
+      expect(fake.calls.some((c) => c.action === "models-key" && c.body.models?.[0] === "-")).toBe(true);
+      expect(fake.calls.some((c) => c.action === "mcp-key" && c.body.mcp?.[0] === "magpie")).toBe(true);
+
+      const bundled = await app.handleRequest(
+        adminRequest("/api/admin/devices/laptop/bundle", { method: "POST" }),
+        true,
+        true,
+      );
+      expect(bundled.status).toBe(200);
+      const bundle = await bundled.json() as any;
+      expect(bundle.fleetUrl).toBe("https://fleet.example");
+      expect(typeof bundle.token).toBe("string");
+
+      const desiredRes = await app.handleRequest(
+        new Request("http://127.0.0.1:3431/api/v1/desired", {
+          headers: { Authorization: `Bearer ${bundle.token}` },
+        }),
+        false,
+      );
+      expect(desiredRes.status).toBe(200);
+      const desired = await desiredRes.json() as any;
+      expect(desired.mcp.url).toBe("https://magpie.example/mcp/magpie/hub");
+      expect(desired.mcp.keys.claude).toBe(`secret-${provisioned!.id}`);
+      expect(desired.models.available).toBe(true);
+      expect(desired.models.apiKey).toBe("model-key");
+
+      const revoked = await app.handleRequest(
+        adminRequest("/api/admin/devices/laptop", { method: "DELETE" }),
+        true,
+        true,
+      );
+      expect(revoked.status).toBe(200);
+      const revokeBody = await revoked.json() as any;
+      expect(revokeBody.keysRemoved).toBe(1);
+      expect(fake.keys.some((k) => k.id === provisioned!.id)).toBe(false);
+      expect(fake.keys.some((k) => k.id === "user-personal" && k.name === "laptop/personal")).toBe(true);
+    } finally {
+      app.close();
+    }
+  });
+});
+
+describe("server lifecycle", () => {
+  test("plugin server() uses the bound ephemeral port in bundles and keeps admin off TCP", async () => {
+    const fake = await startFakeMagpie();
+    const dataDir = configureFakeMagpie(fake);
+    const handle = await pageFleetPlugin.server(
+      { directory: tmpDir },
+      { port: 0, listenLan: false, magpieLocalUrl: fake.url },
+    );
     try {
       expect(handle.ok).toBe(true);
       expect(handle.port).toBeGreaterThan(0);
@@ -147,8 +445,55 @@ describe("fleet access control and security probes", () => {
       expect(auth.headers.get("access-control-allow-origin")).toBe("*");
       const body = await auth.json() as any;
       expect(Array.isArray(body.devices)).toBe(true);
+
+      const tcpAdmin = await fetch(`http://127.0.0.1:${handle.port}/api/admin/devices`);
+      expect(tcpAdmin.status).toBe(404);
+
+      const socketPath = path.join(dataDir, "admin.sock");
+      expect(fs.statSync(socketPath).mode & 0o777).toBe(0o600);
+      const socketList = await unixRequest(socketPath, "/api/admin/devices");
+      expect(socketList.status).toBe(200);
+
+      const socketCreate = await unixRequest(socketPath, "/api/admin/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "laptop", agents: ["claude"] }),
+      });
+      expect(socketCreate.status).toBe(201);
+
+      const socketBundle = await unixRequest(socketPath, "/api/admin/devices/laptop/bundle", {
+        method: "POST",
+      });
+      expect(socketBundle.status).toBe(200);
+      const bundle = JSON.parse(socketBundle.body);
+      expect(bundle.fleetUrl).toBe(`http://127.0.0.1:${handle.port}`);
     } finally {
       await handle.close();
     }
+  });
+
+  test("LAN mode refuses plain HTTP and missing reachable URLs", async () => {
+    await expect(startFleetServer({ configDir: tmpDir, port: 0, listenLan: true })).rejects.toThrow(/requires TLS/);
+    await expect(
+      startFleetServer({
+        configDir: tmpDir,
+        port: 0,
+        listenLan: true,
+        tlsCertFile: "cert.pem",
+        tlsKeyFile: "key.pem",
+        magpiePublicUrl: "https://magpie.example",
+      }),
+    ).rejects.toThrow(/fleetPublicUrl/);
+    await expect(
+      startFleetServer({
+        configDir: tmpDir,
+        port: 0,
+        listenLan: true,
+        tlsCertFile: "cert.pem",
+        tlsKeyFile: "key.pem",
+        fleetPublicUrl: "https://fleet.example",
+        magpiePublicUrl: "http://127.0.0.1:3425",
+      }),
+    ).rejects.toThrow(/magpiePublicUrl/);
   });
 });

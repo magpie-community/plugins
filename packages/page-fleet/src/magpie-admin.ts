@@ -79,11 +79,20 @@ export class MagpieAdminClient {
         key: created.id,
         models: ["-"],
       });
+      await this.restrictToMcpServer(created.id, "magpie");
     } catch (err) {
       await this.removeKey(created.id).catch(() => {});
       throw err;
     }
     return { id: created.id, secret };
+  }
+
+  async restrictToMcpServer(id: string, serverName: string): Promise<void> {
+    if (!id || !serverName) throw new Error("restrictToMcpServer requires a key id and server name");
+    await this.request("POST", "/gateway-keys/mcp-key", {
+      key: id,
+      mcp: [serverName],
+    });
   }
 
   async removeKey(id: string): Promise<void> {

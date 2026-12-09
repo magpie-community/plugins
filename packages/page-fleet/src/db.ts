@@ -58,11 +58,26 @@ export interface UsageEventRow {
 }
 
 export function openFleetDb(dbPath: string): Database {
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  const db = new Database(dbPath, { create: true });
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA busy_timeout = 5000;");
+  const dir = path.dirname(dbPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(dir, 0o700); } catch {}
+
+  // SQLite creates the database and its WAL/SHM files with the process
+  // umask. Keep every file private because agent_keys.secret is stored here.
+  const previousUmask = process.umask(0o077);
+  let db: Database;
+  try {
+    db = new Database(dbPath, { create: true });
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+  } finally {
+    process.umask(previousUmask);
+  }
+
+  for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    try { fs.chmodSync(file, 0o600); } catch {}
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS devices (

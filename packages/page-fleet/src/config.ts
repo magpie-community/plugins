@@ -7,8 +7,9 @@ export const DEFAULT_PORT = 3431;
 export const DEFAULT_AGENTS = [
   "claude",
   "claude-desktop",
-  "codex",
   "cursor",
+  "zed",
+  "codex",
   "pi",
   "dsh",
   "antigravity",
@@ -27,6 +28,8 @@ export interface FleetConfig {
   fleetPublicUrl: string;
   magpieLocalUrl: string;
   magpiePublicUrl: string;
+  tlsCertFile?: string;
+  tlsKeyFile?: string;
   adminKeyFile: string;
   modelKeysFile: string;
   pollIntervalMs: number;
@@ -46,20 +49,37 @@ export function resolveDefaultDataDir(configDir?: string): string {
   return path.join(xdg, "magpie", "plugin-data", "page-fleet");
 }
 
-export function loadConfig(overrides?: { port?: number; listenLan?: boolean; configDir?: string }): FleetConfig {
+export function loadConfig(overrides?: {
+  port?: number;
+  listenLan?: boolean;
+  configDir?: string;
+  magpieLocalUrl?: string;
+  magpiePublicUrl?: string;
+  fleetPublicUrl?: string;
+  tlsCertFile?: string;
+  tlsKeyFile?: string;
+}): FleetConfig {
   const dataDir = process.env.FLEET_DATA_DIR || resolveDefaultDataDir(overrides?.configDir);
   const defaultPageDir = path.resolve(import.meta.dir, "../static");
   const port = overrides?.port ?? Number(process.env.FLEET_PORT || String(DEFAULT_PORT));
   const listenLan = overrides?.listenLan ?? process.env.FLEET_LISTEN_LAN === "1";
+  const cleanUrl = (value: string | undefined, fallback: string) => {
+    const cleaned = (value || "").trim().replace(/\/+$/, "");
+    return cleaned || fallback;
+  };
+  const tlsCertFile = overrides?.tlsCertFile || process.env.FLEET_TLS_CERT_FILE || undefined;
+  const tlsKeyFile = overrides?.tlsKeyFile || process.env.FLEET_TLS_KEY_FILE || undefined;
   return {
     port,
     listenLan,
     dbPath: process.env.FLEET_DB || path.join(dataDir, "fleet.db"),
     adminSockPath: process.env.FLEET_ADMIN_SOCK || path.join(dataDir, "admin.sock"),
     pageDir: process.env.FLEET_PAGE_DIR || defaultPageDir,
-    fleetPublicUrl: (process.env.FLEET_PUBLIC_URL || `http://127.0.0.1:${port}`).replace(/\/+$/, ""),
-    magpieLocalUrl: (process.env.MAGPIE_LOCAL_URL || "http://127.0.0.1:3425").replace(/\/+$/, ""),
-    magpiePublicUrl: (process.env.MAGPIE_PUBLIC_URL || "http://127.0.0.1:3425").replace(/\/+$/, ""),
+    fleetPublicUrl: cleanUrl(overrides?.fleetPublicUrl || process.env.FLEET_PUBLIC_URL, `http://127.0.0.1:${port}`),
+    magpieLocalUrl: cleanUrl(overrides?.magpieLocalUrl || process.env.MAGPIE_LOCAL_URL, "http://127.0.0.1:3425"),
+    magpiePublicUrl: cleanUrl(overrides?.magpiePublicUrl || process.env.MAGPIE_PUBLIC_URL, "http://127.0.0.1:3425"),
+    tlsCertFile,
+    tlsKeyFile,
     adminKeyFile: process.env.MAGPIE_ADMIN_KEY_FILE || path.join(dataDir, "magpie-admin-key"),
     modelKeysFile: process.env.MODEL_KEYS_FILE || path.join(dataDir, "model-keys.json"),
     pollIntervalMs: Number(process.env.LEDGER_POLL_MS || "60000"),

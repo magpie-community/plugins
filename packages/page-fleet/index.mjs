@@ -12,6 +12,8 @@ const plugin = {
     const n = rawPort === undefined || rawPort === null || rawPort === "" ? NaN : Number(rawPort);
     const port = Number.isInteger(n) && n >= 0 && n < 65536 ? n : undefined;
     const listenLan = Boolean(options?.listenLan);
+    const stringOption = (name) =>
+      typeof options?.[name] === "string" && options[name].trim() ? options[name].trim() : undefined;
     const configDir =
       typeof input?.directory === "string" && input.directory.trim()
         ? input.directory.trim()
@@ -27,6 +29,11 @@ const plugin = {
             port,
             listenLan,
             configDir,
+            magpieLocalUrl: stringOption("magpieLocalUrl"),
+            magpiePublicUrl: stringOption("magpiePublicUrl"),
+            fleetPublicUrl: stringOption("fleetPublicUrl"),
+            tlsCertFile: stringOption("tlsCertFile"),
+            tlsKeyFile: stringOption("tlsKeyFile"),
           }),
         )
         .then((service) => {
