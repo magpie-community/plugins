@@ -944,11 +944,15 @@ function creditsWindow(batches, now = Date.now()) {
 // Only the plan's own windows, which routing counts: a model's window
 // ("Video · 7 days") and Unlimited are aside already. With no credits
 // left a window used up stops the account, as before.
+// "Used up" is magpie's: Smart routing counts an account spent from
+// SPENT_SHARE (provider.SpentShare), so a window at 98–99.9% goes on to
+// the credits too; routings that wait for 100 are unchanged by it.
+const SPENT_SHARE = 98
 function onCredits(windows, cw, hasPlan) {
   if (!hasPlan) return [...windows, cw]
   const left = cw.used < 100
   return [
-    ...windows.map((w) => (left && !w.aside && w.used >= 100 ? { ...w, credits: true, aside: true } : w)),
+    ...windows.map((w) => (left && !w.aside && w.used >= SPENT_SHARE ? { ...w, credits: true, aside: true } : w)),
     { ...cw, aside: true },
   ]
 }

@@ -292,6 +292,22 @@ test("a plan window used up goes on to the credits left, and stops the account o
   ])
 })
 
+// plugins#2214's sibling: magpie's Smart routing counts an account spent
+// from 98% (provider.SpentShare), so a window at 98.5% with credits left
+// benched it as one at 100% did.
+test("a plan window magpie counts spent (98% and up) goes on to the credits left; one under it doesn't", () => {
+  const cw = { name: "Credits", used: 59, amount: 1, limit: 10, unit: "credits" }
+  const ws = [{ name: "5 hours", used: 98.5 }, { name: "7 days", used: 98 }, { name: "7 days", used: 97.9 }]
+  expect(_internal.onCredits(ws, cw, true)).toEqual([
+    { name: "5 hours", used: 98.5, credits: true, aside: true },
+    { name: "7 days", used: 98, credits: true, aside: true },
+    { name: "7 days", used: 97.9 },
+    { ...cw, aside: true },
+  ])
+  // no credits left: as they came
+  expect(_internal.onCredits(ws, { ...cw, used: 100 }, true)).toEqual([...ws, { ...cw, used: 100, aside: true }])
+})
+
 test("a free account's credits are no plan's: nothing goes on to them", () => {
   const cw = { name: "Credits", used: 10, amount: 1, limit: 10, unit: "credits" }
   expect(_internal.onCredits([], cw, false)).toEqual([cw])
