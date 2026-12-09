@@ -209,9 +209,11 @@ test("the page stays inside magpie's sandbox rules", () => {
   expect(html).toContain('src="app.js"')
   expect(html).not.toContain("onclick=")
   const page = appSource + i18nSource + html + css
-  for (const forbidden of ["fetch(", "XMLHttpRequest", "WebSocket", "localStorage", "sessionStorage", "http://", "https://"]) {
+  for (const forbidden of ["fetch(", "XMLHttpRequest", "WebSocket", "localStorage", "sessionStorage"]) {
     expect(page.includes(forbidden)).toBe(false)
   }
+  // the one address a page may name is its own service on this computer
+  for (const url of page.match(/https?:\/\/[^\s"']+/g) || []) expect(url.startsWith("http://127.0.0.1:")).toBe(true)
   expect(appSource).not.toContain("magpie.read")
   expect((css.match(/{/g) || []).length).toBe((css.match(/}/g) || []).length)
 })

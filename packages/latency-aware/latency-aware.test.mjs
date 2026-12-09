@@ -199,7 +199,7 @@ test("the order can be read in the log once a period, without debug", async () =
   } finally {
     console.log = log
   }
-  expect(order).toEqual(["latency-aware order: t12-a 3.0s > t12-b 9.0s slow"])
+  expect(order).toEqual(["latency-aware order: t12-a=3.0s > t12-b=9.0s*"])
   expect(silent).toBe(0)
 })
 

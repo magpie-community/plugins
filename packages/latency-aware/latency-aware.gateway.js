@@ -227,8 +227,8 @@ function report(options, now, seats, med, tier, order, live, preferFast) {
   lastReport = now
   const parts = order.map((i) => {
     const ms = med[i]
-    const how = tier[i] === 3 ? "resting" : ms === null ? "untried" : (ms / 1000).toFixed(1) + "s" + (tier[i] === 2 ? " slow" : "")
-    return seats[i].key + " " + how
+    const how = tier[i] === 3 ? "resting" : ms === null ? "untried" : (ms / 1000).toFixed(1) + "s" + (tier[i] === 2 ? "*" : "")
+    return seats[i].key + "=" + how
   })
   console.log("latency-aware order" + (preferFast ? "" : " (pace)") + ": " + parts.join(" > "))
 }

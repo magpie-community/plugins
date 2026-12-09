@@ -49,24 +49,27 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
 options through magpie's page bridge. The page asks two things: whether speed counts at all (a switch; off, the allowance alone decides),
-and what counts as slow (a multiple of the fastest, or an absolute number of seconds). Everything
-else — the sample memory, the starting values (`seeds`) and `debug` — is a JSON option, not something
-the page asks. The page reads the cutoff back as a sentence and follows the host language; the JSON
+and what counts as slow (a multiple of the fastest, or an absolute number of seconds), and links to a
+read-only view of the current order served by the plugin's host part. Everything else — the sample
+memory, the starting values (`seeds`) and `debug` — is a JSON option, not something the page asks. The page reads the cutoff back as a sentence and follows the host language; the JSON
 editor in the plugin row edits the same object. The page reads the cutoff back as a
 sentence and follows the host language; the JSON editor in the plugin row edits the same object.
 
 ## Seeing the order
 
-Once a seat has been measured, the plugin writes one line to magpie's log every 15 minutes:
+The page links to a read-only view of the current order, served by the plugin's own host part on
+`http://127.0.0.1:3488/`. It parses the order line out of magpie's log and reloads itself every five
+seconds; `order.json` beside it is the same data. The line itself is written every `exportMs` (15
+minutes) once a seat has been measured, and on every request with `debug`:
 
 ```text
-latency-aware order: officeace 3.3s > trae-cn 4.1s > workbuddy untried > loomy 21.9s slow
+latency-aware order: officeace=0.9s > trae-cn=3.2s > workbuddy=untried > loomy=21.9s*
 ```
 
-`exportMs` sets how often (0 turns it off); `debug` writes it on every request instead, with each
-seat's median and group. The log is where the order lives: a page's sandbox may only ask for
-`usage:summary`, `usage:day` and `providers:list`, none of which carries a routing's state, and a
-middleware has no storage to publish into. magpie's own Usage page shows measured speed per model.
+`=` separates a seat's key from how it was weighed, so an account name with a space reads back whole;
+a trailing `*` marks a seat measured slow. The page's frame has no network and no fs, so it cannot
+show this itself: it links to the local view, which is the part of the plugin that can read the log.
+magpie's own Usage page shows measured speed per model.
 
 ## Options
 
@@ -163,19 +166,21 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 
 ### 面板
 
-包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要不要按速度排（关掉就只按额度），什么算慢（最快那个的几倍，或一个绝对的秒数）。其余 —— 记住多久、初始值（`seeds`）、日志开关（`debug`）—— 都是 JSON 选项，页面不问。界面跟随 magpie 的语言。
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要不要按速度排（关掉就只按额度），什么算慢（最快那个的几倍，或一个绝对的秒数），并链接到一个只读的「当前排序」视图（由插件的宿主部分提供）。其余 —— 记住多久、初始值（`seeds`）、日志开关（`debug`）—— 都是 JSON 选项，页面不问。界面跟随 magpie 的语言。
 
 ### 看当前排序
 
-只要测到过东西，插件每 15 分钟往日志里写一行：
+页面上的链接会打开一个只读视图：插件自己的宿主部分在 `http://127.0.0.1:3488/` 上把它渲染出来，
+从 magpie 的日志里解析出排序行，每 5 秒自己刷新；旁边的 `order.json` 是同一份数据。排序行本身每
+`exportMs`（15 分钟）写一行，打开 `debug` 则每次请求一行：
 
 ```text
-latency-aware order: officeace 3.3s > trae-cn 4.1s > workbuddy untried > loomy 21.9s slow
+latency-aware order: officeace=0.9s > trae-cn=3.2s > workbuddy=untried > loomy=21.9s*
 ```
 
-`exportMs` 控制间隔（0 关闭）；`debug` 则改成每次请求一行，带每个通道的中位与分档。排序只存在日志里：
-页面沙箱只能申请 `usage:summary`、`usage:day`、`providers:list` 三种读取，都不含路由状态；中间件也没有
-可供发布的存储。magpie 自己的「用量」页按模型显示实测速度。
+`=` 前面是通道的 key、后面是它被怎么算的，所以带空格的账号名也能整段读回；末尾的 `*` 表示测过偏慢。
+页面的框架既没有网络也没有文件系统，所以页面自己显示不了：它链接到这个本机视图，能读日志的是插件的
+宿主部分。magpie 自己的「用量」页按模型显示实测速度。
 
 ### 选项
 

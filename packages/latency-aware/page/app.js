@@ -11,6 +11,7 @@
   var exampleEl = byId("example")
   var saveButton = byId("save")
   var message = byId("message")
+  var statusEl = byId("status")
   var chips = document.querySelectorAll("[data-preset]")
   var fastEl = byId("preferFast")
   var presetRow = byId("presetRow")
@@ -80,6 +81,7 @@
 
   function fill(options) {
     current = options && typeof options === "object" ? options : {}
+    if (statusEl) statusEl.href = "http://127.0.0.1:" + positive(current.port, 3488) + "/"
     fastEl.checked = current.prefer !== "pace"
     factorEl.value = String(positive(current.factor, DEFAULTS.factor))
     slowEl.value = asSeconds(current.slowMs, DEFAULTS.slowMs)
