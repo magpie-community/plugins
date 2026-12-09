@@ -707,6 +707,7 @@ function normalizeResponsesSse(source) {
       terminalSeen = true
     }
     controller.enqueue(encoder.encode(lines.map(entry => entry.text).join('')))
+    return true
   }
 
   const processLine = (line, controller) => {
@@ -715,10 +716,10 @@ function normalizeResponsesSse(source) {
     const body = ending ? line.slice(0, -ending.length) : line
     const unwrappedEvent = body.startsWith('data: event: ')
     const comment = body.startsWith(':')
-    // A complete comment is forwarded at once while a wrapped event name waits for its
-    // data. An unterminated comment stays here and is dropped with the cut frame, so the
-    // final error cannot become part of that comment.
-    if (comment && awaitingData && ending) {
+    // Comments are heartbeats regardless of where they appear. Forward complete ones at
+    // once; an unterminated one stays here and is dropped with the cut frame, so the final
+    // error cannot become part of that comment.
+    if (comment && ending) {
       controller.enqueue(encoder.encode(line))
       return 'emit'
     }
@@ -736,9 +737,11 @@ function normalizeResponsesSse(source) {
     if (unwrappedEvent) awaitingData = true
     if (ending) lineEnding = ending
     lastLineEnding = ending
-    if (!body) processFrame(controller)
-    else atEventBoundary = false
-    return frameLines.length ? 'append' : 'emit'
+    if (body) {
+      atEventBoundary = false
+      return 'append'
+    }
+    return processFrame(controller) === true ? 'emit' : 'discard'
   }
 
   // SSE permits LF, CRLF, and a lone CR as line endings. Treat a trailing CR as a line
@@ -759,6 +762,8 @@ function normalizeResponsesSse(source) {
         lastLineEnding = '\r\n'
       } else if (crTail === 'emit') {
         controller.enqueue(encoder.encode('\n'))
+        lineEnding = '\r\n'
+        lastLineEnding = '\r\n'
       }
       text = text.slice(1)
     }

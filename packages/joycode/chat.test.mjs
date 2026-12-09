@@ -523,6 +523,30 @@ test('Responses keeps a standard event-only block byte for byte', async t => {
   assert.equal(await r.text(), upstreamText)
 })
 
+test('Responses keeps an empty completion error intact at a CRLF chunk split', async t => {
+  const event = { type: 'response.completed', response: { output: [] } }
+  const upstreamText = `event: response.completed\r\ndata: ${JSON.stringify(event)}\r\n\r`
+  const r = await request(t, new Response(chunks([upstreamText, '\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"empty_response","message":"JoyCode 返回空响应"}\r\n\r\n')
+})
+
+test('Responses keeps an incomplete response error in CRLF at a chunk split', async t => {
+  const event = { type: 'response.output_text.delta', delta: 'partial' }
+  const upstreamText = `event: response.output_text.delta\r\ndata: ${JSON.stringify(event)}\r\n\r`
+  const r = await request(t, new Response(chunks([upstreamText, '\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), `${upstreamText}\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n`)
+})
+
 test('Responses malformed completed payload emits one empty_response without throwing', async t => {
   const r = await request(t, new Response('event: response.completed\ndata: oops\n\n', {
     headers: { 'content-type': 'text/event-stream' },
@@ -799,10 +823,10 @@ test('Responses delivers a frame ended by a lone CR before more chunks arrive', 
   assert.equal(body, first)
 })
 
-test('Responses passes a heartbeat on at once while a wrapped event name waits for its data', async t => {
+test('Responses passes a heartbeat before a wrapped event name on at once', async t => {
   const created = { type: 'response.created', sequence_number: 0 }
   const completed = { type: 'response.completed', sequence_number: 1, response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
-  const untilTheHeartbeat = `data: event: response.created\n\n: heartbeat\n\n`
+  const untilTheHeartbeat = `: heartbeat\ndata: event: response.created\n\n`
   const rest = `data: data: ${JSON.stringify(created)}\n\n`
     + `data: event: response.completed\n\ndata: data: ${JSON.stringify(completed)}\n\n`
   let source
