@@ -769,6 +769,100 @@ test("Vibe's catalog cache is read as Vibe reads it", () => {
   expect(plugin.readCatalog(file, now)).toBeNull()
 })
 
+// ---- the catalog read at listing time (dalek on Discord): a fresh sign-in
+// listed only Vibe's two built-in models, since vibe-acp downloads the
+// catalog only after a first conversation. The models hook now reads it as
+// Vibe does, from a fake Mistral on 127.0.0.1.
+async function catalogServer(answer) {
+  const seen = []
+  const base = await serve((req, res) => {
+    seen.push([req.method, req.url, req.headers.authorization])
+    const [status, body] = answer(req)
+    res.writeHead(status, { "Content-Type": "application/json" }).end(typeof body === "string" ? body : JSON.stringify(body))
+  })
+  return { base: base + "/v1", seen }
+}
+
+// fresh: a module of its own, with no models an earlier test's session
+// offered held in memory
+let instances = 0
+async function withCatalogAPI(answer, fn, { fresh = false } = {}) {
+  const { base, seen } = await catalogServer(answer)
+  const mod = fresh ? await import(`./index.mjs?catalog-${++instances}`) : plugin
+  await withCatalog({ VIBE_BRIDGE_API: base }, async (cache) => {
+    // no download by vibe-acp: what is listed is what the hook read
+    delete process.env.VIBE_BRIDGE_STUB_CATALOG
+    await fn({ seen, cache, hooks: await mod.MistralVibePlugin() })
+  })
+}
+
+const CATALOG_BODY = fs.readFileSync(CATALOG_FILE, "utf8")
+
+test("a fresh sign-in lists the account's catalog before any conversation, and vibe-acp offers it at once", async () => {
+  await withCatalogAPI(() => [200, CATALOG_BODY], async ({ seen, cache, hooks }) => {
+    const models = await hooks.provider.models({}, { auth: { type: "api", key: "vibe-key-1" } })
+    expect(Object.keys(models).sort()).toEqual(REPORTED)
+    expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+    expect(models["deepseek-v4-1-flash-1017"].limit.context).toBe(1_048_576)
+    // asked as Vibe asks, with the account's key
+    expect(seen).toEqual([["GET", "/v1/model-catalog?surface=vibe-code", "Bearer vibe-key-1"]])
+    // kept where vibe-acp keeps it, under the key's principal
+    const entries = JSON.parse(fs.readFileSync(cache, "utf8"))
+    expect(Object.keys(entries)).toEqual([plugin.principalOf("vibe-key-1")])
+    expect(entries[plugin.principalOf("vibe-key-1")].payload.models.length).toBe(JSON.parse(CATALOG_BODY).models.length)
+
+    // the first request for a catalog model is served in its first session,
+    // asked for once, with no wait for a download
+    const r = await send({ model: "deepseek-v4-1-flash-1017", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY ds" }] })
+    expect(r.status).toBe(200)
+    expect(streamed(events(await r.text())).text).toBe("ds")
+    const asked = stubLog().filter((e) => e.kind === "in" && e.method === "session/set_config_option" && e.params.configId === "model")
+    expect(asked.map((e) => e.params.value)).toEqual(["deepseek-v4-1-flash-1017"])
+
+    // listed again within Vibe's 10 minutes: not asked again, unless the
+    // user asks for the list (Fetch models)
+    await hooks.provider.models({}, { auth: { type: "api", key: "vibe-key-1" } })
+    expect(seen.length).toBe(1)
+    await hooks.provider.models({}, { auth: { type: "api", key: "vibe-key-1" }, refresh: true })
+    expect(seen.length).toBe(2)
+  })
+}, STARTS_MS)
+
+test("a catalog Mistral won't give leaves the built-in models, saying why", async () => {
+  await withCatalogAPI(() => [503, "{}"], async ({ seen, cache, hooks }) => {
+    const models = await hooks.provider.models({}, { auth: { type: "api", key: "vibe-key-1" } })
+    expect(Object.keys(models).sort()).toEqual(["mistral-large-4-0", "mistral-medium-3.5"])
+    expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+    expect(models[Symbol.for("magpie.fellBackWhy")]).toContain("503")
+    expect(seen.length).toBe(1)
+    expect(fs.existsSync(cache)).toBe(false)
+  }, { fresh: true })
+  // a body that isn't a catalog is never kept
+  await withCatalogAPI(() => [200, { error: "nope" }], async ({ cache, hooks }) => {
+    const models = await hooks.provider.models({}, { auth: { type: "api", key: "vibe-key-1" } })
+    expect(models[Symbol.for("magpie.fellBackWhy")]).toContain("isn't one")
+    expect(fs.existsSync(cache)).toBe(false)
+  }, { fresh: true })
+})
+
+test("an account whose catalog has nothing runnable here lists Vibe's built-in models, not as a fallback", async () => {
+  const locked = { models: JSON.parse(CATALOG_BODY).models.filter((m) => m.requires != null || (m.provider ?? "mistral") !== "mistral") }
+  await withCatalogAPI(() => [200, locked], async ({ hooks }) => {
+    const models = await hooks.provider.models({}, { auth: { type: "api", key: "vibe-key-1" } })
+    expect(Object.keys(models).sort()).toEqual(["mistral-large-4-0", "mistral-medium-3.5"])
+    expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+  }, { fresh: true })
+})
+
+test("listing without a sign-in asks Mistral nothing", async () => {
+  await withCatalogAPI(() => [200, CATALOG_BODY], async ({ seen, hooks }) => {
+    const models = await hooks.provider.models({}, {})
+    expect(Object.keys(models).sort()).toEqual(["mistral-large-4-0", "mistral-medium-3.5"])
+    expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+    expect(seen.length).toBe(0)
+  }, { fresh: true })
+})
+
 test("a message that starts with a slash isn't a Vibe command", async () => {
   const res = await send({ model: "mistral-medium-3.5", stream: true, messages: [{ role: "user", content: "/compact" }] })
   await res.text()
