@@ -3,8 +3,8 @@
 ## 0.2.12
 
 - JoyCode 的 Responses 流现在把事件名也多包一层，写成 `data: event: …`，并用一个单独的空行结束。`normalizeResponsesSse` 此前只还原 `data: data: {…}`，事件名那行原样发出，成为一个数据不是 JSON 的事件；官方 OpenAI SDK 读到它的第一帧即报 `JSONDecodeError`（`Expecting value: line 1 column 1 (char 0)`），收不到任何后续事件。现在事件名还原为 `event: …`，并与紧随其后的数据合并为一个标准 SSE 事件；标准 Responses SSE 仍逐字节通过。
-- 流在事件名之后、它的数据到达之前断开时，这个事件名不再单独发出，流以 `incomplete_response` 错误结束。只有带数据的事件才算终止事件，事件名本身不算。
-- 验证：新增 16 项回归测试（12 个分块边界、CRLF 事件名、标准 `event:` 独立成块时保持逐字节不变、终止与非终止事件名之后断流），其中 15 项在 0.2.11 上失败；`bun test` 与 `node --test` 全部通过。2026-12-09 经真实 JoyCode 账号和 magpie 0.1.6003 实测：`GPT-6.2 Astra`、`GPT-6.2 Sol` 的流式请求均返回完整事件和文本，由 OpenAI SDK 读取正常；`GLM-5.4` 走 Chat Completions，不受影响。
+- 流在某个事件写完之前断开时，不论断在事件名之后还是数据行中途，这个事件都不再写出，流以 `incomplete_response` 错误结束。只有带数据的事件才算终止事件，事件名本身不算。
+- 验证：新增 18 项回归测试（12 个分块边界、CRLF 事件名、标准 `event:` 独立成块时保持逐字节不变、事件名之后断流的两种情况、数据行中途断流、对一段流逐字节断开共 487 个断点），其中 17 项在 0.2.11 上失败；`bun test` 与 `node --test` 全部通过。2026-12-09 经真实 JoyCode 账号和 magpie 0.1.6003 实测：`GPT-6.2 Astra`、`GPT-6.2 Sol` 的流式请求均返回完整事件和文本，由 OpenAI SDK 读取正常；`GLM-5.4` 走 Chat Completions，不受影响。
 
 ## 0.2.11
 

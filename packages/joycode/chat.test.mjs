@@ -633,6 +633,67 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
   }
 }
 
+test('Responses leaves out a wrapped terminal event whose data line is cut, and ends with incomplete_response', async t => {
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":2,"resp',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+    ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
+    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+  ])
+})
+
+test('Responses leaves nothing unparseable at any cut of a wrapped stream', async t => {
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.output_item.added\n\n',
+    'data: data: {"type":"response.output_item.added","sequence_number":1,"item":{"id":"msg_1","type":"message"}}\n\n',
+    'data: event: response.output_text.delta\n\n',
+    'data: data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"OK"}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":3,"response":{"output":[]}}\n\n',
+  ].join('')
+  let cut = upstreamText.length
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(upstreamText.slice(0, cut), { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  for (let at = 1; at <= upstreamText.length; at++) {
+    cut = at
+    const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+    })
+    const body = await r.text()
+    const events = []
+    for (const frame of body.split('\n\n').filter(text => text.trim())) {
+      const lines = frame.split('\n')
+      const data = lines.filter(line => line.startsWith('data:'))
+      // A frame with data has a JSON payload; a frame without one names no event either.
+      if (!data.length) assert.deepEqual(lines, [], `cut at ${at}: ${JSON.stringify(frame)}`)
+      for (const line of data) events.push(JSON.parse(line.slice(5)))
+    }
+    const last = events.at(-1)?.type
+    assert.ok(last === 'response.completed' || last === 'error', `cut at ${at}: ends with ${last}`)
+  }
+})
+
 test('Responses preserves standard CRLF events byte for byte', async t => {
   const upstreamText = 'event: response.incomplete\r\ndata: {"type":"response.incomplete","response":{"status":"incomplete","output":[]}}\r\n\r\n'
   const r = await request(t, new Response(chunks([upstreamText.slice(0, 19), upstreamText.slice(19)]), {
