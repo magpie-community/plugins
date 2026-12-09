@@ -251,7 +251,16 @@ function holdFragment(ctx, ch, tc) {
       const k = String(st.holdOrder[i]);
       if (k.slice(0, k.lastIndexOf('|')) !== key0) continue;
       const h = st.hold[k];
-      if (h && h.id && h.id === tc.id) { sameId = k; break; }
+      if (!h || !h.id || h.id !== tc.id) continue;
+      // Some relays reuse one id for several calls. A fragment that names the
+      // function, while the matching hold already has a name and its joined
+      // arguments already parse as an object, is a new call: the previous one
+      // is complete. A continuation piece (the usual repeated-id case) carries
+      // no name, so it still joins.
+      const fragName = f && typeof f.name === 'string' ? f.name : '';
+      if (fragName && h.name && parsesAsObject(h.frags.join(''))) break;
+      sameId = k;
+      break;
     }
     idx = sameId !== '' ? Number(sameId.slice(sameId.indexOf('|') + 1)) : st.holdOrder.length;
   }

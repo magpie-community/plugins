@@ -1176,3 +1176,33 @@ test("REGRESSION: the same id on two choices does not merge their calls", () => 
   expect(JSON.parse(c0.function.arguments)).toEqual({ a: 1 });
   expect(JSON.parse(c1.function.arguments)).toEqual({ b: 2 });
 });
+
+// Some relays reuse one id for several calls. Two whole calls that share an id
+// must stay two calls; only an unnamed continuation piece joins a hold.
+test("REGRESSION: two whole calls that share an id and have no index stay two calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].id).toBe("dup");
+  expect(calls[1].id).toBe("dup");
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(calls[1].function.arguments)).toEqual({ x: 2 });
+});
+
+test("REGRESSION: a named continuation piece still joins an incomplete hold with the same id", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: '{"a"' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: ':1}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].function.name).toBe("t");
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+});

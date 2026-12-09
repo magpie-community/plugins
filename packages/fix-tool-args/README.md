@@ -74,7 +74,10 @@ the last held call, so a vendor that sends `index` only on the first
 fragment is not split in two. A fragment that repeats a call's `id` and
 carries no `index` continues that call as well, so a vendor that sends the
 id on every argument piece keeps one call; a different `id` is a different
-call, and the same `id` on two choices stays two calls.
+call, and the same `id` on two choices stays two calls. Some relays reuse
+one id for several calls: a fragment that names the function while the
+matching call's joined arguments already parse starts a new call, so two
+whole calls that share an id stay two calls.
 
 All hooks are wrapped: a throw inside the middleware is logged by magpie
 and the event passes as it was (fail-open).
