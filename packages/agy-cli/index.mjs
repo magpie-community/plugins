@@ -12853,6 +12853,10 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           if (!findAgy()) throw new Error("agy was installed, but the plugin can't run it")
         },
       },
+      // usage() takes { usageCmdOnly }: magpie's own ten-minute read of the
+      // account agy is on, `agy usage` alone or { notRead: true } (yetone/magpie#9577).
+      // magpie 0.1.6021 and later send it only to a hook that says so here.
+      usageCmdOnly: true,
       // Magpie's usage hook; OpenCode ignores this extension. agy owns auth.
       // printOnly (magpie's reading the user asked for): agy -p /usage
       // alone, never agy acp or agy's TUI in its place. asked: the user

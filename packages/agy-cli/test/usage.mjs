@@ -2426,6 +2426,7 @@ else console.log("{}")
   }), { mode: 0o600 })
 
   const plugin = await AntigravityBridgePlugin({}, {})
+  assert.strictEqual(plugin.auth.usageCmdOnly, true)
   const getAuthAlice = async () => ({ type: "oauth", refresh: "r", access: "a", expires: Date.now() + 3600_000, metadata: { email: "alice@example.com" } })
   const aliceReply = await plugin.auth.usage(getAuthAlice, undefined, { printOnly: true, usageCmdOnly: true })
   assert.deepEqual(aliceReply, { windows: [], notRead: true, signIn: "kept" })
@@ -2452,4 +2453,15 @@ else console.log("{}")
   const gwReply = await plugin.auth.usage(getAuthAlice, undefined, { printOnly: true, usageCmdOnly: true })
   assert.deepEqual(gwReply, { windows: [], notRead: true, signIn: "kept" })
   await assert.rejects(fs.stat(callLog), { code: "ENOENT" }, "usageGeminiDir spawned agy (acp --help or --version) when app gateway was on")
+})
+
+test("AntigravityBridgePlugin declares plugin.auth.usageCmdOnly === true", async (t) => {
+  const savedAutoUpdate = process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+  process.env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+  t.after(() => {
+    if (savedAutoUpdate === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
+    else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = savedAutoUpdate
+  })
+  const plugin = await AntigravityBridgePlugin({}, {})
+  assert.strictEqual(plugin.auth.usageCmdOnly, true)
 })
