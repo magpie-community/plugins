@@ -191,6 +191,14 @@ test("the app is found on macOS and Windows, or where DOUBAO_WORK_APP says", () 
     expect(choose("darwin", "/Users/u").app.name).toBe("豆包")
     process.env.DOUBAO_WORK_APP = "/opt/DoubaoWork.app/Contents/MacOS/DoubaoWork"
     expect(choose("darwin", "/Users/u").app.name).toBe("豆包工作")
+    // a value naming neither app (a bare path, a wrapper) keeps what main
+    // picked for it: 豆包, its profile at the top of the data dir, so the
+    // update signs no already signed-in user out
+    process.env.DOUBAO_WORK_APP = "/opt/apps/app"
+    const odd = choose("darwin", "/Users/u")
+    expect(odd.app.name).toBe("豆包")
+    expect(odd.dataDir).toBe("/Users/u/Library/Application Support/magpie-doubao-work")
+    expect(binary("darwin", "/Users/u")).toBe("/opt/apps/app")
   }))
 
 // ul3140773077392 on X: 豆包工作 installed in D:\Apps\DoubaoWork
@@ -295,6 +303,36 @@ test("tableFrom keeps every model row, and falls back when nothing was read", ()
   expect(Object.keys(tableFrom([])).sort()).toEqual(Object.keys(MODELS).sort())
 })
 
+test("a list read from the folder the picked app doesn't use is read again from the app's own", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-dir-"))
+  const had = Object.fromEntries(["DOUBAO_WORK_HOME", "DOUBAO_WORK_APP"].map((k) => [k, process.env[k]]))
+  process.env.DOUBAO_WORK_HOME = root
+  // the env var names 豆包工作 outright, so the cheap answer is its folder
+  // whatever this machine has installed
+  process.env.DOUBAO_WORK_APP = "/opt/DoubaoWork.app/Contents/MacOS/DoubaoWork"
+  try {
+    // before the app is picked the list is read from the folder a cheap
+    // choose names — 豆包工作's
+    fs.mkdirSync(path.join(root, "doubaowork"), { recursive: true })
+    fs.writeFileSync(path.join(root, "doubaowork", "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: { "glm-5.3": { label: "GLM 5.3", name: "GLM 5.3" } } }))
+    const app = path.join(root, "elsewhere")
+    const d = new Doubao({ pick: () => ({ binary: "/x/Doubao", dataDir: app }) })
+    expect(d.cacheFile).toBe(path.join(root, "doubaowork", "models.json"))
+    expect(Object.keys(d.modelList())).toEqual(["glm-5.3"])
+    // the app picked lives elsewhere (a 豆包 installed off the usual place):
+    // that list is not this app's, so it is read again from the app's folder
+    d.app
+    expect(d.cacheFile).toBe(path.join(app, "models.json"))
+    expect(Object.keys(d.modelList()).sort()).toEqual(Object.keys(MODELS).sort())
+  } finally {
+    for (const [k, v] of Object.entries(had)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("models.json is read first, and discover rewrites it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   const file = path.join(dir, "models.json")
@@ -344,8 +382,10 @@ function fakePage(reads, { signedIn = true, steps = {} } = {}) {
       if (expr === NEW_TASK) return steps.newTask ?? ""
       if (expr === CLOUD) return steps.cloud ?? ""
       if (expr === MENU) return steps.menu ?? { rows: [] }
-      if (expr === LIST) return typeof steps.list === "function" ? steps.list() : steps.list ?? { error: "no list step" }
-      if (expr === QUOTA) return steps.quota ?? { error: "no quota step" }
+      // LIST and QUOTA carry the site they talk to, so they are matched by
+      // what they ask for, not by identity
+      if (expr.startsWith("(async () => { const SITE = \"https://www.doubao.com\"") && expr.includes("brief_list")) return typeof steps.list === "function" ? steps.list() : steps.list ?? { error: "no list step" }
+      if (expr.startsWith("(async () => { const SITE = \"https://www.doubao.com\"") && expr.includes("quota/summary")) return steps.quota ?? { error: "no quota step" }
       if (expr === SEND) return steps.send ?? false
       if (expr === READ) return reads.length > 1 ? reads.shift() : reads[0]
       if (expr.includes("推理强度")) return steps.effort ?? ""
@@ -549,7 +589,7 @@ function fakeDom({ messages = [], mode = "云电脑", sends = 1, sent = [], butt
   }
   const document = { querySelectorAll: (s) => all[s] ?? [], querySelector: (s) => (all[s] ?? [])[0] ?? null, body: {} }
   class MouseEvent { constructor(type) { this.type = type } }
-  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
   return { run, pressed }
 }
 
@@ -610,7 +650,7 @@ function fakeModeDom({ labels, lost = 0 }) {
   const all = { "[data-testid=chat_input_action_mode]": [button], "[role=menuitem]": items }
   const document = { querySelectorAll: (s) => (s === "[role=menuitem]" && !open ? [] : all[s] ?? []), querySelector: (s) => (s === "[role=menuitem]" && !open ? null : (all[s] ?? [])[0] ?? null), body: {} }
   class MouseEvent { constructor(type) { this.type = type } }
-  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
   return { run, presses: () => presses, picked: () => picked }
 }
 
@@ -1059,7 +1099,7 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const busy = await fail(Object.assign(Error("busy"), { code: "app_busy" })).auth.loader(async () => ({}))
   const rb = await busy.fetch(req({ model: "auto", messages: [] }))
   expect(rb.status).toBe(503)
-  expect((await rb.json()).error.message).toContain("退出豆包")
+  expect((await rb.json()).error.message).toContain("退出（不是只关窗口）")
   // a copy this version did not start: its TCC subject is unknown, so say
   // to quit it (⌘Q) instead of passing the bare message on
   const stale = await fail(Object.assign(Error("stale"), { code: "app_stale" })).auth.loader(async () => ({}))
@@ -1084,7 +1124,7 @@ test("sign-in waits for the Doubao window's account", async () => {
   const busy = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("busy"), { code: "app_busy" }) } } })
   const b = await (await busy.auth.methods[0].authorize()).callback()
   expect(b.type).toBe("failed")
-  expect(b.error).toContain("退出豆包工作")
+  expect(b.error).toContain("退出（不是只关窗口）")
   // a window this version did not start is said as such, not as a failure
   // to open the app
   const stale = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("stale"), { code: "app_stale" }) } } })
@@ -1510,7 +1550,7 @@ function effortDom({ shows = ["高"], levels = ["低", "高", "极高"], set = "
     vm.runInNewContext(expr, {
       document, window: {}, MouseEvent: Event_, PointerEvent: Event_, KeyboardEvent: Event_,
       setTimeout, Promise, JSON, String, Object, Set, Array,
-      performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null }, location: { href: "" },
+      performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null }, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" },
     })
   return { run, pressed, button }
 }
@@ -1742,6 +1782,7 @@ function fakeDoubao(routes, { entries, storage } = {}) {
       page.calls.push(expr)
       return vm.runInNewContext(expr, {
         fetch, performance, URL, URLSearchParams, JSON, String, Promise, setTimeout,
+        location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" },
         localStorage: { getItem: (k) => storage?.[k] ?? null },
       })
     },
@@ -1946,7 +1987,7 @@ test("the query is taken from a request that carries the app's parameters, not f
   const page = {
     closed: false,
     async eval(expr) {
-      return vm.runInNewContext(expr, { fetch, performance: { getEntriesByType: () => entries }, URL, URLSearchParams, JSON, String, Promise, setTimeout })
+      return vm.runInNewContext(expr, { fetch, performance: { getEntriesByType: () => entries }, URL, URLSearchParams, JSON, String, Promise, setTimeout, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" } })
     },
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-query-"))

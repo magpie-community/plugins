@@ -310,6 +310,9 @@ export class Page {
     if (!t?.webSocketDebuggerUrl) return null
     const page = new Page(t, WebSocketImpl)
     await page.ready
+    // 把窗口带到前台：Radix 菜单和输入框只在窗口可见时才画帧，
+    // 后台窗口里点开菜单会拿到空的 [role=menuitem]（豆包工作、Dola 都一样）
+    try { await page.call("Page.bringToFront") } catch {}
     return page
   }
 
