@@ -70699,6 +70699,83 @@
       "latest": "0.1.2",
       "readme": "## 中文说明\n\n在 Magpie 窗口里看到**每个模型在所有账号、所有供应商的池子里还剩多少 token**。\n它把每个额度窗口换算成 token，再按模型在窗口内的占比摊开，最后跨账号、跨供应商合并。\n\n```sh\nmagpie plugin add @magpie-community/page-model-quota\n```\n\n# @magpie-community/page-model-quota\n\n## English\n\nA page in Magpie's window that answers one question: **how many tokens does each\nmodel have left, across every account and every provider at once**.\n\nEvery quota window Magpie tracks — a 5-hour window, a 7-day window, a month of\ncredits, a token package — is turned into tokens using your own usage history,\nsplit by each model's share inside that window, and then added up per model\nacross accounts and providers.\n\n```sh\nmagpie plugin add @magpie-community/page-model-quota\n```\n\n## How the number is made\n\n1. **Tokens per 1% of a window.** For each account and window, the page takes the\n   readings in `quota-history.json`, cuts them into rounds (a round ends where the\n   percentage jumps back up), and divides the tokens spent during a round by the\n   percentage that round dropped. The median over the complete rounds is that\n   window's tokens per 1%. Rounds with fewer than five calls are left out, so one\n   oversized request cannot define a window.\n2. **Tokens left in the window.** Remaining percentage × tokens per 1%.\n3. **Split by model.** The usage rows inside that same round carry a model, so the\n   window's tokens are split by the share each model had in it. Model names are\n   normalized: `grok-4.7@500k` and `grok-4.7@256k` are one model.\n4. **Merge.** The same model's share from every account and provider is added up.\n\nNested rate windows are handled as one allowance: a 5-hour window only throttles\nspeed, so the longest window of an account (7 days, Month, Weekly) is what counts\nas its remaining allowance. If that longest window is spent, the account counts as\nused up, and its shorter windows are not counted as available either.\n\nCredit windows (`Credits`, `Extra credits`, token packages, trials) are counted one\nby one; a window named `Total credits` or `总积分` is the sum of the others, so it\nreplaces them instead of adding to them. Windows measured in something other than\ncredits or tokens (requests, questions) are skipped.\n\n## Where the data comes from\n\n- `usage.jsonl` — one line per request, with `in`, `out`, `cache_read`,\n  `cache_write` and `reasoning`. Tokens are their sum.\n- `quota-history.json` — the remaining percentage Magpie recorded for each account\n  and window, with the time of the reading.\n- `quotas.json` — the current quota snapshot, used when the gateway does not answer.\n- `GET /v1/magpie/quotas?kept=1` on the local gateway — the current remaining\n  percentage, preferred over the snapshot.\n\nNothing leaves the machine. The service asks the local gateway and reads the files\nabove; there is no telemetry and no other request.\n\n## Architecture\n\n- `page/index.html` and `page/boot.js` are the launcher Magpie sandboxes. They read\n  the theme, the language and this plugin's options, then navigate the frame to the\n  local service. They never probe it: a plugin page's CSP is `connect-src 'none'`.\n- `lib/server.mjs` is that service, started from `index.mjs` by Magpie's Bun host\n  and stopped with the plugin. It serves `ui/` and `/api/report`.\n- `lib/report.mjs` holds the estimation itself and has no I/O, so the tests can call\n  it directly.\n\nThe service binds `127.0.0.1` only, on port 3495 by default; set `port` in the\nplugin's options to change it. `Host` must be `127.0.0.1:<port>` or\n`localhost:<port>`. Every `/api` route except `/api/ping` needs a key generated at\neach start and injected into the HTML this instance serves; that HTML is returned\nonly to navigation requests, so another page cannot fetch it to read the key. A\nsandboxed frame's `Origin: null` is accepted only together with the key.\n\n## What it does not do\n\n- It does not ask providers for quota. Magpie's own plugin does that; this page\n  reads what Magpie recorded.\n- It cannot estimate a window with no history: no readings, or no usage to line up\n  with them, means no number, and the window is named in the footer.\n- A window whose latest round has far fewer records than its history is marked\n  \"from past rounds\" — the number is still shown, with that caveat.\n\n## Tests\n\n```sh\nnode --test test/*.test.mjs\n```\n\nThey build a small config directory in a temp folder, start the service on port 0\nand check the guards (host, origin, key) and the estimate itself.\n"
     },
+    "@magpie-community/page-tools": {
+      "versions": {
+        "0.1.0": {
+          "file": "tgz/magpie-community-page-tools-0.1.0.tgz",
+          "integrity": "sha512-NRLg+B/dnt1YO3yOMlEYvg2p0Xek4oiRUUxahK6l8FNOdbnOpHqQMzy+n8eR0cGe+dw9DBZsKleSv4mXYGFXgg==",
+          "time": "2026-12-09T05:16:47.155Z",
+          "manifest": {
+            "name": "@magpie-community/page-tools",
+            "version": "0.1.0",
+            "description": "MCP Toolbox control panel and local MCP sidecar for Magpie: 3-tier priority web search and hot-reloading SEP-2640 skills distribution.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "src",
+              "page",
+              "static",
+              "README.md",
+              "LICENSE"
+            ],
+            "scripts": {
+              "start": "bun run index.mjs",
+              "test": "bun test test/"
+            },
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "mcp",
+              "web-search",
+              "skills"
+            ],
+            "author": "ClickPM",
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-tools"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-tools",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "MCP Tools",
+              "summary": {
+                "en": "Local MCP Toolbox and bilingual control panel inside Magpie: exposes two loopback Streamable HTTP MCP servers (/mcp/search with 3-tier priority web search across Codex Responses, Perplexity /search, and Magpie keyless websearch; and /mcp/skills for hot-reloading SEP-2640 skill manuals). Zero runtime binary downloads; binds strictly to 127.0.0.1 (port 3432 by default) with per-start page token, Host checks, and JSON-only UI mutations.",
+                "zh": "内置于 Magpie 的本地 MCP 工具箱与双语控制面板：在回环地址提供两个 Streamable HTTP MCP 服务（/mcp/search 三梯队优先级联网搜索：Codex Responses / Perplexity /search / Magpie 免 Key 搜索；/mcp/skills 支持热更新的 SEP-2640 技能手册分发）。零第三方二进制下载，固定监听 127.0.0.1（默认端口 3432），由每次启动随机生成的页面口令、Host 校验与仅限 JSON 的写请求保护。"
+              },
+              "page": {
+                "title": "MCP Tools",
+                "titles": {
+                  "zh": "MCP 工具箱",
+                  "zh-TW": "MCP 工具箱"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3432,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3432,
+                "magpieLocalUrl": "http://127.0.0.1:3425"
+              }
+            }
+          }
+        }
+      },
+      "latest": "0.1.0",
+      "readme": "# @magpie-community/page-tools\n\n**MCP Tools（MCP 工具箱）** — a local-first Magpie sidebar page plugin and zero-dependency Bun MCP sidecar exposing two loopback Streamable HTTP MCP servers with a bilingual (`en` / `zh`) control panel:\n\n- **`/mcp/search` (`web-search`, 4 tools)**: 3-tier priority web search (`codex` Responses API → Perplexity `/search` API → local/remote Magpie keyless websearch), structured `perplexity_search`, keyless `web_fetch` (via Magpie), and `search_status`.\n- **`/mcp/skills` (`skills`, 3 tools + SEP-2640)**: Serves MCP usage manuals (`SKILL.md` + supporting files) from `<dataDir>/skills` with hot reload via atomic symlink swaps and `.generation` watching.\n\nZero third-party binaries are downloaded or executed at runtime.\n\n## Installation\n\n```sh\nmagpie plugin add @magpie-community/page-tools\n```\n\nOnce installed, Magpie starts the local service automatically on `127.0.0.1:3432` (configurable via plugin option `port`) and adds **MCP Tools / MCP 工具箱** to the sidebar.\n\nTo expose the MCP servers through Magpie's Library, register either or both loopback endpoints (`http://127.0.0.1:<port>/mcp/search`, `http://127.0.0.1:<port>/mcp/skills`) with `Authorization: Bearer <token>` using the generated token at `<magpie-config-dir>/plugin-data/page-tools/tools-mcp-token`.\n\n## Plugin Options\n\n- `port` (default `3432`): Loopback TCP port for the local control panel and MCP endpoints.\n- `magpieLocalUrl` (default `http://127.0.0.1:3425`): Local Magpie base URL used when the `magpie` search tier or `web_fetch` calls Magpie's local `/mcp/magpie/web-search` endpoint.\n\n## Security, Storage & Credential Destinations\n\n- **Loopback only**: Binds strictly to `127.0.0.1` and verifies the `Host` header (`127.0.0.1`, `localhost`, `[::1]`) and bound port on every route to prevent DNS rebinding.\n- **Per-start page token**: Every start generates an in-memory 32-byte random token embedded in `<meta name=\"magpie-page-token\">` of `index.html` (`Cache-Control: no-store`, no `Access-Control-Allow-Origin`). All `/api/ui/*` requests require `X-Page-Token` (verified via `timingSafeEqual`) and `Content-Type: application/json` for mutations; unauthenticated requests return `403` with no CORS headers.\n- **MCP authentication**: `/mcp/search` and `/mcp/skills` require a loopback peer IP plus the 32-byte random Bearer token stored at mode `0600`.\n- **Storage**: All data lives strictly under `<magpie-config-dir>/plugin-data/page-tools/` (`0700`):\n  - `config.json` (`0600`): Plaintext search configuration and any API keys you explicitly enter (Codex gateway key, Perplexity API key).\n  - `tools-mcp-token` (`0600`): Generated Bearer token for local MCP clients.\n  - `model-keys.json` (optional, read-only): Optional gateway base/key file inherited by the Codex tier or remote Magpie fallback.\n  - `skills/` (read-only): Directory scanned by `/mcp/skills`.\n  - Never reads or writes Magpie's own config files, and always honors Magpie's `input.directory` (`configDir`).\n- **Remote hosts & credentials**: Outbound requests occur only when you call a search/fetch tool or click Test in the panel:\n  - `codex` tier sends your configured `search.codex.apiKey` (or `model-keys.json` key) as `Authorization: Bearer` to `${base}/v1/responses`.\n  - `perplexity` tier sends `search.perplexity.apiKey` (or `PERPLEXITY_API_KEY`) as `Authorization: Bearer` to `${search.perplexity.baseUrl}/search` (`https://api.perplexity.ai/search` by default).\n  - `magpie` tier / `web_fetch` calls `${magpieLocalUrl}/mcp/magpie/web-search` with no API key; only if you explicitly enable `useRemoteFallback` does it send the `model-keys.json` key to `${remoteBase}/mcp/magpie/web-search`.\n\n## Tests\n\n```sh\nbun test test/\n```\n"
+    },
     "@magpie-community/page-ua-switcher": {
       "versions": {
         "0.1.0": {
