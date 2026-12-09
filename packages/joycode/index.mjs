@@ -672,7 +672,7 @@ function normalizeResponsesSse(source) {
     // A frame that is not ended by a blank line is the cut end of the stream. SSE only
     // hands a client a frame at its blank line, so it is left out and the error flush
     // appends ends the stream on its own.
-    if (!delimited && data.join('\n') !== '[DONE]') {
+    if (!delimited) {
       atEventBoundary = true
       return
     }
@@ -711,12 +711,17 @@ function normalizeResponsesSse(source) {
       : unwrappedEvent
         ? `event: ${body.slice('data: event: '.length)}`
         : body
-    if (!body && frameLines.length === 1 && frameLines[0].unwrappedEvent) {
+    if (!body && frameLines.length && frameLines[0].unwrappedEvent
+        && frameLines.slice(1).every(entry => entry.comment)) {
       // The unwrapped event name is followed by a blank line of its own. Hold that
-      // separator back so the name and its data leave as one standard SSE event.
+      // separator back so the name and its data leave as one standard SSE event, with
+      // any comment the gateway sends in between kept inside it.
       return
     }
-    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending, unwrappedEvent })
+    frameLines.push({
+      text: `${normalizedBody}${ending}`, body: normalizedBody, ending,
+      unwrappedEvent, comment: body.startsWith(':'),
+    })
     if (ending) lineEnding = ending
     lastLineEnding = ending
     if (!body) processFrame(controller)

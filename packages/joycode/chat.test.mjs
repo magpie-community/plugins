@@ -660,6 +660,50 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
   }
 }
 
+test('Responses keeps a comment between a wrapped event name and its data inside the event', async t => {
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    ': heartbeat\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":1,"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n',
+  ].join('')
+  const split = upstreamText.indexOf('heartbeat') + 4
+  const r = await request(t, new Response(chunks([upstreamText.slice(0, split), upstreamText.slice(split)]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), [
+    'event: response.created\n',
+    ': heartbeat\n',
+    'data: {"type":"response.created","sequence_number":0}\n\n',
+    'event: response.completed\n',
+    'data: {"type":"response.completed","sequence_number":1,"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n',
+  ].join(''))
+})
+
+test('Responses leaves out a wrapped terminal event that ends at a bare [DONE], and ends with incomplete_response', async t => {
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.completed\n\n',
+    'data: [DONE]',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+    ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
+    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+  ])
+})
+
 test('Responses leaves nothing unparseable at any cut of a wrapped stream', async t => {
   const upstreamText = [
     'data: event: response.created\n\n',
