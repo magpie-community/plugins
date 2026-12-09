@@ -74,28 +74,32 @@ test("check accepts account-scoped models without signing in or fetching them", 
   expect(result.output).toContain("✓ fixture")
 })
 
-test("check rejects missing, mismatched or non-callable account catalogs and still requires npm and a loader", () => {
-  for (const provider of ["undefined", '{id: "wrong", models() {}}', '{id: "fixture", models: {}}']) {
-    const result = check(`export const Plugin = async () => ({
-      auth: {...${auth}, loader: async () => ({})},
-      config: async (cfg) => { cfg.provider.fixture = {npm: "@ai-sdk/openai", models: {}} },
-      provider: ${provider}
-    })`)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain("no npm or models")
-  }
-  for (const [npm, loader, problem] of [
-    ['"@ai-sdk/openai"', "undefined", "auth.loader"],
-    ["undefined", "async () => ({})", "no npm or models"],
-  ]) {
-    const result = check(`export const Plugin = async () => ({
-      auth: {...${auth}, loader: ${loader}},
-      config: async (cfg) => { cfg.provider.fixture = {npm: ${npm}, models: {}} },
-      provider: {id: "fixture", models() {}}
-    })`)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain(problem)
-  }
+// Each fixture starts a checker process and gets its own test timeout (#2185).
+test.each([
+  ["missing", "undefined"],
+  ["mismatched", '{id: "wrong", models() {}}'],
+  ["non-callable", '{id: "fixture", models: {}}'],
+])("check rejects a %s account catalog", (_name, provider) => {
+  const result = check(`export const Plugin = async () => ({
+    auth: {...${auth}, loader: async () => ({})},
+    config: async (cfg) => { cfg.provider.fixture = {npm: "@ai-sdk/openai", models: {}} },
+    provider: ${provider}
+  })`)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("no npm or models")
+})
+
+test.each([
+  ["an auth loader", '"@ai-sdk/openai"', "undefined", "auth.loader"],
+  ["an npm adapter", "undefined", "async () => ({})", "no npm or models"],
+])("check still requires %s with an account catalog", (_name, npm, loader, problem) => {
+  const result = check(`export const Plugin = async () => ({
+    auth: {...${auth}, loader: ${loader}},
+    config: async (cfg) => { cfg.provider.fixture = {npm: ${npm}, models: {}} },
+    provider: {id: "fixture", models() {}}
+  })`)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain(problem)
 })
 
 
@@ -110,19 +114,20 @@ test("check accepts quota-only providers with a loader and no model transport", 
   expect(result.output).toContain("✓ fixture")
 })
 
-test("quota hooks do not exempt incomplete model providers or missing loaders", () => {
-  for (const config of [
-    `{models: {}, api: "https://example.invalid/v1"}`,
-    `{models: {}, npm: "@ai-sdk/openai"}`,
-    `{models: {example: {}}}`,
-  ]) {
-    const result = check(`export const Plugin = async () => ({
-      auth: {...${auth}, usage: async () => ({windows: []}), loader: async () => ({})},
-      config: async (cfg) => { cfg.provider.fixture = ${config} }
-    })`)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain("no npm or models")
-  }
+test.each([
+  ["an API URL", `{models: {}, api: "https://example.invalid/v1"}`],
+  ["an npm adapter", `{models: {}, npm: "@ai-sdk/openai"}`],
+  ["static models", `{models: {example: {}}}`],
+])("check rejects an incomplete quota provider with only %s", (_name, config) => {
+  const result = check(`export const Plugin = async () => ({
+    auth: {...${auth}, usage: async () => ({windows: []}), loader: async () => ({})},
+    config: async (cfg) => { cfg.provider.fixture = ${config} }
+  })`)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("no npm or models")
+})
+
+test("check requires a loader for a quota-only provider", () => {
   const result = check(`export const Plugin = async () => ({
     auth: {...${auth}, usage: async () => ({windows: []})},
     config: async (cfg) => { cfg.provider.fixture = {models: {}} }
