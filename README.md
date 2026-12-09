@@ -136,6 +136,7 @@ These give tools to every agent magpie connects. magpie serves them on its MCP s
 | [search1api](packages/search1api) | Web search, news, agentic search, page retrieval, sitemaps and trends, with Search1API OAuth or an API key |
 | [specstream](packages/specstream) | `web_search` (live web answers with the source page of each value) and `extract` (page text from up to 20 URLs a call), with a SpecStream API key; also listed under Web search |
 | [searchapi](packages/searchapi) | `web_search` (Google's organic results with title, link and snippet, 1 to 10 a page), with a SearchApi API key; also listed under Web search |
+| [dots-search](packages/dots-search) | Xiaohongshu's Dots AI as a web search source, plus `xhs_dots_search`, `xhs_dots_note` and `xhs_dots_collect` to read a note's text, images and all comments; also listed under Web search |
 | [calc](packages/calc) | `eval` exact arithmetic in fractions, `convert` units (data, time, length, mass, angle, temperature), `date` calendar date math across time zones and DST. No network, no key |
 
 ```sh
@@ -156,6 +157,7 @@ A tools package can also give magpie a web search API. It is listed in Settings 
 | Package | Search APIs |
 |---|---|
 | [search1api](packages/search1api) | Search1API, signed in with the plugin's Search1API OAuth or API key (no key of its own); also gives the tools above |
+| [dots-search](packages/dots-search) | 点点 (Xiaohongshu Dots), using the plugin's dedicated Chrome login profile; also gives the tools above |
 | [magpie-websearch](https://github.com/guotree/magpie-websearch) | AnySearch, Bocha, Jina, Kagi, Keenable, Linkup, Metaso, Moonshot, Moonshot CN, Ollama, Parallel, Perplexity, Querit, SerpApi, Serper, StepFun, TinyFish, Z.ai and Zhipu; published as `@guotree/magpie-websearch` and maintained in its own repository |
 | [magpie-search-mix](https://github.com/mdwsk88/magpie-search-mix) | magpie-search-mix, which asks two (or more) of Tavily, Brave, Exa, Firecrawl, You.com, DeepSeek, Doubao Search, Yuanbao Search and SearXNG at once, the ones you name in its key field, and gives their pages in turn, deduplicated; published as `magpie-search-mix` and maintained in its own repository |
 
