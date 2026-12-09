@@ -12657,10 +12657,13 @@ async function accountOfAuth(getAuth) {
 
 // usageGeminiDir is the folder agy -p /usage reads in place of ~/.gemini:
 // none while the app's gateway is off there, else the one a turn's agy acp
-// gets (geminiDirArgs), with no gateway in it (plugins#1591).
-async function usageGeminiDir(agy) {
+// gets (geminiDirArgs), with no gateway in it (plugins#1591). Under
+// usageCmdOnly no command runs when the gateway is on, so agy acp --help
+// isn't started to make that folder.
+async function usageGeminiDir(agy, { usageCmdOnly = false } = {}) {
   const home = currentHome()
   if (!appGatewayOn()) return { gateway: false, dir: null, quiet: home ? path.join(home, ".gemini") : null }
+  if (usageCmdOnly) return { gateway: true, dir: null, quiet: null }
   const own = await geminiDirArgs(agy)
   return { gateway: true, dir: own.dir, quiet: own.quiet ?? null }
 }
@@ -12699,6 +12702,7 @@ export function tierPlan(tier, name) {
 // for the account (ms().acpTier and acpTierName, kept in its saved
 // catalog), when the reading names none
 function withPlan(result) {
+  if (result?.notRead) return result
   const plan = tierPlan(ms().acpTier, ms().acpTierName)
   return plan && result && !result.plan ? { ...result, plan } : result
 }
@@ -12709,8 +12713,10 @@ const toldNotHeld = new Set()
 // printOnly: agy -p /usage alone (usage.mjs's fetchUsage); asked: the user
 // started the read, so an access token due to be renewed is renewed by
 // agy (usage.mjs's createUsageReader, plugins#1923); renew: the user
-// turned on the switch that has magpie's own reads renew it as well
-function readUsageOf(home, email = "", printOnly = false, asked = false, renew = false) {
+// turned on the switch that has magpie's own reads renew it as well;
+// usageCmdOnly: magpie's ten-minute auto-read (`agy usage` alone, else
+// notRead before touching any sign-in state).
+function readUsageOf(home, email = "", printOnly = false, asked = false, renew = false, usageCmdOnly = false, unnamedClash = false) {
   const key = home ?? ""
   let read = usageReaders.get(key)
   if (!read) {
@@ -12720,18 +12726,23 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, usageDir: (source) => usageOnlyDir(source), quietSummaries, acpArgs, clientInfo: CLIENT_INFO, onSession: noteSession })))
   }
   return inAccount(home, async () => {
+    if (usageCmdOnly && !(await read.canAutoRead())) {
+      return { windows: [], notRead: true, signIn: "kept" }
+    }
+    if (unnamedClash) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
     if (email) {
       let stored = null
       try { stored = await storedSignIn() } catch {}
       // out of reach, or agy's sign-in can't say whose it is (#1599): read
       // with the sign-in kept for it, when there is one
       const kept = stored?.state === "unreachable" || ownerUnknown(stored) ? keptFor(email) : null
-      if (kept) return readUsageOf(kept, "", printOnly, asked, renew)
+      if (kept) return readUsageOf(kept, "", printOnly, asked, renew, usageCmdOnly)
       if (ownerUnknown(stored) && anotherOwn(email)) return { windows: [], error: unknownOwnerError(email), signIn: "expired" }
       if (heldByAnother(stored, email)) {
         // kept while agy held it: read with its own sign-in
         const kept = keptFor(email)
-        const result = kept ? await readUsageOf(kept, "", printOnly, asked, renew) : null
+        const result = kept ? await readUsageOf(kept, "", printOnly, asked, renew, usageCmdOnly) : null
+        if (result?.notRead) return result
         if (result && result.signIn !== "expired") {
           return toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept" ? { ...result, signIn: "renewed" } : result
         }
@@ -12744,8 +12755,8 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = withPlan(await read({ printOnly, asked, renew }))
-    if (email && !result.error && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
+    const result = withPlan(await read({ printOnly, asked, renew, usageCmdOnly }))
+    if (email && !result.error && !result.notRead && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }
     return result
@@ -12842,22 +12853,30 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           if (!findAgy()) throw new Error("agy was installed, but the plugin can't run it")
         },
       },
+      // usage() takes { usageCmdOnly }: magpie's own ten-minute read of the
+      // account agy is on, `agy usage` alone or { notRead: true } (yetone/magpie#9577).
+      // magpie 0.1.6021 and later send it only to a hook that says so here.
+      usageCmdOnly: true,
       // Magpie's usage hook; OpenCode ignores this extension. agy owns auth.
       // printOnly (magpie's reading the user asked for): agy -p /usage
       // alone, never agy acp or agy's TUI in its place. asked: the user
       // started it (a refresh they pressed or ran), not magpie by itself
       // (Switch automatically); only then does agy renew a sign-in due to
-      // be renewed for it (plugins#1923). A magpie that doesn't say is
-      // taken as not asked.
-      usage: async (getAuth, _provider, { printOnly = false, asked = false } = {}) => {
+      // be renewed for it (plugins#1923). usageCmdOnly (magpie's ten-minute
+      // auto-read of the account agy is on): `agy usage` alone on the agy
+      // this plugin runs (its own downloaded copy included), else
+      // { notRead: true } with no command run and no sign-in or backoff
+      // side effect. A magpie that doesn't say is taken as not asked.
+      usage: async (getAuth, _provider, { printOnly = false, asked = false, usageCmdOnly = false } = {}) => {
         const { home, email, given } = await accountOfAuth(getAuth)
         // saved without its email, beside another account of agy's own:
         // whose agy's sign-in is can't be told for it (#1599)
-        if (given && !home && !email && anotherOwn("")) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
+        const unnamedClash = Boolean(given && !home && !email && anotherOwn(""))
+        if (unnamedClash && usageCmdOnly !== true) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
         // the user's switch (USAGE_RENEW_OPTION), read at each call: a
         // change in magpie holds from the next read on
         const renew = usageRenewEnabled(process.env, { magpieOption: magpie?.option?.(PROVIDER_ID, USAGE_RENEW_OPTION), pluginOptions })
-        return readUsageOf(home, email, printOnly === true, asked === true, renew)
+        return readUsageOf(home, email, printOnly === true, asked === true, renew, usageCmdOnly === true, unnamedClash)
       },
       // magpie's "Import accounts from a file…" (OpenCode ignores it): the
       // retired Antigravity plugin's sign-ins, which magpie's Move hands over
