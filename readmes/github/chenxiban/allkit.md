@@ -2,7 +2,7 @@
 
 Magpie 的**账号保活与到期预警**插件：给 WorkBuddy、MiniMax Code、Trae CN、Qoder CN 的登录态续期，一页看清谁快到期、今天消耗了多少、哪些账号要处理。
 
-> 版本 `0.1.3` · Magpie 插件 · 零 npm 依赖 · MIT · 作者 sunnychen
+> 版本 `0.1.4` · Magpie 插件 · 零 npm 依赖 · MIT · 作者 sunnychen
 
 ## 长什么样
 

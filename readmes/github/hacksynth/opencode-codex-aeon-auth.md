@@ -1,5 +1,7 @@
 # opencode-codex-aeon-auth
 
+[![CI](https://github.com/hacksynth/opencode-codex-aeon-auth/actions/workflows/ci.yml/badge.svg)](https://github.com/hacksynth/opencode-codex-aeon-auth/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 Pure OpenCode (1.x & 2.x) and [Magpie](https://github.com/yetone/magpie) provider plugin for **Codex Aeon** — zero runtime dependencies, pure ESM (`Node >= 22` / `Bun`).
 
 Bridges Codex Cloud App Server Backend (`https://codex-cloud-backend.chatgpt.com/grpc`) `aeon_child` streaming threads (`ThreadService/Prewarm` → `ThreadService/Attach` `application/x-ndjson` → `ThreadService/AddUserMessage` / `RespondServerRequest`) into native provider hooks supporting:
@@ -58,10 +60,12 @@ Then run `opencode auth login`.
 ## Models, Reasoning & Speed Tiers
 
 - **Live Model Catalog**: Fetched from `DiscoveryService/ListModels` (falling back to the bundled catalog when offline), with reasoning effort variants (`low`, `medium`, `high`, `xhigh`, `max`, `ultra`) and image input support.
-- **Native Dynamic Tool Loop**: Full client tool-calling via `Prewarm.dynamicTools` + `Attach` `serverRequest.itemToolCall` + `ThreadService/RespondServerRequest` across OpenAI Responses `function_call`, OpenAI Chat `tool_calls`, and Anthropic `tool_use` (including parallel tool calls and automatic fallback replay if a parked cloud turn expires).
-- **Speed Tiers (`service_tier`)**: Supports `fast` (alias `priority`), `flex`, `ultrafast`, and `default` via request body `service_tier`, request header `X-Codex-Service-Tier`, or the Magpie `fast_mode` option.
+- **Namespace-Preserving Tool Loop**: Full client tool-calling via `Prewarm.dynamicTools` + `Attach` `serverRequest.itemToolCall` + `ThreadService/RespondServerRequest` across OpenAI Responses `function_call` / `custom_tool_call`, OpenAI Chat `tool_calls`, and Anthropic `tool_use` (including parallel tool calls and automatic fallback replay if a parked cloud turn expires). Codex namespace/tool groups (e.g. `collaboration`, `mcp__codex_app`) stay namespaced end to end. Client tools and namespaces that collide with the backend's built-in names (e.g. `exec_command`, `apply_patch`, `shell`, `collaboration`) are registered under a `client_` alias and restored before they reach the client, so the model never calls the cloud sandbox's unusable built-in version. Freeform `custom` tools (e.g. `apply_patch`, `exec`) are bridged through a single `input` string field.
+- **Context Safety**: Oversized tool results are capped head+tail (80K chars) with inline base64 images replaced by a marker, and old conversation history is compacted or trimmed to fit the model's context window with an explicit omission note instead of failing upstream with a context-length error.
+- **Server-side Image Generation**: The cloud backend's built-in image tool surfaces as OpenAI Responses `image_generation_call` items (base64 `result` + `revised_prompt`), Chat Completions `message.images` data URLs, and Anthropic `image` content blocks, in both streaming and non-streaming modes. Later turns keep a lightweight image marker instead of replaying the image bytes.
+- **Speed Tiers (`service_tier`)**: Supports `fast` (alias `priority`), `flex`, `ultrafast`, and `default` via request body `service_tier`, request header `X-Codex-Service-Tier`, or the Magpie `fast_mode` option. In Magpie each model also declares its tiers (`serviceTiers`: `priority`, `ultrafast`), so Fast / Ultrafast can be switched per model and per agent, as for the built-in Codex subscription.
 - **Standby Prewarm Pool & Multi-turn Reuse**: Background standby threads isolated by account, model, `service_tier`, instructions, and tool schema signature cut cold-start latency on subsequent turns with zero cross-conversation leakage.
-- **Quota Cards (Magpie)**: Reads live rate-limit windows (`5h`, `7d`, credits) from `DiscoveryService/ReadAccountRateLimits`.
+- **Quota Cards (Magpie)**: Reads the account's Codex rate-limit windows (`5h`, `7d`) and credits from `DiscoveryService/ReadAccountRateLimits` and shows them on the card. Aeon turns are not gated by these access-token windows (a turn still answers with the weekly window at 100%), so the windows are sent `aside: true`: display only, and Magpie keeps routing to the account.
 
 ---
 
@@ -85,11 +89,16 @@ Then run `opencode auth login`.
 
 ## Development & Testing
 
-Requires Node.js 22+ (zero external dependencies):
+Requires Node.js 22+; the plugin itself has no runtime dependencies (ESLint is a dev tool only). The suite mocks Codex Cloud, so it needs no account.
 
 ```bash
-npm test
+npm ci
+npm test            # Node
+npm run test:bun    # Bun, which Magpie runs plugins on
+npm run lint
 ```
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the code layout and release steps, [SECURITY.md](./SECURITY.md) for reporting issues, and [CHANGELOG.md](./CHANGELOG.md) for changes.
 
 ---
 

@@ -8,7 +8,7 @@ Zero-dependency OpenCode v1 & Magpie provider plugin connecting directly to Goog
 
 ## Upstream Source & Attribution / 来源仓库与致谢
 
-This repository (`magpie-gemini-app-latest`) is an updated native Magpie / OpenCode v1 plugin fork of **[50ways2sayhard/magpie-gemini-app](https://github.com/50ways2sayhard/magpie-gemini-app)** built directly on top of **[ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)** by `shawtim` (MIT License). The bundled core matches the `v1.11.0` release and was verified against upstream `main` at [`802a0ad`](https://github.com/ShawTim/gemini-app2api/commit/802a0ad08c604e1172663c5fea20d4a44108cc9f).
+This repository (`magpie-gemini-app-latest`) is an updated native Magpie / OpenCode v1 plugin fork of **[50ways2sayhard/magpie-gemini-app](https://github.com/50ways2sayhard/magpie-gemini-app)** built directly on top of **[ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)** by `shawtim` (MIT License). The bundled core comes from the upstream [`v1.14.1` release](https://github.com/ShawTim/gemini-app2api/releases/tag/v1.14.1) (`7cac661`).
 
 - **From `ShawTim/gemini-app2api` (`core/`, `LICENSE`, `DISCLAIMER.md`)**: Native HTTP/2 `RobinService/ProcessQuery` transport, protobuf codec, OAuth 2.0 loopback defaults, caller-validated tool protocol (with deferred tool-call emission and targeted JSON recovery), OpenAI contract & usage accounting, structured output handling, concurrent image upload (`Blob-ID` cache) / download, outbound HTTP(S) `CONNECT` proxy support, `GetUserStatus` (`cap529`) subscription detection, `GetUsageInfo` quota decoding, and `DeleteConversation` cleanup. Synced via `scripts/sync-core.mjs`.
 - **Added for Magpie / OpenCode (`index.mjs`, `lib/`, `test/`)**: Zero-runtime-dependency OpenCode v1 & Magpie provider entrypoint, Magpie `auth.usage` / `auth.refresh` / `provider.models` hooks, dynamic `node:http2` + env proxy-aware transport, multi-account Google email/`uid` identity lookup, configurable `cloak_sheet` workaround for the upstream standalone-`sheet` hang, and offline unit tests.
@@ -18,7 +18,7 @@ This repository (`magpie-gemini-app-latest`) is an updated native Magpie / OpenC
 - **Direct Native HTTP/2 (`node:http2`)**: No external runtime dependencies, no headless browser, and no local sidecar proxy process. Automatically honors Magpie's dynamic `http2.connect` proxy hooks as well as `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`.
 - **Official Quota & Subscription Integration (`auth.usage`)**: Uses `GetUserStatus` (`cap529`) for accurate subscription tier detection (`Free`, `AI Plus`, `AI Pro`, `AI Ultra`, `Ultra/Neon`) and `GetUsageInfo` for 5-hour and weekly rolling quota windows in `magpie quota` and the Magpie UI.
 - **Multi-Account Identity & Auto-Refresh (`auth.refresh`)**: Fetches verified Google email (`accountId`) and `uid` for multi-account management and automatic token renewal.
-- **Models & Tier Filtering (`provider.models`)**: Exposes `gemini-neon`, `gemini-carbon`, `gemini-hydrogen`, `gemini-flash-lite`, and `gemini-auto`; automatically hides `gemini-carbon` for confirmed `Free` / `AI Plus` / `AI Pro` accounts and restricts `Free` accounts to `gemini-auto` (both in model discovery and at request time).
+- **Models & Tier Filtering (`provider.models`)**: Exposes `gemini-neon`, `gemini-carbon`, `gemini-hydrogen`, `gemini-flash-lite`, and `gemini-auto`; automatically hides `gemini-carbon` for confirmed `Free` / `AI Plus` accounts and restricts `Free` accounts to `gemini-auto` (both in model discovery and at request time).
 - **Full Tool Calling, Structured Outputs, Images, and Thinking**: Supports caller-validated tool execution (`deferToolCalls`, multi-call salvage, up to 256 tools, replayed `tool_calls[].extra_content` compatibility), `response_format` JSON Schema, up to 256 PNG/JPEG/WebP images (`20 MiB` each / `256 MiB` total) with ephemeral `Blob-ID` caching, `minimal`–`xhigh` reasoning effort, and `native_search` / opt-in `native_youtube` support.
 - **Built-in `cloak_sheet` Option**: Automatically inserts a zero-width space into standalone `sheet` words in prompts and tool descriptions (enabled by default; toggleable in Magpie plugin options) to work around a Google `ProcessQuery` upstream hang without modifying tool names or parameter keys.
 
@@ -27,7 +27,7 @@ This repository (`magpie-gemini-app-latest`) is an updated native Magpie / OpenC
 | Model ID | Name | Context | Max Output | Account Tier | Capabilities |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `gemini-neon` | Gemini Neon | `512,000` | `16,384` | Paid (`AI Plus` / `AI Pro` / `AI Ultra` / `Ultra/Neon`) | Text, Image, Tools, Reasoning (`minimal`–`xhigh`), `native_search`, `native_youtube` |
-| `gemini-carbon` | Gemini Carbon | `512,000` | `16,384` | `AI Ultra` / `Ultra/Neon` (hidden on `Free` / `AI Plus` / `AI Pro`) | Text, Image, Tools, Reasoning (`minimal`–`xhigh`) |
+| `gemini-carbon` | Gemini Carbon | `512,000` | `16,384` | Eligible `AI Pro`, `AI Ultra` and `Ultra/Neon` accounts | Text, Image, Tools, Reasoning (`minimal`–`xhigh`) |
 | `gemini-hydrogen` | Gemini Hydrogen | `512,000` | `16,384` | Paid (`AI Plus` / `AI Pro` / `AI Ultra` / `Ultra/Neon`) | Text, Image, Tools, Reasoning (`minimal`–`xhigh`), `native_search`, `native_youtube` |
 | `gemini-flash-lite` | Gemini Flash Lite | `128,000` | `8,192` | Paid (`AI Plus` / `AI Pro` / `AI Ultra` / `Ultra/Neon`) | Text, Image, Tools, Reasoning (`minimal`–`xhigh`) |
 | `gemini-auto` | Gemini Auto | `128,000` | `8,192` | All (`Free` & Paid) | Text, Image, Tools |
@@ -36,7 +36,9 @@ Free accounts are automatically filtered to `gemini-auto` by `provider.models` a
 
 Use the stable IDs in the table for provider-scoped model settings in Magpie. The upstream reference families are Gemini 4 Neon, Carbon, and Hydrogen. The protocol verifies their modes and codenames. For Flash Lite it verifies mode `6`. Those checks do not establish a model version, so use the short IDs in requests. The legacy alias `gemini-argon` still resolves to `gemini-neon`.
 
-Gemini App uses consumer subscription quotas. Token counts reported by the plugin are local estimates. For the mode mapping and pricing context, see the [upstream model reference](https://github.com/ShawTim/gemini-app2api/blob/802a0ad08c604e1172663c5fea20d4a44108cc9f/docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary).
+Gemini App uses consumer subscription quotas. Token counts reported by the plugin are local estimates. For the mode mapping and pricing context, see the [upstream model reference](https://github.com/ShawTim/gemini-app2api/blob/v1.14.1/docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary).
+
+Native Search supports static images and thinking levels `0`, `1`, and `2` on both Neon and Hydrogen. Chat Completions also accepts inline audio (`input_audio`) and video (`video_url`) in user messages. The Magpie model picker advertises text and image input. See the [upstream API contract](https://github.com/ShawTim/gemini-app2api/blob/v1.14.1/docs/API_SUPPORT.md) for attachment formats and limits.
 
 ## Authentication & Privacy
 

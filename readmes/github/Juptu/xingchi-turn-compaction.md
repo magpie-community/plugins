@@ -1,6 +1,6 @@
 # xingchi·API站轮数压缩 · 双宿主公开实验版
 
-**v0.1.1 · MIT · Juptu · 未发布到 npm。** 仓库：[Juptu/dsh-turn-compaction](https://github.com/Juptu/dsh-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
+**v0.1.2 · MIT · Juptu · 未发布到 npm。** 仓库：[Juptu/xingchi-turn-compaction](https://github.com/Juptu/xingchi-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
 
 **针对 xingchi·API站的长任务场景**：为其 `session_turn_limit_exceeded` 会话轮数上限错误设计，通过模型摘要缩短发送给上游的历史。启用后的默认策略为 **95 次 assistant 回复触发、保留最近 12 次回复**；喜鹊入口默认关闭，须先完成显式配置。**不修改 API 站账号配额，不保证解除服务端轮数限制，也未验证真实星驰超过 100 轮。** 其他服务商的兼容性不作承诺。
 
@@ -41,13 +41,13 @@
 根包是 Magpie Hook 包。Git 安装示例：
 
 ```sh
-magpie plugin add github:Juptu/dsh-turn-compaction
+magpie plugin add github:Juptu/xingchi-turn-compaction
 ```
 
 下载/克隆后也可使用本地仓库路径安装：
 
 ```sh
-magpie plugin add ./dsh-turn-compaction
+magpie plugin add ./xingchi-turn-compaction
 ```
 
 Windows 请使用对应的实际本地路径。安装后按你的 Magpie 版本在插件配置中编辑 options。安装语法与最低宿主要求应以所用版本的 `magpie plugin add --help` 为准。

@@ -42,6 +42,7 @@
 | Settings page | Open/close the window, see its real state, pick a layout, set the reading interval, choose accounts and their order for the window, and manage the Claude Code status line. |
 | Account awareness | Disabled providers, keys, logins and subscription plugins are filtered out; new accounts can be included without reconfiguring everything. |
 | Today’s tokens | Optional: after each account’s quota, the total tokens used today (input + output), formatted as `389M`, `3.98M`, `39.8M` or `1.91B`. Toggle it in settings. |
+| About this machine | The settings page shows the plugin version, service and gateway ports, install/state paths, runtime, system, language and status-line mode, and copies a diagnostic block. |
 | Honest readings | Old readings, unknown timestamps, failed refreshes and offline fallbacks stay visibly marked and dated instead of being presented as fresh. |
 | Automatic vendor refresh | When the newest reading is older than the chosen interval (5/10/15/30 minutes, or off), the plugin asks Magpie to poll the vendors for quotas and usage — at most once a minute, and never while another refresh is running. |
 | Claude Code status line | Append quotas, replace only recognizable quota spans while preserving the rest of a HUD, create a fresh status line, or restore the original configuration. Falls back to the last successful read when the gateway is unreachable. |

@@ -1,6 +1,6 @@
 # 轻享AI Magpie 插件
 
-[轻享AI](https://gogo.aiqingxiang.xyz/check-in) 的 Magpie / OpenCode 供应商插件，供应商 ID 为 `gogoqingxiang`。支持 Codex 与 Claude Code 客户端身份适配，以及每日签到。运行时无第三方依赖，需要 Node.js 22 以上版本或 Magpie 自带的 Bun。
+[轻享AI](https://gogo.aiqingxiang.xyz/check-in) 的 Magpie / OpenCode 供应商插件，供应商 ID 为 `gogoqingxiang`。支持 Codex 与 Claude Code 客户端身份适配、额度查询和每日签到。运行时无第三方依赖，需要 Node.js 22 以上版本或 Magpie 自带的 Bun。
 
 ## 安装
 
@@ -15,7 +15,7 @@ magpie plugin login gogoqingxiang
 
 ## GitHub 仓库与发现
 
-仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.0`，是独立维护的第三方插件。
+仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.1`，是独立维护的第三方插件。
 
 Topics 为 `daily-checkin`、`magpie`、`magpie-plugin`、`openai-responses`、`opencode-plugin`、`gogoqingxiang`、`codex`、`claude-code`、`anthropic`。其中 `magpie-plugin` 用于 Magpie 的非官方 GitHub 插件发现，显示时间受 GitHub 索引和目录缓存刷新影响。
 
@@ -66,6 +66,10 @@ Anthropic 分组使用 Messages 协议。请求注入 Claude Code User-Agent、`
 
 普通响应和流式响应直接透传，不解析或重放模型输出。模型凭据仅注入配置网关的同源请求，不跟随重定向。
 
+## 图标与额度
+
+插件内置站点公开的 SVG 图标，通过 `auth.icon` 提供给 Magpie。额度卡片通过 `auth.usage` 显示账户余额，以及北京时间今日消费、请求数和 tokens；浏览器、网页令牌和 API Key 登录均支持查询。余额来自站点实时接口，不使用签到奖励推算。
+
 ## 每日签到
 
 在 Magpie 的「供应商 → 轻享AI → 编辑 → 高级 → 签到」开启对应账号并设置时间。插件通过 `auth.checkin` 接入 Magpie 调度，不自行启动定时任务，安装后不会自动开启签到。
@@ -81,6 +85,7 @@ Anthropic 分组使用 Messages 协议。请求注入 Claude Code User-Agent、`
 | 分组、已有 Key | `GET /api/v1/groups/available`、`GET /api/v1/keys` |
 | Codex 模型 | `GET /v1/models?client_version=0.158.0` |
 | Anthropic 模型 | `GET /v1/models` |
+| 余额与今日用量 | `GET /v1/usage?timezone=Asia%2FShanghai` |
 | 签到状态 | `GET /api/v1/check-in/status` |
 | 领取奖励 | `POST /api/v1/check-in` |
 
@@ -99,6 +104,6 @@ $env:MAGPIE_BUN = '<Magpie Bun 可执行文件>'
 npm test
 ```
 
-2026-12-08 已通过本地接口测试、真实 Edge 登录隔离与清理测试，以及真实 Magpie 宿主加载、双协议模型识别、账号保存和重启恢复测试。公开站点接口与前端资源已核对。尚未取得真实账号会话，未声称本站真实模型调用或领取奖励已通过。
+2026-12-08 已通过本地接口测试、真实 Edge 登录隔离与清理测试，以及真实 Magpie 宿主加载、双协议模型识别、账号保存和重启恢复测试。2026-12-09 已使用真实账号验证当日签到、签到状态与余额查询；真实模型调用尚未验证。
 
 安装包只包含运行文件、说明和许可证。`.local/` 为本地测试文件目录，不进入安装包。

@@ -11,7 +11,7 @@
 
 ```bash
 # 从本仓库装（本地路径也可以）
-magpie plugin add https://github.com/yuexian777/magpie-kira-auth
+magpie plugin add https://github.com/yuexian7/magpie-kira-auth
 
 # 或者装了源码之后按路径装
 magpie plugin add ./magpie-kira-auth
@@ -26,7 +26,7 @@ magpie plugin add ./magpie-kira-auth
 | 方式 | 怎么用 | 对话 / 图片 / 语音 | 用量看板 | 每日签到 | 自动续期 |
 | --- | --- | --- | --- | --- | --- |
 | **邮箱 + 密码** | 插件里直接填 Kira 邮箱和密码 | ✅ | ✅ 完整 | ✅ | ✅ 能 |
-| **浏览器登录** | 在你平时的 Chrome 里打开 Kira，自动取令牌（不另开浏览器，不关窗口） | ✅ | ✅ 完整 | ✅ | ⚠️ 靠浏览器里的令牌 |
+| **浏览器登录** | 在你平时的 Chrome 里打开 Kira，自动取令牌（不另开浏览器，不关窗口） | ✅ | ✅ 完整 | ✅ | ✅ 从浏览器里的新票自动续 |
 | **API Key** | 填控制台生成的 `kira_…` | ✅ | ✅ 额度与余额 | ❌ | — 不需要 |
 
 **浏览器登录不需要你复制任何东西，也不用手动取令牌，更不会另开一个独立的浏览器。**
@@ -44,8 +44,11 @@ magpie plugin add ./magpie-kira-auth
 前两种拿到的是账号令牌（JWT），Kira 的签到和用量接口只认它，所以**只有这两种能自动签到**。
 API Key 能用全部模型，但 Kira 侧拒绝签到时，插件会在用量卡上直接写明原因，不会装作签到了。
 
-- 账号令牌 7 天过期，Kira 不发刷新令牌，所以插件用 **`auth.refresh`** 自己续：邮箱密码登录时密码留在登录记录里，令牌快到点就静默重新登录换一张新票，**你不用管**。浏览器登录没有密码，令牌过期后再走一次浏览器登录即可（Chrome 里通常还留着登录态，不用重输）。
-- 续期失败**不会**把你踢下线：Magpie 会保留原来的令牌，只有真正 401 时才标记为需要重新登录。
+- 账号令牌 7 天过期，Kira **既不发刷新令牌，也不做滑动续期**（`/api/auth/me` 只回用户资料，不回新票）。所以插件用 **`auth.refresh`** 自己续，两条路都在令牌快到点前 **1 小时**开始试：
+  - **邮箱 + 密码登录**：密码留在登录记录里，静默重新登录换一张新票。
+  - **浏览器登录**：没有密码，但浏览器的 Local Storage 本来也是发令牌的地方——只要你在 Chrome 里重新登录过 kiraai.vn，那里就有一张更新的票，插件直接捡回来接着用。**你在网页上登录一次，Magpie 这边就不用再登。**
+- 续期失败**不会**把你踢下线：Magpie 会保留原来的令牌继续用，只有 Kira 真的回了 401 才标记为需要重新登录。令牌过期之后插件仍在按退避重试，你事后在浏览器里登录一次，下一次续期就能把账号救回来。
+- 浏览器登录的用量卡上有一行「登录令牌：还剩 N 天」，到期前看一眼就知道该不该去网页上登录一次。
 - 三种方式拿到的都是同一个账号的额度，免费额度不会因为换登录方式翻倍。
 
 ## 模型
@@ -55,13 +58,31 @@ API Key 能用全部模型，但 Kira 侧拒绝签到时，插件会在用量卡
 - 新上架的模型直接加进来；**下架的、接口里不再返回的模型会被删掉**，不会一直挂在列表里。
 - 模型的免费标记、价格、折扣、上下文等**所有标注都以实时数据为准**，不再沿用插件内置或上一次缓存的旧值。
 - 真正的来源只有接口；`catalog.mjs` 的内置快照只在**完全拉不到接口**（离线、接口抖动）时兜底，避免断网空表。
-- 插件自带的 `kira-speech-to-text`（语音转写）是合成的模型，接口里不会返回，始终保留。
+- 插件自带的 `kira-transcribe`（语音转写）是合成的模型，接口里不会返回，始终保留。
 
 - **对话**：Claude / GPT / Gemini / DeepSeek / Qwen / GLM / Kimi / Grok / MiniMax / MiMo 等
 - **图片**：`modalities.output = ["image"]`，带 `provider.npm`，走 Magpie 的 `/v1/images/generations`
-- **视频**：`kind: "video"`，走 Magpie 的 `/v1/videos`（提交 + 轮询，插件内部等结果）
-- **语音合成**：`capabilities.output.audio`，走 `/v1/audio/speech`
+- **视频**：`modalities.output = ["video"]`，走 Magpie 的 `/v1/videos`（提交 + 轮询，插件内部等结果）
+- **语音合成（TTS）**：`output = ["audio"]`，走 `/v1/audio/speech`
+- **语音转写（STT）**：id 带 `transcribe`，输入 `["audio"]`、输出不写（不是对话模型）
 - **决策 / 判别**：`jev-1.14` 标了 `decides`，provider 声明 `decide: true`，可作为分类器参与 System One
+
+### 媒体模型在四个分类里
+
+Magpie 把模型按**能产出什么**分到四栏（Providers → 生成模型），插件按它的规则标注，选进去就能用：
+
+| 分类 | 设置项 | 插件里选中哪个 |
+| --- | --- | --- |
+| 图像模型 | `imageGen` | `kira/kira-3.0-image` 等 `output = ["image"]` 的 |
+| 视频模型 | `videoGen` | `kira/kira-3.0-video` 等 `output = ["video"]` 的 |
+| 语音转文字 | `speechToText` | `kira/kira-transcribe` |
+| 文字转语音 | `textToSpeech` | `kira/kira-3.0-flash-tts` 等 id 带 `-tts` 的 |
+
+TTS 和 STT **不会**出现在 Agent 的对话模型列表里（插件把它们的输出标注成非对话）。图像 / 视频模型在
+Magpie 0.1.5916 里**同时**留在 provider 的模型列表里——Magpie 目前就是这样收插件模型的
+（`pluginTalks` 保留 image / video，好让「图像 / 视频」那两栏选得到，issue #2792），插件这边关不掉。
+不想要它们出现在 Agent 的模型列表里，在 Providers → Kira AI 的模型选择里点**不暴露（Select none）**
+即可：四栏照样能用，Agent 列表里就只剩你挑的对话模型。
 
 ### 免费模型与额度
 
@@ -166,19 +187,19 @@ magpie plugin options kira off                       # 回到默认
 ## 已知限制
 
 - **Kira 没有语音转写（STT）接口**：`POST /api/v1/audio/transcriptions` 回 404。
-  插件提供 `kira-speech-to-text` 模型，把音频交给能听音频的对话模型（默认 `gemini-4-neon`）逐字转写，
+  插件提供 `kira-transcribe` 模型，把音频交给能听音频的对话模型（默认 `gemini-4-neon`）逐字转写，
   所以 Magpie 的 `/v1/audio/transcriptions` 能正常用，但计入对话模型的 token。
 - **视频要权限**：没有视频权限的账号，Kira 回 `403 unauthorized_video_api`，插件原样带出并补上中文说明——
   这不是插件的问题，充值开通后即可用。
 - **图片 / 视频 / TTS 花的是 VND 钱包**，余额为 0 时会得到 `vnd_balance_exhausted`，插件会说明原因。
 - **决策模型也是付费模型**，`jev-1.14` 同样要余额。
-- 登录令牌 7 天过期，Kira 没有刷新令牌接口；邮箱密码登录靠存下的密码自动续期，浏览器登录需要手动再走一次。
+- 登录令牌 7 天过期，Kira 没有刷新令牌接口；邮箱密码登录靠存下的密码自动续期，浏览器登录靠从浏览器里捡新票——**前提是你这 7 天里在 Chrome 里登录过 kiraai.vn**，否则只能重新登录一次。想彻底不用管，用「邮箱 + 密码登录」。
 - 浏览器登录需要有 Chromium 内核浏览器（Chrome / Edge / Brave）；没有的话用邮箱密码或 API Key 登录。
 
 ## 开发
 
 ```bash
-node --test index.test.mjs     # 44 个用例，不需要联网
+node --test index.test.mjs     # 51 个用例，不需要联网
 ```
 
 - `index.mjs` —— 插件入口（config / auth / provider hooks）

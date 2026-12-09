@@ -58,7 +58,7 @@ Portal Hub 是 Magpie 的一个**供应商类型插件**。它不提供模型，
 |---|---|---|
 | Magpie（本机运行，≥ 0.1.5169） | 上游网关 `3425`、模型数据源；用量卡片动作需 Magpie 0.1.5169+ | 是 |
 | Node.js ≥ 18 或 Magpie 的 Bun 宿主 | 运行插件（纯 `node:*` API，无 npm 依赖） | 是 |
-| `cloudflared` | 临时隧道模式 | 临时隧道时必需；永久域名 / 纯 LAN 模式不需要 |
+| `cloudflared` | 临时隧道模式 | 临时隧道时必需；**面板支持一键安装**（官方 release + SHA256 校验）；永久域名 / 纯 LAN 模式不需要 |
 
 **安装（npm，推荐）**
 
@@ -98,14 +98,15 @@ magpie plugin add ./magpie-portal-hub
 
 ## 面板说明
 
-面板按以下顺序组织五个模块：
+面板采用 Magpie 风格的配色与排版（960px 宽、1px 细线卡片），支持**浅色 / 深色主题**（右上角太阳 / 月亮按钮切换，选择保存在浏览器本地）。按以下顺序组织五个模块：
 
 ### ① 隧道
 
-- 状态点 + 当前隧道地址 + 「复制」「立即探测」按钮；模式标签（永久域名 / 临时隧道）。
+- 状态点 + 当前隧道地址 + 「复制地址」「立即探测」按钮；模式铭牌（临时隧道 / 永久隧道）。
+- 未检测到 `cloudflared` 时，面板顶部会显示提示：可「一键安装 cloudflared」（自动下载并部署，默认经 gh-proxy 加速，SHA256 校验），或改用永久域名；安装完成需重启 Magpie。
 - 元信息行：在线状态 · 重启次数 · 上次探测结果 · 反代端口与运行状态。
-- **调用地址（OpenAI 兼容）**：`<隧道地址>/v1`，可复制；右侧二维码即扫即用。
-- **永久域名**：填入已在 Cloudflare 配好的域名 →「保存并激活」即停掉临时隧道、直接激活；「改用临时隧道」清空后隧道自动重拉。
+- **调用地址（OpenAI 兼容）**：`<隧道地址>/v1`，可「复制地址」或「刷新地址」；右侧二维码即扫即用。
+- **永久域名**：填入已在 Cloudflare 配好的域名 →「启用永久隧道」即停掉临时隧道、直接激活，铭牌同步变为「永久隧道」；「改用临时隧道」清空后隧道自动重拉。
 
 ### ② 固定密钥
 
@@ -127,9 +128,9 @@ magpie plugin add ./magpie-portal-hub
 ### ④ 局域网共享
 
 - 总开关（关闭 / 开启）。
-- LAN 地址（OpenAI 兼容）：`http://<LAN IP>:3425/v1`，可复制。
-- 网关密钥：可自定义或留空自动生成随机密钥；「复制当前」取回明文；下方显示掩码。
-- 加入链接：`http://<LAN IP>:3425/join`（是否已设置加入密码会在下方提示）。
+- LAN 地址（OpenAI 兼容）：`http://<LAN IP>:3425/v1`，可「复制地址」或「刷新地址」。
+- 网关密钥：输入框**只读显示当前密钥**；「复制密钥」复制明文，「重置密钥」清空后由后端生成新的随机密钥。
+- 加入链接：`http://<LAN IP>:3425/join`，可复制 / 刷新；是否已设置加入密码会在下方提示。
 - 「允许地址 (CIDR)」白名单：面板**只读展示**，需在 Magpie 主设置里维护。
 
 > ⚠ 开关 / 密钥写入配置后，若局域网仍连不上，**需要重启 Magpie** 使监听地址生效（面板会明确提示，不假装能热改一切）。
@@ -217,6 +218,8 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 | `PORTAL_HUB_NO_TUNNEL` | — | `=1` 不拉任何隧道（纯反代 / 隔离测试） |
 | `PORTAL_HUB_NO_OPEN` | — | `=1` 硬开关：点「打开控制面板」也不真的开浏览器（测试用） |
 | `PORTAL_HUB_CF_BIN` | — | 指定 `cloudflared` 可执行文件路径 |
+| `PORTAL_HUB_CF_PROXY` | `https://gh-proxy.org/` | 一键安装的 GitHub 加速前缀；设为空字符串则只直连 |
+| `PORTAL_HUB_CF_API` | GitHub API 最新 release | 一键安装的元数据地址（测试 / 高级用法） |
 | `PORTAL_HUB_CF_LOG` | `~/.cache/magpie/portal-hub-tunnel.log` | cloudflared 日志路径 |
 | `PORTAL_HUB_CF_TAG` | `portal-hub-tunnel.log` | 进程匹配标记（隔离测试防误杀其他 cloudflared） |
 
@@ -253,6 +256,7 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 - **健康检查端点** `/portal-hub/health` 无需鉴权，仅返回 `{ ok, ts }`，不含任何密钥或配置。
 - **面板 API 无鉴权**：`/api/keys/create`、`/api/keys/regenerate`、`/api/lan/key-secret` 等接口会返回明文密钥。因为面板只监听 `127.0.0.1`，风险限于本机用户——但请勿把面板端口转发到公网，也勿在不受信任的机器上启用本插件。
 - **隧道不是密钥的替代品**：临时 `trycloudflare.com` 域名是公开可访问的 URL，安全性完全取决于 `ph-` 密钥强度与白名单范围。建议长期使用配好鉴权的**永久域名**。
+- **一键安装的信任边界**：只从 `cloudflare/cloudflared` 官方 release 下载，SHA256 取自 GitHub API；默认经 `gh-proxy.org` 加速（可用 `PORTAL_HUB_CF_PROXY` 改或清空）。下载失败或校验不符会删除临时文件，不会执行。
 
 ## 端口与限制
 
@@ -276,6 +280,7 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 - **加入密码**面板不代写（涉及 Magpie 内部 PBKDF2 落库），请在 Magpie 主设置里设置。
 - **图标 / Agent 分类接口**（`/api/agent/icon`、`/api/agent/rename`）已实现但面板未接线，当前只能通过 API 调用。
 - 目前只在 **Windows** 宿主上验证；进程探测依赖 `wmic`，非 Windows 平台的临时隧道收养逻辑可能不可用（永久域名 / 纯 LAN 模式不受影响）。
+- 一键安装支持 Windows（x64）与 Linux（x64 / arm64）；**Windows ARM64 与 macOS 暂不支持一键安装**，请手动安装 cloudflared。
 
 ## 故障排查
 
@@ -285,7 +290,7 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 | 客户端 `403 模型 … 未在 Portal Hub 白名单中` | 模型未勾选，或被 Magpie 原生开关收窄 | 面板「供应商列表」勾选并保存；检查供应商卡片的「只允许免费模型 / 只允许路由组」 |
 | `502 转发到 Magpie 网关失败` | Magpie 网关未运行或端口不是 3425 | 确认 Magpie 在跑；如端口不同，设 `PORTAL_HUB_GATEWAY_PORT` |
 | 面板打不开 | 3455 / 3456 都被占用 | 看 Magpie 日志里的 `[portal-hub] 面板已启动: http://127.0.0.1:<port>`；或设 `PORTAL_HUB_PANEL_PORT` |
-| 面板显示「尚未获得地址」 | 临时隧道未注册 / 未找到 cloudflared | 看日志 `[portal-hub] 未找到 cloudflared`；装好 `cloudflared` 或设 `PORTAL_HUB_CF_BIN`；或直接填永久域名 |
+| 面板顶部提示「未检测到 cloudflared」 | 临时隧道需要 cloudflared | 点「一键安装 cloudflared」；或装好并设 `PORTAL_HUB_CF_BIN`；或直接填永久域名 |
 | 隧道频繁重启、地址变来变去 | Cloudflare 429 限流 | 面板填**永久域名**（根治）；插件会自动长退避，等待冷却 |
 | 隧道流量被网关要求网关 Key | 真实 IP 头未被剥掉（不应发生） | 反代已固定剥掉 `X-Forwarded-For` / `CF-Connecting-IP` 等头；若仍出现，请附日志提 issue |
 | LAN 客户端连不上 | 监听地址未生效 | 重启 Magpie；确认 CIDR 白名单没有拦掉客户端 |

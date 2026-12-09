@@ -51,6 +51,7 @@ Optional: set `ZO_CLOUD_AGENT_ID` to chat with a specific agent. By default the 
 
 - **Your client's own tools are not available to the model.** The Zo agent uses Zo's tools (machines, browser, database, connections you set up in Zo), not the tools of the app calling this provider. Use it for chat, research and work you want Zo to do.
 - Token counts in `usage` are estimates; Zo does not report them on this path.
+- **Very long conversations.** A new Zo session takes at most about 99,000 characters in its first message. If a conversation this plugin has not seen before (for example after a restart) has more history than that, the first attempt is refused with `context_length_exceeded` so your client can compact the conversation; sending the same request again goes through with the oldest turns left out. Turns of a conversation Zo already holds are never resent.
 - The service account must be allowed to use agents in the workspace.
 - Unofficial. Not made or endorsed by Zo.
 
