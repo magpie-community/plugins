@@ -277,7 +277,7 @@ agy 因地区拒绝 `/usage`（"not currently available in your location"）时�
 仍显示拒绝。
 
 带 `printOnly` 的额度查询（Magpie 在你手动读取时发出的那一次）只运行 `agy usage`（旧版 `agy -p /usage`）：拒绝原样显示，
-不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。
+不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。带 `usageCmdOnly` 的额度查询（Magpie 对当前 agy 登录账号每 10 分钟发起的自动读取）只对插件实际选中的那份 agy（包括插件自己下载的副本）运行 `agy usage`；若该 agy 低于 1.5.22、版本未知、未找到或打开了 Antigravity 应用网关，则直接返回 `{ notRead: true }`，绝不运行 `agy -p /usage`。
 
 Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gateway.enabled`，例如 Magpie
 接管了 Antigravity），agy 读同一个文件，会走网关而不是你的 Google 账号，`/usage` 只得到

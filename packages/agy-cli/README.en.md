@@ -436,7 +436,11 @@ A usage call with `printOnly` (what magpie sends for the one reading it makes
 when you ask for it) runs `agy usage` on agy 1.5.22+ (`agy -p /usage` before)
 and nothing else: the refusal
 stands, and neither agy acp nor agy's terminal UI is started for it
-(plugins#1824).
+(plugins#1824). A call with `usageCmdOnly` (what magpie sends for its own
+10-minute auto-read of the account agy is on) runs `agy usage` alone on the
+agy this plugin selects (including the copy it installed itself), and answers
+`{ notRead: true }` without running `agy -p /usage` whenever that agy is older
+than 1.5.22, of unknown version, missing, or behind Antigravity's app gateway.
 
 While Antigravity's app has its gateway on (`gateway.enabled` in
 `~/.gemini/config/config.json`, as when magpie takes over Antigravity), agy
