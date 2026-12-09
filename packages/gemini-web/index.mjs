@@ -159,7 +159,12 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           const access = JSON.stringify({ cookies: c })
           s.writtenAccess = access
           client?.auth
-            ?.set?.({ path: { id: ID }, body: { type: "oauth", access, refresh: auth?.refresh ?? "", expires: 0, accountId: auth?.accountId } })
+            ?.set?.({
+              path: { id: ID },
+              // the host replaces the entry wholesale: keep the browser the
+              // sign-in picked, or the next renewal falls back to a default
+              body: { type: "oauth", access, refresh: auth?.refresh ?? "", expires: 0, accountId: auth?.accountId, ...(auth?.metadata ? { metadata: auth.metadata } : {}) },
+            })
             ?.catch?.(() => {})
         },
       })
