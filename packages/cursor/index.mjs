@@ -3591,6 +3591,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     if (!counted && !usage.input && !usage.cacheRead && !usage.cacheWrite) usage.input = estimate
     const prompt = usage.input + usage.cacheRead + usage.cacheWrite
     if (ownCount) stepScale.learn(scaleKey, prompt, estimate)
+    const searches = step.takeSearches()
+    const searchUsage = searches > 0 ? { magpie_searches: searches } : {}
     const deferred = more && more.input + more.output + more.cacheRead + more.cacheWrite > 0
     const deferredUsage = deferred
       ? {
@@ -3605,7 +3607,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     // a tool step owed to a later one says 0, or under the estimate switch
     // (plugins#1615) the estimate, marked so magpie records none of it
     if (calls > 0 && prompt === 0 && !usage.output && estimate > 0 && estimateSteps()) {
-      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), deferredUsage) }
+      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), { ...deferredUsage, ...searchUsage }) }
     }
     return {
       stop: calls > 0 ? "tool_calls" : "stop",
@@ -3616,6 +3618,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
         prompt_tokens_details: { cached_tokens: usage.cacheRead, cache_write_tokens: usage.cacheWrite },
         ...(usage.reasoning ? { completion_tokens_details: { reasoning_tokens: usage.reasoning } } : {}),
         ...deferredUsage,
+        ...searchUsage,
       },
     }
   }
