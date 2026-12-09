@@ -683,6 +683,10 @@ export async function LoomyAuthPlugin({ client } = {}) {
             try {
               foldReasoning(chat)
               if (prefersTagFormat(chat.model)) rewriteImagesToTags(chat)
+              if (Array.isArray(chat.tools) && chat.tools.length === 0) delete chat.tools
+              for (const m of chat.messages ?? []) {
+                if (Array.isArray(m.content) && m.content.length === 0) m.content = ""
+              }
             } catch {}
             let res
             try {
@@ -708,6 +712,11 @@ export async function LoomyAuthPlugin({ client } = {}) {
               const raw = await res.text().catch(() => "")
               const refusal = retryableRefusal(res.status, raw)
               if (refusal) return refusal
+              if (res.status === 400 && /请求有误.*请重试|iflytek-spark-loomy/i.test(raw)) {
+                const r = errorResponse(502, `Loomy 上游返回 400 (转 502 触发故障转移): ${raw.slice(0, 4096) || "无错误说明"}`)
+                r.headers.set("x-loomy-vendor-status", "400")
+                return r
+              }
               return errorResponse(res.status, `Loomy 上游返回 ${res.status}: ${raw.slice(0, 4096) || "无错误说明"}`)
             }
             // the answer streams through as it came (OpenAI-shaped); a 200
