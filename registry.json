@@ -511,8 +511,8 @@
       "kind": "page",
       "icon": "antigravity-color",
       "summary": {
-        "en": "Antigravity multi-account manager & one-click switcher page (macOS, Windows, Linux): drag-sortable groups, official `agy` CLI quota checks, safe keychain/credential switching with desktop launch/restart, isolated login, opt-in local migration, and JSON export. Runs a local service on 127.0.0.1:37429 guarded by a per-start token and Host/Origin checks (no CORS on `/`), stores data under `<magpie-config-dir>/agy-switcher/`, and writes the system credential only when switching accounts. Published as `magpie-agy-switcher` and maintained in its own repository.",
-        "zh": "Antigravity 多账号管理与一键切号页（支持 macOS / Windows / Linux）：提供分组排序、官方 `agy` CLI 额度体检、一键安全切号并重启桌面端、隔离登录、只读迁移与 JSON 导出。在 127.0.0.1:37429 运行本地服务（每次启动随机口令与 Host/Origin 校验，首页不发 CORS 头），数据存放在 `<magpie-config-dir>/agy-switcher/`，仅在切号时写入系统凭据。以 `magpie-agy-switcher` 发布，由独立仓库维护。"
+        "en": "Antigravity multi-account manager & one-click switcher page (macOS, Windows, Linux): drag-sortable groups, official `agy` CLI quota checks, keychain/credential switching with desktop launch/restart, isolated login, opt-in local migration, and JSON export. Runs a local service on 127.0.0.1:37429 guarded by a per-start token and Host/Origin checks (no CORS on `/`), stores data under `<magpie-config-dir>/agy-switcher/`, and writes the system credential only when switching accounts. Published as `magpie-agy-switcher` and maintained in its own repository. Unofficial. Switching between several Google accounts can trigger verification, limits or a ban; at your own risk.",
+        "zh": "Antigravity 多账号管理与一键切号页（支持 macOS / Windows / Linux）：提供分组排序、官方 `agy` CLI 额度体检、一键切号并重启桌面端、隔离登录、勾选后才导入的只读迁移与 JSON 导出。在 127.0.0.1:37429 运行本地服务（每次启动随机口令与 Host/Origin 校验，首页不发 CORS 头），数据存放在 `<magpie-config-dir>/agy-switcher/`，仅在切号时写入系统凭据。以 `magpie-agy-switcher` 发布，由独立仓库维护。非官方。多账号切换可能触发 Google 验证、限制或封号，风险自负。"
       }
     }
   ]
