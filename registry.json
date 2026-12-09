@@ -523,6 +523,16 @@
         "en": "Sends 3–6 extra fingerprint challenges per selected GPT model through each selected ChatGPT subscription. These requests consume usage and may put accounts at risk. Scheduling is off until enabled, uses a saved account list and starts accounts at least 15 seconds apart. With a separately granted local management key, the page can disable an account after you confirm it individually. Results stay on this device and the page listens on 127.0.0.1:45676. The private Magpie Mobile bridge is off by default.",
         "zh": "通过每个选中的 ChatGPT 订阅为每个所选 GPT 模型额外发送 3–6 条指纹请求，消耗订阅额度，并可能带来账号被标记或限制的风险。定时巡检需主动启用，使用保存的账号名单，各账号开测至少间隔 15 秒。另行授予仅本机管理权限后，可在逐一确认后停用账号。结果存于本机，页面监听 127.0.0.1:45676。Magpie Mobile 自用桥接默认关闭。"
       }
+    },
+    {
+      "package": "magpie-agent-workbee",
+      "name": "WorkBee",
+      "kind": "agent",
+      "icon": "https://raw.githubusercontent.com/smile-minecraft/WorkBee/v0.4.0/integrations/magpie-agent-workbee/assets/icon.svg",
+      "summary": {
+        "en": "WorkBee on magpie's Agents page: pick one of magpie's models or routing groups, import Library MCP servers, skills and instructions, and switch it off to restore config.toml byte for byte. Maintained in the WorkBee repository; needs WorkBee 0.4.0 or later.",
+        "zh": "把 WorkBee 加到 magpie 的 Agent 页：选择 magpie 的模型或路由组，并导入资源库的 MCP 服务、技能与指令，关掉即逐字节恢复 config.toml。由 WorkBee 仓库维护，需要 WorkBee 0.4.0 或更新版本。"
+      }
     }
   ]
 }
