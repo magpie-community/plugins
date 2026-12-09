@@ -15,6 +15,13 @@ const results = (data) =>
     .filter((o) => o && o.link)
     .map((o) => ({ position: o.position, title: o.title || o.link, link: o.link, snippet: o.snippet ?? null, date: o.date ?? null }))
 
+// num asks Google for at most this many results; trimming here keeps count
+// reliable even when a page comes back longer.
+const upTo = (list, count) => {
+  const n = Math.trunc(Number(count))
+  return n >= 1 ? list.slice(0, n) : list
+}
+
 export const SearchApiTools = async () => ({
   tool: {
     web_search: {
@@ -32,7 +39,7 @@ export const SearchApiTools = async () => ({
       async execute(args, ctx) {
         if (typeof args.query !== "string" || !args.query.trim()) throw new Error("query is a string")
         const d = await search({ query: args.query, count: args.count, page: args.page, key: envKey(), signal: ctx?.abort })
-        return { results: results(d) }
+        return { results: upTo(results(d), args.count) }
       },
     },
   },
@@ -42,10 +49,7 @@ export const SearchApiTools = async () => ({
       keysURL: "https://www.searchapi.io/users/sign_up",
       async execute({ query, count, key }, ctx) {
         const found = results(await search({ query, count, key, signal: ctx?.abort }))
-        const n = Math.trunc(Number(count))
-        return found
-          .slice(0, n >= 1 ? n : undefined)
-          .map((r) => ({ title: r.title, url: r.link, text: r.snippet ?? undefined, age: r.date ?? undefined }))
+        return upTo(found, count).map((r) => ({ title: r.title, url: r.link, text: r.snippet ?? undefined, age: r.date ?? undefined }))
       },
     },
   },

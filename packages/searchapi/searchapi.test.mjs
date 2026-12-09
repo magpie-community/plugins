@@ -53,6 +53,19 @@ test("count is sent as num up to 10, and the hook trims to count", async () => {
   expect(out.map((r) => r.title)).toEqual(["T1", "T2"])
 })
 
+test("web_search trims to count too, if a page comes back longer", async () => {
+  const out = await withFetch(reply(200, { organic_results: organic(10) }), () => tool.web_search.execute({ query: "x", count: 3 }, ctx))
+  expect(out.results.map((r) => r.title)).toEqual(["T1", "T2", "T3"])
+  expect(seen.url).toEndWith("&q=x&num=3")
+})
+
+test("page 1 is the default and is not sent; later pages are", async () => {
+  await withFetch(reply(200, { organic_results: organic(1) }), () => tool.web_search.execute({ query: "x", page: 1 }, ctx))
+  expect(seen.url).toEndWith("/search?engine=google&q=x")
+  await withFetch(reply(200, { organic_results: organic(1) }), () => tool.web_search.execute({ query: "x", page: 3 }, ctx))
+  expect(seen.url).toEndWith("/search?engine=google&q=x&page=3")
+})
+
 test("a count or page that is no number sends neither", async () => {
   for (const v of ["many", NaN, 0, undefined]) {
     const out = await withFetch(reply(200, { organic_results: organic(1) }), () => tool.web_search.execute({ query: "x", count: v, page: v }, ctx))
