@@ -13,6 +13,9 @@
   var saveButton = byId("save")
   var message = byId("message")
   var chips = document.querySelectorAll("[data-preset]")
+  var fastEl = byId("preferFast")
+  var presetRow = byId("presetRow")
+  var cutoffRow = byId("cutoffRow")
 
   // The panel's starting points, in the units the fields show. The routing
   // itself reads only the numbers the panel saves.
@@ -40,6 +43,7 @@
 
   function state() {
     return JSON.stringify({
+      preferFast: fastEl.checked,
       factor: factorEl.value,
       slowMs: slowEl.value,
       ttlMin: ttlEl.value,
@@ -54,6 +58,10 @@
   // not shown here) keeps a fast pool from splitting over a few hundred ms;
   // the earlier line of the two is the one that counts.
   function renderExample() {
+    if (!fastEl.checked) {
+      exampleEl.textContent = t("Speed is off: the allowance alone decides.")
+      return
+    }
     var factor = positive(factorEl.value, DEFAULTS.factor)
     var slow = positive(slowEl.value, DEFAULTS.slowMs)
     var floor = positive(current.minMs, DEFAULTS.minMs * 1000) / 1000
@@ -74,18 +82,34 @@
 
   function fill(options) {
     current = options && typeof options === "object" ? options : {}
+    fastEl.checked = current.prefer !== "pace"
     factorEl.value = String(positive(current.factor, DEFAULTS.factor))
     slowEl.value = asSeconds(current.slowMs, DEFAULTS.slowMs)
     ttlEl.value = String(positive(current.ttlMs, DEFAULTS.ttlMin * 60000) / 60000)
     renderExample()
-    markPreset()
+    applyEnabled()
     saved = state()
     update()
   }
 
   // Puts a chip in its pressed state when the three numbers already are that
   // preset, so the segmented control reads back what the form holds.
+  // Off, the speed side is not used: the two numbers and the presets are
+  // disabled, and the panel says so.
+  function applyEnabled() {
+    var on = fastEl.checked
+    for (var i = 0; i < chips.length; i++) {
+      chips[i].disabled = !on
+      if (!on) chips[i].setAttribute("aria-pressed", "false")
+    }
+    factorEl.disabled = !on
+    slowEl.disabled = !on
+    presetRow.className = "row" + (on ? "" : " off")
+    cutoffRow.className = "row" + (on ? "" : " off")
+  }
+
   function markPreset() {
+    if (!fastEl.checked) return
     var factor = positive(factorEl.value, DEFAULTS.factor)
     var slow = positive(slowEl.value, DEFAULTS.slowMs)
     for (var i = 0; i < chips.length; i++) {
@@ -110,6 +134,7 @@
     if (event) event.preventDefault()
     if (!loaded || saving) return
     var next = Object.assign({}, current)
+    next.prefer = fastEl.checked ? "fast" : "pace"
     next.factor = positive(factorEl.value, DEFAULTS.factor)
     next.slowMs = Math.round(positive(slowEl.value, DEFAULTS.slowMs) * 1000)
     next.ttlMs = Math.round(positive(ttlEl.value, DEFAULTS.ttlMin) * 60000)
@@ -138,6 +163,14 @@
       chip.addEventListener("click", function () { applyPreset(chip) })
     })(chips[c])
   }
+
+  fastEl.addEventListener("change", function () {
+    renderExample()
+    applyEnabled()
+    markPreset()
+    setMessage("")
+    update()
+  })
 
   ;[factorEl, slowEl, ttlEl].forEach(function (el) {
     el.addEventListener("input", function () {

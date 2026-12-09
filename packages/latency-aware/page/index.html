@@ -19,6 +19,19 @@
     <form id="settings" class="sheet">
       <div class="row">
         <div class="row-label">
+          <h2>Speed first</h2>
+          <p>Off, the allowance alone decides.</p>
+        </div>
+        <div class="row-body">
+          <label class="check">
+            <input id="preferFast" type="checkbox">
+            <span>Order by how fast each has answered lately</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="row" id="presetRow">
+        <div class="row-label">
           <h2>How strict should it be?</h2>
           <p>Stricter means more providers count as slow sooner.</p>
         </div>
@@ -32,7 +45,7 @@
         </div>
       </div>
 
-      <div class="row">
+      <div class="row" id="cutoffRow">
         <div class="row-label">
           <h2>What counts as slow</h2>
           <p>Either line does it.</p>

@@ -37,6 +37,8 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 ## When not to use it
 
 - one seat in the pool;
+- a time when speed does not matter: switch speed off on the page (`prefer: "pace"`), and the
+  allowance alone decides, as routing the group by `pace` would;
 - seats that answer at about the same speed but differ a lot in allowance: plain `pace` matches the
   intent;
 - a fixed split, which is `weight`;
@@ -46,9 +48,9 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 ## Panel
 
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
-options through magpie's page bridge. The page asks two things: how strict to be (three presets that
-fill two numbers) and what counts as slow (a multiple of the fastest, and an absolute number of
-seconds). One folded section holds how long a sample is kept. The starting values (`seeds`) and `debug` stay
+options through magpie's page bridge. The page asks three things: whether speed should count at all
+(a switch: off, the allowance alone decides), how strict to be (three presets that fill two numbers),
+and what counts as slow (a multiple of the fastest, and an absolute number of seconds). One folded section holds how long a sample is kept. The starting values (`seeds`) and `debug` stay
 JSON options for troubleshooting, not switches on the page. The page reads the cutoff back as a
 sentence and follows the host language; the JSON editor in the plugin row edits the same object.
 
@@ -153,13 +155,14 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 ### 什么时候不该用
 
 - 组里只有一个通道，没有可排的；
+- 这段时间不在意快慢：在页面上把「速度优先」关掉（`prefer: "pace"`），就只按额度排，和把组的路由设成 `pace` 一样；
 - 各通道速度差不多但额度差很多：用 `pace` 更合适，分层只会打乱额度顺序；
 - 要按固定比例分发：用 `weight`；
 - 速度差异来自组里的模型而不是通道：该拆组。
 
 ### 面板
 
-包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要多严格（三个档位，负责填两个数字），什么算慢（最快那个的几倍，以及一个绝对的秒数）。折叠的「更多」里只放记住多久。初始值（`seeds`）和日志开关（`debug`）留在 JSON 里，属于排查工具，不放在设置页。界面跟随 magpie 的语言。
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问三件事：要不要按速度排（关掉就只按额度）、要多严格（三个档位，负责填两个数字）、什么算慢（最快那个的几倍，以及一个绝对的秒数）。折叠的「更多」里只放记住多久。初始值（`seeds`）和日志开关（`debug`）留在 JSON 里，属于排查工具，不放在设置页。界面跟随 magpie 的语言。
 
 ### 看当前排序
 
@@ -181,6 +184,7 @@ latency-aware order: officeace 3.3s > trae-cn 4.1s > workbuddy untried > loomy 2
 
 | 选项 | 默认 | 含义 |
 | --- | --- | --- |
+| `prefer` | `fast` | `fast` 按实测快慢排；`pace` 关掉速度优先，只按额度排 |
 | `factor` | 2 | 慢到最快通道的几倍算慢 |
 | `minMs` | 5000 | 最快通道再快，低于这个毫秒数也不算慢 |
 | `slowMs` | 15000 | 首字时间超过这个毫秒数一定算慢 |

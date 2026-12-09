@@ -218,7 +218,7 @@ function trace(options, now, pool, seats, med, tier, order) {
 // this module has no storage to publish into.
 let lastReport = 0
 
-function report(options, now, seats, med, tier, order, live) {
+function report(options, now, seats, med, tier, order, live, preferFast) {
   if (!live) return
   const every = Number(options.exportMs)
   if (every === 0) return
@@ -230,7 +230,7 @@ function report(options, now, seats, med, tier, order, live) {
     const how = tier[i] === 3 ? "resting" : ms === null ? "untried" : (ms / 1000).toFixed(1) + "s" + (tier[i] === 2 ? " slow" : "")
     return seats[i].key + " " + how
   })
-  console.log("latency-aware order: " + parts.join(" > "))
+  console.log("latency-aware order" + (preferFast ? "" : " (pace)") + ": " + parts.join(" > "))
 }
 
 function option(v, fallback) {
@@ -243,6 +243,10 @@ export const strategies = {
   // it: fast enough, unmeasured, slow, resting.
   "pace"(pool, seats, options) {
     const o = options || {}
+    // prefer "pace" turns the speed side off: the pool is ordered by allowance
+    // alone, as magpie's own pace would order it, and nothing is demoted for
+    // having been slow.
+    const preferFast = o.prefer !== "pace"
     const factor = option(o.factor, 2) // this many times the fastest is slow
     const minMs = option(o.minMs, 5000) // below this nothing is slow
     const slowMs = option(o.slowMs, 15000) // this slow alone is slow
@@ -259,7 +263,7 @@ export const strategies = {
     const limit = best === Infinity ? Infinity : Math.max(minMs, best * factor)
 
     const tier = seats.map((s, i) =>
-      s.resting ? 3 : med[i] === null ? 1 : med[i] > slowMs || med[i] > limit ? 2 : 0)
+      s.resting ? 3 : !preferFast ? 0 : med[i] === null ? 1 : med[i] > slowMs || med[i] > limit ? 2 : 0)
 
     // Within a class, the pool's own order for an unmeasured seat (its pace
     // is not evidence of anything but that nobody could use it), and pace
@@ -272,7 +276,7 @@ export const strategies = {
         a - b,
     )
 
-    report(o, now, seats, med, tier, order, live)
+    report(o, now, seats, med, tier, order, live, preferFast)
     trace(o, now, pool, seats, med, tier, order)
     return order
   },

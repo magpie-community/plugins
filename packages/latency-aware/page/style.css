@@ -87,6 +87,10 @@ h1 {
   padding: 20px 22px;
 }
 
+.row.off {
+  opacity: 0.5;
+}
+
 .row + .row {
   border-top: 1px solid var(--line);
 }

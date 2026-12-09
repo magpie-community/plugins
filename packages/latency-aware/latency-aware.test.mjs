@@ -60,6 +60,13 @@ test("slow only relative to a fast baseline, under minMs: nothing is demoted", (
   expect(route("p", seats([["t3-b", 500], ["t3-a", 100]]), { factor: 2, minMs: 5000 })).toEqual([0, 1])
 })
 
+test("with speed preference off, the allowance alone decides", () => {
+  feed("t13-fast", [1000, 1000, 1000])
+  feed("t13-slow", [9000, 9000, 9000])
+  expect(route("p", seats([["t13-fast", 100], ["t13-slow", 900]]), { prefer: "pace" })).toEqual([1, 0])
+  expect(route("p", seats([["t13-fast", 100], ["t13-slow", 900]]))).toEqual([0, 1])
+})
+
 test("an unmeasured seat is asked after a measured fast one, though its pace is the highest", () => {
   feed("t4-a", [2900, 2900, 2900])
   expect(route("p", seats([["t4-a", 0.5], ["t4-untried", 13.6]]))).toEqual([0, 1])

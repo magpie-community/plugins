@@ -6,6 +6,10 @@
   var ZH = {
     "Latency-Aware Pace": "延迟感知额度路由",
     "Decides which account or key a group's request goes to first. It prefers the ones that have been answering fast; among those, the one whose allowance expires soonest goes first. A provider that has been slow lately is not disabled — it is tried only after the others.": "决定一个组里的请求先发给谁：优先给最近回得快的账号或 key；同一批里，额度快到期作废的先上。最近变慢的不会被停用，只是排到最后，前面的都用不了才轮到它。",
+    "Speed first": "速度优先",
+    "Off, the allowance alone decides.": "关掉后只按额度排。",
+    "Order by how fast each has answered lately": "按最近回得快慢排序",
+    "Speed is off: the allowance alone decides.": "速度优先已关：只按额度排。",
     "How strict should it be?": "要多严格？",
     "Stricter means more providers count as slow sooner.": "越严格，越多账号会较早被判为慢。",
     "Relaxed": "宽松",

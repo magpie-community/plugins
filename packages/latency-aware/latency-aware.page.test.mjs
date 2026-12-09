@@ -7,7 +7,7 @@ const i18nSource = readFileSync(new URL("./page/i18n.js", import.meta.url), "utf
 const html = readFileSync(new URL("./page/index.html", import.meta.url), "utf8")
 const css = readFileSync(new URL("./page/style.css", import.meta.url), "utf8")
 
-const IDS = ["settings", "factor", "minMs", "slowMs", "ttlMin", "debug", "seeds", "example", "save", "message"]
+const IDS = ["settings", "preferFast", "presetRow", "cutoffRow", "factor", "minMs", "slowMs", "ttlMin", "debug", "seeds", "example", "save", "message"]
 
 function element(id) {
   const listeners = {}
@@ -108,7 +108,7 @@ test("saving writes the numbers and keeps keys the panel does not show", async (
   nodes.save.dispatch("click")
   await settle()
   expect(writes).toEqual([
-    { factor: 3, minMs: 5000, slowMs: 25000, ttlMs: 1800000, debug: 1, seeds: { a: 1000 }, exportMs: 900000 },
+    { prefer: "fast", factor: 3, minMs: 5000, slowMs: 25000, ttlMs: 1800000, debug: 1, seeds: { a: 1000 }, exportMs: 900000 },
   ])
   expect(nodes.message.textContent).toBe("Saved.")
   expect(nodes.save.disabled).toBe(true)
@@ -134,6 +134,25 @@ test("the page manifest points at files that exist", () => {
   expect(existsSync(new URL(`./page/${pkg.magpie.page.icon}`, import.meta.url))).toBe(true)
   expect(pkg.magpie.page.titles.zh).toBeTruthy()
   expect(pkg.files).toContain("page/*.svg")
+})
+
+test("speed can be switched off, and then only the allowance decides", async () => {
+  const { nodes, writes, chips } = await boot({ current: { prefer: "fast", factor: 2, slowMs: 15000 } })
+  expect(nodes.preferFast.checked).toBe(true)
+  nodes.preferFast.checked = false
+  nodes.preferFast.dispatch("change")
+  expect(nodes.factor.disabled).toBe(true)
+  expect(chips[0].disabled).toBe(true)
+  expect(nodes.example.textContent).toBe("Speed is off: the allowance alone decides.")
+  nodes.save.dispatch("click")
+  await settle()
+  expect(writes[0].prefer).toBe("pace")
+  nodes.preferFast.checked = true
+  nodes.preferFast.dispatch("change")
+  expect(nodes.factor.disabled).toBe(false)
+  nodes.save.dispatch("click")
+  await settle()
+  expect(writes[1].prefer).toBe("fast")
 })
 
 test("a preset fills the two cutoff fields and saves only when asked", async () => {

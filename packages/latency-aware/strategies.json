@@ -140,5 +140,15 @@
       { "key": "loses-most", "pace": 0.9, "resting": true }
     ],
     "expect": ["loses-most", "slowest-to-lose"]
+  },
+  {
+    "name": "pace: with speed preference off, the allowance alone decides",
+    "strategy": "pace",
+    "options": { "prefer": "pace", "seeds": { "fast-low": 1000, "slow-high": 9000 } },
+    "seats": [
+      { "key": "fast-low", "pace": 0.4 },
+      { "key": "slow-high", "pace": 9 }
+    ],
+    "expect": ["slow-high", "fast-low"]
   }
 ]
