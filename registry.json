@@ -478,6 +478,17 @@
         "en": "Lightweight, read-only Antigravity (agy) quota monitor powered strictly by the official `agy usage --json` CLI across your default CLI login and T3 Code isolated multi-instance profiles, with optional T3 Code sidebar sync, custom aliases, per-window filters, and configurable refresh intervals. Runs a local service on 127.0.0.1:37412 gated by a per-start token; never reads or sends OAuth tokens directly (uses isolated virtual HOME symlinks to invoke `agy usage --json`), stores cache and preferences under `~/.config/magpie/plugin-data/magpie-agy-usage/`, and writes only its own `usageLimitSources` entry to `~/.t3/userdata/settings.json` when you enable T3 Code sync. Published as `magpie-agy-usage` and maintained in its own repository.",
         "zh": "轻量只读的 Antigravity（agy）额度监控面板：严格通过官方 `agy usage --json` 查询本机默认 CLI 与 T3 Code 隔离多实例的剩余额度，支持自定义别名、固定排序、窗口过滤、可调自动刷新间隔，以及可选的 T3 Code 右侧栏同步。在 127.0.0.1:37412 运行本地服务（每次启动生成随机令牌鉴权）；不读取或直接发送 OAuth 令牌（通过隔离虚拟 HOME 软链接调用官方 `agy usage --json`），缓存与偏好保存在 `~/.config/magpie/plugin-data/magpie-agy-usage/`，仅在你手动开启 T3 Code 同步时向 `~/.t3/userdata/settings.json` 写入/移除自己的 `usageLimitSources` 条目。以 `magpie-agy-usage` 发布，由独立仓库维护。"
       }
+    },
+    {
+      "package": "@magpie-community/page-tools",
+      "name": "MCP Tools",
+      "kind": "page",
+      "community": true,
+      "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/page-tools/page/icon.svg",
+      "summary": {
+        "en": "Local MCP Toolbox and bilingual control panel inside Magpie: exposes two loopback Streamable HTTP MCP endpoints (/mcp/search with 3-tier priority web search across Codex Responses, Perplexity /search and Magpie keyless websearch, plus /mcp/skills for SEP-2640 hot-reloading skill manuals). Zero runtime binary downloads; runs a zero-dependency local service strictly on 127.0.0.1 (port 3432 by default) guarded by a per-start page token, Host check and JSON-only POSTs; stores config.json (0600) and tools-mcp-token (0600) under <magpie-config-dir>/plugin-data/page-tools/ and writes nothing to Magpie's own config.",
+        "zh": "内置于 Magpie 的本地 MCP 工具箱与双语控制面板：在回环地址提供两个 Streamable HTTP MCP 端点（/mcp/search 三梯队优先级联网搜索：Codex Responses / Perplexity /search / Magpie 免 Key 搜索；/mcp/skills 支持热更新的 SEP-2640 技能手册分发）。零第三方二进制下载；零依赖本地服务固定监听 127.0.0.1（默认端口 3432），由每次启动随机生成的页面口令、Host 校验与仅限 JSON 的 POST 保护；配置 config.json（0600）与 MCP 令牌 tools-mcp-token（0600）均保存在 <magpie-config-dir>/plugin-data/page-tools/，不写入 Magpie 自身配置。"
+      }
     }
   ]
 }
