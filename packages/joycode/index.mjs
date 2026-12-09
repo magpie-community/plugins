@@ -716,10 +716,9 @@ function normalizeResponsesSse(source) {
     const body = ending ? line.slice(0, -ending.length) : line
     const unwrappedEvent = body.startsWith('data: event: ')
     const comment = body.startsWith(':')
-    // Comments are heartbeats regardless of where they appear. Forward complete ones at
-    // once; an unterminated one stays here and is dropped with the cut frame, so the final
-    // error cannot become part of that comment.
-    if (comment && ending) {
+    // Standalone and wrapped-event heartbeats must not wait for data; a comment inside a
+    // standard frame stays in place. An unterminated comment is dropped with the cut frame.
+    if (comment && ending && (awaitingData || !frameLines.length)) {
       controller.enqueue(encoder.encode(line))
       return 'emit'
     }

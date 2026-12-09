@@ -508,6 +508,18 @@ test('Responses joins a double-wrapped CRLF event name to its data', async t => 
   ].join(''))
 })
 
+test('Responses keeps a standard comment inside its frame across mixed line endings', async t => {
+  const event = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `event: response.completed\rdata: ${JSON.stringify(event)}\r: heartbeat\n\n`
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
 test('Responses keeps a standard event-only block byte for byte', async t => {
   const upstreamText = [
     'event: ping\n\n',
