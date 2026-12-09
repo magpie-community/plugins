@@ -4,8 +4,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, droppedBlocks, keptRows, matchesReply, matchesRows, sameTextUpToMasking, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
-import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, droppedBlocks, keptRows, matchesReply, matchesRows, sameTextUpToMasking, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 
@@ -1300,6 +1300,46 @@ describe("answerOf", () => {
   })
 })
 
+// plugins#2234: the rows agy 1.5.27 wrote for sinsoul's turn that hung,
+// USER_INPUT (DONE) then PLANNER_RESPONSE (DONE, no tool_calls)
+describe("finalOf", () => {
+  const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-final-"))
+  const conv = (id, rows) => {
+    const dir = path.join(brain, id, ".system_generated", "logs")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+  }
+  const input = (n, content = "<USER_REQUEST>\n问题\n</USER_REQUEST>") => ({ step_index: n, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content })
+  const planner = (n, more) => ({ step_index: n, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", ...more })
+  const answer = `结论如下。\n${"长".repeat(156)}\n结束。`
+  afterAll(() => fs.rmSync(brain, { recursive: true, force: true }))
+
+  test("a last step agy marked DONE, with text and no calls, is the turn's end", () => {
+    conv("done", [input(0), planner(1, { content: answer, output_tokens: 17053 })])
+    expect(finalOf(brain, "done")).toBe(answer)
+  })
+  test("a step with calls, one not DONE, one with no text, or anything after it, is not", () => {
+    conv("calls", [input(0), planner(1, { content: "Let me look.", tool_calls: [{ name: "mcp_magpie_read", args: { path: "a" } }] })])
+    conv("running", [input(0), { ...planner(1, { content: answer }), status: "RUNNING" }])
+    conv("thinking", [input(0), planner(1, { thinking: "Working" })])
+    conv("after", [input(0), planner(1, { content: answer }), { step_index: 2, source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", error: "429" }])
+    conv("input", [input(0)])
+    for (const id of ["calls", "running", "thinking", "after", "input", "none"]) expect(finalOf(brain, id)).toBe("")
+  })
+  test("a carried-on conversation's earlier answer is never this turn's end", () => {
+    conv("carried", [input(0), planner(1, { content: "the first answer" })])
+    const from = { id: "carried", line: 2 }
+    expect(finalOf(brain, "carried", from)).toBe("")
+    conv("carried", [input(0), planner(1, { content: "the first answer" }), input(2, "<USER_REQUEST>\n再来\n</USER_REQUEST>")])
+    expect(finalOf(brain, "carried", from)).toBe("")
+    conv("carried", [input(0), planner(1, { content: "the first answer" }), input(2), planner(3, { content: answer })])
+    expect(finalOf(brain, "carried", from)).toBe(answer)
+    // written again shorter (compacted): none of it is known to be this turn's
+    conv("carried", [planner(0, { content: "summary" })])
+    expect(finalOf(brain, "carried", { id: "carried", line: 4 })).toBe("")
+  })
+})
+
 // agy's conversation store (live.mjs): a PLANNER_RESPONSE step's payload
 // as agy 1.5.20 writes it, 1 step type, 4 status, 20.1 the text, 20.3 the
 // thinking (filled in before the text)
@@ -1341,6 +1381,28 @@ describe("the reply read from agy's conversation store", () => {
       expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking" })
       db.run("INSERT OR REPLACE INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming", [], "now thinking")])
       expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("modelStepStatus is the last model step's status past a step, null for none there; no store is null", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-status-"))
+    try {
+      expect(modelStepStatus(home, "conv")).toBeNull()
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const db = new Database(path.join(dir, "conv.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first")])
+      expect(modelStepStatus(home, "conv")).toEqual({ status: 3 })
+      expect(modelStepStatus(home, "conv", 1)).toEqual({ status: null })
+      db.run("INSERT INTO steps VALUES (2, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (3, 15, 8, ?)", [payload(8, "coming")])
+      expect(modelStepStatus(home, "conv", 1)).toEqual({ status: 8 })
       db.close()
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
@@ -3223,6 +3285,78 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         await settled()
       }
     }, 30_000)
+
+    // plugins#2234 (sinsoul): agy wrote the whole answer and sat idle at
+    // its prompt, but the screen magpie's terminal drew of it had drifted
+    // (yetone/magpie#9557), so the turn waited out its 1200s
+    describe("a turn agy ended under a screen drawn wrong (plugins#2234)", () => {
+      const drift = {
+        AGY_TUI_STILL_MS: "1000",
+        // far past what the turn should take: the old wait ran into it
+        AGY_TUI_TURN_TIMEOUT_MS: "20000",
+      }
+      const withDrift = async (vars, f) => {
+        const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+        Object.assign(process.env, vars)
+        try {
+          return await f()
+        } finally {
+          for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+        }
+      }
+      // sinsoul's reply: CJK, a logical line 312 columns wide
+      const long = `结论如下。\n${"长".repeat(156)}\n结束。`
+      const held = () => Number(fs.readFileSync(`${record}.held`, "utf8"))
+
+      test("ends on agy's transcript, and its agy is never typed into again", async () => {
+        const starts = `${record}.starts`
+        const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
+        fs.rmSync(starts, { force: true })
+        process.env.AGY_TUI_SPARES = "1"
+        try {
+          const m1 = [{ role: "user", content: "写长一点" }]
+          // "? for shortcuts" lost under a rule with a stale spinner glyph
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "A" }, async () => {
+            expect((await say(long, m1)).content).toBe(long)
+          })
+          const pid = turnRec().pid
+          const id = `fake-conversation-${pid}`
+          // a stale "esc to cancel…" left on the screen
+          const m2 = [...m1, { role: "assistant", content: long }, { role: "user", content: "再来" }]
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "C" }, async () => {
+            expect((await say(long, m2)).content).toBe(long)
+          })
+          // carried on in an agy started with the conversation, not the drifted one
+          expect(turnRec()).toMatchObject({ conversation: id, prompt: "再来" })
+          expect(turnRec().pid).not.toBe(pid)
+          expect(read().find((s) => s.pid === turnRec().pid).args).toContain("--conversation")
+          // and the next, drawn right, in the one before it neither
+          const second = turnRec().pid
+          const m3 = [...m2, { role: "assistant", content: long }, { role: "user", content: "好" }]
+          expect((await say("好的", m3)).content).toBe("好的")
+          expect(turnRec()).toMatchObject({ conversation: id, prompt: "好" })
+          expect(turnRec().pid).not.toBe(second)
+        } finally {
+          process.env.AGY_TUI_SPARES = "0"
+          await settled()
+        }
+      }, 60_000)
+
+      test("waits while agy still draws its spinner, or its store has the step still coming", async () => {
+        for (const hold of ["spin", "store"]) {
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "C", FAKE_TUI_DRIFT_HOLD: hold, FAKE_TUI_HOLD_MS: "3000" }, async () => {
+            fs.rmSync(`${record}.held`, { force: true })
+            const m = [{ role: "user", content: `hold ${hold}` }]
+            const content = (await say(long, m)).content
+            const at = Date.now()
+            expect(content).toBe(long)
+            // ended only once agy was done, never in the hold
+            expect(fs.existsSync(`${record}.held`)).toBe(true)
+            expect(at).toBeGreaterThanOrEqual(held())
+          })
+        }
+      }, 60_000)
+    })
 
     test("identical histories from two gateway callers keep separate live conversations", async () => {
       set("AGY_PATH", resumes)

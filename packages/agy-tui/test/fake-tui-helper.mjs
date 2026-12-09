@@ -340,6 +340,54 @@ rl.on("line", (line) => {
       setTimeout(() => out({ screen: dialog.draw(dialog) }), 200)
       return
     }
+    // FAKE_TUI_DRIFT: agy ends the turn as agy 1.5.27 records it (the
+    // transcript's rows marked DONE, the step whole in its store), and is
+    // idle at its prompt, but the screen magpie's terminal draws of it has
+    // drifted (yetone/magpie#9557, plugins#2234's captures): "A" lost "?
+    // for shortcuts" under a rule with a stale spinner glyph, "C" kept a
+    // stale "esc to cancel…". With FAKE_TUI_DRIFT_HOLD, agy isn't idle yet
+    // for FAKE_TUI_HOLD_MS: "spin" still draws its spinner, "store" has
+    // its model step still coming (status 8) in the store; when the hold
+    // ends, FAKE_TUI_RECORD.held says when.
+    if (process.env.FAKE_TUI_DRIFT) {
+      const answer = process.env.FAKE_TUI_ANSWER || "the fake's answer"
+      const hold = process.env.FAKE_TUI_DRIFT_HOLD
+      const holdMs = Number(process.env.FAKE_TUI_HOLD_MS || 0)
+      fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+      const db = openStore(dbFile)
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
+      const status = hold === "store" ? 8 : 3
+      db.run("INSERT INTO steps VALUES (?, 15, ?, ?)", [off + 1, status, payload(status, answer)])
+      writeTranscript([
+        { step_index: off, source: "USER_EXPLICIT", ...asked, status: "DONE" },
+        { step_index: off + 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: answer, output_tokens: 17053 },
+      ])
+      const line = answer.split("\n").find((l) => l.length > 20) ?? answer
+      const rule = (glyph) => process.env.FAKE_TUI_DRIFT === "C"
+        ? `${line.slice(0, 100)}\n> ${glyph} ${line.slice(100, 120)}\n${"─".repeat(40)} ${BUSY}… ${"─".repeat(30)}`
+        : `${line.slice(0, 100)}\n${"─".repeat(75)}${glyph}${"─".repeat(9)}\n${line.slice(100, 200)}`
+      const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+      const held = () => {
+        if (hold === "store") db.run("UPDATE steps SET status = 3, step_payload = ? WHERE idx = ?", [payload(3, answer), off + 1])
+        db.close()
+        fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.held`, String(Date.now()))
+      }
+      setTimeout(() => {
+        out({ screen: rule(spinner.at(-1)) })
+        if (!hold) return held()
+        const since = Date.now()
+        let n = 0
+        const frame = () => {
+          if (Date.now() - since >= holdMs) return held()
+          if (hold === "spin") out({ screen: rule(spinner[n++ % spinner.length]) })
+          setTimeout(frame, 100)
+        }
+        frame()
+      }, 300)
+      return
+    }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
       const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))

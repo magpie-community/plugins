@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
-import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
+import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
 import { canSeed, chunks, experimented, mendStores, resumed, writeConversation } from "./seed.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, sweepSnapshots, takeSnapshot } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
@@ -88,6 +88,14 @@ const IDLE_MS = 5_000
 // how long after agy declined an approval at its prompt, back at it with
 // no answer in the transcript, the turn ends with what it has
 const DECLINED_IDLE_MS = 1_000
+// how long a turn agy's transcript says is over waits for a screen that
+// doesn't show agy back at its prompt (stillTimeout): magpie's terminal
+// can draw agy's screen wrong after a long wrapped reply, losing "? for
+// shortcuts" or keeping a stale "esc to cancel" (yetone/magpie#9557), and
+// the turn would wait out its whole timeout (plugins#2234). agy at work
+// redraws its spinner; this long with nothing drawn and nothing written
+// after a step with no calls is agy done.
+const STILL_MS = 10_000
 // how often a running turn's reply is read from agy's store (live.mjs)
 const LIVE_POLL_MS = 100
 // how many LIVE_POLL_MS a turn that starts with a conversation waits for
@@ -923,6 +931,37 @@ export function answerOf(brain, before, prompt, own = null, from = null, owns = 
 }
 
 const transcriptOf = (brain, id) => path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl")
+
+// finalOf is the turn's answer when agy's transcript says the turn is
+// over, "" when it doesn't: its last row a PLANNER_RESPONSE agy marked
+// DONE, with text and no tool calls (a step with calls goes on once they
+// have their results). A turn that carries a conversation on (`from`)
+// counts only the rows past the transcript's length before it; a
+// transcript no longer than that has none of this turn's.
+export function finalOf(brain, id, from = null) {
+  if (!id) return ""
+  let rows
+  try { rows = fs.readFileSync(transcriptOf(brain, id), "utf8").split("\n") } catch { return "" }
+  if (from) rows = rows.length > from.line ? rows.slice(from.line) : []
+  for (let i = rows.length - 1; i >= 0; i--) {
+    let row
+    try { row = JSON.parse(rows[i]) } catch { continue }
+    const content = row.content ?? row.Content
+    const calls = row.tool_calls ?? row.toolCalls
+    if ((row.type ?? row.Type) !== "PLANNER_RESPONSE" || (row.status ?? row.Status) !== "DONE") return ""
+    if (typeof content !== "string" || !content.trim() || (Array.isArray(calls) && calls.length)) return ""
+    return content
+  }
+  return ""
+}
+
+// how long agy's screen and transcript stay as they are, the transcript
+// saying the turn is over, before the turn ends though the screen never
+// showed agy back at its prompt (finalOf, plugins#2234)
+function stillTimeout() {
+  const n = Number(process.env.AGY_TUI_STILL_MS)
+  return Number.isFinite(n) && n > 0 ? n : STILL_MS
+}
 
 // A completed planner row declares the full batch. The helper's callbacks
 // alone cannot tell us if another call belongs to the same generation.
@@ -2010,6 +2049,32 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     ;(async () => {
       let last
       let polled = 0
+      // the turn ended on agy's transcript with its screen drawn wrong
+      // (over): that terminal is never typed into again
+      let drifted = false
+      // what agy's screen and transcript were when last seen to change
+      let seen = null
+      const over = () => {
+        if (!found?.id) return false
+        let t = ""
+        try {
+          const st = fs.statSync(transcriptOf(brain, found.id))
+          t = `${st.size}:${st.mtimeMs}`
+        } catch {}
+        if (!seen || seen.screen !== screen || seen.t !== t) {
+          seen = { screen, t, at: Date.now() }
+          return false
+        }
+        if (Date.now() - seen.at < stillTimeout()) return false
+        // read once for the transcript as it stands, not on every poll
+        if (seen.final === undefined) seen.final = finalOf(brain, found.id, from)
+        if (!seen.final) return false
+        // agy's store, when it can be read, has no model step coming past it
+        const step = storeBaselineKnown ? modelStepStatus(home, found.id, stepBase) : null
+        if (step && step.status !== 3) return false
+        drifted = true
+        return true
+      }
       // a turn waiting on the client's tool has no clock: the time is the
       // client's (a parked turn has its own, parkTimeout)
       try {
@@ -2029,6 +2094,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             if (pending.size) {
               until = Date.now() + turnTimeout()
               idleSince = 0
+              seen = null
               return false
             }
             if (!ready()) {
@@ -2038,8 +2104,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
                 if (!found?.id) look()
                 if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
               }
-              return false
+              // a screen that never shows agy back at its prompt, though
+              // its transcript says the turn is over (plugins#2234)
+              return over()
             }
+            seen = null
             look()
             if (found?.answer) return true
             // agy's own ending notice (the account disabled, a quota, a
@@ -2089,7 +2158,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           const key = spareKey(next)
           // agy waiting at its question is kept for the answer, spares or
           // not: one started again has it cancelled
-          const reused = !ended && !cleaning && leaveSpare(key, next, terminal, promptKind(screen) === "question")
+          // one whose screen is drawn wrong would wait for its prompt again
+          const reused = !ended && !cleaning && !drifted && leaveSpare(key, next, terminal, promptKind(screen) === "question")
           keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()))
         } else {
           await leaving(cleanup().then(() => forget(brain, id)))
