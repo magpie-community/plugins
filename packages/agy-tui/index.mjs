@@ -446,8 +446,10 @@ const TAKES = "agy's prompt attaches images (PNG, JPEG, GIF, WebP, BMP, TIFF, SV
 const mediaMark = (kind, n) => `[${kind === "video" ? "Video" : "Image"} ${n}]`
 const MEDIA_MARK = /\[(?:Image|Video) \d+\]/g
 // what magpie's gateway puts in a message for a file it can't send on
-// Chat (internal/gateway attachmentText): a PDF, a sound, a document
-const ATTACHMENT_NOTE = /\[attachment ([^\]\s:]+)(?::[^\]]*)?\]/
+// Chat (internal/gateway attachmentText): "[attachment <type>]", or
+// "[attachment <type>: <link>]" for one sent as a link
+const ATTACHMENT_NOTE = /\[attachment ([a-z0-9][\w.+-]*\/[\w.+-]+)(?:: ([^\]]*))?\]/gi
+const SOUND_OR_VIDEO = /^(?:audio|video)\//i
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
 
@@ -460,6 +462,45 @@ function named(type) {
   if (t.startsWith("image/")) return `an image of type ${t}`
   if (t.startsWith("video/")) return `a video of type ${t}`
   return `a file of type ${t}`
+}
+
+// A file the model is not shown is told of where it was: what it was and
+// what the model can do instead, so the turn goes on (a 400 ended it
+// before 0.1.46). Its name or link is the client's: shown on one line,
+// without brackets or quotes, and cut short.
+const shown = (s) => String(s ?? "").replace(/[\u0000-\u001f\u007f-\u009f"[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)
+function fileNotice(type, { name, link, id, why } = {}) {
+  const what = id ? `a file given by its id (${shown(id)})` : named(type)
+  const called = shown(name) ? ` "${shown(name)}"` : shown(link) ? ` (${shown(link)})` : ""
+  const lost = why === "unreadable" ? "but this session reads only images, videos and text, so its content isn't shown here"
+    : why === "long" ? `but its text is longer than ${MAX_FILE_TEXT.toLocaleString("en-US")} characters, more than this session takes inline`
+      : "but its content did not reach this session"
+  return `[${what[0].toUpperCase()}${what.slice(1)}${called} was attached here, ${lost}. If it is in the workspace, read it with your tools; otherwise ask the user to paste it or give its path.]`
+}
+
+// attachmentNotices is text with each file magpie could only name told of
+// as fileNotice tells it. A sound or a video stays as magpie named it: a
+// shape agy-tui can't serve, refused in the last message (turnOf).
+export const attachmentNotices = (text) => String(text ?? "").replace(ATTACHMENT_NOTE, (whole, type, link) => SOUND_OR_VIDEO.test(type) ? whole : fileNotice(type.toLowerCase(), { link }))
+const markedShape = (text) => [...String(text).matchAll(ATTACHMENT_NOTE)].map((m) => m[1].toLowerCase()).find((t) => SOUND_OR_VIDEO.test(t))
+
+// What a file part's text or code is typed in as: strict UTF-8, or UTF-16
+// with its byte-order mark, with no control characters but tabs and line
+// ends, up to MAX_FILE_TEXT characters. A file of no type, or of
+// application/octet-stream, is text when it reads as text.
+const TEXT_TYPE = /^(?:text\/[\w.+-]+|application\/(?:json|ld\+json|x-ndjson|xml|yaml|x-yaml|toml|x-toml|javascript|x-javascript|ecmascript|typescript|x-typescript|x-sh|x-shellscript|sql|graphql|x-httpd-php|x-python|x-ruby|x-perl|x-tex|x-latex|csv)|application\/[\w.-]+\+(?:json|xml|yaml))$/
+const MAX_FILE_TEXT = 2_000_000
+const CONTROL = /[\u0000-\u0008\u000e-\u001f\u007f]/
+function textOf(data) {
+  let text
+  try {
+    if (data[0] === 0xff && data[1] === 0xfe) text = new TextDecoder("utf-16le", { fatal: true }).decode(data.subarray(2))
+    else if (data[0] === 0xfe && data[1] === 0xff) text = new TextDecoder("utf-16be", { fatal: true }).decode(data.subarray(2))
+    else text = new TextDecoder("utf-8", { fatal: true }).decode(data)
+  } catch {
+    return null
+  }
+  return CONTROL.test(text) ? null : text
 }
 
 // mediaOf is a data: URL's image or video, or a refusal: agy is given a
@@ -490,15 +531,21 @@ function typeByName(name) {
 }
 
 // the data: URL of a file part, in each shape a Chat body has one: Chat's
-// {file: {file_data}}, Responses' input_file, the AI SDK's {data, mediaType}
+// {file: {file_data}}, Responses' input_file, the AI SDK's {data, mediaType}.
+// An image, a video or a sound goes as mediaOf takes it; any other file
+// is { text }: its own text, or a notice of it (fileNotice).
 function fileOf(part) {
   const f = part.type === "input_file" ? part : part.file ?? part
-  const type = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").toLowerCase()
+  const name = f.filename ?? f.name
+  const declared = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(name) ?? "").toLowerCase()
   const src = f.file_data ?? f.data ?? f.file_url ?? f.url
+  const url = typeof src === "string" ? /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(src) : null
+  const type = url?.[1].trim().toLowerCase() || declared
+  if (!/^(?:image|video|audio)\//.test(type)) return { text: documentOf(type, name, f, src, url) }
   if (typeof src !== "string" || !src) {
     throw unfit(`${TAKES}; the message has ${f.file_id ? "a file by its id" : named(type)}`)
   }
-  if (src.startsWith("data:")) return mediaOf(src, type)
+  if (src.startsWith("data:")) return mediaOf(src, declared)
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(src)) {
     if (!MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
     return mediaOf(src)
@@ -506,10 +553,28 @@ function fileOf(part) {
   return mediaOf(`data:${type};base64,${src}`)
 }
 
+// a file that isn't an image, a video or a sound: its text, framed with
+// its name, or a notice of it
+function documentOf(type, name, f, src, url) {
+  if (typeof src !== "string" || !src) return fileNotice(type, { name, id: f.file_id })
+  if (!url && /^[a-z][a-z0-9+.-]*:\/\//i.test(src)) return fileNotice(type, { name, link: src })
+  let data
+  try {
+    data = url ? (/;base64$/i.test(url[2]) ? Buffer.from(url[3], "base64") : Buffer.from(decodeURIComponent(url[3]), "utf8")) : Buffer.from(src, "base64")
+  } catch {
+    return fileNotice(type, { name, why: "unreadable" })
+  }
+  const text = !type || type === "application/octet-stream" || TEXT_TYPE.test(type) ? textOf(data) : null
+  if (text == null) return fileNotice(type, { name, why: "unreadable" })
+  if (text.length > MAX_FILE_TEXT) return fileNotice(type, { name, why: "long" })
+  const label = shown(name) || (type ? `of type ${type}` : "")
+  return `[file${label ? ` ${label}` : ""}]\n${text}\n[end of file]`
+}
+
 // partsOf is a message's text, each image or video in it marked where it
-// was and added to media.
+// was and added to media, and each other file typed in or told of.
 function partsOf(content, media) {
-  if (typeof content === "string") return content
+  if (typeof content === "string") return attachmentNotices(content)
   if (!Array.isArray(content)) return ""
   const out = []
   const add = (m) => {
@@ -518,10 +583,14 @@ function partsOf(content, media) {
   }
   for (const part of content) {
     const type = part?.type
-    if (type === "text" || type === "input_text") out.push(part.text ?? "")
+    if (type === "text" || type === "input_text") out.push(attachmentNotices(part.text))
     else if (type === "image_url" || type === "input_image") add(mediaOf(typeof part.image_url === "string" ? part.image_url : part.image_url?.url))
     else if (type === "video_url" || type === "input_video") add(mediaOf(typeof part.video_url === "string" ? part.video_url : part.video_url?.url))
-    else if (type === "file" || type === "input_file") add(fileOf(part))
+    else if (type === "file" || type === "input_file") {
+      const file = fileOf(part)
+      if (typeof file.text === "string") out.push(file.text)
+      else add(file)
+    }
     else if (type === "input_audio" || type === "audio") throw unfit(`${TAKES}; the message has audio${part.input_audio?.format ? ` (${part.input_audio.format})` : ""}`)
     else if (type) throw unfit(`${TAKES}; the message has a ${type} part`)
   }
@@ -617,9 +686,10 @@ export function continued(messages) {
 // oldest turns that don't are left out, with a line in their place that
 // says so, and their images with them. A last message over budget alone
 // is refused.
-// A file magpie could only name in words (ATTACHMENT_NOTE) in the last
-// user message is refused: the model would be told of a file it can't
-// see. One in an earlier turn stays, as what was said then.
+// A file magpie could only name in words (ATTACHMENT_NOTE) is told of
+// (attachmentNotices); a sound or a video it named in the last message is
+// refused, as one sent is. One in an earlier turn stays, as what was said
+// then.
 export function turnOf(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
   messages = continued(messages)
@@ -658,8 +728,8 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   }
   let { system, turns } = read(messages, [])
   if (!turns.length || turns.at(-1).role === "assistant" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
-  const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
-  if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
+  const shape = markedShape(turns.at(-1).text)
+  if (shape) throw unfit(`${TAKES}; the message has ${named(shape)}`)
   const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
   // a user's message with nothing before it goes as it was written
   const bare = turns.length === 1 && turns[0].role === "user"
@@ -2240,16 +2310,22 @@ function takeParked(key) {
 // toolContent is a tool message's content as the tool server answers it: a
 // string, or MCP content blocks (text, and an image given as data).
 export function toolContent(content) {
-  if (typeof content === "string") return content
+  if (typeof content === "string") return attachmentNotices(content)
   if (!Array.isArray(content)) return content == null ? "" : JSON.stringify(content)
   const blocks = []
   for (const part of content) {
-    if (part?.type === "text" || part?.type === "input_text") blocks.push({ type: "text", text: part.text ?? "" })
+    if (part?.type === "text" || part?.type === "input_text") blocks.push({ type: "text", text: attachmentNotices(part.text) })
     else if (part?.type === "image_url" || part?.type === "input_image") {
       const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
       const m = /^data:([^;,]+);base64,(.*)$/s.exec(String(url ?? ""))
       if (!m) throw unfit("a tool result's image goes to agy as data, not a link")
       blocks.push({ type: "image", data: m[2], mimeType: m[1] })
+    } else if (part?.type === "file" || part?.type === "input_file") {
+      // a document's text or its notice; an image, a video or a sound in
+      // a file part goes in a new turn's prompt instead
+      const file = fileOf(part)
+      if (typeof file.text !== "string") throw unfit(`a tool result's ${part.type} part can't go to agy`)
+      blocks.push({ type: "text", text: file.text })
     } else if (part?.type) throw unfit(`a tool result's ${part.type} part can't go to agy`)
   }
   return blocks.length === 1 && blocks[0].type === "text" ? blocks[0].text : blocks
