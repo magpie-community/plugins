@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs"
 /**
  * 书生·端砚 TokenPlan for OpenCode and magpie.
  *
@@ -183,6 +184,31 @@ function browserName(path) {
   return stem
 }
 
+/** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
+function browserSelectEntries(paths) {
+  const seen = new Set()
+  const entries = []
+  for (const p of paths) {
+    let real = p
+    try { real = realpathSync(p) } catch {}
+    const key = real || p
+    if (seen.has(key)) continue
+    seen.add(key)
+    entries.push({ value: p, hint: p, label: browserName(p) })
+  }
+  const counts = new Map()
+  for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
+  const used = new Map()
+  for (const e of entries) {
+    if ((counts.get(e.label) ?? 0) > 1) {
+      const n = (used.get(e.label) ?? 0) + 1
+      used.set(e.label, n)
+      e.label = e.label + " " + n
+    }
+  }
+  return entries
+}
+
 export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) {
   // The three switches live in the provider editor (auth.options below) and
   // are read at the moment they matter — sign-in reads create/prune, renewal
@@ -326,7 +352,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     const sign = uaaTokenOf(auth)
     const flight = (async () => {
       try {
-        const { token, reason } = await renewSessionFn({ browserPath, log })
+        const { token, reason } = await renewSessionFn({ browserPath: auth?.metadata?.browser || browserPath, log })
         if (!token) {
           // no profile or a sign-in in progress opened no browser: nothing to hold
           if (reason !== "no-profile" && reason !== "busy") hold(auth, sign, reason === "gone" ? "gone" : "failed")
@@ -481,7 +507,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     try {
       const list = browserList ? browserList() : browserCandidates()
       if (Array.isArray(list) && list.length) {
-        return list.map((p) => ({ label: browserName(p), value: p, hint: p }))
+        return browserSelectEntries(list)
       }
     } catch {
       /* fall through to machine default */
@@ -566,6 +592,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             accountId: username || `inkstone-${fingerprint(apiKey)}`,
             username,
             source: "browser",
+            ...(exe ? { metadata: { browser: exe } } : {}),
           }
         } catch (e) {
           return { type: "failed", error: cleanDetail(`InkStone sign-in: ${e?.message ?? e}`) }

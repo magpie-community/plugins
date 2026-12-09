@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -137,6 +137,31 @@ function browserName(path) {
   return stem
 }
 
+/** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
+function browserSelectEntries(paths) {
+  const seen = new Set()
+  const entries = []
+  for (const p of paths) {
+    let real = p
+    try { real = realpathSync(p) } catch {}
+    const key = real || p
+    if (seen.has(key)) continue
+    seen.add(key)
+    entries.push({ value: p, hint: p, label: browserName(p) })
+  }
+  const counts = new Map()
+  for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
+  const used = new Map()
+  for (const e of entries) {
+    if ((counts.get(e.label) ?? 0) > 1) {
+      const n = (used.get(e.label) ?? 0) + 1
+      used.set(e.label, n)
+      e.label = e.label + " " + n
+    }
+  }
+  return entries
+}
+
 function createPlugin({
   fetchImpl = globalThis.fetch,
   openChrome = openChromeSession,
@@ -253,7 +278,7 @@ function createPlugin({
   const browserSelectOptions = (() => {
     try {
       const list = browserList ? browserList() : browserCandidates()
-      if (Array.isArray(list) && list.length) return list.map((p) => ({ label: browserName(p), value: p, hint: p }))
+      if (Array.isArray(list) && list.length) return browserSelectEntries(list)
     } catch {
       /* no candidate list -> no options; browserAuthorize's error is the real message */
     }

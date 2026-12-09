@@ -294,9 +294,9 @@ export async function signIn(
 // renew opens the profile without a window at gemini.google.com, where
 // the page's own scripts renew __Secure-1PSIDTS, and answers the cookies
 // once it has changed (or what the profile holds after the wait).
-export async function renew(profile, { before = {}, timeout = 20_000, poll = 700, opener = open } = {}) {
+export async function renew(profile, { before = {}, timeout = 20_000, poll = 700, opener = open, browser } = {}) {
   if (!profile || !existsSync(profile)) return null
-  const b = await opener(profile, GEMINI, { headless: true })
+  const b = await opener(profile, GEMINI, { headless: true, browser })
   try {
     const end = Date.now() + timeout
     let last = null

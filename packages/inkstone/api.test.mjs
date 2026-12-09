@@ -2,7 +2,9 @@
 // account, the loader, and the sign-in methods. Everything runs against the
 // local fake.
 import "./nonet.mjs"
-import { readFileSync } from "node:fs"
+import { readFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
 import { InkStoneAuthPlugin } from "./index.mjs"
 import { fakeInkStone, json, ok } from "./fake.mjs"
@@ -451,4 +453,27 @@ test("a soft refusal leaves no orphan key behind - each made one is deleted befo
   expect(created.length - deleted).toBe(0)
   // 耗尽后如实报 -15100
   expect(said).toContain("refresh page and retry")
+})
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    const p = await plugin({ browserCandidates: () => [chromeA, chromeLink, chromeB] })
+    const methods = p.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods.length).toBeGreaterThan(0)
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
 })

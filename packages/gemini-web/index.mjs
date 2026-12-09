@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs"
 // The Gemini web app (gemini.google.com) as a model provider. Each request
 // is one POST to the app's own StreamGenerate endpoint, read as it
 // streams: no local server, no browser per request, no file upload. A
@@ -91,6 +92,31 @@ function browserName(path) {
   return stem
 }
 
+/** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
+function browserSelectEntries(paths) {
+  const seen = new Set()
+  const entries = []
+  for (const p of paths) {
+    let real = p
+    try { real = realpathSync(p) } catch {}
+    const key = real || p
+    if (seen.has(key)) continue
+    seen.add(key)
+    entries.push({ value: p, hint: p, label: browserName(p) })
+  }
+  const counts = new Map()
+  for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
+  const used = new Map()
+  for (const e of entries) {
+    if ((counts.get(e.label) ?? 0) > 1) {
+      const n = (used.get(e.label) ?? 0) + 1
+      used.set(e.label, n)
+      e.label = e.label + " " + n
+    }
+  }
+  return entries
+}
+
 export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
@@ -103,7 +129,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
   const browserSelectOptions = (() => {
     try {
       const list = browserList ? browserList() : browserCandidates()
-      if (Array.isArray(list) && list.length) return list.map((p) => ({ label: browserName(p), value: p, hint: p }))
+      if (Array.isArray(list) && list.length) return browserSelectEntries(list)
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }
@@ -128,7 +154,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
       s = new Session({
         cookies,
         fetchImpl,
-        renew: cookies && auth?.refresh ? () => browser.renew(auth.refresh, { before: s.cookies ?? {} }) : null,
+        renew: cookies && auth?.refresh ? () => browser.renew(auth.refresh, { before: s.cookies ?? {}, browser: auth?.metadata?.browser }) : null,
         onCookies: (c) => {
           const access = JSON.stringify({ cookies: c })
           s.writtenAccess = access
@@ -204,7 +230,8 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
               if (!r?.cookies) return { type: "failed", error: signInFailure(r) }
               const { cookies, ready: t } = r
               const who = t.email || "Google 账号"
-              return { type: "success", access: JSON.stringify({ cookies }), refresh: profile, expires: 0, accountId: who, name: who }
+              const picked = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
+              return { type: "success", access: JSON.stringify({ cookies }), refresh: profile, expires: 0, accountId: who, name: who, ...(picked ? { metadata: { browser: picked } } : {}) }
             },
           }),
         },

@@ -6,6 +6,9 @@
 // don't ask for it. The fake answers the same way, and the browser capture
 // is stood in for, so no Chromium starts.
 import "./nonet.mjs"
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
 import { SenseNovaAuthPlugin, _internal } from "./index.mjs"
 import { unseal } from "./lib/dpapi.mjs"
@@ -94,4 +97,27 @@ test("a browser sign-in signs in with the state its authorize URL issued", async
   expect(await unseal(out.refresh)).toBe("r-1")
   expect(issued).toBeTruthy()
   expect(f.seen.find((r) => r.path === TOKEN_PATH).form.state).toBe(issued)
+})
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { browserCandidates: () => [chromeA, chromeLink, chromeB] })
+    const m = p.auth.methods.find((m) => m.prompts?.[0]?.key === "browser")
+    expect(m).toBeTruthy()
+    expect(m.prompts[0].options).toEqual([
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
 })

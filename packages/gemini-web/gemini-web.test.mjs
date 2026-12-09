@@ -1,8 +1,12 @@
 import { test, expect } from "bun:test"
 import fs from "node:fs"
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
+import { join } from "node:path"
 import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, noModels, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
 import { browserArgs, googleCookies, onGemini, renew, signIn } from "./browser.mjs"
+const B = { signIn, renew }
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
 import plugin from "./opencode.mjs"
 
@@ -654,10 +658,45 @@ test("the sign-in opens the browser the user picked", async () => {
     { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
     { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
   ])
-  await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
+  const flow = await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+  expect(flow.type).toBeUndefined()
+  const saved = await flow.callback()
+  expect(saved.type).toBe("failed") // fake signIn returns no cookies
   expect(seen).toEqual(["/opt/edge/msedge"])
   await (await p.auth.methods[0].authorize({})).callback()
   expect(seen[1]).toBeUndefined()
+})
+
+test("the picked browser reaches the opener's sign-in window", async () => {
+  // B.signIn forwards browser to opener; replacing B.signIn alone cannot
+  // catch a drop between signIn and open (reviewer 62ac569f). Assert at the
+  // opener seam instead, with a window that ends with no session.
+  const seen = []
+  const opener = async (_profile, _url, opts) => {
+    seen.push(opts?.browser)
+    return { exited: false, cookies: async () => ({}), close: async () => {}, pages: async () => [] }
+  }
+  const r = await B.signIn("/p", { opener, poll: 1, settle: 1, recheck: 0, timeout: 20, ready: async () => null, browser: "/opt/edge/msedge" })
+  expect(r.state).toBe("none")
+  expect(seen).toEqual(["/opt/edge/msedge"])
+  await B.signIn("/p", { opener, poll: 1, settle: 1, recheck: 0, timeout: 20, ready: async () => null })
+  expect(seen[1]).toBeUndefined()
+})
+
+test("renew passes the stored browser to its opener", async () => {
+  const seen = []
+  const opener = async (_profile, _url, opts) => {
+    seen.push(opts?.browser)
+    return { exited: false, cookies: async () => ({}), close: async () => {} }
+  }
+  // renew returns null for a missing profile, so use a real temp dir
+  const dir = mkdtempSync(join(tmpdir(), "gemini-renew-"))
+  try {
+    await B.renew(dir, { opener, browser: "/opt/edge/msedge", timeout: 20, poll: 1 })
+    expect(seen).toEqual(["/opt/edge/msedge"])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("the sign-in method signs in through the browser and names the account by its email", async () => {
@@ -687,4 +726,48 @@ test("the package's default export is the plugin", async () => {
   const cfg = {}
   await p.config(cfg)
   expect(cfg.provider["gemini-web"].api).toBe(I.BASE)
+})
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    const p = I.createPlugin({ browserList: () => [chromeA, chromeLink, chromeB] })
+    const m = p.auth.methods.find((m) => m.prompts?.[0]?.key === "browser")
+    expect(m).toBeTruthy()
+    expect(m.prompts[0].options).toEqual([
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("the stored browser reaches silent renewal", async () => {
+  // renewProfile is only reachable through Session.tokens when the page
+  // reports signed out; the plugin wires it from auth.metadata.browser.
+  const seen = []
+  const g = fakeGoogle({ page: () => PAGE("") })
+  const browser = {
+    profileRoot: () => "/root",
+    signIn: async () => ({ state: "none", closed: false }),
+    renew: async (_profile, opts) => {
+      seen.push(opts?.browser)
+      return { "__Secure-1PSIDTS": "ts-fresh" }
+    },
+  }
+  const auth = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/prof", metadata: { browser: "/opt/edge/msedge" } }
+  const p = I.createPlugin({ fetchImpl: g, browser })
+  try {
+    await p.provider.models({}, { auth })
+  } catch {}
+  expect(seen).toContain("/opt/edge/msedge")
 })
