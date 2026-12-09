@@ -8,7 +8,7 @@ import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { pathToFileURL } from "node:url"
-import { Database } from "bun:sqlite"
+import { Database, constants } from "bun:sqlite"
 import { createSessionReader, finalizeUsage, readAgy, readClaude, readCodex, readCopilot, readCursor, readDsh, readGemini, readGrok, readKimi, readPi } from "./readers.mjs"
 import { processExists } from "./proc.mjs"
 
@@ -551,7 +551,7 @@ function openAgySummaries(dbPath, stat) {
     wal = st.isFile() && st.size > 0
   } catch {}
   if (wal) return new Database(dbPath, { readonly: true })
-  return new Database(agyImmutableUri(dbPath), { readonly: true })
+  return new Database(agyImmutableUri(dbPath), constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI)
 }
 
 function agySummaries(was, dbPath, ids, stat = statSync) {
