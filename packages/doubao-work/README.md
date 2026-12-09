@@ -137,6 +137,14 @@ listed too; a window names its span when the reply gives one (5 小时 / 每周 
 app's query beside the call Doubao also answers the amounts, so a window shows
 已用 / 总量 ("1,400 / 2,600 额度") and when it resets.
 
+Neither this read nor the check-in below opens the app (#1117). With the window
+shut, both are asked from the plugin's own process instead: with the query and
+the cookies the window had when it was last open (`replay.json` beside
+`models.json`, written on every read through an open window). `/alice/` is
+signed by the account's cookies, and the query carries nothing that goes stale
+but the app's own version, so a shut app's allowance is still this account's.
+A session Doubao turns down says the sign-in is over, as an open window's would.
+
 ## Daily check-in (签到)
 
 Doubao decides per account whether it offers a 签到, and it has moved between
