@@ -6,7 +6,6 @@
   var byId = function (id) { return document.getElementById(id) }
 
   var form = byId("settings")
-  var presetEl = byId("preset")
   var factorEl = byId("factor")
   var minEl = byId("minMs")
   var slowEl = byId("slowMs")
@@ -16,6 +15,7 @@
   var exampleEl = byId("example")
   var saveButton = byId("save")
   var message = byId("message")
+  var chips = document.querySelectorAll("[data-preset]")
 
   // The panel's starting points, in the units the fields show. The routing
   // itself reads only the numbers the panel saves.
@@ -145,9 +145,34 @@
     ttlEl.value = String(positive(current.ttlMs, DEFAULTS.ttlMin * 60000) / 60000)
     debugEl.checked = Boolean(current.debug)
     seedsEl.value = seedsToText(current.seeds)
-    presetEl.value = ""
     renderExample()
+    markPreset()
     saved = state()
+    update()
+  }
+
+  // Puts a chip in its pressed state when the three numbers already are that
+  // preset, so the segmented control reads back what the form holds.
+  function markPreset() {
+    var factor = positive(factorEl.value, DEFAULTS.factor)
+    var floor = positive(minEl.value, DEFAULTS.minMs)
+    var slow = positive(slowEl.value, DEFAULTS.slowMs)
+    for (var i = 0; i < chips.length; i++) {
+      var preset = PRESETS[chips[i].getAttribute("data-preset")]
+      var on = !!preset && positive(factor, -1) === preset.factor && floor === preset.minMs && slow === preset.slowMs
+      chips[i].setAttribute("aria-pressed", on ? "true" : "false")
+    }
+  }
+
+  function applyPreset(chip) {
+    var preset = PRESETS[chip.getAttribute("data-preset")]
+    if (!preset) return
+    factorEl.value = String(preset.factor)
+    minEl.value = String(preset.minMs)
+    slowEl.value = String(preset.slowMs)
+    renderExample()
+    markPreset()
+    setMessage("Filled in. Press Save to apply.")
     update()
   }
 
@@ -188,20 +213,16 @@
   saveButton.addEventListener("click", save)
   form.addEventListener("submit", save)
 
-  presetEl.addEventListener("change", function () {
-    var preset = PRESETS[presetEl.value]
-    if (!preset) return
-    factorEl.value = String(preset.factor)
-    minEl.value = String(preset.minMs)
-    slowEl.value = String(preset.slowMs)
-    renderExample()
-    setMessage("Filled in. Press Save to apply.")
-    update()
-  })
+  for (var c = 0; c < chips.length; c++) {
+    ;(function (chip) {
+      chip.addEventListener("click", function () { applyPreset(chip) })
+    })(chips[c])
+  }
 
   ;[factorEl, minEl, slowEl, ttlEl, seedsEl].forEach(function (el) {
     el.addEventListener("input", function () {
       renderExample()
+      markPreset()
       setMessage("")
       update()
     })

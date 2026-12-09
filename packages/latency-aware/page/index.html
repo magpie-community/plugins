@@ -8,71 +8,85 @@
 </head>
 <body>
   <main class="shell">
-    <header class="intro">
-      <h1>Latency-Aware Pace</h1>
-      <p class="lede">Decides which account or key a group's request goes to first. It prefers the ones that have been answering fast; among those, the one whose allowance expires soonest goes first. A provider that has been slow lately is not disabled — it is tried only after the others.</p>
+    <header class="head">
+      <img class="mark" src="icon.svg" alt="" width="40" height="40">
+      <div class="head-copy">
+        <h1>Latency-Aware Pace</h1>
+        <p class="lede">Decides which account or key a group's request goes to first. It prefers the ones that have been answering fast; among those, the one whose allowance expires soonest goes first. A provider that has been slow lately is not disabled — it is tried only after the others.</p>
+      </div>
     </header>
 
-    <form id="settings">
-      <section class="card" aria-labelledby="presetTitle">
-        <h2 id="presetTitle">How strict should it be?</h2>
-        <label class="field">
-          <span>Pick a starting point</span>
-          <select id="preset">
-            <option value="">Choose one…</option>
-            <option value="relaxed">Relaxed: slow at 3× the fastest, or over 30 s</option>
-            <option value="balanced">Balanced: 2× the fastest, or over 15 s</option>
-            <option value="strict">Strict: 1.5× the fastest, or over 8 s</option>
-          </select>
-        </label>
-        <p class="hint">Stricter means more providers count as slow sooner. This only fills the numbers below; press Save to apply.</p>
-      </section>
-
-      <section class="card" aria-labelledby="cutoffTitle">
-        <h2 id="cutoffTitle">What counts as slow</h2>
-        <p class="hint">Two lines: a relative one (this many times the fastest, never below the floor) and an absolute one. Past either, a provider counts as slow and is tried last.</p>
-        <div class="grid">
-          <label class="field">
-            <span>Slow at this many times the fastest</span>
-            <input id="factor" type="number" min="1" step="0.1" inputmode="decimal">
-          </label>
-          <label class="field">
-            <span>Nothing counts as slow below this many seconds</span>
-            <input id="minMs" type="number" min="0" step="0.1" inputmode="decimal">
-          </label>
-          <label class="field">
-            <span>Always slow above this many seconds</span>
-            <input id="slowMs" type="number" min="0" step="0.1" inputmode="decimal">
-          </label>
+    <form id="settings" class="sheet">
+      <div class="row">
+        <div class="row-label">
+          <h2>How strict should it be?</h2>
+          <p>Stricter means more providers count as slow sooner.</p>
         </div>
-        <p class="hint" id="example"></p>
-      </section>
-
-      <section class="card" aria-labelledby="samplesTitle">
-        <h2 id="samplesTitle">What it remembers</h2>
-        <div class="grid">
-          <label class="field">
-            <span>Remember answers for this many minutes</span>
-            <input id="ttlMin" type="number" min="1" step="1" inputmode="numeric">
-          </label>
-          <label class="field check">
-            <input id="debug" type="checkbox">
-            <span>Print each decision to the log (for troubleshooting)</span>
-          </label>
+        <div class="row-body">
+          <div class="seg" role="group" aria-label="Strictness">
+            <button type="button" class="seg-item" data-preset="relaxed" aria-pressed="false">Relaxed<span>3× · 30 s</span></button>
+            <button type="button" class="seg-item" data-preset="balanced" aria-pressed="false">Balanced<span>2× · 15 s</span></button>
+            <button type="button" class="seg-item" data-preset="strict" aria-pressed="false">Strict<span>1.5× · 8 s</span></button>
+          </div>
+          <p class="note">This only fills the numbers below. Press Save to apply them.</p>
         </div>
-      </section>
+      </div>
 
-      <details class="card advanced">
+      <div class="row">
+        <div class="row-label">
+          <h2>What counts as slow</h2>
+          <p>Two lines: a relative one (this many times the fastest, never below the floor) and an absolute one. Past either, a provider counts as slow and is tried last.</p>
+        </div>
+        <div class="row-body">
+          <div class="fields">
+            <label class="field">
+              <span>Times the fastest</span>
+              <input id="factor" type="number" min="1" step="0.1" inputmode="decimal">
+            </label>
+            <label class="field">
+              <span>Never below (s)</span>
+              <input id="minMs" type="number" min="0" step="0.1" inputmode="decimal">
+            </label>
+            <label class="field">
+              <span>Always slow above (s)</span>
+              <input id="slowMs" type="number" min="0" step="0.1" inputmode="decimal">
+            </label>
+          </div>
+          <p class="note" id="example"></p>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="row-label">
+          <h2>What it remembers</h2>
+          <p>How long a provider's recent answers count.</p>
+        </div>
+        <div class="row-body">
+          <div class="fields">
+            <label class="field">
+              <span>Minutes</span>
+              <input id="ttlMin" type="number" min="1" step="1" inputmode="numeric">
+            </label>
+            <label class="check">
+              <input id="debug" type="checkbox">
+              <span>Print each decision to the log (for troubleshooting)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <details class="row advanced">
         <summary>Starting values (optional, usually not needed)</summary>
-        <p class="hint">A fallback used before a provider has been measured. One per line as provider=3.2s, or paste the whole line the plugin logs every 15 minutes.</p>
-        <textarea id="seeds" rows="4" spellcheck="false" placeholder="trae-cn=3.2s&#10;loomy=7.7s"></textarea>
+        <div class="row-body">
+          <p class="note">A fallback used before a provider has been measured. One per line as provider=3.2s, or paste the whole line the plugin logs every 15 minutes.</p>
+          <textarea id="seeds" rows="4" spellcheck="false" placeholder="trae-cn=3.2s&#10;loomy=7.7s"></textarea>
+        </div>
       </details>
 
       <footer class="bar">
         <p id="message" role="status" aria-live="polite">Loading…</p>
         <button id="save" type="submit" disabled>Save</button>
       </footer>
-      <noscript><p class="error">JavaScript is required to change settings.</p></noscript>
     </form>
   </main>
 

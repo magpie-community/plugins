@@ -7,7 +7,7 @@ const i18nSource = readFileSync(new URL("./page/i18n.js", import.meta.url), "utf
 const html = readFileSync(new URL("./page/index.html", import.meta.url), "utf8")
 const css = readFileSync(new URL("./page/style.css", import.meta.url), "utf8")
 
-const IDS = ["settings", "preset", "factor", "minMs", "slowMs", "ttlMin", "debug", "seeds", "example", "save", "message"]
+const IDS = ["settings", "factor", "minMs", "slowMs", "ttlMin", "debug", "seeds", "example", "save", "message"]
 
 function element(id) {
   const listeners = {}
@@ -38,11 +38,19 @@ async function settle() {
 
 async function boot({ current, failGet = false, failSet = false, lang = "en" } = {}) {
   const nodes = Object.fromEntries(IDS.map((id) => [id, element(id)]))
+  const chips = ["relaxed", "balanced", "strict"].map((name) => {
+    const chip = element(`preset-${name}`)
+    chip.attributes = { "data-preset": name }
+    chip.getAttribute = (key) => (key in chip.attributes ? chip.attributes[key] : null)
+    chip.setAttribute = (key, value) => { chip.attributes[key] = String(value) }
+    return chip
+  })
   const document = {
     documentElement: {},
     body: null,
     title: "",
     getElementById(id) { return nodes[id] || null },
+    querySelectorAll(selector) { return selector === "[data-preset]" ? chips : [] },
   }
   const writes = []
   let onTheme
@@ -69,7 +77,7 @@ async function boot({ current, failGet = false, failSet = false, lang = "en" } =
   vm.runInContext(i18nSource, sandbox, { filename: "page/i18n.js" })
   vm.runInContext(appSource, sandbox, { filename: "page/app.js" })
   await settle()
-  return { nodes, writes, document, setLang(value) { onTheme({ lang: value }) } }
+  return { nodes, writes, chips, document, setLang(value) { onTheme({ lang: value }) } }
 }
 
 test("fills the fields from the options the routing has now", async () => {
@@ -110,14 +118,13 @@ test("saving writes the numbers and keeps keys the panel does not show", async (
 })
 
 test("reads the three cutoff numbers back as one sentence", async () => {
-  const { nodes, setLang } = await boot({ current: {} })
+  const { nodes, chips, setLang } = await boot({ current: {} })
   // defaults: 2× the fastest, floor 5 s
   expect(nodes.example.textContent).toBe("With the fastest at 3 s, anything above 6 s counts as slow.")
   nodes.factor.value = "1.5"
   nodes.factor.dispatch("input")
   expect(nodes.example.textContent).toBe("With the fastest at 3 s, anything above 5 s counts as slow.")
-  nodes.preset.value = "relaxed"
-  nodes.preset.dispatch("change")
+  chips.find((chip) => chip.getAttribute("data-preset") === "relaxed").dispatch("click")
   expect(nodes.example.textContent).toBe("With the fastest at 3 s, anything above 9 s counts as slow.")
   setLang("zh-CN")
   expect(nodes.example.textContent).toBe("以最快的 3 秒为例，超过 9 秒就算慢。")
@@ -133,10 +140,11 @@ test("the page manifest points at files that exist", () => {
 })
 
 test("a preset fills the three cutoff fields and saves only when asked", async () => {
-  const { nodes, writes } = await boot({ current: {} })
-  nodes.preset.value = "strict"
-  nodes.preset.dispatch("change")
+  const { nodes, writes, chips } = await boot({ current: {} })
+  const strict = chips.find((chip) => chip.getAttribute("data-preset") === "strict")
+  strict.dispatch("click")
   expect([nodes.factor.value, nodes.minMs.value, nodes.slowMs.value]).toEqual(["1.5", "3", "8"])
+  expect(strict.getAttribute("aria-pressed")).toBe("true")
   expect(writes).toHaveLength(0)
   expect(nodes.save.disabled).toBe(false)
   nodes.save.dispatch("click")
@@ -144,6 +152,9 @@ test("a preset fills the three cutoff fields and saves only when asked", async (
   expect(writes[0].factor).toBe(1.5)
   expect(writes[0].minMs).toBe(3000)
   expect(writes[0].slowMs).toBe(8000)
+  nodes.factor.value = "2"
+  nodes.factor.dispatch("input")
+  expect(strict.getAttribute("aria-pressed")).toBe("false")
 })
 
 test("an empty seeds box drops the key instead of writing an empty object", async () => {
