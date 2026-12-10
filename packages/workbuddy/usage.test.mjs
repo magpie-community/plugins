@@ -58,6 +58,8 @@ test("a paid WorkBuddy account's credits", async () => {
   expect(Object.fromEntries(["authorization", "x-user-id", "x-domain", "x-product", "x-ide-type", "user-agent"].map((h) => [h, c.headers.get(h)])))
     .toEqual({ authorization: "Bearer two-access", "x-user-id": "u2", "x-domain": "copilot.tencent.com", "x-product": "SaaS",
       "x-ide-type": "WorkBuddy", "user-agent": "WorkBuddy/5.12.3" })
+  // the client's usage call carries no X-Private-Data (plugins#2313)
+  expect(c.headers.get("x-private-data")).toBe(null)
 })
 
 test("a free WorkBuddy AI account, at its own site and domain", async () => {

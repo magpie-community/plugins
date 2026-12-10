@@ -708,7 +708,22 @@ const SDK_ARCH = { x64: "x64", arm64: "arm64", arm: "arm", ia32: "x32", x32: "x3
 // the runtime where a build sends one, and the OpenAI SDK's own headers,
 // which the CLI's fetch passes on. Its client has a 1200s timeout and
 // no retries of its own.
-function chatHeaders(site, headers) {
+//
+// X-Private-Data is "true" on each of them, the value WorkBuddy's client
+// sends when the user's data is not to be used to optimize its models
+// (plugins#2313). CLI 2.181.0's getCustomHeaders sets it on every model
+// request from the "model optimization" setting ("false" when it is on,
+// "true" when it is off, and always "true" for an enterprise, where it is
+// forced off), and applyPrivateDataHeaderPolicy takes it off a request to
+// a custom model (isCustomModelRequest: an id starting "custom:" or
+// "custom-local:") or one sent with the internal headers skipped. The
+// plugin sends the value that keeps the data out, whatever the agent put
+// there. The model list, the usage calls and the speech routes go without
+// it, as the client's do: nothing else in the CLI sets it, and the
+// desktop's own requests carry it only on its image proxy (VlmUpstream).
+function chatHeaders(site, headers, model) {
+  if (typeof model === "string" && /^custom(-local)?:/.test(model)) headers.delete("X-Private-Data")
+  else headers.set("X-Private-Data", "true")
   headers.set("X-Agent-Type", "main")
   if (site.runtime) headers.set("X-Agent-Runtime", site.runtime)
   else headers.delete("X-Agent-Runtime")
@@ -6415,7 +6430,7 @@ function makePlugin(site) {
             const extraConv = completion && chat ? extraConversation(chat, session) : ""
             const signedWith = extraConv ? extraFieldsOn(chat, extraScope(site, a, chat.model, extraConv)) : 0
             if (signedWith) changed = true
-            chatHeaders(site, headers)
+            chatHeaders(site, headers, chat?.model)
             let who = scopeOf(a)
             let ids = attendChat(headers, chat, session, who)
             // the growth event WorkBuddy AI's client sends with a chat (#691),

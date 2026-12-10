@@ -247,7 +247,13 @@ Each chat carries WorkBuddy's headers:
   builds, `X-Agent-Runtime: local-agent` (new in 5.9),
   `Accept: application/json`, and the `X-Stainless-*` headers of the OpenAI
   SDK it sends through (openai 7.39.0 on Electron 37's Node v22.21.1, a
-  1200s timeout, no retries).
+  1200s timeout, no retries);
+- `X-Private-Data: true`, which the CLI sets on every model request from
+  the user's "model optimization" setting: `true` says the user's data is
+  not used to optimize WorkBuddy's models (always so for an enterprise).
+  The plugin sends `true` whatever the agent sent. A chat to a custom
+  model (`custom:` or `custom-local:`) goes without it, as the CLI's
+  does, and so do the model list, usage and speech.
 
 Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
 native device SDK before each prompt, a `traceparent`, which the CLI
