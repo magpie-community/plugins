@@ -70,7 +70,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import * as browserDefault from './browser.mjs'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 
 const PROVIDER = 'mclaw'
 const DEFAULT_BASE = 'https://ai.yun.139.com/api/llm/102001'
@@ -792,8 +792,21 @@ function browserName(path) {
 /** select options：按钮显示浏览器名，完整路径进 hint 与 value；同名两份安装
  *  （系统级与用户级 Chrome）加序号后缀，按钮才区分得开。 */
 function browserSelectEntries(paths) {
+  // 先按 realpath 去重：Ubuntu 上 /usr/bin/google-chrome 是
+  // /etc/alternatives/google-chrome 指向 google-chrome-stable 的链接，两个
+  // 路径都存在，只装一个 Chrome 也会出现两个按钮（yetone 2026-12-07）。
+  const real = new Set()
+  const unique = []
+  for (const path of paths) {
+    let resolved = path
+    try { resolved = realpathSync(path) } catch {}
+    const key = resolved || path
+    if (real.has(key)) continue
+    real.add(key)
+    unique.push(path)
+  }
   const seen = new Map()
-  return paths.map((path) => {
+  return unique.map((path) => {
     const name = browserName(path)
     const count = (seen.get(name) ?? 0) + 1
     seen.set(name, count)

@@ -118,3 +118,23 @@ test('macOS 无 DISPLAY 也放行（不走 Linux 的 GUI 判定）', async () =>
     platform: 'darwin', env: clean(), candidates: [exe],
   })).resolves.toBe(exe)
 })
+
+test('explicit 选了一个存在的路径 → 直接返回它（优先于候选表）', async () => {
+  const exe = fakeExecutable()
+  const found = await requireBrowser({ platform: 'linux', env: clean(), candidates: [], explicit: exe })
+  expect(found).toBe(exe)
+})
+
+test('explicit 选了一个不存在的路径 → 报专属错误，不混成「找不到 Chrome」', async () => {
+  let caught
+  try {
+    await requireBrowser({ platform: 'linux', env: clean(), candidates: [fakeExecutable()], explicit: '/no/such/edge' })
+  } catch (error) {
+    caught = error
+  }
+  expect(caught?.message).toContain('你选择的浏览器不存在或不可执行')
+  // resolve() normalizes the path per platform, so only the message's own
+  // identity is asserted here, not the raw string.
+  expect(caught?.message).toContain('请换一个')
+  expect(caught?.message).not.toContain('找不到可用的 Chrome')
+})

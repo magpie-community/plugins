@@ -2,10 +2,10 @@ import "./network.mjs"
 import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import test from "node:test"
-import plugin from "../index.mjs"
+import plugin, { browserSelectEntries } from "../index.mjs"
 import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
@@ -1758,21 +1758,31 @@ test("usage accepts plugin-level aliases while provider options take precedence"
 })
 
 test("browser select lists installed browsers by name, path in hint", async () => {
-  // Two entries both on disk: a select appears, buttons are browser names and the
-  // full path stays in hint/value. The repeated path exercises the same-name
-  // suffix (system-level and user-level Chrome look exactly like this).
-  const hooks = await plugin({}, { browserCandidates: () => [process.execPath, process.execPath, "C:/gcp-missing/chrome.exe"] })
-  const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select" && p.key === "browser")
-  assert.ok(select)
-  assert.equal(select.options.length, 2)
-  for (const option of select.options) {
-    assert.equal(option.value, process.execPath)
-    assert.equal(option.hint, process.execPath)
-    assert.equal(typeof option.label, "string")
-    assert.ok(option.label.length > 0)
-    assert.notEqual(option.label, process.execPath)
+  // Two distinct files both on disk: a select appears, buttons are browser
+  // names and the full path stays in hint/value. Two "chrome" files exercise
+  // the same-name suffix (system-level and user-level Chrome look like this).
+  const dirA = mkdtempSync(join(tmpdir(), "gcp-ai-list-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "gcp-ai-list-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    writeFileSync(chromeB, "")
+    const hooks = await plugin({}, { browserCandidates: () => [chromeA, chromeB, "C:/gcp-missing/chrome.exe"] })
+    const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select" && p.key === "browser")
+    assert.ok(select)
+    assert.equal(select.options.length, 2)
+    for (const option of select.options) {
+      assert.equal(option.hint, option.value)
+      assert.equal(typeof option.label, "string")
+      assert.ok(option.label.length > 0)
+      assert.notEqual(option.label, option.value)
+    }
+    assert.notEqual(select.options[0].label, select.options[1].label)
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
   }
-  assert.notEqual(select.options[0].label, select.options[1].label)
 })
 
 test("browser select is omitted with none or exactly one installed browser", async () => {
@@ -1799,4 +1809,52 @@ test("the browser sign-in opens the browser the user picked", async () => {
   await flow.callback()
   await hooks.auth.methods[0].authorize({})
   assert.equal(calls[1][2], undefined)
+})
+
+test("browser select dedupes real paths before counting", () => {
+  const dirA = mkdtempSync(join(tmpdir(), "gcp-ai-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "gcp-ai-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    assert.deepEqual(browserSelectEntries([chromeA, chromeLink, chromeB]), [
+      { label: "Chrome", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("startLogin hands the chosen browser to the window opener", { timeout: 30000 }, async () => {
+  // The select's value must survive into openSignInWindow, not just the
+  // plugin-level startLogin call (yetone 2026-12-07: dropping it there left
+  // every test green while the default browser opened instead).
+  const fixture = await fakeGcloud()
+  let login
+  try {
+    await fixture.clearAdc()
+    await fixture.set({ token: "someone-else@example.com", pendingToken: "someone-else@example.com", approved: "someone-else@example.com" })
+    const original = globalThis.fetch
+    globalThis.fetch = mockFetch()
+    try {
+      const seen = []
+      const openWindow = async ({ chosenBrowser }) => {
+        seen.push(chosenBrowser)
+        return {
+          ended: new Promise((resolve) => setTimeout(resolve, 5)),
+          openTab: async () => true,
+          close: async () => {},
+        }
+      }
+      login = await startLogin({ account: "intended@example.com", adcRoot: join(fixture.directory, "plugin"), profile: join(fixture.directory, "profile") }, openWindow, "/opt/edge/msedge")
+      const result = await login.result
+      assert.deepEqual(seen, ["/opt/edge/msedge"], JSON.stringify(result))
+    } finally { await login?.close(); globalThis.fetch = original }
+  } finally { await fixture.close() }
 })

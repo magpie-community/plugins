@@ -1,5 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { AStudioPlugin, _internal } from "./index.mjs"
 import * as astroBrowser from "./browser.mjs"
 
@@ -1249,23 +1252,30 @@ test("web login is the recommended oauth method, listed first", () => {
 })
 
 test("browser select lists installed browsers by name, path in hint", () => {
-  // 两个都存在的候选（重复路径同时验证同名后缀），不依赖测试机装了什么。
+  // 两个都存在的候选（两个"chrome"文件验证同名后缀），不依赖测试机装了什么。
+  const dirA = fs.mkdtempSync(join(tmpdir(), "astudio-list-a-"))
+  const dirB = fs.mkdtempSync(join(tmpdir(), "astudio-list-b-"))
+  const chromeA = join(dirA, "chrome")
+  const chromeB = join(dirB, "chrome")
+  fs.writeFileSync(chromeA, "")
+  fs.writeFileSync(chromeB, "")
   const browser = {
     ...fakeBrowser(),
-    browserCandidates: () => [process.execPath, process.execPath, "C:/astudio-missing/chrome.exe"],
+    browserCandidates: () => [chromeA, chromeB, "C:/astudio-missing/chrome.exe"],
   }
   const plugin = createPlugin({ browserModule: browser })
   const select = webMethod(plugin).prompts.find((p) => p.type === "select" && p.key === "browser")
   assert.ok(select)
   assert.equal(select.options.length, 2)
   for (const option of select.options) {
-    assert.equal(option.value, process.execPath)
-    assert.equal(option.hint, process.execPath)
+    assert.equal(option.hint, option.value)
     assert.equal(typeof option.label, "string")
     assert.ok(option.label.length > 0)
-    assert.notEqual(option.label, process.execPath)
+    assert.notEqual(option.label, option.value)
   }
   assert.notEqual(select.options[0].label, select.options[1].label)
+  fs.rmSync(dirA, { recursive: true, force: true })
+  fs.rmSync(dirB, { recursive: true, force: true })
 })
 
 test("browser select is omitted with none or exactly one installed browser", () => {
@@ -1901,4 +1911,41 @@ test("Edge gets the compat-layer relaunch switch; Chrome does not", () => {
   assert.deepEqual(astroBrowser.edgeCompatArgs("/usr/bin/microsoft-edge"), ["--edge-skip-compat-layer-relaunch"])
   assert.deepEqual(astroBrowser.edgeCompatArgs("/usr/bin/google-chrome"), [])
   assert.deepEqual(astroBrowser.edgeCompatArgs("C:\Program Files\Google\Chrome\Application\chrome.exe"), [])
+})
+
+test("browser select dedupes real paths before counting", () => {
+  const dirA = fs.mkdtempSync(join(tmpdir(), "astudio-a-"))
+  const dirB = fs.mkdtempSync(join(tmpdir(), "astudio-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    fs.writeFileSync(chromeA, "")
+    fs.rmSync(chromeLink, { force: true })
+    fs.symlinkSync(chromeA, chromeLink)
+    fs.writeFileSync(chromeB, "")
+    const entries = browserSelectEntries([chromeA, chromeLink, chromeB])
+    assert.deepEqual(entries, [
+      { label: "Chrome", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    fs.rmSync(dirA, { recursive: true, force: true })
+    fs.rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("startBrowserHarvest hands the picked browser to open", async () => {
+  const seen = []
+  const harvest = astroBrowser.startBrowserHarvest({
+    startUrl: "https://example.com",
+    browser: "/opt/edge/msedge",
+    open: async ({ browser }) => {
+      seen.push(browser)
+      throw new Error("stop here")
+    },
+    removeProfileImpl: async () => {},
+  })
+  await assert.rejects(() => harvest.promise, /stop here/)
+  assert.deepEqual(seen, ["/opt/edge/msedge"])
 })

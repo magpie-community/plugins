@@ -436,7 +436,7 @@ export async function harvestYunAuth(browser) {
  *  close }。abort() 随时可调（宿主取消）：Chrome 还没开起来时先记标记，开出来
  *  立即收尾；已开出则关浏览器、放锁。失败/取消/超时的路径还会删掉 profile 目录
  *  ——没人认领的登录态不该留在盘上（成功则归账号所有，绝不删）。 */
-export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshSigninProfile(), browser } = {}) {
+export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshSigninProfile(), browser, open = openMclawBrowser } = {}) {
   const session = { promise: undefined, abort: async () => {} }
   session.promise = (async () => {
     let aborted = false
@@ -451,7 +451,7 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshS
       }
     }
     try {
-      const { browser: b, page, profilePath: used, release } = await openMclawBrowser({
+      const { browser: b, page, profilePath: used, release } = await open({
         headless: false, startUrl: 'https://yun.139.com/', profilePath, browser,
       })
       opened = { browser: b, release }

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { CONSOLE_SIGN_IN_REQUIRED, browserCandidates, defaultProfile, validateProject } from "./lib/browser.mjs"
 import { resolveIdentity, startLogin, tokenProvider, identityOf } from "./lib/credentials.mjs"
@@ -158,8 +158,21 @@ export function browserName(path) {
  *  value. Two installs with the same name (system and user Chrome) get a
  *  numeric suffix so the buttons stay distinct. */
 export function browserSelectEntries(paths) {
+  // 先按 realpath 去重：Ubuntu 上 /usr/bin/google-chrome 是
+  // /etc/alternatives/google-chrome 指向 google-chrome-stable 的链接，两个
+  // 路径都存在，只装一个 Chrome 也会出现两个按钮（yetone 2026-12-07）。
+  const real = new Set()
+  const unique = []
+  for (const path of paths) {
+    let resolved = path
+    try { resolved = realpathSync(path) } catch {}
+    const key = resolved || path
+    if (real.has(key)) continue
+    real.add(key)
+    unique.push(path)
+  }
   const seen = new Map()
-  return paths.map((path) => {
+  return unique.map((path) => {
     const name = browserName(path)
     const count = (seen.get(name) ?? 0) + 1
     seen.set(name, count)

@@ -2,8 +2,12 @@
 // 存 profile 与手机号；取消（callback 没被调）后定时器收尾关浏览器、放锁；
 // 续期只开账号自己的 profile 且校验票的归属，别人的票拒写。
 import './nonet.mjs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, afterEach, expect, test } from 'bun:test'
 import { MclawAuthPlugin, _internal } from './index.mjs'
+import { startBrowserHarvest } from './browser.mjs'
 
 const { browserName, browserSelectEntries } = _internal
 import { fakeUpstream, TICKET_A, TICKET_B, PHONE_A, PHONE_B } from './fake.mjs'
@@ -108,8 +112,14 @@ test('llm key 自动获取失败（网络抖动）→ 登录失败并提示重�
 test('authorize 无需输入也能开登；两个浏览器时带浏览器选择 prompt', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
-  // 两个都存在的候选（重复路径同时验证同名后缀），不依赖测试机装了什么。
-  fb.module.browserCandidates = () => [process.execPath, process.execPath]
+  // 两个都存在的候选（两个 "chrome" 文件验证同名后缀），不依赖测试机装了什么。
+  const dirA = mkdtempSync(join(tmpdir(), 'mclaw-list-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'mclaw-list-b-'))
+  const chromeA = join(dirA, 'chrome')
+  const chromeB = join(dirB, 'chrome')
+  writeFileSync(chromeA, '')
+  writeFileSync(chromeB, '')
+  fb.module.browserCandidates = () => [chromeA, chromeB]
   const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
   const method = oauthMethod(plugin)
   expect(Array.isArray(method.prompts)).toBe(true)
@@ -117,12 +127,13 @@ test('authorize 无需输入也能开登；两个浏览器时带浏览器选择 
   expect(select).toBeTruthy()
   expect(select.options.length).toBe(2)
   for (const option of select.options) {
-    expect(option.value).toBe(process.execPath)
-    expect(option.hint).toBe(process.execPath)
+    expect(option.hint).toBe(option.value)
     expect(typeof option.label).toBe('string')
-    expect(option.label).not.toBe(process.execPath)
+    expect(option.label).not.toBe(option.value)
   }
   expect(select.options[0].label).not.toBe(select.options[1].label)
+  rmSync(dirA, { recursive: true, force: true })
+  rmSync(dirB, { recursive: true, force: true })
   const flow = await method.authorize()
   expect(flow.opened).toBe(true)
   fb.module.deliverHarvest()
@@ -281,4 +292,37 @@ test('预检通过（注入可执行候选）→ 正常开 harvest，instruction
   fb.module.deliverHarvest()
   const result = await flow.callback()
   expect(result.type).toBe('success')
+})
+
+test('browser select dedupes real paths before counting', () => {
+  const dirA = mkdtempSync(join(tmpdir(), 'mclaw-dedupe-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'mclaw-dedupe-b-'))
+  try {
+    const chromeA = join(dirA, 'chrome')
+    const chromeLink = join(dirA, 'google-chrome')
+    const chromeB = join(dirB, 'chrome')
+    writeFileSync(chromeA, '')
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, '')
+    expect(browserSelectEntries([chromeA, chromeLink, chromeB])).toEqual([
+      { label: 'Chrome', value: chromeA, hint: chromeA },
+      { label: 'Chrome 2', value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test('startBrowserHarvest hands the picked browser to open', async () => {
+  const seen = []
+  const harvest = startBrowserHarvest({
+    browser: '/opt/edge/msedge',
+    open: async ({ browser }) => {
+      seen.push(browser)
+      throw new Error('stop here')
+    },
+  })
+  await expect(harvest.promise).rejects.toThrow(/stop here/)
+  expect(seen).toEqual(['/opt/edge/msedge'])
 })

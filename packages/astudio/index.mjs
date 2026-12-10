@@ -30,7 +30,7 @@
 // 渲染成「今日已签到」，没发生的不能断言。
 
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { homedir as osHomedir } from "node:os"
 import * as browserDefault from "./browser.mjs"
 
@@ -513,8 +513,21 @@ function browserName(path) {
  *  value. Two installs with the same name (system and user Chrome) get a
  *  numeric suffix so the buttons stay distinct. */
 function browserSelectEntries(paths) {
+  // 先按 realpath 去重：Ubuntu 上 /usr/bin/google-chrome 是
+  // /etc/alternatives/google-chrome 指向 google-chrome-stable 的链接，两个
+  // 路径都存在，只装一个 Chrome 也会出现两个按钮（yetone 2026-12-07）。
+  const real = new Set()
+  const unique = []
+  for (const path of paths) {
+    let resolved = path
+    try { resolved = realpathSync(path) } catch {}
+    const key = resolved || path
+    if (real.has(key)) continue
+    real.add(key)
+    unique.push(path)
+  }
   const seen = new Map()
-  return paths.map((path) => {
+  return unique.map((path) => {
     const name = browserName(path)
     const count = (seen.get(name) ?? 0) + 1
     seen.set(name, count)
