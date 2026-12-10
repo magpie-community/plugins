@@ -680,7 +680,7 @@ function normalizeResponsesSse(source) {
     }
 
     // [DONE] does not replace a missing terminal event, but must survive after one.
-    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]' && !terminalSeen) {
+    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]' && !terminalSeen && eventName !== 'done') {
       atEventBoundary = true
       return
     }
@@ -762,13 +762,11 @@ function normalizeResponsesSse(source) {
         const last = frameLines.at(-1)
         last.text += '\n'
         last.ending = '\r\n'
-        lineEnding = '\r\n'
-        lastLineEnding = '\r\n'
       } else if (crTail === 'emit') {
         controller.enqueue(encoder.encode('\n'))
-        lineEnding = '\r\n'
-        lastLineEnding = '\r\n'
       }
+      lineEnding = '\r\n'
+      lastLineEnding = '\r\n'
       text = text.slice(1)
     }
     crTail = null

@@ -585,6 +585,26 @@ test('Responses error uses the held LF separator when it crosses a CR chunk', as
   assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
+test('Responses accepts an independently wrapped [DONE] sentinel', async t => {
+  const r = await request(t, new Response('data: event: done\n\ndata: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'event: done\ndata: [DONE]\n\n')
+})
+
+test('Responses records a held CRLF separator split after CR', async t => {
+  const r = await request(t, new Response(chunks(['data: event: response.completed\r\n\r', '\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n')
+})
+
 test('Responses accepts a closed [DONE] sentinel as the terminal event', async t => {
   const r = await request(t, new Response('data: [DONE]\n\n', {
     headers: { 'content-type': 'text/event-stream' },
