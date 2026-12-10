@@ -1445,3 +1445,109 @@ test("REGRESSION: interleaved choices with duplicate ids and split fragments kee
     expect(JSON.parse(call.function.arguments).choice).toBe(call.choiceSlot);
   }
 });
+
+// --- #2212: automatic slots must not collide with explicit ones -----------
+test("STREAM-9: an explicit index 1 and an index-less new id stay two calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 1, id: "a", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "b", type: "function", function: { name: "u", arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const byId = Object.fromEntries(calls.map((x) => [x.id, x]));
+  expect(Object.keys(byId).sort()).toEqual(["a", "b"]);
+  expect(byId.a.index).toBe(1);
+  expect(byId.b.index).toBe(2);          // not 1: that slot was occupied
+  expect(JSON.parse(byId.a.function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(byId.b.function.arguments)).toEqual({ y: 2 });
+  expect(byId.a.function.name).toBe("t");
+  expect(byId.b.function.name).toBe("u");
+});
+
+test("STREAM-9: a new call after another choice finishes gets a fresh slot on its own choice", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "A", type: "function", function: { name: "t", arguments: '{"a":1}' } }] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [{ id: "B", type: "function", function: { name: "t", arguments: '{"b":1}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {} }] },
+    { choices: [{ index: 1, delta: { tool_calls: [{ id: "C", type: "function", function: { name: "t", arguments: '{"c":1}' } }] } }] },
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(3);
+  const choice0 = calls.filter((x) => x.choiceSlot === 0);
+  const choice1 = calls.filter((x) => x.choiceSlot === 1);
+  expect(choice0.length).toBe(1);
+  expect(choice1.length).toBe(2);
+  expect(choice0[0].id).toBe("A");
+  expect(choice1.map((x) => x.id)).toEqual(["B", "C"]);
+  expect(choice1[0].index).toBe(0);
+  expect(choice1[1].index).toBe(1);      // not 0: B still occupies it
+  expect(JSON.parse(choice1[0].function.arguments)).toEqual({ b: 1 });
+  expect(JSON.parse(choice1[1].function.arguments)).toEqual({ c: 1 });
+});
+
+test("STREAM-9: several index-less calls in one choice get consecutive slots", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "a", type: "function", function: { name: "t", arguments: '{"n":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "b", type: "function", function: { name: "t", arguments: '{"n":2}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c", type: "function", function: { name: "t", arguments: '{"n":3}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(3);
+  expect(calls.map((x) => x.index).sort()).toEqual([0, 1, 2]);
+  expect(calls.map((x) => JSON.parse(x.function.arguments).n).sort()).toEqual([1, 2, 3]);
+});
+
+test("STREAM-9: explicit and automatic slots mix without clobbering", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 2, id: "X", type: "function", function: { name: "t", arguments: '{"v":2}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "Y", type: "function", function: { name: "t", arguments: '{"v":3}' } }] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [{ id: "Z", type: "function", function: { name: "t", arguments: '{"v":0}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(3);
+  const byId = Object.fromEntries(calls.map((x) => [x.id, x]));
+  expect(byId.X.index).toBe(2);
+  expect(byId.Y.index).toBe(3);
+  expect(byId.Z.index).toBe(0);
+  for (const id of ["X", "Y", "Z"]) expect(JSON.parse(byId[id].function.arguments).v).toBe({ X: 2, Y: 3, Z: 0 }[id]);
+});
+
+test("STREAM-9: a no-index continuation still joins the choice's latest hold after allocation changes", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 5, id: "a", type: "function", function: { name: "t", arguments: '{"a"' } }] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [{ id: "other", type: "function", function: { name: "t", arguments: '{"z":9}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "a", function: { arguments: ":1}" } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const a = calls.find((x) => x.id === "a");
+  expect(a.function.arguments).toBe('{"a":1}');
+  expect(a.index).toBe(5);
+  expect(JSON.parse(a.function.arguments)).toEqual({ a: 1 });
+});
+
+test("STREAM-9: repeated allocation after a choice's holds finish", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "a", type: "function", function: { name: "t", arguments: '{"v":1}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    { choices: [{ index: 1, delta: { tool_calls: [{ id: "b", type: "function", function: { name: "t", arguments: '{"v":2}' } }] } }] },
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },
+    { choices: [{ index: 1, delta: { tool_calls: [{ id: "c", type: "function", function: { name: "t", arguments: '{"v":3}' } }] } }] },
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(3);
+  expect(calls.map((x) => x.id)).toEqual(["a", "b", "c"]);
+  expect(calls.map((x) => JSON.parse(x.function.arguments).v)).toEqual([1, 2, 3]);
+});
