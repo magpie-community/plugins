@@ -165,6 +165,11 @@ MCP server. The control port listens on loopback only, with a token per process.
   client under its own permissions. Set `AGY_BRIDGE_ALLOW_AGY_TOOLS=1` to start
   the bridge session with `--dangerously-skip-permissions` and let agy's own
   tools through.
+  agy names a client tool `mcp_ide-tools_<name>` to the model, 64 characters
+  at most. Since 0.1.248 a tool whose name is longer than 50 characters (Claude
+  Code's plugin tools, `mcp__plugin_<plugin>_<server>__<tool>`) is listed to agy
+  under a 50-character name (a hash of the whole name, then its end), and its
+  calls and permission asks go back to the client under the client's name.
 - **Assistant prefill**: requests that end with a text-only assistant message
   (SillyTavern presets, "continue"/"impersonate", bot frameworks) are served
   instead of rejected; the session ledger stays aligned across turns. See

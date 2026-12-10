@@ -58,6 +58,20 @@ const CLIENT_INFO = (() => {
 const MCP_SERVER_PATH = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
 // agy exposes tools from the --ide-mcp-port server as direct functions with this prefix.
 const IDE_TOOL_PREFIX = "mcp_ide-tools_"
+// A function name the model sees holds 64 characters at most, and agy leaves
+// a tool whose name with IDE_TOOL_PREFIX is longer out of the model's
+// functions without a word (plugins#2303: Claude Code's
+// mcp__plugin_<plugin>_<server>__<tool> names). Such a tool is listed to agy
+// under a name of IDE_TOOL_NAME_MAX characters: the name's end, where an MCP
+// tool's own name is, after a hash of the whole name, so two long names never
+// meet. The model's calls and agy's permission asks come back under that
+// name and go to the client under the client's own (Proc#clientToolName).
+const IDE_TOOL_NAME_MAX = 64 - IDE_TOOL_PREFIX.length
+export function agyToolName(name) {
+  if (typeof name !== "string" || name.length <= IDE_TOOL_NAME_MAX) return name
+  const hash = createHash("sha256").update(name).digest("hex").slice(0, 8)
+  return `t${hash}_${name.slice(-(IDE_TOOL_NAME_MAX - hash.length - 2))}`
+}
 // agy 1.3.5+: a tools/list entry with this _meta key is never deferred.
 const ALWAYS_LOAD = "antigravity/alwaysLoad"
 const IDLE_MS = positiveTimeout(process.env.AGY_BRIDGE_IDLE_MS, 10 * 60 * 1000)
@@ -4146,6 +4160,13 @@ class Proc {
     })
   }
 
+  // The client's name of a tool agy names: its own, or the one agyToolName
+  // listed it under. A name the client declared as it is comes first.
+  clientToolName(name) {
+    if (typeof name !== "string" || !name || this.tools.some((tool) => tool.name === name)) return name
+    return this.tools.find((tool) => agyToolName(tool.name) === name)?.name ?? name
+  }
+
   listTools() {
     this.listedVersion = Math.max(this.listedVersion, this.toolsVersion)
     for (const waiter of this.listWaiters.filter((item) => item.version <= this.listedVersion)) {
@@ -4163,7 +4184,7 @@ class Proc {
     // instead, so every tool stays (plugins#1140). The trimmed list is kept
     // per catalog: agy asks again on every tools/list_changed.
     if (this.fittedFor !== this.toolsSignature) {
-      this.fitted = fitTools(this.tools.map((tool) => ({ ...tool, _meta: { ...tool._meta, [ALWAYS_LOAD]: true } })))
+      this.fitted = fitTools(this.tools.map((tool) => ({ ...tool, name: agyToolName(tool.name), _meta: { ...tool._meta, [ALWAYS_LOAD]: true } })))
       this.fittedFor = this.toolsSignature
     }
     return this.fitted
@@ -4229,7 +4250,7 @@ class Proc {
       // that names ide-tools and a tool the client declared is allowed once.
       // Anything that would run inside agy itself (shell, file edits,
       // questions, browser) is denied.
-      const tool = ideToolOf(params?.toolCall)
+      const tool = this.clientToolName(ideToolOf(params?.toolCall))
       const planTool = this.orchestrator ? planModeToolOf(params?.toolCall) : ""
       if (!this.seeding && ((tool && this.tools.some((t) => t.name === tool)) || planTool)) {
         const allow = (params?.options || []).find((option) => option?.kind === "allow_once")
@@ -5073,7 +5094,8 @@ class Proc {
     if (!turn.promptInFlight) {
       throw new Error("agy bridge: no prompt in flight for MCP call")
     }
-    const name = message.name
+    // the client's name, whatever agy listed it as (agyToolName)
+    const name = this.clientToolName(message.name)
     let args = message.arguments ?? {}
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("agy bridge: invalid tool arguments")
     // what the model copied out of a prompt with a slash command defused
@@ -5081,9 +5103,10 @@ class Proc {
     args = restoreSlashCommands(args, this.slashCommands)
     const tool = this.tools.find((item) => item.name === name)
     if (!tool) throw new Error(`agy bridge: undeclared tool ${name}`)
-    const spilled = spilledOutput(this.agyDir, name, args, {
-      readTool: (this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
-        this.tools.find((item) => /read|view/i.test(item.name)))?.name ?? "",
+    // the model is told the names it calls them by
+    const spilled = spilledOutput(this.agyDir, agyToolName(name), args, {
+      readTool: agyToolName((this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
+        this.tools.find((item) => /read|view/i.test(item.name)))?.name ?? ""),
       here: this.clientHere === true,
       // this conversation's own saved outputs only (plugins#2027)
       sessions: sessionsHeld(this),
@@ -9511,7 +9534,7 @@ function blockText(block) {
   if (block.type === "text") return typeof block.text === "string" ? block.text : ""
   if (block.type === "tool_addition" || block.type === "tool_removal") return ""
   if (block.type === "tool_reference" && typeof block.tool_name === "string") {
-    return `Loaded tool: ${block.tool_name}`
+    return `Loaded tool: ${agyToolName(block.tool_name)}`
   }
   if (isMedia(block)) {
     mediaData(block)
@@ -9673,7 +9696,8 @@ function renderAssistantTurn(message) {
   for (const block of blocks) {
     if (block.type === "text") parts.push(block.text || "")
     else if (block.type === "tool_use") {
-      parts.push(`[tool call ${block.name} id=${block.id || ""} args=${JSON.stringify(block.input ?? {})}]`)
+      // under the name the model calls it by (agyToolName)
+      parts.push(`[tool call ${agyToolName(block.name)} id=${block.id || ""} args=${JSON.stringify(block.input ?? {})}]`)
     } else {
       const rendered = renderServerAssistantBlock(block)
       if (rendered) parts.push(rendered)
@@ -11029,7 +11053,7 @@ function toolResult(block) {
     content = block.content.map((part) => {
       if (part?.type === "text" && typeof part.text === "string") return { type: "text", text: part.text }
       if (part?.type === "tool_reference" && typeof part.tool_name === "string") {
-        return { type: "text", text: `Loaded tool: ${part.tool_name}` }
+        return { type: "text", text: `Loaded tool: ${agyToolName(part.tool_name)}` }
       }
       if (part?.type === "document") return { type: "text", text: parseUserDocumentText(part, true) }
       if (part?.type === "search_result") return { type: "text", text: parseSearchResultText(part) }
@@ -12617,7 +12641,7 @@ function bufferedAnthropicResponse(body, { msgId, model, content, stopReason, us
 // (textOnlyResult), so its images go in the prompt, under the result's id.
 // The prompt that goes on from a step ended for tools loaded mid-turn.
 function grownToolsNote(names) {
-  return `These tools were loaded and can be called now: ${names.join(", ")}. Continue the task.`
+  return `These tools were loaded and can be called now: ${names.map(agyToolName).join(", ")}. Continue the task.`
 }
 
 function withoutAnswered(messages, answered) {

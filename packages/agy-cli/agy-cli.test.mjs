@@ -41,6 +41,7 @@ for (const [name, mocks] of [
   ["account-scope.mjs", false],
   ["stateless-reuse.mjs", false],
   ["tools-listed.mjs", false],
+  ["long-tool-names.mjs", false],
   ["bridge-heal.mjs", false],
   ["slash-commands.mjs", false],
   ["concurrent-convs.mjs", false],
