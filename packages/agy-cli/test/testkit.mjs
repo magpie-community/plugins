@@ -325,6 +325,10 @@ class FakeAgy {
       else reply()
     } else if (method === "session/new" && this.kit.sessionNewError) {
       // Real agy 1.5.3 not signed in: {"code":-32000,"message":"Authentication required"}.
+      // sessionNewLog: what agy logged on the way, e.g. why its renewal failed
+      if (this.kit.sessionNewLog && this.logFile) {
+        try { fs.appendFileSync(this.logFile, this.kit.sessionNewLog) } catch {}
+      }
       this.send({ id, error: this.kit.sessionNewError })
     } else if (method === "session/resume" && this.kit.sessionResume && this.kit.sessionResumeError) {
       this.send({ id, error: this.kit.sessionResumeError })
@@ -590,6 +594,7 @@ export async function createBridgeKit(options = {}) {
     initialAgyModel: options.initialAgyModel ?? "gemini-3.8-flash-low",
     offeredModels: options.offeredModels ?? null,
     sessionNewError: options.sessionNewError ?? null,
+    sessionNewLog: options.sessionNewLog ?? "",
     sessionTier: options.sessionTier ?? null,
     setModelError: options.setModelError ?? null,
     sessionNewDelayMs: options.sessionNewDelayMs ?? 0,

@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { agySpawnSpec, childEnv as agyChildEnv } from "./platform.mjs"
 import { familiesInGroup, nameIndex } from "./model-ids.mjs"
-import { cannotSignIn, isDead, noteDead, storedSignIn } from "./signin.mjs"
+import { cannotSignIn, isDead, noteDead, renewalStalled, storedSignIn } from "./signin.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
 import { currentHome } from "./account.mjs"
@@ -20,12 +20,17 @@ const MAX_OUTPUT_BYTES = 1024 * 1024
 // had printed by then, never shown), "cancel", or none. slow: ran out of
 // time where no sign-in is waited on (agy --version), asked again as soon
 // as a timeout is.
+// unstarted: a timeout whose deadline was spent before agy was started, so
+// agy said nothing because it never ran. A failure's output is all agy
+// printed, its diagnostics included, so settle can tell a renewal that
+// never reached Google (renewalStalled) from Google refusing the sign-in.
 class UsageError extends Error {
-  constructor(message, { kind = "", output = "", slow = false } = {}) {
+  constructor(message, { kind = "", output = "", slow = false, unstarted = false } = {}) {
     super(message)
     this.kind = kind
     this.output = output
     this.slow = slow
+    this.unstarted = unstarted
   }
 }
 
@@ -417,7 +422,7 @@ function run(file, args, { cwd, env, deadline, signal, maxOutputBytes, onTreeKil
     if (signal?.aborted) return abort()
     // A deadline spent before this child starts (a slow --version, plugins#856)
     // is the same timeout as one spent while it runs.
-    if (Date.now() >= deadline) return finish(new UsageError("agy usage query timed out.", { kind: "timeout" }))
+    if (Date.now() >= deadline) return finish(new UsageError("agy usage query timed out.", { kind: "timeout", unstarted: true }))
     try {
       const command = agySpawnSpec(file, args)
       child = spawn(command.file, command.args, {
@@ -770,7 +775,7 @@ async function readVerifiedAgyVersion(agy, options, limit, { requireUsageCmd = f
       if (error?.kind === "timeout") throw new UsageError(`agy didn't say its version in ${limit / 1000}s (its first start after an update can take that long), so the quota wasn't read.`, { slow: true })
       throw error
     })
-    if (version.code !== 0) throw commandFailure(version.stderr)
+    if (version.code !== 0) throw Object.assign(commandFailure(version.stderr), { output: version.stderr + "\n" + version.stdout })
     const reported = version.stdout.trim()
     if (!/^\d+\.\d+\.\d+$/.test(reported)) throw new UsageError(`agy usage reports require a verified agy version ${MIN_AGY_VERSION} or later. Update the CLI.`)
     const tooOld = agyTooOld(reported)
@@ -865,7 +870,7 @@ export async function fetchUsage(agy, {
     const argsFor = (dirArgs, alone) => (usageCmdOnly || (alone && agyHasUsageSubcommand(reportedVersion))) ? usageArgs(dirArgs) : printArgs(dirArgs)
     const readUsage = (args) => run(agy, args, options).catch((error) => {
       if (error?.kind !== "timeout") throw error
-      throw new UsageError(`agy's own usage read didn't finish in ${limit / 1000}s. agy asks Google about twelve times, one after another, before it has the quota, which takes longer behind a slow network or proxy. If this stays, check agy's network or proxy.`, { kind: "timeout", output: error.output })
+      throw new UsageError(`agy's own usage read didn't finish in ${limit / 1000}s. agy asks Google about twelve times, one after another, before it has the quota, which takes longer behind a slow network or proxy. If this stays, check agy's network or proxy.`, { kind: "timeout", output: error.output, unstarted: error.unstarted })
     })
     const noFolderFlag = (result) => result.code !== 0 && NO_GEMINI_DIR_FLAG.test(result.stderr + "\n" + result.stdout)
     const answered = (result) => {
@@ -888,6 +893,7 @@ export async function fetchUsage(agy, {
       ? text(report.error) || text(report.response)
       : result.stderr + "\n" + result.stdout
     const failure = commandFailure(said)
+    failure.output ||= result.stderr + "\n" + result.stdout
     if (failure.ineligible && !printOnly && !usageCmdOnly) {
       const served = await servedQuota(agy, folder, options, { acpArgs: await acpArgs(agy).catch(() => []), clientInfo, onSession })
       if (served) return served
@@ -908,6 +914,14 @@ const BACKOFF_FIRST_MS = 10 * 60 * 1000
 const BACKOFF_SLOW_MS = 60 * 1000
 const BACKOFF_SLOW_MOST_MS = BACKOFF_FIRST_MS
 const BACKOFF_MOST_MS = 6 * 60 * 60 * 1000
+
+// A renewal that didn't reach Google (plugins#2304) is asked again every ten
+// minutes, not doubled into hours: the sign-in is fine once the network is,
+// and agy may start a Google sign-in when its renewal fails, so not sooner.
+const RENEWAL_STALLED_HOLD_MS = BACKOFF_FIRST_MS
+export const RENEWAL_STALLED = "agy couldn't renew its Google sign-in: the renewal didn't reach Google " +
+  "(a network, proxy or DNS failure, or a slow keyring). Google didn't refuse the sign-in, so it is kept; " +
+  "if this stays, check agy's network or proxy."
 
 function backoff(n, slow = false) {
   return Math.min((slow ? BACKOFF_SLOW_MS : BACKOFF_FIRST_MS) * 2 ** Math.max(0, Math.min(n, 20) - 1), slow ? BACKOFF_SLOW_MOST_MS : BACKOFF_MOST_MS)
@@ -1097,15 +1111,23 @@ export function createUsageReader(resolveAgy, options = {}) {
     if (error?.kind === "cancel") return { windows: [], error: message, signIn: "kept" }
     late = null
     const output = String(error.output ?? "")
-    const auth = error?.kind === "auth" || error?.kind === "timeout" && stored?.state === "present" && stored.expired &&
-      (!output.trim() || SIGN_IN_TALK.test(withoutDiagnostics(output)))
+    // agy said it needs a sign-in, or hung with an ended token on nothing
+    // (a deadline spent before it started isn't that) or on sign-in talk
+    const signInTalk = error?.kind === "auth" || error?.kind === "timeout" && !error.unstarted &&
+      stored?.state === "present" && stored.expired && (!output.trim() || SIGN_IN_TALK.test(withoutDiagnostics(output)))
+    // ...because its renewal of a sign-in it can renew never got Google's
+    // answer (a 502 on the way, a keyring or proxy stall): Google didn't
+    // refuse it, so it is kept and asked again later (plugins#2304)
+    const stalled = signInTalk && !(stored?.state === "present" && !stored.canRenew) && renewalStalled(output)
+    const auth = signInTalk && !stalled
     if (auth && stored?.state === "present") {
       noteDead(stored)
       return expired("agy's sign-in no longer works")
     }
     const n = held?.key === key && held.agy === agy && held.binary === binary ? held.n + 1 : 1
     const at = now()
-    held = { key, agy, binary, n, until: at + backoff(n, !auth && (error?.kind === "timeout" || error?.slow === true)), error: message, auth }
+    const until = at + (stalled ? RENEWAL_STALLED_HOLD_MS : backoff(n, !auth && (error?.kind === "timeout" || error?.slow === true)))
+    held = { key, agy, binary, n, until, error: stalled ? RENEWAL_STALLED : message, auth }
     if (auth) saidExpired = true
     return { windows: [], error: heldError(held, at), signIn: auth ? "expired" : "kept" }
   }

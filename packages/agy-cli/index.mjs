@@ -8,9 +8,9 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, INELIGIBLE_READ, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, INELIGIBLE_READ, isEligibilityRefusal, RENEWAL_STALLED, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
-import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
+import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, renewalStalled, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
 import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
@@ -13753,6 +13753,18 @@ function classifyAgyFailure(detail) {
   if (!text) return null
   const hasCore = (core) => text.includes(core) || text.includes(core.replace(/^⚠\s*/, ""))
   if (/\b(?:authentication required|not (?:logged|signed) in|please (?:log|sign) in|invalid_grant)\b/i.test(text)) {
+    // agy's renewal of a sign-in it can renew never got Google's answer (a
+    // 502 on the way, a keyring or proxy stall): Google didn't refuse it,
+    // so the account is kept and the request may be tried again (plugins#2304)
+    const stored = storedSignInNow()
+    if (renewalStalled(text) && !(stored?.state === "present" && !stored.canRenew)) {
+      return {
+        status: 503,
+        message: `agy bridge: ${RENEWAL_STALLED} Retry shortly.`,
+        headers: { "X-Magpie-Sign-In": "kept" },
+        noRetry: false,
+      }
+    }
     return {
       status: 401,
       message: "Antigravity is not signed in: sign in again in magpie, or run `agy` in a terminal",

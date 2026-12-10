@@ -6,11 +6,11 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, usageRenewEnabled, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "../usage.mjs"
+import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, RENEWAL_STALLED, retryIn, usageRenewEnabled, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "../usage.mjs"
 import { catalogRows, familiesInGroup, modelsInGroup, storeCatalogRows } from "../model-ids.mjs"
 import { USAGE_ONLY_NAMES, usageOnlyDir } from "../gateway-free.mjs"
 import { accountsDir, inAccount, tokenFile } from "../account.mjs"
-import { forgetStoredSignIn, noteDead, whoOf } from "../signin.mjs"
+import { forgetStoredSignIn, isDead, noteDead, renewalStalled, whoOf } from "../signin.mjs"
 import { ownAgyPath } from "../platform.mjs"
 import { AntigravityBridgePlugin } from "../index.mjs"
 
@@ -1281,6 +1281,124 @@ test("a hung sign-in with an ended token is never restarted until the credential
     assert.equal(result.windows.length, 1)
     await f.assertClean()
   }
+})
+
+// TODD257, plugins#2304: agy's renewal of an ended access token didn't reach
+// Google, and agy then said it needs a sign-in, or waited on one. The
+// lines are the reporter's, as agy logs them and with glog's prefix.
+const glog = (lines, tid = "502") => lines.map((line, i) => `W1209 10:4${i}:01.123456     ${tid} auth.go:9${i}] ${line}`).join("\n")
+const badGatewayLines = [
+  "keyringAuth: loaded token, expiry=... expired=true",
+  'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  "Silent sign-in failed; session requests fail with auth_required until the client signs in.",
+]
+const keyringStallLines = [
+  "keyringAuth: loaded token, expiry=... expired=true",
+  "keyringAuth: timed out after 10s, skipping keyring auth",
+]
+
+test("a renewal that didn't reach Google keeps a sign-in it can renew (plugins#2304)", async t => {
+  // agy's own "Error: authentication failed: %v" around its own
+  // "You are not logged into Antigravity." (both in agy 1.5.27's binary)
+  const refused = JSON.stringify({ status: "ERROR", error: "Error: authentication failed: You are not logged into Antigravity." })
+  for (const [mode, stderr] of [
+    ["fail", badGatewayLines.join("\n")],
+    ["fail", glog(badGatewayLines)],
+    ["hang", keyringStallLines.join("\n") + "\nWaiting for browser authentication"],
+    ["hang", glog(keyringStallLines) + "\nOpen https://accounts.google.com/ to sign in"],
+  ]) {
+    forgetStoredSignIn({ dead: true })
+    t.after(() => forgetStoredSignIn({ dead: true }))
+    const f = await fixture(t, { TEST_MODE: mode, TEST_ERROR: stderr, ...(mode === "fail" ? { TEST_FAILURE_REPORT: refused } : {}) })
+    const stored = { state: "present", fp: "renewable", canRenew: true, expired: true }
+    let clock = 0
+    const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => stored })
+    const result = await read()
+    assert.equal(result.signIn, "kept", stderr)
+    assert.equal(result.error, `${RENEWAL_STALLED} magpie asks agy again in 10 minutes.`)
+    assert.doesNotMatch(result.error, /oauth2|Bad Gateway|expiry/, "agy's own lines stay out of the message")
+    assert.equal(isDead(stored), false, "a renewal that didn't reach Google isn't a dead sign-in")
+    const runs = (await f.logs()).length
+    assert.equal((await read()).signIn, "kept")
+    assert.equal((await f.logs()).length, runs, "held, not asked again at once")
+    f.env.TEST_MODE = ""
+    clock += 10 * 60 * 1000
+    const back = await read()
+    assert.equal(back.windows.length, 1, "the same credential reads once the network is back")
+    assert.equal(back.signIn, "kept")
+    await f.assertClean()
+  }
+})
+
+test("Google's own refusal beside a stalled line, or a sign-in with nothing to renew it, still ends it", async t => {
+  for (const [stderr, error] of [
+    [glog(badGatewayLines), "invalid_grant: Token has been expired or revoked"],
+    [glog([...keyringStallLines, 'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."']), "Authentication required"],
+  ]) {
+    forgetStoredSignIn({ dead: true })
+    t.after(() => forgetStoredSignIn({ dead: true }))
+    const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: stderr, TEST_FAILURE_REPORT: JSON.stringify({ status: "ERROR", error }) })
+    const stored = { state: "present", fp: "revoked", canRenew: true, expired: true }
+    const read = createUsageReader(() => f.executable, { ...f.options, signIn: async () => stored })
+    assert.equal((await read()).signIn, "expired", error)
+    assert.equal(isDead(stored), true)
+    await f.assertClean()
+  }
+  // no refresh token: the access token alone is the sign-in
+  forgetStoredSignIn({ dead: true })
+  const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: glog(badGatewayLines), TEST_FAILURE_REPORT: JSON.stringify({ status: "ERROR", error: "Authentication required" }) })
+  const stored = { state: "present", fp: "no-refresh", canRenew: false, expired: false }
+  assert.equal((await createUsageReader(() => f.executable, { ...f.options, signIn: async () => stored })()).signIn, "expired")
+  await f.assertClean()
+})
+
+test("renewalStalled: a renewal's transport failure, never Google's refusal or a thread id", () => {
+  for (const said of [
+    badGatewayLines.join("\n"), glog(badGatewayLines), keyringStallLines.join("\n"), glog(keyringStallLines),
+    'token refresh failed: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host',
+    'token refresh failed: Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused',
+    'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": context deadline exceeded',
+    "token refresh failed: oauth2: cannot fetch token: 503 Service Unavailable",
+  ]) assert.equal(renewalStalled(said), true, said)
+  for (const said of [
+    "", "Authentication required", "connection refused", startupAuthLogs,
+    // glog's thread id 502 on an auth line is no 502 reply
+    "W1209 10:41:01.123456     502 auth.go:91] keyringAuth: saved token invalid: oauth2: token expired and refresh token is not set",
+    'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."',
+    glog(badGatewayLines) + '\ntoken refresh failed: oauth2: "invalid_grant" "Bad Request"',
+    "Error: authentication failed: You are not logged into Antigravity.",
+  ]) assert.equal(renewalStalled(said), false, said)
+})
+
+test("a deadline spent before agy started is no hung sign-in", async t => {
+  forgetStoredSignIn({ dead: true })
+  t.after(() => forgetStoredSignIn({ dead: true }))
+  const f = await fixture(t)
+  const stored = { state: "present", fp: "unstarted", canRenew: true, expired: true }
+  const originalSpawn = childProcess.spawn
+  const originalNow = Date.now
+  let result
+  try {
+    childProcess.spawn = (file, args, options) => {
+      const child = originalSpawn(file, args, options)
+      if ([file, ...args].some(arg => String(arg).includes("--version"))) {
+        child.once("exit", () => { Date.now = () => originalNow() + 60 * 60_000 })
+      }
+      return child
+    }
+    syncBuiltinESMExports()
+    result = await createUsageReader(() => f.executable, { ...f.options, timeoutMs: 15_000, signIn: async () => stored })()
+  } finally {
+    Date.now = originalNow
+    childProcess.spawn = originalSpawn
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual((await f.logs()).map(call => call.args[0]), ["--version"], "the report run never started")
+  assert.equal(result.signIn, "kept")
+  assert.match(result.error, /^agy's own usage read didn't finish in 15s\./)
+  assert.equal(isDead(stored), false)
+  await f.assertClean()
 })
 
 test("a timeout with a live access token preserves the sign-in", async t => {
