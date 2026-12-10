@@ -1,8 +1,11 @@
 // An account with plans in more than one workspace (plugins#2259): each
 // workspace is signed in to as an account of its own, and everything that
-// account sends names its workspace, as Open Design's own clients do with
-// x-vela-workspace-id (the console) and X-Open-Design-Workspace-Id (the
-// vela CLI). An account signed in with none chosen sends neither.
+// account sends names its workspace with x-vela-workspace-id, as Open
+// Design's console and the vela CLI's own client do. It never sends
+// X-Open-Design-Workspace-Id: the vela CLI sends that only on an Open Design
+// app run, beside the run's X-Open-Design-Run-Id, and amr-link answers it
+// alone with 409 open_design_run_id_required. An account signed in with
+// none chosen sends neither.
 //
 // The workspace list is the shape the console reads from GET
 // /api/v1/workspaces: `items` of workspaceId, workspaceName, workspaceType.
@@ -49,7 +52,8 @@ function record(answer) {
   globalThis.fetch = async (input, init = {}) => {
     const url = input instanceof Request ? input.url : String(input)
     const h = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
-    seen.push({ url, method: init.method ?? "GET", vela: h.get("x-vela-workspace-id"), od: h.get("x-open-design-workspace-id"), body: init.body })
+    const odNames = [...h.keys()].filter((name) => name.startsWith("x-open-design-"))
+    seen.push({ url, method: init.method ?? "GET", vela: h.get("x-vela-workspace-id"), od: h.get("x-open-design-workspace-id"), odNames, body: init.body })
     return answer(url, init)
   }
   return seen
@@ -111,7 +115,7 @@ test("a pinned account's model requests name its workspace; an unpinned one's do
     for (const path of ["/chat/completions", "/responses", "/messages"]) {
       await fetch(`https://amr-link.open-design.ai/v1${path}`, { method: "POST", body: "{}" })
     }
-    expect(seen.map((c) => [c.vela, c.od])).toEqual(Array(3).fill([want, want]))
+    expect(seen.map((c) => [c.vela, c.od])).toEqual(Array(3).fill([want, null]))
   }
 })
 
@@ -120,7 +124,7 @@ test("a pinned account's model list is its workspace's plan", async () => {
   const seen = record(() => json(200, { data: [] }))
   await hooks.provider.models({ models: {} }, { auth: PINNED })
   expect(seen.length).toBe(2)
-  expect(seen.every((c) => c.vela === "ws_team" && c.od === "ws_team")).toBe(true)
+  expect(seen.every((c) => c.vela === "ws_team" && c.od === null)).toBe(true)
 })
 
 test("an image or video task names the workspace on amr-link, and never past it", async () => {
@@ -131,7 +135,7 @@ test("an image or video task names the workspace on amr-link, and never past it"
     headers: { "content-type": "application/json" },
   }, { key: "sk-amr-b", fetch: globalThis.fetch, workspace: "ws_team" })
   expect(seen[0].url.startsWith("https://amr-link.open-design.ai/")).toBe(true)
-  expect([seen[0].vela, seen[0].od]).toEqual(["ws_team", "ws_team"])
+  expect([seen[0].vela, seen[0].od]).toEqual(["ws_team", null])
 
   // a hop off amr-link loses the workspace with the key
   const hops = record((url) => url.startsWith("https://amr-link.")
@@ -188,4 +192,30 @@ test("a pinned account's reset card resets its own workspace", async () => {
   await hooks.auth.action(async () => PINNED, { id: "opendesign" }, { id: "use-reset" })
   const spend = seen.find((c) => c.url.endsWith("/use"))
   expect(JSON.parse(spend.body).workspaceId).toBe("ws_team")
+})
+
+// plugins#2259 (ZainZ004): a pinned account's requests were answered 409
+// "[code=open_design_run_id_required] Open Design Workspace requires a Run
+// ID". The vela CLI's provider headers send X-Open-Design-Workspace-Id only
+// with X-Open-Design-Run-Id, for a run the Open Design app started; magpie
+// has no such run, so nothing it sends names an Open Design run's headers.
+test("no request of a pinned account carries an Open Design run's headers (#2259)", async () => {
+  const hooks = await plugin()
+  const seen = record((url, init) => {
+    if (url.endsWith("/api/v1/workspaces/current")) return json(200, { workspaceId: "ws_personal", activeWorkspaceId: "ws_personal" })
+    if (url.includes("/billing/preflight")) return json(200, PREFLIGHT)
+    return json(200, { data: [] })
+  })
+  const { fetch } = await hooks.auth.loader(async () => PINNED)
+  await fetch("https://amr-link.open-design.ai/v1/chat/completions", { method: "POST", body: "{}" })
+  await hooks.provider.models({ models: {} }, { auth: PINNED })
+  await hooks.auth.usage(async () => PINNED)
+  await handleImageFetch("http://127.0.0.1:3425/v1/images/generations", {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-image-2", prompt: "a magpie" }),
+    headers: { "content-type": "application/json" },
+  }, { key: "sk-amr-b", fetch: globalThis.fetch, workspace: "ws_team" })
+  const workspaceNamed = seen.filter((c) => c.vela === "ws_team")
+  expect(workspaceNamed.length).toBeGreaterThanOrEqual(6)
+  expect(seen.flatMap((c) => c.odNames)).toEqual([])
 })

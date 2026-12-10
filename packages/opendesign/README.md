@@ -64,8 +64,10 @@ plan in more than one workspace signs in once more per workspace with
 **Open Design account, another workspace**, naming it by name or ID. Each
 is an account of its own, shown as `email · workspace`. Its model and media
 requests, its allowance and its reset cards go to that workspace: every
-request carries `x-vela-workspace-id` and `X-Open-Design-Workspace-Id`, the
-headers Open Design's console and `vela` CLI send. Nothing is switched on
+request carries `x-vela-workspace-id`, the header Open Design's console and
+`vela` CLI send for a workspace. (`X-Open-Design-Workspace-Id` is not sent:
+Open Design takes it only with an Open Design app run's ID, and refuses it
+alone with 409 `open_design_run_id_required`.) Nothing is switched on
 Open Design's side, so the app and the console keep the workspace they had.
 A name the account doesn't have is refused with the list of its workspaces.
 

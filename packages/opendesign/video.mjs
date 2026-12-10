@@ -29,13 +29,17 @@ const fail = (status, message, extra = {}) => Object.assign(new Error(message), 
 const abortReason = (signal) => signal.reason ?? new Error("The operation was aborted")
 
 // workspaceHeaders names the workspace a request is billed to, as Open
-// Design's own clients do: the console sends x-vela-workspace-id on every
-// workspace's call, and the vela CLI X-Open-Design-Workspace-Id beside it.
-// An account signed in with no workspace chosen sends neither, and its
-// requests go to the account's own default, as they always did.
+// Design's own clients do: x-vela-workspace-id, the one header the console
+// and the vela CLI's own API and media client send for a workspace. The
+// vela CLI sends X-Open-Design-Workspace-Id only on an Open Design app run,
+// always beside that run's X-Open-Design-Run-Id, and amr-link refuses it
+// without one (409 open_design_run_id_required, plugins#2259); a magpie
+// request is no such run, so it is never sent. An account signed in with no
+// workspace chosen sends nothing, and its requests go to the account's own
+// default, as they always did.
 export function workspaceHeaders(workspace) {
   const id = text(workspace?.id ?? workspace)
-  return id ? { "x-vela-workspace-id": id, "X-Open-Design-Workspace-Id": id } : {}
+  return id ? { "x-vela-workspace-id": id } : {}
 }
 
 export function json(body, status = 200, headers = {}) {
