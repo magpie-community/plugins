@@ -141,6 +141,9 @@ const agentConfig = workspaceFile("AGENTS.md")
 const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["magpie-tool-gate"].PreToolUse[0] } catch { return null } })()
 const agentDefinitions = fs.existsSync(path.join(process.cwd(), ".agents", "agents"))
 const agentLog = flag("--log-file")
+// agy has the experiments it fetches after signing in (plugins#2297); the
+// bridge waits for this line before a session's first prompt with tools
+if (agentLog) fs.appendFileSync(agentLog, "I1103 17:11:20.000000 685 experiment_manager.go:120] Experiments refreshed after login\n")
 const idePort = flag("--ide-mcp-port")
 const addDir = flag("--add-dir")
 const statePath = id => path.join(process.env.FAKE_AGY_STATE, id + ".json")

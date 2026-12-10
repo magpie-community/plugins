@@ -71,6 +71,7 @@ for (const [name, mocks] of [
   ["late-after-reply.mjs", false],
   ["restart-resume.mjs", false],
   ["idle-reuse.mjs", false],
+  ["experiments.mjs", false],
   ["status-ending.mjs", false],
   ["estimate-booked.mjs", false],
   ["history-gc.mjs", false],

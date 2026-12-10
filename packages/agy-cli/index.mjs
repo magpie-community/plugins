@@ -120,6 +120,16 @@ const SELF_POLL_NOTE = "agy bridge: gave up waiting for this tool: the client ne
 // ide-tools MCP server. One whose agy never does fails rather than running a
 // turn the model sees none of the client's tools in (plugins#1239).
 const TOOL_LIST_WAIT_MS = positiveTimeout(process.env.AGY_BRIDGE_TOOL_LIST_WAIT_MS, 20_000)
+// agy applies the workspace's customizations (its MCP servers, rules and
+// hooks) only once it has the experiments it fetches after signing in, some
+// seconds after it starts; a prompt sent before then goes without the
+// client's tools (agy-tui #1997, plugins#2297). Its log says when it has
+// them (EXPERIMENTS) or couldn't fetch them (EXPERIMENTS_FAILED, agy 1.5's
+// experiment_manager.go). A session waits for either this long at most.
+const EXPERIMENTS = "Experiments refreshed after login"
+const EXPERIMENTS_FAILED = "Failed to refresh experiments"
+const EXPERIMENTS_WAIT_MS = positiveTimeout(process.env.AGY_BRIDGE_EXPERIMENTS_MS, 10_000)
+const EXPERIMENTS_POLL_MS = 50
 const STDERR_TAIL = 32 * 1024
 const CONTROL_LINE_LIMIT = 16 * 1024 * 1024
 const ACP_LINE_LIMIT = 64 * 1024 * 1024
@@ -3593,6 +3603,10 @@ class Proc {
     this.siblingHistories = []
     this.toolsVersion = 1
     this.listedVersion = 0
+    // whether this agy's log has said it has its experiments (or gave
+    // up on them), and how far #waitForExperiments has read it
+    this.experimented = false
+    this.experimentsRead = 0
     this.listWaiters = []
     this.watchers = new Set()
     this.deniedPermissions = 0
@@ -3750,6 +3764,9 @@ class Proc {
     const hookEnv = await writeDefaultAgentFiles(this.workspace, { ...bridgeAgentFiles(this.media, allowAgyTools, this.search), geminiDir })
     this.workspaceFiles = workspaceSnapshot(this.workspace)
     this.logPath = path.join(this.workspace, "agy-acp.log")
+    // agy starts its log afresh: what it says is this agy's own
+    this.experimented = false
+    this.experimentsRead = 0
 
     const args = [
       "acp",
@@ -3942,6 +3959,63 @@ class Proc {
     this.phases.set_model_ms = Date.now() - configured
     if (this.tools.length) await this.#waitForToolList(this.toolsVersion)
     if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""))
+    // a session resumed in an agy just started is open in some 40ms, well
+    // before agy has its experiments: its first prompt would go without the
+    // client's tools (plugins#2297)
+    if (this.tools.length) {
+      const waited = Date.now()
+      this.phases.experiments = await this.#waitForExperiments()
+      this.phases.experiments_ms = Date.now() - waited
+    }
+  }
+
+  // #waitForExperiments waits until this agy's log says it has its
+  // experiments or couldn't fetch them, EXPERIMENTS_WAIT_MS at most, and
+  // says which: "seen", "failed", "unseen" (gave up; the session goes on as
+  // before) or "earlier" (said before, no wait). An agy that never says it
+  // isn't waited for again.
+  async #waitForExperiments() {
+    if (this.experimented) return "earlier"
+    let late = false
+    const timer = setTimeout(() => { late = true }, EXPERIMENTS_WAIT_MS)
+    try {
+      for (;;) {
+        const said = await this.#readExperiments()
+        if (said || late || this.dead) {
+          this.experimented = true
+          return said || "unseen"
+        }
+        await new Promise((resolve) => setTimeout(resolve, EXPERIMENTS_POLL_MS))
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // what agy's log says of its experiments since the last read: "seen",
+  // "failed" or null; a line cut by the read is read whole next time
+  async #readExperiments() {
+    if (!this.logPath) return null
+    let handle
+    try {
+      handle = await fs.promises.open(this.logPath, "r")
+      const { size } = await handle.stat()
+      if (size < this.experimentsRead) this.experimentsRead = 0
+      if (size <= this.experimentsRead) return null
+      const buffer = Buffer.alloc(size - this.experimentsRead)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, this.experimentsRead)
+      const text = buffer.subarray(0, bytesRead).toString("utf8")
+      const end = text.lastIndexOf("\n") + 1
+      this.experimentsRead += Buffer.byteLength(text.slice(0, end))
+      const lines = text.slice(0, end)
+      if (lines.includes(EXPERIMENTS)) return "seen"
+      if (lines.includes(EXPERIMENTS_FAILED)) return "failed"
+      return null
+    } catch {
+      return null
+    } finally {
+      await handle?.close().catch(() => {})
+    }
   }
 
   async #setConfig(config, value) {

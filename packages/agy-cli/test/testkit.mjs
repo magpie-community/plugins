@@ -244,7 +244,24 @@ class FakeAgy {
     // listTools(env) false stands in for an `nc` agy never runs (nc.cmd
     // under agy 1.5 on Windows, plugins#1239).
     this.listsTools = () => typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false
+    // agy starts its --log-file afresh and says there, some seconds after
+    // it starts, that it has the experiments it fetches after signing in
+    // (plugins#2297); experimentsDelayMs null: it never says so
+    const logAt = child.args.indexOf("--log-file")
+    this.logFile = logAt >= 0 ? child.args[logAt + 1] : null
+    this.experimented = false
+    if (this.logFile) {
+      try { fs.writeFileSync(this.logFile, "I1210 00:00:00.000000       1 serve.go:30] Starting ACP server (fake)\n") } catch {}
+      const say = () => {
+        if (child.closed) return
+        this.experimented = true
+        try { fs.appendFileSync(this.logFile, `I1210 00:00:04.000000      50 experiment_manager.go:120] ${kit.experimentsLine}\n`) } catch {}
+      }
+      if (kit.experimentsDelayMs === 0) say()
+      else if (kit.experimentsDelayMs != null) this.experimentsTimer = setTimeout(say, kit.experimentsDelayMs).unref()
+    }
     child.onKill = () => {
+      clearTimeout(this.experimentsTimer)
       this.watchSocket?.close()
       for (const waiter of this.cancelWaiters.splice(0)) waiter()
     }
@@ -363,6 +380,8 @@ class FakeAgy {
 
   async runPrompt(id, params) {
     const index = this.kit.promptSerial++
+    // what agy had of its experiments as the prompt came
+    this.kit.promptExperimented.push({ spawn: this.spawnIndex, experimented: this.experimented })
     this.cancelPending = false
     const handler = this.kit.prompts[index] ?? this.kit.defaultPrompt
     if (typeof handler !== "function") {
@@ -583,6 +602,9 @@ export async function createBridgeKit(options = {}) {
     sessionClose: options.sessionClose ?? false,
     promptImages: options.promptImages ?? false,
     bootDelayMs: options.bootDelayMs ?? 0,
+    experimentsDelayMs: options.experimentsDelayMs === undefined ? 0 : options.experimentsDelayMs,
+    experimentsLine: options.experimentsLine ?? "Experiments refreshed after login",
+    promptExperimented: [],
     appendable: options.appendable ?? false,
     listTools: options.listTools ?? true,
     watchTools: options.watchTools ?? true,
