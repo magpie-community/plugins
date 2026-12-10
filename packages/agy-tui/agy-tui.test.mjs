@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -30,10 +30,49 @@ const withEnv = (vars, f) => {
 }
 
 test("a model step's deadline defaults to 15 minutes, and a tool's wait to an hour", () => {
-  withEnv({ AGY_TUI_TURN_TIMEOUT_MS: undefined, AGY_TUI_PARK_TIMEOUT_MS: undefined }, () => {
+  withEnv({ AGY_TUI_TURN_TIMEOUT_MS: undefined, AGY_TUI_PARK_TIMEOUT_MS: undefined, AGY_TUI_MAX_PARKED: undefined }, () => {
     expect(turnTimeout()).toBe(15 * 60_000)
     // a sub-agent's task past 15 minutes keeps its conversation, and its cache
     expect(parkTimeout()).toBe(60 * 60_000)
+    expect(maxParked()).toBe(32)
+  })
+  for (const v of ["", "0", "-1", "1.5", "x"]) withEnv({ AGY_TUI_MAX_PARKED: v }, () => expect(maxParked()).toBe(32))
+  withEnv({ AGY_TUI_MAX_PARKED: "4" }, () => expect(maxParked()).toBe(4))
+})
+
+// plugins#2281 (ghostg00's test): a turn parks only once its step is
+// generated, so a full table or a retry's stale wait never fails it
+test("at AGY_TUI_MAX_PARKED, park closes the oldest waiting turn, and a stale wait for the same call is replaced, instead of a 503", () => {
+  const closed = []
+  const makeTurn = (name) => ({ home: "/tmp/h", scope: "s", close() { closed.push(name) } })
+  withEnv({ AGY_TUI_MAX_PARKED: "2", AGY_TUI_PARK_TIMEOUT_MS: "60000" }, () => {
+    const t1 = makeTurn("t1")
+    const t2 = makeTurn("t2")
+    const t3 = makeTurn("t3")
+    const t2dup = makeTurn("t2dup")
+    try {
+      park([{ id: "c1" }], t1)
+      park([{ id: "c2" }], t2)
+      // at the cap: the oldest (t1) goes
+      park([{ id: "c3" }], t3)
+      expect(closed).toEqual(["t1"])
+      expect(t1.parkedKey).toBeUndefined()
+      expect(t2.parkedKey).toBeDefined()
+      expect(t3.parkedKey).toBeDefined()
+      // the same call parked again takes the stale wait's place
+      park([{ id: "c2" }], t2dup)
+      expect(closed).toEqual(["t1", "t2"])
+      expect(t2dup.parkedKey).toBeDefined()
+      expect(t3.parkedKey).toBeDefined()
+      // a turn parked again under its own key is never closed by it
+      park([{ id: "c3" }], t3)
+      expect(closed).toEqual(["t1", "t2"])
+      expect(t3.parkedKey).toBeDefined()
+    } finally {
+      for (const t of [t1, t2, t3, t2dup]) {
+        if (t.parkedKey) takeParked(t.parkedKey)
+      }
+    }
   })
 })
 
@@ -2905,6 +2944,71 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         expect(last.usage.magpie_deferred).toBeUndefined()
       } finally {
         delete process.env.FAKE_TUI_USAGE_DELAY_MS
+      }
+    })
+  }, 30_000)
+
+  // plugins#2281: a turn parks only once its step is generated and its
+  // call is on the way to the client, so a full table or a retry's stale
+  // wait never fails it with a 503
+  test("a second wait for the same call replaces the first, and the result goes to the newer turn", async () => {
+    await withCall(async () => {
+      const first = await call({ messages: asked })
+      expect(first.status).toBe(200)
+      const older = JSON.parse(fs.readFileSync(record, "utf8"))
+      const retry = await call({ messages: asked })
+      expect(retry.status).toBe(200)
+      const again = (await retry.json()).choices[0]
+      expect(again.finish_reason).toBe("tool_calls")
+      expect(again.message.tool_calls[0].id).toBe("call_fake1")
+      const newer = JSON.parse(fs.readFileSync(record, "utf8"))
+      expect(newer.dir).not.toBe(older.dir)
+      // the stale wait is closed, its files with it
+      expect(await gone(older.dir)).toBe(true)
+      const res = await call({ messages: [...asked, again.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe("hello")
+      expect(await gone(newer.dir)).toBe(true)
+    })
+  }, 30_000)
+
+  test("at AGY_TUI_MAX_PARKED waits, the oldest goes for the turn that just stopped, and its result is answered from the chat", async () => {
+    await withCall(async () => {
+      // agy's store ties each scoped conversation to its terminal, as the
+      // two type the same words
+      set("FAKE_TUI_WORKSPACE_METADATA", "1")
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const alice = { "x-magpie-caller-id": "alice", "x-magpie-session": "s" }
+        const bob = { "x-magpie-caller-id": "bob", "x-magpie-session": "s" }
+        const a = await call({ messages: asked }, alice)
+        expect(a.status).toBe(200)
+        const aReply = (await a.json()).choices[0]
+        const aTurn = JSON.parse(fs.readFileSync(record, "utf8"))
+        const b = await call({ messages: asked }, bob)
+        expect(b.status).toBe(200)
+        const bReply = (await b.json()).choices[0]
+        expect(bReply.finish_reason).toBe("tool_calls")
+        const bTurn = JSON.parse(fs.readFileSync(record, "utf8"))
+        // alice's wait made the room
+        expect(await gone(aTurn.dir)).toBe(true)
+        expect(fs.existsSync(bTurn.dir)).toBe(true)
+        // bob's result goes to his waiting agy
+        const bRes = await call({ messages: [...asked, bReply.message, { role: "tool", tool_call_id: "call_fake1", content: "for bob" }] }, bob)
+        expect(bRes.status).toBe(200)
+        expect((await bRes.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+        expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe("for bob")
+        // alice's starts a turn of its own, the conversation typed in
+        delete process.env.FAKE_TUI_CALL
+        fs.rmSync(`${record}.result`, { force: true })
+        const aRes = await call({ messages: [...asked, aReply.message, { role: "tool", tool_call_id: "call_fake1", content: "for alice" }] }, alice)
+        expect(aRes.status).toBe(200)
+        expect((await aRes.json()).choices[0].message.content).toBe("the fake's answer")
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("for alice")
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
       }
     })
   }, 30_000)
