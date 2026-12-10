@@ -560,6 +560,16 @@
         "en": "Unofficial SenseTime Raccoon (xiaohuanxiong.com) bridge — your Raccoon account is at your own risk. Sign in via browser loopback OAuth, read-only reuse of the local desktop client's auth.json, or a pasted callback URL / token. Live model catalog, reasoning_effort to raccoon_thinking_level mapping, streaming & tool calls, 200109 3-hour cooldown handling, and points balance card; also ships a standalone local OpenAI-compatible HTTP proxy CLI.",
         "zh": "非官方商汤小浣熊（xiaohuanxiong.com）桥接插件，账号风险自负。支持浏览器 loopback OAuth 登录、只读复用本机桌面端 auth.json 或手动粘贴回调链接/Token。提供实时模型目录、reasoning_effort 转 raccoon_thinking_level 思考档位、流式与工具调用、200109 三小时冷却处理及积分卡片，并附带独立本地 OpenAI 兼容 HTTP 代理 CLI。"
       }
+    },
+    {
+      "package": "codeplan-usage",
+      "name": "WPS Coding Plan用量分析",
+      "kind": "page",
+      "community": true,
+      "summary": {
+        "en": "An overview of the AI 服务台 codeplan dashboard inside the magpie window: cost, tokens, requests, active users, model composition and the monthly quota. Ships a zero-dependency local service that forwards the console API using a token you paste once.",
+        "zh": "在 magpie 里查看 AI 服务台 codeplan 的「用量分析-概览」：费用、Token、请求、活跃用户、模型构成与月度额度。插件自带零依赖本机服务，用一次粘贴的 console token 转发 console API。"
+      }
     }
   ]
 }
