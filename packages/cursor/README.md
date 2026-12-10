@@ -494,8 +494,9 @@ writes carrying a search's or fetch's call id are declined with
 files or referencing local spill paths. Cursor runs these searches and
 fetches inside its own Run without exposing tool calls to the client; each
 reply whose Run completed one or more `web_search_tool_call` searches reports
-their count in `usage.magpie_searches` (`web_fetch_tool_call` is excluded,
-zero is omitted, and older magpie ignores the field, yetone/magpie#9584).
+their count in `usage.magpie_searches` (`web_fetch_tool_call` and searches
+rejected for missing arguments are excluded, zero is omitted, and older magpie
+ignores the field, yetone/magpie#9584).
 
 On OpenCode or older magpie without `chatSearches`, Cursor's own web search
 and fetch are refused like its other tools (the temporary `web_search_test`
