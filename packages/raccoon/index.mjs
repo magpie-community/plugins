@@ -1202,6 +1202,13 @@ async function queryUsage(token, account = "") {
 
   const avail = pool.avail
 
+  // a daily_grant created today is the day's credits claimed: the claim
+  // button (CLAIM_ACTION) goes, without waiting for the next day's check-in
+  if (claimWaitsToday(account) && Array.isArray(bills?.items)) {
+    const today = beijingTodayKey()
+    if (bills.items.some((x) => String(x?.biz_type ?? "") === "daily_grant" && isCheckinGrantBill(x, today))) setClaimWait(account, "")
+  }
+
   // entitlement_info answers 403 too (plugins #520): an unread plan is
   // left unsaid, not read as Free.
   const office = entitlement?.office ?? entitlement?.code ?? {}
@@ -1435,6 +1442,80 @@ async function grantBillsToday(token, today) {
 const DAILY_CLAIM_HINT =
   "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
 
+// CLAIM_PAGE is where the day's credits are claimed: Raccoon's web app,
+// whose sidebar opens the day's claim card on its own while they wait.
+const CLAIM_PAGE = "https://xiaohuanxiong.com/work"
+
+// CLAIM_ACTION is the card's button while the day's credits wait (plugins
+// #2290): a click opens CLAIM_PAGE in the user's own browser, where
+// Raccoon's page asks prepare, runs its own captcha and claims, under the
+// user's own sign-in there. The plugin sends nothing for it: no prepare, no
+// captcha, no claim.
+const CLAIM_ACTION = {
+  id: "daily-claim",
+  label: "Claim daily credits",
+  labels: { zh: "领取每日积分", "zh-TW": "領取每日積分", ja: "デイリーポイントを受け取る", de: "Tagespunkte abholen" },
+}
+
+// CLAIM_OPENED is what the card says after the click.
+const CLAIM_OPENED = {
+  message:
+    "Raccoon's web app is open in your browser. Signed in there as this account, press 「领取积分」 on the daily credits card, or 「每日积分领取」 under 「资源用量 › 积分明细」.",
+  messages: {
+    zh: "已在浏览器打开小浣熊网页版。确认登录的是这个账号，在每日积分卡片上点「领取积分」，或到「资源用量 › 积分明细」点「每日积分领取」。",
+    "zh-TW": "已在瀏覽器打開小浣熊網頁版。確認登入的是這個帳號，在每日積分卡片上點「领取积分」，或到「资源用量 › 积分明细」點「每日积分领取」。",
+    ja: "ブラウザで小浣熊のウェブ版を開きました。このアカウントでログインしていることを確かめて、デイリーポイントのカードの「领取积分」か、「资源用量 › 积分明细」の「每日积分领取」を押してください。",
+    de: "Raccoons Web-App ist im Browser geöffnet. Dort mit diesem Konto angemeldet, drücke 「领取积分」 auf der Karte der Tagespunkte oder 「每日积分领取」 unter 「资源用量 › 积分明细」.",
+  },
+}
+
+// claimWaiting is the Beijing day each account's credits were last seen
+// waiting to be claimed (the check-in's claimable), "" when not, by
+// usageAccount. It is kept on disk beside the top balances, so a restarted
+// host still shows the button: magpie asks a captcha's check-in no more
+// that day.
+const claimWaiting = new Map()
+
+const claimWaitFile = () => join(dirname(topBalanceFile()), "raccoon-daily-claim.json")
+
+function readClaimWaits() {
+  try {
+    const raw = JSON.parse(readFileSync(claimWaitFile(), "utf8"))
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+// claimWaitsToday: the account's credits wait to be claimed today.
+function claimWaitsToday(account) {
+  if (!account) return false
+  if (!claimWaiting.has(account)) {
+    const day = readClaimWaits()[account]
+    claimWaiting.set(account, typeof day === "string" ? day : "")
+  }
+  return claimWaiting.get(account) === beijingTodayKey()
+}
+
+// setClaimWait records the day the account's credits wait ("" for none),
+// written through a temp file and a rename; a failed write keeps the
+// memory copy.
+function setClaimWait(account, day) {
+  if (!account) return
+  claimWaiting.set(account, day)
+  try {
+    const file = claimWaitFile()
+    const all = readClaimWaits()
+    if ((all[account] ?? "") === day) return
+    if (day) all[account] = day
+    else delete all[account]
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(all))
+    renameSync(tmp, file)
+  } catch {}
+}
+
 // dailyClaimOf is the day's claim as setting_info says it
 // (daily_point_claim, which client 1.3.0 reads to open its claim popup):
 // "claimable" (waits to be claimed), "claimed", or "" when the account's
@@ -1478,6 +1559,8 @@ async function performCheckIn(a, save) {
       "X-Raccoon-Language": "zh",
     }),
   )
+  // the card's claim button (CLAIM_ACTION) shows while they wait
+  setClaimWait(usageAccount(a), claim === "claimable" ? today : "")
 
   let onboardingPts = 0
   const accountKey = a?.uid || a?.accountId || a?.access
@@ -1861,7 +1944,7 @@ function turnOf(session, body) {
 
 // ---- Plugin export ----------------------------------------------------------
 
-export const RaccoonAuthPlugin = async ({ client }) => {
+export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
   const saveAuth = async (next) => {
     try {
       await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: next })
@@ -2040,6 +2123,10 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             // The card's name: the phone when the record has one, else what
             // the account is called (an older record has no phone).
             user: a.cardName || a.accountId || a.name || a.uid,
+            // while the day's credits wait, a button that opens Raccoon's
+            // own claim page (plugins #2290); a magpie that shows card
+            // buttons says so, an older one and OpenCode ignore the field
+            ...(magpie?.cardActions && claimWaitsToday(usageAccount(a)) ? { actions: [CLAIM_ACTION] } : {}),
             signIn: didRenew ? "renewed" : "kept",
           }
         } catch (e) {
@@ -2048,6 +2135,13 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             signIn: e?.signIn === "expired" ? "expired" : "kept",
           }
         }
+      },
+      // the card's button (CLAIM_ACTION), on the user's click alone: it
+      // opens Raccoon's web app in the user's browser, where Raccoon's own
+      // page runs its captcha and claims; nothing is sent from here
+      async action(getAuth, provider, { id } = {}) {
+        if (id !== CLAIM_ACTION.id) throw new Error(`Raccoon's card has no action ${JSON.stringify(String(id))}`)
+        return { url: CLAIM_PAGE, ...CLAIM_OPENED }
       },
       async checkin(getAuth) {
         const auth = await getAuth()
@@ -2115,6 +2209,9 @@ export const _internal = {
   beijingTodayKey,
   billKey,
   dailyClaimOf,
+  claimWaiting,
+  CLAIM_ACTION,
+  CLAIM_PAGE,
   renewToken,
   desktopPlatform,
   clientChatHeaders,
