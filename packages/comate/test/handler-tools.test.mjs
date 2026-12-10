@@ -38,6 +38,96 @@ test("createXmlSplitter safely handles chunk boundaries and tool aliases", () =>
   assert.deepEqual(JSON.parse(calls[0].arguments), { cmd: "ls" })
 })
 
+test("createXmlSplitter keeps a long opening tag split across chunks", () => {
+  const splitter = createXmlSplitter({ tools: [{ name: "get_weather" }] })
+  const chunks = [
+    "<tool",
+    "_call_call id",
+    '="call_1',
+    '" name="get_weather',
+    '">\n<arguments',
+    '>\n{"city":',
+    ' "北京"}\n</arguments',
+    ">\n",
+    "</",
+    "tool",
+    "_call",
+    "_call",
+    ">",
+  ]
+  let text = ""
+  const calls = []
+  for (const ch of chunks) {
+    const out = splitter.push(ch)
+    text += out.text
+    calls.push(...out.calls)
+  }
+  const end = splitter.end()
+  text += end.text
+  calls.push(...end.calls)
+
+  assert.equal(text, "")
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].name, "get_weather")
+  assert.deepEqual(JSON.parse(calls[0].arguments), { city: "北京" })
+})
+
+test("createXmlSplitter flushes a plain '<' in text", () => {
+  const splitter = createXmlSplitter({ tools: [{ name: "bash" }] })
+  const a = splitter.push("if a < b then")
+  const b = splitter.end()
+  assert.equal(a.text + b.text, "if a < b then")
+})
+
+test("handleChatCompletions joins native UseMcpTool params streamed in fragments", async () => {
+  const toolUse = (input) => ({ toolUse: [{ id: "call_x", name: "UseMcpTool", type: "tool_use", input }] })
+  const fakeFetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith("/v2/conversation")) {
+      return new Response(JSON.stringify({ code: 200, data: { id: "c1" } }), {
+        headers: { "content-type": "application/json" },
+      })
+    }
+    if (u.endsWith("/v2/task")) {
+      return new Response(JSON.stringify({ code: 200, data: { taskId: "t1" } }), {
+        headers: { "content-type": "application/json" },
+      })
+    }
+    if (u.endsWith("/v2/execute")) {
+      return sseStream(
+        [
+          ["FUNCTION_CALL_START", {}],
+          ["FUNCTION_CALL_PARAMS_APPEND", { arguments: '{"city' }],
+          ["FUNCTION_CALL_PARAMS_APPEND", { arguments: '": "' }],
+          ["FUNCTION_CALL_PARAMS_APPEND", { arguments: '北京"}' }],
+          ["FUNCTION_CALL_PARAMS_APPEND", { arguments: "" }],
+          ["FUNCTION_CALL_PARAMS_APPEND", { server_name: "client_tools" }],
+          ["FUNCTION_CALL_PARAMS_APPEND", { server_name: "" }],
+          ["FUNCTION_CALL_PARAMS_APPEND", { tool_name: "get" }],
+          ["FUNCTION_CALL_PARAMS_APPEND", { tool_name: "_weather" }],
+          ["FUNCTION_CALL_END", {}],
+        ].map(([type, input]) => ({ content: { type, detail: toolUse(input) } })),
+      )
+    }
+    throw new Error(`Unexpected url: ${u}`)
+  }
+
+  const res = await handleChatCompletions({
+    body: {
+      model: "glm-5.3",
+      messages: [{ role: "user", content: "北京天气" }],
+      tools: [{ type: "function", function: { name: "get_weather", parameters: { type: "object" } } }],
+    },
+    license: "lic-1234",
+    options: { toolMode: "mcp" },
+    fetchImpl: fakeFetch,
+  })
+  const json = await res.json()
+  assert.equal(json.choices[0].finish_reason, "tool_calls")
+  assert.equal(json.choices[0].message.tool_calls[0].function.name, "get_weather")
+  assert.deepEqual(JSON.parse(json.choices[0].message.tool_calls[0].function.arguments), { city: "北京" })
+})
+
 test("handleChatCompletions streams reasoning, content, tool_calls, and reuses session", async () => {
   let convCount = 0
   let execCount = 0
