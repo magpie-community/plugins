@@ -411,6 +411,15 @@ if (mode === "eligibility" && !version) {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\n")
       }
     })
+  } else if (args.includes("usage")) {
+    // agy usage (1.5.22 on) refuses at the same check, its report on
+    // stdout (test/catalog.mjs's recorded refusal). Without this branch the
+    // fake fell through to the TUI's and threw on its missing --settings,
+    // and only Bun's crash print, which quotes the source lines above,
+    // carried "not eligible" to the test (plugins#2308).
+    console.log(JSON.stringify({ status: "ERROR", response: "", error: "Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location." }))
+    process.exitCode = 1
+    process.exit()
   } else if (args.includes("-p")) {
     console.log(JSON.stringify({ conversation_id: "", status: "ERROR", response: "", error: "Eligibility check failed: Your current account is not eligible for Gemini Code Assist for individuals because it is not currently available in your location.", duration_seconds: 0, num_turns: 0, usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 }, finished_reason: "error" }))
     console.error("error: Eligibility check failed: Your current account is not eligible for Gemini Code Assist for individuals because it is not currently available in your location.")
