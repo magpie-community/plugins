@@ -30,8 +30,18 @@ const ENV_KEYS = [
   "MODEL_CACHE_TTL_MS",
 ];
 
+// fleet.db syncs every commit (WAL, synchronous=FULL): a test opens it with
+// about ten fsyncs, and on a disk busy with other writes one fsync took 300ms
+// and more, past bun's 5s (#2287). These tests check what fleet.db holds, not
+// whether a disk kept it, so on Linux they write to RAM (/dev/shm, where fsync
+// is free).
+const scratch = (() => {
+  if (process.platform !== "linux") return os.tmpdir();
+  try { fs.accessSync("/dev/shm", fs.constants.W_OK); return "/dev/shm"; } catch { return os.tmpdir(); }
+})();
+
 beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "page-fleet-test-"));
+  tmpDir = fs.mkdtempSync(path.join(scratch, "page-fleet-test-"));
   fakeServers = [];
   for (const key of ENV_KEYS) delete process.env[key];
 });
