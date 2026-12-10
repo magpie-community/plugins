@@ -826,8 +826,8 @@ export async function LoomyAuthPlugin({ client } = {}) {
       config.provider ??= {}
       const was = config.provider[ID] ?? {}
       // the static table (captured from the live endpoint) keeps the picker
-      // usable before the first sign-in; the models hook extends it from
-      // /api/v1/models once signed in
+      // usable before the first sign-in; once signed in the models hook
+      // lists /api/v1/models and drops the static ids it doesn't name
       config.provider[ID] = {
         name: NAME,
         npm: "@ai-sdk/openai-compatible",
@@ -847,11 +847,21 @@ export async function LoomyAuthPlugin({ client } = {}) {
           // one it had and the models picked from it
           if (codeOf(payload) && codeOf(payload) !== OK) return fellBack(p.models)
           const entries = Array.isArray(payload?.data) ? payload.data : []
+          const listed = new Set()
           for (const entry of entries) {
             const m = catalogModel(entry)
             if (!m) continue
             p.models[m.id] = listedModel(p.models[m.id], m, entry)
+            listed.add(m.id)
           }
+          // an empty list says nothing about the account: what was given stays
+          if (!listed.size) return fellBack(p.models)
+          // the static table is the catalog of 2026-10, there for before a
+          // sign-in. Loomy answers an id it no longer lists with Spark
+          // (spark-x2.6-low), with a 200, so a static id the account's list
+          // doesn't name would go out as a model it isn't (plugins#2273).
+          // auto is Loomy's own router, never a listed model, and stays
+          for (const id of Object.keys(STATIC_MODELS)) if (id !== "auto" && !listed.has(id)) delete p.models[id]
           return p.models
         } catch {
           return fellBack(p.models)

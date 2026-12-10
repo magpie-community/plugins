@@ -507,6 +507,36 @@ describe("models", () => {
     expect(list[Symbol.for("magpie.fellBack")]).toBe(true)
   })
 
+  // plugins#2273: Loomy answers an id it no longer lists with spark-x2.6-low
+  // and a 200, so the static ids of 2026-10 went out as DeepSeek, MiniMax,
+  // Kimi… and were answered by Spark. Once the account's list is read, a
+  // static id it doesn't name is gone; auto (Loomy's router) and the
+  // user's own models stay.
+  test("a static id the account's list doesn't name isn't offered (plugins#2273)", async () => {
+    const p = { models: { ..._internal.STATIC_MODELS, "my-own": { name: "Mine" } } }
+    const list = await plugin.provider.models(p, { auth: saved })
+    expect(Object.keys(list).sort()).toEqual(["auto", "deepseek-v4-flash", "glm-5.3-flash", "my-own", "plain", "spark-x"])
+    for (const gone of ["DeepSeek-V4.1-Flash", "deepseek-v4-flash-0731", "MiniMax-M3", "Kimi-k2.6", "qwen-3.8-max", "GLM-5.3-Flash", "qwen3.8-flash", "mimo-v2.5"])
+      expect(list[gone]).toBeUndefined()
+    expect(list[Symbol.for("magpie.fellBack")]).toBeUndefined()
+  })
+
+  test("an empty list keeps what was given, marked as not the account's", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = (input, init) =>
+      String(input?.url ?? input).endsWith("/api/v1/models")
+        ? Promise.resolve(new Response(JSON.stringify({ object: "list", data: [] }), { headers: { "content-type": "application/json" } }))
+        : real(input, init)
+    try {
+      const p = { models: { ..._internal.STATIC_MODELS } }
+      const list = await plugin.provider.models(p, { auth: saved })
+      expect(Object.keys(list)).toEqual(Object.keys(_internal.STATIC_MODELS))
+      expect(list[Symbol.for("magpie.fellBack")]).toBe(true)
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+
   // plugins#1141: the host reads a listed model by OpenCode's shape
   // (capabilities.input.image, capabilities.reasoning, capabilities.toolcall),
   // so the vendor's vision and reasoning go there too.
