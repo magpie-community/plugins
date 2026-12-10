@@ -1232,3 +1232,123 @@ test("StepCalls: rejectSearch skips searches whose query was rejected for missin
   s.exec(execMessage("ws_rej"))
   expect(s.takeSearches()).toBe(1)
 })
+
+// ---- Cursor search cards (magpie_search) -----------------------------------
+
+const wsRef = ({ title = "", url = "", chunk = "" }) => message(
+  ...(title ? [text(1, title)] : []),
+  ...(url ? [text(2, url)] : []),
+  ...(chunk ? [text(3, chunk)] : []),
+)
+const wsTool = ({ term, callId, refs, error, rejected, omitArgs = false, omitResult = false } = {}) => {
+  const parts = []
+  if (!omitArgs && (term != null || callId != null)) {
+    parts.push(bin(1, message(...(term != null ? [text(1, term)] : []), ...(callId != null ? [text(2, callId)] : []))))
+  }
+  if (!omitResult) {
+    if (error != null) parts.push(bin(2, bin(2, text(1, error))))
+    else if (rejected != null) parts.push(bin(2, bin(3, text(1, rejected))))
+    else if (refs != null) parts.push(bin(2, bin(1, message(...refs.map((r) => bin(1, wsRef(r)))))))
+  }
+  return bin(18, message(...parts))
+}
+const wsUpdate = (id, opts) => nativeFields(message(text(1, id), bin(2, wsTool(opts))))
+
+test("StepCalls: extracts search card query, filtered hits, and 150-char cited_text from tool_call_completed (18)", () => {
+  const s = new StepCalls(nativeFields)
+  const longChunk = "  " + "中".repeat(160) + "  "
+  s.update(7, wsUpdate("ws1", { term: "go 1.25", callId: "ws1", omitResult: true }))
+  s.update(2, wsUpdate("ws1", { term: "go 1.25", callId: "ws1", omitResult: true }))
+  expect(s.takeSearch()).toBeNull()
+  expect(s.update(3, wsUpdate("ws1", {
+    term: "go 1.25 release",
+    callId: "ws1",
+    refs: [
+      { title: "Go 1.25", url: "https://go.dev/doc/go1.25", chunk: longChunk },
+      { title: "No URL", url: "", chunk: "dropped" },
+      { title: "Plain", url: "https://go.dev/dl/", chunk: "   " },
+    ],
+  }))).toBe(true)
+  expect(s.takeSearches()).toBe(1)
+  expect(s.takeSearch()).toEqual({
+    query: "go 1.25 release",
+    hits: [
+      { title: "Go 1.25", url: "https://go.dev/doc/go1.25", cited_text: "中".repeat(150) },
+      { title: "Plain", url: "https://go.dev/dl/" },
+    ],
+  })
+  // Drained once read
+  expect(s.takeSearch()).toBeNull()
+})
+
+test("StepCalls: falls back to search_term from partial/started (7/2) or InteractionQuery (7->2) when completed omits args", () => {
+  const s = new StepCalls(nativeFields)
+
+  // Fallback from partial (7)
+  s.update(7, wsUpdate("ws_partial", { term: "from partial", callId: "ws_partial", omitResult: true }))
+  expect(s.update(3, wsUpdate("ws_partial", {
+    omitArgs: true,
+    refs: [{ title: "T1", url: "https://t1.invalid" }],
+  }))).toBe(true)
+  expect(s.takeSearch()).toEqual({
+    query: "from partial",
+    hits: [{ title: "T1", url: "https://t1.invalid" }],
+  })
+
+  // Fallback from InteractionQuery (7->2) when partial/started/completed carry no args
+  s.update(7, wsUpdate("ws_iq", { omitArgs: true, omitResult: true }))
+  s.update(2, wsUpdate("ws_iq", { omitArgs: true, omitResult: true }))
+  // Pass InteractionQuery payload (field 7's data)
+  const iqPayload = message(uint(1, 5), bin(2, bin(1, message(text(1, "from interaction query"), text(2, "ws_iq")))))
+  s.noteSearchQuery(iqPayload)
+  expect(s.update(3, wsUpdate("ws_iq", {
+    omitArgs: true,
+    refs: [],
+  }))).toBe(true)
+  expect(s.takeSearch()).toEqual({
+    query: "from interaction query",
+    hits: [],
+  })
+
+  // Both query and hits empty -> still counts (omitted result / empty payload) but emits no card
+  s.update(7, wsUpdate("ws_empty", { omitArgs: true, omitResult: true }))
+  expect(s.update(3, wsUpdate("ws_empty", { omitArgs: true, omitResult: true }))).toBe(true)
+  expect(s.takeSearch()).toBeNull()
+  expect(s.takeSearches()).toBe(3)
+})
+
+test("StepCalls: WebSearchResult.error (2) and rejected (3) emit no card and do not increment replySearches; omitted result still counts", () => {
+  const s = new StepCalls(nativeFields)
+
+  // error (2): seals step, no card, no count
+  s.update(7, wsUpdate("ws_err", { term: "broken", callId: "ws_err", omitResult: true }))
+  s.update(2, wsUpdate("ws_err", { term: "broken", callId: "ws_err", omitResult: true }))
+  expect(s.update(3, wsUpdate("ws_err", { term: "broken", callId: "ws_err", error: "upstream 500" }))).toBe(true)
+  expect(s.completed).toBe(1)
+  expect(s.takeSearch()).toBeNull()
+  expect(s.takeSearches()).toBe(0)
+
+  // rejected (3): seals step, no card, no count
+  s.update(7, wsUpdate("ws_rej_res", { term: "denied", callId: "ws_rej_res", omitResult: true }))
+  expect(s.update(3, wsUpdate("ws_rej_res", { term: "denied", callId: "ws_rej_res", rejected: "policy" }))).toBe(true)
+  expect(s.completed).toBe(2)
+  expect(s.takeSearch()).toBeNull()
+  expect(s.takeSearches()).toBe(0)
+
+  // omitted result (resultKind === 0): still counts as before; emits card with query and empty hits if query known
+  s.update(7, wsUpdate("ws_omit", { term: "omitted result", callId: "ws_omit", omitResult: true }))
+  expect(s.update(3, wsUpdate("ws_omit", { term: "omitted result", callId: "ws_omit", omitResult: true }))).toBe(true)
+  expect(s.takeSearches()).toBe(1)
+  expect(s.takeSearch()).toEqual({ query: "omitted result", hits: [] })
+
+  // fetch (37) and re-announced search id emit no card
+  const FETCH = 37
+  s.update(7, ufOf("wf1", FETCH))
+  expect(s.update(3, ufOf("wf1", FETCH))).toBe(true)
+  expect(s.takeSearch()).toBeNull()
+  s.nextStep()
+  s.update(7, wsUpdate("ws_omit", { term: "omitted result", callId: "ws_omit", omitResult: true }))
+  expect(s.update(3, wsUpdate("ws_omit", { term: "omitted result", callId: "ws_omit", refs: [{ title: "Dup", url: "https://dup.invalid" }] }))).toBe(true)
+  expect(s.takeSearch()).toBeNull()
+  expect(s.takeSearches()).toBe(0)
+})

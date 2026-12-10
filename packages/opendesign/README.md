@@ -397,6 +397,16 @@ Claude's included, and a real redacted block must keep its encrypted `data`.
 The rewrite is streaming and per event, and touches only a streaming
 `/messages` response.
 
+## Relay failures in routing
+
+`amr-link` answers a request it, or the vendor behind it, turned away with
+`400 "[code=upstream_error] …"`. That is the relay's failure, not the
+request's, so the plugin's own `fetch` marks it with magpie's
+`X-Magpie-Shape-Refused` header (#5219): a routing group's next member is
+asked once and this account doesn't rest, as for a relay's own "Upstream
+request failed". The request's own 400 stays the request's, and the header
+never reaches the vendor or the client.
+
 ## Where the sign-in is kept
 
 magpie's `plugin-auth.json` (mode 600), as an oauth account:

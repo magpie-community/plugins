@@ -76,10 +76,9 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   历史保留。`agy models` 带 `--settings '{"modelProvider":""}'` 运行，所以
   settings.json 里的 `"modelProvider": "gemini"`（AI Studio 密钥）不影响这里的列表，
   列出的是 Google 账号的模型；AI Studio 密钥请在 Magpie 的 Providers 页加成 Google Gemini。
-  Orchestrator（Neon、Carbon、Argon）不列出（0.1.72 起）：它由一个规划模型和 Gemini 4 Hydrogen
-  配合，Hydrogen 要用 agy 自己的工具改文件、跑命令，而本插件只让模型用客户端的工具，所以经过这里
-  它只剩规划模型本身。点名 Orchestrator 的请求返回 400，并说明该选哪个型号（Neon、Carbon 或
-  Argon，各有思考档位）。
+  Orchestrator（Neon、Carbon、Argon）在 agy 开放时一并列出（0.1.244 起）：它的规划模型与
+  Gemini 4 Hydrogen 之间仅通过会话内的 `exit_plan_mode` / `enter_plan_mode` 交接，不直接碰磁盘；
+  本插件在 Orchestrator 会话中额外放行这两个切换工具，其余读写文件和命令仍全部走客户端的工具。
 - **流式输出与思考摘要**：思考摘要以 `thinking` 块返回，设置 `AGY_BRIDGE_THINKING=0` 可关闭。
 - **图片输入**：支持内联 base64 的 PNG、JPEG、GIF、WebP。需要 agy 1.5.0 或更新版本，
   因为图片能力要由 ACP 服务端声明。工具返回的图片（如 `read` 读到的截图）也作为提示里的
@@ -338,6 +337,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | 会话状态文件路径 |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | 工具运行超过该时间仍未结束时，先返回 "still running" |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 秒 / 5 分钟 / 30 分钟 | 进程启动、agy 无输出、等待客户端工具结果的超时 |
+| `AGY_BRIDGE_EXPERIMENTS_MS` | 10000 | 带工具的会话发第一条提示词前，等 agy 取到登录后的实验配置（日志里的 `Experiments refreshed after login`，或取不到时的 `Failed to refresh experiments`）的最长时间。agy 在这之前不套用工作区的定制，刚启动的 agy 里续接的会话会看不到客户端的工具（#2297）；超时照常继续，这个 agy 之后不再等 |
 | `AGY_BRIDGE_DETACHED_EVICT_MS` | 30000 | 客户端已断开的挂起工具回合，最多占用进程池槽位这么久 |
 | `AGY_BRIDGE_MAX_PROMPT_BYTES` | 114688（112 KiB） | 一条提示词的字节预算（agy 会把一条提示词截在 128 KiB） |
 | `AGY_BRIDGE_MAX_REPLAY_BYTES` | 模型窗口减去输出和 32K token，按每 token 2 字节算（插件不认识的模型为 384 KiB） | 新会话重放历史的字节预算，需要几条提示词就分几条发（agy 1.5.17 起）；超出的部分不发，并告诉模型 |

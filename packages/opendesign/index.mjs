@@ -165,6 +165,26 @@ async function billingLineGone(input, init = {}) {
   return bare === body ? undefined : JSON.stringify(bare)
 }
 
+// relayUpstreamFailed tells magpie that a 400 was the relay's failure, not
+// the request's. amr-link answers a request it, or the vendor behind it,
+// turned away with `400 "[code=upstream_error]"`; magpie read that as the
+// request's own shape, so a routing group ended at this account while its
+// next members were never asked (#5219: Open Design's plan models answered
+// 52 requests that way in one day, every one ending the turn). The header is
+// magpie's own (provider.ShapeRefusedHeader): the group's next member is
+// asked once and this account doesn't rest, as for a relay's own "Upstream
+// request failed". It goes no further than magpie.
+async function relayUpstreamFailed(res) {
+  if (res.status !== 400 || !res.body) return res
+  const text = await res.clone().text().catch(() => "")
+  if (!text.includes("[code=upstream_error]")) return res
+  const out = new Headers(res.headers)
+  out.delete("content-length")
+  out.delete("content-encoding")
+  out.set("X-Magpie-Shape-Refused", "1")
+  return new Response(text, { status: res.status, statusText: res.statusText, headers: out })
+}
+
 const signFor = (key, workspace = "") => async (input, init = {}) => {
   const req = input instanceof Request ? input : null
   const url = req ? req.url : String(input)
@@ -218,7 +238,8 @@ const signFor = (key, workspace = "") => async (input, init = {}) => {
   const res = await (body === undefined
     ? globalThis.fetch(input, { ...init, headers: h })
     : globalThis.fetch(url, { ...init, method: init.method ?? req?.method ?? "POST", signal: init.signal ?? req?.signal, headers: h, body }))
-  if (!MESSAGES.test(path) || !res.ok || !res.body) return res
+  if (!res.ok) return relayUpstreamFailed(res)
+  if (!MESSAGES.test(path) || !res.body) return res
   if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return res
   const out = new Headers(res.headers)
   out.delete("content-length")

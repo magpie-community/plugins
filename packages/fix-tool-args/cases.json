@@ -3190,5 +3190,495 @@
     ]
    }
   ]
+ },
+ {
+  "name": "hold: an explicit index 1 and an index-less new id stay two calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 1,
+          "id": "a",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "b",
+          "type": "function",
+          "function": {
+           "name": "u",
+           "arguments": "{\"y\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 1,
+         "id": "a",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 2,
+         "id": "b",
+         "type": "function",
+         "function": {
+          "name": "u",
+          "arguments": "{\"y\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a new call after another choice finishes gets a fresh slot on its own choice",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "A",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"a\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 1,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "B",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"b\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      },
+      {
+       "index": 1,
+       "delta": {}
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 1,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "C",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"c\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 1,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "A",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     },
+     {
+      "index": 1,
+      "delta": {}
+     }
+    ]
+   },
+   {
+    "choices": [
+     {
+      "index": 1,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "B",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"b\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "C",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"c\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: an explicit index that lands on an index-less call's slot is a call of its own (#2299)",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "a",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "b",
+          "type": "function",
+          "function": {
+           "name": "u",
+           "arguments": "{\"y\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "a",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "b",
+         "type": "function",
+         "function": {
+          "name": "u",
+          "arguments": "{\"y\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: the moved index's later pieces follow it, and the vendor's next index gets a slot of its own (#2299)",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "a",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"n\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "b",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"n\""
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "function": {
+           "arguments": ":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 1,
+          "id": "c",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"n\":3}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "a",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"n\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "b",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"n\":2}"
+         }
+        },
+        {
+         "index": 2,
+         "id": "c",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"n\":3}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
  }
 ]
