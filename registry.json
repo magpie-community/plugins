@@ -550,6 +550,16 @@
         "en": "Unofficial Baidu Comate (文心快码, comate.baidu.com) provider: device sign-in, local Comate client license reuse, or pasted License/Cookie, with live models and multipliers, session reuse, XML/MCP tool calls, images, and points card. Personal use only; account risk is your own.",
         "zh": "非官方百度文心快码（Comate, comate.baidu.com）供应商插件：支持官网设备授权、读取本机 Comate 客户端 License 或手动粘贴 License/Cookie，提供动态模型与倍率、会话复用、XML/虚拟 MCP 工具调用、图片输入与积分卡片。仅供个人自用，账号风险自负。"
       }
+    },
+    {
+      "package": "xiaohuanxiong-bridge",
+      "name": "Xiaohuanxiong Bridge",
+      "icon": "sensenova-color",
+      "providers": ["xiaohuanxiong"],
+      "summary": {
+        "en": "Unofficial SenseTime Raccoon (xiaohuanxiong.com) bridge — your Raccoon account is at your own risk. Sign in via browser loopback OAuth, read-only reuse of the local desktop client's auth.json, or a pasted callback URL / token. Live model catalog, reasoning_effort to raccoon_thinking_level mapping, streaming & tool calls, 200109 3-hour cooldown handling, and points balance card; also ships a standalone local OpenAI-compatible HTTP proxy CLI.",
+        "zh": "非官方商汤小浣熊（xiaohuanxiong.com）桥接插件，账号风险自负。支持浏览器 loopback OAuth 登录、只读复用本机桌面端 auth.json 或手动粘贴回调链接/Token。提供实时模型目录、reasoning_effort 转 raccoon_thinking_level 思考档位、流式与工具调用、200109 三小时冷却处理及积分卡片，并附带独立本地 OpenAI 兼容 HTTP 代理 CLI。"
+      }
     }
   ]
 }
