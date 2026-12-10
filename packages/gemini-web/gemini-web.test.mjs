@@ -771,3 +771,35 @@ test("the stored browser reaches silent renewal", async () => {
   } catch {}
   expect(seen).toContain("/opt/edge/msedge")
 })
+
+test("sign-in stores the picked browser in the result metadata", async () => {
+  const g = fakeGoogle()
+  const browser = {
+    profileRoot: () => "/root",
+    renew: async () => null,
+    signIn: async (_p, opts) => {
+      const t = await opts.ready({ ...COOKIES })
+      return t ? { cookies: { ...COOKIES }, ready: t } : { state: "refused", error: "" }
+    },
+  }
+  const p = I.createPlugin({ fetchImpl: g, browser, browserList: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
+  const saved = await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
+  expect(saved.type).toBe("success")
+  expect(saved.metadata).toEqual({ browser: "/opt/edge/msedge" })
+})
+
+
+test("cookie write-back keeps metadata.browser beside the cookies", async () => {
+  // the host replaces the oauth entry wholesale on auth.set; if the renewal
+  // write-back drops metadata, the next magpie restart renews via default
+  // browser (yetone round 3). Drive a session whose page rotates cookies.
+  const writes = []
+  const g = fakeGoogle({ page: () => PAGE(), rotate: 200, setCookie: ["__Secure-1PSIDTS=ts-rotated; Domain=.google.com"] })
+  const browser = { profileRoot: () => "/root", renew: async () => null }
+  const client = { auth: { set: async (opts) => { writes.push(opts.body); } } }
+  const auth = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/prof", expires: 0, accountId: "a@b.c", metadata: { browser: "/opt/edge/msedge" } }
+  const p = I.createPlugin({ client, fetchImpl: g, browser })
+  await p.provider.models({}, { auth })
+  expect(writes.length).toBeGreaterThan(0)
+  expect(writes.at(-1).metadata).toEqual({ browser: "/opt/edge/msedge" })
+})

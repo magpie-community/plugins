@@ -477,3 +477,27 @@ test("browser select deduplicates alternatives and suffixes same-name entries", 
     rmSync(dirB, { recursive: true, force: true })
   }
 })
+
+test("sign-in stores the picked browser in the result metadata", async () => {
+  f = fakeInkStone()
+  serve()
+  f.route("GET /api/tokenplan/v1/users/validate", () => json({ code: 0, data: { name: "张三", phone: "12345678901" } }))
+  const p = await plugin({
+    browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"],
+    signInWithBrowser: async () => "abc.def.ghi",
+  })
+  const saved = process.env.DISPLAY
+  if (process.platform === "linux") process.env.DISPLAY = ":0"
+  try {
+    // the paste-optional browser method: a pasted key keeps this from
+    // needing the fake console's key-creation routes
+    const result = await (await p.auth.methods[1].authorize({ browser: "/opt/edge/msedge", apiKey: "sk-test" })).callback()
+    expect(result.type).toBe("success")
+    expect(result.metadata).toEqual({ browser: "/opt/edge/msedge" })
+  } finally {
+    if (process.platform === "linux") {
+      if (saved === undefined) delete process.env.DISPLAY
+      else process.env.DISPLAY = saved
+    }
+  }
+})
