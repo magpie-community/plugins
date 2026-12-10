@@ -751,6 +751,34 @@ test("browser select deduplicates alternatives and suffixes same-name entries", 
   }
 })
 
+test("browser select resolves two names of one real binary to the first candidate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-realpath-"))
+  const other = mkdtempSync(join(tmpdir(), "browser-other-"))
+  try {
+    const chromium = join(dir, "chromium")
+    const googleChrome = join(dir, "google-chrome")
+    const edge = join(other, "msedge")
+    writeFileSync(chromium, "")
+    writeFileSync(edge, "")
+    symlinkSync(chromium, googleChrome, "file")
+    expect(I.browserName(googleChrome)).toBe("Chrome")
+    expect(I.browserName(chromium)).toBe("Chromium")
+    // google-chrome and chromium are one file: one candidate, so no prompt.
+    const one = I.createPlugin({ browserList: () => [googleChrome, chromium] })
+    expect(one.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")).toEqual([])
+    // With another browser installed, the first name is the one kept.
+    const two = I.createPlugin({ browserList: () => [googleChrome, chromium, edge] })
+    const methods = two.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome", value: googleChrome, hint: googleChrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
 test("the stored browser reaches silent renewal", async () => {
   // renewProfile is only reachable through Session.tokens when the page
   // reports signed out; the plugin wires it from auth.metadata.browser.
