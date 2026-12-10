@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -1164,6 +1164,44 @@ describe("a kept chat matched tolerantly", () => {
     strip("plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
     strip("alma_notification,plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
     strip("alma_notification", () => expect(matchesReply(kept, "Here is the plan.")).toBe(true))
+  })
+
+  test("evictedKeys reserves 8 slots of 32 for multi-turn chats (6+ messages) while dropping expired entries first", () => {
+    const now = 10_000_000_000
+    const entry = (id, rows, ageMs) => [id, { id, hashes: Array.from({ length: rows }, (_, i) => String(i)), at: now - ageMs }]
+    // 8 older long chats (6+ rows) followed by 32 short chats (2 rows) = 40 total:
+    // the 8 oldest short chats go; every long chat stays
+    const burst = [
+      ...Array.from({ length: 8 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000)),
+      ...Array.from({ length: 32 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(burst, now)).toEqual(Array.from({ length: 8 }, (_, i) => `short-${i}`))
+    // 5 rows is still short; 6 rows is long
+    const boundary = [
+      entry("five", 5, 100_000),
+      entry("six", 6, 99_000),
+      ...Array.from({ length: 32 }, (_, i) => entry(`s-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(boundary, now)).toEqual(["five", "s-0"])
+    // more than 8 long chats: oldest long chats drop down to 8, then short chats drop
+    const tenLong = [
+      ...Array.from({ length: 10 }, (_, i) => entry(`long-${i}`, 8, (100 - i) * 1000)),
+      ...Array.from({ length: 25 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(tenLong, now)).toEqual(["long-0", "long-1", "short-0"])
+    // all long (35): oldest 3 drop
+    const allLong = Array.from({ length: 35 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000))
+    expect(evictedKeys(allLong, now)).toEqual(["long-0", "long-1", "long-2"])
+    // all short (35): oldest 3 drop
+    const allShort = Array.from({ length: 35 }, (_, i) => entry(`short-${i}`, 2, (100 - i) * 1000))
+    expect(evictedKeys(allShort, now)).toEqual(["short-0", "short-1", "short-2"])
+    // expired long chat drops first and does not take a reserved slot or push a fresh short chat out
+    const expiredLong = [
+      entry("old-long", 12, 25 * 3600_000),
+      ...Array.from({ length: 8 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000)),
+      ...Array.from({ length: 24 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(expiredLong, now)).toEqual(["old-long"])
   })
 })
 
@@ -4077,6 +4115,41 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       for (let i = 0; i < 40; i++) expect(left(`kept-${i}`)).toBe(i >= 8)
       expect(fs.readdirSync(path.join(ac, "conversations")).sort()).toEqual(["kept-10.db", "kept-10.db-wal"])
       expect(JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)).toEqual(Array.from({ length: 32 }, (_, i) => `kept-${i + 8}`))
+    }, 30_000)
+
+    test("a restart pruning keeps up to 8 multi-turn chats (6+ hashes) when a burst of short chats exceeds 32", async () => {
+      const other = path.join(state, "magpie-agy-tui", "accounts", "0123456789abcdef")
+      const ac = path.join(other, ".gemini", "antigravity-cli")
+      const dir = (id) => path.join(ac, "brain", id)
+      const now = Date.now()
+      const h = "a".repeat(64)
+      const makeRec = (id, count, ageMs) => ({
+        key: `k-${id}`,
+        id,
+        replies: [],
+        at: now - ageMs,
+        scope: h,
+        hashes: Array.from({ length: count }, () => h),
+        roles: Array.from({ length: count }, (_, i) => (i % 2 === 0 ? "user" : "assistant")),
+        bare: Array.from({ length: count }, () => null),
+        turn: count - 1,
+      })
+      const entries = [
+        ...Array.from({ length: 8 }, (_, i) => makeRec(`long-${i}`, 6, (100 - i) * 1000)),
+        ...Array.from({ length: 32 }, (_, i) => makeRec(`short-${i}`, 2, (50 - i) * 1000)),
+      ]
+      for (const e of entries) fs.mkdirSync(dir(e.id), { recursive: true })
+      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ kept: entries }))
+      expect(await carriedOn(other, [{ role: "user", content: "x" }, { role: "assistant", content: "y" }, { role: "user", content: "z" }], { agy: resumes })).toBeNull()
+      await settled()
+      const saved = JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)
+      expect(saved).toEqual([
+        ...Array.from({ length: 8 }, (_, i) => `long-${i}`),
+        ...Array.from({ length: 24 }, (_, i) => `short-${i + 8}`),
+      ])
+      for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`long-${i}`))).toBe(true)
+      for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(false)
+      for (let i = 8; i < 32; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(true)
     }, 30_000)
   })
 

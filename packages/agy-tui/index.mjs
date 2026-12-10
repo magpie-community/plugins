@@ -2445,6 +2445,11 @@ function mendHome(home) {
 // go first).
 const KEEP_MS = 24 * 3600_000
 const MAX_KEPT = 32
+// Multi-turn conversations (at least LONG_KEPT_ROWS messages) keep at least
+// LONG_KEPT_SLOTS of MAX_KEPT so a burst of short one-shot requests does not
+// push active long conversations out.
+const LONG_KEPT_ROWS = 6
+const LONG_KEPT_SLOTS = 8
 const KEPT_FILE = "agy-tui-conversations.json"
 const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const keptByHome = new Map()
@@ -3139,17 +3144,46 @@ function keptOf(home) {
   return list
 }
 
-// prune ends the conversations past KEEP_MS, and the oldest past MAX_KEPT;
-// whether it ended any
+// evictedKeys picks which entries of a kept list (oldest first) prune drops:
+// every entry past KEEP_MS first, then the oldest past MAX_KEPT while keeping
+// at least LONG_KEPT_SLOTS reserved for multi-turn chats (LONG_KEPT_ROWS+).
+export function evictedKeys(entries, now = Date.now()) {
+  const drop = []
+  const kept = []
+  let long = 0
+  const isLong = (e) => (e?.hashes?.length ?? 0) >= LONG_KEPT_ROWS
+  for (const [key, e] of entries) {
+    if (now - e.at > KEEP_MS) {
+      drop.push(key)
+    } else {
+      const big = isLong(e)
+      kept.push([key, big])
+      if (big) long++
+    }
+  }
+  let over = kept.length - MAX_KEPT
+  if (over <= 0) return drop
+  for (const [key, big] of kept) {
+    if (over <= 0) break
+    if (big && long <= LONG_KEPT_SLOTS) continue
+    drop.push(key)
+    if (big) long--
+    over--
+  }
+  return drop
+}
+
+// prune ends the conversations past KEEP_MS, and the oldest past MAX_KEPT
+// (with LONG_KEPT_SLOTS reserved for multi-turn chats); whether it ended any
 function prune(home, list) {
-  let changed = false
-  for (const [key, e] of list) {
-    if (Date.now() - e.at <= KEEP_MS && list.size <= MAX_KEPT) continue
+  const drop = evictedKeys(list)
+  for (const key of drop) {
+    const e = list.get(key)
+    if (!e) continue
     list.delete(key)
     dropKept(home, list, e)
-    changed = true
   }
-  return changed
+  return drop.length > 0
 }
 
 // keep puts an answered turn's conversation on the account's list, under
