@@ -684,6 +684,54 @@ const num = (fs, n) => field(fs, n)?.n ?? 0
 // parse is the path's field reader.
 export const EXEC_META = new Set([1, 15, 19, 55, 57, 58, 59])
 
+const CITED_TEXT_MAX = 150
+function trimCited(s) {
+  const t = String(s ?? "").trim()
+  if (!t) return ""
+  const chars = Array.from(t)
+  return chars.length > CITED_TEXT_MAX ? chars.slice(0, CITED_TEXT_MAX).join("") : t
+}
+// readWebSearchCall reads a ToolCall.web_search_tool_call (18) payload:
+// WebSearchToolCall { args (1): WebSearchArgs { search_term (1), tool_call_id (2) },
+// result (2): WebSearchResult oneof { success (1): WebSearchSuccess { references (1):
+// WebSearchReference { title (1), url (2), chunk (3) } }, error (2), rejected (3) } }.
+// resultKind is 0 when result is omitted, 1 for success, 2 for error, 3 for rejected.
+function readWebSearchCall(data, parse) {
+  try {
+    const wsf = parse(data)
+    const args = field(wsf, 1)
+    let query = ""
+    if (args?.wire === 2) {
+      try { query = str(parse(args.data), 1).trim() } catch {}
+    }
+    const res = field(wsf, 2)
+    let resultKind = 0
+    const hits = []
+    if (res?.wire === 2) {
+      try {
+        const oneof = parse(res.data).findLast((f) => (f.num === 1 || f.num === 2 || f.num === 3) && f.wire === 2)
+        if (oneof) {
+          resultKind = oneof.num
+          if (oneof.num === 1) {
+            for (const r of parse(oneof.data)) {
+              if (r.num !== 1 || r.wire !== 2) continue
+              const rf = parse(r.data)
+              const url = str(rf, 2)
+              if (!url) continue
+              const title = str(rf, 1)
+              const cited = trimCited(str(rf, 3))
+              hits.push(cited ? { title, url, cited_text: cited } : { title, url })
+            }
+          }
+        }
+      } catch {}
+    }
+    return { query, resultKind, hits }
+  } catch {
+    return null
+  }
+}
+
 export class StepCalls {
   constructor(parse) {
     this.parse = parse
@@ -694,9 +742,11 @@ export class StepCalls {
     this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
     this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
     this.webSearches = new Set() // web_search_tool_call (18) call_ids seen in this Run
-    this.countedSearches = new Map() // web_search_tool_call (18) call_ids settled in this Run (1 counted, 0 rejected)
+    this.searchTerms = new Map() // web_search_tool_call (18) search_term by call_id seen in this Run
+    this.countedSearches = new Map() // web_search_tool_call (18) call_ids settled in this Run (1 counted, 0 rejected/error)
     this.rejectedSearches = 0 // web_search_request_query (2) calls rejected for missing arguments in this step
     this.replySearches = 0 // completed web_search_tool_call (18) calls awaiting this reply's usage
+    this.lastSearch = null // {query, hits} from the latest completed web_search_tool_call (18)
     this.completed44 = new Set() // get_mcp_tools_tool_call (44) completions in this step
     this.exec36 = 0 // mcp_state_exec_args (36) execs in this step (0 bytes, no call_id)
     this.byCursor = new Set()
@@ -710,15 +760,21 @@ export class StepCalls {
   // without sending mcp_state_exec_args (36) (plugins#635). A completion of
   // an earlier step's call is never counted again.
   update(n, uf) {
+    this.lastSearch = null
     if (n !== 2 && n !== 3 && n !== 7) return false
     this.listedAfter = false
     const id = str(uf, 1)
     if (!id) return false
     const call = n !== 3 ? field(uf, 2) : null
     const kinds = call ? this.parse(call.data) : null
+    const ws18 = kinds ? field(kinds, 18) : null
     if (kinds?.some((f) => f.num === 15)) this.mcp.add(id)
-    if (kinds?.some((f) => f.num === 18)) this.webSearches.add(id)
-    if (kinds?.some((f) => f.num === 18 || f.num === 37)) this.searches.add(id)
+    if (ws18) {
+      this.webSearches.add(id)
+      const ws = ws18.wire === 2 ? readWebSearchCall(ws18.data, this.parse) : null
+      if (ws?.query) this.searchTerms.set(id, ws.query)
+    }
+    if (ws18 || kinds?.some((f) => f.num === 37)) this.searches.add(id)
     if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
     if (n === 2) this.started.add(id)
     if (n === 7) this.partial.add(id)
@@ -733,15 +789,50 @@ export class StepCalls {
     if (!this.partial.has(id) || (!ownSearch && this.started.has(id)) || this.execs.has(id) || this.byCursor.has(id)) return false
     this.byCursor.add(id)
     if (this.webSearches.has(id) && !this.countedSearches.has(id)) {
+      let ws = null
+      try {
+        const completed = field(uf, 2)
+        if (completed?.wire === 2) {
+          const c18 = field(this.parse(completed.data), 18)
+          if (c18?.wire === 2) ws = readWebSearchCall(c18.data, this.parse)
+        }
+      } catch {}
       if (this.rejectedSearches > 0) {
         this.rejectedSearches--
+        this.countedSearches.set(id, 0)
+      } else if (ws && (ws.resultKind === 2 || ws.resultKind === 3)) {
         this.countedSearches.set(id, 0)
       } else {
         this.countedSearches.set(id, 1)
         this.replySearches++
+        const query = ws?.query || this.searchTerms.get(id) || ""
+        const hits = ws?.hits ?? []
+        if (query || hits.length) this.lastSearch = { query, hits }
       }
     }
     return true
+  }
+  // noteSearchQuery remembers search_term (1) by tool_call_id (2) from an
+  // InteractionQuery's web_search_request_query (2 -> 1) as fallback when
+  // tool_call_completed (3) omits WebSearchArgs.
+  noteSearchQuery(data) {
+    try {
+      const q = this.parse(data).filter((f) => f.num !== 1).at(-1)
+      if (!q || q.num !== 2 || q.wire !== 2) return
+      const args = field(this.parse(q.data), 1)
+      if (!args || args.wire !== 2) return
+      const af = this.parse(args.data)
+      const term = str(af, 1).trim()
+      const callId = str(af, 2)
+      if (callId && term) this.searchTerms.set(callId, term)
+    } catch {}
+  }
+  // takeSearch returns and clears the {query, hits} search card extracted by
+  // the latest completed web_search_tool_call (18), or null when none.
+  takeSearch() {
+    const s = this.lastSearch
+    this.lastSearch = null
+    return s
   }
   // rejectSearch notes a web_search_request_query (2) rejected for missing
   // arguments so its subsequent tool_call_completed (3) still seals the step
@@ -837,6 +928,7 @@ export class StepCalls {
     this.completed44.clear()
     this.exec36 = 0
     this.rejectedSearches = 0
+    this.lastSearch = null
     this.byCursor.clear()
     this.listedAfter = false
   }
@@ -1250,22 +1342,25 @@ class Segment {
     let errorSent = false
     return {
       async next() {
-        while (!segment.closed && at >= segment.events.length) await new Promise((r) => segment.waiters.add(r))
-        if (!replay && segment.owner.error) {
-          if (errorSent) return { done: true }
-          errorSent = true
-          return { value: { error: segment.owner.error }, done: false }
+        for (;;) {
+          while (!segment.closed && at >= segment.events.length) await new Promise((r) => segment.waiters.add(r))
+          if (!replay && segment.owner.error) {
+            if (errorSent) return { done: true }
+            errorSent = true
+            return { value: { error: segment.owner.error }, done: false }
+          }
+          if (at < segment.events.length) {
+            const event = segment.events[at++]
+            if (replay && event.search) continue
+            if (replay && event.stop) return { value: { ...event, usage: {
+              prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+              prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+              magpie_native: { accounting: "replayed" },
+            } }, done: false }
+            return { value: event, done: false }
+          }
+          return { done: true }
         }
-        if (at < segment.events.length) {
-          const event = segment.events[at++]
-          if (replay && event.stop) return { value: { ...event, usage: {
-            prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
-            prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
-            magpie_native: { accounting: "replayed" },
-          } }, done: false }
-          return { value: event, done: false }
-        }
-        return { done: true }
       },
       async return() {
         if (!replay) await segment.owner.cancel("the Chat response was cancelled")
@@ -1648,7 +1743,7 @@ export class NativeSessionPool {
 }
 
 class NativeSession {
-  constructor(pool, prepared, resolution, wire, { search = false } = {}) {
+  constructor(pool, prepared, resolution, wire, { search = false, searchCards = false } = {}) {
     Object.assign(this, prepared)
     this.pool = pool
     this.limits = pool.limits
@@ -1683,6 +1778,8 @@ class NativeSession {
     // whether this Run lets Cursor's own web search/fetch through
     // (plugins#635, yetone/magpie#9027); defaults to off when omitted
     this.search = !!search
+    // whether the host reads magpie_search SSE chunks (magpie.searchCards)
+    this.searchCards = !!searchCards
     this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id })
     this.quiet.nextStep(this.steps)
   }
@@ -2292,6 +2389,8 @@ class NativeSession {
                 } else if (u.num === 13) {
                   if (this.batchTimer && !this.terminal && this.state !== "awaiting-results") this.waitForBatch()
                 } else if ((u.num === 2 || u.num === 3 || u.num === 7) && this.stepCalls.update(u.num, uf)) {
+                  const search = this.stepCalls.takeSearch()
+                  if (search && this.searchCards) this.segment.emit({ search })
                   this.completedByCursor()
                   if (this.error) return
                 }
@@ -2347,6 +2446,7 @@ class NativeSession {
               const q = this.search ? webSearchQuery(m.data) : null
               if (!q) invalid("unsupported native interaction query", 502)
               if (q.field === 2 && !q.args) this.stepCalls.rejectSearch()
+              else if (q.field === 2 && q.args) this.stepCalls.noteSearchQuery(m.data)
               this.quiet.trace?.searchAsked()
               if (this.batchTimer) this.waitForBatch()
               await this.reply(webSearchAnswer(pb, q))

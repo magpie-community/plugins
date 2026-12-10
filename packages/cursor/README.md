@@ -494,9 +494,23 @@ writes carrying a search's or fetch's call id are declined with
 files or referencing local spill paths. Cursor runs these searches and
 fetches inside its own Run without exposing tool calls to the client; each
 reply whose Run completed one or more `web_search_tool_call` searches reports
-their count in `usage.magpie_searches` (`web_fetch_tool_call` and searches
-rejected for missing arguments are excluded, zero is omitted, and older magpie
-ignores the field, yetone/magpie#9584).
+their count in `usage.magpie_searches` (`web_fetch_tool_call`, searches
+rejected for missing arguments, and `web_search_tool_call` completions whose
+`WebSearchResult` reports `error` or `rejected` are excluded — starting in
+0.2.81, failed or rejected searches are no longer counted for billing,
+matching Anthropic; completions with an omitted result still count, zero is
+omitted, and older magpie ignores the field, yetone/magpie#9584).
+
+When magpie also advertises `magpie.searchCards`, each completed
+`web_search_tool_call` on a streaming reply emits a standalone `choices: []`
+SSE chunk carrying a top-level `magpie_search: { query, hits }` object before
+the answer text (`hits` carries `{ title, url }` and, when non-empty,
+`cited_text` trimmed and capped at 150 characters from `WebSearchReference.chunk`;
+references without a `url` are skipped, `web_fetch_tool_call` is excluded,
+and cached replays and non-streaming replies omit it). Magpie decodes these
+into search cards for Responses and Anthropic clients and strips them on Chat
+passthrough. On OpenCode or older magpie without `magpie.searchCards`, no
+`magpie_search` chunks are emitted and stream output is unchanged.
 
 On OpenCode or older magpie without `chatSearches`, Cursor's own web search
 and fetch are refused like its other tools (the temporary `web_search_test`
