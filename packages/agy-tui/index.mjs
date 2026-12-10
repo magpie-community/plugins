@@ -2223,17 +2223,31 @@ export function resultOf(messages) {
 // parked agy would keep serving the old history and report uncompacted usage.
 // The one exception is a cut while agy still holds calls of the generation
 // (parkedHistoryCut, below; plugins#2206).
-export function parkedPrefixMatches(waitingMessages, messages) {
+// Closed blocks stripped or moved in the last turn, block-only notes dropped
+// after a tool result, masking drift, and (with AGY_TUI_CARRY_SYSTEM_DIFF=1)
+// small instruction changes carry on via rowsMatched (inserted: false), with
+// any instruction diff appended to `changes` only on match.
+export function parkedPrefixMatches(waitingMessages, messages, changes = []) {
   if (!Array.isArray(waitingMessages) || !Array.isArray(messages)) return true
   const assistant = messages.findLastIndex((m) => m?.role === "assistant")
   if (assistant < 0) return false
-  const prefixKey = chatKey(messages.slice(0, assistant))
+  const prefix = messages.slice(0, assistant)
+  const prefixKey = chatKey(prefix)
   if (prefixKey === chatKey(waitingMessages)) return true
   const last = waitingMessages.at(-1)
-  if (last?.role === "user" && last.content === CONTINUE_NOTE) {
-    return prefixKey === chatKey(waitingMessages.slice(0, -1))
+  const trimmed = last?.role === "user" && last.content === CONTINUE_NOTE
+    ? waitingMessages.slice(0, -1)
+    : null
+  if (trimmed && prefixKey === chatKey(trimmed)) return true
+  const rows = prefix.map(rowOf)
+  const hashes = rows.map(rowHash)
+  const matches = (expected) => {
+    const found = []
+    if (rowsMatched(keptRows(expected, []), rows, hashes, found, false) == null) return false
+    changes.push(...found)
+    return true
   }
-  return false
+  return trimmed ? matches(trimmed) || matches(waitingMessages) : matches(waitingMessages)
 }
 
 // A client may cut its earlier history down between two steps of one turn
@@ -3706,7 +3720,8 @@ export async function handle(home, input, init = {}) {
       // a cut is taken only while agy holds more of the generation: with
       // nothing held, a compacted chat starts over from the client's
       // history, so the usage is the compacted chat's (#1991)
-      const same = parkedPrefixMatches(waiting.messages, body.messages)
+      const changes = []
+      const same = parkedPrefixMatches(waiting.messages, body.messages, changes)
       const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls)
       const prefixMatches = same || cut
       let replies
@@ -3714,7 +3729,10 @@ export async function handle(home, input, init = {}) {
       if (prefixMatches) {
         try {
           if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
-            const trailing = notes.slice(results.length - 1)
+            const trailing = [
+              ...(changes.length ? [{ role: "system", content: changedInstructions(changes) }] : []),
+              ...notes.slice(results.length - 1),
+            ]
             replies = results.map((message, i) => ({
               id: message.tool_call_id,
               content: resultContent(message, i === results.length - 1 ? trailing : []),

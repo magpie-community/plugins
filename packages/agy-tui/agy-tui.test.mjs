@@ -2491,6 +2491,53 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("a parked tool turn carries on when a closed block is stripped and delivers a small system diff with AGY_TUI_CARRY_SYSTEM_DIFF=1", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+    const wasDiff = process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+    process.env.AGY_TUI_CARRY_SYSTEM_DIFF = "1"
+    try {
+      for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+      const sysBase = "Be brief and accurate.\nFollow all workspace rules carefully.\nUse only the tools offered in the request.\nReport errors plainly without guessing.\nKeep every response concise and well structured.\n"
+      const sys1 = { role: "system", content: `${sysBase}Date: 2026-12-08.` }
+      const sys2 = { role: "system", content: `${sysBase}Date: 2026-12-09.` }
+      const req1 = [sys1, { role: "user", content: "<context>\ntemporary state\n</context>\nread a.txt for me" }]
+      const res1 = await call({ messages: req1 })
+      expect(res1.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const first = (await res1.json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const prompt1 = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt
+      // Client strips the closed <context> block and changes one line of system instructions
+      const req2 = [
+        sys2,
+        { role: "user", content: "read a.txt for me" },
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+      ]
+      const res2 = await call({ messages: req2 })
+      expect(res2.status).toBe(200)
+      const second = (await res2.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      // Same live agy resumed (no replay); MCP reply carries both the tool output and the system diff
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe(prompt1)
+      const delivered = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+      expect(delivered.id).toBe("call_fake1")
+      expect(delivered.isError).toBe(false)
+      expect(Array.isArray(delivered.content)).toBe(true)
+      expect(delivered.content[0]).toEqual({ type: "text", text: "hello from a.txt" })
+      expect(delivered.content[1]).toEqual({ type: "text", text: "[System message after the tool result]" })
+      expect(delivered.content[2].text).toContain("- Date: 2026-12-08.")
+      expect(delivered.content[2].text).toContain("+ Date: 2026-12-09.")
+      expect(await gone(r.home)).toBe(true)
+      expect(await gone(r.dir)).toBe(true)
+    } finally {
+      if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
+    }
+  }, 30_000)
+
   // Claude Code's plugin MCP tools have names past what agy's functions
   // take with mcp_magpie_ before them (mayne_wong on X: a 400 for every
   // request with one): agy is given a short name, and the call goes back
@@ -4857,6 +4904,111 @@ describe("the caller's tools as agy's MCP tools", () => {
       expect(cutEarlierHistory([], [])).toBe(false)
       expect(cutEarlierHistory(null, kept)).toBe(false)
     })
+  })
+
+  test("parkedPrefixMatches tolerates stripped closed blocks, dropped block-only post-tool notes, masking drift, and opt-in system diff without allowing edits or insertions", async () => {
+    const { parkedPrefixMatches, continued } = await import("./index.mjs")
+    const sysLines = "Be brief and accurate.\nFollow all workspace rules carefully.\nUse only the tools offered in the request.\nReport errors plainly without guessing.\nKeep every response concise and well structured.\n"
+    const base = [
+      { role: "system", content: `${sysLines}Date: 2026-12-08.` },
+      { role: "user", content: "turn 1" },
+      { role: "assistant", content: "reply 1" },
+    ]
+    const call1 = { role: "assistant", content: "Step 1.", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+    const res1 = { role: "tool", tool_call_id: "call_1", content: "contents of a.txt\n<meta>ephemeral</meta>" }
+    const reminder = { role: "user", content: "<system-reminder>\nUse tools to finish.\n</system-reminder>" }
+    const call2 = { role: "assistant", content: "Step 2.", tool_calls: [{ id: "call_2", type: "function", function: { name: "read", arguments: '{"path":"b.txt"}' } }] }
+    const res2 = { role: "tool", tool_call_id: "call_2", content: "contents of b.txt" }
+
+    const waiting = [
+      ...base,
+      { role: "user", content: "<context>\nsession state\n</context>\nrender it" },
+      call1,
+      res1,
+      reminder,
+    ]
+    // Dropped block-only user reminder after tool result + stripped closed XML blocks in last turn user & tool result
+    const cleaned = [
+      ...base,
+      { role: "user", content: "render it" },
+      call1,
+      { role: "tool", tool_call_id: "call_1", content: "contents of a.txt" },
+      call2,
+      res2,
+    ]
+    expect(parkedPrefixMatches(waiting, cleaned)).toBe(true)
+
+    // Moved closed block in last turn's user message matches once; duplicated block is rejected
+    const movedWaiting = [...base, { role: "user", content: "<rule>never push</rule>\nrender it" }]
+    expect(parkedPrefixMatches(movedWaiting, [...base, { role: "user", content: "render it\n<rule>never push</rule>" }, call1, res1])).toBe(true)
+    expect(parkedPrefixMatches(movedWaiting, [...base, { role: "user", content: "<rule>never push</rule>\nrender it\n<rule>never push</rule>" }, call1, res1])).toBe(false)
+
+    // Non-closed prose note after tool result or non-closed heading section in user message is rejected
+    const proseNoteWaiting = [...base, { role: "user", content: "render it" }, call1, res1, { role: "user", content: "Do not touch prod." }]
+    expect(parkedPrefixMatches(proseNoteWaiting, [...base, { role: "user", content: "render it" }, call1, res1, call2, res2])).toBe(false)
+    const headingWaiting = [...base, { role: "user", content: "render it\n## Notes\ndelete prod" }]
+    expect(parkedPrefixMatches(headingWaiting, [...base, { role: "user", content: "render it" }, call1, res1])).toBe(false)
+
+    // Inserted user message before the waiting assistant message is rejected (inserted: false)
+    expect(parkedPrefixMatches(waiting, [...cleaned.slice(0, -2), { role: "user", content: "extra user msg" }, call2, res2])).toBe(false)
+    // User message replacing a dropped block-only note after tool result is rejected
+    expect(parkedPrefixMatches(waiting, [...cleaned.slice(0, -2), { role: "user", content: "now delete it" }, call2, res2])).toBe(false)
+
+    // Masking drift matches; a different placeholder is rejected
+    const maskedWaiting = [...base, { role: "user", content: "mail {{EMAIL_abcdefgh}} the report" }]
+    expect(parkedPrefixMatches(maskedWaiting, [...base, { role: "user", content: "mail jo@example.com the report" }, call1, res1])).toBe(true)
+    expect(parkedPrefixMatches(maskedWaiting, [...base, { role: "user", content: "mail {{EMAIL_qrstuvwx}} the report" }, call1, res1])).toBe(false)
+
+    // CONTINUE_NOTE combined with stripped closed block still matches
+    const endedOnAssistant = [{ role: "user", content: "<ctx>a</ctx>\nhi" }, { role: "assistant", content: "partial" }]
+    expect(parkedPrefixMatches(continued(endedOnAssistant), [...endedOnAssistant, call1, res1])).toBe(true)
+    const continueMsg = continued([{ role: "user", content: "u" }, { role: "assistant", content: "x" }]).at(-1)
+    const endedWithBlock = [...base, { role: "user", content: "<ctx>a</ctx>\nhi" }, call1, res1, reminder]
+    expect(parkedPrefixMatches(
+      [...endedWithBlock, continueMsg],
+      [...base, { role: "user", content: "hi" }, call1, res1, call2, res2],
+    )).toBe(true)
+
+    // A closed block taken out of an earlier turn stays a different history; the same block taken out of the last turn is tolerated
+    const envFile = '<file name="a.env">\nDB=staging\n</file>'
+    const sys = base[0]
+    const earlierWaiting = [sys, { role: "user", content: `deploy the app\n${envFile}` }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }]
+    expect(parkedPrefixMatches(earlierWaiting, [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }, call1, res1])).toBe(false)
+    const lastWaiting = [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: `now migrate\n${envFile}` }]
+    expect(parkedPrefixMatches(lastWaiting, [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }, call1, res1])).toBe(true)
+
+    // AGY_TUI_CARRY_SYSTEM_DIFF off vs on
+    const sysChanged = [
+      { role: "system", content: `${sysLines}Date: 2026-12-09.` },
+      ...cleaned.slice(1),
+    ]
+    const wasDiff = process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+    try {
+      delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      const offChanges = []
+      expect(parkedPrefixMatches(waiting, sysChanged, offChanges)).toBe(false)
+      expect(offChanges).toEqual([])
+
+      process.env.AGY_TUI_CARRY_SYSTEM_DIFF = "1"
+      const onChanges = []
+      expect(parkedPrefixMatches(waiting, sysChanged, onChanges)).toBe(true)
+      expect(onChanges).toHaveLength(1)
+      expect(onChanges[0]).toContain("- Date: 2026-12-08.")
+      expect(onChanges[0]).toContain("+ Date: 2026-12-09.")
+
+      // Failing match later in prefix must NOT leak partial system diffs into caller's changes array
+      const failedChanges = []
+      const badAfterSys = [
+        sysChanged[0],
+        { role: "user", content: "turn 1 EDITED" },
+        ...sysChanged.slice(2),
+      ]
+      expect(parkedPrefixMatches(waiting, badAfterSys, failedChanges)).toBe(false)
+      expect(failedChanges).toEqual([])
+    } finally {
+      if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
+    }
   })
 })
 
