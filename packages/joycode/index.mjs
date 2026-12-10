@@ -664,6 +664,14 @@ function normalizeResponsesSse(source) {
       try { payload = JSON.parse(data.join('\n')) } catch {}
     }
 
+    // A frame not ended by a blank line is where the stream was cut. SSE only hands a
+    // client a frame at its blank line, so it is left out and the error flush appends
+    // ends the stream on its own. Check this before converting any business failure.
+    if (!delimited) {
+      atEventBoundary = true
+      return
+    }
+
     if (payload && typeof payload === 'object' && payload.status === 'FAILED_RESPONSE' && nonZeroCode(payload.code)) {
       emitError(controller, { ...payload, type: 'error' }, lines.find(entry => entry.ending)?.ending || '\n')
       terminalSeen = true
@@ -671,21 +679,14 @@ function normalizeResponsesSse(source) {
       return
     }
 
-    // A frame not ended by a blank line is where the stream was cut. SSE only hands a
-    // client a frame at its blank line, so it is left out and the error flush appends
-    // ends the stream on its own. This applies to standard and JoyCode-wrapped streams.
-    if (!delimited) {
-      atEventBoundary = true
-      return
-    }
-
-    // [DONE] is not the completion payload a pending wrapped event name was waiting for.
-    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]') {
+    // [DONE] does not replace a missing terminal event, but must survive after one.
+    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]' && !terminalSeen) {
       atEventBoundary = true
       return
     }
 
     // A name on its own says nothing about the response: only data can end it.
+    if (data.join('\n') === '[DONE]') terminalSeen = true
     const type = payload?.type || (data.length ? eventName : '')
     if (type === 'response.completed') {
       const output = payload?.response?.output ?? payload?.output
@@ -720,6 +721,8 @@ function normalizeResponsesSse(source) {
     // standard frame stays in place. An unterminated comment is dropped with the cut frame.
     if (comment && ending && (awaitingData || !frameLines.length)) {
       controller.enqueue(encoder.encode(line))
+      lineEnding = ending
+      lastLineEnding = ending
       return 'emit'
     }
     const normalizedBody = body.startsWith('data: data: ')
@@ -730,6 +733,8 @@ function normalizeResponsesSse(source) {
     if (!body && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) {
       // The unwrapped event name is followed by a blank line of its own. Hold that
       // separator back so the name and its data leave as one standard SSE event.
+      lastLineEnding = ending
+      lineEnding = ending
       return 'discard'
     }
     frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending, wrapped: unwrappedEvent })

@@ -575,6 +575,26 @@ test('Responses malformed completed payload emits one empty_response without thr
   assert.equal(events[0].code, 'empty_response')
 })
 
+test('Responses error uses the held LF separator when it crosses a CR chunk', async t => {
+  const r = await request(t, new Response(chunks(['data: event: response.completed\r', '\n\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+})
+
+test('Responses accepts a closed [DONE] sentinel as the terminal event', async t => {
+  const r = await request(t, new Response('data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: [DONE]\n\n')
+})
+
 test('Responses converts a double-wrapped JoyCode failure and suppresses later success', async t => {
   const failure = {
     code: 'QUOTA_EXHAUSTED',
@@ -602,6 +622,53 @@ test('Responses converts a double-wrapped JoyCode failure and suppresses later s
   assert.equal(events[0].code, failure.code)
   assert.equal(events[0].cause.detail, failure.cause.detail)
   assert.equal(events.some(event => event.type === 'response.completed'), false)
+})
+
+test('Responses leaves out a valid business failure that lacks its blank line', async t => {
+  const failure = { status: 'FAILED_RESPONSE', code: 'QUOTA_EXHAUSTED', message: 'credits exhausted' }
+  const r = await request(t, new Response(`data: data: ${JSON.stringify(failure)}\n`, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+})
+
+test('Responses preserves a wrapped [DONE] after a successful terminal event', async t => {
+  const event = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `data: ${JSON.stringify(event)}\n\ndata: event: done\n\ndata: [DONE]\n\n`
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), `data: ${JSON.stringify(event)}\n\nevent: done\ndata: [DONE]\n\n`)
+})
+
+test('Responses errors end the same way after whole or split CRLF heartbeats', async t => {
+  let parts = [': heartbeat\r\n']
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: '', orgFullName: '' } })
+    }
+    return new Response(chunks(parts), { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  let first
+  for (let split of [false, true]) {
+    parts = split ? [': heartbeat\r', '\n'] : [': heartbeat\r\n']
+    const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+    })
+    const body = await r.text()
+    assert.equal(body, first ?? ': heartbeat\r\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n')
+    first ??= body
+  }
 })
 
 // Separate contexts avoid stacked fetch mocks leaking under Bun's node:test adapter.
@@ -729,7 +796,7 @@ test('Responses keeps a [DONE] frame with a standard event name', async t => {
     input: 'https://api-ai.jd.com/v1/responses',
     payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
   })
-  assert.equal(await r.text(), 'event: done\ndata: [DONE]\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+  assert.equal(await r.text(), upstreamText)
 })
 
 test('Responses leaves out a wrapped terminal event name followed by a complete [DONE] instead of its payload', async t => {
