@@ -1,10 +1,8 @@
 import { configInt } from "./src/core.mjs";
 import { dotsCollect } from "./src/collect.mjs";
-import { dotsSearch } from "./src/dots.mjs";
 import { dotsNote } from "./src/note.mjs";
 import { parseNoteArgs } from "./src/parse.mjs";
-
-const ERROR = "[magpie-dots-search]";
+import { createDotsSearchHook } from "./src/search.mjs";
 
 export const DotsSearch = async (_input, options = {}) => {
   const timeoutMs = configInt(options, "timeoutMs", "DOTS_TIMEOUT_MS", 50_000, 5_000, 120_000);
@@ -15,28 +13,7 @@ export const DotsSearch = async (_input, options = {}) => {
   const maxSources = configInt(options, "maxSources", "DOTS_MAX_SOURCES", 15, 1, 30);
 
   const search = {};
-  search.dots = {
-    name: "点点（小红书）",
-    keysURL: "https://www.xiaohongshu.com/ai_chat_tab",
-    keyOptional: true,
-    async execute({ query, count }, ctx) {
-      try {
-        const maxPages = Math.min(8, Math.max(1, Number(count) || 8));
-        const { pages } = await dotsSearch({
-          query,
-          timeoutMs: searchTimeoutMs,
-          maxSources,
-          maxPages,
-          signal: ctx?.abort,
-          options,
-        });
-        return pages;
-      } catch (error) {
-        console.warn(`${ERROR} dots search failed: ${error?.message ?? error}`);
-        return [];
-      }
-    },
-  };
+  search.dots = createDotsSearchHook({ searchTimeoutMs, maxSources, options });
 
   const tool = {};
   tool.xhs_dots_search = {
@@ -45,7 +22,7 @@ export const DotsSearch = async (_input, options = {}) => {
       type: "object",
       properties: {
         query: { type: "string", description: "要问点点的问题或搜索词" },
-        timeout_ms: { type: "integer", minimum: 5000, maximum: 120000, description: "最长等待毫秒数" },
+        timeout_ms: { type: "integer", minimum: 5000, maximum: 52000, description: "最长等待毫秒数" },
         max_sources: { type: "integer", minimum: 1, maximum: 30, description: "最多返回的引用数量" },
       },
       required: ["query"],
@@ -70,7 +47,7 @@ export const DotsSearch = async (_input, options = {}) => {
         note_id: { type: "string", description: "小红书笔记 ID" },
         xsec_token: { type: "string", description: "点点来源返回的 xsec_token" },
         note_url: { type: "string", description: "完整笔记链接，会从中解析 note_id 和 xsec_token" },
-        timeout_ms: { type: "integer", minimum: 5000, maximum: 120000, description: "最长等待毫秒数" },
+        timeout_ms: { type: "integer", minimum: 5000, maximum: 52000, description: "最长等待毫秒数" },
         max_comments: { type: "integer", minimum: 0, maximum: 10000, description: "最多返回的评论数量；0 表示全部" },
       },
     },
@@ -101,7 +78,7 @@ export const DotsSearch = async (_input, options = {}) => {
         },
         max_notes: { type: "integer", minimum: 1, maximum: 30, description: "本次最多采集多少篇笔记" },
         max_comments: { type: "integer", minimum: 0, maximum: 10000, description: "每篇最多评论；0 表示全部" },
-        timeout_ms: { type: "integer", minimum: 5000, maximum: 120000, description: "本次总时间预算" },
+        timeout_ms: { type: "integer", minimum: 5000, maximum: 52000, description: "本次总时间预算" },
         output_path: { type: "string", description: "可选：把完整结果写入 JSON 文件，返回摘要和路径" },
       },
     },

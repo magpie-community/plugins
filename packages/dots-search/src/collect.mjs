@@ -1,8 +1,31 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { profileDir } from "./browser.mjs";
 import { dotsSearch } from "./dots.mjs";
 import { dotsNote } from "./note.mjs";
 import { parseNoteArgs } from "./parse.mjs";
+
+async function assertMissing(target) {
+  try {
+    await stat(target);
+    throw new Error(`目标文件已存在，不覆盖：${target}`);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+export async function resolveOutputTarget(outputPath, query, dataRoot) {
+  const requested = path.resolve(String(outputPath));
+  if (requested === dataRoot || requested.startsWith(dataRoot + path.sep)) {
+    await assertMissing(requested);
+    return requested;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const safeBase = String(query ?? "").trim().replace(/[\\/:*?"<>|]+/g, "_").slice(0, 40) || "dots-collect";
+  const absolute = path.join(dataRoot, `${stamp}_${safeBase}.json`);
+  await assertMissing(absolute);
+  return absolute;
+}
 
 export async function dotsCollect({
   query = "",
@@ -13,6 +36,8 @@ export async function dotsCollect({
   outputPath = "",
   signal,
   options = {},
+  searchFn = dotsSearch,
+  noteFn = dotsNote,
 } = {}) {
   const startedAt = Date.now();
   const deadline = startedAt + Math.max(5_000, timeoutMs - 2_000);
@@ -35,7 +60,7 @@ export async function dotsCollect({
     const text = String(query ?? "").trim();
     if (!text) throw new Error("query 或 note_urls 至少提供一个");
     const searchTimeoutMs = Math.min(26_000, Math.max(8_000, timeoutMs - 12_000));
-    search = await dotsSearch({
+    search = await searchFn({
       query: text,
       timeoutMs: searchTimeoutMs,
       maxSources: 30,
@@ -78,7 +103,7 @@ export async function dotsCollect({
     }
     const perNoteTimeout = Math.min(30_000, Math.max(5_000, remainingMs - 1_000));
     try {
-      const note = await dotsNote({
+      const note = await noteFn({
         noteId: source.id,
         xsecToken: source.xsec_token || "",
         timeoutMs: perNoteTimeout,
@@ -97,7 +122,7 @@ export async function dotsCollect({
     }
   }
 
-  const remaining = selected.slice(index).map((source) => ({
+  const remaining = uniqueSources.slice(index).map((source) => ({
     note_id: source.id ?? "",
     title: source.title ?? "",
     url: source.url ?? "",
@@ -122,7 +147,8 @@ export async function dotsCollect({
   };
 
   if (outputPath) {
-    const absolute = path.resolve(String(outputPath));
+    const dataRoot = path.resolve(path.dirname(profileDir(options)), "output");
+    const absolute = await resolveOutputTarget(outputPath, query, dataRoot);
     result.output_path = absolute;
     await mkdir(path.dirname(absolute), { recursive: true });
     await writeFile(absolute, JSON.stringify(result, null, 2), "utf8");

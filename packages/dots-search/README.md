@@ -6,6 +6,11 @@ Xiaohongshu's built-in “点点” (Dots) AI as a web search source in Magpie, 
 magpie plugin add @magpie-community/tools-dots-search
 ```
 
+## Account risk
+
+- This plugin drives a signed-in Xiaohongshu web session with browser automation. Xiaohongshu may rate-limit, restrict features or ban accounts it detects as automated. Use a secondary account, not your main one.
+- With the Dots web search source enabled, **every** Magpie web search sends a query to Xiaohongshu through this account and leaves a new Dots conversation (`ai_chat_tab?searchKeyWord=…`). Xiaohongshu can see those records; decide whether the frequency and volume are acceptable for you.
+
 ## What it adds
 
 - **Web search source `dots`**: every Magpie web search also asks Dots and returns its answer with the notes and web pages it cites. A failed or timed-out Dots call returns nothing, so the other search sources still answer.

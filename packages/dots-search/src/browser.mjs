@@ -4,7 +4,7 @@ import { configBool, configString, firstExisting } from "./core.mjs";
 
 let queue = Promise.resolve();
 
-function profileDir(options = {}) {
+export function profileDir(options = {}) {
   const configured = configString(options, "profileDir", "DOTS_PROFILE_DIR");
   if (configured) {
     const expanded = configured.startsWith("~") ? path.join(os.homedir(), configured.slice(1)) : configured;
@@ -34,19 +34,27 @@ async function launchAndRun(options, callback) {
   const executablePath = chromePath(options);
   if (!executablePath) throw new Error("未找到 Chrome；请在插件选项里设置 chromePath");
   const { default: puppeteer } = await import("puppeteer-core");
-  const browser = await puppeteer.launch({
-    headless: configBool(options, "headless", "DOTS_HEADLESS", true),
-    executablePath,
-    userDataDir: profileDir(options),
-    defaultViewport: { width: 1366, height: 900, deviceScaleFactor: 1 },
-    args: [
-      "--disable-blink-features=AutomationControlled",
-      "--lang=zh-CN",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-dev-shm-usage",
-    ],
-  });
+  let browser;
+  try {
+    browser = await puppeteer.launch({
+      headless: configBool(options, "headless", "DOTS_HEADLESS", true),
+      executablePath,
+      userDataDir: profileDir(options),
+      defaultViewport: { width: 1366, height: 900, deviceScaleFactor: 1 },
+      args: [
+        "--disable-blink-features=AutomationControlled",
+        "--lang=zh-CN",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-dev-shm-usage",
+      ],
+    });
+  } catch (error) {
+    if (/user data directory|profile|in use|lock/i.test(String(error?.message ?? error))) {
+      throw new Error(`Chrome 启动失败：登录用的 profile 正被另一个 Chrome 窗口占用，请先关闭登录用的窗口再试。(${error?.message ?? error})`);
+    }
+    throw error;
+  }
   try {
     return await callback(browser);
   } finally {
@@ -55,7 +63,10 @@ async function launchAndRun(options, callback) {
 }
 
 export async function withBrowser(options, callback) {
-  const next = queue.then(() => launchAndRun(options, callback));
+  const next = queue.then(() => {
+    if (options?.signal?.aborted) throw new Error("点点请求已取消");
+    return launchAndRun(options, callback);
+  });
   queue = next.then(() => undefined, () => undefined);
   return next;
 }

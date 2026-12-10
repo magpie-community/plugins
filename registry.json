@@ -571,8 +571,8 @@
       "community": true,
       "icon": "https://www.xiaohongshu.com/favicon.ico",
       "summary": {
-        "en": "Xiaohongshu's Dots AI as a Magpie web search source, plus tools for every agent to read a note's full text, images and all comments, and to collect a search's notes. Uses a dedicated Chrome profile; no local OCR. Unofficial.",
-        "zh": "把小红书内置的「点点」AI 接入 Magpie：作为网页搜索源，也给每个 agent 提供读取笔记正文、全部图片和评论、批量采集工具。使用独立 Chrome 登录态，不做本地 OCR。非官方。"
+        "en": "Xiaohongshu's Dots AI as a Magpie web search source, plus tools for every agent to read a note's full text, images and all comments, and to collect a search's notes. Uses a dedicated Chrome profile; no local OCR. Unofficial: automated use may rate-limit or ban the account, and every web search is recorded as a Dots conversation.",
+        "zh": "把小红书内置的「点点」AI 接入 Magpie：作为网页搜索源，也给每个 agent 提供读取笔记正文、全部图片和评论、批量采集工具。使用独立 Chrome 登录态，不做本地 OCR。非官方；自动化访问可能导致账号被限流或封禁，且每次网页搜索都会在点点留下一条对话记录。"
       }
     }
   ]

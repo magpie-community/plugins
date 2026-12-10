@@ -1,4 +1,5 @@
-import { withBrowser, sleep } from "./browser.mjs";
+import { withBrowser, sleep, profileDir } from "./browser.mjs";
+import { normalizeNote } from "./parse.mjs";
 
 export async function dotsNote({
   noteId,
@@ -20,6 +21,7 @@ export async function dotsNote({
   try {
     return await withBrowser(options, async (browser) => {
       const page = await browser.newPage();
+      page.__dotsOptions = options;
       try {
         await page.setUserAgent((await browser.userAgent()).replace("HeadlessChrome", "Chrome"));
         const token = String(xsecToken ?? "").trim();
@@ -49,7 +51,7 @@ async function waitForNote(page, noteId, signal) {
   let sawNoteBody = false;
   while (Date.now() < deadline && !signal.aborted) {
     if (/\/login\b|website-login|captcha/i.test(page.url())) {
-      throw new Error("小红书登录态已失效或触发验证，请用 D:\\ai\\apps\\magpie-dots-search\\profile 启动 Chrome 重新扫码登录");
+      throw new Error(`小红书登录态已失效或触发验证，请用 ${profileDir(page.__dotsOptions ?? {})} 启动 Chrome 重新扫码登录`);
     }
     const status = await page.evaluate((id) => {
       const detail = window.__INITIAL_STATE__?.note?.noteDetailMap?.[id];
@@ -68,7 +70,7 @@ async function waitForNote(page, noteId, signal) {
     if (status === "ready") return;
     if (status === "note_only") sawNoteBody = true;
     if (status === "login") {
-      throw new Error("小红书登录态已失效或触发验证，请用 D:\\ai\\apps\\magpie-dots-search\\profile 启动 Chrome 重新扫码登录");
+      throw new Error(`小红书登录态已失效或触发验证，请用 ${profileDir(page.__dotsOptions ?? {})} 启动 Chrome 重新扫码登录`);
     }
     if (status === "unavailable") {
       throw new Error("笔记不可访问或已被删除（请确认 note_id 与 xsec_token 是否有效）");
@@ -167,89 +169,3 @@ async function readState(page, noteId) {
   }, noteId);
 }
 
-function normalizeNote(state, requestedId, maxComments) {
-  const note = state.note ?? {};
-  const comments = state.comments ?? {};
-  const allComments = comments.list ?? [];
-  const limit = Number(maxComments) > 0 ? Number(maxComments) : allComments.length;
-  const selectedComments = allComments.slice(0, limit);
-  const loadedSubComments = allComments.reduce((sum, comment) => sum + (comment.subComments?.length ?? 0), 0);
-  const returnedSubComments = selectedComments.reduce((sum, comment) => sum + (comment.subComments?.length ?? 0), 0);
-  const declaredCount = Number(note.interactInfo?.commentCount ?? 0) || 0;
-  const loadedTotal = allComments.length + loadedSubComments;
-  const complete = !comments.hasMore
-    && (declaredCount <= 0 || loadedTotal >= declaredCount || allComments.length >= declaredCount);
-  const images = (note.imageList ?? []).map((image) => {
-    const preferred = image.urlDefault || image.urlPre
-      || image.infoList?.find((item) => item.imageScene === "WB_DFT")?.url
-      || image.infoList?.find((item) => item.imageScene === "WB_PRV")?.url
-      || "";
-    return {
-      url: preferred,
-      width: image.width ?? null,
-      height: image.height ?? null,
-      live_photo: Boolean(image.livePhoto),
-    };
-  }).filter((image) => image.url);
-  return {
-    note_id: note.noteId || requestedId,
-    type: note.type ?? "normal",
-    title: note.title ?? "",
-    content: note.desc ?? "",
-    author: {
-      id: note.user?.userId ?? "",
-      nickname: note.user?.nickname ?? "",
-      avatar: note.user?.avatar ?? "",
-    },
-    publish_time: isoTime(note.time),
-    ip_location: note.ipLocation ?? "",
-    tags: (note.tagList ?? []).map((tag) => tag.name).filter(Boolean),
-    images,
-    interactions: {
-      liked_count: note.interactInfo?.likedCount ?? "",
-      collected_count: note.interactInfo?.collectedCount ?? "",
-      comment_count: note.interactInfo?.commentCount ?? "",
-      share_count: note.interactInfo?.shareCount ?? "",
-    },
-    xsec_token: note.xsecToken || "",
-    comments: {
-      complete: complete && selectedComments.length === allComments.length,
-      declared_count: declaredCount,
-      loaded_top_level: allComments.length,
-      loaded_sub_comments: loadedSubComments,
-      loaded_total: loadedTotal,
-      returned_top_level: selectedComments.length,
-      returned_sub_comments: returnedSubComments,
-      has_more: !complete || selectedComments.length < allComments.length,
-      cursor: comments.cursor ?? "",
-      items: selectedComments.map(normalizeComment),
-    },
-  };
-}
-
-function normalizeComment(comment) {
-  return {
-    id: comment.id ?? "",
-    author: {
-      id: comment.userInfo?.userId ?? "",
-      nickname: comment.userInfo?.nickname ?? "",
-      avatar: comment.userInfo?.image ?? "",
-    },
-    content: comment.content ?? "",
-    create_time: isoTime(comment.createTime),
-    ip_location: comment.ipLocation ?? "",
-    like_count: comment.likeCount ?? "",
-    is_author: Boolean(comment.showTags?.includes("is_author")),
-    is_top: Boolean(comment.showTags?.includes("user_top")),
-    sub_comment_count: Number(comment.subCommentCount ?? comment.subComments?.length ?? 0) || 0,
-    sub_comment_has_more: Boolean(comment.subCommentHasMore),
-    pictures: (comment.pictures ?? []).map((picture) => picture?.urlDefault || picture?.urlPre || picture?.url).filter(Boolean),
-    sub_comments: (comment.subComments ?? []).map(normalizeComment),
-  };
-}
-
-function isoTime(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number) || number <= 0) return "";
-  return new Date(number).toISOString();
-}

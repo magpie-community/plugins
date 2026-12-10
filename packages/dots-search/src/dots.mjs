@@ -1,5 +1,5 @@
-import { withBrowser, sleep } from "./browser.mjs";
-import { appendSources, chunkUrl, cleanAnswer, compactSources, normalizeDotsQuery, utf8Chunks } from "./parse.mjs";
+import { withBrowser, sleep, profileDir } from "./browser.mjs";
+import { appendSources, chunkUrl, cleanAnswer, compactSources, normalizeDotsQuery, parseConversation, searchPages, utf8Chunks } from "./parse.mjs";
 
 const AI_CHAT = "https://www.xiaohongshu.com/ai_chat_tab";
 const DETAIL_ENDPOINT = "https://edith.xiaohongshu.com/api/sns/agentspark/web/conversation/detail";
@@ -25,6 +25,7 @@ export async function dotsSearch({
   try {
     return await withBrowser(options, async (browser) => {
       const page = await browser.newPage();
+      page.__dotsOptions = options;
       try {
         await page.setUserAgent((await browser.userAgent()).replace("HeadlessChrome", "Chrome"));
         let sessionFromRequest = "";
@@ -86,7 +87,7 @@ export async function dotsSearch({
 function assertLoggedInPage(page) {
   const current = page.url();
   if (/\/login\b|website-login|captcha/i.test(current)) {
-    throw new Error("小红书登录态已失效或触发验证，请用 D:\\ai\\apps\\magpie-dots-search\\profile 启动 Chrome 重新扫码登录");
+    throw new Error(`小红书登录态已失效或触发验证，请用 ${profileDir(page.__dotsOptions ?? {})} 启动 Chrome 重新扫码登录`);
   }
 }
 
@@ -102,7 +103,7 @@ async function typeAndSend(page, text, signal, softDeadline) {
   }
   const hasLoginBox = await page.evaluate(() => Boolean(document.querySelector('[class*="login-container"], .login-modal, [class*="qrcode"]'))).catch(() => false);
   if (hasLoginBox) {
-    throw new Error("小红书登录态已失效，请用 D:\\ai\\apps\\magpie-dots-search\\profile 启动 Chrome 重新扫码登录");
+    throw new Error(`小红书登录态已失效，请用 ${profileDir(page.__dotsOptions ?? {})} 启动 Chrome 重新扫码登录`);
   }
   if (Date.now() >= softDeadline) {
     throw new Error("点点页面加载超时");
@@ -146,7 +147,7 @@ async function waitForAnswer(page, sessionId, query, softDeadline, signal, outer
     if (detail?.success === false || (typeof detail?.code === "number" && detail.code !== 0)) {
       const msg = String(detail?.msg || detail?.message || `code=${detail?.code}`);
       if (detail?.code === -100 || detail?.code === 401 || detail?.code === 461 || /登录|验证|captcha/i.test(msg)) {
-        throw new Error(`小红书登录态异常（${msg}），请用 D:\\ai\\apps\\magpie-dots-search\\profile 重新扫码登录`);
+        throw new Error(`小红书登录态异常（${msg}），请用 ${profileDir(page.__dotsOptions ?? {})} 重新扫码登录`);
       }
       errorStreak += 1;
       if (errorStreak >= 3) throw new Error(`点点会话接口异常：${msg}`);
@@ -178,38 +179,3 @@ async function fetchDetail(page, sessionId) {
   }, url);
 }
 
-function parseConversation(detail, query) {
-  const messages = detail?.data?.messages ?? [];
-  const userText = (message) => (message.msg_info?.payloads ?? [])
-    .filter((payload) => payload.content_type === 4)
-    .flatMap((payload) => payload.inputs ?? [])
-    .map((input) => input?.info?.text ?? "")
-    .join(" ");
-  const users = messages.filter((message) => message.sender_id !== AI_SENDER && userText(message));
-  const user = users.find((message) => userText(message).includes(query)) ?? users[0];
-  const aiMessages = messages.filter((message) => message.sender_id === AI_SENDER && (!user || message.reply_to === user.msg_id));
-  const answerMessage = aiMessages.find((message) => (message.msg_info?.payloads ?? []).some((payload) => payload.content_type === 8));
-  const thinkingMessage = aiMessages.find((message) => (message.msg_info?.payloads ?? []).some((payload) => payload.content_type === 9));
-  const markdown = (answerMessage?.msg_info?.payloads ?? [])
-    .filter((payload) => payload.content_type === 8)
-    .flatMap((payload) => payload.elements ?? [])
-    .filter((element) => element.element_type === "markdown")
-    .map((element) => element.markdown?.text ?? "")
-    .join("\n\n")
-    .trim();
-  const sources = (thinkingMessage?.msg_info?.payloads ?? [])
-    .filter((payload) => payload.content_type === 9)
-    .flatMap((payload) => payload.thinking?.response ?? []);
-  const finished = answerMessage?.msg_info?.extra?.finish_reason === "stop";
-  return { markdown, sources, finished };
-}
-
-function searchPages(full, maxPages) {
-  const chunks = utf8Chunks(full.answer_markdown, 1400, maxPages);
-  return chunks.map((text, index) => ({
-    title: `点点 AI 总结（${index + 1}/${chunks.length}）：${full.query}`,
-    url: chunkUrl(full.conversation_url, index),
-    text,
-    age: "",
-  }));
-}

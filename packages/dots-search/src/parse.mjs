@@ -189,6 +189,44 @@ export function normalizeDotsQuery(query) {
   return stripped || raw;
 }
 
+export function searchPages(full, maxPages = 8) {
+  const chunks = utf8Chunks(full.answer_markdown, 1400, maxPages);
+  return chunks.map((text, index) => ({
+    title: `点点 AI 总结（${index + 1}/${chunks.length}）：${full.query}`,
+    url: chunkUrl(full.conversation_url, index),
+    text,
+    age: "",
+  }));
+}
+
+const AI_SENDER = "diandian-agent";
+
+export function parseConversation(detail, query) {
+  const messages = detail?.data?.messages ?? [];
+  const userText = (message) => (message.msg_info?.payloads ?? [])
+    .filter((payload) => payload.content_type === 4)
+    .flatMap((payload) => payload.inputs ?? [])
+    .map((input) => input?.info?.text ?? "")
+    .join(" ");
+  const users = messages.filter((message) => message.sender_id !== AI_SENDER && userText(message));
+  const user = users.find((message) => userText(message).includes(query)) ?? users[0];
+  const aiMessages = messages.filter((message) => message.sender_id === AI_SENDER && (!user || message.reply_to === user.msg_id));
+  const answerMessage = aiMessages.find((message) => (message.msg_info?.payloads ?? []).some((payload) => payload.content_type === 8));
+  const thinkingMessage = aiMessages.find((message) => (message.msg_info?.payloads ?? []).some((payload) => payload.content_type === 9));
+  const markdown = (answerMessage?.msg_info?.payloads ?? [])
+    .filter((payload) => payload.content_type === 8)
+    .flatMap((payload) => payload.elements ?? [])
+    .filter((element) => element.element_type === "markdown")
+    .map((element) => element.markdown?.text ?? "")
+    .join("\n\n")
+    .trim();
+  const sources = (thinkingMessage?.msg_info?.payloads ?? [])
+    .filter((payload) => payload.content_type === 9)
+    .flatMap((payload) => payload.thinking?.response ?? []);
+  const finished = answerMessage?.msg_info?.extra?.finish_reason === "stop";
+  return { markdown, sources, finished };
+}
+
 export function parseNoteArgs(args = {}) {
   const url = String(args.note_url ?? "").trim();
   let urlId = "";
@@ -208,4 +246,91 @@ export function parseNoteArgs(args = {}) {
   const xsecToken = String(args.xsec_token ?? "").trim() || urlToken;
   if (!noteId) throw new Error("请提供 note_id 或 note_url");
   return { noteId, xsecToken };
+}
+
+export function normalizeNote(state, requestedId, maxComments) {
+  const note = state.note ?? {};
+  const comments = state.comments ?? {};
+  const allComments = comments.list ?? [];
+  const limit = Number(maxComments) > 0 ? Number(maxComments) : allComments.length;
+  const selectedComments = allComments.slice(0, limit);
+  const loadedSubComments = allComments.reduce((sum, comment) => sum + (comment.subComments?.length ?? 0), 0);
+  const returnedSubComments = selectedComments.reduce((sum, comment) => sum + (comment.subComments?.length ?? 0), 0);
+  const declaredCount = Number(note.interactInfo?.commentCount ?? 0) || 0;
+  const loadedTotal = allComments.length + loadedSubComments;
+  const complete = !comments.hasMore
+    && (declaredCount <= 0 || loadedTotal >= declaredCount || allComments.length >= declaredCount);
+  const images = (note.imageList ?? []).map((image) => {
+    const preferred = image.urlDefault || image.urlPre
+      || image.infoList?.find((item) => item.imageScene === "WB_DFT")?.url
+      || image.infoList?.find((item) => item.imageScene === "WB_PRV")?.url
+      || "";
+    return {
+      url: preferred,
+      width: image.width ?? null,
+      height: image.height ?? null,
+      live_photo: Boolean(image.livePhoto),
+    };
+  }).filter((image) => image.url);
+  return {
+    note_id: note.noteId || requestedId,
+    type: note.type ?? "normal",
+    title: note.title ?? "",
+    content: note.desc ?? "",
+    author: {
+      id: note.user?.userId ?? "",
+      nickname: note.user?.nickname ?? "",
+      avatar: note.user?.avatar ?? "",
+    },
+    publish_time: isoTime(note.time),
+    ip_location: note.ipLocation ?? "",
+    tags: (note.tagList ?? []).map((tag) => tag.name).filter(Boolean),
+    images,
+    interactions: {
+      liked_count: note.interactInfo?.likedCount ?? "",
+      collected_count: note.interactInfo?.collectedCount ?? "",
+      comment_count: note.interactInfo?.commentCount ?? "",
+      share_count: note.interactInfo?.shareCount ?? "",
+    },
+    xsec_token: note.xsecToken || "",
+    comments: {
+      complete: complete && selectedComments.length === allComments.length,
+      declared_count: declaredCount,
+      loaded_top_level: allComments.length,
+      loaded_sub_comments: loadedSubComments,
+      loaded_total: loadedTotal,
+      returned_top_level: selectedComments.length,
+      returned_sub_comments: returnedSubComments,
+      has_more: !complete || selectedComments.length < allComments.length,
+      cursor: comments.cursor ?? "",
+      items: selectedComments.map(normalizeComment),
+    },
+  };
+}
+
+function normalizeComment(comment) {
+  return {
+    id: comment.id ?? "",
+    author: {
+      id: comment.userInfo?.userId ?? "",
+      nickname: comment.userInfo?.nickname ?? "",
+      avatar: comment.userInfo?.image ?? "",
+    },
+    content: comment.content ?? "",
+    create_time: isoTime(comment.createTime),
+    ip_location: comment.ipLocation ?? "",
+    like_count: comment.likeCount ?? "",
+    is_author: Boolean(comment.showTags?.includes("is_author")),
+    is_top: Boolean(comment.showTags?.includes("user_top")),
+    sub_comment_count: Number(comment.subCommentCount ?? comment.subComments?.length ?? 0) || 0,
+    sub_comment_has_more: Boolean(comment.subCommentHasMore),
+    pictures: (comment.pictures ?? []).map((picture) => picture?.urlDefault || picture?.urlPre || picture?.url).filter(Boolean),
+    sub_comments: (comment.subComments ?? []).map(normalizeComment),
+  };
+}
+
+function isoTime(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return "";
+  return new Date(number).toISOString();
 }
