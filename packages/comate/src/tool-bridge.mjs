@@ -106,10 +106,14 @@ export function mcpServerToolText(tools) {
   return `You can use the \`use_mcp_tool\` tool to call one or more tools below.\n<server name="${MCP_SERVER}">\n${list}\n</server>`
 }
 
+export function isUseMcpTool(name) {
+  return String(name || "").replace(/_/g, "").toLowerCase() === "usemcptool"
+}
+
 export function mapNativeCall(nativeCall, tools) {
   if (!tools.length) return undefined
   const params = nativeCall.params ?? {}
-  if (nativeCall.name === "use_mcp_tool" && typeof params.tool_name === "string") {
+  if (isUseMcpTool(nativeCall.name) && typeof params.tool_name === "string") {
     const tool = resolveToolName(params.tool_name, tools)
     return tool ? { tool, args: parseArgs(params.arguments) } : undefined
   }
@@ -202,7 +206,21 @@ export function buildQuery(messages) {
   return `<conversation_history>\n${lines.join("\n\n")}\n</conversation_history>\n\nContinue the conversation as the assistant.`
 }
 
+const OPEN_TAG_NAMES = ["tool_call_call", "tool_call", "function_call", "invoke"]
 const OPEN_TAG_RE = /<(tool_call_call|tool_call|function_call|invoke)\b([^>]*)>/i
+const MAX_PENDING_OPEN_TAG = 4096
+
+// Index of a trailing `<...` that may still grow into a tool-call opening tag, else -1.
+function pendingOpenTagStart(buf) {
+  const lt = buf.lastIndexOf("<")
+  if (lt < 0) return -1
+  const tail = buf.slice(lt + 1)
+  if (tail.includes(">") || tail.length > MAX_PENDING_OPEN_TAG) return -1
+  const name = /^[A-Za-z_]*/.exec(tail)[0].toLowerCase()
+  const rest = tail.slice(name.length)
+  if (!rest) return OPEN_TAG_NAMES.some((n) => n.startsWith(name)) ? lt : -1
+  return /^\s/.test(rest) && OPEN_TAG_NAMES.includes(name) ? lt : -1
+}
 
 function parseAttr(attrs, key) {
   const m = new RegExp(`${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(attrs || "")
@@ -259,9 +277,8 @@ export function createXmlSplitter({ tools = [] } = {}) {
           text += buf
           buf = ""
         } else {
-          // Keep potential partial opening tag suffix at the end of buffer
-          const lt = buf.lastIndexOf("<")
-          if (lt >= 0 && buf.length - lt < 32) {
+          const lt = pendingOpenTagStart(buf)
+          if (lt >= 0) {
             text += buf.slice(0, lt)
             buf = buf.slice(lt)
           } else {
@@ -360,11 +377,19 @@ export function createNativeCollector() {
         }
         if (item.name) entry.name = item.name
         const input = item.input ?? item.params ?? item.arguments
+        const append = type === "FUNCTION_CALL_PARAMS_APPEND"
         if (typeof input === "string") {
-          if (type === "FUNCTION_CALL_PARAMS_APPEND") entry.rawArgs += input
+          if (append) entry.rawArgs += input
           else entry.rawArgs = input
         } else if (input && typeof input === "object") {
-          entry.params = { ...entry.params, ...input }
+          for (const [key, value] of Object.entries(input)) {
+            const prev = entry.params[key]
+            if (append && typeof value === "string") {
+              entry.params[key] = (typeof prev === "string" ? prev : "") + value
+            } else if (!(typeof value === "string" && value === "" && prev !== undefined)) {
+              entry.params[key] = value
+            }
+          }
         }
       }
     },

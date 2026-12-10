@@ -157,7 +157,7 @@ async function* runRounds({
           name: mapped.tool.name,
           arguments: JSON.stringify(mapped.args ?? {}),
         }
-      } else if (mcp && n.name === "skill" && (n.params?.name === MCP_SERVER || n.params?.skill === MCP_SERVER)) {
+      } else if (mcp && String(n.name).toLowerCase() === "skill" && (n.params?.name === MCP_SERVER || n.params?.skill === MCP_SERVER)) {
         internal.push({
           id: n.id,
           name: n.name,
