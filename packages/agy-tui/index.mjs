@@ -119,8 +119,18 @@ const DEFAULT_TIMEOUT_MS = 15 * 60_000
 // TTL); a result later than that finds the cache gone either way, so the
 // agy held for it (about 110 MB idle) would buy nothing.
 const PARK_DEFAULT_MS = 60 * 60_000
-// Reject new tool waits at capacity without evicting someone else's turn.
+// How many turns wait for a call's result at once, over every account
+// (each holds an idle agy, about 110 MB). A turn reaches park only once
+// its step is generated and its call is on the way to the client, so a
+// full table never fails it: the oldest wait goes instead, and its
+// result, when it comes, is answered from the client's history
+// (plugins#2281). AGY_TUI_MAX_PARKED sets it; anything but a positive
+// integer is the default.
 const MAX_PARKED = 32
+export function maxParked() {
+  const n = Number(process.env.AGY_TUI_MAX_PARKED)
+  return Number.isInteger(n) && n > 0 ? n : MAX_PARKED
+}
 // how long a response's end waits for agy to write its calls' token counts
 const USAGE_POLL_MS = 100
 const USAGE_TRIES = 15
@@ -1984,7 +1994,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         if (!found?.id) look()
         batch = toolBatchOf(brain, found?.id, batchStep)
         if (batch && batch.calls.includes(identity(first))) {
-          if (!parallel || batch.calls.length > MAX_PARKED || batch.calls.length === 1) break
+          if (!parallel || batch.calls.length > maxParked() || batch.calls.length === 1) break
           const queued = [first, ...stops.slice(0, batch.calls.length - 1).map((s) => s.call)]
           if (queued.length === batch.calls.length && queued.every(Boolean) &&
             JSON.stringify(queued.map(identity).sort()) === JSON.stringify([...batch.calls].sort())) {
@@ -2187,13 +2197,20 @@ function parkedKey(home, scope, id) {
   return JSON.stringify([home, scope, id])
 }
 
-function park(calls, turn) {
+export function park(calls, turn) {
   const ids = calls.map((call) => call.id)
   const key = parkedKey(turn.home, turn.scope, ids[0])
-  if (parked.size >= MAX_PARKED || parked.has(key)) {
-    turn.close()
-    throw new Failure(503, "agy-tui cannot accept another waiting tool call")
+  // the turn's step is generated and its call goes to the client either
+  // way: what makes room is a retry's stale wait for the same call, then
+  // the oldest wait (a Map keeps insertion order), each closed as its
+  // timer would
+  const out = (k) => {
+    const p = takeParked(k)
+    if (p && p.turn !== turn) p.turn.close()
   }
+  if (parked.has(key)) out(key)
+  const cap = maxParked()
+  while (parked.size >= cap) out(parked.keys().next().value)
   const timer = setTimeout(() => {
     if (parked.get(key)?.turn !== turn) return
     takeParked(key)
@@ -2316,7 +2333,7 @@ function traceToolContinuation(request, outcome, reason, conversation) {
   }
 }
 
-function takeParked(key) {
+export function takeParked(key) {
   const p = parked.get(key)
   if (!p) return null
   parked.delete(key)
