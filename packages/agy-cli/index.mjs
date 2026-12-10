@@ -24,7 +24,7 @@ import { fitTools } from "./tool-budget.mjs"
 import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing, restoreSlashCommands, turnsAway } from "./cloak.mjs"
 import { modelUsageCursor, modelUsageAfter, sessionDbPath } from "./step-usage.mjs"
 import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from "./image.mjs"
-import { reapOneshotChildren } from "./oneshot-acp.mjs"
+import { readTail, reapOneshotChildren } from "./oneshot-acp.mjs"
 import { agentSummaryMode, agentSummaryRewrite, runAgentSummary, summaryAskAt } from "./agent-summary.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
@@ -1492,7 +1492,10 @@ async function searchAsAccount(query, count, email, abort) {
   try {
     workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-search-"))
     const hookEnv = await writeDefaultAgentFiles(workspace, { ...SEARCH_AGENT_FILES, geminiDir: path.dirname(agyDir) })
-    const args = ["acp", ...await noDefaultCustomizationsArgs(agy), ...await telemetryArgs(agy), ...own.args]
+    // agy's log says why it can't sign in: a renewal that never reached
+    // Google is no refusal (plugins#2306)
+    const logPath = path.join(workspace, "agy.log")
+    const args = ["acp", "--log-file", logPath, ...await noDefaultCustomizationsArgs(agy), ...await telemetryArgs(agy), ...own.args]
     child = spawnAgy(agy, args, { cwd: workspace, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: hookEnv })
     let stderr = ""
     child.on("error", (error) => conn?.close(error))
@@ -1500,6 +1503,16 @@ async function searchAsAccount(query, count, email, abort) {
     child.stdin?.on("error", () => {})
     child.stderr?.setEncoding?.("utf8")
     child.stderr?.on?.("data", (d) => { stderr = (stderr + d).slice(-2000) })
+    // agy refused the sign-in, unless its renewal of a sign-in it can
+    // renew didn't reach Google: then a 503, which magpie's search takes as
+    // no refusal, so the account isn't rested for search (plugins#2306)
+    const signInRefusal = async (message, status = 401) => {
+      const log = await readTail(logPath).catch(() => "")
+      if (stalledRenewal([message, stderr, log].join("\n"), stored)) {
+        return new SearchStatusError(503, `${RENEWAL_STALLED} Retry shortly.`)
+      }
+      return new SearchStatusError(status, message)
+    }
     let sessionId = null
     let searched = null
     let said = ""
@@ -1542,7 +1555,7 @@ async function searchAsAccount(query, count, email, abort) {
         session = await conn.request("session/new", { cwd: workspace, mcpServers: [] })
       } catch (error) {
         const said = error?.acpError?.message ?? error.message
-        if (/auth/i.test(said)) throw new SearchStatusError(401, `agy: ${said}`)
+        if (/auth/i.test(said)) throw await signInRefusal(`agy: ${said}`)
         throw error
       }
       sessionId = session?.sessionId
@@ -1575,6 +1588,7 @@ async function searchAsAccount(query, count, email, abort) {
         const last = said.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1)
         const notice = last?.startsWith("⚠ ") ? last : null
         const refused = how === "ended" && !output && notice ? classifyAgyFailure(notice) : null
+        if (refused?.status === 401) throw await signInRefusal(refused.message)
         if (refused) throw new SearchStatusError(refused.status, refused.message, resetSeconds(notice))
         const why = how === "failed" ? "agy's search_web failed"
           : how === "completed" || output ? "agy's search_web found no sources"
@@ -13745,6 +13759,13 @@ function jsonError(status, message, code, { extra, headers, noRetry = false } = 
   )
 }
 
+// stalledRenewal is whether agy's output says its renewal of the stored
+// sign-in never got Google's answer (renewalStalled), for a sign-in that
+// isn't known to have nothing to renew it with (plugins#2304)
+function stalledRenewal(text, stored = storedSignInNow()) {
+  return renewalStalled(text) && !(stored?.state === "present" && !stored.canRenew)
+}
+
 // Shared failure classification for one-shot agy ACP sessions (image.mjs),
 // built from the same refusal, busy, credit and quota wording that index.mjs's
 // own turn handling uses.
@@ -13756,8 +13777,7 @@ function classifyAgyFailure(detail) {
     // agy's renewal of a sign-in it can renew never got Google's answer (a
     // 502 on the way, a keyring or proxy stall): Google didn't refuse it,
     // so the account is kept and the request may be tried again (plugins#2304)
-    const stored = storedSignInNow()
-    if (renewalStalled(text) && !(stored?.state === "present" && !stored.canRenew)) {
+    if (stalledRenewal(text)) {
       return {
         status: 503,
         message: `agy bridge: ${RENEWAL_STALLED} Retry shortly.`,

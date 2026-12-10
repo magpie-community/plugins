@@ -186,6 +186,54 @@ test("agy not signed in is the account refused, for magpie to rest", async () =>
   }, { sessionNewError: { code: -32000, message: "Authentication required" } })
 })
 
+// plugins#2306, the same rule as plugins#2304: agy's renewal of a sign-in
+// it can renew that never reached Google (TODD257's 502 from
+// oauth2.googleapis.com, the keyring timing out) is no refusal. A 401 rests
+// the account for search; a 503 is no refusal, so magpie keeps it.
+const BAD_GATEWAY = [
+  "keyringAuth: loaded token, expiry=... expired=true",
+  'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  "Silent sign-in failed; session requests fail with auth_required until the client signs in.",
+]
+const KEYRING_STALL = ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"]
+const glog = (lines) => lines.map((line, i) => `W1209 10:41:0${i}.123456     502 auth.go:9${i}] ${line}\n`).join("")
+
+test("a renewal that didn't reach Google is no refusal of the search's account (plugins#2306)", async () => {
+  for (const lines of [BAD_GATEWAY, KEYRING_STALL]) {
+    await withKit(async (kit) => {
+      const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).catch((e) => e)
+      assert.equal(error.status, 503, lines.join("\n"))
+      assert.match(error.message, /didn't reach Google/)
+    }, { sessionNewError: { code: -32000, message: "Authentication required" }, sessionNewLog: glog(lines) })
+  }
+})
+
+test("Google's own refusal beside a stalled renewal still refuses the search's account", async () => {
+  await withKit(async (kit) => {
+    const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).catch((e) => e)
+    assert.equal(error.status, 401)
+  }, {
+    sessionNewError: { code: -32000, message: "Authentication required" },
+    sessionNewLog: glog([...KEYRING_STALL, 'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."']),
+  })
+})
+
+test("a turn that ended on agy's sign-in notice after a stalled renewal is no refusal either", async () => {
+  for (const [lines, status] of [[BAD_GATEWAY, 503], [["keyringAuth: loaded token, expiry=... expired=true"], 401]]) {
+    await withKit(async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        const spawn = kit.acpSpawns.at(-1)
+        fs.appendFileSync(spawn.args[spawn.args.indexOf("--log-file") + 1], glog(lines))
+        await agent.text("\n⚠ Authentication required. Please sign in again.\n")
+        return { stopReason: "end_turn" }
+      }
+      const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).catch((e) => e)
+      assert.equal(error.status, status, lines.join("\n"))
+    })
+  }
+})
+
 test("anything agy asks to run besides the search is refused", async () => {
   await withKit(async (kit) => {
     let answer
