@@ -361,7 +361,7 @@ export async function requireBrowser({ platform = process.platform, env = proces
   if (override) {
     const path = resolve(override.startsWith('~') ? join(homedir(), override.slice(2)) : override)
     try { await access(path, mode); return path } catch {}
-    throw new Error(`MCLAW_CHROME_PATH 指向的浏览器不存在或不可执行：${path}。请改成 Chrome / Edge / Chromium 的可执行文件，或 unset 该变量让插件自动探测。`)
+    throw new Error(`MCLAW_CHROME_PATH 指向的浏览器不存在或不可执行：${path}。请改成 Chrome / Edge / Chromium / Brave 的可执行文件，或 unset 该变量让插件自动探测。`)
   }
   for (const path of candidates ?? browserCandidates({ platform, env })) {
     const found = await probe(path)

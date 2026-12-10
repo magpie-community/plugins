@@ -443,7 +443,7 @@ test("a Console page Chrome translated is named as translated, not as an expired
   })
   await consoleFixture("translated", () => page, async ({ profile, browser }) => {
     const started = Date.now()
-    await assert.rejects(fetchCredits({ profile, browser, billingAccount: "AAAAAA-BBBBBB-CCCCCC", account: "reader@example.com", scrapeTimeout: 20000 }), /translated by Chrome/)
+    await assert.rejects(fetchCredits({ profile, browser, billingAccount: "AAAAAA-BBBBBB-CCCCCC", account: "reader@example.com", scrapeTimeout: 20000 }), /translated by the browser/)
     assert.ok(Date.now() - started < 15000, `the translation was named after ${Date.now() - started}ms, not at once`)
   })
   // The same columns without Chrome's mark (a Console in another language)
@@ -485,7 +485,7 @@ test("a pinned profile directory is the Chrome profile every read opens", { time
     assert.ok(entries.includes("Profile 1"), `Chrome used ${entries.filter((e) => /^(Default|Profile \d+)$/.test(e)).join(", ") || "no profile"}, not Profile 1`)
     assert.ok(!entries.includes("Default"), "the unpinned Default profile was opened too")
     for (const bad of ["../escape", "a/b", "-flag", ".."]) {
-      await assert.rejects(withPage({ profile, profileDirectory: bad, launchArgs }, async () => {}), /Invalid Chrome profile directory/)
+      await assert.rejects(withPage({ profile, profileDirectory: bad, launchArgs }, async () => {}), /Invalid browser profile directory/)
     }
   } finally {
     await endKeptBrowsers()

@@ -33,7 +33,7 @@ export const cacheRoot = () => process.env.XDG_CACHE_HOME
 
 export const defaultProfile = () => join(configRoot(), "gcp-auto-profile")
 
-// One Chrome user-data directory can hold several Chrome profiles ("Default",
+// One Chromium user-data directory can hold several profiles ("Default",
 // "Profile 1", …), each signed in to its own Google accounts. Without
 // --profile-directory Chrome opens whichever one was used last, so switching
 // profiles by hand changes whose cookies a credit read uses (kidchen94,
@@ -42,7 +42,7 @@ export const defaultProfile = () => join(configRoot(), "gcp-auto-profile")
 export function validateProfileDirectory(value) {
   if (value === undefined || value === null || value === "") return undefined
   if (typeof value !== "string" || value.length > 255 || value !== value.trim() || /[\\/\0]/.test(value) || value === "." || value === ".." || value.startsWith("-")) {
-    throw new Error(`Invalid Chrome profile directory: ${JSON.stringify(value)}; use the folder's name inside the profile, such as "Default" or "Profile 1"`)
+    throw new Error(`Invalid browser profile directory: ${JSON.stringify(value)}; use the folder's name inside the profile, such as "Default" or "Profile 1"`)
   }
   return value
 }
@@ -143,7 +143,7 @@ function idleAfter() {
   return seconds * 1000
 }
 
-// The lock is kept beside the cache rather than inside the Chrome profile: the
+// The lock is kept beside the cache rather than inside the browser profile: the
 // profile is Chrome's own directory and nothing of this plugin's belongs in it.
 export function profileLock(profilePath) {
   return join(cacheRoot(), "magpie", "gcp-ai", "profiles", createHash("sha256").update(profilePath).digest("hex").slice(0, 16))
@@ -151,7 +151,7 @@ export function profileLock(profilePath) {
 
 async function claimProfile(profilePath, { timeout = 180000, gap = profileGap() } = {}) {
   const lockfile = profileLock(profilePath)
-  const release = await take(lockfile, { timeout, busy: `The Chrome profile ${profilePath} is still busy with another Vertex operation; retry shortly` })
+  const release = await take(lockfile, { timeout, busy: `The browser profile ${profilePath} is still busy with another Vertex operation; retry shortly` })
   try { await apart(lockfile, gap) } catch { /* a gap is a courtesy, not a requirement */ }
   return release
 }
@@ -274,7 +274,7 @@ async function stepAside(key, entry) {
 export async function withPage({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser, launchProcess } = {}, use) {
   const profilePath = expandPath(profile)
   profileDirectory = validateProfileDirectory(profileDirectory)
-  // A browser kept for one Chrome profile is never handed to a read that
+  // A browser kept for one profile directory is never handed to a read that
   // pinned another: it holds the other profile's cookies. The chosen browser
   // is part of the key too: two accounts on one profile must not swap
   // executables under each other.
@@ -367,7 +367,7 @@ export async function openBrowser({ profile = defaultProfile(), profileDirectory
   } catch (error) {
     try { await browser?.close() } finally { release(); await cleanDownloads() }
     if (/Singleton|ProcessSingleton|profile.*in use|already in use/i.test(error.message)) {
-      throw new Error(`Chrome profile is already open: ${profilePath}. Close Chrome using that profile and retry.`)
+      throw new Error(`Browser profile is already open: ${profilePath}. Close the browser using that profile and retry.`)
     }
     throw error
   }
@@ -513,7 +513,7 @@ export async function checkConsoleSession(page) {
     if (!isNavigationContextError(error)) throw error
   })
   if (state?.signIn) {
-    throw Object.assign(new Error("Google session expired. Sign in again in the Chrome profile used for Google Cloud credits."), {
+    throw Object.assign(new Error("Google session expired. Sign in again in the browser profile used for Google Cloud credits."), {
       code: CONSOLE_SIGN_IN_REQUIRED,
     })
   }

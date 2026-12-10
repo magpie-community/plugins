@@ -228,7 +228,7 @@ function launch(executable, args, { timeout = 30000 } = {}) {
     child.once("error", (error) => {
       connection.shut("Browser could not be started")
       reject(error.code === "ENOENT"
-        ? new Error("找不到浏览器；请安装 Chrome/Edge，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
+        ? new Error("找不到浏览器；请安装 Chrome / Edge / Chromium / Brave，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
         : new Error(`浏览器无法启动：${error.message}`))
     })
     child.once("exit", (code) => {
@@ -365,7 +365,7 @@ export async function browserExecutable(explicitOrOptions = {}, maybeOptions = {
   for (const path of candidates) {
     try { await accessImpl(path, accessMode); return path } catch {}
   }
-  throw new Error("找不到 Chrome/Edge；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
+  throw new Error("找不到 Chrome / Edge / Chromium / Brave；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
 }
 
 

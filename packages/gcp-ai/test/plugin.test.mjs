@@ -1731,7 +1731,7 @@ test("the usage hook takes the billing, currency and profile maps from the provi
   for (const [name, bad, wanted] of [
     ["billingAccounts", { "example-project": "nope" }, /billingAccounts: /],
     ["billingCurrencies", { "AAAAAA-BBBBBB-CCCCCC": "EUR" }, /billingCurrencies: "EUR" is not a currency/],
-    ["profileDirectories", { "reader@example.com": "../elsewhere" }, /profileDirectories: Invalid Chrome profile directory/],
+    ["profileDirectories", { "reader@example.com": "../elsewhere" }, /profileDirectories: Invalid browser profile directory/],
   ]) {
     const fromRow = await (await plugin()).auth.usage(async () => auth, { options: { billingAccount: "AAAAAA-BBBBBB-CCCCCC", [name]: bad } })
     assert.match(fromRow.error, wanted)
@@ -1740,9 +1740,9 @@ test("the usage hook takes the billing, currency and profile maps from the provi
     assert.match(fromPlugin.error, wanted)
   }
   const pinned = await (await plugin()).auth.usage(async () => auth, { options: { billingAccount: "AAAAAA-BBBBBB-CCCCCC", profileDirectory: "-flag" } })
-  assert.match(pinned.error, /Invalid Chrome profile directory/)
+  assert.match(pinned.error, /Invalid browser profile directory/)
   const pinnedByPlugin = await (await plugin({}, { profileDirectory: "a/b" })).auth.usage(async () => auth, { options: { billingAccount: "AAAAAA-BBBBBB-CCCCCC" } })
-  assert.match(pinnedByPlugin.error, /Invalid Chrome profile directory/)
+  assert.match(pinnedByPlugin.error, /Invalid browser profile directory/)
 })
 
 test("usage accepts plugin-level aliases while provider options take precedence", async () => {

@@ -1390,7 +1390,7 @@ test("web login retries a membership read that answered 5xx", async () => {
 test("web login refuses to promise a window when no browser is installed", async () => {
   const browser = {
     ...fakeBrowser(),
-    browserExecutable: async () => { throw new Error("找不到 Chrome/Edge；请安装其中一个") },
+    browserExecutable: async () => { throw new Error("找不到 Chrome / Edge / Chromium / Brave；请安装其中一个") },
   }
   const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
   await assert.rejects(() => webMethod(plugin).authorize({}, {}), /找不到 Chrome/)

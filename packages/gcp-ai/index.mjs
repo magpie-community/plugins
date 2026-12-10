@@ -17,7 +17,7 @@ const RETRY_CREDITS = { id: "retry-credits", label: "Retry credits" }
 // Two Google accounts can share one Magpie row: the host keeps each sign-in as
 // its own account and calls these hooks once per account, handing that
 // account's record in. So what an account recorded beats what the row says —
-// otherwise the second account would read the first one's project, Chrome
+// otherwise the second account would read the first one's project, browser
 // profile and ADC. So what an account recorded beats what the row says, and
 // both beat the environment: one machine can hold several Google accounts, and
 // a machine-wide variable would point all of them at one account's project.
@@ -256,7 +256,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
       provider: ID,
       ...(icon ? { icon } : {}),
       methods: [{
-        type: "oauth", label: "Google Cloud ADC / gcloud account (Chrome for credits)",
+        type: "oauth", label: "Google Cloud ADC / gcloud account (browser for credits)",
         // 浏览器选择 prompt：本机真实存在的 Chromium 内核浏览器（Chrome/Edge/
         // Chromium/Brave；Edge 的兼容层重启由 launch 加开关禁用，见 lib/cdp.mjs）。
         prompts: browserPrompt,
@@ -273,7 +273,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
           const login = await performLogin(options, undefined, chosenBrowser)
           return {
             url: "", method: "auto",
-            instructions: `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
+            instructions: `The browser you selected opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
             async callback() {
               try {
                 const identity = await login.result
@@ -299,7 +299,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
                 return { ...record, ...(identity.warning ? { warning: identity.warning } : {}) }
               } catch (error) {
                 return { type: "failed", error: error.message }
-              } finally { await login.close() } // ends the sign-in's Chrome window
+              } finally { await login.close() } // ends the sign-in's browser window
             },
           }
         },

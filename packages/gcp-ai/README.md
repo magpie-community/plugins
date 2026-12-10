@@ -60,7 +60,7 @@ Google has no API for promotional credits, so the balance is read from the Cloud
 
 - **Credentials**: never held by the plugin. gcloud writes them and prints tokens on demand.
 - **ADC directories**: `<config>/gcp-ai/adc-<account>`, one per Google account. The plugin never writes gcloud's own directory. Two addresses that differ only in punctuation would share a directory name, so the second one gets a short hash of its address appended (then a hash of its `sub`). Consent is first written to a private `.adc-pending-*` directory and moved into place only after its `sub` is checked; that check and the move share a cross-process lock. A directory's name is storage only, never proof of whose account it is.
-- **Chrome profile**: `<config>/gcp-auto-profile`.
+- **Browser profile**: `<config>/gcp-auto-profile`.
 - **Cache**: `<cache>/magpie/gcp-ai`.
 
 `<config>` is `$XDG_CONFIG_HOME`, else `%APPDATA%` on Windows, else `~/.config`. `<cache>` is
@@ -68,7 +68,7 @@ Google has no API for promotional credits, so the balance is read from the Cloud
 
 ## FAQ
 
-**Console session expired on the credits card?** Sign in to Cloud Console with the Chrome profile configured for gcp-ai, then select **Retry credits** on Magpie's Usage page. Vertex requests still use their own gcloud credentials. The credits CLI can retry with `--force`.
+**Console session expired on the credits card?** Sign in to Cloud Console with the browser profile configured for gcp-ai (the browser you picked at sign-in), then select **Retry credits** on Magpie's Usage page. Vertex requests still use their own gcloud credentials. The credits CLI can retry with `--force`.
 
 **"This browser or app may not be secure"?** Start the sign-in again from the row and use the window that opens. Nothing in it is automated.
 
@@ -110,9 +110,9 @@ A project's entry wins over a row's `billingAccount` and `VERTEX_BILLING_ACCOUNT
 
 A ¥ is never taken for yen on its own, since the Console writes Chinese yuan with the same sign: a ¥ table read as USD names the setting instead. Yen balances show as, for example, `¥8500 JPY`.
 
-**"The Cloud Console page was translated by Chrome" or "columns are not the English ones"?** The table is read by its English column names. Turn off translation for `console.cloud.google.com` in the plugin's Chrome profile (in the translate icon in the address bar: *Never translate this site*), and retry.
+**"The Cloud Console page was translated by the browser" or "columns are not the English ones"?** The table is read by its English column names. Turn off translation for `console.cloud.google.com` in the plugin's browser profile (in the translate icon in the address bar: *Never translate this site*), and retry.
 
-**Several Chrome profiles in the plugin's profile folder?** Chrome opens the profile used last, so whose session a read uses can change when you switch profiles there. Pin the profile directory (its folder name inside the profile, such as `Default` or `Profile 1`), per Google account or for every account:
+**Several browser profiles in the plugin's profile folder?** The browser opens the profile used last, so whose session a read uses can change when you switch profiles there. Pin the profile directory (its folder name inside the profile, such as `Default` or `Profile 1`), per Google account or for every account:
 
 ```json
 { "profileDirectories": { "me@example.com": "Profile 1" }, "profileDirectory": "Default" }
@@ -127,22 +127,22 @@ These go in the `gcp-ai` provider's `options` or the plugin's options (the provi
 | `GOOGLE_VERTEX_LOCATION` | `global` |
 | `VERTEX_BILLING_ACCOUNT` | Looked up from the project |
 | `VERTEX_CHROME_PROFILE` | `~/.config/gcp-auto-profile` |
-| `VERTEX_CHROME_PROFILE_DIRECTORY` | None: Chrome's last-used profile; `profileDirectories` and `profileDirectory` win |
+| `VERTEX_CHROME_PROFILE_DIRECTORY` | None: the browser's last-used profile; `profileDirectories` and `profileDirectory` win |
 | `VERTEX_CHROME_PATH` | Detected |
 | `VERTEX_GCLOUD_ACCOUNT` | The signed-in account |
 | `VERTEX_GCLOUD_AUTH_MODE` | `auto`; also `adc` or `gcloud` |
 | `VERTEX_CHROME_IDLE` | `30` seconds a kept browser waits before closing; `0` closes it right away |
-| `VERTEX_CHROME_GAP` | `0` seconds between one process closing Chrome and the next opening the profile |
+| `VERTEX_CHROME_GAP` | `0` seconds between one process closing the browser and the next opening the profile |
 | `VERTEX_CREDITS_CACHE_TTL` | `300` seconds |
 | `VERTEX_CREDITS_FAILURE_TTL` | `1200` seconds for other errors, also used for expired sessions on hosts without a retry button |
-| `VERTEX_CREDITS_TRANSIENT_TTL` | `900` seconds before retrying a network or Chrome failure, doubling up to four hours by default |
+| `VERTEX_CREDITS_TRANSIENT_TTL` | `900` seconds before retrying a network or browser failure, doubling up to four hours by default |
 | `VERTEX_MODELS_CACHE_TTL` | `21600` seconds (6 hours) |
 
 A machine-wide `CLOUDSDK_CONFIG` is never read. It would point every account at one ADC, and a sign-in there would overwrite credentials the plugin didn't write; the plugin only uses its own `<config>/gcp-ai/adc-<account>` directories.
 
 ## Privacy
 
-The plugin asks Google for your model list with your credentials, sends inference requests to the Vertex endpoint, and opens Cloud Console in a Chrome it started to read your credits. No third-party server, no credential upload, no debugging port.
+The plugin asks Google for your model list with your credentials, sends inference requests to the Vertex endpoint, and opens Cloud Console in the browser you selected (reused for that account's later credit reads) to read your credits. No third-party server, no credential upload, no debugging port.
 
 ## Source and history
 

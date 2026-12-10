@@ -706,7 +706,7 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           async authorize(inputs = {}, { signal } = {}) {
             // 用户在 select prompt 里选的浏览器（完整路径，可为空→自动探测）。
             const chosenBrowser = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
-            // 先确认本机有 Chrome/Edge：没有就当场报错，别先说「已弹出」再失败。
+            // 先确认本机有可用的 Chromium 内核浏览器：没有就当场报错，别先说「已弹出」再失败。
             // 传 chosenBrowser，让预检用用户选的那一个（写错路径给专属报错）。
             await browserModule.browserExecutable?.(chosenBrowser)
             const harvesting = browserModule.startBrowserHarvest({ deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL, browser: chosenBrowser })
