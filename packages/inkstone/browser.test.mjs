@@ -3,8 +3,9 @@
 import "./nonet.mjs"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, win32 } from "node:path"
 import { expect, test } from "bun:test"
+import { _internal as I } from "./index.mjs"
 import {
   browserArgs,
   browserCandidates,
@@ -211,4 +212,67 @@ test("a failed move-in restores the previous renewal profile in place", async ()
   } finally {
     rmSync(base, { recursive: true, force: true })
   }
+})
+
+test("browserName recognises the four Chromium browsers on every platform's path", () => {
+  const sep = win32.sep
+  const win = (...parts) => parts.join(sep)
+  const names = {
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome": "Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge": "Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium": "Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser": "Brave",
+    [win("C:", "Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe")]: "Edge",
+    [win("C:", "Program Files", "Google", "Chrome", "Application", "chrome.exe")]: "Chrome",
+    [win("C:", "Program Files", "BraveSoftware", "Brave-Browser", "Application", "brave.exe")]: "Brave",
+    "/usr/bin/google-chrome": "Chrome",
+    "/usr/bin/microsoft-edge": "Edge",
+    "/usr/bin/chromium": "Chromium",
+    "/usr/bin/brave-browser": "Brave",
+  }
+  for (const [p, name] of Object.entries(names)) expect(I.browserName(p)).toBe(name)
+  expect(I.browserName("/usr/bin/vivaldi-stable")).toBe("vivaldi-stable")
+  expect(I.browserName("/opt/knowledge/bin/knowledge")).toBe("knowledge")
+})
+
+test("Brave is discovered at all three Windows install scopes", () => {
+  const env = {
+    ProgramFiles: "C:" + win32.sep + "Program Files",
+    "ProgramFiles(x86)": "C:" + win32.sep + "Program Files (x86)",
+    LOCALAPPDATA: ["C:", "Users", "Ada", "AppData", "Local"].join(win32.sep),
+  }
+  const brave = [
+    win32.join(env["ProgramFiles(x86)"], "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    win32.join(env.ProgramFiles, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    win32.join(env.LOCALAPPDATA, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates(undefined, { platform: "win32", env, exists: existsIn(brave) })).toEqual(brave)
+  expect(browserCandidates(undefined, { platform: "win32", env, exists: existsIn([brave[1]]) })).toEqual([brave[1]])
+  expect(browserCandidates(undefined, { platform: "win32", env: {}, exists: () => true })).toEqual([])
+})
+
+test("macOS discovery covers the system and user Brave installs beside Chrome, Edge and Chromium", () => {
+  const env = { HOME: "/Users/ada" }
+  const app = (name) => `/Applications/${name}.app/Contents/MacOS/${name}`
+  const all = [
+    app("Microsoft Edge"),
+    app("Google Chrome"),
+    app("Chromium"),
+    "/Users/ada/Applications/Chromium.app/Contents/MacOS/Chromium",
+    app("Brave Browser"),
+    "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates(undefined, { platform: "darwin", env, exists: existsIn(all) })).toEqual(all)
+  const userBrave = "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+  expect(browserCandidates(undefined, { platform: "darwin", env, exists: existsIn([userBrave]) })).toEqual([userBrave])
+})
+
+test("Linux discovery covers Brave's three packaged locations and nothing that is not installed", () => {
+  const existsIn = (paths) => (p) => paths.includes(p)
+  const brave = ["/usr/bin/brave-browser", "/usr/bin/brave", "/opt/brave.com/brave/brave"]
+  expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn(brave) })).toEqual(brave)
+  expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn([]) })).toEqual([])
+  expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn(["/usr/bin/firefox"]) })).toEqual([])
 })
