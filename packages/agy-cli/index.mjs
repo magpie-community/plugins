@@ -2324,6 +2324,22 @@ function authError(detail) {
   return error
 }
 
+// A turn that ended on agy's sign-in when agy's renewal of it never reached
+// Google (renewalStalled: a proxy's 502, a keyring or DNS stall) and Google
+// refused nothing: a 503 that keeps the sign-in (plugins#2310), as the usage
+// read (#2304), the search (#2306) and agy-tui's turns (#2305) do. A stream
+// ends with its status, and a non-stream reply also says X-Magpie-Sign-In:
+// kept (jsonResponseFromStream), which magpie reads from the head. The
+// process goes, as for authError, so the next agy loads the sign-in again.
+const RENEWAL_STALLED_TURN = `agy bridge: ${RENEWAL_STALLED} Retry shortly.`
+function renewalStalledError() {
+  const error = new AgentTurnError(RENEWAL_STALLED_TURN, "api_error")
+  error.httpStatus = 503
+  error.keepProcess = false
+  error.renewalStalled = true
+  return error
+}
+
 // Google refused the account (agyRefusal): a 403 no retry of this request
 // fixes, the account's and not the model's.
 function refusedError(why) {
@@ -4633,6 +4649,9 @@ class Proc {
 
   async #runTurn(turn, content, model, selection, seeds = []) {
     let logWatch
+    // where this turn's agy log starts (#signInKept): a new agy's from its
+    // start, since it renews the sign-in as it starts, too
+    turn.logFrom = this.hasSentFirstTurn ? null : 0
     try {
       // The store's rows after a left turn's cursor are its own until this
       // turn prompts; from then on they are this turn's too (plugins#2136)
@@ -4674,6 +4693,7 @@ class Proc {
       let lateCalls = null
       for (;;) {
         turn.logOffset = await logWatch.beginPrompt()
+        turn.logFrom ??= turn.logOffset
         if (turn.done) return
         // A cancel that arrived before the prompt would be ignored by agy.
         if (turn.cancelRequested) {
@@ -4725,11 +4745,11 @@ class Proc {
         }
         turn.endText()
         if (turn.agentError) {
-          throw await this.#agentError(turn)
+          throw await this.#signInKept(turn, await this.#agentError(turn))
         }
         if (result?.stopReason === "refusal") {
           const detail = await lastAgentError(this.logPath, turn.logOffset)
-          if (detail) throw this.#formatAgentError(detail)
+          if (detail) throw await this.#signInKept(turn, this.#formatAgentError(detail))
         }
         turn.flushText()
         // agy ended the turn without waiting for a long-running client tool:
@@ -4800,6 +4820,18 @@ class Proc {
       turn.settle()
       if (turn.cancelRequested) this.finalizeTurn(turn)
     }
+  }
+
+  // A turn's sign-in failure (authError: agy's sign-in ending, a status
+  // 401, UNAUTHENTICATED) when this turn's agy log shows its renewal of a
+  // sign-in it can renew never reached Google, and nothing of Google's
+  // refusal (invalid_grant, revoked): renewalStalledError, not a 401 that
+  // has magpie end the sign-in (plugins#2310). Anything else is as it was.
+  async #signInKept(turn, error) {
+    if (error?.kind !== "authentication_error") return error
+    const said = `${error.message}\n${await logTail(this.logPath, turn.logFrom ?? turn.logOffset)}`
+    const stored = inAccount(this.home, () => storedSignInNow()) ?? this.signIn
+    return stalledRenewal(said, stored) ? renewalStalledError() : error
   }
 
   async #agentError(turn) {
@@ -12301,7 +12333,9 @@ function makeAnthropicStream(proc, turn, body, msgId, signal, step = turn.regist
             // its hourly OAuth refresh while disk/keyring credentials are
             // valid. When nothing has been emitted yet, restart a fresh
             // process once so it reloads the current token transparently.
-            if (event.error?.kind === "authentication_error" && !authRetried &&
+            // A renewal that didn't reach Google (#signInKept) is retried
+            // the same way: a new agy loads the sign-in again.
+            if ((event.error?.kind === "authentication_error" || event.error?.renewalStalled) && !authRetried &&
                 typeof retryFresh === "function" &&
                 blockIndex === 0 && !open && responseContent.length === 0 &&
                 !finished && !signal?.aborted) {
@@ -12500,9 +12534,12 @@ async function jsonResponseFromStream(stream, fallbackModel, fallbackId) {
   if (streamError) {
     const status = streamError.status || (streamError.type === "rate_limit_error" ? 429 : 502)
     const reset = streamError.resets_in_seconds > 0 ? { "Retry-After": String(streamError.resets_in_seconds) } : {}
+    // a renewal that didn't reach Google (renewalStalledError): magpie keeps
+    // the sign-in, which it reads from this head
+    const kept = status === 503 && streamError.message === RENEWAL_STALLED_TURN ? { "X-Magpie-Sign-In": "kept" } : {}
     return new Response(JSON.stringify({ type: "error", error: streamError }), {
       status,
-      headers: { "Content-Type": "application/json", ...reset, ...(streamError.noRetry ? NO_RETRY_HEADERS : {}) },
+      headers: { "Content-Type": "application/json", ...reset, ...kept, ...(streamError.noRetry ? NO_RETRY_HEADERS : {}) },
     })
   }
   return new Response(JSON.stringify(message), {

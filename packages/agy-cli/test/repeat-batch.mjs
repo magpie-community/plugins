@@ -4117,6 +4117,120 @@ test("generic error log mentioning 401 and UNAUTHENTICATED outside agy's wording
   })
 })
 
+// plugins#2310, the rule of #2304 (usage), #2306 (search) and #2305
+// (agy-tui) on agy-cli's turns: a turn that ends on agy's sign-in when the
+// turn's agy log shows its renewal never reached Google (TODD257's 502 from
+// oauth2.googleapis.com, the keyring timing out) is no refusal. A 401 has
+// magpie end the sign-in; a 503 with X-Magpie-Sign-In: kept keeps it.
+const STALL_BAD_GATEWAY = [
+  "keyringAuth: loaded token, expiry=... expired=true",
+  'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+]
+const STALL_KEYRING = ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"]
+const GOOGLE_REVOKED = 'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."'
+const glog = (lines) => lines.map((line, i) => `W1209 10:41:0${i}.123456     502 auth.go:9${i}] ${line}\n`).join("")
+const EXECUTOR_401 = "E1118 01:40:06.000000 1234 errorreport.go:224] agent executor error: generating and executing: UNAUTHENTICATED (code 401): Request had invalid authentication credentials.\n"
+
+// A turn whose agy logs `logged` and ends on `chunks`, asked as `stream`:
+// its status, its sign-in header and its error.
+async function signInTurn(kit, { logged = "", chunks, stream, user }) {
+  let calls = 0
+  kit.defaultPrompt = async (agent) => {
+    calls++
+    if (logged) fs.appendFileSync(agyLogOf(kit), logged)
+    for (const chunk of chunks) await agent.text(chunk)
+    return { stopReason: "end_turn" }
+  }
+  const response = await kit.request(baseBody({ metadata: { user_id: user }, messages: [{ role: "user", content: "hello" }], stream }))
+  const signIn = response.headers.get("x-magpie-sign-in")
+  if (stream) {
+    const text = await response.text()
+    assert.ok(!text.includes("⚠"), "no banner reaches the client")
+    const error = sseError(text)
+    return { status: error?.status, type: error?.type, message: error?.message, signIn, calls }
+  }
+  const body = await response.json()
+  return { status: response.status, type: body.error?.type, message: body.error?.message, signIn, calls }
+}
+
+test("a turn's sign-in failure after a renewal that didn't reach Google keeps the sign-in (plugins#2310)", async () => {
+  for (const [lines, chunks, stream, logged] of [
+    [STALL_BAD_GATEWAY, [UNAUTH_ENDING], true],
+    [STALL_BAD_GATEWAY, [UNAUTH_ENDING], false],
+    [STALL_KEYRING, [AUTH_EXPIRED_ENDING.slice(0, 15), AUTH_EXPIRED_ENDING.slice(15)], false],
+    [STALL_KEYRING, [AUTH_EXPIRED_ENDING], true],
+    // agy's generic ending, with the executor's 401 in its log (#formatAgentError)
+    [STALL_BAD_GATEWAY, ["\n⚠ Agent execution terminated due to error.\n"], false, EXECUTOR_401],
+  ]) {
+    await withKit({}, async (kit) => {
+      const said = await signInTurn(kit, { logged: glog(lines) + (logged ?? ""), chunks, stream, user: `stalled-${stream}-${chunks.length}` })
+      const label = JSON.stringify({ lines, chunks, stream })
+      assert.equal(said.status, 503, label)
+      assert.equal(said.type, "api_error", label)
+      assert.match(said.message, /didn't reach Google/, label)
+      assert.doesNotMatch(said.message, /oauth2|Bad Gateway|expiry/, "agy's own lines stay out of the message")
+      // magpie reads the sign-in from the head, which only a non-stream
+      // reply's status is (a stream's head is a 200)
+      if (!stream) assert.equal(said.signIn, "kept", label)
+      assert.equal(said.calls, 2, "tried once more on a fresh agy, as a 401 is")
+      assert.equal(kit.acpSpawns.length, 2)
+    })
+  }
+})
+
+test("a renewal that stalled as agy started keeps its first turn's sign-in (plugins#2310)", async () => {
+  await withKit({ sessionNewLog: glog(STALL_KEYRING) }, async (kit) => {
+    const said = await signInTurn(kit, { chunks: [UNAUTH_ENDING], stream: false, user: "stalled-at-start" })
+    assert.equal(said.status, 503)
+    assert.equal(said.signIn, "kept")
+  })
+})
+
+test("Google's refusal beside a stalled renewal, or a 401 with no stall in the turn's log, is still the sign-in ended (plugins#2310)", async () => {
+  for (const [logged, stream] of [
+    [glog([...STALL_KEYRING, GOOGLE_REVOKED]), false],
+    [glog([...STALL_BAD_GATEWAY, GOOGLE_REVOKED]), true],
+    [glog(["keyringAuth: loaded token, expiry=... expired=true"]), false],
+  ]) {
+    await withKit({}, async (kit) => {
+      const said = await signInTurn(kit, { logged, chunks: [UNAUTH_ENDING], stream, user: `refused-${stream}` })
+      assert.equal(said.status, 401, logged)
+      assert.equal(said.type, "authentication_error", logged)
+      assert.equal(said.signIn, null, logged)
+    })
+  }
+  // a stall an earlier turn of the same agy logged, and got past, is not
+  // this turn's
+  await withKit({}, async (kit) => {
+    let calls = 0
+    kit.defaultPrompt = async (agent) => {
+      calls++
+      if (calls === 1) {
+        fs.appendFileSync(agyLogOf(kit), glog(STALL_BAD_GATEWAY))
+        await agent.text("first ok")
+      } else {
+        await agent.text(UNAUTH_ENDING)
+      }
+      return { stopReason: "end_turn" }
+    }
+    const first = await readSse(await kit.request(baseBody({ metadata: { user_id: "stall-before" }, messages: [{ role: "user", content: "hello 1" }] })))
+    assert.equal(first.error, null)
+    const response = await kit.request(baseBody({
+      metadata: { user_id: "stall-before" },
+      messages: [
+        { role: "user", content: "hello 1" },
+        { role: "assistant", content: first.content },
+        { role: "user", content: "hello 2" },
+      ],
+      stream: false,
+    }))
+    assert.equal(response.status, 401)
+    assert.equal(response.headers.get("x-magpie-sign-in"), null)
+    assert.equal(kit.acpSpawns.length, 2, "the second turn ran on the first turn's agy, then once more on a fresh one")
+  })
+})
+
 test("partial text before UNAUTHENTICATED ending is preserved and fails without duplicating via retry", async () => {
   await withKit({}, async (kit) => {
     let calls = 0

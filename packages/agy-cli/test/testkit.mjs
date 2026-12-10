@@ -371,6 +371,10 @@ class FakeAgy {
       this.respond(id, { sessionId: this.sessionId, models })
       this.preloadSessionMcp(method)
     } else if (method === "session/new") {
+      // and when agy started its session anyway (a turn's 401 comes later)
+      if (this.kit.sessionNewLog && this.logFile) {
+        try { fs.appendFileSync(this.logFile, this.kit.sessionNewLog) } catch {}
+      }
       this.sessionId = `fake-session-${++this.kit.sessionSerial}`
       // Only the bridge's own processes carry a control token; the catalog's
       // model probe runs agy without one, as real agy does without --ide-mcp-port.
