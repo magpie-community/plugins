@@ -14,6 +14,14 @@ import { forgetStoredSignIn, isDead, noteDead, renewalStalled, whoOf } from "../
 import { ownAgyPath } from "../platform.mjs"
 import { AntigravityBridgePlugin } from "../index.mjs"
 
+// A reader's call stops waiting after waitMs (CALL_WAIT_MS, 17s, unless
+// given) and says STILL_READING. A test about what a read answers waits for
+// the read instead, however slow the machine is: a call that waits 2**31-1ms
+// waits as long as the read does, and each read ends by its own deadline.
+// A test about giving up passes its own waitMs (plugins#2318).
+const UNTIL_SETTLED = 2 ** 31 - 1
+const usageReader = (agy, options = {}) => createUsageReader(agy, { waitMs: UNTIL_SETTLED, ...options })
+
 // Live data captured from `agy -p /usage --output-format json` (agy 1.5.9,
 // 2026-11-15), group descriptions pasted verbatim.
 const LIVE_REPORT = {
@@ -365,6 +373,7 @@ async function fixture(t, extraEnv = {}) {
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+const startedAt = Date.now()
 const args = process.argv.slice(2)
 // A slow start on a loaded machine; set TEST_START_DELAY_MS to reproduce one.
 const startDelay = Number(process.env.TEST_START_DELAY_MS) || 0
@@ -374,7 +383,7 @@ const guardRun = process.platform === "win32"
   ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "\"" + process.env.BROWSER + "\""], { windowsHide: true })
   : spawnSync(process.env.BROWSER)
 const record = {
-  args, cwd: process.cwd(), pid: process.pid,
+  args, cwd: process.cwd(), pid: process.pid, startedAt,
   update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
   path: process.env.PATH, browser: process.env.BROWSER,
   browserContent: (() => { try { return fs.readFileSync(process.env.BROWSER, "utf8") } catch { return null } })(),
@@ -632,7 +641,7 @@ test("with the app's gateway on, /usage reads a folder without it (--gemini_dir)
   assert.deepEqual(logs[1].args.slice(0, 7), ["--gemini_dir", folder, "-p", "/usage", "--output-format", "json", "--print-timeout"])
   assert.deepEqual(asked, [f.executable])
   // createUsageReader hands the folder to the read it runs
-  const read = createUsageReader(async () => f.executable, { ...f.options, geminiDir })
+  const read = usageReader(async () => f.executable, { ...f.options, geminiDir })
   await read()
   const again = await f.logs()
   assert.deepEqual(again.at(-1).args.slice(0, 3), ["--gemini_dir", folder, "-p"])
@@ -690,7 +699,7 @@ test("the reader uses the usage folder only while agy's access token has well ov
   const clock = 1_000_000_000
   const at = (expiresAt, state = "present") => async () => (state === "present" ? { state, fp: "a", canRenew: true, expiresAt, expired: false } : { state })
   const argsOf = async (signIn) => {
-    const read = createUsageReader(() => f.executable, { ...f.options, signIn, now: () => clock, usageDir: async () => own })
+    const read = usageReader(() => f.executable, { ...f.options, signIn, now: () => clock, usageDir: async () => own })
     const reply = await read({ asked: true })
     assert.equal(reply.error, undefined, reply.error)
     return (await f.logs()).at(-1).args
@@ -944,7 +953,7 @@ test("rejects old/unverified versions before any possible model prompt", async t
 
 test("only concurrent refreshes share work, and callers cannot mutate each other's data", async t => {
   const f = await fixture(t, { TEST_MODE: "delay" })
-  const read = createUsageReader(() => f.executable, f.options)
+  const read = usageReader(() => f.executable, f.options)
   const results = await Promise.all([read(), read(), read()])
   assert.equal((await f.logs()).length, 2)
   assert.equal(results[0].signIn, "kept")
@@ -964,7 +973,7 @@ test("one usage read runs at a time, across every account's reader", async t => 
   const busy = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "agy-usage-busy-")), "busy")
   t.after(() => fs.rm(path.dirname(busy), { recursive: true, force: true }))
   const accounts = await Promise.all([0, 1, 2].map(() => fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "400", TEST_BUSY: busy })))
-  const readers = accounts.map(f => createUsageReader(() => f.executable, f.options))
+  const readers = accounts.map(f => usageReader(() => f.executable, f.options))
   // a refresh asks each account, and one twice: that one is shared
   const results = await Promise.all([...readers.map(read => read()), readers[0]()])
   for (const result of results) assert.equal(result.windows[0].used, 25)
@@ -989,7 +998,7 @@ test("reports sanitized failures and preserves the bridge sign-in; failures back
   ]) {
     const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: message })
     let clock = 1_000_000
-    const read = createUsageReader(() => f.executable, { ...f.options, now: () => clock })
+    const read = usageReader(() => f.executable, { ...f.options, now: () => clock })
     const result = await read()
     assert.deepEqual(result.windows, [])
     assert.equal(result.signIn, signIn)
@@ -1018,7 +1027,7 @@ test("no agy found is not held: an agy found since is read at once", async t => 
   const f = await fixture(t)
   let agy = null
   const clock = 1_000_000
-  const read = createUsageReader(() => agy, { ...f.options, now: () => clock })
+  const read = usageReader(() => agy, { ...f.options, now: () => clock })
   for (let i = 0; i < 3; i++) {
     const missing = await read()
     assert.deepEqual(missing.windows, [])
@@ -1036,7 +1045,7 @@ test("a failure held for one agy is not another agy's", async t => {
   const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "connection refused" })
   let agy = f.executable
   const clock = 1_000_000
-  const read = createUsageReader(() => agy, { ...f.options, now: () => clock })
+  const read = usageReader(() => agy, { ...f.options, now: () => clock })
   assert.match((await read()).error, /network or proxy/)
   f.env.TEST_MODE = ""
   assert.match((await read()).error, /network or proxy/, "the same agy is held")
@@ -1063,7 +1072,7 @@ test("an agy updated in place is read at once, not held for the old binary's fai
   for (const [mode, expected] of [["fail", /network or proxy/], ["version-hang", /didn't say its version/]]) {
     const f = await fixture(t, { TEST_MODE: mode, TEST_ERROR: "connection refused" })
     let clock = 0
-    const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock })
+    const read = usageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock })
     const runs = async () => (await f.logs()).length
     // the old binary fails twice in a row, so its hold has grown
     assert.match((await read()).error, expected)
@@ -1086,7 +1095,7 @@ test("an agy updated in place is read at once, not held for the old binary's fai
 test("a new binary starts its own count: one failure after an update is held ten minutes, not the old binary's hours", async t => {
   const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "unrecognized" })
   let clock = 0
-  const read = createUsageReader(() => f.executable, { ...f.options, now: () => clock })
+  const read = usageReader(() => f.executable, { ...f.options, now: () => clock })
   const minute = 60 * 1000
   const runs = async () => (await f.logs()).filter(l => l.args[0] !== "--version").length
   await read()
@@ -1107,7 +1116,7 @@ test("a new binary starts its own count: one failure after an update is held ten
 test("a first start that keeps running out of time is never held past ten minutes", async t => {
   const f = await fixture(t, { TEST_MODE: "version-hang" })
   let clock = 0
-  const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock })
+  const read = usageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock })
   const minute = 60 * 1000
   const runs = async () => (await f.logs()).length
   assert.match((await read()).error, /didn't say its version[\s\S]*magpie asks agy again in a minute\.$/)
@@ -1128,7 +1137,7 @@ test("a first start that keeps running out of time is never held past ten minute
 test("a held failure says when agy is asked again", async t => {
   const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "connection refused" })
   let clock = 0
-  const read = createUsageReader(() => f.executable, { ...f.options, now: () => clock })
+  const read = usageReader(() => f.executable, { ...f.options, now: () => clock })
   assert.match((await read()).error, /network or proxy[\s\S]* magpie asks agy again in 10 minutes\.$/)
   clock += 4 * 60 * 1000 + 1
   assert.match((await read()).error, / magpie asks agy again in 6 minutes\.$/)
@@ -1158,7 +1167,7 @@ test("startup auth diagnostics cannot invalidate a usable sign-in on command fai
     })
     const stored = { state: "present", fp: "healthy", canRenew: true, expired: false }
     let clock = 0
-    const read = createUsageReader(() => f.executable, { ...f.options, signIn: async () => stored, now: () => clock })
+    const read = usageReader(() => f.executable, { ...f.options, signIn: async () => stored, now: () => clock })
     const result = await read()
     assert.equal(result.signIn, "kept")
     f.env.TEST_MODE = ""
@@ -1177,7 +1186,7 @@ test("a final structured error takes precedence over contradictory diagnostics",
       TEST_MODE: "fail", TEST_ERROR: stderr,
       TEST_FAILURE_REPORT: JSON.stringify({ status: "ERROR", error }),
     })
-    assert.equal((await createUsageReader(() => f.executable, f.options)()).signIn, signIn)
+    assert.equal((await usageReader(() => f.executable, f.options)()).signIn, signIn)
   }
   assert.throws(() => parseUsageReport({ status: "ERROR", error: "connection reset", response: "Authentication required" }), e => e.kind !== "auth")
 })
@@ -1188,7 +1197,7 @@ test("a timeout with only OAuth diagnostics backs off and recovers with the same
   const f = await fixture(t, { TEST_MODE: "hang", TEST_ERROR: startupAuthLogs })
   const stored = { state: "present", fp: "refreshing", canRenew: true, expired: true }
   let clock = 0
-  const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => stored })
+  const read = usageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => stored })
   assert.equal((await read()).signIn, "kept")
   const runs = (await f.logs()).length
   assert.equal(runs, 2, "the report child must have started")
@@ -1203,7 +1212,7 @@ test("a timeout with only OAuth diagnostics backs off and recovers with the same
 test("backoff doubles per failure up to six hours", async t => {
   const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "unrecognized" })
   let clock = 0
-  const read = createUsageReader(() => f.executable, { ...f.options, now: () => clock })
+  const read = usageReader(() => f.executable, { ...f.options, now: () => clock })
   const minute = 60 * 1000
   const runs = async () => (await f.logs()).filter(l => l.args[0] !== "--version").length
   await read()
@@ -1224,7 +1233,7 @@ test("never runs agy while it has no stored sign-in, or one that ended with noth
   const ended = { state: "present", fp: "a", canRenew: false, expiresAt: 1, expired: true }
   for (const stored of [{ state: "missing" }, ended]) {
     let reads = 0
-    const read = createUsageReader(() => f.executable, { ...f.options, signIn: async () => { reads++; return stored } })
+    const read = usageReader(() => f.executable, { ...f.options, signIn: async () => { reads++; return stored } })
     for (let i = 0; i < 3; i++) {
       const result = await read()
       assert.deepEqual(result.windows, [])
@@ -1236,7 +1245,7 @@ test("never runs agy while it has no stored sign-in, or one that ended with noth
   await assert.rejects(f.logs(), { code: "ENOENT" })
   // signing in again: agy runs, and the sign-in reads as renewed
   let stored = { state: "missing" }
-  const read = createUsageReader(() => f.executable, { ...f.options, signIn: async () => stored })
+  const read = usageReader(() => f.executable, { ...f.options, signIn: async () => stored })
   assert.equal((await read()).signIn, "expired")
   stored = { state: "present", fp: "b", canRenew: true, expiresAt: 0, expired: false }
   const back = await read()
@@ -1252,7 +1261,7 @@ test("a sign-in agy failed on isn't run again in the background until another is
   const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "You are not logged in. Please sign in." })
   let clock = 0
   let stored = { state: "present", fp: "old", canRenew: true, expiresAt: 0, expired: false }
-  const read = createUsageReader(() => f.executable, { ...f.options, now: () => clock, signIn: async () => stored })
+  const read = usageReader(() => f.executable, { ...f.options, now: () => clock, signIn: async () => stored })
   assert.equal((await read()).signIn, "expired")
   const runs = (await f.logs()).length
   f.env.TEST_MODE = ""
@@ -1274,7 +1283,7 @@ test("a hung sign-in with an ended token is never restarted until the credential
     const f = await fixture(t, { TEST_MODE: "hang", TEST_ERROR: output })
     let stored = { state: "present", fp: "hung", canRenew: true, expired: true }
     let clock = 0
-    const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => stored })
+    const read = usageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => stored })
     assert.equal((await read()).signIn, "expired")
     const runs = (await f.logs()).length
     assert.equal(runs, 2, "the report child must have started")
@@ -1322,7 +1331,7 @@ test("a renewal that didn't reach Google keeps a sign-in it can renew (plugins#2
     const f = await fixture(t, { TEST_MODE: mode, TEST_ERROR: stderr, ...(mode === "fail" ? { TEST_FAILURE_REPORT: refused } : {}) })
     const stored = { state: "present", fp: "renewable", canRenew: true, expired: true }
     let clock = 0
-    const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => stored })
+    const read = usageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => stored })
     const result = await read()
     assert.equal(result.signIn, "kept", stderr)
     assert.equal(result.error, `${RENEWAL_STALLED} magpie asks agy again in 10 minutes.`)
@@ -1349,7 +1358,7 @@ test("Google's own refusal beside a stalled line, or a sign-in with nothing to r
     t.after(() => forgetStoredSignIn({ dead: true }))
     const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: stderr, TEST_FAILURE_REPORT: JSON.stringify({ status: "ERROR", error }) })
     const stored = { state: "present", fp: "revoked", canRenew: true, expired: true }
-    const read = createUsageReader(() => f.executable, { ...f.options, signIn: async () => stored })
+    const read = usageReader(() => f.executable, { ...f.options, signIn: async () => stored })
     assert.equal((await read()).signIn, "expired", error)
     assert.equal(isDead(stored), true)
     await f.assertClean()
@@ -1358,7 +1367,7 @@ test("Google's own refusal beside a stalled line, or a sign-in with nothing to r
   forgetStoredSignIn({ dead: true })
   const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: glog(badGatewayLines), TEST_FAILURE_REPORT: JSON.stringify({ status: "ERROR", error: "Authentication required" }) })
   const stored = { state: "present", fp: "no-refresh", canRenew: false, expired: false }
-  assert.equal((await createUsageReader(() => f.executable, { ...f.options, signIn: async () => stored })()).signIn, "expired")
+  assert.equal((await usageReader(() => f.executable, { ...f.options, signIn: async () => stored })()).signIn, "expired")
   await f.assertClean()
 })
 
@@ -1397,7 +1406,7 @@ test("a deadline spent before agy started is no hung sign-in", async t => {
       return child
     }
     syncBuiltinESMExports()
-    result = await createUsageReader(() => f.executable, { ...f.options, timeoutMs: 15_000, signIn: async () => stored })()
+    result = await usageReader(() => f.executable, { ...f.options, timeoutMs: 15_000, signIn: async () => stored })()
   } finally {
     Date.now = originalNow
     childProcess.spawn = originalSpawn
@@ -1413,7 +1422,7 @@ test("a deadline spent before agy started is no hung sign-in", async t => {
 test("a timeout with a live access token preserves the sign-in", async t => {
   const f = await fixture(t, { TEST_MODE: "hang", TEST_ERROR: "Waiting for browser authentication" })
   const live = { state: "present", fp: "live", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }
-  const result = await createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, signIn: async () => live })()
+  const result = await usageReader(() => f.executable, { ...f.options, timeoutMs: 3000, signIn: async () => live })()
   assert.equal(result.signIn, "kept")
   await f.assertClean()
 })
@@ -1514,13 +1523,13 @@ test("terminates owned pipe-inheriting descendants even when the CLI parent alre
 test("missing executables and filesystem failures do not leak local paths", async t => {
   const f = await fixture(t)
   for (const executable of [null, path.join(f.env.TEST_LOG, "missing")]) {
-    const result = await createUsageReader(() => executable, f.options)()
+    const result = await usageReader(() => executable, f.options)()
     assert.equal(result.windows.length, 0)
     assert.ok(result.error)
     assert.doesNotMatch(result.error, /agy-usage-test-/)
     await f.assertClean()
   }
-  const result = await createUsageReader(() => f.executable, { ...f.options, tempRoot: f.executable })()
+  const result = await usageReader(() => f.executable, { ...f.options, tempRoot: f.executable })()
   assert.ok(result.error)
   assert.doesNotMatch(result.error, /agy-usage-test-/)
 })
@@ -1564,12 +1573,12 @@ test("a quota read and a refusal alike go through agy -p, never a request of the
   const asked = noFetch(t)
   const live = { state: "present", fp: "live", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }
   const f = await fixture(t, { TEST_VERSION: "1.5.19" })
-  const ok = await createUsageReader(() => f.executable, { ...f.options, signIn: async () => live })()
+  const ok = await usageReader(() => f.executable, { ...f.options, signIn: async () => live })()
   assert.equal(ok.error, undefined)
   assert.equal(ok.windows.length, 1)
   // a region refusal stands as agy says it: unknown, never zero or full
   const refused = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "", TEST_FAILURE_REPORT: REFUSED, TEST_VERSION: "1.5.19" })
-  const no = await createUsageReader(() => refused.executable, { ...refused.options, signIn: async () => live })()
+  const no = await usageReader(() => refused.executable, { ...refused.options, signIn: async () => live })()
   assert.deepEqual(no.windows, [])
   assert.match(no.error, /not eligible/)
   assert.equal(no.signIn, "kept")
@@ -1738,14 +1747,14 @@ test("a printOnly call of the reader neither joins nor takes a read that could f
     return runs()
   }
   const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "300" })
-  const read = createUsageReader(() => f.executable, { ...f.options, waitMs: 50 })
+  const read = usageReader(() => f.executable, { ...f.options, waitMs: 50 })
   // under way: a printOnly call runs agy -p of its own
   assert.equal((await read()).error, STILL_READING)
   assert.equal((await read({ printOnly: true })).error, STILL_READING)
   assert.equal(await prints(2), 2, "the printOnly call joined a read that could fall back")
   await new Promise(r => setTimeout(r, 600))
   // read with nobody waiting: a printOnly call doesn't take it
-  const again = createUsageReader(() => f.executable, { ...f.options, waitMs: 50 })
+  const again = usageReader(() => f.executable, { ...f.options, waitMs: 50 })
   assert.equal((await again()).error, STILL_READING)
   assert.equal(await prints(3), 3)
   await new Promise(r => setTimeout(r, 600))
@@ -1792,7 +1801,7 @@ test("an ended or ending access token with a refresh token runs no agy and asks 
   for (const ends of [1, 1_000_000 + 60_000]) {
     const f = await fixture(t, { TEST_VERSION: "1.5.19" })
     let stored = { state: "present", fp: "ended", canRenew: true, expiresAt: ends, expired: ends === 1 }
-    const read = createUsageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
+    const read = usageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
     for (let i = 0; i < 2; i++) {
       const result = await read()
       assert.deepEqual(result.windows, [])
@@ -1823,7 +1832,7 @@ test("a read the user asked for has agy renew an ended access token and read the
   for (const printOnly of [false, true]) {
     const f = await fixture(t, { TEST_VERSION: "1.5.19" })
     const stored = { state: "present", fp: "ended", canRenew: true, expiresAt: 1, expired: true }
-    const read = createUsageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
+    const read = usageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
     for (const options of [undefined, {}, { printOnly }, { printOnly, asked: false }, { printOnly, asked: "yes" }]) {
       const result = await read(options)
       assert.deepEqual(result.windows, [], JSON.stringify(options))
@@ -1855,7 +1864,7 @@ test("with the background-renewal switch on, magpie's own read has agy renew an 
   for (const printOnly of [false, true]) {
     const f = await fixture(t, { TEST_VERSION: "1.5.19" })
     const stored = { state: "present", fp: "ended", canRenew: true, expiresAt: 1, expired: true }
-    const read = createUsageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
+    const read = usageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
     for (const renew of [undefined, false, "true", 1]) {
       const result = await read({ printOnly, renew })
       assert.equal(result.error, DUE_FOR_RENEWAL, String(renew))
@@ -1890,12 +1899,19 @@ test("the background-renewal switch: AGY_BRIDGE_USAGE_RENEW over magpie's switch
 // the quota: 5 to 10 seconds on a quick network, 20 or more behind a slow
 // proxy. It had 15 seconds less what the direct read took, and said only
 // "agy usage query timed out." (9uK7K2AqpF10987 on X, Windows).
+// -p gets what is left of the 45s when it starts: --version and the rest
+// before it may take seconds on a loaded machine (plugins#2317), so what
+// they took is counted from when the read began to when the fake -p started
+// (no later than agy was spawned).
 test("agy's own read gets 45 seconds unless told otherwise", async t => {
   const f = await fixture(t)
+  const began = Date.now()
   await fetchUsage(f.executable, { ...f.options, env: { ...f.env, AGY_BRIDGE_USAGE_TIMEOUT_MS: "" } })
-  const p = (await f.logs()).find(l => l.args[0] === "-p").args
+  const run = (await f.logs()).find(l => l.args[0] === "-p")
+  const p = run.args
   const s = Number(/^(\d+)s$/.exec(p[p.indexOf("--print-timeout") + 1])[1])
-  assert.ok(s > 40 && s <= 45, `--print-timeout ${s}s`)
+  const before = (run.startedAt - began) / 1000
+  assert.ok(s <= 45 && s >= Math.floor(45 - before), `--print-timeout ${s}s, ${before}s after the read began`)
   await f.assertClean()
 })
 
@@ -1903,7 +1919,7 @@ test("a read longer than magpie waits says agy is still reading, and the next ca
   const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "1500" })
   let settled
   const done = new Promise(r => { settled = r })
-  const read = createUsageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, onSettled: () => settled() })
+  const read = usageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, onSettled: () => settled() })
   const first = await read()
   assert.deepEqual(first.windows, [])
   assert.equal(first.error, STILL_READING)
@@ -1939,7 +1955,7 @@ test("a reading agy finished after the call gave up waits for the next refresh p
   const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "1500" })
   let settled
   let clock = 1_000_000
-  const read = createUsageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => clock, onSettled: () => settled() })
+  const read = usageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => clock, onSettled: () => settled() })
   const runs = async () => (await f.logs()).filter(l => l.args[0] === "-p").length
   let done = new Promise(r => { settled = r })
   assert.equal((await read()).error, STILL_READING)
@@ -1973,7 +1989,7 @@ test("a kept reading is let go at a window's reset, after five hours, on another
     const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "1500", TEST_REPORT: JSON.stringify(report([group([bucket(reset ? { reset_time: reset } : {})])])) })
     let settled
     const s = { f, clock: start, stored: given ?? { state: "present", fp: "a", canRenew: true, expiresAt: start + 100 * 3600_000, expired: false } }
-    s.read = createUsageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => s.clock, signIn: async () => s.stored, onSettled: () => settled() })
+    s.read = usageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => s.clock, signIn: async () => s.stored, onSettled: () => settled() })
     // a call whose read goes on past it, and that read's end (a call that
     // ran no read fails here rather than waiting for its test's timeout)
     s.late = async () => {
@@ -2049,7 +2065,7 @@ test("a read that runs out of time says so plainly, and is asked again a minute 
   const f = await fixture(t, { TEST_MODE: "hang" })
   const live = { state: "present", fp: "live", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }
   let clock = 0
-  const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => live })
+  const read = usageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock, signIn: async () => live })
   const result = await read()
   assert.deepEqual(result.windows, [])
   assert.equal(result.signIn, "kept")
@@ -2145,7 +2161,7 @@ test("verifyRefused: a model call's refusal with no link never sends the user to
 
 test("usageCmdOnly with agy 1.5.20 returns notRead and never spawns -p /usage", async t => {
   const f = await fixture(t, { TEST_VERSION: "1.5.20" })
-  const read = createUsageReader(() => f.executable, f.options)
+  const read = usageReader(() => f.executable, f.options)
   const reply = await read({ printOnly: true, usageCmdOnly: true })
   assert.deepEqual(reply, { windows: [], notRead: true, signIn: "kept" })
   const logs = await f.logs()
@@ -2160,7 +2176,7 @@ test("usageCmdOnly with agy 1.5.20 returns notRead and never spawns -p /usage", 
 test("usageCmdOnly with agy < 1.5.19, non-semver, non-zero --version, or no agy returns notRead without throwing", async t => {
   for (const version of ["1.5.18", "agy-dev"]) {
     const f = await fixture(t, { TEST_VERSION: version })
-    const read = createUsageReader(() => f.executable, f.options)
+    const read = usageReader(() => f.executable, f.options)
     assert.deepEqual(await read({ printOnly: true, usageCmdOnly: true }), { windows: [], notRead: true, signIn: "kept" }, version)
     assert.deepEqual((await f.logs()).map(l => l.args), [["--version"]], version)
     await f.assertClean()
@@ -2174,11 +2190,11 @@ test("usageCmdOnly with agy < 1.5.19, non-semver, non-zero --version, or no agy 
   } else {
     await fs.writeFile(bad, "#!/bin/sh\necho 'unknown flag --version' >&2\nexit 1\n", { mode: 0o700 })
   }
-  const readBad = createUsageReader(() => bad, { tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
+  const readBad = usageReader(() => bad, { tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   assert.deepEqual(await readBad({ printOnly: true, usageCmdOnly: true }), { windows: [], notRead: true, signIn: "kept" })
 
   // no agy found
-  const readNone = createUsageReader(() => null, { tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
+  const readNone = usageReader(() => null, { tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   assert.deepEqual(await readNone({ printOnly: true, usageCmdOnly: true }), { windows: [], notRead: true, signIn: "kept" })
 })
 
@@ -2211,18 +2227,18 @@ if (args[0] === "--version") {
   } else {
     await fs.writeFile(exe, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o700 })
   }
-  const read = createUsageReader(() => exe, { env: { ...process.env, AGY_BRIDGE_USAGE_TIMEOUT_MS: "250" }, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
+  const read = usageReader(() => exe, { env: { ...process.env, AGY_BRIDGE_USAGE_TIMEOUT_MS: "250" }, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   assert.deepEqual(await read({ printOnly: true, usageCmdOnly: true }), { windows: [], notRead: true, signIn: "kept" })
 
   // Same binary path/size/mtime (same binaryKey): manual refresh right after succeeds without heldError.
   await fs.rm(hangGate, { force: true })
-  const manual = createUsageReader(() => exe, { env: process.env, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
+  const manual = usageReader(() => exe, { env: process.env, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   // Also check on the SAME reader instance that held wasn't written!
   // The 250ms is for the hanging --version alone; the read that has to
   // succeed gets the default, which the reader reads from env at call time,
   // so a loaded machine's slow spawns aren't a held-back refresh (plugins#2314).
   const sameEnv = { ...process.env, AGY_BRIDGE_USAGE_TIMEOUT_MS: "250" }
-  const readSame = createUsageReader(() => exe, { env: sameEnv, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
+  const readSame = usageReader(() => exe, { env: sameEnv, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   await fs.writeFile(hangGate, "1")
   assert.deepEqual(await readSame({ printOnly: true, usageCmdOnly: true }), { windows: [], notRead: true, signIn: "kept" })
   await fs.rm(hangGate, { force: true })
@@ -2234,7 +2250,7 @@ if (args[0] === "--version") {
 
   // Unspawnable binary path returns notRead without throwing or holding.
   const missing = path.join(dir, "missing-agy")
-  const readMissing = createUsageReader(() => missing, { tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
+  const readMissing = usageReader(() => missing, { tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   assert.deepEqual(await readMissing({ printOnly: true, usageCmdOnly: true }), { windows: [], notRead: true, signIn: "kept" })
 })
 
@@ -2247,7 +2263,7 @@ test("usageCmdOnly checks agy capability before sign-in, so < 1.5.22 with dead, 
     ["missing", async () => ({ state: "missing" })],
     ["dead", async () => dead],
   ]) {
-    const read = createUsageReader(() => f.executable, { ...f.options, signIn })
+    const read = usageReader(() => f.executable, { ...f.options, signIn })
     const reply = await read({ printOnly: true, usageCmdOnly: true })
     assert.deepEqual(reply, { windows: [], notRead: true, signIn: "kept" }, label)
   }
@@ -2256,7 +2272,7 @@ test("usageCmdOnly checks agy capability before sign-in, so < 1.5.22 with dead, 
 
 test("usageCmdOnly with Antigravity app gateway on returns notRead without spawning agy", async t => {
   const f = await fixture(t, { TEST_VERSION: "1.5.27" })
-  const read = createUsageReader(() => f.executable, {
+  const read = usageReader(() => f.executable, {
     ...f.options,
     geminiDir: async () => ({ gateway: true, dir: path.join(path.dirname(f.env.TEST_LOG), "gw-free") }),
   })
@@ -2270,7 +2286,7 @@ test("usageCmdOnly with agy 1.5.27 runs only agy usage on both the usage-only fo
   const f1 = await fixture(t, { TEST_VERSION: "1.5.27" })
   const own1 = path.join(path.dirname(f1.env.TEST_LOG), "usage-only")
   await fs.mkdir(own1, { recursive: true })
-  const read1 = createUsageReader(() => f1.executable, {
+  const read1 = usageReader(() => f1.executable, {
     ...f1.options,
     signIn: async () => ({ state: "present", fp: "fp-1527-ok", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }),
     usageDir: async () => own1,
@@ -2289,7 +2305,7 @@ test("usageCmdOnly with agy 1.5.27 runs only agy usage on both the usage-only fo
   const f2 = await fixture(t, { TEST_VERSION: "1.5.27", TEST_MODE: "fail-in-dir" })
   const own2 = path.join(path.dirname(f2.env.TEST_LOG), "usage-only-2")
   await fs.mkdir(own2, { recursive: true })
-  const read2 = createUsageReader(() => f2.executable, {
+  const read2 = usageReader(() => f2.executable, {
     ...f2.options,
     signIn: async () => ({ state: "present", fp: "fp-1527-fb", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }),
     usageDir: async () => own2,
@@ -2405,9 +2421,12 @@ else console.log(${JSON.stringify(reportJson)})
 
   // Wait briefly for pickAgy's background agyVersionOf(oldBin) to populate versionsSaid, then 2nd call swaps in ownBin (1.5.27)!
   let second
-  for (let attempt = 0; attempt < 40; attempt++) {
+  // until the probe has said, however long --version takes here, and past a
+  // call that stopped waiting for the read (plugins#2318); the test's own
+  // timeout bounds a hang
+  for (;;) {
     second = await plugin.auth.usage(getAuth, undefined, { printOnly: true, usageCmdOnly: true })
-    if (!second.notRead) break
+    if (!second.notRead && second.error !== STILL_READING) break
     await new Promise(r => setTimeout(r, 50))
   }
   assert.equal(second.error, undefined, second.error)
@@ -2433,7 +2452,7 @@ else console.log(${JSON.stringify(reportJson)})
 
 test("a manual refresh right after a usageCmdOnly pre-check notRead runs normally with no heldError", async t => {
   const f = await fixture(t, { TEST_VERSION: "1.5.20", TEST_START_DELAY_MS: "40" })
-  const read = createUsageReader(() => f.executable, f.options)
+  const read = usageReader(() => f.executable, f.options)
 
   // Pre-check returns notRead without touching held, so an immediate manual refresh runs -p /usage normally.
   const auto1 = await read({ printOnly: true, usageCmdOnly: true })
@@ -2454,7 +2473,7 @@ test("when agy changes to < 1.5.22 after the pre-check, pending \\0usage and lat
   // A concurrent manual refresh on fOld must use its own \0print pending entry and get 25%, never auto's notRead.
   const fOld = await fixture(t, { TEST_VERSION: "1.5.20", TEST_START_DELAY_MS: "150" })
   let calls1 = 0
-  const read1 = createUsageReader(() => (calls1++ === 0 ? fNew.executable : fOld.executable), fOld.options)
+  const read1 = usageReader(() => (calls1++ === 0 ? fNew.executable : fOld.executable), fOld.options)
   const [autoReply, manualReply] = await Promise.all([
     read1({ printOnly: true, usageCmdOnly: true }),
     new Promise(resolve => setTimeout(resolve, 25)).then(() => read1({ printOnly: true, asked: true })),
@@ -2470,7 +2489,7 @@ test("when agy changes to < 1.5.22 after the pre-check, pending \\0usage and lat
   let settledResolve
   let settled = new Promise(resolve => { settledResolve = resolve })
   let calls2 = 0
-  const readLate = createUsageReader(
+  const readLate = usageReader(
     () => (calls2++ === 0 ? fNew.executable : fLate.executable),
     { ...fLate.options, waitMs: 2000, timeoutMs: 20_000, onSettled: (r) => settledResolve?.(r) },
   )
