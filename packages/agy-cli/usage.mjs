@@ -1064,11 +1064,7 @@ export function createUsageReader(resolveAgy, options = {}) {
   const pending = new Map()
   let held = null
   let late = null
-  let saidExpired = false
-  const expired = (why) => {
-    saidExpired = true
-    return { windows: [], error: `${why}. ${NEEDS_SIGN_IN}`, signIn: "expired" }
-  }
+  const expired = (why) => ({ windows: [], error: `${why}. ${NEEDS_SIGN_IN}`, signIn: "expired" })
   const notRead = () => ({ windows: [], notRead: true, signIn: "kept" })
   // Pre-check for magpie's ten-minute auto-read (usageCmdOnly): verifies that
   // an agy is found, the Antigravity app's gateway is off, and the chosen agy
@@ -1096,14 +1092,19 @@ export function createUsageReader(resolveAgy, options = {}) {
       return false
     }
   }
-  // what a finished read says, worked out once for whoever takes it
+  // what a finished read says, worked out once for whoever takes it.
+  // A clean read is agy using this sign-in now, so it says "renewed"
+  // every time, not only after this reader said "expired": a lapse magpie
+  // marked before a restart, or before 0.1.245 for a renewal that never
+  // reached Google, or from a request, is cleared by the next clean read
+  // (plugins#2309). magpie keeps a request's 401 told after the read began
+  // over it, and "renewed" on an account that isn't lapsed changes nothing.
   const settle = (outcome, { agy, binary, key, stored }) => {
     if (!outcome.error) {
       if (outcome.result?.notRead) return notRead()
-      const result = { ...structuredClone(outcome.result), signIn: saidExpired ? "renewed" : "kept" }
+      const result = { ...structuredClone(outcome.result), signIn: "renewed" }
       held = null
       late = null
-      saidExpired = false
       return result
     }
     const error = outcome.error
@@ -1128,7 +1129,6 @@ export function createUsageReader(resolveAgy, options = {}) {
     const at = now()
     const until = at + (stalled ? RENEWAL_STALLED_HOLD_MS : backoff(n, !auth && (error?.kind === "timeout" || error?.slow === true)))
     held = { key, agy, binary, n, until, error: stalled ? RENEWAL_STALLED : message, auth }
-    if (auth) saidExpired = true
     return { windows: [], error: heldError(held, at), signIn: auth ? "expired" : "kept" }
   }
   // printOnly: a usage read alone (fetchUsage); such a call never joins
@@ -1158,11 +1158,13 @@ export function createUsageReader(resolveAgy, options = {}) {
     // a reading kept for a printOnly call is any read's; one a read that
     // could fall back made is no printOnly call's (it runs agy -p alone)
     const keptFor = () => late && late.key === key && late.agy === agy && (late.printOnly || !printOnly) && (!usageCmdOnly || late.usageCmdOnly) && now() < late.until ? late : null
-    // read while nobody waited, minutes ago: this call's answer, once
+    // read while nobody waited, minutes ago: this call's answer, once. It
+    // was read before this call began, so it says nothing of the sign-in
+    // since (a request's 401 in between stands)
     const kept = keptFor()
     if (kept && now() - kept.at < LATE_FRESH_MS) {
       late = null
-      return structuredClone(kept.reply)
+      return { ...structuredClone(kept.reply), signIn: "kept" }
     }
     // a failure held for another agy (gone, another found since, or this
     // one updated in place) isn't this one's

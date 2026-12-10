@@ -956,7 +956,7 @@ test("only concurrent refreshes share work, and callers cannot mutate each other
   const read = usageReader(() => f.executable, f.options)
   const results = await Promise.all([read(), read(), read()])
   assert.equal((await f.logs()).length, 2)
-  assert.equal(results[0].signIn, "kept")
+  assert.equal(results[0].signIn, "renewed")
   results[0].windows[0].used = 99
   assert.equal(results[1].windows[0].used, 25)
   await read()
@@ -1014,7 +1014,7 @@ test("reports sanitized failures and preserves the bridge sign-in; failures back
     clock += 10 * 60 * 1000
     const ok = await read()
     assert.equal(ok.windows.length, 1)
-    assert.equal(ok.signIn, signIn === "expired" ? "renewed" : "kept")
+    assert.equal(ok.signIn, "renewed")
     await f.assertClean()
   }
 })
@@ -1251,7 +1251,7 @@ test("never runs agy while it has no stored sign-in, or one that ended with noth
   const back = await read()
   assert.equal(back.windows.length, 1)
   assert.equal(back.signIn, "renewed")
-  assert.equal((await read()).signIn, "kept")
+  assert.equal((await read()).signIn, "renewed")
   await f.assertClean()
 })
 
@@ -1344,9 +1344,36 @@ test("a renewal that didn't reach Google keeps a sign-in it can renew (plugins#2
     clock += 10 * 60 * 1000
     const back = await read()
     assert.equal(back.windows.length, 1, "the same credential reads once the network is back")
-    assert.equal(back.signIn, "kept")
+    assert.equal(back.signIn, "renewed", "a lapse marked for it before 0.1.245 is cleared (plugins#2309)")
     await f.assertClean()
   }
+})
+
+// plugins#2309: a clean read said "renewed" only after this reader had said
+// "expired", so a lapse magpie marked before a restart (the reader is new),
+// before 0.1.245 (a renewal that never reached Google), or from a request
+// stayed marked through every clean read after it, and the account stayed
+// "sign in again" while agy used it. A clean read says "renewed" each time;
+// magpie keeps a request's 401 told after the read began over it.
+test("a clean read says the sign-in works, whatever this reader said before (plugins#2309)", async t => {
+  forgetStoredSignIn({ dead: true })
+  t.after(() => forgetStoredSignIn({ dead: true }))
+  const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "You are not logged in. Please sign in." })
+  const stored = { state: "present", fp: "kept-over-restart", canRenew: true, expiresAt: 0, expired: false }
+  const before = usageReader(() => f.executable, { ...f.options, signIn: async () => stored })
+  assert.equal((await before()).signIn, "expired")
+  // magpie restarts: a new process, a new reader, and agy's sign-in works
+  // again (signed in in agy, or the network is back)
+  forgetStoredSignIn({ dead: true })
+  f.env.TEST_MODE = ""
+  const after = usageReader(() => f.executable, { ...f.options, signIn: async () => stored })
+  const first = await after()
+  assert.equal(first.windows.length, 1)
+  assert.equal(first.signIn, "renewed")
+  // and a reader that never said "expired" (the lapse came from a request)
+  const fresh = usageReader(() => f.executable, { ...f.options, signIn: async () => ({ ...stored, fp: "never-said" }) })
+  assert.equal((await fresh()).signIn, "renewed")
+  await f.assertClean()
 })
 
 test("Google's own refusal beside a stalled line, or a sign-in with nothing to renew it, still ends it", async t => {
@@ -1813,7 +1840,7 @@ test("an ended or ending access token with a refresh token runs no agy and asks 
     stored = { ...stored, expiresAt: 1_000_000 + 3600_000, expired: false }
     const back = await read()
     assert.equal(back.windows.length, 1)
-    assert.equal(back.signIn, "kept")
+    assert.equal(back.signIn, "renewed")
     await f.assertClean()
   }
   assert.deepEqual(asked, [])
