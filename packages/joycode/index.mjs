@@ -686,7 +686,6 @@ function normalizeResponsesSse(source) {
     }
 
     // A name on its own says nothing about the response: only data can end it.
-    if (data.join('\n') === '[DONE]') terminalSeen = true
     const type = payload?.type || (data.length ? eventName : '')
     if (type === 'response.completed') {
       const output = payload?.response?.output ?? payload?.output

@@ -585,14 +585,14 @@ test('Responses error uses the held LF separator when it crosses a CR chunk', as
   assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
-test('Responses accepts an independently wrapped [DONE] sentinel', async t => {
+test('Responses preserves an independently wrapped [DONE] but reports a missing terminal event', async t => {
   const r = await request(t, new Response('data: event: done\n\ndata: [DONE]\n\n', {
     headers: { 'content-type': 'text/event-stream' },
   }), {
     input: 'https://api-ai.jd.com/v1/responses',
     payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
   })
-  assert.equal(await r.text(), 'event: done\ndata: [DONE]\n\n')
+  assert.equal(await r.text(), 'event: done\ndata: [DONE]\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
 test('Responses records a held CRLF separator split after CR', async t => {
@@ -605,14 +605,14 @@ test('Responses records a held CRLF separator split after CR', async t => {
   assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n')
 })
 
-test('Responses accepts a closed [DONE] sentinel as the terminal event', async t => {
+test('Responses preserves a closed [DONE] but reports a missing terminal event', async t => {
   const r = await request(t, new Response('data: [DONE]\n\n', {
     headers: { 'content-type': 'text/event-stream' },
   }), {
     input: 'https://api-ai.jd.com/v1/responses',
     payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
   })
-  assert.equal(await r.text(), 'data: [DONE]\n\n')
+  assert.equal(await r.text(), 'data: [DONE]\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
 test('Responses converts a double-wrapped JoyCode failure and suppresses later success', async t => {
@@ -808,7 +808,7 @@ test('Responses does not clear a pending CR when an empty chunk arrives', async 
   assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n')
 })
 
-test('Responses keeps a [DONE] frame with a standard event name', async t => {
+test('Responses keeps a [DONE] frame with a standard event name but reports a missing terminal event', async t => {
   const upstreamText = 'event: done\ndata: [DONE]\n\n'
   const r = await request(t, new Response(upstreamText, {
     headers: { 'content-type': 'text/event-stream' },
@@ -816,7 +816,7 @@ test('Responses keeps a [DONE] frame with a standard event name', async t => {
     input: 'https://api-ai.jd.com/v1/responses',
     payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
   })
-  assert.equal(await r.text(), upstreamText)
+  assert.equal(await r.text(), `${upstreamText}data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n`)
 })
 
 test('Responses leaves out a wrapped terminal event name followed by a complete [DONE] instead of its payload', async t => {
