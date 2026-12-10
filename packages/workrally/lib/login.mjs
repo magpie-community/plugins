@@ -265,9 +265,9 @@ export async function browserSignIn({ signal, env = process.env, timeoutMs = LOG
         if (signal?.aborted) return null
         const header = await readSiteCookies(cdp, sessionId).catch(() => "")
         if (!header) return null
-        const { ok } = looksSignedIn(header, { callbackSeen })
+        const { ok, matched } = looksSignedIn(header, { callbackSeen })
         if (!ok) return null
-        log(`登录回调已到达，正在校验账号`)
+        log(`登录回调已到达（${matched || "cookies"}），正在校验账号`)
         return header
       },
       { timeoutMs, intervalMs: LOGIN_POLL_MS, signal },

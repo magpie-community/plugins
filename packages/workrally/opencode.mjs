@@ -86,14 +86,20 @@ function log(client, service, message, extra) {
 export const WorkRallyAuthPlugin = async ({ client } = {}) => {
   // magpie's account name for a sign-up: the mailbox/name WorkRally knows.
   async function identify(cookie, { signal } = {}) {
-    const user = await fetchUser({ cookie }, { signal }).catch(() => null)
+    const user = await fetchUser({ cookie }, { signal }).catch(
+      (e) => ({ error: String(e?.message ?? e).slice(0, 200) }),
+    )
     if (user?.refused) return { type: "failed", error: "WorkRally 拒绝了这次登录的 Cookie，请重新登录。" }
+    if (user?.failed || user?.error || (!user?.userId && !user?.ecell && !user?.name)) {
+      const why = user?.failed ? `HTTP ${user.status}` : user?.error ? user.error : "empty account info"
+      return { type: "failed", error: `无法确认 WorkRally 账号（${why}），请重试一次登录。` }
+    }
     return {
       type: "success",
       cookie,
-      userId: user?.userId ?? "",
-      ecell: user?.ecell ?? "",
-      name: user?.name ?? "",
+      userId: user.userId,
+      ecell: user.ecell,
+      name: user.name,
     }
   }
 
@@ -123,12 +129,21 @@ export const WorkRallyAuthPlugin = async ({ client } = {}) => {
               signal,
               log: (m) => log(client, "workrally", m),
             })
-            if (started.type !== "success") return started
+            if (started.type !== "success") {
+              log(client, "workrally", `登录未完成：${started.error ?? "未知原因"}`)
+              return started
+            }
             const who = await identify(started.cookie, { signal })
-            if (who.type !== "success") return who
+            if (who.type !== "success") {
+              log(client, "workrally", `登录校验未通过：${who.error ?? "未知原因"}`)
+              return who
+            }
+            // magpie names the account by accountId, else metadata.email — never
+            // finish a sign-in without one, or it has "nothing to finish it with".
+            const accountId = who.ecell || who.userId || String(who.name || "").trim() || PROVIDER_NAME
             const key = encodeAccount({
               cookie: started.cookie,
-              accountId: who.ecell || who.userId || String(who.name || "").trim(),
+              accountId,
               ecell: who.ecell,
               userId: who.userId,
               name: who.name,
@@ -139,11 +154,11 @@ export const WorkRallyAuthPlugin = async ({ client } = {}) => {
             return {
               type: "success",
               key,
-              accountId: who.ecell || who.userId || String(who.name || "").trim() || undefined,
+              accountId,
               metadata: {
                 email: who.ecell || undefined,
                 uid: who.userId || undefined,
-                name: who.name || undefined,
+                name: who.name || accountId,
               },
             }
           },
