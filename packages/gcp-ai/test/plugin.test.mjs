@@ -2,7 +2,7 @@ import "./network.mjs"
 import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import test from "node:test"
-import plugin, { browserSelectEntries } from "../index.mjs"
+import plugin, { browserSelectEntries, settings } from "../index.mjs"
 import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
 import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -1806,9 +1806,18 @@ test("the browser sign-in opens the browser the user picked", async () => {
   })
   const flow = await hooks.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
   assert.equal(calls[0][2], "/opt/edge/msedge")
-  await flow.callback()
+  // The pick is kept with the account: later credit reads must start the same
+  // browser, not auto-detect another one.
+  const record = await flow.callback()
+  assert.equal(record.chosenBrowser, "/opt/edge/msedge")
   await hooks.auth.methods[0].authorize({})
   assert.equal(calls[1][2], undefined)
+})
+
+test("the stored browser survives into the settings later reads use", () => {
+  assert.equal(settings({}, { chosenBrowser: "/opt/edge/msedge" }).chosenBrowser, "/opt/edge/msedge")
+  assert.equal(settings({ options: { chosenBrowser: "/usr/bin/brave-browser" } }, {}).chosenBrowser, "/usr/bin/brave-browser")
+  assert.equal(settings({}, {}).chosenBrowser, undefined)
 })
 
 test("browser select dedupes real paths before counting", () => {

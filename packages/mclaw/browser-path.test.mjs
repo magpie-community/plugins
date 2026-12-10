@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'bun:test'
-import { browserCandidates, edgeCompatArgs, openMclawBrowser, requireBrowser, assertBrowserSigninPrerequisites } from './browser.mjs'
+import { browserCandidates, browserRefreshHarvest, edgeCompatArgs, openMclawBrowser, requireBrowser, assertBrowserSigninPrerequisites } from './browser.mjs'
 
 const clean = (env = {}) => ({
   MCLAW_CHROME_PATH: undefined,
@@ -29,9 +29,11 @@ function fakeExecutable(name = 'chrome') {
 }
 
 test('候选表覆盖三平台，且认 Edge / Chromium / Brave', () => {
-  const win = browserCandidates({ platform: 'win32', env: { PROGRAMFILES: 'C:/PF', LOCALAPPDATA: 'C:/LA' } })
+  const win = browserCandidates({ platform: 'win32', env: { PROGRAMFILES: 'C:/PF', 'PROGRAMFILES(X86)': 'C:/PF86', LOCALAPPDATA: 'C:/LA' } })
   expect(win.some((p) => p.endsWith('msedge.exe'))).toBe(true)
   expect(win.some((p) => p.endsWith('chrome.exe'))).toBe(true)
+  // Brave 在 Windows 上装在 BraveSoftware 目录（系统级或用户级）。
+  expect(win.filter((p) => p.includes('BraveSoftware') && p.endsWith('brave.exe')).length).toBe(3)
 
   const mac = browserCandidates({ platform: 'darwin', env: {} })
   expect(mac.some((p) => p.includes('Google Chrome.app'))).toBe(true)
@@ -42,6 +44,9 @@ test('候选表覆盖三平台，且认 Edge / Chromium / Brave', () => {
   const linux = browserCandidates({ platform: 'linux', env: {} })
   expect(linux).toContain('/usr/bin/microsoft-edge')
   expect(linux).toContain('/usr/bin/chromium')
+  // apt 的 brave-browser 是 /usr/bin/brave-browser，snap 是 /snap/bin/brave。
+  expect(linux).toContain('/usr/bin/brave-browser')
+  expect(linux).toContain('/snap/bin/brave')
 })
 
 test('Edge gets --edge-skip-compat-layer-relaunch; other browsers do not', () => {
@@ -155,4 +160,26 @@ test('openMclawBrowser 启动的是选中的浏览器，不是默认浏览器', 
   } finally {
     await opened.release()
   }
+})
+
+test('browserRefreshHarvest 复开 profile 用的是账号存下的浏览器', async () => {
+  const opened = []
+  const browser = {
+    connection: {
+      closed: false,
+      send: async () => ({ cookies: [{ name: 'authorization', value: 'Basic ticket', domain: 'yun.139.com', expires: 0 }] }),
+    },
+    close: async () => {},
+  }
+  const out = await browserRefreshHarvest({
+    profilePath: '/tmp/account-profile',
+    browser: '/opt/edge/msedge',
+    settleMs: 0,
+    open: async (options) => {
+      opened.push(options.browser)
+      return { browser, page: {}, profilePath: options.profilePath, release: async () => {} }
+    },
+  })
+  expect(opened).toEqual(['/opt/edge/msedge'])
+  expect(out.cookie.value).toBe('Basic ticket')
 })

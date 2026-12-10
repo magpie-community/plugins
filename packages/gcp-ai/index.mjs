@@ -23,7 +23,7 @@ const RETRY_CREDITS = { id: "retry-credits", label: "Retry credits" }
 // a machine-wide variable would point all of them at one account's project.
 // An environment variable is the last resort, for a machine with no account
 // record yet (a first sign-in).
-function settings(provider = {}, auth = {}) {
+export function settings(provider = {}, auth = {}) {
   auth ??= {}
   const options = provider.options ?? {}
   const env = process.env
@@ -32,6 +32,10 @@ function settings(provider = {}, auth = {}) {
     location: auth.location || options.location || env.GOOGLE_VERTEX_LOCATION || "global",
     billingAccount: auth.billingAccount || options.billingAccount || env.VERTEX_BILLING_ACCOUNT,
     profile: auth.profile || options.profile || env.VERTEX_CHROME_PROFILE || defaultProfile(),
+    // The browser picked at sign-in, kept with the account so the credit reads
+    // that come later start the same executable. Accounts signed in before the
+    // select prompt existed have none and fall back to auto-detection.
+    chosenBrowser: auth.chosenBrowser || options.chosenBrowser,
     // A Chrome profile directory inside that profile ("Default", "Profile 1"),
     // pinned so Chrome's last-used profile doesn't decide whose session a
     // read uses; profileDirectories picks one per credential account.
@@ -281,7 +285,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
                 // the hooks that were closed over before the sign-in still
                 // resolve to the project and profile it used.
                 configured = { ...configured, options: { ...(configured.options ?? {}), ...options } }
-                const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), creditsSession: identity.creditsSession }
+                const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), ...(chosenBrowser ? { chosenBrowser } : {}), creditsSession: identity.creditsSession }
                 if (identity.creditsSession === "ready") record.creditsSignedInAt = Date.now()
                 // Each account's ADC lives in its own directory: without this
                 // the next sign-in would resolve against another account's.

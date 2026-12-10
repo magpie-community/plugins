@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { constants } from "node:fs"
 import { createHash } from "node:crypto"
 import { access, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
@@ -66,16 +67,19 @@ export async function safeGoto(page, url, options = { waitUntil: "domcontentload
 // its own message instead of silently falling back to another browser.
 // Edge is a candidate like Chrome: its Windows compat-layer relaunch is
 // switched off by edgeCompatArgs wherever a browser is started (see cdp.mjs).
-export async function chromeExecutable(explicit) {
+export async function chromeExecutable(explicit, { platform = process.platform, accessImpl = access } = {}) {
+  // POSIX needs X_OK: a file that merely exists would pass this check and then
+  // fail at spawn. Windows has no executable bit, so F_OK is the whole test.
+  const mode = platform === "win32" ? constants.F_OK : constants.X_OK
   if (typeof explicit === "string" && explicit.trim()) {
     const path = expandPath(explicit.trim())
-    try { await access(path); return path } catch {}
-    throw new Error(`The browser you chose does not exist: ${path}. Pick another, or set VERTEX_CHROME_PATH to a Chrome / Edge / Chromium / Brave executable.`)
+    try { await accessImpl(path, mode); return path } catch {}
+    throw new Error(`The browser you chose does not exist or is not executable: ${path}. Pick another, or set VERTEX_CHROME_PATH to a Chrome / Edge / Chromium / Brave executable.`)
   }
   if (process.env.VERTEX_CHROME_PATH) return expandPath(process.env.VERTEX_CHROME_PATH)
-  const candidates = browserCandidates()
+  const candidates = browserCandidates({ platform })
   for (const path of candidates) {
-    try { await access(path); return path } catch {}
+    try { await accessImpl(path, mode); return path } catch {}
   }
   throw new Error("Chrome / Edge / Chromium / Brave not found; set VERTEX_CHROME_PATH to its executable")
 }
@@ -91,13 +95,16 @@ export function browserCandidates({ platform = process.platform, env = process.e
       env["PROGRAMFILES(X86)"] && join(env["PROGRAMFILES(X86)"], "Google", "Chrome", "Application", "chrome.exe"),
       env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe"),
       env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
+      env.PROGRAMFILES && join(env.PROGRAMFILES, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env["PROGRAMFILES(X86)"] && join(env["PROGRAMFILES(X86)"], "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
       env.PROGRAMFILES && join(env.PROGRAMFILES, "Microsoft", "Edge", "Application", "msedge.exe"),
       env["PROGRAMFILES(X86)"] && join(env["PROGRAMFILES(X86)"], "Microsoft", "Edge", "Application", "msedge.exe"),
       env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Microsoft", "Edge", "Application", "msedge.exe"),
     ].filter(Boolean)
     : platform === "darwin"
       ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", join(home(), "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"), "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"]
-      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"]
+      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/usr/bin/brave-browser-stable", "/usr/bin/brave", "/snap/bin/brave", "/opt/brave.com/brave/brave"]
   return candidates
 }
 
@@ -264,12 +271,14 @@ async function stepAside(key, entry) {
 // the read is done and the browser stays, so the next account's read is a tab
 // rather than another Chrome — and it is closed once nothing has asked for a
 // while. Reads on one profile take turns; reads on different profiles do not.
-export async function withPage({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [] } = {}, use) {
+export async function withPage({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser, launchProcess } = {}, use) {
   const profilePath = expandPath(profile)
   profileDirectory = validateProfileDirectory(profileDirectory)
   // A browser kept for one Chrome profile is never handed to a read that
-  // pinned another: it holds the other profile's cookies.
-  const key = JSON.stringify([profilePath, headless, javaScriptEnabled, launchArgs, ...(profileDirectory ? [profileDirectory] : [])])
+  // pinned another: it holds the other profile's cookies. The chosen browser
+  // is part of the key too: two accounts on one profile must not swap
+  // executables under each other.
+  const key = JSON.stringify([profilePath, headless, javaScriptEnabled, launchArgs, ...(profileDirectory ? [profileDirectory] : []), ...(chosenBrowser ? [chosenBrowser] : [])])
   return serialize(key, async () => {
     let entry = kept.get(key)
     if (entry) {
@@ -283,7 +292,7 @@ export async function withPage({ profile = defaultProfile(), profileDirectory, h
       }
     }
     if (!entry) {
-      const handle = await openBrowser({ profile: profilePath, profileDirectory, headless, javaScriptEnabled, launchArgs })
+      const handle = await openBrowser({ profile: profilePath, profileDirectory, headless, javaScriptEnabled, launchArgs, chosenBrowser, launchProcess })
       entry = { handle, browser: handle.context, timer: null, watch: null, lockfile: profileLock(profilePath), takenAt: Date.now() }
       kept.set(key, entry)
       // A Chrome that ends on its own must not stay in the table.

@@ -9,6 +9,7 @@
 // 都不会捡到上一次的 Cookie；登录收尾后目录即删（会话已进账号 metadata.session，
 // 浏览器目录只是第二份凭据副本）。
 import { execFileSync, spawn } from "node:child_process"
+import { constants } from "node:fs"
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createHash, randomBytes } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
@@ -287,6 +288,9 @@ export function browserCandidates({ platform = process.platform, env = process.e
       env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "Microsoft", "Edge", "Application", "msedge.exe"),
       env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Microsoft", "Edge", "Application", "msedge.exe"),
       env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
+      env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
     ]
     : platform === "darwin"
       ? [
@@ -296,7 +300,7 @@ export function browserCandidates({ platform = process.platform, env = process.e
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       ]
-      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"]
+      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/usr/bin/brave-browser-stable", "/usr/bin/brave", "/snap/bin/brave", "/opt/brave.com/brave/brave"]
   const seen = new Set()
   return candidates.filter((p) => p && !seen.has(p) && seen.add(p))
 }
@@ -315,6 +319,9 @@ export async function browserExecutable(explicitOrOptions = {}, maybeOptions = {
   } = options
   const pathJoin = platform === "win32" ? win32.join : join
   const pathResolve = platform === "win32" ? win32.resolve : resolve
+  // POSIX needs X_OK: a file that merely exists would pass this check and then
+  // fail at spawn. Windows has no executable bit, so F_OK is the whole test.
+  const accessMode = platform === "win32" ? constants.F_OK : constants.X_OK
   const expand = (value) => pathResolve(value.startsWith("~")
     ? pathJoin(homedir(), value.slice(2))
     : value)
@@ -323,7 +330,7 @@ export async function browserExecutable(explicitOrOptions = {}, maybeOptions = {
     const path = pathResolve(explicit.trim().startsWith("~")
       ? pathJoin(homedir(), explicit.trim().slice(2))
       : explicit.trim())
-    try { await accessImpl(path); return path } catch {}
+    try { await accessImpl(path, accessMode); return path } catch {}
     throw new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或用 ASTUDIO_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave 的可执行文件。`)
   }
   const override = env.ASTUDIO_CHROME_PATH
@@ -342,6 +349,9 @@ export async function browserExecutable(explicitOrOptions = {}, maybeOptions = {
       env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "Microsoft", "Edge", "Application", "msedge.exe"),
       env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "Microsoft", "Edge", "Application", "msedge.exe"),
       env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
+      env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
     ].filter(Boolean)
     : platform === "darwin"
       ? [
@@ -351,9 +361,9 @@ export async function browserExecutable(explicitOrOptions = {}, maybeOptions = {
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       ]
-      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"]
+      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/usr/bin/brave-browser-stable", "/usr/bin/brave", "/snap/bin/brave", "/opt/brave.com/brave/brave"]
   for (const path of candidates) {
-    try { await accessImpl(path); return path } catch {}
+    try { await accessImpl(path, accessMode); return path } catch {}
   }
   throw new Error("找不到 Chrome/Edge；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
 }

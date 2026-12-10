@@ -61,12 +61,15 @@ test('续期：只开账号自己的 profile；票换了 key 跟着刷', async (
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
   const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
-  const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: Date.now() - 1000, metadata: { apiKey: 'na-old', email: PHONE_A, profile: 'profile-of-A' } }
+  const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: Date.now() - 1000, metadata: { apiKey: 'na-old', email: PHONE_A, profile: 'profile-of-A', browser: '/opt/edge/msedge' } }
   const out = await plugin.auth.refresh(auth)
   expect(fb.state.refreshProfiles).toEqual(['profile-of-A'])
+  // 续期复开 profile 必须用当初登录选的那个浏览器，不能换回默认浏览器。
+  expect(fb.state.refreshBrowsers).toEqual(['/opt/edge/msedge'])
   expect(out.access).toBe(TICKET_A)
   expect(out.metadata.apiKey).toBe('na-test-key')
   expect(out.metadata.profile).toBe('profile-of-A')
+  expect(out.metadata.browser).toBe('/opt/edge/msedge')
 })
 
 test('续期收割到别人的票 → 拒写（expired），绝不张冠李戴', async () => {
@@ -91,6 +94,7 @@ test('0.5.0 前的老账号（metadata 无 profile）：退回老共享目录续
   const auth = { type: 'oauth', refresh: 'browser', access: TICKET_B, expires: Date.now() - 1000, metadata: { apiKey: 'na-b', email: PHONE_B } }
   const out = await plugin.auth.refresh(auth)
   expect(fb.state.refreshProfiles).toEqual([undefined]) // fake 的缺省路径
+  expect(fb.state.refreshBrowsers).toEqual([undefined]) // 老账号没有浏览器记录 → 自动探测
   expect(out.metadata.profile).toBe('fake-profile-legacy')
   expect(out.metadata.email).toBe(PHONE_B)
 })
@@ -178,7 +182,10 @@ test('用户选的浏览器真传到 harvest 那一步', async () => {
   expect(fb.state.signinBrowsers).toEqual([process.execPath])
   expect(flow.opened).toBe(true)
   fb.module.deliverHarvest()
-  expect((await flow.callback()).type).toBe('success')
+  const result = await flow.callback()
+  expect(result.type).toBe('success')
+  // 选中的浏览器随账号存进 metadata，续期才找得到同一个浏览器。
+  expect(result.metadata.browser).toBe(process.execPath)
 })
 
 test('browserName：大小写/空格/平台路径归一化，未知名保持可读', () => {

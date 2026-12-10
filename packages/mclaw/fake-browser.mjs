@@ -9,6 +9,7 @@ export function fakeBrowserModule({ ticket } = {}) {
     openedProfiles: [],
     signinBrowsers: [],
     refreshProfiles: [],
+    refreshBrowsers: [],
     closed: 0,
     released: 0,
     aborted: false,
@@ -57,9 +58,10 @@ export function fakeBrowserModule({ ticket } = {}) {
       deliverHarvestNow?.()
       deliverHarvestNow = undefined
     },
-    async browserRefreshHarvest({ profilePath } = {}) {
+    async browserRefreshHarvest({ profilePath, browser } = {}) {
       state.refreshes++
       state.refreshProfiles.push(profilePath)
+      state.refreshBrowsers.push(browser)
       if (state.harvestError) throw state.harvestError
       if (!state.refreshCookie) throw new Error('profile 里没有移动云登录态（请先完成浏览器登录）')
       return { cookie: { value: state.refreshCookie, expiresMs: 0 }, profilePath: profilePath ?? 'fake-profile-legacy' }

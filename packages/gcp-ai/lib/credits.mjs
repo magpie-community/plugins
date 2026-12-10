@@ -290,13 +290,24 @@ async function readPage(page, options) {
   throw new Error("Credits table exceeded 100 pages; refusing an incomplete balance")
 }
 
+// The options a credit read hands to withPage. Exported so a test can pin the
+// chosen browser's journey from the account record to the page opener.
+export function browserReadOptions(options) {
+  return {
+    profile: options.profile,
+    profileDirectory: options.profileDirectory,
+    headless: options.headless ?? true,
+    chosenBrowser: options.chosenBrowser,
+  }
+}
+
 async function scrape(options) {
   // A caller that brought its own browser (a test, or a sign-in that already
   // has a window) reads on its page; otherwise the read takes a tab of the
   // browser this process keeps for the profile, so a second account costs a
   // tab rather than another Chrome.
   if (options.browser) return readPage(options.browser.page, options)
-  return withPage({ profile: options.profile, profileDirectory: options.profileDirectory, headless: options.headless ?? true }, (page) => readPage(page, options))
+  return withPage(browserReadOptions(options), (page) => readPage(page, options))
 }
 
 const pending = new Map()

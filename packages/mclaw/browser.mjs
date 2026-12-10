@@ -311,6 +311,9 @@ export function browserCandidates({ platform = process.platform, env = process.e
       pf86 && join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       local && join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       local && join(local, 'Chromium', 'Application', 'chrome.exe'),
+      pf && join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      pf86 && join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      local && join(local, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
     ].filter(Boolean)
   }
   if (platform === 'darwin') {
@@ -328,11 +331,12 @@ export function browserCandidates({ platform = process.platform, env = process.e
     '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
     '/usr/bin/chromium', '/usr/bin/chromium-browser',
     '/usr/bin/microsoft-edge', '/snap/bin/chromium',
+    '/usr/bin/brave-browser', '/usr/bin/brave-browser-stable', '/usr/bin/brave', '/snap/bin/brave', '/opt/brave.com/brave/brave',
     '/opt/google/chrome/chrome',
   ]
 }
 
-const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome，或设置 MCLAW_CHROME_PATH=/path/to/chrome 指向可执行文件。'
+const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium / Brave。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome / Edge / Chromium / Brave，或设置 MCLAW_CHROME_PATH=/path/to/chrome 指向可执行文件。'
 
 /** 唯一的浏览器定位入口：authorize 预检、登录、续期都走它，文案只此一份，
  *  不会在多处漂移。override 会先校验存在/可执行，写错路径给专属报错而不是
@@ -350,7 +354,7 @@ export async function requireBrowser({ platform = process.platform, env = proces
     const path = resolve(explicit.startsWith('~') ? join(homedir(), explicit.slice(2)) : explicit)
     const found = await probe(path)
     if (found) return found
-    throw new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或设置 MCLAW_CHROME_PATH 指向 Chrome / Edge / Chromium 的可执行文件。`)
+    throw new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或设置 MCLAW_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave 的可执行文件。`)
   }
   const override = env.MCLAW_CHROME_PATH
   // Windows 上 X_OK 等同 F_OK（可执行位无意义），别用它误判。
@@ -483,13 +487,13 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshS
 
 /** 续期：headless 复开账号自己的 profile（metadata.profile）首页，等网页应用
  *  刷新会话后收割 Cookie。页面加载后多等 settleMs，给 tokenRefresh 留时间。 */
-export async function browserRefreshHarvest({ profilePath, settleMs = 12_000, timeoutMs = 60_000 } = {}) {
-  const { browser, page, profilePath: used, release } = await openMclawBrowser({
-    headless: true, startUrl: 'https://yun.139.com/', profilePath,
+export async function browserRefreshHarvest({ profilePath, browser, settleMs = 12_000, timeoutMs = 60_000, open = openMclawBrowser } = {}) {
+  const { browser: b, page, profilePath: used, release } = await open({
+    headless: true, startUrl: 'https://yun.139.com/', profilePath, browser,
   })
   try {
     const deadline = Date.now() + timeoutMs
-    let cookie = await harvestYunAuth(browser).catch(() => undefined)
+    let cookie = await harvestYunAuth(b).catch(() => undefined)
     if (!cookie) {
       await page.goto('https://yun.139.com/', { timeout: 30000 }).catch(() => {})
     }
@@ -498,15 +502,15 @@ export async function browserRefreshHarvest({ profilePath, settleMs = 12_000, ti
     const settleDeadline = Math.min(Date.now() + settleMs, deadline)
     while (Date.now() < settleDeadline) {
       await sleep(2000)
-      const next = await harvestYunAuth(browser).catch(() => undefined)
+      const next = await harvestYunAuth(b).catch(() => undefined)
       if (next?.value && next.value !== first) { cookie = next; break }
       cookie = next ?? cookie
-      if (browser.connection.closed) break
+      if (b.connection.closed) break
     }
     if (!cookie?.value) throw new Error('profile 里没有移动云登录态（请先完成浏览器登录）')
     return { cookie, profilePath: used }
   } finally {
-    await browser.close().catch(() => {})
+    await b.close().catch(() => {})
     await release()
   }
 }

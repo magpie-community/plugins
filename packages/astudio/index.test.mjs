@@ -1516,6 +1516,35 @@ test("browserExecutable returns the explicit path when it exists", async () => {
   }
 })
 
+test("browserCandidates offers Brave on every platform", () => {
+  const win = astroBrowser.browserCandidates({
+    platform: "win32",
+    env: { PROGRAMFILES: "C:\\PF", "PROGRAMFILES(X86)": "C:\\PF86", LOCALAPPDATA: "C:\\LA" },
+  })
+  assert.ok(win.includes("C:\\PF\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"))
+  assert.ok(win.includes("C:\\LA\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"))
+  const linux = astroBrowser.browserCandidates({ platform: "linux", env: {} })
+  assert.ok(linux.includes("/usr/bin/brave-browser"))
+  assert.ok(linux.includes("/snap/bin/brave"))
+  const mac = astroBrowser.browserCandidates({ platform: "darwin", env: {} })
+  assert.ok(mac.some((p) => p.includes("Brave Browser.app")))
+})
+
+test("browserExecutable checks the executable bit on POSIX", async () => {
+  const modes = []
+  await assert.rejects(
+    astroBrowser.browserExecutable("/usr/bin/not-executable", {
+      platform: "linux",
+      accessImpl: async (_path, mode) => {
+        modes.push(mode)
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+      },
+    }),
+    /不存在或不可执行/,
+  )
+  assert.deepEqual(modes, [fs.constants.X_OK])
+})
+
 test("openBrowser starts the executable the user chose", async () => {
   const dir = fs.mkdtempSync(join(tmpdir(), "astudio-open-"))
   try {

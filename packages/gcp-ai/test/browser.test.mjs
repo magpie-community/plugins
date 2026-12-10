@@ -2,16 +2,17 @@ import "./network.mjs"
 import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EventEmitter } from "node:events"
 import test from "node:test"
-import { assertConsoleSession, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, edgeCompatArgs, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, openSignInWindow, routeAll, withPage } from "../lib/browser.mjs"
+import { assertConsoleSession, browserCandidates, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, edgeCompatArgs, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, openSignInWindow, routeAll, withPage } from "../lib/browser.mjs"
 
 // A kept browser is meant to outlive one read; a test that opens several must
 // not leave them running behind it.
 process.env.VERTEX_CHROME_IDLE = "0"
-import { discoverBillingAccount, fetchCredits, usageOf } from "../lib/credits.mjs"
+import { discoverBillingAccount, fetchCredits, usageOf, browserReadOptions } from "../lib/credits.mjs"
 
 restoreFetchAfterEach()
 
@@ -580,4 +581,63 @@ test("Edge gets the compat-layer relaunch switch; Chrome does not", () => {
   assert.deepEqual(edgeCompatArgs("/usr/bin/microsoft-edge"), ["--edge-skip-compat-layer-relaunch"])
   assert.deepEqual(edgeCompatArgs("/usr/bin/google-chrome"), [])
   assert.deepEqual(edgeCompatArgs("/usr/bin/chromium"), [])
+})
+
+test("browserCandidates offers Brave on every platform", () => {
+  const win = browserCandidates({ platform: "win32", env: { PROGRAMFILES: "C:\\PF", "PROGRAMFILES(X86)": "C:\\PF86", LOCALAPPDATA: "C:\\LA" } })
+  assert.equal(win.filter((p) => p.includes("BraveSoftware") && p.endsWith("brave.exe")).length, 3)
+  const linux = browserCandidates({ platform: "linux", env: {} })
+  assert.ok(linux.includes("/usr/bin/brave-browser"))
+  assert.ok(linux.includes("/snap/bin/brave"))
+  const mac = browserCandidates({ platform: "darwin", env: {} })
+  assert.ok(mac.some((p) => p.includes("Brave Browser.app")))
+})
+
+test("chromeExecutable checks the executable bit on POSIX", async () => {
+  const modes = []
+  await assert.rejects(chromeExecutable("/usr/bin/chrome", {
+    platform: "linux",
+    accessImpl: async (_path, mode) => {
+      modes.push(mode)
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+    },
+  }), /does not exist or is not executable/)
+  assert.deepEqual(modes, [constants.X_OK])
+})
+
+test("a credit read hands the stored browser to withPage", () => {
+  assert.deepEqual(browserReadOptions({ profile: "/p", profileDirectory: "Profile 1", chosenBrowser: "/opt/edge/msedge" }), {
+    profile: "/p", profileDirectory: "Profile 1", headless: true, chosenBrowser: "/opt/edge/msedge",
+  })
+  assert.equal(browserReadOptions({ profile: "/p", headless: false }).chosenBrowser, undefined)
+})
+
+test("withPage starts the executable the user chose", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vertex-withpage-"))
+  try {
+    const exe = join(dir, "msedge")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    const launched = []
+    const fakeBrowser = {
+      close: async () => {},
+      child: { exitCode: null },
+      connection: { closed: false, onClosed: () => {} },
+      newPage: async () => ({ close: async () => {} }),
+    }
+    try {
+      const seen = await withPage({
+        profile: join(dir, "profile"),
+        chosenBrowser: exe,
+        launchProcess: async (executable) => {
+          launched.push(executable)
+          return { browser: fakeBrowser, page: {} }
+        },
+      }, async () => "ok")
+      assert.equal(seen, "ok")
+      assert.deepEqual(launched, [exe])
+    } finally {
+      await endKeptBrowsers()
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

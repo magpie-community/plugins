@@ -959,6 +959,9 @@ export const MclawAuthPlugin = async (_input, options) => {
                     return { type: 'failed', error: '登录成功但 llm key 自动获取失败（网络抖动），请重新登录重试' }
                   }
                   const metadata = { apiKey, profile: profilePath }
+                  // 把用户选的浏览器与账号一起存下来：后台续期复开 profile 时
+                  // 必须用同一个浏览器（换浏览器可能读不出已加密的 Cookie）。
+                  if (chosenBrowser) metadata.browser = chosenBrowser
                   const email = nameFromAppAuth(token)
                   if (email) metadata.email = email
                   return { type: 'success', refresh: 'browser', access: token, expires, metadata }
@@ -1070,7 +1073,7 @@ export const MclawAuthPlugin = async (_input, options) => {
       refreshLead: 3 * 24 * 3600e3,
       async refresh(auth) {
         if (auth?.refresh !== 'browser' || !auth?.access) return {}
-        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile })
+        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile, browser: auth?.metadata?.browser })
         const token = cookie.value
         // 收割到的票必须是这个账号的：最后一个登录的是别的账号时绝不能
         // 张冠李戴（B 的票 + B 的 key 存到 A 名下）。
