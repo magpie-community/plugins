@@ -2819,7 +2819,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
 
   test("parked tool calls with the same ID are isolated by caller, session, and subagent", async () => {
     await withCall(async () => {
-      set("FAKE_TUI_WORKSPACE_METADATA", "1")
       const scopes = [
         { "x-magpie-caller-id": "alice", "x-magpie-session": "same" },
         { "x-magpie-caller-id": "bob", "x-magpie-session": "same" },
@@ -2846,6 +2845,34 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
     })
   }, 30_000)
+
+  // rubbzha on X: requests with no session header, typing the same first
+  // line at once, got each other's answers (8 of 30 runs). Each turn's
+  // agy writes its request at once and its answer later, the first turn
+  // last, so every terminal sees the others' conversations with its own
+  // first line before its own answer is in; agy's store ties each one to
+  // the terminal that typed it
+  test("turns with no session header typing the same first line at once each get their own answer", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_ANSWER_LAST_LINE", "1")
+    try {
+      const n = 6
+      for (let round = 0; round < 3; round++) {
+        const asks = Array.from({ length: n }, (_, i) => `question ${round}-${i} after ${(n - i) * 150}ms`)
+        const answers = await Promise.all(asks.map(async (last) => {
+          const res = await handle(home, "agy-tui://local/chat/completions", {
+            method: "POST",
+            body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: `Summarize the text below.\n\n${last}` }] }),
+          })
+          expect(res.status).toBe(200)
+          return (await res.json()).choices[0].message.content
+        }))
+        expect(answers).toEqual(asks.map((last) => `answer to ${last}`))
+      }
+    } finally {
+      delete process.env.FAKE_TUI_ANSWER_LAST_LINE
+    }
+  }, 60_000)
 
   // agy 1.5.23 runs a step's MCP calls one at a time, each after the one
   // before has its result (its store's step times): with parallel calls
@@ -3035,7 +3062,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     await withCall(async () => {
       // agy's store ties each scoped conversation to its terminal, as the
       // two type the same words
-      set("FAKE_TUI_WORKSPACE_METADATA", "1")
       set("AGY_TUI_MAX_PARKED", "1")
       try {
         const alice = { "x-magpie-caller-id": "alice", "x-magpie-session": "s" }

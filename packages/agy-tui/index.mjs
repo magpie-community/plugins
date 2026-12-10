@@ -1617,16 +1617,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // whether stepBase is where this turn starts in the store (a carried-on
   // conversation's store that can't be read leaves it unknown)
   let storeBaselineKnown = true
-  // A scoped terminal may run beside another one typing the same prompt.
-  // The workspace in agy's store ties a new conversation to its terminal.
-  const owns = scope ? (id) => {
+  // Any terminal may run beside another one typing the same first line,
+  // scoped or not: two requests with no session header are as alike as
+  // two callers' (rubbzha on X). The workspace in agy's store ties a new
+  // conversation to its terminal; one it can't be read for yet is not
+  // this terminal's, and is looked at again on the next look.
+  const owns = (id) => {
     try {
       const dir = path.normalize(fileURLToPath(conversationWorkspace(home, id)))
       return process.platform === "win32" ? dir.toLowerCase() === ws.toLowerCase() : dir === ws
     } catch {
       return false
     }
-  } : null
+  }
   const look = () => {
     found = answerOf(brain, before, prompt, found?.id, from, owns) ?? (from ? { id: from.id, answer: "" } : null)
     if (found?.id) {
