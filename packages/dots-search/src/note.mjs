@@ -15,6 +15,7 @@ export async function dotsNote({
   const timer = setTimeout(() => controller.abort(new Error("笔记请求超时")), Math.max(1_000, timeoutMs));
   const onOuterAbort = () => controller.abort(new Error("笔记请求已取消"));
   signal?.addEventListener("abort", onOuterAbort, { once: true });
+  if (signal?.aborted) onOuterAbort();
   const localSignal = controller.signal;
   const deadline = Date.now() + Math.max(5_000, timeoutMs - 3_000);
 
@@ -39,7 +40,7 @@ export async function dotsNote({
       } finally {
         await page.close().catch(() => {});
       }
-    });
+    }, localSignal);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onOuterAbort);

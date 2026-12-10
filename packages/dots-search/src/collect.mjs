@@ -1,4 +1,4 @@
-import { mkdir, writeFile, stat } from "node:fs/promises";
+import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { profileDir } from "./browser.mjs";
 import { dotsSearch } from "./dots.mjs";
@@ -11,6 +11,30 @@ async function assertMissing(target) {
     throw new Error(`目标文件已存在，不覆盖：${target}`);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
+  }
+}
+
+function isInsideRoot(root, target) {
+  const relative = path.relative(root, target);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+async function assertSafeParent(dataRoot, absolute) {
+  const rootReal = await realpath(dataRoot);
+  const parentReal = await realpath(path.dirname(absolute));
+  if (!isInsideRoot(rootReal, parentReal)) {
+    throw new Error(`目标目录不在插件数据目录内，拒绝写入：${absolute}`);
+  }
+}
+
+async function writeResultFile(dataRoot, absolute, result) {
+  await mkdir(path.dirname(absolute), { recursive: true });
+  await assertSafeParent(dataRoot, absolute);
+  try {
+    await writeFile(absolute, JSON.stringify(result, null, 2), { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    if (error?.code === "EEXIST") throw new Error(`目标文件已存在，不覆盖：${absolute}`);
+    throw error;
   }
 }
 
@@ -150,8 +174,7 @@ export async function dotsCollect({
     const dataRoot = path.resolve(path.dirname(profileDir(options)), "output");
     const absolute = await resolveOutputTarget(outputPath, query, dataRoot);
     result.output_path = absolute;
-    await mkdir(path.dirname(absolute), { recursive: true });
-    await writeFile(absolute, JSON.stringify(result, null, 2), "utf8");
+    await writeResultFile(dataRoot, absolute, result);
     return {
       output_path: absolute,
       query: result.query,

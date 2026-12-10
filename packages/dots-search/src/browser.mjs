@@ -4,6 +4,14 @@ import { configBool, configString, firstExisting } from "./core.mjs";
 
 let queue = Promise.resolve();
 
+function abortError(signal) {
+  const reason = signal?.reason;
+  if (reason instanceof Error && reason.name !== "AbortError" && !/operation was aborted/i.test(reason.message)) {
+    return reason;
+  }
+  return new Error("点点请求已取消");
+}
+
 export function profileDir(options = {}) {
   const configured = configString(options, "profileDir", "DOTS_PROFILE_DIR");
   if (configured) {
@@ -30,10 +38,11 @@ function chromePath(options = {}) {
   ]);
 }
 
-async function launchAndRun(options, callback) {
+async function launchAndRun(options, callback, signal) {
   const executablePath = chromePath(options);
   if (!executablePath) throw new Error("未找到 Chrome；请在插件选项里设置 chromePath");
   const { default: puppeteer } = await import("puppeteer-core");
+  if (signal?.aborted) throw abortError(signal);
   let browser;
   try {
     browser = await puppeteer.launch({
@@ -62,10 +71,10 @@ async function launchAndRun(options, callback) {
   }
 }
 
-export async function withBrowser(options, callback) {
+export async function withBrowser(options, callback, signal) {
   const next = queue.then(() => {
-    if (options?.signal?.aborted) throw new Error("点点请求已取消");
-    return launchAndRun(options, callback);
+    if (signal?.aborted) throw abortError(signal);
+    return launchAndRun(options, callback, signal);
   });
   queue = next.then(() => undefined, () => undefined);
   return next;

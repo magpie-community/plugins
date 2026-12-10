@@ -1,9 +1,8 @@
 import { withBrowser, sleep, profileDir } from "./browser.mjs";
-import { appendSources, chunkUrl, cleanAnswer, compactSources, normalizeDotsQuery, parseConversation, searchPages, utf8Chunks } from "./parse.mjs";
+import { appendSources, cleanAnswer, compactSources, normalizeDotsQuery, parseConversation, searchPages } from "./parse.mjs";
 
 const AI_CHAT = "https://www.xiaohongshu.com/ai_chat_tab";
 const DETAIL_ENDPOINT = "https://edith.xiaohongshu.com/api/sns/agentspark/web/conversation/detail";
-const AI_SENDER = "diandian-agent";
 
 export async function dotsSearch({
   query,
@@ -20,6 +19,7 @@ export async function dotsSearch({
   const timer = setTimeout(() => controller.abort(new Error("点点请求超时")), Math.max(1_000, timeoutMs));
   const onOuterAbort = () => controller.abort(new Error("点点请求已取消"));
   signal?.addEventListener("abort", onOuterAbort, { once: true });
+  if (signal?.aborted) onOuterAbort();
   const localSignal = controller.signal;
 
   try {
@@ -77,7 +77,7 @@ export async function dotsSearch({
       } finally {
         await page.close().catch(() => {});
       }
-    });
+    }, localSignal);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onOuterAbort);

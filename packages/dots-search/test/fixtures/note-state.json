@@ -9,18 +9,18 @@
     },
     "tagList": [
       {
-        "id": "id-3",
+        "id": "fixture-tag-1",
         "name": "示例标签 1",
         "type": "topic"
       },
       {
-        "id": "id-4",
+        "id": "fixture-tag-2",
         "name": "示例标签 2",
         "type": "topic"
       },
       {
         "type": "topic",
-        "id": "5fa01ace000000000100b5c9",
+        "id": "fixture-tag-3",
         "name": "示例标签 3"
       }
     ],
@@ -31,7 +31,7 @@
       {
         "infoList": [],
         "stream": {},
-        "fileId": "notes_pre_post/1040g3k8327kaahtun6d05oeqcne0jq5tapeeu98",
+        "fileId": "fixture-file-id-1",
         "height": 1273,
         "traceId": "",
         "urlPre": "",
@@ -41,7 +41,7 @@
         "url": ""
       },
       {
-        "fileId": "notes_pre_post/1040g3k8327kaahtun6cg5oeqcne0jq5tmmn41gg",
+        "fileId": "fixture-file-id-2",
         "url": "",
         "urlPre": "",
         "urlDefault": "https://example.com/note-fixture-2.jpg",

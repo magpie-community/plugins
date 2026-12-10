@@ -1,5 +1,6 @@
 import { configInt } from "./src/core.mjs";
 import { dotsCollect } from "./src/collect.mjs";
+import { dotsSearch } from "./src/dots.mjs";
 import { dotsNote } from "./src/note.mjs";
 import { parseNoteArgs } from "./src/parse.mjs";
 import { createDotsSearchHook } from "./src/search.mjs";

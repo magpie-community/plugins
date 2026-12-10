@@ -245,18 +245,18 @@
             "env": "prod",
             "source": "home",
             "user_id": "user-fixture",
-            "request_id": "53253734-3f93-4047-803c-ad90988d0b55",
+            "request_id": "fixture-request-id",
             "message_role": "main",
             "message_type": "agent.message.send",
             "finish_reason": "stop",
-            "xray_trace_id": "d12f91ecfa46764880310a8de5588654",
+            "xray_trace_id": "fixture-xray-trace-id",
             "persist_policy": "on_complete",
             "message_ordinal": "0",
             "assistant_turn_id": "ai-msg-1",
-            "client_session_id": "2h9mxg5vatr2ppehpv4it",
+            "client_session_id": "fixture-client-session-id",
             "message_role_ordinal": "0",
             "input_extra": {
-              "client_session_id": "2h9mxg5vatr2ppehpv4it"
+              "client_session_id": "fixture-client-session-id"
             }
           },
           "payloads": [
@@ -291,13 +291,13 @@
                         "url": "",
                         "source_avatar": "",
                         "user_id": "user-fixture",
-                        "file_id": "1040g2sg327jektqr7g605of97ig0jr26rq239o0",
+                        "file_id": "fixture-file-id",
                         "width": 1240,
                         "url_size_large": "",
-                        "fileid": "1040g2sg327jektqr7g605of97ig0jr26rq239o0",
+                        "fileid": "fixture-file-id",
                         "height": 2772,
-                        "xsec_token_user": "ABV2r3G5h4_TV_he_vq9qdzi1CPK-eZpxmn5fTK84wdK4=",
-                        "xsec_token_note": "AB7P9OFvDDfRazMehz8jmr7gegrxTTV_IdF1ZhexAXK-M="
+                        "xsec_token_user": "fixture-xsec-token-user",
+                        "xsec_token_note": "fixture-xsec-token-note"
                       }
                     ],
                     "type": 0
@@ -337,11 +337,11 @@
           ],
           "extra": {
             "env": "prod",
-            "request_id": "53253734-3f93-4047-803c-ad90988d0b55",
-            "xray_trace_id": "d12f91ecfa46764880310a8de5588654",
+            "request_id": "fixture-request-id",
+            "xray_trace_id": "fixture-xray-trace-id",
             "input_extra": {
               "sync_app": "enable",
-              "client_session_id": "2h9mxg5vatr2ppehpv4it",
+              "client_session_id": "fixture-client-session-id",
               "use_deepseek_model": "true",
               "is_first_message_in_page": "true"
             }
