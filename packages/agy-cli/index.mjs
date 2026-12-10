@@ -4361,6 +4361,10 @@ class Proc {
     // whole <system-reminder> or <system_message> to a plain user turn for
     // one request (plugins#1556).
     if (droppedOneRequestReminder(this.expectedMessages, messages)) return true
+    // Gemini CLI collapses older tool results in place once its history is
+    // large: a long output to its first 2 KiB and a notice of what it left
+    // out, images taken out (plugins#2276). agy holds them whole.
+    if (collapsedOlderToolOutputs(this.expectedMessages, messages)) return true
     // Clients such as Claude Code canonicalize tool_use.input when they
     // persist history (e.g. filling default replace_all: false). The live
     // session still has the model-issued arguments. historyKey already
@@ -7597,6 +7601,124 @@ function droppedOneRequestReminder(expected, actual) {
   if (!wholeHookBlocks(last.text.slice(kept?.length ?? 0))) return false
   const cut = kept == null ? mine.slice(0, -1) : [...mine.slice(0, -1), { ...last, text: kept }]
   return sameUpToMasking(cut, theirs)
+}
+
+// Gemini CLI (core 0.72.1, collapseOlderFunctionResponses in
+// context/chatCompressionService.js, run from tryMaskToolOutputs once its
+// history holds 256 KiB) cuts down every user turn before its three newest
+// tool-result turns, in place, on every request:
+// - a tool result's text over 2048 bytes becomes its first 2048 bytes (whole
+//   graphemes) and a notice of how many bytes it left out. Its own output
+//   is over 2048 bytes too, so the next request collapses it again, and the
+//   count in the notice settles after a few requests;
+// - the images a tool result held are taken out;
+// - an image (any inline data) beside them becomes a fixed notice.
+// agy holds those results whole (plugins#2276).
+const COLLAPSED_TOOL_OUTPUT_BYTES = 2048
+const COLLAPSE_PROTECTED_TOOL_TURNS = 3
+const COLLAPSED_BINARY_NOTICE = "[Binary content omitted from previous turn to conserve memory]"
+const COLLAPSED_OUTPUT_NOTICE_RE = /\n\.\.\. \[Tool output collapsed from previous turn: \d+ bytes omitted to conserve memory\] \.\.\.$/
+let collapseGraphemes
+
+// A tool output as collapseOlderFunctionResponses' collapseString writes it.
+function collapsedToolOutput(text) {
+  const total = Buffer.byteLength(text, "utf8")
+  if (total <= COLLAPSED_TOOL_OUTPUT_BYTES) return text
+  collapseGraphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  let preview = ""
+  let bytes = 0
+  for (const { segment } of collapseGraphemes.segment(text)) {
+    const size = Buffer.byteLength(segment, "utf8")
+    if (bytes + size > COLLAPSED_TOOL_OUTPUT_BYTES) break
+    preview += segment
+    bytes += size
+  }
+  return `${preview}\n... [Tool output collapsed from previous turn: ${total - bytes} bytes omitted to conserve memory] ...`
+}
+
+// Whether `now` is `old` collapsed once, or a few times over (a request
+// this session didn't see collapsed it too). Each step is exact: the
+// prefix, where it stops and the count it gives must all be what Gemini CLI
+// writes, so another output, an edited one, or one of another length is not.
+function isCollapsedToolOutput(old, now) {
+  if (typeof old !== "string" || typeof now !== "string" || !COLLAPSED_OUTPUT_NOTICE_RE.test(now)) return false
+  let text = old
+  for (let step = 0; step < 4; step++) {
+    const next = collapsedToolOutput(text)
+    if (next === text) return false
+    if (next === now) return true
+    text = next
+  }
+  return false
+}
+
+// A tool_result as magpie writes a Gemini functionResponse: its text (a
+// string, or one text block beside images) and its images; null for any
+// other shape.
+function geminiResultParts(block) {
+  const content = block.content
+  if (content == null) return { text: "", images: [] }
+  if (typeof content === "string") return { text: content, images: [] }
+  if (!Array.isArray(content)) return null
+  const texts = content.filter((part) => part?.type === "text" && typeof part.text === "string")
+  const images = content.filter((part) => part?.type === "image")
+  if (texts.length > 1 || texts.length + images.length !== content.length) return null
+  return { text: texts[0]?.text ?? "", images }
+}
+
+// `now` is the tool result `old` collapsed: the same call, its text
+// collapsed or as it was, its images all taken out or as they were, and one
+// of the two changed.
+function collapsedToolResult(old, now) {
+  if (old?.type !== "tool_result" || now?.type !== "tool_result" || old.tool_use_id !== now.tool_use_id ||
+    (old.is_error === true) !== (now.is_error === true)) return false
+  const a = geminiResultParts(old)
+  const b = geminiResultParts(now)
+  if (!a || !b) return false
+  if (b.images.length && stableJSON(a.images) !== stableJSON(b.images)) return false
+  const sameText = a.text === b.text
+  if (!sameText && !isCollapsedToolOutput(a.text, b.text)) return false
+  return !sameText || a.images.length > b.images.length
+}
+
+function hasToolResult(message) {
+  return message?.role === "user" && Array.isArray(message.content) &&
+    message.content.some((block) => block?.type === "tool_result")
+}
+
+// Whether actual is expected with older tool results collapsed as Gemini
+// CLI collapses them (above): the same messages, and each one that differs
+// is a user message before actual's three newest tool-result messages whose
+// blocks are the same but for collapsed tool results and inline data turned
+// into Gemini CLI's notice. Anything else that differs, a change in the
+// three newest tool turns, or a notice that doesn't match the result agy
+// holds is still a changed history.
+function collapsedOlderToolOutputs(expected, actual) {
+  if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length !== actual.length) return false
+  const toolTurns = []
+  for (let i = 0; i < actual.length; i++) if (hasToolResult(actual[i])) toolTurns.push(i)
+  if (toolTurns.length <= COLLAPSE_PROTECTED_TOOL_TURNS) return false
+  const cutoff = toolTurns[toolTurns.length - COLLAPSE_PROTECTED_TOOL_TURNS]
+  const one = (block) => [{ role: "user", content: [block] }]
+  let changed = false
+  for (let i = 0; i < expected.length; i++) {
+    const mine = expected[i]
+    const theirs = actual[i]
+    if (mine?.role !== theirs?.role) return false
+    if (sameMessageRun([mine], [theirs])) continue
+    if (i >= cutoff || mine.role !== "user" || !Array.isArray(mine.content) || !Array.isArray(theirs.content) ||
+      mine.content.length !== theirs.content.length) return false
+    for (let j = 0; j < mine.content.length; j++) {
+      const a = mine.content[j]
+      const b = theirs.content[j]
+      if (sameMessageRun(one(a), one(b))) continue
+      if ((a?.type === "image" || isMedia(a)) && b?.type === "text" && b.text === COLLAPSED_BINARY_NOTICE) continue
+      if (collapsedToolResult(a, b)) continue
+      return false
+    }
+    changed = true
+  }
+  return changed
 }
 
 function sameToolUseIdentities(left, right) {

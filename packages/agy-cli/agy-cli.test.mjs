@@ -57,6 +57,7 @@ for (const [name, mocks] of [
   ["duplicate-result-notice.mjs", false],
   ["image-slim.mjs", false],
   ["transient-history.mjs", false],
+  ["collapsed-tool-output.mjs", false],
   ["prompt-suggestion.mjs", false],
   ["agent-summary.mjs", false],
   ["seed-replay.mjs", false],
