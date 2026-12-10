@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { RaccoonAuthPlugin, _internal } from "./index.mjs"
@@ -1024,6 +1024,74 @@ test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839
   expect(res.status).toBe(429)
   expect(res.headers.get("retry-after")).toBeNull()
   expect(await res.text()).toBe(body)
+})
+
+test("a chat goes with the desktop client's headers, not the agent's (plugins#2290)", async () => {
+  const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let seen = null
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": (req) => {
+      seen = Object.fromEntries(req.headers.entries())
+      return Response.json({ id: "1", choices: [{ message: { content: "ok" } }] })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({
+    type: "oauth",
+    access: tok,
+    refresh: "",
+    expires: Date.now() + 3600_000,
+    accountId: "Mason",
+  }))
+  // what an agent's request reaches the plugin with: its own User-Agent and
+  // SDK headers, and the AI SDK's placeholder key
+  await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "user-agent": "claude-cli/2.1.0 (external, cli)",
+      "x-stainless-lang": "js",
+      "x-stainless-package-version": "0.60.0",
+      "anthropic-beta": "fine-grained-tool-streaming-2025-05-14",
+      authorization: "Bearer raccoon",
+      "x-api-key": "raccoon",
+      "content-type": "application/json",
+      accept: "*/*",
+    },
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }] }),
+  })
+  expect(seen).not.toBeNull()
+  const want = _internal.clientChatHeaders()
+  for (const [k, v] of Object.entries(want)) expect(seen[k.toLowerCase()], k).toBe(v)
+  expect(seen["user-agent"]).toBe("AsyncOpenAI/Python 2.8.0")
+  expect(seen["x-stainless-lang"]).toBe("python")
+  expect(seen["x-client-name"]).toBe("@raccoon/office-desktop")
+  expect(seen["x-client-version"]).toBe("v1.3.0")
+  expect(seen["x-client-channel"]).toBe("official")
+  expect(seen.accept).toBe("application/json")
+  expect(seen.authorization).toBe(`Bearer ${tok}`)
+  expect(seen["x-api-key"]).toBeUndefined()
+  expect(seen["anthropic-beta"]).toBeUndefined()
+  expect(seen["x-raccoon-call-kind"]).toBe("session_turn")
+  expect(seen["x-raccoon-session-id"]).toMatch(/^[0-9a-f-]{36}$/)
+})
+
+test("the client's platform and system names are the desktop app's", () => {
+  expect(_internal.clientPlatform("darwin", "arm64")).toBe("desktop-macos-arm64")
+  expect(_internal.clientPlatform("win32", "x64")).toBe("desktop-windows-x64")
+  expect(_internal.clientPlatform("linux", "ia32")).toBe("desktop-linux-x86")
+  const win = _internal.clientChatHeaders("win32", "x64")
+  expect(win["X-Stainless-OS"]).toBe("Windows")
+  expect(win["X-Stainless-Arch"]).toBe("x64")
+  expect(win["x-client-platform"]).toBe("desktop-windows-x64")
+  if (process.platform === "darwin") {
+    // macOS's own version (sw_vers'), as major.minor.patch, never the Darwin
+    // kernel's (25.x on macOS 26)
+    const plist = readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8")
+    const product = /<key>ProductVersion<\/key>\s*<string>([0-9.]+)<\/string>/.exec(plist)[1]
+    const v = _internal.clientChatHeaders()["x-client-os-version"]
+    expect(v).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(`${v}.`.startsWith(`${product}.`)).toBe(true)
+  }
 })
 
 test("loader names the conversation and turn as the desktop client does", async () => {

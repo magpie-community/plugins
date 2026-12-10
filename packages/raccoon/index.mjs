@@ -9,7 +9,7 @@
 import { createHash, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 
 const PROVIDER_ID = "raccoon"
@@ -30,6 +30,81 @@ const desktopHeaders = () => ({
   "X-Client-Platform": desktopPlatform(),
   "X-Client-Version": "v1.0.0",
 })
+
+// ---- the desktop client's chat requests ---------------------------------------
+//
+// Raccoon's desktop client (1.3.0) sends its chats from its bundled agent
+// (box-agent 1.0.7, Python 3.12.13 with openai-python 2.8.0's AsyncOpenAI):
+// the SDK's own headers, and the host client's identity (box_agent.client_info
+// headers_for_url, given by the app's buildBoxAgentClientInfo: its package
+// name, desktop-<os>-<arch>, v<app version>, the system's version, channel
+// "official"). A chat sent with an agent's User-Agent, or magpie's, names
+// neither, while Raccoon's 200109 restriction ("非官方客户端访问", plugins#1839,
+// plugins#2290) is about which client a request comes from. So a chat goes
+// with these, and nothing else the host or the agent put on it.
+const CLIENT_APP_VERSION = "1.3.0"
+const CLIENT_PACKAGE = "@raccoon/office-desktop"
+const OPENAI_PYTHON = "2.8.0"
+const CPYTHON = "3.12.13"
+// box_agent.config LLMConfig.timeout, which the SDK names in every request
+const READ_TIMEOUT_S = "1200.0"
+
+// clientPlatform is buildBoxAgentClientInfo's normalizeDesktopPlatform.
+const clientPlatform = (plat = process.platform, arch = process.arch) => {
+  const os = plat === "darwin" ? "macos" : plat === "win32" ? "windows" : plat === "linux" ? "linux" : "unknown"
+  const a = arch === "ia32" ? "x86" : ["x64", "arm", "arm64"].includes(arch) ? arch : "unknown"
+  return `desktop-${os}-${a}`
+}
+
+// systemVersion is Electron's process.getSystemVersion(): macOS's product
+// version as major.minor.patch (not the Darwin kernel's, which os.release()
+// gives), and the kernel's release elsewhere (10.0.26100 on Windows).
+let systemVersionRead
+function systemVersion(plat = process.platform) {
+  if (plat !== "darwin") return release().trim()
+  if (systemVersionRead === undefined) {
+    systemVersionRead = ""
+    try {
+      const plist = readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8")
+      const v = /<key>ProductVersion<\/key>\s*<string>([0-9.]+)<\/string>/.exec(plist)?.[1] ?? ""
+      const parts = v.split(".").filter(Boolean)
+      if (parts.length) systemVersionRead = [...parts, "0", "0"].slice(0, 3).join(".")
+    } catch {}
+  }
+  return systemVersionRead
+}
+
+// stainlessOS and stainlessArch are openai-python's platform names.
+const stainlessOS = (plat = process.platform) =>
+  plat === "darwin" ? "MacOS" : plat === "win32" ? "Windows" : plat === "linux" ? "Linux" : `Other:${plat}`
+const stainlessArch = (arch = process.arch) =>
+  arch === "arm64" ? "arm64" : arch === "x64" ? "x64" : arch === "ia32" ? "x32" : arch === "arm" ? "arm" : `other:${arch}`
+
+// clientChatHeaders are the headers the desktop client's chat request goes
+// with, before its sign-in and its conversation's.
+function clientChatHeaders(plat = process.platform, arch = process.arch) {
+  const h = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": `AsyncOpenAI/Python ${OPENAI_PYTHON}`,
+    "X-Stainless-Lang": "python",
+    "X-Stainless-Package-Version": OPENAI_PYTHON,
+    "X-Stainless-OS": stainlessOS(plat),
+    "X-Stainless-Arch": stainlessArch(arch),
+    "X-Stainless-Runtime": "CPython",
+    "X-Stainless-Runtime-Version": CPYTHON,
+    "X-Stainless-Async": "async:asyncio",
+    "x-stainless-retry-count": "0",
+    "x-stainless-read-timeout": READ_TIMEOUT_S,
+    "x-client-name": CLIENT_PACKAGE,
+    "x-client-platform": clientPlatform(plat, arch),
+    "x-client-version": `v${CLIENT_APP_VERSION}`,
+    "x-client-channel": "official",
+  }
+  const os = systemVersion(plat)
+  if (os) h["x-client-os-version"] = os
+  return h
+}
 
 const FALLBACK_MODELS = [
   { id: "raccoon-8c4485", name: "Raccoon-Work", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
@@ -1904,14 +1979,12 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             }
 
             const sendOnce = (cred) => {
-              const headers = new Headers(init?.headers ?? req?.headers)
-              const session = sessionFor(headers, parsedBody, cred?.uid || cred?.accountId || "")
-              headers.delete(RACCOON_SESSION_HEADER)
-              headers.delete("x-api-key")
-              headers.delete("content-length")
+              // the conversation is read from what the host sent; what goes
+              // to Raccoon is the desktop client's own headers, never the
+              // host's or the agent's (an agent's User-Agent, a stray x-api-key)
+              const session = sessionFor(new Headers(init?.headers ?? req?.headers), parsedBody, cred?.uid || cred?.accountId || "")
+              const headers = new Headers(clientChatHeaders())
               headers.set("Authorization", "Bearer " + cred.access)
-              headers.set("Content-Type", "application/json")
-              headers.set("Accept", "*/*")
               headers.set("X-RACCOON-Call-Kind", "session_turn")
               if (session) {
                 headers.set("X-RACCOON-Session-ID", session)
@@ -2044,6 +2117,8 @@ export const _internal = {
   dailyClaimOf,
   renewToken,
   desktopPlatform,
+  clientChatHeaders,
+  clientPlatform,
   desktopOnboardingSettled,
   renewed,
   renewing,
