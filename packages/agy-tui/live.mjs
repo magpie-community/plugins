@@ -266,6 +266,18 @@ export function lastStep(home, id) {
   })
 }
 
+// modelStepStatus is the status of the conversation's last model step
+// past the step `after` (3 once whole, 8 while it comes), and of none
+// there yet null: { status }; null when the store can't be read.
+export function modelStepStatus(home, id, after = -1) {
+  const file = conversationDb(home, id)
+  if (!file) return null
+  return withStore(file, (db) => {
+    const row = db.all(`SELECT status FROM steps WHERE step_type = ${MODEL_STEP} AND idx > ${Number.isFinite(Number(after)) ? Number(after) : -1} ORDER BY idx DESC LIMIT 1`)[0]
+    return { status: row ? Number(row.status) : null }
+  })
+}
+
 // liveText is liveReply's text alone.
 export function liveText(home, id) {
   return liveReply(home, id)?.text ?? null

@@ -9,7 +9,7 @@
 import { createHash, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 
 const PROVIDER_ID = "raccoon"
@@ -30,6 +30,81 @@ const desktopHeaders = () => ({
   "X-Client-Platform": desktopPlatform(),
   "X-Client-Version": "v1.0.0",
 })
+
+// ---- the desktop client's chat requests ---------------------------------------
+//
+// Raccoon's desktop client (1.3.0) sends its chats from its bundled agent
+// (box-agent 1.0.7, Python 3.12.13 with openai-python 2.8.0's AsyncOpenAI):
+// the SDK's own headers, and the host client's identity (box_agent.client_info
+// headers_for_url, given by the app's buildBoxAgentClientInfo: its package
+// name, desktop-<os>-<arch>, v<app version>, the system's version, channel
+// "official"). A chat sent with an agent's User-Agent, or magpie's, names
+// neither, while Raccoon's 200109 restriction ("非官方客户端访问", plugins#1839,
+// plugins#2290) is about which client a request comes from. So a chat goes
+// with these, and nothing else the host or the agent put on it.
+const CLIENT_APP_VERSION = "1.3.0"
+const CLIENT_PACKAGE = "@raccoon/office-desktop"
+const OPENAI_PYTHON = "2.8.0"
+const CPYTHON = "3.12.13"
+// box_agent.config LLMConfig.timeout, which the SDK names in every request
+const READ_TIMEOUT_S = "1200.0"
+
+// clientPlatform is buildBoxAgentClientInfo's normalizeDesktopPlatform.
+const clientPlatform = (plat = process.platform, arch = process.arch) => {
+  const os = plat === "darwin" ? "macos" : plat === "win32" ? "windows" : plat === "linux" ? "linux" : "unknown"
+  const a = arch === "ia32" ? "x86" : ["x64", "arm", "arm64"].includes(arch) ? arch : "unknown"
+  return `desktop-${os}-${a}`
+}
+
+// systemVersion is Electron's process.getSystemVersion(): macOS's product
+// version as major.minor.patch (not the Darwin kernel's, which os.release()
+// gives), and the kernel's release elsewhere (10.0.26100 on Windows).
+let systemVersionRead
+function systemVersion(plat = process.platform) {
+  if (plat !== "darwin") return release().trim()
+  if (systemVersionRead === undefined) {
+    systemVersionRead = ""
+    try {
+      const plist = readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8")
+      const v = /<key>ProductVersion<\/key>\s*<string>([0-9.]+)<\/string>/.exec(plist)?.[1] ?? ""
+      const parts = v.split(".").filter(Boolean)
+      if (parts.length) systemVersionRead = [...parts, "0", "0"].slice(0, 3).join(".")
+    } catch {}
+  }
+  return systemVersionRead
+}
+
+// stainlessOS and stainlessArch are openai-python's platform names.
+const stainlessOS = (plat = process.platform) =>
+  plat === "darwin" ? "MacOS" : plat === "win32" ? "Windows" : plat === "linux" ? "Linux" : `Other:${plat}`
+const stainlessArch = (arch = process.arch) =>
+  arch === "arm64" ? "arm64" : arch === "x64" ? "x64" : arch === "ia32" ? "x32" : arch === "arm" ? "arm" : `other:${arch}`
+
+// clientChatHeaders are the headers the desktop client's chat request goes
+// with, before its sign-in and its conversation's.
+function clientChatHeaders(plat = process.platform, arch = process.arch) {
+  const h = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": `AsyncOpenAI/Python ${OPENAI_PYTHON}`,
+    "X-Stainless-Lang": "python",
+    "X-Stainless-Package-Version": OPENAI_PYTHON,
+    "X-Stainless-OS": stainlessOS(plat),
+    "X-Stainless-Arch": stainlessArch(arch),
+    "X-Stainless-Runtime": "CPython",
+    "X-Stainless-Runtime-Version": CPYTHON,
+    "X-Stainless-Async": "async:asyncio",
+    "x-stainless-retry-count": "0",
+    "x-stainless-read-timeout": READ_TIMEOUT_S,
+    "x-client-name": CLIENT_PACKAGE,
+    "x-client-platform": clientPlatform(plat, arch),
+    "x-client-version": `v${CLIENT_APP_VERSION}`,
+    "x-client-channel": "official",
+  }
+  const os = systemVersion(plat)
+  if (os) h["x-client-os-version"] = os
+  return h
+}
 
 const FALLBACK_MODELS = [
   { id: "raccoon-8c4485", name: "Raccoon-Work", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
@@ -1203,13 +1278,16 @@ async function queryUsage(token, account = "") {
   const runsOut = next ? next.left : 0
 
   // The daily pool comes first when the vendor reports it: 300 credits a day,
-  // each slice good for 7 days, so what will lapse is the vendor's
-  // daily_points - not the aggregate. Same reading direction as the aggregate
-  // (used / limit), so the card reads one way. The aggregate is display-only
-  // beside it: it also holds reward/top-up credits that never lapse, and the
-  // pool that expires is what routing should weigh. When the vendor says no
-  // daily_points (the setting_info fallback), the aggregate stays the only
-  // window and keeps its routing weight - nothing is left unweighed.
+  // each slice good for 7 days, read used / limit like the aggregate. It is
+  // a detail (aside): the account goes on spending its other credits once
+  // the pool is used up, so the aggregate Credits window is what routing
+  // judges the account by (plugins #2152: 1,623 / 1,800 of the pool read the
+  // account as 90% used while it had 9,259 of 12,300 credits left). What
+  // lapses first still reaches routing: Credits carries runsOutAt / runsOut
+  // for the soonest grant still holding credits (the daily pool's, as daily
+  // grants share daily_points), which is what Use before expiry and Free
+  // quota by expiry spend first (plugins #1178). The aside pool keeps its
+  // own runsOutAt / runsOut for the card and the lapse reminder.
   const windows = []
   // A pool of 0 shows nothing: the account may have no daily grants at all,
   // and a "2,100 / 2,100 used" line would read the whole account as spent.
@@ -1228,6 +1306,7 @@ async function queryUsage(token, account = "") {
       amount: usedPts,
       limit,
       unit: "credits",
+      aside: true,
       ...(dailyNext ? { runsOutAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left } : {}),
     })
   }
@@ -1241,9 +1320,16 @@ async function queryUsage(token, account = "") {
       amount: used,
       limit: grantedFromBills,
       unit: "credits",
-      // Display-only only while the daily pool is on the card too; alone it
-      // is the window routing weighs.
-      ...(dailyRemain !== null ? { aside: true } : {}),
+      ...(runsOutAt ? { runsOutAt, runsOut } : {}),
+    })
+  } else if (dailyRemain !== null) {
+    // The bills can't settle the total (unread, or a balance far over every
+    // grant they list), yet the pool, aside, can't be all routing reads:
+    // Credits is then the balance itself, a wallet's reading with no share.
+    windows.push({
+      name: "Credits",
+      balance: avail,
+      unit: "credits",
       ...(runsOutAt ? { runsOutAt, runsOut } : {}),
     })
   }
@@ -1337,11 +1423,38 @@ async function grantBillsToday(token, today) {
   return bills.items.filter((x) => isCheckinGrantBill(x, today))
 }
 
+// DAILY_CLAIM_HINT is where the day's credits are claimed by hand (plugins
+// #2211). From 2026-12-09 Raccoon no longer grants them on its own: the
+// user presses 「领取积分」 in the day's popup or 「每日积分领取」 under
+// 资源用量 › 积分明细, before 24:00 Beijing time. The press is
+// POST /api/web/points/v2/daily-claim/prepare, then an Aliyun captcha, then
+// POST /api/web/points/v2/daily-claim with the claim token and the
+// captcha's answer (captcha_param), as client 1.3.0 does it. A claim
+// needs a human to answer that captcha, so the plugin never claims: it
+// says the credits wait, and where.
+const DAILY_CLAIM_HINT =
+  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+
+// dailyClaimOf is the day's claim as setting_info says it
+// (daily_point_claim, which client 1.3.0 reads to open its claim popup):
+// "claimable" (waits to be claimed), "claimed", or "" when the account's
+// credits aren't claimed by hand or the answer says neither (the bills
+// then decide, as before).
+function dailyClaimOf(info) {
+  const c = info?.daily_point_claim
+  if (!c || typeof c !== "object" || c.enabled !== true) return ""
+  return c.status === "claimable" || c.status === "claimed" ? c.status : ""
+}
+
 // performCheckIn calls setting_info, which the vendor's clients call on
-// opening and which can hand out the day's credits, and claims the desktop
-// onboarding grant once. setting_info answering is no proof of a grant
-// (plugins #1809: accounts with no daily_grant today read "今日已签到"), so
-// what it comes to is read from the income bills:
+// opening and which handed out the day's credits until Raccoon made them
+// claimed by hand (plugins #2211), and claims the desktop onboarding grant
+// once. Where setting_info says the day's credits are claimed by hand
+// (dailyClaimOf), that decides the day: claimable is a captcha (the user
+// claims them in Raccoon, the plugin never does), claimed is done.
+// Otherwise setting_info answering is no proof of a grant (plugins #1809:
+// accounts with no daily_grant today read "今日已签到"), so what it comes
+// to is read from the income bills:
 //   - a grant bill not there before the call: claimed, with its points;
 //   - a daily_grant created today (Beijing day) already there: done;
 //   - none today: inactive, said so, and asked again in 30 minutes (until);
@@ -1359,10 +1472,12 @@ async function performCheckIn(a, save) {
     beforeKeys = new Set((await grantBillsToday(token, today)).map(billKey))
   } catch {}
 
-  await apiGetJson("/api/web/office/v3/setting_info", token, {
-    ...desktopHeaders(),
-    "X-Raccoon-Language": "zh",
-  })
+  const claim = dailyClaimOf(
+    await apiGetJson("/api/web/office/v3/setting_info", token, {
+      ...desktopHeaders(),
+      "X-Raccoon-Language": "zh",
+    }),
+  )
 
   let onboardingPts = 0
   const accountKey = a?.uid || a?.accountId || a?.access
@@ -1389,9 +1504,11 @@ async function performCheckIn(a, save) {
       return {
         outcome: "claimed",
         credit: onboardingPts,
-        message: `桌面端首次登录奖励 +${onboardingPts}`,
+        message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
     }
+    if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+    if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
       message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
@@ -1425,9 +1542,12 @@ async function performCheckIn(a, save) {
     return {
       outcome: "claimed",
       credit: totalCredit,
-      message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
+      // the onboarding grant came, and the day's credits still wait
+      message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
     }
   }
+  if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+  if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
       outcome: "done",
@@ -1859,14 +1979,12 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             }
 
             const sendOnce = (cred) => {
-              const headers = new Headers(init?.headers ?? req?.headers)
-              const session = sessionFor(headers, parsedBody, cred?.uid || cred?.accountId || "")
-              headers.delete(RACCOON_SESSION_HEADER)
-              headers.delete("x-api-key")
-              headers.delete("content-length")
+              // the conversation is read from what the host sent; what goes
+              // to Raccoon is the desktop client's own headers, never the
+              // host's or the agent's (an agent's User-Agent, a stray x-api-key)
+              const session = sessionFor(new Headers(init?.headers ?? req?.headers), parsedBody, cred?.uid || cred?.accountId || "")
+              const headers = new Headers(clientChatHeaders())
               headers.set("Authorization", "Bearer " + cred.access)
-              headers.set("Content-Type", "application/json")
-              headers.set("Accept", "*/*")
               headers.set("X-RACCOON-Call-Kind", "session_turn")
               if (session) {
                 headers.set("X-RACCOON-Session-ID", session)
@@ -1996,8 +2114,11 @@ export const _internal = {
   rewriteSseModel,
   beijingTodayKey,
   billKey,
+  dailyClaimOf,
   renewToken,
   desktopPlatform,
+  clientChatHeaders,
+  clientPlatform,
   desktopOnboardingSettled,
   renewed,
   renewing,

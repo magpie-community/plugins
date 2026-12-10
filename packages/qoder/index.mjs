@@ -61,14 +61,15 @@ const MODELS_PATH = "/algo/api/v2/model/list?Encode=1"
 // talks through — the worker runtime bundled in the app — because the
 // envelope also says Cosy-ClientType: 10 (desktop) and carries that app's
 // machine identity; the CLI's channel publishes a different, later number
-// that no desktop build runs. Taken from app 0.5.20 (both feeds, Qoder
-// and Qoder CN, 2026-11-27), whose bundled worker runtime's
-// runtime-info.json names 1.1.96-hotfix.8, the number its envelope and its
-// chat's business.version say. 0.4.8 named 1.1.69: sending that, every
-// request of one Qoder CN account was queued again after each wait, while
-// the app answered the same account at once (plugins#1560). Raise it when
-// the app moves, not when the CLI does.
-const COSY_VERSION = "1.1.96-hotfix.8"
+// that no desktop build runs. Taken from app 0.6.6 (both feeds, Qoder
+// and Qoder CN, released 2026-12-08), whose bundled worker runtime's
+// runtime-info.json names 1.1.102-hotfix.6, the number its envelope
+// (Cosy-Version) says; its chat body is 0.5.20's field for field. 0.5.20
+// named 1.1.96-hotfix.8, and 0.4.8 1.1.69: sending that, every request of
+// one Qoder CN account was queued again after each wait, while the app
+// answered the same account at once (plugins#1560). Raise it when the app
+// moves, not when the CLI does.
+const COSY_VERSION = "1.1.102-hotfix.6"
 const SIGN_IN_TIMEOUT = 15 * 60 * 1000
 const REFRESH_LEAD = 5 * 60 * 1000 // a chat token this close to its end is refreshed before a request
 const RENEW_LEAD = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
@@ -231,9 +232,10 @@ function cosyHeaders(url, u, body, site, ts = Math.floor(Date.now() / 1000)) {
 
 // chatHeaders are the headers of a chat (agent_chat_generation) call, as
 // Qoder's client builds them (its prepareInferRequest, then Vai): no
-// Cosy-ClientIp; Cosy-MachineToken and Cosy-MachineType are its device
-// identity's (the runtime-info the check-in reads), or left off when it has
-// none, rather than the machine id cosyHeaders puts there; and the
+// Cosy-ClientIp; Cosy-MachineCode, Cosy-MachineToken and Cosy-MachineType
+// are its device identity's (the runtime-info the check-in reads), or left
+// off when it has none, rather than the machine id cosyHeaders puts there;
+// and the
 // machine's hostname. Every other call keeps cosyHeaders' set, which is
 // its prepareRequest's: there ClientIp, MachineId and MachineToken are all
 // the machine id (#443).
@@ -242,7 +244,7 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
   delete h["Cosy-ClientIp"]
   delete h["Cosy-MachineToken"]
   delete h["Cosy-MachineType"]
-  for (const key of ["Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
+  for (const key of ["Cosy-MachineCode", "Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
   const host = machineHostname()
   if (host) h["Cosy-MachineHostname"] = host
   return { ...h, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
@@ -1622,7 +1624,7 @@ function modelConfig(m, thinking) {
 // 0.4.3 and QwenWork 1.0.46 build their record without it, so a site that
 // ships such a client says businessModelKey: false.
 //
-// APP_CHAT is what Qoder's desktop app (0.5.20, its worker runtime's
+// APP_CHAT is what Qoder's desktop app (0.5.20 and 0.6.6, its worker runtime's
 // remote chat body) says of every chat request it sends, whatever the
 // prompt: a streamed free-input turn, version "3". It goes with
 // COSY_VERSION, so only to the sites that speak as that app; QwenWork and
@@ -3286,6 +3288,13 @@ async function campaignMachine(uid, runtime = RUNTIMES.qoder) {
       if (!value || value.length > 4096 || !/^[\x20-\x7e]+$/.test(value)) throw new Error("invalid identity")
       headers[key] = value
     }
+    // The helper names a machine code beside them, and Qoder's app (its
+    // worker runtime 1.1.96 and 1.1.102 alike) sends it as Cosy-MachineCode
+    // wherever it sends the token and type: on a chat and on the campaigns
+    // pages (plugins#2186). One the helper leaves out, or that isn't a
+    // header-safe value, is left off rather than failing the identity.
+    const code = typeof identity?.machineCode === "string" ? identity.machineCode.trim() : ""
+    if (code && code.length <= 4096 && /^[\x20-\x7e]+$/.test(code)) headers["Cosy-MachineCode"] = code
     return headers
   } catch {
     throw new Error(`${runtime.name} check-in: invalid device identity from ${runtime.name}; restart or update ${runtime.name}`)
@@ -3882,6 +3891,42 @@ const makePlugin = (site) => async ({ client }) => {
     lock = run.catch(() => {})
     return run
   }
+  // inLock runs fn(held) holding magpie's renewal lock of the account
+  // (client.auth.lock), held being its sign-in as saved now. The lock above
+  // is this process's only: another host of magpie's (one restarted while
+  // the old one finishes its calls, a CLI's) renewed the same sign-in
+  // beside it, and Qoder, which spends a refresh token once, turned the
+  // second away and the sign-in ended (plugins#332). Under magpie's lock a
+  // sign-in another host renewed and saved meanwhile is taken (heldNewer)
+  // rather than spent again, and the renewal is saved before it is let go.
+  // It is always taken before the lock above, never inside it: magpie's
+  // auth.refresh (below) is called holding it and waits on the lock above,
+  // so a request holding that one while it waited on magpie's would wait
+  // forever. Without it (OpenCode, a magpie before it, whose client answers
+  // a method it lacks with a stub that never calls fn, or a lock that
+  // failed before fn ran) fn runs as before, with nothing held.
+  const inLock = async (fn) => {
+    const take = client?.auth?.lock
+    if (typeof take !== "function") return fn(undefined)
+    let ran = false
+    let out
+    try {
+      await take.call(client.auth, { path: { id: ID } }, async (held) => {
+        ran = true
+        out = await fn(held)
+      })
+    } catch (e) {
+      if (ran) throw e
+    }
+    return ran ? out : fn(undefined)
+  }
+  // heldNewer is stored, or the sign-in magpie's lock found saved (held)
+  // when it is the same account's with another refresh token: another
+  // host's renewal, which is used and not spent again.
+  const heldNewer = (stored, held) =>
+    held?.type === "oauth" && held.access && held.uid === stored?.uid && ((held.refresh && held.refresh !== stored.refresh) || (held.deviceRefresh && held.deviceRefresh !== stored.deviceRefresh))
+      ? { ...stored, ...held }
+      : stored
   // spent is what each refresh token this process spent gave, by that
   // token: the chat pair it renewed. magpie saves what auth.refresh gives
   // only once the hook has returned, and a request may read the account in
@@ -4013,15 +4058,21 @@ const makePlugin = (site) => async ({ client }) => {
   // fresh is the account with a live job token, refreshed and saved near
   // its end. live says getAuth reads the store (not a copy handed to a
   // hook): a refresh token Qoder turned away is then waited on for another
-  // process's save.
-  const fresh = (getAuth, live = true) => locked(() => freshIn(getAuth, live))
-  const freshIn = async (getAuth, live, again = 0) => {
-    const stored = await getAuth()
+  // process's save. One still live is given without magpie's lock; one to
+  // renew is looked at again under it (inLock).
+  const fresh = async (getAuth, live = true) =>
+    (await locked(() => freshIn(getAuth, live, 0, true))) ?? inLock((held) => locked(() => freshIn(getAuth, live, 0, false, held)))
+  // freshIn is fresh's work, under the lock: peek gives undefined rather
+  // than renew, held is the sign-in magpie's lock found saved.
+  const freshIn = async (getAuth, live, again = 0, peek = false, held) => {
+    let stored = await getAuth()
     if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
     siteOf(site, stored) // a VPC instance on record that names none is no sign-in
+    stored = heldNewer(stored, held)
     // renewed already (by magpie's auth.refresh), the store not yet saying so
     const a = latest(await withUnsaved(stored, live))
     if (a.expires - Date.now() > REFRESH_LEAD) return a
+    if (peek) return undefined
     let got
     try {
       got = await renew(a)
@@ -4049,10 +4100,11 @@ const makePlugin = (site) => async ({ client }) => {
   // token's end would otherwise spend a refresh token on every request.
   // live is as for fresh.
   const relogin = (getAuth, refused, live = true) =>
-    locked(async () => {
-      const stored = await getAuth()
+    inLock((held) => locked(async () => {
+      let stored = await getAuth()
       if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
       siteOf(site, stored)
+      stored = heldNewer(stored, held)
       const a = latest(await withUnsaved(stored, live))
       if (a.access !== refused) return a
       const now = Date.now()
@@ -4070,7 +4122,7 @@ const makePlugin = (site) => async ({ client }) => {
       const next = { ...a, ...got }
       await saveRenewed(a, next, stored.refresh)
       return next
-    })
+    }))
 
   // the ids Qoder serves: the site's shipped list and every key a listing
   // has named, on or off
@@ -4105,8 +4157,8 @@ const makePlugin = (site) => async ({ client }) => {
   // deviceToken is a device token newer than the one Qoder just refused:
   // the one saved since, else a rotated one, saved.
   const deviceToken = (getAuth, attempted) =>
-    locked(async () => {
-      const stored = await getAuth()
+    inLock((held) => locked(async () => {
+      const stored = heldNewer(await getAuth(), held)
       const a = latest(await withUnsaved(stored, true))
       if (a?.deviceToken !== attempted) return a?.deviceToken
       let dt
@@ -4125,7 +4177,7 @@ const makePlugin = (site) => async ({ client }) => {
       if (a.deviceChat) Object.assign(next, spend(a.refresh, { access: dt.token, refresh: dt.refresh, expires: dt.expires, deviceToken: dt.token, deviceRefresh: dt.refresh }))
       await save(next, a.deviceChat ? stored?.refresh : stored?.deviceRefresh)
       return dt.token
-    })
+    }))
 
   // spareFree has the credit windows not count the models that cost none
   // (notModels): Qoder's own docs say "When Credits run out, you can

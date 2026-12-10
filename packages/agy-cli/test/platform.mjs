@@ -3,6 +3,7 @@ import childProcess from "node:child_process"
 import { syncBuiltinESMExports } from "node:module"
 import { test } from "node:test"
 import { agyCandidates, agySpawnSpec, childEnv, spawnAgy, windowsMcpShim } from "../platform.mjs"
+import { inAccount } from "../account.mjs"
 
 test("Windows discovery considers exe/cmd/bat, Path and LOCALAPPDATA", () => {
   const candidates = agyCandidates({ Path: 'C:\\Program Files\\agy;D:\\tools', LOCALAPPDATA: 'C:\\Users\\Test\\AppData\\Local' }, 'C:\\Users\\Test', 'win32')
@@ -161,4 +162,49 @@ test("childEnv keeps any user-set update value, in any case, from the parent or 
   assert.deepEqual(Object.keys(windows).filter(key => /^agy_cli_disable_auto_update$/i.test(key)), ["agy_cli_disable_auto_update"])
   assert.equal(childEnv({ PATH: "p" }, { X: undefined }, "linux").AGY_CLI_DISABLE_AUTO_UPDATE, "true")
   assert.equal("X" in childEnv({ PATH: "p" }, { X: undefined }, "linux"), false)
+})
+
+// plugins#2164: agy installed with mise. An added account's agy runs with
+// HOME in the account's home, so the mise shim agy is found as (and the
+// shims agy itself starts) found no tools there: "mise ERROR agy is not a
+// valid shim". The managers' folders stay where the user's own runs find
+// them.
+test("an account's agy finds the tool managers' folders under the real home (plugins#2164)", () => {
+  const linux = inAccount("/acct", () => childEnv({ HOME: "/real", PATH: "/bin" }, {}, "linux"))
+  assert.equal(linux.HOME, "/acct")
+  assert.equal(linux.MISE_DATA_DIR, "/real/.local/share/mise")
+  assert.equal(linux.MISE_CONFIG_DIR, "/real/.config/mise")
+  assert.equal(linux.MISE_STATE_DIR, "/real/.local/state/mise")
+  assert.equal(linux.MISE_CACHE_DIR, "/real/.cache/mise")
+  assert.equal(linux.MISE_TILDE_HOME, "/real")
+  for (const [name, dir] of [["ASDF_DATA_DIR", ".asdf"], ["ASDF_CONFIG_FILE", ".asdfrc"], ["VOLTA_HOME", ".volta"], ["RUSTUP_HOME", ".rustup"], ["CARGO_HOME", ".cargo"], ["PYENV_ROOT", ".pyenv"], ["RBENV_ROOT", ".rbenv"], ["NODENV_ROOT", ".nodenv"]]) {
+    assert.equal(linux[name], `/real/${dir}`, name)
+  }
+  // macOS keeps caches in Library/Caches; XDG folders the user named are followed
+  assert.equal(inAccount("/acct", () => childEnv({ HOME: "/real" }, {}, "darwin")).MISE_CACHE_DIR, "/real/Library/Caches/mise")
+  const xdg = inAccount("/acct", () => childEnv({ HOME: "/real", XDG_DATA_HOME: "/data", XDG_CONFIG_HOME: "/cfg", XDG_STATE_HOME: "/state", XDG_CACHE_HOME: "/cache" }, {}, "darwin"))
+  assert.deepEqual([xdg.MISE_DATA_DIR, xdg.MISE_CONFIG_DIR, xdg.MISE_STATE_DIR, xdg.MISE_CACHE_DIR], ["/data/mise", "/cfg/mise", "/state/mise", "/cache/mise"])
+  // a folder the user or the caller named is kept as written
+  const named = inAccount("/acct", () => childEnv({ HOME: "/real", MISE_DATA_DIR: "/mine", VOLTA_HOME: "" }, { CARGO_HOME: "/c" }, "linux"))
+  assert.equal(named.MISE_DATA_DIR, "/mine")
+  assert.equal(named.CARGO_HOME, "/c")
+  assert.equal(named.VOLTA_HOME, "/real/.volta")
+  // agy's own account keeps the real HOME and gets nothing added
+  const own = childEnv({ HOME: "/real", PATH: "/bin" }, {}, "linux")
+  assert.equal(own.HOME, "/real")
+  assert.equal(Object.keys(own).some((k) => /^(MISE|ASDF|VOLTA|RUSTUP|CARGO|PYENV|RBENV|NODENV)_/.test(k)), false)
+})
+
+test("on Windows an account's agy keeps mise's config and rustup under the real profile, names in any case (plugins#2164)", () => {
+  const win = inAccount("C:\\acct", () => childEnv({ UserProfile: "C:\\Users\\me", LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local", rustup_home: "D:\\rustup" }, {}, "win32"))
+  assert.equal(win.HOME, "C:\\acct")
+  assert.equal(win.USERPROFILE, "C:\\acct")
+  assert.equal(win.MISE_CONFIG_DIR, "C:\\Users\\me\\.config\\mise")
+  assert.equal(win.MISE_STATE_DIR, "C:\\Users\\me\\.local\\state\\mise")
+  assert.equal(win.CARGO_HOME, "C:\\Users\\me\\.cargo")
+  // mise's tools (LOCALAPPDATA) and cache (TEMP) aren't moved by an account
+  assert.equal("MISE_DATA_DIR" in win, false)
+  assert.equal("MISE_CACHE_DIR" in win, false)
+  assert.deepEqual(Object.keys(win).filter((k) => /^rustup_home$/i.test(k)), ["rustup_home"])
+  assert.equal(win.rustup_home, "D:\\rustup")
 })

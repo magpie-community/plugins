@@ -3,6 +3,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { AgyTuiPlugin, tokenFile } from "./index.mjs"
+import { USAGE_DIR_RENEW_MS } from "./usage.mjs"
+import { agyRefusal } from "./usage-report.mjs"
 
 // The account's quota, as agy's own `agy usage` tells it, read as the
 // agy-cli plugin reads it. A fake agy: no agy is run and nothing reaches
@@ -69,6 +71,7 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
       "#!/bin/sh",
       `if [ "$1" = --version ]; then echo ${version}; exit 0; fi`,
       `echo "$* | $HOME | $PWD" >> '${log}'`,
+      `if [ "$1" = --gemini_dir ] && [ -f '${tmp}/ownfails' ]; then echo 'Error: unknown flag: --gemini_dir' >&2; exit 1; fi`,
       `[ -f '${tmp}/slow' ] && sleep 1`,
       `cat '${out}'; cat '${err}' >&2`,
       `exit $(cat '${tmp}/code' 2>/dev/null || echo 0)`,
@@ -183,4 +186,62 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     said({ stdout: JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [{ id: "g", window: "weekly" }] }] } } }) })
     expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/Limits not available/) })
   })
+
+  // PeratX, plugins#2252: a turn's 404 came after a quota refresh, which
+  // ran `agy usage` in the account's own folder beside its live agy. The
+  // quota is read on a folder of its own (usageOnlyDir, as agy-cli reads
+  // it): the account's sign-in, settings and installation linked, none of
+  // its conversations. Anything but a quota from there, and a sign-in due
+  // to be renewed, is read in the account's folder as before.
+  test("the quota is read on a folder of its own, not the folder the account's agy works in", async () => {
+    const acct = "1111222233334444"
+    const home = homeOf(acct)
+    const ag = path.dirname(tokenFile(home))
+    const token = (inMs) => fs.writeFileSync(tokenFile(home), JSON.stringify({ token: { access_token: "a", refresh_token: "r", expiry: new Date(Date.now() + inMs).toISOString() } }))
+    fs.mkdirSync(path.join(ag, "conversations"), { recursive: true })
+    fs.writeFileSync(path.join(ag, "conversations", "c.pb"), "x")
+    fs.writeFileSync(path.join(ag, "settings.json"), "{}")
+    fs.mkdirSync(path.join(home, ".gemini", "config"), { recursive: true })
+    token(60 * 60 * 1000)
+    said({ stdout: JSON.stringify(REPORT) })
+    const u = await usage(acct)
+    expect(u.error).toBeUndefined()
+    expect(u.windows.filter((w) => !w.model)).toHaveLength(4)
+    expect(runs()).toHaveLength(1)
+    const [args, ranHome] = runs()[0].split(" | ")
+    const [flag, own, ...rest] = args.split(" ")
+    expect(flag).toBe("--gemini_dir")
+    expect(rest.join(" ")).toBe("usage --output-format json")
+    expect(ranHome).toBe(home)
+    expect(own.startsWith(home)).toBe(false)
+    expect(fs.realpathSync(path.join(own, "antigravity-cli", "antigravity-oauth-token"))).toBe(fs.realpathSync(tokenFile(home)))
+    expect(fs.realpathSync(path.join(own, "antigravity-cli", "settings.json"))).toBe(fs.realpathSync(path.join(ag, "settings.json")))
+    expect(fs.realpathSync(path.join(own, "config"))).toBe(fs.realpathSync(path.join(home, ".gemini", "config")))
+    expect(fs.existsSync(path.join(own, "antigravity-cli", "conversations"))).toBe(false)
+
+    // an agy that can't read it there: read again in the account's folder
+    fs.writeFileSync(path.join(tmp, "ownfails"), "")
+    try {
+      said({ stdout: JSON.stringify(REPORT) })
+      const again = await usage(acct)
+      expect(again.error).toBeUndefined()
+      expect(runs().map((r) => r.split(" | ")[0])).toEqual([`--gemini_dir ${own} usage --output-format json`, "usage --output-format json"])
+    } finally {
+      fs.rmSync(path.join(tmp, "ownfails"), { force: true })
+    }
+
+    // a sign-in due to be renewed is read where agy keeps it
+    token(USAGE_DIR_RENEW_MS - 60 * 1000)
+    said({ stdout: JSON.stringify(REPORT) })
+    await usage(acct)
+    expect(runs().map((r) => r.split(" | ")[0])).toEqual(["usage --output-format json"])
+  })
+})
+
+// #2171: Google goes by where the request arrives from, so outside a served
+// region the way through is a proxy in one, not only turning a VPN off.
+test("agyRefusal: a region refusal names a proxy in a served region as the way through", () => {
+  const said = agyRefusal("Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.")
+  expect(said).toContain("not currently available in your location")
+  expect(said).toMatch(/where the request reaches it from: send agy through a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
 })

@@ -36,7 +36,7 @@ afterEach(() => {
  * renewal brings back; launches counts them. The account is kept where
  * client.auth.set writes it, as magpie's store would.
  */
-async function rig({ answer, auth, validate = () => ok({ name: "张三", phone: "12345678901" }) }) {
+async function rig({ answer, auth, validate = () => ok({ name: "张三", phone: "12345678901" }), clientLogs }) {
   const r = { clock: T0, launches: 0, stored: structuredClone(auth), good: new Set() }
   f = fakeInkStone()
   // the console takes only the tokens a test says are good
@@ -49,7 +49,7 @@ async function rig({ answer, auth, validate = () => ok({ name: "张三", phone: 
   f.route("GET /api/tokenplan/v1/users/validate", validate)
   f.route("POST /api/tokenplan/v1/users/free-grant", () => ok({ has_received: true }))
   r.p = await InkStoneAuthPlugin(
-    { client: { auth: { set: async ({ body }) => (r.stored = structuredClone(body)) } } },
+    { client: { auth: { set: async ({ body }) => (r.stored = structuredClone(body)) }, app: { log: ({ body }) => clientLogs?.push(body?.message) } } },
     {
       now: () => r.clock,
       quotaTtlMs: 1,
@@ -176,6 +176,37 @@ test("a session of another account in the profile holds this account until it si
     r.clock += 30 * MIN
   }
   expect(r.launches).toBe(1)
+})
+
+test("the mismatch message says why: a pasted account has no session of its own, a browser one was pushed out", async () => {
+  const theirs = token(T0 + 8 * 60 * MIN, "other")
+  const validate = () => ok({ name: "李四" })
+  // pasted account (magpie keeps an api method's answers under metadata,
+  // including the source we return from authorize)
+  const lines1 = []
+  const r1 = await rig({
+    auth: { type: "api", key: "sk-a", metadata: { apiKey: "sk-a", uaaToken: token(T0 - MIN), username: "张三", source: "manual" } },
+    answer: () => ({ token: theirs, reason: "" }),
+    validate,
+    clientLogs: lines1,
+  })
+  await r1.read()
+  const pasteMsg = lines1.find((m) => m.includes("belongs to")) ?? ""
+  expect(pasteMsg).toContain("belongs to 李四, not 张三")
+  expect(pasteMsg).toContain("signed in by paste")
+  // browser account: the shared profile moved on to the other account
+  const lines2 = []
+  const r2 = await rig({
+    auth: account(token(T0 - MIN)),
+    answer: () => ({ token: theirs, reason: "" }),
+    validate,
+    clientLogs: lines2,
+  })
+  await r2.read()
+  const browserMsg = lines2.find((m) => m.includes("belongs to")) ?? ""
+  expect(browserMsg).toContain("belongs to 李四, not 张三")
+  expect(browserMsg).toContain("the shared browser profile now holds the other account's sign-in")
+  expect(browserMsg).not.toContain("signed in by paste")
 })
 
 test("a renewal that works is used at once and ends any backoff", async () => {

@@ -16,6 +16,9 @@ const {
   buildCookieHeader,
   studioJson,
   exchangeModelToken,
+  migrateModelCredential,
+  uidFromModelToken,
+  BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
   STUDIO_API_BASE,
@@ -217,6 +220,105 @@ test("loader hands the key to the OpenAI provider; no auth yields empty", async 
   assert.deepEqual(await plugin.auth.loader(async () => undefined), {})
   const out = await plugin.auth.loader(async () => ({ type: "api", key: "k" }))
   assert.deepEqual(out, { baseURL: MODEL_GATEWAY_BASE, apiKey: "k" })
+})
+
+// 模型凭据的形状：HS256 JWT，载荷 { uid, iat, exp }（签名部分测试里无所谓）。
+const modelJwt = (claims) =>
+  ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".")
+
+test("uidFromModelToken reads the JWT's uid and gives empty for anything else", () => {
+  assert.equal(uidFromModelToken(modelJwt({ uid: "30812345", iat: 1, exp: 2 })), "30812345")
+  assert.equal(uidFromModelToken(modelJwt({ uid: 30812345 })), "30812345")
+  assert.equal(uidFromModelToken("k"), "")
+  assert.equal(uidFromModelToken("a.!!!.c"), "")
+  assert.equal(uidFromModelToken(modelJwt({ iat: 1 })), "")
+})
+
+test("migrateModelCredential sends the desktop's request: POST, Bearer key, Idempotency-Key, {user_id}", async () => {
+  const calls = []
+  const ok = await migrateModelCredential("tok", "30812345", {
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return { ok: true, status: 200, text: async () => "{}" }
+    },
+  })
+  assert.equal(ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, BILLING_MIGRATION_URL)
+  assert.equal(BILLING_MIGRATION_URL, "https://astronstudio-api-volces-prod.xf-yun.com/billing-migration/api/migration/start")
+  const { init } = calls[0]
+  assert.equal(init.method, "POST")
+  assert.equal(init.headers.Authorization, "Bearer tok")
+  assert.equal(init.headers["Content-Type"], "application/json")
+  assert.match(init.headers["Idempotency-Key"], /^[0-9a-f-]{36}$/)
+  assert.deepEqual(JSON.parse(init.body), { user_id: "30812345" })
+})
+
+test("migrateModelCredential retries 408/425/429/5xx and network errors on one key, stops on other 4xx, never throws", async () => {
+  const statuses = [503, 429, "net", 408, 425]
+  const keys = []
+  let n = 0
+  assert.equal(
+    await migrateModelCredential("tok", "u", {
+      fetchImpl: async (_url, init) => {
+        keys.push(init.headers["Idempotency-Key"])
+        const s = statuses[n++]
+        if (s === "net") throw new Error("ECONNRESET")
+        return { ok: false, status: s, text: async () => "" }
+      },
+    }),
+    false,
+  )
+  assert.equal(n, 5, "five tries at most")
+  assert.equal(new Set(keys).size, 1, "one Idempotency-Key across the retries")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++, { ok: false, status: 400, text: async () => "" }) })
+  assert.equal(n, 1, "a 400 isn't retried")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++ ? { ok: true, status: 200, text: async () => "" } : { ok: false, status: 502, text: async () => "" }) })
+  assert.equal(n, 2, "stops at the first success")
+
+  // 5 秒的总时限按时钟算：过了时限不再发。
+  let clock = 0
+  n = 0
+  await migrateModelCredential("tok", "u", {
+    nowMs: () => clock,
+    fetchImpl: async () => {
+      n++
+      clock += 3000
+      return { ok: false, status: 503, text: async () => "" }
+    },
+  })
+  assert.equal(n, 2)
+
+  n = 0
+  assert.equal(await migrateModelCredential("tok", "", { fetchImpl: async () => (n++, null) }), false)
+  assert.equal(n, 0, "no uid, no call")
+})
+
+test("loader migrates each key once before handing it over, and a failed migration doesn't hold the key back", async () => {
+  const key = modelJwt({ uid: "30812345", iat: 1, exp: 2 })
+  const bodies = []
+  const plugin = createPlugin({
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), BILLING_MIGRATION_URL)
+      bodies.push(JSON.parse(init.body))
+      return { ok: false, status: 404, text: async () => "" }
+    },
+  })
+  // uid 以凭据里的为准，粘贴时手填的（这里是手机号）不用。
+  const auth = { type: "api", key, metadata: { uid: "18800000000" } }
+  const [a, b] = await Promise.all([plugin.auth.loader(async () => auth), plugin.auth.loader(async () => auth)])
+  assert.deepEqual(a, { baseURL: MODEL_GATEWAY_BASE, apiKey: key })
+  assert.deepEqual(b, a)
+  assert.deepEqual(await plugin.auth.loader(async () => auth), a)
+  assert.deepEqual(bodies, [{ user_id: "30812345" }], "one migration for the key, however many loads")
+
+  // 不是 JWT 的凭据退回账号 metadata 里的 uid。
+  await plugin.auth.loader(async () => ({ type: "api", key: "opaque", metadata: { uid: "u-meta" } }))
+  assert.deepEqual(bodies.at(-1), { user_id: "u-meta" })
 })
 
 const okRes = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body })

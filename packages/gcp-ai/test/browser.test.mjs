@@ -1,4 +1,5 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -10,6 +11,8 @@ import { assertConsoleSession, chromeExecutable, closeKeptBrowsers as endKeptBro
 // not leave them running behind it.
 process.env.VERTEX_CHROME_IDLE = "0"
 import { discoverBillingAccount, fetchCredits, usageOf } from "../lib/credits.mjs"
+
+restoreFetchAfterEach()
 
 // Chrome's services run outside routeAll. Deny external name resolution at
 // launch, as one argv value (no shell quotes), for every test browser.

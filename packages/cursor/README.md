@@ -117,12 +117,19 @@ pending, the turn goes stateless. New input after results already given (a
 reminder Claude Code sends beside a tool result reaches the plugin as a user
 message after it) also gets a retained Run of its own while a parent Run of
 the conversation still awaits results. That Run takes no reservation and
-leaves the parent alone; only its own calls' results resume it. Retention
+leaves the parent alone; only its own calls' results resume it. A call
+given back as the client holds it still continues its Run: with a field the
+model left out filled in with its schema's default (Claude Code's Edit
+`replace_all: false`), or with a string the schema asks for given back as
+the JSON object its text holds (magpie's Gemini rewrite of an object of any
+fields). Any other change to a call rebuilds from history (plugins#2106). Retention
 waits at most 5 minutes for a result batch (a build or test run of more than
-two minutes no longer cuts the Run; plugins#1402) and 15 minutes for a Run's
+two minutes no longer cuts the Run; plugins#1402) and 25 minutes for a Run's
 total lifetime. A continuation arriving with less than 10 minutes of that lifetime
-left rebuilds from supplied history on a fresh Run before submitting results
-to the old one, since one step can be a long answer. The absolute deadline
+left goes on a fresh retained Run built from the supplied history, without
+submitting its results to the old one, since one step can be a long answer;
+the turn's later steps go on in the new Run (plugins#2105). A Run so takes
+results for its first 15 minutes. The absolute deadline
 still applies to an active segment; it is never extended by activity. A Run
 cut by it mid-answer ends with `native Run lifetime expired: the Run timed
 out; retry your request`, words agents ask again on.
@@ -239,7 +246,12 @@ The existing request builder and model selection remain in use, including the
 legacy `thinking=false` mapping for explicit `none`/`off`. Retention adds no
 request-field whitelist or strict generation-option validation. Native tool
 results preserve ordered text and data-URL images and explicit error flags;
-unsupported native result shapes use the legacy history path.
+unsupported native result shapes use the legacy history path. Images a tool
+returned, which magpie sends in a user message after the results (each
+result's under a header naming its call, the result saying how many follow),
+go to the model inside their own results on the same Run, in a parallel batch
+too, with Claude Code's reminders after them in the last result. A user's
+words or image of their own in that message is new input (plugins#2200).
 
 ## Models
 
@@ -256,6 +268,15 @@ minutes), the way pi-cursor-sdk lists Cursor's catalog:
 - Effort is not a model of its own: the model's efforts are its variants,
   and the request's `reasoning_effort` (fitted to the nearest there is) is
   sent as the model's effort parameter. `none` turns a Claude's thinking off.
+- A model with an `optimize_for` parameter also lists each mode the catalog
+  offers as `<model>-<value>`. Cursor Router's Auto offers
+  `auto-smart-cost`, `auto-smart-balanced` and `auto-smart-intelligence`.
+  Each runs as `auto-smart` with the selected `optimize_for` value, not as
+  a separate upstream model or a reasoning level. The unsuffixed
+  `auto-smart` keeps the catalog's default mode, currently Balance. Each
+  mode counts in the usage pool and the credit grants `auto-smart` is in,
+  and a mode the list doesn't have (one Cursor has since dropped) is
+  refused with the ones it has, never sent as a model id of its own.
 - Fast is not a model of its own either: a `service_tier` of `priority`
   or `fast` sends `fast=true`, anything else `fast=false` (it costs more,
   so only when asked). A model listed at a size Cursor has a fast variant
@@ -457,20 +478,32 @@ an email, id or token taken out. Look the file over before you attach it.
 
 Turn it off again when you're done.
 
-### Cursor web search (test, #635)
+### Cursor web search (#635, yetone/magpie#9027)
 
-**Cursor web search (test)** under **Plugin options** (`"web_search_test":
-true`) is off by default. It is a test for
-[#635](https://github.com/magpie-community/plugins/issues/635). When on,
-Cursor may search the web and fetch web pages itself (`web_search_tool_call`
-and `web_fetch_tool_call`): magpie approves each search or fetch Cursor asks
-for, as cursor-agent does when it auto-approves, and declines writes carrying
-a search's or fetch's call id with `WriteResult.rejected` so Cursor returns
-the inline results without writing files or referencing local spill paths.
-Cursor's other tools stay refused. Every request in which Cursor asked to
-search or fetch saves its trace in `cursor-traces`, whether it worked or
-failed. The trace is the same shape as a Wire trace's, with no search terms,
-URLs, or results in it.
+On magpie v0.1.5888 or later (`magpie.chatSearches`), the `config` hook
+declares `searches: true` so magpie stops adding its own stand-in `web_search`
+tool beside Cursor's and passes a client's web search on as
+`web_search_options` or a `web_search*` tool. Each Run then allows Cursor's
+own web search and web fetch (`web_search_tool_call` and
+`web_fetch_tool_call`) only when the request carries a non-null
+`web_search_options` or a `web_search*` tool type (function tools named
+`web_search` or `magpie_web_search` do not enable it, so magpie's "Search
+for every model" can still take over). Cursor's other tools stay refused, and
+writes carrying a search's or fetch's call id are declined with
+`WriteResult.rejected` so Cursor returns the inline results without writing
+files or referencing local spill paths. Cursor runs these searches and
+fetches inside its own Run without exposing tool calls to the client; each
+reply whose Run completed one or more `web_search_tool_call` searches reports
+their count in `usage.magpie_searches` (`web_fetch_tool_call` and searches
+rejected for missing arguments are excluded, zero is omitted, and older magpie
+ignores the field, yetone/magpie#9584).
+
+On OpenCode or older magpie without `chatSearches`, Cursor's own web search
+and fetch are refused like its other tools (the temporary `web_search_test`
+option from [#635](https://github.com/magpie-community/plugins/issues/635)
+has been removed; users who previously turned it on with older magpie need
+magpie v0.1.5888 or later to keep Cursor's built-in search). To inspect a
+failed search Run, use **Wire trace** above.
 
 Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
@@ -558,8 +591,9 @@ without magpie, there are no plugin options, so it stays off.
 
 ## Not included
 
-- Web search and web fetch: Cursor's own web search and fetch are refused
-  like its other tools, except under the Cursor web search test switch above.
+- Web search and web fetch on OpenCode or older magpie without `chatSearches`:
+  Cursor's own web search and fetch are refused like its other tools. On
+  magpie v0.1.5888+, they follow each request's web search request.
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.
 - The Responses and Messages APIs: only chat completions are answered.

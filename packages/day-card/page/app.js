@@ -8,7 +8,7 @@
   const theme = await magpie.ready;
   let lang = theme.lang;
   const zone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } })();
-  const state = { date: "", span: "day", day: null, icons: new Map(), loading: 0, drawn: 0, bg: B.norm(null) };
+  const state = { date: "", span: "day", day: null, icons: new Map(), loading: 0, drawn: 0, bg: B.norm(null), zoom: 1, fit: 0 };
 
   // ---- words ----
   function words() {
@@ -415,18 +415,87 @@
   // The card is drawn as large as the page allows, but no taller than the
   // room under the bar, so a whole day is on one screen. The bitmap (and
   // the picture copied or saved) is unchanged: only its size on the page.
+  // Zoomed in (plugins#2113: a long All card fits only at a size too small to
+  // read), the card is drawn wider than that and <main> becomes a window
+  // onto it, the room under the bar high, scrolled or dragged around. The
+  // bitmap is untouched, so the picture copied or saved is the same.
   function fitCard() {
     if (!state.size) return;
     const [W, H] = state.size;
     const m = $("main");
     const cs = getComputedStyle(document.body);
-    const availW = m.clientWidth;
+    const zoomed = state.zoom > 1;
+    m.classList.toggle("zoomed", zoomed);
+    // the column's width, without the scroll bar a zoomed <main> may have;
+    // its height is left as it is, or a refit would scroll it back to the top
+    const availW = zoomed ? Math.min(760, document.body.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)) : m.clientWidth;
     const availH = window.innerHeight - m.getBoundingClientRect().top - (parseFloat(cs.paddingBottom) || 0);
-    $("card").style.width = `${B.fit(availW, availH, W, H, 760, 160)}px`;
+    const fit = B.fit(availW, availH, W, H, 760, 160);
+    state.fit = fit;
+    state.zoom = Math.min(state.zoom, zoomMost());
+    m.style.height = state.zoom > 1 ? `${Math.max(120, Math.floor(availH))}px` : "";
+    $("card").style.width = `${Math.round(fit * Math.max(1, state.zoom))}px`;
   }
   addEventListener("resize", fitCard);
   new ResizeObserver(fitCard).observe(document.querySelector("header"));
   new ResizeObserver(fitCard).observe($("status"));
+
+  // as far in as three times the card's own width: its bitmap is drawn at
+  // two or three times that, so the text is still sharp there
+  const zoomMost = () => (state.size && state.fit ? Math.max(1, (state.size[0] * 3) / state.fit) : 1);
+  // the point under (x, y) stays put while the card grows or shrinks around it
+  function zoomTo(z, x, y) {
+    if (!state.size || !state.fit) return;
+    z = Math.max(1, Math.min(zoomMost(), z));
+    if (Math.abs(z - state.zoom) < 1e-3) return;
+    const m = $("main"), cv = $("card");
+    const r0 = cv.getBoundingClientRect();
+    const fx = r0.width ? (x - r0.left) / r0.width : 0.5, fy = r0.height ? (y - r0.top) / r0.height : 0.5;
+    state.zoom = z;
+    fitCard();
+    const r1 = cv.getBoundingClientRect();
+    // rounded: WebKit drops a fraction, and the point would creep a pixel a step
+    m.scrollLeft = Math.round(m.scrollLeft + r1.left + fx * r1.width - x);
+    m.scrollTop = Math.round(m.scrollTop + r1.top + fy * r1.height - y);
+  }
+  // Ctrl or ⌘ with the wheel, or a trackpad's pinch (Chromium sends it as a
+  // wheel with ctrlKey). A plain wheel scrolls, as it does everywhere else:
+  // a trackpad's two-finger scroll is a wheel too, and zooming on it would
+  // leave no way to scroll a zoomed card
+  $("main").addEventListener("wheel", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !state.size) return;
+    e.preventDefault();
+    const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    zoomTo(state.zoom * Math.exp(-Math.max(-200, Math.min(200, dy)) * 0.002), e.clientX, e.clientY);
+  }, { passive: false });
+  // WebKit's pinch: gesture events with a scale since the gesture began
+  let pinch = 1;
+  $("main").addEventListener("gesturestart", (e) => { e.preventDefault(); pinch = state.zoom; });
+  $("main").addEventListener("gesturechange", (e) => { e.preventDefault(); zoomTo(pinch * e.scale, e.clientX, e.clientY); });
+  $("main").addEventListener("gestureend", (e) => e.preventDefault());
+  // a double-click reads the card at its own width there, or goes back to
+  // the whole card
+  $("card").addEventListener("dblclick", (e) => {
+    if (!state.size || !state.fit) return;
+    if (state.zoom > 1) {
+      state.zoom = 1;
+      fitCard();
+    } else zoomTo(Math.max(2, state.size[0] / state.fit), e.clientX, e.clientY);
+  });
+  // a zoomed card is dragged around as well as scrolled
+  $("card").addEventListener("pointerdown", (e) => {
+    if (state.zoom <= 1 || e.button !== 0 || e.pointerType !== "mouse") return;
+    const m = $("main"), cv = $("card");
+    const x0 = e.clientX, y0 = e.clientY, l0 = m.scrollLeft, t0 = m.scrollTop;
+    cv.setPointerCapture(e.pointerId);
+    cv.classList.add("held");
+    const move = (ev) => { m.scrollLeft = l0 - (ev.clientX - x0); m.scrollTop = t0 - (ev.clientY - y0); };
+    const up = () => { cv.classList.remove("held"); cv.removeEventListener("pointermove", move); cv.removeEventListener("pointerup", up); cv.removeEventListener("pointercancel", up); };
+    cv.addEventListener("pointermove", move);
+    cv.addEventListener("pointerup", up);
+    cv.addEventListener("pointercancel", up);
+    e.preventDefault();
+  });
 
   // ---- reading a day ----
   async function load(date) {
@@ -435,8 +504,9 @@
       const span = state.span;
       const params = { date: date || "", tz: zone };
       if (span !== "day") {
-        // a week or a month ends on a date, so today's is worked out here
-        const end = date || state.day?.today || new Date().toLocaleDateString("en-CA");
+        // a week or a month ends on a date: today's is magpie's, in the
+        // zone it cuts its days in, which may not be this frame's
+        const end = date || state.day?.today || (await magpie.read("usage:day", { date: "", tz: zone })).today;
         params.date = end;
         params.from = V.spanFrom(span, end);
       }
@@ -444,6 +514,8 @@
       if (n !== state.loading) return;
       // a magpie from before spans answers one day and no `from`
       if (span !== "day" && !day.from) throw new Error("usage:day from");
+      // another day or span is another card: shown whole again
+      if (state.day && (state.day.date !== day.date || state.day.from !== day.from)) state.zoom = 1;
       state.day = day;
       state.date = day.date;
       status("");

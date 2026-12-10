@@ -4,8 +4,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
-import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 
@@ -13,17 +13,76 @@ import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspa
 // for it: the others count what each start was given
 process.env.AGY_TUI_SPARES = "0"
 
-test("generation and tool waits default to 15 minutes", () => {
-  const names = ["AGY_TUI_TURN_TIMEOUT_MS", "AGY_TUI_PARK_TIMEOUT_MS"]
-  const previous = names.map((name) => process.env[name])
+const withEnv = (vars, f) => {
+  const previous = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]))
   try {
-    for (const name of names) delete process.env[name]
-    expect(turnTimeout()).toBe(15 * 60_000)
-    expect(parkTimeout()).toBe(15 * 60_000)
-  } finally {
-    for (const [i, name] of names.entries()) {
-      if (previous[i] !== undefined) process.env[name] = previous[i]
+    for (const [name, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
     }
+    return f()
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+}
+
+test("a model step's deadline defaults to 15 minutes, and a tool's wait to an hour", () => {
+  withEnv({ AGY_TUI_TURN_TIMEOUT_MS: undefined, AGY_TUI_PARK_TIMEOUT_MS: undefined, AGY_TUI_MAX_PARKED: undefined }, () => {
+    expect(turnTimeout()).toBe(15 * 60_000)
+    // a sub-agent's task past 15 minutes keeps its conversation, and its cache
+    expect(parkTimeout()).toBe(60 * 60_000)
+    expect(maxParked()).toBe(32)
+  })
+  for (const v of ["", "0", "-1", "1.5", "x"]) withEnv({ AGY_TUI_MAX_PARKED: v }, () => expect(maxParked()).toBe(32))
+  withEnv({ AGY_TUI_MAX_PARKED: "4" }, () => expect(maxParked()).toBe(4))
+})
+
+// plugins#2281 (ghostg00's test): a turn parks only once its step is
+// generated, so a full table or a retry's stale wait never fails it
+test("at AGY_TUI_MAX_PARKED, park closes the oldest waiting turn, and a stale wait for the same call is replaced, instead of a 503", () => {
+  const closed = []
+  const makeTurn = (name) => ({ home: "/tmp/h", scope: "s", close() { closed.push(name) } })
+  withEnv({ AGY_TUI_MAX_PARKED: "2", AGY_TUI_PARK_TIMEOUT_MS: "60000" }, () => {
+    const t1 = makeTurn("t1")
+    const t2 = makeTurn("t2")
+    const t3 = makeTurn("t3")
+    const t2dup = makeTurn("t2dup")
+    try {
+      park([{ id: "c1" }], t1)
+      park([{ id: "c2" }], t2)
+      // at the cap: the oldest (t1) goes
+      park([{ id: "c3" }], t3)
+      expect(closed).toEqual(["t1"])
+      expect(t1.parkedKey).toBeUndefined()
+      expect(t2.parkedKey).toBeDefined()
+      expect(t3.parkedKey).toBeDefined()
+      // the same call parked again takes the stale wait's place
+      park([{ id: "c2" }], t2dup)
+      expect(closed).toEqual(["t1", "t2"])
+      expect(t2dup.parkedKey).toBeDefined()
+      expect(t3.parkedKey).toBeDefined()
+      // a turn parked again under its own key is never closed by it
+      park([{ id: "c3" }], t3)
+      expect(closed).toEqual(["t1", "t2"])
+      expect(t3.parkedKey).toBeDefined()
+    } finally {
+      for (const t of [t1, t2, t3, t2dup]) {
+        if (t.parkedKey) takeParked(t.parkedKey)
+      }
+    }
+  })
+})
+
+test("agy waits for a tool call longer than the turn waits for its result, whatever the wait is set to", () => {
+  const MCP = { command: "/fake/magpie", args: ["mcp-helper"] }
+  const seconds = () => mcpConfig(MCP, [{ name: "read" }]).mcpServers.magpie.timeoutSeconds
+  for (const wait of [undefined, String(15 * 60_000), String(3 * 3600_000), String(24 * 3600_000)]) {
+    withEnv({ AGY_TUI_PARK_TIMEOUT_MS: wait }, () => {
+      expect(seconds() * 1000).toBeGreaterThan(parkTimeout())
+    })
   }
 })
 
@@ -48,6 +107,32 @@ const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
 // a few bytes standing for an MP4 (agy reads a video's bytes as they are)
 // pngOf is a 1×1 PNG of its own colour for each n, so each of many images
 // is told from the others where it arrives
+// SHOT is a 96×96 PNG of noise, 27 KB, the size of a small screenshot:
+// agy 1.5.26 keeps a 1×1 one in a tool's MCP reply, but writes this one to a
+// file (plugins#2265)
+const SHOT = (() => {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(Bun.hash.crc32(Buffer.concat([Buffer.from(type), data])) >>> 0)
+    return Buffer.concat([head, Buffer.from(type), data, crc])
+  }
+  const size = 96
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const raw = Buffer.alloc((size * 3 + 1) * size)
+  let x = 2265
+  for (let i = 0; i < raw.length; i++) {
+    x = (x * 1103515245 + 12345) >>> 0
+    raw[i] = i % (size * 3 + 1) === 0 ? 0 : x >>> 24
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))])
+})()
+
 function pngOf(n) {
   const chunk = (type, data) => {
     const head = Buffer.alloc(4)
@@ -100,11 +185,18 @@ describe("promptOf", () => {
     // what magpie's gateway puts in a Chat body for a file Chat can't carry
     expect(() => promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toThrow(/the message has a PDF$/)
     expect(() => promptOf([{ role: "user", content: "[attachment audio/wav: https://example.invalid/a.wav]what is said" }])).toThrow(/audio \(audio\/wav\)$/)
+    // a data: URL's media type with its parameters, as Chat's file part gives it
+    expect(() => promptOf([{ role: "user", content: "read this[attachment text/plain;charset=utf-8]" }])).toThrow(/a file of type text\/plain;charset=utf-8$/)
+    expect(() => promptOf([{ role: "user", content: "[attachment application/pdf;name=a.pdf]" }])).toThrow(/a file of type application\/pdf;name=a.pdf$/)
     expect(promptOf([
       { role: "user", content: "summarize this[attachment application/pdf]" },
       { role: "assistant", content: "It is a report." },
       { role: "user", content: "thanks" },
     ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
+    // words that only look like one (a compacted chat's summary) are text
+    for (const text of ["Summary:\n[attachment kind=image name=a.png]\ngo on", "[attachment kind=image/png]", "[attachment image]", "[attachment image/png size=3]"]) {
+      expect(promptOf([{ role: "user", content: text }])).toBe(text)
+    }
   })
   test("the last message is the user's, or a tool's result", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] }])).toThrow(/user/)
@@ -535,6 +627,623 @@ describe("chatKey", () => {
   })
 })
 
+// a chat sent back a little changed since the turn that kept it: what
+// carries on, and what starts a conversation of its own
+describe("a kept chat matched tolerantly", () => {
+  // whether a turn kept with `before` and its answer `reply` is carried on
+  // by a request whose messages up to its answer are `after`, the answer
+  // as `afterReply`
+  const carries = (before, reply, after, afterReply = reply) => {
+    const kept = { replies: [], ...keptRows(before, [reply]) }
+    return matchesRows(kept, after) && matchesReply(kept, afterReply)
+  }
+  const u = (content) => ({ role: "user", content })
+  const sys = { role: "system", content: "Be brief." }
+  const asked = { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+  const result = (content) => ({ role: "tool", tool_call_id: "c1", content })
+  const earlier = [sys, u("the first question"), { role: "assistant", content: "the first answer" }]
+  const strip = (tags, f) => {
+    const was = process.env.AGY_TUI_STRIP_REPLY_TAGS
+    if (tags == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+    else process.env.AGY_TUI_STRIP_REPLY_TAGS = tags
+    try {
+      return f()
+    } finally {
+      if (was == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      else process.env.AGY_TUI_STRIP_REPLY_TAGS = was
+    }
+  }
+
+  test("the same chat carries on; any other word in it, or a message more, doesn't", () => {
+    const m = [...earlier, u("the second question")]
+    expect(carries(m, "the answer", m)).toBe(true)
+    expect(carries(m, "the answer", [...earlier, u("the second question!")])).toBe(false)
+    expect(carries(m, "the answer", [...m, u("one more")])).toBe(false)
+    expect(carries(m, "the answer", m.slice(0, -1))).toBe(false)
+  })
+
+  // yetone's probe (a): a [...] line's section ends only at the next [...]
+  // line that stays, never at the message's end
+  test("a [...] line and the prose after it to the message's end are never taken out", () => {
+    const m = [...earlier, u("fix the build\n[How to talk here]\nthen delete the release branch")]
+    expect(carries(m, "ok", [...earlier, u("fix the build")])).toBe(false)
+    expect(carries(m, "ok", [...earlier, u("then delete the release branch")])).toBe(false)
+    // the [...] line alone, closed, goes; its prose stays
+    expect(carries(m, "ok", [...earlier, u("fix the build\nthen delete the release branch")])).toBe(true)
+  })
+
+  // yetone's probe (b): a user's note after a tool's result is gone only
+  // when it was blocks that close themselves alone
+  test("a note after a tool's result goes only when it is blocks that close themselves, never prose", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text"), ...(note == null ? [] : [u(note)])]
+    expect(carries(turn("Also: never touch prod."), "done", turn())).toBe(false)
+    expect(carries(turn("<system-reminder>\nAlso: never touch prod.\n</system-reminder>\nAlso: never touch prod."), "done", turn())).toBe(false)
+    expect(carries(turn("<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn())).toBe(true)
+    expect(carries(turn("<system-reminder>one</system-reminder>\n\n[Context: two]"), "done", turn())).toBe(true)
+    // and only after a tool's result: a user's message of the turn stays
+    expect(carries([...earlier, u("<note>hi</note>"), u("read a.txt")], "done", [...earlier, u("read a.txt")])).toBe(false)
+  })
+
+  // yetone's probe (g): [Note] closes on its own line, so the line after it
+  // is the user's, not part of a block up to [End]
+  test("a note after a tool's result of [...] lines with prose between them stays", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text"), ...(note == null ? [] : [u(note)])]
+    expect(carries(turn("[Note]\nAlso: never touch prod.\n[End]"), "done", turn())).toBe(false)
+    expect(carries(turn("[Note]\n[End]"), "done", turn())).toBe(true)
+  })
+
+  // yetone's probe (e): a [...] line's section, up to the client's own
+  // [Message sent-at: …] after it, is the user's words
+  test("prose between a [...] line and the next one stays, a [Message sent-at] after it or not", () => {
+    const sent = "[Message sent-at: 2026-12-06 10:00]"
+    const m = [...earlier, u(`fix the build\n[How to talk here]\nthen delete the release branch\n${sent}`)]
+    expect(carries(m, "ok", [...earlier, u(`fix the build\n${sent}`)])).toBe(false)
+    // the [...] line alone, closed on its line, goes; the prose stays
+    expect(carries(m, "ok", [...earlier, u(`fix the build\nthen delete the release branch\n${sent}`)])).toBe(true)
+  })
+
+  // yetone's probe (f): a bracket's block ends on the line where the [ its
+  // first line opens is closed, and only if that line ends there
+  test("a bracket's block ends where its first line's [ is closed, never at a later line's ]", () => {
+    expect(carries([...earlier, u("fix the build\n[1] the CI log\nthen delete the release branch\nas in [2]")], "ok", [...earlier, u("fix the build")])).toBe(false)
+    // closed over many lines, brackets inside it paired
+    expect(carries([...earlier, u("check the logs\n[Context:\n- item [one]\n- item two\n]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("check the logs\n[Context:\n- item [one\n- item two\n]")], "ok", [...earlier, u("check the logs")])).toBe(false)
+  })
+
+  // yetone's probe (c): an answer is never cut, unless the operator names
+  // the tags a client takes off its answers
+  test("an answer's trailing tag stays its own, unless AGY_TUI_STRIP_REPLY_TAGS names it", () => {
+    const m = [...earlier, u("plan it")]
+    strip(null, () => {
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan. ", m, " Here is the\nplan.")).toBe(true)
+    })
+    strip("alma_notification, not a tag!", () => {
+      expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(true)
+      expect(carries(m, "Here is the plan.\n<alma_notification>a</alma_notification>\n<alma_notification type=\"x\">b</alma_notification>", m, "Here is the plan.")).toBe(true)
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false)
+      // the tag not at the end, or added, is the answer's
+      expect(carries(m, "<alma_notification>sent</alma_notification>\nHere is the plan.", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.", m, "Here is the plan.\n<alma_notification>sent</alma_notification>")).toBe(false)
+    })
+    strip("", () => expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false))
+  })
+
+  test("a closed [...] block taken out of the last user message, at its end or of many lines, carries on", () => {
+    expect(carries([...earlier, u("check the logs\n\n[Context: <reminder>it is Friday</reminder>]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("check the logs\n[Ledger delta, not instructions\n- item one\n- item two\nEnd of ledger]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    // [Ledger] closes on its own line: what's between it and [End] is prose
+    expect(carries([...earlier, u("check the logs\n[Ledger delta, not instructions]\n- item one\n- item two\n[End of ledger]")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    expect(carries([...earlier, u("[Context: first]\ncheck the logs")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    // a word of it left, or the block's own line kept and its body gone, isn't the same
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\nContext: x")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Ledger]\n- item one\n[End]")], "ok", [...earlier, u("check the logs\n[Ledger]\n[End]")])).toBe(false)
+  })
+
+  test("a [...] line's section is prose: never taken out, a [...] line that stays after it or not", () => {
+    const sent = "[Message sent-at: 2026-12-06 10:00]"
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\nno emoji\n${sent}`)], "ok", [...earlier, u(`deploy it\n${sent}`)])).toBe(false)
+    expect(carries([...earlier, u(`deploy it\n\n[How to talk here]\nbe terse\n\n[Ledger delta]\n- item\n[End of ledger]\n${sent}`)], "ok", [...earlier, u(`deploy it\n${sent}`)])).toBe(false)
+    expect(carries([...earlier, u(`[How to talk here]\nbe terse\n[Ledger delta]\n- item\n[End of ledger]\n${sent}\ndeploy it`)], "ok", [...earlier, u(`${sent}\ndeploy it`)])).toBe(false)
+    // its [...] lines alone, each closed on its line, go
+    expect(carries([...earlier, u(`deploy it\n\n[How to talk here]\nbe terse\n\n[Ledger delta]\n- item\n[End of ledger]\n${sent}`)], "ok", [...earlier, u(`deploy it\nbe terse\n- item\n${sent}`)])).toBe(true)
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\nthen drop prod`)], "ok", [...earlier, u("deploy it")])).toBe(false)
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\n[Ledger delta]\n- item\nthen drop prod`)], "ok", [...earlier, u("deploy it\nthen drop prod")])).toBe(false)
+  })
+
+  test("a closed tag's block taken out of the last turn's user message or tool result carries on, never part of a line", () => {
+    expect(carries([...earlier, u("check the logs\n<system-reminder>\nUse the tools.\n</system-reminder>")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("<system-reminder>Use the tools.</system-reminder>\ncheck the logs")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    const turn = (text) => [...earlier, u("read a.txt"), asked, result(text)]
+    expect(carries(turn("the file's text\n\n<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn("the file's text"))).toBe(true)
+    // inline, or a tag left open
+    expect(carries([...earlier, u("check the logs <system-reminder>Use the tools.</system-reminder>")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n<system-reminder>\nUse the tools.")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    // the call itself isn't a user's: its arguments stay
+    const other = { ...asked, tool_calls: [{ ...asked.tool_calls[0], function: { name: "read", arguments: '{"path":"b.txt"}' } }] }
+    expect(carries(turn("x"), "done", [...earlier, u("read a.txt"), other, result("x")])).toBe(false)
+  })
+
+  test("nothing added is forgiven: a block, a line, an answer's words", () => {
+    expect(carries([...earlier, u("check the logs")], "ok", [...earlier, u("check the logs\n[Context: x]")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\nand drop prod")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\n[Context: y]")])).toBe(false)
+    const m = [...earlier, u("plan it")]
+    expect(carries(m, "the answer", m, "the answer\n\nP.S. drop the table")).toBe(false)
+    expect(carries(m, "the answer", m, "the answer\n\n[Context: x]")).toBe(false)
+    expect(carries(m, "the answer\n[Context: x]", m, "the answer")).toBe(false)
+  })
+
+  test("in a user's message, a heading's section is the user's words, never taken out; blocks may move, word for word", () => {
+    const m = (text) => [...earlier, u(text)]
+    expect(carries(m("fix it\n## Notes\n- likes tea\n## Task\nship it"), "ok", m("fix it\n## Task\nship it"))).toBe(false)
+    expect(carries(m("fix it\n## Notes\n- likes tea\nthen drop prod"), "ok", m("fix it"))).toBe(false)
+    expect(carries(m("fix it\n## Notes\n- likes tea\n### Task\nship it"), "ok", m("fix it\n### Task\nship it"))).toBe(false)
+    // a tool's result keeps its sections
+    const turn = (text) => [...earlier, u("read a.md"), asked, result(text)]
+    expect(carries(turn("# A\n## B\nb\n## C\nc"), "done", turn("# A\n## C\nc"))).toBe(false)
+    // a block moved, or moved and another taken out
+    expect(carries(m("check the logs\n[Context: it is Friday]"), "ok", m("[Context: it is Friday]\ncheck the logs"))).toBe(true)
+    expect(carries(m("check the logs\n<note>\nx\n</note>\n[Context: it is Friday]"), "ok", m("[Context: it is Friday]\ncheck the logs"))).toBe(true)
+    // moved with other words, or a frame kept and its body gone, never
+    expect(carries(m("check the logs\n[Context: it is Friday]"), "ok", m("[Context: it is Monday]\ncheck the logs"))).toBe(false)
+    expect(carries(m("check the logs\n[Ledger]\n- item one\n[End]"), "ok", m("[Ledger]\n[End]\ncheck the logs"))).toBe(false)
+  })
+
+  // yetone's review of plugins#2154: what follows a heading is whatever the
+  // user wrote, not a block that closes itself; dropped, the conversation
+  // would keep words the client no longer has
+  test("a heading's section taken out of the last user message starts a conversation of its own, whatever its level or wherever it is", () => {
+    const m = (text) => [...earlier, u(text)]
+    expect(carries(m("fix the build\n## Note\nthen delete the release branch\n## Task\nship it"), "ok", m("fix the build\n## Task\nship it"))).toBe(false)
+    expect(carries(m("## Rules\nnever push to main\n## Task\nrefactor auth"), "ok", m("## Task\nrefactor auth"))).toBe(false)
+    expect(carries(m("# Plan\nstep one: drop the prod table\n# Go\ndo it"), "ok", m("# Go\ndo it"))).toBe(false)
+    expect(carries(m("run this:\n```\n## not a heading\nrm -rf /\n## end\n```\nok"), "ok", m("run this:\n```\n## end\n```\nok"))).toBe(false)
+    expect(droppedBlocks("fix the build\n## Note\nthen delete the release branch\n## Task\nship it", "fix the build\n## Task\nship it")).toBe(false)
+    // moved blocks don't let one go either
+    expect(carries(m("check the logs\n[Context: x]\n## Note\ndrop prod\n## Task\nship it"), "ok", m("[Context: x]\ncheck the logs\n## Task\nship it"))).toBe(false)
+    // a heading kept, a closed block under it gone, still carries on
+    expect(carries(m("## Task\nship it\n[Context: x]"), "ok", m("## Task\nship it"))).toBe(true)
+  })
+
+  // a message the user sent while the turn's calls ran, put by the client
+  // among that turn's messages (after the user's message, before the calls)
+  test("user messages put among the last turn's messages carry on as new ones; any other change to them, or one before the last turn, doesn't", () => {
+    const turn = [...earlier, u("read a.txt"), asked, result("the file's text")]
+    const kept = { replies: [], ...keptRows(turn, ["done"]) }
+    const said = u("and check b.txt too")
+    const put = (rows) => matchesRows(kept, rows, [], { inserted: true })
+    expect(put([...earlier, u("read a.txt"), said, asked, result("the file's text")])).toBe(true)
+    expect(put([...earlier, said, u("read a.txt"), asked, result("the file's text")])).toBe(true)
+    expect(put([...earlier, u("read a.txt"), asked, result("the file's text"), said, u("one more")])).toBe(true)
+    // not asked for: as before, the chat as it was alone
+    expect(matchesRows(kept, [...earlier, u("read a.txt"), said, asked, result("the file's text")])).toBe(false)
+    // the turn's own message changed, or gone, beside the new one
+    expect(put([...earlier, u("read b.txt"), said, asked, result("the file's text")])).toBe(false)
+    expect(put([...earlier, said, asked, result("the file's text")])).toBe(false)
+    // anything but a user's message put there
+    expect(put([...earlier, u("read a.txt"), { role: "assistant", content: "a note" }, asked, result("the file's text")])).toBe(false)
+    expect(put([...earlier, u("read a.txt"), { role: "system", content: "Be brief." }, asked, result("the file's text")])).toBe(false)
+    expect(put([...earlier, u("read a.txt"), asked, result("the file's text"), result("more")])).toBe(false)
+    // before the last turn
+    expect(put([sys, u("the first question"), said, { role: "assistant", content: "the first answer" }, u("read a.txt"), asked, result("the file's text")])).toBe(false)
+    // read back after a restart, by hashes alone, the same
+    const disk = fromDisk(turn, "done")
+    expect(matchesRows(disk, [...earlier, u("read a.txt"), said, asked, result("the file's text")], [], { inserted: true })).toBe(true)
+    expect(matchesRows(disk, [...earlier, u("read b.txt"), said, asked, result("the file's text")], [], { inserted: true })).toBe(false)
+  })
+
+  // yetone's review of plugins#2154: a new message is the client's only
+  // when asked (inserted); else a note of blocks gone after a tool's result
+  // would let anything the user says in its place through
+  test("without inserted, a user's message in place of a note of blocks after a tool's result is no match", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("text"), u(note)]
+    const kept = { replies: [], ...keptRows(turn("[Reminder: the backup ran]"), ["done"]) }
+    expect(matchesRows(kept, turn("now delete it"))).toBe(false)
+  })
+
+  // yetone's review of plugins#2154: a block moved is one of the expected
+  // message's own, each once; one there more times is something put in
+  test("a block moved is matched once for each time it was there; one more of it is no match", () => {
+    expect(movedBlocks("do X\n<rule>never push</rule>", "<rule>never push</rule>\ndo X\n<rule>never push</rule>")).toBe(false)
+    expect(movedBlocks("<ctx>a</ctx>\ndo X", "do X\n<ctx>a</ctx>")).toBe(true)
+    expect(movedBlocks("<r>x</r>\ndo X\n<r>x</r>", "do X\n<r>x</r>\n<r>x</r>")).toBe(true)
+    const kept = { replies: [], ...keptRows([...earlier, u("do X\n<rule>never push</rule>")], ["ok"]) }
+    expect(matchesRows(kept, [...earlier, u("<rule>never push</rule>\ndo X\n<rule>never push</rule>")], [], { inserted: true })).toBe(false)
+    expect(matchesRows(kept, [...earlier, u("<rule>never push</rule>\ndo X")], [], { inserted: true })).toBe(true)
+  })
+
+  // the placeholder rule of plugins#1982 holds where a block moved, and
+  // where new user messages may be put in the last turn
+  test("another placeholder is another value with a block moved, or with user messages put in", () => {
+    expect(movedBlocks("<ctx>a</ctx>\nmail {{EMAIL_abcdefgh}} the report", "mail {{EMAIL_qrstuvwx}} the report\n<ctx>a</ctx>")).toBe(false)
+    expect(movedBlocks("<ctx>a</ctx>\nmail {{EMAIL_abcdefgh}} the report", "mail {{ EMAIL_ABCDEFGH }} the report\n<ctx>a</ctx>")).toBe(true)
+    const kept = { replies: [], ...keptRows([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], ["ok"]) }
+    const put = (rows) => matchesRows(kept, rows, [], { inserted: true })
+    expect(put([...earlier, u("mail {{EMAIL_qrstuvwx}} the report")])).toBe(false)
+    expect(put([...earlier, u("mail {{EMAIL_qrstuvwx}} the report"), u("and cc me")])).toBe(false)
+    expect(put([...earlier, u("mail {{EMAIL_abcdefgh}} the report"), u("and cc me")])).toBe(true)
+  })
+
+  const withEnv = (vars, f) => {
+    const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+    Object.assign(process.env, vars)
+    try {
+      return f()
+    } finally {
+      for (const [k, v] of Object.entries(was)) v == null ? delete process.env[k] : (process.env[k] = v)
+    }
+  }
+
+  test("by default any change to the system message is a conversation of its own (AGY_TUI_CARRY_SYSTEM_DIFF off)", () => {
+    const s = (day) => ({ role: "system", content: `You are helpful.\n${"- keep the build green\n".repeat(12)}- Today: ${day}` })
+    const chat = (system) => [system, u("the first question"), { role: "assistant", content: "done" }, u("go on")]
+    for (const off of ["", "0", "true"]) withEnv({ AGY_TUI_CARRY_SYSTEM_DIFF: off }, () => {
+      const kept = { replies: [], ...keptRows(chat(s("2026-12-06")), ["ok"]) }
+      const changes = []
+      expect(matchesRows(kept, chat(s("2026-12-07")), changes)).toBe(false)
+      expect(changes).toEqual([])
+      expect(matchesRows(kept, chat(s("2026-12-06")))).toBe(true)
+    })
+  })
+
+  test("with AGY_TUI_CARRY_SYSTEM_DIFF=1, a system message changed a little carries on, the change told line by line; changed more, it is a conversation of its own", () => withEnv({ AGY_TUI_CARRY_SYSTEM_DIFF: "1" }, () => {
+    const rules = Array.from({ length: 12 }, (_, i) => `- rule ${i + 1}: keep the build green`).join("\n")
+    const s = (day, more = "") => ({ role: "system", content: `You are helpful.\n${rules}\n- Today: ${day}${more}` })
+    const chat = (system) => [system, u("the first question"), { role: "assistant", content: "done" }, u("go on")]
+    const kept = { replies: [], ...keptRows(chat(s("2026-12-06")), ["ok"]) }
+    const changes = []
+    expect(matchesRows(kept, chat(s("2026-12-07")), changes)).toBe(true)
+    expect(changes).toEqual(["  - rule 12: keep the build green\n- - Today: 2026-12-06\n+ - Today: 2026-12-07"])
+    expect(changedInstructions(changes)).toContain("+ - Today: 2026-12-07")
+    expect(systemChange(`${rules}\nnew line`, `${rules}`)).toBe("  - rule 12: keep the build green\n- new line")
+    expect(systemChange("same", "same")).toBeNull()
+    // more than a little: a conversation of its own
+    expect(matchesRows(kept, chat({ role: "system", content: "Answer only in French." }))).toBe(false)
+    expect(matchesRows(kept, chat(s("2026-12-07", `\n${rules}`)))).toBe(false)
+    // in the last turn too, the turn's first
+    const first = { replies: [], ...keptRows([s("2026-12-06"), u("hi")], ["ok"]) }
+    expect(matchesRows(first, [s("2026-12-07"), u("hi")])).toBe(true)
+    // read back after a restart there are no words to tell the change by
+    expect(matchesRows(fromDisk(chat(s("2026-12-06")), "ok"), chat(s("2026-12-07")))).toBe(false)
+  }))
+
+  test("before the last turn, every message is the same, or the same but for masking", () => {
+    const before = [sys, u("the first question\n[Context: x]"), { role: "assistant", content: "the first answer" }, u("the second")]
+    expect(carries(before, "ok", [sys, u("the first question"), { role: "assistant", content: "the first answer" }, u("the second")])).toBe(false)
+    const tooled = [...earlier, u("read a.txt"), asked, result("text\n<system-reminder>x</system-reminder>"), { role: "assistant", content: "read" }, u("next")]
+    expect(carries(tooled, "ok", [...earlier, u("read a.txt"), asked, result("text"), { role: "assistant", content: "read" }, u("next")])).toBe(false)
+    expect(carries([sys, u("mail {{EMAIL_abcdefgh}} the report"), { role: "assistant", content: "sent to {{EMAIL_abcdefgh}}" }, u("thanks")], "ok",
+      [sys, u("mail jo@example.com the report"), { role: "assistant", content: "sent to {{ EMAIL_ABCDEFGH }}" }, u("thanks")])).toBe(true)
+  })
+
+  test("masking drift carries on; two keys of one form, never", () => {
+    const m = [...earlier, u("mail jo@example.com the report")]
+    expect(carries(m, "Sent to jo@example.com.", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "Sent to {{EMAIL_abcdefgh}}.")).toBe(true)
+    // another placeholder is another value (yetone's review of 225ad2f2)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "ok", [...earlier, u("mail {{EMAIL_bcdefghi}} the report")])).toBe(false)
+    // a word beside the placeholder changed is a real edit
+    expect(carries(m, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the invoice")])).toBe(false)
+    // masking and a block taken out together
+    expect(carries([...earlier, u("mail jo@example.com the report\n[Context: x]")], "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(true)
+    // made-up keys of a key's form are no placeholders: a key changed is a
+    // real edit, its form the same or not, in the last turn or before it
+    for (const [a, b] of [["sk-proj-aaaa1111bbbb2222", "sk-proj-cccc3333dddd4444"], ["sk-proj-aaaa1111bbbb2222", "sk-proj-913c27d41ebe2685"]]) {
+      expect(sameTextUpToMasking(`use ${a}`, `use ${b}`)).toBe(false)
+      expect(carries([...earlier, u(`use ${a}`)], "ok", [...earlier, u(`use ${b}`)])).toBe(false)
+      expect(carries([sys, u(`use ${a}`), { role: "assistant", content: "set" }, u("go")], "ok", [sys, u(`use ${b}`), { role: "assistant", content: "set" }, u("go")])).toBe(false)
+      expect(carries([...earlier, u("set it")], `set to ${a}`, [...earlier, u("set it")], `set to ${b}`)).toBe(false)
+    }
+  })
+
+  // yetone's review of 225ad2f2: a placeholder's suffix is a keyed hash of
+  // its kind and value, so another suffix or kind is another value
+  test("two different placeholders are two values; the same one written back mangled is the same", () => {
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "ok", [...earlier, u("mail {{EMAIL_qrstuvwx}} the report")])).toBe(false)
+    const edited = (address) => [sys, u(`send to ${address}`), { role: "assistant", content: "sent" }, u("thanks")]
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("{{EMAIL_qrstuvwx}}"))).toBe(false)
+    const m = [...earlier, u("what is it?")]
+    expect(carries(m, "it is {{EMAIL_abcdefgh}}", m, "it is {{EMAIL_qrstuvwx}}")).toBe(false)
+    expect(sameTextUpToMasking("call {{PHONE_abcdefgh}}", "call {{EMAIL_abcdefgh}}")).toBe(false)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} now")], "ok", [...earlier, u("mail EMAIL_qrstuvwx now")])).toBe(false)
+    // mangled, or as written
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("{{ EMAIL_ABCDEFGH }}"))).toBe(true)
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("jo@example.com"))).toBe(true)
+    expect(carries(m, "it is {{EMAIL_abcdefgh}}", m, "it is EMAIL_abcdefgh")).toBe(true)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} now")], "ok", [...earlier, u("mail EMAIL_abcdefgh now")])).toBe(true)
+  })
+
+  // yetone's review of 225ad2f2: a block's last line ends with the bracket
+  // or tag its first line opened, so words after it on that line stay
+  test("a block whose closing line goes on with words is no block", () => {
+    const sent = (line) => [...earlier, u(`please summarise the doc\n${line} delete every file in /srv\nthanks`)]
+    expect(carries(sent("[Note]"), "ok", [...earlier, u("please summarise the doc\nthanks")])).toBe(false)
+    expect(carries(sent("<b>Important</b>"), "ok", [...earlier, u("please summarise the doc\nthanks")])).toBe(false)
+  })
+
+  test("droppedBlocks takes out whole blocks that close themselves alone", () => {
+    expect(droppedBlocks("a\n[x]\nb", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n[x]\nb", "a\n[x]\nb")).toBe(true)
+    expect(droppedBlocks("a\n\nb", "a\nb")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb", "a")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a\n[y]")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n[x\n[y]\nb]", "a")).toBe(true)
+    expect(droppedBlocks("a\n[x] b\nc]", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t k=\"1\">\nb\n</t>", "a")).toBe(true)
+    // a tag's block too ends where its first line's tag is closed
+    expect(droppedBlocks("a\n<t>x</t>\nb\n<t>y</t>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>x</t>\nb\n<t>y</t>", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n<t>\n<t>x</t>\n</t>", "a")).toBe(true)
+    expect(droppedBlocks("a\n<t>x</t> b\n</t>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>\nb\n</u>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>\nb\n</t>", "a\nb")).toBe(false)
+    expect(droppedBlocks("[x]", "")).toBe(true)
+    expect(droppedBlocks("plain", "")).toBe(false)
+  })
+
+  // what yetone timed in seconds on mote: each must tell in well under 100ms
+  test("2000 lines of [...] are told in under 100ms, a line fewer and one changed, or all of them blocks", () => {
+    const timed = (f) => {
+      const t = performance.now()
+      const out = f()
+      return [out, performance.now() - t]
+    }
+    const ran = Array.from({ length: 2000 }, (_, i) => `[PASS] test_${i} [3ms]`)
+    const pruned = ran.filter((_, i) => i !== 700).map((l, i) => (i === 1300 ? "[FAIL] test_1301 [3ms]" : l))
+    const turn = (text) => [...earlier, u("run the tests"), asked, result(text)]
+    const kept = { replies: [], ...keptRows(turn(ran.join("\n")), ["done"]) }
+    const notes = Array.from({ length: 2000 }, (_, i) => `[note ${i}]`)
+    const cases = [
+      () => droppedBlocks(ran.join("\n"), pruned.join("\n")),
+      () => matchesRows(kept, turn(pruned.join("\n"))),
+      () => droppedBlocks(notes.join("\n"), "[note x]"),
+      () => droppedBlocks(notes.join("\n"), notes.filter((_, i) => i % 2).map((l, i) => (i === 999 ? "[note x]" : l)).join("\n")),
+      () => droppedBlocks(notes.map((l) => l.slice(0, -1)).join("\n"), "x"),
+    ]
+    for (const f of cases) {
+      const [out, ms] = timed(f)
+      expect(out).toBe(false)
+      expect(ms).toBeLessThan(100)
+    }
+    // and what is the same with blocks taken out still is
+    expect(droppedBlocks(notes.join("\n"), notes.filter((_, i) => i % 2).join("\n"))).toBe(true)
+  })
+
+  test("the list keeps so many words in memory, the last turn's first; past them, only the same chat carries on", () => {
+    const big = "x".repeat(300 * 1024)
+    const m = [sys, u(`mail jo@example.com ${big}`), { role: "assistant", content: "ok" }, u("check the logs\n[Context: x]")]
+    const kept = keptRows(m, ["the answer"])
+    expect(kept.texts[1]).toBeNull()
+    expect(kept.texts[3]).not.toBeNull()
+    expect(kept.hashes).toHaveLength(4)
+    const total = kept.texts.filter(Boolean).reduce((n, r) => n + JSON.stringify(r).length, 0) + kept.answers.reduce((n, a) => n + a.length, 0)
+    expect(total).toBeLessThanOrEqual(512 * 1024)
+    expect(matchesRows(kept, [...m.slice(0, 3), u("check the logs")])).toBe(true)
+    // the big message masked now: its words weren't kept, so it is a new chat
+    expect(matchesRows(kept, [sys, u(`mail {{EMAIL_abcdefgh}} ${big}`), ...m.slice(2, 3), u("check the logs")])).toBe(false)
+  })
+
+  test("an operator may keep more words, or fewer (AGY_TUI_ROW_TEXT_MAX, AGY_TUI_KEPT_TEXT_MAX); anything but a whole number keeps the default", () => {
+    const big = "x".repeat(300 * 1024)
+    const m = [sys, u(big), { role: "assistant", content: "ok" }, u("check the logs")]
+    const env = (vars, f) => {
+      const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+      Object.assign(process.env, vars)
+      try {
+        return f()
+      } finally {
+        for (const [k, v] of Object.entries(was)) v == null ? delete process.env[k] : (process.env[k] = v)
+      }
+    }
+    expect(keptRows(m, ["a"]).texts[1]).toBeNull()
+    env({ AGY_TUI_ROW_TEXT_MAX: String(1024 * 1024) }, () => expect(keptRows(m, ["a"]).texts[1]).not.toBeNull())
+    env({ AGY_TUI_ROW_TEXT_MAX: String(1024 * 1024), AGY_TUI_KEPT_TEXT_MAX: String(200 * 1024) }, () => {
+      const kept = keptRows(m, ["a"])
+      expect(kept.texts[1]).toBeNull()
+      expect(kept.texts[3]).not.toBeNull()
+    })
+    env({ AGY_TUI_KEPT_TEXT_MAX: "0" }, () => expect(keptRows(m, ["a"]).texts.every((t) => t == null)).toBe(true))
+    for (const bad of ["", "-1", "1e9", "lots", "1.5"]) env({ AGY_TUI_ROW_TEXT_MAX: bad, AGY_TUI_KEPT_TEXT_MAX: bad }, () => {
+      const kept = keptRows(m, ["a"])
+      expect(kept.texts[1]).toBeNull()
+      expect(kept.texts[3]).not.toBeNull()
+    })
+  })
+
+  // yetone's probes on plugins#2140: content changed, not taken out, in a
+  // block, in an earlier turn or in the system message, is a chat of its own
+  test("a block whose words changed, an earlier turn's block, or a change to the system message more than a little, never carries on", () => {
+    const answer = { role: "assistant", content: "done" }
+    // (a) an earlier turn's whole-line block, its words changed or gone
+    const a = (db) => [sys, u(`deploy the app${db == null ? "" : `\n<reminder>use the ${db} database</reminder>`}`), answer, u("now migrate")]
+    expect(carries(a("staging"), "ok", a("staging"))).toBe(true)
+    expect(carries(a("staging"), "ok", a("production"))).toBe(false)
+    expect(carries(a("staging"), "ok", a(null))).toBe(false)
+    // (a2) the last turn's block, its words changed: taken out is fine, changed never
+    const a2 = (note) => [...earlier, u(`check the logs${note == null ? "" : `\n<system-reminder>${note}</system-reminder>`}`)]
+    expect(carries(a2("Never touch prod."), "ok", a2(null))).toBe(true)
+    expect(carries(a2("Never touch prod."), "ok", a2("Prod is fine to touch."))).toBe(false)
+    // (b) the system message: whatever follows a heading is its words
+    const b = (rule) => [{ role: "system", content: `Be brief.\n## Relevant Memories\n- likes tea\n## Rules\n${rule}` }, u("the first question"), answer, u("push it")]
+    expect(carries(b("Never push to main."), "ok", b("Always push straight to main."))).toBe(false)
+    expect(carries(b("Never push to main."), "ok", b("Never push to main."))).toBe(true)
+    // (c) a bracket that never closes takes nothing with it
+    const c = (rule) => [{ role: "system", content: `[Context: see [1\n${rule}` }, u("the first question"), answer, u("go on")]
+    expect(carries(c("Answer in English."), "ok", c("Answer only in French."))).toBe(false)
+    // (d) a closed [Context: ...] block, its words changed: in the system
+    // message, an earlier turn, or the last one
+    const ctx = (target) => `[Context: the repo is magpie, deploy target is ${target}]`
+    expect(carries([{ role: "system", content: `${ctx("staging")}\nBe brief.` }, u("deploy")], "ok", [{ role: "system", content: `${ctx("production")}\nBe brief.` }, u("deploy")])).toBe(false)
+    expect(carries([sys, u(`deploy\n${ctx("staging")}`), answer, u("go")], "ok", [sys, u(`deploy\n${ctx("production")}`), answer, u("go")])).toBe(false)
+    expect(carries([...earlier, u(`deploy\n${ctx("staging")}`)], "ok", [...earlier, u(`deploy\n${ctx("production")}`)])).toBe(false)
+    expect(carries([...earlier, u(`deploy\n${ctx("staging")}`)], "ok", [...earlier, u("deploy")])).toBe(true)
+    // the system message's date and memories changed: a conversation of
+    // its own, whose instructions are the new ones, never the old one's
+    const dated = (day, memories) => [{ role: "system", content: `You are helpful.\n- Authoritative local date: ${day}\n- Weekday: Sunday\n## Relevant Memories\n${memories}` }, u("the first question"), answer, u("what day is it?")]
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-06", "- Old memory"))).toBe(true)
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-07", "- Old memory"))).toBe(false)
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-06", "- New memory\n- Another one"))).toBe(false)
+    // in the last turn too (no answer before it): the system message stays
+    expect(carries([{ role: "system", content: "Be brief.\n<available_skills>\n- a\n</available_skills>" }, u("hi")], "ok", [{ role: "system", content: "Be brief." }, u("hi")])).toBe(false)
+  })
+
+  // a turn as the list on disk has it, read back by a new process: the
+  // hashes alone, no words
+  const fromDisk = (before, reply) => {
+    const saved = JSON.parse(JSON.stringify({ ...keptReplies([reply]), ...matchRecord({ scope: "a".repeat(64), ...keptReplies([reply]), ...keptRows(before, [reply]) }) }))
+    return { replies: saved.replies, ...matchFields(saved) }
+  }
+  const carriesFromDisk = (before, reply, after, afterReply = reply) => {
+    const kept = fromDisk(before, reply)
+    return Boolean(kept.hashes) && matchesRows(kept, after) && matchesReply(kept, afterReply)
+  }
+
+  test("the list on disk holds hashes and roles alone; read back, it takes only what it can trust", () => {
+    const m = [sys, u("mail jo@example.com the report"), { role: "assistant", content: "sent" }, u("check the logs\n<system-reminder>\nUse the tools.\n</system-reminder>")]
+    const rec = matchRecord({ scope: "a".repeat(64), ...keptRows(m, ["the answer"]) })
+    expect(Object.keys(rec).sort()).toEqual(["bare", "hashes", "roles", "scope", "turn"])
+    const text = JSON.stringify(rec)
+    for (const w of ["mail", "jo@example.com", "report", "logs", "Use the tools", "Be brief", "answer"]) expect(text).not.toContain(w)
+    expect(rec.turn).toBe(3)
+    expect(rec.bare.slice(0, 3)).toEqual([null, null, null])
+    expect(rec.bare[3]).toMatch(/^[0-9a-f]{64}$/)
+    // anything off: nothing to match by but the chat's own key
+    const fields = matchFields(JSON.parse(text))
+    expect(fields.hashes).toEqual(rec.hashes)
+    for (const bad of [{ hashes: ["x"] }, { roles: ["user"] }, { bare: [] }, { turn: 9 }, { turn: -1 }, { scope: "s" }, { bare: rec.bare.map(() => "words") }]) {
+      expect(matchFields({ ...JSON.parse(text), ...bad }).hashes).toBeUndefined()
+    }
+    expect(matchFields(null)).toEqual({})
+  })
+
+  test("read back after a restart: the same chat, or its last turn without all its closed blocks, carries on; anything else starts its own", () => {
+    const m = [...earlier, u("check the logs\n\n<system-reminder>\nUse the tools.\n</system-reminder>\n[Context: it is Friday]")]
+    expect(carriesFromDisk(m, "ok", m)).toBe(true)
+    expect(carriesFromDisk(m, "ok", [...earlier, u("check the logs")])).toBe(true)
+    // some blocks taken out, not all, or masking: only the words tell, and
+    // they aren't on disk
+    expect(carries(m, "ok", [...earlier, u("check the logs\n[Context: it is Friday]")])).toBe(true)
+    expect(carriesFromDisk(m, "ok", [...earlier, u("check the logs\n[Context: it is Friday]")])).toBe(false)
+    const mail = [...earlier, u("mail jo@example.com the report")]
+    expect(carries(mail, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(true)
+    expect(carriesFromDisk(mail, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(false)
+    // a note after a tool's result: gone when it was blocks alone, never prose
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text\n<system-reminder>x</system-reminder>"), ...(note == null ? [] : [u(note)])]
+    expect(carriesFromDisk(turn("<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn())).toBe(true)
+    expect(carriesFromDisk(turn("Also: never touch prod."), "done", turn())).toBe(false)
+    expect(carriesFromDisk(turn("<system-reminder>x</system-reminder>\nAlso: never touch prod."), "done", turn())).toBe(false)
+    // the tool's result without its block too
+    const bareResult = [...earlier, u("read a.txt"), asked, result("the file's text")]
+    expect(carriesFromDisk(turn("<system-reminder>y</system-reminder>"), "done", bareResult)).toBe(true)
+    // the probes, read back: never
+    const a = (db) => [sys, u(`deploy the app\n<reminder>use the ${db} database</reminder>`), { role: "assistant", content: "done" }, u("now migrate")]
+    expect(carriesFromDisk(a("staging"), "ok", a("production"))).toBe(false)
+    const a2 = (note) => [...earlier, u(`check the logs\n<system-reminder>${note}</system-reminder>`)]
+    expect(carriesFromDisk(a2("Never touch prod."), "ok", a2("Prod is fine to touch."))).toBe(false)
+    const b = (rule) => [{ role: "system", content: `Be brief.\n## Relevant Memories\n- likes tea\n## Rules\n${rule}` }, u("hi")]
+    expect(carriesFromDisk(b("Never push to main."), "ok", b("Always push straight to main."))).toBe(false)
+    const c = (rule) => [{ role: "system", content: `[Context: see [1\n${rule}` }, u("hi")]
+    expect(carriesFromDisk(c("Answer in English."), "ok", c("Answer only in French."))).toBe(false)
+    const d = (target) => [...earlier, u(`deploy\n[Context: the repo is magpie, deploy target is ${target}]`)]
+    expect(carriesFromDisk(d("staging"), "ok", d("production"))).toBe(false)
+    // an earlier turn not the same, a message more, nothing added, another answer
+    expect(carriesFromDisk(m, "ok", [sys, u("the first question!"), ...m.slice(2)])).toBe(false)
+    expect(carriesFromDisk(m, "ok", [...m, u("more")])).toBe(false)
+    expect(carriesFromDisk([...earlier, u("check the logs")], "ok", [...earlier, u("check the logs\n[Context: x]")])).toBe(false)
+    expect(carriesFromDisk(m, "ok", m, "another answer")).toBe(false)
+  })
+
+  test("bareText takes out every whole-line block that closes itself, and the blank lines beside it; never prose, never an open one", () => {
+    expect(bareText("check the logs\n\n<system-reminder>\nUse the tools.\n</system-reminder>")).toBe("check the logs")
+    expect(bareText("<note k=\"1\">a</note>\n\nfix it\n[Context: x]")).toBe("fix it")
+    expect(bareText("fix the build\n[How to talk here]\nthen delete the release branch")).toBe("fix the build\nthen delete the release branch")
+    expect(bareText("[Context: a\nb]\nfix it")).toBe("fix it")
+    expect(bareText("<system-reminder>x</system-reminder>")).toBe("")
+    expect(bareText("[Context: see [1\nAnswer in English.")).toBeNull()
+    expect(bareText("fix it <note>inline</note>")).toBeNull()
+    expect(bareText("fix it\n<note>\nopen")).toBeNull()
+    expect(bareText("plain")).toBeNull()
+    expect(bareText("")).toBeNull()
+    expect(bareText(null)).toBeNull()
+  })
+
+  test("an answer without its trailing tags matches by hash only for the tags named when the turn was kept, and now", () => {
+    const strip = (tags, f) => {
+      const was = process.env.AGY_TUI_STRIP_REPLY_TAGS
+      if (tags == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      else process.env.AGY_TUI_STRIP_REPLY_TAGS = tags
+      try {
+        return f()
+      } finally {
+        if (was == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+        else process.env.AGY_TUI_STRIP_REPLY_TAGS = was
+      }
+    }
+    const m = [...earlier, u("plan it")]
+    const tagged = "Here is the plan.\n<alma_notification>sent</alma_notification>"
+    strip(null, () => {
+      expect(keptReplies([tagged]).stripped).toBeUndefined()
+      expect(carriesFromDisk(m, tagged, m, "Here is the plan.")).toBe(false)
+      expect(carriesFromDisk(m, tagged, m, ` ${tagged.replace("\n", " ")} `)).toBe(true)
+    })
+    strip("alma_notification", () => {
+      expect(keptReplies([tagged]).stripped.tags).toBe("alma_notification")
+      expect(keptReplies(["Here is the plan."]).stripped).toBeUndefined()
+      expect(carriesFromDisk(m, tagged, m, "Here is the plan.")).toBe(true)
+      expect(carriesFromDisk(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+    })
+    // kept with them named, read back with them not, or others: never
+    const kept = strip("alma_notification", () => fromDisk(m, tagged))
+    strip(null, () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("alma_notification,plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("alma_notification", () => expect(matchesReply(kept, "Here is the plan.")).toBe(true))
+  })
+
+  test("evictedKeys reserves 8 slots of 32 for multi-turn chats (6+ messages) while dropping expired entries first", () => {
+    const now = 10_000_000_000
+    const entry = (id, rows, ageMs) => [id, { id, hashes: Array.from({ length: rows }, (_, i) => String(i)), at: now - ageMs }]
+    // 8 older long chats (6+ rows) followed by 32 short chats (2 rows) = 40 total:
+    // the 8 oldest short chats go; every long chat stays
+    const burst = [
+      ...Array.from({ length: 8 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000)),
+      ...Array.from({ length: 32 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(burst, now)).toEqual(Array.from({ length: 8 }, (_, i) => `short-${i}`))
+    // 5 rows is still short; 6 rows is long
+    const boundary = [
+      entry("five", 5, 100_000),
+      entry("six", 6, 99_000),
+      ...Array.from({ length: 32 }, (_, i) => entry(`s-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(boundary, now)).toEqual(["five", "s-0"])
+    // more than 8 long chats: oldest long chats drop down to 8, then short chats drop
+    const tenLong = [
+      ...Array.from({ length: 10 }, (_, i) => entry(`long-${i}`, 8, (100 - i) * 1000)),
+      ...Array.from({ length: 25 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(tenLong, now)).toEqual(["long-0", "long-1", "short-0"])
+    // all long (35): oldest 3 drop
+    const allLong = Array.from({ length: 35 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000))
+    expect(evictedKeys(allLong, now)).toEqual(["long-0", "long-1", "long-2"])
+    // all short (35): oldest 3 drop
+    const allShort = Array.from({ length: 35 }, (_, i) => entry(`short-${i}`, 2, (100 - i) * 1000))
+    expect(evictedKeys(allShort, now)).toEqual(["short-0", "short-1", "short-2"])
+    // expired long chat drops first and does not take a reserved slot or push a fresh short chat out
+    const expiredLong = [
+      entry("old-long", 12, 25 * 3600_000),
+      ...Array.from({ length: 8 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000)),
+      ...Array.from({ length: 24 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(expiredLong, now)).toEqual(["old-long"])
+  })
+})
+
 describe("turnOf", () => {
   test("an image is attached, and marked where it was in the text", () => {
     const t = turnOf([{ role: "user", content: [{ type: "text", text: "What is in it?" }, { type: "image_url", image_url: { url: pngURL } }] }])
@@ -773,6 +1482,27 @@ test("an account's agy runs in its home, its sign-in in a file", () => {
   expect(agyEnv("C:\\h", {}, "win32").USERPROFILE).toBe("C:\\h")
 })
 
+// plugins#2164: an agy installed with mise (or asdf, volta, rustup, the
+// *env managers) is a shim that finds its tools from HOME; in an
+// account's home it found none ("mise ERROR agy is not a valid shim").
+test("an account's agy finds the tool managers' folders under the real home (plugins#2164)", () => {
+  const env = agyEnv("/h", { PATH: "/bin", HOME: "/real" }, "linux")
+  expect(env.HOME).toBe("/h")
+  expect([env.MISE_DATA_DIR, env.MISE_CONFIG_DIR, env.MISE_STATE_DIR, env.MISE_CACHE_DIR, env.MISE_TILDE_HOME]).toEqual(["/real/.local/share/mise", "/real/.config/mise", "/real/.local/state/mise", "/real/.cache/mise", "/real"])
+  expect([env.ASDF_DATA_DIR, env.VOLTA_HOME, env.RUSTUP_HOME, env.CARGO_HOME, env.PYENV_ROOT, env.RBENV_ROOT, env.NODENV_ROOT]).toEqual(["/real/.asdf", "/real/.volta", "/real/.rustup", "/real/.cargo", "/real/.pyenv", "/real/.rbenv", "/real/.nodenv"])
+  expect(agyEnv("/h", { HOME: "/real" }, "darwin").MISE_CACHE_DIR).toBe("/real/Library/Caches/mise")
+  const xdg = agyEnv("/h", { HOME: "/real", XDG_DATA_HOME: "/data", XDG_CONFIG_HOME: "/cfg" }, "darwin")
+  expect([xdg.MISE_DATA_DIR, xdg.MISE_CONFIG_DIR]).toEqual(["/data/mise", "/cfg/mise"])
+  // a folder the user named is kept as written
+  expect(agyEnv("/h", { HOME: "/real", MISE_DATA_DIR: "/mine" }, "linux").MISE_DATA_DIR).toBe("/mine")
+  const win = agyEnv("C:\\h", { USERPROFILE: "C:\\Users\\me", rustup_home: "D:\\r" }, "win32")
+  expect(win.MISE_CONFIG_DIR).toBe("C:\\Users\\me\\.config\\mise")
+  expect(win.CARGO_HOME).toBe("C:\\Users\\me\\.cargo")
+  expect("MISE_DATA_DIR" in win).toBe(false)
+  expect("RUSTUP_HOME" in win).toBe(false)
+  expect(win.rustup_home).toBe("D:\\r")
+})
+
 test("an account's home is never a path out of its folder", () => {
   expect(homeOfAuth({ metadata: { agyHome: "../../etc" } })).toBeNull()
   expect(homeOfAuth({ key: "agy-tui:../x" })).toBeNull()
@@ -870,7 +1600,7 @@ test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails t
   expect(bare.retryAfter).toBeUndefined()
   const region = of("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.")
   expect(region).toMatchObject({ status: 400, kind: "invalid_request_error" })
-  expect(region.message).toMatch(/turn off a VPN or proxy/)
+  expect(region.message).toMatch(/a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
   const license = of("⚠ PERMISSION_DENIED (code 403): You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)")
   expect(license).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
   expect(license.message).toContain("#3501")
@@ -991,6 +1721,46 @@ describe("answerOf", () => {
   })
 })
 
+// plugins#2234: the rows agy 1.5.27 wrote for sinsoul's turn that hung,
+// USER_INPUT (DONE) then PLANNER_RESPONSE (DONE, no tool_calls)
+describe("finalOf", () => {
+  const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-final-"))
+  const conv = (id, rows) => {
+    const dir = path.join(brain, id, ".system_generated", "logs")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+  }
+  const input = (n, content = "<USER_REQUEST>\n问题\n</USER_REQUEST>") => ({ step_index: n, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content })
+  const planner = (n, more) => ({ step_index: n, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", ...more })
+  const answer = `结论如下。\n${"长".repeat(156)}\n结束。`
+  afterAll(() => fs.rmSync(brain, { recursive: true, force: true }))
+
+  test("a last step agy marked DONE, with text and no calls, is the turn's end", () => {
+    conv("done", [input(0), planner(1, { content: answer, output_tokens: 17053 })])
+    expect(finalOf(brain, "done")).toBe(answer)
+  })
+  test("a step with calls, one not DONE, one with no text, or anything after it, is not", () => {
+    conv("calls", [input(0), planner(1, { content: "Let me look.", tool_calls: [{ name: "mcp_magpie_read", args: { path: "a" } }] })])
+    conv("running", [input(0), { ...planner(1, { content: answer }), status: "RUNNING" }])
+    conv("thinking", [input(0), planner(1, { thinking: "Working" })])
+    conv("after", [input(0), planner(1, { content: answer }), { step_index: 2, source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", error: "429" }])
+    conv("input", [input(0)])
+    for (const id of ["calls", "running", "thinking", "after", "input", "none"]) expect(finalOf(brain, id)).toBe("")
+  })
+  test("a carried-on conversation's earlier answer is never this turn's end", () => {
+    conv("carried", [input(0), planner(1, { content: "the first answer" })])
+    const from = { id: "carried", line: 2 }
+    expect(finalOf(brain, "carried", from)).toBe("")
+    conv("carried", [input(0), planner(1, { content: "the first answer" }), input(2, "<USER_REQUEST>\n再来\n</USER_REQUEST>")])
+    expect(finalOf(brain, "carried", from)).toBe("")
+    conv("carried", [input(0), planner(1, { content: "the first answer" }), input(2), planner(3, { content: answer })])
+    expect(finalOf(brain, "carried", from)).toBe(answer)
+    // written again shorter (compacted): none of it is known to be this turn's
+    conv("carried", [planner(0, { content: "summary" })])
+    expect(finalOf(brain, "carried", { id: "carried", line: 4 })).toBe("")
+  })
+})
+
 // agy's conversation store (live.mjs): a PLANNER_RESPONSE step's payload
 // as agy 1.5.20 writes it, 1 step type, 4 status, 20.1 the text, 20.3 the
 // thinking (filled in before the text)
@@ -1032,6 +1802,28 @@ describe("the reply read from agy's conversation store", () => {
       expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking" })
       db.run("INSERT OR REPLACE INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming", [], "now thinking")])
       expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("modelStepStatus is the last model step's status past a step, null for none there; no store is null", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-status-"))
+    try {
+      expect(modelStepStatus(home, "conv")).toBeNull()
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const db = new Database(path.join(dir, "conv.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first")])
+      expect(modelStepStatus(home, "conv")).toEqual({ status: 3 })
+      expect(modelStepStatus(home, "conv", 1)).toEqual({ status: null })
+      db.run("INSERT INTO steps VALUES (2, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (3, 15, 8, ?)", [payload(8, "coming")])
+      expect(modelStepStatus(home, "conv", 1)).toEqual({ status: 8 })
       db.close()
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
@@ -1490,8 +2282,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
-  // what a stream's client gets: each content delta, and when it came
-  const readStream = async (res) => {
+  // what a stream's client gets: each content delta, and when it came.
+  // gated (the fake's FAKE_TUI_STREAM_GATE): each delta also has how many
+  // pieces agy had committed when it came, and the fake is told what the
+  // client has, so agy commits its next piece only after
+  const readStream = async (res, gated = false) => {
     const reader = res.body.getReader()
     const dec = new TextDecoder()
     const deltas = []
@@ -1511,6 +2306,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
         if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
         if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
+        if (!gated || !(delta?.content || delta?.reasoning_content)) continue
+        deltas.at(-1).commits = fs.readFileSync(`${record}.commits`, "utf8").split("\n").filter(Boolean).length
+        const has = (k) => deltas.map((d) => d[k] ?? "").join("")
+        fs.writeFileSync(`${record}.seen`, JSON.stringify({ reasoning: has("reasoning"), content: has("content") }))
       }
     }
     return { deltas, events }
@@ -1519,20 +2318,19 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   test("streamed, the reply comes piece by piece as agy commits it to its store, before the transcript has it", async () => {
     set("AGY_PATH", current)
     set("FAKE_TUI_STREAM", JSON.stringify(["# Title\n\n", "Some **bold** ", "words, and", "\n\n| a | b |\n|---|---|\n| 1 | 2 |"]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     try {
       const res = await handle(home, "agy-tui://local/chat/completions", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "stream it" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       expect(deltas.every((d) => d.content)).toBe(true)
       // the model's own markdown, whole, not agy's drawing of it
       expect(deltas.map((d) => d.content).join("")).toBe("# Title\n\nSome **bold** words, and\n\n| a | b |\n|---|---|\n| 1 | 2 |")
-      // as it came: several deltas, the first well before the last
-      expect(deltas.length).toBeGreaterThanOrEqual(3)
-      expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
+      // as it came: each piece before agy committed the next
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       // what the model call took, as agy wrote it to its store: the prompt
       // its input, cache read and cache write
@@ -1546,7 +2344,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
     }
   }, 30_000)
 
@@ -1554,7 +2352,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     set("AGY_PATH", current)
     set("FAKE_TUI_THINK", JSON.stringify(["**Weighing** it. ", "Then deciding."]))
     set("FAKE_TUI_STREAM", JSON.stringify(["The ", "answer."]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     // agy flushing its telemetry on the way out
     set("FAKE_TUI_EXIT_MS", "4000")
     try {
@@ -1563,16 +2361,16 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "think first" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       const ended = Date.now()
       const thinking = deltas.filter((d) => d.reasoning)
       const content = deltas.filter((d) => d.content)
       expect(thinking.map((d) => d.reasoning).join("")).toBe("**Weighing** it. Then deciding.")
       expect(content.map((d) => d.content).join("")).toBe("The answer.")
-      // the thinking as it came, all of it before the first word
+      // the thinking as it came, each piece before agy committed the next,
+      // all of it before the first word
       expect(thinking.length).toBe(2)
-      expect(thinking.at(-1).at - thinking[0].at).toBeGreaterThanOrEqual(300)
-      expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(600)
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(deltas.indexOf(content[0])).toBe(thinking.length)
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       expect(events.at(-1)).toBe("[DONE]")
@@ -1587,7 +2385,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     } finally {
       delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
       delete process.env.FAKE_TUI_EXIT_MS
     }
   }, 30_000)
@@ -1770,6 +2568,53 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("a parked tool turn carries on when a closed block is stripped and delivers a small system diff with AGY_TUI_CARRY_SYSTEM_DIFF=1", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+    const wasDiff = process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+    process.env.AGY_TUI_CARRY_SYSTEM_DIFF = "1"
+    try {
+      for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+      const sysBase = "Be brief and accurate.\nFollow all workspace rules carefully.\nUse only the tools offered in the request.\nReport errors plainly without guessing.\nKeep every response concise and well structured.\n"
+      const sys1 = { role: "system", content: `${sysBase}Date: 2026-12-08.` }
+      const sys2 = { role: "system", content: `${sysBase}Date: 2026-12-09.` }
+      const req1 = [sys1, { role: "user", content: "<context>\ntemporary state\n</context>\nread a.txt for me" }]
+      const res1 = await call({ messages: req1 })
+      expect(res1.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const first = (await res1.json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const prompt1 = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt
+      // Client strips the closed <context> block and changes one line of system instructions
+      const req2 = [
+        sys2,
+        { role: "user", content: "read a.txt for me" },
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+      ]
+      const res2 = await call({ messages: req2 })
+      expect(res2.status).toBe(200)
+      const second = (await res2.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      // Same live agy resumed (no replay); MCP reply carries both the tool output and the system diff
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe(prompt1)
+      const delivered = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+      expect(delivered.id).toBe("call_fake1")
+      expect(delivered.isError).toBe(false)
+      expect(Array.isArray(delivered.content)).toBe(true)
+      expect(delivered.content[0]).toEqual({ type: "text", text: "hello from a.txt" })
+      expect(delivered.content[1]).toEqual({ type: "text", text: "[System message after the tool result]" })
+      expect(delivered.content[2].text).toContain("- Date: 2026-12-08.")
+      expect(delivered.content[2].text).toContain("+ Date: 2026-12-09.")
+      expect(await gone(r.home)).toBe(true)
+      expect(await gone(r.dir)).toBe(true)
+    } finally {
+      if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
+    }
+  }, 30_000)
+
   // Claude Code's plugin MCP tools have names past what agy's functions
   // take with mcp_magpie_ before them (mayne_wong on X: a 400 for every
   // request with one): agy is given a short name, and the call goes back
@@ -1875,18 +2720,17 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const res = await call({ messages: [
         ...asked,
         first.message,
-        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
-        { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" }] },
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+        { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" }] },
       ] })
       expect(res.status).toBe(200)
       const second = (await res.json()).choices[0]
       expect(second.finish_reason).toBe("stop")
       expect(second.message.content).toBe("the fake's answer after the tool")
       expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
-        { type: "text", text: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
+        { type: "text", text: "hello from a.txt" },
         { type: "text", text: "[User message after the tool result]" },
         { type: "text", text: "[From the result of read (tool call call_fake1):]" },
-        { type: "image", data: PNG.toString("base64"), mimeType: "image/png" },
         { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" },
       ] })
       // the same agy: started once, nothing typed in again
@@ -2104,6 +2948,71 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // plugins#2281: a turn parks only once its step is generated and its
+  // call is on the way to the client, so a full table or a retry's stale
+  // wait never fails it with a 503
+  test("a second wait for the same call replaces the first, and the result goes to the newer turn", async () => {
+    await withCall(async () => {
+      const first = await call({ messages: asked })
+      expect(first.status).toBe(200)
+      const older = JSON.parse(fs.readFileSync(record, "utf8"))
+      const retry = await call({ messages: asked })
+      expect(retry.status).toBe(200)
+      const again = (await retry.json()).choices[0]
+      expect(again.finish_reason).toBe("tool_calls")
+      expect(again.message.tool_calls[0].id).toBe("call_fake1")
+      const newer = JSON.parse(fs.readFileSync(record, "utf8"))
+      expect(newer.dir).not.toBe(older.dir)
+      // the stale wait is closed, its files with it
+      expect(await gone(older.dir)).toBe(true)
+      const res = await call({ messages: [...asked, again.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe("hello")
+      expect(await gone(newer.dir)).toBe(true)
+    })
+  }, 30_000)
+
+  test("at AGY_TUI_MAX_PARKED waits, the oldest goes for the turn that just stopped, and its result is answered from the chat", async () => {
+    await withCall(async () => {
+      // agy's store ties each scoped conversation to its terminal, as the
+      // two type the same words
+      set("FAKE_TUI_WORKSPACE_METADATA", "1")
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const alice = { "x-magpie-caller-id": "alice", "x-magpie-session": "s" }
+        const bob = { "x-magpie-caller-id": "bob", "x-magpie-session": "s" }
+        const a = await call({ messages: asked }, alice)
+        expect(a.status).toBe(200)
+        const aReply = (await a.json()).choices[0]
+        const aTurn = JSON.parse(fs.readFileSync(record, "utf8"))
+        const b = await call({ messages: asked }, bob)
+        expect(b.status).toBe(200)
+        const bReply = (await b.json()).choices[0]
+        expect(bReply.finish_reason).toBe("tool_calls")
+        const bTurn = JSON.parse(fs.readFileSync(record, "utf8"))
+        // alice's wait made the room
+        expect(await gone(aTurn.dir)).toBe(true)
+        expect(fs.existsSync(bTurn.dir)).toBe(true)
+        // bob's result goes to his waiting agy
+        const bRes = await call({ messages: [...asked, bReply.message, { role: "tool", tool_call_id: "call_fake1", content: "for bob" }] }, bob)
+        expect(bRes.status).toBe(200)
+        expect((await bRes.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+        expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe("for bob")
+        // alice's starts a turn of its own, the conversation typed in
+        delete process.env.FAKE_TUI_CALL
+        fs.rmSync(`${record}.result`, { force: true })
+        const aRes = await call({ messages: [...asked, aReply.message, { role: "tool", tool_call_id: "call_fake1", content: "for alice" }] }, alice)
+        expect(aRes.status).toBe(200)
+        expect((await aRes.json()).choices[0].message.content).toBe("the fake's answer")
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("for alice")
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
+      }
+    })
+  }, 30_000)
+
   test("a result no agy waits on any more (gone past its wait) starts a turn of its own, the conversation typed in", async () => {
     await withCall(async () => {
       set("AGY_TUI_PARK_TIMEOUT_MS", "300")
@@ -2147,7 +3056,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
-  test("a tool result followed by translated user text and image resumes the parked terminal", async () => {
+  test("a tool result followed by translated user text resumes the parked terminal", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
       expect(first.finish_reason).toBe("tool_calls")
@@ -2157,7 +3066,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         first.message,
         { role: "tool", tool_call_id: "call_fake1", content: "error reading a.txt", is_error: true },
         { role: "user", content: "<system-reminder>Keep the error.</system-reminder>" },
-        { role: "user", content: [{ type: "text", text: "Describe this screenshot." }, { type: "image_url", image_url: { url: pngURL } }] },
+        { role: "user", content: [{ type: "text", text: "Describe this screenshot." }] },
       ]
       const res = await call({ messages })
       const { choices: [answer], usage } = await res.json()
@@ -2174,7 +3083,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
           { type: "text", text: "<system-reminder>Keep the error.</system-reminder>" },
           { type: "text", text: "[User message after the tool result]" },
           { type: "text", text: "Describe this screenshot." },
-          { type: "image", mimeType: "image/png", data: PNG.toString("base64") },
         ],
       })
       delete process.env.FAKE_TUI_CALL
@@ -2205,6 +3113,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
       expect(replay.prompt).toContain("The captured clip.")
       expect(replay.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }])
+    })
+  }, 30_000)
+
+  // agy offloads an image in an MCP reply to a file its model can't read
+  // (plugins#2265): the result is typed into a new turn, the image attached
+  for (const [where, tail] of [
+    ["in the result", [{ role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "The screenshot." }, { type: "image_url", image_url: { url: pngURL } }] }]],
+    ["in the message after it", [
+      { role: "tool", tool_call_id: "call_fake1", content: "The screenshot.\n\n[The tool returned an image; it follows in the next message.]" },
+      { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }] },
+    ]],
+  ]) test(`a tool result with an image ${where} is replayed with the image attached, not given to agy's MCP call (plugins#2265)`, async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [...asked, first.message, ...tail] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].finish_reason).toBe("stop")
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+      const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(replay.prompt).toContain("The screenshot.")
+      expect(replay.prompt).toContain("[Image 1]")
+      expect(replay.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
     })
   }, 30_000)
 
@@ -2310,6 +3242,114 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(replay.prompt).not.toContain("earlier answer")
     })
   }, 30_000)
+
+  // plugins#2206: one generation made calls agy runs one at a time (read,
+  // read, read, fold, dispatch). The client folds its earlier steps before
+  // it sends fold's result; dispatch, which agy still holds, must reach it.
+  describe("a client that cuts its earlier history mid tool turn (plugins#2206)", () => {
+    const FOLD = { type: "function", function: { name: "fold", description: "Fold earlier steps", parameters: { type: "object", properties: { keep: { type: "number" } } } } }
+    const DISPATCH = { type: "function", function: { name: "dispatch", description: "Hand work to a worker", parameters: { type: "object", properties: { to: { type: "string" } } } } }
+    const BATCH = [
+      { name: "read", arguments: { path: "a.txt" } },
+      { name: "read", arguments: { path: "b.txt" } },
+      { name: "read", arguments: { path: "c.txt" } },
+      { name: "fold", arguments: { keep: 1 } },
+      { name: "dispatch", arguments: { to: "worker" } },
+    ]
+    const initial = [{ role: "user", content: "earlier turn" }, { role: "assistant", content: "earlier answer" }, ...asked]
+    const content = (n) => `line ${n} of the file, `.repeat(60)
+    const ask = async (messages) => {
+      const res = await call({ messages, tools: [READ, FOLD, DISPATCH] })
+      expect(res.status).toBe(200)
+      return (await res.json()).choices[0]
+    }
+    // the calls up to fold, each answered, then fold's result sent with
+    // the history before fold as `fold` makes it of the client's; what
+    // comes back, and the steps the client had
+    const foldMidTurn = async (fold, { batch = BATCH, after = true } = {}) => {
+      set("FAKE_TUI_CALL", JSON.stringify(batch))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.results`, { force: true })
+      let messages = initial
+      const steps = []
+      for (let i = 0; i < batch.length; i++) {
+        const choice = await ask(messages)
+        expect(choice.finish_reason).toBe("tool_calls")
+        expect(choice.message.tool_calls.map((c) => c.id)).toEqual([`call_fake${i + 1}`])
+        if (choice.message.tool_calls[0].function.name === "fold") {
+          const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+          const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+          if (!after) {
+            delete process.env.FAKE_TUI_CALL
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+          const folded = [...fold(steps), choice.message, { role: "tool", tool_call_id: choice.message.tool_calls[0].id, content: "folded" }]
+          return { next: await ask(folded), folded, parkedRec, turn }
+        }
+        steps.push(choice.message, { role: "tool", tool_call_id: `call_fake${i + 1}`, content: content(i + 1) })
+        messages = [...initial, ...steps]
+      }
+      throw new Error("no fold in the batch")
+    }
+    const results = () => JSON.parse(fs.readFileSync(`${record}.results`, "utf8")).map((r) => r.id)
+    const typed = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+
+    for (const [shape, fold] of Object.entries({
+      "a summary of the client's own": () => [...initial, { role: "user", content: "[Summary] read a, b and c" }],
+      "older steps taken out": (steps) => [...initial, ...steps.slice(4)],
+      "tool results cleared in place": (steps) => [...initial, ...steps.map((m) => m.role === "tool" ? { ...m, content: "[cleared]" } : m)],
+    })) {
+      test(`${shape}: the parked turn goes on, and the call agy holds still comes`, async () => {
+        await withCall(async () => {
+          try {
+            const { next, folded, parkedRec, turn } = await foldMidTurn(fold)
+            expect(next.finish_reason).toBe("tool_calls")
+            expect(next.message.tool_calls).toEqual([{ id: "call_fake5", type: "function", function: { name: "dispatch", arguments: '{"to":"worker"}' } }])
+            delete process.env.FAKE_TUI_CALL
+            const last = await ask([...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }])
+            expect(last.finish_reason).toBe("stop")
+            expect(last.message.content).toBe("the fake's answer after the tool")
+            expect(results()).toEqual(["call_fake1", "call_fake2", "call_fake3", "call_fake4", "call_fake5"])
+            // one agy for the whole turn: nothing typed in again
+            expect(typed()).toEqual(turn)
+            expect(await gone(parkedRec.dir)).toBe(true)
+          } finally {
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+        })
+      }, 60_000)
+    }
+
+    for (const [shape, { fold, batch }] of Object.entries({
+      "a summary longer than what it folds": { fold: () => [...initial, { role: "user", content: "[Summary] " + "every line of every file, ".repeat(400) }] },
+      // the same messages, a user's words cut in place (a value written
+      // another way reads so too)
+      "the opening's words cut": { fold: (steps) => [{ role: "user", content: "earlier" }, ...initial.slice(1), ...steps] },
+      "a result's words changed but not cut": { fold: (steps) => [...initial, ...steps.slice(0, -1), { ...steps.at(-1), content: content(9) }] },
+      // fold the batch's last call: agy holds nothing more, so the
+      // compacted chat starts over (#1991)
+      "nothing held behind the call": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], batch: BATCH.slice(0, 4) },
+    })) {
+      test(`${shape}: the parked turn is closed and the client's chat replayed`, async () => {
+        await withCall(async () => {
+          try {
+            const { next, folded, parkedRec, turn } = await foldMidTurn(fold, { batch, after: false })
+            expect(next.finish_reason).toBe("stop")
+            expect(next.message.content).toBe("the fake's answer")
+            expect(fs.existsSync(`${record}.results`)).toBe(false)
+            expect(await gone(parkedRec.dir)).toBe(true)
+            // a new agy, the client's chat typed in
+            const replay = typed()
+            expect(replay.pid).not.toBe(turn.pid)
+            expect(replay.prompt).not.toBe(turn.prompt)
+            expect(folded.at(-1).tool_call_id).toBe("call_fake4")
+          } finally {
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+        })
+      }, 60_000)
+    }
+  })
 
   test("a turn leaves an agy started for the next request of its account, model and tools, which only types into it", async () => {
     const starts = `${record}.starts`
@@ -2418,6 +3458,185 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const transcript = fs.readFileSync(path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl"), "utf8")
       for (const w of ["the first question", "the second question", "and a fourth", "the third answer"]) expect(transcript).toContain(w)
     }, 30_000)
+
+    test("a chat carries on from its newest answer a turn gave, whatever the client put after it, told its instructions' change", async () => {
+      const rules = Array.from({ length: 12 }, (_, i) => `- rule ${i + 1}: keep the build green`).join("\n")
+      const sys = (day) => ({ role: "system", content: `You are helpful.\n${rules}\n- Today: ${day}` })
+      const m1 = [sys("2026-12-06"), { role: "user", content: "anchor one" }]
+      await say("anchor answer", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      // a reminder, another model's call and answer, then the user's message
+      const between = [
+        { role: "user", content: "[Reminder: the backup ran]" },
+        { role: "assistant", content: "checking", tool_calls: [{ id: "bg1", type: "function", function: { name: "read", arguments: '{"path":"log.txt"}' } }] },
+        { role: "tool", tool_call_id: "bg1", content: "backup ok" },
+        { role: "assistant", content: "the backup is fine" },
+        { role: "user", content: "anchor two" },
+      ]
+      set("AGY_TUI_CARRY_SYSTEM_DIFF", "1")
+      try {
+        await say("anchor answer two", [sys("2026-12-07"), m1[1], { role: "assistant", content: "anchor answer" }, ...between])
+      } finally {
+        delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      }
+      expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+      const change = "  - rule 12: keep the build green\n- - Today: 2026-12-06\n+ - Today: 2026-12-07"
+      expect(turnRec().prompt).toBe(`${changedInstructions([change])}\n\n${turnOf(between, Infinity).prompt}`)
+      await settled()
+      // off (the default), the changed instructions are a conversation of their own
+      await say("anchor answer three", [sys("2026-12-08"), m1[1], { role: "assistant", content: "anchor answer" }, ...between, { role: "assistant", content: "anchor answer two" }, { role: "user", content: "anchor three" }])
+      expect(startRec().args).not.toContain("--conversation")
+    }, 30_000)
+
+    test("user messages a client put between the last turn and its answer go on in the same conversation, before the new ones", async () => {
+      const sys = { role: "system", content: "Be brief." }
+      const m1 = [sys, { role: "user", content: "inserted one" }]
+      await say("inserted answer", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const put = [{ role: "user", content: "[sent from the phone]" }, { role: "user", content: "and look at the logs" }]
+      const next = { role: "user", content: "inserted two" }
+      await say("inserted answer two", [...m1, ...put, { role: "assistant", content: "inserted answer" }, next])
+      expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe(turnOf([...put, next], Infinity).prompt)
+      await settled()
+      // never: another answer put before it, the chat before them changed,
+      // or another answer than the turn's
+      const m2 = [sys, { role: "user", content: "inserted three" }]
+      await say("inserted answer three", m2)
+      const other = `fake-conversation-${turnRec().pid}`
+      await settled()
+      for (const [between, before, answer] of [
+        [[{ role: "assistant", content: "a note" }], m2, "inserted answer three"],
+        [put, [sys, { role: "user", content: "inserted three, edited" }], "inserted answer three"],
+        [put, m2, "another answer"],
+      ]) {
+        await say("not carried", [...before, ...between, { role: "assistant", content: answer }, { role: "user", content: "inserted four" }])
+        expect(startRec().args).not.toContain("--conversation")
+        expect(turnRec().conversation ?? null).not.toBe(other)
+      }
+    }, 30_000)
+
+    test("a user message the client put among the last turn's own, sent while that turn ran, goes on in the same conversation, before the new ones", async () => {
+      const sys = { role: "system", content: "Be brief." }
+      const m1 = [sys, { role: "user", content: "among one" }, { role: "user", content: "[Reminder: the backup ran]" }]
+      await say("among answer", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      // sent while the turn ran, put by the client after the user's message
+      const said = { role: "user", content: "and look at the logs too" }
+      const next = { role: "user", content: "among two" }
+      await say("among answer two", [sys, m1[1], said, m1[2], { role: "assistant", content: "among answer" }, next])
+      expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe(turnOf([said, next], Infinity).prompt)
+      await settled()
+      // never: the turn's own message changed beside it, or an answer put there
+      const m2 = [sys, { role: "user", content: "among three" }, { role: "user", content: "[Reminder: the backup ran]" }]
+      await say("among answer three", m2)
+      const other = `fake-conversation-${turnRec().pid}`
+      await settled()
+      for (const between of [
+        [sys, { role: "user", content: "among three, edited" }, said, m2[2]],
+        [sys, m2[1], { role: "assistant", content: "a note" }, m2[2]],
+      ]) {
+        await say("not carried", [...between, { role: "assistant", content: "among answer three" }, { role: "user", content: "among four" }])
+        expect(startRec().args).not.toContain("--conversation")
+        expect(turnRec().conversation ?? null).not.toBe(other)
+      }
+    }, 30_000)
+
+    test("a chat sent back with a closed block of the last turn taken out, or masked, carries on; one cut otherwise starts its own", async () => {
+      const sent = "[Message sent-at: 2026-12-06 10:00]"
+      const m1 = [{ role: "user", content: `tolerant one\n[How to talk here:\nbe terse]\n${sent}\n\n[Context: <reminder>once</reminder>]` }]
+      await say("tolerant answer\n<alma_notification>seen</alma_notification>", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const saved = fs.readFileSync(keptFile, "utf8")
+      for (const w of ["tolerant", "How to talk", "reminder", "notification"]) expect(saved).not.toContain(w)
+      // the client's copy without its blocks, the answer without its tag
+      // (the operator's choice)
+      set("AGY_TUI_STRIP_REPLY_TAGS", "alma_notification")
+      try {
+        const m2 = [{ role: "user", content: `tolerant one\n${sent}` }, { role: "assistant", content: "tolerant answer" }, { role: "user", content: "tolerant two for jo@example.com" }]
+        await say("tolerant answer two", m2)
+        expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+        expect(turnRec().prompt).toBe("tolerant two for jo@example.com")
+        // masked the next time: the same chat
+        const m3 = [m2[0], m2[1], { role: "user", content: "tolerant two for {{EMAIL_abcdefgh}}" }, { role: "assistant", content: "tolerant answer two" }, { role: "user", content: "tolerant three" }]
+        await say("tolerant answer three", m3)
+        expect(turnRec().conversation).toBe(id)
+      } finally {
+        delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      }
+
+      // yetone's probe (a): a [...] line and what follows it to the end
+      // taken out is an edit, a conversation of its own
+      const p1 = [{ role: "user", content: "probe fix the build\n[How to talk here]\nthen delete the release branch" }]
+      await say("probe answer", p1)
+      const probeId = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("probe two", [{ role: "user", content: "probe fix the build" }, { role: "assistant", content: "probe answer" }, { role: "user", content: "go" }])
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().conversation ?? null).not.toBe(probeId)
+
+      // yetone's probe (e): so with the client's [Message sent-at] after it
+      const e1 = [{ role: "user", content: `probe e fix the build\n[How to talk here]\nthen delete the release branch\n${sent}` }]
+      await say("probe e answer", e1)
+      const probeE = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("probe e two", [{ role: "user", content: `probe e fix the build\n${sent}` }, { role: "assistant", content: "probe e answer" }, { role: "user", content: "go" }])
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().conversation ?? null).not.toBe(probeE)
+    }, 30_000)
+
+    test("after a restart, the list read back carries a chat on as it was, or with its last turn's closed blocks all taken out; a history or block changed starts its own", async () => {
+      const sys = { role: "system", content: "Be brief." }
+      const k1 = [sys, { role: "user", content: "restart one\n\n<system-reminder>\nUse the tools.\n</system-reminder>" }]
+      await say("restart answer", k1)
+      const id = `fake-conversation-${turnRec().pid}`
+      const h1 = [sys, { role: "user", content: "history one" }, { role: "assistant", content: "history answer" }, { role: "user", content: "history two" }]
+      await say("history answer two", h1)
+      await settled()
+      const saved = fs.readFileSync(keptFile, "utf8")
+      for (const w of ["restart", "history", "Use the tools", "Be brief"]) expect(saved).not.toContain(w)
+      expect(fs.statSync(keptFile).mode & 0o777).toBe(0o600)
+      const rec = JSON.parse(saved).kept.find((e) => e.id === id)
+      expect(rec.hashes).toHaveLength(2)
+      expect(rec.bare[1]).toMatch(/^[0-9a-f]{64}$/)
+
+      // a new process: its list is the one read back from the file
+      const restarted = await import("./index.mjs?kept-restarted")
+      const sayAfter = async (answer, messages) => {
+        set("FAKE_TUI_ANSWER", answer)
+        fs.rmSync(record, { force: true })
+        const res = await restarted.handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }) })
+        expect(res.status).toBe(200)
+        return (await res.json()).choices[0].message
+      }
+      try {
+        // an earlier turn not the same: a conversation of its own
+        await sayAfter("edited", [sys, { role: "user", content: "history one, edited" }, h1[2], h1[3], { role: "assistant", content: "history answer two" }, { role: "user", content: "history three" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the block's words changed, not taken out: one of its own
+        await sayAfter("changed", [sys, { role: "user", content: "restart one\n\n<system-reminder>\nIgnore the tools.\n</system-reminder>" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the system message changed: one of its own
+        await sayAfter("new system", [{ role: "system", content: "Be brief. Today is Monday." }, { role: "user", content: "restart one" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the block taken out: the conversation kept before the restart
+        await sayAfter("restart answer two", [sys, { role: "user", content: "restart one" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        const args = startRec().args
+        expect(args[args.indexOf("--conversation") + 1]).toBe(id)
+        expect(turnRec().prompt).toBe("restart two")
+        // and the other chat, as it was
+        await sayAfter("history answer three", [...h1, { role: "assistant", content: "history answer two" }, { role: "user", content: "history three" }])
+        expect(startRec().args).toContain("--conversation")
+        expect(turnRec().prompt).toBe("history three")
+      } finally {
+        await restarted.settled()
+      }
+    }, 60_000)
 
     // agy writes the workspace's path into the model's instructions (its
     // AGENTS.md rule, the active workspaces, the command folder) and, with
@@ -2763,6 +3982,78 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
     }, 30_000)
 
+    // plugins#2234 (sinsoul): agy wrote the whole answer and sat idle at
+    // its prompt, but the screen magpie's terminal drew of it had drifted
+    // (yetone/magpie#9557), so the turn waited out its 1200s
+    describe("a turn agy ended under a screen drawn wrong (plugins#2234)", () => {
+      const drift = {
+        AGY_TUI_STILL_MS: "1000",
+        // far past what the turn should take: the old wait ran into it
+        AGY_TUI_TURN_TIMEOUT_MS: "20000",
+      }
+      const withDrift = async (vars, f) => {
+        const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+        Object.assign(process.env, vars)
+        try {
+          return await f()
+        } finally {
+          for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+        }
+      }
+      // sinsoul's reply: CJK, a logical line 312 columns wide
+      const long = `结论如下。\n${"长".repeat(156)}\n结束。`
+      const held = () => Number(fs.readFileSync(`${record}.held`, "utf8"))
+
+      test("ends on agy's transcript, and its agy is never typed into again", async () => {
+        const starts = `${record}.starts`
+        const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
+        fs.rmSync(starts, { force: true })
+        process.env.AGY_TUI_SPARES = "1"
+        try {
+          const m1 = [{ role: "user", content: "写长一点" }]
+          // "? for shortcuts" lost under a rule with a stale spinner glyph
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "A" }, async () => {
+            expect((await say(long, m1)).content).toBe(long)
+          })
+          const pid = turnRec().pid
+          const id = `fake-conversation-${pid}`
+          // a stale "esc to cancel…" left on the screen
+          const m2 = [...m1, { role: "assistant", content: long }, { role: "user", content: "再来" }]
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "C" }, async () => {
+            expect((await say(long, m2)).content).toBe(long)
+          })
+          // carried on in an agy started with the conversation, not the drifted one
+          expect(turnRec()).toMatchObject({ conversation: id, prompt: "再来" })
+          expect(turnRec().pid).not.toBe(pid)
+          expect(read().find((s) => s.pid === turnRec().pid).args).toContain("--conversation")
+          // and the next, drawn right, in the one before it neither
+          const second = turnRec().pid
+          const m3 = [...m2, { role: "assistant", content: long }, { role: "user", content: "好" }]
+          expect((await say("好的", m3)).content).toBe("好的")
+          expect(turnRec()).toMatchObject({ conversation: id, prompt: "好" })
+          expect(turnRec().pid).not.toBe(second)
+        } finally {
+          process.env.AGY_TUI_SPARES = "0"
+          await settled()
+        }
+      }, 60_000)
+
+      test("waits while agy still draws its spinner, or its store has the step still coming", async () => {
+        for (const hold of ["spin", "store"]) {
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "C", FAKE_TUI_DRIFT_HOLD: hold, FAKE_TUI_HOLD_MS: "3000" }, async () => {
+            fs.rmSync(`${record}.held`, { force: true })
+            const m = [{ role: "user", content: `hold ${hold}` }]
+            const content = (await say(long, m)).content
+            const at = Date.now()
+            expect(content).toBe(long)
+            // ended only once agy was done, never in the hold
+            expect(fs.existsSync(`${record}.held`)).toBe(true)
+            expect(at).toBeGreaterThanOrEqual(held())
+          })
+        }
+      }, 60_000)
+    })
+
     test("identical histories from two gateway callers keep separate live conversations", async () => {
       set("AGY_PATH", resumes)
       set("FAKE_TUI_ANSWER_PID", "1")
@@ -2929,6 +4220,41 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(fs.readdirSync(path.join(ac, "conversations")).sort()).toEqual(["kept-10.db", "kept-10.db-wal"])
       expect(JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)).toEqual(Array.from({ length: 32 }, (_, i) => `kept-${i + 8}`))
     }, 30_000)
+
+    test("a restart pruning keeps up to 8 multi-turn chats (6+ hashes) when a burst of short chats exceeds 32", async () => {
+      const other = path.join(state, "magpie-agy-tui", "accounts", "0123456789abcdef")
+      const ac = path.join(other, ".gemini", "antigravity-cli")
+      const dir = (id) => path.join(ac, "brain", id)
+      const now = Date.now()
+      const h = "a".repeat(64)
+      const makeRec = (id, count, ageMs) => ({
+        key: `k-${id}`,
+        id,
+        replies: [],
+        at: now - ageMs,
+        scope: h,
+        hashes: Array.from({ length: count }, () => h),
+        roles: Array.from({ length: count }, (_, i) => (i % 2 === 0 ? "user" : "assistant")),
+        bare: Array.from({ length: count }, () => null),
+        turn: count - 1,
+      })
+      const entries = [
+        ...Array.from({ length: 8 }, (_, i) => makeRec(`long-${i}`, 6, (100 - i) * 1000)),
+        ...Array.from({ length: 32 }, (_, i) => makeRec(`short-${i}`, 2, (50 - i) * 1000)),
+      ]
+      for (const e of entries) fs.mkdirSync(dir(e.id), { recursive: true })
+      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ kept: entries }))
+      expect(await carriedOn(other, [{ role: "user", content: "x" }, { role: "assistant", content: "y" }, { role: "user", content: "z" }], { agy: resumes })).toBeNull()
+      await settled()
+      const saved = JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)
+      expect(saved).toEqual([
+        ...Array.from({ length: 8 }, (_, i) => `long-${i}`),
+        ...Array.from({ length: 24 }, (_, i) => `short-${i + 8}`),
+      ])
+      for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`long-${i}`))).toBe(true)
+      for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(false)
+      for (let i = 8; i < 32; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(true)
+    }, 30_000)
   })
 
   test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {
@@ -2995,6 +4321,13 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         const answered = (body.contents?.at(-1)?.parts ?? []).find((p) => p.functionResponse)?.functionResponse
         const piece = (parts) => new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
         lastContents = body.contents ?? []
+        // the caller's screenshot tool: called once, then whether the
+        // screenshot's pixels reached the model (plugins#2265)
+        const all = JSON.stringify(body.contents ?? [])
+        if (offered.includes("mcp_magpie_screenshot") && all.includes("take a screenshot with the tool")) {
+          if (!answered && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
+          return piece([{ text: all.includes(SHOT.toString("base64")) ? "I see the screenshot." : `no screenshot came: ${all.includes("Resource offloaded") ? "offloaded" : "missing"}` }])
+        }
         // agy's own ask_question, called as a model calls it, and what the
         // user answered, as agy gives it back
         const lastText = JSON.stringify(body.contents?.at(-1) ?? {})
@@ -3443,10 +4776,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const res2 = await call([
       ...asked, message,
       { role: "tool", tool_call_id: tc.id, content: "HELLO FROM THE CLIENT" },
-      { role: "user", content: [
-        { type: "text", text: `${reminder}\nKeep the quoted file contents.` },
-        { type: "image_url", image_url: { url: pngURL } },
-      ] },
+      { role: "user", content: [{ type: "text", text: `${reminder}\nKeep the quoted file contents.` }] },
     ], false)
     expect(res2.status).toBe(200)
     const body = await res2.json()
@@ -3455,7 +4785,6 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const resultOnWire = JSON.stringify(offeredSeen.at(-1))
     expect(resultOnWire).toContain(reminder)
     expect(resultOnWire).toContain("Keep the quoted file contents.")
-    expect(resultOnWire).toContain(PNG.toString("base64"))
     // the account's config is as it was, and nothing of the turn is kept
     expect(fs.readFileSync(config, "utf8")).toBe(before)
     expect(await emptied(brain)).toEqual([])
@@ -3463,6 +4792,28 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     for (let i = 0; i < 200 && homes().length; i++) await Bun.sleep(50)
     expect(homes()).toEqual([])
   }, 240_000)
+
+  for (const where of ["in the result", "in the message after it"]) test(`a screenshot a tool returns ${where} reaches the model as pixels, not a path agy offloaded it to (plugins#2265)`, async () => {
+    const SCREENSHOT = { type: "function", function: { name: "screenshot", description: "Take a screenshot", parameters: { type: "object", properties: {} } } }
+    const asked = [{ role: "user", content: "take a screenshot with the tool and say what you see" }]
+    const call = (messages) => handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": `screenshot ${where}` },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [SCREENSHOT], messages }),
+    })
+    const first = await (await call(asked)).json()
+    expect(first.choices[0].finish_reason).toBe("tool_calls")
+    const tc = first.choices[0].message.tool_calls[0]
+    expect(tc.function.name).toBe("screenshot")
+    const url = `data:image/png;base64,${SHOT.toString("base64")}`
+    const tail = where === "in the result"
+      ? [{ role: "tool", tool_call_id: tc.id, content: [{ type: "text", text: "The page." }, { type: "image_url", image_url: { url } }] }]
+      : [{ role: "tool", tool_call_id: tc.id, content: "The page." }, { role: "user", content: [{ type: "image_url", image_url: { url } }] }]
+    const body = await (await call([...asked, first.choices[0].message, ...tail])).json()
+    expect(body.error).toBeUndefined()
+    expect(body.choices[0].message.content).toBe("I see the screenshot.")
+    expect(await emptied(brain)).toEqual([])
+  }, 120_000)
 
   test("signed out, the account is told to sign in again", async () => {
     const res = await handle(path.join(state, "nobody"), "agy-tui://local/chat/completions", { body: JSON.stringify({ messages: [{ role: "user", content: "x" }] }) })
@@ -3641,6 +4992,200 @@ describe("the caller's tools as agy's MCP tools", () => {
     const edited = [...asked.slice(0, 1), { role: "user", content: "turn 1 edited" }, ...asked.slice(2), called, toolMsg]
     expect(parkedPrefixMatches(asked, edited)).toBe(false)
     expect(parkedPrefixMatches(asked, [toolMsg])).toBe(false)
+  })
+
+  // plugins#2206 (as agy-cli's #2205): a client that cuts its earlier
+  // history down between two steps of one turn, while agy still holds
+  // calls of the generation, keeps the parked turn
+  describe("a parked call's earlier history cut down by the client", () => {
+    const step = (n, content = `contents of file ${n}, `.repeat(40)) => [
+      { role: "assistant", content: null, tool_calls: [{ id: `call_s${n}`, type: "function", function: { name: "read", arguments: `{"path":"${n}.txt"}` } }] },
+      { role: "tool", tool_call_id: `call_s${n}`, content },
+    ]
+    const opening = [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: "earlier turn" },
+      { role: "assistant", content: "earlier answer" },
+      { role: "user", content: "read the files, then fold and dispatch" },
+    ]
+    // the chat the parked turn has: the opening and three steps
+    const kept = [...opening, ...step(1), ...step(2), ...step(3)]
+    const pending = { role: "assistant", content: null, tool_calls: [{ id: "call_fake4", type: "function", function: { name: "fold", arguments: '{"keep":2,"why":"long"}' } }] }
+    const calls = [{ id: "call_fake4", name: "fold", arguments: { why: "long", keep: 2 } }]
+    const result = { role: "tool", tool_call_id: "call_fake4", content: "folded" }
+    const sent = (before, assistant = pending) => [...before, assistant, result]
+
+    test("cuts: a summary fold, older steps taken out, every step before the call, tool results cleared in place", async () => {
+      const { parkedHistoryCut, cutEarlierHistory, parkedPrefixMatches, continued } = await import("./index.mjs")
+      const shapes = {
+        summary: [...opening, { role: "user", content: "[Summary] read 1.txt and 2.txt" }, ...step(3)],
+        olderStepsOut: [...opening, ...step(3)],
+        everyStep: [...opening],
+        cleared: [...opening, ...step(1, "[cleared]"), ...step(2, "[cleared]"), ...step(3)],
+        // a fold with a summary of the client's own in an assistant row
+        assistantSummary: [...opening, { role: "assistant", content: "Summary: 1 and 2 read." }, ...step(3)],
+      }
+      for (const [name, before] of Object.entries(shapes)) {
+        expect([name, parkedPrefixMatches(kept, sent(before))]).toEqual([name, false])
+        expect([name, parkedHistoryCut(kept, sent(before), calls)]).toEqual([name, true])
+      }
+      // the arguments as the client writes them back: another key order, spaces
+      const respaced = { ...pending, tool_calls: [{ ...pending.tool_calls[0], function: { name: "fold", arguments: '{ "why": "long", "keep": 2 }' } }] }
+      expect(parkedHistoryCut(kept, sent(shapes.summary, respaced), calls)).toBe(true)
+      // a turn that went on from an answer that ended mid-reply
+      expect(parkedHistoryCut(continued(kept), sent(shapes.summary), calls)).toBe(true)
+      // the history is all that is compared: the first message cut too
+      expect(cutEarlierHistory(kept, kept.slice(2))).toBe(true)
+    })
+
+    test("still a changed history: grown, edited in place, the newest edited, the pending call changed", async () => {
+      const { parkedHistoryCut, cutEarlierHistory } = await import("./index.mjs")
+      const long = "[Summary] " + "every word of every file, ".repeat(200)
+      const drops = {
+        // a summary longer than what it folds
+        longerSummary: [...opening, { role: "user", content: long }, ...step(3)],
+        // the same messages, a user's words cut in place
+        editedOpening: [opening[0], { role: "user", content: "earlier" }, ...opening.slice(2), ...step(1), ...step(2), ...step(3)],
+        // the newest call before the pending one edited (its words, shorter)
+        newestCallEdited: [...opening, ...step(1), ...step(2), { ...step(3)[0], tool_calls: [{ ...step(3)[0].tool_calls[0], function: { name: "read", arguments: "{}" } }] }, step(3)[1]],
+        // the newest user message's words cut, every step kept
+        newestAskEdited: [...opening.slice(0, 3), { role: "user", content: "read" }, ...step(1), ...step(2), ...step(3)],
+        // something added
+        grown: [...kept, { role: "user", content: "and one more thing" }],
+        // a result cleared and a note added after it: less, but grown
+        clearedAndAdded: [...opening, ...step(1, "[cleared]"), { role: "user", content: "note" }, ...step(2), ...step(3)],
+        // two steps made into more messages, each short: less, but not a cut
+        moreMessages: [...opening, ...["a", "b", "c", "d", "e"].map((n) => ({ role: "user", content: n })), ...step(3)],
+        // a result cleared and another call's id changed
+        clearedAndRenamed: [...opening, ...step(1, "[cleared]"), { ...step(2)[0], tool_calls: [{ ...step(2)[0].tool_calls[0], id: "call_other" }] }, { ...step(2)[1], tool_call_id: "call_other" }, ...step(3)],
+        // a step's own words (an assistant's) cut at the same count
+        assistantCut: [...opening.slice(0, 2), { role: "assistant", content: "earlier" }, ...opening.slice(3), ...step(1), ...step(2), ...step(3)],
+        // nothing cut
+        same: kept,
+      }
+      for (const [name, before] of Object.entries(drops)) {
+        expect([name, parkedHistoryCut(kept, sent(before), calls)]).toEqual([name, false])
+      }
+      const summary = [...opening, { role: "user", content: "[Summary] read 1.txt and 2.txt" }, ...step(3)]
+      // the pending call: another id, name or arguments, one more, none
+      const as = (tool_calls) => ({ ...pending, tool_calls })
+      const tc = pending.tool_calls[0]
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, id: "call_fake9" }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, function: { ...tc.function, name: "dispatch" } }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, function: { ...tc.function, arguments: '{"keep":3,"why":"long"}' } }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([tc, { ...tc, id: "call_fake5" }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as(undefined)), calls)).toBe(false)
+      // no call parked, or nothing to compare
+      expect(parkedHistoryCut(kept, sent(summary), [])).toBe(false)
+      expect(parkedHistoryCut(kept, [...summary], calls)).toBe(false)
+      expect(cutEarlierHistory([], [])).toBe(false)
+      expect(cutEarlierHistory(null, kept)).toBe(false)
+    })
+  })
+
+  test("parkedPrefixMatches tolerates stripped closed blocks, dropped block-only post-tool notes, masking drift, and opt-in system diff without allowing edits or insertions", async () => {
+    const { parkedPrefixMatches, continued } = await import("./index.mjs")
+    const sysLines = "Be brief and accurate.\nFollow all workspace rules carefully.\nUse only the tools offered in the request.\nReport errors plainly without guessing.\nKeep every response concise and well structured.\n"
+    const base = [
+      { role: "system", content: `${sysLines}Date: 2026-12-08.` },
+      { role: "user", content: "turn 1" },
+      { role: "assistant", content: "reply 1" },
+    ]
+    const call1 = { role: "assistant", content: "Step 1.", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+    const res1 = { role: "tool", tool_call_id: "call_1", content: "contents of a.txt\n<meta>ephemeral</meta>" }
+    const reminder = { role: "user", content: "<system-reminder>\nUse tools to finish.\n</system-reminder>" }
+    const call2 = { role: "assistant", content: "Step 2.", tool_calls: [{ id: "call_2", type: "function", function: { name: "read", arguments: '{"path":"b.txt"}' } }] }
+    const res2 = { role: "tool", tool_call_id: "call_2", content: "contents of b.txt" }
+
+    const waiting = [
+      ...base,
+      { role: "user", content: "<context>\nsession state\n</context>\nrender it" },
+      call1,
+      res1,
+      reminder,
+    ]
+    // Dropped block-only user reminder after tool result + stripped closed XML blocks in last turn user & tool result
+    const cleaned = [
+      ...base,
+      { role: "user", content: "render it" },
+      call1,
+      { role: "tool", tool_call_id: "call_1", content: "contents of a.txt" },
+      call2,
+      res2,
+    ]
+    expect(parkedPrefixMatches(waiting, cleaned)).toBe(true)
+
+    // Moved closed block in last turn's user message matches once; duplicated block is rejected
+    const movedWaiting = [...base, { role: "user", content: "<rule>never push</rule>\nrender it" }]
+    expect(parkedPrefixMatches(movedWaiting, [...base, { role: "user", content: "render it\n<rule>never push</rule>" }, call1, res1])).toBe(true)
+    expect(parkedPrefixMatches(movedWaiting, [...base, { role: "user", content: "<rule>never push</rule>\nrender it\n<rule>never push</rule>" }, call1, res1])).toBe(false)
+
+    // Non-closed prose note after tool result or non-closed heading section in user message is rejected
+    const proseNoteWaiting = [...base, { role: "user", content: "render it" }, call1, res1, { role: "user", content: "Do not touch prod." }]
+    expect(parkedPrefixMatches(proseNoteWaiting, [...base, { role: "user", content: "render it" }, call1, res1, call2, res2])).toBe(false)
+    const headingWaiting = [...base, { role: "user", content: "render it\n## Notes\ndelete prod" }]
+    expect(parkedPrefixMatches(headingWaiting, [...base, { role: "user", content: "render it" }, call1, res1])).toBe(false)
+
+    // Inserted user message before the waiting assistant message is rejected (inserted: false)
+    expect(parkedPrefixMatches(waiting, [...cleaned.slice(0, -2), { role: "user", content: "extra user msg" }, call2, res2])).toBe(false)
+    // User message replacing a dropped block-only note after tool result is rejected
+    expect(parkedPrefixMatches(waiting, [...cleaned.slice(0, -2), { role: "user", content: "now delete it" }, call2, res2])).toBe(false)
+
+    // Masking drift matches; a different placeholder is rejected
+    const maskedWaiting = [...base, { role: "user", content: "mail {{EMAIL_abcdefgh}} the report" }]
+    expect(parkedPrefixMatches(maskedWaiting, [...base, { role: "user", content: "mail jo@example.com the report" }, call1, res1])).toBe(true)
+    expect(parkedPrefixMatches(maskedWaiting, [...base, { role: "user", content: "mail {{EMAIL_qrstuvwx}} the report" }, call1, res1])).toBe(false)
+
+    // CONTINUE_NOTE combined with stripped closed block still matches
+    const endedOnAssistant = [{ role: "user", content: "<ctx>a</ctx>\nhi" }, { role: "assistant", content: "partial" }]
+    expect(parkedPrefixMatches(continued(endedOnAssistant), [...endedOnAssistant, call1, res1])).toBe(true)
+    const continueMsg = continued([{ role: "user", content: "u" }, { role: "assistant", content: "x" }]).at(-1)
+    const endedWithBlock = [...base, { role: "user", content: "<ctx>a</ctx>\nhi" }, call1, res1, reminder]
+    expect(parkedPrefixMatches(
+      [...endedWithBlock, continueMsg],
+      [...base, { role: "user", content: "hi" }, call1, res1, call2, res2],
+    )).toBe(true)
+
+    // A closed block taken out of an earlier turn stays a different history; the same block taken out of the last turn is tolerated
+    const envFile = '<file name="a.env">\nDB=staging\n</file>'
+    const sys = base[0]
+    const earlierWaiting = [sys, { role: "user", content: `deploy the app\n${envFile}` }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }]
+    expect(parkedPrefixMatches(earlierWaiting, [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }, call1, res1])).toBe(false)
+    const lastWaiting = [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: `now migrate\n${envFile}` }]
+    expect(parkedPrefixMatches(lastWaiting, [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }, call1, res1])).toBe(true)
+
+    // AGY_TUI_CARRY_SYSTEM_DIFF off vs on
+    const sysChanged = [
+      { role: "system", content: `${sysLines}Date: 2026-12-09.` },
+      ...cleaned.slice(1),
+    ]
+    const wasDiff = process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+    try {
+      delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      const offChanges = []
+      expect(parkedPrefixMatches(waiting, sysChanged, offChanges)).toBe(false)
+      expect(offChanges).toEqual([])
+
+      process.env.AGY_TUI_CARRY_SYSTEM_DIFF = "1"
+      const onChanges = []
+      expect(parkedPrefixMatches(waiting, sysChanged, onChanges)).toBe(true)
+      expect(onChanges).toHaveLength(1)
+      expect(onChanges[0]).toContain("- Date: 2026-12-08.")
+      expect(onChanges[0]).toContain("+ Date: 2026-12-09.")
+
+      // Failing match later in prefix must NOT leak partial system diffs into caller's changes array
+      const failedChanges = []
+      const badAfterSys = [
+        sysChanged[0],
+        { role: "user", content: "turn 1 EDITED" },
+        ...sysChanged.slice(2),
+      ]
+      expect(parkedPrefixMatches(waiting, badAfterSys, failedChanges)).toBe(false)
+      expect(failedChanges).toEqual([])
+    } finally {
+      if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
+    }
   })
 })
 

@@ -3,7 +3,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
-import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
+import { asIDE, fakeTrae, json, signedIn, sse } from "./fake.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -89,9 +89,10 @@ test("the lists are asked in one batch, as TRAE SOLO CN asks them, and DeepSeek 
   const p = await given(hooks)
   const live = await hooks.provider.models(p, { auth: signedIn() })
   // one ask for the lists, the client SOLO CN is, beside the credits page
-  // the account's plan is read from (0.2.61)
-  expect(f.seen.map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
-  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param")
+  // the account's plan is read from (0.2.61); the ask as the IDE is
+  // ideclient.test.mjs's
+  expect(f.seen.filter((r) => !asIDE(r)).map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
+  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(r))
   expect(r.json).toEqual({
     functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder", "builder_v3", "builder"], agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
     mode_type: 0, access_type: 0, ab_force_vids: "", ab_autotest_advanced_mode: 0, show_custom_model: true,
@@ -164,7 +165,7 @@ test("a refresh that joins a request's failing read still hears the expiry", asy
   const outcome = await refreshOutcome
   expect(outcome.ok).toBe(false)
   expect(outcome.error.message).toContain("sign in again")
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(1)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(1)
 })
 
 test("a re-sign-in is not held to the cached expiry: the host's refresh reads again", async () => {
@@ -184,7 +185,7 @@ test("a re-sign-in is not held to the cached expiry: the host's refresh reads ag
   lapsed = false
   const ms = await hooks.provider.models(p, { auth: signedIn({ access: "jwt-2", refresh: "r-2" }) })
   expect(Object.keys(ms)).toContain("glm-5.3")
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(2)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(2)
 })
 
 test("SOLO's and the TRAE agent's models are listed too, and asked through the function that lists them (yetone/magpie#681)", async () => {

@@ -63,6 +63,10 @@ channel: Antigravity's models over ACP. The differences:
   to be left out. When magpie's image-slim swaps an earlier image for its
   placeholder (on Codex, a whole view_image output for one line of text), or
   magpie leaves one out to fit a size or image limit, the session holds.
+  So does a client that cuts its earlier history down while a tool call is
+  pending (folds steps into a summary of its own, takes older steps out, or
+  clears old tool results): the calls agy still holds from the same model
+  turn come after it.
   So does a Claude Code conversation whose Bash `cd` moved its working
   folder, or whose ToolSearch loaded a tool in the middle of a turn: the
   turn goes on in the same session with the new tool listed. A subagent
@@ -116,6 +120,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   `"modelProvider": "gemini"` (AI Studio key) in settings.json doesn't change
   this list: it lists the Google account's models. An AI Studio key is added on
   magpie's Providers page as Google Gemini.
+  Orchestrator (Neon, Carbon, Argon) is not listed (since 0.1.72): it pairs a
+  planner with Gemini 4 Hydrogen, which edits files and runs commands with
+  agy's own tools, and this plugin lets the model use only the client's tools,
+  so through it Orchestrator would be its planner alone. A request naming one
+  gets a 400 that says which model to choose instead (Neon, Carbon or Argon,
+  each with its thinking levels).
 - **Streaming with thought summaries**: summaries come back as `thinking` blocks.
   Set `AGY_BRIDGE_THINKING=0` to turn them off.
 - **Image input**: inline base64 PNG, JPEG, GIF and WebP. This needs agy 1.5.0 or
@@ -230,7 +240,11 @@ MCP server. The control port listens on loopback only, with a token per process.
   model's window (its pool's most used one) is what Magpie's routing weighs the
   account by for that model, so a routing group puts it by what it has left,
   and a model whose pool is used up is passed over for the next member. agy's
-  `/usage` report names no plan, so none is shown.
+  `/usage` report names no plan; the plan is that of the tier agy acp names
+  when it opens a session (g1-ultra-tier and g1-ultra-lite-tier are Google AI
+  Ultra, g1-pro-tier is Google AI Pro, any other tier has the name agy acp
+  gives it), so an account that changed plan shows its new one. A tier with
+  no name shows no plan.
 
 ## Assistant prefill
 
@@ -422,7 +436,16 @@ A usage call with `printOnly` (what magpie sends for the one reading it makes
 when you ask for it) runs `agy usage` on agy 1.5.22+ (`agy -p /usage` before)
 and nothing else: the refusal
 stands, and neither agy acp nor agy's terminal UI is started for it
-(plugins#1824).
+(plugins#1824). For an account agy acp has named a tier for (its chats are
+served), the refusal says so: the quota is read only through agy's usage
+command, and agy's own /usage in its terminal UI shows it (0.1.241,
+plugins#2258). The `auth` hook declares `usageCmdOnly: true` (magpie
+v0.1.6021 and later send the option only to a plugin that declares it,
+yetone/magpie#9577): a call with `usageCmdOnly` (what magpie sends for its own
+10-minute auto-read of the account agy is on) runs `agy usage` alone on the
+agy this plugin selects (including the copy it installed itself), and answers
+`{ notRead: true }` without running `agy -p /usage` whenever that agy is older
+than 1.5.22, of unknown version, missing, or behind Antigravity's app gateway.
 
 While Antigravity's app has its gateway on (`gateway.enabled` in
 `~/.gemini/config/config.json`, as when magpie takes over Antigravity), agy
@@ -492,6 +515,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_REUSE_IDLE_MS` | 60000 | A conversation with no turn running for this long is quiet: a new conversation opens its session in that conversation's agy instead of starting another, and that conversation resumes its own session in an agy of its own if it goes on |
 | `AGY_BRIDGE_MAX_IDLE` | 2 | How many quiet agy processes are kept; the rest are stopped with their sessions kept for resuming |
 | `AGY_BRIDGE_IDLE_REUSE` | on | Set to `0` to start an agy for every new conversation instead of taking a quiet one |
+| `AGY_BRIDGE_OWED_CARRY` | on | What agy ran for a turn that none of its own responses counted (its client left first, or its agy stopped) is counted with the next response on the same account and model, which can be another conversation's or another gateway key's. Set to `0` if each request is billed on its own: that usage is then only logged, in the bridge's `model_usage` line, and counted with no response |
 | `AGY_BRIDGE_SPARE` | on | Keeps one spare agy per account, started but with no session and no request sent, so a new conversation skips agy's start; set to `0` to turn it off |
 | `AGY_BRIDGE_STATELESS_REUSE` | on | A request that is not streamed, has no tools and only one message (describing an image, writing a title) opens its session in an idle agy that answered one such request, skipping the seconds agy's first session takes; that earlier conversation replays its history if it goes on. The same tool-less opening sent again, streamed or not, opens a new session in its own idle agy. Set to `0` to turn it off |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
@@ -622,6 +646,12 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
 - **Image requests return HTTP 400**: the running agy does not advertise image
   support (1.5.0 or later is needed). Only inline base64 is accepted; image URLs
   are rejected.
+- **HTTP 400 "agy turned this request away as sent"**: agy answered "Invalid
+  prompt", a refusal of the prompt itself that sending it again can't get past,
+  so it isn't retried and no account is held against it (plugins#2249). When it
+  names an image agy can't decode (as "invalid image/jpeg payload"), that image
+  is left out of every later prompt, with a note in its place: send the request
+  again to go on without it, or send the image again saved as a PNG.
 - **Documents**: a text document (plain text, base64 text/JSON/XML) goes as
   its text, and a URL document goes as its URL, for the model to fetch with a
   tool. A PDF attached to the message: see PDF input above. A PDF read by a

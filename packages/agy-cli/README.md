@@ -40,6 +40,8 @@ OpenCode、Claude Code 等客户端经由 Magpie 调用 agy 向本插件开放�
   分几条提示词发完，除最后一条外每条都在模型回答前取消，直到模型的窗口
   （`AGY_BRIDGE_MAX_REPLAY_BYTES`）；放不下的较早历史会明确告诉模型。magpie 的 image-slim 把较早的图片换成占位文字（Codex 上是整段
   view_image 结果换成一行字），或 magpie 为满足大小、图片数上限省去较早的图片时，会话照常复用。
+  工具调用还没答完时，客户端把较早的历史缩减了（折叠成自己格式的摘要、删掉较早的步骤、清空旧的工具结果）也一样：
+  agy 同一次生成里排在后面的调用照常送到。
   Claude Code 用 Bash `cd` 换了工作目录，或 ToolSearch 在一轮中途加载了工具时也一样：这一轮
   在同一个会话里接着做，新工具已列出。子 agent（Task）和 Claude Code 自己的附带请求（标题、
   摘要）是各自独立的对话，各开各的会话。每开一个新会话，插件宿主的日志里会有一行
@@ -58,6 +60,7 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
 
 - 工具桥接依赖 agy 调用 `nc` 的方式。插件要求 agy 1.5.19 或更新版本，握手报告更低版本时会报错并提示升级。
 - 这个 `nc` 只对插件启动的 agy 进程生效，但对这些进程来说，它替换了 agy 运行的所有 `nc`。
+- 这个 `nc` 写在临时目录（`TMPDIR`，否则 `/tmp`）下一个只属于本进程的新文件夹里。临时目录挂载为 `noexec`（加固过的 `/tmp`、Docker 的 `--tmpfs`）时 agy 运行不了它，插件就改写到自己的数据目录（`$XDG_DATA_HOME/magpie-agy-cli`，否则 `~/.local/share/magpie-agy-cli`），再不行写到状态目录（`$XDG_STATE_HOME/magpie-agy-bridge`，否则 `~/.local/state/magpie-agy-bridge`）。哪里都运行不了时，带工具的请求立刻以 501 `tools_not_loaded` 失败并说明原因，不带工具的请求照常回答；把 `TMPDIR` 设为允许执行程序的目录再启动 magpie 即可（#2135）。
 - 客户端的每个工具都带 `_meta: {"antigravity/alwaysLoad": true}` 列出。不带的话，agy 会把较大的工具改为按需加载，不放进模型的函数列表，模型就用不到它们（#989）。
 - 模型一次请求多个工具时，agy 也是一个一个发出的：每个桥接工具调用前，agy 都会先跑一遍自己的安全检查（`sir_flash_lite`，约 1.3–2.6 秒），等上一个工具的结果回来才发下一个。所以客户端看到的是一连串只带一个 `tool_use` 的回复（用量里记成 0 token 的请求），每多一个工具多等约 2 秒。这是 agy 自己的行为，插件这边没有开关能改；插件也不会把工具改成 agy 内置工具的名字来绕过这个检查（#1193）。
 
@@ -73,6 +76,10 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   历史保留。`agy models` 带 `--settings '{"modelProvider":""}'` 运行，所以
   settings.json 里的 `"modelProvider": "gemini"`（AI Studio 密钥）不影响这里的列表，
   列出的是 Google 账号的模型；AI Studio 密钥请在 Magpie 的 Providers 页加成 Google Gemini。
+  Orchestrator（Neon、Carbon、Argon）不列出（0.1.72 起）：它由一个规划模型和 Gemini 4 Hydrogen
+  配合，Hydrogen 要用 agy 自己的工具改文件、跑命令，而本插件只让模型用客户端的工具，所以经过这里
+  它只剩规划模型本身。点名 Orchestrator 的请求返回 400，并说明该选哪个型号（Neon、Carbon 或
+  Argon，各有思考档位）。
 - **流式输出与思考摘要**：思考摘要以 `thinking` 块返回，设置 `AGY_BRIDGE_THINKING=0` 可关闭。
 - **图片输入**：支持内联 base64 的 PNG、JPEG、GIF、WebP。需要 agy 1.5.0 或更新版本，
   因为图片能力要由 ACP 服务端声明。工具返回的图片（如 `read` 读到的截图）也作为提示里的
@@ -133,7 +140,7 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   搜索返回错误并说明是哪一种（0.1.160 起）。agy 没有搜索、而是以它自己的提示结束这一轮时，错误带上提示对应的
   状态：额度或 AI 积分用完为 429（agy 给出恢复时间时作为 `retryAfter`），未登录为 401，账号被停用、待验证或
   被拒绝为 403，繁忙为 503。遇到 401、403、429 时，Magpie 会让这个账号暂停搜索，改用下一个账号（0.1.170 起）。
-- **额度查看**：在 Magpie 里查看 agy 订阅的用量窗口。每个模型的窗口（它所在额度池用得最多的那个）也是 Magpie 路由给这个模型排账号的依据：路由组按剩余额度排它，额度池用完的模型会让给下一个成员。agy 的 `/usage` 报告不带账号套餐；套餐取自 agy acp 开会话时报的档位（g1-ultra-tier 为 Google AI Ultra，g1-pro-tier 为 Google AI Pro），所以一个账号升级后，从 Antigravity 插件搬来时记下的旧套餐会换成新的（0.1.208）。不认识的档位不显示套餐。
+- **额度查看**：在 Magpie 里查看 agy 订阅的用量窗口。每个模型的窗口（它所在额度池用得最多的那个）也是 Magpie 路由给这个模型排账号的依据：路由组按剩余额度排它，额度池用完的模型会让给下一个成员。agy 的 `/usage` 报告不带账号套餐；套餐取自 agy acp 开会话时报的档位（g1-ultra-tier 和 g1-ultra-lite-tier 为 Google AI Ultra，g1-pro-tier 为 Google AI Pro，其他档位用 agy acp 给它的名字），所以一个账号升级后，从 Antigravity 插件搬来时记下的旧套餐会换成新的（0.1.208；其他档位自 0.1.235）。没有名字的档位不显示套餐。
 
 ## 助手预填（assistant prefill）
 
@@ -197,6 +204,10 @@ magpie plugin add @magpie-community/opencode-agy-cli-auth
    Google 账号」。新账号有自己的 agy 主目录（`~/.local/state/magpie-agy-bridge/accounts/`
    下），它的登录保存在那个目录里的文件中，不动系统钥匙串里原来那个账号。每个账号单独一行，
    用量分开显示，可以像其他 provider 的账号一样切换和轮换。
+   这样的账号运行 agy 时 HOME 是它自己的主目录，但 mise、asdf、volta、rustup/cargo、pyenv、
+   rbenv、nodenv 这些工具管理器的目录仍指向你真正的 home（或你设的 `XDG_*_HOME`）：用 mise
+   等装的 agy、以及 agy 运行的这类工具照常找得到（0.1.233 起；之前会报
+   `mise ERROR agy is not a valid shim`，#2164）。你自己设过的 `MISE_DATA_DIR` 等变量原样保留。
    agy 自己只保存一个 Google 账号。为了让 agy 当前的账号在 agy 换登别的账号（比如在终端里）
    之后还能用，插件会把它的登录按 agy 存的原样复制一份，放到上面那个目录下它自己的主目录
    （`own…`，文件只有你自己能读）。agy 换到别的账号后，这个账号的用量、模型和请求就用这份
@@ -266,7 +277,7 @@ agy 因地区拒绝 `/usage`（"not currently available in your location"）时�
 仍显示拒绝。
 
 带 `printOnly` 的额度查询（Magpie 在你手动读取时发出的那一次）只运行 `agy usage`（旧版 `agy -p /usage`）：拒绝原样显示，
-不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。
+不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。agy acp 已报出套餐等级的账号（对话照常可用），拒绝会说明这一点：额度只通过 agy 的 usage 命令读取，可在 agy 自己终端界面里的 /usage 查看（0.1.241，plugins#2258）。`auth` 钩子声明 `usageCmdOnly: true`（Magpie v0.1.6021 及以后只对声明了它的插件发送该选项，yetone/magpie#9577）：带 `usageCmdOnly` 的额度查询（Magpie 对当前 agy 登录账号每 10 分钟发起的自动读取）只对插件实际选中的那份 agy（包括插件自己下载的副本）运行 `agy usage`；若该 agy 低于 1.5.22、版本未知、未找到或打开了 Antigravity 应用网关，则直接返回 `{ notRead: true }`，绝不运行 `agy -p /usage`。
 
 Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gateway.enabled`，例如 Magpie
 接管了 Antigravity），agy 读同一个文件，会走网关而不是你的 Google 账号，`/usage` 只得到
@@ -318,6 +329,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_REUSE_IDLE_MS` | 60000 | 对话无回合在跑超过这么久即算空闲：新对话直接在它的 agy 里开会话，不再另起 agy；那个对话之后继续时，在另一个 agy 里续接自己的会话 |
 | `AGY_BRIDGE_MAX_IDLE` | 2 | 最多保留几个空闲 agy 进程，其余停掉（会话保留，可续接） |
 | `AGY_BRIDGE_IDLE_REUSE` | 开启 | 设为 `0` 则每个新对话都另起 agy，不用空闲的 |
+| `AGY_BRIDGE_OWED_CARRY` | 开启 | 一轮里 agy 跑了、却没有算进这一轮任何一条回复的用量（客户端先走了，或者它的 agy 停了），会算到同一账号、同一模型的下一条回复上，那条回复可能属于另一个对话或另一个网关密钥。按请求单独计费时设为 `0`：这部分用量只写进日志（bridge 的 `model_usage` 行），不算到任何回复上 |
 | `AGY_BRIDGE_SPARE` | 开启 | 每个账号预先启动一个备用 agy（只启动、不建会话，不发任何请求），新对话直接用它，省掉 agy 的启动时间；设为 `0` 关闭 |
 | `AGY_BRIDGE_STATELESS_REUSE` | 开启 | 不流式、不带工具、只有一条消息的请求（识图、起标题），在已答完一个这类请求的空闲 agy 里新开会话，省掉 agy 首次建会话的几秒；那条旧对话再有下一轮时重放历史。同一个不带工具的开头再次发来（流式或不流式），在它自己空闲的 agy 里新开会话。设为 `0` 关闭 |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | 开启 | 设为 `0` 时，安全初筛限流并改交复审后，本轮继续运行 |
@@ -410,6 +422,10 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   把 agy 升级到 1.5.19 或更新版本。
 - **图片请求返回 HTTP 400**：当前 agy 没有声明图片能力。另外只接受
   内联 base64，URL 图片会被拒绝。
+- **HTTP 400 "agy turned this request away as sent"**：agy 回了 "Invalid prompt"，拒绝的是提示本身，
+  原样再发还会被拒，所以不重试，也不记在账号头上（plugins#2249）。它点名一张 agy 解不开的图片
+  （如 "invalid image/jpeg payload"）时，之后每次提示都不再带这张图，原处换成一行说明：再发一次请求
+  就能不带它继续，或者把图片另存为 PNG 再发。
 - **文档**：文本文档（纯文本，或 base64 的文本/JSON/XML）按文字发过去；URL 文档发的是网址，
   由模型用工具去取。直接附在消息里的 PDF 见上面的“PDF 输入”。工具读到的 PDF 会变成一条说明，
   提示模型换个方式提取文字；其他二进制文件返回 HTTP 400 并说明原因。

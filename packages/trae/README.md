@@ -141,7 +141,8 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
 - **Headers:** TRAE SOLO CN 0.1.69's (`x-ide-version`/`x-app-version`
   0.1.69, version code 20260917; Trae offers a model only to clients new
   enough for it): `Authorization: Cloud-IDE-JWT …`, `X-Cloudide-Token`,
-  `x-app-id`, the device headers and `x-uid`.
+  `x-app-id`, the device headers and `x-uid`. A model only the Trae CN
+  IDE's list has is asked as that IDE (3.4.30, 20261201; see below).
 - **Answer:** Trae always answers in its own SSE events:
   - `output` gives `response`/`content` and `reasoning_content`/`reasoning`.
     Text under `message`, `delta` or an event with no name is the answer's
@@ -301,7 +302,15 @@ shows outside SOLO, and `builder`, its default agent's, as Trae CN 3.4.24
 asks them beside `chat_v3` and `solo_agent`. Before, a model the IDE
 offers only there (a free model in its picker, Kuka in a Discord report) wasn't
 listed. They are asked last, so a model SOLO lists too keeps its
-function. Left out are the
+function. Trae CN also lists some models only to a 3.4.x IDE (0.2.67,
+plugins#2241: `Kuka-T`, `deepseek-v4.1-flash-350K` to `-500K`,
+`glm-5.3_advisor`, `search_agent_dpsk_v4.1_flash`, all in `solo_agent`),
+so a personal Trae CN account's batch is asked a second time, at once, as
+the IDE 3.4.30 (only the four version headers differ). The models only
+that answer has are added and are asked as the IDE too, since Trae answers
+them 4001 as SOLO; every model SOLO lists keeps SOLO's entry and identity.
+That ask failing costs only its models. A model the fallback list doesn't
+name, asked before the list was read, is read for first. Left out are the
 IDE's helpers (`usage` other than
 `chat_completion`: summary, fast_apply…), configs switched off and the
 custom-model slots. An enterprise's own built-in models
@@ -516,6 +525,33 @@ magpie renews the JWT ten minutes before it ends (`refreshLead`) through
 `auth.refresh`. Each request also checks it, two minutes before the end, for
 OpenCode.
 
+**The refresh token's own end (0.2.68).** A lapse exactly at the JWT's
+14-day end fits a refresh token that ends sooner, and it fits just as well a
+refresh token another client's renewal ended — which only shows when magpie
+first renews at the JWT's end. So the sign-in's refresh-token end is now
+read from the callback (`refreshExpireAt`) and from a renewal's answer
+(`RefreshExpireAt`), kept with the sign-in (`refreshExpiresAt`), and a
+request renews before it when it falls first, though the access token still
+has days left. The lead is a day (`REFRESH_LEAD_MS`), but never more than
+half the life the last renewal gave, so a refresh token that lives under a
+day renews at its halfway point rather than on every request. That lead is
+kept with the sign-in (`refreshLead`) too, so a second magpie process, or a
+restart, renews at the same point instead of once more on its first request.
+A renewal gives a fresh pair, so its end moves ahead and nothing renews
+again at once. A device-bound renewal (Trae CN's own) keeps the refresh
+token, so its end can't move: once it was renewed for that end, the end
+isn't due again for that token (`refreshEndSettled`, kept with the sign-in
+like `refreshLead`), or every request would renew until it passed. A new
+token, or an end that moved later, clears it — including through magpie's
+own renewal, since `auth.refresh` always sends the flag. An answered end
+that isn't in the future is read as unknown (`0`), like a missing one, so a
+past end can't renew on every request. A renewal that was due only for the
+refresh token's end, refused while the JWT still has life, serves the
+request with that JWT and doesn't spend the refused token again: the
+sign-in prompt is left to the JWT's own end, as before. Once this ships, a
+reporter's stored `refreshExpiresAt` against the JWT's `exp` settles which
+of the two it was (plugins#2247).
+
 The account is marked for a new sign-in in these cases:
 
 - the refresh token is turned away;
@@ -530,7 +566,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | Trae's answer | What the agent gets |
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
-| code 4008 / 1005 (quota, plan; both), 4011 (Global) | 429 |
+| code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
 | code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status |
 

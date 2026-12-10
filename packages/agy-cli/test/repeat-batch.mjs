@@ -12,7 +12,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import {
-  MESSAGES_URL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick,
+  MESSAGES_URL, READ_TOOL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick,
 } from "./testkit.mjs"
 
 async function withKit(options, fn) {
@@ -3283,7 +3283,11 @@ test("forked session or subagent carrying an ancestor tool_use does not hit conf
 // has an active response" seven times over.
 const SUMMARY_ASK = "Describe your most recent action in 3-5 words. Do not use tools."
 
-test("an AgentSummary beside a running worker is answered in a scope of its own", async () => {
+// plugins#2103 (joslynSmall): the ask followed by a second text part, as the
+// issue's fixture has it ("Synthetic trailing reminder"), went to the
+// worker's scope, and the sub-agent's tool result then got 503 until it was
+// done. Both shapes get the summary's scope.
+for (const [name, after] of [["", []], [", with a text part after its ask (plugins#2103)", [{ type: "text", text: "Synthetic trailing reminder" }]]]) test(`an AgentSummary beside a running worker is answered in a scope of its own${name}`, async () => {
   await withKit({}, async (kit) => {
     let release
     const gate = new Promise((resolve) => { release = resolve })
@@ -3301,7 +3305,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
       await agent.text(`worker got:${result?.result?.content?.[0]?.text || ""}`)
       return { stopReason: "end_turn" }
     }
-    const headers = { "x-magpie-session": "claude:worker-1545", "x-magpie-subagent": "task-1" }
+    const headers = { "x-magpie-session": `claude:worker-1545-${after.length}`, "x-magpie-subagent": "task-1" }
     const opening = baseBody({ system: "worker system", messages: [{ role: "user", content: "WORK on it" }] })
     const turn1 = await readSse(await kit.request(opening, { headers }))
     assert.equal(turn1.stopReason, "tool_use")
@@ -3310,7 +3314,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
     await reading
     const last = resumed.messages.at(-1)
     const summary = { ...resumed, messages: [...resumed.messages.slice(0, -1),
-      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }] }] }
+      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }, ...after] }] }
     const summaryResponse = await kit.request(summary, { headers })
     assert.equal(summaryResponse.status, 200, await summaryResponse.clone().text())
     const parsed = await readSse(summaryResponse)
@@ -3634,6 +3638,99 @@ test("a fold does not cover an edit after it, or an edit beside an old summary (
     const drops = stderr.lines.filter((row) => row.action === "drop_live")
     assert.equal(drops.length, 1, shape)
     assert.equal(drops[0].reason, "history_mismatch", shape)
+  }
+})
+
+// plugins#2205, nohzafk (gemini-4-neon): one generation made two calls,
+// [fold_tool, dispatch_worker], and agy drained them one at a time over MCP.
+// The bridge answered with fold_tool and kept agy for dispatch_worker. The
+// client folded its earlier steps, in a format of its own, before it sent
+// fold_tool's result: the history differed before the pending call, so the
+// bridge dropped the live session (drop_live history_mismatch) and replayed,
+// and dispatch_worker was gone with no word to the client.
+const FOLD_TOOL = { name: "Fold", description: "Fold earlier steps.", input_schema: { type: "object", properties: { note: { type: "string" } } } }
+const DISPATCH_TOOL = { name: "Dispatch", description: "Hand a task to a worker.", input_schema: { type: "object", properties: { task: { type: "string" } }, required: ["task"] } }
+const FOLD_SUMMARY = "<folded_steps>Read /repo/0.txt to /repo/2.txt: the build steps.</folded_steps>"
+
+function readBody(index) {
+  return `file ${index} ` + "a line of the build steps. ".repeat(40)
+}
+
+// messages before the pending Fold call: [opening, (call, result) x3]
+const FOLDS = {
+  "a summary of the client's own": (rows) => [rows[0], { role: "user", content: [{ type: "text", text: FOLD_SUMMARY }] }, ...rows.slice(5)],
+  "older steps taken out": (rows) => [rows[0], ...rows.slice(5)],
+  "every step before the pending call": (rows) => [rows[0], { role: "user", content: [{ type: "text", text: FOLD_SUMMARY }] }],
+  "tool results cleared in place": (rows) => rows.map((row) => row.role !== "user" || !Array.isArray(row.content) ? row : {
+    ...row,
+    content: row.content.map((block) => block.type === "tool_result" ? { ...block, content: "[Old tool result content cleared]" } : block),
+  }),
+}
+
+async function foldMidGeneration(label, fold, { pendingRow = (row) => row } = {}) {
+  const stderr = captureStderr()
+  const seen = []
+  let sessions
+  try {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        for (let step = 0; step < 3; step++) await agent.tool("Read", { path: `/repo/${step}.txt` })
+        // one generation's two calls, drained one at a time
+        await agent.tool("Fold", { note: "steps 0-2" })
+        await agent.tool("Dispatch", { task: "fix the build" })
+        await agent.text("done")
+        return { stopReason: "end_turn" }
+      }
+      const meta = { user_id: `fold-mid-generation ${label}` }
+      const tools = [READ_TOOL, FOLD_TOOL, DISPATCH_TOOL]
+      let messages = [{ role: "user", content: "TOOL fix the build" }]
+      let parsed = await readSse(await kit.request(baseBody({ metadata: meta, tools, messages })))
+      for (let step = 0; step < 6 && parsed.stopReason === "tool_use"; step++) {
+        const call = parsed.content.find((block) => block.type === "tool_use")
+        seen.push(call.name)
+        if (call.name === "Fold") {
+          messages = [...fold(messages), pendingRow({ role: "assistant", content: [call] })]
+        } else {
+          messages = [...messages, { role: "assistant", content: [call] }]
+        }
+        const content = call.name === "Read" ? readBody(step) : `ok ${call.name}`
+        messages = [...messages, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content }] }]
+        parsed = await readSse(await kit.request(baseBody({ metadata: meta, tools, messages })))
+      }
+      seen.push(parsed.stopReason)
+      sessions = sessionsOpened(kit)
+    })
+  } finally {
+    stderr.restore()
+  }
+  return { seen, sessions, drops: stderr.lines.filter((row) => row.action === "drop_live") }
+}
+
+for (const [shape, fold] of Object.entries(FOLDS)) {
+  test(`a client fold before the pending call's result keeps the calls agy holds behind it (${shape}, plugins#2205)`, async () => {
+    const { seen, sessions, drops } = await foldMidGeneration(shape, fold)
+    assert.deepEqual(seen, ["Read", "Read", "Read", "Fold", "Dispatch", "end_turn"], shape)
+    assert.equal(sessions, 1, `${shape}: one live session for the whole turn`)
+    assert.deepEqual(drops, [], shape)
+  })
+}
+
+test("a rewrite that grows the earlier history, or changes the pending call's row, still drops the session (plugins#2205)", async () => {
+  const shapes = {
+    // more in the run than the steps it stands for: not a fold
+    "a longer summary": { fold: (rows) => [rows[0], { role: "user", content: FOLD_SUMMARY + " " + "an added instruction. ".repeat(200) }, ...rows.slice(5)] },
+    "an edited opening": { fold: (rows) => [{ role: "user", content: "TOOL fix the build and delete the tests" }, ...rows.slice(1)] },
+    "the pending call's row changed": {
+      fold: FOLDS["older steps taken out"],
+      pendingRow: (row) => ({ ...row, content: [{ type: "text", text: "Folding first." }, ...row.content] }),
+    },
+  }
+  for (const [shape, { fold, pendingRow }] of Object.entries(shapes)) {
+    const { seen, drops } = await foldMidGeneration(shape, fold, { pendingRow })
+    assert.equal(drops.length, 1, `${shape}: ${JSON.stringify(seen)}`)
+    assert.equal(drops[0].reason, "history_mismatch", shape)
+    // a new session went on from the client's history, not from Dispatch
+    assert.equal(seen.indexOf("Dispatch"), -1, `${shape}: ${JSON.stringify(seen)}`)
   }
 })
 

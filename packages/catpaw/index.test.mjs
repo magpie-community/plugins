@@ -88,9 +88,12 @@ describe("config", () => {
     expect(ids).toContain("longcat-2.0")
     expect(ids).toContain("kimi-k3")
     expect(ids).toContain("glm-5.3-flash")
-    // no modalities and no invented limit: the text-only conversation prompt
-    // takes no images, and the client publishes no per-model windows
-    expect(cfg.provider.catpaw.models["longcat-2.0"].modalities).toBeUndefined()
+    // text only, said for every model, the client's image ones too: the
+    // text-only conversation prompt refuses images, and a model that says
+    // nothing gets models.dev's modalities (images for kimi-k3 and others).
+    // No invented limit: the client publishes no per-model windows
+    for (const id of ids)
+      expect(cfg.provider.catpaw.models[id].modalities).toEqual({ input: ["text"], output: ["text"] })
     expect(cfg.provider.catpaw.models["longcat-2.0"].limit).toBeUndefined()
   })
 })
@@ -1094,7 +1097,9 @@ describe("models the vendor added (the desktop client asks the gateway for its l
     const cfg = {}
     await plugin.config(cfg)
     const got = await plugin.provider.models({ models: cfg.provider.catpaw.models }, { auth: saved })
-    expect(got["longcat-2.5"]).toEqual({ name: "LongCat-2.5 (限时免费)", rate: 0, free: true })
+    // text only like the table's: the list's own image flag (supportImage)
+    // is the client's, and this plugin's prompt takes no images
+    expect(got["longcat-2.5"]).toEqual({ name: "LongCat-2.5 (限时免费)", modalities: { input: ["text"], output: ["text"] }, rate: 0, free: true })
     expect(Object.keys(got)).toContain("longcat-2.0")
     expect(got["longcat-2.0"].name).toBe("LongCat-2.0 (限时免费)")
     // the user's own custom model (negative id) is not the gateway's to serve
