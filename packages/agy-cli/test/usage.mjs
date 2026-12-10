@@ -1509,35 +1509,35 @@ test("the statusLine's buckets read as /usage's groups, by the same names and th
   assert.throws(() => parseStatusLineQuota({}))
 })
 
-// plugins#1891 (keleus, Google AI Ultra): the menu bar showed one figure,
-// "Gemini · Orchestrator (Argon)", for a card of two pools. agy lists
-// Orchestrator (Neon, Carbon, Argon) beside the Gemini models, and the
-// statusLine's Gemini pool, and /usage's Gemini group, named it, so it got
-// a window of its own; the bridge never serves it (orchestratorRefusal), so
-// magpie couldn't tell it from the account's picks, and with the pools'
-// models unpicked it was the one window left. No window, and no pool's
-// list, names it. The rows are an Ultra account's `agy models`, as saved.
-test("Orchestrator, which the bridge doesn't serve, gets no window and no pool lists it", () => {
+// Orchestrator (Neon, Carbon, Argon) is served by the bridge and listed beside
+// the Gemini models, so storeCatalogRows keeps it and usage windows / pools
+// include it alongside the other served Gemini models.
+test("Orchestrator is kept in catalog rows and included in Gemini usage windows and pools", () => {
+  const orchestrator = id => /orchestrator/i.test(id)
   const ultra = [
-    ...LIVE_MODEL_ROWS,
+    ...LIVE_MODEL_ROWS.filter(r => !orchestrator(r.id)),
     { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
     { id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
     { id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
   ]
-  const orchestrator = id => /orchestrator/i.test(id)
   try {
     storeCatalogRows(ultra)
-    assert.ok(!catalogRows().some(r => orchestrator(r.id)))
+    assert.deepEqual(
+      catalogRows().filter(r => orchestrator(r.id)).map(r => r.id).sort(),
+      ["gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"],
+    )
     const status = parseStatusLineQuota(structuredClone(STATUS_QUOTA))
     // as the /usage group names the models of an account whose card has them
     const named = parseUsageReport(report([group([bucket(), bucket({ id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.794 })], "Gemini Models",
       "Models within this group: Gemini 4 Hydrogen, Gemini 3.8 Flash, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)")]))
     for (const result of [status, named]) {
-      assert.ok(!result.windows.some(w => /orchestrator/i.test(w.name) || orchestrator(w.model ?? "")), JSON.stringify(result.windows.map(w => w.name)))
-      assert.ok(!result.windows.some(w => (w.models ?? []).some(orchestrator)))
+      assert.ok(result.windows.some(w => /orchestrator/i.test(w.name) || orchestrator(w.model ?? "")), JSON.stringify(result.windows.map(w => w.name)))
+      assert.ok(result.windows.some(w => (w.models ?? []).some(orchestrator)))
     }
-    // the Gemini models it names still have theirs
-    assert.deepEqual(named.windows.filter(w => w.model).map(w => w.name), ["Gemini 3.8 Flash", "Gemini 4 Hydrogen"])
+    assert.deepEqual(
+      named.windows.filter(w => w.model).map(w => w.name),
+      ["Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Orchestrator (Argon)", "Orchestrator (Carbon)", "Orchestrator (Neon)"],
+    )
   } finally {
     storeCatalogRows(null)
   }

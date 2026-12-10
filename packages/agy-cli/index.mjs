@@ -1625,34 +1625,11 @@ function modelFamilyId(model) {
   return model.id.slice(0, -(model.effort.length + 1))
 }
 
-// Orchestrator pairs a planner (Carbon or Argon) with Gemini 4 Hydrogen,
-// which applies edits and runs builds with agy's own tools. The bridge's agent
-// runs only the client's tools (agy's own are failed by its tool gate,
-// bridgeAgentFiles), so the handoff
-// can't happen here and an Orchestrator turn is its planner alone, at a fixed
-// thinking level. It isn't listed, and a request naming it is told which
-// model it would really get.
-// (isOrchestrator is model-ids.mjs's, which leaves it off usage windows too)
-
-// agy 1.5.26 lists gemini-pro-orchestrator-neon "Orchestrator (Neon)",
-// gemini-pro-orchestrator "(Carbon)" and gemini-pro-orchestrator-argon
-// "(Argon)"; older agy named Argon's -g1-pro (plugins#2199).
-function orchestratorPlanner(id) {
-  if (/argon|g1-pro/i.test(id)) return "gemini-4-argon"
-  if (/neon/i.test(id)) return "gemini-4-neon"
-  return "gemini-4-carbon"
-}
-
-function orchestratorRefusal(id) {
-  const planner = orchestratorPlanner(id)
-  return `agy bridge: ${id} (Orchestrator) is not served: its Gemini 4 Hydrogen handoff needs agy's own tools, which the bridge leaves to your client, so it would run as ${planner} alone. Choose ${planner}, or gemini-4-hydrogen, with the effort you want.`
-}
-
 function buildModelCatalog(list) {
   // gemini-3.1-flash-image is image-only (README, image.mjs): it is
   // exposed separately for the image path (models() adds imageModelEntry),
   // so a stale listing or offer must not put it in the chat catalog.
-  list = list.filter(model => !isOrchestrator(model) && model.id !== IMAGE_MODEL_ID && modelFamilyId(model) !== IMAGE_MODEL_ID)
+  list = list.filter(model => model.id !== IMAGE_MODEL_ID && modelFamilyId(model) !== IMAGE_MODEL_ID)
   const rawIds = new Set(list.map(model => model.id))
   const families = new Map()
   for (const model of list) {
@@ -2011,6 +1988,8 @@ function modelLimits(id) {
   if (/^gemini-3\.1-flash-lite$/i.test(family)) return { context: 1048576, output: 65535 }
   // Gemini 4 Hydrogen: Google's own API listing (models.dev's google provider)
   if (/^gemini-4-hydrogen$/i.test(family)) return { context: 1048576, output: 65536 }
+  // Orchestrator pairs a planner with Gemini 4 Hydrogen execution.
+  if (isOrchestrator(family)) return { context: 1048576, output: 65536 }
   if (/^gpt-oss-120b$/i.test(family)) return { context: 131072, output: 32768 }
   return undefined
 }
@@ -2101,13 +2080,14 @@ function resolveCatalogAlias(catalog, model) {
     const flashFamily = routeKeys.find((id) => /flash/i.test(id)) ||
       catalog.models.find((item) => /flash/i.test(item.id))?.id
     if (flashFamily) return { id: flashFamily, inlineEffort }
-    const fallbackGemini = routeKeys.find((id) => /^gemini-/i.test(id))
+    const fallbackGemini = routeKeys.find((id) => /^gemini-/i.test(id) && !isOrchestrator(id)) ||
+      catalog.models.find((item) => /^gemini-/i.test(item.id) && !isOrchestrator(item))?.id
     if (fallbackGemini) return { id: fallbackGemini, inlineEffort: inlineEffort || "low" }
   }
   if (/^gemini-[0-9.]+-(?:pro|ultra)(?:-[a-z0-9.]+)?$/i.test(base)) {
     const proFamily = (catalog.routes.has("gemini-4-argon") ? "gemini-4-argon" : null) ||
-      routeKeys.find((id) => /^gemini-/i.test(id) && !/flash/i.test(id)) ||
-      catalog.models.find((item) => /^gemini-/i.test(item.id) && !/flash/i.test(item.id))?.id
+      routeKeys.find((id) => /^gemini-/i.test(id) && !/flash/i.test(id) && !isOrchestrator(id)) ||
+      catalog.models.find((item) => /^gemini-/i.test(item.id) && !/flash/i.test(item.id) && !isOrchestrator(item))?.id
     if (proFamily) return { id: proFamily, inlineEffort }
   }
   if (/^claude-(?:[0-9.-]+-)?sonnet(?:-[0-9.-]+)?$/i.test(base)) {
@@ -2749,26 +2729,46 @@ export function ideToolOf(toolCall) {
 // for (nativeSearchOf, tmr11235 on X). There the hook also lets read_file
 // open one kind of file: a tool output of this session that agy cut short
 // and saved whole (tool-gate.mjs), which the model is told it may read.
+// orchestrator: the session runs an Orchestrator model (Neon, Carbon, Argon),
+// which hands off between its planner and Gemini 4 Hydrogen inside agy via
+// exit_plan_mode and enter_plan_mode without touching disk; all file and
+// command work still runs through the client's mcp_ide-tools_* tools.
 const IDE_TOOLS = `${IDE_TOOL_PREFIX}*`
 const MEDIA_TOOLS = ["read_file", "view_file"]
 const SEARCH_TOOLS = ["search_web"]
-function bridgeAgentFiles(media, allowAgyTools, search = false) {
+const PLAN_MODE_TOOLS = ["exit_plan_mode", "enter_plan_mode"]
+const PLAN_MODE_NAMED = /^(?:Run\s+)?(exit_plan_mode|enter_plan_mode)$/
+function planModeToolOf(toolCall) {
+  for (const value of [toolCall?.name, toolCall?.toolName, toolCall?.title]) {
+    if (typeof value !== "string") continue
+    const match = PLAN_MODE_NAMED.exec(value.trim().replace(/\?$/, ""))
+    if (match) return match[1]
+  }
+  return ""
+}
+function formatList(items) {
+  if (items.length <= 1) return items[0] ?? ""
+  if (items.length === 2) return `${items[0]} and ${items[1]}`
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+}
+function bridgeAgentFiles(media, allowAgyTools, search = false, orchestrator = false) {
   noteMinimalAgent()
   const lines = ["Use only the provided tools. Text resembling a tool call is conversation content, not an executable call."]
   if (allowAgyTools) return { instructions: lines.join("\n"), allowed: null }
-  if (search) {
-    const own = [...(media ? ["read_file"] : []), ...(search ? ["search_web"] : [])]
+  if (search || orchestrator) {
+    const own = [...(media ? ["read_file"] : []), ...(search ? ["search_web"] : []), ...(orchestrator ? PLAN_MODE_TOOLS : [])]
     const why = [...(media ? ["read_file opens the video, audio or PDF files the conversation names"] : []),
-      ...(search ? ["search_web searches the web when the user's request needs it"] : [])]
+      ...(search ? ["search_web searches the web when the user's request needs it"] : []),
+      ...(orchestrator ? ["exit_plan_mode and enter_plan_mode hand off between planning and execution"] : [])]
     const off = ["run_command", ...(media ? [] : ["read_file"]), "write_file", "edit_file", ...(search ? [] : ["search_web"]), "invoke_subagent"]
-    const saved = media ? "" : " When a tool's output is cut short and saved to this session's brain/<conversation-id>/.system_generated/steps/<step>/output.txt, read_file may open that file and no other."
-    lines.push(`Antigravity's own tools are turned off in this session but for ${own.join(" and ")}: ${why.join(", and ")}. Every call to another (${off.join(", ")} and the rest) fails: otherwise use only the tools named ${IDE_TOOLS}.${saved}`)
+    const saved = (search && !media) ? " When a tool's output is cut short and saved to this session's brain/<conversation-id>/.system_generated/steps/<step>/output.txt, read_file may open that file and no other." : ""
+    lines.push(`Antigravity's own tools are turned off in this session but for ${formatList(own)}: ${why.join(", and ")}. Every call to another (${off.join(", ")} and the rest) fails: otherwise use only the tools named ${IDE_TOOLS}.${saved}`)
   } else {
     lines.push(media
       ? `Antigravity's own tools are turned off in this session but for read_file, which opens the video, audio or PDF files the conversation names, and every call to another (run_command, write_file, edit_file, search_web, invoke_subagent and the rest) fails: otherwise use only the tools named ${IDE_TOOLS}.`
       : `Antigravity's own tools (run_command, read_file, write_file, edit_file, search_web, invoke_subagent and the rest) are turned off in this session and every call to one fails: use only the tools named ${IDE_TOOLS}.`)
   }
-  return { instructions: lines.join("\n"), allowed: [IDE_TOOLS, ...(media ? MEDIA_TOOLS : []), ...(search ? SEARCH_TOOLS : [])] }
+  return { instructions: lines.join("\n"), allowed: [IDE_TOOLS, ...(media ? MEDIA_TOOLS : []), ...(search ? SEARCH_TOOLS : []), ...(orchestrator ? PLAN_MODE_TOOLS : [])] }
 }
 
 // JSON-RPC 2.0 over newline-delimited stdio, as ACP specifies.
@@ -3550,6 +3550,9 @@ class Proc {
     // agy's own search_web is let through (bridgeAgentFiles): the session
     // was opened for a client that offered its web search
     this.search = !!opts.search
+    // agy's own exit_plan_mode / enter_plan_mode are let through
+    // (bridgeAgentFiles) so Orchestrator can hand off to Gemini 4 Hydrogen
+    this.orchestrator = !!opts.orchestrator
     // search_web calls seen (id -> query), and the step outputs read
     this.searchCalls = new Map()
     this.searchStepsRead = new Set()
@@ -3719,7 +3722,7 @@ class Proc {
   }
 
   async #spawn() {
-    this.launchKey = await launchKey(this.agyPath, this.workDir, this.media, this.search)
+    this.launchKey = await launchKey(this.agyPath, this.workDir, this.media, this.search, this.orchestrator)
     const port = await ensureControlServer()
     const bin = await ensureShimDir()
     // what this agy reaches the bridge through (toolsUnlistedDiagnosis);
@@ -3761,7 +3764,7 @@ class Proc {
     this.sessionsOpened = false
     const home = currentHome()
     const geminiDir = own.dir || path.join(home || os.homedir(), ".gemini")
-    const hookEnv = await writeDefaultAgentFiles(this.workspace, { ...bridgeAgentFiles(this.media, allowAgyTools, this.search), geminiDir })
+    const hookEnv = await writeDefaultAgentFiles(this.workspace, { ...bridgeAgentFiles(this.media, allowAgyTools, this.search, this.orchestrator), geminiDir })
     this.workspaceFiles = workspaceSnapshot(this.workspace)
     this.logPath = path.join(this.workspace, "agy-acp.log")
     // agy starts its log afresh: what it says is this agy's own
@@ -4179,7 +4182,8 @@ class Proc {
       // Anything that would run inside agy itself (shell, file edits,
       // questions, browser) is denied.
       const tool = ideToolOf(params?.toolCall)
-      if (tool && !this.seeding && this.tools.some((t) => t.name === tool)) {
+      const planTool = this.orchestrator ? planModeToolOf(params?.toolCall) : ""
+      if (!this.seeding && ((tool && this.tools.some((t) => t.name === tool)) || planTool)) {
         const allow = (params?.options || []).find((option) => option?.kind === "allow_once")
         if (allow) return { outcome: { outcome: "selected", optionId: allow.optionId } }
       }
@@ -6140,6 +6144,7 @@ function writeParked(proc, midTurn, rebase = null, keepFolder = true) {
     workspace: keepFolder ? proc.workspace : null,
     media: proc.media,
     ...proc.search ? { search: true } : {},
+    ...proc.orchestrator ? { orchestrator: true } : {},
     // a rebase entry also names the request that left the session (taken
     // only by one going on from it) and the agy still holding the session
     // as it stops (rebaseHolderGone)
@@ -6262,6 +6267,7 @@ function parkRebase(proc, turn, messages, history, opts, convKey) {
   if (!proc.resumable || !proc.sessionId || !proc.hasSentFirstTurn || proc.historyInvalid || proc.seeding ||
     proc.dead || proc.stopping || proc.retiring || proc.convKey !== convKey ||
     proc.workDir !== opts.workDir || proc.media !== opts.media || proc.search !== !!opts.search ||
+    proc.orchestrator !== !!opts.orchestrator ||
     !sameInstructions(proc.instructions, opts.instructions) ||
     !Array.isArray(messages) || !Array.isArray(history)) return null
   // Results agy already took that no row mark holds (a steer that answered
@@ -6340,6 +6346,8 @@ function takeParked(convKey, opts, miss = {}) {
     : !!entry.media !== !!opts.media ? "media"
     // nor one opened without search_web search the web
     : !!entry.search !== !!opts.search ? "search"
+    // nor one opened without plan-mode tools hand off as an Orchestrator
+    : !!entry.orchestrator !== !!opts.orchestrator ? "orchestrator"
     : entry.instructionsHash !== digest(sentInstructionsIdentity(opts.instructions, legacy)) ? "instructions"
     : entry.userCloak !== USER_CLOAK ? "user_cloak"
     : entry.instructionsInSession !== (systemAppend() && !!opts.instructions) ? "instructions_place"
@@ -6520,7 +6528,7 @@ function sparesOn() {
 }
 
 // Everything that decides how Proc starts agy for the current work.
-async function launchKey(agyPath, workDir, media = false, search = false) {
+async function launchKey(agyPath, workDir, media = false, search = false, orchestrator = false) {
   let mtime = 0
   try { mtime = (await fs.promises.stat(agyPath)).mtimeMs } catch {}
   const own = await geminiDirArgs(agyPath)
@@ -6532,7 +6540,8 @@ async function launchKey(agyPath, workDir, media = false, search = false) {
     await noDefaultCustomizationsArgs(agyPath), await telemetryArgs(agyPath), own.args, childEnv(process.env),
     // a session opened with search_web (bridgeAgentFiles); the keys of
     // the others are as they were
-    ...search ? ["search"] : []]))
+    ...search ? ["search"] : [],
+    ...orchestrator ? ["orchestrator"] : []]))
 }
 
 function dropSpare(spare) {
@@ -6540,9 +6549,9 @@ function dropSpare(spare) {
   return spare.stop().catch(() => {})
 }
 
-async function takeSpare(agyPath, workDir, media, search = false) {
+async function takeSpare(agyPath, workDir, media, search = false, orchestrator = false) {
   if (!spares.size || !sparesOn()) return null
-  const key = await launchKey(agyPath, workDir, media, search)
+  const key = await launchKey(agyPath, workDir, media, search, orchestrator)
   const spare = spares.get(key)
   if (!spare) return null
   spares.delete(key)
@@ -6620,10 +6629,10 @@ async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew
   let extra = null
   // never a media request: the agy's folder still holds the clips it was sent
   const launch = !forceNew && isFreshConversation && freshToolless(opts) && !opts.media
-    ? await launchKey(agyPath, opts.workDir, opts.media, opts.search).catch(() => null) : null
+    ? await launchKey(agyPath, opts.workDir, opts.media, opts.search, opts.orchestrator).catch(() => null) : null
   // what a quiet agy must have been started as to serve this conversation (reuseIdle)
   const idleLaunch = launch ?? (!forceNew && isFreshConversation && !opts.media
-    ? await launchKey(agyPath, opts.workDir, opts.media, opts.search).catch(() => null) : null)
+    ? await launchKey(agyPath, opts.workDir, opts.media, opts.search, opts.orchestrator).catch(() => null) : null)
   for (let attempt = 0; ; attempt++) {
     const keys = extra && extra !== convKey ? [convKey, extra] : [convKey]
     const outcome = await withAcquireLocks(keys, async () => {
@@ -6732,7 +6741,8 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     const retriedOpening = isFreshConversation && existing.failedOpening
     const compatible = !forceNew && !existing.dead && !existing.retiring && sameAccount(existing) &&
       existing.bridgeEpoch === bridgeEpoch && existing.workDir === opts.workDir && existing.media === opts.media &&
-      existing.search === !!opts.search && sameInstructions(existing.instructions, opts.instructions) &&
+      existing.search === !!opts.search && existing.orchestrator === !!opts.orchestrator &&
+      sameInstructions(existing.instructions, opts.instructions) &&
       (existing.matchesHistory(matchedHistory) || continuedFresh)
     if (compatible && (!(isFreshConversation && existing.hasSentFirstTurn) || continuedFresh || retriedOpening)) {
       if (continuedFresh) {
@@ -6758,6 +6768,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
         existing.workDir !== opts.workDir ? "work_dir" :
         existing.media !== opts.media ? "media" :
         existing.search !== !!opts.search ? "search" :
+        existing.orchestrator !== !!opts.orchestrator ? "orchestrator" :
         !sameInstructions(existing.instructions, opts.instructions) ? "instructions" :
         newOpening ? "fresh_after_first" :
         !(existing.matchesHistory(matchedHistory) || continuedFresh) ? "history" : "fresh_after_first"
@@ -6808,7 +6819,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     resume = null
   } else if (resume) await stoppingSessions.get(resume.sessionId)?.catch(() => {})
   // a spare runs in a folder of its own, and a resumed session needs its own
-  const spare = resume?.workspace ? null : await takeSpare(agyPath, opts.workDir, opts.media, opts.search)
+  const spare = resume?.workspace ? null : await takeSpare(agyPath, opts.workDir, opts.media, opts.search, opts.orchestrator)
   while (!spare && allProcs.size >= maxProcs()) {
     const idle = spares.values().next().value
     if (idle) {
@@ -13238,7 +13249,6 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             // derives a key, instructions or history from the body.
             const layout = requestLayout(body)
             body = { ...foldSplitCalls(canonicalBody(body)), model: requestedModel }
-            if (isOrchestrator(requestedModel)) return jsonError(400, orchestratorRefusal(requestedModel), undefined, { noRetry: true })
             const sessionScope = requestSessionScope(fetchInput, init) +
               (requestHeader(fetchInput, init, "x-magpie-subagent") && agentSummaryAsk(body) ? AGENT_SUMMARY_SCOPE : "")
             // an account's conversations are its own: its agy has them
@@ -13288,6 +13298,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             if (media && !(takesMedia(requestedModel) && takesMedia(model))) {
               return jsonError(400, `agy bridge: video, audio or PDF input to ${requestedModel} is not supported. Choose a Gemini model`, undefined, { noRetry: true })
             }
+            const orchestrator = isOrchestrator(requestedModel) || isOrchestrator(model)
             const selection = { model: requestedModel, effort: requestedEffort(body, saidEffort), ...(rechecked ? { offered: true } : {}) }
             // Claude Code's AgentSummary in short notes (opt-in, plugins#1701):
             // answered by a one-shot, tool-free agy on the resolved model,
@@ -13353,7 +13364,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                 messages: body.messages, layout, nonstream: body.stream === false, reqId, convKey,
                 legacyConvKey: legacyConvKey !== convKey ? legacyConvKey : "",
                 hasToolResults: resultBlocks.length > 0, userId: body.metadata?.user_id || "", sessionScope,
-                media, search: nativeSearch }
+                media, search: nativeSearch, orchestrator }
               let answeredIds = null
               // tools the steered prompt names as callable now (grown mid-turn)
               let grownTools = null
@@ -13363,7 +13374,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                 const fresh = await storedSignIn({ fresh: true })
                 if (cannotSignIn(fresh) || heldByAnother(fresh, email) || (home == null && (email ? ownerUnknown(fresh) : given) && anotherOwn(email))) return null
                 if (resultBlocks.length && replayHistoryProblem(body, resultBlocks)) return null
-                const spare = await takeSpare(agy, workDir, media, nativeSearch)
+                const spare = await takeSpare(agy, workDir, media, nativeSearch, orchestrator)
                 if (spare) await spare.stop().catch(() => {})
                 return acquireProc(
                   agy,

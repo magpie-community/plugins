@@ -120,12 +120,11 @@ MCP server. The control port listens on loopback only, with a token per process.
   `"modelProvider": "gemini"` (AI Studio key) in settings.json doesn't change
   this list: it lists the Google account's models. An AI Studio key is added on
   magpie's Providers page as Google Gemini.
-  Orchestrator (Neon, Carbon, Argon) is not listed (since 0.1.72): it pairs a
-  planner with Gemini 4 Hydrogen, which edits files and runs commands with
-  agy's own tools, and this plugin lets the model use only the client's tools,
-  so through it Orchestrator would be its planner alone. A request naming one
-  gets a 400 that says which model to choose instead (Neon, Carbon or Argon,
-  each with its thinking levels).
+  Orchestrator (Neon, Carbon, Argon) is listed whenever agy offers it (since
+  0.1.244): its planner hands off to Gemini 4 Hydrogen and back via agy's
+  in-session `exit_plan_mode` / `enter_plan_mode` tools without touching the
+  disk. Orchestrator sessions additionally allow those two handoff tools while
+  keeping all file edits and commands on the client's own tools.
 - **Streaming with thought summaries**: summaries come back as `thinking` blocks.
   Set `AGY_BRIDGE_THINKING=0` to turn them off.
 - **Image input**: inline base64 PNG, JPEG, GIF and WebP. This needs agy 1.5.0 or
