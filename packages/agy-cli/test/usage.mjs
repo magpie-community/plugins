@@ -2202,7 +2202,8 @@ if (args[0] === "--version") {
   if (fs.existsSync(${JSON.stringify(hangGate)})) { setInterval(() => {}, 1000) }
   else { console.log("1.5.27") }
 } else {
-  console.log(${JSON.stringify(reportJson)})
+  // slower than the hang probe's 250ms, as a loaded machine is (plugins#2314)
+  setTimeout(() => console.log(${JSON.stringify(reportJson)}), 400)
 }
 `)
   if (process.platform === "win32") {
@@ -2217,10 +2218,15 @@ if (args[0] === "--version") {
   await fs.rm(hangGate, { force: true })
   const manual = createUsageReader(() => exe, { env: process.env, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   // Also check on the SAME reader instance that held wasn't written!
-  const readSame = createUsageReader(() => exe, { env: { ...process.env, AGY_BRIDGE_USAGE_TIMEOUT_MS: "250" }, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
+  // The 250ms is for the hanging --version alone; the read that has to
+  // succeed gets the default, which the reader reads from env at call time,
+  // so a loaded machine's slow spawns aren't a held-back refresh (plugins#2314).
+  const sameEnv = { ...process.env, AGY_BRIDGE_USAGE_TIMEOUT_MS: "250" }
+  const readSame = createUsageReader(() => exe, { env: sameEnv, tempRoot: dir, signIn: async () => ({ state: "unknown" }) })
   await fs.writeFile(hangGate, "1")
   assert.deepEqual(await readSame({ printOnly: true, usageCmdOnly: true }), { windows: [], notRead: true, signIn: "kept" })
   await fs.rm(hangGate, { force: true })
+  delete sameEnv.AGY_BRIDGE_USAGE_TIMEOUT_MS
   const after = await readSame({ printOnly: true, asked: true })
   assert.equal(after.error, undefined, after.error)
   assert.equal(after.windows[0].used, 25)
