@@ -1551,3 +1551,190 @@ test("STREAM-9: repeated allocation after a choice's holds finish", () => {
   expect(calls.map((x) => x.id)).toEqual(["a", "b", "c"]);
   expect(calls.map((x) => JSON.parse(x.function.arguments).v)).toEqual([1, 2, 3]);
 });
+
+// --- #2299: an explicit index never joins a call an index-less one started --
+// The vendor's index names its own calls. A call that came with no index was
+// given a slot by the middleware, and that slot is not the vendor's: an
+// explicit index that lands on it with another call is a new call, moved to a
+// free slot, and the vendor's later pieces of that index follow it there.
+const call = (index, id, name, args) => {
+  const t = { id, type: "function", function: { name, arguments: args } };
+  if (typeof index === "number") t.index = index;
+  if (!id) delete t.id;
+  if (!name) delete t.function.name;
+  return t;
+};
+const piece = (index, args, id) => {
+  const t = { function: { arguments: args } };
+  if (typeof index === "number") t.index = index;
+  if (id) t.id = id;
+  return t;
+};
+const ev = (tcs, choice = 0, extra = {}) => ({ choices: [{ index: choice, delta: { tool_calls: tcs }, ...extra }] });
+const fin = (choice = 0) => ({ choices: [{ index: choice, delta: {}, finish_reason: "tool_calls" }] });
+const byIdOf = (calls) => Object.fromEntries(calls.map((x) => [x.id, x]));
+
+test("STREAM-10: the #2299 stream gives two calls, not 0:a:t:{\"x\":1}{\"y\":2}", () => {
+  // the issue's three chunks, literally
+  const out = stream(ctx(), [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "a", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "b", type: "function", function: { name: "u", arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.map((x) => `${x.index}:${x.id}:${x.function.name}:${x.function.arguments}`))
+    .toEqual(['0:a:t:{"x":1}', '1:b:u:{"y":2}']);
+  // what a client joins by index is the same two calls
+  const a = assemble(out);
+  expect(a.order).toEqual([0, 1]);
+  expect(JSON.parse(a.calls[0].args)).toEqual({ x: 1 });
+  expect(JSON.parse(a.calls[1].args)).toEqual({ y: 2 });
+});
+
+test("STREAM-10: later pieces of the moved index follow the call they were moved to", () => {
+  const out = stream(ctx(), [
+    ev([call(undefined, "a", "t", '{"x":1}')]),
+    ev([call(0, "b", "u", '{"y"')]),
+    ev([piece(0, ":2")]),          // the vendor's index, no id
+    ev([piece(0, ',"z":3', "b")]), // the vendor's index, its id again
+    ev([piece(undefined, "}")]),   // no index, no id: the last call on the choice
+    fin(),
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const by = byIdOf(calls);
+  expect(by.a.index).toBe(0);
+  expect(by.a.function.arguments).toBe('{"x":1}');
+  expect(by.b.index).toBe(1);
+  expect(by.b.function.name).toBe("u");
+  expect(JSON.parse(by.b.function.arguments)).toEqual({ y: 2, z: 3 });
+});
+
+test("STREAM-10: the vendor's next index never joins the call moved onto its slot", () => {
+  const out = stream(ctx(), [
+    ev([call(undefined, "a", "t", '{"n":1}')]), // slot 0
+    ev([call(0, "b", "t", '{"n":2}')]),         // vendor 0 -> slot 1
+    ev([call(1, "c", "t", '{"n"')]),            // vendor 1: slot 1 is b's, so -> slot 2
+    ev([piece(1, ":3}")]),                      // vendor 1 again, no id: c
+    ev([{ index: 2, type: "function" }]),       // vendor 2's head alone: slot 2 is c's
+    ev([piece(2, '{"n":4}', "d")]),
+    fin(),
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(4);
+  const by = byIdOf(calls);
+  expect(Object.keys(by).sort()).toEqual(["a", "b", "c", "d"]);
+  for (const [id, n] of Object.entries({ a: 1, b: 2, c: 3, d: 4 })) {
+    expect(JSON.parse(by[id].function.arguments)).toEqual({ n });
+  }
+  expect(new Set(calls.map((x) => x.index)).size).toBe(4); // no two share an index
+});
+
+test("STREAM-10: an index-less no-id call that took the slot keeps it too", () => {
+  const out = stream(ctx(), [
+    ev([call(undefined, "", "t", '{"x":1}')]),
+    ev([call(0, "b", "u", '{"y":2}')]),
+    fin(),
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls.map((x) => [x.index, x.function.name, x.function.arguments]))
+    .toEqual([[0, "t", '{"x":1}'], [1, "u", '{"y":2}']]);
+});
+
+test("STREAM-10: both calls in one chunk, and the second in the finish chunk", () => {
+  for (const events of [
+    [ev([call(undefined, "a", "t", '{"x":1}'), call(0, "b", "u", '{"y":2}')]), fin()],
+    [ev([call(undefined, "a", "t", '{"x":1}')]), ev([call(0, "b", "u", '{"y":2}')], 0, { finish_reason: "tool_calls" })],
+  ]) {
+    const calls = emittedCalls(stream(ctx(), events));
+    expect(calls.map((x) => `${x.index}:${x.id}:${x.function.name}:${x.function.arguments}`))
+      .toEqual(['0:a:t:{"x":1}', '1:b:u:{"y":2}']);
+  }
+});
+
+test("STREAM-10: a choice with no index and a second choice keep their own slots", () => {
+  const noIndex = (tcs, extra = {}) => ({ choices: [{ delta: { tool_calls: tcs }, ...extra }] });
+  const calls = emittedCalls(stream(ctx(), [
+    noIndex([call(undefined, "a", "t", '{"x":1}')]),
+    noIndex([call(0, "b", "u", '{"y":2}')]),
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+  ]));
+  expect(calls.map((x) => `${x.index}:${x.id}:${x.function.arguments}`)).toEqual(['0:a:{"x":1}', '1:b:{"y":2}']);
+
+  // choice 0 moved its index 0; choice 1's own index 0 is untouched
+  const two = emittedCalls(stream(ctx(), [
+    ev([call(undefined, "a", "t", '{"x":1}')], 0),
+    ev([call(0, "b", "u", '{"y":2}')], 0),
+    ev([call(0, "c", "v", '{"z":3}')], 1),
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]));
+  const by = byIdOf(two);
+  expect([by.a.choiceSlot, by.a.index]).toEqual([0, 0]);
+  expect([by.b.choiceSlot, by.b.index]).toEqual([0, 1]);
+  expect([by.c.choiceSlot, by.c.index]).toEqual([1, 0]);
+  expect(JSON.parse(by.c.function.arguments)).toEqual({ z: 3 });
+});
+
+test("STREAM-10: a move ends with its choice's finish", () => {
+  const calls = emittedCalls(stream(ctx(), [
+    ev([call(undefined, "a", "t", '{"x":1}')]),
+    ev([call(0, "b", "u", '{"y":2}')]),
+    fin(),
+    ev([call(0, "c", "v", '{"z":3}')]),
+    fin(),
+  ]));
+  expect(calls.map((x) => `${x.index}:${x.id}:${x.function.arguments}`))
+    .toEqual(['0:a:{"x":1}', '1:b:{"y":2}', '0:c:{"z":3}']);
+});
+
+test("STREAM-10: an explicit index still continues an unfinished index-less call", () => {
+  // a vendor that numbers only the later pieces of a call: the hold is not a
+  // complete object yet, so the piece is the same call, with its id or without
+  for (const id of ["a", "", "a2"]) {
+    const calls = emittedCalls(stream(ctx(), [
+      ev([call(undefined, "a", "t", '{"x"')]),
+      ev([piece(0, ":1}", id)]),
+      fin(),
+    ]));
+    expect(calls.length, `id=${id}`).toBe(1);
+    expect(calls[0].id).toBe("a");
+    expect(calls[0].function.arguments).toBe('{"x":1}');
+  }
+  // a head with the index after a finished call starts the vendor's call, and
+  // the pieces that follow it go there, not onto the finished one
+  const head = emittedCalls(stream(ctx(), [
+    ev([call(undefined, "a", "t", '{"x":1}')]),
+    ev([{ index: 0, type: "function" }]),
+    ev([piece(0, '{"y":2}')]),
+    fin(),
+  ]));
+  expect(head.map((x) => `${x.index}:${x.id}:${x.function.arguments}`)).toEqual(['0:a:{"x":1}', '1::{"y":2}']);
+  // its id again, with nothing more, is still the same call
+  const again = emittedCalls(stream(ctx(), [
+    ev([call(undefined, "a", "t", '{"x":1}')]),
+    ev([{ index: 0, id: "a", type: "function" }]),
+    fin(),
+  ]));
+  expect(again.map((x) => `${x.index}:${x.id}:${x.function.arguments}`)).toEqual(['0:a:{"x":1}']);
+});
+
+test("STREAM-10: a move from a finished turn never redirects the next turn's index", () => {
+  // after the finish, slot 1 is taken again by an index-less call; the old
+  // move (vendor 0 -> slot 1) must not send the next vendor 0 onto it
+  const calls = emittedCalls(stream(ctx(), [
+    ev([call(undefined, "a", "t", '{"n":1}')]),
+    ev([call(0, "b", "t", '{"n":2}')]),
+    fin(),
+    ev([call(undefined, "x", "t", '{"n":3}')]),
+    ev([call(undefined, "y", "t", '{"n":4}')]),
+    ev([call(0, "z", "t", '{"n":5}')]),
+    fin(),
+  ]));
+  expect(calls.length).toBe(5);
+  const by = byIdOf(calls);
+  for (const [id, n] of Object.entries({ a: 1, b: 2, x: 3, y: 4, z: 5 })) {
+    expect(JSON.parse(by[id].function.arguments), id).toEqual({ n });
+  }
+  expect([by.x.index, by.y.index, by.z.index]).toEqual([0, 1, 2]);
+});

@@ -39,7 +39,11 @@
 // whole-argument fragment per call is exactly what a well-behaved vendor
 // would have sent. A fragment with no index and no id continues the last
 // held call on its choice; a fragment that repeats a call's id continues
-// that call even when it carries no index.
+// that call even when it carries no index. A fragment with an explicit
+// index that lands on a slot an index-less call was given, once that call is
+// a complete object and the fragment does not repeat its id, is the vendor's
+// own new call: it moves to a free slot, and the vendor's later pieces of that
+// index follow it there (plugins#2299).
 //
 // mode option: "repair" (default) repairs; "off" passes everything.
 
@@ -115,6 +119,11 @@ export function onEvent(ev, ctx) {
     }
     for (const ck of ctx.state.holdOrder || []) {
       if (finishing.has(ck.slice(0, ck.lastIndexOf('|')))) delete ctx.state.hold[ck];
+    }
+    // A finished choice's moved indexes end with its calls: the vendor's next
+    // index 0 on that choice is a new call at its own slot.
+    for (const mk in ctx.state.moved || {}) {
+      if (finishing.has(mk.slice(0, mk.lastIndexOf('|')))) delete ctx.state.moved[mk];
     }
     ctx.state.holdOrder = (ctx.state.holdOrder || []).filter((ck) => ctx.state.hold[ck]);
     const out = {};
@@ -202,6 +211,46 @@ function nextChoiceSlot(st, choice) {
   return next;
 }
 
+// explicitSlot returns the slot a fragment with an explicit tool_calls.index
+// is held in. The slot is the vendor's index unless that slot is held by a
+// different call: one that came with no index and was given the slot here, or
+// one whose own index was moved onto it. Then the vendor's call is moved to a
+// free slot on its choice, and st.moved sends that index's later pieces after
+// it (plugins#2299). Two pieces with the same explicit index are one call, as
+// before: the vendor's own numbering is not second-guessed.
+function explicitSlot(st, choice, tc) {
+  const vendor = tc.index;
+  const mk = choice + '|' + vendor;
+  if (!st.moved) st.moved = {};
+  if (Object.prototype.hasOwnProperty.call(st.moved, mk)) {
+    const slot = st.moved[mk];
+    if (st.hold[choice + '|' + slot]) return slot;
+    delete st.moved[mk];
+  }
+  const h = st.hold[mk]; // the hold at slot `vendor` on this choice
+  if (!h || h.vendor === vendor) return vendor;
+  if (h.vendor === undefined) {
+    // An index-less call holds the slot. A vendor that numbers only the later
+    // pieces of a call continues it: the piece joins while the call is still
+    // an incomplete object, or when it repeats the call's id and adds nothing.
+    // Once the call is complete, a piece with another id (or none), a name or
+    // argument text starts the vendor's own call (the same completeness rule
+    // as a reused id below).
+    const f = tc.function;
+    const fragName = f && typeof f === 'object' && typeof f.name === 'string' ? f.name : '';
+    const fragArgs = f && typeof f === 'object' && typeof f.arguments === 'string' ? f.arguments : '';
+    const sameId = typeof tc.id === 'string' && tc.id !== '' && tc.id === h.id;
+    const starts = !sameId || fragArgs.trim() !== '' || (fragName !== '' && h.name !== '');
+    if (!(starts && completeObject(h.frags.join('')))) {
+      h.vendor = vendor; // from here on it is the vendor's call `vendor`
+      return vendor;
+    }
+  }
+  const slot = nextChoiceSlot(st, choice);
+  st.moved[mk] = slot;
+  return slot;
+}
+
 // Returns true when this fragment was taken over (held); false for
 // elements the middleware cannot process (null, numbers, ...) — those stay
 // in the event untouched rather than being silently stripped with the
@@ -239,7 +288,7 @@ function holdFragment(ctx, ch, tc) {
   // repeats a call's id and carries no index continues that call too.
   let idx;
   if (typeof tc.index === 'number') {
-    idx = tc.index;
+    idx = explicitSlot(st, choiceKey(ch), tc);
   } else if (!tc.id) {
     // A fragment with no index and no id continues the last held call ON THIS
     // CHOICE, not the last one globally: holdOrder mixes choices, and taking
@@ -287,7 +336,9 @@ function holdFragment(ctx, ch, tc) {
   const key = choiceKey(ch) + '|' + idx;
   let h = st.hold[key];
   if (!h) {
-    h = { index: idx, id: '', name: '', frags: [] };
+    // vendor is the tool_calls.index the vendor gave this call, undefined
+    // for a call that came without one and was given a slot here.
+    h = { index: idx, id: '', name: '', frags: [], vendor: typeof tc.index === 'number' ? tc.index : undefined };
     st.hold[key] = h;
     st.holdOrder.push(key);
   }

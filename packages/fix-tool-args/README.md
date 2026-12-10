@@ -73,7 +73,14 @@ without the middleware. A fragment with no `index` and no `id` continues
 the last held call, so a vendor that sends `index` only on the first
 fragment is not split in two. A new call that carries no `index` is given
 one past the highest slot currently held on its own choice, so it never
-lands on a slot an explicit index or another choice already took. A
+lands on a slot an explicit index or another choice already took. The
+reverse holds too: when a fragment with an explicit `index` lands on a slot
+an index-less call was given, and that call is already a complete object,
+a fragment that doesn't repeat its `id` (or brings a name or argument text)
+is the vendor's own new call. It moves to the next free slot on its choice,
+and the vendor's later pieces of that `index` follow it there, so the
+emitted `index` of a moved call is not the vendor's. While the index-less
+call is still incomplete, the fragment continues it. A
 fragment that repeats a call's `id` and
 carries no `index` continues that call as well, so a vendor that sends the
 id on every argument piece keeps one call; a different `id` is a different
