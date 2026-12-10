@@ -7,10 +7,14 @@
 // the model list, usage and speech go without it. Nothing leaves the
 // machine.
 import { afterEach, expect, test } from "bun:test"
-import { WorkBuddyAIAuthPlugin, WorkBuddyAuthPlugin } from "./index.mjs"
+import { WorkBuddyAIAuthPlugin, WorkBuddyAuthPlugin, _internal } from "./index.mjs"
 
 const real = globalThis.fetch
-afterEach(() => (globalThis.fetch = real))
+afterEach(() => {
+  globalThis.fetch = real
+  // the renewal below is the plugin's to remember; other files start clean
+  for (const k of ["renewing", "refusedRefresh", "renewed", "aheadHeld", "desktopHeld"]) _internal[k]?.clear()
+})
 
 function record(answer) {
   const sent = []
@@ -75,4 +79,41 @@ test("the model list goes without it", async () => {
   await hooks.provider.models(provider, { auth: { type: "api", key: "ck_0123456789abcdef" } })
   expect(sent.map((s) => s.url)).toEqual(["https://copilot.tencent.com/v3/config"])
   expect(sent[0].headers.get("x-private-data")).toBe(null)
+})
+
+// plugins#2320: the CLI leaves X-Agent-Intent off a custom model's request
+// too (shouldApplyInternalModelRequestHeaders is false for one, and the
+// transformRequest it adds drops X-Private-Data and X-Agent-Intent both);
+// every other chat carries "craft".
+test("a custom model's chat goes without X-Agent-Intent, others with craft", async () => {
+  for (const [site, plugin, url] of builds) {
+    const h = await ask(plugin, url, chat("glm-5.3"))
+    expect([site, h.get("x-agent-intent")]).toEqual([site, "craft"])
+    for (const model of ["custom:corp-llm|corp-llm", "custom-local:mine"]) {
+      const c = await ask(plugin, url, chat(model), { headers: { "X-Agent-Intent": "craft" } })
+      expect([site, model, c.get("x-agent-intent")]).toEqual([site, model, null])
+    }
+  }
+})
+
+test("a custom model's chat sent again on a renewed token still goes without them", async () => {
+  const sent = []
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(String(url))
+    const headers = new Headers(init?.headers)
+    sent.push({ path: u.pathname, headers })
+    if (u.pathname === "/v2/plugin/auth/token/refresh")
+      return Response.json({ code: 0, msg: "ok", data: { accessToken: "new", refreshToken: "r2", expiresIn: 3600, refreshExpiresIn: 7200 } })
+    if (headers.get("authorization") !== "Bearer new")
+      return new Response("no", { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' } })
+    return stream()
+  }
+  const hooks = await WorkBuddyAIAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const auth = { ...oauth, refresh: "r1", refreshExpiresAt: Date.now() + 86400_000, domain: "www.workbuddy.ai" }
+  const l = await hooks.auth.loader(async () => auth)
+  const res = await l.fetch("https://www.workbuddy.ai/v2/chat/completions", { method: "POST", body: chat("custom:corp-llm|corp-llm") })
+  expect(res.status).toBe(200)
+  const chats = sent.filter((s) => s.path === "/v2/chat/completions")
+  expect(chats.map((c) => c.headers.get("authorization"))).toEqual(["Bearer tok", "Bearer new"])
+  for (const c of chats) expect([c.headers.get("x-agent-intent"), c.headers.get("x-private-data")]).toEqual([null, null])
 })

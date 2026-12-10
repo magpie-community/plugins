@@ -252,8 +252,9 @@ Each chat carries WorkBuddy's headers:
   the user's "model optimization" setting: `true` says the user's data is
   not used to optimize WorkBuddy's models (always so for an enterprise).
   The plugin sends `true` whatever the agent sent. A chat to a custom
-  model (`custom:` or `custom-local:`) goes without it, as the CLI's
-  does, and so do the model list, usage and speech.
+  model (`custom:` or `custom-local:`) goes without it and without
+  `X-Agent-Intent`, as the CLI's does; the model list, usage and speech go
+  without `X-Private-Data` too.
 
 Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
 native device SDK before each prompt, a `traceparent`, which the CLI

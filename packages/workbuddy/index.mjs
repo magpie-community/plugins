@@ -721,9 +721,24 @@ const SDK_ARCH = { x64: "x64", arm64: "arm64", arm: "arm", ia32: "x32", x32: "x3
 // there. The model list, the usage calls and the speech routes go without
 // it, as the client's do: nothing else in the CLI sets it, and the
 // desktop's own requests carry it only on its image proxy (VlmUpstream).
+//
+// A custom model's request goes without X-Agent-Intent too: the CLI sets
+// it again only where shouldApplyInternalModelRequestHeaders holds (never
+// for a custom model), and the transformRequest it adds for a custom model
+// drops X-Private-Data and X-Agent-Intent both, whatever was set before
+// (plugins#2320). sign() sets the intent, so this runs after every sign()
+// of a chat.
+//
+// customModel is whether WorkBuddy's CLI takes model as a custom one by its
+// id (isCustomModelRequest: CUSTOM_MODEL_ID_PREFIX "custom:", an
+// enterprise's own model, or CUSTOM_LOCAL_MODEL_PREFIX "custom-local:").
+const customModel = (model) => typeof model === "string" && /^custom(-local)?:/.test(model)
+
 function chatHeaders(site, headers, model) {
-  if (typeof model === "string" && /^custom(-local)?:/.test(model)) headers.delete("X-Private-Data")
-  else headers.set("X-Private-Data", "true")
+  if (customModel(model)) {
+    headers.delete("X-Private-Data")
+    headers.delete("X-Agent-Intent")
+  } else headers.set("X-Private-Data", "true")
   headers.set("X-Agent-Type", "main")
   if (site.runtime) headers.set("X-Agent-Runtime", site.runtime)
   else headers.delete("X-Agent-Runtime")
@@ -6504,6 +6519,7 @@ function makePlugin(site) {
               renewed = true
               a = r.a
               sign(site, a, headers)
+              chatHeaders(site, headers, model)
               ids = reattend(headers, ids, who, (who = scopeOf(a)))
               const again = await post(b)
               if (again.status !== 401) return again
