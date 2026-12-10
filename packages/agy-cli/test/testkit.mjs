@@ -29,6 +29,10 @@ const require = createRequire(import.meta.url)
 export const REPO_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 // AGY_BRIDGE_TEST_INDEX 只用于反向验证（让同一套用例跑修复前的旧副本，确认能抓到旧缺陷）。
 export const INDEX_FILE = process.env.AGY_BRIDGE_TEST_INDEX || path.join(REPO_DIR, "index.mjs")
+// What agy 1.5.28 logs of a session's MCP servers, from kkunkunya's
+// agy-acp.log in plugins#2297: the preload, then, 5s later, its failure
+export const SESSION_MCP_PRELOAD_LINE = "I1210 09:18:41.330000     712 session_handlers.go:681] Preloading 1 MCP servers of the session"
+export const SESSION_MCP_FAILED_LINE = "E1210 09:18:46.330000     712 session_handlers.go:685] Failed to preload the session's MCP servers: context deadline exceeded"
 export const USAGE_FILE = path.join(REPO_DIR, "usage.mjs")
 export const MODEL_IDS_FILE = path.join(REPO_DIR, "model-ids.mjs")
 export const PLATFORM_FILE = path.join(REPO_DIR, "platform.mjs")
@@ -244,24 +248,18 @@ class FakeAgy {
     // listTools(env) false stands in for an `nc` agy never runs (nc.cmd
     // under agy 1.5 on Windows, plugins#1239).
     this.listsTools = () => typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false
-    // agy starts its --log-file afresh and says there, some seconds after
-    // it starts, that it has the experiments it fetches after signing in
-    // (plugins#2297); experimentsDelayMs null: it never says so
+    // agy starts its --log-file afresh, and says there, seconds after a
+    // session opens, that it is loading the session's MCP servers, and if
+    // they missed its 5s, that they did (plugins#2297; kit.sessionMcp)
     const logAt = child.args.indexOf("--log-file")
     this.logFile = logAt >= 0 ? child.args[logAt + 1] : null
-    this.experimented = false
+    this.sessionMcpFailed = false
+    this.sessionMcpTimers = new Set()
     if (this.logFile) {
       try { fs.writeFileSync(this.logFile, "I1210 00:00:00.000000       1 serve.go:30] Starting ACP server (fake)\n") } catch {}
-      const say = () => {
-        if (child.closed) return
-        this.experimented = true
-        try { fs.appendFileSync(this.logFile, `I1210 00:00:04.000000      50 experiment_manager.go:120] ${kit.experimentsLine}\n`) } catch {}
-      }
-      if (kit.experimentsDelayMs === 0) say()
-      else if (kit.experimentsDelayMs != null) this.experimentsTimer = setTimeout(say, kit.experimentsDelayMs).unref()
     }
     child.onKill = () => {
-      clearTimeout(this.experimentsTimer)
+      for (const timer of this.sessionMcpTimers) clearTimeout(timer)
       this.watchSocket?.close()
       for (const waiter of this.cancelWaiters.splice(0)) waiter()
     }
@@ -297,6 +295,39 @@ class FakeAgy {
     return new Promise((resolve) => {
       this.pendingClient.set(id, resolve)
       this.send({ id, method, params })
+    })
+  }
+
+  // what agy logs of the session's MCP servers after it opened a session:
+  // kit.sessionMcp({ spawn, method, open }) gives { preloadMs, failMs }
+  // (failMs null: they loaded, which agy doesn't log) or null (no line);
+  // the lines are the reporter's (plugins#2297), in agy's glog format
+  preloadSessionMcp(method) {
+    if (!this.logFile) return
+    const open = this.kit.sessionMcpOpens++
+    const plan = typeof this.kit.sessionMcp === "function"
+      ? this.kit.sessionMcp({ spawn: this.spawnIndex, method, open })
+      : this.kit.sessionMcp
+    if (!plan) return
+    this.sessionMcpFailed = false
+    const later = (ms, fn) => {
+      const timer = setTimeout(() => {
+        this.sessionMcpTimers.delete(timer)
+        if (!this.child.closed) fn()
+      }, ms)
+      timer.unref?.()
+      this.sessionMcpTimers.add(timer)
+    }
+    // a workspace the bridge already removed (an agy ended without a kill
+    // the fake sees, as windowsTreeKill does) takes no more lines
+    const append = (line) => {
+      try { fs.appendFileSync(this.logFile, `${line}\n`); return true } catch { return false }
+    }
+    later(plan.preloadMs ?? 0, () => {
+      if (!append(SESSION_MCP_PRELOAD_LINE) || plan.failMs == null) return
+      later(plan.failMs, () => {
+        if (append(SESSION_MCP_FAILED_LINE)) this.sessionMcpFailed = true
+      })
     })
   }
 
@@ -338,6 +369,7 @@ class FakeAgy {
       const models = { currentModelId: this.kit.initialAgyModel }
       if (this.offered()) models.availableModels = this.offered().map(([modelId, name]) => ({ modelId, name }))
       this.respond(id, { sessionId: this.sessionId, models })
+      this.preloadSessionMcp(method)
     } else if (method === "session/new") {
       this.sessionId = `fake-session-${++this.kit.sessionSerial}`
       // Only the bridge's own processes carry a control token; the catalog's
@@ -350,6 +382,7 @@ class FakeAgy {
       const sendNew = () => {
         // the tier agy acp names for the signed-in account (agy 1.5.18)
         this.respond(id, { sessionId: this.sessionId, models, ...(this.kit.sessionTier ? { _meta: { antigravity: { tier: this.kit.sessionTier } } } : {}) })
+        this.preloadSessionMcp(method)
         if (Array.isArray(this.kit.availableCommands)) {
           this.send({
             method: "session/update",
@@ -384,8 +417,8 @@ class FakeAgy {
 
   async runPrompt(id, params) {
     const index = this.kit.promptSerial++
-    // what agy had of its experiments as the prompt came
-    this.kit.promptExperimented.push({ spawn: this.spawnIndex, experimented: this.experimented })
+    // whether agy had logged that this session's MCP servers failed to load
+    this.kit.promptSessionMcp.push({ spawn: this.spawnIndex, failed: this.sessionMcpFailed })
     this.cancelPending = false
     const handler = this.kit.prompts[index] ?? this.kit.defaultPrompt
     if (typeof handler !== "function") {
@@ -607,9 +640,9 @@ export async function createBridgeKit(options = {}) {
     sessionClose: options.sessionClose ?? false,
     promptImages: options.promptImages ?? false,
     bootDelayMs: options.bootDelayMs ?? 0,
-    experimentsDelayMs: options.experimentsDelayMs === undefined ? 0 : options.experimentsDelayMs,
-    experimentsLine: options.experimentsLine ?? "Experiments refreshed after login",
-    promptExperimented: [],
+    sessionMcp: options.sessionMcp === undefined ? { preloadMs: 0, failMs: null } : options.sessionMcp,
+    sessionMcpOpens: 0,
+    promptSessionMcp: [],
     appendable: options.appendable ?? false,
     listTools: options.listTools ?? true,
     watchTools: options.watchTools ?? true,
@@ -637,6 +670,9 @@ export async function createBridgeKit(options = {}) {
     ...(options.storedSignIn === undefined ? { AGY_BRIDGE_STORED_SIGNIN: "skip" } : {}),
     // no spare agy unless a test asks: suites count spawns and ACP calls
     AGY_BRIDGE_SPARE: "0",
+    // agy's preload of a session's MCP servers is waited for this long
+    // (6s for real): a suite's sessions open in milliseconds
+    AGY_BRIDGE_SESSION_MCP_MS: "20",
     ...(options.env || {}),
   }
   for (const [key, value] of Object.entries(kit.env)) {
