@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { inAccount } from "./account.mjs"
 import { storeCatalogRows } from "./model-ids.mjs"
+import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { commandFailure, parseUsageReport, UsageError } from "./usage-report.mjs"
 
 // An account's quota, as agy says it: `agy usage --output-format json`
@@ -61,6 +62,7 @@ async function fetchUsage(agy, home, { env, list, signal, timeoutMs }) {
     const own = renewDue(home) ? null : usageOnlyDir(home)
     const args = ["usage", "--output-format", "json"]
     let result = own ? await run(agy, ["--gemini_dir", own, ...args], { cwd: directory, env: childEnv, signal, timeoutMs }) : null
+    const first = result
     if (!result || !result.timedOut && !result.canceled && !answered(result)) {
       result = await run(agy, args, { cwd: directory, env: childEnv, signal, timeoutMs })
     }
@@ -86,6 +88,12 @@ async function fetchUsage(agy, home, { env, list, signal, timeoutMs }) {
       throw commandFailure(said)
     } catch (error) {
       const message = error instanceof UsageError ? error.message : "agy's usage report couldn't be read."
+      // a sign-in ends only when agy or Google refuses it: a renewal that
+      // never reached Google (a proxy's 502, a timeout, a slow keyring)
+      // keeps it, as agy-cli's does (plugins#2304, #2305). The run read
+      // has to say so; Google's refusal in the run before it still ends it.
+      const outputOf = (r) => r ? r.stderr + "\n" + r.stdout : ""
+      if (error?.kind === "auth" && stalledRenewal(outputOf(result), home, first !== result ? outputOf(first) : "")) return { windows: [], error: RENEWAL_STALLED, signIn: "kept" }
       if (error?.kind === "auth") return { windows: [], error: "agy's sign-in for this account no longer works: sign in to it again", signIn: "expired" }
       return { windows: [], error: message, signIn: "kept" }
     }

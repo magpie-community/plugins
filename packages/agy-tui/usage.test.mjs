@@ -187,6 +187,36 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/Limits not available/) })
   })
 
+  // TODD257, plugins#2304 (agy-cli's test/usage.mjs lines, as agy writes
+  // them): agy's renewal of an ended access token never reached Google
+  const BAD_GATEWAY = [
+    "keyringAuth: loaded token, expiry=... expired=true",
+    'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+    'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  ]
+  const KEYRING_STALL = ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"]
+  const glog = (lines) => lines.map((l) => `W1209 10:41:00.123456     502 auth.go:90] ${l}`).join("\n")
+
+  test("plugins#2305: agy asking for a sign-in after a renewal that never reached Google keeps it, as agy-cli's #2304", async () => {
+    for (const lines of [BAD_GATEWAY.join("\n"), glog(BAD_GATEWAY), KEYRING_STALL.join("\n"), glog(KEYRING_STALL)]) {
+      said({ stderr: `${lines}\nError: Authentication required. Please log in.`, code: 1 })
+      const u = await usage()
+      expect(u).toMatchObject({ windows: [], signIn: "kept" })
+      expect(u.error).toMatch(/the renewal didn't reach Google/)
+      expect(u.error).not.toMatch(/oauth2|Bad Gateway|expiry/)
+    }
+  })
+
+  test("plugins#2305: Google's refusal beside a stalled renewal, or a sign-in with nothing to renew it, still ends it", async () => {
+    said({ stderr: `${glog([...KEYRING_STALL, 'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."'])}\nError: Authentication required. Please log in.`, code: 1 })
+    expect(await usage()).toMatchObject({ windows: [], signIn: "expired", error: expect.stringMatching(/sign in to it again/) })
+    const acct = "5555666677778888"
+    fs.mkdirSync(path.dirname(tokenFile(homeOf(acct))), { recursive: true })
+    fs.writeFileSync(tokenFile(homeOf(acct)), JSON.stringify({ token: { access_token: "a", expiry: "2026-01-01T00:00:00Z" } }))
+    said({ stderr: `${glog(BAD_GATEWAY)}\nError: Authentication required. Please log in.`, code: 1 })
+    expect(await usage(acct)).toMatchObject({ windows: [], signIn: "expired", error: expect.stringMatching(/sign in to it again/) })
+  })
+
   // PeratX, plugins#2252: a turn's 404 came after a quota refresh, which
   // ran `agy usage` in the account's own folder beside its live agy. The
   // quota is read on a folder of its own (usageOnlyDir, as agy-cli reads

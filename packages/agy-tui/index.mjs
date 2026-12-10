@@ -8,7 +8,8 @@ import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
-import { canSeed, chunks, experimented, mendStores, resumed, writeConversation } from "./seed.mjs"
+import { canSeed, chunks, experimented, mendStores, resumed, turnLog, writeConversation } from "./seed.mjs"
+import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, sweepSnapshots, takeSnapshot } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
@@ -1331,6 +1332,17 @@ export function oldMagpie(version, what) {
   return `the magpie running this plugin is older than ${version}, the first that ${what}: update that magpie (on a server you reach as a Remote magpie, the server's own; in Docker, pull ghcr.io/yetone/magpie:latest and start the container again)`
 }
 
+// signInKept is how a turn that ended on agy's sign-in (a 401, which
+// magpie reads as the sign-in gone) fails when what agy said (`said`, its
+// log of the turn and what it drew) shows its renewal of the sign-in never
+// reached Google (a proxy's 502, a timeout, a slow keyring) and Google
+// refused nothing: a 503 that keeps the sign-in, as agy-cli's does
+// (plugins#2304, #2305). Any other failure is as it was.
+export function signInKept(failure, said, home) {
+  if (failure?.status !== 401 || !stalledRenewal(said, home)) return failure
+  return Object.assign(new Failure(503, `agy-tui: ${RENEWAL_STALLED} Retry shortly.`, { "X-Magpie-Sign-In": "kept" }), { kind: "api_error" })
+}
+
 class Failure extends Error {
   constructor(status, message, headers) {
     super(message)
@@ -2145,7 +2157,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         }
         look()
         const ending = !found?.answer && !declined.length && !asked && noticeFailure(screenTail(screen))
-        if (ending) throw ending
+        if (ending) throw signInKept(ending, `${turnLog(home, ws, logsBefore)}\n${screenTail(screen)}`, home)
         if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))

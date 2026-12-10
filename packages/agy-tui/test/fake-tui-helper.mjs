@@ -157,6 +157,9 @@ rl.on("line", (line) => {
     const logFile = path.join(logs, `cli-fake-${process.pid}.log`)
     fs.mkdirSync(logs, { recursive: true })
     fs.appendFileSync(logFile, `I Creating CLI server backend: product=antigravity workspaceDirs=[${dir}]\n`)
+    // FAKE_TUI_LOG: more of agy's log, as it writes it while starting (its
+    // renewal of the sign-in, plugins#2305)
+    if (process.env.FAKE_TUI_LOG) fs.appendFileSync(logFile, process.env.FAKE_TUI_LOG.replace(/\n?$/, "\n"))
     const fetched = () => { fs.appendFileSync(logFile, "I Experiments refreshed after login\n"); experiments = true }
     const after = Number(process.env.FAKE_TUI_EXPERIMENTS_MS) || 0
     if (!process.env.FAKE_TUI_NO_EXPERIMENTS) after ? setTimeout(fetched, after) : fetched()

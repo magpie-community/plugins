@@ -2216,6 +2216,64 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
+  // TODD257's agy (plugins#2304), as its log writes it: a renewal a
+  // proxy answered 502, and a keyring that timed out
+  const STALLED = [
+    `W1210 09:14:03.512345   502 auth.go:211] token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway`,
+    `W1210 09:14:13.600001   502 keyring.go:88] keyringAuth: timed out after 10s, skipping keyring auth`,
+  ].join("\n")
+  const AUTH_NOTICES = ["⚠ Authentication expired. Please log back in.",
+    "⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential."]
+
+  test("plugins#2305: agy's sign-in notice after a renewal that never reached Google keeps the sign-in: a 503, streamed or not", async () => {
+    for (const notice of AUTH_NOTICES) {
+      set("FAKE_TUI_NOTICE", notice)
+      process.env.FAKE_TUI_LOG = STALLED
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(503)
+        expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+        const { error } = await res.json()
+        expect(error.type).not.toBe("authentication_error")
+        expect(error.message).toContain("the renewal didn't reach Google")
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "api_error", status: 503 })
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+        delete process.env.FAKE_TUI_LOG
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2305: the sign-in notice is still a 401 with no stalled renewal in agy's log, with Google's refusal beside one, or for a sign-in with nothing to renew it", async () => {
+    const noRefresh = JSON.stringify({ token: { access_token: "ya29.old", token_type: "Bearer", expiry: "2026-01-01T00:00:00Z" } })
+    const cases = [
+      ["", ""],
+      [`${STALLED}\nE1210 09:14:14.000001   502 auth.go:230] oauth2: "invalid_grant" "Token has been expired or revoked."`, ""],
+      [STALLED, noRefresh],
+    ]
+    try {
+      for (const notice of AUTH_NOTICES) for (const [log, token] of cases) {
+        set("FAKE_TUI_NOTICE", notice)
+        if (log) process.env.FAKE_TUI_LOG = log
+        else delete process.env.FAKE_TUI_LOG
+        fs.writeFileSync(tokenFile(home), token)
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(401)
+        expect(res.headers.get("x-magpie-sign-in")).toBeNull()
+        expect((await res.json()).error.type).toBe("authentication_error")
+      }
+    } finally {
+      delete process.env.FAKE_TUI_NOTICE
+      delete process.env.FAKE_TUI_LOG
+      fs.writeFileSync(tokenFile(home), "")
+    }
+  }, 120_000)
+
   test("agy asking at its start to trust the folder asks the user in the reply; yes trusts it and sends the message", async () => {
     set("FAKE_TUI_TRUST", "1")
     try {
