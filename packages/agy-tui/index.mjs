@@ -2488,8 +2488,13 @@ const replyKey = (c) => sha(replyText(c))
 // AGY_TUI_STRIP_REPLY_TAGS) without its trailing blocks of the tags named.
 // Nothing added is ever forgiven, nor anything taken out that isn't such a
 // block. Only the list in memory has the words to tell (keptRows), and
-// only so many; the list on disk has hashes alone, so after a restart a
-// chat carries on only as it was.
+// only so many. The list on disk has hashes alone (matchRecord), each
+// message's, and for each of the last turn's user and tool messages the
+// hash of it with all its blocks that close themselves taken out
+// (bareText), so after a restart a chat carries on when every message is
+// as it was, or the last turn's are as they were or without all such
+// blocks, a note after a tool's result that was such blocks alone gone;
+// masking, and some blocks taken out but not others, need the words.
 
 // magpie's masking writes {{KIND_xxxxxxxx}} in place of a value it found
 // (redact.tag: the kind, then 8 lowercase base32 of a keyed hash); the
@@ -2772,9 +2777,47 @@ function lastTurnStart(rows) {
 }
 
 // how much of a chat's words the list keeps in memory, a message and a
-// conversation; past it, the hash alone
+// conversation, in characters; past it, the hash alone. An operator may
+// set either (AGY_TUI_ROW_TEXT_MAX, AGY_TUI_KEPT_TEXT_MAX); anything but a
+// whole number keeps the default.
 const ROW_TEXT_MAX = 256 * 1024
 const KEPT_TEXT_MAX = 512 * 1024
+const textMax = (name, fallback) => {
+  const raw = String(process.env[name] ?? "").trim()
+  return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : fallback
+}
+
+// bareText is a message's text with every block that closes itself taken
+// out, whole lines (droppedBlocks' tag's and bracket's), and the blank
+// lines beside them; null when it has none, or when what is left isn't
+// the text with such blocks taken out
+export function bareText(text) {
+  if (typeof text !== "string" || !text) return null
+  const lines = text.split("\n")
+  if (lines.length > DROP_LINES_MAX) return null
+  // each block from its first line to the line that closes it
+  const ends = blockEnds(lines, 0, lines.length)
+  const gone = new Array(lines.length).fill(false)
+  for (let s = 0; s < lines.length; s++) {
+    if (ends[s] < 0) continue
+    gone.fill(true, s, ends[s])
+    s = ends[s] - 1
+  }
+  if (!gone.includes(true)) return null
+  const blank = (i) => !gone[i] && !lines[i].trim()
+  for (let i = 0; i < lines.length; i++) {
+    if (!blank(i)) continue
+    let end = i
+    while (end + 1 < lines.length && blank(end + 1)) end++
+    if ((i > 0 && gone[i - 1]) || (end + 1 < lines.length && gone[end + 1])) gone.fill(true, i, end + 1)
+    i = end
+  }
+  const bare = lines.filter((_, i) => !gone[i]).join("\n").trim()
+  return droppedBlocks(text, bare) ? bare : null
+}
+
+// a note after a tool's results that was blocks alone, all taken out
+const NOTHING_SAID = rowHash(["user", "", [], ""])
 
 // keptRows is what the list keeps in memory to match a chat tolerantly:
 // each message's hash, and the words of as many as fit, the last turn's
@@ -2783,13 +2826,20 @@ export function keptRows(messages, replies) {
   const rows = messages.map(rowOf)
   const hashes = rows.map(rowHash)
   const turn = lastTurnStart(rows)
-  let budget = KEPT_TEXT_MAX
-  const fits = (n) => n <= ROW_TEXT_MAX && n <= budget && ((budget -= n), true)
+  // the last turn's user and tool messages without their blocks
+  const bare = rows.map((r, i) => {
+    if (i < turn || (r[0] !== "user" && r[0] !== "tool")) return null
+    const text = bareText(r[1])
+    return text == null ? null : rowHash([r[0], text, r[2], r[3]])
+  })
+  let budget = textMax("AGY_TUI_KEPT_TEXT_MAX", KEPT_TEXT_MAX)
+  const rowMax = textMax("AGY_TUI_ROW_TEXT_MAX", ROW_TEXT_MAX)
+  const fits = (n) => n <= rowMax && n <= budget && ((budget -= n), true)
   const texts = new Array(rows.length).fill(null)
   for (let i = turn; i < rows.length; i++) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
   const answers = [...new Set(replies.filter(Boolean).map(replyText))].filter((r) => fits(r.length))
   for (let i = turn - 1; i >= 0; i--) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
-  return { hashes, roles: rows.map((r) => r[0]), texts, turn, answers }
+  return { hashes, roles: rows.map((r) => r[0]), texts, turn, answers, bare }
 }
 
 // a chat's messages up to its answer carry on a kept one's: earlier
@@ -2801,19 +2851,19 @@ export function matchesRows(kept, messages) {
   return rowsMatch(kept, rows, rows.map(rowHash))
 }
 
-function rowsMatch({ hashes, roles, texts, turn }, rows, rowHashes) {
+function rowsMatch({ hashes, roles, texts, turn, bare }, rows, rowHashes) {
   if (rows.length > hashes.length || rows.length < turn) return false
-  const same = (i, k) => hashes[i] === rowHashes[k] || (texts[i] != null && sameFrame(texts[i], rows[k]) && sameContentUpToMasking(texts[i][1], rows[k][1]))
+  const same = (i, k) => hashes[i] === rowHashes[k] || (texts?.[i] != null && sameFrame(texts[i], rows[k]) && sameContentUpToMasking(texts[i][1], rows[k][1]))
   for (let i = 0; i < turn; i++) if (!same(i, i)) return false
   let k = turn
   for (let i = turn; i < hashes.length; i++) {
-    const e = texts[i]
-    if (k < rows.length && (same(i, k) || (e && (e[0] === "user" || e[0] === "tool") && sameFrame(e, rows[k]) && droppedContent(e[1], rows[k][1])))) {
+    const e = texts?.[i]
+    if (k < rows.length && (same(i, k) || (bare?.[i] != null && bare[i] === rowHashes[k]) || (e && (e[0] === "user" || e[0] === "tool") && sameFrame(e, rows[k]) && droppedContent(e[1], rows[k][1])))) {
       k++
       continue
     }
     // a note after a tool's results, of blocks that close themselves alone
-    if (e && e[0] === "user" && roles[i - 1] === "tool" && !e[2].length && typeof e[1] === "string" && droppedBlocks(e[1], "")) continue
+    if (roles[i] === "user" && roles[i - 1] === "tool" && (bare?.[i] === NOTHING_SAID || (e && !e[2].length && typeof e[1] === "string" && droppedBlocks(e[1], "")))) continue
     return false
   }
   return k === rows.length
@@ -2844,9 +2894,13 @@ function withoutReplyTags(text, tags) {
 // same but for masking, or (AGY_TUI_STRIP_REPLY_TAGS) without its
 // trailing blocks of the tags named
 export function matchesReply(kept, content) {
-  if (kept.replies?.includes(replyKey(content))) return true
-  const text = replyText(content)
+  const key = replyKey(content)
+  if (kept.replies?.includes(key)) return true
   const tags = strippedReplyTags()
+  // the answers without those tags' blocks, as hashed when the turn was
+  // kept, for the tags named now and then alike (keptReplies)
+  if (tags.length && kept.stripped?.tags === tags.join(",") && kept.stripped.replies.includes(key)) return true
+  const text = replyText(content)
   return (kept.answers ?? []).some((r) => {
     if (sameTextUpToMasking(r, text)) return true
     if (!tags.length) return false
@@ -2855,11 +2909,45 @@ export function matchesReply(kept, content) {
   })
 }
 
+// keptReplies is how a turn's answers are matched by hash: each one's
+// replyKey and, with AGY_TUI_STRIP_REPLY_TAGS set, each one's without its
+// trailing blocks of those tags, under the tags named (matchesReply)
+export function keptReplies(replies) {
+  const answers = replies.filter(Boolean)
+  const out = { replies: [...new Set(answers.map(replyKey))] }
+  const tags = strippedReplyTags()
+  if (!tags.length) return out
+  const stripped = answers.map(replyText).map((r) => [r, withoutReplyTags(r, tags)]).filter(([r, s]) => s && s !== r).map(([, s]) => sha(s))
+  return stripped.length ? { ...out, stripped: { tags: tags.join(","), replies: [...new Set(stripped)] } } : out
+}
+
+// what of a kept conversation's matching the list on disk has: hashes and
+// roles, never words (matchRecord); what of it a list read back takes, the
+// rest left out (matchFields), so such a one carries on only as it was
+const HASH = /^[0-9a-f]{64}$/
+export function matchRecord(e) {
+  const out = {}
+  for (const name of ["scope", "hashes", "roles", "turn", "bare", "stripped"]) if (e?.[name] !== undefined) out[name] = e[name]
+  return out
+}
+export function matchFields(e) {
+  const hashes = Array.isArray(e?.hashes) && e.hashes.every((h) => HASH.test(h)) ? e.hashes : null
+  const n = hashes?.length
+  const roles = Array.isArray(e?.roles) && e.roles.length === n && e.roles.every((r) => typeof r === "string") ? e.roles : null
+  const bare = Array.isArray(e?.bare) && e.bare.length === n && e.bare.every((h) => h === null || HASH.test(h)) ? e.bare : null
+  const turn = Number.isInteger(e?.turn) && e.turn >= 0 && e.turn <= n ? e.turn : null
+  const stripped = typeof e?.stripped?.tags === "string" && Array.isArray(e.stripped.replies) && e.stripped.replies.every((h) => HASH.test(h)) ? { tags: e.stripped.tags, replies: e.stripped.replies } : null
+  return {
+    ...(stripped ? { stripped } : {}),
+    ...(typeof e?.scope === "string" && HASH.test(e.scope) && hashes && roles && bare && turn != null ? { scope: e.scope, hashes, roles, bare, turn } : {}),
+  }
+}
+
 function saveKept(home, list) {
   const file = path.join(home, KEPT_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.lent ? { lent: true } : {}) })) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.lent ? { lent: true } : {}), ...matchRecord(e) })) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
@@ -2897,7 +2985,7 @@ function keptOf(home) {
       const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
       // a lent checkpoint whose snapshot is gone has nothing to give
       if (e.lent === true && !hasSnapshot(home, e.id)) continue
-      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}) })
+      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
       // never another turn's answer
       claimed.add(e.id)
     }
@@ -2950,7 +3038,7 @@ function keep(home, scope, messages, id, replies, place, spare, gone) {
     if (old.id !== id) dropKept(home, list, old)
     else if (old.lent) dropSnapshot(home, id)
   }
-  const e = { id, replies: [...new Set(replies.filter(Boolean).map(replyKey))], at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(messages, replies) }
+  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(messages, replies) }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)

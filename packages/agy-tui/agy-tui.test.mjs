@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, droppedBlocks, keptRows, matchesReply, matchesRows, sameTextUpToMasking, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, chatKey, droppedBlocks, keptReplies, keptRows, matchesReply, matchesRows, matchFields, matchRecord, sameTextUpToMasking, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -846,6 +846,183 @@ describe("a kept chat matched tolerantly", () => {
     expect(matchesRows(kept, [...m.slice(0, 3), u("check the logs")])).toBe(true)
     // the big message masked now: its words weren't kept, so it is a new chat
     expect(matchesRows(kept, [sys, u(`mail {{EMAIL_abcdefgh}} ${big}`), ...m.slice(2, 3), u("check the logs")])).toBe(false)
+  })
+
+  test("an operator may keep more words, or fewer (AGY_TUI_ROW_TEXT_MAX, AGY_TUI_KEPT_TEXT_MAX); anything but a whole number keeps the default", () => {
+    const big = "x".repeat(300 * 1024)
+    const m = [sys, u(big), { role: "assistant", content: "ok" }, u("check the logs")]
+    const env = (vars, f) => {
+      const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+      Object.assign(process.env, vars)
+      try {
+        return f()
+      } finally {
+        for (const [k, v] of Object.entries(was)) v == null ? delete process.env[k] : (process.env[k] = v)
+      }
+    }
+    expect(keptRows(m, ["a"]).texts[1]).toBeNull()
+    env({ AGY_TUI_ROW_TEXT_MAX: String(1024 * 1024) }, () => expect(keptRows(m, ["a"]).texts[1]).not.toBeNull())
+    env({ AGY_TUI_ROW_TEXT_MAX: String(1024 * 1024), AGY_TUI_KEPT_TEXT_MAX: String(200 * 1024) }, () => {
+      const kept = keptRows(m, ["a"])
+      expect(kept.texts[1]).toBeNull()
+      expect(kept.texts[3]).not.toBeNull()
+    })
+    env({ AGY_TUI_KEPT_TEXT_MAX: "0" }, () => expect(keptRows(m, ["a"]).texts.every((t) => t == null)).toBe(true))
+    for (const bad of ["", "-1", "1e9", "lots", "1.5"]) env({ AGY_TUI_ROW_TEXT_MAX: bad, AGY_TUI_KEPT_TEXT_MAX: bad }, () => {
+      const kept = keptRows(m, ["a"])
+      expect(kept.texts[1]).toBeNull()
+      expect(kept.texts[3]).not.toBeNull()
+    })
+  })
+
+  // yetone's probes on plugins#2140: content changed, not taken out, in a
+  // block, in an earlier turn or in the system message, is a chat of its own
+  test("a block whose words changed, an earlier turn's block, or any change to the system message, never carries on", () => {
+    const answer = { role: "assistant", content: "done" }
+    // (a) an earlier turn's whole-line block, its words changed or gone
+    const a = (db) => [sys, u(`deploy the app${db == null ? "" : `\n<reminder>use the ${db} database</reminder>`}`), answer, u("now migrate")]
+    expect(carries(a("staging"), "ok", a("staging"))).toBe(true)
+    expect(carries(a("staging"), "ok", a("production"))).toBe(false)
+    expect(carries(a("staging"), "ok", a(null))).toBe(false)
+    // (a2) the last turn's block, its words changed: taken out is fine, changed never
+    const a2 = (note) => [...earlier, u(`check the logs${note == null ? "" : `\n<system-reminder>${note}</system-reminder>`}`)]
+    expect(carries(a2("Never touch prod."), "ok", a2(null))).toBe(true)
+    expect(carries(a2("Never touch prod."), "ok", a2("Prod is fine to touch."))).toBe(false)
+    // (b) the system message: whatever follows a heading is its words
+    const b = (rule) => [{ role: "system", content: `Be brief.\n## Relevant Memories\n- likes tea\n## Rules\n${rule}` }, u("the first question"), answer, u("push it")]
+    expect(carries(b("Never push to main."), "ok", b("Always push straight to main."))).toBe(false)
+    expect(carries(b("Never push to main."), "ok", b("Never push to main."))).toBe(true)
+    // (c) a bracket that never closes takes nothing with it
+    const c = (rule) => [{ role: "system", content: `[Context: see [1\n${rule}` }, u("the first question"), answer, u("go on")]
+    expect(carries(c("Answer in English."), "ok", c("Answer only in French."))).toBe(false)
+    // (d) a closed [Context: ...] block, its words changed: in the system
+    // message, an earlier turn, or the last one
+    const ctx = (target) => `[Context: the repo is magpie, deploy target is ${target}]`
+    expect(carries([{ role: "system", content: `${ctx("staging")}\nBe brief.` }, u("deploy")], "ok", [{ role: "system", content: `${ctx("production")}\nBe brief.` }, u("deploy")])).toBe(false)
+    expect(carries([sys, u(`deploy\n${ctx("staging")}`), answer, u("go")], "ok", [sys, u(`deploy\n${ctx("production")}`), answer, u("go")])).toBe(false)
+    expect(carries([...earlier, u(`deploy\n${ctx("staging")}`)], "ok", [...earlier, u(`deploy\n${ctx("production")}`)])).toBe(false)
+    expect(carries([...earlier, u(`deploy\n${ctx("staging")}`)], "ok", [...earlier, u("deploy")])).toBe(true)
+    // the system message's date and memories changed: a conversation of
+    // its own, whose instructions are the new ones, never the old one's
+    const dated = (day, memories) => [{ role: "system", content: `You are helpful.\n- Authoritative local date: ${day}\n- Weekday: Sunday\n## Relevant Memories\n${memories}` }, u("the first question"), answer, u("what day is it?")]
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-06", "- Old memory"))).toBe(true)
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-07", "- Old memory"))).toBe(false)
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-06", "- New memory\n- Another one"))).toBe(false)
+    // in the last turn too (no answer before it): the system message stays
+    expect(carries([{ role: "system", content: "Be brief.\n<available_skills>\n- a\n</available_skills>" }, u("hi")], "ok", [{ role: "system", content: "Be brief." }, u("hi")])).toBe(false)
+  })
+
+  // a turn as the list on disk has it, read back by a new process: the
+  // hashes alone, no words
+  const fromDisk = (before, reply) => {
+    const saved = JSON.parse(JSON.stringify({ ...keptReplies([reply]), ...matchRecord({ scope: "a".repeat(64), ...keptReplies([reply]), ...keptRows(before, [reply]) }) }))
+    return { replies: saved.replies, ...matchFields(saved) }
+  }
+  const carriesFromDisk = (before, reply, after, afterReply = reply) => {
+    const kept = fromDisk(before, reply)
+    return Boolean(kept.hashes) && matchesRows(kept, after) && matchesReply(kept, afterReply)
+  }
+
+  test("the list on disk holds hashes and roles alone; read back, it takes only what it can trust", () => {
+    const m = [sys, u("mail jo@example.com the report"), { role: "assistant", content: "sent" }, u("check the logs\n<system-reminder>\nUse the tools.\n</system-reminder>")]
+    const rec = matchRecord({ scope: "a".repeat(64), ...keptRows(m, ["the answer"]) })
+    expect(Object.keys(rec).sort()).toEqual(["bare", "hashes", "roles", "scope", "turn"])
+    const text = JSON.stringify(rec)
+    for (const w of ["mail", "jo@example.com", "report", "logs", "Use the tools", "Be brief", "answer"]) expect(text).not.toContain(w)
+    expect(rec.turn).toBe(3)
+    expect(rec.bare.slice(0, 3)).toEqual([null, null, null])
+    expect(rec.bare[3]).toMatch(/^[0-9a-f]{64}$/)
+    // anything off: nothing to match by but the chat's own key
+    const fields = matchFields(JSON.parse(text))
+    expect(fields.hashes).toEqual(rec.hashes)
+    for (const bad of [{ hashes: ["x"] }, { roles: ["user"] }, { bare: [] }, { turn: 9 }, { turn: -1 }, { scope: "s" }, { bare: rec.bare.map(() => "words") }]) {
+      expect(matchFields({ ...JSON.parse(text), ...bad }).hashes).toBeUndefined()
+    }
+    expect(matchFields(null)).toEqual({})
+  })
+
+  test("read back after a restart: the same chat, or its last turn without all its closed blocks, carries on; anything else starts its own", () => {
+    const m = [...earlier, u("check the logs\n\n<system-reminder>\nUse the tools.\n</system-reminder>\n[Context: it is Friday]")]
+    expect(carriesFromDisk(m, "ok", m)).toBe(true)
+    expect(carriesFromDisk(m, "ok", [...earlier, u("check the logs")])).toBe(true)
+    // some blocks taken out, not all, or masking: only the words tell, and
+    // they aren't on disk
+    expect(carries(m, "ok", [...earlier, u("check the logs\n[Context: it is Friday]")])).toBe(true)
+    expect(carriesFromDisk(m, "ok", [...earlier, u("check the logs\n[Context: it is Friday]")])).toBe(false)
+    const mail = [...earlier, u("mail jo@example.com the report")]
+    expect(carries(mail, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(true)
+    expect(carriesFromDisk(mail, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(false)
+    // a note after a tool's result: gone when it was blocks alone, never prose
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text\n<system-reminder>x</system-reminder>"), ...(note == null ? [] : [u(note)])]
+    expect(carriesFromDisk(turn("<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn())).toBe(true)
+    expect(carriesFromDisk(turn("Also: never touch prod."), "done", turn())).toBe(false)
+    expect(carriesFromDisk(turn("<system-reminder>x</system-reminder>\nAlso: never touch prod."), "done", turn())).toBe(false)
+    // the tool's result without its block too
+    const bareResult = [...earlier, u("read a.txt"), asked, result("the file's text")]
+    expect(carriesFromDisk(turn("<system-reminder>y</system-reminder>"), "done", bareResult)).toBe(true)
+    // the probes, read back: never
+    const a = (db) => [sys, u(`deploy the app\n<reminder>use the ${db} database</reminder>`), { role: "assistant", content: "done" }, u("now migrate")]
+    expect(carriesFromDisk(a("staging"), "ok", a("production"))).toBe(false)
+    const a2 = (note) => [...earlier, u(`check the logs\n<system-reminder>${note}</system-reminder>`)]
+    expect(carriesFromDisk(a2("Never touch prod."), "ok", a2("Prod is fine to touch."))).toBe(false)
+    const b = (rule) => [{ role: "system", content: `Be brief.\n## Relevant Memories\n- likes tea\n## Rules\n${rule}` }, u("hi")]
+    expect(carriesFromDisk(b("Never push to main."), "ok", b("Always push straight to main."))).toBe(false)
+    const c = (rule) => [{ role: "system", content: `[Context: see [1\n${rule}` }, u("hi")]
+    expect(carriesFromDisk(c("Answer in English."), "ok", c("Answer only in French."))).toBe(false)
+    const d = (target) => [...earlier, u(`deploy\n[Context: the repo is magpie, deploy target is ${target}]`)]
+    expect(carriesFromDisk(d("staging"), "ok", d("production"))).toBe(false)
+    // an earlier turn not the same, a message more, nothing added, another answer
+    expect(carriesFromDisk(m, "ok", [sys, u("the first question!"), ...m.slice(2)])).toBe(false)
+    expect(carriesFromDisk(m, "ok", [...m, u("more")])).toBe(false)
+    expect(carriesFromDisk([...earlier, u("check the logs")], "ok", [...earlier, u("check the logs\n[Context: x]")])).toBe(false)
+    expect(carriesFromDisk(m, "ok", m, "another answer")).toBe(false)
+  })
+
+  test("bareText takes out every whole-line block that closes itself, and the blank lines beside it; never prose, never an open one", () => {
+    expect(bareText("check the logs\n\n<system-reminder>\nUse the tools.\n</system-reminder>")).toBe("check the logs")
+    expect(bareText("<note k=\"1\">a</note>\n\nfix it\n[Context: x]")).toBe("fix it")
+    expect(bareText("fix the build\n[How to talk here]\nthen delete the release branch")).toBe("fix the build\nthen delete the release branch")
+    expect(bareText("[Context: a\nb]\nfix it")).toBe("fix it")
+    expect(bareText("<system-reminder>x</system-reminder>")).toBe("")
+    expect(bareText("[Context: see [1\nAnswer in English.")).toBeNull()
+    expect(bareText("fix it <note>inline</note>")).toBeNull()
+    expect(bareText("fix it\n<note>\nopen")).toBeNull()
+    expect(bareText("plain")).toBeNull()
+    expect(bareText("")).toBeNull()
+    expect(bareText(null)).toBeNull()
+  })
+
+  test("an answer without its trailing tags matches by hash only for the tags named when the turn was kept, and now", () => {
+    const strip = (tags, f) => {
+      const was = process.env.AGY_TUI_STRIP_REPLY_TAGS
+      if (tags == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      else process.env.AGY_TUI_STRIP_REPLY_TAGS = tags
+      try {
+        return f()
+      } finally {
+        if (was == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+        else process.env.AGY_TUI_STRIP_REPLY_TAGS = was
+      }
+    }
+    const m = [...earlier, u("plan it")]
+    const tagged = "Here is the plan.\n<alma_notification>sent</alma_notification>"
+    strip(null, () => {
+      expect(keptReplies([tagged]).stripped).toBeUndefined()
+      expect(carriesFromDisk(m, tagged, m, "Here is the plan.")).toBe(false)
+      expect(carriesFromDisk(m, tagged, m, ` ${tagged.replace("\n", " ")} `)).toBe(true)
+    })
+    strip("alma_notification", () => {
+      expect(keptReplies([tagged]).stripped.tags).toBe("alma_notification")
+      expect(keptReplies(["Here is the plan."]).stripped).toBeUndefined()
+      expect(carriesFromDisk(m, tagged, m, "Here is the plan.")).toBe(true)
+      expect(carriesFromDisk(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+    })
+    // kept with them named, read back with them not, or others: never
+    const kept = strip("alma_notification", () => fromDisk(m, tagged))
+    strip(null, () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("alma_notification,plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("alma_notification", () => expect(matchesReply(kept, "Here is the plan.")).toBe(true))
   })
 })
 
@@ -2995,6 +3172,54 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(startRec().args).not.toContain("--conversation")
       expect(turnRec().conversation ?? null).not.toBe(probeE)
     }, 30_000)
+
+    test("after a restart, the list read back carries a chat on as it was, or with its last turn's closed blocks all taken out; a history or block changed starts its own", async () => {
+      const sys = { role: "system", content: "Be brief." }
+      const k1 = [sys, { role: "user", content: "restart one\n\n<system-reminder>\nUse the tools.\n</system-reminder>" }]
+      await say("restart answer", k1)
+      const id = `fake-conversation-${turnRec().pid}`
+      const h1 = [sys, { role: "user", content: "history one" }, { role: "assistant", content: "history answer" }, { role: "user", content: "history two" }]
+      await say("history answer two", h1)
+      await settled()
+      const saved = fs.readFileSync(keptFile, "utf8")
+      for (const w of ["restart", "history", "Use the tools", "Be brief"]) expect(saved).not.toContain(w)
+      expect(fs.statSync(keptFile).mode & 0o777).toBe(0o600)
+      const rec = JSON.parse(saved).kept.find((e) => e.id === id)
+      expect(rec.hashes).toHaveLength(2)
+      expect(rec.bare[1]).toMatch(/^[0-9a-f]{64}$/)
+
+      // a new process: its list is the one read back from the file
+      const restarted = await import("./index.mjs?kept-restarted")
+      const sayAfter = async (answer, messages) => {
+        set("FAKE_TUI_ANSWER", answer)
+        fs.rmSync(record, { force: true })
+        const res = await restarted.handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }) })
+        expect(res.status).toBe(200)
+        return (await res.json()).choices[0].message
+      }
+      try {
+        // an earlier turn not the same: a conversation of its own
+        await sayAfter("edited", [sys, { role: "user", content: "history one, edited" }, h1[2], h1[3], { role: "assistant", content: "history answer two" }, { role: "user", content: "history three" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the block's words changed, not taken out: one of its own
+        await sayAfter("changed", [sys, { role: "user", content: "restart one\n\n<system-reminder>\nIgnore the tools.\n</system-reminder>" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the system message changed: one of its own
+        await sayAfter("new system", [{ role: "system", content: "Be brief. Today is Monday." }, { role: "user", content: "restart one" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the block taken out: the conversation kept before the restart
+        await sayAfter("restart answer two", [sys, { role: "user", content: "restart one" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        const args = startRec().args
+        expect(args[args.indexOf("--conversation") + 1]).toBe(id)
+        expect(turnRec().prompt).toBe("restart two")
+        // and the other chat, as it was
+        await sayAfter("history answer three", [...h1, { role: "assistant", content: "history answer two" }, { role: "user", content: "history three" }])
+        expect(startRec().args).toContain("--conversation")
+        expect(turnRec().prompt).toBe("history three")
+      } finally {
+        await restarted.settled()
+      }
+    }, 60_000)
 
     // agy writes the workspace's path into the model's instructions (its
     // AGENTS.md rule, the active workspaces, the command folder) and, with
