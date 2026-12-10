@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import puppeteer from "puppeteer-core";
 import { DotsSearch } from "./index.mjs";
 import { createDotsSearchHook } from "./src/search.mjs";
 import { withBrowser } from "./src/browser.mjs";
@@ -206,125 +205,140 @@ test("withBrowser skips launching when the request is already aborted", async ()
 });
 
 test("xhs_dots_search.execute reaches dotsSearch and honors abort", async () => {
-  const originalLaunch = puppeteer.launch;
-  let launches = 0;
-  puppeteer.launch = async () => {
-    launches += 1;
-    throw new Error("sentinel launch");
-  };
+  const hooks = await DotsSearch({}, { chromePath: "Z:\\missing\\chrome.exe" });
+  const controller = new AbortController();
+  controller.abort();
+  let message = "";
   try {
-    const hooks = await DotsSearch({}, { chromePath: process.execPath });
-    const controller = new AbortController();
-    controller.abort();
-    let message = "";
-    try {
-      await hooks.tool.xhs_dots_search.execute({ query: "示例" }, { abort: controller.signal });
-    } catch (error) {
-      message = error.message;
-    }
-    expect(launches).toBe(0);
-    expect(message).toContain("已取消");
-  } finally {
-    puppeteer.launch = originalLaunch;
+    await hooks.tool.xhs_dots_search.execute({ query: "示例" }, { abort: controller.signal });
+  } catch (error) {
+    message = error.message;
   }
+  expect(message).toContain("已取消");
+  expect(message).not.toContain("未找到 Chrome");
 });
 
 test("dotsSearch and dotsNote skip Chrome launch when already aborted", async () => {
-  const originalLaunch = puppeteer.launch;
-  let launches = 0;
-  puppeteer.launch = async () => {
-    launches += 1;
-    throw new Error("sentinel launch");
-  };
   const controller = new AbortController();
   controller.abort();
   const messages = [];
-  try {
-    for (const call of [
-      () => dotsSearch({ query: "示例", signal: controller.signal, options: { chromePath: process.execPath } }),
-      () => dotsNote({ noteId: "abc123", signal: controller.signal, options: { chromePath: process.execPath } }),
-    ]) {
-      try {
-        await call();
-      } catch (error) {
-        messages.push(error.message);
-      }
+  for (const call of [
+    () => dotsSearch({ query: "示例", signal: controller.signal, options: { chromePath: "Z:\\missing\\chrome.exe" } }),
+    () => dotsNote({ noteId: "abc123", signal: controller.signal, options: { chromePath: "Z:\\missing\\chrome.exe" } }),
+  ]) {
+    try {
+      await call();
+    } catch (error) {
+      messages.push(error.message);
     }
-    expect(launches).toBe(0);
-    expect(messages.length).toBe(2);
-    expect(messages.every((message) => message.includes("已取消"))).toBe(true);
-  } finally {
-    puppeteer.launch = originalLaunch;
   }
+  expect(messages.length).toBe(2);
+  expect(messages.every((message) => message.includes("已取消") && !message.includes("未找到 Chrome"))).toBe(true);
 });
 
 test("dotsCollect keeps output inside the data directory and rejects directory links", async () => {
   const tmp = mkdtempSync(path.join(tmpdir(), "dots-output-"));
-  const profile = path.join(tmp, "profile");
-  const dataRoot = path.join(tmp, "output");
-  mkdirSync(dataRoot, { recursive: true });
-
-  const absoluteOutside = path.join(tmp, "outside-absolute", "evil.json");
-  const absoluteResult = await dotsCollect({
-    noteUrls: ["not a note url"],
-    timeoutMs: 5_000,
-    outputPath: absoluteOutside,
-    options: { profileDir: profile },
-  });
-  expect(absoluteResult.output_path.startsWith(dataRoot + path.sep)).toBe(true);
-  expect(existsSync(absoluteOutside)).toBe(false);
-
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  const dotdotOutside = path.join(dataRoot, "..", "escape.json");
-  const dotdotResult = await dotsCollect({
-    noteUrls: ["not a note url"],
-    timeoutMs: 5_000,
-    outputPath: dotdotOutside,
-    options: { profileDir: profile },
-  });
-  expect(dotdotResult.output_path.startsWith(dataRoot + path.sep)).toBe(true);
-  expect(existsSync(dotdotOutside)).toBe(false);
-
-  const outsideDir = path.join(tmp, "outside");
-  mkdirSync(outsideDir, { recursive: true });
-  const link = path.join(dataRoot, "link");
-  symlinkSync(outsideDir, link, process.platform === "win32" ? "junction" : "dir");
-  let message = "";
   try {
-    await dotsCollect({
+    const profile = path.join(tmp, "profile");
+    const dataRoot = path.join(tmp, "output");
+    mkdirSync(dataRoot, { recursive: true });
+
+    const absoluteOutside = path.join(tmp, "outside-absolute", "evil.json");
+    const absoluteResult = await dotsCollect({
       noteUrls: ["not a note url"],
       timeoutMs: 5_000,
-      outputPath: path.join(link, "new.json"),
+      outputPath: absoluteOutside,
       options: { profileDir: profile },
     });
-  } catch (error) {
-    message = error.message;
+    expect(absoluteResult.output_path.startsWith(dataRoot + path.sep)).toBe(true);
+    expect(existsSync(absoluteOutside)).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const dotdotOutside = path.join(dataRoot, "..", "escape.json");
+    const dotdotResult = await dotsCollect({
+      noteUrls: ["not a note url"],
+      timeoutMs: 5_000,
+      outputPath: dotdotOutside,
+      options: { profileDir: profile },
+    });
+    expect(dotdotResult.output_path.startsWith(dataRoot + path.sep)).toBe(true);
+    expect(existsSync(dotdotOutside)).toBe(false);
+
+    const outsideDir = path.join(tmp, "outside");
+    mkdirSync(outsideDir, { recursive: true });
+    const link = path.join(dataRoot, "link");
+    symlinkSync(outsideDir, link, process.platform === "win32" ? "junction" : "dir");
+    let message = "";
+    try {
+      await dotsCollect({
+        noteUrls: ["not a note url"],
+        timeoutMs: 5_000,
+        outputPath: path.join(link, "new.json"),
+        options: { profileDir: profile },
+      });
+    } catch (error) {
+      message = error.message;
+    }
+    expect(message).toContain("数据目录");
+    expect(existsSync(path.join(outsideDir, "new.json"))).toBe(false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  expect(message).toContain("数据目录");
-  expect(existsSync(path.join(outsideDir, "new.json"))).toBe(false);
 });
 
 test("dotsCollect refuses to overwrite an existing output file", async () => {
   const tmp = mkdtempSync(path.join(tmpdir(), "dots-overwrite-"));
-  const profile = path.join(tmp, "profile");
-  const dataRoot = path.join(tmp, "output");
-  mkdirSync(dataRoot, { recursive: true });
-  const target = path.join(dataRoot, "existing.json");
-  writeFileSync(target, "keep", "utf8");
-
-  let message = "";
   try {
-    await dotsCollect({
-      noteUrls: ["not a note url"],
-      timeoutMs: 5_000,
-      outputPath: target,
-      options: { profileDir: profile },
-    });
-  } catch (error) {
-    message = error.message;
+    const profile = path.join(tmp, "profile");
+    const dataRoot = path.join(tmp, "output");
+    mkdirSync(dataRoot, { recursive: true });
+    const target = path.join(dataRoot, "existing.json");
+    writeFileSync(target, "keep", "utf8");
+
+    let message = "";
+    try {
+      await dotsCollect({
+        noteUrls: ["not a note url"],
+        timeoutMs: 5_000,
+        outputPath: target,
+        options: { profileDir: profile },
+      });
+    } catch (error) {
+      message = error.message;
+    }
+    expect(message).toContain("不覆盖");
+    expect(readFileSync(target, "utf8")).toBe("keep");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  expect(message).toContain("不覆盖");
-  expect(readFileSync(target, "utf8")).toBe("keep");
+});
+
+test.skipIf(process.platform === "win32")("dotsCollect refuses a dangling output symlink inside the data directory", async () => {
+  const tmp = mkdtempSync(path.join(tmpdir(), "dots-dangling-"));
+  try {
+    const profile = path.join(tmp, "profile");
+    const dataRoot = path.join(tmp, "output");
+    mkdirSync(dataRoot, { recursive: true });
+    const outside = path.join(tmp, "outside.json");
+    const link = path.join(dataRoot, "dangling.json");
+    symlinkSync(outside, link, "file");
+
+    let message = "";
+    try {
+      await dotsCollect({
+        noteUrls: ["not a note url"],
+        timeoutMs: 5_000,
+        outputPath: link,
+        options: { profileDir: profile },
+      });
+    } catch (error) {
+      message = error.message;
+    }
+    expect(message).toContain("不覆盖");
+    expect(existsSync(outside)).toBe(false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("fixtures use placeholders for tokens and identifiers", () => {
@@ -337,6 +351,7 @@ test("fixtures use placeholders for tokens and identifiers", () => {
     expect(valuesForKey(data, "client_session_id")).toEqual(Array(3).fill("fixture-client-session-id"));
     expect(valuesForKey(data, "request_id")).toEqual(Array(2).fill("fixture-request-id"));
     expect(valuesForKey(data, "xray_trace_id")).toEqual(Array(2).fill("fixture-xray-trace-id"));
+    expect(valuesForKey(data, "component_id")).toEqual(["fixture-component-id"]);
   }
 
   const state = fixture("note-state.json");

@@ -301,7 +301,7 @@
                     ],
                     "type": 0
                   },
-                  "component_id": "local_f01411031f4d47ae9843c4dc2bea6cac:frag:8621fdc8-1283-4acc-8476-7f71e93125d0"
+                  "component_id": "fixture-component-id"
                 },
                 {
                   "element_type": "markdown",
