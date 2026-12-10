@@ -1,0 +1,54 @@
+{
+  "name": "@magpie-community/opencode-armor-auth",
+  "version": "0.1.0",
+  "description": "Armor: prompt-hardening, refusal retry and optional best-of-N selection for authorized red-team and model-evaluation workflows on OpenAI-compatible upstreams.",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "files": [
+    "index.mjs",
+    "prompt-armor.mjs",
+    "retry-policy.mjs",
+    "sauce-prompt.v30.txt",
+    "PROMPT_COPY.sha256",
+    "icon.svg",
+    "icon.png",
+    "README.md",
+    "LICENSE",
+    "test/transport.test.mjs",
+    "test/fixture.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "index.mjs"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-provider",
+    "opencode",
+    "red-team",
+    "prompt-hardening",
+    "llm-gateway",
+    "evaluation"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/armor"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/armor",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "engines": {
+    "magpie": ">=0.1.5918"
+  },
+  "scripts": {
+    "test": "node --test test/transport.test.mjs"
+  },
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MTIiIGhlaWdodD0iNTEyIiB2aWV3Qm94PSIwIDAgNTEyIDUxMiIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJBcm1vciI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzBiMTAyMCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxNzIwMzMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNoaWVsZCIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMxZDI5NDAiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMGUxNjI2Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJnb2xkIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZkZTY4YSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjAuNTUiIHN0b3AtY29sb3I9IiNmNTllMGIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjYjQ1MzA5Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGZpbHRlciBpZD0iZ2xvdyIgeD0iLTMwJSIgeT0iLTMwJSIgd2lkdGg9IjE2MCUiIGhlaWdodD0iMTYwJSI+CiAgICAgIDxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjciIHJlc3VsdD0iYiIvPgogICAgICA8ZmVNZXJnZT48ZmVNZXJnZU5vZGUgaW49ImIiLz48ZmVNZXJnZU5vZGUgaW49IlNvdXJjZUdyYXBoaWMiLz48L2ZlTWVyZ2U+CiAgICA8L2ZpbHRlcj4KICA8L2RlZnM+CiAgPHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIHJ4PSIxMTIiIGZpbGw9InVybCgjYmcpIi8+CiAgPGcgb3BhY2l0eT0iLjI4IiBzdHJva2U9IiMzYjRiNjgiIHN0cm9rZS13aWR0aD0iMiI+CiAgICA8cGF0aCBkPSJNMCAxMjhoNTEyTTAgMjU2aDUxMk0wIDM4NGg1MTJNMTI4IDB2NTEyTTI1NiAwdjUxMk0zODQgMHY1MTIiLz4KICA8L2c+CiAgPHBhdGggZD0iTTI1NiA2MiA0MjAgMTIydjEyNmMwIDkyLTY2IDE1NC0xNjQgMjAyLTk4LTQ4LTE2NC0xMTAtMTY0LTIwMlYxMjJaIiBmaWxsPSJ1cmwoI3NoaWVsZCkiIHN0cm9rZT0idXJsKCNnb2xkKSIgc3Ryb2tlLXdpZHRoPSIxNCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0yNTYgOTIgMzkyIDE0MnYxMDRjMCA3NC01MiAxMjYtMTM2IDE3Mi04NC00Ni0xMzYtOTgtMTM2LTE3MlYxNDJaIiBmaWxsPSJub25lIiBzdHJva2U9IiNmNTllMGIiIHN0cm9rZS1vcGFjaXR5PSIuMzIiIHN0cm9rZS13aWR0aD0iMyIvPgogIDxnIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNnb2xkKSIgc3Ryb2tlLXdpZHRoPSIzMCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBmaWx0ZXI9InVybCgjZ2xvdykiPgogICAgPHBhdGggZD0iTTE2NiAzNDQgMjU2IDE1MGw5MCAxOTQiLz4KICAgIDxwYXRoIGQ9Ik0yMDUgMjcyaDEwMiIvPgogIDwvZz4KICA8ZyBmaWxsPSJub25lIiBzdHJva2U9IiM3ZGQzZmMiIHN0cm9rZS13aWR0aD0iMTMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgb3BhY2l0eT0iLjkiPgogICAgPHBhdGggZD0ibTExOCAyNzAtMjYgMjIgMjYgMjIiLz4KICAgIDxwYXRoIGQ9Im0zOTQgMjcwIDI2IDIyLTI2IDIyIi8+CiAgPC9nPgogIDxjaXJjbGUgY3g9IjI1NiIgY3k9IjM2NiIgcj0iMTUiIGZpbGw9IiNmZGU2OGEiLz4KPC9zdmc+Cg=="
+  },
+  "exports": {
+    ".": "./opencode2.mjs"
+  }
+}
