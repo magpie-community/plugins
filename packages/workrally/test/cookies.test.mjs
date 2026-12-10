@@ -91,6 +91,15 @@ describe("looksSignedIn", () => {
   test("accepts a long non-anonymous cookie", () => {
     expect(looksSignedIn("pgv_pvid=1; workrally_user=0123456789ab").ok).toBe(true)
   })
+
+  test("strict mode refuses visitor tracking cookies", () => {
+    // _qimei_fingerprint is set by merely loading the page; the login flow
+    // must never take it (or any unnamed cookie) for a session.
+    expect(looksSignedIn("_qimei_fingerprint=0123456789abcdef", { strict: true }).ok).toBe(false)
+    expect(looksSignedIn("_qimei_fingerprint=0123456789abcdef", { strict: false }).ok).toBe(false)
+    expect(looksSignedIn("visitor=0123456789abcdef", { strict: true }).ok).toBe(false)
+    expect(looksSignedIn("zw.ticket=abcdefgh", { strict: true }).ok).toBe(true)
+  })
 })
 
 describe("cookieValueOf", () => {

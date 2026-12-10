@@ -40,6 +40,8 @@ const ANONYMOUS_COOKIE_NAMES = new Set([
   "_qimei_q36",
   "_qimei_q39",
   "_qimei_q42",
+  "_qimei_fingerprint",
+  "_qimei_fingerprint_h38",
   "ssid",
 ])
 
@@ -127,9 +129,12 @@ export function cookieHeaderOf(source) {
  * route only sets cookies on success. Without it, the header must carry a
  * named sign-in cookie, or a non-empty cookie that is not one of the
  * anonymous visitor cookies the site sets before any sign-in.
+ *
+ * `strict` skips the unnamed-cookie fallback: the login flow uses it so a
+ * visitor tracking cookie (Qimei and friends) can never pass for a session.
  */
-export function looksSignedIn(cookieHeader, { callbackSeen = false } = {}) {
-  if (callbackSeen) return { ok: true, matched: "login-callback" }
+export function looksSignedIn(cookieHeader, { callbackSeen = false, strict = false } = {}) {
+  if (callbackSeen && !strict) return { ok: true, matched: "login-callback" }
   const pairs = String(cookieHeader ?? "")
     .split(";")
     .map((p) => p.trim())
@@ -143,8 +148,10 @@ export function looksSignedIn(cookieHeader, { callbackSeen = false } = {}) {
       if (name === wanted || name.startsWith(wanted)) return { ok: true, matched: name }
     }
   }
+  if (strict) return { ok: false, matched: "" }
   for (const [name, value] of pairs) {
     if (ANONYMOUS_COOKIE_NAMES.has(name) || ANONYMOUS_COOKIE_NAMES.has(name.replace(/^_+/, ""))) continue
+    if (name.startsWith("_qimei")) continue
     if (value.length >= 8) return { ok: true, matched: name }
   }
   return { ok: false, matched: "" }

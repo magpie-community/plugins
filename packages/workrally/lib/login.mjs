@@ -252,28 +252,44 @@ export async function browserSignIn({ signal, env = process.env, timeoutMs = LOG
     }
     await cdp.send("Network.enable", {}, sessionId).catch(() => {})
 
-    let callbackSeen = false
+    // The login route's own Set-Cookie is the authoritative sign-in material:
+    // capture it from the response, and fall back to the cookie jar only when
+    // no Set-Cookie was observed. A visitor tracking cookie (Qimei and
+    // friends) is set by merely loading the page, so an unnamed cookie can
+    // never pass for a session here (strict matching).
+    let callbackSetCookie = null
     cdp.on((msg) => {
       if (msg.method !== "Network.responseReceived") return
       const url = String(msg.params?.response?.url ?? "")
-      if (url.includes(LOGIN_CALLBACK)) callbackSeen = true
+      if (!url.includes(LOGIN_CALLBACK)) return
+      const headers = msg.params?.response?.headers ?? {}
+      const raw = headers["set-cookie"] ?? headers["Set-Cookie"]
+      if (raw == null) return
+      if (typeof raw === "string") callbackSetCookie = raw.includes("\n") ? raw.split("\n").map((s) => s.trim()).filter(Boolean) : raw
+      else if (Array.isArray(raw)) callbackSetCookie = raw
     })
 
     log(`已打开 ${browser.name}，请在窗口里完成 WorkRally 登录`)
     const cookie = await waitFor(
       async () => {
         if (signal?.aborted) return null
-        const header = await readSiteCookies(cdp, sessionId).catch(() => "")
+        const captured = callbackSetCookie ? cookieHeaderFromSetCookie(callbackSetCookie) : ""
+        const header = captured || (await readSiteCookies(cdp, sessionId).catch(() => ""))
         if (!header) return null
-        const { ok, matched } = looksSignedIn(header, { callbackSeen })
+        const { ok, matched } = looksSignedIn(header, { strict: true })
         if (!ok) return null
-        log(`登录回调已到达（${matched || "cookies"}），正在校验账号`)
+        log(`登录态已确认（${matched}），正在校验账号`)
         return header
       },
       { timeoutMs, intervalMs: LOGIN_POLL_MS, signal },
     )
     if (!cookie) {
-      return { type: "failed", error: signal?.aborted ? "已取消登录。" : "登录超时：8 分钟内没有等到 WorkRally 的登录回调，请重试。" }
+      return {
+        type: "failed",
+        error: signal?.aborted
+          ? "已取消登录。"
+          : "登录超时：8 分钟内没有等到 WorkRally 的登录态（需要真正完成登录），请重试。",
+      }
     }
     return { type: "success", cookie }
   } catch (e) {
