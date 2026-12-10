@@ -11,7 +11,7 @@ import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, posix, win32 } from "node:path"
 
 export const SIGN_IN = "https://accounts.google.com/ServiceLogin?continue=" + encodeURIComponent("https://gemini.google.com/app")
 const GEMINI = "https://gemini.google.com/app"
@@ -23,54 +23,62 @@ export function profileRoot(env = process.env, platform = process.platform) {
   return join(env.XDG_CONFIG_HOME || join(env.HOME || tmpdir(), ".config"), "magpie", "gemini-web-browser")
 }
 
-export function findBrowser(platform = process.platform, env = process.env) {
-  if (env.GEMINI_WEB_BROWSER && existsSync(env.GEMINI_WEB_BROWSER)) return env.GEMINI_WEB_BROWSER
-  const home = env.HOME || ""
-  const candidates =
-    platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ]
-      : platform === "win32"
-        ? [
-            join(env.PROGRAMFILES || "", "Google/Chrome/Application/chrome.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.LOCALAPPDATA || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.PROGRAMFILES || "", "Microsoft/Edge/Application/msedge.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Microsoft/Edge/Application/msedge.exe"),
-          ]
-        : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"]
-  return candidates.find((p) => p && existsSync(p)) ?? ""
+/**
+ * Chromium-family executables at their standard install locations, by
+ * platform (Chrome first). Only paths are built here; whether one exists is
+ * the caller's check, so the platform rules are testable off that platform.
+ */
+export function browserCandidatePaths(platform = process.platform, env = process.env) {
+  const path = platform === "win32" ? win32 : posix
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || ""
+  const app = (name) => path.join("/Applications", `${name}.app/Contents/MacOS/${name}`)
+  if (platform === "darwin") {
+    return [
+      app("Google Chrome"),
+      home && path.join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+      app("Microsoft Edge"),
+      app("Chromium"),
+      app("Brave Browser"),
+      home && path.join(home, "Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+    ]
+  }
+  if (platform === "win32") {
+    const pf = env.PROGRAMFILES || ""
+    const pf86 = env["PROGRAMFILES(X86)"] || ""
+    const local = env.LOCALAPPDATA || ""
+    return [
+      pf && path.join(pf, "Google/Chrome/Application/chrome.exe"),
+      pf86 && path.join(pf86, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Google/Chrome/Application/chrome.exe"),
+      pf && path.join(pf, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "Microsoft/Edge/Application/msedge.exe"),
+      pf && path.join(pf, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      pf86 && path.join(pf86, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      local && path.join(local, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ]
+  }
+  return [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/usr/bin/microsoft-edge",
+    "/usr/bin/brave-browser",
+    "/usr/bin/brave",
+    "/opt/brave.com/brave/brave",
+  ]
+}
+
+export function findBrowser(platform = process.platform, env = process.env, options) {
+  return browserCandidates(platform, env, options)[0] ?? ""
 }
 
 /** 本机真实存在的候选浏览器（Chrome 优先，与 findBrowser 同序）；供 select prompt 用。 */
-export function browserCandidates(platform = process.platform, env = process.env) {
-  if (env.GEMINI_WEB_BROWSER && existsSync(env.GEMINI_WEB_BROWSER)) return [env.GEMINI_WEB_BROWSER]
-  const home = env.HOME || ""
-  const candidates =
-    platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ]
-      : platform === "win32"
-        ? [
-            join(env.PROGRAMFILES || "", "Google/Chrome/Application/chrome.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.LOCALAPPDATA || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.PROGRAMFILES || "", "Microsoft/Edge/Application/msedge.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Microsoft/Edge/Application/msedge.exe"),
-          ]
-        : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"]
+export function browserCandidates(platform = process.platform, env = process.env, { exists = existsSync } = {}) {
+  if (env.GEMINI_WEB_BROWSER && exists(env.GEMINI_WEB_BROWSER)) return [env.GEMINI_WEB_BROWSER]
   const seen = new Set()
-  return candidates.filter((p) => p && existsSync(p) && !seen.has(p) && seen.add(p))
+  return browserCandidatePaths(platform, env).filter((p) => p && exists(p) && !seen.has(p) && seen.add(p))
 }
 
 export function browserArgs(profile, port, url, { headless = false } = {}) {
@@ -157,7 +165,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // open starts the browser on profile and answers a handle that reads its
 // cookies and closes it
 export async function open(profile, url, { headless = false, browser = findBrowser() } = {}) {
-  if (!browser) throw Object.assign(new Error("没有找到 Chrome、Edge、Chromium 或 Brave。请先安装 Chrome，或用 GEMINI_WEB_BROWSER 指定浏览器。"), { code: "browser_missing" })
+  if (!browser) throw Object.assign(new Error("没有找到 Chrome、Edge、Chromium 或 Brave。请先安装其中一个，或用 GEMINI_WEB_BROWSER 指定浏览器。"), { code: "browser_missing" })
   mkdirSync(profile, { recursive: true, mode: 0o700 })
   try { chmodSync(profile, 0o700) } catch {}
   const port = await freePort()

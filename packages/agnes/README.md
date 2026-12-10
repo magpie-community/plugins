@@ -23,8 +23,11 @@ Choose one of the browser sign-in methods:
 - **Agnes browser sign-in (personal key)** for a `default` profile key.
 - **Agnes browser sign-in (enterprise key)** for an `enterprise` profile key.
 
-The plugin starts a separate Chrome, Edge, Chromium or Brave profile, opens
-the official Agnes login page, and waits for you to sign in. It then reads the
+The plugin starts a separate Chrome, Edge, Chromium or Brave window, found in
+its standard install location (on Windows: Chrome, Edge and Brave; on macOS
+and Linux: all four). When more than
+one of them is installed it asks which to use first, then opens the official
+Agnes login page, and waits for you to sign in. It then reads the
 session through Chrome DevTools Protocol, reveals the selected profile's API
 key, and closes the browser window.
 
@@ -33,7 +36,7 @@ The dedicated profile is kept at
 sign-in can reuse the login instead of asking again. It is separate from your
 everyday browser profile; the plugin does not read your normal cookies, saved
 passwords or history. The profile is created with mode `0700`, but it does
-contain the Agnes session because Chrome keeps it there.
+contain the Agnes session because the browser keeps it there.
 
 The API key and console session are also stored in the plugin account. Set
 `AGNES_BROWSER` to a Chromium-based browser path if it is outside the usual

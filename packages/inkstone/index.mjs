@@ -173,20 +173,24 @@ function maskUser(value) {
   return s
 }
 
-/** The browser's display name for a select prompt: Edge/Chrome/Chromium/Brave. */
+/** The browser's display name for a select prompt: Chrome/Edge/Chromium/Brave. */
 function browserName(path) {
   const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
   const stem = base.replace(/\.exe$/i, "")
-  if (stem.includes("edge")) return "Edge"
-  if (stem.includes("chromium")) return "Chromium"
-  if (stem.includes("brave")) return "Brave"
-  if (stem.includes("chrome")) return "Chrome"
+  // macOS names the executable after the app ("Microsoft Edge"), Windows uses
+  // msedge.exe: match both, and keep "knowledge" from reading as Edge.
+  const lower = stem.toLowerCase()
+  if (lower === "msedge" || /(^|[^a-z])edge([^a-z]|$)/.test(lower)) return "Edge"
+  if (lower.includes("chromium")) return "Chromium"
+  if (lower.includes("brave")) return "Brave"
+  if (lower.includes("chrome")) return "Chrome"
   return stem
 }
 
 /** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
 function browserSelectEntries(paths) {
   const seen = new Set()
+  const installs = new Set()
   const entries = []
   for (const p of paths) {
     let real = p
@@ -194,7 +198,15 @@ function browserSelectEntries(paths) {
     const key = real || p
     if (seen.has(key)) continue
     seen.add(key)
-    entries.push({ value: p, hint: p, label: browserName(p) })
+    const label = browserName(p)
+    // One install can have more than one entry point (Brave's /usr/bin
+    // wrapper and its own binary in /opt/brave.com/brave): the same browser
+    // in the same directory is one choice, not two same-named ones.
+    const cut = Math.max(real.lastIndexOf("/"), real.lastIndexOf("\\"))
+    const install = `${label}\u0000${cut >= 0 ? real.slice(0, cut) : real}`
+    if (installs.has(install)) continue
+    installs.add(install)
+    entries.push({ value: p, hint: p, label })
   }
   const counts = new Map()
   for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
@@ -897,5 +909,6 @@ export const _internal = {
   ENDPOINTS,
   PROVIDER_ID,
   NPM,
+  browserName,
 }
 

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
 import { InkStoneAuthPlugin } from "./index.mjs"
+import { browserCandidates } from "./lib/browser.mjs"
 import { fakeInkStone, json, ok } from "./fake.mjs"
 
 let f
@@ -199,7 +200,7 @@ test("with no Chromium browser the browser sign-in fails at authorize and names 
     expect(result.type).toBe("failed")
     expect(result.opened).toBeUndefined()
     expect(result.callback).toBeUndefined()
-    expect(result.error).toContain("Microsoft Edge, Google Chrome or Chromium")
+    expect(result.error).toContain("Microsoft Edge, Google Chrome, Chromium or Brave")
     expect(result.error).toContain('"API key only"')
     expect(result.error).toContain('"API key + console token"')
     // the names it gives are the other methods' own labels
@@ -211,7 +212,7 @@ test("with no Chromium browser the browser sign-in fails at authorize and names 
     expect(reuse.type).toBe("failed")
     expect(reuse.opened).toBeUndefined()
     expect(reuse.callback).toBeUndefined()
-    expect(reuse.error).toContain("Microsoft Edge, Google Chrome or Chromium")
+    expect(reuse.error).toContain("Microsoft Edge, Google Chrome, Chromium or Brave")
     if (process.platform === "darwin") expect(result.error).toContain("Safari can't be used")
     else expect(result.error).not.toContain("Safari")
   } finally {
@@ -478,6 +479,36 @@ test("browser select deduplicates alternatives and suffixes same-name entries", 
   }
 })
 
+test("two symlinks to one Brave binary count as one browser, so no prompt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brave-"))
+  try {
+    const brave = join(dir, "brave")
+    const link = join(dir, "brave-browser")
+    writeFileSync(brave, "")
+    symlinkSync(brave, link)
+    const p = await plugin({ browserCandidates: () => [brave, link] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the browser prompt counts the browsers actually installed, Brave included", async () => {
+  const promptsFor = async (paths) =>
+    (await plugin({
+      browserCandidates: () =>
+        browserCandidates(undefined, { platform: "linux", env: {}, exists: (x) => paths.includes(x) }),
+    })).auth.methods[0].prompts ?? []
+  expect(await promptsFor(["/usr/bin/brave-browser"])).toEqual([])
+  expect(await promptsFor([])).toEqual([])
+  const two = await promptsFor(["/usr/bin/brave-browser", "/usr/bin/google-chrome"])
+  expect(two[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(two[0].options.map((o) => o.label)).toEqual(["Chrome", "Brave"])
+  expect(two[0].options.map((o) => o.value)).toEqual(["/usr/bin/google-chrome", "/usr/bin/brave-browser"])
+  const three = await promptsFor(["/usr/bin/brave-browser", "/usr/bin/microsoft-edge", "/usr/bin/google-chrome"])
+  expect(three[0].options.map((o) => o.label)).toEqual(["Edge", "Chrome", "Brave"])
+})
+
 test("sign-in stores the picked browser in the result metadata", async () => {
   f = fakeInkStone()
   serve()
@@ -499,5 +530,19 @@ test("sign-in stores the picked browser in the result metadata", async () => {
       if (saved === undefined) delete process.env.DISPLAY
       else process.env.DISPLAY = saved
     }
+  }
+})
+
+test("Brave's wrapper and its own binary in one install directory count as one browser", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brave-install-"))
+  try {
+    const wrapper = join(dir, "brave-browser")
+    const binary = join(dir, "brave")
+    writeFileSync(wrapper, "")
+    writeFileSync(binary, "")
+    const p = await plugin({ browserCandidates: () => [wrapper, binary] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

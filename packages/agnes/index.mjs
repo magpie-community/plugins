@@ -2,9 +2,10 @@ import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, posix, win32 } from "node:path"
 
-// Local browser sign-in: a private Chrome/Edge profile, read through CDP.
+// Local browser sign-in: a private Chromium-family browser profile, read
+// through CDP.
 // The API key and console session are both obtained without asking for a password.
 const ID = "agnes"
 const BASE = "https://apihub.agnes-ai.com/v1"
@@ -126,20 +127,24 @@ async function accountModels(fetchImpl, key, base = BASE) {
   })
 }
 
-/** The browser's display name for a select prompt: Edge/Chrome/Chromium/Brave. */
+/** The browser's display name for a select prompt: Chrome/Edge/Chromium/Brave. */
 function browserName(path) {
   const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
   const stem = base.replace(/\.exe$/i, "")
-  if (stem.includes("edge")) return "Edge"
-  if (stem.includes("chromium")) return "Chromium"
-  if (stem.includes("brave")) return "Brave"
-  if (stem.includes("chrome")) return "Chrome"
+  // macOS names the executable after the app ("Microsoft Edge"), Windows uses
+  // msedge.exe: match both, and keep "knowledge" from reading as Edge.
+  const lower = stem.toLowerCase()
+  if (lower === "msedge" || /(^|[^a-z])edge([^a-z]|$)/.test(lower)) return "Edge"
+  if (lower.includes("chromium")) return "Chromium"
+  if (lower.includes("brave")) return "Brave"
+  if (lower.includes("chrome")) return "Chrome"
   return stem
 }
 
 /** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
 function browserSelectEntries(paths) {
   const seen = new Set()
+  const installs = new Set()
   const entries = []
   for (const p of paths) {
     let real = p
@@ -147,7 +152,15 @@ function browserSelectEntries(paths) {
     const key = real || p
     if (seen.has(key)) continue
     seen.add(key)
-    entries.push({ value: p, hint: p, label: browserName(p) })
+    const label = browserName(p)
+    // One install can have more than one entry point (Brave's /usr/bin
+    // wrapper and its own binary in /opt/brave.com/brave): the same browser
+    // in the same directory is one choice, not two same-named ones.
+    const cut = Math.max(real.lastIndexOf("/"), real.lastIndexOf("\\"))
+    const install = `${label}\u0000${cut >= 0 ? real.slice(0, cut) : real}`
+    if (installs.has(install)) continue
+    installs.add(install)
+    entries.push({ value: p, hint: p, label })
   }
   const counts = new Map()
   for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
@@ -579,6 +592,9 @@ export const _internal = {
   balanceText,
   browserArgs,
   browserProfileDir,
+  browserName,
+  browserCandidatePaths,
+  browserCandidates,
   findBrowser,
   cdpEvaluate,
   cdpTarget,
@@ -695,68 +711,61 @@ function browserProfileDir(env = process.env, platform = process.platform) {
   )
 }
 
-function findBrowser(platform = process.platform, env = process.env) {
-  if (env.AGNES_BROWSER && existsSync(env.AGNES_BROWSER)) return env.AGNES_BROWSER
-  const home = env.HOME || ""
-  const candidates =
-    platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-          join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-        ]
-      : platform === "win32"
-        ? [
-            join(env.PROGRAMFILES || "", "Google/Chrome/Application/chrome.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.LOCALAPPDATA || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.PROGRAMFILES || "", "Microsoft/Edge/Application/msedge.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Microsoft/Edge/Application/msedge.exe"),
-          ]
-        : [
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/snap/bin/chromium",
-            "/usr/bin/microsoft-edge",
-          ]
-  return candidates.find((path) => path && existsSync(path)) ?? ""
+/**
+ * 本机 Chromium 系浏览器的标准安装位置，按平台列出（Chrome 优先）。
+ * 只构造路径，存不存在由调用方查——测试可以在 Linux 上注入各平台的 env。
+ */
+function browserCandidatePaths(platform = process.platform, env = process.env) {
+  const path = platform === "win32" ? win32 : posix
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || ""
+  const app = (name) => path.join("/Applications", `${name}.app/Contents/MacOS/${name}`)
+  if (platform === "darwin") {
+    return [
+      app("Google Chrome"),
+      app("Microsoft Edge"),
+      app("Chromium"),
+      app("Brave Browser"),
+      home && path.join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+      home && path.join(home, "Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+    ]
+  }
+  if (platform === "win32") {
+    const pf = env.PROGRAMFILES || ""
+    const pf86 = env["PROGRAMFILES(X86)"] || ""
+    const local = env.LOCALAPPDATA || ""
+    return [
+      pf && path.join(pf, "Google/Chrome/Application/chrome.exe"),
+      pf86 && path.join(pf86, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Google/Chrome/Application/chrome.exe"),
+      pf && path.join(pf, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "Microsoft/Edge/Application/msedge.exe"),
+      pf && path.join(pf, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      pf86 && path.join(pf86, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      local && path.join(local, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ]
+  }
+  return [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/usr/bin/microsoft-edge",
+    "/usr/bin/brave-browser",
+    "/usr/bin/brave",
+    "/opt/brave.com/brave/brave",
+  ]
 }
 
 /** 本机真实存在的候选浏览器（Chrome 优先，与 findBrowser 同序）；供 select prompt 用。 */
-function browserCandidates(platform = process.platform, env = process.env) {
-  if (env.AGNES_BROWSER && existsSync(env.AGNES_BROWSER)) return [env.AGNES_BROWSER]
-  const home = env.HOME || ""
-  const candidates =
-    platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-          join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-        ]
-      : platform === "win32"
-        ? [
-            join(env.PROGRAMFILES || "", "Google/Chrome/Application/chrome.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.LOCALAPPDATA || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.PROGRAMFILES || "", "Microsoft/Edge/Application/msedge.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Microsoft/Edge/Application/msedge.exe"),
-          ]
-        : [
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/snap/bin/chromium",
-            "/usr/bin/microsoft-edge",
-          ]
+function browserCandidates(platform = process.platform, env = process.env, { exists = existsSync } = {}) {
+  if (env.AGNES_BROWSER && exists(env.AGNES_BROWSER)) return [env.AGNES_BROWSER]
   const seen = new Set()
-  return candidates.filter((path) => path && existsSync(path) && !seen.has(path) && seen.add(path))
+  return browserCandidatePaths(platform, env).filter((path) => path && exists(path) && !seen.has(path) && seen.add(path))
+}
+
+function findBrowser(platform = process.platform, env = process.env, options) {
+  return browserCandidates(platform, env, options)[0] ?? ""
 }
 
 function freePort() {
@@ -909,7 +918,7 @@ async function openChromeSession(
 ) {
   if (!browser) {
     throw new Error(
-      "Chrome or Edge was not found; set AGNES_BROWSER or use the API key sign-in",
+      "Chrome, Edge, Chromium or Brave was not found; set AGNES_BROWSER or use the API key sign-in",
     )
   }
   const port = await freePort()
@@ -942,7 +951,7 @@ async function openChromeSession(
       const token = await waitForBrowserToken(evaluate, timeoutMs, {
         isActive: () => !closed && !exited,
       })
-      if (spawnError) throw new Error(`Chrome failed to start: ${spawnError}`)
+      if (spawnError) throw new Error(`The browser failed to start: ${spawnError}`)
       return token
     },
   }
