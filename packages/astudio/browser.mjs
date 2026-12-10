@@ -379,8 +379,9 @@ export async function browserLaunchArgs(executable, args, options = {}) {
 
 /** 用专属 profile 开浏览器（登录用 headless: false，用户手动操作窗口）。
  *  `browser` 是用户在 select prompt 里选的浏览器路径，优先于自动探测。
+ *  `launchProcess` 是测试缝：注入后可以断言真正启动的是选中的那个可执行文件。
  *  返回 { browser, page, profilePath, release }：release() 在 close() 之后调用才放锁。 */
-export async function openBrowser({ headless = false, startUrl = "about:blank", profilePath = freshSigninProfile(), browser } = {}) {
+export async function openBrowser({ headless = false, startUrl = "about:blank", profilePath = freshSigninProfile(), browser, launchProcess = launch } = {}) {
   const release = await claimProfileLock(profilePath)
   try {
     await mkdir(profilePath, { recursive: true, mode: 0o700 })
@@ -400,7 +401,7 @@ export async function openBrowser({ headless = false, startUrl = "about:blank", 
       startUrl,
     ]
     const executable = await browserExecutable(browser)
-    const started = await launch(executable, await browserLaunchArgs(executable, args))
+    const started = await launchProcess(executable, await browserLaunchArgs(executable, args))
     return { ...started, profilePath, release }
   } catch (error) {
     await release()

@@ -1516,6 +1516,31 @@ test("browserExecutable returns the explicit path when it exists", async () => {
   }
 })
 
+test("openBrowser starts the executable the user chose", async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "astudio-open-"))
+  try {
+    const exe = join(dir, "msedge")
+    fs.writeFileSync(exe, "#!/bin/sh")
+    fs.chmodSync(exe, 0o755)
+    const launched = []
+    const opened = await astroBrowser.openBrowser({
+      profilePath: join(dir, "profile"),
+      browser: exe,
+      launchProcess: async (executable) => {
+        launched.push(executable)
+        return { browser: fakeChrome(), page: {} }
+      },
+    })
+    try {
+      assert.deepEqual(launched, [exe])
+    } finally {
+      await opened.release()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("browserExecutable uses the Windows default browser command", async () => {
   const expected = "D:\\Portable Chrome++\\chrome.exe"
   const runs = []

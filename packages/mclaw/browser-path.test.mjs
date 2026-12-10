@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'bun:test'
-import { browserCandidates, edgeCompatArgs, requireBrowser, assertBrowserSigninPrerequisites } from './browser.mjs'
+import { browserCandidates, edgeCompatArgs, openMclawBrowser, requireBrowser, assertBrowserSigninPrerequisites } from './browser.mjs'
 
 const clean = (env = {}) => ({
   MCLAW_CHROME_PATH: undefined,
@@ -137,4 +137,22 @@ test('explicit 选了一个不存在的路径 → 报专属错误，不混成「
   // identity is asserted here, not the raw string.
   expect(caught?.message).toContain('请换一个')
   expect(caught?.message).not.toContain('找不到可用的 Chrome')
+})
+
+test('openMclawBrowser 启动的是选中的浏览器，不是默认浏览器', async () => {
+  const exe = fakeExecutable('msedge')
+  const launched = []
+  const opened = await openMclawBrowser({
+    profilePath: join(tmp, 'profile'),
+    browser: exe,
+    launchProcess: async (executable) => {
+      launched.push(executable)
+      return { browser: { close: async () => {} }, page: {} }
+    },
+  })
+  try {
+    expect(launched).toEqual([exe])
+  } finally {
+    await opened.release()
+  }
 })

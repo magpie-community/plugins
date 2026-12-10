@@ -4,8 +4,9 @@ import assert from "node:assert/strict"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { EventEmitter } from "node:events"
 import test from "node:test"
-import { assertConsoleSession, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, edgeCompatArgs, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, routeAll, withPage } from "../lib/browser.mjs"
+import { assertConsoleSession, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, edgeCompatArgs, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, openSignInWindow, routeAll, withPage } from "../lib/browser.mjs"
 
 // A kept browser is meant to outlive one read; a test that opens several must
 // not leave them running behind it.
@@ -501,6 +502,74 @@ test("an explicit browser that is not on disk is rejected", async () => {
     await writeFile(exe, "#!/bin/sh")
     await chmod(exe, 0o755)
     assert.equal(await chromeExecutable(exe), exe)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+// A child process stand-in for openSignInWindow: it stays open until killed,
+// and reports the signal like a real child would.
+function fakeChild() {
+  const child = new EventEmitter()
+  child.exitCode = null
+  child.signalCode = null
+  child.kill = (signal) => {
+    child.signalCode = signal
+    queueMicrotask(() => child.emit("exit", null, signal))
+  }
+  return child
+}
+
+test("openBrowser starts the executable the user chose", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vertex-open-"))
+  try {
+    const exe = join(dir, "msedge")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    const launched = []
+    const fakeBrowser = { close: async () => {}, connection: { onClosed: () => {} } }
+    const opened = await openBrowser({
+      profile: join(dir, "profile"),
+      chosenBrowser: exe,
+      launchProcess: async (executable) => {
+        launched.push(executable)
+        return { browser: fakeBrowser, page: {} }
+      },
+    })
+    try {
+      assert.deepEqual(launched, [exe])
+    } finally {
+      await opened.close()
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("openSignInWindow and its openTab helper start the executable the user chose", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vertex-signin-"))
+  try {
+    const exe = join(dir, "msedge")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    const launched = []
+    const windowChild = fakeChild()
+    const opened = await openSignInWindow({
+      profile: join(dir, "profile"),
+      url: "about:blank",
+      chosenBrowser: exe,
+      spawnProcess: (executable) => {
+        launched.push(executable)
+        if (launched.length === 1) return windowChild
+        // Handing a URL to the running window is done by a short-lived Chrome
+        // that exits as soon as the running instance takes the URL.
+        const helper = fakeChild()
+        queueMicrotask(() => helper.emit("exit", 0, null))
+        return helper
+      },
+    })
+    try {
+      assert.equal(await opened.openTab("https://example.com/"), true)
+      assert.deepEqual(launched, [exe, exe])
+    } finally {
+      await opened.close()
+    }
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 

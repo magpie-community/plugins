@@ -387,8 +387,9 @@ export async function assertBrowserSigninPrerequisites({ platform = process.plat
  *  续期用 headless: true（后台跑完就关）。profilePath 缺省用老共享目录
  *  （只服务于 metadata 里没存 profile 的老账号续期）。`browser` 是用户
  *  在 select prompt 里选的浏览器路径，优先于自动探测。返回 { browser, page,
- *  profilePath, release }：release() 在浏览器 close() 之后调用才放锁。 */
-export async function openMclawBrowser({ headless = true, startUrl = 'about:blank', profilePath, browser } = {}) {
+ *  profilePath, release }：release() 在浏览器 close() 之后调用才放锁。
+ *  `launchProcess` 是测试缝：注入后可以断言真正启动的是选中的那个可执行文件。 */
+export async function openMclawBrowser({ headless = true, startUrl = 'about:blank', profilePath, browser, launchProcess = launch } = {}) {
   profilePath ||= defaultProfile()
   const release = await claimProfileLock(profilePath)
   try {
@@ -408,7 +409,7 @@ export async function openMclawBrowser({ headless = true, startUrl = 'about:blan
       '--crash-dumps-dir=' + tmpdir(),
       startUrl,
     ]
-    const started = await launch(await chromeExecutable(browser), args)
+    const started = await launchProcess(await chromeExecutable(browser), args)
     return { ...started, profilePath, release }
   } catch (error) {
     release()

@@ -304,7 +304,7 @@ export async function withPage({ profile = defaultProfile(), profileDirectory, h
   })
 }
 
-export async function openBrowser({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser } = {}) {
+export async function openBrowser({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser, launchProcess = launch } = {}) {
   const profilePath = expandPath(profile)
   // The lock stays the user-data directory's: Chrome runs one process per
   // user-data directory, whichever of its profiles a window shows.
@@ -345,7 +345,7 @@ export async function openBrowser({ profile = defaultProfile(), profileDirectory
       ...launchArgs,
       "about:blank",
     ]
-    const started = await launch(await chromeExecutable(chosenBrowser), args)
+    const started = await launchProcess(await chromeExecutable(chosenBrowser), args)
     browser = started.browser
     const page = started.page
     // A Chrome that ends on its own (a crash, or a window the user closed)
@@ -386,7 +386,7 @@ export async function openBrowser({ profile = defaultProfile(), profileDirectory
 // openTab hook also hands URLs to this window without attaching a client, for
 // a caller that has a page to put in front of the person in the window they
 // already have open.
-export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false, chosenBrowser } = {}) {
+export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false, chosenBrowser, spawnProcess = spawn } = {}) {
   const profilePath = expandPath(profile)
   const pinned = profileDirectoryArgs(profileDirectory)
   await mkdir(profilePath, { recursive: true, mode: 0o700 })
@@ -417,7 +417,7 @@ export async function openSignInWindow({ profile = defaultProfile(), profileDire
     // The same Edge switch as the pipe transport: a compat-layer relaunch would
     // swap the window for a new process the plugin no longer holds, and `ended`
     // would fire while the person still looks at the consent page.
-    const child = spawn(executable, [...args, ...edgeCompatArgs(executable)], { stdio: "ignore", detached: false })
+    const child = spawnProcess(executable, [...args, ...edgeCompatArgs(executable)], { stdio: "ignore", detached: false })
     let ended = false
     const exited = new Promise((resolve) => {
       const finish = (error) => {
@@ -450,7 +450,7 @@ export async function openSignInWindow({ profile = defaultProfile(), profileDire
         if (child.exitCode !== null || child.signalCode !== null) return false
         if (typeof tabUrl !== "string" || !/^(https?|file):\/\//i.test(tabUrl)) return false
         const helperExecutable = await chromeExecutable(chosenBrowser)
-        const helper = spawn(helperExecutable, [
+        const helper = spawnProcess(helperExecutable, [
           ...edgeCompatArgs(helperExecutable),
           `--user-data-dir=${profilePath}`, ...pinned,
           "--no-first-run", "--no-default-browser-check",
