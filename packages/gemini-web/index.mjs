@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { renew, profileRoot, signIn } from "./browser.mjs"
-import { GeminiError, MODELS, Session } from "./gemini.mjs"
+import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
 import { completion, sse } from "./openai.mjs"
 import { flatten } from "./prompt.mjs"
 
@@ -85,6 +85,8 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
   // and the account's model list are read once, not per request
   const sessions = new Map()
   const tables = new Map()
+  // why the account's list couldn't be read, while no read has worked
+  const unread = new Map()
 
   const sessionFor = (auth) => {
     const key = auth?.accountId || (cookiesOf(auth) ? auth.refresh : ANONYMOUS) || ANONYMOUS
@@ -118,11 +120,12 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     if (!s.signedIn) return { table: VISITOR, read: true }
     try {
       const read = await s.models({ signal: AbortSignal.timeout(20000) })
-      if (Object.keys(read).length) {
-        tables.set(key, read)
-        return { table: read, read: true }
-      }
-    } catch {}
+      tables.set(key, read)
+      unread.delete(key)
+      return { table: read, read: true }
+    } catch (e) {
+      if (!tables.has(key)) unread.set(key, String(e?.message ?? e))
+    }
     return { table: tables.get(key) ?? MODELS, read: tables.has(key) }
   }
 
@@ -206,8 +209,14 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           const model = String(body.model ?? "gemini-auto").replace(/^gemini-web\//, "")
           let table = tableFor(key, s)
           if (!table[model] && s.signedIn && !tables.has(key)) table = (await listFor(auth)).table
-          const m = table[model]
-          if (!m) return json(404, `没有模型 ${model}。这个账号的 Gemini 网页版模型有：${Object.keys(table).join("、")}。`, "model_not_found")
+          // with no list read, the account's models are unknown, not the
+          // built-in ones: a model the plugin knows goes to Google (#1968)
+          const unknown = s.signedIn && !tables.has(key)
+          const m = table[model] ?? (unknown ? KNOWN[model] : undefined)
+          if (!m) {
+            const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
+            return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
+          }
           const prompt = flatten(body)
           const id = "chatcmpl-" + Math.random().toString(36).slice(2)
           const promptTokens = () => Math.ceil(prompt.length / 3)

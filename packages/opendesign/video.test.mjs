@@ -158,7 +158,8 @@ test("a request with any invalid image is refused before anything is uploaded or
     { model: "magi-2", prompt: "x", input_reference: png, generate_audio: false },
     { model: "magi-2", prompt: "x", input_reference: "asset_a", reference_images: [{ asset_id: "asset_b", role: "first_frame" }] },
     { model: "magi-2", prompt: "x", reference_images: [{ asset_id: "asset_a", role: "mask" }] },
-    { model: "magi-2", prompt: "x", input_reference: png, last_frame: "asset_last" },
+    { model: "magi-2", prompt: "x", input_reference: png, last_frame: "asset_last", reference_images: [{ asset_id: "asset_b", role: "last_frame" }] },
+    { model: "wan-2.7", prompt: "x", input_reference: png, last_frame: png },
     { model: "magi-2", prompt: "x", input_reference: png, reference_images: ["images/local.png"] },
   ]
   for (const body of bad) expect((await submit(api.fetch, body)).status).toBe(400)
@@ -224,7 +225,7 @@ test("reference image roles and model-specific image limits are enforced", async
   expect((await submit(api.fetch, { model: "wan-2.7", prompt: "x", reference_images: ["asset_1"] })).status).toBe(400)
   expect((await submit(api.fetch, { model: "wan-2.7", prompt: "x", input_reference: "asset_1" })).status).toBe(200)
   expect(api.sent[1].body.images).toEqual([{ asset_id: "asset_1", role: "first_frame" }])
-  expect((await submit(api.fetch, { model: "magi-2", prompt: "x", last_frame: "asset_last" })).status).toBe(400)
+  expect((await submit(api.fetch, { model: "doubao-seedance-2-5-260628", prompt: "x", input_reference: "asset_1", last_frame: "asset_last" })).status).toBe(400)
   expect((await submit(api.fetch, { model: "magi-2", prompt: "x", input_reference: "file:///secret.png" })).status).toBe(400)
   expect((await submit(api.fetch, { model: "magi-2", prompt: "x", input_reference: "data:image/gif;base64,WA==" })).status).toBe(400)
   expect(api.sent).toHaveLength(2)
@@ -312,6 +313,56 @@ test("a redirected download keeps the key on amr-link", async () => {
   expect((await handleVideoFetch(`${pluginVideo}/magi-2%3A%3Atask_1/content`, {}, { key: "sk-test", fetch: insecure.fetch })).status).toBe(502)
   expect(insecure.sent).toHaveLength(2)
   expect(insecure.sent[1].redirect).toBe("manual")
+})
+
+test("an authorized transport redirect keeps the key on amr-link", async () => {
+  const sent = []
+  const fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers)
+    const url = String(input)
+    sent.push({ url, headers, redirect: init.redirect })
+    if (url === `${BASE}/videos/tasks`) {
+      return new Response(null, { status: 302, headers: { location: `${BASE}/videos/tasks?via=1` } })
+    }
+    return reply({ task_id: "task_1", status: "queued" }, 201)
+  }
+  const send = I.transport({ key: "sk-test", fetch })
+  const res = await send("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })
+  expect(res.status).toBe(201)
+  expect(sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    [`${BASE}/videos/tasks`, "Bearer sk-test", "manual"],
+    [`${BASE}/videos/tasks?via=1`, "Bearer sk-test", "manual"],
+  ])
+})
+
+test("an authorized transport redirect drops the key off amr-link and refuses non-https", async () => {
+  const sent = []
+  const fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers)
+    sent.push({ url: String(input), headers, redirect: init.redirect })
+    if (String(input) === `${BASE}/videos/tasks`) {
+      return new Response(null, { status: 302, headers: { location: "https://cdn.example/videos/tasks" } })
+    }
+    return reply({ task_id: "task_1", status: "queued" }, 201)
+  }
+  const send = I.transport({ key: "sk-test", fetch })
+  const res = await send("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })
+  expect(res.status).toBe(201)
+  expect(sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    [`${BASE}/videos/tasks`, "Bearer sk-test", "manual"],
+    ["https://cdn.example/videos/tasks", null, "manual"],
+  ])
+
+  const insecure = []
+  const insecureFetch = async (input, init = {}) => {
+    insecure.push({ url: String(input), headers: new Headers(init.headers), redirect: init.redirect })
+    return new Response(null, { status: 302, headers: { location: "http://cdn.example/videos/tasks" } })
+  }
+  const bad = I.transport({ key: "sk-test", fetch: insecureFetch })
+  await expect(bad("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })).rejects.toThrow(/redirected away from HTTPS/)
+  expect(insecure).toHaveLength(1)
+  expect(insecure[0].redirect).toBe("manual")
+  expect(insecure[0].headers.get("authorization")).toBe("Bearer sk-test")
 })
 
 test("upstream 4xx answers pass through, 5xx become 502, and only 401 expires the sign-in", async () => {
@@ -407,4 +458,50 @@ test("the loader serves videos and leaves ordinary chat signing unchanged", asyn
   expect(sent[1].init.headers.get("x-api-key")).toBe("sk-test")
   expect(sent[1].init.headers.get("authorization")).toBeNull()
   expect(sent[1].init.body).toBe("{}")
+})
+
+// #2008: Open Design's task API takes the roles first_frame, last_frame and
+// reference, and MAGI-2 makes a video from a first and a last frame. magpie
+// sends a last frame as last_frame, a data URL (remoteVideoBody).
+test("MAGI-2 takes a last frame: uploaded and sent with role last_frame", async () => {
+  const first = Buffer.from("FIRST")
+  const last = Buffer.from("LAST")
+  let n = 0
+  const api = fakeVideoApi((call) => {
+    if (call.url.endsWith("/uploads")) return reply({ asset_id: `asset_${++n}`, upload_url: `https://upload.example/${n}` }, 201)
+    if (call.url.startsWith("https://upload.example/")) return reply("", 200)
+    if (call.url.includes("/commit")) return reply({ status: "committed" })
+    return reply({ task_id: "vid_frames" }, 202)
+  })
+  const res = await submit(api.fetch, {
+    model: "magi-2",
+    prompt: "the cup turns to face the window",
+    input_reference: `data:image/png;base64,${first.toString("base64")}`,
+    last_frame: `data:image/png;base64,${last.toString("base64")}`,
+  })
+  expect(res.status).toBe(200)
+  expect(Buffer.from(api.sent[1].body).equals(first)).toBeTrue()
+  expect(Buffer.from(api.sent[4].body).equals(last)).toBeTrue()
+  const task = api.sent.at(-1)
+  expect(task.url).toBe(`${BASE}/videos/tasks`)
+  expect(task.body.images).toEqual([{ asset_id: "asset_1", role: "first_frame" }, { asset_id: "asset_2", role: "last_frame" }])
+
+  const alone = fakeVideoApi(() => reply({ task_id: "vid_last" }, 202))
+  expect((await submit(alone.fetch, { model: "magi-2", prompt: "x", last_frame: "asset_last" })).status).toBe(200)
+  expect((await submit(alone.fetch, { model: "magi-2", prompt: "x", reference_images: [{ asset_id: "asset_end", role: "last_frame" }] })).status).toBe(200)
+  expect(alone.sent.map((call) => call.body.images)).toEqual([[{ asset_id: "asset_last", role: "last_frame" }], [{ asset_id: "asset_end", role: "last_frame" }]])
+})
+
+test("Seedance and Wan, which Open Design gives one first frame, refuse a last frame before anything is uploaded", async () => {
+  const api = fakeVideoApi(() => reply({ asset_id: "never", upload_url: "https://upload.example/never", task_id: "never" }, 202))
+  const png = `data:image/png;base64,${Buffer.from("PNG").toString("base64")}`
+  for (const model of ["doubao-seedance-2-5-260628", "doubao-seedance-2-5-flash-261115", "doubao-seedance-2-0-260128", "wan-2.7"]) {
+    const res = await submit(api.fetch, { model, prompt: "x", input_reference: png, last_frame: png })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("no last_frame")
+  }
+  const twice = await submit(api.fetch, { model: "magi-2", prompt: "x", last_frame: png, reference_images: [{ asset_id: "asset_b", role: "last_frame" }] })
+  expect(twice.status).toBe(400)
+  expect((await twice.json()).error.message).toContain("at most one last_frame")
+  expect(api.sent).toHaveLength(0)
 })

@@ -32,8 +32,8 @@ function fakeFetch(routes) {
   return { calls, fetchImpl }
 }
 
-const SUB = "https://apihub.agnes-ai.cn/v1/dashboard/billing/subscription"
-const USED = "https://apihub.agnes-ai.cn/v1/dashboard/billing/usage"
+const SUB = "https://api.agnes-ai.cn/v1/dashboard/billing/subscription"
+const USED = "https://api.agnes-ai.cn/v1/dashboard/billing/usage"
 
 test("the package serves both sites, each under its own provider id", async () => {
   const ids = []
@@ -52,7 +52,7 @@ describe("agnes-cn config", () => {
     const cfg = {}
     await createChinaPlugin().config(cfg)
     const p = cfg.provider["agnes-cn"]
-    expect(p.api).toBe("https://apihub.agnes-ai.cn/v1")
+    expect(p.api).toBe("https://api.agnes-ai.cn/v1")
     expect(p.npm).toBe("@ai-sdk/openai-compatible")
     expect(p.name).toBe("Agnes 中国站")
     expect(Object.keys(p.models)).toEqual(Object.keys(MODELS))
@@ -71,12 +71,12 @@ describe("agnes-cn config", () => {
 })
 
 describe("agnes-cn sign-in", () => {
-  test("is a pasted API key, sent to apihub.agnes-ai.cn", async () => {
+  test("is a pasted API key, sent to api.agnes-ai.cn", async () => {
     const plugin = createChinaPlugin()
     expect(plugin.auth.methods.map((m) => m.type)).toEqual(["api"])
     expect(plugin.auth.methods[0].prompts).toBeUndefined()
     expect(await plugin.auth.loader(apiAuth)).toEqual({
-      baseURL: "https://apihub.agnes-ai.cn/v1",
+      baseURL: "https://api.agnes-ai.cn/v1",
       apiKey: key,
     })
     expect(await plugin.auth.loader(async () => ({ type: "api", key: `  ${key}\n` }))).toEqual({
@@ -87,10 +87,78 @@ describe("agnes-cn sign-in", () => {
   })
 })
 
+describe("agnes-cn host", () => {
+  // apihub.agnes-ai.cn runs the international New API build, so a China key
+  // is refused there; the China docs name api.agnes-ai.cn (plugins#1858).
+  test("every request goes to api.agnes-ai.cn, never apihub", async () => {
+    const { calls, fetchImpl } = fakeFetch({
+      "https://api.agnes-ai.cn/v1/models": jsonRes(200, { data: [{ id: "agnes-3.0-flash" }] }),
+    })
+    const plugin = createChinaPlugin({ fetchImpl })
+    const cfg = {}
+    await plugin.config(cfg)
+    const models = await plugin.provider.models({}, { auth: { type: "api", key } })
+    await plugin.auth.usage(apiAuth)
+    const loader = await plugin.auth.loader(apiAuth)
+    const urls = [
+      cfg.provider["agnes-cn"].api,
+      loader.baseURL,
+      ...Object.values(models).map((m) => m.api.url),
+      ...calls.map((c) => c.url),
+    ]
+    expect(calls.length).toBe(3)
+    for (const url of urls) expect(new URL(url).hostname).toBe("api.agnes-ai.cn")
+  })
+})
+
+describe("agnes-cn with the console's sign-in token pasted as the key", () => {
+  // localStorage.token from platform.agnes-ai.cn, what the international
+  // provider's console-token prompt asks for: a JWT, not an API key
+  const jwt =
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoxMjM0NSwiZXhwIjoxNzk5OTk5OTk5fQ.c2lnbmF0dXJlLXBhcnQ"
+  const jwtAuth = async () => ({ type: "api", key: jwt })
+
+  test("the sign-in field asks for the API 密钥 page's key, not localStorage.token", () => {
+    const [method] = createChinaPlugin().auth.methods
+    expect(method.placeholder).toContain("API 密钥")
+    expect(method.placeholder).toContain("platform.agnes-ai.cn")
+    expect(method.placeholder).toContain("not localStorage.token")
+  })
+
+  test("is sent nowhere, and the account says to paste an API key", async () => {
+    const { calls, fetchImpl } = fakeFetch({})
+    const plugin = createChinaPlugin({ fetchImpl })
+    await expect(plugin.provider.models({}, { auth: { type: "api", key: jwt } })).rejects.toMatchObject({
+      signIn: "expired",
+      message: expect.stringContaining("not an API key"),
+    })
+    const usage = await plugin.auth.usage(jwtAuth)
+    expect(usage).toMatchObject({ plan: "API key", windows: [], signIn: "expired" })
+    expect(usage.error).toContain("API 密钥")
+    expect(await plugin.auth.loader(jwtAuth)).toEqual({})
+    expect(calls).toEqual([])
+  })
+
+  test("a real key with dots or the same start is still a key", async () => {
+    const { calls, fetchImpl } = fakeFetch({
+      "https://api.agnes-ai.cn/v1/models": jsonRes(200, { data: [{ id: "agnes-3.0-flash" }] }),
+    })
+    const plugin = createChinaPlugin({ fetchImpl })
+    for (const k of ["sk-abc.def", "eyJnotajwt"]) {
+      expect(await plugin.auth.loader(async () => ({ type: "api", key: k }))).toEqual({
+        baseURL: CN.base,
+        apiKey: k,
+      })
+    }
+    await plugin.provider.models({}, { auth: { type: "api", key: "sk-abc.def" } })
+    expect(calls.length).toBe(1)
+  })
+})
+
 describe("agnes-cn models", () => {
   test("lists the key's live text models from the China host", async () => {
     const { calls, fetchImpl } = fakeFetch({
-      "https://apihub.agnes-ai.cn/v1/models": jsonRes(200, {
+      "https://api.agnes-ai.cn/v1/models": jsonRes(200, {
         data: [{ id: "agnes-3.0-flash" }, { id: "agnes-cn-only" }, { id: "agnes-image-1" }],
       }),
     })
@@ -98,24 +166,24 @@ describe("agnes-cn models", () => {
       { models: {} },
       { auth: { type: "api", key } },
     )
-    expect(calls.map((c) => c.url)).toEqual(["https://apihub.agnes-ai.cn/v1/models"])
+    expect(calls.map((c) => c.url)).toEqual(["https://api.agnes-ai.cn/v1/models"])
     expect(calls[0].init.headers.authorization).toBe(`Bearer ${key}`)
     expect(Object.keys(models)).toEqual(["agnes-3.0-flash", "agnes-cn-only"])
     for (const row of Object.values(models)) {
       expect(row.providerID).toBe("agnes-cn")
-      expect(row.api.url).toBe("https://apihub.agnes-ai.cn/v1")
+      expect(row.api.url).toBe("https://api.agnes-ai.cn/v1")
       expect(row.cost).toBeUndefined()
     }
     expect(models["agnes-3.0-flash"].limit).toEqual({ context: 524288, output: 65536 })
   })
 
   test("a refused key is expired; a server error keeps the list it had", async () => {
-    const refused = fakeFetch({ "https://apihub.agnes-ai.cn/v1/models": jsonRes(401, { error: {} }) })
+    const refused = fakeFetch({ "https://api.agnes-ai.cn/v1/models": jsonRes(401, { error: {} }) })
     await expect(
       createChinaPlugin({ fetchImpl: refused.fetchImpl }).provider.models({}, { auth: { type: "api", key } }),
     ).rejects.toMatchObject({ signIn: "expired" })
 
-    const down = fakeFetch({ "https://apihub.agnes-ai.cn/v1/models": jsonRes(502, {}) })
+    const down = fakeFetch({ "https://api.agnes-ai.cn/v1/models": jsonRes(502, {}) })
     const had = { models: { a: { name: "A" } } }
     expect(
       await createChinaPlugin({ fetchImpl: down.fetchImpl }).provider.models(had, {

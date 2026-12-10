@@ -19,6 +19,18 @@ import { dirname, join } from "node:path"
 // SEES is a fallback model that takes images, as Trae's lists mark it
 // (multimodal: true)
 const SEES = { attachment: true, modalities: { input: ["text", "image"], output: ["text"] } }
+// FELL_BACK marks a model list handed back without the vendor's answer, so
+// magpie's host keeps the list it had (as for a built-in whose fetch failed)
+const FELL_BACK = Symbol.for("magpie.fellBack")
+// the functions whose model lists are asked, in the order a model is asked
+// through. SOLO's first (as TRAE SOLO CN 0.1.69 asks its batch), then the
+// Trae IDE's own: its Builder agent's list (builder_v3, the one its model
+// picker and model management show outside SOLO) and the default agent's
+// (builder), which Trae CN 3.4.24's refreshModelListConfig asks beside
+// chat_v3 and solo_agent. Before 0.2.63 those two weren't asked, so a model
+// the IDE offers only there (a free model the IDE's picker has) wasn't
+// listed. They go last, so a model SOLO lists too keeps its function.
+const FUNCTIONS = ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder", "builder_v3", "builder"]
 
 const SITES = {
   // Trae CN (trae.cn): the authorization page sends the browser back to a
@@ -82,14 +94,26 @@ const SITES = {
     // deepseek-v4.1-flash.
     clientVersion: "0.1.69",
     clientVersionCode: "20260917",
+    // the Trae CN IDE the list is asked as a second time, for the models
+    // Trae lists only to a 3.4.x IDE: on one Free account on 2026-12-09
+    // (plugins#2241, surge-me), the same batch_get_detail_param with only
+    // the four version headers changed listed 88 models as SOLO 0.1.69 and
+    // 101 as this IDE, the extra ones (Kuka-T, deepseek-v4.1-flash-350K to
+    // -500K, glm-5.3_advisor, search_agent_dpsk_v4.1_flash) all in
+    // solo_agent, and nothing SOLO's list had left out. A chat with such a
+    // model as SOLO answered 4001 on every function, as this IDE 200 (and a
+    // place in Trae's queue), so it is asked as the IDE that lists it. Every
+    // model SOLO lists keeps SOLO's identity.
+    ideClient: { version: "3.4.30", code: "20261201" },
     pluginVersion: "2.3.24254",
     brand: "ASUS TUF Gaming A15 FA507RM_FA507RM",
     // the IDE's chat functions: the classic IDE's agent, then SOLO's Work
     // mode, then the TRAE agent (solo_agent, which has deepseek-v4.1-flash),
     // then SOLO Lite's agent, then SOLO's coder roster, which lists models no
     // other chat function does (glm-5v-turbo, kimi-k2.5, minimax-m2.7,
-    // qwen-3.6-plus — each answers through it)
-    functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder"],
+    // qwen-3.6-plus — each answers through it), then the Trae IDE's own
+    // agents' (builder_v3, builder; 0.2.63)
+    functions: FUNCTIONS,
     // what Trae CN's chat_v3 is known to serve; the live list replaces it
     // (the MODEL defaults are spread in at the end of the module, once MODEL
     // is defined, so a site's entry only names what differs)
@@ -185,12 +209,17 @@ const SITES = {
         // says "席位额度将于 <ResetTime> 重置" from exactly this call, while
         // get_personal_quota names the allowance and no date at all
         core: { path: "/trae/gtm/tob/api/v1/config/get_personal_core_data" },
-        read: ({ quota, spent, core, credits: page }, a, signIn, { credits, round }) => {
-          const q = seatPoolOf(quota)
+        // the tenant's product, which says whether its seat pool is counted
+        // in tokens or in money (tokenBilled)
+        user: { path: "/cloudide/api/v3/trae/GetUserInfo" },
+        read: ({ quota, spent, core, user, credits: page }, a, signIn, { credits, round }) => {
+          const tokens = tokenSeatOf(quota, spent, core, user)
+          const q = tokens ? { limit: 0, unlimited: false } : seatPoolOf(quota)
           if (!q) return { error: "Trae CN usage: the console named no seat pool", signIn, user: a.name }
           const out = { plan: "Enterprise", user: a.name || a.uid, signIn }
           const windows = []
-          if (q.unlimited) out.balance = "unlimited"
+          if (tokens?.unlimited || q.unlimited) out.balance = "unlimited"
+          else if (tokens) windows.push(tokens.window)
           else if (q.limit > 0) windows.push(seatUsageWindow(q, seatSpentOf(spent, quota?.user_model_quota?.user_id), entResetOf(core), yuan, "CNY"))
           const c = page ? credits(page) : null
           if (c && !c.unlimited && c.limit > 0) {
@@ -279,7 +308,7 @@ const SITES = {
     clientVersionCode: "20260917",
     pluginVersion: "2.3.62834",
     brand: "ASUS TUF Gaming A15 FA507RM_FA507RM",
-    functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder"],
+    functions: FUNCTIONS,
     // what Trae Global's chat is known to serve (its catalog barely overlaps
     // the CN one's); the live list replaces it
     models: {
@@ -314,7 +343,6 @@ const SITES = {
     regionOf: (s) => String(s?.region ?? s?.aiRegion ?? s?.Region ?? s?.AIRegion ?? "").trim(),
     // the international deployment also answers these
     lapsed: [1001, "1001", 20101, "20101", 401, "401"],
-    quota: [4008, "4008", 1005, "1005", 4011, "4011"],
     // where usage is asked, and which page it is (Global: the dollar
     // billing's entitlements)
     usage: {
@@ -345,7 +373,10 @@ const SITES = {
         quota: { path: "/trae/gtm/tob/api/v1/config/get_personal_quota" },
         spent: { path: "/trae/gtm/tob/api/v1/config/get_user_model_usage" },
         core: { path: "/trae/gtm/tob/api/v1/config/get_personal_core_data" },
-        read: ({ quota, spent, core }, a, signIn) => {
+        user: { path: "/cloudide/api/v3/trae/GetUserInfo" },
+        read: ({ quota, spent, core, user }, a, signIn) => {
+          const tokens = tokenSeatOf(quota, spent, core, user)
+          if (tokens) return { plan: "Enterprise", user: a.name || a.uid, signIn, ...(tokens.unlimited ? { balance: "unlimited" } : { windows: [tokens.window] }) }
           const q = seatPoolOf(quota)
           if (!q) return { error: "Trae Global usage: the console named no seat pool", signIn, user: a.name }
           const out = { plan: "Enterprise", user: a.name || a.uid, signIn }
@@ -445,7 +476,25 @@ function accountOf(info) {
 const SIGN_IN_TIMEOUT = 10 * 60 * 1000
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is renewed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
+// REFRESH_LEAD_MS: a sign-in whose refresh token is this close to its own end
+// is renewed before a request, though its access token may still have days
+// left. A lapse exactly at the JWT's 14-day end fits a refresh token that ends
+// sooner, and it fits just as well a refresh token another client's renewal
+// ended (which only shows when magpie first renews at the JWT's end). So the
+// refresh token's end is read and kept, and a request renews before it when it
+// falls first; once shipped, a reporter's stored refreshExpiresAt against the
+// JWT's exp settles which it was (plugins#2247). Renewing while the token still
+// lives gives a fresh pair, and its end moves ahead — but a token that lives
+// under this lead renews at half its life (refreshLead), not on every request.
+const REFRESH_LEAD_MS = 24 * 3600 * 1000
 const DAY = 24 * 3600 * 1000
+// leadFromLife is the lead a renewal earns: never more than half the refresh
+// token's own life, so a token that lives under REFRESH_LEAD_MS renews at its
+// halfway point, not on every request (each renewal signs Trae's other clients
+// out). It is kept with the sign-in (refreshLead) so every process reads it: a
+// new process, or a second one, that only saw the full day would renew a
+// short-lived token once more on its first request.
+const leadFromLife = (life) => (life > 0 ? Math.min(REFRESH_LEAD_MS, Math.floor(life / 2)) : REFRESH_LEAD_MS)
 // REREAD_MS is how long a list read keeps its answer before a request that
 // wants levels may read the list again: it holds whether the read produced an
 // entry for the model or not, so a list answering badly (or one that doesn't
@@ -535,6 +584,14 @@ function whenOf(v) {
   if (!Number.isFinite(n) || n <= 0) return 0
   return n < 1e11 ? n * 1000 : n
 }
+// endOf reads a refresh token's end the way a renewal's answer names it: a
+// value not in the future (1, now - 60s, a clock that ran ahead) is unknown,
+// 0, like a missing or malformed one — never an end already past, which would
+// make every request renew.
+function endOf(v) {
+  const t = whenOf(v)
+  return t > Date.now() ? t : 0
+}
 
 // jwtExp is a JWT's exp, in ms, 0 when it has none
 function jwtExp(token) {
@@ -567,6 +624,18 @@ function toAuth(s, site) {
     access: s.token,
     refresh: s.refresh,
     expires: s.expires || jwtExp(s.token) || Date.now() + DAY,
+    // the refresh token's own end, when the sign-in names one: read and kept,
+    // so a request renews before it when it falls first (refreshLead), not
+    // only before the access token's
+    ...(s.refreshExpiresAt ? { refreshExpiresAt: s.refreshExpiresAt } : {}),
+    // the lead that end earns, kept so every process renews it at the same
+    // point, not only the one that renewed it last
+    ...(s.refreshLead ? { refreshLead: s.refreshLead } : {}),
+    // the refresh token's end was already renewed for, and a renewal keeps the
+    // same token without moving the end (a device-bound one): not due again.
+    // Written as false when it cleared, so a merge over an older sign-in
+    // doesn't keep a stale true
+    refreshEndSettled: !!s.refreshEndSettled,
     accountId: s.name || s.uid,
     uid: s.uid,
     clientId: s.clientId || site.clientId,
@@ -592,6 +661,9 @@ function fromAuth(auth, site) {
     token: auth.access,
     refresh: auth.refresh ?? "",
     expires: Number(auth.expires) || 0,
+    refreshExpiresAt: Number(auth.refreshExpiresAt) || 0,
+    refreshLead: Number(auth.refreshLead) || 0,
+    refreshEndSettled: auth.refreshEndSettled === true,
     uid: String(auth.uid ?? ""),
     name: String(auth.accountId ?? ""),
     clientId: auth.clientId || site.clientId,
@@ -650,8 +722,17 @@ function errorOf(v) {
 const CN_LAPSED = [1001, "1001", 401, "401"]
 const lapsedCode = (code, site) => (site?.lapsed ?? CN_LAPSED).includes(code)
 const lapsedWords = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i
-const CN_QUOTA = [4008, "4008", 1005, "1005"]
-const quotaCode = (code, site) => (site?.quota ?? CN_QUOTA).includes(code)
+// quota: Trae refused for now, which goes out as a 429. 4008 is a quota
+// used up, 1005 a plan's refusal, and 4011 worded as a rate limit ("your
+// requests have exceeded the rate limit. Please wait and try again
+// later."), which both realms answer: Trae CN's went out as a 502
+// (orange27 on Discord, whose account still got it after 15 minutes and
+// ~10 calls that day, while the Trae CN app answered, so it may be a
+// refusal of this request and not a real limit; the cause isn't known).
+// Its words are passed on as Trae wrote them, so magpie reads a rate limit
+// (a short rest) and not a plan used up.
+const QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"]
+const quotaCode = (code) => QUOTA.includes(code)
 const quotaWords = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
 // errorResponse is an OpenAI-style error, as the agent reads one
@@ -688,6 +769,10 @@ async function exchange(refresh, clientId, site, host = site.hosts.auth) {
       token,
       refresh: r.RefreshToken ?? r.refreshToken ?? refresh,
       expires: whenOf(r.TokenExpireAt ?? r.tokenExpireAt) || jwtExp(token),
+      // the refresh token's own end, when the answer names one: read and kept,
+      // so a request renews before it when it falls first (refreshLead)
+      refreshExpiresAt: endOf(r.RefreshExpireAt ?? r.refreshExpireAt),
+      refreshLead: leadFromLife(endOf(r.RefreshExpireAt ?? r.refreshExpireAt) - Date.now()),
       clientId: r.ClientID ?? r.clientId ?? clientId,
       uid: String(info.UserID ?? info.userId ?? r.UserID ?? ""),
       name: String(info.ScreenName ?? info.screenName ?? ""),
@@ -765,10 +850,22 @@ async function boundExchange(a, site, host = site.hosts.auth) {
     const r = v.Result ?? v.result ?? {}
     const token = r.Token ?? r.token ?? ""
     if (res.ok && token) {
+      const refresh = r.RefreshToken ?? r.refreshToken ?? a.refresh
       return {
         token,
-        refresh: r.RefreshToken ?? r.refreshToken ?? a.refresh,
+        refresh,
         expires: whenOf(r.TokenExpireAt ?? r.tokenExpireAt) || jwtExp(token),
+        // the refresh token's own end: what the answer names, else — only
+        // when the same refresh token is kept (a device-bound renewal) — the
+        // one it had. A new token with no end named has an unknown one, never
+        // the old (ended) token's, which would renew on every request.
+        refreshExpiresAt: endOf(r.RefreshExpireAt ?? r.refreshExpireAt) || (refresh === a.refresh ? a.refreshExpiresAt || 0 : 0),
+        // the lead that end earns; a kept refresh token keeps the lead it had
+        refreshLead: endOf(r.RefreshExpireAt ?? r.refreshExpireAt)
+          ? leadFromLife(endOf(r.RefreshExpireAt ?? r.refreshExpireAt) - Date.now())
+          : refresh === a.refresh
+            ? a.refreshLead || 0
+            : 0,
         devicePublicKey: d.devicePublicKey,
         devicePrivateKey: d.devicePrivateKey,
       }
@@ -813,10 +910,18 @@ async function signedIn(q, device, site, { enterprise = false } = {}) {
   // (bare or not: namedHost), the first that is a Trae host
   const named = [q.get("host"), info.Host, ...(enterprise ? [q.get("consoleHost"), site.consoleHost] : [])]
   const host = named.map((h) => traeHost(namedHost(h))).find(Boolean) ?? ""
+  const namedEnd = endOf(jwt.RefreshExpireAt ?? jwt.refreshExpireAt ?? q.get("refreshExpireAt"))
   let s = {
     token: jwt.Token ?? jwt.token ?? "",
     refresh: jwt.RefreshToken ?? jwt.refreshToken ?? q.get("refreshToken") ?? "",
     expires: whenOf(jwt.TokenExpireAt ?? jwt.tokenExpireAt),
+    // the refresh token's own end, as the callback names it (the console's
+    // page sends refreshExpireAt in seconds): read and kept, so a request
+    // can renew before it when it falls first (refreshLead)
+    refreshExpiresAt: namedEnd,
+    // the lead that end earns, kept with the sign-in so every process renews
+    // it at the same point; a fresh sign-in has no end settled yet
+    ...(namedEnd ? { refreshLead: leadFromLife(namedEnd - Date.now()) } : {}),
     clientId: jwt.ClientID ?? jwt.clientId ?? q.get("clientId") ?? site.clientId,
     uid: String(info.UserID ?? info.userId ?? q.get("userId") ?? ""),
     name: String(info.ScreenName ?? info.screenName ?? ""),
@@ -942,8 +1047,12 @@ async function browserSignIn(site, { enterprise = false } = {}) {
 
 // ---- requests ---------------------------------------------------------------------
 
-// headers are the IDE's, for the account and its device
-function ideHeaders(a, site, extra = {}) {
+// headers are the IDE's, for the account and its device. client is the
+// client named instead of the site's own ({version, code}: site.ideClient
+// for a model only the IDE's list has)
+function ideHeaders(a, site, extra = {}, client = null) {
+  const version = client?.version ?? site.clientVersion
+  const code = client?.code ?? site.clientVersionCode
   return {
     "Content-Type": "application/json",
     Authorization: `Cloud-IDE-JWT ${a.token}`,
@@ -954,10 +1063,10 @@ function ideHeaders(a, site, extra = {}) {
     "x-device-id": a.deviceId,
     "x-machine-id": a.machineId,
     "x-request-id": randomUUID(),
-    "x-app-version": site.clientVersion,
-    "x-app-version-code": site.clientVersionCode,
-    "x-ide-version": site.clientVersion,
-    "x-ide-version-code": site.clientVersionCode,
+    "x-app-version": version,
+    "x-app-version-code": code,
+    "x-ide-version": version,
+    "x-ide-version-code": code,
     "x-ide-version-type": "stable",
     "x-device-cpu": "AMD",
     "x-device-brand": site.brand,
@@ -3718,7 +3827,7 @@ function failure(site, status, code, message, ctx = "") {
   if (status === 401 || lapsedCode(code, site) || (status === 403 && lapsedWords.test(message))) {
     return errorResponse(401, `${site.realm}'s sign-in has expired (${message}); sign in again`, "expired")
   }
-  if (status === 429 || quotaCode(code, site) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
+  if (status === 429 || quotaCode(code) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
   return errorResponse(status >= 400 ? status : 502, `${site.realm}: ${message}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`)
 }
 
@@ -4299,7 +4408,7 @@ function seatPoolOf(v) {
 // null when there is nothing to add up honestly: no usage list at all (the
 // read failed, and a failed read is not a spend of zero), or several seats
 // with no way to say which is the account's.
-function seatSpentOf(v, uid) {
+function seatSpentOf(v, uid, field = "total_cost_currency") {
   const list = v?.user_usage_list
   if (!Array.isArray(list)) return null
   const me = uid === undefined || uid === null || uid === "" ? null : String(uid)
@@ -4316,7 +4425,7 @@ function seatSpentOf(v, uid) {
   let used = 0
   for (const u of seats) {
     for (const m of u?.in_seat_detail?.chat_usage_details ?? []) {
-      const c = Number(m?.total_cost_currency)
+      const c = Number(m?.[field])
       if (Number.isFinite(c) && c > 0) used += c
     }
   }
@@ -4331,6 +4440,54 @@ function seatSpentOf(v, uid) {
 function entResetOf(v) {
   const t = whenOf(v?.Data?.ResetTime)
   return t > 0 ? new Date(t).toISOString() : null
+}
+
+// TOKEN_PRODUCTS are the tenant products whose seat pool the console counts
+// in tokens, not money: TeamStarter (210), TeamGroup (220), TeamFlagship
+// (230) and PrivateEnt (310), as the console's own build decides it for the
+// personal usage page (GetUserInfo's Data.TenantInfoBase.ProductType).
+const TOKEN_PRODUCTS = new Set([210, 220, 230, 310])
+
+// tokenBilled says whether an enterprise account's seat pool is counted in
+// tokens (#1989): the tenant's product says so, as GetUserInfo names it.
+// When GetUserInfo did not answer, the product is unknown, and the quota
+// alone cannot tell: a money-billed tenant's quota carries a token figure
+// too (#1040's real answer has seat_pool_token_quota 5000 beside ¥800), and
+// a real tenant's money pool of ¥0 was a money tenant's (#1143). So an
+// unknown product is read as money, as before.
+function tokenBilled(user) {
+  const pt = user?.Data?.TenantInfoBase?.ProductType
+  if (pt === null || pt === undefined || pt === "" || !Number.isFinite(Number(pt))) return false
+  return TOKEN_PRODUCTS.has(Number(pt))
+}
+
+// seatTokenPoolOf reads a token-metered seat pool, in tokens. The console
+// names it in units of 10,000 tokens (seat_pool_token_quota 5000 is the
+// page's "5000万"), and hands the same 9999999999 as a money pool for no
+// limit. null, "" and 0 are no pool, as the page reads them.
+function seatTokenPoolOf(v) {
+  const raw = v?.user_model_quota?.seat_pool_token_quota
+  if (raw === null || raw === undefined || raw === "") return null
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n === 0) return null
+  if (n < 0 || n >= PAYGO_UNLIMITED) return { limit: 0, unlimited: true }
+  return { limit: n * 1e4, unlimited: false }
+}
+
+// tokenCount is a token count as the card shows it.
+const tokenCount = (n) => Math.round(Number(n)).toLocaleString("en-US")
+
+// tokenSeatOf is a token-metered seat's row: the pool in tokens, and what
+// the account's own seat used (each model's total_token_usage, as the
+// console's usage page adds them up), resetting with the console's period.
+// { unlimited } for a token pool of no limit; null when the seat is not
+// counted in tokens, or names no token pool, so the money pool is read.
+function tokenSeatOf(quota, spent, core, user) {
+  if (!tokenBilled(user)) return null
+  const t = seatTokenPoolOf(quota)
+  if (!t) return null
+  if (t.unlimited) return { unlimited: true }
+  return { window: seatUsageWindow(t, seatSpentOf(spent, quota?.user_model_quota?.user_id, "total_token_usage"), entResetOf(core), tokenCount, "tokens") }
 }
 
 // isEnterprise: the sign-in named the realm's enterprise console as the
@@ -4372,6 +4529,10 @@ const makePlugin = (site) => async ({ client }) => {
   // that one rather than spending the token again
   const renewing = new Map()
   const renewed = new Map()
+  // refresh tokens Trae refused in an early renewal (due only for their own
+  // end) whose JWT still had life: not tried again, so each request doesn't
+  // spend one; the sign-in prompt is left to the JWT's own end, as main did.
+  const refreshRefused = new Set()
   // the chat function that served each account last
   const fnOf = new Map()
   // the chat function whose model list has each model, and the __dev
@@ -4392,6 +4553,10 @@ const makePlugin = (site) => async ({ client }) => {
   const listedAs = new WeakMap()
   const idOf = (m) => listedAs.get(m) ?? String(m.config_name)
   const twins = new Map()
+  // the client each model the list last read is asked as, when it isn't the
+  // site's own: site.ideClient for a model only the IDE's list has
+  // (plugins#2241)
+  const clientOf = new Map()
   // when each account's list was last read, and what that read returned:
   // {at, p, done, expired}. A read that answered, failed or hung all leave
   // their stamp, so a list that fails or leaves the model out costs one read
@@ -4408,24 +4573,35 @@ const makePlugin = (site) => async ({ client }) => {
   // bare `null` a failed read answers. One account per key; a read is that
   // account's.
   const readAt = new Map()
+  // the last list each account's read answered with models, served when a
+  // later read fails: {who: models}
+  const lastGood = new Map()
   // runRead starts the one read behind readList and answers its record. `p`
   // resolves to that record — not to the models — so a caller that joins a
   // read in flight sees the same outcome the read settled on, an expiry
   // included, rather than the bare null a failed read answers.
   const runRead = (a, who) => {
-    const rec = { at: Date.now(), p: null, done: undefined, expired: null }
+    const rec = { at: Date.now(), p: null, done: undefined, expired: null, failed: null }
     // the record goes in BEFORE the read starts, so a caller arriving during it
     // finds `rec.p` and joins; `p` resolves to this same record
     readAt.set(who, rec)
     const body = (async () => {
       try {
-        return await liveModels(a)
+        const models = await liveModels(a)
+        if (models?.length) lastGood.set(who, models)
+        return models
       } catch (e) {
         // a request's read swallows this (the chat can still answer); a caller
         // that must hear it reads `expired` off the record. Recorded on the
         // record, so a joiner hears it too.
-        if (e instanceof Expired) rec.expired = e
-        return null
+        if (e instanceof Expired) {
+          rec.expired = e
+          return null
+        }
+        // any other failure leaves the list unknown, not empty: the last list
+        // that answered stands, marked as not read now (plugins#1928)
+        rec.failed = e
+        return lastGood.get(who) ?? null
       }
     })()
     // every rejection is claimed here, at creation: a read nobody awaits (the
@@ -4468,7 +4644,7 @@ const makePlugin = (site) => async ({ client }) => {
     else if (was.done === undefined || Date.now() - was.at >= REREAD_MS) rec = await runRead(a, who)
     else if (strict && was.expired) rec = await runRead(a, who)
     else rec = was
-    return { models: rec.done, expired: rec.expired }
+    return { models: rec.done, expired: rec.expired, failed: rec.failed ?? null }
   }
 
   // each account's plan (identityOf), read from the credits page once per
@@ -4566,16 +4742,56 @@ const makePlugin = (site) => async ({ client }) => {
     } catch {}
   }
 
+  // saveRenewal keeps a renewed sign-in, tried three times: Trae has spent
+  // the refresh token it replaces, so one that never reaches the store signs
+  // the account out at the next start (plugins#1909). One that fails is said
+  // in magpie's log, and saved again at the account's next use (fresh).
+  const saveRenewal = async (auth) => {
+    if (typeof client?.auth?.set !== "function") return undefined
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: site.id }, body: auth })
+        return true
+      } catch (e) {
+        why = e
+      }
+    }
+    try {
+      await client.app?.log?.({ body: { service: site.id, level: "error", message: `saving the renewed ${site.realm} sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+    return false
+  }
+
+  // renewals whose save failed, by the refresh token each spent: saved again
+  // while the store still holds that token. Another renewal saved meanwhile
+  // stands.
+  const unsaved = new Map()
+
   const renew = (a, keep) => {
     const key = a.refresh
     let r = renewing.get(key)
     if (!r) {
       r = (async () => {
         const x = await renewal(a, site)
-        const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, clientId: x.clientId || a.clientId, renewed: true }
+        // a device-bound renewal keeps the refresh token and its end can't
+        // move: once it was renewed for that end, the end is not due again for
+        // that token, or every request would renew and spend a rotating token.
+        // Kept with the sign-in (refreshEndSettled), so a second process or a
+        // restart reads it too. Only a known end that didn't move later counts
+        // (an unknown one has nothing to settle); a new token clears it.
+        const sameToken = x.refresh === a.refresh
+        const movedLater = (x.refreshExpiresAt || 0) > (a.refreshExpiresAt || 0)
+        const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, refreshExpiresAt: x.refreshExpiresAt || 0, refreshLead: x.refreshLead || 0, refreshEndSettled: sameToken && !!x.refreshExpiresAt && !movedLater, clientId: x.clientId || a.clientId, renewed: true }
         if (x.devicePrivateKey) Object.assign(got, { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey })
         renewed.set(a.uid || a.name, { was: a.refresh, got })
-        if (keep) await save(toAuth(got, site))
+        if (keep && (await saveRenewal(toAuth(got, site))) === false) {
+          // with the token it replaced: a device-bound renewal keeps the
+          // refresh token, so that alone doesn't tell the store unchanged
+          unsaved.set(a.refresh, { body: toAuth(got, site), access: a.token })
+          while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+        }
         return got
       })().finally(() => renewing.delete(key))
       renewing.set(key, r)
@@ -4583,18 +4799,62 @@ const makePlugin = (site) => async ({ client }) => {
     return r
   }
 
+  // storedNewer is the sign-in as stored now when it holds a refresh token
+  // other than those spent, waiting SETTLE_MS for one; else undefined
+  const storedNewer = async (getAuth, spent) => {
+    for (const ms of [0, ..._internal.settleMs]) {
+      if (ms) await sleep(ms)
+      const now = await Promise.resolve().then(getAuth).catch(() => undefined)
+      if (now?.type === "oauth" && now.access && now.refresh && !spent.includes(now.refresh)) return now
+    }
+  }
+
   // fresh is the account with a token that has a while to go, renewed
-  // when it hasn't
-  const fresh = async (getAuth) => {
-    let a = fromAuth(await getAuth(), site)
+  // when it hasn't. snapshot: getAuth gives the sign-in a hook was handed,
+  // which never changes, so a refused refresh token isn't waited on.
+  const fresh = async (getAuth, { snapshot = false, spent = [], again = 0 } = {}) => {
+    let stored = await getAuth()
+    // a renewal whose save failed: saved now, the store still holding the
+    // token it spent
+    const kept = stored?.refresh && unsaved.get(stored.refresh)
+    if (kept && kept.access !== stored.access) unsaved.delete(stored.refresh)
+    else if (kept && !snapshot && (await saveRenewal(kept.body))) {
+      unsaved.delete(stored.refresh)
+      stored = kept.body
+    }
+    let a = fromAuth(stored, site)
     if (!a) throw new Expired(`${site.realm}: not signed in`)
     // a renewal the sign-in doesn't hold yet. A device-bound one keeps the
     // refresh token, so the token tells it, and it is renewed in its turn
     if (newerHere(a)) a = { ...renewed.get(a.uid || a.name).got, renewed: false }
-    if (!a.expires || a.expires - Date.now() > EARLY_MS || !a.refresh) return a
+    // a renewal is due near the access token's end (EARLY_MS), or near the
+    // refresh token's own end (refreshLead, kept with the sign-in: at most
+    // REFRESH_LEAD_MS and never more than half the life the last renewal
+    // gave): the latter is read and kept, and a request renews before it when
+    // it falls first. A token that lives under the lead renews at its halfway
+    // point, not on every request
+    const dueAccess = !!a.expires && a.expires - Date.now() <= EARLY_MS
+    const dueRefresh = !!a.refreshExpiresAt && a.refreshExpiresAt - Date.now() <= (a.refreshLead || REFRESH_LEAD_MS) && !a.refreshEndSettled && !refreshRefused.has(a.refresh)
+    if (!a.refresh || (!dueAccess && !dueRefresh)) return a
     try {
       return await renew(a, true)
     } catch (e) {
+      // spent by another process of magpie's a moment ago, which saves what
+      // it got: that one is used. Signed out only when the store still holds
+      // the refused token (plugins#1909).
+      if (e instanceof Expired && !snapshot && again < 3) {
+        const refused = [...spent, a.refresh, stored.refresh].filter(Boolean)
+        if (await storedNewer(getAuth, refused)) return fresh(getAuth, { spent: refused, again: again + 1 })
+      }
+      // a renewal that was due only for the refresh token's end, refused while
+      // the JWT still has life: the JWT is served as main did, and the refused
+      // token isn't spent again on every request — the sign-in prompt is left
+      // to the JWT's own end. A renewal due for the JWT's own end is a real
+      // lapse, as before.
+      if (e instanceof Expired && !dueAccess && a.expires > Date.now()) {
+        refreshRefused.add(a.refresh)
+        return a
+      }
       // a hiccup: the token in hand may still do
       if (!(e instanceof Expired) && a.expires > Date.now()) return a
       throw e
@@ -4607,14 +4867,52 @@ const makePlugin = (site) => async ({ client }) => {
     const a = fromAuth(auth, site)
     if (!a || !a.refresh) return undefined
     const last = renewed.get(a.uid || a.name)
-    // a device key made for the account is kept with the sign-in
+    // a device key made for the account is kept with the sign-in. The
+    // refresh-token end is always sent, 0 when the renewal named none:
+    // magpie merges what refresh gives over the stored sign-in
+    // (`{ ...was, ...fields }`), so leaving it out would keep the old,
+    // ended value and renew again at the next request
     const out = (s) => ({
       access: s.token,
       refresh: s.refresh,
       expires: s.expires,
+      refreshExpiresAt: s.refreshExpiresAt || 0,
+      // the lead kept with the sign-in, so every process renews at the same
+      // point; always sent for the same merge reason
+      refreshLead: s.refreshLead || 0,
+      // whether that end was already renewed for. Always sent for the same
+      // merge reason: left out, a settled `true` would survive on a new token
+      // magpie's own renewal got, and that token's end would never be renewed
+      // for — the account signed out at it though the JWT still lives
+      refreshEndSettled: !!s.refreshEndSettled,
       ...(s.devicePrivateKey && s.devicePrivateKey !== a.devicePrivateKey ? { devicePublicKey: s.devicePublicKey, devicePrivateKey: s.devicePrivateKey } : {}),
     })
-    if (newerHere(a)) return out(last.got)
+    // near: a token this close to its own end is renewed in its turn. A
+    // refresh-token end of 0 is unknown, not ended: only a known one counts.
+    // The refresh-token lead is the one kept with the sign-in (refreshLead),
+    // so a token that lives under REFRESH_LEAD_MS isn't renewed again the
+    // moment it is got; one Trae refused early isn't tried again.
+    const near = (s) => (s.expires || 0) - Date.now() <= LEAD_MS || (!!s.refreshExpiresAt && s.refreshExpiresAt - Date.now() <= (s.refreshLead || REFRESH_LEAD_MS) && !s.refreshEndSettled && !refreshRefused.has(s.refresh))
+    if (newerHere(a)) {
+      // a renewal whose save failed is handed to magpie here, which saves
+      // what refresh gives (plugins#1909); renewed in its turn, from its own
+      // refresh token, when its token is near its end too
+      unsaved.delete(a.refresh)
+      if (last.got.refresh && near(last.got)) {
+        try {
+          return out(await renew({ ...last.got, renewed: false }, false))
+        } catch (e) {
+          // the kept renewal's own token refused while its JWT still has life:
+          // handed over as it is, the prompt left to the JWT's own end
+          if (e instanceof Expired && (last.got.expires || 0) > Date.now()) {
+            refreshRefused.add(last.got.refresh)
+            return out(last.got)
+          }
+          throw e
+        }
+      }
+      return out(last.got)
+    }
     return out(await renew(a, false))
   }
 
@@ -4626,8 +4924,8 @@ const makePlugin = (site) => async ({ client }) => {
   }
 
   // post asks one of Trae's JSON pages with the account
-  const post = async (a, url, body) => {
-    const res = await fetch(url, { method: "POST", headers: ideHeaders(a, site, { Accept: "application/json" }), body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
+  const post = async (a, url, body, client = null) => {
+    const res = await fetch(url, { method: "POST", headers: ideHeaders(a, site, { Accept: "application/json" }, client), body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
     const text = await res.text()
     return { status: res.status, text, v: parseJSON(text) }
   }
@@ -4840,6 +5138,15 @@ const makePlugin = (site) => async ({ client }) => {
       const got = await ask(ent.core.path)
       if (!got.gone && !got.error) core = got
     } catch {}
+    // the tenant's product, for whether the seat pool is counted in tokens:
+    // a failure leaves it unknown, and the pool is read in money, as before
+    let user = { v: null }
+    if (ent.user) {
+      try {
+        const got = await ask(ent.user.path)
+        if (!got.gone && !got.error) user = got
+      } catch {}
+    }
     // the credits page is the card's second row, never the count: a failure
     // there leaves the seat pool standing. Trae Global has no such page —
     // its own usage page is the dollar billing's, read above as the pool.
@@ -4851,7 +5158,7 @@ const makePlugin = (site) => async ({ client }) => {
         if (r.status === 200 && (!e.code || String(e.code) === "0")) page = r.v
       } catch {}
     }
-    return ent.read({ quota: quota.v, spent: spent.v, core: core.v, credits: page }, a, signIn, { credits, round })
+    return ent.read({ quota: quota.v, spent: spent.v, core: core.v, user: user.v, credits: page }, a, signIn, { credits, round })
   }
 
   const usage = async (getAuth) => {
@@ -4879,12 +5186,15 @@ const makePlugin = (site) => async ({ client }) => {
 
   // batchLists is every chat function's model list in one ask, as TRAE
   // SOLO CN's ai-agent asks (batch_get_detail_param): {function: entries}.
-  // null when Trae answers it with no lists.
-  const batchLists = async (a) => {
+  // null when Trae answers it with no lists, or with lists that hold no
+  // entry: the one-at-a-time lists are asked then, as for no batch at all
+  // (plugins#1928).
+  // client names another client than the site's own (site.ideClient).
+  const batchLists = async (a, client = null) => {
     const r = await post(a, hostOf(a) + "/api/ide/v1/batch_get_detail_param", {
       functions: site.functions, agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
       mode_type: 0, access_type: 0, ab_force_vids: "", ab_autotest_advanced_mode: 0, show_custom_model: true,
-    })
+    }, client)
     if (r.status === 401 || lapsedCode(errorOf(r.v).code, site)) throw new Expired(`${site.realm}'s sign-in has expired; sign in again`)
     if (r.status !== 200) throw new Error(`${site.realm} models: ${statusLine(r.status)}`)
     const groups = r.v.function_configs ?? r.v.data?.function_configs
@@ -4895,7 +5205,7 @@ const makePlugin = (site) => async ({ client }) => {
       if (!site.functions.includes(fn) || !Array.isArray(g.config_info_list)) continue
       out[fn] = [...(out[fn] ?? []), ...g.config_info_list.filter((m) => m?.config_name)]
     }
-    return Object.keys(out).length ? out : null
+    return Object.values(out).some((l) => l.length) ? out : null
   }
 
   // listOf is one function's model list, as the IDE asks for it
@@ -4920,12 +5230,30 @@ const makePlugin = (site) => async ({ client }) => {
   // A model several functions list is asked through the first whose entry
   // names a __dev model (one Trae serves) and isn't misnamed, else the
   // first that names one, else the first.
+  //
+  // Neither giving an entry is a read that failed, not an account with no
+  // models: since 2026-12-03 Trae Global's get_detail_param answers 200
+  // with an empty config_info_list for every function while the batch
+  // carries the lists (plugins#1928), so a batch that timed out or came
+  // back cut short fell through to lists that are always empty, and the
+  // account was handed the short fallback list as its own.
+  //
+  // A site with an ideClient (Trae CN) asks the batch as that IDE too, at
+  // the same time, and adds the entries of every model none of its own
+  // lists has: Trae lists some models only to a 3.4.x IDE (plugins#2241).
+  // Such a model is asked as the IDE (clientOf). That ask failing, or
+  // giving nothing, costs only those models. An enterprise seat's console
+  // was not measured, so a seat asks as before.
   const liveModels = async (a) => {
     let lists = null
+    let why = null
+    const mine = batchLists(a)
+    const ide = site.ideClient && !isEnterprise(a, site) ? batchLists(a, site.ideClient).catch(() => null) : Promise.resolve(null)
     try {
-      lists = await batchLists(a)
+      lists = await mine
     } catch (e) {
       if (e instanceof Expired) throw e
+      why = e
     }
     if (!lists) {
       const got = await Promise.allSettled(site.functions.map((fn) => listOf(a, fn)))
@@ -4936,6 +5264,20 @@ const makePlugin = (site) => async ({ client }) => {
       got.forEach((g, i) => {
         if (g.status === "fulfilled") lists[site.functions[i]] = g.value
       })
+      if (!Object.values(lists).some((l) => l.length)) throw new Error(`${site.realm} models: no list had a model (${why?.message ?? "batch_get_detail_param gave none"}; get_detail_param empty)`)
+    }
+    // the models only the IDE's lists have, by config_name: added to the
+    // function that lists them there
+    const ideOnly = new Set()
+    const ideLists = await ide
+    if (ideLists) {
+      const own = new Set(Object.values(lists).flatMap((l) => l.map((m) => String(m.config_name))))
+      for (const fn of site.functions) {
+        const extra = (ideLists[fn] ?? []).filter((m) => !own.has(String(m.config_name)))
+        if (!extra.length) continue
+        lists[fn] = [...(lists[fn] ?? []), ...extra]
+        for (const m of extra) ideOnly.add(String(m.config_name))
+      }
     }
     // a function can give a model another's name: chat_v3 calls
     // deepseek-v4.1-flash "DeepSeek-V4-Flash 正式版", as it does
@@ -4998,8 +5340,10 @@ const makePlugin = (site) => async ({ client }) => {
       }
     }
     twins.clear()
+    clientOf.clear()
     for (const [id, { m, fn }] of out) {
       listedAs.set(m, id)
+      if (ideOnly.has(String(m.config_name))) clientOf.set(id, site.ideClient)
       if (id !== String(m.config_name)) twins.set(String(m.config_name), id)
       listedBy.set(id, fn)
       liveEntry.set(id, m)
@@ -5130,14 +5474,18 @@ const makePlugin = (site) => async ({ client }) => {
       async models(provider, { auth }) {
         if (auth?.type !== "oauth" || !auth.access) return provider.models
         try {
-          const a = await fresh(async () => auth)
-          const [{ models: all, expired }, identity] = await Promise.all([readList(a, { strict: true }), accountPlan(a)])
+          const a = await fresh(async () => auth, { snapshot: true })
+          const [{ models: all, expired, failed }, identity] = await Promise.all([readList(a, { strict: true }), accountPlan(a)])
           // a lapse must reach the host here, so the account is marked: a
           // request path deliberately lets it pass instead. A fresh instance:
           // the recorded one already served as a rejection inside the read, and
           // re-throwing that same object carries its unhandled state with it
           if (expired) throw new Expired(expired.message)
-          if (!all.length) return provider.models
+          // a read that failed, or answered no model, is said to have fallen
+          // back, so magpie keeps the list it had rather than take the short
+          // one above as the account's: get_detail_param's 200 with an empty
+          // list looked like an answer to its host (plugins#1928)
+          if (!all.length) return { ...provider.models, [FELL_BACK]: true }
           // the models this account's plan has: Trae's list names every
           // model to every account, and its IDE greys out those whose
           // identities leave the plan out — asked anyway, Trae answers 1005
@@ -5146,7 +5494,7 @@ const makePlugin = (site) => async ({ client }) => {
           const who = a.uid || a.name || String(site.id)
           const ms = all.filter((m) => onPlan(m, identity) && !refusedOnPlan(who, idOf(m), identity))
           const ids = new Set(ms.map(idOf))
-          return Object.fromEntries(ms.flatMap((m) => {
+          const listed = Object.fromEntries(ms.flatMap((m) => {
             const id = idOf(m)
             const own = modelOf(provider, m)
             const max = maxes.get(id)
@@ -5160,9 +5508,13 @@ const makePlugin = (site) => async ({ client }) => {
             const was = provider.models?.[id + MAX] ?? {}
             return [[id, own], [id + MAX, { ...own, ...was, id: id + MAX, name: own.name + " (Max)", limit: { context: max.window, output: max.most || own.limit.output }, api: { ...own.api, id: id + MAX } }]]
           }))
+          // the last list that answered, when this read failed: OpenCode
+          // takes it as it is, and magpie is told it wasn't read now
+          if (failed) listed[FELL_BACK] = true
+          return listed
         } catch (e) {
           if (e instanceof Expired) throw e
-          return provider.models
+          return { ...provider.models, [FELL_BACK]: true }
         }
       },
     },
@@ -5200,11 +5552,16 @@ const makePlugin = (site) => async ({ client }) => {
             const signIn = a.renewed ? "renewed" : "kept"
             const who = a.uid || a.name
             // a twin id asked before the list was read here: Trae knows it by
-            // no name, so the list is read (once per REREAD_MS) for its entry
+            // no name, so the list is read (once per REREAD_MS) for its entry.
+            // So is a model the site's fallback list doesn't name, on a site
+            // with an ideClient: only the list tells a model Trae lists to
+            // the IDE alone, which Trae answers 4001 when asked as SOLO
+            // (plugins#2241)
             {
               const asked = String(req.model)
               const base = asked.endsWith(MAX) ? asked.slice(0, -MAX.length) : asked
-              if (base.includes(TWIN) && !liveEntry.has(base)) await readList(a)
+              const ide = site.ideClient && !isEnterprise(a, site) && !site.models?.[base]
+              if ((base.includes(TWIN) || ide) && !liveEntry.has(base)) await readList(a)
             }
             // the function that lists the model first, then the one that
             // served this account last, then the rest
@@ -5225,6 +5582,9 @@ const makePlugin = (site) => async ({ client }) => {
             // a model the list hasn't said of is sent its images: the agent
             // sends them only to a model it was told takes them
             const base = max?.base ?? String(req.model)
+            // a model only the IDE's list has is asked as that IDE
+            // (clientOf; read for above)
+            const askAs = clientOf.get(base) ?? null
             const sees = sight.get(base) ?? (site.models[base]?.modalities?.input?.includes("image") ?? true)
             // the levels the base model takes, from the entry its lists gave
             // it: what the request's effort is sent as, and left out when the
@@ -5290,7 +5650,7 @@ const makePlugin = (site) => async ({ client }) => {
                 debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 const res = await fetch(host + "/api/agent/v3/llm_utils_chat", {
                   method: "POST",
-                  headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": rid }),
+                  headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
                   body: JSON.stringify(sent),
                   signal: ac.signal,
                 })
@@ -5364,7 +5724,7 @@ const makePlugin = (site) => async ({ client }) => {
                   debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   const r = await fetch(host + "/api/agent/v3/llm_utils_chat", {
                     method: "POST",
-                    headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": id }),
+                    headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
                     body: JSON.stringify(body),
                     signal: ac.signal,
                   })
@@ -5419,4 +5779,11 @@ const makePlugin = (site) => async ({ client }) => {
 export const TraeCNAuthPlugin = makePlugin(SITES["trae-cn"])
 export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 
-export const _internal = { chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when Trae turned a refresh token away: the two
+// spent it at once, and the one Trae answered saves what it got a moment
+// after. The account is signed out only once the store still holds the
+// refused token after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }

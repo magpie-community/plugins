@@ -71,7 +71,9 @@ The plugin's `fetch` handles this:
   - Images must be inline (`data:` URLs). The images a tool returned go
     with its result, as magpie's built-in sends them: a tool message's own
     `image_url` parts, and the ones magpie's gateway puts in the user
-    message after the results ("[From the result of …]").
+    message after the results ("[From the result of …]"). In OpenCode
+    the result's images go on its own tool message too, a result of an
+    image alone included (0.1.52, #1979).
 - The Claude models are asked on Anthropic's Messages API
   (`@ai-sdk/anthropic`, `POST …/devin/v1/messages`); every other model
   stays on chat completions (since 0.1.28, #566). A failed tool result

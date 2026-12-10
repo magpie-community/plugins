@@ -13,8 +13,13 @@ OpenCode、Claude Code 等客户端经由 Magpie 调用 agy 向本插件开放�
 流式响应。
 
 - 底层是真正的 agy CLI，走它自带的 ACP 通道。ACP 握手里的 `clientInfo` 是本插件自己的
-  包名和版本（`opencode-agy-cli-auth`），不冒充 Zed 或其它编辑器。插件自己不请求 Google 的接口：
-  额度也只经 agy 自己读（`agy -p /usage`，见「额度」），不拿 agy 存的登录令牌去直接查。
+  包名和版本（`opencode-agy-cli-auth`），不冒充 Zed 或其它编辑器。模型请求全部经由 `agy acp`；
+  额度也只经 agy 自己读（`agy usage`，旧版 agy 用 `agy -p /usage`，见「额度」），不拿 agy 存的登录令牌去直接查。
+  插件自己带着账号向 Google 发的请求只有一个：登录完成时（Sign in、添加另一个 Google 账号、
+  导入账号），如果 agy 存的登录里没写是哪个邮箱（没有 `id_token_email`），插件用 agy 存的
+  access token 请求一次 `https://www.googleapis.com/oauth2/v2/userinfo`，只读取账号的邮箱，
+  用来在 Magpie 里给账号命名。每次登录最多一次，结果不缓存，令牌过期也不为它续期；登录里
+  写了邮箱时不发。插件自己装的那份 agy 的下载和更新检查（见「环境要求」）不带账号。
 - 客户端自己的工具（读写文件、执行命令等）通过 MCP 暴露给模型。工具由客户端执行，结果
   回传到同一轮 agy 对话里，模型看到的是原生工具调用。
 - 账号风险不由插件决定。Google 的使用政策变化时，插件无法替你保证账号不受限制。
@@ -35,6 +40,8 @@ OpenCode、Claude Code 等客户端经由 Magpie 调用 agy 向本插件开放�
   分几条提示词发完，除最后一条外每条都在模型回答前取消，直到模型的窗口
   （`AGY_BRIDGE_MAX_REPLAY_BYTES`）；放不下的较早历史会明确告诉模型。magpie 的 image-slim 把较早的图片换成占位文字（Codex 上是整段
   view_image 结果换成一行字），或 magpie 为满足大小、图片数上限省去较早的图片时，会话照常复用。
+  工具调用还没答完时，客户端把较早的历史缩减了（折叠成自己格式的摘要、删掉较早的步骤、清空旧的工具结果）也一样：
+  agy 同一次生成里排在后面的调用照常送到。
   Claude Code 用 Bash `cd` 换了工作目录，或 ToolSearch 在一轮中途加载了工具时也一样：这一轮
   在同一个会话里接着做，新工具已列出。子 agent（Task）和 Claude Code 自己的附带请求（标题、
   摘要）是各自独立的对话，各开各的会话。每开一个新会话，插件宿主的日志里会有一行
@@ -53,6 +60,7 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
 
 - 工具桥接依赖 agy 调用 `nc` 的方式。插件要求 agy 1.5.19 或更新版本，握手报告更低版本时会报错并提示升级。
 - 这个 `nc` 只对插件启动的 agy 进程生效，但对这些进程来说，它替换了 agy 运行的所有 `nc`。
+- 这个 `nc` 写在临时目录（`TMPDIR`，否则 `/tmp`）下一个只属于本进程的新文件夹里。临时目录挂载为 `noexec`（加固过的 `/tmp`、Docker 的 `--tmpfs`）时 agy 运行不了它，插件就改写到自己的数据目录（`$XDG_DATA_HOME/magpie-agy-cli`，否则 `~/.local/share/magpie-agy-cli`），再不行写到状态目录（`$XDG_STATE_HOME/magpie-agy-bridge`，否则 `~/.local/state/magpie-agy-bridge`）。哪里都运行不了时，带工具的请求立刻以 501 `tools_not_loaded` 失败并说明原因，不带工具的请求照常回答；把 `TMPDIR` 设为允许执行程序的目录再启动 magpie 即可（#2135）。
 - 客户端的每个工具都带 `_meta: {"antigravity/alwaysLoad": true}` 列出。不带的话，agy 会把较大的工具改为按需加载，不放进模型的函数列表，模型就用不到它们（#989）。
 - 模型一次请求多个工具时，agy 也是一个一个发出的：每个桥接工具调用前，agy 都会先跑一遍自己的安全检查（`sir_flash_lite`，约 1.3–2.6 秒），等上一个工具的结果回来才发下一个。所以客户端看到的是一连串只带一个 `tool_use` 的回复（用量里记成 0 token 的请求），每多一个工具多等约 2 秒。这是 agy 自己的行为，插件这边没有开关能改；插件也不会把工具改成 agy 内置工具的名字来绕过这个检查（#1193）。
 
@@ -60,12 +68,17 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
 
 - **agy 开放的模型**：模型列表以 ACP 会话里 agy 给出的模型选项为准。`agy models` 列出的
   模型如果没有在会话里向本客户端开放（agy 可能只向它认可的客户端开放 Claude、GPT-OSS），
-  就不会出现在列表里。列模型时插件会先用 `agy acp` 开一个会话（不发 prompt）问 agy 开放了哪些，
-  问到之前只列 Gemini。上次 agy 列出并开放的模型存在会话状态文件旁边的 `models.json`，
-  重启后先列它，同时再问一次 agy：列出的和会话开放的都再问，列表变了（换了账号或套餐）也再问。模型和思考等级可以在会话中切换，
+  就不会出现在列表里。空闲的账号不会自己向 Google 发任何请求：`agy models` 只在登录、
+  你刷新模型列表、或还没有列表时运行；agy 开放了哪些模型来自每个请求自己的会话，另外只在
+  登录和刷新时用 `agy acp` 开一个会话（不发 prompt）问一次，参数和请求的一样（关遥测、
+  不载默认定制）。还不知道开放了哪些时只列 Gemini。agy 列出并开放的模型和账号档位存在会话
+  状态文件旁边的 `models.json`，重启后照旧用，不再问 agy。模型和思考等级可以在会话中切换，
   历史保留。`agy models` 带 `--settings '{"modelProvider":""}'` 运行，所以
   settings.json 里的 `"modelProvider": "gemini"`（AI Studio 密钥）不影响这里的列表，
   列出的是 Google 账号的模型；AI Studio 密钥请在 Magpie 的 Providers 页加成 Google Gemini。
+  Orchestrator（Neon、Carbon、Argon）在 agy 开放时一并列出（0.1.244 起）：它的规划模型与
+  Gemini 4 Hydrogen 之间仅通过会话内的 `exit_plan_mode` / `enter_plan_mode` 交接，不直接碰磁盘；
+  本插件在 Orchestrator 会话中额外放行这两个切换工具，其余读写文件和命令仍全部走客户端的工具。
 - **流式输出与思考摘要**：思考摘要以 `thinking` 块返回，设置 `AGY_BRIDGE_THINKING=0` 可关闭。
 - **图片输入**：支持内联 base64 的 PNG、JPEG、GIF、WebP。需要 agy 1.5.0 或更新版本，
   因为图片能力要由 ACP 服务端声明。工具返回的图片（如 `read` 读到的截图）也作为提示里的
@@ -90,18 +103,33 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   也允许 agy 的 `read_file` 或 `view_file`。桥接仍检查权限。客户端工具在客户端自己的权限下运行。
 - **助手预填**：以 assistant 结尾的预填请求（SillyTavern 预设、继续写、bot 框架）不再
   400 拒绝：预填留在本轮并渲染为续写载体，会话跨轮保持对齐，见下文「助手预填」。
-- **批量联网搜索（可选，默认关闭）**：默认仍由 Magpie 自身逐条处理客户端的 `web_search` / `web_fetch`；
-  如需在同一次活跃 `agy` 会话内批量执行联网搜索与网页读取（单次调用最多提交 10 条搜索或 3 个 URL，后台每次最多同时执行 2 个，不触发会话重开），
-  可在 Magpie 的 **Providers › Antigravity (local agy CLI)** 开关里开启 **「批量联网搜索」**，或运行
-  `magpie plugin options agy-cli '{"hosted_search":true}'`（也可用 `AGY_BRIDGE_HOSTED_SEARCH=1` 覆盖）。
-  修改后重启 Magpie 生效。该模式复用 Magpie 本机回环地址 `/mcp/magpie/web-search`（沿用已配置的 Tavily 等搜索源、密钥轮换与代理；
-  本机回环调用无需也不发送网关密钥，不会读取 `caller-keys.json`；只有显式设置 `AGY_BRIDGE_SEARCH_URL` 指向非本机地址时，才允许非回环地址并附带显式配置的 `AGY_BRIDGE_SEARCH_KEY`），
-  默认单轮上限 20 次搜索（尊重客户端 `max_uses`，`AGY_BRIDGE_SEARCH_DEFAULT_MAX_USES` 仅允许在 1–20 内调低）、扣减额度前拦截无关键词的纯 `site:` 查询、失败请求不计入
-  `usage.server_tool_use`。`web_fetch` 在客户端提供读文件或命令行读取工具（如 Claude Code、Codex、OpenCode）时默认预算 20,000 字符（单次调用最高共 100,000 字符，多 URL 平分），
-  纯内联客户端则控制在 7,500 UTF-8 字节内以避开 `agy` 约 10 KiB 的单条工具输出落盘截断，支持单 URL `offset` 或 `requests: [{ url, offset, max_chars }]` 按 URL 独立续读。
-  注意：`allowed_domains` / `blocked_domains` 仅检查初始请求 URL（不检查跳转后的目标地址），`web_fetch` 可抓取模型写出的任意公网 URL（Magpie 抓取器会拦截私网与回环地址）；
-  开启本开关时请勿在 Magpie 设置中手动将 `agy-cli/<模型>` 选为模型搜索器；另外若将 Magpie 搜索源设为「Antigravity (agy)」（`agy-cli:agy`），每条查询都会在当前登录的 Google 账号上单独开启一个 `agy` 会话，不建议与本开关搭配使用。
-  已知限制（实测于 `magpie v0.1.5384`）：开启时 Anthropic 非流式 `/v1/messages` 与 OpenAI `/v1/responses`（流式及非流式）均会正常执行搜索并据此作答，但响应中会省略搜索结果块（`server_tool_use` / `web_search_call`）和 `usage.server_tool_use` 计数。
+- **原生联网搜索**（0.1.203 起）：客户端请求里带了 Anthropic 的 `web_search` 工具时，模型用 agy 自己的
+  `search_web` 搜索，和 agy 自己搜索时一样，搜索由 agy 在 Google 那边完成，插件不直接请求 Google。只有这样的会话里
+  工作区钩子才放行 `search_web`。客户端收到的是 Anthropic API 回答这个工具的样子：`server_tool_use` 和
+  `web_search_tool_result`（结果从 agy 保存的搜索步骤里读出，链接是 Google 的跳转地址），`usage.server_tool_use`
+  里计数。需要 Magpie 告诉插件它不会自己挑 agy-cli 替别的模型搜索（`magpie.askedOnlySearches`）；更早的 Magpie
+  仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。`allowed_domains` / `blocked_domains`
+  和 `max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉。
+- **原生搜索附带网页抓取（可选，默认关闭）**：`agy` 没有读网页的工具。在 Magpie 的
+  **Providers › Antigravity (local agy CLI)** 里开启 **「原生搜索附带网页抓取」**（或运行
+  `magpie plugin options agy-cli '{"native_web_fetch":true}'`，或设 `AGY_BRIDGE_NATIVE_WEB_FETCH=1`）后，
+  用 `search_web` 回答客户端联网搜索的会话同时得到一个 `web_fetch` 工具，由 Magpie 自己的网页抓取执行
+  （只访问公网地址，不经过 Google 账号）。客户端只提供了搜索时，抓取的块不发给它；客户端自己带的
+  `web_fetch_*` 工具按它的声明执行（`max_uses`、域名、`max_content_tokens`），块照常发给它。开关关着时，
+  客户端的 `web_fetch_*` 被略过。一次调用最多 10 个网址；一轮同时抓 4 个、最多 20 次（客户端的工具写了
+  `max_uses` 时用它的），模型同时发几个调用都按一轮合计，可用 `AGY_BRIDGE_NATIVE_FETCH_MAX_URLS`、`AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY`、
+  `AGY_BRIDGE_NATIVE_FETCH_MAX_USES` 调高。每页默认 20,000 字符（一次多个网址时平分，`max_chars` 和 `offset`
+  可以多读）。`agy` 会把超过约 10 KB 的工具结果截短并整份存盘：这类会话里，钩子只放行 `read_file` 读本会话
+  存下的那个文件，模型可以接着读。客户端只带 `web_fetch_*`、不带搜索时不属于这类会话：每次拿到 7,500 UTF-8
+  字节，并给出续读用的精确 `offset`，除非它自己有读文件或命令行工具（Claude Code、Codex、OpenCode）。抓取调用
+  Magpie 本机回环地址的 `/mcp/magpie/web-search`：回环调用无需也不发送网关密钥，不读取 `caller-keys.json`；
+  非本机地址必须用 `AGY_BRIDGE_SEARCH_URL` 显式指定，且只发送显式设置的 `AGY_BRIDGE_SEARCH_KEY`。
+  `allowed_domains` / `blocked_domains` 只检查请求的网址，不检查跳转后的地址；`web_fetch` 可以读模型写出的任何
+  公网网址（Magpie 的抓取会拒绝私网和回环地址）。
+- **批量联网搜索已移除（0.1.213）**：「批量联网搜索」开关（`hosted_search`、`AGY_BRIDGE_HOSTED_SEARCH`）原本让
+  Magpie 自己的搜索服务一次回答多条查询；模型现在用 `agy` 自己的 `search_web` 搜索，这个开关不再需要。之前开着
+  的设置会被忽略：在声明了 `magpie.askedOnlySearches` 的 Magpie 上，客户端的联网搜索由上面的原生联网搜索回答
+  （要读网页请开启「原生搜索附带网页抓取」）；更早的 Magpie 仍替模型逐条搜索。
 - **网页搜索**：给 Magpie 的网页搜索提供 `agy-cli:agy`（`magpie search add agy-cli`），
   用的是 agy 自己的 `search_web`。插件开一个默认 Agent 会话，工作区钩子只允许调用
   `search_web`，从 agy 保存的搜索步骤里读出摘要和来源，然后取消这一轮，模型不写回答。搜索由 agy 在
@@ -111,7 +139,7 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   搜索返回错误并说明是哪一种（0.1.160 起）。agy 没有搜索、而是以它自己的提示结束这一轮时，错误带上提示对应的
   状态：额度或 AI 积分用完为 429（agy 给出恢复时间时作为 `retryAfter`），未登录为 401，账号被停用、待验证或
   被拒绝为 403，繁忙为 503。遇到 401、403、429 时，Magpie 会让这个账号暂停搜索，改用下一个账号（0.1.170 起）。
-- **额度查看**：在 Magpie 里查看 agy 订阅的用量窗口。每个模型的窗口（它所在额度池用得最多的那个）也是 Magpie 路由给这个模型排账号的依据：路由组按剩余额度排它，额度池用完的模型会让给下一个成员。agy 的 `/usage` 报告不带账号套餐，所以不显示套餐。
+- **额度查看**：在 Magpie 里查看 agy 订阅的用量窗口。每个模型的窗口（它所在额度池用得最多的那个）也是 Magpie 路由给这个模型排账号的依据：路由组按剩余额度排它，额度池用完的模型会让给下一个成员。agy 的 `/usage` 报告不带账号套餐；套餐取自 agy acp 开会话时报的档位（g1-ultra-tier 和 g1-ultra-lite-tier 为 Google AI Ultra，g1-pro-tier 为 Google AI Pro，其他档位用 agy acp 给它的名字），所以一个账号升级后，从 Antigravity 插件搬来时记下的旧套餐会换成新的（0.1.208；其他档位自 0.1.235）。没有名字的档位不显示套餐。
 
 ## 助手预填（assistant prefill）
 
@@ -138,7 +166,11 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   `~/.local/share/magpie-agy-cli/agy`；Windows 是 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`）。
   容器的数据目录在 /config 卷里，重启后还在。你自己装的 agy 优先。
 - 支持 OpenCode 风格 provider 插件的 Magpie。额度查询已在 Magpie 0.1.1599 上验证。
-- 默认 Agent 会话和额度查询要求 agy 1.5.19 或更新版本。检测到更低版本时，插件会提示更新，并在会话初始化或 `/usage` 版本检查处停止。
+- 默认 Agent 会话和额度查询要求 agy 1.5.19 或更新版本。额度查询在 agy 1.5.22 及以后走 `agy usage`，旧版走 `agy -p /usage`。检测到更低版本时，插件会提示更新，并在会话初始化或 `/usage` 版本检查处停止。
+- **用旧版 agy 登录**：Magpie 登录前，比 1.5.19 旧的 agy 会先用 `agy update` 更新（你设置了
+  `AGY_CLI_DISABLE_AUTO_UPDATE` 时不会）；更新不成时，插件装一份自己的（见上）并改用它，你的 agy
+  保持原样。1.5.0 之前的 agy 没有登录要运行的 `agy acp --login`；两条路都不通时，登录会说明找到的是哪个
+  agy，并提示运行 `agy update`。
 - **自动更新**：插件启动的 agy 进程默认带 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，免得进程池里的
   多个进程同时更新同一个可执行文件。你自己在终端里运行的 agy 不受影响，照常更新。你自己设置了
   `AGY_CLI_DISABLE_AUTO_UPDATE`（包括设为 `false`）时，插件原样使用你的值。只通过本插件使用
@@ -165,11 +197,16 @@ magpie plugin add @magpie-community/opencode-agy-cli-auth
    登录后把页面显示的授权码（或整个页面地址）粘贴回 Magpie。Magpie 在服务器或 Docker
    里也一样。登录的有效期是 15 分钟。Google 凭据始终由 agy 自己保管（系统钥匙串），
    插件不保存；agy 列出账号的模型（`agy models`）后才算登录成功。账号在 Magpie 里以 agy
-   存的 Google 邮箱命名（只从钥匙串里读这一项）。
+   存的 Google 邮箱命名（从钥匙串里读这一项；登录里没写邮箱时，用 agy 存的令牌问一次 Google，
+   见「这是什么」）。
    要再加一个 Google 账号，点 agy-cli 的 Add another account（或 Sign in），选「添加另一个
    Google 账号」。新账号有自己的 agy 主目录（`~/.local/state/magpie-agy-bridge/accounts/`
    下），它的登录保存在那个目录里的文件中，不动系统钥匙串里原来那个账号。每个账号单独一行，
    用量分开显示，可以像其他 provider 的账号一样切换和轮换。
+   这样的账号运行 agy 时 HOME 是它自己的主目录，但 mise、asdf、volta、rustup/cargo、pyenv、
+   rbenv、nodenv 这些工具管理器的目录仍指向你真正的 home（或你设的 `XDG_*_HOME`）：用 mise
+   等装的 agy、以及 agy 运行的这类工具照常找得到（0.1.233 起；之前会报
+   `mise ERROR agy is not a valid shim`，#2164）。你自己设过的 `MISE_DATA_DIR` 等变量原样保留。
    agy 自己只保存一个 Google 账号。为了让 agy 当前的账号在 agy 换登别的账号（比如在终端里）
    之后还能用，插件会把它的登录按 agy 存的原样复制一份，放到上面那个目录下它自己的主目录
    （`own…`，文件只有你自己能读）。agy 换到别的账号后，这个账号的用量、模型和请求就用这份
@@ -222,7 +259,7 @@ magpie quota refresh agy-cli --json
 读数就是组的读数）。插件不写 Google 令牌，查询的始终是 agy 当前登录的账号。没有可测量数据的窗口会显示
 "Limits not available"，而不是 0% 或 100%。
 
-额度只经 agy 自己读：插件运行 `agy -p /usage`，Google 看到的每个请求都是 agy 自己发的。插件不读
+额度只经 agy 自己读：插件运行 `agy usage`（agy 1.5.22+；旧版 `agy -p /usage`），Google 看到的每个请求都是 agy 自己发的。插件不读
 agy 存的登录令牌去直接请求 Google 的额度接口，也不替 agy 续期令牌（Google 已经提醒过，第三方工具
 这样直接读可能让账号被标记）。agy 自己读一次要向 Google 依次请求十来次，通常 5–10 秒，
 冷启动、Windows、新加的账号或网络/代理慢时更久，所以插件给它 45 秒。Magpie 一次只等 20 秒：
@@ -238,8 +275,8 @@ agy 因地区拒绝 `/usage`（"not currently available in your location"）时�
 （plugins#1602）。没有档位时，账号显示 agy 的拒绝原因，不显示数字。Windows 上插件没有终端可给 agy，
 仍显示拒绝。
 
-带 `printOnly` 的额度查询（Magpie 在你手动读取时发出的那一次）只运行 `agy -p /usage`：拒绝原样显示，
-不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。
+带 `printOnly` 的额度查询（Magpie 在你手动读取时发出的那一次）只运行 `agy usage`（旧版 `agy -p /usage`）：拒绝原样显示，
+不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。agy acp 已报出套餐等级的账号（对话照常可用），拒绝会说明这一点：额度只通过 agy 的 usage 命令读取，可在 agy 自己终端界面里的 /usage 查看（0.1.241，plugins#2258）。`auth` 钩子声明 `usageCmdOnly: true`（Magpie v0.1.6021 及以后只对声明了它的插件发送该选项，yetone/magpie#9577）：带 `usageCmdOnly` 的额度查询（Magpie 对当前 agy 登录账号每 10 分钟发起的自动读取）只对插件实际选中的那份 agy（包括插件自己下载的副本）运行 `agy usage`；若该 agy 低于 1.5.22、版本未知、未找到或打开了 Antigravity 应用网关，则直接返回 `{ notRead: true }`，绝不运行 `agy -p /usage`。
 
 Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gateway.enabled`，例如 Magpie
 接管了 Antigravity），agy 读同一个文件，会走网关而不是你的 Google 账号，`/usage` 只得到
@@ -249,8 +286,14 @@ Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gatew
 去掉了 `gateway` 和 `models`。你的 `~/.gemini` 不会被改动（plugins#1591）。
 
 agy 的访问令牌已到期或两分钟内到期（有刷新令牌）时，插件不为额度运行 agy：agy 续期失败时
-可能在浏览器里打开 Google 登录页（#1234）。账号显示「agy 的登录待续期」，agy 在这个账号下次对话时
-自己续期，那次对话之后再刷新一次即可读到额度（不会自动读）；在此之前显示上次读到的额度。
+可能在浏览器里打开 Google 登录页（#1234）。账号显示「agy 的登录待续期」。你自己点的刷新（magpie 里
+账号或额度卡片上的刷新按钮，或 `magpie quota refresh agy-cli`，需要 magpie v0.1.5492 或更新）照样运行
+`agy usage`（旧版 `agy -p /usage`），agy 先自己续期登录，所以只用来看额度的账号也能再读到（#1923）；这时若 Google 要求重新
+登录，页面会在你在场时打开。这个账号下次对话也会续期。magpie 自己发起的读取（自动切换 agy 账号）默认仍不
+运行 agy，也不会为续期发任何模型请求。在此之前显示上次读到的额度。只用来看额度的账号没有别的东西会运行
+agy，可以在 **Providers › Antigravity (local agy CLI)** 打开 **「后台读取时续期登录」**（0.1.211 起，默认关闭；
+或 `magpie plugin options agy-cli '{"renew_in_background":true}'`、`AGY_BRIDGE_USAGE_RENEW=1`），magpie 自己的读取
+也运行 `agy usage`，由 agy 续期。代价是续期失败时 Google 登录页可能在你不在时打开（Windows 上 agy 绕过插件的浏览器拦截，#1234）。
 
 未登录的 agy 一运行就会在浏览器里打开 Google 登录页，所以插件在为额度或模型列表运行 agy 之前，
 先看系统钥匙串（macOS）或凭据管理器（Windows）里 agy 存的登录，只读有没有、何时到期。没有登录、
@@ -282,13 +325,19 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_ALLOW_AGY_TOOLS` | 关闭 | 设为 `1` 让每个 `agy acp` 带 `--dangerously-skip-permissions` 启动，agy 自带的工具（shell、改文件、浏览器）自动放行，不再由 bridge 逐个拒绝 `session/request_permission`。客户端 `ide-tools` 仍在客户端自己的权限下运行。agy 的工具在 magpie 所在的电脑上以你的用户权限运行，凡是到达这个 provider 的请求都能用：另一台机器上的客户端、或持有网关密钥的任何人，都能在这台电脑上执行命令。只有你自己用时才打开 |
 | `AGY_BRIDGE_SYSTEM_APPEND` | 关闭 | 设为 `1` 把客户端的系统提示词附加到 agy 自己的系统提示词后面，而不是放进第一条提示词，见下文 |
 | `AGY_BRIDGE_IDLE_MS` | 600000 | 进程空闲多久后回收（会话仍可续接） |
+| `AGY_BRIDGE_REUSE_IDLE_MS` | 60000 | 对话无回合在跑超过这么久即算空闲：新对话直接在它的 agy 里开会话，不再另起 agy；那个对话之后继续时，在另一个 agy 里续接自己的会话 |
+| `AGY_BRIDGE_MAX_IDLE` | 2 | 最多保留几个空闲 agy 进程，其余停掉（会话保留，可续接） |
+| `AGY_BRIDGE_IDLE_REUSE` | 开启 | 设为 `0` 则每个新对话都另起 agy，不用空闲的 |
+| `AGY_BRIDGE_OWED_CARRY` | 开启 | 一轮里 agy 跑了、却没有算进这一轮任何一条回复的用量（客户端先走了，或者它的 agy 停了），会算到同一账号、同一模型的下一条回复上，那条回复可能属于另一个对话或另一个网关密钥。按请求单独计费时设为 `0`：这部分用量只写进日志（bridge 的 `model_usage` 行），不算到任何回复上 |
 | `AGY_BRIDGE_SPARE` | 开启 | 每个账号预先启动一个备用 agy（只启动、不建会话，不发任何请求），新对话直接用它，省掉 agy 的启动时间；设为 `0` 关闭 |
 | `AGY_BRIDGE_STATELESS_REUSE` | 开启 | 不流式、不带工具、只有一条消息的请求（识图、起标题），在已答完一个这类请求的空闲 agy 里新开会话，省掉 agy 首次建会话的几秒；那条旧对话再有下一轮时重放历史。同一个不带工具的开头再次发来（流式或不流式），在它自己空闲的 agy 里新开会话。设为 `0` 关闭 |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | 开启 | 设为 `0` 时，安全初筛限流并改交复审后，本轮继续运行 |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | 回收后的会话可续接的时长（6 小时） |
+| `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | 插件自己开的 agy 会话在最后一次使用多久后从 agy 文件夹的 `conversations/` 和 `brain/` 删除（48 小时，至少是续接时长的两倍；`0` 关闭；也可用 `magpie plugin options agy-cli '{"history_ttl_ms":0}'`）。只删插件记在 `made-sessions.json` 里的会话，不删你自己在 agy 里的对话、正在用或还能续接的会话，也不删这段时间后又写过的会话（0.1.220 起，#2024） |
 | `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | 会话状态文件路径 |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | 工具运行超过该时间仍未结束时，先返回 "still running" |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 秒 / 5 分钟 / 30 分钟 | 进程启动、agy 无输出、等待客户端工具结果的超时 |
+| `AGY_BRIDGE_EXPERIMENTS_MS` | 10000 | 带工具的会话发第一条提示词前，等 agy 取到登录后的实验配置（日志里的 `Experiments refreshed after login`，或取不到时的 `Failed to refresh experiments`）的最长时间。agy 在这之前不套用工作区的定制，刚启动的 agy 里续接的会话会看不到客户端的工具（#2297）；超时照常继续，这个 agy 之后不再等 |
 | `AGY_BRIDGE_DETACHED_EVICT_MS` | 30000 | 客户端已断开的挂起工具回合，最多占用进程池槽位这么久 |
 | `AGY_BRIDGE_MAX_PROMPT_BYTES` | 114688（112 KiB） | 一条提示词的字节预算（agy 会把一条提示词截在 128 KiB） |
 | `AGY_BRIDGE_MAX_REPLAY_BYTES` | 模型窗口减去输出和 32K token，按每 token 2 字节算（插件不认识的模型为 384 KiB） | 新会话重放历史的字节预算，需要几条提示词就分几条发（agy 1.5.17 起）；超出的部分不发，并告诉模型 |
@@ -299,17 +348,19 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_AGENT_SUMMARY_TIMEOUT_MS` | 90000 | 这个一次性 agy 最多用多久 |
 | `AGY_BRIDGE_USAGE_TIMEOUT_MS` | 45000 | agy 自己读额度的时间预算，最高 120000 |
 | `AGY_BRIDGE_STORED_SIGNIN` | 未设置 | 设为 `skip` 时插件不读 agy 存的登录 |
+| `AGY_BRIDGE_USAGE_RENEW` | 关闭（跟随 UI 开关） | 覆盖「后台读取时续期登录」开关：`1` 强制开启、`0` 强制关闭 |
 | `AGY_BRIDGE_MCP_TRACE` | 未设置 | 把 MCP 通道流量写入指定文件，仅用于排查 |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | 插件启动的 agy 设为 `true` | agy 自己的变量。你设置了就原样传给 agy，见「环境要求」 |
 | `AGY_BRIDGE_PREFILL` | 开启 | 设为 `0` 恢复对 assistant 预填尾巴的原生 400 拒绝，见「助手预填」 |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | 英文系统提示行 | 预填片段渲染时的提示行文本（发给模型） |
-| `AGY_BRIDGE_HOSTED_SEARCH` | 关闭（跟随 UI 开关） | 覆盖「批量联网搜索」开关：`1` 强制开启、`0` 强制关闭 |
+| `AGY_BRIDGE_NATIVE_SEARCH` | 开启 | 设为 `0` 时客户端的 `web_search` 不再由 agy 的 `search_web` 回答，见「原生联网搜索」 |
+| `AGY_BRIDGE_NATIVE_WEB_FETCH` | 关闭（跟随 UI 开关） | 覆盖「原生搜索附带网页抓取」开关：`1` 强制开启、`0` 强制关闭 |
+| `AGY_BRIDGE_NATIVE_FETCH_MAX_URLS` / `AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY` / `AGY_BRIDGE_NATIVE_FETCH_MAX_USES` | 10 / 4 / 20 | `web_fetch` 的上限：每次调用的网址数、一轮内同时抓取数、客户端工具没写 `max_uses` 时每轮的次数（任意正整数，不设上限） |
 | `AGY_BRIDGE_SEARCH_URL` | 自动发现本机回环 Magpie | 显式指定 Magpie 的 `/mcp/magpie/web-search` 地址（唯一允许非本机地址的方式） |
 | `AGY_BRIDGE_SEARCH_KEY` | 未设置 | 显式设置非本机 `AGY_BRIDGE_SEARCH_URL` 时附带的 Bearer 密钥（本机回环调用不发送密钥，也不读取 `caller-keys.json`） |
 | `AGY_BRIDGE_MAGPIE_CONFIG_DIR` | 自动查找 Magpie 配置目录 | 显式指定包含 `gateway.json` / `settings.json` 的 Magpie 配置目录 |
-| `AGY_BRIDGE_SEARCH_DEFAULT_MAX_USES` | 20 | 客户端未传 `max_uses` 时，单轮桥接内托管搜索/抓取的默认上限（仅允许在 1–20 内调低，不可超过 20；客户端 `max_uses` 优先） |
 | `AGY_BRIDGE_FETCH_MAX_CHARS` / `AGY_BRIDGE_SEARCH_MCP_MAX_CHARS` | 20000（纯内联客户端按 7500 字节自适应） / 7500 | 单次 `web_fetch` 的默认字符预算（有读文件工具的客户端默认 20000、多 URL 平分；纯内联客户端控制在 7500 UTF-8 字节内并按码点精确计算续读 `offset`）/ 纯内联场景返回给 agy 的单条输出字节上限 |
-| `AGY_BRIDGE_SEARCH_TIMEOUT_MS` / `AGY_BRIDGE_FETCH_TIMEOUT_MS` | 30000 / 30000 | 单次托管搜索 / 抓取请求的超时时间（毫秒） |
+| `AGY_BRIDGE_FETCH_TIMEOUT_MS` | 30000 | `web_fetch` 抓取一个网页的超时时间（毫秒） |
 
 ## 精简 agent（`AGY_BRIDGE_MINIMAL_AGENT=1`，已不起作用）
 
@@ -371,6 +422,10 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   把 agy 升级到 1.5.19 或更新版本。
 - **图片请求返回 HTTP 400**：当前 agy 没有声明图片能力。另外只接受
   内联 base64，URL 图片会被拒绝。
+- **HTTP 400 "agy turned this request away as sent"**：agy 回了 "Invalid prompt"，拒绝的是提示本身，
+  原样再发还会被拒，所以不重试，也不记在账号头上（plugins#2249）。它点名一张 agy 解不开的图片
+  （如 "invalid image/jpeg payload"）时，之后每次提示都不再带这张图，原处换成一行说明：再发一次请求
+  就能不带它继续，或者把图片另存为 PNG 再发。
 - **文档**：文本文档（纯文本，或 base64 的文本/JSON/XML）按文字发过去；URL 文档发的是网址，
   由模型用工具去取。直接附在消息里的 PDF 见上面的“PDF 输入”。工具读到的 PDF 会变成一条说明，
   提示模型换个方式提取文字；其他二进制文件返回 HTTP 400 并说明原因。

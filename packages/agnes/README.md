@@ -120,12 +120,18 @@ Plan-key accounts do not show the wallet balance.
 
 Agnes's China site has accounts of its own: the console at
 [platform.agnes-ai.cn](https://platform.agnes-ai.cn) (email sign-in) and the
-API at `https://apihub.agnes-ai.cn/v1`. An international account or key does
-not work there, and the other way round.
+API at `https://api.agnes-ai.cn/v1`, the base URL the China docs name. An
+international account or key does not work there, and the other way round.
+(`apihub.agnes-ai.cn` is not the China API: it serves the international
+backend, so a China key is refused there. 0.1.3 sent keys to it.)
 
-- **Sign-in:** paste a pay-as-you-go API key created in the China console's
-  API key page. There is no browser sign-in and no console token: the China
-  console's plan interfaces differ from the international ones
+- **Sign-in:** paste a pay-as-you-go API key created on the China console's
+  **API 密钥** page,
+  [platform.agnes-ai.cn/settings/apiKeys](https://platform.agnes-ai.cn/settings/apiKeys).
+  Not the console's `localStorage.token`: that is the console's own sign-in,
+  not an API key, and the plugin doesn't send it anywhere; an account signed
+  in with it says to paste a key instead. There is no browser sign-in: the
+  China console's plan interfaces differ from the international ones
   (`/user/subscription` doesn't exist there).
 - **Models:** the key's live list from `GET /v1/models`, without image and
   video models. Before the first list arrives, the international model ids

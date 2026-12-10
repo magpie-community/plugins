@@ -451,3 +451,31 @@ test("a region error on a Run that fell back for itself alone tries HTTP/2 again
     ag.server.close()
   }
 })
+
+for (const http2Config of ["HTTP2_CONFIG_FORCE_ALL_DISABLED", "HTTP2_CONFIG_FORCE_BIDI_DISABLED", 1, 3]) {
+  test(`GetServerConfig http2Config=${http2Config} routes directly to HTTP/1.1 without trying HTTP/2`, async () => {
+    const port = await freePort()
+    const base = `http://127.0.0.1:${port}`
+    const ag = await agent(port, "answer")
+    try {
+      const seen = fakeAPI(base)
+      const prevFetch = globalThis.fetch
+      globalThis.fetch = async (url, init) => {
+        if (String(url).endsWith("/aiserver.v1.ServerConfigService/GetServerConfig")) {
+          return Response.json({ agentUrlConfig: { agentUrl: base }, http2Config })
+        }
+        return prevFetch(url, init)
+      }
+      h2Tries = 0
+      const r = await ask(fresh(), base)
+      expect(r.status).toBe(200)
+      expect(r.body.choices[0].message.content).toBe("hi")
+      expect(h2Tries).toBe(0)
+      expect(ag.runs).toBe(0)
+      expect(seen.sse).toHaveLength(1)
+      expect(_internal.onH1()).toBe(false)
+    } finally {
+      ag.server.close()
+    }
+  })
+}

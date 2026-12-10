@@ -169,11 +169,12 @@
     office3.hidden = !wants3D()
     const s3 = ensure3D()
     if (s3) {
-      if (scene !== s3) { try { scene2.stop() } catch {} ; scene = s3 }
+      if (scene !== s3) { try { scene2.stop() } catch {} ; scene = s3; resetTagLayout() }
       office2.hidden = true; office3.hidden = false
       return s3
     }
     if (scene3) scene3.stop()
+    if (scene !== scene2) resetTagLayout()
     scene = scene2
     office2.hidden = false; office3.hidden = true
     scene2.theme = NEW_CANVAS_THEMES.includes(view.scene) ? Scene3D?.SCENES?.[view.scene] : null
@@ -181,6 +182,16 @@
     return scene2
   }
   const tags = new Map()
+  const tagPos = new Map()
+  const tagTarget = new Map()
+  let lastPlaceAt = 0
+
+  function resetTagLayout() {
+    tagPos.clear()
+    tagTarget.clear()
+    lastPlaceAt = 0
+    for (const e of tags.values()) { e._w = 0; e._h = 0 }
+  }
 
   function tagFor(a) {
     let e = tags.get(a.key)
@@ -204,6 +215,7 @@
       e.replaceChildren(I.mark(a.brand, 15), name, dot)
       e.dataset.status = a.status
       e._w = 0 // measured again on the next frame
+      e._h = 0
     }
     e.title = `${a.brand.name} · ${label(a)}`
     return e
@@ -211,6 +223,10 @@
 
   // each frame: the tags follow their workers; nothing else moves with them
   function place(anchors) {
+    const now = performance.now()
+    const dt = lastPlaceAt ? Math.min(0.05, Math.max(0.001, (now - lastPlaceAt) / 1000)) : 0.016
+    lastPlaceAt = now
+    const alpha = 1 - Math.exp(-22 * dt)
     const seen = new Set()
     // in the small window only the ones that need you keep a name tag
     const few = floatHome ? new Set(state.list.filter((a) => a.status === "waiting" || a.status === "error" || a.key === state.open).map((a) => a.key)) : null
@@ -218,11 +234,15 @@
     for (const p of anchors) {
       const e = tags.get(p.key)
       if (!e || p.visible === false) continue
-      // Hidden labels have zero offsetWidth: measure them invisibly so
-      // collision tests use actual text width, never a guessed 90px.
-      if (e.hidden) { e.style.visibility = "hidden"; e.hidden = false }
-      e._w = e.offsetWidth || 190
-      e.style.visibility = ""
+      // Cache measured dimensions so hidden tags are never unhidden every frame.
+      if (!e._w || !e._h) {
+        const wasHidden = e.hidden
+        if (wasHidden) { e.style.visibility = "hidden"; e.hidden = false }
+        e._w = e.offsetWidth || 190
+        e._h = e.offsetHeight || 22
+        if (wasHidden) e.hidden = true
+        e.style.visibility = ""
+      }
       shown.push({ e, p })
     }
     // with many agents the office can hold more name tags than it can show
@@ -230,29 +250,47 @@
     // are working, are selected/hovered, then the rest by recency
     const box = $("tags")
     const W = box?.clientWidth || 0
+    const H = box?.clientHeight || 0
     const limit = floatHome ? 4 : W < 850 ? 4 : W < 1100 ? 5 : W < 1500 ? 6 : 8
     const rank = new Map()
-    for (const a of state.list) {
+    const order = new Map()
+    state.list.forEach((a, i) => {
+      order.set(a.key, i)
       const r = a.key === state.open || a.key === state.hover ? 0
         : a.status === "waiting" || a.status === "error" ? 1
         : a.status === "thinking" || a.status === "executing" || a.status === "replying" ? 2
         : 3
       rank.set(a.key, r)
-    }
-    shown.sort((a, b) => (rank.get(a.p.key) ?? 3) - (rank.get(b.p.key) ?? 3) || b.p.y - a.p.y)
+    })
+    shown.sort((a, b) => (rank.get(a.p.key) ?? 3) - (rank.get(b.p.key) ?? 3) || (order.get(a.p.key) ?? 999) - (order.get(b.p.key) ?? 999))
     const byKey = new Map(shown.map(it => [it.p.key, it]))
     const arranged = M.layoutTags(shown.filter(it => !few || few.has(it.p.key)).map(it => ({
-      key: it.p.key, x: it.p.x, y: it.p.y, w: it.e._w, h: it.e.offsetHeight || 22,
-    })), W, box?.clientHeight || 0, limit)
+      key: it.p.key, x: it.p.x, y: it.p.y, w: it.e._w, h: it.e._h,
+    })), W, H, limit, tagTarget)
     for (const it of arranged) {
       const e = byKey.get(it.key).e
       seen.add(it.key)
-      const tf = `translate(${Math.round(it.x)}px, ${Math.round(it.y)}px) translate(-50%, -100%)`
+      tagTarget.set(it.key, { x: it.x, y: it.y })
+      let pos = tagPos.get(it.key)
+      if (!pos || e.hidden) {
+        pos = { x: it.x, y: it.y }
+        tagPos.set(it.key, pos)
+      } else {
+        const dx = it.x - pos.x, dy = it.y - pos.y
+        if (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25) {
+          pos.x = it.x; pos.y = it.y
+        } else {
+          pos.x += dx * alpha; pos.y += dy * alpha
+        }
+      }
+      const tf = `translate3d(${pos.x.toFixed(1)}px, ${pos.y.toFixed(1)}px, 0) translate(-50%, -100%)`
       if (e.style.transform !== tf) e.style.transform = tf
     }
+    for (const k of tagTarget.keys()) if (!seen.has(k)) tagTarget.delete(k)
     for (const [k, e] of tags) {
       const hide = !seen.has(k) || (few ? !few.has(k) : false)
       if (e.hidden !== hide) e.hidden = hide
+      if (hide) tagPos.delete(k)
     }
   }
 
@@ -1184,6 +1222,7 @@
     const ph = el("div", "stage-slot", t().floating)
     stage.parentElement.insertBefore(ph, stage)
     floatHome = { parent: ph.parentElement, ph }
+    resetTagLayout()
     $("floatslot").append(stage)
     $("float").hidden = false
     $("float").style.cssText = ""
@@ -1198,6 +1237,7 @@
     floatHome.parent.insertBefore($("stage"), floatHome.ph)
     floatHome.ph.remove()
     floatHome = null
+    resetTagLayout()
     $("float").hidden = true
     $("pip").classList.remove("on")
     $("pip").textContent = t().pip

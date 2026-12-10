@@ -39,6 +39,10 @@ const ID = "astudio"
 // 云端地址（来自桌面端 resolveAstronRuntimeProfile 的 production 分支）。
 const MODEL_GATEWAY_BASE = "https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1"
 const MODEL_MANAGER_URL = "https://astronstudio-api-volces-prod.xf-yun.com/api/v1/model-manager/models"
+// 桌面端 3.6.0 起（3.5.5 没有）每次换发/刷新模型凭据后都调这一步，把该 uid
+// 迁到新计费：runtime profile 的 modelCredentialMigrationUrl（production）。
+const BILLING_MIGRATION_URL = "https://astronstudio-api-volces-prod.xf-yun.com/billing-migration/api/migration/start"
+const MIGRATION_TIMEOUT_MS = 5000
 const STUDIO_API_BASE = "https://agent.xfyun.cn/xingchen-studio/"
 // agent.xfyun.cn 的账号面接口要求桌面端身份：只带 Cookie 会被拒（code 11001001）。
 // clientType 是必需头且校验合法枚举（21/22 通过、99/缺失被拒）；studioVersion 桌面端也带，实测值不参与校验。
@@ -54,8 +58,10 @@ const WEB_SIGNIN_WAIT_MS = 10 * 60 * 1000
 // 等待「用户去装桌面端并登录」的窗口与轮询间隔。
 const DESKTOP_POLL_MS = 2000
 const DESKTOP_WAIT_MS = 5 * 60 * 1000
-// complete 每日奖励弹窗后等入账的一次复读间隔（只复读一次，不重复 complete）。
-const CHECKIN_LEDGER_RETRY_MS = 1500
+// complete 每日奖励弹窗后等入账：按状态轮询流水（出现即收工），次数有界，
+// 不重复 complete。数次数而不是等墙钟，负载下不会假红。
+const CHECKIN_LEDGER_POLL_MS = 800
+const CHECKIN_LEDGER_POLLS = 4
 
 const REGISTRY_KEY = "HKCU\\Software\\AStudioStorage"
 const REGISTRY_PREFIXES = ["Production", "Canary", "Development"]
@@ -370,6 +376,50 @@ async function exchangeModelToken(session, fetchImpl) {
   return token
 }
 
+// 新计费迁移：桌面端 migrateModelCredential 的等价实现。没迁过的账号，积分页
+// 显示有余额，模型网关却答 429 astron_points_exhausted（#990、煮酒 12-10）。
+// 尽力而为：5 秒内最多 5 次，只重试 408/425/429/5xx 与网络错，其余直接收手；
+// 从不抛错，迁移失败不挡登录也不挡请求。Idempotency-Key 每轮一个，重试共用。
+async function migrateModelCredential(key, uid, { fetchImpl, nowMs = () => Date.now(), timeoutMs = MIGRATION_TIMEOUT_MS } = {}) {
+  if (!key || !uid) return false
+  const deadline = nowMs() + timeoutMs
+  const init = {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${key}`,
+      "Idempotency-Key": globalThis.crypto.randomUUID(),
+    },
+    body: JSON.stringify({ user_id: String(uid) }),
+    redirect: "error",
+  }
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const remaining = deadline - nowMs()
+    if (remaining <= 0) return false
+    try {
+      const res = await fetchImpl(BILLING_MIGRATION_URL, { ...init, signal: AbortSignal.timeout(remaining) })
+      await res.text?.().catch(() => {})
+      if (res.ok) return true
+      if (res.status !== 408 && res.status !== 425 && res.status !== 429 && res.status < 500) return false
+    } catch {}
+  }
+  return false
+}
+
+// 模型凭据是 HS256 JWT，载荷带 uid（迁移要的就是它）；不是 JWT 时返回空串。
+function uidFromModelToken(key) {
+  try {
+    const part = String(key).split(".")[1]
+    if (!part) return ""
+    const claims = JSON.parse(Buffer.from(part, "base64url").toString("utf8"))
+    const uid = claims?.uid ?? claims?.user_id ?? claims?.sub
+    return uid === undefined || uid === null ? "" : String(uid)
+  } catch {
+    return ""
+  }
+}
+
 // 登录回调里的两次网络读：只有网络/5xx 这类瞬时失败重试，会话失效与确定性
 // 4xx 不重试——用户刚在浏览器里登完，一次抖动不该把整次登录作废。
 async function retryTransient(fn, sleep, attempts = 3, delayMs = 2000) {
@@ -441,6 +491,15 @@ function reasonOf(error) {
 
 function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+
+  // 每个模型凭据每进程迁一次；并发的第一批请求共用同一个结果。
+  const migrations = new Map()
+  function migrateOnce(key, uid) {
+    if (!uid) return Promise.resolve(false)
+    const id = `${uid}\n${key}`
+    if (!migrations.has(id)) migrations.set(id, migrateModelCredential(key, uid, { fetchImpl, nowMs: nowMsImpl }))
+    return migrations.get(id)
+  }
 
   async function readBalance(session) {
     return await studioJson("points/balance", { session, fetchImpl, operation: "积分余额" })
@@ -729,11 +788,14 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           },
         },
       ],
-      // @ai-sdk/openai 把 apiKey 发成 Authorization: Bearer <key>，与桌面端内核
-      // 对 model-gateway 的调用完全一致，无需自定义头。
+      // @ai-sdk/openai 把 apiKey 发成 Authorization: Bearer <key>。第一次用某个
+      // 凭据前先跑一遍新计费迁移（每个凭据每进程一次），与桌面端换发凭据后的
+      // 那一步相同；之前登录的账号也因此在升级后迁上。
       async loader(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
+        // uid 以凭据自带的为准（粘贴登录的 uid 是手填的，可能填成了手机号）。
+        await migrateOnce(auth.key, uidFromModelToken(auth.key) || auth.metadata?.uid)
         return { baseURL: MODEL_GATEWAY_BASE, apiKey: auth.key }
       },
       // 有 Cookie 会话时显示真实积分余额与会员档；只有模型凭据时退回目录
@@ -853,6 +915,15 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
             return { error }
           }
         }
+        // 按状态等入账：出现即收工，读失败或次数用完就停。
+        const pollGrant = async (read) => {
+          let result = await read()
+          for (let attempt = 0; !result.error && !result.grant && attempt < CHECKIN_LEDGER_POLLS; attempt += 1) {
+            await sleep(CHECKIN_LEDGER_POLL_MS)
+            result = await read()
+          }
+          return result
+        }
         const grantMessage = async (grant, via) => {
           const rawPoints = Number(grant.amount)
           const credit = Number.isFinite(rawPoints) && rawPoints > 0 ? rawPoints : 0
@@ -891,12 +962,8 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           return { outcome: "failed", message: `每日登录积分领取失败：${error?.message ?? "请求失败"}` }
         }
 
-        // 3) 以流水认定；一次短延迟复读，不重复 complete。
-        let after = await readGrant()
-        if (!after.error && !after.grant) {
-          await sleep(CHECKIN_LEDGER_RETRY_MS)
-          after = await readGrant()
-        }
+        // 3) 以流水认定：按状态轮询，流水一出现就收工；等不到才用完轮询次数。
+        const after = await pollGrant(readGrant)
         if (after.error) {
           return { outcome: "failed", message: `已提交领取，但当日获得流水读取失败：${after.error?.message ?? "未知错误"}` }
         }
@@ -977,6 +1044,9 @@ export const _internal = {
   buildCookieHeader,
   studioJson,
   exchangeModelToken,
+  migrateModelCredential,
+  uidFromModelToken,
+  BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
   STUDIO_API_BASE,

@@ -19,6 +19,12 @@
 // it) can't be answered here: unless the client is known to be on this
 // machine, where it can open the file itself, it is told where the file
 // is and the forms above. null leaves the call to the client.
+//
+// Only the calling conversation's own sessions count (plugins#2027): every
+// conversation's agy on one folder shares its brain, so a file under
+// another session's folder is another conversation's tool output (another
+// gateway client's, when magpie serves several). Such a path is any other
+// file here: the call goes to the client, and nothing of the file is read.
 import fs from "node:fs"
 import path from "node:path"
 
@@ -29,18 +35,30 @@ const SPILLED_TAIL = /^[\\/]brain[\\/][^\\/\s'"`;|&<>()]+[\\/]\.system_generated
 const COMMAND_KEY = /^(?:command|commands|cmd|code|script|source)$/i
 const READ_TOOL = /read|view/i
 
+// The session folder a path under agy's folder is a spilled output of, or
+// null when it isn't one.
+function spilledSession(relative) {
+  if (!SPILLED.test(relative)) return null
+  return relative.split(/[\\/]/)[1]
+}
+
 // The real path of a spilled output that file names, null for any other
-// file and for a link out of agy's folder.
-function spilledFile(agyDir, file) {
+// file, for one of a session not in sessions, and for a link out of agy's
+// folder or out of that session's own.
+function spilledFile(agyDir, file, sessions) {
+  if (!sessions?.size) return null
   if (typeof file !== "string" || !file) return null
   if (/^file:\/\//i.test(file)) {
     try { file = decodeURIComponent(new URL(file).pathname) } catch { return null }
     if (/^\/[A-Za-z]:[\\/]/.test(file)) file = file.slice(1)
   }
-  if (!path.isAbsolute(file) || !SPILLED.test(path.relative(agyDir, path.resolve(file)))) return null
+  if (!path.isAbsolute(file)) return null
+  const session = spilledSession(path.relative(agyDir, path.resolve(file)))
+  if (session === null || !sessions.has(session)) return null
   try {
     const real = fs.realpathSync(file)
-    if (!SPILLED.test(path.relative(fs.realpathSync(agyDir), real))) return null
+    // the file itself, not a link into another session's folder
+    if (spilledSession(path.relative(fs.realpathSync(agyDir), real)) !== session) return null
     if (!fs.statSync(real).isFile()) return null
     return real
   } catch {
@@ -327,7 +345,7 @@ function shellStage(words) {
 }
 
 // What a shell command that only reads file prints, null for any other.
-function shellRead(agyDir, command, real) {
+function shellRead(agyDir, command, real, sessions) {
   const stages = shellStages(command)
   if (!stages) return null
   let lines = null
@@ -335,7 +353,7 @@ function shellRead(agyDir, command, real) {
     const stage = shellStage(words)
     if (!stage) return null
     if (index === 0) {
-      if (stage.files.length !== 1 || spilledFile(agyDir, stage.files[0]) !== real) return null
+      if (stage.files.length !== 1 || spilledFile(agyDir, stage.files[0], sessions) !== real) return null
       lines = stage.run(fileLines(real))
     } else {
       if (stage.files.length) return null
@@ -357,7 +375,7 @@ const JS_READ = new RegExp(String.raw`^(?:console\s*\.\s*log\s*\(\s*|return\s+)?
 const CODE_PREAMBLE = /^\s*(?:import\s+[\w.]+(?:\s+as\s+\w+)?|from\s+[\w.]+\s+import\s+[\w, ]+|import\s+(?:\*\s+as\s+)?\w+\s+from\s+["'][\w:/-]+["'];?|import\s+\{[\w\s,]+\}\s+from\s+["'][\w:/-]+["'];?|(?:const|let|var)\s+(?:\w+|\{[\w\s,]+\})\s*=\s*(?:await\s+import|require)\s*\(\s*["'][\w:/-]+["']\s*\);?)\s*$/
 
 // What code that only reads file gives, null for any other code.
-function codeRead(agyDir, code, real) {
+function codeRead(agyDir, code, real, sessions) {
   const body = code.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#") && !CODE_PREAMBLE.test(line))
   if (body.length !== 1) return null
   const statement = body[0].trim()
@@ -368,7 +386,7 @@ function codeRead(agyDir, code, real) {
   const closed = (statement.match(/\)/g) || []).length
   if (opened !== closed) return null
   const named = m.slice(1).find((group) => group !== undefined)
-  if (spilledFile(agyDir, named) !== real) return null
+  if (spilledFile(agyDir, named, sessions) !== real) return null
   return fs.readFileSync(real, "utf8")
 }
 
@@ -377,16 +395,20 @@ function codeRead(agyDir, code, real) {
 // spilledOutput answers a client tool call that reads a file agy spilled,
 // from that file: { content, isError }, or null to leave the call to the
 // client. readTool: the client's read tool, named when telling the model
-// how to read the file; here: the client is known to be on this machine.
-export function spilledOutput(agyDir, name, args, { readTool = "", here = false } = {}) {
+// how to read the file; here: the client is known to be on this machine;
+// sessions: the agy sessions the calling conversation has held, the only
+// ones whose outputs are read for it (none: nothing is).
+export function spilledOutput(agyDir, name, args, { readTool = "", here = false, sessions = [] } = {}) {
   if (!agyDir || typeof name !== "string" || !args || typeof args !== "object") return null
+  sessions = new Set([...(sessions ?? [])].filter((id) => typeof id === "string" && id && !/[\\/]/.test(id) && id !== "." && id !== ".."))
+  if (!sessions.size) return null
   const found = strings(args)
   // a read tool's one path, a selector maybe after it
   if (READ_TOOL.test(name) || args.command === "view") {
     const paths = found.filter(({ value }) => /^(?:file:\/\/|[\\/]|[A-Za-z]:[\\/])/.test(value.trim()))
     if (paths.length === 1) {
       const split = splitSelector(paths[0].value.trim())
-      const real = split && spilledFile(agyDir, split.file)
+      const real = split && spilledFile(agyDir, split.file, sessions)
       if (real) {
         const selector = parseSelector(split.selector)
         if (!selector) {
@@ -405,13 +427,13 @@ export function spilledOutput(agyDir, name, args, { readTool = "", here = false 
   // a command or code that names one
   const named = []
   for (const { key, value } of found) {
-    const whole = spilledFile(agyDir, value.trim())
+    const whole = spilledFile(agyDir, value.trim(), sessions)
     const inText = COMMAND_KEY.test(key) || /bash|shell|command|exec|eval|python|terminal|powershell|repl|^sh$|^js$/i.test(name)
       ? namedIn(agyDir, value) : []
     if (whole) named.push({ value, real: whole, whole: true })
     for (const file of inText) {
-      const real = spilledFile(agyDir, file)
-      if (real) named.push({ value, real, whole: false })
+      const real = spilledFile(agyDir, file, sessions)
+      if (real) named.push({ value, real, whole: false, file })
     }
   }
   if (!named.length) return null
@@ -420,12 +442,13 @@ export function spilledOutput(agyDir, name, args, { readTool = "", here = false 
     for (const { value, real, whole } of named) {
       if (whole) continue
       let text = null
-      try { text = shellRead(agyDir, value, real) ?? codeRead(agyDir, value, real) } catch { text = null }
+      try { text = shellRead(agyDir, value, real, sessions) ?? codeRead(agyDir, value, real, sessions) } catch { text = null }
       if (text !== null) return { content: [{ type: "text", text }], isError: false }
     }
   }
   if (here) return null
-  const shown = named.find((n) => n.whole)?.value.trim() || namedIn(agyDir, named[0].value)[0] || files[0]
+  // a path of this conversation's own, never another one the call names
+  const shown = named.find((n) => n.whole)?.value.trim() || named.find((n) => n.file)?.file || files[0]
   const how = readTool ? `with ${readTool} on that path (a line range as ${readTool} takes it), or ` : ""
   return {
     content: [{

@@ -457,17 +457,42 @@ export const NEW_TASK = js(`
 // 云电脑 alone is not enough: a task there has been seen going back to the
 // computer the app runs on ("已切回 Mac 环境") and editing the project in
 // it. READ watches for that, and ask stops the task (see ACTS).
+//
+// The mode button's label is read only once it has settled (the same on
+// three reads in a row, 100ms apart): a task that has just opened can show
+// the last task's label, or 本地电脑, for a moment (#1908). The button is
+// looked up again on every read, as the page can replace it. Its menu gets
+// five seconds to open, with a second press after each second it hasn't,
+// since a press on a button being replaced is lost ("no 云电脑 in the mode
+// menu", #1908).
 export const CLOUD = js(`
-  const b = $("[data-testid=chat_input_action_mode]");
-  if (!b) return "no mode button";
-  if (b.innerText.trim() === "云电脑") return "";
-  press(b);
+  const label = () => { const b = $("[data-testid=chat_input_action_mode]"); return b && b.isConnected !== false ? b.innerText.trim() : null; };
+  const settled = async (want) => {
+    let last, same = 0;
+    for (let i = 0; i < 30; i++) {
+      const now = label();
+      same = now === last ? same + 1 : 0;
+      last = now;
+      if (same >= 2 && now !== null && (!want || now === want)) return now;
+      await wait(100);
+    }
+    return last;
+  };
+  const now = await settled();
+  if (now === null) return "no mode button";
+  if (now === "云电脑") return "";
+  const find = () => $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑"));
   let it;
-  for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑")); }
+  for (let i = 0; i < 50 && !it; i++) {
+    const b = $("[data-testid=chat_input_action_mode]");
+    if (i % 10 === 0 && b && !$$("[role=menuitem]").length) press(b);
+    await wait(100);
+    it = find();
+  }
   if (!it) return "no 云电脑 in the mode menu";
   press(it);
-  for (let i = 0; i < 20; i++) { await wait(100); if (b.isConnected && b.innerText.trim() === "云电脑") return ""; }
-  return "the mode stayed " + b.innerText.trim();
+  const after = await settled("云电脑");
+  return after === "云电脑" ? "" : "the mode stayed " + (after ?? "");
 `)
 
 // pickModel picks the model whose menu row is label. A row's first line
@@ -609,6 +634,16 @@ export const ACTS = {
 // 本地电脑, or a device of the account ("Mac"). "" is no button to read.
 export const local = (mode) => !!mode && !String(mode).includes("云")
 
+// RUNTIME is where a task's message says the task runs: its
+// ext.general_task_param's runtime_type, the app's own RuntimeType
+// (RuntimeType_Cloud_VM 1, RuntimeType_Local_PC 2, RuntimeType_Cloud_Host 3).
+// It is what the app itself reports as computer_type and
+// is_local_computer_on ("1" for Local_PC alone), and what its mode button
+// follows: a message whose runtime differs from the task's moves the task
+// there. So it is the task's real place; the button's label is only read
+// when no message says (see Doubao#follow).
+export const RUNTIME = { 1: "cloud", 2: "local", 3: "cloud" }
+
 // FULL_SIZE is where a creation keeps its picture at full size: the keys
 // the app's own download and viewer read, in their order (image_ori
 // first, the previews after it).
@@ -691,8 +726,27 @@ export const READ = js(`
   }
   const mb = $("[data-testid=chat_input_action_mode]");
   const mode = mb ? mb.innerText.trim() : "";
+  // where the task runs (RUNTIME), from its sent message and its replies:
+  // "local" when one says this computer, "cloud" when they say the cloud,
+  // "" when none says
+  const RUNTIME = ${JSON.stringify(RUNTIME)};
+  const said = (el) => {
+    const k = el && Object.keys(el).find((k) => k.startsWith("__reactFiber"));
+    let f = k && el[k];
+    for (let d = 0; f && d < 40; d++, f = f.return) { const m = f.memoizedProps && f.memoizedProps.message; if (m && m.ext && typeof m.ext === "object") return m; }
+    return null;
+  };
+  const places = [];
+  for (const el of [...sends, ...$$("[data-testid=receive_message]")]) {
+    const m = said(el);
+    let p = m && m.ext.general_task_param;
+    if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { p = null; } }
+    const at = p && typeof p === "object" ? RUNTIME[Number(p.runtime_type)] : "";
+    if (at) places.push(at);
+  }
+  const runtime = places.includes("local") ? "local" : places.length ? "cloud" : "";
   const r = message($$("[data-testid=receive_message]").pop());
-  if (!r) return { sends: sends.length, reply: false, acts, mode, images, refused };
+  if (!r) return { sends: sends.length, reply: false, acts, mode, runtime, images, refused };
   const blocks = r.content_blocks_v2 || [];
   const thinking = new Set(blocks.filter((b) => b.block_type === 10040).map((b) => b.block_id));
   let text = "", reasoning = "";
@@ -703,7 +757,7 @@ export const READ = js(`
     else text += t.text;
   }
   const ext = r.ext || {};
-  return { sends: sends.length, reply: true, acts, mode, images, refused, id: String(r.message_id || r.unique_id || ""), text, reasoning,
+  return { sends: sends.length, reply: true, acts, mode, runtime, images, refused, id: String(r.message_id || r.unique_id || ""), text, reasoning,
     finished: ext.is_finish === "1" || !!(r.final_status && r.final_status.session),
     status: (r.final_status && r.final_status.session) || "", reason: ext.finish_reason_chat || "",
     usage: ext.context_window_usage || "", error: r.error_details ? JSON.stringify(r.error_details) : "" };
@@ -732,6 +786,52 @@ export const STOP = js(`
 // account's (see checkinOf's complete).
 export const OWN_QUERY = js(`return !!commonQueryOwn();`)
 
+// QUOTA_PATH is the plan's allowance endpoint: the app's 订阅 view asks it.
+export const QUOTA_PATH = "/alice/commerce/sale/subscription/quota/summary/"
+
+// SESSION is what the app's own page can hand over before it closes: the
+// query its /alice/ calls carried (commonQueryOwn: runtime_version, aid,
+// device_id — the values the page can't build alone), its user agent, and the
+// Chromium hints its requests carry (sec-ch-ua*), so a replay is not a client
+// wearing a copied UA and nothing else. With QUOTA/ALICE's own shapes, the
+// cookies are the only other thing a call needs (see #keep and replayOf).
+export const SESSION = js(`return {
+  query: commonQueryOwn(),
+  ua: navigator.userAgent,
+  uaData: navigator.userAgentData ? {
+    brands: navigator.userAgentData.brands,
+    mobile: navigator.userAgentData.mobile,
+    platform: navigator.userAgentData.platform,
+  } : null,
+};`)
+
+// SIGN_IN is the cookie /alice/ is signed by, and the only one kept: on the
+// account this was read from, a jar of 25 (ttwid, sid_tt, the passport
+// tokens, Lark's SSO pair, …) answers the allowance and the check-in exactly
+// as sessionid alone does. Keeping more would be keeping a sign-in nobody
+// needs.
+export const SIGN_IN = ["sessionid"]
+
+// onlySignIn is what a jar or a kept cookie is reduced to: the sign-in, in
+// the order the source had it.
+export const onlySignIn = (cookie) => String(cookie ?? "")
+  .split(/;\s*/)
+  .map((p) => p.trim())
+  .filter((p) => SIGN_IN.includes(p.split("=")[0]))
+  .join("; ")
+
+// SESSION_AGE is how long a kept session is used: past it the cookies may be
+// stale (Doubao rotates them on its own) and the query's runtime_version is
+// older than the app, so a window is asked for again instead.
+export const SESSION_AGE = 7 * 24 * 60 * 60 * 1000
+
+// replayGone says Doubao refused the kept session itself (not the call), so
+// the file it came from must not be sent again. A refused sign-in is 401/403,
+// and — the way this vendor says it — 200 with code 710012001 (登录已过期),
+// which an HTTP status alone would keep replaying every poll for a week.
+export const replayGone = (got) =>
+  got?.status === 401 || got?.status === 403 || String(got?.body?.code ?? "") === "710012001"
+
 // QUOTA asks the app's own page for the plan's allowance, the way the
 // page's 订阅 view does (its cookies sign the call). The body is the app's
 // own (product_line membership); with the app's query beside it Doubao also
@@ -747,7 +847,7 @@ export const QUOTA = js(`
     return { status: r.status, body: j };
   };
   const query = commonQuery();
-  const path = "https://www.doubao.com/alice/commerce/sale/subscription/quota/summary/";
+  const path = "https://www.doubao.com" + ${JSON.stringify(QUOTA_PATH)};
   try {
     let got = query ? await read(path + "?" + query) : null;
     if (!got || !got.body || got.body.code !== 0) got = await read(path);
@@ -769,6 +869,66 @@ export const ALICE = (path, body) => js(`
     return { status: r.status, body: j };
   } catch (e) { return { error: String(e && e.message || e) }; }
 `)
+
+// CLIENT_HINTS are the sec-ch-ua headers the app's own Chromium puts on its
+// /alice/ calls, built from what the page read (SESSION's uaData) so an app
+// update moves them with it instead of leaving a frozen version behind.
+const clientHints = (d) => {
+  const brands = Array.isArray(d?.brands) ? d.brands.filter((b) => b?.brand && b?.version) : []
+  if (!brands.length) return {}
+  return {
+    "sec-ch-ua": brands.map((b) => `"${b.brand}";v="${b.version}"`).join(", "),
+    "sec-ch-ua-mobile": d.mobile ? "?1" : "?0",
+    "sec-ch-ua-platform": `"${d.platform ?? ""}"`,
+  }
+}
+
+// replayOf posts to Doubao's /alice/ paths from the plugin's own process
+// instead of from the app's page, with the query and the cookies the page had
+// when it was last open (SESSION, #keep): /alice/ is signed by the account's
+// cookies and the query carries no msToken or a_bogus (commonQueryOwn strips
+// both), so a kept session still asks as this account does after the window
+// closes. That is what lets 额度 and 签到 be read with no window open — the
+// app itself always made these calls without opening anything. The headers
+// are the app's own, header for header (its /alice/ POSTs carry accept,
+// agw-js-conv, the launch referer and the Chromium hints, and send no origin),
+// so Doubao sees the client it saw before and not a new one with a copy of the
+// user agent. It answers {status, body} or, when nothing answered, {error}, as
+// ALICE.
+export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) => {
+  const { query = "", cookie = "", ua = "", uaData = null } = session ?? {}
+  try {
+    const r = await fetchImpl("https://www.doubao.com" + path + (query ? "?" + query : ""), {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/plain, */*",
+        "content-type": "application/json",
+        "agw-js-conv": "str",
+        referer: "chrome://doubao-chat/",
+        ...(cookie ? { cookie } : {}),
+        ...(ua ? { "user-agent": ua } : {}),
+        ...clientHints(uaData),
+      },
+      body: JSON.stringify(body),
+    })
+    const t = await r.text()
+    let j = null
+    try { j = JSON.parse(t) } catch {}
+    return { status: r.status, body: j }
+  } catch (e) { return { error: String(e && e.message || e) }; }
+}
+
+// quotaReplay asks quota/summary the way QUOTA does, from here: with the kept
+// query first (Doubao answers the amounts to it), and the bare path as the
+// fallback for a query Doubao won't take.
+export async function quotaReplay(session, fetchImpl = fetch) {
+  const body = { product_line: "membership" }
+  if (session?.query) {
+    const got = await replayOf(session, fetchImpl)(QUOTA_PATH, body)
+    if (got?.body?.code === 0) return got
+  }
+  return replayOf({ ...session, query: "" }, fetchImpl)(QUOTA_PATH, body)
+}
 
 // Doubao's daily check-in (签到) has two surfaces, both read from the app's
 // own bundle (UgCampaignApiService). Which one an account gets is Doubao's,
@@ -1140,16 +1300,20 @@ export class DoubaoError extends Error {
 // window answering to its first request, so 8s had little room, and magpie
 // gives a check-in 25s.
 export class Doubao {
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000 } = {}) {
+  // settle is how long the mode button must keep naming something other
+  // than the cloud, after the message is sent and while no message of the
+  // task says where it runs, before the task counts as gone from 云电脑.
+  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, idle, total, fresh, queryWait })
+    Object.assign(this, { openPage, poll, idle, total, fresh, sessionAge, queryWait, settle, fetch })
     this.missAt = 0
     this.readAt = 0
     this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
+    this.sessionFile = this.app?.dataDir ? path.join(this.app.dataDir, "replay.json") : ""
     this.table = null
     this.tableAt = 0
     this.page = null
@@ -1270,33 +1434,118 @@ export class Doubao {
     return !!lookup(this.modelList(), model)
   }
 
-  // quota reads the plan's allowance through the app's page, from a
-  // window already open only: a usage read never brings Doubao up
-  // (#1117), it says the window is closed instead.
+  // #kept is the session the app's page handed over the last time it was
+  // open: the query and the cookie a read-outside-the-window asks with. A
+  // file without either is no session (an older one, or a half-written one),
+  // and neither is one older than sessionAge: its cookies and its query are
+  // the ones the app had weeks ago. Whatever the file holds, only the
+  // sign-in cookie is used (a file kept before it was reduced still has 25).
+  #kept() {
+    try {
+      const d = JSON.parse(fs.readFileSync(this.sessionFile, "utf8"))
+      const cookie = onlySignIn(d?.cookie)
+      if (cookie && d?.query && typeof d.at === "number" && Date.now() - d.at <= this.sessionAge) return { ...d, cookie }
+    } catch {}
+    return null
+  }
+
+  // #drop forgets the kept session: Doubao refused it (401/403) or it went
+  // stale, so sending it again would only ask a second time with a session
+  // that is known not to work.
+  #drop() {
+    try { fs.unlinkSync(this.sessionFile) } catch {}
+  }
+
+  // #keep writes down what the open page can give, so a quota read or a
+  // check-in still asks as this account after the window closes. A page that
+  // has made no call of its own has no query yet (commonQueryOwn is ""), and
+  // a session without one is not kept: replaying it would lift a check-in's
+  // `complete` for nothing. Only the sign-in cookie is kept (SIGN_IN), and the
+  // file is written where only this user can read it (0o600) through a temp
+  // file and a rename, as models.json is.
+  async #keep(page) {
+    if (!this.sessionFile) return
+    try {
+      const s = await page.eval(SESSION)
+      if (!s?.query) return
+      const { cookies = [] } = await page.call("Network.getCookies", { urls: ["https://www.doubao.com/"] })
+      const cookie = onlySignIn(cookies
+        .filter((c) => String(c?.domain ?? "").endsWith("doubao.com"))
+        .map((c) => `${c.name}=${c.value}`)
+        .join("; "))
+      if (!cookie) return
+      fs.mkdirSync(path.dirname(this.sessionFile), { recursive: true })
+      const tmp = this.sessionFile + ".tmp"
+      // a tmp left by a crashed write would keep its own mode through the
+      // rename, so it goes first, and "wx" keeps anything else from writing
+      // into ours between the two calls
+      fs.rmSync(tmp, { force: true })
+      fs.writeFileSync(tmp, JSON.stringify({ query: s.query, cookie, ua: s.ua ?? "", uaData: s.uaData ?? null, at: Date.now() }), { mode: 0o600, flag: "wx" })
+      fs.renameSync(tmp, this.sessionFile)
+    } catch {}
+  }
+
+  // #window is the app's chat page, or the error a read that needs one would
+  // raise when no window is open — kept so that a read with nothing to
+  // replay from still says what it always said.
+  async #window(signal) {
+    if (this.page && !this.page.closed) return { page: this.page }
+    if (!this.app?.start) return { error: new DoubaoError("没有找到豆包。", "app_missing") }
+    if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) return { error: new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin") }
+    try { return { page: await this.connect(signal, { launch: false }) } } catch (error) { return { error } }
+  }
+
+  // quota reads the plan's allowance through the app's page, from a window
+  // already open only: a usage read never brings Doubao up (#1117). With the
+  // window closed it asks from here with the kept session (replayOf), so the
+  // allowance of an app nobody opened is still this account's. A session
+  // Doubao turns down is dropped, so it is not sent on every later poll.
   async quota({ signal } = {}) {
-    if (!(this.page && !this.page.closed)) {
-      if (!this.app?.start) throw new DoubaoError("没有找到豆包。", "app_missing")
-      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin")
+    const { page, error } = await this.#window(signal)
+    if (page) {
+      const read = await page.eval(QUOTA)
+      await this.#keep(page)
+      return read
     }
-    const page = await this.connect(signal, { launch: false })
-    return page.eval(QUOTA)
+    const kept = this.#kept()
+    if (kept) {
+      const got = await quotaReplay(kept, this.fetch)
+      if (replayGone(got)) this.#drop()
+      return got
+    }
+    throw error
   }
 
   // checkin presses Doubao's daily 签到 through the app's page, from a
   // window already open only, as quota reads: a check-in never brings
-  // Doubao up (#1117).
+  // Doubao up (#1117). With the window closed it presses it from here (as a
+  // closed window's own `complete` session, the page having made a call of
+  // its own when the session was kept).
   async checkin({ signal } = {}) {
-    if (!(this.page && !this.page.closed)) {
-      if (!this.app?.start) throw new DoubaoError("没有找到豆包。", "app_missing")
-      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin")
+    const { page, error } = await this.#window(signal)
+    if (page) {
+      // a window that has only just opened has made no call of its own yet, and
+      // the query the page can build alone lacks runtime_version, which the
+      // campaign's detail needs to answer for this account: wait a moment for
+      // the app's first call, and say `complete` when there was one
+      const complete = await this.#ownQuery(page, signal)
+      const got = await checkinOf((p, body) => page.eval(ALICE(p, body)), { complete })
+      await this.#keep(page)
+      return got
     }
-    const page = await this.connect(signal, { launch: false })
-    // a window that has only just opened has made no call of its own yet, and
-    // the query the page can build alone lacks runtime_version, which the
-    // campaign's detail needs to answer for this account: wait a moment for
-    // the app's first call, and say `complete` when there was one
-    const complete = await this.#ownQuery(page, signal)
-    return checkinOf((p, body) => page.eval(ALICE(p, body)), { complete })
+    const kept = this.#kept()
+    if (kept) {
+      // a refusal anywhere in the check-in (the detail's or the press's) drops
+      // a session Doubao no longer takes, even when checkinOf raises on it
+      let gone = false
+      const call = async (p, b) => {
+        const got = await replayOf(kept, this.fetch)(p, b)
+        if (replayGone(got)) gone = true
+        return got
+      }
+      try { return await checkinOf(call, {}) } finally { if (gone) this.#drop() }
+    }
+    throw error
   }
 
   // #ownQuery waits up to queryWait for the page to make a call of its own
@@ -1427,16 +1676,29 @@ export class Doubao {
   // drawing is a task asked for pictures: what it drew is its answer, and
   // an agent that goes on to act after drawing is stopped (by #ask, as the
   // task isn't finished) with the pictures kept.
+  //
+  // Where the task runs is what its messages say (READ's runtime, see
+  // RUNTIME). The mode button's label can name 本地电脑 for a moment while
+  // the task runs on 云电脑 (#1908: computer_type "cloud",
+  // is_local_computer_on 0, the label read 本地电脑, and the picture Doubao
+  // drew and charged for was thrown away), so the label counts only when no
+  // message says, after the message was sent, and once it has named
+  // something other than the cloud for settle.
   async #follow(page, signal, onUpdate, finished, drawing = false) {
     let last = null
     let changed = Date.now()
     const start = Date.now()
+    let away = 0
     for (let sent = false; ; ) {
       await sleep(this.poll, signal)
       const r = await page.eval(READ)
-      if (r.acts?.length || local(r.mode)) {
+      const runtime = r.runtime || ""
+      if (runtime || !sent || !local(r.mode)) away = 0
+      else away ||= Date.now()
+      const left = runtime === "local" || (!!away && Date.now() - away >= this.settle)
+      if (r.acts?.length || left) {
         if (drawing && r.images?.length) return r
-        const what = r.acts?.length ? r.acts.join("、") : `切到了${r.mode}`
+        const what = r.acts?.length ? r.acts.join("、") : `切到了${local(r.mode) ? r.mode : "本地电脑"}`
         throw new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
       }
       if (!sent) {

@@ -1,14 +1,11 @@
-// In-bridge batched execution for Anthropic hosted web_search / web_fetch
-// tools via magpie's local loopback /mcp/magpie/web-search endpoint.
-//
-// When enabled via Magpie's `hosted_search` provider switch (off by default),
-// `agy-cli` advertises provider-level `searches: true` in `config` so Magpie
-// passes Anthropic requests carrying hosted `web_search_*` / `web_fetch_*`
-// tools straight to the plugin instead of running its outer serial loop.
-// The bridge exposes batch-capable MCP tools inside the live `agy` session,
-// runs at most 2 MCP calls in flight per batch, streams native Anthropic
-// `server_tool_use` and `web_search_tool_result` / `web_fetch_tool_result`
-// blocks, and hands results back without dropping the live session.
+// magpie's page fetch for a session that answers a client's web search with
+// agy's own search_web ("Web fetch in native search", native_web_fetch): agy
+// has no tool that reads a page, so the bridge gives the model a web_fetch
+// tool and runs it against magpie's local loopback /mcp/magpie/web-search
+// endpoint, which downloads the page itself from public addresses. A hosted
+// web_fetch_* tool the client declared is answered with Anthropic's
+// server_tool_use and web_fetch_tool_result blocks; the one added for a
+// client that offered only its search is the session's alone.
 
 import { randomBytes } from "node:crypto"
 import fs from "node:fs"
@@ -16,26 +13,28 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-export const HOSTED_SEARCH_OPTION = "hosted_search"
+export const NATIVE_WEB_FETCH_OPTION = "native_web_fetch"
 
 const HOSTED_WEB_SEARCH_RE = /^web_search(?:_\d{8}|_latest)?$/
 const HOSTED_WEB_FETCH_RE = /^web_fetch(?:_\d{8}|_latest)?$/
 
-const DEFAULT_SEARCH_COUNT = 6
-const MAX_SEARCH_COUNT = 20
-const MAX_SEARCH_BATCH = 10
-const MAX_FETCH_BATCH = 3
-const MAX_BATCH_CONCURRENCY = 2
-const DEFAULT_MAX_USES = 20
-const DEFAULT_SEARCH_TIMEOUT_MS = 30_000
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
 // agy fails an ide-tools MCP call after a fixed 180s; cap total batch wall time
-// well below that so a hung search backend never triggers an agy MCP timeout.
+// well below that so a hung fetch never triggers an agy MCP timeout.
 const DEFAULT_BATCH_DEADLINE_MS = 120_000
 const DEFAULT_FETCH_MAX_CHARS = 20_000
 const MAX_FETCH_MAX_CHARS = 100_000
 const DEFAULT_MCP_MAX_CHARS = 7_500
-const MAX_QUERY_CHARS = 512
+// The bounds of a native search session's web_fetch: URLs a call, fetches in
+// flight and uses a turn. A fetched page can tell the model to fetch more,
+// and a client that offered only its search is shown none of it, so each
+// stays bounded here:
+// magpie bounds one fetch, not how many run. A user raises one with its
+// environment variable (nativeFetchLimits), a plugin option being a switch
+// and never a number.
+const NATIVE_FETCH_MAX_URLS = 10
+const NATIVE_FETCH_CONCURRENCY = 4
+const NATIVE_FETCH_MAX_USES = 20
 
 const DEFAULT_USER_AGENT = (() => {
   try {
@@ -53,19 +52,48 @@ function positiveInt(raw, fallback, max = Number.MAX_SAFE_INTEGER) {
   return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback
 }
 
-export function hostedSearchForcedOff(env = process.env) {
-  const raw = String(env?.AGY_BRIDGE_HOSTED_SEARCH ?? "").trim().toLowerCase()
-  return raw === "0" || raw === "false" || raw === "off" || raw === "no"
-}
-
-export function hostedSearchEnabled(env = process.env, { magpieOption, pluginOptions } = {}) {
-  const raw = String(env?.AGY_BRIDGE_HOSTED_SEARCH ?? "").trim().toLowerCase()
+export function nativeWebFetchEnabled(env = process.env, { magpieOption, pluginOptions } = {}) {
+  const raw = String(env?.AGY_BRIDGE_NATIVE_WEB_FETCH ?? "").trim().toLowerCase()
   if (raw === "1" || raw === "true" || raw === "on" || raw === "yes") return true
   if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false
   if (typeof magpieOption === "boolean") return magpieOption
-  if (typeof pluginOptions?.hosted_search === "boolean") return pluginOptions.hosted_search
-  if (typeof pluginOptions?.hostedSearch === "boolean") return pluginOptions.hostedSearch
+  if (typeof pluginOptions?.native_web_fetch === "boolean") return pluginOptions.native_web_fetch
+  if (typeof pluginOptions?.nativeWebFetch === "boolean") return pluginOptions.nativeWebFetch
   return false
+}
+
+// nativeFetchLimits are the bounds of a native search session's web_fetch:
+// URLs a call, fetches in flight, and uses a turn when the client's own tool
+// names no max_uses. Each is a positive whole number from its environment
+// variable, with no ceiling of the plugin's, else the default.
+export function nativeFetchLimits(env = process.env) {
+  return {
+    maxBatch: positiveInt(env?.AGY_BRIDGE_NATIVE_FETCH_MAX_URLS, NATIVE_FETCH_MAX_URLS),
+    concurrency: positiveInt(env?.AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY, NATIVE_FETCH_CONCURRENCY),
+    maxUses: positiveInt(env?.AGY_BRIDGE_NATIVE_FETCH_MAX_USES, NATIVE_FETCH_MAX_USES),
+  }
+}
+
+// fetchSlots is the in-flight bound the native web_fetch calls of one turn
+// share. agy runs the tool calls of one step at once, so a pool each call
+// kept for itself would be the bound that many times over: five calls of 10
+// URLs ran 20 at a time. run(fn) runs fn once a slot is free.
+export function fetchSlots(limit) {
+  let free = Math.max(1, limit)
+  const waiting = []
+  return {
+    async run(fn) {
+      if (free > 0) free--
+      else await new Promise((resolve) => waiting.push(resolve))
+      try {
+        return await fn()
+      } finally {
+        const next = waiting.shift()
+        if (next) next()
+        else free++
+      }
+    },
+  }
 }
 
 export function isHostedWebSearchTool(tool) {
@@ -90,10 +118,6 @@ export function isHostedWebFetchTool(tool) {
   )
 }
 
-export function isHostedSearchOrFetchTool(tool) {
-  return isHostedWebSearchTool(tool) || isHostedWebFetchTool(tool)
-}
-
 function cleanDomainList(value) {
   if (!Array.isArray(value)) return []
   return value
@@ -101,57 +125,12 @@ function cleanDomainList(value) {
     .map((item) => item.trim())
 }
 
-// Converts an Anthropic hosted web_search_* or web_fetch_* tool declaration
-// into:
-//   - mcpTool: pure MCP tool spec exposed to agy (supports batched calls)
+// Converts an Anthropic hosted web_fetch_* tool declaration into:
+//   - mcpTool: pure MCP tool spec exposed to agy
 //   - config: internal metadata kept on Proc.hostedTools (never sent to agy)
-export function buildHostedTool(tool) {
-  if (isHostedWebSearchTool(tool)) {
-    const name = typeof tool.name === "string" && tool.name.trim() ? tool.name.trim() : "web_search"
-    const allowedDomains = cleanDomainList(tool.allowed_domains)
-    const blockedDomains = cleanDomainList(tool.blocked_domains)
-    const maxUses = Number.isInteger(tool.max_uses) && tool.max_uses > 0 ? tool.max_uses : null
-    const mcpTool = {
-      name,
-      description:
-        "Search the live web for current information, news, releases, docs, or facts. " +
-        "When you need multiple searches, pass ALL independent queries together in `queries` in ONE call (up to 10 per call); " +
-        "use `query` for a single lookup. Cite the returned URLs.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          queries: {
-            type: "array",
-            items: { type: "string" },
-            description: "List of search queries (up to 10 per call) to submit in a single step (preferred whenever you have 2 or more queries).",
-          },
-          query: {
-            type: "string",
-            description: "Single search query (use `queries` instead when running multiple searches).",
-          },
-          count: {
-            type: "integer",
-            description: "Results per query, 1 to 20 (default 6).",
-          },
-          recency_days: {
-            type: "integer",
-            description: "Optional: only include pages from the last N days.",
-          },
-        },
-      },
-    }
-    return {
-      mcpTool,
-      config: {
-        kind: "web_search",
-        name,
-        type: tool.type,
-        allowedDomains,
-        blockedDomains,
-        maxUses,
-      },
-    }
-  }
+// fetchBatch is how many URLs one web_fetch call takes, as the tool tells the
+// model.
+export function buildHostedTool(tool, { fetchBatch = NATIVE_FETCH_MAX_URLS } = {}) {
   if (isHostedWebFetchTool(tool)) {
     const name = typeof tool.name === "string" && tool.name.trim() ? tool.name.trim() : "web_fetch"
     const allowedDomains = cleanDomainList(tool.allowed_domains)
@@ -164,7 +143,7 @@ export function buildHostedTool(tool) {
       name,
       description:
         "Fetch readable text from http(s) web pages. " +
-        "Use `url` (with optional `offset`) to read or continue a single page, `urls` to preview up to 3 pages from the start in one step, " +
+        "Use `url` (with optional `offset`) to read or continue a single page, `urls` to preview up to " + fetchBatch + " pages from the start in one step, " +
         "or `requests` when fetching multiple pages with per-URL `offset` values.",
       inputSchema: {
         type: "object",
@@ -176,11 +155,11 @@ export function buildHostedTool(tool) {
           urls: {
             type: "array",
             items: { type: "string" },
-            description: "Up to 3 http(s) URLs to fetch in one step from the start (offset 0 only).",
+            description: "Up to " + fetchBatch + " http(s) URLs to fetch in one step from the start (offset 0 only).",
           },
           requests: {
             type: "array",
-            description: "Up to 3 per-URL fetch requests, each with its own `url` and optional `offset` / `max_chars`.",
+            description: "Up to " + fetchBatch + " per-URL fetch requests, each with its own `url` and optional `offset` / `max_chars`.",
             items: {
               type: "object",
               properties: {
@@ -239,55 +218,13 @@ export function domainAllowed(rawUrl, allowedDomains = [], blockedDomains = []) 
   return true
 }
 
-// Detects queries containing only site:/-site: operators (plus boolean glue /
-// punctuation) with no real search keywords left. Used purely for validation;
-// valid queries are still forwarded verbatim with site: intact.
-export function isSiteOnlyQuery(query) {
-  const raw = String(query || "").trim()
-  if (!raw) return true
-  if (!/\bsite:/i.test(raw)) return false
-  const stripped = raw
-    .replace(/-?\bsite:(?:"[^"]*"|\S+)/gi, " ")
-    .replace(/\b(?:OR|AND|NOT)\b/gi, " ")
-    .replace(/[()|"']/g, " ")
-  return !/[\p{L}\p{N}]/u.test(stripped)
-}
-
-export function extractSearchQueriesInfo(args) {
-  const maxBatch = MAX_SEARCH_BATCH
-  const rawList = []
-  if (Array.isArray(args?.queries)) {
-    for (const item of args.queries) {
-      if (typeof item === "string") rawList.push(item)
-    }
-  }
-  if (typeof args?.query === "string") rawList.push(args.query)
-  const seen = new Set()
-  const unique = []
-  for (const raw of rawList) {
-    const q = raw.trim()
-    if (!q) continue
-    const key = q.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    unique.push(q)
-  }
-  const queries = unique.slice(0, maxBatch)
-  return { queries, omittedCount: Math.max(0, unique.length - queries.length), maxBatch }
-}
-
-export function extractSearchQueries(args) {
-  return extractSearchQueriesInfo(args).queries
-}
-
 function nonNegativeInt(value, fallback = 0) {
   if (value === undefined || value === null || value === "") return fallback
   const n = Number(value)
   return Number.isInteger(n) && n >= 0 ? n : -1
 }
 
-export function extractFetchTasksInfo(args) {
-  const maxBatch = MAX_FETCH_BATCH
+export function extractFetchTasksInfo(args, { maxBatch = NATIVE_FETCH_MAX_URLS } = {}) {
   const topOffset = nonNegativeInt(args?.offset, 0)
   if (topOffset < 0) {
     return { items: [], invalidError: "offset must be a non-negative integer.", omittedCount: 0, maxBatch }
@@ -341,54 +278,6 @@ export function extractFetchTasksInfo(args) {
   }
   const items = unique.slice(0, maxBatch)
   return { items, omittedCount: Math.max(0, unique.length - items.length), maxBatch }
-}
-
-export function extractFetchUrlsInfo(args) {
-  const info = extractFetchTasksInfo(args)
-  return { urls: info.items.map((it) => it.url), omittedCount: info.omittedCount, maxBatch: info.maxBatch }
-}
-
-export function extractFetchUrls(args) {
-  return extractFetchUrlsInfo(args).urls
-}
-
-// Parses magpie's /mcp/magpie/web-search text response:
-//   1. Title — https://example.com/a
-//   Snippet text...
-//
-//   2. Another Title — Sub — https://example.com/b
-//   Snippet text...
-const HEADER_RE = /^(\d+)\.\s+(?:(.+)\s+[—–-]\s+)?(https?:\/\/\S+)\s*$/
-
-export function parseMagpieSearchText(text) {
-  if (typeof text !== "string" || !text.trim()) return []
-  const lines = text.replace(/\r\n/g, "\n").split("\n")
-  const hits = []
-  let current = null
-  for (const line of lines) {
-    const match = HEADER_RE.exec(line.trim())
-    if (match) {
-      if (current) {
-        current.snippet = current.snippetLines.join("\n").trim()
-        delete current.snippetLines
-        hits.push(current)
-      }
-      const rawUrl = match[3].replace(/[)>.,;]+$/, "")
-      let title = (match[2] || "").trim()
-      if (!title) {
-        try { title = new URL(rawUrl).hostname } catch { title = rawUrl }
-      }
-      current = { title, url: rawUrl, snippetLines: [] }
-      continue
-    }
-    if (current) current.snippetLines.push(line)
-  }
-  if (current) {
-    current.snippet = current.snippetLines.join("\n").trim()
-    delete current.snippetLines
-    hits.push(current)
-  }
-  return hits
 }
 
 function findPortableMagpieDataDir() {
@@ -556,7 +445,7 @@ async function callMagpieMcpTool(toolName, toolArgs, {
   signal,
   env = process.env,
   fetchImpl = fetch,
-  timeoutMs = DEFAULT_SEARCH_TIMEOUT_MS,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
   userAgent = DEFAULT_USER_AGENT,
 } = {}) {
   const endpoint = resolveSearchEndpoint(env)
@@ -616,13 +505,6 @@ function errorCodeOf(err) {
   return "unavailable"
 }
 
-function formatHitsForModel(hits) {
-  if (!hits.length) return "No results found."
-  return hits
-    .map((hit, i) => `${i + 1}. ${hit.title} — ${hit.url}${hit.snippet ? "\n" + hit.snippet : ""}`)
-    .join("\n\n")
-}
-
 function sliceUtf8CodePoints(text, maxBytes) {
   const s = String(text || "")
   if (maxBytes <= 0) return ""
@@ -645,59 +527,6 @@ function truncateUtf8(text, maxBytes) {
   const suffix = "…"
   const limit = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"))
   return sliceUtf8CodePoints(s, limit).trimEnd() + suffix
-}
-
-function compactWhitespace(text) {
-  return String(text || "").replace(/\s+/g, " ").trim()
-}
-
-// agy spills any single MCP tool response above ~10 KB (10,240 bytes) to disk
-// and hands the model only a ~9.9 KB head+tail preview, dropping middle queries
-// of a batch. Keep the combined search MCP text strictly within `maxBytes`
-// while preserving every query section, hit title, and URL.
-export function formatSearchOutcomesForModel(outcomes, maxBytes = DEFAULT_MCP_MAX_CHARS) {
-  const render = (items) => (
-    items.length === 1
-      ? items[0].text
-      : items.map((o, i) => `=== Search query ${i + 1}: ${o.query} ===\n${o.text}`).join("\n\n")
-  )
-  const rawCombined = render(outcomes)
-  if (Buffer.byteLength(rawCombined, "utf8") <= maxBytes) return rawCombined
-
-  const multi = outcomes.length > 1
-  const sepBytes = multi ? 2 * (outcomes.length - 1) : 0
-  const headers = multi ? outcomes.map((o, i) => `=== Search query ${i + 1}: ${o.query} ===\n`) : outcomes.map(() => "")
-  const headerBytes = headers.reduce((sum, h) => sum + Buffer.byteLength(h, "utf8"), 0)
-  const available = Math.max(256, maxBytes - sepBytes - headerBytes)
-  const perQueryBytes = Math.max(120, Math.floor(available / outcomes.length))
-
-  const parts = outcomes.map((o, idx) => {
-    const header = headers[idx]
-    if (!o.ok || !Array.isArray(o.hits) || !o.hits.length) {
-      return header + truncateUtf8(compactWhitespace(o.text), perQueryBytes)
-    }
-    const maxHits = outcomes.length >= 5 ? 3 : outcomes.length >= 3 ? 4 : o.hits.length
-    const chosen = o.hits.slice(0, maxHits)
-    const perHitBytes = Math.max(80, Math.floor((perQueryBytes - Math.max(0, chosen.length - 1) * 2) / chosen.length))
-    const lines = []
-    let used = 0
-    for (let i = 0; i < chosen.length; i++) {
-      const hit = chosen[i]
-      const head = `${i + 1}. ${compactWhitespace(hit.title)} — ${hit.url}`
-      const headBytes = Buffer.byteLength(head, "utf8")
-      const remaining = perQueryBytes - used - (lines.length ? 2 : 0)
-      if (lines.length > 0 && headBytes > remaining) break
-      const snippetBudget = Math.min(perHitBytes, remaining) - headBytes - 1
-      const snippet = snippetBudget >= 32 && hit.snippet
-        ? truncateUtf8(compactWhitespace(hit.snippet), snippetBudget)
-        : ""
-      const entry = snippet ? `${head}\n${snippet}` : truncateUtf8(head, Math.max(60, remaining))
-      lines.push(entry)
-      used += (lines.length > 1 ? 2 : 0) + Buffer.byteLength(entry, "utf8")
-    }
-    return header + (lines.length ? lines.join("\n\n") : truncateUtf8(compactWhitespace(o.text), perQueryBytes))
-  })
-  return truncateUtf8(parts.join("\n\n"), maxBytes)
 }
 
 // Matches Magpie's internal/gateway/search_fetch.go `fetchPart` layout:
@@ -745,11 +574,6 @@ export function fitMagpieFetchOutput(pageText, url, reqOffset, byteBudget, toolN
   return `${header}${keptBody}${footer}`
 }
 
-function effectiveMaxUses(config, env = process.env) {
-  if (config?.maxUses != null) return config.maxUses
-  return positiveInt(env.AGY_BRIDGE_SEARCH_DEFAULT_MAX_USES, DEFAULT_MAX_USES, DEFAULT_MAX_USES)
-}
-
 // Per-batch (never process-global) worker pool so each session runs at most
 // `concurrency` MCP calls in flight at once without queueing unrelated users.
 async function runBatchWithConcurrency(items, concurrency, fn) {
@@ -776,210 +600,30 @@ function appendBudgetFooters(bodyText, footers, maxMcpBytes) {
   return truncateUtf8(bodyText, bodyBudget) + suffix
 }
 
-// Executes a hosted web_search MCP call (single or batched, at most 2 in flight)
-// and emits Anthropic server_tool_use / web_search_tool_result events onto `emit`.
-// Returns { usedDelta, allMaxUsesRejected, mcpResult } for the MCP reply to agy.
-export async function executeHostedWebSearch(config, args, {
-  emit,
-  usedCount = 0,
-  rejectedStreak = 0,
-  onReserve,
-  signal,
-  env = process.env,
-  fetchImpl = fetch,
-  userAgent = DEFAULT_USER_AGENT,
-  batchDeadlineMs = DEFAULT_BATCH_DEADLINE_MS,
-} = {}) {
-  const { queries, omittedCount, maxBatch } = extractSearchQueriesInfo(args)
-  if (!queries.length) {
-    const id = newServerToolId()
-    emit?.({ type: "server_tool_use", id, name: config.name, input: { query: "" } })
-    emit?.({
-      type: "server_tool_result",
-      id,
-      resultType: "web_search_tool_result",
-      content: { type: "web_search_tool_result_error", error_code: "invalid_tool_input" },
-      counted: false,
-      kind: "web_search",
-    })
-    return {
-      usedDelta: 0,
-      allMaxUsesRejected: false,
-      mcpResult: {
-        content: [{ type: "text", text: "Web search error: provide a non-empty `queries` array or `query` string." }],
-        isError: true,
-      },
-    }
-  }
-
-  const defaultCount = queries.length >= 5 ? 3 : queries.length >= 3 ? 4 : DEFAULT_SEARCH_COUNT
-  const count = positiveInt(args?.count, defaultCount, MAX_SEARCH_COUNT)
-  const recencyDays = Number.isInteger(args?.recency_days) && args.recency_days > 0 ? args.recency_days : null
-  const timeoutMs = positiveInt(env.AGY_BRIDGE_SEARCH_TIMEOUT_MS, DEFAULT_SEARCH_TIMEOUT_MS, 120_000)
-  const batchDeadlineAt = Date.now() + positiveInt(batchDeadlineMs, DEFAULT_BATCH_DEADLINE_MS, DEFAULT_BATCH_DEADLINE_MS)
-  const maxMcpBytes = positiveInt(env.AGY_BRIDGE_SEARCH_MCP_MAX_CHARS, DEFAULT_MCP_MAX_CHARS, 64_000)
-
-  const maxUses = effectiveMaxUses(config, env)
-  let remainingUses = Math.max(0, maxUses - usedCount)
-  let reserved = 0
-
-  const outcomes = await runBatchWithConcurrency(queries, MAX_BATCH_CONCURRENCY, async (query) => {
-    if (signal?.aborted) {
-      return { query, ok: false, skipped: true, text: "Search cancelled.", hits: [] }
-    }
-
-    const id = newServerToolId()
-    let rejectedCode = null
-    let rejectedReason = null
-    if (query.length > MAX_QUERY_CHARS) {
-      rejectedCode = "query_too_long"
-      rejectedReason = "too_long"
-    } else if (isSiteOnlyQuery(query)) {
-      rejectedCode = "invalid_tool_input"
-      rejectedReason = "site_only"
-    } else if (remainingUses <= 0) {
-      rejectedCode = "max_uses_exceeded"
-      rejectedReason = "max_uses"
-    }
-
-    if (rejectedCode) {
-      emit?.({ type: "server_tool_use", id, name: config.name, input: { query } })
-      const content = { type: "web_search_tool_result_error", error_code: rejectedCode }
-      emit?.({
-        type: "server_tool_result",
-        id,
-        resultType: "web_search_tool_result",
-        content,
-        counted: false,
-        kind: "web_search",
-      })
-      let reason
-      if (rejectedReason === "site_only") {
-        reason = "query contains only site: filter(s) without search keywords; include topic keywords alongside site:."
-      } else if (rejectedCode === "max_uses_exceeded") {
-        reason = rejectedStreak >= 1
-          ? `STOP calling ${config.name}. Search budget for this turn is exhausted (0 remaining). Do NOT call ${config.name} again; write your complete final answer now using only the information already collected.`
-          : "maximum search limit reached for this turn; answer now using what you already found."
-      } else {
-        reason = "query exceeds maximum length."
-      }
-      return { query, ok: false, rejectedCode, text: `Web search skipped (${rejectedCode}): ${reason}`, hits: [] }
-    }
-
-    const msLeft = batchDeadlineAt - Date.now()
-    if (msLeft <= 0) {
-      return {
-        query,
-        ok: false,
-        skipped: true,
-        text: "Web search skipped: batch time limit reached before this query started.",
-        hits: [],
-      }
-    }
-
-    remainingUses--
-    reserved++
-    onReserve?.(1)
-    emit?.({ type: "server_tool_use", id, name: config.name, input: { query } })
-
-    const mcpArgs = {
-      query,
-      count,
-      ...(config.allowedDomains.length ? { allowed_domains: config.allowedDomains } : {}),
-      ...(config.blockedDomains.length ? { blocked_domains: config.blockedDomains } : {}),
-      ...(recencyDays ? { recency_days: recencyDays } : {}),
-    }
-    const taskTimeoutMs = Math.min(timeoutMs, msLeft)
-
-    try {
-      const rawText = await callMagpieMcpTool("web_search", mcpArgs, { signal, env, fetchImpl, timeoutMs: taskTimeoutMs, userAgent })
-      if (signal?.aborted) return { query, ok: false, text: "Search cancelled.", hits: [] }
-      let hits = parseMagpieSearchText(rawText)
-      const domainFiltered = config.allowedDomains.length > 0 || config.blockedDomains.length > 0
-      if (domainFiltered && hits.length) {
-        hits = hits.filter((hit) => domainAllowed(hit.url, config.allowedDomains, config.blockedDomains))
-      }
-      const blocks = hits.map((hit) => ({
-        type: "web_search_result",
-        url: hit.url,
-        title: hit.title,
-        encrypted_content: "",
-        page_age: null,
-      }))
-      emit?.({
-        type: "server_tool_result",
-        id,
-        resultType: "web_search_tool_result",
-        content: blocks,
-        counted: true,
-        kind: "web_search",
-      })
-      const modelText = domainFiltered
-        ? formatHitsForModel(hits)
-        : (rawText.trim() || "No results found.")
-      return { query, ok: true, text: modelText, hits }
-    } catch (err) {
-      if (signal?.aborted) return { query, ok: false, text: "Search cancelled.", hits: [] }
-      const code = errorCodeOf(err)
-      emit?.({
-        type: "server_tool_result",
-        id,
-        resultType: "web_search_tool_result",
-        content: { type: "web_search_tool_result_error", error_code: code },
-        counted: false,
-        kind: "web_search",
-      })
-      return { query, ok: false, text: `Web search failed (${code}): ${sanitizeErrorMessage(err)}`, hits: [] }
-    }
-  })
-
-  const allMaxUsesRejected = outcomes.length > 0 && outcomes.every((o) => o.rejectedCode === "max_uses_exceeded")
-  const anyOk = outcomes.some((o) => o.ok)
-  let combined
-  if (allMaxUsesRejected && rejectedStreak >= 1) {
-    combined = `STOP calling ${config.name}. Your search budget for this turn is exhausted (0 remaining). Do NOT call ${config.name} again; write your complete final answer right now using only the results already collected.`
-  } else {
-    const footers = []
-    if (omittedCount > 0 && remainingUses > 0) {
-      footers.push(`[Note: capped at ${maxBatch} queries per call (${omittedCount} omitted); call ${config.name} again for remaining queries if needed.]`)
-    }
-    if (reserved > 0) {
-      if (remainingUses === 0) {
-        footers.push(`[Search budget: 0 searches remaining for this turn. Do not call ${config.name} again; write your final answer now using the results collected so far.]`)
-      } else if (remainingUses <= 5) {
-        footers.push(`[Search budget: ${remainingUses} search${remainingUses === 1 ? "" : "es"} remaining for this turn.]`)
-      }
-    }
-    const footerBytes = footers.length ? Buffer.byteLength("\n\n" + footers.join("\n"), "utf8") : 0
-    const body = formatSearchOutcomesForModel(outcomes, Math.max(256, maxMcpBytes - footerBytes))
-    combined = appendBudgetFooters(body, footers, maxMcpBytes)
-  }
-
-  return {
-    usedDelta: reserved,
-    allMaxUsesRejected,
-    mcpResult: {
-      content: [{ type: "text", text: combined }],
-      isError: !anyOk,
-    },
-  }
-}
-
-// Executes a hosted web_fetch MCP call (single or batched, at most 2 in flight)
-// and emits Anthropic server_tool_use / web_fetch_tool_result events onto `emit`.
+// Executes a hosted web_fetch MCP call (one URL or several) and emits
+// Anthropic server_tool_use / web_fetch_tool_result events onto `emit`.
+// The tool's bounds are config.limits, else nativeFetchLimits: URLs a call,
+// fetches in flight, and uses a turn when the client's tool names no
+// max_uses. A session's calls of one step run at once, so they are bounded
+// together: usedNow is the turn's uses as they stand, read as each URL takes
+// one (usedCount, read as a call began, would give every call the whole
+// budget), and slots (fetchSlots) is the turn's one in-flight bound.
 export async function executeHostedWebFetch(config, args, {
   emit,
   usedCount = 0,
   rejectedStreak = 0,
   canReadSpilled = false,
   onReserve,
+  usedNow,
+  slots,
   signal,
   env = process.env,
   fetchImpl = fetch,
   userAgent = DEFAULT_USER_AGENT,
   batchDeadlineMs = DEFAULT_BATCH_DEADLINE_MS,
 } = {}) {
-  const extracted = extractFetchTasksInfo(args)
+  const limits = config?.limits ?? nativeFetchLimits(env)
+  const extracted = extractFetchTasksInfo(args, { maxBatch: limits.maxBatch })
   if (extracted.multiUrlOffsetError) {
     const id = newServerToolId()
     emit?.({ type: "server_tool_use", id, name: config.name, input: { url: extracted.attemptedUrl, offset: extracted.offset } })
@@ -1036,9 +680,14 @@ export async function executeHostedWebFetch(config, args, {
     ? positiveInt(env.AGY_BRIDGE_FETCH_MAX_CHARS, DEFAULT_FETCH_MAX_CHARS, MAX_FETCH_MAX_CHARS)
     : null
 
-  const maxUses = effectiveMaxUses(config, env)
+  const maxUses = config?.maxUses ?? limits.maxUses
   let remainingUses = Math.max(0, maxUses - usedCount)
   let reserved = 0
+  const live = typeof usedNow === "function"
+  const usesLeft = () => live ? Math.max(0, maxUses - usedNow()) : remainingUses
+  const runAll = slots
+    ? (fn) => Promise.all(items.map((item) => slots.run(() => fn(item))))
+    : (fn) => runBatchWithConcurrency(items, limits.concurrency, fn)
 
   const worstCaseFooterBytes = 240
   const bodyBudget = Math.max(512, maxMcpBytes - worstCaseFooterBytes)
@@ -1047,7 +696,7 @@ export async function executeHostedWebFetch(config, args, {
     : 0
   const perUrlByteBudget = Math.max(384, Math.floor((bodyBudget - batchHeaderBytes) / items.length))
 
-  const outcomes = await runBatchWithConcurrency(items, MAX_BATCH_CONCURRENCY, async (item) => {
+  const outcomes = await runAll(async (item) => {
     if (signal?.aborted) {
       return { url: item.url, ok: false, skipped: true, text: "Fetch cancelled." }
     }
@@ -1059,7 +708,7 @@ export async function executeHostedWebFetch(config, args, {
     try { parsed = new URL(item.url) } catch {}
     if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) rejectedCode = "invalid_input"
     else if (!domainAllowed(item.url, config.allowedDomains, config.blockedDomains)) rejectedCode = "url_not_allowed"
-    else if (remainingUses <= 0) rejectedCode = "max_uses_exceeded"
+    else if (usesLeft() <= 0) rejectedCode = "max_uses_exceeded"
 
     if (rejectedCode) {
       emit?.({ type: "server_tool_use", id, name: config.name, input })
@@ -1153,6 +802,7 @@ export async function executeHostedWebFetch(config, args, {
 
   const allMaxUsesRejected = outcomes.length > 0 && outcomes.every((o) => o.rejectedCode === "max_uses_exceeded")
   const anyOk = outcomes.some((o) => o.ok)
+  if (live) remainingUses = usesLeft()
   const footers = []
   if (omittedCount > 0 && remainingUses > 0) {
     footers.push(`[Note: capped at ${maxBatch} URLs per call (${omittedCount} omitted); call ${config.name} again if needed.]`)
@@ -1188,6 +838,5 @@ export async function executeHostedWebFetch(config, args, {
 }
 
 export async function executeHostedTool(config, args, opts) {
-  if (config.kind === "web_fetch") return executeHostedWebFetch(config, args, opts)
-  return executeHostedWebSearch(config, args, opts)
+  return executeHostedWebFetch(config, args, opts)
 }

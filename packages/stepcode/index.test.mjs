@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { _internal } from "./index.mjs"
+import { fieldsOf } from "./opencode2.mjs"
 
 const { createPlugin, parsePlanUsage, parseCampaignGrants, readPlanWindow, rowFromCatalogEntry, knownRows, baseOf, profileOf, profileIdOf, CLIENT_HEADERS } = _internal
 
@@ -264,7 +265,25 @@ describe("plugin", () => {
     expect(plugin.auth.methods.map((m) => m.type)).toEqual(["oauth", "oauth", "api"])
     expect(plugin.auth.methods[0].label).toContain("国内站")
     expect(plugin.auth.methods[1].label).toContain("国际站")
-    expect(plugin.auth.methods[2].prompts.map((p) => p.key)).toEqual(["site", "plan", "key"])
+    expect(plugin.auth.methods[2].prompts.map((p) => p.key)).toEqual(["key", "profile"])
+    expect(plugin.auth.methods[2].prompts[1].options.map((o) => o.value)).toEqual([
+      "step_plan",
+      "platform_cn",
+      "step_plan_oversea",
+      "platform_oversea",
+    ])
+  })
+
+  test("the OpenCode 2.x bridge carries both sign-in fields", async () => {
+    const plugin = await createPlugin()
+    const fields = fieldsOf(plugin.auth.methods[2].prompts)
+    expect(fields.map((field) => field.key)).toEqual(["key", "profile"])
+    expect(fields[1].options.map((option) => option.value)).toEqual([
+      "step_plan",
+      "platform_cn",
+      "step_plan_oversea",
+      "platform_oversea",
+    ])
   })
 
   test("the config hook adds the provider once", async () => {
@@ -292,6 +311,28 @@ describe("plugin", () => {
   test("the client header the campaign credits need goes on every request", () => {
     expect(CLIENT_HEADERS["x-step-client"]).toBe("stepcode-desktop")
     expect(CLIENT_HEADERS["x-step-client-version"]).toBe("1.0.1")
+  })
+
+  test("the chat.headers hook puts StepCode over the gateway's user agent", async () => {
+    // 网关先给请求设上 magpie/<version>，loader 的 headers 会被它盖掉，
+    // 只有 chat.headers 钩子写在最后一步。
+    const plugin = await createPlugin()
+    const output = { headers: { "user-agent": "magpie/0.1.5263", "x-step-client": "stepcode-desktop" } }
+    await plugin["chat.headers"]({ model: { providerID: "stepcode" } }, output)
+    expect(output.headers["user-agent"]).toBe("StepCode/1.0.1")
+    expect(output.headers["x-step-client"]).toBe("stepcode-desktop")
+  })
+
+  test("another provider's request keeps its user agent", async () => {
+    const plugin = await createPlugin()
+    const output = { headers: { "user-agent": "magpie/0.1.5263" } }
+    await plugin["chat.headers"]({ model: { providerID: "other" } }, output)
+    expect(output.headers["user-agent"]).toBe("magpie/0.1.5263")
+  })
+
+  test("the user agent names StepCode, not magpie", () => {
+    expect(CLIENT_HEADERS["user-agent"]).toBe("StepCode/1.0.1")
+    expect(CLIENT_HEADERS["user-agent"].toLowerCase()).not.toContain("magpie")
   })
 })
 
@@ -340,38 +381,96 @@ const GRANTS_BODY = {
 }
 
 describe("粘贴 API Key", () => {
-  test("every site and plan maps to one of the four profiles", async () => {
-    const seen = []
-    const plugin = await createPlugin({
-      homedir: "home",
-      readFileImpl: filesIn(new Map()),
-      fetchImpl: async (url) => {
-        seen.push(url)
-        return reply(200, {})
-      },
-    })
-    const method = plugin.auth.methods[2]
-    for (const [site, plan, profile] of [
-      ["cn", "plan", "step_plan"],
-      ["global", "plan", "step_plan_oversea"],
-      ["cn", "payg", "platform_cn"],
-      ["global", "payg", "platform_oversea"],
+  const methodOf = async (fetchImpl, auth) =>
+    (await createPlugin({ homedir: "home", readFileImpl: auth === undefined ? filesIn(new Map()) : localFiles({ auth }), fetchImpl })).auth.methods[2]
+
+  test("the method opens on the key field", async () => {
+    const method = await methodOf(async () => reply(401, {}))
+    const prompt = await method.ask({})
+    expect(prompt).toMatchObject({ type: "password", key: "key", message: "StepFun API Key" })
+  })
+
+  test("an active plan key is detected on either site without a second question", async () => {
+    for (const [profile, usageUrl] of [
+      ["step_plan", "https://api.stepfun.com/step_plan/v1/usage"],
+      ["step_plan_oversea", "https://api.stepfun.ai/step_plan/v1/usage"],
     ]) {
-      const result = await method.authorize({ site, plan, key: "sk-test" })
+      const method = await methodOf(async (url) => (url === usageUrl ? reply(200, PLAN_USAGE) : reply(401, {})))
+      expect(await method.ask({ key: "sk-plan" })).toBeNull()
+      const result = await method.authorize({ key: "sk-plan" })
       expect(result.type).toBe("success")
       expect(result.metadata.profile).toBe(profile)
     }
+  })
+
+  test("a campaign key that looks like both asks once, then uses the choice", async () => {
+    const seen = []
+    const method = await methodOf(async (url) => {
+      seen.push(url)
+      if (url === "https://api.stepfun.com/step_plan/v1/usage") return reply(200, NO_PLAN_USAGE)
+      if (url === "https://api.stepfun.com/v1/accounts") return reply(200, { object: "account", type: "prepaid", balance: 0 })
+      return reply(401, {})
+    })
+    const prompt = await method.ask({ key: "sk-campaign" })
+    expect(prompt).toMatchObject({ type: "select", key: "profile" })
+    expect(prompt.options.map((option) => option.value)).toEqual(["step_plan", "platform_cn"])
+    expect((await method.authorize({ key: "sk-campaign" })).type).toBe("failed")
+    const result = await method.authorize({ key: "sk-campaign", profile: "step_plan" })
+    expect(result.type).toBe("success")
+    expect(result.metadata.profile).toBe("step_plan")
     expect(seen).toEqual([
       "https://api.stepfun.com/step_plan/v1/usage",
-      "https://api.stepfun.ai/step_plan/v1/usage",
       "https://api.stepfun.com/v1/accounts",
-      "https://api.stepfun.ai/v1/accounts",
+      "https://api.stepfun.com/step_plan/v1/usage",
+      "https://api.stepfun.com/v1/accounts",
     ])
   })
 
-  test("a refused key fails the sign-in", async () => {
-    const plugin = await createPlugin({ homedir: "home", readFileImpl: filesIn(new Map()), fetchImpl: async () => reply(401, { error: { message: "bad key" } }) })
-    const result = await plugin.auth.methods[2].authorize({ site: "cn", plan: "plan", key: "sk-bad" })
+  test("OpenCode can answer the static profile prompt for a Platform key", async () => {
+    const method = await methodOf(async (url) => {
+      if (url === "https://api.stepfun.com/step_plan/v1/usage") return reply(200, NO_PLAN_USAGE)
+      if (url === "https://api.stepfun.com/v1/accounts") return reply(200, { object: "account", type: "prepaid", balance: 0 })
+      return reply(401, {})
+    })
+    expect(method.prompts.map((prompt) => prompt.key)).toEqual(["key", "profile"])
+    const result = await method.authorize({ key: "sk-platform", profile: "platform_cn" })
+    expect(result.type).toBe("success")
+    expect(result.metadata.profile).toBe("platform_cn")
+  })
+
+  test("a key only the pay-as-you-go endpoint accepts still asks once", async () => {
+    const method = await methodOf(async (url) => {
+      if (url === "https://api.stepfun.com/v1/accounts") return reply(200, { object: "account", type: "prepaid", balance: 0 })
+      return reply(401, {})
+    })
+    expect(await method.ask({ key: "sk-payg" })).toBeNull()
+    const result = await method.authorize({ key: "sk-payg" })
+    expect(result.type).toBe("success")
+    expect(result.metadata.profile).toBe("platform_cn")
+  })
+
+  test("the profile StepCode saved for the same key wins", async () => {
+    const seen = []
+    const method = await methodOf(
+      async (url) => {
+        seen.push(url)
+        return url === "https://api.stepfun.com/v1/accounts"
+          ? reply(200, { object: "account", type: "prepaid", balance: 0 })
+          : reply(401, {})
+      },
+      { step: { access: "sk-local", profile: "platform_cn" } },
+    )
+    expect(await method.ask({ key: "sk-local" })).toBeNull()
+    const result = await method.authorize({ key: "sk-local" })
+    expect(result.type).toBe("success")
+    expect(result.metadata.profile).toBe("platform_cn")
+    expect(seen).toEqual(["https://api.stepfun.com/v1/accounts"])
+  })
+
+  test("a key no site accepts fails the sign-in", async () => {
+    const method = await methodOf(async () => reply(401, { error: { message: "bad key" } }))
+    expect(await method.ask({ key: "sk-bad" })).toBeNull()
+    const result = await method.authorize({ key: "sk-bad" })
     expect(result.type).toBe("failed")
   })
 
@@ -544,6 +643,61 @@ describe("用量与模型读取", () => {
     expect(usage.plan).toBe("StepCode 活动额度")
     expect(usage.windows[0].limit).toBe(200000000)
     expect(usage.windows[0].runsOut).toBe(199999000)
+  })
+
+  test("the campaign card's lapse moves on once the soonest grant is spent", async () => {
+    // the soonest grant's credits spent between two reads: the server's
+    // own credit_residual says so, and the card names the next grant
+    let spent = false
+    const grant = (code, residual, expireAt) => ({
+      series_code: code, status: 2, credit_total: "1000", credit_used: String(1000 - residual),
+      credit_residual: String(residual), expire_at: expireAt, usable_now: true, usage_rule_desc: "全天可用",
+    })
+    const body = () => ({
+      status: 1,
+      desc: "ok",
+      total: { credit_total: "2000", credit_used: spent ? "1000" : "0", credit_residual: spent ? "1000" : "2000" },
+      grants: [grant("2026-1204", spent ? 0 : 1000, "1796176800"), grant("2026-1205", 1000, "1796263200")],
+    })
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => (url.includes("ListMyCreditGrants") ? reply(200, body()) : reply(200, NO_PLAN_USAGE)),
+    })
+    const before = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(before.windows[0].runsOutAt).toBe(new Date(1796176800 * 1000).toISOString())
+    expect(before.windows[0].runsOut).toBe(1000)
+    spent = true
+    const after = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(after.windows[0].runsOutAt).toBe(new Date(1796263200 * 1000).toISOString())
+    expect(after.windows[0].runsOut).toBe(1000)
+  })
+
+  test("a subscription keeps its card and gains the campaign card beside it", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => (url.includes("ListMyCreditGrants") ? reply(200, GRANTS_BODY) : reply(200, PLAN_USAGE)),
+    })
+    const usage = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(usage.plan).toBe("Token-Plus-月付-官方原价")
+    expect(usage.windows).toHaveLength(2)
+    expect(usage.windows[0].name).toBe("Credits")
+    expect(usage.windows[1].name).toBe("活动额度")
+    expect(usage.windows[1].limit).toBe(200000000)
+    expect(usage.windows[1].runsOut).toBe(199999000)
+  })
+
+  test("a campaign read that fails leaves the subscription card alone", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => (url.includes("ListMyCreditGrants") ? reply(500, { error: "boom" }) : reply(200, PLAN_USAGE)),
+    })
+    const usage = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(usage.plan).toBe("Token-Plus-月付-官方原价")
+    expect(usage.windows).toHaveLength(1)
+    expect(usage.error).toBeUndefined()
   })
 
   test("a local session is never refreshed by the plugin", async () => {
@@ -759,6 +913,30 @@ describe("活动额度的边界", () => {
     })
     expect(usage.windows[0].runsOutAt).toBe(new Date(1796176800 * 1000).toISOString())
     expect(usage.windows[0].runsOut).toBe(100)
+  })
+
+  test("a grant spent to 0 is passed over: the next grant with credits left runs out first", () => {
+    const usage = parseCampaignGrants({
+      status: 1,
+      total: { credit_total: "300", credit_used: "100", credit_residual: "200" },
+      grants: [
+        { credit_residual: "0", credit_used: "100", expire_at: "1796176800", usable_now: true },
+        { credit_residual: "200", expire_at: "1797000000", usable_now: true },
+      ],
+    })
+    expect(usage.windows[0].runsOutAt).toBe(new Date(1797000000 * 1000).toISOString())
+    expect(usage.windows[0].runsOut).toBe(200)
+  })
+
+  test("every grant spent gives no runs-out time", () => {
+    const usage = parseCampaignGrants({
+      status: 1,
+      total: { credit_total: "100", credit_used: "100", credit_residual: "0" },
+      grants: [{ credit_residual: "0", credit_used: "100", expire_at: "1796176800", usable_now: true }],
+    })
+    expect(usage.windows[0].used).toBe(100)
+    expect(usage.windows[0].runsOutAt).toBeUndefined()
+    expect(usage.windows[0].runsOut).toBeUndefined()
   })
 
   test("a grant not usable now gives no runs-out time", () => {

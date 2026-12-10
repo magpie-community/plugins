@@ -148,6 +148,37 @@ test("text that only quotes the ask is no summary", () => {
   assert.equal(fullAgentSummary({ ...PROGRESS_06, messages: [...PROGRESS_06.messages, { role: "assistant", content: [{ type: "text", text: ask }] }] }), null)
 })
 
+// plugins#2103 (joslynSmall): the full form with a second text part after
+// the ask, "Synthetic trailing reminder" as the issue's fixture has it, was
+// read as no summary, by this detector and by the scope's.
+const TRAILING = { type: "text", text: "Synthetic trailing reminder" }
+
+test("the ask followed by text parts is still a full summary, with the same task and notes", () => {
+  const ok = { mode: "short-notes", callerAgent: "claude", subagent: "task-2103" }
+  for (const body of [PROGRESS_04, PROGRESS_06]) {
+    const parts = body.messages.at(-1).content
+    for (const after of [[TRAILING], [TRAILING, { type: "text", text: "<system-reminder>\nToday's date is 2026-12-07.\n</system-reminder>" }]]) {
+      const trailed = replaceLast(body, [...parts, ...after])
+      const found = fullAgentSummary(trailed)
+      assert.ok(found, "a full summary")
+      assert.deepEqual(found, fullAgentSummary(body))
+      assert.equal(summaryNotes(trailed).text, summaryNotes(body).text)
+      assert.equal(agentSummaryRewrite(trailed, ok).kind, "rewritten_short")
+    }
+  }
+  const ask = lastText(PROGRESS_06)
+  const tail = PROGRESS_06.messages.at(-1).content.slice(0, -1)
+  // but not with a tool result, image or document after the ask
+  for (const part of [
+    { type: "tool_result", tool_use_id: "toolu_slow0", content: "done" },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+    { type: "document", source: { type: "text", media_type: "text/plain", data: "x" } },
+  ]) assert.equal(fullAgentSummary(replaceLast(PROGRESS_06, [...tail, { type: "text", text: ask }, part, TRAILING])), null, part.type)
+  // nor the ask quoted, or held in a tool result, with text after it
+  assert.equal(fullAgentSummary(replaceLast(PROGRESS_06, [...tail, { type: "text", text: `What does this mean? ${ask}` }, TRAILING])), null)
+  assert.equal(fullAgentSummary(replaceLast(PROGRESS_06, [{ type: "tool_result", tool_use_id: "toolu_slow0", content: ask }, TRAILING])), null)
+})
+
 test("a user message quoting the native notes is no native summary", () => {
   const text = NOTES_06.messages[0].content[0].text
   assert.equal(nativeShortSummary({ ...NOTES_06, messages: [{ role: "user", content: [{ type: "text", text: `see this:\n${text}` }] }] }), null)

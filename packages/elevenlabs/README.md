@@ -24,6 +24,12 @@ Paste a key from [elevenlabs.io → Settings → API keys](https://elevenlabs.io
 The key is kept by magpie's plugin host where every sign-in is kept
 (`plugin-auth.json`), sent only to `api.elevenlabs.io` as `xi-api-key`.
 
+A key with restricted permissions works as long as it has **Text to
+Speech**. Without **Models** (`models_read`) the account's list can't be read,
+so the models below stand in and the editor says why; without **Voices**
+(`voices_read`), pass a voice id. Neither signs the key out: only a key
+ElevenLabs calls invalid does.
+
 OpenCode 1.x takes the package from `opencode.json`'s `plugin` list; OpenCode
 2.x loads its `exports["."]`.
 

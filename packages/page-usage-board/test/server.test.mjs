@@ -233,7 +233,9 @@ test('the page CSP lists the loopback explicitly and no third-party hosts', asyn
     assert.ok(dir.includes(`http://127.0.0.1:${port}`) && dir.includes(`http://localhost:${port}`), `${kind}: ${dir}`);
   }
   // frame-ancestors 显式声明（* = 被宿主嵌入是设计意图；宿主 origin 桌面/web 不固定）
-  assert.match(csp, /frame-ancestors/);
+  // macOS/Linux 的桌面窗口是 wails://localhost，* 不匹配它：少了 wails: 侧边栏里整页空白
+  const ancestors = csp.split(';').map((x) => x.trim()).find((x) => x.startsWith('frame-ancestors ')) || '';
+  assert.deepEqual(ancestors.split(/\s+/), ['frame-ancestors', '*', 'wails:']);
   assert.doesNotMatch(csp, /cloudflareinsights/);
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
 });
@@ -357,6 +359,43 @@ test('[::1] in MAGPIE_ADDR stays IPv6 loopback, never 127.0.0.1', { timeout: 300
     s.c.kill();
     try { rmSync(s.dir, { recursive: true, force: true }); } catch {}
     fake6.close(() => {});
+  }
+});
+
+test('a bracketed IPv6 MAGPIE_ADDR in uppercase hex stays the gateway (#2057)', { timeout: 30000 }, async () => {
+  // [::FFFF:7F00:1] 是 IPv4 映射的 127.0.0.1，写成大写十六进制：解析结果必须原样保留，
+  // 而不是退回 3425；请求只会打到本机回环上的 fake 网关，不出本机。
+  let hits = 0;
+  const fake = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ calls: 11, tokens: 12, cost: 13 }));
+  });
+  await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
+  const gwPort = fake.address().port;
+  // 某些平台连不上 IPv4 映射地址：那里只验证解析结果
+  let mappedReachable = true;
+  try {
+    await fetch(`http://[::FFFF:7F00:1]:${gwPort}/probe`, { signal: AbortSignal.timeout(2000) });
+  } catch {
+    mappedReachable = false;
+  }
+  hits = 0;
+  const s = start({ MAGPIE_ADDR: `[::FFFF:7F00:1]:${gwPort}`, GATEWAY: undefined, MAGPIE_GATEWAY: undefined });
+  try {
+    const p = await s.ready;
+    assert.match(s.captured.out, new RegExp(`gateway=http://\\[::FFFF:7F00:1\\]:${gwPort}\\b`));
+    assert.doesNotMatch(s.captured.out, /gateway=http:\/\/127\.0\.0\.1:3425\b/);
+    if (mappedReachable) {
+      const r = await request(p, '/api/overview', { headers: { 'x-dash-key': TEST_KEY } });
+      assert.equal(r.status, 200);
+      assert.equal(JSON.parse(r.body).usage.calls, 11);
+      assert.ok(hits > 0, 'fake gateway received no requests');
+    }
+  } finally {
+    s.c.kill();
+    try { rmSync(s.dir, { recursive: true, force: true }); } catch {}
+    fake.close(() => {});
   }
 });
 

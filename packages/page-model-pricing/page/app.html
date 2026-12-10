@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Magpie 模型费率</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 8a7 7 0 0 1 11.55-2.6L20 8M4 16l2.35 2.6A7 7 0 0 0 17.9 16"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.7"/></symbol>
+    <symbol id="i-hide" viewBox="0 0 24 24"><path d="m3 3 18 18M10.6 6.1A10.8 10.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.1 3.7M6.2 7.3A17.3 17.3 0 0 0 2.5 12s3.5 6 9.5 6a10.7 10.7 0 0 0 4.1-.8"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 2.8 8.2 4.6v9.2L12 21.2l-8.2-4.6V7.4L12 2.8Z"/><path d="m3.8 7.4 8.2 4.7 8.2-4.7M12 12.1v9.1"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 2 2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2Z"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6H15a3.5 3.5 0 0 1 0 7H9a3.5 3.5 0 0 0 0 7h6.5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 6 12 12M17 7v11H6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="m4 17 5-4 3.5 3 3-2.5L20 18"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 5.5A3 3 0 0 0 4 7a3.5 3.5 0 0 0-1 6.2A3.5 3.5 0 0 0 7 18a3 3 0 0 0 5 1.5V4.5a3 3 0 0 0-2.5 1Z"/><path d="M14.5 5.5A3 3 0 0 1 20 7a3.5 3.5 0 0 1 1 6.2 3.5 3.5 0 0 1-4 4.8 3 3 0 0 1-5 1.5"/></symbol>
+    <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 6.5a5 5 0 0 0-6.3 6.3L3 18l3 3 5.2-5.2a5 5 0 0 0 6.3-6.3l-3.5 3.5-3-3 3.5-3.5Z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#results">跳到模型列表</a>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m4 18 5-12 3 7 3-7 5 12"/></svg></div>
+        <div class="brand-copy">
+          <strong>Magpie</strong>
+          <span>模型费率工作台</span>
+        </div>
+      </div>
+
+      <div class="source-pill" id="sourcePill">
+        <span class="status-dot"></span>
+        <span id="sourceText">正在读取 Magpie 配置</span>
+      </div>
+
+      <div class="sidebar-section-head">
+        <span>渠道</span>
+        <span class="count-badge" id="channelCount">0</span>
+      </div>
+      <label class="channel-filter">
+        <span class="search-icon" aria-hidden="true"><svg><use href="#i-search"/></svg></span>
+        <input id="channelSearch" type="search" placeholder="快速筛选渠道…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="快速筛选渠道" aria-controls="channelList">
+      </label>
+      <nav class="channel-nav" id="channelNav" aria-label="渠道筛选">
+        <button class="channel-item active" type="button" data-channel="*" aria-pressed="true">
+          <span class="channel-avatar all">ALL</span>
+          <span class="channel-meta"><strong>全部渠道</strong><small id="allChannelMeta">—</small></span>
+          <span class="channel-total" id="allChannelTotal">0</span>
+        </button>
+        <div id="channelList"></div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="hidden-shortcut" id="hiddenShortcut" type="button" aria-controls="results" aria-pressed="false">
+          <span class="hidden-icon" aria-hidden="true"><svg><use href="#i-hide"/></svg></span>
+          <span><strong>已隐藏模型</strong><small id="hiddenSidebarMeta">0 个</small></span>
+          <span class="arrow" aria-hidden="true"><svg><use href="#i-chevron"/></svg></span>
+        </button>
+        <div class="sync-line">
+          <span id="syncText">等待首次同步</span>
+          <button id="sidebarRefresh" type="button" title="立即刷新" aria-label="立即刷新"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">MAGPIE · 模型目录</div>
+          <h1 id="viewTitle">全部渠道</h1>
+          <p id="viewSubtitle">查看各渠道模型费率、池化映射与可用能力</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="button ghost" id="hiddenToggle" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-eye"/></svg><span>显示已隐藏</span></button>
+          <button class="button primary" id="refreshBtn" type="button" aria-busy="false"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>刷新数据</span></button>
+        </div>
+      </header>
+
+      <section class="change-feed" id="changeFeed" aria-label="渠道模型变化" hidden>
+        <article class="change-panel added" id="addedPanel">
+          <header class="change-head">
+            <div class="change-title">
+              <span class="change-icon" aria-hidden="true"><svg><use href="#i-up"/></svg></span>
+              <div><h2>渠道新增模型</h2><p id="addedSummary">正在检测模型目录变化…</p></div>
+            </div>
+            <button class="change-dismiss" type="button" data-action="dismiss-changes" data-kind="added">知道了</button>
+          </header>
+          <div class="change-list" id="addedList"></div>
+        </article>
+        <article class="change-panel removed" id="removedPanel">
+          <header class="change-head">
+            <div class="change-title">
+              <span class="change-icon" aria-hidden="true"><svg><use href="#i-down"/></svg></span>
+              <div><h2>渠道下架模型</h2><p id="removedSummary">正在检测模型目录变化…</p></div>
+            </div>
+            <button class="change-dismiss" type="button" data-action="dismiss-changes" data-kind="removed">知道了</button>
+          </header>
+          <div class="change-list" id="removedList"></div>
+        </article>
+      </section>
+
+      <section class="metrics" aria-label="模型概览">
+        <article class="metric">
+          <span class="metric-icon purple" aria-hidden="true"><svg><use href="#i-grid"/></svg></span>
+          <div><small>渠道</small><strong id="metricChannels">0</strong></div>
+          <span class="metric-foot">当前生效</span>
+        </article>
+        <article class="metric">
+          <span class="metric-icon blue" aria-hidden="true"><svg><use href="#i-cube"/></svg></span>
+          <div><small>模型</small><strong id="metricModels">0</strong></div>
+          <span class="metric-foot">全部渠道</span>
+        </article>
+        <article class="metric">
+          <span class="metric-icon green" aria-hidden="true"><svg><use href="#i-spark"/></svg></span>
+          <div><small>免费模型</small><strong id="metricFree">0</strong></div>
+          <span class="metric-foot">0× 倍率</span>
+        </article>
+        <article class="metric">
+          <span class="metric-icon amber" aria-hidden="true"><svg><use href="#i-route"/></svg></span>
+          <div><small>路由池</small><strong id="metricPools">0</strong></div>
+          <span class="metric-foot">池化映射</span>
+        </article>
+      </section>
+
+      <section class="toolbar" aria-label="筛选与排序">
+        <label class="search-box">
+          <span class="search-icon" aria-hidden="true"><svg><use href="#i-search"/></svg></span>
+          <input id="searchInput" type="search" placeholder="搜索模型、渠道、备注或路由池…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="搜索模型、渠道、备注或路由池" aria-controls="results" aria-keyshortcuts="/">
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+        <label class="select-box">
+          <span>费率</span>
+          <select id="rateFilter">
+            <option value="all">全部状态</option>
+            <option value="free">仅免费</option>
+            <option value="priced">仅已定价</option>
+            <option value="unpriced">仅未标价</option>
+          </select>
+        </label>
+        <label class="select-box">
+          <span>排序</span>
+          <select id="sortBy">
+            <option value="recommended">渠道名称 A–Z</option>
+            <option value="rate-asc">费率从低到高</option>
+            <option value="rate-desc">费率从高到低</option>
+            <option value="models">模型数量</option>
+            <option value="name">渠道名称 Z–A</option>
+          </select>
+        </label>
+        <details class="capability-filter" id="capabilityFilter">
+          <summary><span>能力筛选</span><small id="capabilitySummary">全部</small></summary>
+          <div class="capability-panel">
+            <label><span>图像</span><select id="capImages" aria-label="图像能力筛选"><option value="any">全部</option><option value="yes">支持</option><option value="no">未声明</option></select></label>
+            <label><span>推理</span><select id="capReasoning" aria-label="推理能力筛选"><option value="any">全部</option><option value="yes">支持</option><option value="no">未声明</option></select></label>
+            <label><span>工具</span><select id="capTools" aria-label="工具能力筛选"><option value="any">全部</option><option value="yes">支持</option><option value="no">未声明</option></select></label>
+            <button class="capability-reset" id="capabilityReset" type="button">清除能力筛选</button>
+          </div>
+        </details>
+        <button class="button ghost density-toggle" id="densityToggle" type="button" aria-pressed="false">紧凑密度</button>
+      </section>
+
+      <div id="notice" class="notice" hidden></div>
+      <section id="results" class="results" aria-label="模型列表" aria-busy="true" tabindex="-1">
+        <article class="skeleton-card" aria-hidden="true">
+          <div class="skeleton-head"><span class="skeleton-avatar"></span><span class="skeleton-line short"></span></div>
+          <div class="skeleton-row"><span class="skeleton-line"></span><span class="skeleton-line tiny"></span><span class="skeleton-line tiny"></span></div>
+          <div class="skeleton-row"><span class="skeleton-line"></span><span class="skeleton-line tiny"></span><span class="skeleton-line tiny"></span></div>
+          <div class="skeleton-row"><span class="skeleton-line"></span><span class="skeleton-line tiny"></span><span class="skeleton-line tiny"></span></div>
+        </article>
+      </section>
+      <div id="liveStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+      <footer class="page-footer">
+        <span id="footerStats">正在加载…</span>
+        <span>数据来自 Magpie 本地配置 · 隐藏仅影响本页列表，不修改 Magpie 配置</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="modal-backdrop" id="poolModal" hidden>
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="poolModalTitle" aria-describedby="poolModalDesc" tabindex="-1" style="width: min(560px, calc(100vw - 48px));">
+      <header>
+        <div>
+          <div class="eyebrow">路由池</div>
+          <h2 id="poolModalTitle">路由池</h2>
+        </div>
+        <button class="icon-button" id="closePoolModal" type="button" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </header>
+      <div id="poolModalBody"></div>
+    </section>
+  </div>
+  <script src="channel-logos.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

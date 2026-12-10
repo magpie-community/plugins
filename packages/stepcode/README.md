@@ -4,6 +4,8 @@
 
 请求带上 StepCode 客户端的标识头 `x-step-client: stepcode-desktop`。StepCode 领取的试用额度只对带这个头的请求放行；不带它，即使账号有额度，Step Plan 端点也返回 `no active step plan subscription`。
 
+0.2.3 起请求的 `User-Agent` 也写成 `StepCode/<version>`。StepFun 的 WAF 对 `User-Agent` 里带 `magpie` 的请求一律返回 403（GET 与 POST 都一样），而 magpie 的网关默认用 `magpie/<version>` 发上游请求，不带这层标识的对话请求会被拦在模型前面。
+
 供应商 id 固定为 `stepcode`。
 
 ## 安装
@@ -71,12 +73,16 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
 ## 额度
 
 - **Step Plan**：`GET <base>/usage`。计划名与到期时间来自 `plan`；5 小时与 7 天窗口来自 `quota.windows`，按 `used_percent` 与 `resets_at_ms` 换算；积分桶（订阅积分 + 加油包）按 StepFun 的扣减顺序合成一个 `Credits` 窗口，显示已用 / 总量，并给出最早到期的那部分与到期时间。
-- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以账号没有生效订阅时改用平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录）。卡片显示已用 / 总量与最早到期那一笔的剩余。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
+- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以每次读额度都会额外调平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录）。有订阅时它作为额外的「活动额度」窗口挂在订阅卡后面，没有订阅时它就是主卡；读不到只少这一张，不影响订阅与余额。卡片显示已用 / 总量与最早到期那一笔的剩余。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
 
   续期只用于浏览器登录的会话，且只续一次、续完留在内存里复用。本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的 refresh token；会话过期时卡片空着，等 StepCode 自己刷新 `step-login.json`。
 - **按量付费**：`GET <base>/accounts`，卡片显示 `¥` / `$` 余额。
 
 额度与用量只读，不产生费用。
+
+## 风险
+
+这个插件把请求伪装成 StepCode 客户端（`x-step-client: stepcode-desktop` 与 `User-Agent: StepCode/<version>`），用来避开 StepFun 针对 magpie 的 WAF 拦截。StepFun 的服务条款是否允许第三方客户端使用 StepCode 的额度，由使用者自己判断；账号被限制、额度被收回等后果由使用者自行承担。
 
 ## 说明
 

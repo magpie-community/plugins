@@ -1,0 +1,23 @@
+# registry.json is the market list magpie reads through jsDelivr when
+# 「国内镜像」 is on (plugins#1987): jsDelivr serves the default branch
+# with s-maxage=43200, so its edge can keep a list up to 12 hours old.
+# Purge it whenever registry.json changes on main, so an update shows on
+# the market without waiting out the cache. No secret: the purge endpoint
+# is public.
+name: purge
+
+on:
+  push:
+    branches: [main]
+    paths: [registry.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: purge registry.json
+        run: curl -fsS https://purge.jsdelivr.net/gh/magpie-community/plugins@main/registry.json

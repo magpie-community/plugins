@@ -65,3 +65,125 @@ test("rejects unsupported inputs and preserves the vendor status", async () => {
   assert.equal(response.headers.get("retry-after"), "10");
   assert.equal(calls, 1);
 });
+
+test("reports monthly and gift credits as separate quota windows", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, "https://api.v0.dev/v1/user/billing");
+    assert.equal(options.headers.Authorization, "Bearer test-key");
+    return Response.json({ billingType: "token", data: {
+      plan: "premium", role: "owner",
+      balance: { remaining: 12, total: 20 },
+      billingCycle: { start: 1796083200, end: 1798761600 },
+      onDemand: { balance: 4, blocks: [
+        { effectiveDate: 946684800000, originalBalance: 1, currentBalance: 1, expirationDate: 978307200000 },
+        { effectiveDate: 946684800000, originalBalance: 1, currentBalance: 0, expirationDate: 4102444800000 },
+        { effectiveDate: 946684800000, originalBalance: 3, currentBalance: 2 },
+        { effectiveDate: 946684800000, originalBalance: 3, currentBalance: 1, expirationDate: 4133980800000 },
+        { effectiveDate: 946684800000, originalBalance: 2, currentBalance: 1, expirationDate: 4165516800000 },
+      ] },
+    } });
+  };
+  const plugin = await V0Plugin();
+  const result = await plugin.auth.usage(async () => ({ type: "api", key: "test-key" }));
+  assert.equal(result.balance, "$12.00");
+  assert.equal(result.windows[1].runsOut, 1);
+  assert.deepEqual(result.windows.map(({ name, display, resetsAt, runsOutAt, aside }) =>
+    ({ name, display, resetsAt, runsOutAt, aside })), [
+    { name: "Monthly credits", display: "$12.00 / $20.00 remaining",
+      resetsAt: "2027-01-01T00:00:00.000Z", runsOutAt: undefined, aside: true },
+    { name: "Gift credits", display: "$4.00 / $9.00 remaining · Next expiration 2101-01-01 00:00 UTC",
+      resetsAt: undefined, runsOutAt: "2101-01-01T00:00:00.000Z", aside: true },
+  ]);
+});
+
+test("omits the Gift total and expiration when all grants expired", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = async () => Response.json({ billingType: "token", data: {
+    plan: "premium", role: "owner",
+    balance: { remaining: 12, total: 20 },
+    billingCycle: { start: 1796083200, end: 1798761600 },
+    onDemand: { balance: 0, blocks: [
+      { effectiveDate: 946684800000, originalBalance: 5, currentBalance: 0, expirationDate: 978307200000 },
+    ] },
+  } });
+  const plugin = await V0Plugin();
+  const result = await plugin.auth.usage(async () => ({ type: "api", key: "test-key" }));
+  assert.deepEqual(result.windows[1], {
+    name: "Gift credits", display: "$0.00 remaining", aside: true,
+  });
+});
+
+test("omits the Gift total when the reported balance exceeds unexpired grants", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = async () => Response.json({ billingType: "token", data: {
+    plan: "premium", role: "owner",
+    balance: { remaining: 12, total: 20 },
+    billingCycle: { start: 1796083200, end: 1798761600 },
+    onDemand: { balance: 8, blocks: [
+      { effectiveDate: 946684800000, originalBalance: 5, currentBalance: 5, expirationDate: 978307200000 },
+      { effectiveDate: 946684800000, originalBalance: 3, currentBalance: 3, expirationDate: 4102444800000 },
+    ] },
+  } });
+  const plugin = await V0Plugin();
+  const result = await plugin.auth.usage(async () => ({ type: "api", key: "test-key" }));
+  assert.deepEqual(result.windows[1], {
+    name: "Gift credits",
+    display: "$8.00 remaining · Next expiration 2100-01-01 00:00 UTC",
+    runsOutAt: "2100-01-01T00:00:00.000Z", runsOut: 3, unit: "USD", aside: true,
+  });
+});
+
+test("shows the Gift total when the balance and grant sum display the same amount", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = async () => Response.json({ billingType: "token", data: {
+    plan: "premium", role: "owner",
+    balance: { remaining: 12, total: 20 },
+    billingCycle: { start: 1796083200, end: 1798761600 },
+    onDemand: { balance: 0.90, blocks: [
+      { effectiveDate: 946684800000, originalBalance: 0.30, currentBalance: 0.30 },
+      { effectiveDate: 946684800000, originalBalance: 0.60, currentBalance: 0.60 },
+    ] },
+  } });
+  const plugin = await V0Plugin();
+  const result = await plugin.auth.usage(async () => ({ type: "api", key: "test-key" }));
+  assert.equal(result.windows[1].display, "$0.90 / $0.90 remaining");
+});
+
+test("supports the legacy billing shape without inventing Gift credits", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = async () => Response.json({
+    billingType: "legacy", data: { remaining: 0, limit: 20 },
+  });
+  const plugin = await V0Plugin();
+  const result = await plugin.auth.usage(async () => ({ type: "api", key: "test-key" }));
+  assert.equal(result.balance, "0");
+  assert.equal(result.windows.length, 1);
+  assert.equal(result.windows[0].used, 100);
+  assert.equal(result.windows[0].display, "0 / 20 remaining");
+  assert.equal("resetsAt" in result.windows[0], false);
+});
+
+test("reports unavailable billing without displaying a zero balance", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  const plugin = await V0Plugin();
+  const auth = async () => ({ type: "api", key: "test-key" });
+
+  globalThis.fetch = async () => new Response("upstream unavailable", { status: 503 });
+  assert.deepEqual(await plugin.auth.usage(auth), { plan: "Vercel v0", error: "v0 billing HTTP 503" });
+
+  globalThis.fetch = async () => Response.json({
+    billingType: "legacy", data: { limit: 20 },
+  });
+  assert.deepEqual(await plugin.auth.usage(auth), { plan: "Vercel v0", error: "Unable to read v0 billing" });
+  globalThis.fetch = async () => Response.json({
+    billingType: "legacy", data: { remaining: 21, limit: 20 },
+  });
+  assert.deepEqual(await plugin.auth.usage(auth), { plan: "Vercel v0", error: "Unable to read v0 billing" });
+});

@@ -9,6 +9,9 @@
 //   TOOL <name> <json>    call tools.mcp_host.<name>(json) through the MCP
 //                         server in VIBE_MCP_SERVERS, asking first, and
 //                         answer "RESULT: <the tool's text>"
+//   ON_REPLAY TOOL <name> <json>
+//                         in an earlier message, call this tool when a
+//                         new prompt replays that message with a tool result
 //   ASKBASH               ask to run bash, and answer what was chosen
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW                  wait for session/cancel
@@ -16,7 +19,28 @@
 //                         answer "cached", reporting that much input,
 //                         of it read from and written to the prompt cache
 //
+// As vibe-acp 3.2.0 does, each model call adds its tokens to the session's
+// running totals and sends them in a usage_update (_meta promptTokens,
+// completionTokens, cachedTokens), and session/prompt's usage is the
+// turn's: the totals' growth since it began. TOOL makes two calls, one
+// that calls the tool (1000 in, 600 of it cached, 20 out) and one that
+// answers (1100 in, 1000 cached, 4 out); every other answer one call of
+// 10 in and 3 out. With VIBE_BRIDGE_STUB_LATE_USAGE set, the tool call's
+// usage_update comes only once the tool's question is answered.
+//
+// As vibe-acp 3.2.0 does, a session keeps its user messages, each with
+// an id, and echoes each prompt as a user_message_chunk with that id only
+// to the client named mistral-vibe-vscode (vibe/acp/agent.py prompt).
+// _rewind/to {sessionId, messageId} drops that user message and all after
+// it, in place, as vibe-acp's rewind/to extension does; an id that isn't a
+// user message of the session is an error, and with
+// VIBE_BRIDGE_STUB_NO_REWIND set there is no such method. A prompt's log entry says how
+// many user messages the session held before it (history).
+//
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
+//
+// With the key "exit-key" it exits at session/new without answering, as a
+// vibe-acp that dies while it starts.
 //
 // VIBE_BRIDGE_STUB_CATALOG names a file holding the account's model
 // catalog ({models: [...]}, Mistral's /model-catalog body). As vibe-acp
@@ -91,6 +115,7 @@ function fetchCatalog(sessionId) {
 const models = () => catalog ?? MODELS
 
 const sessions = new Map()
+let client = "" // the clientInfo name initialize was given
 function configOf(s) {
   const model = models().find((m) => m.value === s.model) ?? MODELS.find((m) => m.value === s.model)
   return [
@@ -143,15 +168,37 @@ function startMcp() {
 async function prompt(id, p) {
   const s = sessions.get(p.sessionId)
   const text = (p.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join("\n")
-  log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode })
+  log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode, history: s.history.length })
+  const messageId = randomUUID()
+  s.history.push(messageId)
+  if (client === "mistral-vibe-vscode") update(p.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text }, messageId })
   const last = text.trim().split("\n").filter((l) => l.trim()).pop() || ""
-  const done = (outputTokens = 3) => send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: 10 + outputTokens, inputTokens: 10, outputTokens } } })
+  s.used ??= { prompt: 0, completion: 0, cached: 0 }
+  const start = { ...s.used }
+  // a model call: its tokens added to the session's totals, which Vibe
+  // sends in a usage_update (vibe/acp/agent.py _send_usage_update)
+  const step = (prompt, completion, cached = 0) => {
+    s.used.prompt += prompt
+    s.used.completion += completion
+    s.used.cached += cached
+  }
+  const meter = () => update(p.sessionId, { sessionUpdate: "usage_update", used: s.used.prompt, size: 262144,
+    _meta: { steps: 1, promptTokens: s.used.prompt, completionTokens: s.used.completion, cachedTokens: s.used.cached, totalTokens: s.used.prompt + s.used.completion } })
+  // the turn's end, its usage what the totals grew by since it began
+  // (vibe/acp/agent.py _usage)
+  const done = (call = [10, 3, 0]) => {
+    step(...call)
+    meter()
+    const inputTokens = s.used.prompt - start.prompt
+    const outputTokens = s.used.completion - start.completion
+    const cached = s.used.cached - start.cached
+    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: inputTokens + outputTokens, inputTokens, outputTokens, ...(cached ? { cachedReadTokens: cached } : {}) } } })
+  }
   s.cancel = null
   if (last.startsWith("SAY ")) {
     update(p.sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking it over" } })
     const words = last.slice(4).split(/(?<= )/)
     for (const w of words) update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: w } })
-    update(p.sessionId, { sessionUpdate: "usage_update", used: 13, size: 262144, _meta: { promptTokens: 10, completionTokens: 3 } })
     return done()
   }
   const cache = /^CACHE (\d+) (\d+) (\d+)$/.exec(last)
@@ -179,17 +226,31 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `bash: ${answer.outcome?.optionId ?? answer.outcome?.outcome}` } })
     return done()
   }
-  const m = /^TOOL (\S+) (.*)$/.exec(last)
+  // A replay includes the client's result. Follow the earlier instruction
+  // instead of repeating the tool call that produced that result.
+  const tool = /^\[tool result \(/m.test(text)
+    ? /^ON_REPLAY (TOOL .+)$/m.exec(text)?.[1] ?? last
+    : last
+  const m = /^TOOL (\S+) (.*)$/.exec(tool)
   if (m) {
     const server = startMcp()
     await server.ready
     const safe = m[1].replace(/[^A-Za-z0-9_$]/g, "_")
+    if (!server.tools.some((t) => t.name === safe)) {
+      update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `TOOL NOT LISTED: ${safe}` } })
+      return done()
+    }
     const args = JSON.parse(m[2])
     const runId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: `return await tools.mcp_host.${safe}(${m[2]})` }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })
     const callId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: callId, title: `mcp_host.${safe}`, kind: "other", status: "in_progress", rawInput: args, _meta: { tool_name: `mcp_host.${safe}`, effect_kind: "tool" } })
+    // the call that made the program: its stats come with its tool calls
+    step(1000, 20, 600)
+    const late = !!process.env.VIBE_BRIDGE_STUB_LATE_USAGE
+    if (!late) meter()
     const answer = await ask("session/request_permission", { sessionId: p.sessionId, toolCall: { toolCallId: callId }, options: OPTIONS })
+    if (late) meter()
     log({ kind: "permission", tool: safe, answer })
     if (answer.outcome?.optionId !== "allow_once") {
       update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed", rawOutput: { type: "failure", content: "denied" } })
@@ -203,7 +264,7 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: runId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `RESULT: ${out}${r.result?.isError ? " (error)" : ""}` } })
-    return done()
+    return done([1100, 4, 1000])
   }
   update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } })
   done()
@@ -226,6 +287,7 @@ function handle(m) {
   const p = m.params || {}
   switch (m.method) {
     case "initialize":
+      client = String(p.clientInfo?.name || "")
       return send({ jsonrpc: "2.0", id: m.id, result: {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: false }, sessionCapabilities: { list: {}, fork: {}, close: {} } },
@@ -233,12 +295,13 @@ function handle(m) {
         agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: "3.2.0" },
       } })
     case "session/new": {
+      if (process.env.MISTRAL_API_KEY === "exit-key") process.exit(3)
       if (process.env.MISTRAL_API_KEY === "bad-key") {
         return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } })
       }
       const sessionId = randomUUID()
       const first = models()[0]
-      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits" }
+      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [] }
       sessions.set(sessionId, s)
       if (process.env.VIBE_MCP_SERVERS) startMcp()
       send({ jsonrpc: "2.0", id: m.id, result: { sessionId, modes: { currentModeId: s.mode, availableModes: [] }, configOptions: configOf(s) } })
@@ -262,6 +325,15 @@ function handle(m) {
       return send({ jsonrpc: "2.0", id: m.id, result: {} })
     case "session/prompt":
       return prompt(m.id, p)
+    case "_rewind/to": {
+      // a vibe-acp without the extension
+      if (process.env.VIBE_BRIDGE_STUB_NO_REWIND) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } })
+      const s = sessions.get(p.sessionId)
+      const at = s ? s.history.indexOf(p.messageId) : -1
+      if (at < 0) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: `Rewindable history entry not found: ${p.messageId}` } })
+      s.history.length = at
+      return send({ jsonrpc: "2.0", id: m.id, result: { messageContent: "", restoreErrors: [], restoredPaths: [] } })
+    }
     case "session/cancel": {
       const s = sessions.get(p.sessionId)
       if (s) {

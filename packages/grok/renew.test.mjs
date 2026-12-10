@@ -111,10 +111,11 @@ async function plugin() {
   return { hooks, saved }
 }
 
-async function chat(auth) {
+async function chat(auth, stream = false) {
   const { hooks, saved } = await plugin()
   const opts = await hooks.auth.loader(async () => auth)
-  const res = await opts.fetch("https://cli-chat-proxy.grok.com/v1/responses", { method: "POST", body: '{"model":"grok-4.7","input":"hi"}' })
+  const body = JSON.stringify({ model: "grok-4.7", input: "hi", ...(stream ? { stream } : {}) })
+  const res = await opts.fetch("https://cli-chat-proxy.grok.com/v1/responses", { method: "POST", body })
   return { res, saved }
 }
 
@@ -129,6 +130,46 @@ test("a request Grok turns away is sent once more with the token Grok Build rene
   expect(sent).toEqual(["Bearer tok-0", "Bearer tok-1"])
   expect(runs()).toBe(1)
   expect(saved.at(-1).body.access).toBe("tok-1")
+})
+
+function cutBeforeByte() {
+  return new Response(new ReadableStream({
+    pull(controller) { controller.error(new Error("ECONNRESET")) },
+  }), { headers: { "content-type": "text/event-stream" } })
+}
+
+test("a 401 after a cut before any byte renews the token and replays the stream (#855)", async () => {
+  const auth = signedIn("tok-0")
+  const sent = []
+  const completed = 'data: {"type":"response.completed"}\n\n'
+  globalThis.fetch = async (_url, init) => {
+    const bearer = new Headers(init.headers).get("Authorization")
+    sent.push(bearer)
+    if (sent.length === 1) return cutBeforeByte()
+    if (bearer === "Bearer tok-0") return Response.json(TURNED_AWAY, { status: 401 })
+    return new Response(completed, { headers: { "content-type": "text/event-stream" } })
+  }
+  const { res, saved } = await chat(auth, true)
+  expect(res.status).toBe(200)
+  expect(await res.text()).toBe(completed)
+  expect(sent).toEqual(["Bearer tok-0", "Bearer tok-0", "Bearer tok-1"])
+  expect(runs()).toBe(1)
+  expect(saved.at(-1).body.access).toBe("tok-1")
+})
+
+test("a cut after renewal does not allow a second 401 renewal (#855)", async () => {
+  const auth = signedIn("tok-0")
+  const sent = []
+  globalThis.fetch = async (_url, init) => {
+    sent.push(new Headers(init.headers).get("Authorization"))
+    if (sent.length === 2) return cutBeforeByte()
+    return Response.json(TURNED_AWAY, { status: 401 })
+  }
+  const { res } = await chat(auth, true)
+  expect(res.status).toBe(401)
+  expect(await res.json()).toEqual(TURNED_AWAY)
+  expect(sent).toEqual(["Bearer tok-0", "Bearer tok-1", "Bearer tok-1"])
+  expect(runs()).toBe(1)
 })
 
 // plugins#1778 (xiaojiang596 on X): every grok build from 1.0.50 to

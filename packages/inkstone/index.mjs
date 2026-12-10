@@ -32,9 +32,10 @@ import { cardOf } from "./lib/quota.mjs"
 import { ensureKey, pruneKeys } from "./lib/keys.mjs"
 import { precheckImages, rewriteBodyChanged, rewriteBodyObj, translateError } from "./lib/preflight.mjs"
 import {
+  jwtExp,
   readUaaToken,
   requireBrowser,
-  renewSilently,
+  renewSession,
   signInWithBrowser,
   tokenFresh,
 } from "./lib/browser.mjs"
@@ -45,6 +46,11 @@ const NAME = "书生·端砚"
 const EARLY_MS = 10 * 60_000
 const QUOTA_TTL_MS = 60_000
 const DEFAULT_LOGIN_TIMEOUT_MS = 8 * 60_000
+// After a silent renewal fails, the account's next one waits: 15 minutes,
+// then twice as long after each failure in a row, up to 4 hours. A renewal
+// that finds the SSO session gone waits for the user's next sign-in.
+const RENEW_BACKOFF_MS = 15 * 60_000
+const RENEW_BACKOFF_MAX_MS = 4 * 60 * 60_000
 
 const apiBase = () => ENDPOINTS.api
 
@@ -192,6 +198,10 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   const browserPath = typeof options.browser === "string" && options.browser.trim() ? options.browser.trim() : undefined
   // test hook: the browsers this machine has, in place of the real lookup
   const browserList = typeof options.browserCandidates === "function" ? options.browserCandidates : undefined
+  // test hooks: the silent renewal in place of the headless browser, and the
+  // clock the renewal holds are timed by
+  const renewSessionFn = typeof options.renewSession === "function" ? options.renewSession : renewSession
+  const now = typeof options.now === "function" ? options.now : Date.now
 
   const log = (level, message) => {
     try {
@@ -213,6 +223,10 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   // two accounts must not read each other's credits or model lists.
   const quotaCache = new Map() // uaa token -> { at, value }
   const renewing = new Map() // account -> in-flight renew promise
+  // account -> { sign, gone, until, fails }: why its silent renewal doesn't
+  // open a browser now. sign is the console token the account had when the
+  // renewal failed; a new one (a sign-in, a pasted token) ends the hold.
+  const held = new Map()
 
   const apiKeyOf = (auth) => {
     if (!auth) return ""
@@ -251,19 +265,72 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     }
   }
 
-  /** 静默续期（单飞，按账号分桶）：保留的 SSO 会话还在，就换一张新的 uaa-token。 */
+  // 桶键用凭据指纹而不是显示名：两个账号可能同名，凭据不会。
+  const bucketOf = (auth) => fingerprint(apiKeyOf(auth) || uaaTokenOf(auth) || JSON.stringify(auth))
+  /** The account's hold, while it holds: none once its console token changed. */
+  const holdOf = (auth) => {
+    const bucket = bucketOf(auth)
+    const h = held.get(bucket)
+    if (!h) return null
+    if (h.sign !== uaaTokenOf(auth)) {
+      held.delete(bucket)
+      return null
+    }
+    return h
+  }
+  /**
+   * Hold the account's next silent renewal. "gone" waits for a sign-in;
+   * "early" (the console's token is still valid but ends soon) waits for
+   * that token's end; a failure backs off, longer each time in a row.
+   */
+  const hold = (auth, sign, reason, until = 0) => {
+    const bucket = bucketOf(auth)
+    if (reason === "gone") {
+      held.set(bucket, { sign, gone: true, until: Infinity, fails: 0 })
+      log("warn", "inkstone: the console session is gone; no browser is opened for this account until it signs in again")
+      return
+    }
+    const fails = reason === "early" ? (held.get(bucket)?.fails ?? 0) : (held.get(bucket)?.fails ?? 0) + 1
+    const wait = reason === "early" ? Math.max(0, until - now()) : Math.min(RENEW_BACKOFF_MS * 2 ** (fails - 1), RENEW_BACKOFF_MAX_MS)
+    held.set(bucket, { sign, gone: false, until: now() + wait, fails })
+    log("info", reason === "early"
+      ? `inkstone: the console token ends in ${Math.round(wait / 60_000)} min; no silent renewal until then`
+      : `inkstone: silent renewal failed; the next one waits ${Math.round(wait / 60_000)} min`)
+  }
+
+  /**
+   * 静默续期（单飞，按账号分桶）：保留的 SSO 会话还在，就换一张新的 uaa-token。
+   * 失败后按账号退避，会话没了就停到重新登录（AlanWang1027713 on X：会话
+   * 过期后每次额度刷新都开一次 headless 浏览器，40 分钟 23 次）。
+   */
   const renew = async (auth) => {
     if (!keepSignInOn()) return ""
-    // 桶键用凭据指纹而不是显示名：两个账号可能同名，凭据不会。
-    const bucket = fingerprint(apiKeyOf(auth) || uaaTokenOf(auth) || JSON.stringify(auth))
+    const bucket = bucketOf(auth)
     const inflight = renewing.get(bucket)
     if (inflight) return inflight
+    const h = holdOf(auth)
+    if (h && (h.gone || now() < h.until)) return ""
+    const sign = uaaTokenOf(auth)
     const flight = (async () => {
       try {
-        const token = await renewSilently({ browserPath, log })
-        if (!token) return ""
+        const { token, reason } = await renewSessionFn({ browserPath, log })
+        if (!token) {
+          // no profile or a sign-in in progress opened no browser: nothing to hold
+          if (reason !== "no-profile" && reason !== "busy") hold(auth, sign, reason === "gone" ? "gone" : "failed")
+          return ""
+        }
+        // the console handed back the token the account has: its session
+        // didn't issue a new one. While that token still works, try again
+        // when it ends; once it has ended, the session is gone.
+        if (token === sign) {
+          const exp = jwtExp(token)
+          if (exp > now()) hold(auth, sign, "early", exp)
+          else hold(auth, sign, "gone")
+          return ""
+        }
         // 同一个 profile 可能同时开着另一个账号的会话：续期回来的 token 不属于
-        // 本页的账号，再存回去就会串号，先核对一遍再决定。
+        // 本页的账号，再存回去就会串号，先核对一遍再决定。这个账号的会话也就
+        // 不在这个 profile 里了，等它重新登录。
         const expecting = firstNonEmpty(usernameOf(auth))
         if (expecting) {
           const holder = await usersValidate(token).catch(() => null)
@@ -271,12 +338,28 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             holder?.data?.name, holder?.data?.username, holder?.data?.nickname, holder?.data?.phone, holder?.data?.email,
           )
           if (holderName && holderName !== expecting) {
-            log("warn", "inkstone: the renewed session belongs to a different account, skipping")
+            // 串号归因：续期 profile 服务「最后一次浏览器登录」的账号。
+            //   · 本账号也是浏览器登录的 → 它的会话被后来的登录顶掉了；
+            //   · 本账号是粘贴 token 的（source:"manual"）→ 它从来没有
+            //     浏览器会话，续期天然拿不到它的 token。
+            // 恢复路径都是重新浏览器登录该账号（窗口是干净的一次性 profile）。
+            const how = auth?.source === "manual" || auth?.metadata?.source === "manual"
+              ? `this account was signed in by paste and has no browser session of its own`
+              : `the shared browser profile now holds the other account's sign-in`
+            log(
+              "warn",
+              `inkstone: the renewed session belongs to ${holderName}, not ${expecting} — ${how}; sign in again for this account`,
+            )
+            hold(auth, sign, "gone")
             return ""
           }
         }
+        held.delete(bucket)
         putToken(auth, token)
         await save(auth)
+        // a new token that is already near its end is used, and the next
+        // renewal waits for that end rather than coming with every read
+        if (!tokenFresh(token, EARLY_MS, now())) hold(auth, token, "early", jwtExp(token))
         return token
       } finally {
         renewing.delete(bucket)
@@ -289,10 +372,17 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   const ensureFreshToken = async (auth) => {
     const token = uaaTokenOf(auth)
     if (!token) return ""
-    if (tokenFresh(token, EARLY_MS)) return token
+    if (tokenFresh(token, EARLY_MS, now())) return token
     log("info", "inkstone: console token is near expiry; renewing silently")
     return (await renew(auth)) || token
   }
+
+  const sessionExpired = () => ({
+    plan: "墨点计划 (Token Plan)",
+    windows: [],
+    error: "console session expired; sign in again to see ink credits",
+    signIn: "kept",
+  })
 
   const readQuota = async (getAuth, auth, depth = 0) => {
     let token = await ensureFreshToken(auth)
@@ -304,6 +394,10 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         signIn: "kept",
       }
     }
+
+    // the session is gone and its token has ended: no request can succeed
+    // until the user signs in again
+    if (holdOf(auth)?.gone && !tokenFresh(token, 0, now())) return sessionExpired()
 
     const cached = quotaCache.get(token)
     if (cached && Date.now() - cached.at < quotaTtlMs) return cached.value
@@ -333,12 +427,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           const renewed = await renew(auth)
           if (renewed && renewed !== token) return await readQuota(getAuth, putToken(structuredClone(auth), renewed), depth + 1)
         }
-        return {
-          plan: "墨点计划 (Token Plan)",
-          windows: [],
-          error: "console session expired; sign in again to see ink credits",
-          signIn: "kept",
-        }
+        return sessionExpired()
       }
       return {
         plan: "墨点计划 (Token Plan)",
@@ -418,6 +507,8 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           const user = await usersValidate(token).catch(() => null)
           const data = user?.data ?? {}
           const username = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email)
+          // 登录窗口从一次性干净 profile 开始（无旧凭据），token 必然属于这次
+          // 登录的账号。
           // 如果账号段读不出，拿 token 的指纹兜底：保证两账号前缀永远不撞。
           const accountIdent = username || `anon-${fingerprint(token).slice(0, 8)}`
           const apiKey = await ensureKey(token, accountIdent, {
@@ -661,6 +752,15 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
               const data = user?.data ?? {}
               const accountId = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email, `inkstone-${fingerprint(key)}`)
               const username = firstNonEmpty(data.name, data.username)
+              // 粘贴的 token 没有浏览器 SSO 会话：续期 profile 不被这个账号
+              // 认领（那需要真实登录），它也不会有静默续期——续期 profile
+              // 里装的是「最后一次浏览器登录」的账号，这个账号的续期核对会
+              // 如实读到别人并 hold(gone)。token 本身 20 天有效，到期重登。
+              // 这里把话说在前头，别让用户以为粘贴完就能自动续。
+              log(
+                "info",
+                `inkstone: ${username || accountId} signed in by paste — no browser session, no silent renewal for this account; the token works until it expires${username ? " (the renewal profile still serves the last browser sign-in)" : ""}`,
+              )
               return {
                 type: "success",
                 key,

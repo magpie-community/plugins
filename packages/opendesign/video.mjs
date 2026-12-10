@@ -6,7 +6,7 @@ const CHAT = `${ORIGIN}/v1`
 const MAX_UPLOAD = 50 * 1024 * 1024
 const MAX_IMAGES = 5
 const IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"])
-const ROLES = new Set(["first_frame", "reference"])
+const ROLES = new Set(["first_frame", "last_frame", "reference"])
 const COST = { input: 0, output: 0, cache: { read: 0, write: 0 } }
 const SUBMIT_ATTEMPTS = 3
 const RETRY_STATUSES = new Set([502, 503, 504])
@@ -28,11 +28,25 @@ const given = (value) => value !== undefined && value !== null && value !== ""
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra })
 const abortReason = (signal) => signal.reason ?? new Error("The operation was aborted")
 
-function json(body, status = 200, headers = {}) {
+// workspaceHeaders names the workspace a request is billed to, as Open
+// Design's own clients do: x-vela-workspace-id, the one header the console
+// and the vela CLI's own API and media client send for a workspace. The
+// vela CLI sends X-Open-Design-Workspace-Id only on an Open Design app run,
+// always beside that run's X-Open-Design-Run-Id, and amr-link refuses it
+// without one (409 open_design_run_id_required, plugins#2259); a magpie
+// request is no such run, so it is never sent. An account signed in with no
+// workspace chosen sends nothing, and its requests go to the account's own
+// default, as they always did.
+export function workspaceHeaders(workspace) {
+  const id = text(workspace?.id ?? workspace)
+  return id ? { "x-vela-workspace-id": id } : {}
+}
+
+export function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } })
 }
 
-function errorJSON(status, message, signIn) {
+export function errorJSON(status, message, signIn) {
   const type = status === 401 ? "authentication_error"
     : status === 403 ? "permission_error"
       : status === 429 ? "rate_limit_error"
@@ -40,7 +54,7 @@ function errorJSON(status, message, signIn) {
   return json({ error: { message, type } }, status, signIn ? { "X-Magpie-Sign-In": signIn } : {})
 }
 
-function sleep(ms, signal) {
+export function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortReason(signal))
     const onAbort = () => {
@@ -104,7 +118,7 @@ function videoServed(id, name) {
   }
 }
 
-function catalogRows(body) {
+export function catalogRows(body) {
   if (Array.isArray(body)) return body
   for (const key of ["data", "models"]) if (Array.isArray(body?.[key])) return body[key]
   return []
@@ -189,7 +203,7 @@ function flag(value, label) {
 
 // ---- reference images ------------------------------------------------------------
 
-function sniff(bytes) {
+export function sniff(bytes) {
   if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png"
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg"
   if (bytes.length >= 12 && bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") return "image/webp"
@@ -234,13 +248,19 @@ function allReferences(body) {
   return out
 }
 
+// Open Design's task API takes the roles first_frame, last_frame and
+// reference. Its docs give Seedance and Wan one first frame only ("首尾帧
+// 暂未开放"), so those keep the first_frame-only check below; MAGI-2 and a
+// model only the account's catalog names take a last frame, and Open
+// Design's own answer decides the rest.
 function checkRole(ref) {
-  if (ref.role === "last_frame") throw fail(400, "Open Design video generation does not support a last_frame image")
-  if (!ROLES.has(ref.role)) throw fail(400, "reference image role must be first_frame or reference")
+  if (!ROLES.has(ref.role)) throw fail(400, "reference image role must be first_frame, last_frame or reference")
 }
 
 function checkCounts(model, spec, refs) {
   if (refs.filter((ref) => ref.role === "first_frame").length > 1) throw fail(400, "a video takes at most one first_frame image")
+  if (refs.filter((ref) => ref.role === "last_frame").length > 1) throw fail(400, "a video takes at most one last_frame image")
+  if (spec?.images === 1 && refs.some((ref) => ref.role === "last_frame")) throw fail(400, `${model} takes no last_frame image on Open Design, only a first_frame image (input_reference); MAGI-2 takes both`)
   const max = spec?.images ?? MAX_IMAGES
   if (refs.length > max) throw fail(400, `${model} accepts at most ${max} reference image${max === 1 ? "" : "s"}`)
   if (spec?.images === 1 && refs.some((ref) => ref.role !== "first_frame")) throw fail(400, `${model} accepts only a first_frame image (input_reference)`)
@@ -308,28 +328,53 @@ async function videoInput(body, headers) {
 // ---- upstream ------------------------------------------------------------------------
 
 // transport sends the account's key to amr-link alone: a presigned upload URL
-// and a redirected download never see it.
-function transport({ key, fetch, signal }) {
-  return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow" } = {}) => {
-    const url = /^https:\/\//i.test(target) ? target : MEDIA + target
+// and a redirected download never see it. Authorized calls use redirect
+// "manual" and follow at most MAX_REDIRECTS hops, keeping the key only when
+// the next URL is still https://amr-link.open-design.ai. A cross-origin
+// https hop is followed without the key; anything that is not https is refused.
+function transport({ key, fetch, signal, workspace }) {
+  return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow", auth = true } = {}) => {
+    let url = /^https:\/\//i.test(target) ? target : MEDIA + target
     const headers = { accept }
-    if (new URL(url).origin === ORIGIN) headers.authorization = `Bearer ${key}`
     let data = body
     if (body !== undefined && !(body instanceof Uint8Array)) {
       headers["content-type"] = "application/json"
       data = JSON.stringify(body)
     } else if (contentType) headers["content-type"] = contentType
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey
-    try {
-      return await fetch(url, { method: verb, headers, body: data, signal, redirect })
-    } catch (error) {
-      if (signal?.aborted) throw error
-      throw fail(502, `Open Design ${label}: ${error?.message ?? error}`, { network: true })
+
+    const once = async (nextUrl) => {
+      const hopHeaders = { ...headers }
+      if (auth && new URL(nextUrl).origin === ORIGIN) {
+        hopHeaders.authorization = `Bearer ${key}`
+        // the workspace an account was signed in to bills the task
+        Object.assign(hopHeaders, workspaceHeaders(workspace))
+      }
+      try {
+        return await fetch(nextUrl, { method: verb, headers: hopHeaders, body: data, signal, redirect: "manual" })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        throw fail(502, `Open Design ${label}: ${error?.message ?? error}`, { network: true })
+      }
+    }
+
+    if (redirect === "manual") return await once(url)
+
+    for (let hop = 0; ; hop++) {
+      const res = await once(url)
+      const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get("location") : null
+      if (!location) return res
+      await discard(res)
+      if (hop >= MAX_REDIRECTS) throw fail(502, `Open Design ${label}: redirected too many times`)
+      let next
+      try { next = new URL(location, url) } catch { throw fail(502, `Open Design ${label}: redirected to an invalid URL`) }
+      if (next.protocol !== "https:") throw fail(502, `Open Design ${label}: redirected away from HTTPS`)
+      url = next.href
     }
   }
 }
 
-async function responseJSON(res) {
+export async function responseJSON(res) {
   try { return await res.json() } catch { return null }
 }
 
@@ -339,7 +384,7 @@ async function discard(res) {
 
 // issuesOf is what Open Design's validation names, field by field:
 // {"error":"invalid_request","issues":[{"path":"model","message":"unknown or unavailable model"}]}
-function issuesOf(body) {
+export function issuesOf(body) {
   const list = Array.isArray(body?.issues) ? body.issues : Array.isArray(body?.error?.issues) ? body.error.issues : []
   return list.map((issue) => {
     const path = Array.isArray(issue?.path) ? issue.path.join(".") : text(issue?.path)
@@ -523,11 +568,11 @@ async function readVideo(id, send, content) {
 // handleVideoFetch answers magpie's OpenAI-shaped videos API (POST /videos,
 // GET /videos/{id}, GET /videos/{id}/content) from Open Design's media task
 // API, or returns null for any other request.
-export async function handleVideoFetch(url, { method = "GET", body, headers, signal } = {}, { key, fetch = globalThis.fetch, idempotencyKey = randomUUID(), retryDelay = 1000 } = {}) {
+export async function handleVideoFetch(url, { method = "GET", body, headers, signal } = {}, { key, fetch = globalThis.fetch, idempotencyKey = randomUUID(), retryDelay = 1000, workspace } = {}) {
   const route = videoPath(url)
   if (!route) return null
   if (signal?.aborted) throw abortReason(signal)
-  const send = transport({ key, fetch, signal })
+  const send = transport({ key, fetch, signal, workspace })
   const verb = String(method).toUpperCase()
   try {
     if (route.kind === "create") {
@@ -542,4 +587,4 @@ export async function handleVideoFetch(url, { method = "GET", body, headers, sig
   }
 }
 
-export const _videoInternal = { allReferences, dataImage, decodeId, duration, encodeId, nearestRatio, planVideo, sizeOf, statusOf }
+export const _videoInternal = { allReferences, dataImage, decodeId, duration, encodeId, nearestRatio, planVideo, sizeOf, statusOf, transport }

@@ -11,16 +11,27 @@ const BASE = "https://apihub.agnes-ai.com/v1"
 const PLATFORM = "https://platform-backend.agnes-ai.com/api"
 const LOGIN = "https://platform.agnes-ai.com/login?redirect=%2Fsettings%2FapiKeys"
 // Agnes's China site (plugins#1858): accounts of its own at platform.agnes-ai.cn
-// (email sign-in only), models at apihub.agnes-ai.cn. Its console has no
+// (email sign-in only), models at api.agnes-ai.cn, the base URL the China
+// docs (www.agnes-ai.cn/en/docs/overview) name. apihub.agnes-ai.cn is not
+// it: that host runs the international New API build (x-new-api-version
+// master-f4f6e0a8…, as apihub.agnes-ai.com), api.agnes-ai.cn the China
+// one (master-cn-…), so a China key is refused there. Its console has no
 // /user/subscription, so it is a provider of its own, served by an API key:
 // the international console's browser sign-in and plan endpoints are not
 // assumed to exist there.
 const CN = {
   id: "agnes-cn",
   name: "Agnes 中国站",
-  base: "https://apihub.agnes-ai.cn/v1",
+  base: "https://api.agnes-ai.cn/v1",
   console: "https://platform.agnes-ai.cn",
 }
+// The China console's own sign-in, localStorage.token (a JWT), is what the
+// international provider asks for as its console token; pasted as the
+// China key it is never sent anywhere, and the account says what to paste.
+const CONSOLE_TOKEN = /^eyJ[\w-]*\.[\w-]+\.[\w-]*$/
+const NOT_A_KEY =
+  "That is the console's sign-in token (localStorage.token), not an API key: " +
+  "create a key on platform.agnes-ai.cn's API 密钥 page (settings/apiKeys) and sign in with it"
 // New API's unlimited key reads as this many units on its billing endpoint.
 const UNLIMITED = 100000000
 const activeChrome = new Set()
@@ -387,10 +398,12 @@ async function liveModels(fetchImpl, provider, auth, site = null) {
 
 // agnes-cn: Agnes's China site with a pay-as-you-go API key from
 // platform.agnes-ai.cn. Its usage card shows what the key itself can read,
-// the OpenAI-style billing routes apihub.agnes-ai.cn answers (New API's
+// the OpenAI-style billing routes api.agnes-ai.cn answers (New API's
 // /v1/dashboard/billing/subscription and /usage), and stays quiet, with no
 // error, when they give nothing usable.
 function createChinaPlugin({ fetchImpl = globalThis.fetch } = {}) {
+  const consoleToken = (key) => CONSOLE_TOKEN.test(key)
+
   async function billing(path, key) {
     try {
       const res = await fetchImpl(`${CN.base}${path}`, {
@@ -428,17 +441,20 @@ function createChinaPlugin({ fetchImpl = globalThis.fetch } = {}) {
         {
           type: "api",
           label: "Agnes 中国站 API key",
-          placeholder: "API key from platform.agnes-ai.cn",
+          placeholder: "API 密钥 page of platform.agnes-ai.cn (not localStorage.token)",
         },
       ],
       async loader(getAuth) {
         const key = apiKeyOf(await getAuth())
-        if (!key) return {}
+        if (!key || consoleToken(key)) return {}
         return { baseURL: CN.base, apiKey: key }
       },
       async usage(getAuth) {
         const key = apiKeyOf(await getAuth())
         if (!key) return {}
+        if (consoleToken(key)) {
+          return { plan: "API key", windows: [], error: NOT_A_KEY, signIn: "expired" }
+        }
         const [subscription, used] = await Promise.all([
           billing("/dashboard/billing/subscription", key),
           billing("/dashboard/billing/usage", key),
@@ -455,7 +471,12 @@ function createChinaPlugin({ fetchImpl = globalThis.fetch } = {}) {
 
     provider: {
       id: CN.id,
-      models: (provider, { auth } = {}) => liveModels(fetchImpl, provider, auth, CN),
+      models: async (provider, { auth } = {}) => {
+        if (consoleToken(apiKeyOf(auth))) {
+          throw Object.assign(new Error(NOT_A_KEY), { signIn: "expired" })
+        }
+        return liveModels(fetchImpl, provider, auth, CN)
+      },
     },
   }
 }

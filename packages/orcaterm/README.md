@@ -252,12 +252,27 @@ answer the same way.
 
 Two consequences worth knowing:
 
-- **No tool calls.** The assistant runs its own tools server-side and never emits `tool_calls`, so
-  the models are declared with `tool_call: false`. A client's tool calls and their results are
-  written into the conversation as text so nothing is lost, but the agent does the calling itself.
+- **Tools go over the prompt.** The assistant's request carries no tools of its own (it runs its own
+  server-side, and the request leaves them empty), so an agent's tools are written into the prefix as
+  instructions: each tool's name, description and arguments, and the shape to answer a call in,
+  `{"tool_calls":[{"name":…,"arguments":{…}}]}`. Past calls go back into the transcript in that same
+  shape, so the model copies the shape the plugin reads. The models are still declared with
+  `tool_call: false` for OpenCode on its own; magpie's gateway sends the agent's tools either way.
 - **No images.** `image_url` parts become an `[image]` note.
 
-The models still write calls into the answer text sometimes — DeepSeek's `<｜｜DSML｜｜ invoke name="…">`
+A call in the reply is read back as an OpenAI `tool_calls` entry, and the turn finishes with
+`tool_calls`, streamed or not, and also when the reply came only as thinking. A call counts when it
+stands on lines of its own: the JSON payload (bare or in a fence), or `name({…})` /
+`functions.name({…})` for a tool the request declared, with or without a `[called tool]` line before
+it — the shape this plugin used to write past calls in, which models kept copying. Before 0.1.10
+nothing read it, so a Codex turn ended on `exec_command({"cmd":…,"yield_time_ms":30000})` as its
+answer and the agent stopped. In a stream a line that may be a call is held until it closes and its
+line ends, so none of it goes out as text. Among prose, a call must carry its tool's required
+arguments, so an example the model explains is left as text; a string written as the arguments goes
+into the tool's one property (`apply_patch`'s `input`). A call in a sentence or in backticks is
+prose. With no tools, or `tool_choice: "none"`, nothing is read as a call.
+
+The models still write other calls into the answer text sometimes — DeepSeek's `<｜｜DSML｜｜ invoke name="…">`
 blocks, or the `<tool_call>` shape — because the request declares no tools for them to be a call to.
 That block is not an answer: the text stops where it begins, and the turn ends with an error frame
 (the stream) or a 502 (a request that isn't streamed). Sending it on as prose is what the agent then
@@ -300,7 +315,7 @@ Both sign-in methods can show the allowance; scanning does not require console c
 bun test
 ```
 
-101 tests over nine files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
+179 tests over fifteen files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
 
 | file | what it holds |
 | --- | --- |
@@ -314,6 +329,10 @@ bun test
 | `identity.test.mjs` | stable identity across QR re-sign-ins with rotated tokens or changed nicknames; distinct users staying separate; token user ID fallback; refusing missing identity; renewal and account-scoped backfill preserving credentials and metadata |
 | `leak.test.mjs` | #564: the reported envelope, hand-written envelopes that aren't JSON, an envelope sent as thinking or kept in the history, a new upstream conversation on every request, and nothing added to another provider's request |
 | `renew.test.mjs` | #675: under magpie's renewal rule, an account used once an hour is renewed before its 2h token expires, and a fresh token is not renewed again |
+| `textcall.test.mjs` | DSML, `<tool_call>` and the other written-out call blocks ending the turn with `text_tool_call`, and a shown one (fenced, backticked) staying prose |
+| `jsoncall.test.mjs` | plugins#1114: `{"tool_calls":[…]}` written as the answer, with no tools to be a call to, ending the turn the same way |
+| `refresh-token.test.mjs` | #675: renewal from the desktop client's refresh token |
+| `toolcall.test.mjs` | aaron0x10's report: Codex's `exec_command({…"yield_time_ms":30000})` after prose, cut at every character; the JSON payload bare and fenced; the envelope; thinking; `apply_patch`'s string; the plugin's own `fetch` streamed and not; prose that only looks like a call; the transcript's tool instructions and past calls |
 | `review.test.mjs` | the cases the reviews turned up: a reply containing `{"action": …}` is not truncated (including one character at a time, and one that ends mid-envelope); the JSON 429 is a 429; pacers are per account; only nine models are listed; a chat makes exactly one request and it is not `/conversation`; and `/cb` refuses a foreign `Origin`, a rebinding page, and a `state` it did not issue |
 
 `chunks.test.mjs`'s cancel case fails if `releaseUpstream()` is removed, so the leak stays fixed.
@@ -363,7 +382,7 @@ GLM、Kimi。provider id：`orcaterm`。
 - **回复信封**：上游回复是助手自己的 JSON 信封（`{"action":"completion","taskCompletion":"…"}`），
   插件只把 `taskCompletion` 交出去；信封里有未转义的换行或引号、只出现在思考里、或被 agent 当作历史
   回复再发回来时，也一样只取答案。
-- **不做工具调用、不支持图片**：助手在服务端跑自己的工具，插件只做文本往返。
+- **工具走提示词、不支持图片**：agent 的工具写进提示词，模型按 `{"tool_calls":[…]}` 或 `name({…})` 单独成行写出的调用会还给 agent 作为 `tool_calls`；图片只留一个 `[image]` 说明。
 
 ## License
 

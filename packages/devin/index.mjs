@@ -1994,7 +1994,14 @@ async function* events(it, uid = "") {
       yield { error: { status: e instanceof Quiet ? 504 : 502, message: "the reply broke off: " + e.message } }
       return
     }
-    if (r.done) break
+    if (r.done) {
+      const error = { status: 502, message: "the reply broke off: EOF" }
+      // A Chat stream can keep its partial text if no tool needs the
+      // missing end frame to confirm its arguments (#2086).
+      if (said && tools < 0 && stop !== 10) yield { error, cutShort: true, wrote: !!own.text }
+      else yield { error }
+      return
+    }
     const f = r.value
     if (f.end) {
       const e = failure(200, dec.decode(f.data))
@@ -2245,7 +2252,11 @@ async function complete({ key, server, families, keep }, chat, signal) {
     else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" }, ...(extra ? { extra_content: extra } : {}) }] }))
     else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
     else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
-    else if (e.error) {
+    else if (e.cutShort) {
+      const note = "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
+      ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + note }))
+      ctl.enqueue(chunk({}, "stop"))
+    } else if (e.error) {
       ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
       ctl.close()
     }
@@ -2962,19 +2973,13 @@ function v2Credential(methodID, r) {
 // v2Chat is the chat completion a LanguageModelV3 call becomes: system
 // messages as system, an assistant's tool calls as tool_calls with the
 // call's input as its arguments JSON, a tool message of the results that
-// follow the calls they answer. A result's own content parts go as its
-// text; its images go with the next user message, as Devin's tool message
-// is text only.
+// follow the calls they answer. A result's text and images go on its own
+// tool message, which build sends to Devin with the images on it (field
+// 10), as a chat's tool message with images goes (#1979): in a user
+// message after it, nothing tied them to the call, and an image-only
+// result read as "(no output)".
 function v2Chat(options, modelID) {
   const messages = []
-  // images a tool result carried, headed into the user message that follows
-  // them (Devin's tool message is text only)
-  let pending = []
-  const flush = (content) => {
-    if (!pending.length) return
-    content.push(...pending)
-    pending = []
-  }
   for (const m of options.prompt ?? []) {
     if (m.role === "system") {
       messages.push({ role: "system", content: m.content })
@@ -3000,14 +3005,12 @@ function v2Chat(options, modelID) {
       for (const p of m.content ?? []) {
         if (p.type !== "tool-result") continue
         const { text, files } = v2ToolParts(p.output)
-        messages.push({ role: "tool", tool_call_id: p.toolCallId, content: text })
-        pending.push(...files)
+        messages.push({ role: "tool", tool_call_id: p.toolCallId, content: files.length ? [{ type: "text", text }, ...files] : text })
       }
       continue
     }
     if (m.role !== "user") continue
     const content = []
-    flush(content)
     for (const p of m.content ?? []) {
       if (p.type === "text") content.push({ type: "text", text: p.text })
       else if (p.type === "file") {
@@ -3017,7 +3020,6 @@ function v2Chat(options, modelID) {
     }
     if (content.length) messages.push({ role: "user", content })
   }
-  if (pending.length) messages.push({ role: "user", content: pending })
   return {
     model: modelID,
     messages,
@@ -3045,9 +3047,8 @@ function v2Effort(options) {
   return ""
 }
 
-// v2ToolParts is a tool result's output as the text its tool message takes
-// and the image parts it can't — those go with the next user message, the
-// way a result's images reach Devin otherwise.
+// v2ToolParts is a tool result's output as its text and its images, as
+// chat image parts.
 function v2ToolParts(output) {
   if (!output || typeof output !== "object") return { text: String(output ?? ""), files: [] }
   if (output.type === "text" || output.type === "error")

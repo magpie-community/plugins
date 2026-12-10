@@ -19,6 +19,7 @@
 // on CMD_ZDR=1: 1.84.0's bundle, and 1.74.1 as captured). It is on when the user turns on the provider's "Zero Data
 // Retention" switch in magpie, or when CMD_ZDR is "1" in the environment,
 // as for the CLI.
+import { breakRefLoops } from "./ref-loops.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -1030,8 +1031,13 @@ function workPlace(h) {
 // notes beside it kept, and a ref to "#/$defs/x" goes as it came. A ref
 // already being written out above it (a loop) becomes its target's type
 // alone, and so does one 32 deep, so a schema that refers to itself ends.
-// A ref that names nothing is left as it came. Only a Google model gets
-// this; every other model's schema goes as it came.
+// A ref that names nothing is left as it came. Then a loop of "#/$defs/x"
+// refs through required fields (Codex's request_environment_input, a JSON
+// value whose object branch's additionalProperties refers back), which
+// Vertex answers 400 "ref loops are only supported if they include optional
+// or nullable property values", is broken the least it can be
+// (ref-loops.mjs, plugins#2183). Only a Google model gets this; every other
+// model's schema goes as it came.
 const DEF_REF = /^#\/(?:\$defs|definitions)\/[^/]+$/
 const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]
 const SCHEMA_ONE = ["items", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems", "contentSchema", "additionalItems"]
@@ -1076,7 +1082,7 @@ function googleSchema(schema) {
     for (const k of SCHEMA_LISTS) if (Array.isArray(out[k])) out[k] = out[k].map((v) => walk(v, open, depth))
     return out
   }
-  return walk(schema, [], 0)
+  return breakRefLoops(walk(schema, [], 0)).schema
 }
 
 // noSurrogatePatterns is a tool's parameters with each pattern that names

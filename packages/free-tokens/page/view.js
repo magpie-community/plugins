@@ -18,7 +18,7 @@
     return { key: "ready", m, checkin: d.kind === "daily" ? st.checkin : null };
   }
   function counts(deals, mapping, demoState) { const c = { ready: 0, setup: 0, none: 0 }; for (const d of deals) c[bucketOf(d, mapping, demoState).key]++; return c; }
-  function avatarHtml(provider, icons) { const src = icons[provider]; if (src) return `<div class="avatar logo" data-ini="${esc(initials(provider))}" data-col="${colorFor(provider)}"><img src="${esc(src)}" alt=""></div>`; return `<div class="avatar gen" style="background:${colorFor(provider)}">${esc(initials(provider))}</div>`; }
+  function avatarHtml(provider, icons) { const src = icons[provider]; if (src) return `<div class="avatar logo" data-ini="${esc(initials(provider))}" data-col="${colorFor(provider)}"><img src="${esc(src)}" alt="" loading="lazy" decoding="async"></div>`; return `<div class="avatar gen" style="background:${colorFor(provider)}">${esc(initials(provider))}</div>`; }
   function summaryHtml(meta, total, c) { return `今天还能领 <b>¥${esc(meta.todayClaimable)}</b><span class="sep">·</span>共 <b>${total}</b> 项羊毛<span class="sep">·</span>已配置可用 <b>${c.ready}</b> · 待配置 <b>${c.setup}</b> · 暂无插件 <b>${c.none}</b>`; }
   // 安装/登录气泡的文案（纯函数，便于单测：确保用完整 npm 包名，不用短名）
   function installSteps(npm) { return ["在 magpie「插件 → 发现」页最下方「已有想装的?」输入框，粘贴下面的包名，点「安装」", `（终端方式：magpie plugin add ${npm}）`]; }
@@ -51,8 +51,18 @@
       sub = `<span class="dot mut"></span>暂无可用插件`;
       act = url ? `<button class="cta" data-act="copy" data-url="${esc(url)}">复制链接</button>` : "";
     }
-    return `<div class="row">${avatarHtml(d.provider, icons)}<div class="rmain"><div class="rprov">${esc(d.provider)} <span class="tag">${esc(KIND[d.kind] || d.kind || "")}</span></div><div class="rtitle">${esc(d.title)}</div><div class="rsub">${sub}</div></div><div class="rright"><div class="rval">${esc(yuan)}${yuanSub}</div>${act}</div></div>`;
+    return `<div class="row">${avatarHtml(d.provider, icons)}<div class="rmain"><div class="rtitle">${esc(d.title)}</div><div class="rmeta"><span class="rmeta-provider">${esc(d.provider)}</span><span class="tag">${esc(KIND[d.kind] || d.kind || "")}</span><span class="rmeta-status">${sub}</span></div></div><div class="rright"><div class="rval">${esc(yuan)}${yuanSub}</div>${act}</div></div>`;
   }
-  const api = { KIND, esc, safeUrl, colorFor, initials, fmtYuan, resolvePid, bucketOf, counts, avatarHtml, summaryHtml, installSteps, loginSteps, actionOf, rowHtml };
+  // 读不到 AIHOT 时页面说的话。566/567 是 AIHOT 拦下了本插件（按产品名），不是读者的网络，"稍后重试"也没用，
+  // 所以说清是谁拦的、带上 requestId（AIHOT 反馈页要它），并指向读者浏览器能打开的网页版。
+  function unavailableText(d) {
+    const st = d && d.status;
+    if (st === 566 || st === 567) {
+      const rid = d.requestId ? `，requestId ${d.requestId}` : "";
+      return `AIHOT 拦下了这个插件的请求（${st}${rid}），不是你这边的网络问题。AIHOT 放行之前这里读不到，可以在浏览器打开 https://aihot.news/free-tokens 查看。`;
+    }
+    return "数据源暂不可用（AIHOT 无法访问）。稍后重试。";
+  }
+  const api = { unavailableText, KIND, esc, safeUrl, colorFor, initials, fmtYuan, resolvePid, bucketOf, counts, avatarHtml, summaryHtml, installSteps, loginSteps, actionOf, rowHtml };
   root.FTView = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

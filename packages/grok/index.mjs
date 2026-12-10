@@ -286,8 +286,14 @@ function cli() {
 
 // rolledOut is what a sign-in that only the unified build is left to
 // renew says: what happened, and how to put the native build back and keep
-// it. The version named is the one the switch replaced, else 1.0.92, which
-// renewed (plugins#1771).
+// it. The unified build (Grok Build 2) signs in through Cursor: its login
+// opens cursor.com's loginDeepControl, and it keeps a key-bound Cursor
+// session for Cursor's servers, not the xAI sign-in Grok's API takes
+// (agent-host 2.0.9, plugins#1910). The way back is its own
+// `grok update --legacy-stable`, which keeps it off the unified build;
+// that is offered only on the rollout, so the installer pinned to the
+// version the switch replaced (else 1.0.92, which renewed, plugins#1771)
+// is given too.
 function rolledOut(found, rolled, what = "renew") {
   const prev = buildName(String(rolled.record?.previous_target ?? "")).match(NATIVE)
   const v = prev ? `1.${prev[2]}.${prev[3]}` : "1.0.92"
@@ -296,7 +302,7 @@ function rolledOut(found, rolled, what = "renew") {
     : `curl -fsSL https://x.ai/cli/install.sh | bash -s ${v}`
   const config = join(rolled.record?.at ?? cliHome(), "config.toml")
   const doing = what === "renew" ? "can't renew the xAI sign-in magpie reads" : "can't make the xAI sign-in magpie reads"
-  return `Grok Build updated itself to its unified build (${rolled.build} at ${found}), which keeps its own sign-in and ${doing}, and no native grok-1.x build is left in ${rolled.dirs[0]} to use instead. Put the previous build back with \`${pin}\`, which points ${found} at it again, then keep it by setting auto_update = false in ${config}`
+  return `Grok Build updated itself to its unified build (${rolled.build} at ${found}). That build signs in through Cursor and keeps a Cursor session that only Cursor's servers take, so it ${doing}, and no native grok-1.x build is left in ${rolled.dirs[0]} to use instead. Go back to the native build with \`grok update --legacy-stable\`, which keeps Grok Build off the unified build; where that isn't offered, put the previous build back with \`${pin}\`, which points ${found} at it again, then keep it by setting auto_update = false in ${config}`
 }
 
 // envFor runs the CLI as the user runs it, in the given home. GROK_AUTH_PATH
@@ -344,6 +350,7 @@ function look(home) {
   const keys = Object.keys(all).sort()
   for (const k of keys) {
     const c = all[k]
+    if (CURSOR_SCOPE.test(k)) continue
     if (c && typeof c.key === "string" && c.key) {
       const t = Date.parse(c.expires_at ?? "")
       const email = typeof c.email === "string" ? c.email : ""
@@ -354,8 +361,20 @@ function look(home) {
       return { c: got, why: "" }
     }
   }
+  const cursor = keys.filter((k) => CURSOR_SCOPE.test(k))
+  if (cursor.length) return { c: null, why: `${file} has only Grok Build 2's Cursor sign-in (${cursor.join(", ")}), which Cursor's servers take and Grok's don't`, cursor: true }
   return { c: null, why: keys.length ? `${file} has ${keys.join(", ")}, none with a token` : `${file} holds no sign-in` }
 }
+
+// CURSOR_SCOPE names the sign-ins Grok Build 2 (the unified build) keeps in
+// auth.json beside, or instead of, the xAI one: a Cursor session
+// ("credential_store_form access=cursor::session.key,
+// refresh=cursor::session.refresh_token" in agent-host 2.0.9), and the
+// Cursor API keys it trades for one. Their key is a token for Cursor's
+// servers (api2.cursor.sh), which cli-chat-proxy.grok.com turns away. It
+// sorts before the xAI scope ("https://auth.x.ai::…"), so taking the first
+// token sent it as the xAI one (plugins#1910).
+const CURSOR_SCOPE = /^cursor::/i
 
 // lastGood is each home's last sign-in read whole.
 const lastGood = new Map()
@@ -397,17 +416,24 @@ function shared(home) {
 
 // loginCmd is the command that signs Grok Build in where this plugin reads
 // the sign-in: `grok login`, or, where grok is the unified build, whose
-// login makes no auth.json (plugins#1771), the native build's own.
+// login makes no xAI sign-in (plugins#1771; a Cursor one, plugins#1910),
+// the native build's own.
 function loginCmd() {
   const { exe, rolled } = cli()
   return rolled && exe ? `${exe} login` : "grok login"
 }
 
-// notSignedIn says a home holds no sign-in, and what makes one.
+// notSignedIn says a home holds no sign-in, and what makes one. Where
+// grok is the unified build and no native build is left, no login run
+// here makes one (its login is a Cursor one), so it says how to go back;
+// a Cursor sign-in that build left is named (plugins#1910).
 function notSignedIn(home) {
-  return shared(home)
-    ? `Grok is not signed in; run \`${loginCmd()}\``
-    : "Grok is not signed in for this account any more; add the account in magpie again"
+  if (!shared(home)) return "Grok is not signed in for this account any more; add the account in magpie again"
+  const r = look(home)
+  const not = r.cursor ? `Grok is not signed in with xAI: ${r.why}` : "Grok is not signed in"
+  const { exe, found, rolled } = cli()
+  if (rolled && !exe) return `${not}. ${rolledOut(found, rolled, "sign in")}`
+  return `${not}; run \`${loginCmd()}\``
 }
 
 // cliSaid is what a `grok models` that renewed nothing said: how it ended
@@ -940,6 +966,45 @@ const OUTPUT_REPLAY = "output.encrypted_content"
 
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v)
 
+// ITEM_ID is the prefix of the id an input item Grok can't take without
+// one is given, by its type. xAI's Responses schema
+// (api.x.ai/api-docs/openapi.json) requires "id" on these three input
+// items alone; a function_call, reasoning, message, web_search_call,
+// mcp_call, code_interpreter_call, file_search_call, image_generation_call,
+// shell_call and compaction go without one. Codex keeps each item's id
+// optional, and a history it replays can hand back a call with its call_id
+// only (plugins#2150: 'input[1]: invalid "custom_tool_call" item: missing
+// field `id`'). The prefixes are OpenAI's kinds, as Codex's own ids have
+// them (ctc_, tsc_).
+const ITEM_ID = new Map([["custom_tool_call", "ctc_"], ["tool_search_call", "tsc_"], ["tool_search_output", "tso_"]])
+
+// itemIDs gives each input item ITEM_ID names that has no id one made from
+// its call_id: call_X goes as ctc_X, so a replay of the same history sends
+// the same ids, and the call_id that ties the call to its output stays as
+// it was. A call_id with characters an id doesn't take, or none at all,
+// gives a hash of the item instead; an id another item has already gets
+// the hash too. Ids an item has are kept. It reports whether it gave any.
+function itemIDs(items) {
+  const used = new Set(items.filter((it) => isObj(it) && typeof it.id === "string").map((it) => it.id))
+  let gave = false
+  for (const it of items) {
+    if (!isObj(it) || !ITEM_ID.has(it.type) || typeof it.id === "string" && it.id) continue
+    const prefix = ITEM_ID.get(it.type)
+    const cid = typeof it.call_id === "string" ? it.call_id : ""
+    const rest = cid.includes("_") ? cid.slice(cid.indexOf("_") + 1) : cid
+    let id = /^[A-Za-z0-9_-]+$/.test(rest) ? prefix + rest : ""
+    if (!id || used.has(id)) {
+      const h = createHash("sha256").update(it.type + "\0" + (cid || JSON.stringify(it))).digest("hex").slice(0, 24)
+      id = prefix + h
+      for (let n = 2; used.has(id); n++) id = `${prefix}${h}_${n}`
+    }
+    used.add(id)
+    it.id = id
+    gave = true
+  }
+  return gave
+}
+
 // rewrite leaves out what Grok's backend doesn't take: tools of other
 // types (a freeform apply_patch, a namespace of sub-agent tools), a web
 // search's external_web_access, a tool_choice naming a dropped type or
@@ -954,9 +1019,10 @@ const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v)
 // own sealed copy ("output.encrypted_content" in include), which Grok turns
 // away: 'Argument not supported: "output.encrypted_content" in "include"
 // field' (#524). Only that value goes; reasoning.encrypted_content and the
-// tool-output values xAI documents stay.
+// tool-output values xAI documents stay. A replayed custom_tool_call or
+// tool search item without an id is given one (itemIDs, plugins#2150).
 function rewrite(body, xSearch = false) {
-  if (typeof body !== "string" || (!xSearch && !body.includes('"tools"') && !body.includes('"tool_choice"') && !body.includes('"reasoning"') && !body.includes('"agent_message"') && !body.includes(`"${OUTPUT_REPLAY}"`))) return body
+  if (typeof body !== "string" || (!xSearch && !body.includes('"tools"') && !body.includes('"tool_choice"') && !body.includes('"reasoning"') && !body.includes('"agent_message"') && !body.includes(`"${OUTPUT_REPLAY}"`) && ![...ITEM_ID.keys()].some((t) => body.includes(`"${t}"`)))) return body
   let m
   try {
     m = JSON.parse(body)
@@ -1033,6 +1099,7 @@ function rewrite(body, xSearch = false) {
       dirty = true
     }
   }
+  if (Array.isArray(m.input) && itemIDs(m.input)) dirty = true
   return dirty ? JSON.stringify(m) : body
 }
 
@@ -1308,7 +1375,7 @@ function saved(home, c) {
 async function current() {
   if (!executable()) throw new Error(NO_CLI)
   const home = cliHome()
-  if (!(await credential(home))) throw new Error(`Grok Build is not signed in; run \`${loginCmd()}\`, or sign in with the device code`)
+  if (!(await credential(home))) throw new Error(cli().exe ? `${notSignedIn(home)}, or sign in with the device code` : notSignedIn(home))
   const c = await token(home)
   return {
     url: "",
@@ -1543,10 +1610,10 @@ async function transcribe(auth, req, init) {
 // ---- the plugin ---------------------------------------------------------------
 
 // A Responses stream that dies before its first byte is asked again, up
-// to three times, before this answer is returned. A retry's 429 or 401
-// is that answer: note sees it, and it is not folded into a 200. Once a
-// byte has arrived, response.created and reasoning included, it is
-// passed on at once. A later cut is not asked again and not rewritten.
+// to three attempts in all, before this answer is returned. Each attempt
+// shares the request's one 401 renewal. Any remaining HTTP error is returned
+// as itself. Once a byte has arrived, response.created and reasoning
+// included, it is passed on at once. A later cut is not asked again or rewritten.
 // The stream just ends. magpie 0.1.3298 and newer closes a Responses
 // stream that ends short as response.failed, with the stream's id,
 // created_at and the next sequence_number (yetone/magpie 29bfd5dc8).
@@ -1793,40 +1860,37 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
             // so magpie rests the account a moment and asks the next, and
             // never says to sign in again. How long Grok took to answer is
             // in the words: the wait is Grok's, not the plugin's.
-            let res = await send(c.key)
-            if (res.status === 401 && (typeof body === "string" || body == null)) {
-              const took = Date.now() - at
-              const said = (await res.text().catch(() => "")).slice(0, 300)
-              try {
-                c = await token(home, c.key, said)
-              } catch (e) {
-                note(home, res)
-                const after = took >= 1000 ? ` after ${Math.round(took / 1000)}s` : ""
-                if (e?.transient) {
-                  return kept(
-                    new Response(JSON.stringify({ error: { message: `${e.message}. Grok answered 401${after}`, type: "server_error", code: "auth_refused_transient" } }), {
+            let triedRenewal = false
+            const sendWithRenewal = async () => {
+              let res = await send(c.key)
+              if (res.status === 401 && !triedRenewal && (typeof body === "string" || body == null)) {
+                triedRenewal = true
+                const took = Date.now() - at
+                const said = (await res.text().catch(() => "")).slice(0, 300)
+                try {
+                  c = await token(home, c.key, said)
+                } catch (e) {
+                  note(home, res)
+                  const after = took >= 1000 ? ` after ${Math.round(took / 1000)}s` : ""
+                  if (e?.transient) {
+                    return new Response(JSON.stringify({ error: { message: `${e.message}. Grok answered 401${after}`, type: "server_error", code: "auth_refused_transient" } }), {
                       status: 503,
                       headers: { "content-type": "application/json", "retry-after": String(RETRY_SECS) },
-                    }),
-                  )
-                }
-                return kept(
-                  new Response(JSON.stringify({ error: { message: `${e.message}${said ? `. Grok said${after}: ${said}` : ""}`, type: "authentication_error", code: "sign_in_unrenewed" } }), {
+                    })
+                  }
+                  return new Response(JSON.stringify({ error: { message: `${e.message}${said ? `. Grok said${after}: ${said}` : ""}`, type: "authentication_error", code: "sign_in_unrenewed" } }), {
                     status: 401,
                     statusText: res.statusText,
                     headers: { "content-type": "application/json" },
-                  }),
-                )
+                  })
+                }
+                await remember(auth, c)
+                res = await send(c.key)
               }
-              await remember(auth, c)
-              res = await send(c.key)
+              note(home, res)
+              return res
             }
-            note(home, res)
-            return kept(await cutRetry(res, async () => {
-              const next = await send(c.key)
-              note(home, next)
-              return next
-            }))
+            return kept(await cutRetry(await sendWithRenewal(), sendWithRenewal))
           },
         }
       },

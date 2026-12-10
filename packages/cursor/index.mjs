@@ -28,7 +28,7 @@
 //
 // OpenCode speaks chat completions to it (@ai-sdk/openai-compatible); the
 // fetch here answers them.
-import { estimatedUsage, estimateSteps, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
+import { estimatedUsage, estimateSteps, EXEC_META, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWireTrace, StepCalls, webSearchAnswer, webSearchQuery } from "./native-session.mjs"
 import { isDeepStrictEqual } from "node:util"
 import http2 from "node:http2"
 import { STATUS_CODES } from "node:http"
@@ -272,13 +272,26 @@ async function cliTokenNow() {
 
 // ---- the account -----------------------------------------------------------------
 
+const CONNECT_USER_AGENT = "connect-es/1.6.1"
+
+function timezoneHeader() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return tz ? { "x-cursor-timezone": tz } : {}
+  } catch {
+    return {}
+  }
+}
+
 async function headersFor(tok) {
   return {
     "Content-Type": "application/json",
     "Connect-Protocol-Version": "1",
+    "user-agent": CONNECT_USER_AGENT,
     ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
     "x-cursor-client-version": await clientVersion(),
     "x-cursor-client-type": "cli",
+    ...timezoneHeader(),
     "x-ghost-mode": "true",
     ...await teamHeader(tok),
   }
@@ -343,6 +356,29 @@ async function planOf(tok) {
 // exchanged are API keys' tokens, by the key's hash.
 const exchanged = new Map()
 
+// exchangeHeaders are the headers cursor-agent 2026.11.17's loginWithApiKey
+// sends for /auth/exchange_user_api_key: Content-Type and Authorization
+// only, plus the MDM sign-in-policy headers on a managed machine, which
+// this plugin never sends. The Connect and client headers headersFor adds
+// (x-cursor-client-version, x-cursor-client-type, x-ghost-mode,
+// x-cursor-team-id) are not sent by the CLI on this request (#1953), so
+// the exchange builds its own headers instead of reusing headersFor.
+function exchangeHeaders(key) {
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${key}`,
+  }
+}
+
+// pollHeaders are the headers cursor-agent 2026.11.17-f532c45 sends for
+// /auth/poll during `login`: Content-Type alone on an unmanaged machine,
+// without x-cursor-client-version or x-cursor-client-type (#2050).
+function pollHeaders() {
+  return {
+    "Content-Type": "application/json",
+  }
+}
+
 // keyToken is the access token for a Cursor API key, as the CLI gets it
 // for CURSOR_API_KEY: /auth/exchange_user_api_key, again when it runs out.
 async function keyToken(key) {
@@ -351,7 +387,7 @@ async function keyToken(key) {
   if (had && (!had.exp || had.exp - Date.now() > SOON)) return had.tok
   const res = await fetch(API + "/auth/exchange_user_api_key", {
     method: "POST",
-    headers: { ...(await headersFor(key)), "Connect-Protocol-Version": undefined },
+    headers: exchangeHeaders(key),
     body: "{}",
     signal: AbortSignal.timeout(15_000),
   }).catch((e) => {
@@ -393,7 +429,7 @@ async function browserSignIn() {
     instructions: "Sign in to Cursor in the browser; this finishes by itself.",
     method: "auto",
     async callback() {
-      const headers = { "Content-Type": "application/json", "x-cursor-client-version": await clientVersion(), "x-cursor-client-type": "cli" }
+      const headers = pollHeaders()
       let errors = 0
       for (let r = 0; r < 150; r++) {
         const wait = Math.min(1000 * 1.2 ** r, 10_000)
@@ -528,7 +564,7 @@ async function hardLimit(tok) {
   try {
     const res = await fetch(API + "/aiserver.v1.DashboardService/GetHardLimit", {
       method: "POST",
-      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", ...await teamHeader(tok) },
+      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, ...timezoneHeader(), ...await teamHeader(tok) },
       body: "{}",
       signal: AbortSignal.timeout(15_000),
     })
@@ -566,7 +602,7 @@ async function creditGrants(tok) {
   try {
     const res = await fetch(API + "/aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants", {
       method: "POST",
-      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", ...await teamHeader(tok) },
+      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, ...timezoneHeader(), ...await teamHeader(tok) },
       body: "{}",
       signal: AbortSignal.timeout(15_000),
     })
@@ -589,7 +625,9 @@ const tagOf = (s) => String(s).toLowerCase().replace(/-/g, ".")
 // for). Every credit window is shown only: what stops an account is the
 // included usage it outlasts, which usage() sets aside. plan is
 // planUsage, resets its period's end, ids the account's model ids.
-function credits(plan, grants, ids, resets, now = Date.now()) {
+// baseOf names the entry an id is a mode of (auto-smart for
+// auto-smart-cost), which is what a grant names.
+function credits(plan, grants, ids, resets, now = Date.now(), baseOf = (id) => id) {
   const windows = []
   const covers = new Set()
   let all = false
@@ -611,7 +649,7 @@ function credits(plan, grants, ids, resets, now = Date.now()) {
     const limited = named.length > 0 || tags.length > 0
     const bases = new Set(named.map((m) => (poolBase(m) === "auto" ? "default" : poolBase(m))))
     const fits = (id) => {
-      const b = poolBase(id) === "auto" ? "default" : poolBase(id)
+      const b = poolBase(baseOf(id)) === "auto" ? "default" : poolBase(baseOf(id))
       return bases.has(b) || tags.some((t) => tagOf(id).includes(tagOf(t)))
     }
     const matched = limited ? ids.filter(fits) : []
@@ -647,13 +685,6 @@ const INCLUDED_ONLY = "included_only"
 // magpie's folder (plugins#550): see WireTrace for what one holds.
 const WIRE_TRACE = "wire_trace"
 
-// WEB_SEARCH is a test switch (off by default) for plugins#635: on, a Run
-// lets Cursor's own web search through and approves it when Cursor asks,
-// and a Run in which Cursor asked to search saves its frames as Wire trace
-// does, whether it succeeded or failed. Off, Cursor's web search is refused
-// like its other tools.
-const WEB_SEARCH = "web_search_test"
-
 // CHECKPOINT_RESUME is a switch (magpie's plugin options, on by default
 // since 0.2.57, after jjaychen1e's runs on a real account) for
 // plugins#1402: on, a conversation's next user turn goes on from the
@@ -681,10 +712,20 @@ const ESTIMATE_STEPS = "estimate_tool_steps"
 const REPORT_CALLS = "report_calls"
 
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
-// fields. Only the caller's tools (MCP), and Cursor's web search
-// (web_search_tool_call, 18) under the web-search test switch.
+// fields. Only the caller's tools (MCP), and Cursor's web search and fetch
+// (web_search_tool_call 18, web_fetch_tool_call 37) when search is on for
+// this Run.
 function allowedTools(search) {
-  return "mcp_tool_call,get_mcp_tools_tool_call" + (search ? ",web_search_tool_call" : "")
+  return "mcp_tool_call,get_mcp_tools_tool_call" + (search ? ",web_search_tool_call,web_fetch_tool_call" : "")
+}
+
+// chatRequestsSearch is whether a Chat Completions request asks for web search
+// (yetone/magpie#9027): a non-null web_search_options, or a tool whose type
+// starts with "web_search". Function tools (such as magpie's stand-in
+// web_search / magpie_web_search) are never matched by name.
+function chatRequestsSearch(chat) {
+  if (chat?.web_search_options != null) return true
+  return Array.isArray(chat?.tools) && chat.tools.some((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
 }
 
 // enterpriseUsage is the allowance GetCurrentPeriodUsage leaves out on an
@@ -781,26 +822,30 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   const [res, hard] = await Promise.all([
     fetch(API + "/aiserver.v1.DashboardService/GetCurrentPeriodUsage", {
       method: "POST",
-      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", ...await teamHeader(tok) },
+      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, ...timezoneHeader(), ...await teamHeader(tok) },
       body: "{}",
       signal: AbortSignal.timeout(15_000),
     }),
     hardLimit(tok),
   ])
   const grants = creditGrants(tok)
+  // a mode (auto-smart-cost) counts as the model it is a mode of
+  // (auto-smart), which is what Cursor runs and its pool and grants name
+  const listed = lists.get(createHash("sha256").update(tok).digest("hex"))?.raw ?? []
+  const baseOf = (id) => listed.find((e) => e.id === id && e.mode)?.mode.base ?? id
   if (!res.ok) return { error: statusText(res.status), windows: [] }
   const data = await res.json()
   const u = data?.planUsage
   if (!u) {
     // Prefer measured Enterprise usage before any reset-date-only fallback.
     const windows = await enterpriseUsage(tok, includedOnly)
-    return { windows: windows ?? [], credits: credits(undefined, await grants, ids, {}).windows }
+    return { windows: windows ?? [], credits: credits(undefined, await grants, ids, {}, Date.now(), baseOf).windows }
   }
   const ms = /^[+-]?\d+$/.test(data.billingCycleEnd ?? "") ? Number(data.billingCycleEnd) : 0
   const resets = ms > 0 ? { resetsAt: new Date(ms).toISOString(), ...cycleSpan(data.billingCycleStart, data.billingCycleEnd) } : {}
   const bucket = new Set((data.autoBucketModels ?? []).map(poolBase))
   const inPool = (model) => {
-    model = poolBase(model)
+    model = poolBase(baseOf(model))
     if (model === "auto") model = "default" // the CLI's Auto is default in Cursor's API
     // the server names a family (grok-4.8); the CLI asks for one at an
     // effort or speed (grok-4.8-high-fast)
@@ -819,7 +864,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   // served past its included usage, as on-demand that can pay does; one
   // limited to some models keeps those models served past a spent pool.
   // Neither does with includedOnly.
-  const free = credits(u, await grants, [...new Set(asked)], resets)
+  const free = credits(u, await grants, [...new Set(asked)], resets, Date.now(), baseOf)
   const pooled = !includedOnly && (od.kind === "fixed" || od.kind === "unlimited" || free.all) ? { aside: true } : {}
   const covers = includedOnly ? new Set() : free.covers
   const onDemand =
@@ -1166,6 +1211,7 @@ function modelsOf(picker, ids, listed = []) {
     const bare = own.replace(/-thinking$/, "")
     const fam = fams.get(own) ?? fams.get(bare) ?? fams.get(bare + "-thinking") ?? []
     const base = { run: m.name, title: clean(m.clientDisplayName || m.name), pid, levels, fast: !!defs.fast?.length, variants, def, partial, model: m, fam, ids }
+    const start = out.length
     const contexts = (defs.context ?? []).filter((c) => has("context", c))
     if (contexts.length) {
       for (const c of contexts) {
@@ -1179,6 +1225,17 @@ function modelsOf(picker, ids, listed = []) {
       const limit = needsMax(m, def) ? m.contextTokenLimitForMaxMode || m.contextTokenLimit : m.contextTokenLimit
       out.push({ ...base, id: m.name === "default" ? "auto" : m.name, name: base.title, context: limit > 0 ? limit : DEFAULT_CONTEXT, size: "", offersFast: fastAt(variants, "") })
     }
+    for (const entry of out.slice(start))
+      for (const value of defs.optimize_for ?? []) {
+        const selected = variants.filter((variant) => valuesOf(variant).optimize_for === value && (!entry.size || valuesOf(variant).context === entry.size))
+        if (!selected.length) continue
+        const modeDefault = defaultVariant({ variants: selected })
+        const id = entry.id + "-" + value
+        if (used.has(id)) continue
+        used.add(id)
+        const title = clean(modeDefault.displayNameOutsidePicker || modeDefault.displayName || base.title + " " + value)
+        out.push({ ...entry, id, name: title + (entry.size ? " @ " + entry.size : ""), variants: selected, def: modeDefault, offersFast: fastAt(selected, entry.size), mode: { pid: "optimize_for", value, base: entry.id } })
+      }
   }
   for (const [family, fam] of fams) {
     if (fam.some((u) => named.has(u.id)) || named.has(family) || used.has(family)) continue
@@ -1542,6 +1599,15 @@ function request(raw, model, effort, fast) {
   if (old) {
     const r = pick(old.entry, effort || old.effort, fast || old.fast, old.seed)
     return old.max ? { ...r, maxMode: true } : r
+  }
+  // a mode the list doesn't have (auto-smart-turbo, or one Cursor has since
+  // dropped) is refused with the ones it has: never sent as a model id
+  // Cursor doesn't know, nor run as another mode unasked
+  const moded = raw.filter((e) => e.mode && model.startsWith(e.mode.base + "-"))
+  const base = moded.sort((a, b) => b.mode.base.length - a.mode.base.length)[0]?.mode
+  if (base) {
+    const has = [base.base, ...raw.filter((e) => e.mode?.base === base.base).map((e) => e.id)]
+    return { error: { status: 400, message: `Cursor has no model "${model}": ${base.base}'s ${base.pid} modes are ${has.join(", ")}` } }
   }
   return { id: model === "auto" ? "default" : model, params: [], maxMode: false }
 }
@@ -2574,15 +2640,28 @@ function runRequest(state, action, mcp, model, conv, { maxMode, params }) {
 // a team may be served in one region only, and the global API turns it
 // away — asked once a token, and again when fresh is set; the global one
 // while it can't be had.
+function serverForcesH1(v) {
+  return (
+    v === 1 ||
+    v === 3 ||
+    v === "HTTP2_CONFIG_FORCE_ALL_DISABLED" ||
+    v === "FORCE_ALL_DISABLED" ||
+    v === "HTTP2_CONFIG_FORCE_BIDI_DISABLED" ||
+    v === "FORCE_BIDI_DISABLED"
+  )
+}
+
 const endpoints = new Map()
-async function agentURL(tok, fresh) {
+async function agentConfig(tok, fresh) {
   const key = createHash("sha256").update(tok).digest("hex")
   const had = endpoints.get(key)
-  if (!fresh && had && (had.listed || Date.now() - had.at < 60_000)) return had.url
+  if (!fresh && had && (had.listed || Date.now() - had.at < 60_000)) return { url: had.url, forceH1: had.forceH1 }
   let url = AGENT
   let listed = false
+  let forceH1 = false
   try {
     const cfg = await unary(API, "aiserver.v1.ServerConfigService/GetServerConfig", tok, {}, 10_000)
+    forceH1 = serverForcesH1(cfg?.http2Config)
     for (const raw of [cfg?.agentUrlConfig?.agentUrl, cfg?.agentUrlConfig?.agentnUrl]) {
       try {
         const u = new URL(raw)
@@ -2594,8 +2673,8 @@ async function agentURL(tok, fresh) {
       } catch {}
     }
   } catch {}
-  endpoints.set(key, { url, at: Date.now(), listed })
-  return url
+  endpoints.set(key, { url, at: Date.now(), listed, forceH1 })
+  return { url, forceH1 }
 }
 
 // open starts a Run at base: the session, the stream, and the response's
@@ -2609,9 +2688,9 @@ async function agentURL(tok, fresh) {
 // may be among them (openH1).
 let h1Until = 0
 const cancelledOpen = () => ({ error: { status: 410, message: "the request was cancelled" }, h2Failed: false })
-async function open(base, headers, signal, atOnce = H1.atOnce, overlaps) {
+async function open(base, headers, signal, atOnce = H1.atOnce, overlaps, forceH1 = false) {
   if (signal?.aborted) return cancelledOpen()
-  if (Date.now() >= h1Until) {
+  if (!forceH1 && Date.now() >= h1Until) {
     const o = await openH2(base, headers, signal)
     // The head can arrive just before abort, before this continuation owns it.
     if (signal?.aborted) {
@@ -2629,6 +2708,60 @@ async function open(base, headers, signal, atOnce = H1.atOnce, overlaps) {
 const H2 = {
   wait: 15_000, // ms an HTTP/2 Run waits for its response's head
   retryAfter: 10 * 60_000, // ms the Runs after one found HTTP/2 blocked stay on HTTP/1.1
+  pingInterval: 10_000, // ms between HTTP/2 keepalive pings on an open Run
+  pingTimeout: 20_000, // ms an HTTP/2 keepalive ping waits before destroying the session
+}
+
+function startH2Keepalive(session, req) {
+  if (!(H2.pingInterval > 0) || !(H2.pingTimeout > 0) || typeof session.ping !== "function") return
+  let interval = null
+  let timeout = null
+  let inFlight = false
+  const stop = () => {
+    if (interval) {
+      clearInterval(interval)
+      interval = null
+    }
+    if (timeout) {
+      clearTimeout(timeout)
+      timeout = null
+    }
+    inFlight = false
+  }
+  session.once("close", stop)
+  session.once("error", stop)
+  req.once("close", stop)
+  interval = setInterval(() => {
+    if (session.closed || session.destroyed) {
+      stop()
+      return
+    }
+    if (inFlight) return
+    inFlight = true
+    timeout = setTimeout(() => {
+      if (!inFlight) return
+      stop()
+      session.destroy(new Error(`HTTP/2 keepalive ping timed out after ${H2.pingTimeout}ms`))
+    }, H2.pingTimeout)
+    timeout.unref?.()
+    try {
+      const sent = session.ping((err) => {
+        if (timeout) {
+          clearTimeout(timeout)
+          timeout = null
+        }
+        inFlight = false
+        if (err && !session.closed && !session.destroyed) {
+          stop()
+          session.destroy(err)
+        }
+      })
+      if (sent === false) stop()
+    } catch {
+      stop()
+    }
+  }, H2.pingInterval)
+  interval.unref?.()
 }
 
 // NET are the failures of a connection itself, which say nothing of HTTP/2
@@ -2683,6 +2816,7 @@ function openH2(base, headers, signal) {
       done = true
       clearTimeout(timer)
       signal?.removeEventListener("abort", abort)
+      startH2Keepalive(session, req)
       resolve({ session, req, status: Number(h[":status"]) })
     })
     signal?.addEventListener("abort", abort, { once: true })
@@ -3087,7 +3221,7 @@ async function callsOf(tok, since, signal, own = false, { external = true } = {}
 // runNative opens a session-owned Run. Its background decoder survives the end
 // of each Chat segment; only terminal completion, failure, or cancellation
 // releases the transport.
-async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, params, native }) {
+async function runNative({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, native }) {
   const cid = convID || randomUUID()
   ownConversation(cid)
   const since = Date.now()
@@ -3179,9 +3313,11 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
     {
       "content-type": "application/connect+proto",
       "connect-protocol-version": "1",
+      "user-agent": CONNECT_USER_AGENT,
       authorization: `Bearer ${tok}`,
       "x-cursor-client-version": await clientVersion(),
       "x-cursor-client-type": "cli", // else Cursor adds a prompt of its own
+      ...timezoneHeader(),
       "x-ghost-mode": "true", // privacy mode: nothing kept for training
       "x-request-id": randomUUID(),
       ...await teamHeader(tok),
@@ -3198,6 +3334,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
     // uncertain.
     H1.atOnce,
     kvReply,
+    forceH1,
   )
   if (o.error) {
     native.fail(o.error)
@@ -3262,7 +3399,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
 
 // runOnce is one Run of the chat on the agent API at base: an async
 // iterator of the answer's pieces, or the error it failed with before any.
-async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, params, why, scale }) {
+async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale, search = false, searchCards = false }) {
   // the Run's conversation_id, a new one when nothing names the session:
   // its usage event is found by it
   const cid = convID || randomUUID()
@@ -3273,16 +3410,16 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
   // could have run up
   const book = ledger(tok, cid, since, signal, !!convID)
   const { first, blobs } = buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
-  // the web-search test switch, as it is at the Run's start (plugins#635)
-  const search = webSearchDir()
   const o = await open(
     base,
     {
       "content-type": "application/connect+proto",
       "connect-protocol-version": "1",
+      "user-agent": CONNECT_USER_AGENT,
       authorization: `Bearer ${tok}`,
       "x-cursor-client-version": await clientVersion(),
       "x-cursor-client-type": "cli", // else Cursor adds a prompt of its own
+      ...timezoneHeader(),
       "x-ghost-mode": "true", // privacy mode: nothing kept for training
       "x-request-id": randomUUID(),
       ...await teamHeader(tok),
@@ -3290,13 +3427,16 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
       "x-cursor-agent-allowed-tools": allowedTools(search),
     },
     signal,
+    H1.atOnce,
+    undefined,
+    forceH1,
   )
   if (o.error) return book.done(), o
   const { session, req } = o
   let closed = false
   let heartbeat
   // a Run Cursor stops answering ends, as a retained one does (#2672)
-  const quiet = new Quiet(NATIVE_LIMITS, () => close(), { path: "stateless", model: id, why, search })
+  const quiet = new Quiet(NATIVE_LIMITS, () => close(), { path: "stateless", model: id, why })
   const send = (msg) => {
     if (!closed && !req.destroyed && req.writable) {
       quiet.trace?.frame("out", msg)
@@ -3342,13 +3482,13 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
     owedUsage: book.owed,
     note: (name) => quiet.trace?.event(name),
     search: search ? () => quiet.trace?.searchAsked() : null,
+    searchCards,
     scaleKey: scale ?? StepScale.key(tok, convID),
   })
   const wrapped = (async function* () {
     try {
       for await (const v of it) {
         if (v?.error) quiet.failed(v.error)
-        else if (v?.stop) quiet.ended()
         yield v
       }
     } finally {
@@ -3377,7 +3517,7 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
 // countMisses: stateless steps in a row whose own count didn't come in
 // usageWait (decode's tail)
 const countMisses = { n: 0 }
-async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
+async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, searchCards = false, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
   let calls = 0
   // answered: the step's calls answered here (a refusal, the MCP tool
   // list), which Cursor's count of the step's calls takes in too (#142)
@@ -3452,6 +3592,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     if (!counted && !usage.input && !usage.cacheRead && !usage.cacheWrite) usage.input = estimate
     const prompt = usage.input + usage.cacheRead + usage.cacheWrite
     if (ownCount) stepScale.learn(scaleKey, prompt, estimate)
+    const searches = step.takeSearches()
+    const searchUsage = searches > 0 ? { magpie_searches: searches } : {}
     const deferred = more && more.input + more.output + more.cacheRead + more.cacheWrite > 0
     const deferredUsage = deferred
       ? {
@@ -3466,7 +3608,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     // a tool step owed to a later one says 0, or under the estimate switch
     // (plugins#1615) the estimate, marked so magpie records none of it
     if (calls > 0 && prompt === 0 && !usage.output && estimate > 0 && estimateSteps()) {
-      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), deferredUsage) }
+      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), { ...deferredUsage, ...searchUsage }) }
     }
     return {
       stop: calls > 0 ? "tool_calls" : "stop",
@@ -3477,6 +3619,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
         prompt_tokens_details: { cached_tokens: usage.cacheRead, cache_write_tokens: usage.cacheWrite },
         ...(usage.reasoning ? { completion_tokens_details: { reasoning_tokens: usage.reasoning } } : {}),
         ...deferredUsage,
+        ...searchUsage,
       },
     }
   }
@@ -3628,7 +3771,12 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
                 case 7: // a call the model is writing
                   // still named in an empty reply's list: only their ids are read
                   count(seen.updates, u.num)
-                  if (step.update(u.num, uf) && (note?.("completed by Cursor"), stepDone())) handing = true
+                  if (step.update(u.num, uf)) {
+                    const card = step.takeSearch()
+                    if (card && searchCards) yield { search: card }
+                    note?.("completed by Cursor")
+                    if (stepDone()) handing = true
+                  }
                   break
                 default:
                   count(seen.updates, u.num)
@@ -3637,12 +3785,13 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             break
           case 2: {
             // exec_server_message: the server asks the client to run something
-            step.exec(m.data)
-            const call = exec(m.data, tools, send, closeExec, seen.refused)
+            const sw = search ? step.searchWrite(m.data) : null
+            if (!sw) step.exec(m.data)
+            const call = exec(m.data, tools, send, closeExec, seen.refused, false, sw)
             if (call) {
               said += call.args.length
               yield { tool: { index: calls++, ...call } }
-            } else if (!fields(m.data).some((e) => e.num === 10)) answered++
+            } else if (!sw && !fields(m.data).some((e) => e.num === 10)) answered++
             // every call made: the caller runs them
             if (stepDone()) handing = true
             break
@@ -3679,18 +3828,22 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             break
           }
           case 7: {
-            // interaction_query: Cursor's own web search, approved under the
-            // web-search test switch (plugins#635); anything else, or the
-            // switch off, goes unanswered as before
+            // interaction_query: Cursor's own web search or fetch, approved when
+            // this Run allows search (plugins#635, yetone/magpie#9027);
+            // anything else, or with search off, goes unanswered as before
             const q = search ? webSearchQuery(m.data, fields) : null
             if (!q) {
               count(seen.messages, m.num)
               break
             }
+            if (q.field === 2 && !q.args) step.rejectSearch()
+            else if (q.field === 2 && q.args) step.noteSearchQuery(m.data)
             search()
             send(webSearchAnswer(pb, q))
             break
           }
+          case 8:
+            break
           default:
             count(seen.messages, m.num)
         }
@@ -3752,7 +3905,8 @@ function emptyWhy(how, seen, usage) {
 // exec answers what the server asks the client to run: a call of the
 // caller's tools is returned, the list of them is given, and anything else
 // is refused.
-function exec(msg, tools, send, closeExec, refused, native = false) {
+function exec(msg, tools, send, closeExec, refused, native = false, searchSpill = null) {
+  const startedAt = Date.now()
   const es = native ? nativeFields(msg) : fields(msg)
   // ExecServerMessage.id is a proto3 uint32: an omitted field means zero.
   // Explicit malformed fields must not acquire that valid default.
@@ -3778,11 +3932,12 @@ function exec(msg, tools, send, closeExec, refused, native = false) {
     nativeCall ??= call
   }
   const answer = (num, res) => {
-    send(pb().bytes(2, pb().varint(1, id).str(15, execID).bytes(num, res)).done())
+    const elapsed = Math.max(0, Math.min(0x7fffffff, Date.now() - startedAt))
+    send(pb().bytes(2, pb().varint(1, id).str(15, execID).varint(39, elapsed).bytes(num, res)).done())
     closeExec(id)
   }
   const unavailable = () => {
-    const kind = es.find((e) => ![1, 15, 19, 55].includes(e.num))?.num ?? 0
+    const kind = es.find((e) => !EXEC_META.has(e.num))?.num ?? 0
     refused?.set(kind, (refused.get(kind) ?? 0) + 1)
     send(pb().bytes(5, pb().bytes(2, pb().varint(1, id).str(2, "not available"))).done())
     closeExec(id)
@@ -3791,6 +3946,16 @@ function exec(msg, tools, send, closeExec, refused, native = false) {
   // A foreign/unregistered MCP or approval flow is unavailable to this bridge.
   // Refuse it like a native shell request, then let the model continue.
   if (nativeUnavailable) return unavailable()
+  if (searchSpill) {
+    // AgentClientMessage field 2 (exec reply) -> write_result (field 3) ->
+    // rejected (field 6: path 1, reason 2). Unlike an exec throw ("not
+    // available", outer field 5 -> throw field 2, which aborts Cursor's search
+    // step), WriteResult.rejected tells Cursor no spill file was written so
+    // Cursor omits spill-file references and still returns the inline
+    // WebSearchResult summary in tool_call_completed (18).
+    answer(3, pb().bytes(6, pb().str(1, searchSpill.path).str(2, "not available")))
+    return null
+  }
   for (const e of es) {
     switch (e.num) {
       case 11: {
@@ -3845,7 +4010,7 @@ function kept(res) {
 }
 
 // answer runs a chat completion on Cursor, the account kept (errorResponse).
-const answer = async (auth, chat, signal, session) => kept(await answerOf(auth, chat, signal, session))
+const answer = async (auth, chat, signal, session, opts) => kept(await answerOf(auth, chat, signal, session, opts))
 
 // maxOnly are the ids Cursor said it serves in Max Mode only.
 const maxOnly = new Set()
@@ -3862,7 +4027,7 @@ const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(St
 
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
-async function answerOf(auth, chat, signal, session = "") {
+async function answerOf(auth, chat, signal, session = "", { chatSearches = false, searchCards = false } = {}) {
   let tok
   try {
     tok = await tokenOf(auth)
@@ -3870,6 +4035,7 @@ async function answerOf(auth, chat, signal, session = "") {
     return errorResponse({ status: e.status ?? 401, message: e.message })
   }
   if (signal?.aborted) return errorResponse({ status: 410, message: "the request was cancelled" })
+  const search = chatSearches && chatRequestsSearch(chat)
   const tools = toolsOf(chat)
   const convID = conversationID(chat, session)
   const prepared = nativeSessions.prepare(tok, chat, convID, tools)
@@ -3884,6 +4050,7 @@ async function answerOf(auth, chat, signal, session = "") {
     const tier = chat.service_tier
     const fast = tier === "priority" || tier === "fast" ? true : tier ? false : undefined
     const req = request(raw, model, chat.reasoning_effort ?? "", fast)
+    if (req.error) return errorResponse(req.error)
     const id = req.id
     const params = req.params
     let maxMode = req.maxMode || maxOnly.has(id)
@@ -3891,13 +4058,13 @@ async function answerOf(auth, chat, signal, session = "") {
     // what the estimate is scaled by: this conversation's last counted
     // step, else its session's, else its model's (plugins#1615)
     const scale = StepScale.scope(tok, { conversation: convID, session: sessionKeyOf(chat, session), model: id })
-    let base = await agentURL(tok, false)
+    let { url: base, forceH1 } = await agentConfig(tok, false)
     const once = async () => {
       // Retention is an optimization. Admission pressure or unavailable ownership
       // uses the original history builder/decoder without cancelling a live parent.
-      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
+      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure }, { search, searchCards })
       if (native) native.scale = scale
-      const args = { tok, base, id, tools, conv, convID, signal, maxMode, params, scale }
+      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale, search, searchCards }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
       // A Run that went on from a kept turn and failed before any output:
       // Cursor refused the checkpoint, or lost what it names. The same
@@ -3932,9 +4099,10 @@ async function answerOf(auth, chat, signal, session = "") {
       // not the region's agent host: once more over HTTP/2 there.
       const viaH1 = !!r.h1
       h1Until = 0
-      const fresh = await agentURL(tok, true)
-      if (fresh !== base || viaH1) {
-        base = fresh
+      const fresh = await agentConfig(tok, true)
+      if (fresh.url !== base || fresh.forceH1 !== forceH1 || (viaH1 && !fresh.forceH1)) {
+        base = fresh.url
+        forceH1 = fresh.forceH1
         r = await once()
       }
     }
@@ -4004,25 +4172,31 @@ async function answerOf(auth, chat, signal, session = "") {
   let began = false
   const stream = new ReadableStream({
     async pull(ctl) {
-      const next = await events.next()
-      if (!began) {
-        began = true
-        ctl.enqueue(chunk({ role: "assistant", content: "" }))
-      }
-      if (next.done) {
-        r.delivered?.()
-        ctl.enqueue(enc.encode("data: [DONE]\n\n"))
-        return ctl.close()
-      }
-      const e = next.value
-      if (e.text) ctl.enqueue(chunk({ content: e.text }))
-      else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
-      else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
-      else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
-      else if (e.error) {
-        const err = poolsHint(tok, model, e.error)
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
-        ctl.close()
+      for (;;) {
+        const next = await events.next()
+        if (!began) {
+          began = true
+          ctl.enqueue(chunk({ role: "assistant", content: "" }))
+        }
+        if (next.done) {
+          r.delivered?.()
+          ctl.enqueue(enc.encode("data: [DONE]\n\n"))
+          return ctl.close()
+        }
+        const e = next.value
+        if (e.text) return ctl.enqueue(chunk({ content: e.text }))
+        if (e.reasoning) return ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
+        if (e.search) {
+          if (!searchCards) continue
+          return ctl.enqueue(enc.encode(`data: ${JSON.stringify({ id: cid, object: "chat.completion.chunk", created, model, choices: [], magpie_search: e.search })}\n\n`))
+        }
+        if (e.tool) return ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
+        if (e.stop) return ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
+        if (e.error) {
+          const err = poolsHint(tok, model, e.error)
+          ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
+          return ctl.close()
+        }
       }
     },
     async cancel() {
@@ -4082,14 +4256,13 @@ export async function CursorAuthPlugin(input) {
       return false
     }
   })
-  // the web-search test switch (plugins#635): the same folder, "" while off
-  setWebSearch(() => {
-    try {
-      return input?.magpie?.option?.(ID, WEB_SEARCH) === true && input.directory ? join(input.directory, "cursor-traces") : ""
-    } catch {
-      return ""
-    }
-  })
+  // chatSearches: this magpie honours searches: true on a chat-only plugin
+  // and passes a client's web search on as web_search_options or a web_search*
+  // tool (yetone/magpie#9027)
+  const chatSearches = input?.magpie?.chatSearches === true
+  // searchCards: this magpie decodes top-level magpie_search SSE chunks into
+  // search cards on translated replies and strips them on Chat passthrough
+  const searchCards = input?.magpie?.searchCards === true
   return {
     auth: {
       provider: ID,
@@ -4113,7 +4286,7 @@ export async function CursorAuthPlugin(input) {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
             const session = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get(SESSION) ?? ""
-            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session)
+            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session, { chatSearches, searchCards })
           },
         }
       },
@@ -4136,12 +4309,6 @@ export async function CursorAuthPlugin(input) {
           label: "Wire trace",
           description:
             "For a bug report: when a Cursor request fails, saves the shape of what Cursor sent and what was sent back (each frame's kind, field numbers, size and time) to the cursor-traces folder in magpie's folder. No prompt or reply text, tool names or arguments, tokens, headers or account ids are written. The newest 20 are kept.",
-        },
-        {
-          key: WEB_SEARCH,
-          label: "Cursor web search (test)",
-          description:
-            "A test for plugins#635: lets Cursor search the web itself and approves each search it asks for, and saves the trace of every request in which Cursor searched, as Wire trace does, whether it worked or not. Cursor's other tools stay refused.",
         },
         {
           key: CHECKPOINT_RESUME,
@@ -4216,6 +4383,7 @@ export async function CursorAuthPlugin(input) {
         name: "Cursor",
         npm: CHAT,
         api: AGENT,
+        ...(chatSearches ? { searches: true } : {}),
         ...was,
         models: {
           auto: { name: "Auto", limit: { context: DEFAULT_CONTEXT, output: 0 }, attachment: true, tool_call: true },

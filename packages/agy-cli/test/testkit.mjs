@@ -51,10 +51,10 @@ export const GATEWAY_FREE_FILE = path.join(REPO_DIR, "gateway-free.mjs")
 export const DEFAULT_AGENT_FILE = path.join(REPO_DIR, "default-agent.mjs")
 export const AGENT_SUMMARY_FILE = path.join(REPO_DIR, "agent-summary.mjs")
 export const HOSTED_SEARCH_FILE = path.join(REPO_DIR, "hosted-search.mjs")
+export const HISTORY_GC_FILE = path.join(REPO_DIR, "history-gc.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
-export const OFFERED_TTL_MS = 60 * 60 * 1000
 
 const RUNTIME_SPECIFIER = "agy-testkit:runtime"
 const RUNTIME_NAMES = ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "process"]
@@ -244,7 +244,24 @@ class FakeAgy {
     // listTools(env) false stands in for an `nc` agy never runs (nc.cmd
     // under agy 1.5 on Windows, plugins#1239).
     this.listsTools = () => typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false
+    // agy starts its --log-file afresh and says there, some seconds after
+    // it starts, that it has the experiments it fetches after signing in
+    // (plugins#2297); experimentsDelayMs null: it never says so
+    const logAt = child.args.indexOf("--log-file")
+    this.logFile = logAt >= 0 ? child.args[logAt + 1] : null
+    this.experimented = false
+    if (this.logFile) {
+      try { fs.writeFileSync(this.logFile, "I1210 00:00:00.000000       1 serve.go:30] Starting ACP server (fake)\n") } catch {}
+      const say = () => {
+        if (child.closed) return
+        this.experimented = true
+        try { fs.appendFileSync(this.logFile, `I1210 00:00:04.000000      50 experiment_manager.go:120] ${kit.experimentsLine}\n`) } catch {}
+      }
+      if (kit.experimentsDelayMs === 0) say()
+      else if (kit.experimentsDelayMs != null) this.experimentsTimer = setTimeout(say, kit.experimentsDelayMs).unref()
+    }
     child.onKill = () => {
+      clearTimeout(this.experimentsTimer)
       this.watchSocket?.close()
       for (const waiter of this.cancelWaiters.splice(0)) waiter()
     }
@@ -308,6 +325,10 @@ class FakeAgy {
       else reply()
     } else if (method === "session/new" && this.kit.sessionNewError) {
       // Real agy 1.5.3 not signed in: {"code":-32000,"message":"Authentication required"}.
+      // sessionNewLog: what agy logged on the way, e.g. why its renewal failed
+      if (this.kit.sessionNewLog && this.logFile) {
+        try { fs.appendFileSync(this.logFile, this.kit.sessionNewLog) } catch {}
+      }
       this.send({ id, error: this.kit.sessionNewError })
     } else if (method === "session/resume" && this.kit.sessionResume && this.kit.sessionResumeError) {
       this.send({ id, error: this.kit.sessionResumeError })
@@ -363,6 +384,8 @@ class FakeAgy {
 
   async runPrompt(id, params) {
     const index = this.kit.promptSerial++
+    // what agy had of its experiments as the prompt came
+    this.kit.promptExperimented.push({ spawn: this.spawnIndex, experimented: this.experimented })
     this.cancelPending = false
     const handler = this.kit.prompts[index] ?? this.kit.defaultPrompt
     if (typeof handler !== "function") {
@@ -496,8 +519,13 @@ class FakeSocket extends EventEmitter {
 
 function builtinModule(name, overrides) {
   const real = require(name)
-  const exported = overrides ? { ...real, ...overrides } : real
-  const names = [...new Set([...Object.keys(exported).filter((key) => IDENTIFIER_RE.test(key)), "default"])]
+  // the rest is read from the real module when used, so a test that swaps
+  // one of its functions (fs.renameSync) reaches the bridge with an
+  // override beside it
+  const exported = overrides
+    ? new Proxy(real, { get: (target, key) => Object.hasOwn(overrides, key) ? overrides[key] : Reflect.get(target, key) })
+    : real
+  const names = [...new Set([...Object.keys({ ...real, ...overrides }).filter((key) => IDENTIFIER_RE.test(key)), "default"])]
   return new vm.SyntheticModule(names, function init() {
     for (const key of names) this.setExport(key, key === "default" ? exported : exported[key])
   }, { identifier: `${name}?agy-testkit` })
@@ -509,6 +537,26 @@ function sourceModule(file, extraSource, url, transform) {
   return new vm.SourceTextModule(source, {
     identifier: `${pathToFileURL(file).href}?agy-testkit=${++instanceSerial}`,
     initializeImportMeta(meta) { meta.url = url },
+  })
+}
+
+// fs.promises whose access(file, X_OK) fails EACCES, as Linux's does on a
+// noexec mount, for each file kit.noexec(file) names.
+function noexecPromises(kit) {
+  const real = fs.promises
+  return new Proxy(real, {
+    get(target, property) {
+      if (property === "access") {
+        return async (file, mode) => {
+          if (mode & fs.constants.X_OK && kit.noexec?.(String(file))) {
+            throw Object.assign(new Error(`EACCES: permission denied, access '${file}'`), { code: "EACCES" })
+          }
+          return target.access(file, mode)
+        }
+      }
+      const value = Reflect.get(target, property, target)
+      return typeof value === "function" ? value.bind(target) : value
+    },
   })
 }
 
@@ -546,6 +594,7 @@ export async function createBridgeKit(options = {}) {
     initialAgyModel: options.initialAgyModel ?? "gemini-3.8-flash-low",
     offeredModels: options.offeredModels ?? null,
     sessionNewError: options.sessionNewError ?? null,
+    sessionNewLog: options.sessionNewLog ?? "",
     sessionTier: options.sessionTier ?? null,
     setModelError: options.setModelError ?? null,
     sessionNewDelayMs: options.sessionNewDelayMs ?? 0,
@@ -558,6 +607,9 @@ export async function createBridgeKit(options = {}) {
     sessionClose: options.sessionClose ?? false,
     promptImages: options.promptImages ?? false,
     bootDelayMs: options.bootDelayMs ?? 0,
+    experimentsDelayMs: options.experimentsDelayMs === undefined ? 0 : options.experimentsDelayMs,
+    experimentsLine: options.experimentsLine ?? "Experiments refreshed after login",
+    promptExperimented: [],
     appendable: options.appendable ?? false,
     listTools: options.listTools ?? true,
     watchTools: options.watchTools ?? true,
@@ -569,6 +621,7 @@ export async function createBridgeKit(options = {}) {
     turns: [],
     env: null,
     module: null,
+    noexec: options.noexec ?? null,
   }
   kit.agyPath = makeFakeAgy(tmp, "agy-a")
   kit.makeFakeAgy = (name) => makeFakeAgy(tmp, name)
@@ -714,6 +767,9 @@ export async function createBridgeKit(options = {}) {
       },
     },
     "node:os": { homedir: () => home, tmpdir: () => options.tmpdir ?? tmp },
+    // kit.noexec(file): a file on a filesystem mounted noexec, which
+    // access(X_OK) turns away (plugins#2135)
+    "node:fs": { promises: noexecPromises(kit) },
   }
   const runtime = new vm.SyntheticModule(RUNTIME_NAMES, function init() {
     this.setExport("Date", clock.Date)
@@ -779,6 +835,7 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./default-agent.mjs") module = sourceModule(DEFAULT_AGENT_FILE, "", defaultAgentUrl)
     else if (key === "./agent-summary.mjs") module = sourceModule(AGENT_SUMMARY_FILE, "", agentSummaryUrl)
     else if (key === "./hosted-search.mjs") module = sourceModule(HOSTED_SEARCH_FILE, "", hostedSearchUrl)
+    else if (key === "./history-gc.mjs") module = sourceModule(HISTORY_GC_FILE, "", pathToFileURL(HISTORY_GC_FILE).href)
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
@@ -802,7 +859,10 @@ export async function createBridgeKit(options = {}) {
   kit.plugin = await ns.AntigravityBridgePlugin(options.pluginInput, options.pluginOptions)
   kit.loaded = await kit.plugin.auth.loader()
 
-  kit.models = () => kit.plugin.provider.models()
+  // ctx as magpie's host gives it; { refresh: true } is the user refreshing
+  // the list (kit.refresh)
+  kit.models = (ctx) => kit.plugin.provider.models(undefined, ctx)
+  kit.refresh = () => kit.models({ refresh: true })
   kit.fetch = (url, init) => kit.loaded.fetch(url, init)
   kit.request = (body, init = {}) => kit.fetch(MESSAGES_URL, { method: "POST", body: JSON.stringify(body), ...init })
   kit.countTokens = async (body) => {
@@ -821,6 +881,8 @@ export async function createBridgeKit(options = {}) {
       await proc.stop().catch(() => {})
     }
     await kit.finishChildren()
+    // the sessions written down (history-gc.mjs) land before tmp goes
+    await ns.madeSessionsSettled?.()
     fs.rmSync(tmp, { recursive: true, force: true })
   }
   return kit

@@ -3,7 +3,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
-import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
+import { asIDE, fakeTrae, json, signedIn, sse } from "./fake.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -60,7 +60,7 @@ test("the config declares the known models; the live list replaces them", async 
   expect(live["glm-5.2"].limit.context).toBe(200000)
   // no batch list (404 here): one function at a time
   expect(f.seen[0].path).toBe("/api/ide/v1/batch_get_detail_param")
-  expect(f.seen.slice(1).map((r) => r.json.function).sort()).toEqual(["chat_v3", "solo_agent", "solo_agent_lite", "solo_coder", "solo_work_lite"])
+  expect(f.seen.slice(1).map((r) => r.json.function).sort()).toEqual(["builder", "builder_v3", "chat_v3", "solo_agent", "solo_agent_lite", "solo_coder", "solo_work_lite"])
 })
 
 // what batch_get_detail_param answered TRAE SOLO CN, cut down: each
@@ -78,7 +78,7 @@ const BATCH = { function_configs: [
     { config_name: "glm-5.2", usage: "chat_completion", display_config: { display_name: "GLM-5.2" }, model_detail_list: [{ model_name: "glm-5.2__dev" }] },
     { config_name: "deepseek-v4.1-flash", usage: "chat_completion", display_config: { display_name: "DeepSeek-V4.1-Flash", multimodal: true }, context_window_tokens: { dev: 200000, max: 1000000 }, model_detail_list: [{ model_name: "deepseek-v4.1-flash__max", max_tokens: 128000 }, { model_name: "deepseek-v4.1-flash__dev", max_tokens: 64000 }] },
   ] },
-  { function: "builder", config_info_list: [{ config_name: "builder-only", usage: "chat_completion" }] },
+  { function: "code_reviewer", config_info_list: [{ config_name: "reviewer-only", usage: "chat_completion" }] },
 ] }
 
 test("the lists are asked in one batch, as TRAE SOLO CN asks them, and DeepSeek V4.1 Flash is the TRAE agent's (yetone/magpie#681)", async () => {
@@ -89,11 +89,12 @@ test("the lists are asked in one batch, as TRAE SOLO CN asks them, and DeepSeek 
   const p = await given(hooks)
   const live = await hooks.provider.models(p, { auth: signedIn() })
   // one ask for the lists, the client SOLO CN is, beside the credits page
-  // the account's plan is read from (0.2.61)
-  expect(f.seen.map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
-  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param")
+  // the account's plan is read from (0.2.61); the ask as the IDE is
+  // ideclient.test.mjs's
+  expect(f.seen.filter((r) => !asIDE(r)).map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
+  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(r))
   expect(r.json).toEqual({
-    functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder"], agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
+    functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder", "builder_v3", "builder"], agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
     mode_type: 0, access_type: 0, ab_force_vids: "", ab_autotest_advanced_mode: 0, show_custom_model: true,
   })
   expect(r.headers.get("x-ide-version")).toBe("0.1.69")
@@ -164,7 +165,7 @@ test("a refresh that joins a request's failing read still hears the expiry", asy
   const outcome = await refreshOutcome
   expect(outcome.ok).toBe(false)
   expect(outcome.error.message).toContain("sign in again")
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(1)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(1)
 })
 
 test("a re-sign-in is not held to the cached expiry: the host's refresh reads again", async () => {
@@ -184,7 +185,7 @@ test("a re-sign-in is not held to the cached expiry: the host's refresh reads ag
   lapsed = false
   const ms = await hooks.provider.models(p, { auth: signedIn({ access: "jwt-2", refresh: "r-2" }) })
   expect(Object.keys(ms)).toContain("glm-5.3")
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(2)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(2)
 })
 
 test("SOLO's and the TRAE agent's models are listed too, and asked through the function that lists them (yetone/magpie#681)", async () => {
@@ -253,7 +254,11 @@ test("when the list can't be read, the known models stand", async () => {
   f.route("POST /api/ide/v1/get_detail_param", () => new Response("down", { status: 503 }))
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const p = await given(hooks)
-  expect(await hooks.provider.models(p, { auth: signedIn() })).toBe(p.models)
+  // the known models, said to be fallen back, so magpie keeps the list it
+  // had rather than take these as the account's (plugins#1928)
+  const live = await hooks.provider.models(p, { auth: signedIn() })
+  expect(Object.fromEntries(Object.entries(live))).toEqual(p.models)
+  expect(live[Symbol.for("magpie.fellBack")]).toBe(true)
 })
 
 // as Trae CN answered the reporter (yetone/magpie#681): chat_v3 lists

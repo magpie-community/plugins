@@ -185,8 +185,9 @@ itself.
   - an MD5 signature;
   - the machine id and the client's headers.
   - `Cosy-Version`: the worker runtime version that Qoder's desktop app
-    ships (1.1.96-hotfix.8 in app 0.5.20, since 0.2.75, #1560; before
-    that 1.1.69 in app 0.4.8, from 0.2.23, #281), because
+    ships (1.1.102-hotfix.6 in app 0.6.6, since 0.2.93, #2186; before
+    that 1.1.96-hotfix.8 in app 0.5.20, from 0.2.75, #1560, and 1.1.69 in
+    app 0.4.8, from 0.2.23, #281), because
     `Cosy-ClientType` says the desktop app.
 
 **Reading the reply**
@@ -503,6 +504,18 @@ A sign-in reads the user info, and a renewal reads it again (outside the token l
 so an account stored by an earlier version shows the phone on the card at its next
 renewal. A failed read changes nothing and never costs a sign-in.
 
+## Dedicated credit packages (since 0.2.91)
+
+A package in the usage's `dedicatedResourcePackages` (SOTA Exclusive
+Credits, QBot Exclusive Credits) is a window named as Qoder's own panel
+names it: the English title in its `displayLabels`, else the title it has
+in another language, else its `name` (an internal id such as
+`act-20261203-307`, #2058). What is left in it and its `expiresAt` are the
+window's `runsOut` and `runsOutAt`, so magpie says when it lapses. Each is
+spent first on one model or agent only, so it is set aside: one used up
+doesn't stop the account, and "Total credits" counts only the plan, add-on
+and shared credits.
+
 ## QwenWork (千问办公)
 
 `QwenWork` and `QwenWork 企业版` serve Alibaba's own QwenWork (qwenwork.cn)
@@ -555,8 +568,9 @@ which sends them as the account, on the device token (`Bearer`,
 rotated once and the page asked again.
 
 International campaigns also need Qoder's native device identity:
-`Cosy-MachineToken` and `Cosy-MachineType`. Without them, the server can
-return HTTP 200 but omit the daily claim. The plugin reads them from
+`Cosy-MachineToken` and `Cosy-MachineType`, with `Cosy-MachineCode` when
+the helper names one (since 0.2.94, as Qoder's app sends it). Without them,
+the server can return HTTP 200 but omit the daily claim. The plugin reads them from
 Qoder's own `runtime-info` helper for the signed-in uid, sharing an
 in-flight read and caching it in memory for an hour. The same identity
 goes on the list, the claim and a device-token retry; it is not saved in
@@ -611,6 +625,31 @@ Qoder CN's `runtime-info` for environment `0` (the international one is
 - Not tried with a real Qoder CN account: whether Qoder CN now hides the
   daily claim from a request without the identity, as the international
   site does, is inferred from its clients, not seen.
+
+Free accounts (since 0.2.88, #1926): from 2026-11-19 10:00 (Beijing)
+neither site gives the daily credits to a free (体验版) account
+([Qoder](https://docs.qoder.com/events/100credits),
+[Qoder CN](https://docs.qoder.cn/events/100credits)). When a check-in
+finds nothing to claim, for want of the device identity or because the
+list offers none, it reads the account's usage, and if the plan
+(`userType`) is `personal_standard` it is `ineligible` for the day with a
+message saying so and linking the site's page, instead of saying to
+install Qoder or that Qoder decides per device. A plan that is anything
+else, or a usage that can't be read, keeps those messages. The plan never
+stops a claim: a list that offers `CLAIMABLE` is claimed whatever the
+plan (a Qoder CN membership card, 会员卡, still gets the credits).
+- Since 0.2.90: a list that names the daily campaign without offering it
+  (`claimStatus` neither `CLAIMABLE` nor a running `CLAIMED`) was
+  "today's credits aren't offered yet", `failed` and asked again all day,
+  on a free account too (onezion12344 on #1926, a Free card on
+  qoder.com). Once no campaign listed is still to start, a free account
+  is `ineligible` with the plan's message; one still to start (before
+  10:00 Beijing) is waited for whatever the plan. A helper that is there
+  but can't be read is the plan's `ineligible` too on a free account,
+  since no identity would bring the credits.
+- Not tried with a real free account: what the campaigns list now
+  answers one is taken from the official pages and the reporters'
+  cards, not seen.
 
 - **List:** `GET <openapi>/sash/api/v1/me/campaigns`: `campaigns[]` with
   `campaignId`, `actionType`, `claimStatus` (`CLAIMABLE`, `CLAIMED`),

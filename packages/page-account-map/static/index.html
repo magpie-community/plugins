@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Billing · Magpie</title>
+  <link rel="icon" href="brand-icon.png" type="image/png">
+  <script>
+    (function () {
+      var p = new URLSearchParams(location.search);
+      var t = p.get("theme");
+      if (t !== "dark" && t !== "light") {
+        t = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      }
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <!--__BOOT_INJECT__-->
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="brand-icon.png" alt="" class="brand-icon">
+        <div class="brand-meta">
+          <div class="brand-row">
+            <h1 data-i18n="app.title">Billing</h1>
+            <span class="badge badge-subtle" data-i18n="app.subtitle">Subscriptions &amp; Routing</span>
+          </div>
+          <div class="status-line" id="statusLine" data-i18n="app.loading">Loading billing data…</div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <div class="dropdown" id="addMenuWrap">
+          <button class="btn btn-primary" id="btnAddMenu" type="button">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+            <span data-i18n="action.add">Add</span>
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="opacity:.75"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+          </button>
+          <div class="dropdown-menu" id="addMenu" hidden>
+            <button class="dropdown-item" data-create="service" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.75 3.5 9h4.25L7 14.25 12.5 7H8.25L9 1.75Z"/></svg>
+              <span data-i18n="action.addService">Add AI Subscription (Claude / OpenAI / Cursor…)</span>
+            </button>
+            <button class="dropdown-item" data-create="card" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="3.25" width="12.5" height="9.5" rx="2"/><path d="M1.75 6.5h12.5M4.5 10h2.5"/></svg>
+              <span data-i18n="action.addCard">Add Payment Card / Method</span>
+            </button>
+            <button class="dropdown-item" data-create="maintainer" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 13.5c.6-2.5 2.6-3.75 5.25-3.75s4.65 1.25 5.25 3.75"/></svg>
+              <span data-i18n="action.addMaintainer">Add Billing Account (App Store / Google Play / Direct…)</span>
+            </button>
+            <button class="dropdown-item" data-create="transaction" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.25h9v11.5l-1.8-1.2-1.8 1.2-1.8-1.2-1.8 1.2-1.8-1.2V2.25Z"/><path d="M5.75 6h4.5M5.75 8.75h3"/></svg>
+              <span data-i18n="action.addTransaction">Record Payment / Renewal</span>
+            </button>
+            <button class="dropdown-item" data-create="device" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.25" y="1.75" width="7.5" height="12.5" rx="1.75"/><path d="M7 11.75h2"/></svg>
+              <span data-i18n="action.addDevice">Add Device</span>
+            </button>
+          </div>
+        </div>
+        <button class="btn" id="btnRefresh" type="button" data-i18n-title="action.refreshTitle" title="Refresh live Magpie account quotas">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.68"/><path d="M13.5 2.5v2.75h-2.75"/></svg>
+          <span data-i18n="action.refresh">Refresh</span>
+        </button>
+        <button class="btn" id="btnPrivacy" type="button" aria-pressed="false" data-i18n-title="action.privacyTitle" title="Mask emails and aliases for screenshots or sharing">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.75 8s2.25-4 6.25-4 6.25 4 6.25 4-2.25 4-6.25 4-6.25-4-6.25-4Z"/><circle cx="8" cy="8" r="1.75"/></svg>
+          <span id="btnPrivacyLabel" data-i18n="action.privacy">Mask</span>
+        </button>
+        <button class="btn btn-lang" id="btnLang" type="button" data-i18n-title="action.langTitle" title="Switch language (EN / 中文)">中文</button>
+        <button class="btn btn-icon-action" id="btnTheme" type="button" data-i18n-title="action.themeTitle" data-i18n-aria="action.themeTitle" title="Toggle light / dark theme" aria-label="Toggle light / dark theme">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11Z" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="btn" id="btnSettings" type="button" data-i18n-title="set.title" title="Settings &amp; Local Backup">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.25"/><path d="M13.2 9.4a1.1 1.1 0 0 0 .22 1.2l.04.04a1.3 1.3 0 1 1-1.84 1.84l-.04-.04a1.1 1.1 0 0 0-1.2-.22 1.1 1.1 0 0 0-.67 1.01v.12a1.3 1.3 0 0 1-2.6 0v-.06a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.2.22l-.04.04a1.3 1.3 0 1 1-1.84-1.84l.04-.04a1.1 1.1 0 0 0 .22-1.2 1.1 1.1 0 0 0-1.01-.67h-.12a1.3 1.3 0 0 1 0-2.6h.06a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.2l-.04-.04a1.3 1.3 0 1 1 1.84-1.84l.04.04a1.1 1.1 0 0 0 1.2.22h.05a1.1 1.1 0 0 0 .67-1.01v-.12a1.3 1.3 0 0 1 2.6 0v.06a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.2-.22l.04-.04a1.3 1.3 0 1 1 1.84 1.84l-.04.04a1.1 1.1 0 0 0-.22 1.2v.05a1.1 1.1 0 0 0 1.01.67h.12a1.3 1.3 0 0 1 0 2.6h-.06a1.1 1.1 0 0 0-1.01.67Z"/></svg>
+          <span data-i18n="action.settings">Settings</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="banner-onboarding" id="onboardingBanner" hidden></section>
+    <section class="banner-discover" id="discoverBanner" hidden></section>
+
+    <section class="kpis" id="kpiGrid"></section>
+
+    <section class="alert-strip" id="alertStrip" hidden></section>
+
+    <section class="toolbar">
+      <div class="toolbar-row">
+        <nav class="tabs segs" id="viewTabs" role="tablist">
+          <button class="tab opt active" type="button" data-view="cards" role="tab" aria-selected="true" data-i18n="tab.cards">Cards &amp; Links</button>
+          <button class="tab opt" type="button" data-view="graph" role="tab" aria-selected="false" data-i18n="tab.graph">Topology</button>
+          <button class="tab opt" type="button" data-view="services" role="tab" aria-selected="false" data-i18n="tab.services">Subscriptions</button>
+          <button class="tab opt" type="button" data-view="transactions" role="tab" aria-selected="false" data-i18n="tab.transactions">Timeline</button>
+          <button class="tab opt" type="button" data-view="ops" role="tab" aria-selected="false" data-i18n="tab.ops">Renewals &amp; Devices</button>
+        </nav>
+
+        <div class="toolbar-right">
+          <label class="switch-row" id="onlyRoutedWrap" data-i18n-title="filter.onlyRoutedTitle" title="Show only billing records linked to active Magpie routed accounts">
+            <span id="onlyRoutedLabel" data-i18n="filter.onlyRouted">Routed only</span>
+            <input type="checkbox" id="chkOnlyRouted" class="mp-switch" checked>
+          </label>
+          <label class="switch-row" id="activeOnlyWrap" data-i18n-title="filter.activeOnlyTitle" title="Show only active accounts">
+            <span data-i18n="filter.activeOnly">Active only</span>
+            <input type="checkbox" id="chkActiveOnly" class="mp-switch" checked>
+          </label>
+        </div>
+      </div>
+
+      <div class="filters">
+        <label class="pm-find">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="7" r="4.75"/><path d="m10.75 10.75 3.25 3.25"/></svg>
+          <input class="search-input" id="searchInput" type="search" data-i18n-placeholder="filter.searchPlaceholder" placeholder="Search email, alias, card, device, notes…">
+        </label>
+        <div class="pill-group segs" id="channelFilter"></div>
+        <div class="pill-group segs" id="productFilter"></div>
+        <div class="filter-status" id="filterStatus" hidden></div>
+      </div>
+    </section>
+
+    <main class="main" id="mainView">
+      <div class="empty-box" data-i18n="app.loading">Loading billing data…</div>
+    </main>
+  </div>
+
+  <!-- Right detail drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+  <aside class="drawer" id="detailDrawer" hidden aria-label="Details">
+    <div class="drawer-hd">
+      <div class="drawer-title-wrap">
+        <div class="drawer-kicker" id="drawerKicker"></div>
+        <h2 id="drawerTitle"></h2>
+      </div>
+      <div class="drawer-hd-actions" id="drawerHdActions"></div>
+      <button class="btn btn-icon" id="btnCloseDrawer" type="button" data-i18n-aria="action.close" aria-label="Close">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <!-- Generic CRUD editor modal (click-driven for sandbox="allow-scripts") -->
+  <div class="modal-backdrop" id="editorModal" hidden>
+    <div class="modal">
+      <div class="modal-hd">
+        <h2 id="editorTitle" data-i18n="ed.edit">Edit</h2>
+        <button class="btn btn-icon" id="btnCloseEditor" type="button" data-i18n-aria="action.close" aria-label="Close">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="editorBody"></div>
+      <div class="modal-ft" id="editorFooter">
+        <button class="btn btn-danger" id="btnEditorDelete" type="button" hidden style="margin-right:auto" data-i18n="action.delete">Delete</button>
+        <button class="btn" id="btnEditorCancel" type="button" data-i18n="action.cancel">Cancel</button>
+        <button class="btn btn-primary" id="btnEditorSave" type="button" data-i18n="action.save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & backup modal -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal modal-wide">
+      <div class="modal-hd">
+        <h2 data-i18n="set.title">Settings &amp; Local Backup</h2>
+        <button class="btn btn-icon" id="btnCloseSettings" type="button" data-i18n-aria="action.close" aria-label="Close">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="settingsBody">
+        <div class="settings-sec">
+          <h3 data-i18n="set.secPrefs">Display, Routing &amp; FX Preferences</h3>
+          <label class="settings-switch-row">
+            <div>
+              <div class="settings-switch-title" data-i18n="set.onlyRoutedTitle">Focus on Magpie routed accounts only</div>
+              <div class="sec-desc" data-i18n="set.onlyRoutedDesc">Automatically hides unrouted / archived accounts to match your active Magpie routing pool.</div>
+            </div>
+            <input id="setOnlyRouted" type="checkbox" class="mp-switch" checked>
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="set.displayCurrency">Primary Display Currency</span>
+              <select id="setDisplayCurrency">
+                <option value="USD">USD ($)</option>
+                <option value="CNY">CNY (¥)</option>
+                <option value="EUR">EUR (€)</option>
+                <option value="GBP">GBP (£)</option>
+                <option value="JPY">JPY (¥)</option>
+                <option value="HKD">HKD (HK$)</option>
+                <option value="TRY">TRY (₺)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="set.warnThreshold">Card Binding Warning Threshold (active bindings)</span>
+              <input id="setWarnThreshold" type="number" min="1" max="50" value="5">
+            </label>
+          </div>
+          <div class="field-label-sub" data-i18n="set.ratesTitle">Exchange Rates (1 unit → CNY base)</div>
+          <div class="field-row-3">
+            <label class="field">
+              <span>USD → CNY</span>
+              <input id="setRateUSD" type="number" step="0.01" value="7.2">
+            </label>
+            <label class="field">
+              <span>EUR → CNY</span>
+              <input id="setRateEUR" type="number" step="0.01" value="7.8">
+            </label>
+            <label class="field">
+              <span>GBP → CNY</span>
+              <input id="setRateGBP" type="number" step="0.01" value="9.1">
+            </label>
+          </div>
+          <div class="field-row-3">
+            <label class="field">
+              <span>JPY → CNY</span>
+              <input id="setRateJPY" type="number" step="0.001" value="0.048">
+            </label>
+            <label class="field">
+              <span>HKD → CNY</span>
+              <input id="setRateHKD" type="number" step="0.01" value="0.92">
+            </label>
+            <label class="field">
+              <span>TRY → CNY</span>
+              <input id="setRateTRY" type="number" step="0.001" value="0.135">
+            </label>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary" id="btnSaveSettings" type="button" data-i18n="set.saveSettings">Save Settings</button>
+            <button class="btn" id="btnResetRates" type="button" data-i18n="set.resetRates">Reset default rates</button>
+          </div>
+        </div>
+
+        <div class="settings-sec">
+          <h3 data-i18n="set.secBackup">Local JSON Backup &amp; Migration</h3>
+          <p class="sec-desc">
+            <span data-i18n="set.backupDesc">All data stays strictly local at </span><code id="setLedgerPath">ledger.json</code><span data-i18n="set.backupNoSecrets"> (mode 0600). No passwords, tokens, or full card numbers are ever stored.</span>
+          </p>
+          <div class="btn-row">
+            <button class="btn" id="btnExportJson" type="button" data-i18n="set.export">Export JSON</button>
+            <button class="btn" id="btnCopyJson" type="button" data-i18n="set.copy">Copy JSON</button>
+            <button class="btn" id="btnImportMerge" type="button" data-i18n="set.importMerge">Merge Import</button>
+            <button class="btn btn-danger" id="btnImportReplace" type="button" data-i18n="set.importReplace">Replace Import</button>
+          </div>
+          <textarea id="backupJsonArea" class="json-area" rows="7" data-i18n-placeholder="set.jsonPlaceholder" placeholder="Click &quot;Export JSON&quot; to inspect backup, or paste JSON here to merge or replace…"></textarea>
+        </div>
+
+        <div class="settings-sec">
+          <h3 data-i18n="set.secDemo">Demo &amp; Reset</h3>
+          <div class="btn-row">
+            <button class="btn" id="btnLoadDemo" type="button" data-i18n="set.loadDemo">Load Demo Data (replaces current)</button>
+            <button class="btn btn-danger" id="btnClearAll" type="button" data-i18n="set.clearAll">Clear All Local Data</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

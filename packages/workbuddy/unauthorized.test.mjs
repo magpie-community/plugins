@@ -25,6 +25,7 @@ afterAll(() => (globalThis.fetch = real))
 afterEach(() => {
   globalThis.fetch = offline
   _internal.renewing.clear()
+  _internal.refusedRefresh.clear()
   _internal.renewed.clear()
   _internal.desktopHeld.clear()
 })
@@ -277,4 +278,106 @@ test("a chat sent again as another account carries that account's ids", async ()
   expect(b.get("x-user-id")).toBe("u1")
   expect(b.get("x-conversation-id")).toBe(a.get("x-conversation-id"))
   expect(b.get("x-conversation-request-id")).toBe(a.get("x-conversation-request-id"))
+})
+
+// plugins#1909: two processes of magpie's spend one refresh token at once;
+// WorkBuddy turns the late one away while the other saves what it got. The
+// store is read again for a while before the sign-in is taken as gone.
+test("a refresh token turned away while another process saves its renewal goes on with theirs (plugins#1909)", async () => {
+  const calls = serve({ good: ["theirs"], refresh: refreshRefused })
+  let now = signedIn()
+  const timer = setTimeout(() => (now = signedIn({ access: "theirs", refresh: "r3" })), 300)
+  try {
+    const sets = []
+    const res = await ask(signedIn(), { sets, stored: async () => now })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("X-Magpie-Sign-In")).not.toBe("expired")
+    expect(of(calls, "/v2/chat/completions").map((c) => c.headers.get("authorization"))).toEqual(["Bearer old", "Bearer theirs"])
+    expect(of(calls, REFRESH).length).toBe(1)
+    expect(sets).toEqual([])
+  } finally {
+    clearTimeout(timer)
+  }
+})
+
+test("a renewal whose save fails is said in the log and saved at the next use (plugins#1909)", async () => {
+  const calls = serve()
+  let stored = signedIn()
+  const was = JSON.stringify(stored)
+  let busy = true
+  const tries = [], saves = [], logs = []
+  const client = {
+    auth: { set: async (x) => {
+      tries.push(x)
+      if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+      saves.push(x)
+      stored = x.body
+    } },
+    app: { log: async (x) => void logs.push(x.body) },
+  }
+  try {
+    const hooks = await WorkBuddyAIAuthPlugin({ client })
+    const chat = async () => {
+      const opts = await hooks.auth.loader(async () => stored)
+      const body = JSON.stringify({ model: "deepseek-v4.1-flash", stream: true, messages: [{ role: "user", content: "Say ok." }] })
+      return opts.fetch(CHAT, { method: "POST", body })
+    }
+    expect((await chat()).status).toBe(200)
+    expect(tries.length).toBe(3)
+    expect(logs.length).toBe(1)
+    expect(logs[0]).toMatchObject({ service: "workbuddy-ai", level: "error" })
+    expect(logs[0].message).toContain("EBUSY")
+    expect(JSON.stringify(stored)).toBe(was)
+    busy = false
+    // past KEEP_RENEWED_MS: the renewal is still had, not WorkBuddy asked again
+    _internal.renewed.clear()
+    expect((await chat()).status).toBe(200)
+    expect(saves.length).toBe(1)
+    expect(saves[0]).toMatchObject({ path: { id: "workbuddy-ai" }, body: { access: "new", refresh: "r2", uid: "u1" } })
+    expect((await chat()).status).toBe(200)
+    expect(saves.length).toBe(1)
+    expect(of(calls, REFRESH).length).toBe(1)
+    expect(of(calls, "/v2/chat/completions").map((c) => c.headers.get("authorization"))).toEqual(["Bearer old", "Bearer new", "Bearer new", "Bearer new"])
+    expect(logs.length).toBe(1)
+  } finally {
+    _internal.unsavedSignIns?.clear()
+  }
+})
+
+// plugins#1909: a renewal whose save failed leaves the spent refresh token
+// in the store, and magpie's auth.refresh may come with it before the next
+// use saves it again, past the minute renewed keeps it: the kept renewal is
+// given, or renewed from its own token when near its end.
+async function unsavedRenewal(first) {
+  let n = 0
+  const calls = serve({ refresh: () => ok(n++ ? { ...RENEWED, accessToken: "newer", refreshToken: "r3" } : first) })
+  const stored = signedIn({ expires: Date.now() - 1000 })
+  const client = { auth: { set: async () => { throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'") } }, app: { log: async () => {} } }
+  const hooks = await WorkBuddyAIAuthPlugin({ client })
+  const opts = await hooks.auth.loader(async () => stored)
+  const body = JSON.stringify({ model: "deepseek-v4.1-flash", stream: true, messages: [{ role: "user", content: "Say ok." }] })
+  expect((await opts.fetch(CHAT, { method: "POST", body })).status).toBe(200)
+  _internal.renewed.clear()
+  return { calls, hooks, stored }
+}
+
+test("auth.refresh with a spent token gives the renewal whose save failed (plugins#1909)", async () => {
+  try {
+    const { calls, hooks, stored } = await unsavedRenewal(RENEWED)
+    expect(await hooks.auth.refresh(stored)).toMatchObject({ access: "new", refresh: "r2" })
+    expect(of(calls, REFRESH).map((c) => c.headers.get("x-refresh-token"))).toEqual(["r1"])
+    expect(_internal.unsavedSignIns.size).toBe(0)
+  } finally {
+    _internal.unsavedSignIns?.clear()
+  }
+})
+
+test("auth.refresh renews a kept renewal near its end from its own token (plugins#1909)", async () => {
+  try {
+    const { calls, hooks, stored } = await unsavedRenewal({ ...RENEWED, expiresIn: 180 })
+    expect(await hooks.auth.refresh(stored)).toMatchObject({ access: "newer", refresh: "r3" })
+    expect(of(calls, REFRESH).map((c) => c.headers.get("x-refresh-token"))).toEqual(["r1", "r2"])
+  } finally {
+    _internal.unsavedSignIns?.clear()
+  }
 })

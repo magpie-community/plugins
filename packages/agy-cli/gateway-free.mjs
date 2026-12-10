@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 // Antigravity's desktop app keeps its gateway in ~/.gemini/config/config.json
@@ -136,4 +138,68 @@ function writeWithoutGateway(from, to) {
   const tmp = `${to}.${process.pid}.tmp`
   fs.writeFileSync(tmp, text, { mode: 0o600 })
   fs.renameSync(tmp, to)
+}
+
+// A usage read (usage.mjs) starts agy's whole backend, and on the folder of
+// the user's conversations that backend goes through every one of them on
+// each start, cached or not: measured with agy 1.5.24 and 1,819
+// conversations (1 GB), a signed-in `agy usage` took 1.0-2.0s of user and
+// 2.5-4.8s of system CPU with agy's summaries cache whole, and 0.1-0.3s and
+// 0.06-0.12s on a folder with none, the same quota read. tmr11235 (on X)
+// has 4,162 conversations (6.35 GB) on a four-core server, read every ten
+// minutes. The quota needs none of them.
+//
+// usageOnlyDir is a folder for agy's quota read alone, kept beside the
+// bridge's own (one for each folder it stands for, source): agy's config
+// folder and USAGE_ONLY_NAMES of its antigravity-cli folder linked from
+// source, so agy has the same sign-in (the token file where no keyring is),
+// settings (a proxy) and installation, and no conversation. A link agy
+// replaced with a file of its own is linked again on the next read, and
+// one whose source is gone is taken away. The token file is never copied:
+// where it can't be linked (Windows without the privilege) there is no
+// such folder, null, as when it can't be made, and the read runs on
+// source as before.
+export const USAGE_ONLY_NAMES = ["antigravity-oauth-token", "settings.json", "installation_id", "jetski_state.pbtxt"]
+const TOKEN_FILE = "antigravity-oauth-token"
+
+export function usageOnlyDir(source, env = process.env, platform = process.platform) {
+  if (!source) return null
+  const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
+  const id = createHash("sha256").update(path.resolve(source)).digest("hex").slice(0, 16)
+  const dir = path.join(base, "magpie-agy-bridge", "usage", id)
+  try {
+    fs.mkdirSync(path.join(dir, "antigravity-cli"), { recursive: true, mode: 0o700 })
+    placeLink(path.join(source, "config"), path.join(dir, "config"), platform, false)
+    for (const name of USAGE_ONLY_NAMES) {
+      placeLink(path.join(source, "antigravity-cli", name), path.join(dir, "antigravity-cli", name), platform, name !== TOKEN_FILE)
+    }
+  } catch {
+    return null
+  }
+  return dir
+}
+
+// placeLink has at link to target (a copy, where a file can't be linked
+// and copy allows it), whatever agy left there; at goes with target.
+function placeLink(target, at, platform, copy) {
+  let stat
+  try {
+    stat = fs.statSync(target)
+  } catch {
+    // a file agy wrote in the link's place goes too: a sign-in signed out
+    // of in source isn't kept here
+    let file = false
+    try { file = !fs.statSync(at).isDirectory() } catch {}
+    if (linked(at) || file) fs.rmSync(at, { force: true })
+    return
+  }
+  if (linked(at) && sameTarget(at, target)) return
+  if (linked(at) || fs.existsSync(at)) fs.rmSync(at, { recursive: true, force: true })
+  if (stat.isDirectory()) return fs.symlinkSync(target, at, platform === "win32" ? "junction" : "dir")
+  try {
+    fs.symlinkSync(target, at, "file")
+  } catch (error) {
+    if (!copy || platform !== "win32") throw error
+    fs.copyFileSync(target, at)
+  }
 }

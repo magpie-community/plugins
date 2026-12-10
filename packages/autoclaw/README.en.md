@@ -10,8 +10,8 @@ One package registers two providers, split by where the account lives:
 
 | Provider id | Sign-in | Upstream host | Model refs |
 |---|---|---|---|
-| `autoclaw` | Google / z.ai web OAuth | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` etc. |
-| `autoclaw-cn` | Phone SMS (+86) | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` etc. |
+| `autoclaw` | Google / z.ai web OAuth, pasted access token | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` etc. |
+| `autoclaw-cn` | Phone SMS (+86), pasted access token | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` etc. |
 
 Both providers support magpie's multi-account pools, failover, automatic token rotation and credit balance display. 4 online models verified working, as prefixed routeModelIds (`zai_` Zhipu / `zaicoding_` coding plan):
 
@@ -27,13 +27,16 @@ Like the official client (AutoClaw 2.5.3), the model list is read live from the 
 
 ```sh
 magpie plugin add @magpie-community/opencode-autoclaw-auth
-magpie plugin login autoclaw                   # Google / z.ai web sign-in
-magpie plugin login autoclaw-cn                # phone SMS
+magpie plugin login autoclaw "AutoClaw 网页登录（Google / z.ai）"   # Google / z.ai web sign-in
+magpie plugin login autoclaw-cn "AutoClaw 手机验证码登录（国内）"   # phone SMS
+magpie plugin login autoclaw "AutoClaw 粘贴 accessToken 登录"      # paste an access token
 magpie provider test autoclaw zai_auto
 magpie quota                                   # credit balance
 ```
 
 OpenCode works the same way (`opencode auth login`). Sign-ins are kept in magpie's `plugin-auth.json` (mode 600) or OpenCode's `auth.json`.
+
+**Pasting an access token**: when you already hold a working AT (from the web app or the desktop client) you can skip both the SMS code and the local OAuth and paste it straight in; a `Bearer ` prefix is stripped for you. The refresh token may be left empty — **without one, you sign in again when the token expires**; accounts that do bring an RT keep rotating as before. A pasted token is confirmed with the upstream first, and an invalid one is refused. On the command line, leaving the method out makes magpie list both sign-in methods to pick from.
 
 **The chat endpoint**: `POST {host}/autoclaw-proxy/proxy/autoclaw/v1/chat/completions`, authenticated with `X-Authorization: Bearer <access token>` (separate from the headers the sign-in/credit endpoints use). Access tokens rotate before they expire — the refresh token is one-time, the `auth.refresh` hook is serialized by magpie, in-flight refreshes for the same token are shared (reused within 60 s), so **a refresh token is never spent twice**; every rotation lands in an in-memory fallback, so a failed write-back loses nothing.
 
@@ -116,6 +119,14 @@ When the account has campaign ledger activity (credits, spends or expiries), `us
 - **The row never carries `balance`**: magpie (≥ v0.1.1790) treats a window's `balance` as a prepaid routing pool (#3950) and would double-count it.
 - **Numbers are grouped in threes** (`fmtPoints`, locale-independent); the wallet breakdown inside the balance line is not (yet).
 
+### When credits lapse (for routing)
+
+The 积分余额 window carries `runsOutAt` / `runsOut`: when the soonest batch of credits lapses and how much of it (never more than the balance). magpie's smart / expiring routing spends the account before then, and moves on once that batch is gone.
+
+- **Source**: the endpoint the official client's "credits expiring" notice reads, `GET /agent-assetmgr/api/v1/points/expiring-instances?biz_app_id=autoclaw&window_seconds=2678400&page_size=100` (identity_gateway: the CN acceleration host / autoglm.ai overseas, the 2.6 client's headers; up to 5 pages, deduplicated by `wallet_id`). It is the server's own per-instance balance, check-in, streak card, campaign and annual credits alike.
+- The campaign ledger alone misses the other instances the server spends first: an account spent over a thousand credits, the lapsing batch the ledger computed never moved, and routing stayed on that account (Discord, 12-05).
+- **Cached** for 1 minute (magpie reads usage at most once a minute); a failed read is not cached. When it can't be read, or can't be trusted (an instance missing a field, or pages left unread while the server's nearest expiry is sooner), the campaign ledger's lapse above is used.
+
 ## Options
 
 The legacy path has **two switches** (plugin options first, config file fallback; the native check-in switch lives only in the GUI's Settings):
@@ -162,8 +173,8 @@ A 406's upstream body is empty and magpie keeps only token counts — diagnosing
 - Phone-number accounts only ever use the CN host (managed gateway; 401/403 mark the sign-in expired); z.ai/Google accounts only the international host (401/403 retries the other side, both refusing marks it expired). Exception: on an exact bare `403 forbidden`, the plugin checks the credits route: a healthy credential keeps the sign-in and surfaces the client-fingerprint refusal; a credential refused there expires; a failed check passes the upstream 403 through without guessing the sign-in state.
 - An exhausted quota is not a signed-out account: a `403` + `{"code":810000,"message":"GLM-5.3 免费额度已用完,…"}` answer (or a 403 body about quotas/balances) becomes a `429` carrying the upstream's own words, the sign-in is kept (`X-Magpie-Sign-In: kept`), and the international side stops host-hopping (plugins#274). That sentence is also booked to **the model that was asked** (see [Per-model free quota](#per-model-free-quota)), so only that model is rested and the account's other models keep serving.
 - A banned account is not a signed-out account: a `403` + `{"code":410004,"message":"The account has been banned"}` answer (or code/message fields saying banned / 封禁 / 账号异常 / 账号被冻结) flows through on chat, refresh, credits and check-in with the upstream's own words; chat becomes a `403 permission_error`, the sign-in is kept, no host-hopping. Other 401/403s still mark the sign-in expired.
-- A request too large is not a signed-out account (plugins#891): the CN gateway answers a ~200k-token request `401 AutoClaw 登录状态失效` while the same token's smaller requests seconds before and after get 200. A 401/403 for a body larger than the largest this process has seen answered has its sign-in checked on the credits route: a sign-in that holds turns it into `413 request_too_large` with the sign-in kept, so magpie tries another route or has the agent compact. A sign-in refused there too, a check that fails, or a body no larger than one answered is still the sign-in. No threshold is guessed; the comparison is with the largest request answered. The 413 names the refused request's size, not that largest one, which magpie would keep as AutoClaw's limit (#1867).
-- DeepSeek Harness is masked throughout system, not only in its identity line (plugins#924): the gateway refuses the name anywhere in system or developer text, so every `DeepSeek Harness` there becomes `DeepSeek`, and the identity line (with or without a comma) becomes `You are an AI agent powered by a local coding harness.` A `powered by the glm-<x> model` sentence in any case is written in the `GLM-<x>` form. User messages and tool arguments are never changed.
+- A 401/403 whose sign-in holds is not a signed-out account (plugins#891): the CN gateway answers `401 AutoClaw 登录状态失效` now and then while the same token is answered 200 seconds before and after, for requests of the same size. A 401/403 that is neither a spent quota nor a ban has its sign-in checked on the credits route: a sign-in that holds keeps the account and passes on AutoClaw's own status and words, since why it refused isn't known. A sign-in refused there too, or a check that fails, is still the sign-in. Up to 0.2.39 such a refusal of a body larger than any answered since the start was said as `413 request_too_large`; AutoClaw states no size limit and #891 showed none, so that guess is gone.
+- DeepSeek Harness is masked throughout system, not only in its identity line (plugins#924): the gateway refuses the name anywhere in system or developer text, so every `DeepSeek Harness` there becomes `DeepSeek`, and the identity line (with or without a comma) becomes `You are an AI agent powered by a local coding harness.` A `powered by the glm-<x> model` sentence in any case is written in the `GLM-<x>` form. DSH's line on a GLM channel, `You are a coding agent powered by the glm-<x> model.` (any version, any case, a `[1m]` dropped), becomes `You are a coding agent powered by a local model.`: that line was refused with 406 as `glm-5.4` and as `GLM-5.4`, while the prefixed `zcode/GLM-5.4` and `group/auto-zai-glm-5-4` and `a local model` were each a 200 (plugins#1867). A prefixed model id is left as it is. User messages and tool arguments are never changed.
 - The upstream model whitelist changes with versions; a retired model returns `400 illegal model` (the error message passes through).
 - Refresh tokens are **mutually evicting** with the AutoClaw desktop app (both rotate) — do not stay signed in on desktop with the same account.
 - When the upstream changes protocols, `CLIENT_VERSION` / endpoint paths may need to follow the official client.

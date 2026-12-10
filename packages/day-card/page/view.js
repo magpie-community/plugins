@@ -225,12 +225,26 @@
     return list.slice(0, keep);
   }
 
-  // when the card was drawn: "NOV 9, 2026 AT 23:04", by this computer's clock
-  function issued(now, lang) {
+  // when the card was drawn: "NOV 9, 2026 AT 23:04", by the clock of the
+  // zone magpie cuts its days in (usage:day's zone: Settings › Usage ›
+  // Advanced › Time zone), else this computer's. The page's frame keeps the
+  // browser's zone, so a magpie set to Asia/Shanghai on a computer in
+  // another one issued its day at the computer's hour, a day off
+  // (JackyFill on X).
+  function issued(now, lang, zone) {
     const p = (n) => String(n).padStart(2, "0");
-    const day = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+    let day = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+    let time = `${p(now.getHours())}:${p(now.getMinutes())}`;
+    if (zone) {
+      try {
+        const o = {};
+        for (const x of new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(now)) o[x.type] = x.value;
+        day = `${o.year}-${o.month}-${o.day}`;
+        time = `${o.hour}:${o.minute}`;
+      } catch { /* a zone this browser doesn't know: the computer's clock */ }
+    }
     const at = text(lang).at;
-    return [receiptDate(day, lang), at, `${p(now.getHours())}:${p(now.getMinutes())}`].filter(Boolean).join(" ");
+    return [receiptDate(day, lang), at, time].filter(Boolean).join(" ");
   }
 
   // the days in a row with calls that end on date; a today with none yet
@@ -320,7 +334,7 @@
       tagline: t.tagline,
       head: [
         span === "day" ? { label: t.date, value: receiptDate(day.date, lang) } : { label: t.period, value: receiptRange(day.from, day.date, lang) },
-        { label: t.issued, value: issued(now, lang) },
+        { label: t.issued, value: issued(now, lang, day.zone) },
       ],
       totalLabel: t.total,
       total: money(day.cost, cur, rate),
