@@ -1,7 +1,7 @@
 import "./network.mjs"
 import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -493,6 +493,15 @@ test("a pinned profile directory is the Chrome profile every read opens", { time
 
 test("an explicit browser that is not on disk is rejected", async () => {
   await assert.rejects(() => chromeExecutable("/no/such/edge"), /does not exist/)
+  // The chosen path is used as given when it exists: that is what the select
+  // prompt's value must become at the spawn.
+  const dir = await mkdtemp(join(tmpdir(), "vertex-exe-"))
+  try {
+    const exe = join(dir, "chrome")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    assert.equal(await chromeExecutable(exe), exe)
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test("Edge gets the compat-layer relaunch switch; Chrome does not", () => {

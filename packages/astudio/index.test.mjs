@@ -1504,6 +1504,18 @@ const fakeChrome = (cookies = []) => ({
   close: async () => {},
 })
 
+test("browserExecutable returns the explicit path when it exists", async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "astudio-exe-"))
+  try {
+    const exe = join(dir, "chrome")
+    fs.writeFileSync(exe, "#!/bin/sh")
+    fs.chmodSync(exe, 0o755)
+    assert.equal(await astroBrowser.browserExecutable(exe), exe)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("browserExecutable uses the Windows default browser command", async () => {
   const expected = "D:\\Portable Chrome++\\chrome.exe"
   const runs = []
