@@ -766,9 +766,9 @@ test("the stored browser reaches silent renewal", async () => {
   }
   const auth = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/prof", metadata: { browser: "/opt/edge/msedge" } }
   const p = I.createPlugin({ fetchImpl: g, browser })
-  try {
-    await p.provider.models({}, { auth })
-  } catch {}
+  // the missing page token ends in a sign-in error: that part is expected,
+  // the renewal browser is the thing under test
+  await p.provider.models({}, { auth }).catch(() => {})
   expect(seen).toContain("/opt/edge/msedge")
 })
 
@@ -801,5 +801,5 @@ test("cookie write-back keeps metadata.browser beside the cookies", async () => 
   const p = I.createPlugin({ client, fetchImpl: g, browser })
   await p.provider.models({}, { auth })
   expect(writes.length).toBeGreaterThan(0)
-  expect(writes.at(-1).metadata).toEqual({ browser: "/opt/edge/msedge" })
+  for (const body of writes) expect(body.metadata).toEqual({ browser: "/opt/edge/msedge" })
 })
