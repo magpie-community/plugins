@@ -826,8 +826,11 @@ export const onlySignIn = (cookie) => String(cookie ?? "")
 export const SESSION_AGE = 7 * 24 * 60 * 60 * 1000
 
 // replayGone says Doubao refused the kept session itself (not the call), so
-// the file it came from must not be sent again.
-export const replayGone = (got) => got?.status === 401 || got?.status === 403
+// the file it came from must not be sent again. A refused sign-in is 401/403,
+// and — the way this vendor says it — 200 with code 710012001 (登录已过期),
+// which an HTTP status alone would keep replaying every poll for a week.
+export const replayGone = (got) =>
+  got?.status === 401 || got?.status === 403 || String(got?.body?.code ?? "") === "710012001"
 
 // QUOTA asks the app's own page for the plan's allowance, the way the
 // page's 订阅 view does (its cookies sign the call). The body is the app's
@@ -1473,7 +1476,11 @@ export class Doubao {
       if (!cookie) return
       fs.mkdirSync(path.dirname(this.sessionFile), { recursive: true })
       const tmp = this.sessionFile + ".tmp"
-      fs.writeFileSync(tmp, JSON.stringify({ query: s.query, cookie, ua: s.ua ?? "", uaData: s.uaData ?? null, at: Date.now() }), { mode: 0o600 })
+      // a tmp left by a crashed write would keep its own mode through the
+      // rename, so it goes first, and "wx" keeps anything else from writing
+      // into ours between the two calls
+      fs.rmSync(tmp, { force: true })
+      fs.writeFileSync(tmp, JSON.stringify({ query: s.query, cookie, ua: s.ua ?? "", uaData: s.uaData ?? null, at: Date.now() }), { mode: 0o600, flag: "wx" })
       fs.renameSync(tmp, this.sessionFile)
     } catch {}
   }

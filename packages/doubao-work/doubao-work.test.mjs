@@ -1941,6 +1941,27 @@ test("a check-in Doubao turns down drops the session even though it raises", asy
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+// what Doubao answers a replay with an empty jar (read off a real account):
+// HTTP 200, and a code that is the only sign the session is not signed in
+const SIGNED_OUT = { code: 710012001, msg: "登录已过期，请重新登录", message: "login invalid", data: null }
+
+test("a 710012001 answer drops the kept session: 200 is still a refused sign-in", async () => {
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { body: SIGNED_OUT } }, seen) })
+  keep(dir)
+  expect((await p.auth.usage(async () => ({}))).error).toBeTruthy()
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a 710012001 answer to the check-in drops the kept session too", async () => {
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [DETAIL]: { body: SIGNED_OUT }, [LANDING]: { body: SIGNED_OUT } }) })
+  keep(dir)
+  expect((await p.auth.checkin(async () => ({}), {})).outcome).not.toBe("done")
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test("a replayed call carries the app's own headers, not a copied UA and nothing else", async () => {
   const seen = []
   const fetch = async (url, init) => {
@@ -1978,13 +1999,21 @@ test("a window that was open keeps the page's query and sign-in for the next rea
 })
 
 test("the kept session is written where only this user can read it", async () => {
-  // a sign-in, so not the default umask. Windows has no POSIX bits to set:
-  // there the file is protected by the profile's own ACL
+  // a sign-in, so not the default umask — including the temp file, which a
+  // crashed write can leave behind at any mode, and rename carries that mode
+  // onto replay.json. Windows has no POSIX bits to set: there the file is
+  // protected by the profile's own ACL
   const { page } = fakeDoubao({ [QUOTA_PATH]: { body: SUMMARY.body } })
   const { p, dir } = checkinPlugin(page)
+  const posix = process.platform !== "win32"
+  if (posix) {
+    fs.writeFileSync(path.join(dir, "replay.json.tmp"), "{}")
+    fs.chmodSync(path.join(dir, "replay.json.tmp"), 0o644)
+    expect(fs.statSync(path.join(dir, "replay.json.tmp")).mode & 0o777).toBe(0o644)
+  }
   await p.auth.usage(async () => ({}))
-  if (process.platform !== "win32") expect(fs.statSync(path.join(dir, "replay.json")).mode & 0o777).toBe(0o600)
-  for (const tmp of fs.readdirSync(dir)) expect(tmp).toBe("replay.json")
+  if (posix) expect(fs.statSync(path.join(dir, "replay.json")).mode & 0o777).toBe(0o600)
+  expect(fs.readdirSync(dir)).toEqual(["replay.json"])
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
