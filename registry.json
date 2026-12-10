@@ -537,6 +537,17 @@
         "en": "WorkBee on magpie's Agents page: pick one of magpie's models or routing groups, import Library MCP servers, skills and instructions, and switch it off to restore config.toml byte for byte. Maintained in the WorkBee repository; needs WorkBee 0.4.0 or later.",
         "zh": "把 WorkBee 加到 magpie 的 Agent 页：选择 magpie 的模型或路由组，并导入资源库的 MCP 服务、技能与指令，关掉即逐字节恢复 config.toml。由 WorkBee 仓库维护，需要 WorkBee 0.4.0 或更新版本。"
       }
+    },
+    {
+      "package": "@magpie-community/opencode-comate-auth",
+      "name": "Baidu Comate (文心快码)",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMyNDY4RjIiLz48cGF0aCBkPSJNNDIgMjJhMTQgMTQgMCAxIDAgMCAyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjQyIiBjeT0iMzIiIHI9IjQiIGZpbGw9IiM2N0U4RjkiLz48L3N2Zz4=",
+      "providers": ["comate"],
+      "community": true,
+      "summary": {
+        "en": "Unofficial Baidu Comate (文心快码, comate.baidu.com) provider: device sign-in, local Comate client license reuse, or pasted License/Cookie, with live models and multipliers, session reuse, XML/MCP tool calls, images, and points card. Personal use only; account risk is your own.",
+        "zh": "非官方百度文心快码（Comate, comate.baidu.com）供应商插件：支持官网设备授权、读取本机 Comate 客户端 License 或手动粘贴 License/Cookie，提供动态模型与倍率、会话复用、XML/虚拟 MCP 工具调用、图片输入与积分卡片。仅供个人自用，账号风险自负。"
+      }
     }
   ]
 }
