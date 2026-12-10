@@ -220,9 +220,9 @@ written whole through a rename; one that can't be read is started over.
 Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
-  `WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0` on the China build and
-  `WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0` on WorkBuddy AI, each
-  build's current app on 2026-10-29; `X-IDE-Version` is the app's version.
+  `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0` on the China build and
+  `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0` on WorkBuddy AI, each
+  build's current app on 2026-12-11; `X-IDE-Version` is the app's version.
   A User-Agent not starting `WorkBuddy/<version>` is answered error 10085;
 - the client's, which WorkBuddy's usage list shows as the client that asked
   (使用端): `X-Agent-Purpose: conversation`, `X-IDE-Name: WorkBuddy`,
@@ -246,12 +246,14 @@ Each chat carries WorkBuddy's headers:
 - what the CLI adds to a model request alone: `X-Agent-Type: main` on both
   builds, `X-Agent-Runtime: local-agent` (new in 5.9),
   `Accept: application/json`, and the `X-Stainless-*` headers of the OpenAI
-  SDK it sends through (openai 6.25.0 on Electron 37's Node v22.21.1, a
+  SDK it sends through (openai 7.39.0 on Electron 37's Node v22.21.1, a
   1200s timeout, no retries).
 
 Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
-native device SDK before each prompt, and a `traceparent`, which the CLI
-adds only while its server-side tracing is on.
+native device SDK before each prompt, a `traceparent`, which the CLI
+adds only while its server-side tracing is on, and `X-Wb-Uid`, which the
+client sends on its WebFetch and knowledge-search calls only, never on a
+chat.
 
 A WorkBuddy AI chat also carries, in its body, the `extra_vars` its own
 client sends (#691): `initiator: "user"` and `growthEvent`, a JSON string

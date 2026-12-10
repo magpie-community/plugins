@@ -87,10 +87,11 @@ const SITES = {
     ai: false,
     // the desktop app the requests are WorkBuddy's own client's of: its
     // version, its bundled CLI's (@genie/agent-cli), and the CLI's
-    // product.json applicationName. Read from WorkBuddy 5.9.3.42398134,
-    // the update feed's current build on 2026-10-28.
-    app: "5.9.3",
-    cli: "2.165.0",
+    // product.json applicationName. Read from WorkBuddy 5.12.3.45538627
+    // (CLI 2.181.0, product.json applicationName WorkBuddy), the update
+    // feed's current build on 2026-12-11 (plugins#2312).
+    app: "5.12.3",
+    cli: "2.181.0",
     appName: "WorkBuddy",
     // 5.9's CLI says on each chat where the agent runs; the desktop's own
     // is "local-agent" (X-Agent-Runtime, absent in 5.8)
@@ -109,13 +110,14 @@ const SITES = {
     authID: "workbuddy-desktop-ai",
     platform: "workbuddy-ai",
     ai: true,
-    // WorkBuddy AI 5.9.3.42398134, its update feed's current build on
-    // 2026-10-29 (see the China build's): the same CLI as the China
-    // build's 5.9.3, byte for byte but for product.json, and the same
-    // Electron (37.10.3); its desktop puts agentRuntime local-agent in the
-    // prompt meta as the China build's does
-    app: "5.9.3",
-    cli: "2.165.0",
+    // WorkBuddy AI 5.12.4.46031840, its update feed's current build on
+    // 2026-12-11 (plugins#2312): the same CLI version as the China build's
+    // 5.12.3 (2.181.0, the same OpenAI SDK chunk byte for byte), its
+    // product.json applicationName workbuddy-ai, and the same Electron
+    // (37.10.3); its desktop puts agentRuntime local-agent in the prompt
+    // meta as the China build's does
+    app: "5.12.4",
+    cli: "2.181.0",
     appName: "workbuddy-ai",
     runtime: "local-agent",
     keys: "https://www.workbuddy.ai/profile/keys",
@@ -655,6 +657,11 @@ async function refreshed(site, auth) {
 // when only some of the group is there. The gate below used to give the China
 // build none of the client's headers, so every China-build request was
 // attribution-less.
+//
+// No X-Wb-Uid: in 5.12.3 and WorkBuddy AI 5.12.4 only two requests carry it
+// (the CLI's WebFetch API call, fetchContentViaApi, and the desktop's
+// knowledge-search tool), never a chat, the model list or a usage call, so a
+// chat with it would differ from the client's (plugins#2312).
 function sign(site, a, headers) {
   headers.set("Authorization", "Bearer " + a.access)
   headers.set("X-User-Id", a.uid ?? "")
@@ -687,9 +694,10 @@ function cliAgent(site) {
 }
 
 // OPENAI_SDK and NODE are what the CLI's chats go out through: the OpenAI
-// SDK it bundles (openai 6.25.0) and the Node its Electron runs it on
+// SDK it bundles (7.39.0 in CLI 2.181.0's lazy chunk, X-Stainless-Package-
+// Version; 6.25.0 in 2.165.0) and the Node its Electron runs it on
 // (Electron 37.10.3, ELECTRON_RUN_AS_NODE).
-const OPENAI_SDK = "6.25.0"
+const OPENAI_SDK = "7.39.0"
 const NODE = "v22.21.1"
 const SDK_OS = { darwin: "MacOS", win32: "Windows", linux: "Linux", freebsd: "FreeBSD", openbsd: "OpenBSD", android: "Android" }
 const SDK_ARCH = { x64: "x64", arm64: "arm64", arm: "arm", ia32: "x32", x32: "x32" }
