@@ -186,6 +186,22 @@ function choiceKey(ch) {
   return typeof ch.index === 'number' ? 'c' + ch.index : 'c';
 }
 
+// nextChoiceSlot returns a slot no open hold on this choice uses. The global
+// hold count is not an allocator: it shrinks when other choices finish, and it
+// can name a slot an explicit tool_calls.index already took on this choice
+// (plugins#2212). One past the highest slot held here keeps every choice's
+// allocation independent and never reuses a still-open slot.
+function nextChoiceSlot(st, choice) {
+  let next = 0;
+  for (const k of st.holdOrder || []) {
+    const key = String(k);
+    if (key.slice(0, key.lastIndexOf('|')) !== choice) continue;
+    const slot = Number(key.slice(key.indexOf('|') + 1));
+    if (Number.isFinite(slot) && slot >= next) next = slot + 1;
+  }
+  return next;
+}
+
 // Returns true when this fragment was taken over (held); false for
 // elements the middleware cannot process (null, numbers, ...) — those stay
 // in the event untouched rather than being silently stripped with the
@@ -237,7 +253,7 @@ function holdFragment(ctx, ch, tc) {
       if (k.slice(0, k.lastIndexOf('|')) === key0) { lastKey = k; break; }
     }
     const lastIdx = lastKey.slice(lastKey.indexOf('|') + 1);
-    idx = lastIdx !== '' ? Number(lastIdx) : st.holdOrder.length;
+    idx = lastIdx !== '' ? Number(lastIdx) : nextChoiceSlot(st, key0);
   } else {
     // A fragment with an id but no index. The same call may be streaming its
     // arguments in pieces and repeat its id on every piece (a vendor that
@@ -266,7 +282,7 @@ function holdFragment(ctx, ch, tc) {
       sameId = k;
       break;
     }
-    idx = sameId !== '' ? Number(sameId.slice(sameId.indexOf('|') + 1)) : st.holdOrder.length;
+    idx = sameId !== '' ? Number(sameId.slice(sameId.indexOf('|') + 1)) : nextChoiceSlot(st, key0);
   }
   const key = choiceKey(ch) + '|' + idx;
   let h = st.hold[key];
