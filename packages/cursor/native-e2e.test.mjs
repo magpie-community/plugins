@@ -233,13 +233,13 @@ async function agent(options = {}) {
             const id = cur.id ?? "ws" + (at + 1)
             const kind = cur.toolKind ?? 18
             const args = message(text(1, cur.term ?? "term-" + id), text(2, id))
-            const call = (n, result) => update(n, message(text(1, id), bin(2, bin(kind, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
+            const call = (n, result) => update(n, message(text(1, id), bin(2, bin(kind, message(...(cur.noArgs ? [] : [bin(1, args)]), ...(result ? [bin(2, result)] : []))))))
             send(call(7))
             if (cur.started) send(call(2))
-            send(envelope(bin(7, message(uint(1, 3 + at), bin(cur.query ?? (kind === 37 ? 9 : 2), bin(1, args))))))
+            send(envelope(bin(7, message(uint(1, 3 + at), bin(cur.query ?? (kind === 37 ? 9 : 2), cur.noArgs ? Buffer.alloc(0) : bin(1, args))))))
             a.searched = () => {
               const ref = cur.ref ?? "ref-" + id
-              send(call(3, bin(1, bin(1, message(text(1, ref), text(2, "https://" + ref + ".invalid"))))))
+              send(call(3, cur.noArgs ? null : bin(1, bin(1, message(text(1, ref), text(2, "https://" + ref + ".invalid"))))))
               stepCount++
               if (cur.endStep) {
                 send(update(27, uint(1, stepCount)))
@@ -3720,4 +3720,45 @@ for (const estimate of [false, true]) {
     expect(choice(first).finish_reason).toBe("tool_calls")
     expect(first.body.usage.magpie_searches).toBe(1)
   })
+}
+
+for (const path of ["native", "stateless"]) {
+  for (const stream of [false, true]) {
+    const mode = stream ? "stream" : "whole"
+    test(`${path} (${mode}): a search query rejected for missing arguments is not counted in magpie_searches (#9584)`, async () => {
+      if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+      const input = { magpie: { chatSearches: true, option: () => false } }
+
+      // 1 search rejected for missing arguments -> answered rejected, completed by Cursor, magpie_searches omitted
+      const aRej = await agent({
+        search: {
+          calls: [{ id: "ws_empty", toolKind: 18, started: true, noArgs: true }],
+        },
+      })
+      const rRej = await aRej.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const uRej = stream ? await streamUsageOf(rRej) : rRej.body.usage
+      expect(aRej.answers).toHaveLength(1)
+      expect(readWire(nest(aRej.answers[0], 2)).map((f) => f.no)).toEqual([2])
+      expect(nest(nest(nest(aRej.answers[0], 2), 2), 1).toString()).toBe("Missing web search arguments")
+      expect("magpie_searches" in uRej).toBe(false)
+
+      // 1 rejected search + 1 rejected fetch + 1 approved search in the same step -> magpie_searches: 1
+      const aMix = await agent({
+        search: {
+          calls: [
+            { id: "ws_bad", toolKind: 18, started: true, noArgs: true },
+            { id: "wf_bad", toolKind: 37, query: 9, started: true, noArgs: true },
+            { id: "ws_good", toolKind: 18, started: true },
+          ],
+        },
+      })
+      const rMix = await aMix.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const uMix = stream ? await streamUsageOf(rMix) : rMix.body.usage
+      expect(aMix.answers).toHaveLength(3)
+      expect(readWire(nest(aMix.answers[0], 2)).map((f) => f.no)).toEqual([2])
+      expect(readWire(nest(aMix.answers[1], 9)).map((f) => f.no)).toEqual([2])
+      expect(readWire(nest(aMix.answers[2], 2)).map((f) => f.no)).toEqual([1])
+      expect(uMix.magpie_searches).toBe(1)
+    })
+  }
 }

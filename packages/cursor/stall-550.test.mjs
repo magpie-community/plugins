@@ -1172,3 +1172,63 @@ test("native: NativeSession defaults to search off when options are omitted (#90
   expect(run.error.status).toBe(502)
   expect(run.error.message).toContain("unsupported native interaction query")
 })
+
+test("StepCalls: countedSearches holds re-announced search ids across steps (#9584)", () => {
+  const FETCH = 37
+  const s = new StepCalls(nativeFields)
+
+  // One search id completed twice counts once; fetch (37) is excluded; drained count reads 0.
+  s.update(7, ufOf("ws1", SEARCH))
+  s.update(2, ufOf("ws1", SEARCH))
+  expect(s.update(3, ufOf("ws1", SEARCH))).toBe(true)
+  expect(s.update(3, ufOf("ws1", SEARCH))).toBe(false)
+  s.update(7, ufOf("wf1", FETCH))
+  s.update(2, ufOf("wf1", FETCH))
+  expect(s.update(3, ufOf("wf1", FETCH))).toBe(true)
+  expect(s.completed).toBe(2)
+  expect(s.takeSearches()).toBe(1)
+  expect(s.takeSearches()).toBe(0)
+
+  // Re-announcing an already-counted search id (7, then 3) in a later step of the same Run does not count again.
+  s.nextStep()
+  s.update(7, ufOf("ws1", SEARCH))
+  s.update(2, ufOf("ws1", SEARCH))
+  expect(s.update(3, ufOf("ws1", SEARCH))).toBe(true)
+  expect(s.takeSearches()).toBe(0)
+  s.update(7, ufOf("ws2", SEARCH))
+  expect(s.update(3, ufOf("ws2", SEARCH))).toBe(true)
+  expect(s.takeSearches()).toBe(1)
+})
+
+test("StepCalls: rejectSearch skips searches whose query was rejected for missing arguments (#9584)", () => {
+  const s = new StepCalls(nativeFields)
+
+  // A search whose query was rejected for missing arguments still seals the step (byCursor) without counting.
+  s.update(7, ufOf("ws_rej", SEARCH))
+  s.update(2, ufOf("ws_rej", SEARCH))
+  s.rejectSearch()
+  expect(s.update(3, ufOf("ws_rej", SEARCH))).toBe(true)
+  expect(s.completed).toBe(1)
+  expect(s.takeSearches()).toBe(0)
+
+  // Re-announcing that rejected search id in a later step still does not count; parallel 1 rejected + 1 approved counts 1.
+  s.nextStep()
+  s.update(7, ufOf("ws_rej", SEARCH))
+  expect(s.update(3, ufOf("ws_rej", SEARCH))).toBe(true)
+  expect(s.takeSearches()).toBe(0)
+  s.update(7, ufOf("ws_p1", SEARCH))
+  s.update(7, ufOf("ws_p2", SEARCH))
+  s.rejectSearch()
+  expect(s.update(3, ufOf("ws_p1", SEARCH))).toBe(true)
+  expect(s.update(3, ufOf("ws_p2", SEARCH))).toBe(true)
+  expect(s.takeSearches()).toBe(1)
+
+  // An uncompleted rejection does not carry across nextStep() to subtract from a later step's valid search.
+  s.rejectSearch()
+  s.nextStep()
+  s.update(7, ufOf("ws_after", SEARCH))
+  expect(s.update(3, ufOf("ws_after", SEARCH))).toBe(true)
+  // An exec carrying a previously rejected search id does not decrement a counted search's replySearches.
+  s.exec(execMessage("ws_rej"))
+  expect(s.takeSearches()).toBe(1)
+})

@@ -3830,6 +3830,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
               count(seen.messages, m.num)
               break
             }
+            if (q.field === 2 && !q.args) step.rejectSearch()
             search()
             send(webSearchAnswer(pb, q))
             break

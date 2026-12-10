@@ -694,7 +694,8 @@ export class StepCalls {
     this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
     this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
     this.webSearches = new Set() // web_search_tool_call (18) call_ids seen in this Run
-    this.countedSearches = new Set() // web_search_tool_call (18) call_ids completed in this Run
+    this.countedSearches = new Map() // web_search_tool_call (18) call_ids settled in this Run (1 counted, 0 rejected)
+    this.rejectedSearches = 0 // web_search_request_query (2) calls rejected for missing arguments in this step
     this.replySearches = 0 // completed web_search_tool_call (18) calls awaiting this reply's usage
     this.completed44 = new Set() // get_mcp_tools_tool_call (44) completions in this step
     this.exec36 = 0 // mcp_state_exec_args (36) execs in this step (0 bytes, no call_id)
@@ -732,10 +733,21 @@ export class StepCalls {
     if (!this.partial.has(id) || (!ownSearch && this.started.has(id)) || this.execs.has(id) || this.byCursor.has(id)) return false
     this.byCursor.add(id)
     if (this.webSearches.has(id) && !this.countedSearches.has(id)) {
-      this.countedSearches.add(id)
-      this.replySearches++
+      if (this.rejectedSearches > 0) {
+        this.rejectedSearches--
+        this.countedSearches.set(id, 0)
+      } else {
+        this.countedSearches.set(id, 1)
+        this.replySearches++
+      }
     }
     return true
+  }
+  // rejectSearch notes a web_search_request_query (2) rejected for missing
+  // arguments so its subsequent tool_call_completed (3) still seals the step
+  // without counting toward usage.magpie_searches.
+  rejectSearch() {
+    this.rejectedSearches++
   }
   // searchWrite reads an ExecServerMessage (2) whose WriteArgs (field 3:
   // path 1, tool_call_id 3) belongs to one of this Run's web_search_tool_call
@@ -779,7 +791,8 @@ export class StepCalls {
             const s = a.data.toString("utf8")
             this.execs.add(s)
             this.byCursor.delete(s)
-            if (this.countedSearches.delete(s) && this.replySearches > 0) this.replySearches--
+            if (this.countedSearches.get(s) && this.replySearches > 0) this.replySearches--
+            this.countedSearches.delete(s)
           }
         } catch {}
       }
@@ -823,6 +836,7 @@ export class StepCalls {
     this.mcpList.clear()
     this.completed44.clear()
     this.exec36 = 0
+    this.rejectedSearches = 0
     this.byCursor.clear()
     this.listedAfter = false
   }
@@ -2332,6 +2346,7 @@ class NativeSession {
               // anything else, or with search off, fails the Run as before
               const q = this.search ? webSearchQuery(m.data) : null
               if (!q) invalid("unsupported native interaction query", 502)
+              if (q.field === 2 && !q.args) this.stepCalls.rejectSearch()
               this.quiet.trace?.searchAsked()
               if (this.batchTimer) this.waitForBatch()
               await this.reply(webSearchAnswer(pb, q))
