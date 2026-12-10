@@ -562,6 +562,16 @@
       }
     },
     { "package": "magpie-scnet-plus", "name": "SCNet Plus", "icon": "https://raw.githubusercontent.com/rwjxrj/magpie-scnet-plus/f196f56db7db215ded73b0178c77ef81983a6f4a/icon.png", "providers": ["scnet"],
-      "summary": { "en": "Unofficial SCNet provider sharing the same scnet channel and credit pool as magpie-scnet-connect, adding full model catalog + gateway /models merge, guided web Cookie sign-in, per-model free-credit quota windows, dynamic FREE badges, and desktop session reuse. Models without a free label bill your SCNet account.", "zh": "SCNet 增强版供应商插件，与 magpie-scnet-connect 共用 scnet 渠道与账号额度池；新增完整模型目录与网关合并、网页 Cookie 登录引导、分模型免费额度窗口、动态 FREE 标注及桌面端会话复用。未标免费的模型会扣 SCNet 账号余额。" } }
+      "summary": { "en": "Unofficial SCNet provider sharing the same scnet channel and credit pool as magpie-scnet-connect, adding full model catalog + gateway /models merge, guided web Cookie sign-in, per-model free-credit quota windows, dynamic FREE badges, and desktop session reuse. Models without a free label bill your SCNet account.", "zh": "SCNet 增强版供应商插件，与 magpie-scnet-connect 共用 scnet 渠道与账号额度池；新增完整模型目录与网关合并、网页 Cookie 登录引导、分模型免费额度窗口、动态 FREE 标注及桌面端会话复用。未标免费的模型会扣 SCNet 账号余额。" } },
+    {
+      "package": "croli-bridge",
+      "name": "Croli Bridge",
+      "icon": "https://raw.githubusercontent.com/DaBinBinah/croli-bridge/adb20f7/croli-icon.svg",
+      "providers": ["croli-bridge"],
+      "summary": {
+        "en": "Unofficial Croli (croli.net) provider over the Croli client's private protocol — your Croli account is at your own risk. Web sign-in (OAuth PKCE, or a pasted callback address on a remote host), no Croli desktop app needed: the plugin registers its own per-account device key and signs each request. Live models, streaming and tool calls, free-allowance-only guard, credits card, daily check-in and first-chat reward; also ships a standalone local OpenAI-compatible proxy CLI. macOS / Windows / Linux.",
+        "zh": "非官方 Croli（croli.net）供应商插件，走 Croli 客户端的私有协议，账号风险自负。网页授权登录（OAuth PKCE，远程主机可粘贴回调地址），不需要安装 Croli 桌面端：插件为每个账号注册独立设备钥匙并给每个请求签名。提供实时模型列表、流式与工具调用、只用每日免费额度的保护、积分卡片、每日签到与首次对话奖励，并附带独立的本地 OpenAI 兼容代理 CLI。支持 macOS / Windows / Linux。"
+      }
+    }
   ]
 }
