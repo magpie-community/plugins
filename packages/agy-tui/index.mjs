@@ -454,8 +454,12 @@ const TAKES = "agy's prompt attaches images (PNG, JPEG, GIF, WebP, BMP, TIFF, SV
 const mediaMark = (kind, n) => `[${kind === "video" ? "Video" : "Image"} ${n}]`
 const MEDIA_MARK = /\[(?:Image|Video) \d+\]/g
 // what magpie's gateway puts in a message for a file it can't send on
-// Chat (internal/gateway attachmentText): a PDF, a sound, a document
-const ATTACHMENT_NOTE = /\[attachment ([^\]\s:]+)(?::[^\]]*)?\]/
+// Chat (internal/gateway attachmentText): a PDF, a sound, a document, by
+// its media type (type/subtype), with the parameters a data: URL gave it
+// (text/plain;charset=utf-8). Words of the chat's own in brackets, such as
+// "[attachment image]" or "[attachment kind=image/png]", are no such note.
+const MIME_TOKEN = "[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*"
+const ATTACHMENT_NOTE = new RegExp(`\\[attachment (${MIME_TOKEN}/${MIME_TOKEN}(?:;[^\\]\\s:]*)*)(?::[^\\]]*)?\\]`)
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
 
@@ -2483,12 +2487,16 @@ const replyKey = (c) => sha(replyText(c))
 // still carries on its conversation (tolerantly): every message before the
 // last turn's user messages the same, or the same but for masking; the
 // last turn's user and tool messages the same but for masking, or with
-// whole-line blocks that close themselves taken out (droppedBlocks); the
-// answer the same, or the same but for masking, or (an operator's choice,
-// AGY_TUI_STRIP_REPLY_TAGS) without its trailing blocks of the tags named.
-// Nothing added is ever forgiven, nor anything taken out that isn't such a
-// block. Only the list in memory has the words to tell (keptRows), and
-// only so many. The list on disk has hashes alone (matchRecord), each
+// whole-line blocks that close themselves taken out (droppedBlocks), a
+// user's with a heading's section taken out too, or such blocks moved
+// (movedBlocks); a system message changed a little, the change told to the
+// model (systemChange); the answer the same, or the same but for masking,
+// or (an operator's choice, AGY_TUI_STRIP_REPLY_TAGS) without its trailing
+// blocks of the tags named. Nothing added to a message but its instructions
+// is ever forgiven, nor anything taken out that isn't such a block, and
+// nothing of any client's own is named here: only the shapes of blocks.
+// Only the list in memory has the words to tell (keptRows), and only so
+// many. The list on disk has hashes alone (matchRecord), each
 // message's, and for each of the last turn's user and tool messages the
 // hash of it with all its blocks that close themselves taken out
 // (bareText), so after a restart a chat carries on when every message is
@@ -2562,7 +2570,8 @@ function samePlaceholders(a, b) {
 }
 
 // the places two token lists differ, each as the tokens one has there and
-// the other has there (Myers' diff), or null past maxEdits
+// the other has there, and where in the first it is (Myers' diff), or null
+// past maxEdits
 function tokenHunks(a, b, maxEdits) {
   let start = 0
   while (start < a.length && start < b.length && a[start] === b[start]) start++
@@ -2630,7 +2639,7 @@ function tokenHunks(a, b, maxEdits) {
       continue
     }
     if (!hunk) {
-      hunk = { removed: [], added: [] }
+      hunk = { removed: [], added: [], at: start + i }
       hunks.push(hunk)
     }
     if (op < 0) hunk.removed.push(x0[i++])
@@ -2659,7 +2668,7 @@ function sameFrame(e, a) {
 // - a tag's: from a line that starts <name ...> to its paired </name>
 // - a bracket's: from a line that starts [ to the ] paired with it
 // So [Note] is a block of its line alone, and the lines after it, up to a
-// [...] line or not, are the user's words, never taken out.
+// [...] line or a heading or not, are the user's words, never taken out.
 const TAG_RE = /<(\/?)([A-Za-z][A-Za-z0-9_:.-]*)(\s[^<>]*)?>/g
 // how far the comparison looks: the lines between the ones both texts
 // start and end with; and the work it does: the states it goes through,
@@ -2760,13 +2769,80 @@ export function droppedBlocks(expected, actual) {
   return false
 }
 
+// the blocks that close themselves in a message's lines, whole lines
+// (droppedBlocks' tag's and bracket's): the first and last line of each
+function closedSpans(lines) {
+  const ends = blockEnds(lines, 0, lines.length)
+  const out = []
+  for (let s = 0; s < lines.length; s++) {
+    if (ends[s] < 0) continue
+    out.push([s, ends[s] - 1])
+    s = ends[s] - 1
+  }
+  return out
+}
+
+// the text of lines with those spans taken out, and the blank lines beside
+// them
+function linesWithout(lines, spans) {
+  const gone = new Array(lines.length).fill(false)
+  for (const [s, end] of spans) gone.fill(true, s, end + 1)
+  const blank = (i) => !gone[i] && !lines[i].trim()
+  for (let i = 0; i < lines.length; i++) {
+    if (!blank(i)) continue
+    let end = i
+    while (end + 1 < lines.length && blank(end + 1)) end++
+    if ((i > 0 && gone[i - 1]) || (end + 1 < lines.length && gone[end + 1])) gone.fill(true, i, end + 1)
+    i = end
+  }
+  return lines.filter((_, i) => !gone[i]).join("\n").trim()
+}
+
+// Whether a user's message is expected with some of its blocks that close
+// themselves moved, word for word, and others maybe taken out: the two
+// without the blocks both have are the same, or actual's is expected's
+// with blocks taken out (droppedBlocks). Each of actual's blocks is one of
+// expected's with its words, each of those once: a block actual has more
+// times than expected, or one expected hasn't or has other words in, is
+// never forgiven, nor anything else between them taken out.
+export function movedBlocks(expected, actual) {
+  if (typeof expected !== "string" || typeof actual !== "string") return false
+  const e = expected.split("\n")
+  const a = actual.split("\n")
+  if (a.length > DROP_LINES_MAX || e.length > DROP_LINES_MAX) return false
+  const text = (lines, [s, end]) => lines.slice(s, end + 1).join("\n").trim()
+  // expected's blocks not yet paired, by their words
+  const left = new Map()
+  for (const span of closedSpans(e)) {
+    const t = text(e, span)
+    if (!left.has(t)) left.set(t, [])
+    left.get(t).push(span)
+  }
+  const moved = []
+  const paired = []
+  for (const span of closedSpans(a)) {
+    const spans = left.get(text(a, span))
+    if (!spans) continue
+    if (!spans.length) return false
+    moved.push(span)
+    paired.push(spans.shift())
+  }
+  if (!moved.length) return false
+  const was = linesWithout(e, paired)
+  const now = linesWithout(a, moved)
+  return sameTextUpToMasking(was, now) || droppedBlocks(was, now)
+}
+
 // the content of a last turn's user or tool message as it was, or as the
-// client has it now with blocks that close themselves taken out
-function droppedContent(e, a) {
+// client has it now with blocks that close themselves taken out; a user's,
+// with such blocks moved too
+function droppedContent(e, a, role) {
   if (sameContentUpToMasking(e, a)) return true
-  if (typeof e === "string") return droppedBlocks(e, a)
+  const user = role === "user"
+  const dropped = (x, y) => droppedBlocks(x, y) || (user && movedBlocks(x, y))
+  if (typeof e === "string") return dropped(e, a)
   return Array.isArray(e) && Array.isArray(a) && e.length === a.length && e.every((p, i) =>
-    typeof p === "string" ? typeof a[i] === "string" && (sameTextUpToMasking(p, a[i]) || droppedBlocks(p, a[i])) : JSON.stringify(p) === JSON.stringify(a[i]))
+    typeof p === "string" ? typeof a[i] === "string" && (sameTextUpToMasking(p, a[i]) || dropped(p, a[i])) : JSON.stringify(p) === JSON.stringify(a[i]))
 }
 
 // where a chat's last turn starts: after its last answer (an assistant
@@ -2795,33 +2871,50 @@ export function bareText(text) {
   if (typeof text !== "string" || !text) return null
   const lines = text.split("\n")
   if (lines.length > DROP_LINES_MAX) return null
-  // each block from its first line to the line that closes it
-  const ends = blockEnds(lines, 0, lines.length)
-  const gone = new Array(lines.length).fill(false)
-  for (let s = 0; s < lines.length; s++) {
-    if (ends[s] < 0) continue
-    gone.fill(true, s, ends[s])
-    s = ends[s] - 1
-  }
-  if (!gone.includes(true)) return null
-  const blank = (i) => !gone[i] && !lines[i].trim()
-  for (let i = 0; i < lines.length; i++) {
-    if (!blank(i)) continue
-    let end = i
-    while (end + 1 < lines.length && blank(end + 1)) end++
-    if ((i > 0 && gone[i - 1]) || (end + 1 < lines.length && gone[end + 1])) gone.fill(true, i, end + 1)
-    i = end
-  }
-  const bare = lines.filter((_, i) => !gone[i]).join("\n").trim()
+  const spans = closedSpans(lines)
+  if (!spans.length) return null
+  const bare = linesWithout(lines, spans)
   return droppedBlocks(text, bare) ? bare : null
 }
 
 // a note after a tool's results that was blocks alone, all taken out
 const NOTHING_SAID = rowHash(["user", "", [], ""])
 
+// A system message changed a little since the turn that kept it: the
+// conversation goes on, and the model is told the change, line by line
+// (systemChange), never left on the old instructions. A little: at most
+// SYSTEM_CHANGE_LINES lines taken out or put in, of at most
+// SYSTEM_CHANGE_SHARE of the instructions' characters (the longer's, each
+// line counted with its newline); more is a conversation of its own, the
+// new instructions pasted whole.
+// Off by default, any change to a system message is a conversation of
+// its own; an operator turns it on with AGY_TUI_CARRY_SYSTEM_DIFF=1.
+const SYSTEM_CHANGE_LINES = 200
+const SYSTEM_CHANGE_SHARE = 0.25
+const systemDiff = () => process.env.AGY_TUI_CARRY_SYSTEM_DIFF === "1"
+
+// systemChange is what changed from one system message's text to the
+// next, as lines: "- " one taken out, "+ " one put in, each place after
+// the line before it as it stays ("  "); null when nothing did, or too much
+export function systemChange(was, now) {
+  if (typeof was !== "string" || typeof now !== "string" || was === now) return null
+  const a = was.split("\n")
+  const hunks = tokenHunks(a, now.split("\n"), SYSTEM_CHANGE_LINES)
+  if (!hunks?.length) return null
+  const changed = hunks.reduce((n, h) => n + [...h.removed, ...h.added].reduce((m, l) => m + l.length + 1, 0), 0)
+  if (changed > Math.max(was.length, now.length) * SYSTEM_CHANGE_SHARE) return null
+  return hunks.flatMap((h) => [...(h.at > 0 ? [`  ${a[h.at - 1]}`] : []), ...h.removed.map((l) => `- ${l}`), ...h.added.map((l) => `+ ${l}`)]).join("\n")
+}
+
+// what the model is told before a carried turn's new messages when the
+// instructions changed
+export const changedInstructions = (changes) =>
+  `[The instructions changed since your last reply. Follow them as changed: a line starting "- " was taken out, "+ " put in, and one starting with two spaces is unchanged, to show where.]\n${changes.join("\n")}\n[End of the change to the instructions]`
+
 // keptRows is what the list keeps in memory to match a chat tolerantly:
 // each message's hash, and the words of as many as fit, the last turn's
-// and the answers' first, then the earlier ones from the newest back
+// first, then (AGY_TUI_CARRY_SYSTEM_DIFF) the system messages' to tell
+// their change, the answers', and the earlier ones from the newest back
 export function keptRows(messages, replies) {
   const rows = messages.map(rowOf)
   const hashes = rows.map(rowHash)
@@ -2837,36 +2930,60 @@ export function keptRows(messages, replies) {
   const fits = (n) => n <= rowMax && n <= budget && ((budget -= n), true)
   const texts = new Array(rows.length).fill(null)
   for (let i = turn; i < rows.length; i++) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
+  if (systemDiff()) for (let i = 0; i < turn; i++) if (rows[i][0] === "system" && fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
   const answers = [...new Set(replies.filter(Boolean).map(replyText))].filter((r) => fits(r.length))
-  for (let i = turn - 1; i >= 0; i--) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
+  for (let i = turn - 1; i >= 0; i--) if (texts[i] == null && fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
   return { hashes, roles: rows.map((r) => r[0]), texts, turn, answers, bare }
 }
 
 // a chat's messages up to its answer carry on a kept one's: earlier
 // messages the same but for masking; the last turn's user and tool
 // messages too, or with blocks that close themselves taken out, and a user
-// message after a tool's that was only such blocks gone
-export function matchesRows(kept, messages) {
+// message after a tool's that was only such blocks gone; with
+// AGY_TUI_CARRY_SYSTEM_DIFF, a system message changed a little, its change
+// put in changes (systemChange)
+export function matchesRows(kept, messages, changes = [], { inserted = false } = {}) {
   const rows = messages.map(rowOf)
-  return rowsMatch(kept, rows, rows.map(rowHash))
+  return rowsMatched(kept, rows, rows.map(rowHash), changes, inserted) != null
 }
 
-function rowsMatch({ hashes, roles, texts, turn, bare }, rows, rowHashes) {
-  if (rows.length > hashes.length || rows.length < turn) return false
+// whether rows carry on a kept chat's (matchesRows): the indexes of rows
+// new to it, or null. With inserted, user messages the client put among
+// the kept last turn's messages or after them, before the answer (a
+// message the user sent while the turn's calls ran, put where the client
+// keeps it) are new: every kept message still there, in its order, as it
+// was or a little changed. Anything else put there (an answer, a call, a
+// tool's result, a system message), or one before the last turn, isn't.
+function rowsMatched({ hashes, roles, texts, turn, bare }, rows, rowHashes, changes = [], inserted = false) {
+  if ((!inserted && rows.length > hashes.length) || rows.length < turn) return null
   const same = (i, k) => hashes[i] === rowHashes[k] || (texts?.[i] != null && sameFrame(texts[i], rows[k]) && sameContentUpToMasking(texts[i][1], rows[k][1]))
-  for (let i = 0; i < turn; i++) if (!same(i, i)) return false
-  let k = turn
-  for (let i = turn; i < hashes.length; i++) {
+  const changed = (i, k) => {
     const e = texts?.[i]
-    if (k < rows.length && (same(i, k) || (bare?.[i] != null && bare[i] === rowHashes[k]) || (e && (e[0] === "user" || e[0] === "tool") && sameFrame(e, rows[k]) && droppedContent(e[1], rows[k][1])))) {
+    const change = systemDiff() && e?.[0] === "system" && sameFrame(e, rows[k]) ? systemChange(e[1], rows[k][1]) : null
+    return change != null && changes.push(change) > 0
+  }
+  for (let i = 0; i < turn; i++) if (!same(i, i) && !changed(i, i)) return null
+  const put = []
+  // a user's message new to the conversation
+  const user = (k) => inserted && k < rows.length && rows[k][0] === "user" && put.push(k) > 0
+  let k = turn
+  for (let i = turn; i < hashes.length;) {
+    const e = texts?.[i]
+    if (k < rows.length && (same(i, k) || changed(i, k) || (bare?.[i] != null && bare[i] === rowHashes[k]) || (e && (e[0] === "user" || e[0] === "tool") && sameFrame(e, rows[k]) && droppedContent(e[1], rows[k][1], e[0])))) {
+      i++
       k++
       continue
     }
     // a note after a tool's results, of blocks that close themselves alone
-    if (roles[i] === "user" && roles[i - 1] === "tool" && (bare?.[i] === NOTHING_SAID || (e && !e[2].length && typeof e[1] === "string" && droppedBlocks(e[1], "")))) continue
-    return false
+    if (roles[i] === "user" && roles[i - 1] === "tool" && (bare?.[i] === NOTHING_SAID || (e && !e[2].length && typeof e[1] === "string" && droppedBlocks(e[1], "")))) {
+      i++
+      continue
+    }
+    if (!user(k)) return null
+    k++
   }
-  return k === rows.length
+  while (user(k)) k++
+  return k === rows.length ? put : null
 }
 
 // the trailing tags an operator lets a client take off an answer
@@ -3025,7 +3142,10 @@ function prune(home, list) {
 // the request's chat, with the words of the answer as the client may have
 // had it, and its live terminal if there is one.
 function keptKey(scope, messages) {
-  const history = chatKey(messages)
+  return rowsKey(scope, messages.map(rowOf))
+}
+function rowsKey(scope, rows) {
+  const history = sha(JSON.stringify(rows))
   return scope ? sha(JSON.stringify([scope, history])) : history
 }
 
@@ -3048,34 +3168,97 @@ function carrying() {
   return process.env.AGY_TUI_CARRY !== "0"
 }
 
+// AGY_TUI_TRACE_CARRY=1: where a carried chat was anchored, as numbers
+// alone, never its words
+function traceCarry(fields) {
+  if (process.env.AGY_TUI_TRACE_CARRY === "1") console.error(JSON.stringify({ plugin: PROVIDER_ID, event: "carry", ...fields }))
+}
+
+// anchored is the kept conversation a chat carries on from an answer of
+// its, the j-th message: [key, kept, changes, put] or null. The chat up
+// to it is one a turn answered, as it was or a little changed
+// (matchesRows), its system messages' changes told (changes), and the
+// answer the one that turn gave; or that chat with user messages the
+// client put among its last turn's or after them, before the answer, new
+// to the conversation (put, their indexes; a chat matched whole is taken
+// first). One being claimed now is the other
+// request's. An answer with another after it (older) carries on only a conversation still
+// where that answer left it, never one put back from its snapshot (lent):
+// that answer's conversation went on in another chat since, whose next
+// turn would lose it.
+function anchored(list, scope, messages, rows, hashes, j, older) {
+  const answer = messages[j]
+  // one without hashes (read back from an older list) only as it was, at
+  // the newest answer
+  const fits = (o) => (!older || !o.lent) && (o.hashes ? o.turn <= j : !older)
+  const entries = [...list].filter(([, o]) => !o.claiming && fits(o))
+  if (!entries.length) return null
+  // the chat's key, only when one could be kept under it: a long chat's
+  // is long to work out
+  if (entries.some(([, o]) => !o.hashes || o.hashes.length === j)) {
+    const key = rowsKey(scope, rows.slice(0, j))
+    const e = list.get(key)
+    if (e && !e.claiming && fits(e) && e.replies.includes(replyKey(answer.content))) return [key, e, [], []]
+  }
+  // or the chat a little changed since (tolerantly), the newest first
+  const scoped = sha(scope)
+  const before = rows.slice(0, j)
+  const beforeHashes = hashes.slice(0, j)
+  let first = null
+  for (const [k, o] of entries.reverse()) {
+    if (!o.hashes || o.scope !== scoped) continue
+    const changes = []
+    const put = rowsMatched(o, before, beforeHashes, changes, true)
+    if (!put || !matchesReply(o, answer.content)) continue
+    if (!put.length) return [k, o, changes, put]
+    first ??= [k, o, changes, put]
+  }
+  return first
+}
+
 // carriedOn is the kept conversation a request's chat carries on, and
 // the prompt of its new messages ({ id, prompt, media, place, release }),
-// or null: the chat, up to its last answer, is one a turn answered, the
-// answer is the one that turn gave, and what comes after it is the user's
-// alone and fits in one message. The conversation counts as open
-// (holding) until release() is called, once its agy has it.
+// or null. The chat carries on from the newest of its answers (an
+// assistant's message without calls) that a turn gave (anchored), the chat
+// before it as that turn had it: every message after that answer is new to
+// the conversation, the user's or any other the client put in between
+// (another model's answer, a tool's result, a note of its own), and goes
+// in one message, after the change to the instructions if they changed;
+// so do, first, user messages the client put among the last turn's
+// messages or after them, before that answer (anchored).
+// A system message after it is a conversation of its own.
+// The conversation counts as open (holding) until release() is called,
+// once its agy has it.
 export async function carriedOn(home, messages, { agy, model, tools, scope = "" }) {
   if (!carrying() || !Array.isArray(messages)) return null
-  const j = messages.findLastIndex((m) => m?.role === "assistant")
-  if (j < 0) return null
-  const answer = messages[j]
-  const tail = messages.slice(j + 1)
-  if (!tail.length || !tail.every((m) => m?.role === "user")) return null
-  if (Array.isArray(answer.tool_calls) && answer.tool_calls.length) return null
   const list = keptOf(home)
-  let key = keptKey(scope, messages.slice(0, j))
-  let e = list.get(key)
-  // one being claimed now is the other request's
-  if (!e || e.claiming || !e.replies.includes(replyKey(answer.content))) {
-    // or the chat a little changed since (tolerantly), the newest first
-    const scoped = sha(scope)
-    const rows = messages.slice(0, j).map(rowOf)
-    const hashes = rows.map(rowHash)
-    const found = [...list].reverse().find(([, o]) => !o.claiming && o.hashes && o.scope === scoped && rowsMatch(o, rows, hashes) && matchesReply(o, answer.content))
-    if (!found) return null
-    ;[key, e] = found
+  if (!list.size) return null
+  const rows = messages.map(rowOf)
+  const hashes = rows.map(rowHash)
+  let found = null
+  let older = false
+  let at = messages.length
+  while (!found && --at >= 0) {
+    const m = messages[at]
+    if (m?.role === "system" || m?.role === "developer") return null
+    if (m?.role !== "assistant") continue
+    if (!(Array.isArray(m.tool_calls) && m.tool_calls.length)) found = anchored(list, scope, messages, rows, hashes, at, older)
+    older = true
   }
-  const { prompt, media } = turnOf(tail, Infinity)
+  if (!found) {
+    traceCarry({ messages: messages.length, anchor: -1 })
+    return null
+  }
+  const [key, e, changes, put] = found
+  traceCarry({ messages: messages.length, anchor: at, inserted: put.length, changes: changes.length })
+  let turn
+  try {
+    turn = turnOf([...put.map((i) => messages[i]), ...messages.slice(at + 1)], Infinity)
+  } catch {
+    return null
+  }
+  const prompt = changes.length ? `${changedInstructions(changes)}\n\n${turn.prompt}` : turn.prompt
+  const { media } = turn
   if (bytes(prompt) > INPUT_BUDGET) return null
   e.claiming = true
   try {
