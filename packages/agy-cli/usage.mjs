@@ -186,6 +186,11 @@ export function agyRefusal(output) {
     "Antigravity isn't offered in every region, and Google goes by where the request reaches it from: send agy through a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't, or use an account Google serves there."
 }
 
+// INELIGIBLE_READ is what a usage read says when agy's usage command
+// stops at Google's eligibility check (index.mjs words it again for an
+// account agy acp named a tier for, plugins#2258)
+export const INELIGIBLE_READ = "agy reports that this account is not eligible for Antigravity."
+
 function commandFailure(output) {
   if (/not (?:logged|signed) in(?:to)?\b|unauthenticated|authentication required|login required|please (?:log|sign) in|sign in again|\binvalid_grant\b/i.test(withoutDiagnostics(output))) {
     return new UsageError("agy usage needs authentication. Run `agy` in a terminal to sign in again.", { kind: "auth" })
@@ -194,7 +199,7 @@ function commandFailure(output) {
   const eligibility = ELIGIBILITY.test(output)
   const network = NETWORK.test(output)
   if (network) return new UsageError(`agy usage ${eligibility ? "eligibility check " : ""}failed on a network request. Check network or proxy settings.`)
-  if (eligibility) return Object.assign(new UsageError("agy reports that this account is not eligible for Antigravity."), { ineligible: true })
+  if (eligibility) return Object.assign(new UsageError(INELIGIBLE_READ), { ineligible: true })
   return new UsageError("agy could not read usage. Run `agy` in a terminal to check its status.")
 }
 
@@ -691,44 +696,14 @@ async function servedQuota(agy, folder, options, acp = {}) {
   try { return parseStatusLineQuota(quota) } catch { return null }
 }
 
-export async function fetchUsage(agy, {
+async function withUsageWorkspace({
   env = process.env,
   timeoutMs = env.AGY_BRIDGE_USAGE_TIMEOUT_MS,
   maxOutputBytes = MAX_OUTPUT_BYTES,
   signal,
   tempRoot = os.tmpdir(),
-  // the folder agy reads in place of ~/.gemini when the app's gateway is on
-  // there: { gateway, dir } (index.mjs's usageGeminiDir)
-  geminiDir = async () => ({ gateway: false, dir: null }),
-  // takes out of the folder's summaries file what agy would resume
-  // (index.mjs): /usage starts agy's backend, which reads that file too
-  quietSummaries = async () => {},
-  // a usage read alone: an eligibility refusal stands, and neither agy acp
-  // nor agy's TUI (servedQuota) is started for it. magpie asks so for the
-  // one reading it makes, when the user asks for it: agy's own /usage (the
-  // `agy usage` subcommand on 1.5.22+, `agy -p /usage` before), and nothing
-  // else (plugins#1824)
-  printOnly = false,
-  // what a turn's agy acp is run with (index.mjs): its flags, by agy
-  // (async), and its client name
-  acpArgs = async () => [],
-  clientInfo,
-  // the folder of agy's quota read alone for the folder agy would read
-  // (index.mjs's usageOnlyDir from gateway-free.mjs), or null
-  usageDir = () => null,
-  // the read may renew agy's sign-in (its access token ends soon): it runs
-  // on the folder agy keeps the sign-in in, so a renewed token lands there
-  renewDue = false,
-  // (sessionId, agyDir) of the session agy acp opens to name the tier
-  // (servedQuota), so the plugin removes it in time (index.mjs noteSession)
-  onSession = () => {},
-} = {}) {
-  if (!agy) throw new UsageError(NO_AGY)
-  const folder = await geminiDir(agy)
-  if (folder?.gateway && !folder.dir) throw new UsageError(GATEWAY_NO_FOLDER)
-  await quietSummaries(folder?.quiet)
-  // a hidden flag of agy's top level (agy 1.5.18), --gemini-dir's own on acp
-  const folderArgs = folder?.gateway ? ["--gemini_dir", folder.dir] : []
+  folder = null,
+}, fn) {
   const limit = timeout(timeoutMs)
   const deadline = Date.now() + limit
   const directory = await fs.mkdtemp(path.join(tempRoot, "magpie-agy-usage-"))
@@ -761,26 +736,106 @@ export async function fetchUsage(agy, {
       BROWSER: path.join(directory, process.platform === "win32" ? "open.cmd" : "open"),
     })
     const options = { cwd: directory, env: childEnv, deadline, signal, maxOutputBytes, onTreeKill: p => { pendingTreeKill = p } }
-    // --version needs no sign-in, so its hang is never read as one. It gets
-    // the whole deadline, and its answer is kept for the binary it came from:
-    // a 266 MB agy on a one-CPU Linux host takes 5 to 17 seconds just to say
-    // its version (plugins#1544), which left no time for the quota read.
-    const binary = await binaryKey(agy)
-    let version = binary && versionCache.get(binary)
-    if (!version) {
-      version = await run(agy, ["--version"], options).catch((error) => {
-        // not kind "timeout": --version needs no sign-in, so its hang is
-        // never agy waiting on one
-        if (error?.kind === "timeout") throw new UsageError(`agy didn't say its version in ${limit / 1000}s (its first start after an update can take that long), so the quota wasn't read.`, { slow: true })
-        throw error
-      })
-      if (version.code !== 0) throw commandFailure(version.stderr)
-      const reported = version.stdout.trim()
-      if (!/^\d+\.\d+\.\d+$/.test(reported)) throw new UsageError(`agy usage reports require a verified agy version ${MIN_AGY_VERSION} or later. Update the CLI.`)
-      const tooOld = agyTooOld(reported)
-      if (tooOld) throw new UsageError(tooOld)
-      if (binary) versionCache.set(binary, { code: 0, stdout: version.stdout, stderr: "" })
+    return await fn({ options, limit, deadline })
+  } finally {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await fs.rm(directory, { recursive: true, force: true })
+        break
+      } catch (error) {
+        if (attempt === 3 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(error?.code)) break
+        if (pendingTreeKill) {
+          const waitKill = pendingTreeKill
+          pendingTreeKill = null
+          await Promise.race([waitKill, new Promise(resolve => setTimeout(resolve, 800))])
+        }
+        await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)))
+      }
     }
+  }
+}
+
+// --version needs no sign-in, so its hang is never read as one. It gets the
+// whole deadline, and its answer is kept for the binary it came from: a 266 MB
+// agy on a one-CPU Linux host takes 5 to 17 seconds just to say its version
+// (plugins#1544), which left no time for the quota read. With requireUsageCmd,
+// an agy without `agy usage` is neither accepted nor written to versionCache.
+async function readVerifiedAgyVersion(agy, options, limit, { requireUsageCmd = false } = {}) {
+  const binary = await binaryKey(agy)
+  let version = binary && versionCache.get(binary)
+  if (!version) {
+    version = await run(agy, ["--version"], options).catch((error) => {
+      // not kind "timeout": --version needs no sign-in, so its hang is
+      // never agy waiting on one
+      if (error?.kind === "timeout") throw new UsageError(`agy didn't say its version in ${limit / 1000}s (its first start after an update can take that long), so the quota wasn't read.`, { slow: true })
+      throw error
+    })
+    if (version.code !== 0) throw commandFailure(version.stderr)
+    const reported = version.stdout.trim()
+    if (!/^\d+\.\d+\.\d+$/.test(reported)) throw new UsageError(`agy usage reports require a verified agy version ${MIN_AGY_VERSION} or later. Update the CLI.`)
+    const tooOld = agyTooOld(reported)
+    if (tooOld) throw new UsageError(tooOld)
+    if (requireUsageCmd && !agyHasUsageSubcommand(reported)) return reported
+    if (binary) versionCache.set(binary, { code: 0, stdout: version.stdout, stderr: "" })
+  }
+  return version.stdout.trim()
+}
+
+export async function fetchUsage(agy, {
+  env = process.env,
+  timeoutMs = env.AGY_BRIDGE_USAGE_TIMEOUT_MS,
+  maxOutputBytes = MAX_OUTPUT_BYTES,
+  signal,
+  tempRoot = os.tmpdir(),
+  // the folder agy reads in place of ~/.gemini when the app's gateway is on
+  // there: { gateway, dir } (index.mjs's usageGeminiDir)
+  geminiDir = async () => ({ gateway: false, dir: null }),
+  // takes out of the folder's summaries file what agy would resume
+  // (index.mjs): /usage starts agy's backend, which reads that file too
+  quietSummaries = async () => {},
+  // a usage read alone: an eligibility refusal stands, and neither agy acp
+  // nor agy's TUI (servedQuota) is started for it. magpie asks so for the
+  // one reading it makes, when the user asks for it: agy's own /usage (the
+  // `agy usage` subcommand on 1.5.22+, `agy -p /usage` before), and nothing
+  // else (plugins#1824)
+  printOnly = false,
+  // magpie's own ten-minute auto-read: `agy usage` alone, and `{ notRead: true }`
+  // without running any quota command whenever the chosen agy lacks `agy usage`,
+  // its version is unknown, no agy is found, or the app's gateway is on
+  usageCmdOnly = false,
+  // what a turn's agy acp is run with (index.mjs): its flags, by agy
+  // (async), and its client name
+  acpArgs = async () => [],
+  clientInfo,
+  // the folder of agy's quota read alone for the folder agy would read
+  // (index.mjs's usageOnlyDir from gateway-free.mjs), or null
+  usageDir = () => null,
+  // the read may renew agy's sign-in (its access token ends soon): it runs
+  // on the folder agy keeps the sign-in in, so a renewed token lands there
+  renewDue = false,
+  // (sessionId, agyDir) of the session agy acp opens to name the tier
+  // (servedQuota), so the plugin removes it in time (index.mjs noteSession)
+  onSession = () => {},
+} = {}) {
+  if (!agy) {
+    if (usageCmdOnly) return { notRead: true }
+    throw new UsageError(NO_AGY)
+  }
+  const folder = await geminiDir(agy, ...(usageCmdOnly ? [{ usageCmdOnly: true }] : []))
+  if (usageCmdOnly && folder?.gateway) return { notRead: true }
+  if (folder?.gateway && !folder.dir) throw new UsageError(GATEWAY_NO_FOLDER)
+  await quietSummaries(folder?.quiet)
+  // a hidden flag of agy's top level (agy 1.5.18), --gemini-dir's own on acp
+  const folderArgs = folder?.gateway ? ["--gemini_dir", folder.dir] : []
+  return withUsageWorkspace({ env, timeoutMs, maxOutputBytes, signal, tempRoot, folder }, async ({ options, limit, deadline }) => {
+    let reportedVersion
+    try {
+      reportedVersion = await readVerifiedAgyVersion(agy, options, limit, { requireUsageCmd: usageCmdOnly })
+    } catch (error) {
+      if (usageCmdOnly) return { notRead: true }
+      throw error
+    }
+    if (usageCmdOnly && !agyHasUsageSubcommand(reportedVersion)) return { notRead: true }
     // Only agy asks Google for the quota: its own /usage, so every request
     // Google sees is one agy makes itself. agy -p /usage makes about twelve
     // Code Assist calls in six rounds, one after another (loadCodeAssist
@@ -800,14 +855,14 @@ export async function fetchUsage(agy, {
     // otherwise goes through on every start. A read that may renew the
     // sign-in (renewDue), or with no such folder, reads where agy would:
     // the user's folder, or the gateway-free one by -p /usage.
-    const reportedVersion = version.stdout.trim()
     const source = folder?.gateway ? folder.dir : path.join(currentHome() || os.homedir(), ".gemini")
     let own = null
     if (!renewDue && agyHasUsageSubcommand(reportedVersion)) {
       try { own = await usageDir(source) } catch {}
     }
+    const usageArgs = (dirArgs) => [...dirArgs, "usage", "--output-format", "json"]
     const printArgs = (dirArgs) => [...dirArgs, "-p", "/usage", "--output-format", "json", "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`]
-    const argsFor = (dirArgs, alone) => alone && agyHasUsageSubcommand(reportedVersion) ? [...dirArgs, "usage", "--output-format", "json"] : printArgs(dirArgs)
+    const argsFor = (dirArgs, alone) => (usageCmdOnly || (alone && agyHasUsageSubcommand(reportedVersion))) ? usageArgs(dirArgs) : printArgs(dirArgs)
     const readUsage = (args) => run(agy, args, options).catch((error) => {
       if (error?.kind !== "timeout") throw error
       throw new UsageError(`agy's own usage read didn't finish in ${limit / 1000}s. agy asks Google about twelve times, one after another, before it has the quota, which takes longer behind a slow network or proxy. If this stays, check agy's network or proxy.`, { kind: "timeout", output: error.output })
@@ -833,27 +888,12 @@ export async function fetchUsage(agy, {
       ? text(report.error) || text(report.response)
       : result.stderr + "\n" + result.stdout
     const failure = commandFailure(said)
-    if (failure.ineligible && !printOnly) {
+    if (failure.ineligible && !printOnly && !usageCmdOnly) {
       const served = await servedQuota(agy, folder, options, { acpArgs: await acpArgs(agy).catch(() => []), clientInfo, onSession })
       if (served) return served
     }
     throw failure
-  } finally {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        await fs.rm(directory, { recursive: true, force: true })
-        break
-      } catch (error) {
-        if (attempt === 3 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(error?.code)) break
-        if (pendingTreeKill) {
-          const waitKill = pendingTreeKill
-          pendingTreeKill = null
-          await Promise.race([waitKill, new Promise(resolve => setTimeout(resolve, 800))])
-        }
-        await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)))
-      }
-    }
-  }
+  })
 }
 
 // A read that failed isn't run again for this long, doubled for each
@@ -1015,9 +1055,37 @@ export function createUsageReader(resolveAgy, options = {}) {
     saidExpired = true
     return { windows: [], error: `${why}. ${NEEDS_SIGN_IN}`, signIn: "expired" }
   }
+  const notRead = () => ({ windows: [], notRead: true, signIn: "kept" })
+  // Pre-check for magpie's ten-minute auto-read (usageCmdOnly): verifies that
+  // an agy is found, the Antigravity app's gateway is off, and the chosen agy
+  // supports `agy usage` (>= 1.5.22) BEFORE touching storedSignIn, held or
+  // pending, so an older/missing/unrunnable agy has zero side effects (never
+  // marks the account expired and never enters held backoff).
+  const canAutoRead = async () => {
+    const agy = resolveAgy()
+    if (!agy) return false
+    const geminiDir = fetchOptions.geminiDir ?? (async () => ({ gateway: false, dir: null }))
+    let folder
+    try { folder = await geminiDir(agy, { usageCmdOnly: true }) } catch { return false }
+    if (folder?.gateway) return false
+    const binary = await binaryKey(agy)
+    const cached = binary && versionCache.get(binary)
+    if (cached) return agyHasUsageSubcommand(cached.stdout.trim())
+    const configured = timeout(fetchOptions.timeoutMs ?? fetchOptions.env?.AGY_BRIDGE_USAGE_TIMEOUT_MS)
+    const probeTimeoutMs = waitMs >= 1000 ? Math.min(configured, waitMs) : configured
+    try {
+      const reported = await oneAtATime(() => withUsageWorkspace({ ...fetchOptions, timeoutMs: probeTimeoutMs, folder }, ({ options, limit }) =>
+        readVerifiedAgyVersion(agy, options, limit, { requireUsageCmd: true }),
+      ))
+      return agyHasUsageSubcommand(reported)
+    } catch {
+      return false
+    }
+  }
   // what a finished read says, worked out once for whoever takes it
   const settle = (outcome, { agy, binary, key, stored }) => {
     if (!outcome.error) {
+      if (outcome.result?.notRead) return notRead()
       const result = { ...structuredClone(outcome.result), signIn: saidExpired ? "renewed" : "kept" }
       held = null
       late = null
@@ -1043,10 +1111,13 @@ export function createUsageReader(resolveAgy, options = {}) {
   }
   // printOnly: a usage read alone (fetchUsage); such a call never joins
   // or takes a read that could have gone on to agy acp or agy's TUI.
+  // usageCmdOnly: magpie's own ten-minute auto-read (`agy usage` alone, else
+  // notRead with no command run and no sign-in or backoff side effect).
   // asked: the user started this read (above); without it, as from a
   // magpie that doesn't say, the read is magpie's own. renew: the user
   // turned on USAGE_RENEW_OPTION, so magpie's own reads renew it too.
-  return async ({ printOnly = false, asked: userAsked = false, renew = false } = {}) => {
+  const reader = async ({ printOnly = false, asked: userAsked = false, renew = false, usageCmdOnly = false } = {}) => {
+    if (usageCmdOnly && !(await canAutoRead())) return notRead()
     const asked = Date.now()
     let stored
     try { stored = await signIn() } catch { stored = { state: "unknown" } }
@@ -1061,10 +1132,10 @@ export function createUsageReader(resolveAgy, options = {}) {
     const agy = resolveAgy()
     // another sign-in or another agy, or past what it can be kept for
     if (late && (late.key !== key || late.agy !== agy || now() >= late.until)) late = null
-    if (!agy) return { windows: [], error: NO_AGY, signIn: "kept" }
+    if (!agy) return usageCmdOnly ? notRead() : { windows: [], error: NO_AGY, signIn: "kept" }
     // a reading kept for a printOnly call is any read's; one a read that
     // could fall back made is no printOnly call's (it runs agy -p alone)
-    const keptFor = () => late && late.key === key && late.agy === agy && (late.printOnly || !printOnly) && now() < late.until ? late : null
+    const keptFor = () => late && late.key === key && late.agy === agy && (late.printOnly || !printOnly) && (!usageCmdOnly || late.usageCmdOnly) && now() < late.until ? late : null
     // read while nobody waited, minutes ago: this call's answer, once
     const kept = keptFor()
     if (kept && now() - kept.at < LATE_FRESH_MS) {
@@ -1078,7 +1149,7 @@ export function createUsageReader(resolveAgy, options = {}) {
     if (held && held.key === key && held.agy === agy && held.binary === binary && at < held.until) {
       return { windows: [], error: heldError(held, at), signIn: held.auth ? "expired" : "kept" }
     }
-    const reading = printOnly ? agy + "\0print" : agy
+    const reading = usageCmdOnly ? agy + "\0usage" : printOnly ? agy + "\0print" : agy
     let read = pending.get(reading)
     if (!read) {
       // an access token that has ended or ends within two minutes, with a
@@ -1092,13 +1163,13 @@ export function createUsageReader(resolveAgy, options = {}) {
       // in (fetchUsage's usageDir): an access token said to end within
       // USAGE_DIR_RENEW_MS, or one whose end isn't known
       const renewDue = stored?.state !== "present" || !(stored.expiresAt > 0) || stored.expiresAt - now() < USAGE_DIR_RENEW_MS
-      entry.done = oneAtATime(() => fetchUsage(agy, { ...fetchOptions, printOnly, renewDue })).then(result => ({ result }), error => ({ error })).then((outcome) => {
+      entry.done = oneAtATime(() => fetchUsage(agy, { ...fetchOptions, printOnly, usageCmdOnly, renewDue })).then(result => ({ result }), error => ({ error })).then((outcome) => {
         if (pending.get(reading) === entry) pending.delete(reading)
         const reply = settle(outcome, { agy, binary, key, stored })
         // nobody waits for it any more: the next call takes it
-        if (entry.waiting === 0 && !outcome.error) {
+        if (entry.waiting === 0 && !outcome.error && !reply.notRead) {
           const at = now()
-          late = { key, agy, reply, printOnly, at, until: keptUntil(reply, at) }
+          late = { key, agy, reply, printOnly, usageCmdOnly, at, until: keptUntil(reply, at) }
         }
         onSettled(reply)
         return reply
@@ -1118,4 +1189,6 @@ export function createUsageReader(resolveAgy, options = {}) {
     if (before) return { ...structuredClone(before.reply), signIn: "kept" }
     return { windows: [], error: STILL_READING, signIn: "kept" }
   }
+  reader.canAutoRead = canAutoRead
+  return reader
 }

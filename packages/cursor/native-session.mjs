@@ -693,6 +693,9 @@ export class StepCalls {
     this.mcp = new Set() // MCP calls announced by a partial or started update
     this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
     this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
+    this.webSearches = new Set() // web_search_tool_call (18) call_ids seen in this Run
+    this.countedSearches = new Set() // web_search_tool_call (18) call_ids completed in this Run
+    this.replySearches = 0 // completed web_search_tool_call (18) calls awaiting this reply's usage
     this.completed44 = new Set() // get_mcp_tools_tool_call (44) completions in this step
     this.exec36 = 0 // mcp_state_exec_args (36) execs in this step (0 bytes, no call_id)
     this.byCursor = new Set()
@@ -713,6 +716,7 @@ export class StepCalls {
     const call = n !== 3 ? field(uf, 2) : null
     const kinds = call ? this.parse(call.data) : null
     if (kinds?.some((f) => f.num === 15)) this.mcp.add(id)
+    if (kinds?.some((f) => f.num === 18)) this.webSearches.add(id)
     if (kinds?.some((f) => f.num === 18 || f.num === 37)) this.searches.add(id)
     if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
     if (n === 2) this.started.add(id)
@@ -727,6 +731,10 @@ export class StepCalls {
     const ownSearch = this.searches.has(id)
     if (!this.partial.has(id) || (!ownSearch && this.started.has(id)) || this.execs.has(id) || this.byCursor.has(id)) return false
     this.byCursor.add(id)
+    if (this.webSearches.has(id) && !this.countedSearches.has(id)) {
+      this.countedSearches.add(id)
+      this.replySearches++
+    }
     return true
   }
   // searchWrite reads an ExecServerMessage (2) whose WriteArgs (field 3:
@@ -771,6 +779,7 @@ export class StepCalls {
             const s = a.data.toString("utf8")
             this.execs.add(s)
             this.byCursor.delete(s)
+            if (this.countedSearches.delete(s) && this.replySearches > 0) this.replySearches--
           }
         } catch {}
       }
@@ -795,6 +804,14 @@ export class StepCalls {
   get writing() {
     let n = 0
     for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
+    return n
+  }
+  // takeSearches returns how many web_search_tool_call (18) calls Cursor
+  // completed since the last reply of this Run, and resets the reply count;
+  // web_fetch_tool_call (37) is excluded (yetone/magpie#9584).
+  takeSearches() {
+    const n = this.replySearches
+    this.replySearches = 0
     return n
   }
   // nextStep starts the next step's count (searches stays for the whole Run
@@ -1901,15 +1918,18 @@ class NativeSession {
     this.usageTimer = null
     segment.awaitingUsage = false
     if (segment.closed || this.error) return
+    const searches = this.stepCalls.takeSearches()
+    const searchUsage = searches > 0 ? { magpie_searches: searches } : {}
     const counted = entry && (entry.measuredInput || entry.measuredOutput)
     if (!counted) {
       const e = this.stepEstimate ?? 0
       segment.finish({ stop: "tool_calls", usage: e > 0 && estimateSteps()
-        ? estimatedUsage(stepScale.scaled(this.scaleKey, e), { magpie_native: { accounting: "pending" } })
+        ? estimatedUsage(stepScale.scaled(this.scaleKey, e), { magpie_native: { accounting: "pending" }, ...searchUsage })
         : {
             prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
             prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
             magpie_native: { accounting: "pending" },
+            ...searchUsage,
           } })
       return
     }
@@ -1922,6 +1942,7 @@ class NativeSession {
       prompt_tokens: prompt, completion_tokens: u.output, total_tokens: prompt + u.output,
       prompt_tokens_details: { cached_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite },
       ...(entry.hasReasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}),
+      ...searchUsage,
     } })
   }
   // waitForBatch gives the step batchWait from its latest call, answered
@@ -2188,11 +2209,13 @@ class NativeSession {
       u[k] = Math.max(0, u[k] - ((counted[k] ?? 0) - off))
     }
     const prompt = u.input + u.cacheRead + u.cacheWrite
+    const searches = this.stepCalls.takeSearches()
     this.finalUsage = {
       prompt_tokens: prompt, completion_tokens: u.output, total_tokens: prompt + u.output,
       prompt_tokens_details: { cached_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite },
       ...(this.usageFields?.some((f) => f.num === 5) || last?.hasReasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}),
       ...(!measuredInput || !measuredOutput ? { magpie_native: { accounting: "estimated" } } : {}),
+      ...(searches > 0 ? { magpie_searches: searches } : {}),
     }
     this.state = "finalizing"
     this.closeTransport()

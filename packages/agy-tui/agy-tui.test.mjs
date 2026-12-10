@@ -68,6 +68,32 @@ const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
 // a few bytes standing for an MP4 (agy reads a video's bytes as they are)
 // pngOf is a 1×1 PNG of its own colour for each n, so each of many images
 // is told from the others where it arrives
+// SHOT is a 96×96 PNG of noise, 27 KB, the size of a small screenshot:
+// agy 1.5.26 keeps a 1×1 one in a tool's MCP reply, but writes this one to a
+// file (plugins#2265)
+const SHOT = (() => {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(Bun.hash.crc32(Buffer.concat([Buffer.from(type), data])) >>> 0)
+    return Buffer.concat([head, Buffer.from(type), data, crc])
+  }
+  const size = 96
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const raw = Buffer.alloc((size * 3 + 1) * size)
+  let x = 2265
+  for (let i = 0; i < raw.length; i++) {
+    x = (x * 1103515245 + 12345) >>> 0
+    raw[i] = i % (size * 3 + 1) === 0 ? 0 : x >>> 24
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))])
+})()
+
 function pngOf(n) {
   const chunk = (type, data) => {
     const head = Buffer.alloc(4)
@@ -1861,8 +1887,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
-  // what a stream's client gets: each content delta, and when it came
-  const readStream = async (res) => {
+  // what a stream's client gets: each content delta, and when it came.
+  // gated (the fake's FAKE_TUI_STREAM_GATE): each delta also has how many
+  // pieces agy had committed when it came, and the fake is told what the
+  // client has, so agy commits its next piece only after
+  const readStream = async (res, gated = false) => {
     const reader = res.body.getReader()
     const dec = new TextDecoder()
     const deltas = []
@@ -1882,6 +1911,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
         if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
         if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
+        if (!gated || !(delta?.content || delta?.reasoning_content)) continue
+        deltas.at(-1).commits = fs.readFileSync(`${record}.commits`, "utf8").split("\n").filter(Boolean).length
+        const has = (k) => deltas.map((d) => d[k] ?? "").join("")
+        fs.writeFileSync(`${record}.seen`, JSON.stringify({ reasoning: has("reasoning"), content: has("content") }))
       }
     }
     return { deltas, events }
@@ -1890,20 +1923,19 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   test("streamed, the reply comes piece by piece as agy commits it to its store, before the transcript has it", async () => {
     set("AGY_PATH", current)
     set("FAKE_TUI_STREAM", JSON.stringify(["# Title\n\n", "Some **bold** ", "words, and", "\n\n| a | b |\n|---|---|\n| 1 | 2 |"]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     try {
       const res = await handle(home, "agy-tui://local/chat/completions", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "stream it" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       expect(deltas.every((d) => d.content)).toBe(true)
       // the model's own markdown, whole, not agy's drawing of it
       expect(deltas.map((d) => d.content).join("")).toBe("# Title\n\nSome **bold** words, and\n\n| a | b |\n|---|---|\n| 1 | 2 |")
-      // as it came: several deltas, the first well before the last
-      expect(deltas.length).toBeGreaterThanOrEqual(3)
-      expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
+      // as it came: each piece before agy committed the next
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       // what the model call took, as agy wrote it to its store: the prompt
       // its input, cache read and cache write
@@ -1917,7 +1949,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
     }
   }, 30_000)
 
@@ -1925,7 +1957,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     set("AGY_PATH", current)
     set("FAKE_TUI_THINK", JSON.stringify(["**Weighing** it. ", "Then deciding."]))
     set("FAKE_TUI_STREAM", JSON.stringify(["The ", "answer."]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     // agy flushing its telemetry on the way out
     set("FAKE_TUI_EXIT_MS", "4000")
     try {
@@ -1934,16 +1966,16 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "think first" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       const ended = Date.now()
       const thinking = deltas.filter((d) => d.reasoning)
       const content = deltas.filter((d) => d.content)
       expect(thinking.map((d) => d.reasoning).join("")).toBe("**Weighing** it. Then deciding.")
       expect(content.map((d) => d.content).join("")).toBe("The answer.")
-      // the thinking as it came, all of it before the first word
+      // the thinking as it came, each piece before agy committed the next,
+      // all of it before the first word
       expect(thinking.length).toBe(2)
-      expect(thinking.at(-1).at - thinking[0].at).toBeGreaterThanOrEqual(300)
-      expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(600)
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(deltas.indexOf(content[0])).toBe(thinking.length)
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       expect(events.at(-1)).toBe("[DONE]")
@@ -1958,7 +1990,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     } finally {
       delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
       delete process.env.FAKE_TUI_EXIT_MS
     }
   }, 30_000)
@@ -2246,18 +2278,17 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const res = await call({ messages: [
         ...asked,
         first.message,
-        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
-        { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" }] },
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+        { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" }] },
       ] })
       expect(res.status).toBe(200)
       const second = (await res.json()).choices[0]
       expect(second.finish_reason).toBe("stop")
       expect(second.message.content).toBe("the fake's answer after the tool")
       expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
-        { type: "text", text: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
+        { type: "text", text: "hello from a.txt" },
         { type: "text", text: "[User message after the tool result]" },
         { type: "text", text: "[From the result of read (tool call call_fake1):]" },
-        { type: "image", data: PNG.toString("base64"), mimeType: "image/png" },
         { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" },
       ] })
       // the same agy: started once, nothing typed in again
@@ -2518,7 +2549,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
-  test("a tool result followed by translated user text and image resumes the parked terminal", async () => {
+  test("a tool result followed by translated user text resumes the parked terminal", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
       expect(first.finish_reason).toBe("tool_calls")
@@ -2528,7 +2559,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         first.message,
         { role: "tool", tool_call_id: "call_fake1", content: "error reading a.txt", is_error: true },
         { role: "user", content: "<system-reminder>Keep the error.</system-reminder>" },
-        { role: "user", content: [{ type: "text", text: "Describe this screenshot." }, { type: "image_url", image_url: { url: pngURL } }] },
+        { role: "user", content: [{ type: "text", text: "Describe this screenshot." }] },
       ]
       const res = await call({ messages })
       const { choices: [answer], usage } = await res.json()
@@ -2545,7 +2576,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
           { type: "text", text: "<system-reminder>Keep the error.</system-reminder>" },
           { type: "text", text: "[User message after the tool result]" },
           { type: "text", text: "Describe this screenshot." },
-          { type: "image", mimeType: "image/png", data: PNG.toString("base64") },
         ],
       })
       delete process.env.FAKE_TUI_CALL
@@ -2576,6 +2606,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
       expect(replay.prompt).toContain("The captured clip.")
       expect(replay.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }])
+    })
+  }, 30_000)
+
+  // agy offloads an image in an MCP reply to a file its model can't read
+  // (plugins#2265): the result is typed into a new turn, the image attached
+  for (const [where, tail] of [
+    ["in the result", [{ role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "The screenshot." }, { type: "image_url", image_url: { url: pngURL } }] }]],
+    ["in the message after it", [
+      { role: "tool", tool_call_id: "call_fake1", content: "The screenshot.\n\n[The tool returned an image; it follows in the next message.]" },
+      { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }] },
+    ]],
+  ]) test(`a tool result with an image ${where} is replayed with the image attached, not given to agy's MCP call (plugins#2265)`, async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [...asked, first.message, ...tail] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].finish_reason).toBe("stop")
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+      const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(replay.prompt).toContain("The screenshot.")
+      expect(replay.prompt).toContain("[Image 1]")
+      expect(replay.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
     })
   }, 30_000)
 
@@ -3590,6 +3644,13 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         const answered = (body.contents?.at(-1)?.parts ?? []).find((p) => p.functionResponse)?.functionResponse
         const piece = (parts) => new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
         lastContents = body.contents ?? []
+        // the caller's screenshot tool: called once, then whether the
+        // screenshot's pixels reached the model (plugins#2265)
+        const all = JSON.stringify(body.contents ?? [])
+        if (offered.includes("mcp_magpie_screenshot") && all.includes("take a screenshot with the tool")) {
+          if (!answered && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
+          return piece([{ text: all.includes(SHOT.toString("base64")) ? "I see the screenshot." : `no screenshot came: ${all.includes("Resource offloaded") ? "offloaded" : "missing"}` }])
+        }
         // agy's own ask_question, called as a model calls it, and what the
         // user answered, as agy gives it back
         const lastText = JSON.stringify(body.contents?.at(-1) ?? {})
@@ -4038,10 +4099,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const res2 = await call([
       ...asked, message,
       { role: "tool", tool_call_id: tc.id, content: "HELLO FROM THE CLIENT" },
-      { role: "user", content: [
-        { type: "text", text: `${reminder}\nKeep the quoted file contents.` },
-        { type: "image_url", image_url: { url: pngURL } },
-      ] },
+      { role: "user", content: [{ type: "text", text: `${reminder}\nKeep the quoted file contents.` }] },
     ], false)
     expect(res2.status).toBe(200)
     const body = await res2.json()
@@ -4050,7 +4108,6 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const resultOnWire = JSON.stringify(offeredSeen.at(-1))
     expect(resultOnWire).toContain(reminder)
     expect(resultOnWire).toContain("Keep the quoted file contents.")
-    expect(resultOnWire).toContain(PNG.toString("base64"))
     // the account's config is as it was, and nothing of the turn is kept
     expect(fs.readFileSync(config, "utf8")).toBe(before)
     expect(await emptied(brain)).toEqual([])
@@ -4058,6 +4115,28 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     for (let i = 0; i < 200 && homes().length; i++) await Bun.sleep(50)
     expect(homes()).toEqual([])
   }, 240_000)
+
+  for (const where of ["in the result", "in the message after it"]) test(`a screenshot a tool returns ${where} reaches the model as pixels, not a path agy offloaded it to (plugins#2265)`, async () => {
+    const SCREENSHOT = { type: "function", function: { name: "screenshot", description: "Take a screenshot", parameters: { type: "object", properties: {} } } }
+    const asked = [{ role: "user", content: "take a screenshot with the tool and say what you see" }]
+    const call = (messages) => handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": `screenshot ${where}` },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [SCREENSHOT], messages }),
+    })
+    const first = await (await call(asked)).json()
+    expect(first.choices[0].finish_reason).toBe("tool_calls")
+    const tc = first.choices[0].message.tool_calls[0]
+    expect(tc.function.name).toBe("screenshot")
+    const url = `data:image/png;base64,${SHOT.toString("base64")}`
+    const tail = where === "in the result"
+      ? [{ role: "tool", tool_call_id: tc.id, content: [{ type: "text", text: "The page." }, { type: "image_url", image_url: { url } }] }]
+      : [{ role: "tool", tool_call_id: tc.id, content: "The page." }, { role: "user", content: [{ type: "image_url", image_url: { url } }] }]
+    const body = await (await call([...asked, first.choices[0].message, ...tail])).json()
+    expect(body.error).toBeUndefined()
+    expect(body.choices[0].message.content).toBe("I see the screenshot.")
+    expect(await emptied(brain)).toEqual([])
+  }, 120_000)
 
   test("signed out, the account is told to sign in again", async () => {
     const res = await handle(path.join(state, "nobody"), "agy-tui://local/chat/completions", { body: JSON.stringify({ messages: [{ role: "user", content: "x" }] }) })

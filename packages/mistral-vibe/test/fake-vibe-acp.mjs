@@ -9,6 +9,9 @@
 //   TOOL <name> <json>    call tools.mcp_host.<name>(json) through the MCP
 //                         server in VIBE_MCP_SERVERS, asking first, and
 //                         answer "RESULT: <the tool's text>"
+//   ON_REPLAY TOOL <name> <json>
+//                         in an earlier message, call this tool when a
+//                         new prompt replays that message with a tool result
 //   ASKBASH               ask to run bash, and answer what was chosen
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW                  wait for session/cancel
@@ -223,11 +226,20 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `bash: ${answer.outcome?.optionId ?? answer.outcome?.outcome}` } })
     return done()
   }
-  const m = /^TOOL (\S+) (.*)$/.exec(last)
+  // A replay includes the client's result. Follow the earlier instruction
+  // instead of repeating the tool call that produced that result.
+  const tool = /^\[tool result \(/m.test(text)
+    ? /^ON_REPLAY (TOOL .+)$/m.exec(text)?.[1] ?? last
+    : last
+  const m = /^TOOL (\S+) (.*)$/.exec(tool)
   if (m) {
     const server = startMcp()
     await server.ready
     const safe = m[1].replace(/[^A-Za-z0-9_$]/g, "_")
+    if (!server.tools.some((t) => t.name === safe)) {
+      update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `TOOL NOT LISTED: ${safe}` } })
+      return done()
+    }
     const args = JSON.parse(m[2])
     const runId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: `return await tools.mcp_host.${safe}(${m[2]})` }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })

@@ -53,6 +53,16 @@
     }
     return `<div class="row">${avatarHtml(d.provider, icons)}<div class="rmain"><div class="rtitle">${esc(d.title)}</div><div class="rmeta"><span class="rmeta-provider">${esc(d.provider)}</span><span class="tag">${esc(KIND[d.kind] || d.kind || "")}</span><span class="rmeta-status">${sub}</span></div></div><div class="rright"><div class="rval">${esc(yuan)}${yuanSub}</div>${act}</div></div>`;
   }
-  const api = { KIND, esc, safeUrl, colorFor, initials, fmtYuan, resolvePid, bucketOf, counts, avatarHtml, summaryHtml, installSteps, loginSteps, actionOf, rowHtml };
+  // 读不到 AIHOT 时页面说的话。566/567 是 AIHOT 拦下了本插件（按产品名），不是读者的网络，"稍后重试"也没用，
+  // 所以说清是谁拦的、带上 requestId（AIHOT 反馈页要它），并指向读者浏览器能打开的网页版。
+  function unavailableText(d) {
+    const st = d && d.status;
+    if (st === 566 || st === 567) {
+      const rid = d.requestId ? `，requestId ${d.requestId}` : "";
+      return `AIHOT 拦下了这个插件的请求（${st}${rid}），不是你这边的网络问题。AIHOT 放行之前这里读不到，可以在浏览器打开 https://aihot.news/free-tokens 查看。`;
+    }
+    return "数据源暂不可用（AIHOT 无法访问）。稍后重试。";
+  }
+  const api = { unavailableText, KIND, esc, safeUrl, colorFor, initials, fmtYuan, resolvePid, bucketOf, counts, avatarHtml, summaryHtml, installSteps, loginSteps, actionOf, rowHtml };
   root.FTView = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

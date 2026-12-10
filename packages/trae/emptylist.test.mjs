@@ -17,7 +17,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { TraeCNAuthPlugin, TraeGlobalAuthPlugin } from "./index.mjs"
-import { fakeTrae, json, signedIn } from "./fake.mjs"
+import { asIDE, fakeTrae, json, signedIn } from "./fake.mjs"
 
 let f
 afterEach(() => {
@@ -60,7 +60,7 @@ async function host(id, Plugin) {
   return { p, list: () => hooks.provider.models(p, { auth: signedIn() }) }
 }
 
-const asked = (path) => f.seen.filter((r) => r.path === path).length
+const asked = (path) => f.seen.filter((r) => r.path === path && !asIDE(r)).length
 
 for (const [id, Plugin] of realms) {
   test(`${id}: the batch's lists are the account's while get_detail_param answers an empty list`, async () => {

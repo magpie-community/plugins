@@ -172,6 +172,8 @@
       "summary": { "en": "A bridge between Magpie agents and locally hosted ComfyUI models, exposing native workflows, model resources and generated images through Magpie's tools MCP endpoint.", "zh": "连接 Magpie Agent 与本地 ComfyUI 模型的桥接层，通过 Magpie 工具 MCP 入口提供原生工作流、模型资源和生成图片。" } },
     { "package": "@magpie-community/tools-specstream", "name": "SpecStream", "kind": "tools", "community": true,
       "summary": { "en": "SpecStream web search and page extraction for every agent: answers with the source page of each value, and the text of up to 20 URLs a call. Needs a SpecStream API key.", "zh": "给每个 agent 的 SpecStream 网页搜索和网页提取：每个值都带来源页面，一次最多读取 20 个网址的正文。需要 SpecStream API key。" } },
+    { "package": "@magpie-community/tools-searchapi", "name": "SearchApi", "icon": "https://www.searchapi.io/favicon.svg", "kind": "tools", "community": true,
+      "summary": { "en": "SearchApi Google web search for every agent: the organic results in rank order, with title, link and snippet. Needs a SearchApi API key.", "zh": "给每个 agent 的 SearchApi Google 网页搜索：按排名返回自然搜索结果，带标题、链接和摘要。需要 SearchApi API key。" } },
     { "package": "@magpie-community/tools-calc", "name": "Calc", "kind": "tools", "community": true,
       "summary": { "en": "Exact arithmetic, unit conversion and calendar date math as tools for every agent: no network, no key.", "zh": "给每个 agent 的精确计算、单位换算和日历日期计算工具：不联网，不需要 key。" } },
     {"package": "@magpie-community/tools-layerfs", "name": "LayerFS", "kind": "tools", "community": true, "summary": {"en": "LayerFS workspaces for every agent: deduplicated checkpoints and branches behind stable filesystem paths, instead of a fresh copy of the tree for every agent.", "zh": "给每个 agent 的 LayerFS 工作区：稳定的文件系统路径背后是可去重的检查点与分支，而不是每个 agent 各复制一棵项目树。"}},
@@ -197,7 +199,7 @@
     { "package": "@magpie-community/hooks-mail-watch", "name": "Mail Watch", "kind": "middleware", "community": true,
       "summary": { "en": "Email alerts when a provider call fails or a quota window runs out: your own SMTP account, your own words in the mail, and your own list of what to watch, with cooldowns and an hourly cap so a bad hour stays bounded — plus an optional periodic usage digest.", "zh": "供应商调用失败或额度窗口用尽时发邮件提醒：用你自己的 SMTP 账号、自己的邮件文案、自己勾选的监控事项；同类事件冷却合并，另有每小时上限，糟糕的一小时不会失控；另可开启定期用量摘要。" } },
     { "package": "@magpie-community/opencode-cloudflare-workers-ai-auth", "name": "Cloudflare Workers AI", "providers": ["cloudflare-workers-ai"], "community": true,
-      "summary": { "en": "Cloudflare Workers AI with your API token (Workers AI:Edit): 28+ models discovered live from models.dev, the 8 paid-only models flagged, and a Neurons/day allowance row in magpie quota.", "zh": "用你的 Cloudflare API Token（Workers AI:Edit 权限）登录 Workers AI：28+ 模型经 models.dev 实时发现，付费专属模型自动标注，magpie quota 显示每日 Neurons 免费额度。" } },
+      "summary": { "en": "Cloudflare Workers AI with your API token (Workers AI:Edit): 28+ models discovered live from models.dev, the 9 paid-only models flagged, and a Neurons/day allowance row in magpie quota.", "zh": "用你的 Cloudflare API Token（Workers AI:Edit 权限）登录 Workers AI：28+ 模型经 models.dev 实时发现，付费专属模型自动标注，magpie quota 显示每日 Neurons 免费额度。" } },
     { "package": "@magpie-community/opencode-openai-decisions-auth", "name": "OpenAI Decisions", "providers": ["openai-decisions"], "community": true, "icon": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%23111827%22%2F%3E%3Cpath%20d%3D%22M20%2032h12V20h12M32%2032v12h12%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%225%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Ccircle%20cx%3D%2220%22%20cy%3D%2232%22%20r%3D%225%22%20fill%3D%22white%22%2F%3E%3Ccircle%20cx%3D%2246%22%20cy%3D%2220%22%20r%3D%225%22%20fill%3D%22white%22%2F%3E%3Ccircle%20cx%3D%2246%22%20cy%3D%2244%22%20r%3D%225%22%20fill%3D%22white%22%2F%3E%3C%2Fsvg%3E", "summary": { "en": "OpenAI's native Decisions API as System One for Magpie classifiers and decision groups: choice, score and boolean probabilities, with standard API-key sign-in and per-question refusal handling.", "zh": "将 OpenAI 原生 Decisions API 转为 System One，供 Magpie 分类器与决策模型组使用，保留选择、评分和布尔概率；使用标准 API key 登录，单题拒绝时保留其余答案。" } },
     { "package": "@magpie-community/magpie-magnific-api", "name": "Magnific", "providers": ["magnific"], "community": true,
       "summary": { "en": "Magnific image and video generation with a Magnific API key: 20 native image and video models (Mystic, Nano Banana, Flux, Veo, Kling, Seedance, WAN, …) and tools that reach all 140 endpoints from every agent.", "zh": "用 Magnific API key 接入生图、生视频：20 个原生生图/视频模型（Mystic、Nano Banana、Flux、Veo、Kling、Seedance、WAN 等），外加每个 agent 都能调用、覆盖全部 140 个端点的工具。" } },
@@ -246,6 +248,10 @@
       "summary": { "en": "Unofficial: your own Amazon Quick account (Quick Lite included) through browser OAuth or the desktop app's saved sign-in. Quick's fast/balanced/smart/advanced modes as models, streaming, thinking effort, tool calls, thread reuse, small images and agent-hour usage.", "zh": "非官方：通过浏览器 OAuth 或桌面端已保存的登录态接入自己的 Amazon Quick 账号（含 Quick Lite）。把 fast/balanced/smart/advanced 四种模式作为模型，支持流式输出、思考强度、工具调用、会话复用、小图片和 Agent 时长用量。" } },
     { "package": "dia-bridge", "name": "Dia", "icon": "https://raw.githubusercontent.com/DaBinBinah/dia-bridge/main/assets/icon.png", "providers": ["dia"],
       "summary": { "en": "Unofficial, through Dia's private protocol — your Dia account is at your own risk: sign in to your own Dia browser account via email SSO or refresh token (no Dia desktop app required, works on macOS, Windows and Linux) for Dia's Claude models with streaming and MCP/tool bridging.", "zh": "非官方，走 Dia 私有协议，Dia 账号风险自负：通过邮箱 SSO 或 Refresh Token 登录自己的 Dia 账号（无需打开 Dia 客户端，支持 macOS / Windows / Linux），提供 Dia 内置 Claude 模型，支持流式输出和工具/MCP 桥接。" } },
+    { "package": "musicbuddy-bridge", "name": "MusicBuddy", "icon": "https://raw.githubusercontent.com/DaBinBinah/Musicbuddy-bridge/main/assets/icon.png", "providers": ["musicbuddy"],
+      "summary": { "en": "Unofficial, through Tencent Music MusicBuddy's private AG-UI web protocol — your MusicBuddy account is at your own risk: sign in via WeChat QR, isolated browser, or pasted token for 7 chat/lyrics models with reasoning and optional tool_bridge, points usage card, daily login points, and 3 music models on /v1/audio/speech (each song spends points and auto-confirms the price only when the off-by-default audio_auto_confirm option is enabled).", "zh": "非官方，走腾讯音乐 MusicBuddy 网页端私有 AG-UI 协议，账号风险自负：支持微信扫码、隔离浏览器或粘贴 Token 登录，提供 7 个对话/作词模型（支持思考流与可选 tool_bridge）、积分额度卡、每日登录积分，以及 3 个 /v1/audio/speech 作曲模型（每首歌都会消耗账号积分，仅在手动开启默认关闭的 audio_auto_confirm 选项后才会自动确认报价）。" } },
+    { "package": "chatgpt-dot-bridge", "name": "ChatGPT Dot", "icon": "https://raw.githubusercontent.com/DaBinBinah/chatgpt-dot-bridge/main/page/icon.png", "providers": ["codex-aeon"],
+      "summary": {"en":"Unofficial, through Codex Cloud's private aeon_child thread protocol — your ChatGPT account is at your own risk. Uses only its own sign-in: a pasted access token, or ~/.codex/auth.json imported once when you choose that method (its refresh token is never spent); it never reads magpie's logins, and does nothing while signed out. Requests spend the same ChatGPT Codex plan limits as magpie's built-in Codex (chatgpt.com/backend-api/wham/usage, the same 5h and 7d windows). Serves Codex Cloud's models (codex-cloud-backend.chatgpt.com) on Responses, Chat Completions and Anthropic Messages, with live models, the quota card, native tool calls and Fast/Ultra Fast tiers. Has a host part, switched by its local_proxy option: a local gateway and test console on 127.0.0.1:14326 that checks Host and Origin, needs a cae_ key from the console on /v1 and a per-start token on its UI.","zh":"非官方，走 Codex Cloud 私有 aeon_child 线程协议，ChatGPT 账号风险自负。只用插件自己的登录：粘贴的 Access Token，或你选择导入时读取一次的 ~/.codex/auth.json（绝不消耗它的 refresh token）；不读取 magpie 的登录，未登录时不提供服务。请求消耗的是与 magpie 内置 Codex 相同的 ChatGPT Codex 套餐额度（chatgpt.com/backend-api/wham/usage，同一组 5 小时与 7 天窗口）。通过 codex-cloud-backend.chatgpt.com 提供 Codex Cloud 模型，支持 Responses、Chat Completions 与 Anthropic Messages，实时模型列表、额度卡片、原生工具调用和 Fast/Ultra Fast 档位。带本地服务，由 local_proxy 选项开关：127.0.0.1:14326 本地网关与测试台，校验 Host/Origin，/v1 需控制台里的 cae_ 访问密钥，界面接口只认每次启动生成的 token。"} },
     {
       "package": "magpie-providers-hub",
       "name": "Providers Hub",
@@ -505,6 +511,46 @@
     },
     {"package": "magpie-ccode", "name": "CCode", "icon": "https://raw.githubusercontent.com/aqiu817/magpie-ccode/main/icon.svg", "providers": ["ccode"],
       "summary": { "en": "CCode's own subscription (its CLI at ccode.si, Free/Starter/Pro plans) as a magpie provider: GLM, Kimi, Qwen and DeepSeek models with an API key from app.ccode.si/keys, a live model catalog with static fallback, and the plan's dollar quota windows (5-hour/weekly/monthly) plus the credits balance for paid plans. The free plan works in the CCode app only per its docs; this plugin sends the x-ccode-client client tag, which the server currently accepts from other tools (observed 2026-11-28, may tighten).", "zh": "把 CCode 自家订阅（ccode.si 的 CLI 与 Free/Starter/Pro plan）接入 magpie：GLM/Kimi/Qwen/DeepSeek 模型，app.ccode.si/keys 的 API key 登录，实时模型目录带静态兜底，plan 的美元额度窗口（5 小时/周/月）与付费 credits 余额。按官方文档 free plan 仅限官方应用内使用；本插件带 x-ccode-client 客户端标识，服务端当前接受外部工具携带（2026-11-28 实测，随时可能收紧）。" } },
+    {
+      "package": "magpie-agy-switcher",
+      "name": "AGY Switcher",
+      "kind": "page",
+      "icon": "antigravity-color",
+      "summary": {
+        "en": "Antigravity multi-account manager & one-click switcher page: drag-sortable groups, official `agy` CLI quota checks, keychain/credential switching with desktop launch/restart, isolated login, opt-in local migration, and JSON export (macOS, Windows, Linux). Runs a local service on 127.0.0.1:37429 guarded by a per-start token and Host/Origin checks (no CORS on `/`), stores data under `<magpie-config-dir>/agy-switcher/`, and writes the system credential only when switching accounts. Published as `magpie-agy-switcher` and maintained in its own repository. Unofficial. Switching between several Google accounts can trigger verification, limits or a ban; at your own risk.",
+        "zh": "Antigravity 多账号管理与一键切号页：提供分组排序、官方 `agy` CLI 额度体检、一键切号并重启桌面端、隔离登录、勾选后才导入的只读迁移与 JSON 导出（支持 macOS / Windows / Linux）。在 127.0.0.1:37429 运行本地服务（每次启动随机口令与 Host/Origin 校验，首页不发 CORS 头），数据存放在 `<magpie-config-dir>/agy-switcher/`，仅在切号时写入系统凭据。以 `magpie-agy-switcher` 发布，由独立仓库维护。非官方。多账号切换可能触发 Google 验证、限制或封号，风险自负。"
+      }
+    },
+    {
+      "package": "magpie-plugin-model-trace-batch",
+      "name": "gpt 降智指纹批检",
+      "kind": "page",
+      "summary": {
+        "en": "Sends 3–6 extra fingerprint challenges per selected GPT model through each selected ChatGPT subscription. These requests consume usage and may put accounts at risk. Scheduling is off until enabled, uses a saved account list and starts accounts at least 15 seconds apart. With a separately granted local management key, the page can disable an account after you confirm it individually. Results stay on this device and the page listens on 127.0.0.1:45676. The private Magpie Mobile bridge is off by default.",
+        "zh": "通过每个选中的 ChatGPT 订阅为每个所选 GPT 模型额外发送 3–6 条指纹请求，消耗订阅额度，并可能带来账号被标记或限制的风险。定时巡检需主动启用，使用保存的账号名单，各账号开测至少间隔 15 秒。另行授予仅本机管理权限后，可在逐一确认后停用账号。结果存于本机，页面监听 127.0.0.1:45676。Magpie Mobile 自用桥接默认关闭。"
+      }
+    },
+    {
+      "package": "magpie-agent-workbee",
+      "name": "WorkBee",
+      "kind": "agent",
+      "icon": "https://raw.githubusercontent.com/smile-minecraft/WorkBee/v0.4.0/integrations/magpie-agent-workbee/assets/icon.svg",
+      "summary": {
+        "en": "WorkBee on magpie's Agents page: pick one of magpie's models or routing groups, import Library MCP servers, skills and instructions, and switch it off to restore config.toml byte for byte. Maintained in the WorkBee repository; needs WorkBee 0.4.0 or later.",
+        "zh": "把 WorkBee 加到 magpie 的 Agent 页：选择 magpie 的模型或路由组，并导入资源库的 MCP 服务、技能与指令，关掉即逐字节恢复 config.toml。由 WorkBee 仓库维护，需要 WorkBee 0.4.0 或更新版本。"
+      }
+    },
+    {
+      "package": "@magpie-community/opencode-comate-auth",
+      "name": "Baidu Comate (文心快码)",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMyNDY4RjIiLz48cGF0aCBkPSJNNDIgMjJhMTQgMTQgMCAxIDAgMCAyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjQyIiBjeT0iMzIiIHI9IjQiIGZpbGw9IiM2N0U4RjkiLz48L3N2Zz4=",
+      "providers": ["comate"],
+      "community": true,
+      "summary": {
+        "en": "Unofficial Baidu Comate (文心快码, comate.baidu.com) provider: device sign-in, local Comate client license reuse, or pasted License/Cookie, with live models and multipliers, session reuse, XML/MCP tool calls, images, and points card. Personal use only; account risk is your own.",
+        "zh": "非官方百度文心快码（Comate, comate.baidu.com）供应商插件：支持官网设备授权、读取本机 Comate 客户端 License 或手动粘贴 License/Cookie，提供动态模型与倍率、会话复用、XML/虚拟 MCP 工具调用、图片输入与积分卡片。仅供个人自用，账号风险自负。"
+      }
+    },
     { "package": "magpie-scnet-plus", "name": "SCNet Plus", "icon": "https://raw.githubusercontent.com/rwjxrj/magpie-scnet-plus/f196f56db7db215ded73b0178c77ef81983a6f4a/icon.png", "providers": ["scnet"],
       "summary": { "en": "Unofficial SCNet provider sharing the same scnet channel and credit pool as magpie-scnet-connect, adding full model catalog + gateway /models merge, guided web Cookie sign-in, per-model free-credit quota windows, dynamic FREE badges, and desktop session reuse. Models without a free label bill your SCNet account.", "zh": "SCNet 增强版供应商插件，与 magpie-scnet-connect 共用 scnet 渠道与账号额度池；新增完整模型目录与网关合并、网页 Cookie 登录引导、分模型免费额度窗口、动态 FREE 标注及桌面端会话复用。未标免费的模型会扣 SCNet 账号余额。" } }
   ]

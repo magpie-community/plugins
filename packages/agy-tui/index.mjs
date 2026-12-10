@@ -2329,6 +2329,14 @@ function contentBlocks(content) {
   return typeof content === "string" ? [{ type: "text", text: content }] : content
 }
 
+// withImage is whether an MCP reply carries an image. agy 1.5.26 keeps only
+// a tiny one in the functionResponse; any screenshot-sized one (27 KB here)
+// it writes to .system_generated/steps/<n>/media_0.png and gives the model
+// "[Resource offloaded to file://…]", a path the tool gate never lets it
+// read, so the model never sees it (plugins#2265). Such a result is typed
+// into a new turn instead, its images attached as a user's are.
+export const withImage = (content) => Array.isArray(content) && content.some((block) => block?.type === "image")
+
 // The CLI helper replies to agy through MCP. Keep the tool's own output
 // first and label the later user content as such in separate MCP blocks.
 export function resultContent(tool, notes = []) {
@@ -3431,6 +3439,7 @@ export async function handle(home, input, init = {}) {
       const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls)
       const prefixMatches = same || cut
       let replies
+      let imaged = false
       if (prefixMatches) {
         try {
           if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
@@ -3440,6 +3449,10 @@ export async function handle(home, input, init = {}) {
               content: resultContent(message, i === results.length - 1 ? trailing : []),
               isError: message.is_error === true,
             }))
+            if (replies.some((reply) => withImage(reply.content))) {
+              replies = undefined
+              imaged = true
+            }
           }
         } catch {
           // A fresh prompt can carry content the MCP reply cannot, such as video.
@@ -3459,7 +3472,9 @@ export async function handle(home, input, init = {}) {
           ? "history_changed"
           : replies
             ? "tool_call_no_longer_pending"
-            : "unsupported_or_incomplete_tool_results",
+            : imaged
+              ? "image_result"
+              : "unsupported_or_incomplete_tool_results",
       )
     } else {
       traceToolContinuation(id, "replay", "no_matching_parked_turn")

@@ -52,9 +52,22 @@ written.
 | --- | --- | --- |
 | **Open Design account** | the account's control + runtime keys | 5-hour and 7-day windows, wallet balance, plan |
 | **Open Design API key** | a pasted `sk-amr-…` key | not readable: `amr-api` doesn't take API keys |
+| **Open Design account, another workspace** | the same keys and the workspace named | that workspace's windows, wallet balance, plan |
 
 The account sign-in is the one that shows the allowance; the API key one
 is there for a machine that can't open the approval page.
+
+### Workspaces
+
+The account sign-in uses the account's active workspace. An account with a
+plan in more than one workspace signs in once more per workspace with
+**Open Design account, another workspace**, naming it by name or ID. Each
+is an account of its own, shown as `email · workspace`. Its model and media
+requests, its allowance and its reset cards go to that workspace: every
+request carries `x-vela-workspace-id` and `X-Open-Design-Workspace-Id`, the
+headers Open Design's console and `vela` CLI send. Nothing is switched on
+Open Design's side, so the app and the console keep the workspace they had.
+A name the account doesn't have is refused with the list of its workspaces.
 
 ## Models
 

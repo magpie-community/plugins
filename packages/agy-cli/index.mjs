@@ -8,7 +8,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, INELIGIBLE_READ, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
 import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
@@ -2297,6 +2297,66 @@ function refusedError(why) {
   return error
 }
 
+// agy answering session/prompt with "Invalid prompt: …" (plugins#2249,
+// Sor85): it turned the prompt away as sent, before any model call, so the
+// same prompt is turned away again on every account and every model. Sor85's
+// was "Invalid prompt: prompt[3]: image: invalid image/jpeg payload: invalid
+// or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence": a
+// progressive JPEG browsers show and agy's Go decoder can't read. It was a
+// plain 502 the client and magpie asked again, and each try replayed the
+// conversation, image and all, into a new session (52 in 50 minutes).
+const INVALID_PROMPT = /\bInvalid prompt: /
+const UNDECODABLE_IMAGE = /\bprompt\[(\d+)\]: image: invalid (image\/[\w.+-]+) payload\b/
+// the images agy said it can't decode, by their data's digest: each later
+// prompt has a note in the place of one (leaveOutUndecodable), so one bad
+// sticker doesn't end a conversation that goes on carrying it
+const undecodableImages = new Map()
+const UNDECODABLE_KEPT = 256
+
+function leaveOutUndecodable(parts) {
+  if (!undecodableImages.size || !Array.isArray(parts) || !parts.some((part) => part?.type === "image")) return parts
+  return parts.map((part) => part?.type === "image" && typeof part.data === "string" && undecodableImages.has(digest(part.data))
+    ? { type: "text", text: `[An image (${part.mimeType || "image"}) was here; agy could not decode it, so it was left out]` }
+    : part)
+}
+
+// promptRefusal is the error a session/prompt answered with, given parts,
+// the prompt sent: agy's "Invalid prompt" as a 400 invalid_request_error no
+// retry gets past, which magpie reads as the request's fault, not the
+// account's (no rest, no next account asked). The agy is let go, as for
+// any failed prompt: the session never took this one, and a fresh session
+// replays what it should hold. An image agy names as undecodable is left
+// out of every later prompt, and the message says so.
+function promptRefusal(error, parts) {
+  const said = String(error?.acpError?.message ?? "")
+  if (!error?.acpError || !INVALID_PROMPT.test(said)) return error
+  const named = UNDECODABLE_IMAGE.exec(said)
+  let image = null
+  if (named) {
+    const images = (parts ?? []).filter((part) => part?.type === "image" && typeof part.data === "string")
+    const at = parts?.[Number(named[1])]
+    image = at?.type === "image" && typeof at.data === "string" ? at
+      : images.filter((part) => part.mimeType === named[2]).length === 1 ? images.find((part) => part.mimeType === named[2])
+      : null
+  }
+  if (image) {
+    const key = digest(image.data)
+    undecodableImages.delete(key)
+    undecodableImages.set(key, true)
+    while (undecodableImages.size > UNDECODABLE_KEPT) undecodableImages.delete(undecodableImages.keys().next().value)
+  }
+  const refusal = new AgentTurnError(`agy bridge: agy turned this request away as sent (${error.message}). ` + (image
+    ? `agy can't decode that ${image.mimeType || "image"} image, so sent again unchanged the request is turned away again: ` +
+      "from the next request on, the image is left out, with a note in its place. Send the request again to go on without it, " +
+      "or send the image again saved another way (as a PNG, say)"
+    : "Sent again unchanged it is turned away again: change what it names, or start a new conversation"),
+  "invalid_request_error")
+  refusal.httpStatus = 400
+  refusal.noRetry = true
+  refusal.keepProcess = false
+  return refusal
+}
+
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`
 }
@@ -4255,13 +4315,14 @@ class Proc {
         turn.arm()
         this.sessionPrompts++
         let ended = false
-        const reply = this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: userTurnParts(parts, this.slashCommands) })
+        const sent = leaveOutUndecodable(userTurnParts(parts, this.slashCommands))
+        const reply = this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: sent })
         reply.then(() => { ended = true }, () => { ended = true })
         while (!ended) {
           await new Promise((resolve) => setTimeout(resolve, SEED_CANCEL_EVERY_MS))
           if (!ended && !this.dead) this.conn.notify("session/cancel", { sessionId: this.sessionId })
         }
-        await reply
+        await reply.catch((error) => { throw promptRefusal(error, sent) })
       }
       await new Promise((resolve) => setTimeout(resolve, SEED_SETTLE_MS))
       return !turn.cancelRequested
@@ -4480,7 +4541,7 @@ class Proc {
         // (cloak.mjs, USER_TURNED_AWAY), and
         // reads a command name anywhere in it as the user running that
         // command (cloak.mjs, defuseSlashCommands)
-        promptParts = userTurnParts(promptParts, this.slashCommands)
+        promptParts = leaveOutUndecodable(userTurnParts(promptParts, this.slashCommands))
         const promptNumber = turn.beginPrompt(promptParts, lateCalls)
         turn.promptInFlight = true
         this.sessionPrompts++
@@ -4488,10 +4549,9 @@ class Proc {
         let result, respondedAt
         const retryWatch = this.#watchRetries(turn)
         try {
-          result = await this.conn.request("session/prompt", {
-            sessionId: this.sessionId,
-            prompt: promptParts.length ? promptParts : [{ type: "text", text: "" }],
-          })
+          const sent = promptParts.length ? promptParts : [{ type: "text", text: "" }]
+          result = await this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: sent })
+            .catch((error) => { throw promptRefusal(error, sent) })
           respondedAt = Date.now()
         } finally {
           turn.promptInFlight = false
@@ -12597,10 +12657,13 @@ async function accountOfAuth(getAuth) {
 
 // usageGeminiDir is the folder agy -p /usage reads in place of ~/.gemini:
 // none while the app's gateway is off there, else the one a turn's agy acp
-// gets (geminiDirArgs), with no gateway in it (plugins#1591).
-async function usageGeminiDir(agy) {
+// gets (geminiDirArgs), with no gateway in it (plugins#1591). Under
+// usageCmdOnly no command runs when the gateway is on, so agy acp --help
+// isn't started to make that folder.
+async function usageGeminiDir(agy, { usageCmdOnly = false } = {}) {
   const home = currentHome()
   if (!appGatewayOn()) return { gateway: false, dir: null, quiet: home ? path.join(home, ".gemini") : null }
+  if (usageCmdOnly) return { gateway: true, dir: null, quiet: null }
   const own = await geminiDirArgs(agy)
   return { gateway: true, dir: own.dir, quiet: own.quiet ?? null }
 }
@@ -12639,8 +12702,25 @@ export function tierPlan(tier, name) {
 // for the account (ms().acpTier and acpTierName, kept in its saved
 // catalog), when the reading names none
 function withPlan(result) {
+  if (result?.notRead) return result
   const plan = tierPlan(ms().acpTier, ms().acpTierName)
   return plan && result && !result.plan ? { ...result, plan } : result
+}
+
+// servedIneligible words a usage read's eligibility refusal again for an
+// account agy acp named a tier for (its chats are served): magpie reads
+// its quota only through agy's usage command, never agy acp or agy's TUI
+// (plugins#1824), so the card stays empty while that command refuses it,
+// and the reading says so rather than that the account isn't served
+// (kkunkunya, plugins#2258: a g1-ultra-lite-tier account whose chats work)
+export function servedIneligible(plan) {
+  return `agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it${plan ? ` (${plan})` : ""}. ` +
+    "magpie reads the quota only through agy's usage command and doesn't start agy's TUI for it (plugins#1824), so the card stays empty while that command refuses; /usage in agy's own TUI shows it. Chats don't go through that command."
+}
+
+function withServedNote(result) {
+  if (typeof result?.error !== "string" || !result.error.startsWith(INELIGIBLE_READ) || !ms().acpTier) return result
+  return { ...result, error: servedIneligible(tierPlan(ms().acpTier, ms().acpTierName)) + result.error.slice(INELIGIBLE_READ.length) }
 }
 
 // The accounts of agy's own told agy holds another (by email, lower case):
@@ -12649,8 +12729,10 @@ const toldNotHeld = new Set()
 // printOnly: agy -p /usage alone (usage.mjs's fetchUsage); asked: the user
 // started the read, so an access token due to be renewed is renewed by
 // agy (usage.mjs's createUsageReader, plugins#1923); renew: the user
-// turned on the switch that has magpie's own reads renew it as well
-function readUsageOf(home, email = "", printOnly = false, asked = false, renew = false) {
+// turned on the switch that has magpie's own reads renew it as well;
+// usageCmdOnly: magpie's ten-minute auto-read (`agy usage` alone, else
+// notRead before touching any sign-in state).
+function readUsageOf(home, email = "", printOnly = false, asked = false, renew = false, usageCmdOnly = false, unnamedClash = false) {
   const key = home ?? ""
   let read = usageReaders.get(key)
   if (!read) {
@@ -12660,18 +12742,23 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, usageDir: (source) => usageOnlyDir(source), quietSummaries, acpArgs, clientInfo: CLIENT_INFO, onSession: noteSession })))
   }
   return inAccount(home, async () => {
+    if (usageCmdOnly && !(await read.canAutoRead())) {
+      return { windows: [], notRead: true, signIn: "kept" }
+    }
+    if (unnamedClash) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
     if (email) {
       let stored = null
       try { stored = await storedSignIn() } catch {}
       // out of reach, or agy's sign-in can't say whose it is (#1599): read
       // with the sign-in kept for it, when there is one
       const kept = stored?.state === "unreachable" || ownerUnknown(stored) ? keptFor(email) : null
-      if (kept) return readUsageOf(kept, "", printOnly, asked, renew)
+      if (kept) return readUsageOf(kept, "", printOnly, asked, renew, usageCmdOnly)
       if (ownerUnknown(stored) && anotherOwn(email)) return { windows: [], error: unknownOwnerError(email), signIn: "expired" }
       if (heldByAnother(stored, email)) {
         // kept while agy held it: read with its own sign-in
         const kept = keptFor(email)
-        const result = kept ? await readUsageOf(kept, "", printOnly, asked, renew) : null
+        const result = kept ? await readUsageOf(kept, "", printOnly, asked, renew, usageCmdOnly) : null
+        if (result?.notRead) return result
         if (result && result.signIn !== "expired") {
           return toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept" ? { ...result, signIn: "renewed" } : result
         }
@@ -12684,8 +12771,8 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = withPlan(await read({ printOnly, asked, renew }))
-    if (email && !result.error && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
+    const result = withServedNote(withPlan(await read({ printOnly, asked, renew, usageCmdOnly })))
+    if (email && !result.error && !result.notRead && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }
     return result
@@ -12782,22 +12869,30 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           if (!findAgy()) throw new Error("agy was installed, but the plugin can't run it")
         },
       },
+      // usage() takes { usageCmdOnly }: magpie's own ten-minute read of the
+      // account agy is on, `agy usage` alone or { notRead: true } (yetone/magpie#9577).
+      // magpie 0.1.6021 and later send it only to a hook that says so here.
+      usageCmdOnly: true,
       // Magpie's usage hook; OpenCode ignores this extension. agy owns auth.
       // printOnly (magpie's reading the user asked for): agy -p /usage
       // alone, never agy acp or agy's TUI in its place. asked: the user
       // started it (a refresh they pressed or ran), not magpie by itself
       // (Switch automatically); only then does agy renew a sign-in due to
-      // be renewed for it (plugins#1923). A magpie that doesn't say is
-      // taken as not asked.
-      usage: async (getAuth, _provider, { printOnly = false, asked = false } = {}) => {
+      // be renewed for it (plugins#1923). usageCmdOnly (magpie's ten-minute
+      // auto-read of the account agy is on): `agy usage` alone on the agy
+      // this plugin runs (its own downloaded copy included), else
+      // { notRead: true } with no command run and no sign-in or backoff
+      // side effect. A magpie that doesn't say is taken as not asked.
+      usage: async (getAuth, _provider, { printOnly = false, asked = false, usageCmdOnly = false } = {}) => {
         const { home, email, given } = await accountOfAuth(getAuth)
         // saved without its email, beside another account of agy's own:
         // whose agy's sign-in is can't be told for it (#1599)
-        if (given && !home && !email && anotherOwn("")) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
+        const unnamedClash = Boolean(given && !home && !email && anotherOwn(""))
+        if (unnamedClash && usageCmdOnly !== true) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
         // the user's switch (USAGE_RENEW_OPTION), read at each call: a
         // change in magpie holds from the next read on
         const renew = usageRenewEnabled(process.env, { magpieOption: magpie?.option?.(PROVIDER_ID, USAGE_RENEW_OPTION), pluginOptions })
-        return readUsageOf(home, email, printOnly === true, asked === true, renew)
+        return readUsageOf(home, email, printOnly === true, asked === true, renew, usageCmdOnly === true, unnamedClash)
       },
       // magpie's "Import accounts from a file…" (OpenCode ignores it): the
       // retired Antigravity plugin's sign-ins, which magpie's Move hands over

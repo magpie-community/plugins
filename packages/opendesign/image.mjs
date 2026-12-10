@@ -18,6 +18,7 @@ import {
   responseJSON,
   sleep,
   sniff,
+  workspaceHeaders,
 } from "./video.mjs"
 
 const ORIGIN = "https://amr-link.open-design.ai"
@@ -708,7 +709,7 @@ function optionsOf(body, spec, support = OPTION_SUPPORT) {
 // Authorized calls use redirect "manual" and follow at most MAX_REDIRECTS
 // hops, keeping the key only when the next URL is still https://amr-link.open-design.ai.
 // A cross-origin https hop is followed without the key; anything that is not https is refused.
-function transport({ key, fetch, signal }) {
+function transport({ key, fetch, signal, workspace }) {
   return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow", auth = true } = {}) => {
     let url = /^https:\/\//i.test(target) ? target : MEDIA + target
     const headers = { accept }
@@ -721,7 +722,11 @@ function transport({ key, fetch, signal }) {
 
     const once = async (nextUrl) => {
       const hopHeaders = { ...headers }
-      if (auth && new URL(nextUrl).origin === ORIGIN) hopHeaders.authorization = `Bearer ${key}`
+      if (auth && new URL(nextUrl).origin === ORIGIN) {
+        hopHeaders.authorization = `Bearer ${key}`
+        // the workspace an account was signed in to bills the task
+        Object.assign(hopHeaders, workspaceHeaders(workspace))
+      }
       try {
         return await fetch(nextUrl, { method: verb, headers: hopHeaders, body: data, signal, redirect: "manual" })
       } catch (error) {
@@ -1016,6 +1021,7 @@ export async function handleImageFetch(url, { method = "GET", body, headers, sig
   sleep: nap = sleep,
   pollDelays = POLL_DELAYS,
   limits = {},
+  workspace,
 } = {}) {
   const route = imagePath(url)
   if (!route) return null
@@ -1024,7 +1030,7 @@ export async function handleImageFetch(url, { method = "GET", body, headers, sig
   try {
     if (verb !== "POST") return errorJSON(405, `use POST to ${route.kind === "edits" ? "edit an image" : "generate an image"}`)
     const input = await parseInput(body, headers, limits.maxBodyBytes ?? MAX_BODY)
-    const send = transport({ key, fetch, signal })
+    const send = transport({ key, fetch, signal, workspace })
     if (route.kind === "generations") {
       const out = await createGenerations(input, fetch, { key, signal })
       const res = await send("POST", out.upstream, { body: out.body, label: "text-to-image" })

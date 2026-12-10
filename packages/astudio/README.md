@@ -36,6 +36,8 @@ same daily points balance.
 
 每个 AStudio 账号登录一次即得 magpie 账号池里的一格：签到、用量、模型调用都按账号各算各的，网关在账号间故障切换。同一账号用浏览器登录和桌面端登录会归到同一格（`accountId` 都是 uid）。凭据保存在 magpie 的 `plugin-auth.json`（权限 600），不上传。
 
+**新计费迁移**：桌面端 3.6.0 起，每次换发或刷新模型凭据后都会 `POST …/billing-migration/api/migration/start`（`Authorization: Bearer <模型凭据>`、`Idempotency-Key`、`{"user_id": uid}`），把账号迁到新计费。插件此前照 3.5.5 实现，缺这一步；#990 与 12-10 的报告都是积分页有余额、模型网关却答 429「Astron points exhausted」，与此吻合（未用真实账号证实）。插件在每个凭据第一次用于模型请求前做同一步（每进程一次，uid 取自凭据 JWT），5 秒内尽力而为，失败不挡请求。
+
 ## 模型
 
 供应商 id `astudio`。目录**按账号实时拉取**（`GET /api/v1/model-manager/models`，读取不计费），含思考档位与限免标记。2026-11 实测目录：

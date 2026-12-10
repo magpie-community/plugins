@@ -447,6 +447,15 @@ rl.on("line", (line) => {
     db.run("PRAGMA journal_mode = WAL")
     db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
     db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
+    // each commit is counted in FAKE_TUI_RECORD.commits as it is made. With
+    // FAKE_TUI_STREAM_GATE, the next piece waits, in place of
+    // FAKE_TUI_STREAM_MS, until the client has all that was committed
+    // (FAKE_TUI_RECORD.seen: its reasoning and content so far), or 5s pass,
+    // so a test reads the order of the two and not the time between them
+    const commits = `${process.env.FAKE_TUI_RECORD}.commits`
+    const seen = `${process.env.FAKE_TUI_RECORD}.seen`
+    fs.writeFileSync(commits, "")
+    fs.rmSync(seen, { force: true })
     let i = 0
     const steps = thoughts.length + pieces.length
     const next = () => {
@@ -454,8 +463,20 @@ rl.on("line", (line) => {
       const thinking = thoughts.slice(0, i).join("")
       const text = pieces.slice(0, Math.max(0, i - thoughts.length)).join("")
       db.run("INSERT OR REPLACE INTO steps VALUES (?, 15, ?, ?)", [off + 1, i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
+      fs.appendFileSync(commits, `${i}\n`)
       out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
-      if (i < steps) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
+      if (i < steps && !process.env.FAKE_TUI_STREAM_GATE) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
+      if (i < steps) {
+        const want = JSON.stringify({ reasoning: thinking, content: text })
+        const until = Date.now() + 5000
+        const wait = () => {
+          let got = ""
+          try { got = fs.readFileSync(seen, "utf8") } catch {}
+          if (got === want || Date.now() > until) return next()
+          setTimeout(wait, 10)
+        }
+        return wait()
+      }
       genTable(db)
       db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])
       db.close()

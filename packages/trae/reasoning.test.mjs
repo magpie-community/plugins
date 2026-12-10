@@ -10,7 +10,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
-import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
+import { asIDE, fakeTrae, json, signedIn, sse } from "./fake.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -248,7 +248,7 @@ test("the model list is read once for a level-less model, not on every request",
   })
   await ask()
   await ask()
-  const lists = f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param")
+  const lists = f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x))
   expect(lists.length).toBe(1)
 })
 
@@ -268,7 +268,7 @@ test("a list that fails is read once across requests, not on every request", asy
     body: JSON.stringify({ model: "glm-5.3", stream: true, messages: [{ role: "user", content: "hi" }], reasoning_effort: "high" }),
   })
   for (let i = 0; i < 3; i++) await ask()
-  const lists = f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param")
+  const lists = f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x))
   expect(lists.length).toBe(1)
   expect(f.seen.filter((x) => x.path === "/api/agent/v3/llm_utils_chat").length).toBe(3)
 })
@@ -289,7 +289,7 @@ test("a model the list doesn't name is read for once, not on every request", asy
     body: JSON.stringify({ model: "kimi-k2.5", stream: true, messages: [{ role: "user", content: "hi" }], reasoning_effort: "high" }),
   })
   for (let i = 0; i < 3; i++) await ask()
-  const lists = f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param")
+  const lists = f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x))
   expect(lists.length).toBe(1)
   const sent = f.seen.filter((x) => x.path === "/api/agent/v3/llm_utils_chat")
   expect(sent.length).toBe(3)
@@ -323,7 +323,7 @@ test("two parallel requests for a Max ride one list read and are both sent under
   })
   await Promise.all([ask(), ask()])
   // one read served both, and neither went out under the unlisted -max id
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(1)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(1)
   const sent = f.seen.filter((x) => x.path === "/api/agent/v3/llm_utils_chat")
   expect(sent.length).toBe(2)
   for (const s of sent) {
@@ -357,7 +357,7 @@ test("a host refresh and a request that wants levels share one list read", async
   })
   const listing = hooks.provider.models(provider, { auth: signedIn() })
   const [, ms] = await Promise.all([chat, listing])
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(1)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(1)
   // and the refresh still got the list it was asking for
   expect(Object.keys(ms).sort()).toEqual(["glm-5.3"])
 })
