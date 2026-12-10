@@ -136,9 +136,26 @@ export const FALLBACK_MODELS = {
 export const DEFAULT_MODEL_ID = "deepseek-v4.1-flash-official"
 
 // Cookie names that mean "this browser is signed in to workrally.qq.com".
-// The desktop app accepts whatever the login callback sets, so this list is a
-// heuristic: at least one of these, or a callback in progress, is required.
-export const SIGNED_IN_COOKIE_NAMES = ["zw.", "tk", "skey", "p_skey", "uin", "rv_", "uid_", "qquin"]
+// Cookies that only exist once a WorkRally sign-in has completed. This list is
+// what the login flow waits for and what marks a stored account as usable.
+//
+// `zaccesstoken` / `zuid` / `zdeviceid` are the ones workrally.qq.com really
+// sets after the login callback: measured from a real sign-in, the callback
+// response itself carries no Set-Cookie, and the front end writes these
+// afterwards. The older Tencent-wide names are kept in case a build sets them.
+export const SIGNED_IN_COOKIE_NAMES = [
+  "zaccesstoken",
+  "zuid",
+  "zdeviceid",
+  "zw.",
+  "tk",
+  "skey",
+  "p_skey",
+  "uin",
+  "rv_",
+  "uid_",
+  "qquin",
+]
 
 // Timeouts (ms).
 export const LOGIN_TIMEOUT_MS = 8 * 60_000

@@ -77,6 +77,19 @@ describe("looksSignedIn", () => {
     expect(looksSignedIn("zw.ticket=abcdefgh").ok).toBe(true)
   })
 
+  test("recognises the cookies a real WorkRally sign-in sets", () => {
+    // Measured from an actual sign-in: the callback response carries no
+    // Set-Cookie; the front end writes these afterwards.
+    const real =
+      "_qimei_fingerprint=0123456789abcdef; _qimei_h38=abc; _qimei_uuid42=abc; " +
+      "koa:sess=eyJzZWNyZXQiOiJ4In0; koa:sess.sig=lB8; zaccesstoken=<len 354>; zaccesstoken.sig=s; " +
+      "zdeviceid=0123456789abcdef; zdeviceid.sig=s; zuid=0123456789abcdef0123456789abcdef; zuid.sig=s"
+    expect(looksSignedIn(real).ok).toBe(true)
+    expect(looksSignedIn(real, { strict: true }).ok).toBe(true)
+    expect(looksSignedIn("zaccesstoken=abcdefgh; zuid=0123").matched).toBe("zaccesstoken")
+    expect(looksSignedIn("zuid=0123456789abcdef").matched).toBe("zuid")
+  })
+
   test("rejects a browser that never signed in", () => {
     const anonymous =
       "koa:sess=eyJzZWNyZXQiOiJ4In0; koa:sess.sig=lB8-r1BMJAywOlChL0R8JynpJEY; _qimei_uuid42=1ac0a10120f1008f0d7fc7acec508028; _qimei_h38=883eb8150d7fc7ac; pgv_pvid=1234; _ga=GA1.2.3.4; lang=zh"

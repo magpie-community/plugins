@@ -252,16 +252,16 @@ export async function browserSignIn({ signal, env = process.env, timeoutMs = LOG
     }
     await cdp.send("Network.enable", {}, sessionId).catch(() => {})
 
-    // The login route's own Set-Cookie is the authoritative sign-in material:
-    // capture it from the response, and fall back to the cookie jar only when
-    // no Set-Cookie was observed. A visitor tracking cookie (Qimei and
-    // friends) is set by merely loading the page, so an unnamed cookie can
-    // never pass for a session here (strict matching).
+    // The callback route is what makes the cookie jar trustworthy: a real
+    // sign-in's response carries no Set-Cookie of its own, so the jar is only
+    // read once this has been seen.
+    let callbackSeen = false
     let callbackSetCookie = null
     cdp.on((msg) => {
       if (msg.method !== "Network.responseReceived") return
       const url = String(msg.params?.response?.url ?? "")
       if (!url.includes(LOGIN_CALLBACK)) return
+      callbackSeen = true
       const headers = msg.params?.response?.headers ?? {}
       const raw = headers["set-cookie"] ?? headers["Set-Cookie"]
       if (raw == null) return
@@ -274,7 +274,12 @@ export async function browserSignIn({ signal, env = process.env, timeoutMs = LOG
       async () => {
         if (signal?.aborted) return null
         const captured = callbackSetCookie ? cookieHeaderFromSetCookie(callbackSetCookie) : ""
-        const header = captured || (await readSiteCookies(cdp, sessionId).catch(() => ""))
+        // A real sign-in sets nothing on the callback response itself; the
+        // front end writes the session cookies just after. The jar is only
+        // consulted once the callback route has been reached, and only named
+        // sign-in cookies count (strict), so a visitor tracking cookie can
+        // never pass for a session.
+        const header = captured || (callbackSeen ? await readSiteCookies(cdp, sessionId).catch(() => "") : "")
         if (!header) return null
         const { ok, matched } = looksSignedIn(header, { strict: true })
         if (!ok) return null
