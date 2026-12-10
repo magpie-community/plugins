@@ -1,6 +1,6 @@
 # magpie-mobook-full
 
-**Version: 0.9.2**
+**Version: 0.9.3**
 
 > **Unreviewed build** — this package is not in the community `registry.json` and has not been reviewed
 > by the magpie-community maintainers; Magpie finds it through the GitHub topic `magpie-plugin` and
@@ -89,11 +89,26 @@ The agent is always the default 「墨宝」 (13).
 
 ## Models
 
-- The catalog is the 23 models the site sells, each with its multiplier and a measured context window
-  (1,048,576 for booksgpt / deepseek-v4-flash / deepseek-v4-pro; 983,616 for eco / ultra / qwen4-max /
-  qwen3.8-* / qwen3.7-plus; 262,144 otherwise). The **output** limit is separate: 393,216 for booksgpt /
+- The catalog is the 23 models the site sells, each with its multiplier and a context window
+  (1,048,576 for booksgpt / deepseek-v4-flash / deepseek-v4-pro and the Kimi K3 series / GLM-5.x models;
+  983,616 for eco / ultra / qwen4-max / qwen3.8-* / qwen3.7-plus; 1,000,000 for minimax-m3; 960,000 for
+  hy4 / hy4-flash; 262,144 for the doubao-seed-* models and kimi-k2.7-code). The **output** limit is separate: 393,216 for booksgpt /
   deepseek-v4-flash / deepseek-v4-pro, 262,144 for doubao-seed-2-1-turbo, 131,072 for most, 65,536 for
   hy4 / hy4-flash.
+- Context windows were verified against the mobook gateway itself and the vendors' docs (2026-12-10),
+  because the desktop-client config understates several models at 262,144 and the gateway's model
+  list repeats those numbers. Sending a ~1.5M-token filler through magpie makes the upstream state
+  its cap in the error: eco / ultra / qwen* cap input at 983,616, booksgpt / deepseek-v4-* at 1,048,576
+  total, hy4 / hy4-flash at 960,000 input tokens, and kimi-k3.1-pro-highspeed at 1,048,576. Where the
+  upstream gives no number (kimi-k3, the doubao-seed-* models, minimax-m3) or the account ran out of
+  credit mid-test (glm-5.2, glm-5.3, kimi-k2.7-code), the vendor's published spec is used instead:
+  Moonshot's parameter table lists the K3 series at 1M tokens and kimi-k2.7-code at 256K (its Kimi Code
+  table gives K3 and K2.8 Preview as exactly 1,048,576), Zhipu's docs give GLM-5.2 / GLM-5.3 /
+  GLM-5.3-Flash a 1M-token context, MiniMax's M3 page says up to 1M tokens, and the Doubao Seed 2.0/2.1
+  family is specified at 256K. kimi-k3.1-pro, glm-5.3-flash and minimax-m4 also accepted over 1,000,000
+  prompt tokens through the gateway with the needle recalled correctly, which matches those specs.
+  Models not in the 23 (minimax-m4, glm-5.4) get the same treatment via `CONTEXT_OVERRIDES` in
+  `models.mjs` when they enter through the live list or show-all; everything else keeps the defaults.
 - Option `show_all_models` lists all 62 gateway ids; historical aliases (`-l3`, `-unsafe`, old versions)
   fall back to 262,144 / 131,072 because they publish no multiplier or window.
 - `mobook-image` is declared in `config.models` and `provider.models` with `modalities.output:["image"]`;

@@ -164,9 +164,9 @@ AgentRouter 的模型全集与实际账号权限是两套数据，插件分别�
 2. 仅 Responses 的明确资源不匹配、缺失推理项（`Item with id '...' not found.`）、会话绑定失效（`session binding invalidated` / code 30013）或 `invalid_encrypted_content` 才执行已验证的历史清理。资源不匹配同时识别原始 `Azure OpenAI resource` 和 AgentRouter 脱敏后的 `*** OpenAI resource`，仍要求完整的两句资源错误说明；兼容上游增加的 `OpenAI Responses bad request:` 前缀。缺失推理项只在请求历史中能找到同名 `reasoning` 项时删除该项及不可移植的引用，找不到则明确失败，不静默丢上下文。会话绑定失效兼容 HTTP 400/409、JSON/纯文本/SSE 错误体；历史清理也会识别 SDK 包装成 `stream disconnected before completion: ...` 的异常消息。会话绑定清理后同时轮换请求中的会话标识并只重试一次。非流式 HTTP 200 中明确的错误对象也在交付前检查。
 3. 清理保留消息正文、图片、phase、工具参数/结果及 `call_id` 配对；需要无法恢复的服务端引用、压缩或 item reference 时明确失败，不静默丢上下文。
 4. Chat、Anthropic、Gemini 不套用 Responses 字段删除。thinking、signature、thoughtSignature 不会因为泛化错误而被删掉；未经验证的签名修复不猜着做。
-5. 限流、传输与已识别的可用性错误有限重试；502/504 等状态中的明确 `upstream_idle_timeout`、`stream_disconnected` 错误也进入传输重试，不再只识别 HTTP 200 内的同类错误。认证失败、余额不足和普通参数错误不触发清理。
+5. 限流、传输与已识别的可用性错误有限重试；HTTP 429 按状态进入短周期指数退避，只排除明确表示认证、余额、预算或每日额度耗尽的错误。因此 AgentRouter 的 `RPS limit exceeded` 不依赖文案匹配，502/504 等状态中的明确 `upstream_idle_timeout`、`stream_disconnected` 错误也进入传输重试。认证失败、余额不足和普通参数错误不触发清理。
 
-单次选定供应商调用最多额外重试 20 次，资源/限流/传输/可用性分别最多 5/20/10/10 次；会话绑定失效单独最多恢复一次，不会在同一个失败绑定上循环。遵守服务端等待提示、总期限、空闲期限和客户端取消。Magpie 跨账号故障切换是独立外层，不应把这里的 20 次宣传为整条调用链的总数。
+单次选定供应商调用最多额外重试 20 次，资源/限流/传输/可用性分别最多 5/6/10/10 次。限流退避为 2、5、10、20、40、60 秒，并加入最多 1 秒抖动；服务端等待提示是下限。6 次后仍失败就交回 Magpie 做账号退避与跨账号故障转移。会话绑定失效单独最多恢复一次，不会在同一个失败绑定上循环。遵守总期限、空闲期限和客户端取消。
 
 SSE 在确认有效终止前不交付内容或客户端工具调用。Responses 识别 completed/incomplete；Chat 检查 choices 和 DONE；Anthropic 检查 message_stop；Gemini 检查候选项结束或合法阻断，并等待正常流结束、保留用量尾帧。失败尝试整体丢弃，同一网络块中终止标记之后的多余内容不泄露。合法拒绝、长度终止不当成断流重放。
 

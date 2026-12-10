@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **39 个独立搜索来源**和 **1 个聚合来源**，共 40 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.9.7`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.0.2`（提交 `3f6160d`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.9.8`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.0.5`（提交 `45b3c6d`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **20 个免密钥来源**：可参与聚合、自动回退和语言池；AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **19 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。

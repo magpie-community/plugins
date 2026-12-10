@@ -131,6 +131,30 @@ teleai-maas · 免费资源包（控制台） · API key …xxxx  subscription
 
 超时（默认 10 分钟）没读到有效登录态就退出，重跑一次即可。只读 Cookie，不碰账号密码，也不上传任何东西。
 
+**关于浏览器路径与跨平台：**
+
+方式二需要本机有一个 Chromium 系浏览器。插件按平台自己找：
+
+| 平台 | 找哪些 |
+| --- | --- |
+| Windows | Edge（系统级 + 用户级）、Chrome（Program Files / Program Files (x86) / LocalAppData） |
+| macOS | `/Applications` 与 `~/Applications` 下的 Edge、Chrome、Chromium、Brave、Vivaldi（取 `.app/Contents/MacOS/` 里那个可执行文件） |
+| Linux | `/usr/bin` 与 `/opt` 下的 `microsoft-edge(-stable/-beta)`、`google-chrome(-stable)`、`chromium`、`chromium-browser`，以及 snap / flatpak 的 Chromium 与 Chrome，`brave-browser`、`vivaldi` |
+
+装在别处就设环境变量指过去，任何平台都行：
+
+```sh
+TELEAI_MAAS_BROWSER=/path/to/chrome        # Linux / macOS
+```
+
+```powershell
+$env:TELEAI_MAAS_BROWSER = "D:\Apps\Chrome\chrome.exe"   # Windows
+```
+
+CDP over WebSocket 本身与平台无关，所以三端用的是同一套登录流程。
+
+> **验证范围**：v0.3.3 的浏览器登录**只在 Windows 11 + Edge 上实测通过**。macOS / Linux 的路径表是按各平台标准安装位置写的，逻辑与 Windows 共用同一份 CDP 代码，但**没有在真机上跑过**——第一次在 Mac/Linux 上用如果报「没找到浏览器」，先设 `TELEAI_MAAS_BROWSER` 指到绝对路径；还是不行就退回方式三（手动贴 Cookie），那条路跟平台无关。
+
 **方式三的流程：**
 
 1. 浏览器打开 <https://console.teleai.com.cn/product/overview/TeleModel/Semantic>（先确认自己是登录状态）
@@ -173,13 +197,43 @@ teleai-maas · 免费资源包（控制台） · API key …xxxx  subscription
 
 读不到额度（没登录、控制台挂了、缓存过期）时**不拦**——宁可放行，也不误伤正常请求。
 
+### 供应商设置页的开关
+
+`auth.options` 声明了四个开关，magpie 的「供应商设置」里直接勾，不用改文件。改完立刻生效（每次用到时才读，不缓存），不用重新登录。
+
+| 开关 | 默认 | 作用 |
+| --- | --- | --- |
+| `reclaimKey` | 开 | 浏览器登录后，把这个账号已有的 API Key 领回来存下。关掉后只用你自己填的那把——账号下挂着多个应用时，不会被悄悄换成列表里的第一把 |
+| `syncAppId` | 开 | 写进 `consoleAppId` 的应用 ID 跟着**真正通过上游校验的那把 Key**走，而不是永远取控制台列表第一个。关掉后应用 ID 完全不动，手工配的每次登录都活下来 |
+| `keepProfile` | 开 | 保留专用浏览器配置：下次登录不用再输账号，Cookie 快过期时能无头续期。关掉则每次用一个一次性配置，用完立刻删，本机不留控制台登录态 |
+| `allowOverage` | 关 | 免费包用完继续按量转发。关掉时请求被 429 拦住，不会不知情地产生计费 |
+
+命令行也能设（写进 magpie 的 `plugins.json`，跟界面勾的是同一处）：
+
+```powershell
+magpie plugin options magpie-plugin-teleai-maas '{\"allowOverage\": true}'
+magpie plugin options magpie-plugin-teleai-maas off          # 清空
+```
+
+排障时用环境变量，优先级最高，不用改任何文件：
+
+```powershell
+$env:TELEAI_MAAS_KEEP_PROFILE = "0"   # 这一次登录不留配置
+$env:TELEAI_MAAS_SYNC_APP_ID = "0"    # 这一次不按 Key 同步应用 ID
+```
+
+名字规则：camelCase 或 snake_case 都认；`0/false/no/off` 当假，`1/true/yes/on` 当真。
+
+其余选项（这些只能写文件或环境变量，界面上没有）：
+
 | 选项 | 作用 |
 | --- | --- |
 | `consoleCookie` | 控制台的 Cookie；`login.cmd` 会自动写，也可以手动填 |
-| `allowOverage` | 控制台显示免费包用完时是否继续转发，默认 `false` |
 | `vlTimeoutMs` | Xing-VL2.0 单次请求超时（毫秒），默认 `120000`；流式请求不受它约束 |
 
-优先级：插件选项 > `config.json` > 环境变量（`TELEAI_MAAS_CONSOLE_COOKIE`）；数据目录可以用 `TELEAI_MAAS_DATA` 覆盖，登录用的端口可以用 `TELEAI_LOGIN_PORT` 指定。
+优先级：环境变量 > `plugins.json` 的 `options` > `settings.json` 的 `pluginOptions` > `config.json` > 默认值；数据目录可以用 `TELEAI_MAAS_DATA` 覆盖，登录用的端口可以用 `TELEAI_LOGIN_PORT` 指定。
+
+**为什么不用 `magpie plugin options` 之外还自己读文件：** 宿主的 `magpie.option(provider, key)` 对**没设过**的选项返回 `false`，跟「用户明确关掉」分不开。默认开着的三个开关靠它，用户没动过就会被当成关掉。文件里有这个键才算设过，这是唯一分得清的读法。
 
 ### 那个接口长什么样
 
@@ -226,7 +280,7 @@ magpie 宿主对生成类模型只认 OpenAI 的两套协议，插件在 `loader
 ## 开发
 
 ```sh
-node --test          # 97 个用例
+node --test          # 136 个用例
 ```
 
-目录：`index.mjs` 入口（`config` + `auth` + `provider.models` 钩子）；`login.mjs` 登录控制台取 Cookie（`login.cmd` 双击跑）；`lib/models.mjs` 模型表（config / capabilities 两份形态）；`lib/request.mjs` 请求改写；`lib/generate.mjs` 图像 / 视频协议翻译；`lib/console.mjs` 控制台额度 + 从控制台领 API Key；`lib/browser-login.mjs` 用 CDP 开浏览器登控制台读 Cookie；`lib/paths.mjs` 数据目录与 `config.json`。
+目录：`index.mjs` 入口（`config` + `auth` + `provider.models` 钩子）；`login.mjs` 登录控制台取 Cookie（`login.cmd` 双击跑）；`lib/models.mjs` 模型表（config / capabilities 两份形态）；`lib/request.mjs` 请求改写；`lib/generate.mjs` 图像 / 视频协议翻译；`lib/console.mjs` 控制台额度 + 从控制台领 API Key；`lib/browser-login.mjs` 用 CDP 开浏览器登控制台读 Cookie（含三端浏览器路径表）；`lib/options.mjs` 插件开关读取（环境变量 / 工厂选项 / `plugins.json` / `settings.json`）；`lib/paths.mjs` 数据目录与 `config.json`。

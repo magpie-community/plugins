@@ -27,8 +27,8 @@ A [magpie](https://github.com/yetone/magpie) provider plugin (`scnet`) that brin
 ## Key features
 
 - **Zero dependencies, no build step.** Pure ESM (`"type": "module"`) built solely on Node/Bun built-ins and global `fetch` / `Response` / `TransformStream`.
-- **Complete model catalog + live gateway sync.** Reads full model metadata (`contextWindow`, `maxTokens`, `input`, `reasoning`, `thinkingMode`, `toolCalling`, `priceLabel`) from `~/.sclaw/agent/models.json`, merges live models from `GET /models`, and falls back to `BUILTIN_MODEL` (`SCNet-Max`) when neither is available.
-- **Per-model quota windows & dynamic `FREE` badges.** Queries `/acx/charge/account/llmapi/resource/list/statistics` for accounts with platform cookies, aggregates active free-credit packages by model (`amount` / `limit` / `runsOutAt`), and automatically labels models with active free balance (`balance > 0` or `priceLabel === 'free'`) with `free: true` and `tag: 'FREE'`.
+- **Complete model catalog + live gateway sync.** Reads full model metadata (`contextWindow`, `maxTokens`, `input`, `reasoning`, `thinkingMode`, `toolCalling`, `priceLabel`) from `~/.sclaw/agent/models.json`, merges live models from `GET /models`, and falls back to `BUILTIN_MODEL` (`SCNet-Max`) when neither is available. Models the catalog does not describe (new gateway ids) are listed with their id only — the plugin does not invent a context window, output limit or reasoning support for them.
+- **Per-model quota windows & dynamic `FREE` badges.** Queries `/acx/charge/account/llmapi/resource/list/statistics` for accounts with platform cookies, aggregates active free-credit packages by model (`amount` / `limit` / `runsOutAt`), and automatically labels models with active free balance (`balance > 0` or `priceLabel === 'free'`) with `free: true` and `tag: 'FREE'`. Models without `priceLabel: 'free'` are paid: calling them bills your SCNet account.
 - **Four sign-in methods.** Supports SMS login, guided Web Cookie login (`F12 → Network → Refresh`), manual `sk-…` API key, and local SCNet Desktop Client import (reusing its `accessToken` session when still valid).
 - **Resilient upstream fetch layer.** Handles transient 5xx disguised as `invalid_request_error`, `400 + 10013` signature retries, mid-stream SSE drops, `max_completion_tokens → max_tokens`, `x-magpie-effort` (`off → none`) mapping, and `429 SCNET_FREE_CREDIT_EMPTY` failover.
 - **Tested offline.** The `node --test` suite mocks `globalThis.fetch` end-to-end with zero live network calls.
@@ -47,7 +47,7 @@ magpie quota
 | **SCNet 手机短信登录** (SMS) | Model inference, per-model free-credit quota, `FREE` badges, manual/daily auto check-in, and 6-day key renewal via session cookies. |
 | **SCNet 网页 Cookie 登录** (Web Cookie) | Opens `https://www.scnet.cn/ui/console/index.html#/llm/free-credit` and guides copying `Cookie` / `Token` from DevTools Network (`F12 → Network → Refresh`). Automatically exchanges an `sk-…` key and enables quota, `FREE` badges, and check-in. |
 | **SCNet 模型服务 API Key** | Direct `sk-…` key for model inference (no platform cookies; `usage` explains that quota queries require a session login). |
-| **导入本机 SCNet 客户端 Key** | Read-only import of the local SCNet Desktop Client key (`~/.sclaw/agent/scnet-credentials`) and `accessToken` (`scnet-client/config.json`); enables quota & check-in when the client session is valid, otherwise falls back to API key mode. |
+| **导入本机 SCNet 客户端 Key** | Read-only import of the local SCNet Desktop Client key (`~/.sclaw/agent/scnet-credentials`) and `accessToken` (`scnet-client/config.json`); enables quota & check-in when the client session is valid, otherwise falls back to API key mode. **Importing copies the client's sign-in session into magpie**: it is stored as the account cookie, and when the 6-day key expires the plugin uses it to create its own activity API key, which replaces the imported client key. |
 
 ## How it works
 
@@ -73,6 +73,15 @@ magpie quota
 ```sh
 npm test   # node --test (mocks globalThis.fetch, no real network requests)
 ```
+
+## Credits
+
+`magpie-scnet-plus` is built on [Phoeky/magpie-scnet-connect](https://github.com/Phoeky/magpie-scnet-connect), the magpie port of [Phoeky/dsh-scnet-connect](https://github.com/Phoeky/dsh-scnet-connect).
+
+- `LICENSE`, `icon.png`, `lib/scnet-benefits.js`, `lib/scnet-fetch.js` and `lib/scnet-web-login.js` come from `magpie-scnet-connect`.
+- `lib/magpie.js` and `test/magpie.test.js` started from that project and were extended here.
+
+This plugin's own additions are the full model catalog and gateway `/models` merge, per-model free-credit quota windows, dynamic `FREE` badges, the guided web Cookie sign-in and desktop session reuse.
 
 ## License
 

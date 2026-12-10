@@ -21,8 +21,14 @@ provider key 调不了。magpie 插件页又有 `connect-src 'none'` 沙箱，�
 ## 安装
 
 ```bash
-magpie plugin add C:\Users\Administrator\.claude\magpie-codeplan-usage
+magpie plugin add npm:codeplan-usage
 magpie plugin list
+```
+
+也可以从 GitHub 仓库直装：
+
+```bash
+magpie plugin add github:A-fish-in-Lake-Baikal/magpie-codeplan-usage
 ```
 
 装好后 magpie 侧栏出现「WPS Coding Plan用量分析」。首次打开是引导页，点「粘贴 token」。
@@ -52,7 +58,7 @@ magpie plugin list
 ## 手动运行（调试）
 
 ```bash
-node C:\Users\Administrator\.claude\magpie-codeplan-usage\index.mjs
+node ./index.mjs
 curl http://127.0.0.1:3468/health
 ```
 
