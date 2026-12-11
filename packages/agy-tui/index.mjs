@@ -2349,18 +2349,44 @@ export function park(calls, turn) {
   turn.parkedKey = key
 }
 
-// The gateway can append reminders or tool images as user messages.
-const NOTE_ROLES = new Set(["user", "system", "developer"])
+// The gateway can append reminders or tool images as user messages; a
+// client can put messages of its own after a call's result too, an
+// assistant's among them (one without calls).
+const NOTE_ROLES = new Set(["user", "system", "developer", "assistant"])
 
-export function resultOf(messages) {
+// resultOf is the result a request brings for the chat's newest calls, and
+// the messages after it ({ tool, notes, at: the calls' message's index }),
+// or null. After the results come the gateway's notes, or a client's own
+// messages: Alma ends its turn on a call (AttemptCompletion) and sends its
+// result with the user's next messages, and its own replies among them.
+// When call-less assistant messages follow the result, the request is only
+// treated as a tool continuation when `isParked(results, at)` confirms an
+// alive parked turn is waiting on those calls, so an ordinary follow-up
+// after a completed tool turn (call -> result -> model's answer -> user)
+// returns null and is not traced as a tool continuation.
+export function resultOf(messages, isParked) {
   if (!Array.isArray(messages)) return null
   const assistant = messages.findLastIndex((m) => m?.role === "assistant")
   const start = assistant < 0 ? messages.findLastIndex((m) => m?.role !== "tool") : assistant
   const [tool, ...notes] = messages.slice(start + 1)
-  if (tool?.role !== "tool") return null
-  const calls = messages[assistant]?.tool_calls
-  if (Array.isArray(calls) && !calls.some((call) => call?.id === tool.tool_call_id)) return null
-  return { tool, notes }
+  if (tool?.role === "tool") {
+    const calls = messages[assistant]?.tool_calls
+    if (Array.isArray(calls) && !calls.some((call) => call?.id === tool.tool_call_id)) return null
+    return { tool, notes, at: assistant }
+  }
+  // the newest calls' results, then the client's own messages (including
+  // call-less assistant messages), none a call or a result: require a live
+  // parked entry for those calls before treating it as a continuation
+  if (typeof isParked !== "function") return null
+  const at = messages.findLastIndex((m) => m?.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length > 0)
+  const result = messages[at + 1]
+  if (at < 0 || result?.role !== "tool" || !messages[at].tool_calls.some((call) => call?.id === result.tool_call_id)) return null
+  const after = messages.slice(at + 2)
+  const first = after.findIndex((m) => m?.role !== "tool")
+  if (first >= 0 && after.slice(first).some((m) => m?.role === "tool")) return null
+  const results = [result, ...(first < 0 ? after : after.slice(0, first))]
+  if (!isParked(results, at)) return null
+  return { tool: result, notes: after, at }
 }
 
 // A parked turn holds agy's live history up to its waiting tool call; if the
@@ -2372,9 +2398,10 @@ export function resultOf(messages) {
 // after a tool result, masking drift, and (with AGY_TUI_CARRY_SYSTEM_DIFF=1)
 // small instruction changes carry on via rowsMatched (inserted: false), with
 // any instruction diff appended to `changes` only on match.
-export function parkedPrefixMatches(waitingMessages, messages, changes = []) {
+export function parkedPrefixMatches(waitingMessages, messages, changes = [], at = -1) {
   if (!Array.isArray(waitingMessages) || !Array.isArray(messages)) return true
-  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  // the message with the waiting calls: resultOf's, or the newest assistant's
+  const assistant = at >= 0 ? at : messages.findLastIndex((m) => m?.role === "assistant")
   if (assistant < 0) return false
   const prefix = messages.slice(0, assistant)
   const prefixKey = chatKey(prefix)
@@ -2404,9 +2431,9 @@ export function parkedPrefixMatches(waitingMessages, messages, changes = []) {
 // such a cut is all that changed: the pending assistant row has exactly
 // the parked calls (ids, names, arguments), and the chat before it is
 // the parked one with one run of messages cut down (cutEarlierHistory).
-export function parkedHistoryCut(waitingMessages, messages, calls) {
+export function parkedHistoryCut(waitingMessages, messages, calls, at = -1) {
   if (!Array.isArray(waitingMessages) || !Array.isArray(messages) || !Array.isArray(calls) || !calls.length) return false
-  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  const assistant = at >= 0 ? at : messages.findLastIndex((m) => m?.role === "assistant")
   if (assistant < 0) return false
   const asked = Array.isArray(messages[assistant].tool_calls) ? messages[assistant].tool_calls : []
   const callKey = (id, name, args) => JSON.stringify([id ?? "", name ?? "", canonical(args)])
@@ -2499,9 +2526,9 @@ export function normalizeCallIds(messages) {
 // the exact same pending calls (name + canonical args in order) and an
 // unchanged conversation prefix (up to rotated synthetic call ids).
 // Ambiguous matches return null and fall back to replay.
-export function findParkedByCall(home, scope, messages, results) {
+export function findParkedByCall(home, scope, messages, results, at = -1) {
   if (!Array.isArray(messages) || !Array.isArray(results) || !results.length) return null
-  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  const assistant = at >= 0 ? at : messages.findLastIndex((m) => m?.role === "assistant")
   if (assistant < 0) return null
   const asked = Array.isArray(messages[assistant]?.tool_calls) ? messages[assistant].tool_calls : []
   if (!asked.length || asked.length !== results.length) return null
@@ -2530,7 +2557,7 @@ export function findParkedByCall(home, scope, messages, results) {
     if (!Array.isArray(entry.calls) || entry.calls.length !== asked.length) continue
     if (entry.calls.some((c, i) => sig(c?.name, c?.arguments ?? {}) !== askedSigs[i])) continue
     const changes = []
-    if (!parkedPrefixMatches(normalizeCallIds(turn.messages), normMessages, changes)) continue
+    if (!parkedPrefixMatches(normalizeCallIds(turn.messages), normMessages, changes, at)) continue
     if (hit) return null
     const idMap = new Map()
     for (let i = 0; i < asked.length; i++) idMap.set(asked[i].id, entry.ids[i])
@@ -2626,7 +2653,8 @@ export function resultContent(tool, notes = []) {
   if (!notes.length) return content
   const blocks = [...contentBlocks(content)]
   for (const message of notes) {
-    if (!NOTE_ROLES.has(message?.role) || (typeof message.content !== "string" && !Array.isArray(message.content))) {
+    // an assistant's with calls would be a step of its own
+    if (!NOTE_ROLES.has(message?.role) || message.tool_calls?.length || (typeof message.content !== "string" && !Array.isArray(message.content))) {
       throw new Failure(400, "the tool result is followed by messages that need a new turn")
     }
     const role = message.role[0].toUpperCase() + message.role.slice(1)
@@ -4005,17 +4033,25 @@ export async function handle(home, input, init = {}) {
   const said = headers.get("x-magpie-effort") ?? ""
   const agyModel = agyModelOf(model, (modelLists.get(home) ?? readModelList(home))?.list, body, said)
   // Chat translation can put a user message immediately after a tool result.
-  const continuation = resultOf(body.messages)
+  let fallback = null
+  const hasParked = (results, at) => {
+    if (results.some((message) => {
+      const entry = parked.get(parkedKey(home, scope, message.tool_call_id))
+      return Boolean(entry?.turn && !entry.turn.ended)
+    })) return true
+    fallback = findParkedByCall(home, scope, body.messages, results, at)
+    return Boolean(fallback)
+  }
+  const continuation = resultOf(body.messages, hasParked)
   if (continuation) {
-    const { tool: result, notes } = continuation
+    const { tool: result, notes, at } = continuation
     const noteAt = notes.findIndex((message) => message?.role !== "tool")
     const results = [result, ...(noteAt < 0 ? notes : notes.slice(0, noteAt))]
     const keys = results.map((message) => parkedKey(home, scope, message.tool_call_id))
     let key = keys.find((candidate) => parked.has(candidate))
     let entry = key && parked.get(key)
-    let fallback = null
     if (!entry) {
-      fallback = findParkedByCall(home, scope, body.messages, results)
+      fallback ??= findParkedByCall(home, scope, body.messages, results, at)
       if (fallback) {
         key = fallback.key
         entry = fallback.entry
@@ -4027,8 +4063,8 @@ export async function handle(home, input, init = {}) {
       // nothing held, a compacted chat starts over from the client's
       // history, so the usage is the compacted chat's (#1991)
       const changes = fallback ? fallback.changes : []
-      const same = fallback ? true : parkedPrefixMatches(waiting.messages, body.messages, changes)
-      const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls)
+      const same = fallback ? true : parkedPrefixMatches(waiting.messages, body.messages, changes, at)
+      const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls, at)
       const prefixMatches = same || cut
       const idOf = (cid) => (fallback ? fallback.idMap.get(cid) : cid)
       let replies

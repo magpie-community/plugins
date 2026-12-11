@@ -2993,6 +2993,84 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // Alma ends its turn on a call (AttemptCompletion) and sends the call's
+  // result with the user's next turn, its own answers among it
+  test("a turn that ended on a call goes on in the same agy when the result comes with the client's own answer and the user's next messages after it", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const res = await call({ messages: [
+        ...asked,
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+        { role: "user", content: "and b.txt?" },
+        { role: "assistant", content: "Handed to a background run." },
+        { role: "user", content: "thanks, what did a.txt say?" },
+      ] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
+        { type: "text", text: "hello from a.txt" },
+        { type: "text", text: "[User message after the tool result]" },
+        { type: "text", text: "and b.txt?" },
+        { type: "text", text: "[Assistant message after the tool result]" },
+        { type: "text", text: "Handed to a background run." },
+        { type: "text", text: "[User message after the tool result]" },
+        { type: "text", text: "thanks, what did a.txt say?" },
+      ] })
+      // the same agy, nothing replayed
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe("read a.txt for me")
+      expect(await gone(r.dir)).toBe(true)
+    })
+  }, 30_000)
+
+  test("an ordinary follow-up after a completed tool turn is not traced as a tool continuation", async () => {
+    const traces = []
+    const origError = console.error
+    const wasTrace = process.env.AGY_TUI_TRACE_RESUME
+    process.env.AGY_TUI_TRACE_RESUME = "1"
+    console.error = (...args) => {
+      if (typeof args[0] === "string") {
+        try {
+          const parsed = JSON.parse(args[0])
+          if (parsed?.event === "tool_continuation") traces.push(parsed)
+        } catch {}
+      }
+      origError(...args)
+    }
+    try {
+      await withCall(async () => {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        const toolResult = { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }
+        const second = (await (await call({ messages: [...asked, first.message, toolResult] })).json()).choices[0]
+        expect(second.finish_reason).toBe("stop")
+        expect(traces.some((t) => t.outcome === "resumed")).toBe(true)
+
+        // Now send an ordinary follow-up after the model's own answer:
+        // call -> result -> model's answer -> user. It must not be treated
+        // or traced as a tool continuation (no replay / no_matching_parked_turn).
+        traces.length = 0
+        delete process.env.FAKE_TUI_CALL
+        const thirdRes = await call({ messages: [
+          ...asked,
+          first.message,
+          toolResult,
+          second.message,
+          { role: "user", content: "thanks, what else?" },
+        ] })
+        expect(thirdRes.status).toBe(200)
+        expect(traces).toEqual([])
+      })
+    } finally {
+      console.error = origError
+      if (wasTrace == null) delete process.env.AGY_TUI_TRACE_RESUME
+      else process.env.AGY_TUI_TRACE_RESUME = wasTrace
+    }
+  }, 30_000)
+
   test("streamed, the text before a call comes, then the call; the rest after the result, not again what came before", async () => {
     await withCall(async () => {
       const { events } = await readStream(await call({ stream: true, messages: asked }))
@@ -5273,12 +5351,17 @@ describe("the caller's tools as agy's MCP tools", () => {
   test("a request ending in a call's result is told, with the notes the client sent after it", async () => {
     const { resultOf, resultContent } = await import("./index.mjs")
     const asked = [{ role: "user", content: "render it" }]
-    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [] })
+    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [], at: 1 })
     const sys = { role: "system", content: "a note" }
-    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys] })
-    // the user's next turn, after an answer, isn't a result
-    expect(resultOf([...asked, called, toolMsg, { role: "assistant", content: "done" }, { role: "user", content: "next" }])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys], at: 1 })
+    // the user's next turn, after an answer, isn't a result unless a parked turn is waiting on the call
+    const own = { role: "assistant", content: "done" }
+    const next = { role: "user", content: "next" }
+    expect(resultOf([...asked, called, toolMsg, own, next])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, next], () => false)).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, next], () => true)).toEqual({ tool: toolMsg, notes: [own, next], at: 1 })
     expect(resultOf([...asked, called])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, { ...called, tool_calls: [{ ...called.tool_calls[0], id: "call_fake2" }] }], () => true)).toBeNull()
     expect(resultOf([...asked])).toBeNull()
     // the result, then the notes' text and images, as MCP blocks
     expect(resultContent(toolMsg, [after])).toEqual([
@@ -5295,6 +5378,27 @@ describe("the caller's tools as agy's MCP tools", () => {
       { type: "text", text: "a note" },
     ])
     expect(() => resultContent(toolMsg, [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "", format: "wav" } }] }])).toThrow()
+    expect(resultContent(toolMsg, [own, next])).toEqual([
+      { type: "text", text: toolMsg.content },
+      { type: "text", text: "[Assistant message after the tool result]" },
+      { type: "text", text: "done" },
+      { type: "text", text: "[User message after the tool result]" },
+      { type: "text", text: "next" },
+    ])
+    // an assistant's message with calls is a step, not a note
+    expect(() => resultContent(toolMsg, [called])).toThrow()
+  })
+
+  test("parkedPrefixMatches checks the chat before the waiting calls' message, not before an answer the client put after their results", async () => {
+    const { parkedPrefixMatches, resultOf } = await import("./index.mjs")
+    const asked = [{ role: "user", content: "render it" }]
+    const chat = [...asked, called, toolMsg, { role: "user", content: "and the next one?" }, { role: "assistant", content: "Handed to a background run." }, { role: "user", content: "thanks" }]
+    const { at } = resultOf(chat, () => true)
+    expect(parkedPrefixMatches(asked, chat, [], at)).toBe(true)
+    // before the client's own answer is another chat
+    expect(parkedPrefixMatches(asked, chat)).toBe(false)
+    // the chat before the calls changed is still a changed chat
+    expect(parkedPrefixMatches(asked, [{ role: "user", content: "render that" }, ...chat.slice(1)], [], at)).toBe(false)
   })
 
   test("parkedPrefixMatches rejects compacted or edited history before the waiting tool call", async () => {
