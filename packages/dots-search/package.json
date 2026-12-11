@@ -1,11 +1,11 @@
 {
   "name": "@magpie-community/tools-dots-search",
-  "version": "0.1.1",
-  "description": "Xiaohongshu's Dots AI as a Magpie web search source, with tools to read a note's text, images and comments",
+  "version": "0.2.0",
+  "description": "Xiaohongshu's Dots AI and IMA knowledge base as Magpie web search sources, with tools to read a note's text, images and comments",
   "type": "module",
   "main": "./index.mjs",
   "files": ["index.mjs", "src", "README.md", "LICENSE"],
-  "keywords": ["magpie", "magpie-tools", "mcp", "xiaohongshu", "xhs", "dots", "web-search", "puppeteer"],
+  "keywords": ["magpie", "magpie-tools", "mcp", "xiaohongshu", "xhs", "dots", "ima", "web-search", "puppeteer"],
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -24,6 +24,9 @@
       "timeoutMs": 50000,
       "searchTimeoutMs": 28500,
       "maxSources": 15,
+        "imaKnowledgeBaseId": "",
+        "imaTimeoutMs": 10000,
+        "imaMaxResults": 8,
       "profileDir": "",
       "chromePath": "",
       "headless": true

@@ -1,6 +1,6 @@
 # @magpie-community/tools-dots-search
 
-Xiaohongshu's built-in “点点” (Dots) AI as a web search source in Magpie, plus tools for every agent to read a note's full text, images and all comments.
+Xiaohongshu's built-in “点点” (Dots) AI and your IMA knowledge base as web search sources in Magpie, plus tools for every agent to read a note's full text, images and all comments.
 
 ```sh
 magpie plugin add @magpie-community/tools-dots-search
@@ -14,6 +14,7 @@ magpie plugin add @magpie-community/tools-dots-search
 ## What it adds
 
 - **Web search source `dots`**: every Magpie web search also asks Dots and returns its answer with the notes and web pages it cites. A failed or timed-out Dots call returns nothing, so the other search sources still answer.
+- **Web search source `ima`**: search an IMA knowledge base with the official IMA OpenAPI and return matching entries with their original article links. The source is available after you set `imaKnowledgeBaseId`; IMA credentials are read from `IMA_CLIENT_ID` / `IMA_API_KEY` or `~/.config/ima/`.
 - **`xhs_dots_search`**: ask Dots a question and get the full answer, conversation link and cited notes or web pages.
 - **`xhs_dots_note`**: read one note's text, images, author, publish time and comments. `note_id` is the 24-character hexadecimal id; a full note link works too. `max_comments: 0` (the default) loads every comment and expands sub-replies.
 - **`xhs_dots_collect`**: search, then collect several notes in one call; `remaining` lets the next call continue.
@@ -49,6 +50,9 @@ The profile is never part of the package and is never uploaded. If the session e
 - `timeoutMs`: how long `xhs_dots_search` waits, default `50000`.
 - `searchTimeoutMs`: how long the `web_search` search source waits, default `28500` (Magpie's search source limit is 30 seconds).
 - `maxSources`: maximum cited sources, default `15`.
+- `imaKnowledgeBaseId`: enable the IMA search source and set the knowledge base id to search. Leave it empty to omit the source.
+- `imaTimeoutMs`: IMA request timeout, default `10000`.
+- `imaMaxResults`: maximum IMA results, default `8`.
 - `profileDir`: override the Chrome profile path. A leading `~` is expanded.
 - `chromePath`: override Chrome. Otherwise Magpie looks in the usual Windows, macOS and Linux locations and honors `CHROME_PATH`.
 - `headless`: run Chrome headless, default `true`.

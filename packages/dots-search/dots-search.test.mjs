@@ -9,6 +9,7 @@ import { withBrowser } from "./src/browser.mjs";
 import { dotsCollect, resolveOutputTarget } from "./src/collect.mjs";
 import { dotsSearch } from "./src/dots.mjs";
 import { dotsNote } from "./src/note.mjs";
+import { imaSearch } from "./src/ima.mjs";
 import {
   compactSources,
   normalizeDotsQuery,
@@ -221,6 +222,53 @@ test("search source uses a 28.5 second default budget", async () => {
   });
   await hook.execute({ query: "示例", count: 1 }, {});
   expect(receivedTimeout).toBe(28_500);
+});
+
+test("IMA search source is added when a knowledge base id is configured", async () => {
+  const hooks = await DotsSearch({}, { imaKnowledgeBaseId: "kb-fixture" });
+  expect(Object.keys(hooks.search)).toEqual(["dots", "ima"]);
+  expect(hooks.search.ima.name).toBe("IMA 知识库");
+  expect(hooks.search.ima.keyOptional).toBe(true);
+});
+
+test("IMA search source is omitted without a knowledge base id", async () => {
+  const hooks = await DotsSearch({}, {});
+  expect(Object.keys(hooks.search)).toEqual(["dots"]);
+});
+
+test("IMA search source resolves knowledge entries to original URLs", async () => {
+  const pages = await imaSearch({
+    query: "行测",
+    knowledgeBaseId: "kb-fixture",
+    timeoutMs: 10_000,
+    maxResults: 8,
+    options: { imaClientId: "test-client", imaApiKey: "test-key" },
+    requestFn: async (apiPath, body) => {
+      if (apiPath === "search_knowledge") {
+        return { info_list: [{ media_id: "media-1", title: "国考行测备考", highlight_content: "" }] };
+      }
+      if (apiPath === "get_media_info" && body.media_id === "media-1") {
+        return { url_info: { url: "https://mp.weixin.qq.com/s/test-article" } };
+      }
+      throw new Error(`unexpected API call: ${apiPath}`);
+    },
+  });
+  expect(pages).toEqual([{
+    title: "国考行测备考",
+    url: "https://mp.weixin.qq.com/s/test-article",
+    text: "来自 IMA 个人知识库",
+  }]);
+});
+
+test("IMA search failures return no pages", async () => {
+  const hook = createDotsSearchHook({
+    imaKnowledgeBaseId: "kb-fixture",
+    imaSearchFn: async () => {
+      throw new Error("fixture failure");
+    },
+  });
+  const pages = await hook.ima.execute({ query: "行测" }, {});
+  expect(pages).toEqual([]);
 });
 
 test("withBrowser skips launching when the request is already aborted", async () => {

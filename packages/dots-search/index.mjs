@@ -1,4 +1,4 @@
-import { configInt } from "./src/core.mjs";
+import { configInt, configString } from "./src/core.mjs";
 import { dotsCollect } from "./src/collect.mjs";
 import { dotsSearch } from "./src/dots.mjs";
 import { dotsNote } from "./src/note.mjs";
@@ -12,9 +12,20 @@ export const DotsSearch = async (_input, options = {}) => {
     configInt(options, "searchTimeoutMs", "DOTS_SEARCH_TIMEOUT_MS", 28_500, 5_000, 29_000),
   );
   const maxSources = configInt(options, "maxSources", "DOTS_MAX_SOURCES", 15, 1, 30);
+  const imaKnowledgeBaseId = configString(options, "imaKnowledgeBaseId", "IMA_KNOWLEDGE_BASE_ID", "");
+  const imaTimeoutMs = configInt(options, "imaTimeoutMs", "IMA_TIMEOUT_MS", 10_000, 1_000, 28_000);
+  const imaMaxResults = configInt(options, "imaMaxResults", "IMA_MAX_RESULTS", 8, 1, 20);
 
   const search = {};
   search.dots = createDotsSearchHook({ searchTimeoutMs, maxSources, options });
+  if (imaKnowledgeBaseId) {
+    search.ima = createDotsSearchHook({
+      imaKnowledgeBaseId,
+      imaTimeoutMs,
+      imaMaxResults,
+      options,
+    }).ima;
+  }
 
   const tool = {};
   tool.xhs_dots_search = {
