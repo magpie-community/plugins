@@ -151,13 +151,14 @@ export function estimateTokens(text) {
 }
 
 /**
- * Generous estimator for pre-flight mode. Instead of one flat multiplier it
- * uses the Shannon entropy of the text's character distribution as a proxy
- * for tokenization efficiency: high-entropy alphanumeric/base64 text is
- * compressed poorly (needs a larger margin), while low-entropy runs are
- * already covered by the run-capped under-count. Bands are calibrated on
- * 33 API-measured families (21 training + 12 held-out), with zero families
- * below the API count and a worst-case over-count of ~3.1x.
+ * Generous estimator for POSTFLIGHT classification. It is a recall-oriented
+ * heuristic, not a tokenizer or a mathematical upper bound. Instead of one
+ * flat multiplier it uses the Shannon entropy of the character distribution
+ * as a proxy for tokenization efficiency: high-entropy alphanumeric/base64
+ * text needs a larger margin, while low-entropy runs stay covered by the
+ * run-capped under-count. Bands were calibrated on 33 API-measured families
+ * (21 training + 12 held-out); on that measured corpus no family fell below
+ * the API count and the largest over-count was ~3.1x.
  */
 export function estimateTokensHigh(text) {
   if (typeof text !== "string" || text.length === 0) return 0;

@@ -111,7 +111,7 @@ options control this:
 
 - `context_guard` (default on) — the guard itself; off disables it everywhere.
 - `context_guard_all_models` (default off) — also guard the non-sensenova models.
-- `context_guard_preflight` (default off) — pre-send local refusal using the safe under-estimate.
+- `context_guard_preflight` (default off) — optional pre-send local check using the heuristic low estimate; not a mathematical zero-false-refusal guarantee.
 - `context_guard_postflight` (default on) — post-send generic-400 re-label using the generous high estimate.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
