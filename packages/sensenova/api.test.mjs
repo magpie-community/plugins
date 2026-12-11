@@ -175,7 +175,49 @@ test("the loader serves the models with the key, at the platform's base URL", as
   // itself (host.js sdkHeaders), so the loader only says where and with what
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
-  expect(loader.fetch).toBeUndefined()
+  // C5: the loader always supplies the safety-relabel fetch; it passes every
+  // response but a vendor content-policy 400 through as received.
+  expect(typeof loader.fetch).toBe("function")
+})
+
+test("the loader's fetch relabels a safety 400 for core's refusal path", async () => {
+  f = fakeSenseNova()
+  const p = await plugin()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ error: { code: null, message: "SenseNova: Inappropriate input/output rejected for security reasons (HTTP 400)", type: "invalid_request_error" } }),
+    { status: 400, headers: { "content-type": "application/json" } },
+  )
+  try {
+    const loader = await p.auth.loader(async () => auth)
+    const out = await loader.fetch("http://example.invalid/v1/chat/completions", { method: "POST", body: "{}" })
+    expect(out.status).toBe(400)
+    const body = JSON.parse(await out.text())
+    expect(body.error.type).toBe("content_filter")
+    expect(body.error.upstream_message).toContain("Inappropriate input/output")
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("the loader's fetch leaves a generic 400 and a 200 untouched", async () => {
+  f = fakeSenseNova()
+  const p = await plugin()
+  const originalFetch = globalThis.fetch
+  const generic = new Response(JSON.stringify({ error: { message: "SenseNova: inference request is invalid", type: "invalid_request_error" } }), { status: 400, headers: { "content-type": "application/json" } })
+  const ok = new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+  let calls = 0
+  globalThis.fetch = async () => (calls++ % 2 === 0 ? generic : ok)
+  try {
+    const loader = await p.auth.loader(async () => auth)
+    const g = await loader.fetch("http://example.invalid/a", { method: "POST", body: "{}" })
+    expect(g).toBe(generic)
+    expect((await g.text()).length).toBeGreaterThan(0)
+    const o = await loader.fetch("http://example.invalid/b", { method: "POST", body: "{}" })
+    expect(o).toBe(ok)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test("the renewal lead is where the host reads it", async () => {

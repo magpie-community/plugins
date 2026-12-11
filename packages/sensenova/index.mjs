@@ -16,6 +16,7 @@ import { browserCandidates, startLoginCapture } from "./lib/browser.mjs";
 import { seal, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
 import { createPkce } from "./lib/pkce.mjs";
+import { safetyRelabelFetch } from "./lib/safety-relabel.mjs";
 import { passwordLogin, walkInternals } from "./lib/password.mjs";
 import {
   ENDPOINTS,
@@ -736,7 +737,18 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        return { baseURL, apiKey };
+        // A content-policy refusal arrives as 400 invalid_request_error, the
+        // class core reads as "the request is malformed" — so a group does
+        // not fail over. Relabel it to content_filter (the vendor's message
+        // is kept) so core runs its normal refusal path. Classification only:
+        // the request is still refused. Default on; every other response is
+        // returned as received.
+        const nativeFetch = globalThis.fetch;
+        return {
+          baseURL,
+          apiKey,
+          fetch: safetyRelabelFetch((input, init) => nativeFetch(input, init)),
+        };
       },
 
       async usage(getAuth) {
