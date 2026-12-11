@@ -1369,7 +1369,12 @@ const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating
 // after the start vary and wrap with the terminal, so they are matched by
 // their start, when agy is back at its prompt with no answer and only its
 // own lines (noticeEnd) follow.
-const QUOTA_NOTICE = /^⚠ (?:Individual|Third-party) quota reached\b/
+// agy's newer wording of the third-party one, "⚠ 5-hour third-party usage
+// limit reached. Switch to Gemini models or wait for your limit to reset.
+// Resets in 4h46m34s." (yowynn, plugins#2371), names its window, so it is
+// matched by its shape, "⚠ N-hour … usage limit reached", as agy-cli's
+// LIMIT_LINE is.
+const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b/i
 const CREDITS_NOTICE = /^⚠ Your AI credits balance is too low to continue\b/
 const VERIFY_NOTICE = /^⚠ Verification Required\.?$/
 const BUSY_NOTICE = /^⚠ Our servers are experiencing high traffic right now\b/

@@ -1771,6 +1771,10 @@ test("char1es_lu: agy's Eligibility Check that isn't Google's refusal fails noth
 // sinsoul's literal bytes (plugins#2093, agy 1.5.24/1.5.25 under
 // agy-tui): agy's quota notices, its Error ID, and its survey under them
 const THIRD_PARTY_SEEN = "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h41m53s.\nError ID: 34526e3d-1c13-40bc-b614-85c5f2ddfb2d-179\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
+// yowynn (plugins#2371): agy's newer wording of the third-party one, as the
+// issue gives it, with an Error ID and the survey under it as agy draws them
+const LIMIT_LINE = "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h46m34s."
+const LIMIT_SEEN = LIMIT_LINE + "\nError ID: 34526e3d-1c13-40bc-b614-85c5f2ddfb2d-180\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
 const QUOTA_SEEN = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 63h37m1s.\nError ID: 7a0c4044-1589-41b6-a4c7-eb931bceb328-54\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
 // sinsoul (plugins#2097): agy's content safety notice as magpie's log kept
 // it, wrapped where agy wrapped it; the log cut its Error ID short, so a
@@ -1791,7 +1795,8 @@ test("plugins#2093: agy's survey under its notice is left out of the tail, and t
 
 test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails them", () => {
   const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
-  for (const [notice, reset] of [[THIRD_PARTY_SEEN, 4 * 3600 + 41 * 60 + 53], [QUOTA_SEEN, 63 * 3600 + 37 * 60 + 1]]) {
+  for (const [notice, reset] of [[THIRD_PARTY_SEEN, 4 * 3600 + 41 * 60 + 53], [QUOTA_SEEN, 63 * 3600 + 37 * 60 + 1],
+    [LIMIT_SEEN, 4 * 3600 + 46 * 60 + 34], [LIMIT_LINE, 4 * 3600 + 46 * 60 + 34]]) {
     const error = of(notice)
     expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: reset, headers: { "Retry-After": String(reset) } })
     expect(error.message).toContain(notice.split("\n")[0].slice(2))
@@ -1834,6 +1839,21 @@ test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails t
   expect(of("⚠ agent executor error: quota\nError ID: 1")).toBeNull()
   expect(of("⚠ RESOURCE_EXHAUSTED (code 4290): not a status line")).toBeNull()
   expect(of("the model said: Individual quota reached")).toBeNull()
+})
+
+test("plugins#2371: agy's 5-hour third-party usage limit notice fails the turn as a 429 with its reset; the model's words about a limit don't", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  const error = of(LIMIT_SEEN)
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 17194, headers: { "Retry-After": "17194" } })
+  expect(error.message).toBe("agy-tui: Antigravity quota reached: " + LIMIT_LINE.slice(2))
+  // wrapped where a narrow terminal wraps it, and another window
+  expect(of(LIMIT_LINE.replace(" usage limit", "\nusage limit"))).toMatchObject({ status: 429, retryAfter: 17194 })
+  expect(of("⚠ 24-hour usage limit reached. Resets in 6d2h.")).toMatchObject({ status: 429, retryAfter: 6 * 86400 + 2 * 3600 })
+  // the model's words, not agy's notice
+  expect(of("the 5-hour third-party usage limit reached its cap. Resets in 4h46m34s.")).toBeNull()
+  // the notice with its Error ID, and an answer drawn after it, as for #2093
+  expect(of(`${LIMIT_SEEN.split("\n").slice(0, 2).join("\n")}\nand then the model went on`)).toBeNull()
+  expect(of("⚠ 5-hours of work left before the usage limit reached")).toBeNull()
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {

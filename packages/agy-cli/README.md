@@ -453,6 +453,10 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   结尾是 "⚠ Third-party quota reached. Please switch to Gemini models … Resets in 3h22m19s."
   （这个账号 Claude 和 GPT-OSS 的额度用完，Gemini 的还在）时也一样结束本轮，magpie 让这个模型
   歇到重置，改问下一个账号或模型，这个账号的 Gemini 模型照常可用。
+  agy 后来把这个结尾改成了 "⚠ 5-hour third-party usage limit reached. Switch to Gemini models
+  or wait for your limit to reset. Resets in 4h46m34s."，同样结束本轮（0.1.253 起，plugins#2371，
+  yowynn 报告）。窗口长度可能变，所以按 "⚠ N-hour … usage limit reached" 这个形状认，而且必须
+  单独成行、后面没有别的内容；模型自己的话里提到 usage limit 不算。
   结尾是 "⚠ Our servers are experiencing high traffic right now …"（Google 这个模型暂时没有
   余量，agy 的重试也都碰上了 503）时，按 `overloaded_error`（非流式为 HTTP 503）结束本轮，
   不让账号歇着，magpie 会再试或改问别处。（由 ifccod 发现并移植自他的补丁。）
