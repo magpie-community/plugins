@@ -13,7 +13,6 @@
 
 import {
   DEFAULT_MODEL_ID,
-  LOGIN_PATH,
   MODELS_PATH,
   ORIGIN,
   PROVIDER_ID,
@@ -96,8 +95,6 @@ function log(client, service, message, extra) {
   }
 }
 
-const LOGIN_PAGE_URL = `${ORIGIN}${LOGIN_PATH}`
-
 export const WorkRallyAuthPlugin = async ({ client } = {}) => {
   // magpie's account name for a sign-up: the mailbox/name WorkRally knows.
   async function identify(cookie, { signal } = {}) {
@@ -139,14 +136,16 @@ export const WorkRallyAuthPlugin = async ({ client } = {}) => {
         {
           type: "oauth",
           label: "使用浏览器登录 WorkRally",
-          // Two-step shape: `authorize` only says where to go, and `callback`
-          // does the work and returns the credential. Returning the credential
-          // straight from `authorize` is not the path the host finishes a
-          // sign-in through (it reports "gave nothing to finish it with").
+          // Two-step shape: `authorize` only says what to do, and `callback`
+          // does the work and returns the credential.
+          //
+          // No `url` is returned on purpose: the host opens any `url` it is
+          // given in the user's default browser (it cannot read that browser's
+          // cookies), and the plugin starts its own temporary Edge/Chrome with
+          // a debug port. Returning a url opens a second, useless window.
           async authorize() {
             return {
-              url: LOGIN_PAGE_URL,
-              instructions: "在打开的窗口里完成 WorkRally 登录，完成后窗口会自动关闭。",
+              instructions: "下一步会打开一个独立的浏览器窗口，请在那里完成 WorkRally 登录；登录后窗口自动关闭。",
               method: "auto",
               async callback(_code, { signal } = {}) {
                 const started = await browserSignIn({
