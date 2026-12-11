@@ -194,6 +194,9 @@ itself.
 
 - Qoder's SSE comes back as a chat completion, streamed or not, with
   reasoning and usage.
+- The credits Qoder charged the request (its usage's `credits`, after any
+  discount) go to magpie as `usage.credit`, which the Usage page shows on
+  the request's row (since 0.2.97). A usage that names none says none.
 - Tool calls Qoder writes as XML or JSON in its text become tool calls.
   Tool calls it sends the OpenAI way keep Qoder's id.
 - Two calls sent the OpenAI way at one index, each with its own id, are

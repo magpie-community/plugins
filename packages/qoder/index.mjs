@@ -2869,14 +2869,20 @@ async function* events(body, tools = []) {
     // choices, as the built-in read it (qoder.go): every request was
     // counted as 0 tokens when the finish ended the reading
     const u = chunk?.usage
-    if (u)
+    if (u) {
+      // the credits Qoder charged the request (creditOf): a usage that
+      // doesn't say them keeps what an earlier one said, as Qoder's
+      // client keeps them
+      const credit = creditOf(u.credits) ?? usage?.credit
       usage = {
         prompt_tokens: u.prompt_tokens ?? 0,
         completion_tokens: u.completion_tokens ?? 0,
         total_tokens: (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
         ...(u.prompt_tokens_details?.cached_tokens ? { prompt_tokens_details: { cached_tokens: u.prompt_tokens_details.cached_tokens } } : {}),
         ...(u.completion_tokens_details?.reasoning_tokens ? { completion_tokens_details: { reasoning_tokens: u.completion_tokens_details.reasoning_tokens } } : {}),
+        ...(credit !== undefined ? { credit } : {}),
       }
+    }
   }
   for (const f of a.flush()) {
     const e = piece(f)
@@ -2901,6 +2907,19 @@ async function* events(body, tools = []) {
   }
   if (nameless) console.warn(`qoder: dropped ${nameless} native tool call${nameless > 1 ? "s" : ""} the model never named (plugins#579)`)
   yield { stop: a.sawTool ? "tool_calls" : fr === "length" ? "length" : "stop", usage }
+}
+
+// creditOf is the credits a Qoder usage says the request was charged, as
+// magpie's usage.credit takes them (the figure its Usage page shows on the
+// request's row beside the estimate, WorkBuddy's since yetone/magpie#2512):
+// Qoder's and Qoder CN's usage chunk has `credits` (what was charged),
+// `original_credits` (before a discount) and `billable`, and Qoder's own
+// client (qoder-worker-runtime 1.1.64 global, 1.1.59 cn: its usage reader
+// and the billing summary that sums `credits`) counts `credits` as what
+// the request cost. A finite number of 0 or more, else undefined: a 0 is a
+// request Qoder charged nothing, never a usage that said none.
+function creditOf(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined
 }
 
 // NAMELESS is the error of a reply whose only answer was a native tool
