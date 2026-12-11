@@ -246,8 +246,9 @@ MCP server. The control port listens on loopback only, with a token per process.
   and a model whose pool is used up is passed over for the next member. agy's
   `/usage` report names no plan; the plan is that of the tier agy acp names
   when it opens a session (g1-ultra-tier and g1-ultra-lite-tier are Google AI
-  Ultra, g1-pro-tier is Google AI Pro, any other tier has the name agy acp
-  gives it), so an account that changed plan shows its new one. A tier with
+  Ultra, g1-pro-tier is Google AI Pro, unless agy acp's name is that plan with a
+  suffix, such as a trial or promotional account's "Google AI Pro · Trial", which
+  it keeps; any other tier has the name agy acp gives it), so an account that changed plan shows its new one. A tier with
   no name shows no plan.
 
 ## Assistant prefill

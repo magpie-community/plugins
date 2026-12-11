@@ -953,8 +953,9 @@ test("#1064 慢 agy：第一次 models() 给静态目录，后台列完只列 Ge
 // after a restart too (the saved catalog). plugins#2210 (TODD257): Ultra 5x
 // is g1-ultra-lite-tier, named "Google AI Ultra" (the reporter's literal
 // _meta), which had no plan. A tier TIER_PLANS doesn't list has the name
-// agy acp gives it; a listed one keeps the table's, whatever its name; a
-// tier with no name has none.
+// agy acp gives it; a listed one keeps the table's, unless agy's name is that
+// plan followed by a suffix ("Google AI Pro · Trial", Jio's free Pro, same
+// g1-pro-tier as a paid one), which it keeps; a tier with no name has none.
 test("the usage reading names the plan of the tier agy acp named for the account, after a restart too", { timeout: 60_000 }, async () => {
   const keyring = email => "go-keyring-base64:" + Buffer.from(JSON.stringify({
     token: { access_token: "ya29." + email, refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
@@ -966,6 +967,10 @@ test("the usage reading names the plan of the tier agy acp named for the account
       ["g1-ultra-tier", "Google AI Ultra", "Google AI Ultra"],
       ["g1-ultra-lite-tier", "Google AI Ultra", "Google AI Ultra"],
       ["g1-pro-tier", "Gemini Code Assist in Google One AI Pro", "Google AI Pro"],
+      ["g1-pro-tier", "Google AI Pro", "Google AI Pro"],
+      ["g1-pro-tier", "Google AI Pro · Trial", "Google AI Pro · Trial"],
+      ["g1-pro-tier", "Google AI Professional", "Google AI Pro"],
+      ["g1-ultra-tier", "Google AI Ultra · Trial", "Google AI Ultra · Trial"],
       ["g1-someday-tier", "  Google AI\nSomeday ", "Google AI Someday"],
       ["g1-nameless-tier", "", undefined],
     ]) {

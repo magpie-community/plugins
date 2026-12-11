@@ -13025,10 +13025,20 @@ function tierNameOf(name) {
 }
 
 // tierPlan is the plan of a tier: TIER_PLANS' for one it lists, else the
-// name agy acp gave it, else none
+// name agy acp gave it, else none. A listed tier whose name is its plan with
+// a suffix after it keeps agy's name: g1-pro-tier is "Google AI Pro" for a
+// paid account and "Google AI Pro · Trial" for a trial or promotional one
+// (Jio's free Pro), and the table's name alone read both as Pro. A name that
+// only starts with the plan's letters ("Google AI Professional") or doesn't
+// start with it ("Gemini Code Assist in Google One AI Pro") keeps the table's.
 export function tierPlan(tier, name) {
   if (!tier) return undefined
-  if (Object.hasOwn(TIER_PLANS, tier)) return TIER_PLANS[tier]
+  if (Object.hasOwn(TIER_PLANS, tier)) {
+    const plan = TIER_PLANS[tier]
+    const given = tierNameOf(name)
+    if (given && given.startsWith(plan) && /^[^\p{L}\p{N}]/u.test(given.slice(plan.length))) return given
+    return plan
+  }
   return tierNameOf(name) ?? undefined
 }
 
