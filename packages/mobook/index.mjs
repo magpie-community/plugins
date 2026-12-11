@@ -1146,13 +1146,18 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           ledger = null
         }
         const windows = []
+        const balanceAmount = Number(balance.amount || 0)
+        // 余额由哪些批次组成必须先说得清：获得流水里有未过期、却归属不上批次的行
+        // （没有 batchId），或未过期发放总额对不上余额时，墨滴用量与充值/礼包都不出——
+        // 不拿 0、也不拿少算了发放的数字冒充。
+        const known = !!ledger && !ledger.unattributed && ledger.income >= balanceAmount
         // 墨滴用量只看「还有效的额度」：分母是所有未过期批次的发放总和，
         // 分子 = 分母 − 账户当前余额（余额由 /point/getUserPointAccount 给出，过期批次的额度不进余额）。
         // 这样进度条与卡片上的余额天然对账，不做时间窗口推断。
         // 重置时间用未过期批次里最近的一个到期时间。
-        if (ledger && ledger.income > 0) {
+        if (known && ledger.income > 0) {
           const total = ledger.income ?? 0
-          const spent = Math.max(0, total - Number(balance.amount || 0))
+          const spent = Math.max(0, total - balanceAmount)
           const span = ledger.nearestExpiry > ledger.earliestCreated && ledger.earliestCreated > 0
             ? Math.round((ledger.nearestExpiry - ledger.earliestCreated) / 1000)
             : undefined
@@ -1172,11 +1177,10 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
               (ledger.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
           })
         }
-        if (ledger) {
-          // 充值/礼包只报「笔数 + 本池剩余 + 最近到期」：本池剩余是各池估算剩余之和
+        if (known) {
+          // 充值/礼包报「笔数 + 本池剩余 + 最近到期」：本池剩余是各池估算剩余之和
           // （账户总余额减去加油站今日积分那部分，每日签到赠送计入本池），不拿总余额
-          // 冒充本池剩余——总额已在顶层
-          // balance 与「墨滴用量」行各出现一次。
+          // 冒充本池剩余——总额已在顶层 balance 与「墨滴用量」行各出现一次。
           const pools = ledger.pools ?? []
           if (pools.length) {
             const first = pools[0]
@@ -1190,10 +1194,10 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
               unit: '墨滴',
               aside: true,
             })
-          } else if (ledger.income > 0 && ledger.income >= Number(balance.amount || 0)) {
-            // 只有对得上账（未过期发放总额 ≥ 余额）时才能断定充值/礼包确已用完；
-            // 获得流水归属不上批次（无 batchId）或读不全时余额构成未知，
-            // 不拿 0 冒充「暂无」，这一行干脆不出。
+          } else if (!ledger.truncated && ledger.income > 0 && (ledger.poolIncome === 0 || ledger.poolIncome >= balanceAmount)) {
+            // 池子为空时只有这些情形才说「暂无」：流水没被截断；并且池子从未有过发放
+            // （无论先扣哪一笔都是空），或池子那部分的发放总额 ≥ 余额。比较用池子那部分
+            // 的发放总额、不含加油站今日积分；盖不住余额时余额构成说不清，这一行不出。
             windows.push({
               name: '充值/礼包',
               display: '暂无可用充值/礼包',
