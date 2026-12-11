@@ -563,6 +563,25 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             de: "Ältere magpie-* Keys dieses Kontos werden gelöscht; manuell erstellte Keys und Keys anderer Konten bleiben erhalten.",
           },
         },
+        {
+          key: "relabel_safety_refusal",
+          label: "Re-label a content-policy refusal as content_filter",
+          labels: {
+            zh: "把内容审核拒答改写为 content_filter",
+            "zh-TW": "把內容審核拒答改寫為 content_filter",
+            ja: "コンテンツ審査の拒否を content_filter として再ラベル付け",
+            de: "Eine Inhaltsrichtlinien-Ablehnung als content_filter umetikettieren",
+          },
+          description:
+            "After the request is sent: SenseNova answers a content-policy refusal with 400 invalid_request_error, which core reads as a malformed request, so a group does not fail over. Relabel that error class to content_filter (the vendor's wording is kept) so core runs its normal refusal path. Classification only; the request is still refused. On by default.",
+          descriptions: {
+            zh: "发送后：SenseNova 用 400 invalid_request_error 表示内容审核拒答，core 会当成请求格式错误，组不会 failover。把这类错误改写为 content_filter（保留厂商原文），让 core 走正常拒答流程。只改分类，请求仍被拒。默认开启。",
+            "zh-TW": "發送後：SenseNova 用 400 invalid_request_error 表示內容審核拒答，core 會當成請求格式錯誤，組不會 failover。把這類錯誤改寫為 content_filter（保留廠商原文），讓 core 走正常拒答流程。只改分類，請求仍被拒。預設開啟。",
+            ja: "リクエスト送信後：SenseNova はコンテンツ審査の拒否を 400 invalid_request_error で返し、core はリクエスト形式の誤りと解釈するため、グループはフェイルオーバーしません。このエラークラスを content_filter に再ラベル付けし（ベンダーの文言は保持）、core の通常の拒否経路を通します。分類のみの変更で、リクエストは依然として拒否されます。既定でオン。",
+            de: "Nach dem Senden: SenseNova beantwortet eine Inhaltsrichtlinien-Ablehnung mit 400 invalid_request_error, was core als fehlerhafte Anfrage liest, sodass eine Gruppe nicht failovert. Diese Fehlerklasse wird als content_filter umetikettiert (die Formulierung des Anbieters bleibt erhalten), damit core seinen normalen Ablehnungspfad ausführt. Nur Klassifikation; die Anfrage wird weiterhin abgelehnt. Standardmäßig an.",
+          },
+          default: true,
+        },
       ],
 
       methods: [
@@ -741,13 +760,17 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // class core reads as "the request is malformed" — so a group does
         // not fail over. Relabel it to content_filter (the vendor's message
         // is kept) so core runs its normal refusal path. Classification only:
-        // the request is still refused. Default on; every other response is
-        // returned as received.
+        // the request is still refused. Default on (declared in the options
+        // below, so magpie.option returns true rather than the false an
+        // undeclared key would); every other response is returned as received.
+        const relabelOn = optionEnabled(magpie, options, "relabel_safety_refusal", true);
         const nativeFetch = globalThis.fetch;
         return {
           baseURL,
           apiKey,
-          fetch: safetyRelabelFetch((input, init) => nativeFetch(input, init)),
+          fetch: relabelOn
+            ? safetyRelabelFetch((input, init) => nativeFetch(input, init))
+            : nativeFetch,
         };
       },
 
