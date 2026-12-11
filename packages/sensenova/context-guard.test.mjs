@@ -867,3 +867,20 @@ test("generous estimator never under-counts the measured corpus", () => {
   }
   expect(estimateTokensHigh(" ".repeat(20_000))).toBeGreaterThanOrEqual(157); // API content tokens for this run
 });
+
+
+test("magpie core's own overflow fixtures stay below the high estimator", () => {
+  // toolong_unsaid_test.go uses strings.Repeat("word ", 2400/100/1760) with a
+  // 2000-token window. Direct API content tokens: 2401/101/1761 (prompt-127).
+  const fixtures = [
+    ["core big", "word ".repeat(2400), 2401],
+    ["core near", "word ".repeat(1760), 1761],
+    ["core small", "word ".repeat(100), 101],
+    ["alpha filler", "alpha ".repeat(5000), 5001],
+    ["two-word filler", "foo bar ".repeat(3000), 6001],
+  ];
+  for (const [name, text, api] of fixtures) {
+    expect(estimateTokens(text)).toBeLessThanOrEqual(api);
+    expect(estimateTokensHigh(text)).toBeGreaterThanOrEqual(api);
+  }
+});
