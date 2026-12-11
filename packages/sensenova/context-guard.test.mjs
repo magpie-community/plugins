@@ -92,7 +92,7 @@ test("review point 4: over-window generic 400 is re-labelled context_length_exce
   const parsed = await res.json();
   expect(parsed.error.type).toEqual("context_length_exceeded");
   expect(parsed.error.code).toEqual("context_length_exceeded");
-  expect(parsed.error.message).toContain("at least");
+  expect(parsed.error.message).toContain("generous estimate");
   expect(parsed.error.message).toContain("context window of 262144");
   expect(parsed.error.upstream_message).toEqual("inference request is invalid");
   expect(parsed.error.prompt_tokens).toBeGreaterThanOrEqual(262_144);
@@ -204,8 +204,9 @@ test("non-generic 400 on an over-window request is NOT rewritten", async () => {
   expect(body.error.message).toEqual("tool schema is invalid");
 });
 
-test("non-JSON generic 400 is re-labelled with the raw text kept", async () => {
-  const upstream = () => Promise.resolve(new Response("inference request is invalid", { status: 400 }));
+test("non-JSON generic 400 is re-labelled with the raw text preserved", async () => {
+  const raw = "upstream plain text: inference request is invalid (request id abc)";
+  const upstream = () => Promise.resolve(new Response(raw, { status: 400 }));
   const fetch = guardFetch(upstream, () => MODELS, true);
   const res = await fetch("/v1/chat/completions", post({
     model: "sensenova-6.8-flash-lite",
@@ -214,8 +215,22 @@ test("non-JSON generic 400 is re-labelled with the raw text kept", async () => {
   }));
   const body = await res.json();
   expect(body.error.type).toEqual("context_length_exceeded");
-  expect(body.error.upstream_message).toBeUndefined(); // no JSON message to keep
+  expect(body.error.upstream_message).toEqual(raw);
+  expect(body.error.message).toContain(raw);
   expect(body.error.message).toContain("declared context window");
+});
+
+test("JSON generic 400 without a message preserves the raw JSON body", async () => {
+  const raw = JSON.stringify({ error: { code: "400" }, detail: "inference request is invalid" });
+  const upstream = () => Promise.resolve(new Response(raw, { status: 400 }));
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const res = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }],
+  }));
+  const body = await res.json();
+  expect(body.error.type).toEqual("context_length_exceeded");
+  expect(body.error.upstream_message).toEqual(raw);
 });
 
 test("unknown model / disabled guard passes through", async () => {
@@ -841,7 +856,7 @@ test("preflight mode refuses locally before sending and marks the check", async 
   expect(parsed.error.prompt_tokens).toBeGreaterThanOrEqual(262_144);
 });
 
-test("preflight mode uses the under-estimate: only a provable overflow is refused", async () => {
+test("preflight mode uses the under-estimate heuristic: fitting filler still passes", async () => {
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   // 1.8M filler is 225,000 real tokens at the measured cap and fits the
@@ -969,5 +984,95 @@ test("pre-send drops both reasoning aliases on flash68 chat (magpie#7668 scope p
     }, () => MODELS, true);
     await fetch("/v1/chat/completions", post({ model, stream: true, messages: [message] }));
     expect(seen.messages[0]).toEqual(message);
+  }
+});
+
+
+// --- reasoning rewrite must preserve Fetch header semantics ---
+
+test("reasoning rewrite with Request input inherits Request headers when init.headers is absent", async () => {
+  let got = null;
+  const next = (input, init) => {
+    got = { input, init };
+    return Promise.resolve(new Response("ok", { status: 200 }));
+  };
+  const g = guardFetch(next, () => MODELS, true);
+  const req = new Request("https://token.sensenova.cn/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: "Bearer inherited", "Content-Type": "application/json", "Content-Length": "99999" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", stream: true, messages: [
+      { role: "assistant", content: "x", reasoning: "a", reasoning_content: "a" },
+    ] }),
+  });
+  const res = await g(req);
+  expect(res.status).toEqual(200);
+  expect(got.init.body).toBeDefined();
+  const sent = JSON.parse(got.init.body);
+  expect(Object.hasOwn(sent.messages[0], "reasoning")).toBe(false);
+  expect(Object.hasOwn(sent.messages[0], "reasoning_content")).toBe(false);
+  expect(got.init.headers.get("authorization")).toEqual("Bearer inherited");
+  expect(got.init.headers.get("content-type")).toEqual("application/json");
+  expect(got.init.headers.has("content-length")).toBe(false);
+});
+
+test("reasoning rewrite with explicit init.headers overrides Request headers", async () => {
+  let got = null;
+  const next = (input, init) => {
+    got = { input, init };
+    return Promise.resolve(new Response("ok", { status: 200 }));
+  };
+  const g = guardFetch(next, () => MODELS, true);
+  const req = new Request("https://token.sensenova.cn/v1/chat/completions", {
+    method: "POST", headers: { Authorization: "Bearer original" }, body: "{}",
+  });
+  const body = { model: "sensenova-6.8-flash-lite", messages: [
+    { role: "assistant", content: "x", reasoning: 1, reasoning_content: 1 },
+  ] };
+  await g(req, { method: "POST", headers: { Authorization: "Bearer explicit", "Content-Type": "application/json" },
+    body: JSON.stringify(body) });
+  expect(got.init.headers.get("authorization")).toEqual("Bearer explicit");
+  expect(got.init.headers.get("content-type")).toEqual("application/json");
+  expect(got.init.headers.has("content-length")).toBe(false);
+  const sent = JSON.parse(got.init.body);
+  expect(Object.hasOwn(sent.messages[0], "reasoning")).toBe(false);
+  expect(Object.hasOwn(sent.messages[0], "reasoning_content")).toBe(false);
+});
+
+test("reasoning rewrite with URL + init.body keeps init headers", async () => {
+  let got = null;
+  const next = (input, init) => { got = init; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const g = guardFetch(next, () => MODELS, true);
+  const body = { model: "sensenova-6.8-flash-lite", messages: [
+    { role: "user", content: "x", reasoning: "v", reasoning_content: "v" },
+  ] };
+  await g("https://token.sensenova.cn/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: "Bearer init", "Content-Type": "application/json", "Content-Length": "123" },
+    body: JSON.stringify(body),
+  });
+  expect(got.headers.get("authorization")).toEqual("Bearer init");
+  expect(got.headers.has("content-length")).toBe(false);
+  expect(JSON.parse(got.body).messages[0].reasoning).toBeUndefined();
+});
+
+
+// --- postflight across all three wires ---
+
+test("postflight classifies the same generic 400 on chat, anthropic and responses wires", async () => {
+  const generic = () => Promise.resolve(new Response(
+    JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
+    { status: 400 }));
+  const bodies = {
+    chat: { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(2_400_000) }] },
+    anthropic: { model: "sensenova-6.8-flash-lite", system: "sys", messages: [{ role: "user", content: "x".repeat(2_400_000) }] },
+    responses: { model: "sensenova-6.8-flash-lite", instructions: "sys", input: "x".repeat(2_400_000) },
+  };
+  for (const [protocol, body] of Object.entries(bodies)) {
+    expect(estimateNeed(body, protocol, { high: true })).toBeGreaterThanOrEqual(262_144);
+    const res = await guardFetch(generic, () => MODELS, true, protocol)("/v1/x", post(body));
+    expect(res.status).toEqual(400);
+    const parsed = await res.json();
+    expect(parsed.error.type).toEqual("context_length_exceeded");
+    expect(parsed.error.upstream_message).toEqual("inference request is invalid");
   }
 });

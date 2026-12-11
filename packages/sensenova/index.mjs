@@ -592,12 +592,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             de: "Generische Über-Kontext-400 von SenseNova umetikettieren",
           },
           description:
-            "After the request is sent: if SenseNova answers its generic 400 (`inference request is invalid`) and an under-counted estimate of the prompt already exceeds the model's declared context window, return 400 context_length_exceeded with the vendor's message kept. Nothing is refused before sending, so a request the vendor would serve is never blocked; every other response, streams included, passes through untouched. Covers sensenova-* models by default: their 400 is the ambiguous one. Images are skipped (the vendor counts them by pixels), and the reply budget is not counted. If it mislabels a request, turn this off.",
+            "Default on. The request is sent first. Only an upstream generic 400 (`inference request is invalid`) is classified; when the deliberately generous, recall-oriented heuristic estimate reaches the model's declared window, the error is re-labelled as 400 context_length_exceeded and the vendor's message is kept. The estimate is not an exact tokenizer or a mathematical upper bound. A false positive may cause an extra context compaction and retry; it never blocks a request the vendor already served. Turn off to keep the vendor's original error.",
           descriptions: {
-            zh: "请求发出之后：如果 SenseNova 返回通用 400（`inference request is invalid`），且刻意偏低的估算已表明提示词超过模型声明的上下文窗口，就返回 400 context_length_exceeded，并保留厂商原文。发送前绝不拒绝——厂商会服务的请求不会被本地拦下；其他响应（含流式）原样透传。默认只作用于 sensenova 模型，因为它们的 400 有歧义。图片不计入（厂商按像素计），回复预算也不计入。若它误标了请求，关掉此项。",
-            "zh-TW": "請求發出之後：如果 SenseNova 回傳通用 400（`inference request is invalid`），且刻意偏低的估算已表明提示詞超過模型宣告的上下文視窗，就回傳 400 context_length_exceeded，並保留廠商原文。傳送前絕不拒絕——廠商會服務的請求不會被本地攔下；其他回應（含串流）原樣透傳。預設只作用於 sensenova 模型，因為它們的 400 有歧義。圖片不計入（廠商按像素計），回覆預算也不計入。若它誤標了請求，關閉此項。",
-            ja: "リクエスト送信後：SenseNova が汎用 400（`inference request is invalid`）を返し、意図的に低めの推定値がモデルの宣言コンテキストウィンドウをすでに超えている場合に、ベンダーの文言を保持したまま 400 context_length_exceeded を返します。送信前に拒否することはないため、ベンダーが処理できるリクエストをローカルで止めることはありません。その他の応答（ストリームを含む）はそのまま通します。既定では sensenova モデルのみ — これらの 400 は曖昧なためです。画像は対象外（ベンダーはピクセル単位で数える）、返信予算も数えません。誤って分類される場合はこれをオフにしてください。",
-            de: "Nach dem Senden: antwortet SenseNova mit dem generischen 400 (`inference request is invalid`) und überschreitet eine absichtlich niedrig geschätzte Prompt-Größe bereits das deklarierte Kontextfenster des Modells, wird 400 context_length_exceeded zurückgegeben, die Meldung des Anbieters bleibt erhalten. Vor dem Senden wird nichts abgelehnt — eine Anfrage, die der Anbieter bedienen würde, wird nie lokal blockiert; andere Antworten (auch Streams) gehen unverändert durch. Standardmäßig nur sensenova-Modelle, weil deren 400 mehrdeutig ist. Bilder werden übersprungen (der Anbieter zählt Pixel), das Antwort-Budget nicht gezählt. Wenn es eine Anfrage falsch klassifiziert, schalten Sie dies aus.",
+            zh: "默认开启。请求先发送给上游；只处理通用 400（`inference request is invalid`）。当刻意偏高、偏向召回率的启发式估算达到模型声明窗口时，改写成 400 context_length_exceeded 并保留厂商原文。该估算不是精确分词，也不是数学上界；误分类最多导致上层多一次上下文压缩与重试，不会阻断厂商已经服务的请求。关闭后保留厂商原始错误。",
+            "zh-TW": "預設開啟。請求先傳送給上游；只處理通用 400（`inference request is invalid`）。當刻意偏高、偏向召回率的啟發式估算達到模型宣告視窗時，改寫成 400 context_length_exceeded 並保留廠商原文。該估算不是精確分詞，也不是數學上界；誤分類最多導致上層多一次上下文壓縮與重試，不會阻斷廠商已經服務的請求。關閉後保留廠商原始錯誤。",
+            ja: "既定はオン。リクエストはまず送信されます。汎用 400（`inference request is invalid`）のみを分類し、意図的に高めで再現率重視のヒューリスティック推定がモデルの宣言ウィンドウに達した場合に、ベンダーの文言を保持したまま 400 context_length_exceeded に書き換えます。この推定は正確なトークナイザーでも数学的な上界でもありません。誤分類でも高々追加のコンテキスト圧縮と再試行が起きるだけで、ベンダーがすでに処理したリクエストを止めることはありません。オフにするとベンダーの元のエラーを保持します。",
+            de: "Standard an. Die Anfrage wird zuerst gesendet. Nur ein generischer 400 (`inference request is invalid`) wird klassifiziert; erreicht die bewusst großzügige, recall-orientierte Heuristik das deklarierte Fenster, wird der Fehler als 400 context_length_exceeded umetikettiert und die Anbietermeldung bleibt erhalten. Die Schätzung ist kein genauer Tokenizer und keine mathematische obere Schranke. Eine Fehlklassifizierung führt höchstens zu einer zusätzlichen Kontextkomprimierung und Wiederholung; sie blockiert keine Anfrage, die der Anbieter bereits bedient hat. Aus bewahrt den ursprünglichen Anbieterfehler.",
           },
           default: true,
         },
@@ -610,51 +610,50 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             ja: "sensenova 以外のモデルも書き換える",
             de: "Auch nicht-sensenova-Modelle umetikettieren",
           },
-          description:
-            "Extends the re-labelling to every model this provider serves. Off by default: DeepSeek answers with a precise Go error (`json: cannot unmarshal ...`), so its over-window 400 is already distinguishable without a local estimate — re-labelling there only adds misclassification risk. Turn on only if you want the annotation regardless.",
+          description: "Extends postflight classification to every model this provider serves. Off by default: DeepSeek answers with a precise Go error, so re-labelling there adds only misclassification risk.",
           descriptions: {
-            zh: "把改写扩展到供应商提供的所有模型。默认关闭：DeepSeek 返回精确的 Go 错误（`json: cannot unmarshal ...`），超窗 400 不需要本地估算就能区分——在那里加改写只会增加误标风险。只有确实想要这层改写时才打开。",
-            "zh-TW": "把改寫擴展到供應商提供的所有模型。預設關閉：DeepSeek 回傳精確的 Go 錯誤（`json: cannot unmarshal ...`），超窗 400 不需要本地估算就能區分——在那裡加改寫只會增加誤標風險。只有確實想要這層改寫時才打開。",
-            ja: "このプロバイダーが提供するすべてのモデルに書き換えを拡張します。デフォルトはオフ — DeepSeek は正確な Go エラー（`json: cannot unmarshal ...`）を返すため、オーバーウィンドウの 400 はローカル推定なしで区別でき、書き換えは誤分類リスクを増やすだけです。それでも注記が欲しい場合のみオンにします。",
-            de: "Erweitert das Umetikettieren auf alle Modelle dieses Anbieters. Standardmäßig aus — DeepSeek antwortet mit einem präzisen Go-Fehler (`json: cannot unmarshal ...`), so dass sein Über-Kontext-400 ohne lokale Schätzung unterscheidbar ist; das Umetikettieren erhöht dort nur das Risiko einer Fehlklassifikation. Nur einschalten, wenn die Kennzeichnung trotzdem gewünscht ist.",
+            zh: "把发送后改写扩展到该供应商的所有模型。默认关闭：DeepSeek 返回精确的 Go 错误，在那里改写只会增加误分类风险。",
+            "zh-TW": "把傳送後改寫擴展到該供應商的所有模型。預設關閉：DeepSeek 回傳精確的 Go 錯誤，在那裡改寫只會增加誤分類風險。",
+            ja: "送信後のラベル付けをこのプロバイダーの全モデルに拡張します。既定はオフ。DeepSeek は正確な Go エラーを返すため、そこでの書き換えは誤分類リスクを増やすだけです。",
+            de: "Erweitert die Nachbearbeitung auf alle Modelle dieses Anbieters. Standard aus: DeepSeek antwortet mit einem präzisen Go-Fehler; das Umetikettieren erhöht dort nur das Risiko einer Fehlklassifikation.",
           },
           default: false,
         },
         {
           key: "context_guard_preflight",
-          label: "Pre-send over-window guard (safe under-estimate)",
+          label: "Pre-send over-window guard (heuristic low estimate)",
           labels: {
-            zh: "发送前超窗拦截（用安全低估）",
-            "zh-TW": "傳送前超窗攔截（用安全低估）",
-            ja: "送信前のウィンドウ超過チェック（安全な過小推定）",
-            de: "Vorab-Prüfung der Kontextlänge (sichere Unterzählung)",
+            zh: "发送前超窗拦截（启发式低估）",
+            "zh-TW": "傳送前超窗攔截（啟發式低估）",
+            ja: "送信前ウィンドウ超過チェック（ヒューリスティック低推定）",
+            de: "Vorab-Prüfung der Kontextlänge (heuristische Unterzählung)",
           },
           description:
-            "Off (default). When on, refuse locally before sending with a normal 400 context_length_exceeded if the deliberately UNDER-counted estimate already reaches the model's declared context window. Because the estimate is a lower bound, a request that would fit is never refused. Turn on only if you want an early local error instead of waiting for the vendor.",
+            "Default off. Optional local pre-check: if a LOW-direction heuristic estimate reaches the declared window, return 400 context_length_exceeded before sending. This is not a mathematical lower bound or a tokenizer; measured corpora without over-count do not prove zero false refusals for arbitrary input. Do not apply postflight's safety rationale here.",
           descriptions: {
-            zh: "默认关闭。打开后，如果刻意偏低的估算已达到模型声明窗口，就在发送前本地返回正常的 400 context_length_exceeded。因为估算保证是下界，绝不会拒绝厂商本来会服务的请求。只有想提前拿到本地错误时才打开。",
-            "zh-TW": "預設關閉。開啟後，如果刻意偏低的估算已達到模型宣告視窗，就在傳送前本地回傳正常的 400 context_length_exceeded。因為估算保證是下界，絕不會拒絕廠商本來會服務的請求。只有想提前取得本地錯誤時才開啟。",
-            ja: "既定はオフ。オンにすると、意図的に低めの推定値がモデルの宣言ウィンドウに達した時点で、送信前に通常の 400 context_length_exceeded をローカルで返します。推定は下界なので、ベンダーが処理できるリクエストを拒否することはありません。早期のローカルエラーが必要な場合のみオンにしてください。",
-            de: "Standard aus. Wenn an, wird vor dem Senden ein normales 400 context_length_exceeded lokal zurückgegeben, sobald die absichtlich niedrige Schätzung das deklarierte Fenster erreicht. Die Schätzung ist eine untere Schranke; eine Anfrage, die passen würde, wird nie abgelehnt. Nur einschalten, wenn ein früher lokaler Fehler gewünscht ist.",
+            zh: "默认关闭。可选的本地发送前检查：当低估方向的启发式估算达到声明窗口时，在发送前返回 400 context_length_exceeded。它不是数学下界，也不是精确分词；历史语料不高估并不能证明对任意输入零误拒。不要把后处理的安全性理由套用到这里。",
+            "zh-TW": "預設關閉。可選的本機傳送前檢查：當低估方向的啟發式估算達到宣告視窗時，在傳送前回傳 400 context_length_exceeded。它不是數學下界，也不是精確分詞；歷史語料不高估並不能證明對任意輸入零誤拒。不要把後處理的安全性理由套用到這裡。",
+            ja: "既定はオフ。任意のローカル送信前チェックです。低め方向のヒューリスティック推定が宣言ウィンドウに達すると、送信前に 400 context_length_exceeded を返します。これは数学的な下界でも正確なトークナイザーでもありません。過去のコーパスで過大推定がなかったことは、任意入力での誤拒否ゼロを証明しません。後処理の安全性の理由をここに当てはめないでください。",
+            de: "Standard aus. Optionale lokale Vorabprüfung: Erreicht eine nach unten heuristicierte Schätzung das deklarierte Fenster, wird vor dem Senden 400 context_length_exceeded zurückgegeben. Dies ist keine mathematische untere Schranke und kein genauer Tokenizer; historische Korpora ohne Überschätzung beweisen keine Null-Fehlabweisung für beliebige Eingaben. Die Sicherheitsoverlegung des Nachlaufs gilt hier nicht.",
           },
           default: false,
         },
         {
           key: "context_guard_postflight",
-          label: "Post-send over-window re-label (generous high-estimate)",
+          label: "Post-send over-window re-label (generous high estimate)",
           labels: {
-            zh: "发送后超窗改写（用高估）",
-            "zh-TW": "傳送後超窗改寫（用高估）",
-            ja: "送信後のウィンドウ超過ラベル付け（高めの推定）",
+            zh: "发送后超窗改写（高估召回）",
+            "zh-TW": "傳送後超窗改寫（高估召回）",
+            ja: "送信後ウィンドウ超過ラベル付け（高めの推定・再現率重視）",
             de: "Nachträgliche Über-Kontext-Umetikettierung (großzügige Schätzung)",
           },
           description:
-            "On by default. Send first; if SenseNova answers its generic 400 (`inference request is invalid`) and the generous HIGH estimate reaches the declared window, re-label it as 400 context_length_exceeded while keeping the vendor's message. The high estimate is an upper bound; since the vendor already refused the request, re-labelling cannot block anything that would have been served.",
+            "Default on. Send first; only a generic upstream 400 is classified with a deliberately generous, recall-oriented high heuristic. A false positive may cause an extra context compaction and retry upstream, but never blocks a request already served. This is not a mathematical upper bound. Off keeps the vendor's original error.",
           descriptions: {
-            zh: "默认开启。先发送请求；如果 SenseNova 返回通用 400（`inference request is invalid`），且高估估算达到声明窗口，就改写成 400 context_length_exceeded，同时保留厂商原文。高估是上界；厂商已经拒绝了请求，所以改写不会阻断任何本来会成功的请求。",
-            "zh-TW": "預設開啟。先傳送請求；如果 SenseNova 回傳通用 400（`inference request is invalid`），且高估估算達到宣告視窗，就改寫成 400 context_length_exceeded，同時保留廠商原文。高估是上界；廠商已經拒絕了請求，所以改寫不會阻斷任何本來會成功的請求。",
-            ja: "既定はオン。先に送信し、SenseNova が汎用 400（`inference request is invalid`）を返し、高めの推定値が宣言ウィンドウに達した場合に、ベンダーの文言を保持したまま 400 context_length_exceeded に書き換えます。高めの推定は上界です。ベンダーがすでに拒否したリクエストなので、書き換えで成功したはずのリクエストが阻害されることはありません。",
-            de: "Standard an. Erst senden; antwortet SenseNova mit dem generischen 400 (`inference request is invalid`) und die großzügige Schätzung erreicht das deklarierte Fenster, wird die Antwort als 400 context_length_exceeded umetikettiert, wobei die Meldung des Anbieters erhalten bleibt. Die hohe Schätzung ist eine obere Schranke; da der Anbieter die Anfrage bereits abgelehnt hat, kann das Umetikettieren nichts blockieren.",
+            zh: "默认开启。先发送；只对上游通用 400 使用刻意偏高、偏向召回率的高估启发式分类。误分类最多导致额外一次上下文压缩与重试，不会阻断厂商已经服务的请求。这不是数学上界。关闭后保留厂商原始错误。",
+            "zh-TW": "預設開啟。先傳送；只對上游通用 400 使用刻意偏高、偏向召回率的高估啟發式分類。誤分類最多導致額外一次上下文壓縮與重試，不會阻斷廠商已經服務的請求。這不是數學上界。關閉後保留廠商原始錯誤。",
+            ja: "既定はオン。先に送信し、上流の汎用 400 のみを意図的に高めで再現率重視のヒューリスティックで分類します。誤分類でも高々追加のコンテキスト圧縮と再試行が起きるだけで、すでに処理されたリクエストを止めることはありません。数学的な上界ではありません。オフにするとベンダーの元のエラーを保持します。",
+            de: "Standard an. Erst senden; nur ein generischer Upstream-400 wird mit einer bewusst großzügigen, recall-orientierten Heuristik klassifiziert. Eine Fehlklassifizierung führt höchstens zu zusätzlicher Kontextkomprimierung und Wiederholung; sie blockiert keine bereits bediente Anfrage. Dies ist keine mathematische obere Schranke. Aus bewahrt den ursprünglichen Anbieterfehler.",
           },
           default: true,
         },
@@ -832,12 +831,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        // Plugin-local context guard: re-label SenseNova's ambiguous generic
-        // 400 as context_length_exceeded when the prompt cannot fit the
-        // model's declared window. The option decides which models it covers
-        // — default: only sensenova-*, whose 400 is the ambiguous one; "all
-        // models": every model this provider serves. It never refuses before
-        // sending: only the vendor's own 400 is re-labelled.
+        // Plugin-local context guard: postflight (default) re-labels only
+        // SenseNova's generic 400 with a generous heuristic after the vendor
+        // has refused; preflight (opt-in) may refuse locally using a separate
+        // low heuristic. The option below decides model coverage.
         const guardOn = optionEnabled(magpie, options, "context_guard", true);
         const guardAll = optionEnabled(magpie, options, "context_guard_all_models", false);
         const guardPreflight = optionEnabled(magpie, options, "context_guard_preflight", false);

@@ -915,9 +915,13 @@ test("SenseNova 6.8 Flash chat drops both reasoning aliases (magpie#7668 scope p
   const model = "sn-sensenova-6-8-flash-p"
   const sse = "data: " + JSON.stringify({ model: "upstream", choices: [{ delta: { content: "2" } }] }) + String.fromCharCode(10,10) + "data: [DONE]" + String.fromCharCode(10,10)
   let seen
+  let seenHeaders
+  let rawBody
   startServer({
     "POST /api/web/llm/v2/chat/completions": async (req) => {
-      seen = await req.json()
+      rawBody = await req.text()
+      seen = JSON.parse(rawBody)
+      seenHeaders = req.headers
       return seen.stream
         ? new Response(sse, { headers: { "content-type": "text/event-stream" } })
         : Response.json({ choices: [{ message: { content: "2" } }] })
@@ -939,6 +943,10 @@ test("SenseNova 6.8 Flash chat drops both reasoning aliases (magpie#7668 scope p
     expect(result.status).toBe(200)
     expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false)
     expect(Object.hasOwn(seen.messages[0], "reasoning_content")).toBe(false)
+    expect(seenHeaders.get("authorization")).toBe(`Bearer ${token}`)
+    expect(seenHeaders.get("content-type")).toContain("application/json")
+    const cl = seenHeaders.get("content-length")
+    if (cl !== null) expect(Number(cl)).toBe(Buffer.byteLength(rawBody, "utf8"))
   }
   // negative: other model and single alias are untouched
   const single = { role: "assistant", content: "c", reasoning: "x" }

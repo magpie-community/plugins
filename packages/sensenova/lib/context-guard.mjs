@@ -1,15 +1,19 @@
 /**
  * SenseNova context-window guard (plugin-local). Two detection modes:
  *
- * - Post (default): send first, then re-label a generic 400 when the prompt's
- *   under-estimate cannot fit. Nothing is ever refused that the vendor served.
- * - Pre (opt-in): refuse locally before sending when the prompt's
- *   UNDER-estimate cannot fit. False refusals are possible and are the reason
- *   this is opt-in — see README and the PR discussion.
+ * - Post (default on): send first. Only a generic upstream 400 may be
+ *   re-labelled, and only when the deliberately HIGH, recall-oriented
+ *   estimate reaches the declared window. HTTP 200 and every non-400 or
+ *   non-generic response are returned untouched. The high estimate is an
+ *   empirical heuristic tuned on measured corpora, not a mathematical upper
+ *   bound or a tokenizer. A false positive can cause an extra compaction and
+ *   retry; it never blocks a request the vendor already served.
+ * - Pre (default off): optional local pre-check using the deliberately LOW,
+ *   heuristic estimate. Character ratios are not a mathematical lower bound
+ *   for arbitrary input; measured non-over-count on historical corpora is
+ *   not a proof, so a false refusal remains possible.
  *
- * The estimate deliberately UNDER-COUNTS. In post mode that only makes the
- * re-label conservative; in pre mode it bounds but cannot eliminate false
- * refusals. Ratios are from API measurements (tests and PR discussion):
+ * Ratios are from API measurements (tests and PR discussion):
  * English/code 4-5 bytes/token (count 6), CJK 1 token per 2 chars for short
  * strings (count 0.4/char), digits ~3 chars/token, emoji 2, skin-tone 0,
  * per-character run caps measured on the API, images skipped, reply budget
@@ -146,16 +150,6 @@ export function estimateTokens(text) {
   return n;
 }
 
-/**
- * Generous ("high") estimator for PRE mode. Unlike the under-count used in
- * post mode, this is meant to be at or above the real token count so a
- * pre-flight refusal cannot reject a request the vendor would serve.
- * Ratios are upper bounds measured on the API corpus: every family's real
- * tokens/char is below these (max observed: base64 0.58, emoji 0.94,
- * CJK prose 0.9, ASCII prose 0.45). Long single-character runs are the one
- * direction where a per-char ratio CAN under-count (a token can cover 128
- * chars), so runs are counted in full here — generous, by design.
- */
 /**
  * Generous estimator for pre-flight mode. Instead of one flat multiplier it
  * uses the Shannon entropy of the text's character distribution as a proxy
@@ -344,14 +338,13 @@ function dropReasoningAliases(body) {
  *
  * Two independently toggled detections:
  *
- * - Pre (`preflight`, default off): refuse locally with a normal
- *   `400 context_length_exceeded` before sending. Uses the UNDER-count:
- *   if even the lower bound reaches the window, the real prompt provably
- *   exceeds it, so nothing that would fit is refused.
- * - Post (`postflight`, default on): send first; on the vendor's generic
- *   400, re-label it. Uses the HIGH estimate: it is an upper bound, and a
- *   reply the vendor already refused costs nothing to re-label, so a
- *   generous bound catches more real over-window cases.
+ * - Pre (`preflight`, default off): optional local pre-check. Uses the
+ *   LOW/under-count heuristic; it is not a proof for arbitrary tokenizers,
+ *   so a false refusal remains possible.
+ * - Post (`postflight`, default on): send first. Only a generic upstream 400
+ *   is classified, using the HIGH/entropy heuristic tuned for recall. This
+ *   is intentionally generous: a false positive may cause an extra
+ *   compaction/retry upstream, but never blocks a request already served.
  */
 export function guardFetch(next, getModels, enabled = true, protocol = "chat", { preflight = false, postflight = true } = {}) {
   return async function senseNovaGuardFetch(input, init = {}) {
@@ -375,7 +368,12 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     // non-streaming, different values, user/tool messages and object/number
     // aliases produce 400; leaving one alias gives 200 with empty content.
     if (isFlash68(modelIdOf(body)) && dropReasoningAliases(body)) {
-      const headers = new Headers(init.headers);
+      // Fetch semantics: an explicit init.headers overrides the Request's
+      // headers; when init.headers is absent, the Request's headers are used.
+      const source = Object.hasOwn(init, "headers")
+        ? init.headers
+        : (input instanceof Request ? input.headers : undefined);
+      const headers = new Headers(source);
       headers.delete("content-length");
       init = { ...init, headers, body: JSON.stringify(body) };
     }
@@ -383,9 +381,9 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     const window = windowForModel(getModels?.(), modelIdOf(body));
     if (window <= 0) return next(input, init);
 
-    // Pre: UNDER-count only. If the lower bound already reaches the window,
-    // the real prompt provably cannot fit — no request that would fit is
-    // refused. High estimate is deliberately NOT used here.
+    // Pre: LOW/under-count heuristic only. It is tuned to stay below measured
+    // token counts, not mathematically proven for arbitrary text; a false
+    // refusal remains possible. The postflight high estimator is NOT used here.
     if (preflight) {
       const lowNeed = estimateNeed(body, protocol);
       if (lowNeed >= window) {
@@ -402,8 +400,9 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     }
 
     // Send first. Post detection only re-labels a response the vendor already
-    // refused, so it may use the HIGH (upper-bound) estimate to avoid missing
-    // an over-window failure.
+    // refused, so a generous recall-oriented estimate is safe with respect to
+    // requests the vendor served: the cost of a false positive is at most an
+    // extra compaction/retry upstream.
     const res = await next(input, init);
     if (!postflight || res.status !== 400) return res;
 
@@ -423,14 +422,15 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
       const parsed = JSON.parse(errText);
       const msg = parsed?.error?.message ?? parsed?.message;
       if (typeof msg === "string") vendorMessage = msg;
+      else vendorMessage = errText; // JSON without a message: keep the raw body
     } catch {
-      /* a non-JSON 400 body still carries the generic text */
+      vendorMessage = errText; // non-JSON generic 400: preserve the vendor text
     }
     return jsonResponse(400, {
       error: {
         type: "context_length_exceeded",
         code: "context_length_exceeded",
-        message: `prompt is at least ${postNeed} tokens, over ${modelIdOf(body)}'s declared context window of ${window}` +
+        message: `generous estimate ${postNeed} tokens reaches ${modelIdOf(body)}'s declared context window of ${window}` +
           (vendorMessage ? `; upstream said: ${vendorMessage}` : "") + " (post-error check)",
         prompt_tokens: postNeed,
         limit: window,
