@@ -563,6 +563,17 @@
       }
     },
     { "package": "magpie-scnet-plus", "name": "SCNet Plus", "icon": "https://raw.githubusercontent.com/rwjxrj/magpie-scnet-plus/f196f56db7db215ded73b0178c77ef81983a6f4a/icon.png", "providers": ["scnet"],
-      "summary": { "en": "Unofficial SCNet provider sharing the same scnet channel and credit pool as magpie-scnet-connect, adding full model catalog + gateway /models merge, guided web Cookie sign-in, per-model free-credit quota windows, dynamic FREE badges, and desktop session reuse. Models without a free label bill your SCNet account.", "zh": "SCNet 增强版供应商插件，与 magpie-scnet-connect 共用 scnet 渠道与账号额度池；新增完整模型目录与网关合并、网页 Cookie 登录引导、分模型免费额度窗口、动态 FREE 标注及桌面端会话复用。未标免费的模型会扣 SCNet 账号余额。" } }
+      "summary": { "en": "Unofficial SCNet provider sharing the same scnet channel and credit pool as magpie-scnet-connect, adding full model catalog + gateway /models merge, guided web Cookie sign-in, per-model free-credit quota windows, dynamic FREE badges, and desktop session reuse. Models without a free label bill your SCNet account.", "zh": "SCNet 增强版供应商插件，与 magpie-scnet-connect 共用 scnet 渠道与账号额度池；新增完整模型目录与网关合并、网页 Cookie 登录引导、分模型免费额度窗口、动态 FREE 标注及桌面端会话复用。未标免费的模型会扣 SCNet 账号余额。" } },
+    {
+      "package": "@magpie-community/opencode-workrally-auth",
+      "name": "WorkRally",
+      "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230055d2'/%3E%3Cpath d='M14 22l7 22 7-16 7 16 7-22' fill='none' stroke='%23fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E",
+      "providers": ["workrally"],
+      "community": true,
+      "summary": {
+        "en": "Unofficial Tencent WorkRally desktop provider: browser sign-in (temporary Edge/Chrome profile via CDP) with no API key, serving the account's built-in models — Hunyuan Hy4, DeepSeek-V4.1-Flash, Doubao Seed 2.0-lite, GLM-5.3 and MiniMax — through WorkRally's own llmproxy.",
+        "zh": "非官方腾讯 WorkRally 桌面端供应商：浏览器登录（CDP 临时 Edge/Chrome 配置），无需 API Key，转发账号的内置模型——混元 Hy4、DeepSeek-V4.1-Flash、豆包 Seed 2.0-lite、GLM-5.3 与 MiniMax——走 WorkRally 自己的 llmproxy。"
+      }
+    }
   ]
 }
