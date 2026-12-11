@@ -6009,3 +6009,19 @@ test("the Desktop's store is read again only when it changed", async () => {
   fs.rmSync(path.join(dir, "secretStorage", "s.enc"))
   assert.equal((await read()).cred, undefined)
 })
+
+test("the Node branch's import is spelled at run time, so a Bun that loads this file as an entry point resolves it", async () => {
+  // Bun resolves every import() in a file it loads as an entry point — which
+  // is how magpie's plugin host runs plugins — and a Bun without node:sqlite
+  // (1.3.9 answers `No such built-in module`) then fails the whole load with
+  // `Could not resolve: "node:sqlite"`, before any of it runs: the IDE file
+  // is opened with bun:sqlite above and the branch is never reached. A name
+  // that is only a name at run time keeps Bun from resolving it, and Node,
+  // the only engine that reaches the branch, resolves it all the same.
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8")
+  assert.doesNotMatch(
+    source,
+    /import\s*\(\s*["'`]node:sqlite["'`]\s*\)/,
+    "a literal node:sqlite import fails the load on a Bun without it; build the name at run time",
+  )
+})
