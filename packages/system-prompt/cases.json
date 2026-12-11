@@ -177,5 +177,11 @@
     "options": {"rules": [{"models": ["gemini"], "system_prompt": "A", "override": true}, {"agents": ["claude"], "system_prompt": "B", "override": true}]},
     "provider": {"id": "google", "name": "Google", "model": "gemini-3.8-flash"},
     "request": {"model": "fast", "messages": [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}]},
-    "expect_request": {"model": "fast", "messages": [{"role": "system", "content": "S\nA\nB"}, {"role": "user", "content": "hi"}]} }
+    "expect_request": {"model": "fast", "messages": [{"role": "system", "content": "S\nA\nB"}, {"role": "user", "content": "hi"}]} },
+  { "name": "rules: in a deferred list, a model rule naming the request's own model applies to every try",
+    "ctx": {"protocol": "chat", "agent": "claude"},
+    "options": {"rules": [{"models": ["gemini"], "system_prompt": "A", "override": true}, {"models": ["group/fast"], "system_prompt": "B", "override": true}]},
+    "provider": {"id": "deepseek", "name": "DeepSeek", "model": "deepseek-v4.1-flash"},
+    "request": {"model": "group/fast", "messages": [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}]},
+    "expect_request": {"model": "group/fast", "messages": [{"role": "system", "content": "S\nB"}, {"role": "user", "content": "hi"}]} }
 ]
