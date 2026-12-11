@@ -313,8 +313,7 @@ function modelEntry(m) {
   if (levels.length) {
     entry.reasoning = true
     entry.capabilities.reasoning = true
-    entry.variants = Object.fromEntries(levels.filter((l) => l !== "off").map((l) => [l, {}]))
-    if (levels.includes("off")) entry.variants.none = {}
+    entry.variants = Object.fromEntries(levels.map((l) => [l === "off" ? "none" : l, {}]))
   }
   return entry
 }

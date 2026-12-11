@@ -1352,3 +1352,213 @@ test("StepCalls: WebSearchResult.error (2) and rejected (3) emit no card and do 
   expect(s.takeSearch()).toBeNull()
   expect(s.takeSearches()).toBe(0)
 })
+
+const SEARCH_FIXTURE_DIR = join(import.meta.dir, "fixtures", "web-search")
+const loadSearchFixture = (n) => {
+  const rawCompleted = Buffer.from(readFileSync(join(SEARCH_FIXTURE_DIR, `completed-${n}.b64`), "utf8").trim(), "base64")
+  const chunk = readFileSync(join(SEARCH_FIXTURE_DIR, `chunk-${n}.txt`), "utf8")
+  const uf = nativeFields(rawCompleted)
+  const callId = uf.find((f) => f.num === 1).data.toString("utf8")
+  return { rawCompleted, chunk, uf, callId }
+}
+
+const EXPECTED_REAL_CHUNKS = {
+  1: {
+    query: "Go programming language latest stable version",
+    hits: [
+      { title: "All releases - The Go Programming Language", url: "https://go.dev/dl/", prefix: "# All releases ... ## Featured downloads Microsoft WindowsWindows 10 o" },
+      { title: "Release History - The Go Programming Language", url: "https://go.dev/doc/devel/release", prefix: "# Release History This page summarizes the changes between official st" },
+      { title: "Tags · golang/go · GitHub", url: "https://github.com/golang/go/tags", prefix: "# Tags ## go1.27.5 ``` [release-branch.go1.27] go1.27.5 Change-Id: Iea" },
+      { title: "Go | endoflife.date", url: "https://endoflife.date/go", prefix: "# Go 📅 Last updated on 09 December 2026 🤖 | Release | Released | Sup" },
+      { title: "What is the latest Go version? (as of 2026-12-10) | LatestN", url: "https://latestn.com/version/go", prefix: "What is the latest Go version? (as of 2026-12-10) | LatestN # What is " },
+    ],
+  },
+  2: {
+    query: "Go language latest stable version",
+    hits: [
+      { title: "All releases - The Go Programming Language", url: "https://go.dev/dl/", prefix: "# All releases ... ## Featured downloads Microsoft WindowsWindows 10 o" },
+      { title: "[security] Go 1.27.5 and Go 1.26.12 are released", url: "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI/m/aUSQXs10AQAJ", prefix: "[security] Go 1.27.5 and Go 1.26.12 are released [security] Go 1.27.5 " },
+      { title: "Release History - The Go Programming Language", url: "https://go.dev/doc/devel/release", prefix: "Release History - The Go Programming Language # Release History This p" },
+      { title: "Tags · golang/go · GitHub", url: "https://github.com/golang/go/tags", prefix: "# Tags ## go1.27.5 ``` [release-branch.go1.27] go1.27.5 Change-Id: Iea" },
+      { title: "endoflife.date", url: "https://endoflife.date/api/v1/products/go/", prefix: "schema_version: 1.2.1 generated_at: 2026-12-10T15:17:33+00:00 last_mod" },
+    ],
+  },
+  3: {
+    query: "Go programming language latest stable version",
+    hits: [
+      { title: "All releases - The Go Programming Language", url: "https://go.dev/dl/", prefix: "# All releases ... ## Featured downloads Microsoft WindowsWindows 10 o" },
+      { title: "Release History - The Go Programming Language", url: "https://go.dev/doc/devel/release", prefix: "# Release History This page summarizes the changes between official st" },
+      { title: "Tags · golang/go · GitHub", url: "https://github.com/golang/go/tags", prefix: "# Tags ## go1.27.5 ``` [release-branch.go1.27] go1.27.5 Change-Id: Iea" },
+      { title: "Go | endoflife.date", url: "https://endoflife.date/go", prefix: "# Go 📅 Last updated on 09 December 2026 🤖 | Release | Released | Sup" },
+      { title: "What is the latest Go version? (as of 2026-12-10) | LatestN", url: "https://latestn.com/version/go", prefix: "What is the latest Go version? (as of 2026-12-10) | LatestN # What is " },
+    ],
+  },
+  4: {
+    query: "Go programming language latest stable version",
+    hits: [
+      { title: "All releases - The Go Programming Language", url: "https://go.dev/dl/", prefix: "# All releases ... ## Featured downloads Microsoft WindowsWindows 10 o" },
+      { title: "Release History - The Go Programming Language", url: "https://go.dev/doc/devel/release", prefix: "# Release History This page summarizes the changes between official st" },
+      { title: "Tags · golang/go · GitHub", url: "https://github.com/golang/go/tags", prefix: "# Tags ## go1.27.5 ``` [release-branch.go1.27] go1.27.5 Change-Id: Iea" },
+      { title: "Go | endoflife.date", url: "https://endoflife.date/go", prefix: "# Go 📅 Last updated on 09 December 2026 🤖 | Release | Released | Sup" },
+      { title: "What is the latest Go version? (as of 2026-12-10) | LatestN", url: "https://latestn.com/version/go", prefix: "What is the latest Go version? (as of 2026-12-10) | LatestN # What is " },
+    ],
+  },
+}
+
+test("StepCalls: parses Cursor summary-reference chunks from all 4 captured fixtures (#9732)", () => {
+  for (const n of [1, 2, 3, 4]) {
+    const fx = loadSearchFixture(n)
+    const want = EXPECTED_REAL_CHUNKS[n]
+
+    // Replay exact captured tool_call_completed (3) frame
+    const s = new StepCalls(nativeFields)
+    s.update(7, wsUpdate(fx.callId, { term: want.query, callId: fx.callId, omitResult: true }))
+    s.update(2, wsUpdate(fx.callId, { term: want.query, callId: fx.callId, omitResult: true }))
+    expect(s.update(3, fx.uf)).toBe(true)
+    expect(s.takeSearches()).toBe(1)
+    const card = s.takeSearch()
+    expect(card).not.toBeNull()
+    expect(card.query).toBe(want.query)
+    expect(card.hits).toHaveLength(want.hits.length)
+    expect(card.hits.some((h) => h.title === "Web search results" || !h.url)).toBe(false)
+    for (const [i, exp] of want.hits.entries()) {
+      const got = card.hits[i]
+      expect(got.title).toBe(exp.title)
+      expect(got.url).toBe(exp.url)
+      expect(got.cited_text.startsWith(exp.prefix)).toBe(true)
+      expect(Array.from(got.cited_text).length).toBe(150)
+      expect(/\s{2,}|[\r\n\t]/.test(got.cited_text)).toBe(false)
+    }
+
+    // Also verify feeding chunk-N.txt directly inside a synthetic empty-url reference produces the exact same hits
+    const s2 = new StepCalls(nativeFields)
+    s2.update(7, wsUpdate("c" + n, { term: want.query, callId: "c" + n, omitResult: true }))
+    expect(s2.update(3, wsUpdate("c" + n, {
+      term: want.query,
+      callId: "c" + n,
+      refs: [{ title: "Web search results", url: "", chunk: fx.chunk }],
+    }))).toBe(true)
+    expect(s2.takeSearches()).toBe(1)
+    expect(s2.takeSearch()).toEqual(card)
+  }
+})
+
+test("StepCalls: summary-chunk parsing rules, fallbacks, filtering, dedupe, and direct-url compatibility (#9732)", () => {
+  const runChunk = (chunk, refsExtra = []) => {
+    const s = new StepCalls(nativeFields)
+    s.update(7, wsUpdate("ws", { term: "q", callId: "ws", omitResult: true }))
+    expect(s.update(3, wsUpdate("ws", {
+      term: "q",
+      callId: "ws",
+      refs: [...refsExtra, { title: "Web search results", url: "", chunk }],
+    }))).toBe(true)
+    expect(s.takeSearches()).toBe(1)
+    return s.takeSearch()
+  }
+
+  // 1. Links: order wins over <result> order; empty Links title uses <result><title>,
+  //    both empty uses hostname; <result> URLs absent from Links: append after Links:;
+  //    bracketed titles and URLs with parens survive; non-http(s) URLs are rejected;
+  //    duplicate URLs keep first occurrence; <content> collapses whitespace and caps at 150 code points.
+  const astral = "  first\n\n\tsecond   " + "🚀".repeat(160) + "  "
+  const card = runChunk([
+    "Links:",
+    "1. [[v2] Second in results, first in Links](https://b.example/path_(one))",
+    "2. [](https://a.example/from-result-title)",
+    "3. [](https://c.example/host-only)",
+    "4. [HTTP allowed](http://plain.example/ok)",
+    "5. [FTP dropped](ftp://files.example/a)",
+    "6. [JS dropped](javascript:alert(1))",
+    "7. [File dropped](file:///etc/passwd)",
+    "8. [Mailto dropped](mailto:a@b.example)",
+    "9. [Relative dropped](/relative/path)",
+    "10. [Duplicate of #1](https://b.example/path_(one))",
+    "",
+    "Synthesis:",
+    "Summary prose.",
+    "",
+    "Highlights:",
+    "<result id=\"1\">",
+    "<title>Title From Result</title>",
+    "<url>https://a.example/from-result-title</url>",
+    `<content>${astral}</content>`,
+    "</result>",
+    "<result id=\"2\">",
+    "<title>Result Title Ignored Because Links Has One</title>",
+    "<url>https://b.example/path_(one)</url>",
+    "<content>   hello\r\n   world  </content>",
+    "</result>",
+    "<result id=\"3\">",
+    "<title></title>",
+    "<url>https://c.example/host-only</url>",
+    "<content>   \n\t  </content>",
+    "</result>",
+    "<result id=\"4\">",
+    "<title>Extra Result Only</title>",
+    "<url>https://extra.example/only-in-results</url>",
+    "<content>Links:\n1. [Fake nested link](https://fake.example/must-not-parse)\nextra body</content>",
+    "</result>",
+    "<result id=\"5\">",
+    "<title>Duplicate Extra Ignored</title>",
+    "<url>https://extra.example/only-in-results</url>",
+    "<content>second extra body</content>",
+    "</result>",
+    "<result id=\"6\">",
+    "<title></title>",
+    "<url>https://untitled-extra.example/page</url>",
+    "<content>short</content>",
+    "</result>",
+    "<result id=\"7\">",
+    "<title>Non-HTTP Result Dropped</title>",
+    "<url>ftp://bad-result.example/x</url>",
+    "<content>bad</content>",
+    "</result>",
+  ].join("\n"))
+  expect(card.hits).toEqual([
+    { title: "[v2] Second in results, first in Links", url: "https://b.example/path_(one)", cited_text: "hello world" },
+    { title: "Title From Result", url: "https://a.example/from-result-title", cited_text: Array.from("first second " + "🚀".repeat(160)).slice(0, 150).join("") },
+    { title: "c.example", url: "https://c.example/host-only" },
+    { title: "HTTP allowed", url: "http://plain.example/ok" },
+    { title: "Extra Result Only", url: "https://extra.example/only-in-results", cited_text: "Links: 1. [Fake nested link](https://fake.example/must-not-parse) extra body" },
+    { title: "untitled-extra.example", url: "https://untitled-extra.example/page", cited_text: "short" },
+  ])
+  expect("cited_text" in card.hits[2]).toBe(false)
+  expect("cited_text" in card.hits[3]).toBe(false)
+
+  // 2. Only <result> blocks (no top-level Links: section; embedded "Links:" inside <content> must not be parsed as Links:)
+  const resultOnly = runChunk([
+    "<result id=\"1\">",
+    "<title>Only Result</title>",
+    "<url>https://only-result.example/1</url>",
+    "<content>  line 1\n\nLinks:\n1. [Nested](https://nested-fake.example/x)\nline 2  </content>",
+    "</result>",
+  ].join("\n"))
+  expect(resultOnly.hits).toEqual([
+    { title: "Only Result", url: "https://only-result.example/1", cited_text: "line 1 Links: 1. [Nested](https://nested-fake.example/x) line 2" },
+  ])
+
+  // 3. Only Links: section (no <result> blocks), including bracketed title and empty title -> hostname
+  const linksOnly = runChunk([
+    "Links:",
+    "1. [[a] bracketed [b]](https://links-only.example/1)",
+    "2. [](https://bare.example/2)",
+  ].join("\n"))
+  expect(linksOnly.hits).toEqual([
+    { title: "[a] bracketed [b]", url: "https://links-only.example/1" },
+    { title: "bare.example", url: "https://bare.example/2" },
+  ])
+  expect("cited_text" in linksOnly.hits[0]).toBe(false)
+
+  // 4. Unrecognized / malformed chunk -> hits empty, never throws
+  expect(runChunk("Just some prose without Links or result tags.").hits).toEqual([])
+  expect(runChunk("<result id=\"1\"><title>Unclosed</title><url>https://broken.example/x").hits).toEqual([])
+  expect(runChunk("Links:\nnot a numbered link\n1. missing brackets").hits).toEqual([])
+
+  // 5. Direct-URL reference keeps exact original trimCited behavior (newlines/multiple spaces NOT collapsed)
+  const direct = runChunk("unrecognized summary", [
+    { title: "Direct", url: "https://direct.example/a", chunk: "  line 1\n\n  line 2  " },
+  ])
+  expect(direct.hits).toEqual([
+    { title: "Direct", url: "https://direct.example/a", cited_text: "line 1\n\n  line 2" },
+  ])
+})

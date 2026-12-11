@@ -506,11 +506,14 @@ When magpie also advertises `magpie.searchCards`, each completed
 SSE chunk carrying a top-level `magpie_search: { query, hits }` object before
 the answer text (`hits` carries `{ title, url }` and, when non-empty,
 `cited_text` trimmed and capped at 150 characters from `WebSearchReference.chunk`;
-references without a `url` are skipped, `web_fetch_tool_call` is excluded,
-and cached replays and non-streaming replies omit it). Magpie decodes these
-into search cards for Responses and Anthropic clients and strips them on Chat
-passthrough. On OpenCode or older magpie without `magpie.searchCards`, no
-`magpie_search` chunks are emitted and stream output is unchanged.
+when Cursor bundles a search into one summary reference with an empty `url`,
+the plugin parses its `Links:` list and `<result>` blocks into individual
+`hits`, while unrecognized empty-`url` references stay skipped;
+`web_fetch_tool_call` is excluded, and cached replays and non-streaming
+replies omit it). Magpie decodes these into search cards for Responses and
+Anthropic clients and strips them on Chat passthrough. On OpenCode or older
+magpie without `magpie.searchCards`, no `magpie_search` chunks are emitted
+and stream output is unchanged.
 
 On OpenCode or older magpie without `chatSearches`, Cursor's own web search
 and fetch are refused like its other tools (the temporary `web_search_test`

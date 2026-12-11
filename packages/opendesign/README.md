@@ -407,6 +407,26 @@ asked once and this account doesn't rest, as for a relay's own "Upstream
 request failed". The request's own 400 stays the request's, and the header
 never reaches the vendor or the client.
 
+## Request shapes amr-link refuses
+
+`amr-link`'s chat completions turn away some ordinary shapes with a `400
+"[code=upstream_error]"` that names no field (#2330). The plugin sends each
+in a shape it answers that means the same:
+
+| Sent | Goes as |
+| --- | --- |
+| a tool with no `parameters`, `null` or `{}` | `{"type":"object","properties":{}}` |
+| a root with `properties` and no `type` | the same with `"type":"object"` |
+| `"OBJECT"`, `"STRING"` … anywhere in a tool's schema | lower case |
+| a root `oneOf` / `anyOf` of objects | one object: every branch's properties, required where all require them |
+| two tools of one name | the first |
+| `response_format` `json_object` | `json_schema` of any object |
+| an empty text part; a message with nothing in it | left out (an assistant's or tool's says `""`) |
+
+A tool whose root is another type (`string`, `array`) has nothing it could
+be sent as, so it goes as given and its 400 fails over (above). Responses
+and Anthropic's messages go as they came.
+
 ## Where the sign-in is kept
 
 magpie's `plugin-auth.json` (mode 600), as an oauth account:
