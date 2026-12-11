@@ -42,6 +42,7 @@ import {
   sendSmsCode,
   parseSession,
   promptFromMessages,
+  sendHeartbeat,
 } from './api.mjs'
 import { allModels, bootstrapModels, curatedModels } from './models.mjs'
 import { deviceIdFrom, windowsClientName } from './device.mjs'
@@ -673,6 +674,99 @@ export function speechModels() {
 }
 
 export const SHOW_ALL_MODELS = 'show_all_models'
+// 协作通知心跳的插件选项（默认开）。
+export const HEARTBEAT = 'heartbeat'
+
+// ---- 协作通知心跳：调度器 ----
+
+// 进程内登记所有插件的 heartbeater：
+//   - 宿主重载插件时，新实例会先停掉旧实例里同一账号的定时器，不会叠定时器；
+//   - 测试收尾能一次性停干净，避免残留的 60 秒定时器在测试进程里用真实 fetch 打接口。
+const heartbeaters = new Set()
+
+// stopAllHeartbeats 停掉本进程所有插件的全部心跳定时器并清空登记。
+export function stopAllHeartbeats() {
+  for (const hb of heartbeaters) {
+    try { hb.stopAll() } catch {}
+  }
+  heartbeaters.clear()
+}
+
+// heartbeatSignature 是“要不要换定时器”的比较键：只比 tk 不够——同一 uid 同一 tk 但
+// appId / platform / orgId 变了（例如本机客户端导入与 Cookie 登录交替），继续用旧作用域发就错了。
+function heartbeatSignature(cred) {
+  return [String(cred?.tk ?? ''), Number(cred?.appId) || 0, String(cred?.platform ?? ''), Number(cred?.orgId) || 0].join('|')
+}
+
+// createHeartbeater 按 uid 管理心跳定时器（60 秒一次上报在线状态）。
+// 踩过的坑与约束：
+//   - 定时器必须 unref()：心跳是长期存在的后台任务，不能把宿主进程吊住（宿主进程退出要干净）。
+//   - 立刻发一次，之后每 intervalMs 一次；网页端就是这个节奏。
+//   - 上一拍还没回来就跳过这一拍，绝不并发堆请求（网络慢时更不能叠）。
+//   - 同一 uid 的凭据变了（tk / appId / platform / orgId 任一）要换掉旧定时器；
+//     同一份凭据重复 track 不重复建（loader / models / usage / checkin 都可能重复调用）。
+//   - 发送失败静默吞掉（心跳不是主流程）；只有 signIn === 'expired' 才停掉该账号。
+export function createHeartbeater({ intervalMs = 60000, beat, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval } = {}) {
+  const entries = new Map() // uid -> { cred, sig, busy, stopped, timer }
+  const send = typeof beat === 'function' ? beat : async () => {}
+
+  const stop = (uid) => {
+    const key = String(uid ?? '')
+    const entry = entries.get(key)
+    if (!entry) return
+    entry.stopped = true
+    entries.delete(key)
+    try { clearIntervalImpl(entry.timer) } catch {}
+  }
+
+  const beatOnce = async (key, entry) => {
+    if (entry.busy || entry.stopped) return
+    entry.busy = true
+    try {
+      await send(entry.cred)
+    } catch (error) {
+      // 只认登录态过期：其余错误（网络抖动、拿不到 bot）都静默跳过这一拍。
+      if (error?.signIn === 'expired') stop(key)
+    } finally {
+      entry.busy = false
+    }
+  }
+
+  const start = (key, cred) => {
+    const entry = { cred, sig: heartbeatSignature(cred), busy: false, stopped: false, timer: null }
+    entries.set(key, entry)
+    // 立刻发一次，不等第一拍。
+    void beatOnce(key, entry)
+    entry.timer = setIntervalImpl(() => { void beatOnce(key, entry) }, intervalMs)
+    try { entry.timer?.unref?.() } catch {}
+  }
+
+  const track = (cred) => {
+    const uid = String(cred?.uid ?? '').trim()
+    if (!uid) return
+    // 其它实例（例如宿主重载后仍在跑的旧插件）里同一 uid 的定时器先停掉，避免叠。
+    for (const other of heartbeaters) {
+      if (other === api) continue
+      try { other.stop(uid) } catch {}
+    }
+    const existing = entries.get(uid)
+    if (existing) {
+      // 同一份凭据：已经在跑，别重复建定时器。
+      if (existing.sig === heartbeatSignature(cred)) return
+      // 凭据变了：换掉旧定时器。
+      stop(uid)
+    }
+    start(uid, cred)
+  }
+
+  const stopAll = () => {
+    for (const key of [...entries.keys()]) stop(key)
+  }
+
+  const api = { track, stop, stopAll }
+  heartbeaters.add(api)
+  return api
+}
 
 // 老凭据/登录时没拿到 key 的账号：首次用到时按桌面作用域自动补取一次，放内存里缓存 10 分钟。
 // 取不到也记一笔（60 秒内不再重试）：宁可当次失败，也不要每个请求都去撞一次接口。
@@ -838,6 +932,31 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
       return false
     }
   }
+  // 协作通知心跳：默认开启，只上报在线状态（不产生对话、不花墨滴）。
+  const heartbeater = createHeartbeater({
+    intervalMs: 60000,
+    beat: async (cred) => {
+      // 开关每一拍都查一次：关掉后每拍直接跳过、不再发请求；定时器保留，重新打开即恢复。
+      if (magpie?.option?.(PROVIDER_ID, HEARTBEAT) === false) return
+      // 每一拍现取 bot（ensureBot 有 60 秒缓存）；拿不到 bot 就跳过这一拍。
+      // 但登录态过期要原样抛给 beatOnce（它会停掉该账号）：最常见的过期路径是
+      // getBotListV3 先回 401，若这里也 catch 成 null，定时器就会一直拿死 tk 每 60 秒打接口。
+      const bot = await ensureBot(cred).catch((error) => {
+        if (error?.signIn === 'expired') throw error
+        return null
+      })
+      if (!bot) return
+      await sendHeartbeat(cred, { botId: bot.id, botToken: bot.token })
+    },
+  })
+  // 尽力而为：任何异常都不能影响原逻辑（loader / usage / checkin）。
+  const trackHeartbeat = (cred) => {
+    try {
+      if (magpie?.option?.(PROVIDER_ID, HEARTBEAT) === false) return
+      if (!cred?.uid || !cred?.tk) return
+      heartbeater.track(cred)
+    } catch {}
+  }
   return {
     config: async (config) => {
       config.provider ??= {}
@@ -859,6 +978,9 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         let cred = credOf(auth)
         const fallback = provider?.models ?? bootstrapModels()
         if (!cred) return fallback
+        // 取模型也是「第一次见到已登录账号」的时机：OpenCode 2.x 没有 magpie、也不会走 usage/checkin
+        // 面板，只有这里能稳定地把心跳登记起来；放在补 Key 之前，尽早开始、也不与现有逻辑抢。
+        trackHeartbeat(cred)
         // 老凭据可能没存 API Key：这里也补一次（10 分钟缓存），否则「显示全部模型」会静默只列 23 个。
         cred = await ensureApiKey(cred)
         try {
@@ -890,6 +1012,13 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           description:
             '默认只列网页端在售的 23 个模型（都有倍率与厂商窗口）。打开后把网关的 62 个 id 全列出来，' +
             '历史/内部别名（-l3、-unsafe、旧版本号）没有公开倍率，上下文按 262144 / 131072 兜底。改完重新载入插件（或刷新模型列表）生效。',
+        },
+        {
+          key: HEARTBEAT,
+          label: '协作通知心跳（每 60 秒上报在线状态）',
+          description:
+            '与官网协作面板打开时发送的是同一条心跳（/collab-notify/heartbeat）：登录后立刻发一次，之后每 60 秒一次。' +
+            '只上报在线状态，不产生对话、不消耗墨滴。默认开启。',
         },
       ],
       methods: [
@@ -1093,6 +1222,8 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         }
         // 老凭据里可能没存 key（登录时还是按网页作用域取的），这里自动补一次并缓存 10 分钟。
         cred = await ensureApiKey(cred)
+        // 拿到 cred 后顺便上报一次心跳（尽力而为，失败也不影响对话）。
+        trackHeartbeat(cred)
         // 有桌面客户端的 API Key 就走原生 OpenAI 网关：真流式、有 token 用量。
         if (cred.apiKey) {
           return {
@@ -1130,6 +1261,8 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         const auth = await getAuth()
         const cred = credOf(auth)
         if (!cred?.tk) return { error: '未登录墨宝', signIn: 'kept' }
+        // 读用量是一次“面板打开”的时机，正好同步一次心跳（尽力而为）。
+        trackHeartbeat(cred)
         let balance
         try {
           balance = await fetchBalance(cred)
@@ -1248,6 +1381,8 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         if (!cred.uid) {
           try { cred.uid = String((await fetchUser(cred)).id ?? '') } catch {}
         }
+        // 签到也是“面板打开”的时机：顺手补一次心跳（尽力而为）。
+        trackHeartbeat(cred)
         let activity
         try {
           activity = await checkinActivity(cred)

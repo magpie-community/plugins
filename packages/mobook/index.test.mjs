@@ -1,4 +1,4 @@
-import test, { beforeEach } from 'node:test'
+import test, { afterEach, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
@@ -22,12 +22,13 @@ import {
   sendSmsCode,
   signOf,
   speak,
+  sendHeartbeat,
   parseMultipartAudio,
   parseWavToPcm16k,
   transcribePcm16k,
   deleteSession,
 } from './api.mjs'
-import { MoBookAuthPlugin, SHOW_ALL_MODELS, SIGN_IN_PAGE, accountNameOf, credOf, chatFetch, gatewayFetch, imageModels, speechModels, imageSizeFor, normalizeChatPayload, setLocalClientAccount, sseModelRewriter } from './index.mjs'
+import { MoBookAuthPlugin, SHOW_ALL_MODELS, HEARTBEAT, SIGN_IN_PAGE, accountNameOf, credOf, chatFetch, gatewayFetch, imageModels, speechModels, imageSizeFor, normalizeChatPayload, setLocalClientAccount, sseModelRewriter, createHeartbeater, stopAllHeartbeats } from './index.mjs'
 import { clearBotCache } from './api.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -39,6 +40,9 @@ import { allModels, bootstrapModels, curatedModels, modelRow } from './models.mj
 // bot 缓存是进程内的（见 api.mjs 的 BOT_CACHE_TTL）：不同用例用同一个 uid 造不同的桩，
 // 缓存会串味。每个用例前清一次，免得「上一个用例的 bot」跑到下一个用例里去。
 beforeEach(() => clearBotCache())
+// 心跳定时器是 unref 的后台任务；用例结束后统一停掉，免得残留的 60 秒定时器在测试进程里
+// 用真实 fetch 打真实网关（整套测试一旦跑超过 60 秒就会踩到）。
+afterEach(() => stopAllHeartbeats())
 
 // 2026-11-24 在网页端抓到的一次真实 /chat/chat_service 请求的**形状**（字段与取值结构）。
 // bot_token 换成合成值：原抓包令牌是凭据，不该留在仓库里。
@@ -187,13 +191,13 @@ test('credOf 解包 OpenCode 2.x metadata.v1 并保留 API Key 和 desktop scope
   const cred = credOf({
     type: 'oauth', access: 'outer-token', refresh: '', expires: 99,
     metadata: { v1: {
-      type: 'oauth', access: 'saved-token', expires: 123, uid: '83594',
-      metadata: { tk: 'saved-token', uid: '83594', apiKey: 'api-key-test', botToken: 'bot-token-test', orgId: 1000, appId: 200, platform: 'desktop', agentId: 13 },
+      type: 'oauth', access: 'saved-token', expires: 123, uid: '31415',
+      metadata: { tk: 'saved-token', uid: '31415', apiKey: 'api-key-test', botToken: 'bot-token-test', orgId: 1000, appId: 200, platform: 'desktop', agentId: 13 },
     } },
   })
   assert.equal(cred.tk, 'saved-token')
   assert.equal(cred.apiKey, 'api-key-test')
-  assert.equal(cred.uid, '83594')
+  assert.equal(cred.uid, '31415')
   assert.equal(cred.botToken, 'bot-token-test')
   assert.equal(cred.appId, 200)
   assert.equal(cred.agentId, 13)
@@ -346,19 +350,19 @@ test('curatedModels 用实时倍率覆盖启动值，且不夹带旧字段', () 
 })
 test('短信验证码：手机号与验证码先本地校验，再请求墨宝', async () => {
   await assert.rejects(() => sendSmsCode('123'), /手机号/)
-  await assert.rejects(() => loginBySms('13800138000', ''), /验证码/)
+  await assert.rejects(() => loginBySms('13800000000', ''), /验证码/)
   const { fetchImpl, calls } = mockFetch({
     '/user/verifyConfig': { code: 0, success: true, data: { captchaEnable: false } },
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puNEW', userId: 6810 } },
   })
-  await sendSmsCode('138 0013 8000', { fetchImpl })
-  const login = await loginBySms('13800138000', '123456', { fetchImpl })
+  await sendSmsCode('13800000000', { fetchImpl })
+  const login = await loginBySms('13800000000', '123456', { fetchImpl })
   assert.equal(login.token, 'puNEW')
   assert.equal(login.uid, '6810')
   assert.equal(login.isNewUser, false)
   const gen = calls.find((c) => c.path === '/user/generateCode')
-  assert.equal(gen.body.mobileNo, '13800138000')
+  assert.equal(gen.body.mobileNo, '13800000000')
   // 网页作用域（_appId 40）发码，不换作用域绕人机验证
   assert.equal(gen.body._appId, 40)
   const loginCall = calls.find((c) => c.path === '/user/login')
@@ -385,7 +389,7 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     '/user/verifyConfig': { code: 0, success: true, data: { captchaEnable: false } },
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puSMS', userId: 6810 } },
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0,
       success: true,
@@ -419,7 +423,7 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     assert.equal(out.type, 'success')
     assert.equal(out.access, 'puSMS')
     assert.equal(out.uid, '6810')
-    assert.equal(out.accountId, 'LGZA8759')
+    assert.equal(out.accountId, 'test-account-a')
     assert.equal(out.metadata.tk, 'puSMS')
     // 请求作用域保持 web(40)：不提交渠道，也不换作用域
     assert.equal(out.metadata.appId, 40)
@@ -464,7 +468,7 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
   const { fetchImpl, calls } = mockFetch({
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puSMS2', userId: 6810 } },
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getBotListV3': (body) => body._appId === appIdForApi(110)
       ? (body.deviceId
         ? { code: 0, success: true, data: [{ id: 9001, token: 'btk_new', name: body.botName, appId: appIdForApi(110) }] }
@@ -1065,10 +1069,10 @@ test('fetchApiKeyConfig：网页作用域没 key 时换桌面作用域（200/210
     seen.push({ appId: body._appId, platform: init.headers.platform, deviceId: body.deviceId })
     const data = body._appId === 40
       ? { openClawProviders: {}, status: -1 }
-      : { openClawProviders: { apiKey: 'dcg-desktop-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] }, defaultModel: 'booksgpt', userId: 83594, status: 1 }
+      : { openClawProviders: { apiKey: 'dcg-desktop-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] }, defaultModel: 'booksgpt', userId: 31415, status: 1 }
     return new Response(JSON.stringify({ code: 0, success: true, data }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '83594' }, { fetchImpl })
+  const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '31415' }, { fetchImpl })
   assert.equal(cfg.apiKey, 'dcg-desktop-key')
   assert.equal(seen.length, 2)
   assert.equal(seen[0].appId, 40)
@@ -1080,20 +1084,20 @@ test('fetchApiKeyConfig：网页作用域没 key 时换桌面作用域（200/210
 test('windowsClientName：DESKTOP-<MD5(用户名) 前 7 位>，每个用户唯一且固定', () => {
   // 中间 7 位就是 MD5(uid) 的前 7 位大写十六进制
   const expect = (uid) => 'DESKTOP-' + createHash('md5').update(uid, 'utf8').digest('hex').toUpperCase().slice(0, 7)
-  for (const uid of ['83594', '6810', '12345678901']) {
+  for (const uid of ['31415', '6810', '12345678901']) {
     assert.equal(windowsClientName(uid), expect(uid))
     assert.match(windowsClientName(uid), /^DESKTOP-[0-9A-F]{7}$/)
   }
   // 同一个用户永远同一个名字；不同用户不同
-  assert.equal(windowsClientName('83594'), windowsClientName('83594'))
-  assert.notEqual(windowsClientName('83594'), windowsClientName('6810'))
-  // 已知值：83594 → DESKTOP-5E06574
-  assert.equal(windowsClientName('83594'), 'DESKTOP-5E06574')
+  assert.equal(windowsClientName('31415'), windowsClientName('31415'))
+  assert.notEqual(windowsClientName('31415'), windowsClientName('6810'))
+  // 已知值：31415 → DESKTOP-FD80C4B
+  assert.equal(windowsClientName('31415'), 'DESKTOP-FD80C4B')
 })
 
 test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
   const { fetchImpl } = mockFetch({
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0,
       success: true,
@@ -1114,7 +1118,7 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
     const out = await stage.callback()
     assert.equal(out.type, 'success')
     assert.equal(out.access, 'puPASTE')
-    assert.equal(out.accountId, 'LGZA8759')
+    assert.equal(out.accountId, 'test-account-a')
     assert.equal(out.uid, '6810')
     assert.equal(out.metadata.apiKey, 'dcg-sms-key')
     // web Cookie 账号请求作用域必须是 40，不能兜底成桌面 200
@@ -1128,7 +1132,7 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
 
 test('粘贴 Cookie：先打开墨宝登录页，再由 callback 粘回 Cookie 完成登录', async () => {
   const { fetchImpl } = mockFetch({
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0, success: true,
       data: { openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
@@ -1431,7 +1435,7 @@ test('显示全部模型：凭据缺 API Key 时先自动补取，而不是静�
   globalThis.fetch = async (url) => {
     const u = new URL(String(url))
     if (u.pathname === '/organization/getApiKeyConfigDetail') {
-      return new Response(JSON.stringify({ code: 0, success: true, data: { openClawProviders: { apiKey: '{{SECRET_5mkqm2ol}}' }, status: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      return new Response(JSON.stringify({ code: 0, success: true, data: { openClawProviders: { apiKey: 'dcg-egfd-gehc' }, status: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (u.pathname === '/modelgw/v1/model-show') {
       return new Response(JSON.stringify({ code: 0, success: true, data: [{ modelCode: 'eco', multiplier: 0.11 }] }), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -1457,3 +1461,417 @@ test('插件不再暴露成长计划工具（只有登录、模型、对话与�
   const plugin = await MoBookAuthPlugin({})
   assert.equal(plugin.tool, undefined)
 })
+
+// ---- 协作通知心跳 ----
+
+test('心跳：请求体符合抓包契约（字符串 userId、ext 为 JSON 字符串、bot_id 数字）且 signOf 复算一致', async () => {
+  let captured = null
+  const fetchImpl = async (url, init) => {
+    captured = { url: String(url), headers: init.headers, body: JSON.parse(String(init.body)) }
+    return new Response(JSON.stringify({ code: 0, success: true, data: { ok: true } }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  await sendHeartbeat({ tk: 'puHB', uid: '6810', orgId: 1000, appId: 40 }, { botId: 12331, botToken: 'btk_hb' }, { fetchImpl })
+  assert.ok(captured, '发了心跳请求')
+  const pathname = new URL(captured.url).pathname
+  assert.equal(pathname, '/collab-notify/heartbeat')
+  const body = captured.body
+  // 外层：userId 必须是字符串（数字会让 sign 对不上抓包），appId 数字、sceneId 1、ext 字符串。
+  assert.equal(typeof body.userId, 'string')
+  assert.equal(body.userId, '6810')
+  assert.equal(body.appId, 40)
+  assert.equal(body.sceneId, 1)
+  assert.equal(typeof body.ext, 'string')
+  // apiCall 自动补的四个数字 meta。
+  assert.equal(body._orgId, 1000)
+  assert.equal(body._domainId, 1000)
+  assert.equal(body._appId, 40)
+  assert.equal(body._userId, 6810)
+  // ext 里的字段与抓包一致：_userId / userId 字符串，bot_id 数字。
+  const ext = JSON.parse(body.ext)
+  assert.deepEqual(ext, {
+    _orgId: 1000,
+    _domainId: 1000,
+    _appId: 40,
+    _userId: '6810',
+    userId: '6810',
+    bot_id: 12331,
+    bot_token: 'btk_hb',
+  })
+  assert.equal(typeof ext.bot_id, 'number')
+  // 用 signOf 离线复算签名：必须与请求头里的 sign 逐字节一致。
+  const timestamp = Number(captured.headers.timestamp)
+  assert.equal(captured.headers.sign, signOf(body, timestamp, pathname))
+})
+
+test('心跳：缺 uid / _tk / botId / botToken 时抛 MoBookError', async () => {
+  const noop = async () => new Response('{}', { status: 200 })
+  await assert.rejects(() => sendHeartbeat({ tk: 't' }, { botId: 1, botToken: 'x' }, { fetchImpl: noop }), /uid/)
+  // 有 uid 但没有 _tk 也不发：心跳靠 _tk 认身份，缺了会变成无授权上报。
+  await assert.rejects(() => sendHeartbeat({ uid: '1' }, { botId: 1, botToken: 'x' }, { fetchImpl: noop }), /_tk/)
+  await assert.rejects(() => sendHeartbeat({ tk: 't', uid: '1' }, { botToken: 'x' }, { fetchImpl: noop }), /bot_id/)
+  await assert.rejects(() => sendHeartbeat({ tk: 't', uid: '1' }, { botId: 1 }, { fetchImpl: noop }), /bot_token/)
+})
+
+// ---- 心跳调度器 ----
+
+// fakeClock 用可控的 setInterval/clearInterval 替身：返回的 handle 上能手动触发一拍，
+// 并记录 unref 是否被调用（unref 是「不吊住宿主进程」的唯一证据）。
+function fakeClock() {
+  const intervals = []
+  const cleared = []
+  const setIntervalImpl = (cb, ms) => {
+    const handle = { cb, ms, unrefCalled: false, unref() { this.unrefCalled = true } }
+    intervals.push(handle)
+    return handle
+  }
+  const clearIntervalImpl = (handle) => { cleared.push(handle) }
+  return { intervals, cleared, setIntervalImpl, clearIntervalImpl }
+}
+// 让 promise 链（立即发出的那一拍）跑完。
+const flushBeats = async () => { for (let i = 0; i < 4; i += 1) await Promise.resolve() }
+
+test('心跳调度：track 立刻发一次、每 60 秒一拍、定时器 unref', async () => {
+  const clock = fakeClock()
+  let beats = 0
+  const hb = createHeartbeater({ beat: async () => { beats += 1 }, setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl })
+  hb.track({ uid: '1', tk: 'a' })
+  await flushBeats()
+  assert.equal(beats, 1, 'track 后立刻发一次')
+  assert.equal(clock.intervals.length, 1)
+  assert.equal(clock.intervals[0].ms, 60000, '默认 60 秒一拍')
+  assert.equal(clock.intervals[0].unrefCalled, true, '定时器必须 unref')
+  clock.intervals[0].cb()
+  await flushBeats()
+  assert.equal(beats, 2, '到点再发一次')
+  hb.stopAll()
+  assert.equal(clock.cleared.length, 1)
+})
+
+test('心跳调度：上一拍没回来就跳过（不并发）', async () => {
+  const clock = fakeClock()
+  let resolveBeat
+  let beats = 0
+  const hb = createHeartbeater({
+    beat: () => { beats += 1; return new Promise((r) => { resolveBeat = r }) },
+    setIntervalImpl: clock.setIntervalImpl,
+    clearIntervalImpl: clock.clearIntervalImpl,
+  })
+  hb.track({ uid: '1', tk: 'a' })
+  await flushBeats()
+  assert.equal(beats, 1)
+  // 第一拍还挂着：再触发两拍都不该发。
+  clock.intervals[0].cb()
+  clock.intervals[0].cb()
+  await flushBeats()
+  assert.equal(beats, 1, '不并发')
+  resolveBeat()
+  await flushBeats()
+  clock.intervals[0].cb()
+  await flushBeats()
+  assert.equal(beats, 2, '上一拍回来后才发下一拍')
+  hb.stopAll()
+})
+
+test('心跳调度：同 tk 重复 track 不重复建，换 tk 换定时器', async () => {
+  const clock = fakeClock()
+  const hb = createHeartbeater({ beat: async () => {}, setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl })
+  hb.track({ uid: '1', tk: 'a' })
+  hb.track({ uid: '1', tk: 'a' })
+  await flushBeats()
+  assert.equal(clock.intervals.length, 1, '同一 tk 不重复建定时器')
+  hb.track({ uid: '1', tk: 'b' })
+  await flushBeats()
+  assert.equal(clock.intervals.length, 2, '换 tk 建新定时器')
+  assert.equal(clock.cleared.length, 1)
+  assert.equal(clock.cleared[0], clock.intervals[0], '旧定时器被清掉')
+  hb.stopAll()
+})
+
+test('心跳调度：signIn expired 停掉该账号', async () => {
+  const clock = fakeClock()
+  let calls = 0
+  const hb = createHeartbeater({
+    beat: async () => { calls += 1; const error = new Error('expired'); error.signIn = 'expired'; throw error },
+    setIntervalImpl: clock.setIntervalImpl,
+    clearIntervalImpl: clock.clearIntervalImpl,
+  })
+  hb.track({ uid: '1', tk: 'a' })
+  await flushBeats()
+  assert.equal(calls, 1)
+  assert.equal(clock.cleared.length, 1, 'expired 时停掉定时器')
+  clock.intervals[0].cb()
+  await flushBeats()
+  assert.equal(calls, 1, '停掉后不再发')
+})
+
+test('心跳调度：普通发送失败静默吞掉、不停止', async () => {
+  const clock = fakeClock()
+  let calls = 0
+  const hb = createHeartbeater({
+    beat: async () => { calls += 1; throw new Error('network down') },
+    setIntervalImpl: clock.setIntervalImpl,
+    clearIntervalImpl: clock.clearIntervalImpl,
+  })
+  hb.track({ uid: '1', tk: 'a' })
+  await flushBeats()
+  clock.intervals[0].cb()
+  await flushBeats()
+  assert.equal(calls, 2, '失败不阻止下一拍')
+  assert.equal(clock.cleared.length, 0, '非 expired 不停止')
+  hb.stopAll()
+})
+
+test('心跳：开关中途关掉后，已建的定时器不再发送', async () => {
+  let enabled = true
+  let heartbeats = 0
+  const { fetchImpl } = mockFetch({
+    '/organization/getBotListV3': { code: 0, success: true, data: [{ id: 7, token: 'btk-7' }] },
+    '/collab-notify/heartbeat': () => { heartbeats += 1; return { code: 0, success: true, data: {} } },
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 1, pointAmount: 0 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { totalCount: 0, list: [] } },
+    '/resource/getRecordingDurationConfig': { code: 0, success: true, data: { freeDurationSeconds: 0 } },
+    '/activity/queryUserActiveStat': { code: 0, success: true, data: { userActiveStat: { activeDays: 0 } } },
+    '/activity/queryUserActiveList': { code: 0, success: true, data: [] },
+  })
+  const originalFetch = globalThis.fetch
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const intervals = []
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  globalThis.fetch = fetchImpl
+  // 用可控的定时器替身接住插件建的心跳定时器，才能手动触发“下一拍”。
+  globalThis.setInterval = (cb, ms) => { const handle = { cb, ms, unref() {} }; intervals.push(handle); return handle }
+  globalThis.clearInterval = () => {}
+  try {
+    const plugin = await MoBookAuthPlugin({ magpie: { option: (provider, key) => (key === HEARTBEAT ? enabled : false) } })
+    await plugin.auth.usage(async () => ({ type: 'api', metadata: { tk: 'pu', uid: '6820' } }))
+    await settle()
+    assert.equal(intervals.length, 1, '建了一个心跳定时器')
+    assert.equal(heartbeats, 1, '开启时立刻发一次')
+    // 用户在设置里关掉：已建的定时器下一拍不该再发。
+    enabled = false
+    intervals[0].cb()
+    await settle()
+    assert.equal(heartbeats, 1, '关掉后这一拍不发')
+    // 再打开：恢复发送。
+    enabled = true
+    intervals[0].cb()
+    await settle()
+    assert.equal(heartbeats, 2, '重新打开后恢复')
+  } finally {
+    globalThis.fetch = originalFetch
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+  }
+})
+
+// ---- 心跳：真实接线与调度补充 ----
+
+// withFakeHeartbeatTimers 把 global 的 setInterval/clearInterval 换可控替身：
+// createHeartbeater 的默认参数在调用时求值，所以插件工厂里建的心跳会捕获到它们。
+function withFakeHeartbeatTimers() {
+  const intervals = []
+  const cleared = []
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  globalThis.setInterval = (cb, ms) => { const handle = { cb, ms, unref() {} }; intervals.push(handle); return handle }
+  globalThis.clearInterval = (handle) => { cleared.push(handle) }
+  return {
+    intervals,
+    cleared,
+    restore() {
+      globalThis.setInterval = originalSetInterval
+      globalThis.clearInterval = originalClearInterval
+    },
+  }
+}
+const heartbeatSettle = () => new Promise((r) => setTimeout(r, 0))
+// baseUsageRoutes 是 plugin.auth.usage 需要的只读接口桩。
+function baseUsageRoutes() {
+  return {
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 1, pointAmount: 0 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { totalCount: 0, list: [] } },
+    '/resource/getRecordingDurationConfig': { code: 0, success: true, data: { freeDurationSeconds: 0 } },
+    '/activity/queryUserActiveStat': { code: 0, success: true, data: { userActiveStat: { activeDays: 0 } } },
+    '/activity/queryUserActiveList': { code: 0, success: true, data: [] },
+  }
+}
+
+test('心跳调度：多账号各一个定时器，停一个不影响另一个', async () => {
+  const clock = fakeClock()
+  const beats = []
+  const hb = createHeartbeater({ beat: async (cred) => { beats.push(cred.uid) }, setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl })
+  hb.track({ uid: 'acct-a', tk: 'ta' })
+  hb.track({ uid: 'acct-b', tk: 'tb' })
+  await flushBeats()
+  assert.equal(clock.intervals.length, 2, '两个账号各一个定时器')
+  assert.deepEqual([...beats].sort(), ['acct-a', 'acct-b'])
+  hb.stop('acct-a')
+  assert.equal(clock.cleared.length, 1)
+  clock.intervals[0].cb()
+  clock.intervals[1].cb()
+  await flushBeats()
+  assert.equal(beats.filter((x) => x === 'acct-a').length, 1, '停掉的账号不再发')
+  assert.equal(beats.filter((x) => x === 'acct-b').length, 2, '另一个账号照常发')
+  hb.stopAll()
+})
+
+test('心跳调度：新实例 track 同一 uid 会先停掉旧实例的定时器（宿主重载不叠）', async () => {
+  const clock1 = fakeClock()
+  const clock2 = fakeClock()
+  const hb1 = createHeartbeater({ beat: async () => {}, setIntervalImpl: clock1.setIntervalImpl, clearIntervalImpl: clock1.clearIntervalImpl })
+  const hb2 = createHeartbeater({ beat: async () => {}, setIntervalImpl: clock2.setIntervalImpl, clearIntervalImpl: clock2.clearIntervalImpl })
+  hb1.track({ uid: 'reload-acct', tk: 't' })
+  await flushBeats()
+  assert.equal(clock1.intervals.length, 1)
+  hb2.track({ uid: 'reload-acct', tk: 't' })
+  await flushBeats()
+  assert.equal(clock1.cleared.length, 1, '旧实例同一 uid 的定时器被停掉')
+  assert.equal(clock2.intervals.length, 1)
+  hb1.stopAll()
+  hb2.stopAll()
+})
+
+test('心跳调度：换 tk 后新定时器用新凭据发', async () => {
+  const clock = fakeClock()
+  const tokens = []
+  const hb = createHeartbeater({ beat: async (cred) => { tokens.push(cred.tk) }, setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl })
+  hb.track({ uid: 'swap-tk', tk: 'old' })
+  await flushBeats()
+  hb.track({ uid: 'swap-tk', tk: 'new' })
+  await flushBeats()
+  assert.equal(clock.intervals.length, 2)
+  assert.equal(clock.cleared.length, 1)
+  clock.intervals[1].cb()
+  await flushBeats()
+  assert.deepEqual(tokens, ['old', 'new', 'new'], '新定时器带新 tk')
+  hb.stopAll()
+})
+
+test('心跳调度：expired 停掉后同一 uid 的新 tk 能重建', async () => {
+  const clock = fakeClock()
+  const tokens = []
+  const hb = createHeartbeater({
+    beat: async (cred) => {
+      if (cred.tk === 'dead') { const error = new Error('expired'); error.signIn = 'expired'; throw error }
+      tokens.push(cred.tk)
+    },
+    setIntervalImpl: clock.setIntervalImpl,
+    clearIntervalImpl: clock.clearIntervalImpl,
+  })
+  hb.track({ uid: 'revive', tk: 'dead' })
+  await flushBeats()
+  assert.equal(clock.cleared.length, 1, '过期后定时器被停掉')
+  hb.track({ uid: 'revive', tk: 'fresh' })
+  await flushBeats()
+  assert.equal(clock.intervals.length, 2, '新 tk 重建了定时器')
+  assert.deepEqual(tokens, ['fresh'])
+  hb.stopAll()
+})
+
+test('心跳：bot 列表为空时跳过这一拍且不抛', async () => {
+  const clock = withFakeHeartbeatTimers()
+  const { fetchImpl } = mockFetch({ ...baseUsageRoutes(), '/organization/getBotListV3': { code: 0, success: true, data: [] } })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    await plugin.auth.usage(async () => ({ type: 'api', metadata: { tk: 'pu', uid: '6830' } }))
+    await heartbeatSettle()
+    assert.equal(clock.intervals.length, 1, '建了定时器')
+    // 没有 bot 就不发心跳；再触发一拍也不抛、定时器不被误停。
+    clock.intervals[0].cb()
+    await heartbeatSettle()
+    assert.equal(clock.intervals.length, 1)
+    assert.equal(clock.cleared.length, 0)
+  } finally {
+    globalThis.fetch = originalFetch
+    clock.restore()
+  }
+})
+
+test('心跳：getBotListV3 回 401 时停掉该账号（走插件真实接线）', async () => {
+  const clock = withFakeHeartbeatTimers()
+  const { fetchImpl } = mockFetch({
+    ...baseUsageRoutes(),
+    '/organization/getBotListV3': { code: 401, success: false, message: 'Illegal authorization' },
+  })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    await plugin.auth.usage(async () => ({ type: 'api', metadata: { tk: 'pu', uid: '6831' } }))
+    await heartbeatSettle()
+    assert.equal(clock.intervals.length, 1)
+    assert.equal(clock.cleared.length, 1, '登录态过期后定时器被清掉')
+    // 旧定时器即使再被触发也不会发（entry 已 stopped）。
+    clock.intervals[0].cb()
+    await heartbeatSettle()
+    assert.equal(clock.cleared.length, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    clock.restore()
+  }
+})
+
+test('心跳：provider.models 首次取模型时就登记（没有 magpie 也能发）', async () => {
+  const clock = withFakeHeartbeatTimers()
+  let heartbeats = 0
+  const { fetchImpl } = mockFetch({
+    '/organization/getApiKeyConfigDetail': { code: 0, success: true, data: { openClawProviders: { apiKey: 'dcg-test-models-hb' }, status: 1 } },
+    '/modelgw/v1/model-show': { code: 0, success: true, data: [] },
+    '/organization/getBotListV3': { code: 0, success: true, data: [{ id: 9, token: 'btk-test-hb-9' }] },
+    '/collab-notify/heartbeat': () => { heartbeats += 1; return { code: 0, success: true, data: {} } },
+  })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    await plugin.provider.models({ models: {} }, { auth: { type: 'oauth', access: 'pu', metadata: { tk: 'pu', uid: '6832' } } })
+    await heartbeatSettle()
+    assert.equal(clock.intervals.length, 1, '取模型路径也登记了心跳')
+    assert.equal(heartbeats, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    clock.restore()
+  }
+})
+
+test('心跳：loader 首次加载时就登记', async () => {
+  const clock = withFakeHeartbeatTimers()
+  let heartbeats = 0
+  const { fetchImpl } = mockFetch({
+    '/organization/getApiKeyConfigDetail': { code: 0, success: true, data: { openClawProviders: { apiKey: 'dcg-test-loader-hb' }, status: 1 } },
+    '/organization/getBotListV3': { code: 0, success: true, data: [{ id: 10, token: 'btk-test-hb-10' }] },
+    '/collab-notify/heartbeat': () => { heartbeats += 1; return { code: 0, success: true, data: {} } },
+  })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const loaded = await plugin.auth.loader(async () => ({ type: 'oauth', access: 'pu', metadata: { tk: 'pu', uid: '6833' } }))
+    await heartbeatSettle()
+    assert.equal(typeof loaded.baseURL, 'string')
+    assert.equal(clock.intervals.length, 1, 'loader 路径也登记了心跳')
+    assert.equal(heartbeats, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    clock.restore()
+  }
+})
+
+test('心跳调度：同一 uid 同一 tk 但 appId/platform 变了会换定时器', async () => {
+  const clock = fakeClock()
+  const hb = createHeartbeater({ beat: async () => {}, setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl })
+  hb.track({ uid: 'scope-acct', tk: 'same', appId: 40, platform: 'web', orgId: 1000 })
+  hb.track({ uid: 'scope-acct', tk: 'same', appId: 40, platform: 'web', orgId: 1000 })
+  await flushBeats()
+  assert.equal(clock.intervals.length, 1, '同作用域不重复建定时器')
+  // 本机客户端导入（desktop/200）与 Cookie（web/40）交替：凭据变了要换定时器。
+  hb.track({ uid: 'scope-acct', tk: 'same', appId: 200, platform: 'desktop', orgId: 1000 })
+  await flushBeats()
+  assert.equal(clock.intervals.length, 2, '作用域变了要换定时器')
+  assert.equal(clock.cleared.length, 1)
+  hb.stopAll()
+})
+

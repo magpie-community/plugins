@@ -255,6 +255,43 @@ export async function fetchActiveMap(cred, deps = {}) {
   return { activeDays, streak, makeupCards, todayActive: days.has(new Date(todayMs).toISOString().slice(0, 10)) }
 }
 
+// ---- 协作通知心跳 ----
+
+// sendHeartbeat 上报一次在线心跳（网页端面板打开时立刻发一次，之后每 60 秒一次）。
+// 抓包契约里有两个坑：
+//   1) 外层 userId 与 ext 里的 _userId / userId 都必须是**字符串**——换成数字 sign 就对不上抓包；
+//   2) ext 本身是**字符串**（JSON.stringify 后再被 signOf 当普通字符串拼进签名），不是对象。
+// bot_id 是数字，bot_token 是字符串。apiCall 会自动再补 _orgId/_domainId/_appId/_userId 四个数字 meta。
+// 已知局限：apiCall 只在 code !== 0 且 success !== true 时抛错，所以 code === 0 且 success === false
+// 的响应不会被判为失败（未改共享的 apiCall）。
+export async function sendHeartbeat(cred, { botId, botToken } = {}, deps = {}) {
+  const uid = String(cred?.uid ?? '').trim()
+  if (!uid) throw new MoBookError('心跳需要账号 uid')
+  // 没有 _tk 就不发：心跳靠 Cookie 里的 _tk 认身份，缺了会变成一次无授权上报。
+  if (!String(cred?.tk ?? '').trim()) throw new MoBookError('心跳需要登录态（_tk）')
+  const id = Number(botId)
+  if (!Number.isFinite(id) || id <= 0) throw new MoBookError('心跳缺少 bot_id')
+  const token = String(botToken ?? '').trim()
+  if (!token) throw new MoBookError('心跳缺少 bot_token')
+  const appId = Number(cred?.appId) || APP_ID
+  const ext = {
+    _orgId: Number(cred?.orgId) || ORG_ID,
+    _domainId: DOMAIN_ID,
+    _appId: appId,
+    _userId: uid,
+    userId: uid,
+    bot_id: id,
+    bot_token: token,
+  }
+  return await apiCall(cred, '/collab-notify/heartbeat', {
+    userId: uid,
+    appId,
+    sceneId: 1,
+    // 这个 JSON 字符串就是抓包里的 ext；字段顺序与网页端实际请求逐字节一致。
+    ext: JSON.stringify(ext),
+  }, deps)
+}
+
 // ---- 模型目录 ----
 
 // fetchGatewayModelIds 用客户端 API Key 读 model-gateway 的 OpenAI 模型目录。
