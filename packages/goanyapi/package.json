@@ -1,0 +1,38 @@
+{
+  "name": "@magpie-community/tools-goanyapi",
+  "version": "0.1.2",
+  "description": "All GoAnyAPI SEO, ads and web intelligence tools, generated from its live MCP catalog, with OAuth or API key",
+  "homepage": "https://goanyapi.com/",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "src/proc.mjs",
+    "index.mjs",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/goanyapi"
+  },
+  "magpie": {
+    "icon": "https://goanyapi.com/logo.png"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-tools",
+    "opencode-plugin",
+    "mcp",
+    "seo",
+    "website-traffic",
+    "ads-intelligence",
+    "goanyapi"
+  ],
+  "scripts": {
+    "test": "bun test tests",
+    "lint": "node --check index.mjs"
+  }
+}

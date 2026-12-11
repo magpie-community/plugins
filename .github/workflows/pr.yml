@@ -1,0 +1,43 @@
+# Checks a pull request before it is merged: the tests publish.yml runs, and
+# names any package new to npm (scripts/new-to-npm.sh). A new package
+# here doesn't hold the merge: magpie installs it from the dist branch. A
+# registry.json entry the pull request adds or changes for a package from
+# outside packages/ does: npm is all magpie has for it, so it must be
+# published already (scripts/listed.mjs).
+name: pr
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: test
+        # the tests refuse a real home: no real sign-in is ever read
+        run: HOME=$(mktemp -d) bun test
+      - name: check
+        run: bun scripts/check.mjs
+
+  on-npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: packages new to npm
+        run: scripts/new-to-npm.sh
+      - name: listed packages from elsewhere are on npm
+        run: bun scripts/listed.mjs "${{ github.event.pull_request.base.sha }}"

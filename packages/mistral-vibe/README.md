@@ -1,0 +1,22 @@
+# Mistral Vibe
+
+用 Le Chat 套餐（Pro、Team、Student）里的 Vibe 额度，在任意 Agent 里使用 Mistral 的模型。
+
+请求由 Mistral 自己的 Vibe 通过 ACP（`vibe-acp`）发出，本插件自己不向 Mistral 发模型请求（自己发的只有卡片读取套餐账单、读取账号的模型目录，都和 Vibe CLI 的做法一样）。Mistral 的说法是：通过 ACP 在第三方工具里使用 Mistral 的 harness 是允许的。所以从 12-01 起，用量照样算在套餐的 Vibe 额度里，不算 API 额度。
+
+## 使用
+
+1. 在 magpie 的「插件」页安装 Mistral Vibe。
+2. 在「提供方」里添加 Mistral Vibe，点「使用 Mistral 登录」，在浏览器里登录并选工作区。也可以粘贴在 console.mistral.ai 上生成的 Vibe 密钥。
+3. 本机没有 `vibe-acp` 时，登录会自动把 Mistral 发布的 vibe-acp 3.2.0 装到插件自己的目录。已经用 `uv tool install mistral-vibe` 装过的，会优先用那一份。
+
+账号卡片显示套餐本月的 Vibe 额度。
+
+## 说明
+
+- 每个对话在自己的 `vibe-acp` 里运行，用的是插件自己的 Vibe 目录，不读也不改你的 `~/.vibe` 和系统钥匙串。
+- Vibe 的提示缓存跟着会话走，所以 Agent 的对话在最后一条消息后保留 `vibe-acp` 一小时，一次性的请求（生成标题、补全建议）保留十分钟。同时超过八个对话时，先让出一次性的请求。不接着上一轮的请求（比如 Claude Code 自动模式的审查请求，每次都整段重发）会把同一个会话回退到开头再整段发进去，会话不变，和上一次相同的开头都能命中缓存。Agent 带上自己的会话时（Claude Code 经 magpie 会带），同一会话、同一子 Agent、同一系统提示的请求不论第一条消息是什么都算一个对话，所以审查请求在整个 Claude Code 会话里只用一个会话。从对话历史分出去的旁路请求（补全建议、压缩、`/btw`）接着主对话的会话发，主对话的下一条消息来时会话回退到旁路请求之前，这条消息仍然只发它自己。为了拿到回退要用的消息 id，插件对 vibe-acp 自称 Mistral 的 VS Code 扩展。必须开新会话的对话（magpie 或插件重启、工具变了）这第一条消息只有 Vibe 自己的系统提示能命中缓存。
+- Agent 的工具以 MCP 的形式交给 Vibe。Vibe 每次调用工具前都会询问，插件把这个询问转成 `tool_use` 交回 Agent，拿到结果后同一轮继续。
+- Vibe 不会为对话生成标题，不保存会话记录，也不向 Mistral 发送它的使用和工具事件（Vibe 自带的遥测开关已关闭）。
+- Vibe 不会在提交里加 "Co-Authored-By: Mistral Vibe"（它的 `include_commit_signature` 已关闭），提交怎么署名由智能体自己的设置决定。
+- 模型：账号的 Vibe 模型目录里有的（视套餐而定，包括 DeepSeek V4.1 Flash、GLM 5.3 等），列模型时就读取，登录后马上就有；读不到目录、或目录里没有能用的模型时，是 Mistral Medium 3.5 和 Mistral Large 4。

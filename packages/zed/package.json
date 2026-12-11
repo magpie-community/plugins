@@ -1,0 +1,12 @@
+{
+  "name": "@magpie-community/opencode-zed-auth",
+  "version": "0.1.21",
+  "description": "Sign in to a Zed subscription (Zed Pro, trial, student, business) from OpenCode or magpie",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": ["index.mjs", "ref-loops.mjs", "opencode.mjs", "opencode2.mjs", "README.md"],
+  "keywords": ["opencode", "opencode-plugin", "magpie", "zed"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/zed" }
+}

@@ -1,0 +1,27 @@
+{
+  "id": "T-redacted-cloud",
+  "messages": [
+    {
+      "role": "assistant",
+      "messageId": 1,
+      "state": {
+        "type": "complete"
+      },
+      "meta": {
+        "openAIReasoning": {
+          "model": "gpt-6.2-sol",
+          "effort": "high"
+        }
+      },
+      "usage": {
+        "model": "gpt-6.2-sol",
+        "timestamp": "2026-12-03T03:27:07.533Z",
+        "inputTokens": 0,
+        "outputTokens": 287,
+        "cacheReadInputTokens": 103853,
+        "cacheCreationInputTokens": 398,
+        "totalInputTokens": 104251
+      }
+    }
+  ]
+}

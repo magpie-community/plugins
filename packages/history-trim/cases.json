@@ -1,0 +1,1347 @@
+[
+  {
+    "name": "blank-line runs in the history folded, trailing spaces and tabs gone",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "a\n\n\n\nb\n \t "
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "a\n\nb\n"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a first request with no assistant message goes out whole",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "a\n\n\n\nb\n \t "
+        }
+      ]
+    }
+  },
+  {
+    "name": "text already folded passes untouched",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "a\n\nb"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "content that isn't a string is left as it is",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "a\n\n\n\nb\n   "
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "the turn being sent keeps its whitespace, the history before it is folded",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "old\n\n\n\nx"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "apply this patch:\n+foo \n+bar\t\n\n\n\nend"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "old\n\nx"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "apply this patch:\n+foo \n+bar\t\n\n\n\nend"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a system prompt written twice goes once",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are X."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        },
+        {
+          "role": "system",
+          "content": "You are X."
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are X."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a second system prompt whose opening matches is kept when the rest differs",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. Rule set A: never push."
+        },
+        {
+          "role": "system",
+          "content": "You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. You are a coding agent. Rule set B: always run tests."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "the turn being sent keeps a system prompt the history already has",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a coding agent."
+        },
+        {
+          "role": "user",
+          "content": "next"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "system",
+          "content": "You are a coding agent."
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a coding agent."
+        },
+        {
+          "role": "user",
+          "content": "next"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "system",
+          "content": "You are a coding agent."
+        }
+      ]
+    }
+  },
+  {
+    "name": "preserveSystemPrompt keeps every system message, folded or repeated",
+    "options": {
+      "preserveSystemPrompt": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are X."
+        },
+        {
+          "role": "system",
+          "content": "You are X."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a long past tool result is cut at a word boundary",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha"
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n...[truncated]"
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "the turn being sent is never cut",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha"
+        }
+      ]
+    }
+  },
+  {
+    "name": "compressToolResults false leaves the history whole",
+    "options": {
+      "maxToolLength": 256,
+      "compressToolResults": false
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha"
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    }
+  },
+  {
+    "name": "an Anthropic tool_result block is cut inside",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "reading"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t",
+              "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "reading"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t",
+              "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n...[truncated]"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    }
+  },
+  {
+    "name": "text parts inside a tool_result are cut too",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n...[truncated]"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a cut never splits a surrogate pair",
+    "options": {
+      "maxToolLength": 257
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\n...[truncated]"
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a message repeated right after itself goes",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "same"
+        },
+        {
+          "role": "user",
+          "content": "same"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "same"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "name": "two identical messages in the turn being sent are both kept",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        },
+        {
+          "role": "assistant",
+          "content": "hi"
+        },
+        {
+          "role": "user",
+          "content": "continue"
+        },
+        {
+          "role": "user",
+          "content": "continue"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        },
+        {
+          "role": "assistant",
+          "content": "hi"
+        },
+        {
+          "role": "user",
+          "content": "continue"
+        },
+        {
+          "role": "user",
+          "content": "continue"
+        }
+      ]
+    }
+  },
+  {
+    "name": "two assistant messages that differ only in their tool calls are both kept",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "a",
+              "type": "function",
+              "function": {
+                "name": "f",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "b",
+              "type": "function",
+              "function": {
+                "name": "f",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "a",
+          "content": "ra"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "b",
+          "content": "rb"
+        }
+      ]
+    }
+  },
+  {
+    "name": "two user messages that differ only in their name are both kept",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "name": "alice",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "name": "bob",
+          "content": "ok"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        },
+        {
+          "role": "user",
+          "content": "next"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a maxToolLength below the floor falls back to 2000",
+    "options": {
+      "maxToolLength": 100
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha"
+        },
+        {
+          "role": "assistant",
+          "content": "done"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a request without a messages array goes on unchanged",
+    "ctx": {
+      "protocol": "responses"
+    },
+    "request": {
+      "model": "m",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "a\n\n\n\nb"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "a long surrogate-only tool result in the turn being sent stays whole",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        },
+        {
+          "role": "assistant",
+          "content": "reading"
+        },
+        {
+          "role": "tool",
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a repeated message goes even when its keys are ordered differently",
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "same"
+        },
+        {
+          "content": "same",
+          "role": "user"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "same"
+        },
+        {
+          "role": "assistant",
+          "content": "ok"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a space before CRLF is trimmed without changing the newline",
+    "request": {
+      "model": "m",
+      "messages": [{ "role": "user", "content": "a \r\nb" }, { "role": "assistant", "content": "ok" }]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [{ "role": "user", "content": "a\r\nb" }, { "role": "assistant", "content": "ok" }]
+    }
+  },
+  {
+    "name": "whitespace-only lines do not become new blank lines before folding",
+    "request": {
+      "model": "m",
+      "messages": [{ "role": "user", "content": "a\n \n \n \nb" }, { "role": "assistant", "content": "ok" }]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [{ "role": "user", "content": "a\n\n\n\nb" }, { "role": "assistant", "content": "ok" }]
+    }
+  },
+  {
+    "name": "a space before a Unicode line separator is trimmed",
+    "request": {
+      "model": "m",
+      "messages": [{ "role": "user", "content": "a  b" }, { "role": "assistant", "content": "ok" }]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [{ "role": "user", "content": "a b" }, { "role": "assistant", "content": "ok" }]
+    }
+  },
+  {
+    "name": "a long trailing space run before a word is left whole",
+    "request": {
+      "model": "m",
+      "messages": [{ "role": "user", "content": "                                        a" }, { "role": "assistant", "content": "ok" }]
+    }
+  },
+  {
+    "name": "length-inversion guard leaves a tool result slightly over maxToolLength whole",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        { "role": "tool", "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "multi-part Anthropic tool_result enforces total maxToolLength and preserves image parts",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": [
+                { "type": "text", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "abc" } },
+                { "type": "text", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+              ]
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": [
+                { "type": "text", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "abc" } },
+                { "type": "text", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n...[truncated]" }
+              ]
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "truncationMode head-tail keeps head and trailing error at line boundaries",
+    "options": {
+      "maxToolLength": 256,
+      "truncationMode": "head-tail"
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "tool",
+          "content": "HEAD line 1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMIDDLE mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\nERROR: fatal failure at line 42"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "tool",
+          "content": "HEAD line 1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n...[truncated 321 chars]...\nERROR: fatal failure at line 42"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "truncationMode head-tail never splits surrogate pairs at head or tail",
+    "options": {
+      "maxToolLength": 257,
+      "truncationMode": "head-tail"
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "tool",
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "tool",
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\n...[truncated 146 chars]...\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "preserveToolErrors leaves is_error tool_result whole while cutting normal results",
+    "options": {
+      "maxToolLength": 256,
+      "preserveToolErrors": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_err",
+              "is_error": true,
+              "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_ok",
+              "content": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo"
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_err",
+              "is_error": true,
+              "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_ok",
+              "content": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\n...[truncated]"
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "developer prompts are left untouched by default and deduplicated when trimDeveloper is true",
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "system", "content": "Rule X" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "user", "content": "hi" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "trimDeveloper deduplicates developer prompts within their role while preserving system prompts",
+    "options": {
+      "trimDeveloper": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "system", "content": "Rule X" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "user", "content": "hi" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "system", "content": "Rule X" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "preserveSystemPrompt protects developer messages too when trimDeveloper is true",
+    "options": {
+      "preserveSystemPrompt": true,
+      "trimDeveloper": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "developer", "content": "Rule X\n\n\n\nY" },
+        { "role": "developer", "content": "Rule X\n\n\n\nY" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "foldContentBlocks folds array text blocks while leaving unflagged blocks untouched by default",
+    "options": {
+      "foldContentBlocks": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            { "type": "text", "text": "a\n\n\n\nb\n   " }
+          ]
+        },
+        { "role": "assistant", "content": "ok" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            { "type": "text", "text": "a\n\nb\n" }
+          ]
+        },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "Anthropic top-level body.system is untouched by default",
+    "request": {
+      "model": "m",
+      "system": "s1\n\n\n\nx",
+      "messages": [
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "trimAnthropicSystem folds whitespace and drops duplicate text blocks in body.system",
+    "options": {
+      "trimAnthropicSystem": true,
+      "foldContentBlocks": true
+    },
+    "request": {
+      "model": "m",
+      "system": [
+        { "type": "text", "text": "s1\n\n\n\nx" },
+        { "type": "text", "text": "s1\n\n\n\nx" }
+      ],
+      "messages": [
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": [
+        { "type": "text", "text": "s1\n\nx" }
+      ],
+      "messages": [
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "Responses API passes unchanged by default",
+    "options": {
+      "maxToolLength": 256
+    },
+    "ctx": {
+      "protocol": "responses"
+    },
+    "request": {
+      "model": "m",
+      "input": [
+        { "type": "message", "role": "user", "content": "hi\n\n\n\nthere" },
+        { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo" },
+        { "type": "function_call", "call_id": "c2", "name": "read", "arguments": "{}" }
+      ]
+    }
+  },
+  {
+    "name": "trimResponses trims history and function_call_output while keeping current turn and instructions whole",
+    "options": {
+      "maxToolLength": 256,
+      "trimResponses": true,
+      "trimDeveloper": true
+    },
+    "ctx": {
+      "protocol": "responses"
+    },
+    "request": {
+      "model": "m",
+      "instructions": "keep\n\n\n\nme",
+      "input": [
+        { "type": "message", "role": "developer", "content": "dev" },
+        { "type": "message", "role": "developer", "content": "dev" },
+        { "type": "message", "role": "user", "content": "hi\n\n\n\nthere" },
+        { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo" },
+        { "type": "function_call", "call_id": "c2", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c2", "output": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "instructions": "keep\n\n\n\nme",
+      "input": [
+        { "type": "message", "role": "developer", "content": "dev" },
+        { "type": "message", "role": "user", "content": "hi\n\nthere" },
+        { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\n...[truncated]" },
+        { "type": "function_call", "call_id": "c2", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c2", "output": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp" }
+      ]
+    }
+  },
+  {
+    "name": "Gemini API passes unchanged by default",
+    "options": {
+      "maxToolLength": 256
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "u\n\n\n\n1" }] },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    }
+  },
+  {
+    "name": "trimGemini trims history text and functionResponse while keeping thought parts, systemInstruction and current turn whole",
+    "options": {
+      "maxToolLength": 256,
+      "trimGemini": true
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "systemInstruction": { "parts": [{ "text": "sys\n\n\n\nkeep" }] },
+      "contents": [
+        { "role": "user", "parts": [{ "text": "u\n\n\n\n1" }] },
+        { "role": "model", "parts": [{ "text": "t\n\n\n\n0", "thought": true }, { "text": "m\n\n\n\n1" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f", "response": { "output": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg" } } }] },
+        { "role": "model", "parts": [{ "text": "done" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f2", "response": { "output": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh" } } }] }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "systemInstruction": { "parts": [{ "text": "sys\n\n\n\nkeep" }] },
+      "contents": [
+        { "role": "user", "parts": [{ "text": "u\n\n1" }] },
+        { "role": "model", "parts": [{ "text": "t\n\n\n\n0", "thought": true }, { "text": "m\n\n1" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f", "response": { "output": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\n...[truncated]" } } }] },
+        { "role": "model", "parts": [{ "text": "done" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f2", "response": { "output": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh" } } }] }
+      ]
+    }
+  },
+  {
+    "name": "trimGemini keeps short response fields like stderr and exit_code whole in head mode",
+    "options": {
+      "maxToolLength": 300,
+      "trimGemini": true
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "run" }] },
+        { "role": "model", "parts": [{ "functionCall": { "name": "sh", "args": {} } }] },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "sh",
+                "response": {
+                  "stdout": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                  "stderr": "fatal: not a git repository",
+                  "exit_code": "128"
+                }
+              }
+            }
+          ]
+        },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "run" }] },
+        { "role": "model", "parts": [{ "functionCall": { "name": "sh", "args": {} } }] },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "sh",
+                "response": {
+                  "stdout": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\n...[truncated]",
+                  "stderr": "fatal: not a git repository",
+                  "exit_code": "128"
+                }
+              }
+            }
+          ]
+        },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    }
+  },
+  {
+    "name": "an unrecognized body without messages, input or contents passes unchanged",
+    "request": {
+      "model": "m",
+      "prompt": "a\n\n\n\nb"
+    }
+  }
+]

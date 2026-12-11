@@ -1,0 +1,18 @@
+{
+  "name": "@magpie-community/agent-reeve",
+  "version": "0.1.0",
+  "description": "Reeve as a magpie agent: route Reeve through magpie's local AI gateway with automatic model sync and fallback",
+  "type": "module",
+  "files": ["reeve.agent.js", "README.md", "LICENSE"],
+  "keywords": ["magpie", "magpie-agent", "reeve", "llm-gateway"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/reeve"
+  },
+  "magpie": {
+    "agent": "./reeve.agent.js",
+    "icon": "https://raw.githubusercontent.com/MokitaStark/reeve-releases/main/assets/logo/reeve-mark-512.png"
+  }
+}

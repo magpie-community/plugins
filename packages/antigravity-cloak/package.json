@@ -1,0 +1,14 @@
+{
+  "name": "@magpie-community/middleware-antigravity-cloak",
+  "version": "0.1.10",
+  "description": "magpie gateway middleware: Antigravity stops turning Claude Code's and other agents' system prompts away, acting only on the accounts and providers you list",
+  "type": "module",
+  "files": ["antigravity-cloak.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware", "antigravity", "claude-code", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/antigravity-cloak" },
+  "magpie": {
+    "middleware": "./antigravity-cloak.middleware.js",
+    "options": { "extraWords": [], "providers": [], "strict": false }
+  }
+}

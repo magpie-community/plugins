@@ -1,0 +1,224 @@
+import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { inAccount } from "./account.mjs"
+import { storeCatalogRows } from "./model-ids.mjs"
+import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
+import { commandFailure, parseUsageReport, UsageError } from "./usage-report.mjs"
+
+// An account's quota, as agy says it: `agy usage --output-format json`
+// (agy 1.5.22 and later), run with the account's home (on a folder of its
+// own, usageOnlyDir, where it can be), the same command the
+// agy-cli plugin reads it with (packages/agy-cli/usage.mjs's fetchUsage),
+// and its report read by the same code (usage-report.mjs, a copy of
+// agy-cli's). Only agy asks Google for it. agy before 1.5.22 is not read:
+// agy-cli falls back to `agy -p /usage` there, print mode, which this
+// plugin never runs.
+//
+// magpie reads it only when the user refreshes the account's card or row
+// (it reads none of Antigravity's usage on its own), so nothing is kept
+// here: magpie keeps the reading. Two reads of one account at once share
+// one agy.
+
+const TIMEOUT_MS = 45_000
+// agy renews an access token a few minutes before it ends; a read on the
+// usage folder (usageOnlyDir) leaves well before that to the account's
+// own folder, where agy keeps the sign-in (agy-cli's USAGE_DIR_RENEW_MS)
+export const USAGE_DIR_RENEW_MS = 15 * 60 * 1000
+const MAX_OUTPUT_BYTES = 1024 * 1024
+
+const pending = new Map()
+
+// readUsage is the account at home's usage, as magpie's usage hook answers
+// it. env is what agy runs with (index.mjs's agyEnv); list, the models agy
+// listed for the account, names the windows' models.
+export function readUsage(agy, home, { env, list = [], signal, timeoutMs = TIMEOUT_MS } = {}) {
+  let read = pending.get(home)
+  if (!read) {
+    read = fetchUsage(agy, home, { env, list, signal, timeoutMs }).finally(() => pending.delete(home))
+    pending.set(home, read)
+  }
+  return read.then((r) => structuredClone(r))
+}
+
+async function fetchUsage(agy, home, { env, list, signal, timeoutMs }) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-tui-usage-"))
+  try {
+    // agy is run where nothing opens a browser, as agy-cli runs it: a
+    // sign-in it asks for is the account's to do again in magpie
+    for (const name of process.platform === "win32" ? ["open.cmd"] : ["open", "xdg-open"]) {
+      fs.writeFileSync(path.join(directory, name), process.platform === "win32" ? "@exit /b 1\r\n" : "#!/bin/sh\nexit 1\n", { mode: 0o700 })
+    }
+    const childEnv = { ...env, PATH: directory + path.delimiter + (env?.PATH ?? env?.Path ?? ""), BROWSER: path.join(directory, process.platform === "win32" ? "open.cmd" : "open") }
+    // On a folder of its own (usageOnlyDir), as agy-cli reads it: the
+    // account's sign-in and settings, and none of the conversations the
+    // account's live agy works in, so the backend `agy usage` starts never
+    // goes through them beside it (PeratX, plugins#2252: a turn's 404 came
+    // after a quota refresh, read in the account's own folder). Anything
+    // but a quota from there, or a sign-in due to be renewed, is read in
+    // the account's folder as before; a read out of time isn't run twice.
+    const own = renewDue(home) ? null : usageOnlyDir(home)
+    const args = ["usage", "--output-format", "json"]
+    let result = own ? await run(agy, ["--gemini_dir", own, ...args], { cwd: directory, env: childEnv, signal, timeoutMs }) : null
+    const first = result
+    if (!result || !result.timedOut && !result.canceled && !answered(result)) {
+      result = await run(agy, args, { cwd: directory, env: childEnv, signal, timeoutMs })
+    }
+    if (result.timedOut) {
+      return { windows: [], error: `agy's own usage read didn't finish in ${Math.round(timeoutMs / 1000)}s. agy asks Google about twelve times before it has the quota, which takes longer behind a slow network or proxy.`, signIn: "kept" }
+    }
+    if (result.canceled) return { windows: [], error: "the usage read was stopped", signIn: "kept" }
+    let report
+    try { report = JSON.parse(result.stdout) } catch {}
+    const parsed = (value) => inAccount(home, () => {
+      storeCatalogRows(list)
+      return parseUsageReport(value)
+    })
+    try {
+      // as agy-cli's fetchUsage: a report agy says it made, or output
+      // that isn't one, read as a report; an empty stdout (agy 1.5.22
+      // prints a failed request to stderr alone) is what stderr says
+      if (result.code === 0 && report?.status === "SUCCESS") return { ...parsed(report), signIn: "kept" }
+      if (result.code === 0 && !report?.status && result.stdout.trim()) return { ...parsed(result.stdout), signIn: "kept" }
+      const said = report?.status && report.status !== "SUCCESS"
+        ? String(report.error || report.response || "").trim()
+        : result.stderr + "\n" + result.stdout
+      throw commandFailure(said)
+    } catch (error) {
+      const message = error instanceof UsageError ? error.message : "agy's usage report couldn't be read."
+      // a sign-in ends only when agy or Google refuses it: a renewal that
+      // never reached Google (a proxy's 502, a timeout, a slow keyring)
+      // keeps it, as agy-cli's does (plugins#2304, #2305). The run read
+      // has to say so; Google's refusal in the run before it still ends it.
+      const outputOf = (r) => r ? r.stderr + "\n" + r.stdout : ""
+      if (error?.kind === "auth" && stalledRenewal(outputOf(result), home, first !== result ? outputOf(first) : "")) return { windows: [], error: RENEWAL_STALLED, signIn: "kept" }
+      if (error?.kind === "auth") return { windows: [], error: "agy's sign-in for this account no longer works: sign in to it again", signIn: "expired" }
+      return { windows: [], error: message, signIn: "kept" }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+// answered: agy read a quota (fetchUsage reads it as a report)
+function answered(result) {
+  let report
+  try { report = JSON.parse(result.stdout) } catch {}
+  return result.code === 0 && (report?.status === "SUCCESS" || !report?.status && !!result.stdout.trim())
+}
+
+// renewDue: the account's access token ends within USAGE_DIR_RENEW_MS, or
+// when it ends can't be read
+function renewDue(home, now = Date.now()) {
+  try {
+    const at = Date.parse(JSON.parse(fs.readFileSync(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8"))?.token?.expiry ?? "")
+    return !(at > 0) || at - now < USAGE_DIR_RENEW_MS
+  } catch {
+    return true
+  }
+}
+
+// usageOnlyDir is a folder for an account's quota read alone, beside its
+// home: agy's config folder and USAGE_ONLY_NAMES of its antigravity-cli
+// folder linked from the account's .gemini (agy-cli's usageOnlyDir in
+// gateway-free.mjs), so agy has the same sign-in, settings and
+// installation, and no conversation. A link agy replaced with a file of its
+// own is linked again on the next read, and one whose source is gone is
+// taken away. The token file is never copied: where it can't be linked
+// (Windows without the privilege) there is no such folder, null, and the
+// read runs in the account's folder.
+export const USAGE_ONLY_NAMES = ["antigravity-oauth-token", "settings.json", "installation_id", "jetski_state.pbtxt"]
+const TOKEN_NAME = "antigravity-oauth-token"
+
+export function usageOnlyDir(home, platform = process.platform) {
+  if (!home) return null
+  const source = path.join(home, ".gemini")
+  const id = createHash("sha256").update(path.resolve(home)).digest("hex").slice(0, 16)
+  // magpie-agy-tui/usage/<id>, beside magpie-agy-tui/accounts
+  const dir = path.join(path.dirname(path.dirname(path.resolve(home))), "usage", id)
+  try {
+    fs.mkdirSync(path.join(dir, "antigravity-cli"), { recursive: true, mode: 0o700 })
+    placeLink(path.join(source, "config"), path.join(dir, "config"), platform, false)
+    for (const name of USAGE_ONLY_NAMES) {
+      placeLink(path.join(source, "antigravity-cli", name), path.join(dir, "antigravity-cli", name), platform, name !== TOKEN_NAME)
+    }
+  } catch {
+    return null
+  }
+  return dir
+}
+
+// placeLink has at link to target (a copy, where a file can't be linked
+// and copy allows it), whatever agy left there; at goes with target.
+function placeLink(target, at, platform, copy) {
+  let stat
+  try {
+    stat = fs.statSync(target)
+  } catch {
+    let file = false
+    try { file = !fs.statSync(at).isDirectory() } catch {}
+    if (linked(at) || file) fs.rmSync(at, { force: true })
+    return
+  }
+  if (linked(at) && sameTarget(at, target)) return
+  if (linked(at) || fs.existsSync(at)) fs.rmSync(at, { recursive: true, force: true })
+  if (stat.isDirectory()) return fs.symlinkSync(target, at, platform === "win32" ? "junction" : "dir")
+  try {
+    fs.symlinkSync(target, at, "file")
+  } catch (error) {
+    if (!copy || platform !== "win32") throw error
+    fs.copyFileSync(target, at)
+  }
+}
+
+function linked(at) {
+  try {
+    return fs.lstatSync(at).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+function sameTarget(at, target) {
+  try {
+    return path.resolve(path.dirname(at), fs.readlinkSync(at)) === path.resolve(target)
+  } catch {
+    return false
+  }
+}
+
+function run(file, args, { cwd, env, signal, timeoutMs }) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ code: -1, stdout: "", stderr: "", canceled: true })
+    let child
+    try {
+      child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+    } catch (error) {
+      resolve({ code: -1, stdout: "", stderr: error.message })
+      return
+    }
+    let stdout = ""
+    let stderr = ""
+    let timedOut = false
+    let canceled = false
+    const stop = () => { try { child.kill() } catch {} }
+    const timer = setTimeout(() => { timedOut = true; stop() }, timeoutMs)
+    const onAbort = () => { canceled = true; stop() }
+    signal?.addEventListener("abort", onAbort, { once: true })
+    const take = (add) => (d) => {
+      add(d)
+      if (stdout.length + stderr.length > MAX_OUTPUT_BYTES) stop()
+    }
+    child.stdout.setEncoding("utf8").on("data", take((d) => (stdout += d)))
+    child.stderr.setEncoding("utf8").on("data", take((d) => (stderr += d)))
+    const done = (code, more = "") => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+      resolve({ code, stdout, stderr: stderr + more, timedOut, canceled })
+    }
+    child.on("error", (error) => done(-1, error.message))
+    child.on("close", (code) => done(code))
+  })
+}

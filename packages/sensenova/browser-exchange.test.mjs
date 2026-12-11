@@ -1,0 +1,151 @@
+// The browser sign-in's code exchange. The console's /oauth2/token refuses an
+// authorization_code grant with no state, 400 invalid_request "one nonempty
+// state required" (platform.sensenova.cn, 2026-11-26, a made-up code: the
+// same request with a state gets past that check). The password sign-in's
+// token host (signin.sensecore.cn) and the console's refresh_token grant
+// don't ask for it. The fake answers the same way, and the browser capture
+// is stood in for, so no Chromium starts.
+import "./nonet.mjs"
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, expect, test } from "bun:test"
+import { SenseNovaAuthPlugin, _internal } from "./index.mjs"
+import { unseal } from "./lib/dpapi.mjs"
+import { exchangeCode, refreshTokens } from "./lib/protocol.mjs"
+import { fakeSenseNova, json, jwtOf } from "./fake.mjs"
+
+const TOKEN_PATH = "/oauth2/token"
+const saved = { capture: _internal.startLoginCapture, available: _internal.browserAvailable }
+
+let f
+afterEach(() => {
+  f?.close()
+  _internal.startLoginCapture = saved.capture
+  _internal.browserAvailable = saved.available
+})
+
+// the console's token endpoint as it answers
+const consoleToken = (r) => {
+  if (r.form?.grant_type === "authorization_code" && !r.form?.state) {
+    return json({ error: "invalid_request", error_description: "one nonempty state required" }, 400)
+  }
+  return json({
+    access_token: jwtOf({ ext: { username: "nova-user" }, sub: "uid-1" }),
+    refresh_token: "r-1",
+    expires_in: 10800,
+  })
+}
+
+test("the code is exchanged with the state it came back with", async () => {
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, consoleToken)
+  const tokens = await exchangeCode({ code: "c-1", verifier: "v-1", state: "s-1" })
+  expect(tokens.refresh_token).toBe("r-1")
+  const form = f.seen.find((r) => r.path === TOKEN_PATH).form
+  expect(form).toMatchObject({ grant_type: "authorization_code", code: "c-1", code_verifier: "v-1", state: "s-1" })
+})
+
+test("a refresh sends no state", async () => {
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, consoleToken)
+  await refreshTokens("r-0")
+  const form = f.seen.find((r) => r.path === TOKEN_PATH).form
+  expect(form.grant_type).toBe("refresh_token")
+  expect("state" in form).toBe(false)
+})
+
+test("the browser sign-in opens the browser the user picked", async () => {
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, consoleToken)
+  let picked = ""
+  _internal.browserAvailable = () => true
+  _internal.startLoginCapture = async ({ authorizeUrl, expectedState, browserPath }) => {
+    picked = browserPath
+    const state = new URL(authorizeUrl).searchParams.get("state")
+    expect(expectedState).toBe(state)
+    return { result: Promise.resolve({ code: "c-pick", state, redirectUrl: "" }), close: async () => {} }
+  }
+  const p = await SenseNovaAuthPlugin(
+    { client: { auth: { set: async () => {} } } },
+    { create_key: false, browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] },
+  )
+  expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(p.auth.methods[0].prompts[0].options).toEqual([
+    { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+    { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+  ])
+  const out = await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
+  expect(out.type).toBe("success")
+  expect(picked).toBe("/opt/edge/msedge")
+})
+
+test("a browser sign-in signs in with the state its authorize URL issued", async () => {
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, consoleToken)
+  let issued = ""
+  _internal.browserAvailable = () => true
+  _internal.startLoginCapture = async ({ authorizeUrl, expectedState }) => {
+    issued = new URL(authorizeUrl).searchParams.get("state")
+    expect(expectedState).toBe(issued)
+    return { result: Promise.resolve({ code: "c-2", state: issued, redirectUrl: "" }), close: async () => {} }
+  }
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { create_key: false })
+  const out = await (await p.auth.methods[0].authorize({})).callback()
+  expect(out.type).toBe("success")
+  expect(out.accountId).toBe("nova-user")
+  expect(await unseal(out.refresh)).toBe("r-1")
+  expect(issued).toBeTruthy()
+  expect(f.seen.find((r) => r.path === TOKEN_PATH).form.state).toBe(issued)
+})
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { browserCandidates: () => [chromeA, chromeLink, chromeB] })
+    const m = p.auth.methods.find((m) => m.prompts?.[0]?.key === "browser")
+    expect(m).toBeTruthy()
+    expect(m.prompts[0].options).toEqual([
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("browser select resolves two names of one real binary to the first candidate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-realpath-"))
+  const other = mkdtempSync(join(tmpdir(), "browser-other-"))
+  try {
+    const chromium = join(dir, "chromium")
+    const googleChrome = join(dir, "google-chrome")
+    const edge = join(other, "msedge")
+    writeFileSync(chromium, "")
+    writeFileSync(edge, "")
+    symlinkSync(chromium, googleChrome, "file")
+    expect(_internal.browserName(googleChrome)).toBe("Chrome")
+    expect(_internal.browserName(chromium)).toBe("Chromium")
+    // google-chrome and chromium are one file: one candidate, so no prompt.
+    const one = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { browserCandidates: () => [googleChrome, chromium] })
+    expect(one.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")).toEqual([])
+    // With another browser installed, the first name is the one kept.
+    const two = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { browserCandidates: () => [googleChrome, chromium, edge] })
+    const methods = two.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome", value: googleChrome, hint: googleChrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
