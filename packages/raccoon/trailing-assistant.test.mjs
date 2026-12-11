@@ -13,11 +13,14 @@ const base = (tail) => ({
 })
 
 describe("raccoon trailing-assistant repair", () => {
-  test("model filter covers the flash-lite id and nothing else", () => {
+  test("model filter matches only the measured flash-lite id", () => {
     expect(isRaccoonSensenovaFlashLite68(MODEL)).toBe(true)
-    expect(isRaccoonSensenovaFlashLite68("sn-sensenova-6-8-flash-lite-p")).toBe(true)
+    expect(isRaccoonSensenovaFlashLite68("raccoon/sn-sensenova-6-8-flash-lite")).toBe(true)
     // the non-lite flash answers this shape normally: left alone
     expect(isRaccoonSensenovaFlashLite68("sn-sensenova-6-8-flash")).toBe(false)
+    // ids a parts-based matcher would wrongly include (yetone, #2366 review)
+    expect(isRaccoonSensenovaFlashLite68("sn-sensenova-6-8-flash-lite-p")).toBe(false)
+    expect(isRaccoonSensenovaFlashLite68("sensenova-v6-flash-lite-8k")).toBe(false)
     expect(isRaccoonSensenovaFlashLite68("sn-kimi-k3")).toBe(false)
     expect(isRaccoonSensenovaFlashLite68("sn-deepseek-v4-flash")).toBe(false)
   })

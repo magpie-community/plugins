@@ -21,9 +21,12 @@ export function shortModelId(modelId) {
   return String(modelId ?? "").split("/").pop()?.toLowerCase() || ""
 }
 
+const FLASH_LITE_IDS = new Set(["sn-sensenova-6-8-flash-lite"])
+
 export function isRaccoonSensenovaFlashLite68(modelId) {
-  const name = shortModelId(modelId)
-  return ["sensenova", "6", "8", "flash", "lite"].every((part) => name.includes(part))
+  // Exact short id measured with the silent empty reply; an id-parts test
+  // would also match never-measured ids like sensenova-v6-flash-lite-8k.
+  return FLASH_LITE_IDS.has(shortModelId(modelId))
 }
 
 export const CONTINUE = "Continue. Answer the previous question."
