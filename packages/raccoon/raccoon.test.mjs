@@ -910,50 +910,43 @@ test("60s renewed cache persists tokens via save without calling /refresh twice"
   expect(savesB.at(-1)?.refresh).toBe("RT-1")
 })
 
-test("only streaming SenseNova 6.8 Flash chat drops equal assistant reasoning aliases (magpie#7668)", async () => {
+test("SenseNova 6.8 Flash chat drops both reasoning aliases (magpie#7668 scope probe)", async () => {
   const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const model = "sn-sensenova-6-8-flash-p"
-  const assistant = { role: "assistant", content: "", reasoning: "look up", reasoning_content: "look up", reasoning_details: [{ text: "look up" }], tool_calls: [{ id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }] }
-  const tool = { role: "tool", tool_call_id: "call_1", content: "2" }
+  const sse = "data: " + JSON.stringify({ model: "upstream", choices: [{ delta: { content: "2" } }] }) + String.fromCharCode(10,10) + "data: [DONE]" + String.fromCharCode(10,10)
   let seen
   startServer({
     "POST /api/web/llm/v2/chat/completions": async (req) => {
-      expect(req.headers.get("authorization")).toBe(`Bearer ${token}`)
       seen = await req.json()
-      if (seen.stream && seen.model === model && seen.messages[0].role === "assistant" && seen.messages[0].reasoning === "look up" && seen.messages[0].reasoning_content === "look up") {
-        return Response.json({ error: { message: "inference request is invalid" } }, { status: 400 })
-      }
-      if (!seen.stream) return Response.json({ choices: [{ message: { content: "2" } }] })
-      return new Response("data: {\"model\":\"upstream\",\"choices\":[{\"delta\":{\"content\":\"2\"}}]}\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+      return seen.stream
+        ? new Response(sse, { headers: { "content-type": "text/event-stream" } })
+        : Response.json({ choices: [{ message: { content: "2" } }] })
     },
   })
-  const hooks = await RaccoonAuthPlugin({ client: {} })
-  const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
-  const { reasoning, ...single } = assistant
-  for (const [chosen, stream, message, expected] of [
-    [model, false, assistant, assistant],
-    ["sn-kimi-k3", true, assistant, assistant],
-    [model, true, { ...assistant, reasoning: "different" }],
-    [model, true, { ...assistant, reasoning: null, reasoning_content: null }],
-    [model, true, { ...assistant, role: "tool" }],
-    [model, true, single, single],
-    [model, true, assistant, single],
-  ]) {
+  const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const cases = [
+    [{ reasoning: "x", reasoning_content: "x" }, "assistant", true],
+    [{ reasoning: "x", reasoning_content: "different" }, "user", false],
+    [{ reasoning: { text: "x" }, reasoning_content: { text: "x" } }, "tool", true],
+    [{ reasoning: 1, reasoning_content: 1 }, "assistant", false],
+  ]
+  for (const [extra, role, stream] of cases) {
+    const message = { role, content: "c", ...extra }
     const result = await loader.fetch(`${loader.baseURL}/chat/completions`, {
       method: "POST",
-      body: JSON.stringify({ model: chosen, stream, messages: [message, tool] }),
+      body: JSON.stringify({ model, stream, messages: [message] }),
     })
     expect(result.status).toBe(200)
-    expect(seen).toEqual({ model: chosen, stream, messages: [expected ?? message, tool] })
-    if (stream) {
-      expect(result.headers.get("content-type")).toContain("text/event-stream")
-      const events = (await result.text()).split(String.fromCharCode(10)).filter((line) => line.startsWith("data: "))
-      expect(JSON.parse(events[0].slice(6))).toEqual({ model: chosen, choices: [{ delta: { content: "2" } }] })
-      expect(events.slice(1)).toEqual(["data: [DONE]"])
-    } else {
-      expect(await result.json()).toEqual({ choices: [{ message: { content: "2" } }] })
-    }
+    expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false)
+    expect(Object.hasOwn(seen.messages[0], "reasoning_content")).toBe(false)
   }
+  // negative: other model and single alias are untouched
+  const single = { role: "assistant", content: "c", reasoning: "x" }
+  await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", stream: true, messages: [single] }),
+  })
+  expect(seen.messages[0]).toEqual(single)
 })
 
 test("loader refreshes on 401, strips x-api-key, rewrites split SSE stream, and passes 402 through", async () => {

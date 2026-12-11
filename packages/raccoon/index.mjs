@@ -2028,17 +2028,20 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
-            // magpie#7668 (skygunner): streamed SenseNova 6.8 Flash chat rejects
-            // two assistant reasoning aliases with the same decoded value.
+            // magpie#7668: direct probes showed SenseNova 6.8 Flash rejects
+            // replayed reasoning aliases on stream and non-stream chat, with
+            // equal/different values, and on any message role; leaving only
+            // one alias gives 200 with empty content. Drop both aliases.
             const modelName = String(requestedModel).split("/").pop() || ""
             const inScope = ["sensenova", "6", "8", "flash"].every((part) =>
               modelName.toLowerCase().includes(part))
-            if (inScope && parsedBody.stream === true && Array.isArray(parsedBody.messages)
+            if (inScope && Array.isArray(parsedBody.messages)
               && new URL(req?.url ?? input).pathname.endsWith("/chat/completions")) {
               let changed = false
               for (const message of parsedBody.messages) {
-                if (message?.role === "assistant" && typeof message.reasoning === "string" && message.reasoning === message.reasoning_content) {
+                if (message && typeof message === "object" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
                   delete message.reasoning
+                  delete message.reasoning_content
                   changed = true
                 }
               }

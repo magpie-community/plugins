@@ -930,23 +930,44 @@ test("flash68 model matching is AND over sensenova/6/8/flash", () => {
   expect(isFlash68("deepseek-flash")).toBe(false);
 });
 
-test("pre-send drops only equal reasoning aliases on streamed flash68 chat", async () => {
-  const assistant = { role: "assistant", content: "", reasoning: "look up", reasoning_content: "look up",
-    reasoning_details: [{ text: "look up" }], tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] };
-  const tool = { role: "tool", tool_call_id: "c1", content: "2" };
-  let seen = null;
-  const upstream = (_input, init) => { seen = JSON.parse(init.body); return Promise.resolve(new Response("ok", { status: 200 })); };
-  const g = guardFetch(upstream, () => MODELS, true);
-  const { reasoning, ...single } = assistant;
-  for (const [model, stream, message, expected] of [
-    ["sensenova-6.8-flash-lite", false, assistant, assistant],
-    ["deepseek-flash", true, assistant, assistant],
-    ["sensenova-6.8-flash-lite", true, { ...assistant, reasoning: "other" }, { ...assistant, reasoning: "other" }],
-    ["sensenova-6.8-flash-lite", true, single, single],
-    ["sensenova-6.8-flash-lite", true, assistant, single],
+test("pre-send drops both reasoning aliases on flash68 chat (magpie#7668 scope probe)", async () => {
+  const aliasSets = [
+    { reasoning: "look up", reasoning_content: "look up" },
+    { reasoning: "look up", reasoning_content: "different" },
+    { reasoning: { text: "x" }, reasoning_content: { text: "x" } },
+    { reasoning: 1, reasoning_content: 1 },
+  ];
+  for (const extra of aliasSets) {
+    for (const role of ["assistant", "user", "tool"]) {
+      for (const stream of [true, false]) {
+        const message = { role, content: "c", ...extra };
+        let seen = null;
+        const fetch = guardFetch((_input, init) => {
+          seen = JSON.parse(init.body);
+          return Promise.resolve(new Response("ok", { status: 200 }));
+        }, () => MODELS, true);
+        const res = await fetch("/v1/chat/completions", post({
+          model: "sensenova-6.8-flash-lite", stream, messages: [message],
+        }));
+        expect(res.status).toEqual(200);
+        expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false);
+        expect(Object.hasOwn(seen.messages[0], "reasoning_content")).toBe(false);
+        expect(seen.messages[0].content).toEqual("c");
+      }
+    }
+  }
+  // negative: one alias only, no aliases, non-flash model leave the body alone
+  for (const [model, message] of [
+    ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning: "x" }],
+    ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }],
+    ["deepseek-flash", { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }],
   ]) {
-    const res = await g("/v1/chat/completions", post({ model, stream, messages: [message, tool] }));
-    expect(res.status).toEqual(200);
-    expect(seen.messages).toEqual([expected, tool]);
+    let seen = null;
+    const fetch = guardFetch((_input, init) => {
+      seen = JSON.parse(init.body);
+      return Promise.resolve(new Response("ok", { status: 200 }));
+    }, () => MODELS, true);
+    await fetch("/v1/chat/completions", post({ model, stream: true, messages: [message] }));
+    expect(seen.messages[0]).toEqual(message);
   }
 });

@@ -308,26 +308,29 @@ export function windowForModel(models, id) {
 const GENERIC_INVALID = /inference request is invalid/i;
 
 /**
- * magpie#7668 (candidate by @skygunner): streamed SenseNova 6.8 Flash chat
- * rejects assistant history carrying the same reasoning twice under two
- * aliases. Drop only the duplicate `reasoning` key when it is a string and
- * decodes exactly equal to `reasoning_content`. Apply to any model whose
- * (last path segment) name contains "sensenova" AND "6" AND "8" AND "flash".
+ * magpie#7668: streamed and non-streamed SenseNova 6.8 Flash chat rejects
+ * replayed reasoning aliases. Direct upstream probes showed 400 for equal
+ * strings, different strings, equal objects/numbers, equal aliases on user
+ * and tool messages, and for non-streaming requests; leaving only one alias
+ * gives 200 with empty content. For models whose last path segment contains
+ * "sensenova" AND "6" AND "8" AND "flash", drop BOTH `reasoning` and
+ * `reasoning_content` whenever both keys are present on any message.
+ * `reasoning_details` is left untouched.
  */
 export function isFlash68(modelId) {
   const name = String(modelId ?? "").split("/").pop()?.toLowerCase() ?? "";
   return ["sensenova", "6", "8", "flash"].every((part) => name.includes(part));
 }
 
-function dropDuplicateReasoning(body) {
-  if (body?.stream !== true || !Array.isArray(body.messages)) return false;
+function dropReasoningAliases(body) {
+  if (!Array.isArray(body.messages)) return false;
   let changed = false;
   for (const message of body.messages) {
-    if (message?.role === "assistant" && typeof message.reasoning === "string" &&
-        message.reasoning === message.reasoning_content) {
-      delete message.reasoning;
-      changed = true;
-    }
+    if (!message || typeof message !== "object") continue;
+    if (!Object.hasOwn(message, "reasoning") || !Object.hasOwn(message, "reasoning_content")) continue;
+    delete message.reasoning;
+    delete message.reasoning_content;
+    changed = true;
   }
   return changed;
 }
@@ -367,9 +370,11 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     const on = typeof enabled === "function" ? enabled(modelIdOf(body)) : Boolean(enabled);
     if (!on || !body) return next(input, init);
 
-    // Pre-send normalization (magpie#7668): only streaming chat on a 6.8
-    // Flash model, only an exact duplicate string reasoning alias.
-    if (isFlash68(modelIdOf(body)) && dropDuplicateReasoning(body)) {
+    // Pre-send normalization (magpie#7668): drop reasoning aliases on any
+    // chat message for a 6.8 Flash model. Direct probes showed even
+    // non-streaming, different values, user/tool messages and object/number
+    // aliases produce 400; leaving one alias gives 200 with empty content.
+    if (isFlash68(modelIdOf(body)) && dropReasoningAliases(body)) {
       const headers = new Headers(init.headers);
       headers.delete("content-length");
       init = { ...init, headers, body: JSON.stringify(body) };

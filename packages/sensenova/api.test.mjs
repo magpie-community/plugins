@@ -364,7 +364,7 @@ test("context_guard_preflight reaches the loader: pre mode refuses before sendin
 })
 
 
-test("loader pre-send drops equal reasoning aliases only on flash68 streamed chat", async () => {
+test("loader pre-send drops both reasoning aliases on flash68 chat", async () => {
   f = fakeSenseNova()
   const p = await plugin()
   const loader = await p.auth.loader(async () => auth)
@@ -377,5 +377,5 @@ test("loader pre-send drops equal reasoning aliases only on flash68 streamed cha
     body: JSON.stringify({ model: "sensenova-6.8-flash-lite", stream: true, messages: [assistant] }),
   })
   expect(seen.messages[0].reasoning).toBeUndefined()
-  expect(seen.messages[0].reasoning_content).toBe("look up")
+  expect(Object.hasOwn(seen.messages[0], "reasoning_content")).toBe(false)
 })
