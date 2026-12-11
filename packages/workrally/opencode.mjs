@@ -13,6 +13,7 @@
 
 import {
   DEFAULT_MODEL_ID,
+  LOGIN_PATH,
   MODELS_PATH,
   ORIGIN,
   PROVIDER_ID,
@@ -42,7 +43,11 @@ import { classifyFailure, openAiErrorBody, signInHeaderFor } from "./lib/errors.
 
 const CLIENT_VERSION_FALLBACK = "0.9.25"
 
-/** getAuth() → stored account, or null when signed out. */
+/** getAuth() → stored account, or null when signed out.
+ *
+ * The same cookie bundle may be stored either as an API key (`key`) or as an
+ * OAuth sign-in (`refresh`/`access`), depending on how the host kept it, so
+ * every shape is read. */
 async function accountOf(getAuth) {
   let auth
   try {
@@ -50,7 +55,15 @@ async function accountOf(getAuth) {
   } catch {
     return null
   }
-  return decodeAccount(auth)
+  if (!auth) return null
+  const decoded = decodeAccount({ key: auth.key ?? auth.refresh ?? auth.access })
+  if (decoded) return decoded
+  // Last resort: the stored value may already be the bare cookie header.
+  const raw = String(auth.key ?? auth.refresh ?? auth.access ?? "").trim()
+  if (raw.includes("=") && !raw.startsWith("{")) {
+    return { cookie: raw, accountId: auth.accountId ?? "", ecell: "", userId: "", name: "" }
+  }
+  return null
 }
 
 /** GET /zenstudio/api/user with the account cookies. null when refused. */
@@ -82,6 +95,8 @@ function log(client, service, message, extra) {
     /* logging must never break a request */
   }
 }
+
+const LOGIN_PAGE_URL = `${ORIGIN}${LOGIN_PATH}`
 
 export const WorkRallyAuthPlugin = async ({ client } = {}) => {
   // magpie's account name for a sign-up: the mailbox/name WorkRally knows.
@@ -124,41 +139,55 @@ export const WorkRallyAuthPlugin = async ({ client } = {}) => {
         {
           type: "oauth",
           label: "使用浏览器登录 WorkRally",
-          async authorize(_inputs, { signal } = {}) {
-            const started = await browserSignIn({
-              signal,
-              log: (m) => log(client, "workrally", m),
-            })
-            if (started.type !== "success") {
-              log(client, "workrally", `登录未完成：${started.error ?? "未知原因"}`)
-              return started
-            }
-            const who = await identify(started.cookie, { signal })
-            if (who.type !== "success") {
-              log(client, "workrally", `登录校验未通过：${who.error ?? "未知原因"}`)
-              return who
-            }
-            // magpie names the account by accountId, else metadata.email — never
-            // finish a sign-in without one, or it has "nothing to finish it with".
-            const accountId = who.ecell || who.userId || String(who.name || "").trim() || PROVIDER_NAME
-            const key = encodeAccount({
-              cookie: started.cookie,
-              accountId,
-              ecell: who.ecell,
-              userId: who.userId,
-              name: who.name,
-            })
-            // A signed-in cookie is stored as an API-key credential: magpie
-            // keeps it in plugin-auth.json (mode 600) and hands it back on
-            // every request. There is no OAuth token to refresh.
+          // Two-step shape: `authorize` only says where to go, and `callback`
+          // does the work and returns the credential. Returning the credential
+          // straight from `authorize` is not the path the host finishes a
+          // sign-in through (it reports "gave nothing to finish it with").
+          async authorize() {
             return {
-              type: "success",
-              key,
-              accountId,
-              metadata: {
-                email: who.ecell || undefined,
-                uid: who.userId || undefined,
-                name: who.name || accountId,
+              url: LOGIN_PAGE_URL,
+              instructions: "在打开的窗口里完成 WorkRally 登录，完成后窗口会自动关闭。",
+              method: "auto",
+              async callback(_code, { signal } = {}) {
+                const started = await browserSignIn({
+                  signal,
+                  log: (m) => log(client, "workrally", m),
+                })
+                if (started.type !== "success") {
+                  log(client, "workrally", `登录未完成：${started.error ?? "未知原因"}`)
+                  return started
+                }
+                const who = await identify(started.cookie, { signal })
+                if (who.type !== "success") {
+                  log(client, "workrally", `登录校验未通过：${who.error ?? "未知原因"}`)
+                  return who
+                }
+                // magpie names the account by accountId, else metadata.email —
+                // never finish a sign-in without one.
+                const accountId = who.ecell || who.userId || String(who.name || "").trim() || PROVIDER_NAME
+                const key = encodeAccount({
+                  cookie: started.cookie,
+                  accountId,
+                  ecell: who.ecell,
+                  userId: who.userId,
+                  name: who.name,
+                })
+                // A WorkRally sign-in is a cookie bundle with no refresh token.
+                // It is stored the way the host stores an OAuth sign-in: the
+                // secret goes in `refresh`/`access`, and `expires: 0` tells the
+                // host never to renew it.
+                return {
+                  type: "success",
+                  refresh: key,
+                  access: key,
+                  expires: 0,
+                  accountId,
+                  metadata: {
+                    email: who.ecell || undefined,
+                    uid: who.userId || undefined,
+                    name: who.name || accountId,
+                  },
+                }
               },
             }
           },

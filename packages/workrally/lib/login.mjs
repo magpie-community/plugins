@@ -215,11 +215,23 @@ export function closeBrowser({ child } = {}) {
   }
 }
 
-/** Read every cookie the browser holds for workrally.qq.com, as a header. */
+/** Read every cookie the browser holds for workrally.qq.com, as a header.
+ *
+ * With no session this is browser-wide (Storage.getCookies), which still sees
+ * cookies written by a tab that redirected after the attach. `names` reports
+ * what was found, for the sign-in log. */
 async function readSiteCookies(cdp, sessionId) {
-  const result = await cdp.send("Network.getCookies", { urls: [`${ORIGIN}/`] }, sessionId)
-  const records = result?.cookies ?? []
-  return cookieHeaderOf(selectSiteCookies(records))
+  let records = []
+  if (sessionId) {
+    const byUrl = await cdp.send("Network.getCookies", { urls: [`${ORIGIN}/`] }, sessionId).catch(() => null)
+    records = byUrl?.cookies ?? []
+  }
+  if (!records.length) {
+    const all = await cdp.send("Storage.getCookies", {}).catch(() => null)
+    records = all?.cookies ?? []
+  }
+  const selected = selectSiteCookies(records)
+  return { header: cookieHeaderOf(selected), names: [...selected.keys()] }
 }
 
 /**
@@ -243,47 +255,52 @@ export async function browserSignIn({ signal, env = process.env, timeoutMs = LOG
     const wsUrl = endpoint?.webSocketDebuggerUrl
     if (!wsUrl) throw new Error("the browser debugger did not report a WebSocket URL")
     cdp = await Cdp.connect(wsUrl)
+    // Attach is best-effort only: the page may not have navigated yet when we
+    // look, and a sign-in can finish in another target. Cookies are read
+    // browser-wide instead (no session), which also catches a session written
+    // after a redirect into a new tab.
     const { targetInfos = [] } = await cdp.send("Target.getTargets")
     const page = targetInfos.find((t) => t.type === "page" && String(t.url ?? "").includes("workrally.qq.com"))
     let sessionId
     if (page) {
-      const attached = await cdp.send("Target.attachToTarget", { targetId: page.targetId, flatten: true })
-      sessionId = attached.sessionId
+      try {
+        const attached = await cdp.send("Target.attachToTarget", { targetId: page.targetId, flatten: true })
+        sessionId = attached.sessionId
+        await cdp.send("Network.enable", {}, sessionId).catch(() => {})
+      } catch {
+        sessionId = undefined
+      }
     }
-    await cdp.send("Network.enable", {}, sessionId).catch(() => {})
-
-    // The callback route is what makes the cookie jar trustworthy: a real
-    // sign-in's response carries no Set-Cookie of its own, so the jar is only
-    // read once this has been seen.
-    let callbackSeen = false
-    let callbackSetCookie = null
-    cdp.on((msg) => {
-      if (msg.method !== "Network.responseReceived") return
-      const url = String(msg.params?.response?.url ?? "")
-      if (!url.includes(LOGIN_CALLBACK)) return
-      callbackSeen = true
-      const headers = msg.params?.response?.headers ?? {}
-      const raw = headers["set-cookie"] ?? headers["Set-Cookie"]
-      if (raw == null) return
-      if (typeof raw === "string") callbackSetCookie = raw.includes("\n") ? raw.split("\n").map((s) => s.trim()).filter(Boolean) : raw
-      else if (Array.isArray(raw)) callbackSetCookie = raw
-    })
+    log(`调试已连接（${page ? "已附着登录页" : "暂无登录页，改为读整个浏览器"}）`)
 
     log(`已打开 ${browser.name}，请在窗口里完成 WorkRally 登录`)
+    // Poll the cookie jar itself rather than waiting on a network event: the
+    // sign-in may finish in another target, and the callback response carries
+    // no Set-Cookie of its own anyway. Strict matching means only a real
+    // session cookie (zaccesstoken / zuid / zdeviceid …) ends the wait, so a
+    // visitor tracking cookie set by loading the page never does.
+    let announced = false
+    let lastNames = ""
+    let ticks = 0
     const cookie = await waitFor(
       async () => {
         if (signal?.aborted) return null
-        const captured = callbackSetCookie ? cookieHeaderFromSetCookie(callbackSetCookie) : ""
-        // A real sign-in sets nothing on the callback response itself; the
-        // front end writes the session cookies just after. The jar is only
-        // consulted once the callback route has been reached, and only named
-        // sign-in cookies count (strict), so a visitor tracking cookie can
-        // never pass for a session.
-        const header = captured || (callbackSeen ? await readSiteCookies(cdp, sessionId).catch(() => "") : "")
+        const { header, names } = await readSiteCookies(cdp, sessionId)
+        const joined = [...names].sort().join(",")
+        if (joined !== lastNames) {
+          lastNames = joined
+          log(`已读到 Cookie：${joined || "（空）"}`)
+        }
+        // Say something once a minute even when nothing changes, so a stalled
+        // sign-in is visible in the log rather than silent.
+        if (++ticks % 24 === 0) log(`仍在等待登录（${Math.round((ticks * LOGIN_POLL_MS) / 1000)} 秒）`)
         if (!header) return null
         const { ok, matched } = looksSignedIn(header, { strict: true })
         if (!ok) return null
-        log(`登录态已确认（${matched}），正在校验账号`)
+        if (!announced) {
+          announced = true
+          log(`登录态已确认（${matched}），正在校验账号`)
+        }
         return header
       },
       { timeoutMs, intervalMs: LOGIN_POLL_MS, signal },
