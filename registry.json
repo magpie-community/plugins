@@ -588,6 +588,10 @@
         "en": "Xiaohongshu's Dots AI as a Magpie web search source, plus tools for every agent to read a note's full text, images and all comments, and to collect a search's notes. Uses a dedicated Chrome profile; no local OCR. Unofficial: automated use may rate-limit or ban the account, and every web search is recorded as a Dots conversation.",
         "zh": "把小红书内置的「点点」AI 接入 Magpie：作为网页搜索源，也给每个 agent 提供读取笔记正文、全部图片和评论、批量采集工具。使用独立 Chrome 登录态，不做本地 OCR。非官方；自动化访问可能导致账号被限流或封禁，且每次网页搜索都会在点点留下一条对话记录。"
       }
+    },
+    { "package": "magpie-astravia", "name": "Astravia", "kind": "agent",
+      "icon": "https://raw.githubusercontent.com/maomaochong-ai/magpie-astravia/main/assets/astravia-icon.png",
+      "summary": { "en": "Astravia on magpie's Agents page: switch Astravia on and magpie's models, routing groups included, appear in Astravia's model picker; switch it off to put the config back. Needs Astravia 0.6.47 or later.", "zh": "把 Astravia 加到 magpie 的 Agent 页：打开后 magpie 的模型（含路由组）即出现在 Astravia 的模型选择器里，关掉即恢复原来的配置。需要 Astravia 0.6.47 或更新版本。" }
     }
   ]
 }
