@@ -1,14 +1,17 @@
 // Tests for the SenseNova plugin-local context guard.
 // Run: bun test packages/sensenova/context-guard.test.mjs
 //
-// The guard never refuses before sending: the vendor's 400 is the only proof
-// a request did not fit. It re-labels that one generic 400 as
-// context_length_exceeded when its own estimate — an UNDER-count — already
-// cannot fit the declared window. These tests pin that direction and the
-// reply-side behaviour, per review point on PR #2088:
-//   0. pre-send refusal -> removed: the wrapper awaits the reply, passes any
-//      non-400 through untouched (identity, streaming included), and only
-//      re-labels a generic 400 whose request cannot fit.
+// The guard has two independent detections. Postflight (default on) sends
+// first: the vendor's 400 is the only evidence a request did not fit, and
+// only that generic 400 is re-labelled as context_length_exceeded, using the
+// deliberately HIGH, recall-oriented estimate. Preflight (default off) is an
+// optional local check that refuses before sending using the LOW-direction
+// heuristic; it is not a mathematical lower bound, so a false refusal is
+// possible. These tests pin both directions and the reply-side behaviour,
+// per review point on PR #2088:
+//   0. pre-send refusal -> opt-in only (preflight, default off): with it off
+//      the wrapper awaits the reply, passes any non-400 through untouched
+//      (identity, streaming included), and only re-labels a generic 400.
 //   1. bytes/3 over-counted -> 6 B/token for ASCII (measured 4-5), plus
 //      per-character run caps measured on the API (8/128/16/8/64).
 //   2. images counted as text -> image_url / data: URL are skipped entirely.
@@ -75,8 +78,8 @@ test("review point 4: a vendor 200 is never refused locally, even when the estim
 });
 
 test("review point 4: over-window generic 400 is re-labelled context_length_exceeded", async () => {
-  // A 400 with the vendor's generic text, on a request our under-count says
-  // cannot fit: the one case the guard may classify. The vendor's message is
+  // A 400 with the vendor's generic text, on a request our estimate says
+  // cannot fit: the one case postflight may classify. The vendor's message is
   // kept, so the original evidence is not lost.
   let called = 0;
   const upstream = () => { called++; return generic400(); };
@@ -256,7 +259,7 @@ test("readBodyText supports a Request clone", async () => {
 
 // --- boundary / adversarial cases (added after red-green calibration) ---
 
-test("boundary: need>=window never refuses; it only classifies a generic 400", async () => {
+test("boundary: preflight off means no local refusal; a generic 400 is still classified", async () => {
   const tiny = [{ id: "tiny", contextLength: 10_000 }];
 
   // Binary-search a filler length whose estimate equals exactly 10_000.
@@ -285,8 +288,9 @@ test("boundary: need>=window never refuses; it only classifies a generic 400", a
   expect(r2.status).toEqual(400);
   expect((await r2.json()).error.type).toEqual("context_length_exceeded");
 
-  // One token under the window by the UNDER-estimate: pre cannot refuse, and
-  // post may classify with the HIGH estimate (upper bound) on a vendor 400.
+  // One token under the window by the LOW estimate: preflight does not refuse
+  // (the low estimate stays below the window), and postflight may classify
+  // with the HIGH recall heuristic on a vendor 400.
   const under = { ...exact, messages: [{ role: "user", content: "x".repeat(lo - 1) }] };
   expect(estimateNeed(under)).toEqual(9_999);
   expect(estimateNeed(under, "chat", { high: true })).toBeGreaterThanOrEqual(10_000);

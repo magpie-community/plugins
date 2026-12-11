@@ -175,9 +175,10 @@ test("the loader serves the models with the key, at the platform's base URL", as
   // itself (host.js sdkHeaders), so the loader only says where and with what
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
-  // The loader supplies a plugin-local context guard (context-guard.mjs). It
-  // never refuses before sending: it awaits the vendor's reply and re-labels
-  // only a generic 400 the prompt cannot fit (context-guard.test.mjs).
+  // The loader supplies a plugin-local context guard (context-guard.mjs). With
+  // the defaults (postflight on, preflight off) it awaits the vendor's reply
+  // and re-labels only a generic 400 the prompt cannot fit; preflight is a
+  // separate opt-in switch (context-guard.test.mjs).
   expect(typeof loader.fetch).toBe("function")
   f.route("POST /chat/completions", () =>
     json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400),
