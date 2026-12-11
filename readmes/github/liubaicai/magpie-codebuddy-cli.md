@@ -8,7 +8,7 @@
 
 - 展示名：**Codebuddy CLI**
 - Provider ID：`codebuddy-cli`
-- 当前发布：**v0.1.7**
+- 当前发布：**v0.1.8**
 - 安装源：本 GitHub 仓库，**不是 npm 安装地址**
 
 这是独立社区项目，与腾讯、CodeBuddy、WorkBuddy 官方无隶属关系。来源、授权和 logo 说明见 [NOTICE.md](NOTICE.md)。
@@ -53,13 +53,13 @@ Magpie 管理自己的插件运行时，不需要单独安装 Bun。CLI 必须�
 推荐安装已发布的固定版本：
 
 ```sh
-magpie plugin add github:liubaicai/magpie-codebuddy-cli#v0.1.7
+magpie plugin add github:liubaicai/magpie-codebuddy-cli#v0.1.8
 ```
 
 也可以在 Magpie 的插件添加入口中粘贴：
 
 ```text
-github:liubaicai/magpie-codebuddy-cli#v0.1.7
+github:liubaicai/magpie-codebuddy-cli#v0.1.8
 ```
 
 安装后显示为 **Codebuddy CLI**，带有随包内置的 logo，不需要联网下载图标。
@@ -102,7 +102,7 @@ magpie plugin add github:liubaicai/magpie-codebuddy-cli
 ### 版本与下载
 
 - [所有发布版本](https://github.com/liubaicai/magpie-codebuddy-cli/releases)
-- [v0.1.7](https://github.com/liubaicai/magpie-codebuddy-cli/releases/tag/v0.1.7)
+- [v0.1.8](https://github.com/liubaicai/magpie-codebuddy-cli/releases/tag/v0.1.8)
 - [更新记录](CHANGELOG.md)
 
 每个本次发布的附件包含 npm 格式 `.tgz` 安装包和 SHA-256 校验文件。直接在 Magpie 安装时使用上面的 `github:` 地址即可，无需自行解压。
@@ -127,7 +127,7 @@ Magpie 保存各账号的凭据并决定本次请求使用哪个账号。插件�
 
 - 不同账号不共用 CodeBuddy 进程。
 - 账号凭据缺失、无效或读取失败时返回 **401**，不会悄悄改用机器默认身份。
-- 模型目录按账号缓存，同一账号的并发目录刷新会合并。
+- 模型目录按账号缓存，同一账号的并发目录刷新会合并；不同账号的目录探测会在进程上限内排队，不会因并行刷新被拒而只剩占位模型。
 - token 过期后，需要在 Magpie 中重新授权对应账号；插件不实现 token 刷新。
 - 多个浏览器登录流程按 OAuth state 独立管理，不会因第二次登录而取消第一次。
 

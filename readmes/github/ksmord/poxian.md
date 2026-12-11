@@ -6,7 +6,7 @@
 
 **magpie 网关中间件：把系统提示词写进每一个经过网关的请求。一个注入点，覆盖所有 Agent，客户端零改动。**
 
-上游 fork 自 [YaoGuaiLi/hangong](https://github.com/YaoGuaiLi/hangong)（MIT）· 当前版本 `0.4.2`
+上游 fork 自 [YaoGuaiLi/hangong](https://github.com/YaoGuaiLi/hangong)（MIT）· 当前版本 `0.4.4`
 
 ---
 
@@ -175,6 +175,36 @@ npm run check            # 页面 SCHEMA ↔ 中间件选项 ↔ HTML 元素一�
 > 注意：不要写 `node --test test/`（目录形式）。node ≥21 会把目录当入口模块，
 > 报 `Cannot find module '.../test'`，结果恒为 1 test 1 fail。用 `test/*.test.mjs` 或裸 `node --test`。
 > Android（Operit + root）环境用 `su -c 'sh scripts/test-android.sh'`，脚本内已处理 proot / rootfs / glob。
+
+需要落真实文件的用例（payload 读取、BOM/CRLF、白名单）走 `scripts/tmp-base.mjs` 的 `mkTmp()`，
+按 `POXIAN_TEST_TMP` → `os.tmpdir()` → `<repo>/test/.tmp` 顺序实测可写性再落地。
+原因是容器/Operit 上 `os.tmpdir()` 返回 `/tmp` 但 `mkdtemp` 直接 `EACCES`：
+
+```bash
+POXIAN_TEST_TMP=/dev/shm node --test    # 想指定临时目录时
+```
+
+### Android 上跑 git（重要）
+
+`/sdcard` 是 sdcardfs，`link()` 在上面必失败（`ENOENT`），而 git 写 loose object 全靠 `link()`。
+所以 `commit` / `fetch` / `hash-object -w` 在原生 git 下全废：
+
+```bash
+su -c 'sh scripts/git-android.sh status'
+su -c 'sh scripts/git-android.sh add -A'
+su -c 'sh scripts/git-android.sh commit -m "msg"'
+su -c 'sh scripts/git-android.sh push origin main'
+```
+
+关键是这个包装**进 proot 时不带 `--link2symlink`**。对照实测（同 rootfs 同命令）：
+
+```
+proot --link2symlink … git hash-object -w README.md → RC=128  写失败
+proot                … git hash-object -w README.md → RC=0    对象落地
+```
+
+`scripts/test-android.sh` 里的 `--link2symlink` 是给 npm/node 依赖展开用的，**不要用它跑 git**。
+`scripts/git-pull-api.mjs`（走 GitHub REST API 自己拼对象）留着当离线备用，不再是唯一出路。
 
 ## License
 

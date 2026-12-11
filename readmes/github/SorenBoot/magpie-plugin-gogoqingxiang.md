@@ -15,7 +15,7 @@ magpie plugin login gogoqingxiang
 
 ## GitHub 仓库与发现
 
-仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.1`，是独立维护的第三方插件。
+仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.2`，是独立维护的第三方插件。
 
 Topics 为 `daily-checkin`、`magpie`、`magpie-plugin`、`openai-responses`、`opencode-plugin`、`gogoqingxiang`、`codex`、`claude-code`、`anthropic`。其中 `magpie-plugin` 用于 Magpie 的非官方 GitHub 插件发现，显示时间受 GitHub 索引和目录缓存刷新影响。
 

@@ -1,6 +1,6 @@
 # 堆友 · magpie 插件
 
-把堆友（d.design）接进 magpie：浏览器登录、25 个文本模型里实测可用的 12 个、7 个图片模型、30 个视频模型，图片/视频生成，每日签到与任务奖励，用量卡片上一个按钮全领。
+把堆友（d.design）接进 magpie：浏览器登录、25 个文本模型里实测可用的 12 个、7 个图片模型、34 个视频模型，图片/视频生成，每日签到与任务奖励，用量卡片上一个按钮全领。
 
 ## 功能
 
@@ -8,21 +8,26 @@
 |---|---|
 | 登录 | 浏览器登录（手机号 / 扫码），或直接粘贴 Cookie；多账号互不覆盖 |
 | 对话 | OpenAI 兼容的 `/api/agent/v1/chat/completions`，流式与非流式都支持，图片输入随模型能力 |
-| 图片生成 | `/images/generations`，支持 `n`、`size`，自动按模型约束换算比例与清晰度 |
-| 视频生成 | `/videos/generations`，支持 `duration`、`size`，文生视频 |
+| 图片生成 | `/images/generations`，支持 `n`、`size`，按模型自己的白名单纠偏清晰度/比例/张数；`image` / `images` 传参考图（自动上传成站内素材后走图生图） |
+| 视频生成 | 插件 loader 接 `/videos/generations`，支持 `duration`、`size`；`image` 传首帧、`last_frame_image` 传尾帧、`reference_images` 传参考图、`reference_videos` 传参考视频，自动按模型分组传 I2V / V2V。注意：宿主公开的 `/v1/videos/generations` 不存在，`/v1/videos` 当前只认内置视频供应商（见下方「已知限制」） |
 | 每日签到 | 每天签到领 80 堆豆，签到结果写进 magpie 的签到记录 |
 | 任务 / 活动 | 读取站内任务列表，一键领取已达成任务的堆豆；活动页一键打开 |
-| 用量卡片 | 剩余堆豆、今日到期、可领任务数，三个按钮：领取任务与签到奖励 / 打开活动页 / 刷新堆豆 |
+| 用量卡片 | 剩余堆豆、今日到期、可领任务数，四个按钮：每日签到 / 领取任务与签到奖励 / 打开活动页 / 刷新堆豆 |
 | 多账号 | 用站点 `userId` 作账号 id，同一个人重复登录不会多出一条账号 |
 | 登录失效 | 上游 401 直接标记账号失效，提示重新登录，不会一直重试 |
 
 安装后供应商显示为「堆友」，图标取站点 favicon。
 
+### 已知限制
+
+- **视频模型经网关暂时发不出去**：宿主公开的 `/v1/videos` 只认内置视频供应商（Grok / Ark Seedance / MiniMax / 阿里 Wan / 另一个 magpie），插件注册的 `video` 模型会被直接拒绝（400「…can't make videos」）；`/v1/videos/generations` 不存在（404）。插件 loader 自己接的是 `/videos/generations`，站点下单端点是 `/api/v1/aigc/records/integrateGenerateVideo`；插件侧链路（素材上传 → I2V/V2V 下单 → 轮询产物 → 回传链接）已按站点真实接口实现并有测试覆盖，宿主一旦把视频路由开放给插件即可直接用。
+- 堆豆是站点钱包余额，站点没有「总额度 / 已用」口径，所以用量卡片只显示余额，不显示百分比。
+
 ## 免费可用的模型
 
 ### 免费额度（站点自带）
 
-视频模型每个都给 **2 次免费额度**，V2V 与 I2V 各自计算：
+以下 **7 组 / 14 个模型 id** 各给 **2 次免费额度**，V2V 与 I2V 各自计算：
 
 | 模型 | 分组 | 免费额度 |
 |---|---|---:|
@@ -31,12 +36,14 @@
 | HappyHorse 1.0 | V2V / I2V | 各 2 次 |
 | Wan2.7 | V2V / I2V | 各 2 次 |
 | Wan2.6 | V2V / I2V | 各 2 次 |
+| HappyWan Prime | V2V / I2V | 各 2 次 |
+| HappyWan | V2V / I2V | 各 2 次 |
 
 模型名后面带「· 免费2次」的就是这一类。
 
 ### 签到堆豆即可覆盖的文本模型
 
-每天签到送 80 堆豆。下面这些模型站内单价最低（0.14–0.15 堆豆 / 千 token 量级），**签到一天够用几十万 token**：
+每天签到送 80 堆豆。下面这些模型站内单价较低（入价 0.15–1 / 出价 0.47–4 堆豆 / 千 token 量级），**签到一天够用几十万 token**：
 
 | 模型 | 上下文 | 输出 | 推理 | 视觉 | 工具 |
 |---|---:|---:|---|---|---|
@@ -79,12 +86,12 @@
 
 图片 7 个：全新imageV2、标准图片模型、全能图片玩法、Seedream 5.0 pro、Qwen-Image 2.0、万相2.7-image、自由灵感模版。
 
-视频 30 个（同名模型按 V2V / I2V 分成两个 id，例如 `Wan3.0 (V2V)` 与 `Wan3.0 (I2V)`）：
+视频 34 个（同名模型按 V2V / I2V 分成两个 id，例如 `Wan3.0 (V2V)` 与 `Wan3.0 (I2V)`）：
 
 | 分组 | 模型 |
 |---|---|
-| V2V（13） | Wan3.0、HappyHorse 1.1、MiniMax H3、Seedance 2.5、HappyHorse 1.0、Wan2.7、Wan2.6、Seedance 2.0 mini、Seedance 2.0 VIP、可灵3.0 Omni、精选视频模型-轻量版、精选视频模型、精选视频模型-增强版 |
-| I2V（17） | 上面 13 个 + 可灵3.0、可灵3.0 Turbo、可灵2.5、海螺2.3 |
+| V2V（15） | Wan3.0、HappyHorse 1.1、MiniMax H3、Seedance 2.5、HappyHorse 1.0、Wan2.7、Wan2.6、HappyWan Prime、HappyWan、Seedance 2.0 mini、Seedance 2.0 VIP、可灵3.0 Omni、精选视频模型-轻量版、精选视频模型、精选视频模型-增强版 |
+| I2V（19） | 上面 15 个 + 可灵3.0、可灵3.0 Turbo、可灵2.5、海螺2.3 |
 
 ## 暂不可用
 
@@ -122,6 +129,7 @@ magpie plugin add github:nircikt/magpie-ddesign
 |---|---|
 | `DDESIGN_BROWSER` | 指定浏览器可执行文件路径 |
 | `DDESIGN_LOGIN_TIMEOUT_MS` | 登录等待时间，默认 5 分钟，最多 15 分钟 |
+| `DDESIGN_DEBUG` | 设为 `1` 时把失败请求的诊断行（路径/状态码/业务码，不含凭据）写进宿主日志 |
 
 ## 签到与任务
 
@@ -137,7 +145,9 @@ magpie plugin add github:nircikt/magpie-ddesign
 | 堆豆 | 剩余堆豆 |
 | 今日到期 | 今天 23:59 到期的堆豆（有才显示） |
 | 任务 | 可领任务数 / 任务总数 |
-| 按钮 | 领取任务与签到奖励 · 打开活动页 · 刷新堆豆 |
+| 按钮 | 每日签到 · 领取任务与签到奖励 · 打开活动页 · 刷新堆豆 |
+
+> `checkin` / `quota` 作为 action id 别名也已接受（宿主若按固定 id 调用不会报「未知操作」）。
 
 ## 开发
 
@@ -155,9 +165,13 @@ src/browser-login.mjs    浏览器登录（CDP 读 Cookie）
 src/points.mjs           堆豆 / 任务 / 流水
 src/media.mjs            图片与视频生成、轮询
 src/http.mjs             站内 HTTP 客户端（超时、重试、错误码）
+src/asset.mjs            参考素材上传（OSS 直传、magic bytes 识别）
+src/sse.mjs              SSE 解析 / 过滤 / 聚合
+src/fetch-impl.mjs       宿主注入 fetch 的实例级出口
 src/credential.mjs       登录态解析、账号 id
 src/hooks.mjs            provider 与模型注册
-tests/                   26 个用例：契约、任务、媒体、登录
+scripts/check.mjs        交付自检（契约 / 行为 / 卫生，70 项断言）
+tests/                   139 个用例：契约、任务、媒体、登录、行为层
 ```
 
 ## License

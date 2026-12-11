@@ -98,6 +98,15 @@ magpie plugin add github:MYCF711/magpie-croli
 **前提**：本机需要安装并登录过 Croli 官方客户端（设备私钥由它注册到 Windows 凭据管理器）。
 换机器、重装系统或在客户端里移除设备后，重新登录一次 Croli 即可；插件本身不需要客户端进程常驻。
 
+> **设备私钥不要跨机拷贝。** `device_id` 是 `sha256(未压缩公钥点)` —— 私钥决定设备身份，
+> 不是随机分配的 ID。所以：① 换机器 = 换 `deviceId`（私钥本机生成时）；
+> ② **换账号 ≠ 换 `deviceId`** —— 同一台机器上的账号 A 和 B 共享同一个设备身份；
+> ③ 把 A 机的私钥拷到 B 机，等于让**同一台「设备」同时出现在两个地方**。
+> 免费池的限额维度是**设备**（上游原文：`Too many accounts have used the free model service
+> on this computer` / `device_account_limit`），跨机拷贝私钥是在拿设备信誉换便利。
+> 插件本身不做磁盘缓存、不落明文；请同样不要手动导出/导入这份凭据。
+> 依据与实测数据见 [Issue #19](https://github.com/MYCF711/magpie-croli/issues/19)。
+
 > **平台支持**：设备签名目前只读 Windows 凭据管理器。macOS / Linux 上插件会退化成
 > **不签名**的请求发出去（和 0.1.10 及以前一致），能用到哪一步由上游决定 ——
 > 上游不强制验签的账号照常可用；被拦住时拿到的是上游原文，会被降级成模型级 404，

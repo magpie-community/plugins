@@ -212,8 +212,10 @@ Beacon SDK 出票；`Ual-Access-MarvisExt`、`Marvis-Conversation-ID`、`Marvis-
 
 1. 在供应商卡片顶部的 **视觉模型** 面板里选一个视觉模型：插件从本地 `GET /v1/models`
    生成快照（`panel/vision-models.generated.js`，本地文件、已 gitignore），
-   面板用「筛选框 + 分组 Tab + 单选 chip」按模型家族展示；
-   仓库里带一份 Marvis 原生视觉槽位的内置兜底，安装后插件会自动补全为完整列表。
+   面板用「筛选框 + 分组 Tab + 单选 chip」，**按实际 provider 分组**（`腾讯 Marvis TENCENT` /
+   `eazydata` / `Loomy（讯飞）` …），`auto/*` 单独放在「路由组」Tab，并在 chip 上
+   同时显示「路由组」和网关默认 provider；每个 chip 末尾也显示 provider，搜索支持按
+   provider 过滤。仓库里带一份 Marvis 原生视觉槽位的内置兜底，安装后插件会自动补全为完整列表。
 2. 当请求里带图片、而主模型不是原生视觉槽位时，loader 先把每张图交给所选视觉模型，
    生成「描述 + 逐字 OCR」。
 3. 图片 part 被替换成 `[图片 N 描述] ...` 文本，主模型只收到纯文本。

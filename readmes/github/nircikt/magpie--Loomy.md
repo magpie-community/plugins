@@ -20,7 +20,7 @@
 
 ```bash
 magpie plugin add magpie-plugin-loomy-auth          # npm（上游账号发布的那版）
-magpie plugin add github:cat-clash/magpie-loomy-auth-v2  # 本仓库（含 0.2.0 的 429 分档）
+magpie plugin add github:nircikt/magpie--Loomy  # 本仓库（含 0.2.0 的 429 分档）
 magpie plugin list            # 应看到 loomy (讯飞 Loomy (native))
 ```
 
@@ -97,8 +97,8 @@ Loomy 按**输入 token** 计积分（不是按次）。2026-12-07 实测（Deep
 ≈ 每 4k 输入 token 1 分；响应体自带 points_consumed，流水 debit 行的 pointsActual 可逐笔核对。
 
 - **网关无会话记忆**（OpenAI 兼容透传）：历史必须全量携带，不能像 ToDesk 那样「复用会话 + 截断历史」，截断即丢上下文。
-- **请求体无损去重**（默认开，插件选项 ody_dedupe 可关）：只折叠逐字节相同的重复消息（相邻重复 / 重复 system / 整段重复粘贴 —— magpie#3654 的「一份历史装两份」实测出现过 6.4 倍字符），<1KB 请求走快路径。
-- 今日池 / 永久池 / 团队池的路由语义见「额度」节；签到 irst-login 仍是每日 5000 分的来源。
+- **请求体无损去重**（默认开，插件选项 `body_dedupe` 可关）：只折叠逐字节相同的重复消息（相邻重复 / 重复 system / 整段重复粘贴 —— magpie#3654 的「一份历史装两份」实测出现过 6.4 倍字符），<1KB 请求走快路径；带 `tool_calls`/`tool_call_id` 的工具链原样保留，绝不折叠。
+- 今日池 / 永久池 / 团队池的路由语义见「额度」节；签到 `first-login` 仍是每日 5000 分的来源。
 ## 额度
 
 今日池 / 永久池 / 团队池按 magpie 的路由语义上报（见 `docs/internals.md`）。

@@ -1,0 +1,80 @@
+# Antigravity for Magpie
+
+**`agy` 只需要安装在运行对话命令的客户端电脑上；加载本插件的 Magpie 宿主或服务端不需要安装、启动 `agy`。** 在 Magpie 中添加本插件、登录 Google 账号并选择模型后，在客户端使用 `agy` 开始对话。插件由 Magpie 加载，直接请求 Google Code Assist。
+
+本插件为非官方社区软件，未获 Google、Antigravity/Google Code Assist 服务方或 Magpie 项目及其维护者认可或赞助。插件直接使用 Google Code Assist 接口；服务方可能限制第三方接入或暂停账号，使用者需自行评估风险。本插件不保证账号资格或服务可用性。
+
+供应商图标使用 [Magpie Antigravity 图标](https://github.com/yetone/magpie/blob/main/site/public/icons/antigravity-color.svg)，由 Magpie 下载并缓存。图标版权与 MIT 许可见随包 `LICENSE`。
+
+## 快速上手
+
+1. 在用于对话的机器上安装 Antigravity CLI，并确认终端能找到 `agy`。
+2. 在 Magpie 中添加插件：`magpie plugin add magpie-agy-api-auth`。
+3. 在 Magpie 供应商列表中选择 **Antigravity (Code Assist API)**，用浏览器登录 Google。首次会显示内置模型；刷新模型列表后，可以使用账号实际提供的模型和思考档位。
+4. 运行 `magpie agy <model>`，将 `<model>` 替换为从本插件选择的模型标识。然后打开一个新终端运行 `agy`。恢复原来的 `agy` 启动方式时运行 `magpie agy default`。
+
+选择模型会修改 shell 启动文件，使 `agy` 通过 Magpie 网关运行。新终端才会加载修改；`magpie agy default` 会撤销这项设置。
+
+### 从源码安装
+
+在本机源码目录运行：
+
+```sh
+bun --no-env-file run build
+magpie plugin add /absolute/path/to/plugin-source-directory
+```
+
+传入含 `package.json` 的目录，不要传单独的 `dist/index.js`。源码更新后，重新构建并重启 Magpie 宿主或网关。
+
+## Magpie 非官方发现
+
+源码仓库：[5iFish/magpie-agy-api-auth](https://github.com/5iFish/magpie-agy-api-auth)。公开 GitHub 仓库添加 `magpie-plugin` Topic 后，Magpie 可能会在 **发现 → 非官方** 中展示此插件。该栏目只表示自动发现，不代表 Magpie 社区审核、认可或推荐。
+
+发现页在 npm 包的 `repository` 地址与 GitHub 仓库匹配时，会优先从 npm 安装；也可以直接运行 `magpie plugin add magpie-agy-api-auth`。无论通过哪种方式安装，上述账号风险均适用。
+
+## 模型、额度和费用
+
+日常打开模型列表时，插件读取本地缓存或内置模型，不会访问 Google。账号登录后，手动刷新列表可发现该账号的模型与思考档位；刷新失败后不会在后台自动重试。
+
+| 选项 | 默认 | 作用 |
+| --- | --- | --- |
+| `auto-poll-usage` | 开 | 默认随 Magpie 额度读取与点击 `↻` 刷新图标实时查询额度（刷新频率由 Magpie 自身缓存与轮询间隔控制）。关闭时，额度卡片仅读本地缓存，并显示「刷新额度」按钮手动刷新；重置卡必须由用户主动兑换。 |
+| `use-credits-fallback` | 关 | 允许符合条件的 Claude 模型在确认常规额度用尽且积分余额充足时，使用 Google One AI 积分重试一次。Gemini 不会自动触发付费重试。 |
+
+推理、模型列表与额度查询默认均走 CCPA `v1internal`（与 CPA 默认一致；如需切换到 AICode `v1alpha`，可按 CPA 约定设置环境变量 `USE_AICODE=true`）。开启 `use-credits-fallback` 时会自动补充查询 AICode 积分余额。非图片 Gemini 模型支持 Google Search 联网搜索，插件同时注册了免 API Key 的 **Antigravity (Google Search)** 搜索服务（复用已登录账号与供应商代理）。插件默认不额外增加冷却限制（`pollCooldownMinutes: 0`），点击供应商或用量卡片的 `↻` 图标即强制刷新；如需限制插件自身最短查询间隔，可通过 `AGY_CPA_POLL_COOLDOWN_MINUTES`（分钟）配置。
+
+## OAuth 登录配置
+
+包内包含默认 OAuth client ID 和 client secret，默认即可登录。如需使用其他 OAuth client，可在**启动 Magpie 的进程环境**中设置：
+
+- `AGY_CPA_OAUTH_CLIENT_ID`
+- `AGY_CPA_OAUTH_CLIENT_SECRET`
+
+环境变量覆盖包内默认值。不要把真实 OAuth access token 或 refresh token 放进插件配置、源码、shell 命令、日志或辅助状态文件。用户账号凭据由 Magpie 的凭据存储管理；插件辅助状态仅保存模型、额度和账号停止状态等必要数据。
+
+登录方式包括 PKCE 浏览器登录和 OAuth JSON 导入。导入时需要 refresh token；插件会验证账号身份和项目资格，不会直接信任 JSON 中的账号或套餐信息。
+
+## 账号保护
+
+检测到可信的账号或服务暂停信息后，插件会保存停止状态，阻止后续推理、额度查询、模型刷新和重置操作。普通权限或模型访问错误只会终止当前请求，不会自动永久停用账号。
+
+**Resume account** 操作会清除本插件本地记录的停止状态，但不会向服务端验证访问是否恢复。请先确认上游限制已解除，再手动恢复。
+
+重置卡不会自动兑换。积分兜底默认关闭；开启后，符合条件的 Claude 模型在常规额度用尽时可能自动使用积分重试一次。发起付费重试前，插件会重新检查开关、账号、额度和模型状态。
+
+## 宿主与许可证
+
+插件兼容支持账号锁的新版本 Magpie，以及提供按账号凭据读取接口的旧版本。旧宿主下，请勿让多个 Magpie 进程同时使用同一凭据库。
+
+本插件的 agy 模块源自 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)（MIT License），在此感谢原作者 Luis Pater、Router-For.ME 社区及所有贡献者。
+
+本项目采用 MIT License。随包 `LICENSE` 保留所使用第三方 MIT 软件的版权及授权声明。
+
+## 本地测试
+
+```sh
+bun --no-env-file run build
+bun --no-env-file test
+```
+
+测试使用合成凭据、注入的请求函数或 loopback 服务，不会登录真实 Google 账号，也不会消耗真实额度。

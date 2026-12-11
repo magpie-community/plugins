@@ -33,6 +33,12 @@ Trong app: Plugins → Add → đường dẫn folder, rồi sign in ở dòng f
 - **Giới hạn**: `maxConcurrency: 1` (server free-pi chỉ cho 1 request/account), context theo bảng riêng, output 32 768.
 - **Quảng cáo**: một banner cho mỗi user turn (dedupe 60 s theo sha256 body), inline mỗi 5 turn, pixel Gravity chỉ theo host `trygravity.ai|com`.
 - **Base URL riêng**: option `baseUrl` hoặc env `FREEPI_BASE_URL`.
+- **Lease bền**: `x-session-id` lưu theo `${origin}:${tokenHash}` ở
+  `${MAGPIE_FREEPI_DIR:-~/.magpie-freepi}/sessions.json` (0600) nên restart magpie không sinh client
+  thứ hai; `401` xoá lease.
+- **Fallback 32 model**: chụp từ `/client-version` ngày 2026-12-10, kèm `access`/`usage_x`.
+- **Option `direct`**: bỏ proxy chain của magpie (`proxy: false`); mặc định vẫn đi qua chain.
+- **Cửa sổ “曝光”**: số banner impression đã báo trong process này (aside, không dùng cho routing).
 
 ## Test
 
@@ -40,10 +46,10 @@ Trong app: Plugins → Add → đường dẫn folder, rồi sign in ở dòng f
 npm test
 ```
 
-41 test: kế thừa từ bản nền, cộng test mới cho hai phương thức đăng nhập, merge config giữ override, cửa sổ quota, và **session id riêng theo account**.
+45 test: kế thừa từ bản nền, cộng test mới cho hai phương thức đăng nhập, merge config giữ override, cửa sổ quota, **session id riêng theo account**, lease bền qua restart, option `direct` và đếm impression.
 
 ```sh
-npm run check      # 17 kiểm hình dạng gói (một entry, maxConcurrency 1, version ≥ min, không lộ token/đường dẫn máy)
+npm run check      # 19 kiểm hình dạng gói (một entry, maxConcurrency 1, version ≥ min, fallback ≥ 30 model, không lộ token/đường dẫn máy)
 ```
 
 ## Một account, một group

@@ -16,10 +16,11 @@
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/441777523/magpie-joyclaw-auth?style=flat-square&color=16a34a" alt="License" /></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/441777523/magpie-joyclaw-auth"><img src="https://img.shields.io/ossf-scorecard/github.com/441777523/magpie-joyclaw-auth?style=flat-square&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20" />
+  <a href="#交流与反馈"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-1103202551-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 交流群 1103202551" /></a>
 </p>
 
 <p>
-  <a href="#安装">快速安装</a> · <a href="#支持模型">支持模型</a> · <a href="#登录与使用">登录与签到</a> · <a href="#常见问题faq">常见问题</a> · <a href="./CHANGELOG.md">更新日志</a> · <a href="./SECURITY.md">安全策略</a>
+  <strong>中文</strong> · <a href="./README_EN.md">English</a> · <a href="#安装">快速安装</a> · <a href="#支持模型">支持模型</a> · <a href="#登录与使用">登录与签到</a> · <a href="#常见问题faq">常见问题</a> · <a href="./CHANGELOG.md">更新日志</a> · <a href="./SECURITY.md">安全策略</a>
 </p>
 
 </div>
@@ -27,8 +28,6 @@
 ---
 
 > **[Magpie](https://github.com/yetone/magpie) 官方社区插件商店已正式收录**（[`magpie-community/plugins` #1945](https://github.com/magpie-community/plugins/pull/1945)），打开 Magpie 客户端即可在插件市场**一键搜索安装**，同时兼容 OpenCode 供应商插件生态。
->
-> **English Overview**: Official community provider plugin for [Magpie](https://github.com/yetone/magpie) integrating **JoyClaw (JD JoyAI)** chat models (`Kimi-K2.5`, `DeepSeek-V4-Flash`, `DeepSeek-V4-pro`, `JoyAI-1.3T`) with pure-HTTP cross-platform daily 10,000-point check-in (valid same day, non-cumulative), one-click desktop import, `ptKey` auto-exchange, API Key sign-in, real-time points tracking, and multi-account failover.
 
 ---
 
@@ -108,6 +107,7 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 完整记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
+- **v0.1.4**：新增完整 1:1 对齐英文文档 `README_EN.md` 与中英互链，新增官方 QQ 交流群（`1103202551`）并同步更新 npm 简介页。
 - **v0.1.3**：修复所有 3 种登录方式在 Magpie 中报错 `joyclaw's sign-in gave nothing to finish it with` 的宿主协议不兼容问题（本机导入改为标准 `oauth` 立即返回 `opened: true` + `callback()`，粘贴 `ptKey` / `API Key` 改为 `type: "api"` 密码表单）；补充扫描 `joyteam.json`（`env.PT_KEY` 与 `models.providers`）、支持粘贴 `pt_key=...;` Cookie 自动提取，移除无效 `refresh()` 存根并透传取消信号。
 - **v0.1.2**：每日 10,000 积分签到升级为纯 HTTP 接口（免启动桌面客户端、全平台可用），启动时自动清理 `0.1.0` 遗留临时目录。
 - **v0.1.1**：隔离目录收拢至用户私有目录（`0700`/`0600`）并自动清理。
@@ -119,6 +119,15 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 ```bash
 npm test
 ```
+
+## 交流与反馈
+
+欢迎加入开源用户交流群，一起讨论 Magpie 插件安装、账号配置、每日签到与问题反馈：
+
+- **QQ 交流群**：`1103202551`（安装答疑、版本更新通知、问题反馈）
+- **问题提交 / 功能建议**：[GitHub Issues](https://github.com/441777523/magpie-joyclaw-auth/issues)
+
+---
 
 ## License
 

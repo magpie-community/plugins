@@ -13,7 +13,7 @@
     <a href="PUBLISHING.md">Publishing</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.2.23-3b5fe0?style=flat-square" alt="Version 0.2.23">
+    <img src="https://img.shields.io/badge/version-0.2.25-3b5fe0?style=flat-square" alt="Version 0.2.25">
     <img src="https://img.shields.io/badge/Go-1.26%2B%20·%20Zero%20CGO-00ADD8?style=flat-square" alt="Go Zero CGO">
     <img src="https://img.shields.io/badge/Magpie-%3E%3D0.1.1340-6366f1?style=flat-square" alt="Magpie >=0.1.1340">
     <img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License">
@@ -233,6 +233,9 @@ magpie-council audit <session_id> --require-signed-approvals \
 magpie-council prune --status failed
 magpie-council prune --status failed --older-than 48h --force
 
+# Read-only diagnosis: ports, daemon identity, token, orphans
+magpie-council doctor            # add --json to paste into an issue
+
 # Clean up directories a crashed run left behind (no session.json)
 magpie-council prune --orphans            # preview
 magpie-council prune --orphans --force    # remove
@@ -367,7 +370,7 @@ variable, so an older binary ignores it instead of failing on an unknown flag.
 ## Scope & Known Limits
 
 - **Why stdio MCP instead of Magpie's `tool` hook**: Magpie's plugin `tool` hook enforces a hard 55-second timeout and has no MCP `notifications/progress` channel. Running the 3 tools through stdio MCP (`magpie-council mcp`) supports multi-minute `deep` debates, 12s progress heartbeats, and `async: true` background sessions without duplicating tools in Magpie Library.
-- **`暂未连上 127.0.0.1:3493` / "not connected"**: the plugin daemon outlives Magpie's plugin host, so it should never disappear when a window closes. If the page still reports it, check `curl http://127.0.0.1:3493/api/health` (expect `"service":"magpie-council"`); if nothing answers, run `magpie-council ui --addr 127.0.0.1:3493` once to confirm the binary works, then toggle the plugin off and on in Magpie. A port held by another plugin produces the same page: see the default-port list below.
+- **`暂未连上 127.0.0.1:3493` / "not connected"**: run `magpie-council doctor` first — it prints the daemon's version/protocol/pid/instance, the token file mode, the gateway URL and any orphaned directories. The plugin daemon outlives Magpie's plugin host, so it should never disappear when a window closes. If the page still reports it, check `curl http://127.0.0.1:3493/api/health` (expect `"service":"magpie-council"`); if nothing answers, run `magpie-council ui --addr 127.0.0.1:3493` once to confirm the binary works, then toggle the plugin off and on in Magpie. A port held by another plugin produces the same page: see the default-port list below.
 - **Default ports**: The page plugin's service defaults to `3493` (`3497` is `@magpie-community/page-amp-usage`, `page-window-warmup` uses `3492`, `page-usage-tree` `3494`, `page-harnessweight` `3496`). The standalone `magpie-council ui` CLI defaults to `3497`; pass `--addr` or change `"port"` in Plugin Options if needed.
 - **Quota usage**: Every debate sends live chat completion requests through your Magpie gateway and consumes the selected provider/account quota.
 

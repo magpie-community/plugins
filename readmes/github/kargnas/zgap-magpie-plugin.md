@@ -16,6 +16,9 @@ agent magpie serves (Claude Code, Codex, OpenCode and the rest) use ZGAP's model
    Return to magpie after approval. Only accounts approved by the ZGAP administrator can connect.
 4. Open **Agents**, choose your agent, and select a model under **ZGAP**. Follow magpie’s connection
    prompt and restart the agent if requested.
+5. Optional: open **Settings → Allowances**, click the button beside **Allowances in the menu bar** and
+   tick **ZGAP** to show ZGAP’s remaining usage beside magpie’s icon. **Menu bar windows** picks which
+   windows show.
 
 No terminal commands or API-key copying are needed. The **ZGAP** sidebar page and **Settings → Plugins**
 panel keep the steps in the app. Right-click a provider or agent and choose **ZGAP setup guide** to
@@ -50,6 +53,13 @@ on the same computer, and signing in here again updates the same session.
 - **Effort**: models whose upstream lists their reasoning effort levels carry the levels ZGAP passes on to that
   upstream unchanged, and magpie offers exactly them in an agent's model picker. Other reasoning models get the
   levels magpie's own catalogs list for their ID, if any. Models not marked as reasoning get none.
+- **Claude Code's effort**: a magpie group's effort (Auto, a member's fixed effort or a rule) changes only the effort
+  at the top of a Claude Code request. Claude Code also writes its effort into the conversation at each turn where it
+  changed, and a top that no longer matches costs the conversation its prompt cache. So the plugin sends a Claude Code
+  request at the effort Claude Code last asked for, and a group's effort does not apply to Claude Code requests. A
+  request without that note in the conversation (a session title, or a model that refuses the notes) goes as magpie
+  sent it, and so do requests on other APIs. Turn off **Keep Claude Code's effort** in the ZGAP provider's editor,
+  under its models, to send the group's effort instead. The switch is on by default and takes effect from the next request.
 - **Speed**: GPT models also carry the speed tiers ZGAP's accounts serve them at (Fast, and Ultrafast where
   available). magpie then offers them in an agent's model picker, a group and the model's own speed setting.
   An agent on Claude's Messages API, such as Claude Code, can only ask for Fast, so Ultrafast runs as Fast there.
@@ -67,13 +77,18 @@ on the same computer, and signing in here again updates the same session.
   shows as an error, never as 0% used. While the app or `magpie serve` runs, each sign-in reads it at most once
   every 3 minutes, so the figures there can be up to 3 minutes old; each `magpie quota` run reads it afresh. A failed
   read is not kept, and magpie's next read asks ZGAP again.
+- **Card buttons**: the ZGAP card on magpie's Usage page and in the menu bar panel's **Allowances** tab has two
+  buttons. **Open ZGAP console** opens your live activity on the ZGAP web console. **Read usage now** has magpie
+  read ZGAP's remaining usage again at once, not the figures kept for up to 3 minutes. `magpie quota action zgap`
+  lists and runs them in a terminal.
 - **Tokens**: the access token lasts 24 hours. magpie renews it before it runs out with the refresh token,
   which ZGAP replaces on every renewal and keeps valid for 30 days.
 
 ## What ZGAP receives
 
 Like the zgap CLI, each request carries diagnostic context for the ZGAP administrator: the plugin version,
-the hostname and OS, the agent's working directory and project name, and the session ID magpie reports.
+the hostname and OS, the agent's working directory and project name, the session ID magpie reports, and the
+subagent ID when the request comes from a subagent.
 ZGAP stores it with the request's usage for up to 90 days and removes it before contacting the model
 provider. It never includes prompts or command lines.
 
