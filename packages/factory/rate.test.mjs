@@ -10,7 +10,8 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { FactoryAuthPlugin, _internal } from "./index.mjs"
 
-const DROID = ["droid-0.241.1-costs.txt", "droid-0.251.0-deepseek-1017.txt", "droid-1.7.0-models.txt", "droid-1.7.1-carbon.txt", "droid-1.10.0-hydrogen.txt", "droid-1.21.1-models.txt"]
+// newest first: a model's entry is read from the newest droid that has it
+const DROID = ["droid-1.32.4-models.txt", "droid-0.241.1-costs.txt", "droid-0.251.0-deepseek-1017.txt", "droid-1.7.0-models.txt", "droid-1.7.1-carbon.txt", "droid-1.10.0-hydrogen.txt", "droid-1.21.1-models.txt"]
   .map((name) => readFileSync(new URL(`./testdata/${name}`, import.meta.url), "utf8")).join("\n")
 
 // cost is a model's cost text, as its entry keeps it (Inkling's key unquoted).
