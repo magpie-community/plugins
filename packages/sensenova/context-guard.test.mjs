@@ -917,10 +917,15 @@ test("the low-estimate setting re-labels a generic 400 when the low estimate its
 });
 
 
-test("flash68 model matching is AND over sensenova/6/8/flash", () => {
+test("flash68 model matching uses the exact ids measured with #7668", () => {
   expect(isFlash68("sensenova-6.8-flash-lite")).toBe(true);
-  expect(isFlash68("vendor/sensenova-6-8-flash-p")).toBe(true);
-  expect(isFlash68("sn-sensenova-6-8-flash-lite")).toBe(true);
+  expect(isFlash68("sensenova-6.8-flash")).toBe(true);
+  // the -p spelling and the sn- prefix are raccoon ids, matched in packages/raccoon
+  expect(isFlash68("vendor/sensenova-6-8-flash-p")).toBe(false);
+  expect(isFlash68("sn-sensenova-6-8-flash-lite")).toBe(false);
+  // ids that a parts-based matcher would wrongly include (yetone, #2366 review)
+  expect(isFlash68("sensenova-6.5-flash-128k")).toBe(false);
+  expect(isFlash68("sensenova-v6-flash-lite-8k")).toBe(false);
   expect(isFlash68("sensenova-6.8-pro")).toBe(false);
   expect(isFlash68("sensenova-7.0-flash")).toBe(false);
   expect(isFlash68("deepseek-flash")).toBe(false);

@@ -309,14 +309,17 @@ const GENERIC_INVALID = /inference request is invalid/i;
  * replayed reasoning aliases. Direct upstream probes showed 400 for equal
  * strings, different strings, equal objects/numbers, equal aliases on user
  * and tool messages, and for non-streaming requests; leaving only one alias
- * gives 200 with empty content. For models whose last path segment contains
- * "sensenova" AND "6" AND "8" AND "flash", drop BOTH `reasoning` and
- * `reasoning_content` whenever both keys are present on any message.
- * `reasoning_details` is left untouched.
+ * gives 200 with empty content. Drop BOTH `reasoning` and `reasoning_content`
+ * whenever both keys are present on any message; `reasoning_details` is left
+ * untouched. The set is exact: a parts test (`sensenova` + `6` + `8` +
+ * `flash`) also matches ids like `sensenova-6.5-flash-128k` and
+ * `sensenova-v6-flash-lite-8k`, which were never measured (yetone's review of
+ * #2366).
  */
+const FLASH68_IDS = new Set(["sensenova-6.8-flash-lite", "sensenova-6.8-flash"]);
+
 export function isFlash68(modelId) {
-  const name = String(modelId ?? "").split("/").pop()?.toLowerCase() ?? "";
-  return ["sensenova", "6", "8", "flash"].every((part) => name.includes(part));
+  return FLASH68_IDS.has(String(modelId ?? "").split("/").pop()?.toLowerCase() ?? "");
 }
 
 function isChatCompletions(input) {

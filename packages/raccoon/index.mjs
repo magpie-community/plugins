@@ -13,6 +13,11 @@ import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 
 const PROVIDER_ID = "raccoon"
+// Exact short ids measured with magpie#7668's double-reasoning 400:
+// the raccoon flash and flash-lite ids plus the issue's own -p spelling.
+const FLASH68_RACCOON_IDS = new Set([
+  "sn-sensenova-6-8-flash-lite", "sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-p",
+])
 const PROVIDER_NAME = "商汤小浣熊"
 const NPM = "@ai-sdk/openai-compatible"
 
@@ -2032,9 +2037,10 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // replayed reasoning aliases on stream and non-stream chat, with
             // equal/different values, and on any message role; leaving only
             // one alias gives 200 with empty content. Drop both aliases.
+            // Exact ids measured with that 400; an id-parts test would also
+            // match never-measured ids like sensenova-v6-flash-lite-8k.
             const modelName = String(requestedModel).split("/").pop() || ""
-            const inScope = ["sensenova", "6", "8", "flash"].every((part) =>
-              modelName.toLowerCase().includes(part))
+            const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
             if (inScope && Array.isArray(parsedBody.messages)
               && new URL(req?.url ?? input).pathname.endsWith("/chat/completions")) {
               let changed = false
