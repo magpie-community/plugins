@@ -230,6 +230,8 @@
       "summary": { "en": "Magpie-Rhino brings Magpie models, custom groups and strategies into Rhino 9's AI panel through Rhino MCP. Install the companion .yak, restart Rhino, then open its AI panel and choose Magpie; no command required. Local gateway only.", "zh": "Magpie-Rhino 将模型、自定义组和策略接入 Rhino 9 原生 AI 面板，通过 Rhino MCP 建模。安装配套 .yak 并重启后，直接打开 AI 面板选择 Magpie，无需输入命令。仅连接本机网关。" } },
     { "package": "@magpie-community/tools-goanyapi", "name": "GoAnyAPI", "kind": "tools", "community": true,
       "summary": { "en": "Explore Google Trends, website traffic, domain rating (DR), keyword suggestions, SERPs, backlinks, and ads statistics for market, keyword, and competitor research.", "zh": "查询 Google 趋势、网站流量、域名权重（DR）、关键词建议、SERP、外链和广告统计，辅助市场、关键词与竞品研究。" } },
+    { "package": "@simular-ai/tools-simular-box", "name": "box by Simular", "icon": "https://box.simular.ai/favicon.svg", "kind": "tools",
+      "summary": { "en": "Your own cloud Linux computer (Chrome, shell, desktop) as tools for every agent: run commands, browse, read and write files, take screenshots. Sign in to box once in Magpie; by default it reaches your boxes only.", "zh": "给每个 agent 一台自己的云端 Linux 电脑（Chrome、终端、桌面）：跑命令、上网、读写文件、截图。在 Magpie 里登录一次 box 即可，默认只授权 box 本身。" } },
     {
       "package": "@magpie-community/opencode-orcaterm-auth",
       "name": "OrcaTerm",
