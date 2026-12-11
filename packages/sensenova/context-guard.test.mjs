@@ -488,6 +488,27 @@ test("run caps never raise an estimate above the uncapped ratio", () => {
   }
 });
 
+test("indented JSON and a filler run that fit the window both pass through", async () => {
+  // The reviewer's requested cases: pretty-printed JSON (where a per-char
+  // ratio over-counted 1.9-3.3x) and the 1.8M-char filler (225,000 real
+  // tokens, under the 262,144 window). Both must reach the vendor.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const nested = (depth, width) => depth === 0
+    ? { leaf: "x".repeat(width) }
+    : { a: nested(depth - 1, width), b: nested(depth - 1, width) };
+  const json = JSON.stringify(nested(10, 100), null, 2); // ~200KB pretty JSON
+  const filler = "x".repeat(1_800_000); // 225,000 tokens at the measured cap
+  for (const content of [json, filler]) {
+    const body = { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content }], max_tokens: 1000 };
+    expect(estimateNeed(body)).toBeLessThan(262_144);
+    const res = await fetch("/v1/chat/completions", post(body));
+    expect(res.status).toEqual(200);
+  }
+  expect(called).toEqual(2);
+});
+
 // --- per-wire structural overhead (measured: chat 127, anthropic/responses 4) ---
 
 test("structural overhead is per wire: chat 100, anthropic/responses 4", () => {
