@@ -69,8 +69,13 @@ export function relabelledResponse(res, bodyText) {
  * Build the reply-side wrapper. On a 400 whose body carries one of the
  * safety-refusal shapes, return a relabelled error; every other response is
  * returned as the very same object (streams untouched).
+ *
+ * `enabled` is on by default. Turning it off keeps every symbol and every
+ * read (the body is still cloned and classified) and only skips the relabel,
+ * which is what the revert-fix test switches to see the vendor's own
+ * invalid_request_error class come back through this very function.
  */
-export function safetyRelabelFetch(next) {
+export function safetyRelabelFetch(next, { enabled = true } = {}) {
   return async function senseNovaSafetyFetch(input, init = {}) {
     const res = await next(input, init);
     if (res.status !== 400) return res;
@@ -81,6 +86,7 @@ export function safetyRelabelFetch(next) {
       return res;
     }
     if (!isSafetyRefusalBody(res.status, text)) return res;
+    if (!enabled) return res;
     return relabelledResponse(res, text);
   };
 }

@@ -71,20 +71,20 @@ describe("sensenova safety-refusal relabel", () => {
     expect(body.error.type).toBe("content_filter");
   });
 
-  test("revert-fix: a wrapper that never relabels passes the vendor class through", async () => {
-    // Neuter the real wrapper's relabel branch by hand (behaviour disabled,
-    // symbols intact): call the same chain but stop before relabelling.
-    const passthrough = async (input, init) => {
-      const out = res(400, SECURITY);
-      let text = "";
-      try { text = await out.clone().text(); } catch { /* keep */ }
-      if (!isSafetyRefusalBody(out.status, text)) return out;
-      return out; // the relabel is skipped: this is the reverted behaviour
-    };
-    const out = await passthrough("http://x/safety", {});
-    const body = JSON.parse(await out.text());
+  test("revert-fix: with the relabel disabled the real wrapper hands the vendor class through", async () => {
+    // The switch is the wrapper's own `enabled` option: same function, same
+    // classification, only the relabel branch skipped. A test that
+    // re-implements the wrapper by hand would stay green even if the
+    // production code were broken, so the revert is driven through it.
+    const next = async () => res(400, SECURITY);
+    const off = safetyRelabelFetch(next, { enabled: false });
+    const body = JSON.parse(await (await off("http://x/safety", {})).text());
     // The vendor's own invalid_request_error class is exactly what this fix
     // exists to change; with the relabel disabled it survives.
     expect(body.error.type).toBe("invalid_request_error");
+
+    const on = safetyRelabelFetch(next, { enabled: true });
+    const fixed = JSON.parse(await (await on("http://x/safety", {})).text());
+    expect(fixed.error.type).toBe("content_filter");
   });
 });
