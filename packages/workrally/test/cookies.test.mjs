@@ -90,6 +90,15 @@ describe("looksSignedIn", () => {
     expect(looksSignedIn("zuid=0123456789abcdef").matched).toBe("zuid")
   })
 
+  test("a signature cookie is never reported as the match", () => {
+    // `zuid.sig` is a signature of `zuid`; the plain name is what matched.
+    const jar = "zuid.sig=kIpOjMF2Qb4zxPp0CQwJhLo56M; zuid=18c31f33c4edbcc47262173e3791d1a2"
+    expect(looksSignedIn(jar).matched).toBe("zuid")
+    expect(looksSignedIn(jar, { strict: true }).matched).toBe("zuid")
+    // A lone signature is not a session.
+    expect(looksSignedIn("zuid.sig=kIpOjMF2Qb4zxPp0CQwJhLo56M").ok).toBe(false)
+  })
+
   test("rejects a browser that never signed in", () => {
     const anonymous =
       "koa:sess=eyJzZWNyZXQiOiJ4In0; koa:sess.sig=lB8-r1BMJAywOlChL0R8JynpJEY; _qimei_uuid42=1ac0a10120f1008f0d7fc7acec508028; _qimei_h38=883eb8150d7fc7ac; pgv_pvid=1234; _ga=GA1.2.3.4; lang=zh"

@@ -19,8 +19,8 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { LOGIN_CALLBACK, LOGIN_POLL_MS, LOGIN_TIMEOUT_MS, ORIGIN, LOGIN_PATH } from "./config.mjs"
-import { cookieHeaderOf, looksSignedIn, parseSetCookie, selectSiteCookies } from "./cookies.mjs"
+import { LOGIN_POLL_MS, LOGIN_TIMEOUT_MS, ORIGIN, LOGIN_PATH } from "./config.mjs"
+import { cookieHeaderOf, looksSignedIn, selectSiteCookies } from "./cookies.mjs"
 
 const LOGIN_URL = `${ORIGIN}${LOGIN_PATH}`
 
@@ -327,12 +327,4 @@ export async function browserSignIn({ signal, env = process.env, timeoutMs = LOG
       /* a browser that is still shutting down may hold the folder; harmless */
     }
   }
-}
-
-/**
- * Cookies for an already signed-in browser (used by tests and by tools that
- * hand a Set-Cookie header in directly).
- */
-export function cookieHeaderFromSetCookie(setCookie, now = Date.now()) {
-  return cookieHeaderOf(selectSiteCookies(parseSetCookie(setCookie), now))
 }

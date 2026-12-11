@@ -143,15 +143,23 @@ export function looksSignedIn(cookieHeader, { callbackSeen = false, strict = fal
     .filter(([name]) => name)
   if (!pairs.length) return { ok: false, matched: "" }
 
+  // A signed-in cookie counts when it is the name itself or one of its
+  // tenants (`zw.ticket`, `zaccesstoken.sig`). A `.sig` signature alone must
+  // never be reported as the match. A name that already ends in "." or "."
+  // style prefix matches as a plain prefix.
   for (const [name] of pairs) {
     for (const wanted of SIGNED_IN_COOKIE_NAMES) {
-      if (name === wanted || name.startsWith(wanted)) return { ok: true, matched: name }
+      if (name === wanted) return { ok: true, matched: name }
+      const tenant = wanted.endsWith(".") ? name.startsWith(wanted) : name.startsWith(`${wanted}.`)
+      if (tenant && !/\.sig$/.test(name)) return { ok: true, matched: name }
     }
   }
   if (strict) return { ok: false, matched: "" }
   for (const [name, value] of pairs) {
     if (ANONYMOUS_COOKIE_NAMES.has(name) || ANONYMOUS_COOKIE_NAMES.has(name.replace(/^_+/, ""))) continue
     if (name.startsWith("_qimei")) continue
+    // A lone signature proves nothing on its own.
+    if (/\.sig$/.test(name)) continue
     if (value.length >= 8) return { ok: true, matched: name }
   }
   return { ok: false, matched: "" }
