@@ -175,7 +175,61 @@ test("the loader serves the models with the key, at the platform's base URL", as
   // itself (host.js sdkHeaders), so the loader only says where and with what
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
-  expect(loader.fetch).toBeUndefined()
+  // C2: the loader supplies a fetch only to normalize malformed tool
+  // arguments; it delegates every body it cannot prove needs a change.
+  expect(typeof loader.fetch).toBe("function")
+})
+
+test("the loader's fetch normalizes object tool arguments before sending", async () => {
+  f = fakeSenseNova()
+  const p = await plugin()
+  const originalFetch = globalThis.fetch
+  let seen = null
+  globalThis.fetch = async (input, init) => {
+    seen = { input, body: init?.body }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  try {
+    const loader = await p.auth.loader(async () => auth, { id: "sensenova-token-plan", models: {} })
+    const body = {
+      model: "sensenova-token-plan/sensenova-6.8-flash-lite",
+      messages: [{ role: "assistant", tool_calls: [{ function: { name: "echo", arguments: { q: "x" } } }] }],
+    }
+    await loader.fetch("http://example.invalid/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    })
+    expect(seen).not.toBeNull()
+    const sent = JSON.parse(seen.body)
+    expect(sent.messages[0].tool_calls[0].function.arguments).toBe('{"q":"x"}')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("the loader's fetch leaves an unrelated model's request unchanged", async () => {
+  f = fakeSenseNova()
+  const p = await plugin()
+  const originalFetch = globalThis.fetch
+  let seen = null
+  globalThis.fetch = async (input, init) => {
+    seen = { body: init?.body }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+  }
+  try {
+    const loader = await p.auth.loader(async () => auth, { id: "sensenova-token-plan", models: {} })
+    const raw = JSON.stringify({
+      model: "sensenova-token-plan/deepseek-flash",
+      messages: [{ role: "assistant", tool_calls: [{ function: { name: "echo", arguments: { q: "x" } } }] }],
+    })
+    await loader.fetch("http://example.invalid/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" }, body: raw,
+    })
+    expect(seen.body).toBe(raw)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test("the renewal lead is where the host reads it", async () => {

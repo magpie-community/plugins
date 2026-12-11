@@ -16,6 +16,7 @@ import { browserCandidates, startLoginCapture } from "./lib/browser.mjs";
 import { seal, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
 import { createPkce } from "./lib/pkce.mjs";
+import { stringifyToolArguments } from "./lib/normalize-tool-arguments.mjs";
 import { passwordLogin, walkInternals } from "./lib/password.mjs";
 import {
   ENDPOINTS,
@@ -732,11 +733,35 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         },
       ],
 
-      async loader(getAuth) {
+      async loader(getAuth, provider) {
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        return { baseURL, apiKey };
+        // SenseNova's Chat API requires tool-call arguments to be a JSON
+        // string. Some clients send a parsed object; fix that shape locally
+        // before the request reaches the vendor. Only 6.8 flash models are
+        // covered, and only malformed argument values are touched.
+        const nativeFetch = globalThis.fetch;
+        const normalizeFetch = async (input, init = {}) => {
+          let bodyText = null;
+          if (init?.body != null) bodyText = typeof init.body === "string" ? init.body : null;
+          else if (input instanceof Request) {
+            try { bodyText = await input.clone().text(); } catch { bodyText = null; }
+          }
+          let parsed = null;
+          if (bodyText) {
+            try { parsed = JSON.parse(bodyText); } catch { parsed = null; }
+          }
+          const modelId = parsed?.model || provider?.id || provider?.model || "";
+          const changed = parsed ? stringifyToolArguments(parsed, { modelId }) : 0;
+          if (!changed) return nativeFetch(input, init);
+          const nextInit = { ...init, body: JSON.stringify(parsed) };
+          if (input instanceof Request) {
+            return nativeFetch(new Request(input, nextInit), nextInit);
+          }
+          return nativeFetch(input, nextInit);
+        };
+        return { baseURL, apiKey, fetch: normalizeFetch };
       },
 
       async usage(getAuth) {
