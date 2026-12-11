@@ -562,7 +562,7 @@
         "zh": "非官方商汤小浣熊（xiaohuanxiong.com）桥接插件，账号风险自负。支持浏览器 loopback OAuth 登录、只读复用本机桌面端 auth.json 或手动粘贴回调链接/Token。提供实时模型目录、reasoning_effort 转 raccoon_thinking_level 思考档位、流式与工具调用、200109 三小时冷却处理及积分卡片，并附带独立本地 OpenAI 兼容 HTTP 代理 CLI。"
       }
     },
-    { "package": "magpie-scnet-plus", "name": "SCNet Plus", "icon": "https://raw.githubusercontent.com/rwjxrj/magpie-scnet-plus/f196f56db7db215ded73b0178c77ef81983a6f4a/icon.png", "providers": ["scnet"],
+    { "package": "magpie-scnet-plus", "name": "SCNet Plus", "icon": "https://raw.githubusercontent.com/rwjxrj/magpie-scnet-plus/f196f56db7db215ded73b0178c77ef81983a6f4a/icon.png", "providers": ["scnet"], "community": true,
       "summary": { "en": "Unofficial SCNet provider sharing the same scnet channel and credit pool as magpie-scnet-connect, adding full model catalog + gateway /models merge, guided web Cookie sign-in, per-model free-credit quota windows, dynamic FREE badges, and desktop session reuse. Models without a free label bill your SCNet account.", "zh": "SCNet 增强版供应商插件，与 magpie-scnet-connect 共用 scnet 渠道与账号额度池；新增完整模型目录与网关合并、网页 Cookie 登录引导、分模型免费额度窗口、动态 FREE 标注及桌面端会话复用。未标免费的模型会扣 SCNet 账号余额。" } }
   ]
 }
