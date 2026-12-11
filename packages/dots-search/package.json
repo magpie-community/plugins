@@ -1,0 +1,32 @@
+{
+  "name": "@magpie-community/tools-dots-search",
+  "version": "0.1.0",
+  "description": "Xiaohongshu's Dots AI as a Magpie web search source, with tools to read a note's text, images and comments",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": ["index.mjs", "src", "README.md", "LICENSE"],
+  "keywords": ["magpie", "magpie-tools", "mcp", "xiaohongshu", "xhs", "dots", "web-search", "puppeteer"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/dots-search"
+  },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.0.0"
+  },
+  "magpie": {
+    "options": {
+      "timeoutMs": 50000,
+      "searchTimeoutMs": 26000,
+      "maxSources": 15,
+      "profileDir": "",
+      "chromePath": "",
+      "headless": true
+    }
+  }
+}
