@@ -17,6 +17,16 @@ async function ask(body, auth = signedIn()) {
   return opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
 }
 
+test("a new 15/64 Trae CN device is not blocked and sends its shape", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "hi" }], ["done", {}]]))
+  const auth = signedIn({ deviceId: "123456789012345", machineId: "ab".repeat(32) })
+  const res = await ask({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, auth)
+  expect(res.status).toBe(200)
+  expect(f.seen[0].headers.get("x-device-id")).toBe(auth.deviceId)
+  expect(f.seen[0].headers.get("x-machine-id")).toBe(auth.machineId)
+})
+
 async function chunks(res) {
   const out = []
   for (const line of (await res.text()).split("\n")) {

@@ -526,15 +526,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // device is the machine an account signs in from, made once at sign-in and
 // named to trae.cn's authorization page, then sent with every request: a
 // fresh one each time is what the relays saw requests dropped for. Trae
-// CN's id has the shape its clients' have, 16 digits: the device service
-// gives the IDE a 15- or 16-digit one (iCubeAuthInfo://icube-dc:<id>, see
-// clientDevice), and Trae CN answers a check-in claim on a 19-digit id
-// 9074 where the same account and token on a 16-digit one are taken
-// (magpie-community/plugins#194). The check-in no longer goes on it: since
-// plugins#709 Trae CN refuses 16 digits there too, and ugDevice makes the
-// claim's 15-digit id. Trae's global site keeps the 19 digits it was signed
-// in with: nothing says its ids are shaped otherwise.
-const newDevice = (site) => ({ deviceId: digits(site?.id === "trae-cn" ? 16 : 19), machineId: randomBytes(16).toString("hex"), ...newDeviceKey() })
+// CN's clients register a 15-digit device id and a 64-hex machine id; a
+// self-generated device of that shape is let through, while the 16-digit id
+// and 32-hex machine id this made since 0.2.16 (19/32 before) were turned
+// away by the model host with 4011 (shown as 429) on the same account that
+// the official app could use (2026-12-11: a fresh 15/64 sign-in answered
+// llm_utils_chat 200). The check-in's 15-digit ugDevice is this device when
+// it is already 15 digits, else one made from it. Trae's global site keeps
+// the 19 digits and 32 hex it was signed in with: nothing says its ids are
+// shaped otherwise.
+const newDevice = (site) => ({
+  deviceId: digits(site?.id === "trae-cn" ? 15 : 19),
+  machineId: randomBytes(site?.id === "trae-cn" ? 32 : 16).toString("hex"),
+  ...newDeviceKey(),
+})
 
 // ugDevice is the device id a Trae CN account's check-in goes on when this
 // machine's client isn't signed in as it: its own when that is already 15
@@ -553,9 +558,9 @@ const newDevice = (site) => ({ deviceId: digits(site?.id === "trae-cn" ? 16 : 19
 // account's own device in the shape Trae CN takes, not a new device to get
 // past a refusal, and a 9095 (this device is in for today) on it stays the
 // day's answer. The chat's pages and the renewal keep the device the
-// account signed in with (16 digits since 0.2.16, 19 before): nothing
-// measured says they want another, and the device is bound into the
-// renewed JWT.
+// account signed in with (15 digits and 64 hex since 0.2.71; 16/32 before):
+// nothing says they want another, and the device is bound into the renewed
+// JWT.
 function ugDevice(a) {
   const id = String(a.deviceId ?? "")
   if (/^\d{15}$/.test(id)) return id
