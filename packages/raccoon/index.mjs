@@ -11,6 +11,7 @@ import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
+import { safetyRelabelFetch } from "./lib/safety-relabel.mjs"
 
 const PROVIDER_ID = "raccoon"
 const PROVIDER_NAME = "商汤小浣熊"
@@ -1945,6 +1946,17 @@ function turnOf(session, body) {
 // ---- Plugin export ----------------------------------------------------------
 
 export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
+  // Provider options: the host's value when it has one, else the fallback.
+  // Each key must be declared in the auth options below, or magpie.option
+  // returns false for the undeclared key and a true fallback never applies.
+  const optionOn = (key) => {
+    try {
+      const v = magpie?.option?.(PROVIDER_ID, key)
+      if (typeof v === "boolean") return v
+    } catch {}
+    return true
+  }
+  const relabelOn = () => optionOn("relabel_safety_refusal")
   const saveAuth = async (next) => {
     try {
       await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: next })
@@ -1994,6 +2006,27 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
     auth: {
       provider: PROVIDER_ID,
       refreshLead: LEAD_MS,
+      options: [
+        {
+          key: "relabel_safety_refusal",
+          label: "Re-label a content-policy refusal as content_filter",
+          labels: {
+            zh: "把内容审核拒答改写为 content_filter",
+            "zh-TW": "把內容審核拒答改寫為 content_filter",
+            ja: "コンテンツ審査の拒否を content_filter として再ラベル付け",
+            de: "Eine Inhaltsrichtlinien-Ablehnung als content_filter umetikettieren",
+          },
+          description:
+            "After the request is sent: a content-policy refusal arrives as 400 invalid_request_error (raccoon code 100041 or the security-reasons sentence), which core reads as a malformed request, so a group does not fail over. Relabel that error class to content_filter (the vendor's wording is kept) so core runs its normal refusal path. Classification only; the request is still refused. On by default.",
+          descriptions: {
+            zh: "发送后：内容审核拒答以 400 invalid_request_error 返回（raccoon code 100041 或安全理由那句），core 会当成请求格式错误，组不会 failover。把这类错误改写为 content_filter（保留厂商原文），让 core 走正常拒答流程。只改分类，请求仍被拒。默认开启。",
+            "zh-TW": "發送後：內容審核拒答以 400 invalid_request_error 返回（raccoon code 100041 或安全理由那句），core 會當成請求格式錯誤，組不會 failover。把這類錯誤改寫為 content_filter（保留廠商原文），讓 core 走正常拒答流程。只改分類，請求仍被拒。預設開啟。",
+            ja: "リクエスト送信後：コンテンツ審査の拒否は 400 invalid_request_error で返り（raccoon code 100041 またはセキュリティ理由の文言）、core はリクエスト形式の誤りと解釈するためグループはフェイルオーバーしません。このエラークラスを content_filter に再ラベル付けし（ベンダーの文言は保持）、core の通常の拒否経路を通します。分類のみの変更で、リクエストは依然として拒否されます。既定でオン。",
+            de: "Nach dem Senden: Eine Inhaltsrichtlinien-Ablehnung kommt als 400 invalid_request_error (raccoon code 100041 oder der Sicherheitsgrund-Satz), was core als fehlerhafte Anfrage liest, sodass eine Gruppe nicht failovert. Diese Fehlerklasse wird als content_filter umetikettiert (die Formulierung des Anbieters bleibt erhalten), damit core seinen normalen Ablehnungspfad ausführt. Nur Klassifikation; die Anfrage wird weiterhin abgelehnt. Standardmäßig an.",
+          },
+          default: true,
+        },
+      ],
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || auth.source === "desktop") return undefined
         if (!auth.refresh) return undefined
@@ -2019,7 +2052,12 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
         return {
           baseURL: llmBase(),
           apiKey: "raccoon",
-          async fetch(input, init = {}) {
+          // A content-policy refusal arrives as 400 invalid_request_error,
+          // the class core reads as "the request is malformed" — so a group
+          // does not fail over. Relabel it to content_filter (the vendor's
+          // message is kept) so core runs its normal refusal path.
+          // Classification only: the request is still refused.
+          fetch: safetyRelabelFetch(async (input, init = {}) => {
             const req = input instanceof Request ? input : null
             let bodyText = init?.body
             if (bodyText === undefined && req) bodyText = await req.clone().text()
@@ -2095,7 +2133,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             const restricted = await restrictedAnswer(res, signInState)
             if (restricted) return restricted
             return rewriteSseModel(res, requestedModel, signInState)
-          },
+          }, { enabled: relabelOn() }),
         }
       },
       async usage(getAuth) {
