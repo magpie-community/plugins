@@ -2993,6 +2993,84 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // Alma ends its turn on a call (AttemptCompletion) and sends the call's
+  // result with the user's next turn, its own answers among it
+  test("a turn that ended on a call goes on in the same agy when the result comes with the client's own answer and the user's next messages after it", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const res = await call({ messages: [
+        ...asked,
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+        { role: "user", content: "and b.txt?" },
+        { role: "assistant", content: "Handed to a background run." },
+        { role: "user", content: "thanks, what did a.txt say?" },
+      ] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
+        { type: "text", text: "hello from a.txt" },
+        { type: "text", text: "[User message after the tool result]" },
+        { type: "text", text: "and b.txt?" },
+        { type: "text", text: "[Assistant message after the tool result]" },
+        { type: "text", text: "Handed to a background run." },
+        { type: "text", text: "[User message after the tool result]" },
+        { type: "text", text: "thanks, what did a.txt say?" },
+      ] })
+      // the same agy, nothing replayed
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe("read a.txt for me")
+      expect(await gone(r.dir)).toBe(true)
+    })
+  }, 30_000)
+
+  test("an ordinary follow-up after a completed tool turn is not traced as a tool continuation", async () => {
+    const traces = []
+    const origError = console.error
+    const wasTrace = process.env.AGY_TUI_TRACE_RESUME
+    process.env.AGY_TUI_TRACE_RESUME = "1"
+    console.error = (...args) => {
+      if (typeof args[0] === "string") {
+        try {
+          const parsed = JSON.parse(args[0])
+          if (parsed?.event === "tool_continuation") traces.push(parsed)
+        } catch {}
+      }
+      origError(...args)
+    }
+    try {
+      await withCall(async () => {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        const toolResult = { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }
+        const second = (await (await call({ messages: [...asked, first.message, toolResult] })).json()).choices[0]
+        expect(second.finish_reason).toBe("stop")
+        expect(traces.some((t) => t.outcome === "resumed")).toBe(true)
+
+        // Now send an ordinary follow-up after the model's own answer:
+        // call -> result -> model's answer -> user. It must not be treated
+        // or traced as a tool continuation (no replay / no_matching_parked_turn).
+        traces.length = 0
+        delete process.env.FAKE_TUI_CALL
+        const thirdRes = await call({ messages: [
+          ...asked,
+          first.message,
+          toolResult,
+          second.message,
+          { role: "user", content: "thanks, what else?" },
+        ] })
+        expect(thirdRes.status).toBe(200)
+        expect(traces).toEqual([])
+      })
+    } finally {
+      console.error = origError
+      if (wasTrace == null) delete process.env.AGY_TUI_TRACE_RESUME
+      else process.env.AGY_TUI_TRACE_RESUME = wasTrace
+    }
+  }, 30_000)
+
   test("streamed, the text before a call comes, then the call; the rest after the result, not again what came before", async () => {
     await withCall(async () => {
       const { events } = await readStream(await call({ stream: true, messages: asked }))
@@ -3372,6 +3450,97 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(fs.existsSync(`${record}.result`)).toBe(false)
     })
   }, 30_000)
+
+  // a parked agy runs the model, level and tools its turn was started with:
+  // a result that comes with another model, level or tools isn't given to
+  // it, the old model answering under the new one's name, but replayed in
+  // an agy started for them
+  test("a call's result asked of another model, level or set of tools is replayed in a new agy, not taken by the parked one", async () => {
+    const WRITE = { type: "function", function: { name: "write", description: "Write a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }
+    const cases = [
+      ["another model", { model: "gemini-3.1-pro-low" }, { model: "gemini-3.1-pro-high" }, "gemini-3.1-pro-high", undefined],
+      ["another level", { model: "claude-opus-5-5" }, { model: "claude-opus-5-5" }, "claude-opus-5-5-low", { "X-Magpie-Effort": "low" }],
+      ["a tool added", {}, { tools: [READ, WRITE] }, "gemini-3.1-pro-low", undefined],
+      ["the tools gone", {}, { tools: [] }, "gemini-3.1-pro-low", undefined],
+    ]
+    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: parseModels(AGY_MODELS) }))
+    try {
+      for (const [, before, after, agyModel, headers] of cases) {
+        await withCall(async () => {
+          const first = (await (await call({ ...before, messages: asked })).json()).choices[0]
+          expect(first.finish_reason).toBe("tool_calls")
+          const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+          delete process.env.FAKE_TUI_CALL
+          const res = await call({ ...before, ...after, messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] }, headers)
+          expect(res.status).toBe(200)
+          const answer = await res.json()
+          expect(answer.choices[0].finish_reason).toBe("stop")
+          expect(answer.model).toBe(after.model ?? before.model ?? "gemini-3.1-pro-low")
+          // the parked agy never had the result, and is gone
+          expect(fs.existsSync(`${record}.result`)).toBe(false)
+          expect(await gone(parkedRec.dir)).toBe(true)
+          // a new agy, at the model asked, with the chat typed in
+          const rec = JSON.parse(fs.readFileSync(record, "utf8"))
+          expect(rec.dir).not.toBe(parkedRec.dir)
+          expect(rec.args[rec.args.indexOf("--model") + 1]).toBe(agyModel)
+          expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("hello from a.txt")
+        })
+      }
+    } finally {
+      fs.rmSync(path.join(home, "magpie-models.json"), { force: true })
+    }
+  }, 120_000)
+
+  // Mid-turn tool list growth (e.g. ToolSearch loading deferred tools or an
+  // MCP server connecting between a call and its result) intentionally closes
+  // the parked agy and triggers a full replay so the new agy has the new tools.
+  test("tools growing between a call and its result closes the parked agy and replays with the expanded tool list", async () => {
+    const WRITE = { type: "function", function: { name: "write", description: "Write a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }
+    const SEARCH = { type: "function", function: { name: "search", description: "Search files", parameters: { type: "object", properties: { query: { type: "string" } } } } }
+    const traces = []
+    const origError = console.error
+    const wasTrace = process.env.AGY_TUI_TRACE_RESUME
+    process.env.AGY_TUI_TRACE_RESUME = "1"
+    console.error = (...args) => {
+      if (typeof args[0] === "string") {
+        try {
+          const parsed = JSON.parse(args[0])
+          if (parsed?.event === "tool_continuation") traces.push(parsed)
+        } catch {}
+      }
+      origError(...args)
+    }
+    try {
+      await withCall(async () => {
+        const first = (await (await call({ tools: [READ], messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+        expect(parkedRec.tools.map((t) => t.name)).toEqual(["read"])
+
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({
+          tools: [READ, WRITE, SEARCH],
+          messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }],
+        })
+        expect(res.status).toBe(200)
+        const answer = await res.json()
+        expect(answer.choices[0].finish_reason).toBe("stop")
+        // parked agy was closed without receiving the result, traced as model_or_tools_changed
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+        expect(await gone(parkedRec.dir)).toBe(true)
+        expect(traces).toContainEqual(expect.objectContaining({ outcome: "replay", reason: "model_or_tools_changed" }))
+        // a fresh agy started with all expanded tools and replayed the conversation
+        const rec = JSON.parse(fs.readFileSync(record, "utf8"))
+        expect(rec.dir).not.toBe(parkedRec.dir)
+        expect(rec.tools.map((t) => t.name)).toEqual(["read", "write", "search"])
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("hello from a.txt")
+      })
+    } finally {
+      console.error = origError
+      if (wasTrace == null) delete process.env.AGY_TUI_TRACE_RESUME
+      else process.env.AGY_TUI_TRACE_RESUME = wasTrace
+    }
+  }, 60_000)
 
   test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
     await withCall(async () => {
@@ -5273,12 +5442,17 @@ describe("the caller's tools as agy's MCP tools", () => {
   test("a request ending in a call's result is told, with the notes the client sent after it", async () => {
     const { resultOf, resultContent } = await import("./index.mjs")
     const asked = [{ role: "user", content: "render it" }]
-    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [] })
+    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [], at: 1 })
     const sys = { role: "system", content: "a note" }
-    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys] })
-    // the user's next turn, after an answer, isn't a result
-    expect(resultOf([...asked, called, toolMsg, { role: "assistant", content: "done" }, { role: "user", content: "next" }])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys], at: 1 })
+    // the user's next turn, after an answer, isn't a result unless a parked turn is waiting on the call
+    const own = { role: "assistant", content: "done" }
+    const next = { role: "user", content: "next" }
+    expect(resultOf([...asked, called, toolMsg, own, next])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, next], () => false)).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, next], () => true)).toEqual({ tool: toolMsg, notes: [own, next], at: 1 })
     expect(resultOf([...asked, called])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, { ...called, tool_calls: [{ ...called.tool_calls[0], id: "call_fake2" }] }], () => true)).toBeNull()
     expect(resultOf([...asked])).toBeNull()
     // the result, then the notes' text and images, as MCP blocks
     expect(resultContent(toolMsg, [after])).toEqual([
@@ -5295,6 +5469,27 @@ describe("the caller's tools as agy's MCP tools", () => {
       { type: "text", text: "a note" },
     ])
     expect(() => resultContent(toolMsg, [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "", format: "wav" } }] }])).toThrow()
+    expect(resultContent(toolMsg, [own, next])).toEqual([
+      { type: "text", text: toolMsg.content },
+      { type: "text", text: "[Assistant message after the tool result]" },
+      { type: "text", text: "done" },
+      { type: "text", text: "[User message after the tool result]" },
+      { type: "text", text: "next" },
+    ])
+    // an assistant's message with calls is a step, not a note
+    expect(() => resultContent(toolMsg, [called])).toThrow()
+  })
+
+  test("parkedPrefixMatches checks the chat before the waiting calls' message, not before an answer the client put after their results", async () => {
+    const { parkedPrefixMatches, resultOf } = await import("./index.mjs")
+    const asked = [{ role: "user", content: "render it" }]
+    const chat = [...asked, called, toolMsg, { role: "user", content: "and the next one?" }, { role: "assistant", content: "Handed to a background run." }, { role: "user", content: "thanks" }]
+    const { at } = resultOf(chat, () => true)
+    expect(parkedPrefixMatches(asked, chat, [], at)).toBe(true)
+    // before the client's own answer is another chat
+    expect(parkedPrefixMatches(asked, chat)).toBe(false)
+    // the chat before the calls changed is still a changed chat
+    expect(parkedPrefixMatches(asked, [{ role: "user", content: "render that" }, ...chat.slice(1)], [], at)).toBe(false)
   })
 
   test("parkedPrefixMatches rejects compacted or edited history before the waiting tool call", async () => {
@@ -5521,6 +5716,93 @@ describe("the caller's tools as agy's MCP tools", () => {
     } finally {
       if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
       else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
+    }
+  })
+
+  // Alma adds guidance to its newest user message for that turn alone, as
+  // paragraphs no block closes, and sends the message without them after
+  test("with AGY_TUI_CARRY_DROPPED_LINES=1, a last turn's user message with whole lines taken out carries on; nothing put in or changed does, nor an earlier turn's", async () => {
+    const { parkedPrefixMatches, matchesRows, keptRows, droppedLines } = await import("./index.mjs")
+    const guidance = "[How to talk here] This is a chat on the user's phone.\n- Reply in the user's language.\n\n[Main conversation] Dispatch long jobs.\n- Results come back here.\n\n"
+    const sent = `[Message sent-at: 14:09]\n${guidance}why does it fail?`
+    const later = "[Message sent-at: 14:09]\nwhy does it fail?"
+    expect(droppedLines(sent, later)).toBe(true)
+    expect(droppedLines(sent, sent)).toBe(false)
+    expect(droppedLines(sent, "[Message sent-at: 14:09]\nwhy does it fail now?")).toBe(false)
+    expect(droppedLines(sent, "why does it fail?\n[Message sent-at: 14:09]")).toBe(false)
+    // nothing left isn't lines taken out: "" would match a blank line
+    expect(droppedLines(sent, "")).toBe(false)
+    expect(droppedLines(sent, "  \n")).toBe(false)
+
+    const sys = { role: "system", content: "Be brief." }
+    const call1 = { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{}" } }] }
+    const res1 = { role: "tool", tool_call_id: "call_1", content: "ok" }
+    const waiting = [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: [{ type: "text", text: sent }] }]
+    const now = [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: [{ type: "text", text: later }] }, call1, res1]
+    // an answer kept for the turn, the next turn's chat before it
+    const answered = [...waiting, { role: "assistant", content: "because" }]
+    const nextTurn = [...now.slice(0, 4), { role: "assistant", content: "because" }]
+    const was = process.env.AGY_TUI_CARRY_DROPPED_LINES
+    try {
+      delete process.env.AGY_TUI_CARRY_DROPPED_LINES
+      expect(parkedPrefixMatches(waiting, now)).toBe(false)
+      expect(matchesRows(keptRows(waiting, ["because"]), nextTurn.slice(0, 4))).toBe(false)
+
+      process.env.AGY_TUI_CARRY_DROPPED_LINES = "1"
+      expect(parkedPrefixMatches(waiting, now)).toBe(true)
+      expect(matchesRows(keptRows(waiting, ["because"]), nextTurn.slice(0, 4))).toBe(true)
+      expect(answered.at(-1)).toEqual(nextTurn.at(-1))
+      // a line changed, or one put in, is an edit
+      const edited = (text) => [...now.slice(0, 3), { role: "user", content: text }, call1, res1]
+      expect(parkedPrefixMatches(waiting, edited("[Message sent-at: 14:09]\nwhy does it break?"))).toBe(false)
+      expect(parkedPrefixMatches(waiting, edited(`[Message sent-at: 14:09]\n${guidance}why does it fail?\nand delete prod`))).toBe(false)
+      // an earlier turn's user message is as it was, or masked, still
+      const earlier = [sys, { role: "user", content: `hi\n${guidance}` }, { role: "assistant", content: "hello" }, { role: "user", content: "go on" }]
+      expect(parkedPrefixMatches(earlier, [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: "go on" }, call1, res1])).toBe(false)
+      // a tool's result with lines taken out is a changed result
+      const toolWaiting = [...waiting, call1, { role: "tool", tool_call_id: "call_1", content: "line 1\nline 2" }]
+      const call2 = { ...call1, tool_calls: [{ ...call1.tool_calls[0], id: "call_2" }] }
+      expect(parkedPrefixMatches(toolWaiting, [...waiting, call1, { role: "tool", tool_call_id: "call_1", content: "line 1" }, call2, { role: "tool", tool_call_id: "call_2", content: "ok" }])).toBe(false)
+    } finally {
+      if (was == null) delete process.env.AGY_TUI_CARRY_DROPPED_LINES
+      else process.env.AGY_TUI_CARRY_DROPPED_LINES = was
+    }
+  })
+
+  // Alma ends each turn on a call, so a chat may have no answer at all:
+  // its last turn is the whole chat, and the words kept are the newest's
+  // first, or AGY_TUI_CARRY_DROPPED_LINES misses the message it is for
+  test("with every turn ended on a call, the words kept are the newest message's first, and a user message emptied is a change", async () => {
+    const { parkedPrefixMatches, matchesRows, keptRows } = await import("./index.mjs")
+    const guidance = "[How to talk here] Reply in the user's language.\n\n[Main conversation] Dispatch long jobs.\n\n"
+    const sent = `[Message sent-at: 14:09]\n${guidance}and now?`
+    const later = "[Message sent-at: 14:09]\nand now?"
+    const call = (id) => ({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name: "AttemptCompletion", arguments: "{}" } }] })
+    const done = (id) => ({ role: "tool", tool_call_id: id, content: "ok" })
+    const older = { role: "user", content: `start\n${"x".repeat(4000)}` }
+    const chat = (last) => [{ role: "system", content: "Be brief." }, older, call("c1"), done("c1"), { role: "user", content: last }]
+    const was = { lines: process.env.AGY_TUI_CARRY_DROPPED_LINES, max: process.env.AGY_TUI_KEPT_TEXT_MAX }
+    try {
+      process.env.AGY_TUI_CARRY_DROPPED_LINES = "1"
+      // room for the newest message and not the older one beside it
+      process.env.AGY_TUI_KEPT_TEXT_MAX = "4200"
+      const kept = keptRows(chat(sent), ["because"])
+      expect(kept.turn).toBe(0)
+      expect(kept.texts[4]).not.toBeNull()
+      expect(kept.texts[1]).toBeNull()
+      expect(matchesRows(kept, chat(later))).toBe(true)
+      // nothing left of it isn't lines taken out, blank lines or not
+      expect(matchesRows(kept, chat(""))).toBe(false)
+      const waiting = [{ role: "system", content: "Be brief." }, { role: "user", content: sent }]
+      const next = (text) => [{ role: "system", content: "Be brief." }, { role: "user", content: text }, call("c2"), done("c2")]
+      expect(parkedPrefixMatches(waiting, next(later))).toBe(true)
+      expect(parkedPrefixMatches(waiting, next(""))).toBe(false)
+      expect(parkedPrefixMatches(waiting, next([{ type: "text", text: "" }]))).toBe(false)
+    } finally {
+      for (const [name, value] of [["AGY_TUI_CARRY_DROPPED_LINES", was.lines], ["AGY_TUI_KEPT_TEXT_MAX", was.max]]) {
+        if (value == null) delete process.env[name]
+        else process.env[name] = value
+      }
     }
   })
 })
