@@ -578,6 +578,37 @@ test("a call's usage that comes after its tool call went out is reported with th
   }
 })
 
+test("a call Vibe starts while the client runs the one before it is answered with the client's own result", async () => {
+  // a program's second call came after the first had gone out, while no
+  // response was open: the next response carried it at once (a 200 of no
+  // tokens in a fifth of a second), and Vibe was told it "wasn't run"
+  // before the client was even given it, so the client's result for it
+  // found no turn waiting and went to a new session
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  const messages = [{ role: "user", content: 'TWO echo {"text":"a"} {"text":"b"} 400' }]
+  const r1 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages })).text()))
+  expect(r1.out.stop).toBe("tool_use")
+  expect(r1.out.tools.map((t) => t.input.text)).toEqual(["a"])
+  // the second call's notice comes while the client runs the first
+  await new Promise((r) => setTimeout(r, 600))
+  const a = r1.out.tools[0]
+  const m2 = [...messages,
+    { role: "assistant", content: [{ type: "tool_use", id: a.id, name: "echo", input: a.input }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: a.id, content: "pong a" }] }]
+  const r2 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: m2 })).text()))
+  expect(r2.out.stop).toBe("tool_use")
+  expect(r2.out.tools.map((t) => t.input.text)).toEqual(["b"])
+  const b = r2.out.tools[0]
+  const m3 = [...m2,
+    { role: "assistant", content: [{ type: "tool_use", id: b.id, name: "echo", input: b.input }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: b.id, content: "pong b" }] }]
+  const r3 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: m3 })).text()))
+  expect(r3.out.stop).toBe("end_turn")
+  expect(r3.out.text).toBe("RESULTS: pong a | pong b")
+  // one session: the last result went back to the turn that asked for it
+  expect(new Set(stubLog().filter((e) => e.kind === "prompt").map((p) => p.sessionId)).size).toBe(1)
+})
+
 test("Vibe's commit signature is left to the client", async () => {
   // CyberCaius on Discord: the agent had co-authoring turned off, and a
   // commit made through Vibe still ended "Co-Authored-By: Mistral Vibe".
