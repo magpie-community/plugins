@@ -218,82 +218,79 @@ function retryableRefusal(status, body) {
 }
 
 /**
- * Loomy's gateway refuses a request whose content is over 3 MiB with a 400
- * whose words say nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」
+ * Loomy's gateway refuses a request over its size limit with a 400 whose words
+ * say nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」
  * ("the request is wrong, try again; if it keeps happening update the app").
  *
- * Measured against loomyad.xunfei.cn on 2026-12-11, four accounts, every
- * rate-limited 429 retried rather than counted: one message whose content is
- * 3,145,476 bytes is answered and one of 3,145,477 is refused, every time.
- * The cap is on the content's bytes — not the tokens and not the characters
- * (1M CJK characters, three times the bytes, are refused where the same
- * ASCII characters are answered), and not the body as it was sent (the same
- * request, pretty-printed to the same body size with a shorter content, is
- * answered). So it is the content that is counted, and the JSON around it is
- * not.
+ * Measured against loomyad.xunfei.cn on 2026-12-11 and 12-12, four accounts,
+ * every rate-limited 429 retried rather than counted:
  *
- * The cap below leaves a few KiB under that measured boundary: a request of
- * several messages reaches it a little sooner than one message does (a
- * two-message request of 3,145,473 bytes was refused), and the room keeps a
- * request the gateway answers from ever being claimed against it. What the
- * room costs is nothing in practice: a session over the cap is over it by
- * megabytes, not by kilobytes.
+ * - Everything given to the model is counted: the messages' contents (the
+ *   system message among them) and the tools' schemas. A request of 3,000,000
+ *   bytes of message content alone is answered; the same content with ~1.9 MB
+ *   of tool schemas beside it is refused. An agent that writes large files
+ *   puts most of its bytes in `tool_calls[].function.arguments`, and those
+ *   count too — a session refused at ~4.5 MB of body had 35K tokens of system
+ *   prompt and 17K of tool schemas in it.
+ * - It is not the characters: 1M CJK characters (three times the bytes of the
+ *   same ASCII ones) are refused where the ASCII are answered.
+ * - It is not the JSON that wraps it: the same request, pretty-printed so the
+ *   body is the same size but the content shorter, is answered.
+ * - One message of 3,145,476 bytes of content is answered and one of
+ *   3,145,477 is refused, every time; a body of that content is 3,145,623
+ *   bytes.
  *
  * magpie reads such a 400 as the request's own fault and ends the turn with
  * it: the words match neither of the host's patterns — not `tooLongRe` (the
  * conversation's length) nor `bodyCapWords` (the body's bytes) — so the agent
  * is never told to compact and the group's other members are never asked,
  * while a member that holds the request would have answered it. A session
- * whose tool results and images carry it past the cap loses every turn that
- * way (#2083).
+ * whose tool results, tool schemas and images carry it past the limit loses
+ * every turn that way (#2083).
  *
- * So a 400 that came with a request over the cap is said as what it is: the
- * request's bytes over Loomy's 3 MiB. The status is 413, the one the host
- * reads as a body's bytes being over a cap (`byteCapRefusal`), so magpie does
- * what it does for any provider's cap: it learns the cap, fits later requests
- * under it (the oldest images of the history left out), and asks the group's
- * other members for a request this one can't take. The vendor's own words are
- * kept in the body, so the agent is told what Loomy said as well.
+ * So a 400 that came with a request over the limit is said as what it is: the
+ * request's bytes over Loomy's ~3 MiB, in Loomy's own words beside them. The
+ * status is 413, the one the host reads as a body's bytes being over a cap
+ * (`byteCapRefusal`), so magpie does what it does for any provider's cap: it
+ * learns the cap, fits later requests under it (the oldest images of the
+ * history left out), and asks the group's other members for a request this
+ * one can't take.
+ *
+ * `sent` is the body this plugin sends — everything the gateway counts plus
+ * the JSON around it, a few hundred bytes more. The cap is 3 MiB less a
+ * little room, so a request the gateway refuses is counted and one it answers
+ * is not; the room costs nothing, a session over the limit being over it by
+ * megabytes.
  *
  * A 400 under that size is something else — a model that is gone, a tool
  * schema the gateway can't read — and is left as it came, and a refusal that
  * names its own cause is left as it came whatever the size.
  */
-const CONTENT_CAP = 3_141_000 // bytes of content Loomy still answers, with room
-// the refusal Loomy answers a request over its cap with, and the one it
+const BODY_CAP = 3 * 1024 * 1024 - 4096 // bytes of body Loomy still answers, with room
+// the refusal Loomy answers a request over its limit with, and the one it
 // answers a request it can't read with; the first is told as what it is, the
-// second only when the request was over the cap
+// second only when the request was over the limit
 const CAP_SAID = /请求有误，请重试|若多次出现请更新应用版本/
 
-// contentBytes is what Loomy's cap counts: every message's content, in UTF-8.
-// A message's content is a string, or a list of parts whose text and images
-// count as they lie (the images as the data URI they are sent as).
-function contentBytes(chat) {
-  let n = 0
-  const add = (s) => {
-    if (typeof s === "string") n += Buffer.byteLength(s, "utf8")
-  }
-  for (const message of chat?.messages ?? []) {
-    const content = message?.content
-    if (typeof content === "string") add(content)
-    else if (Array.isArray(content))
-      for (const part of content) {
-        add(part?.text)
-        if (typeof part?.image_url === "string") add(part.image_url)
-        else add(part?.image_url?.url)
-      }
-  }
-  return n
+// vendorSaid is the message Loomy's own envelope carries: 「请求有误，请重试；
+// 若多次出现请更新应用版本」, so the agent is told what it said as well as the
+// size. The envelope is the one Loomy answers with: {"error":{"message":…}}.
+function vendorSaid(body) {
+  try {
+    const said = JSON.parse(body)?.error?.message
+    if (typeof said === "string" && said.trim()) return said.trim()
+  } catch {}
+  return "no reason given"
 }
 
 function bodyCapRefusal(status, body, sent) {
   if (status !== 400 && status !== 413 && status !== 422) return null
-  if (sent <= CONTENT_CAP) return null
+  if (sent <= BODY_CAP) return null
   if (!CAP_SAID.test(body)) return null
   return new Response(
     JSON.stringify({
       error: {
-        message: `request body is too large: the request is ${(sent / 1048576).toFixed(1)} MB of content, over the 3 MB Loomy takes in one request`,
+        message: `request body is too large: the request is ${(sent / 1048576).toFixed(1)} MB, over the 3 MB Loomy takes in one request (Loomy said: ${vendorSaid(body)})`,
         type: "request_too_large",
         param: null,
         code: 413,
@@ -1057,10 +1054,10 @@ export async function LoomyAuthPlugin({ client } = {}) {
               foldReasoning(chat)
               if (prefersTagFormat(chat.model)) rewriteImagesToTags(chat)
             } catch {}
-            // the content as it goes on the wire: its bytes are what Loomy's
-            // cap is on, the JSON around it is not
+            // the body as it goes on the wire: everything the gateway counts
+            // (messages, system, tools, tool calls) and the JSON around it
             const body = JSON.stringify(chat)
-            const sent = contentBytes(chat)
+            const sent = Buffer.byteLength(body, "utf8")
             let res
             try {
               res = await fetch(`${modelBase()}/chat/completions`, {
@@ -1260,8 +1257,8 @@ function fellBack(models) {
 export const _internal = {
   retryableRefusal,
   bodyCapRefusal,
-  contentBytes,
-  CONTENT_CAP,
+  vendorSaid,
+  BODY_CAP,
   businessRefusal,
   ID,
   NAME,
