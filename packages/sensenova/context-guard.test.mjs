@@ -213,7 +213,7 @@ test("non-JSON generic 400 is re-labelled with the raw text kept", async () => {
   const body = await res.json();
   expect(body.error.type).toEqual("context_length_exceeded");
   expect(body.error.upstream_message).toBeUndefined(); // no JSON message to keep
-  expect(body.error.message).toContain("cannot fit");
+  expect(body.error.message).toContain("declared context window");
 });
 
 test("unknown model / disabled guard passes through", async () => {

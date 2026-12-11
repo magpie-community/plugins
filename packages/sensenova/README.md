@@ -93,10 +93,11 @@ keeps this account's newest two).
 
 A third option adds the context guard (default on): it waits for the vendor's reply
 and re-labels the generic 400 (`inference request is invalid`) as 400
-`context_length_exceeded` when the prompt cannot fit the model's declared window.
-It never refuses before sending — a request the vendor serves is passed through
-untouched, so the vendor, not an estimate, decides what fits — and every other
-response, streaming included, is returned as the very same object.
+`context_length_exceeded` when the prompt's under-counted estimate already exceeds
+the model's declared window. It never refuses before sending — a request the vendor
+serves is passed through untouched, so the vendor, not an estimate, decides what
+fits — and every other response, streaming included, is returned as the very same
+object.
 
 The estimate deliberately under-counts: English ~6 bytes/token with measured caps
 of 8 chars/token (letters), 128 (spaces), 16 (newlines), 8 (tabs) and 64 (`=` and
@@ -109,6 +110,12 @@ Messages 4, Responses 4. It reads all three wires the plugin can speak: chat
 (messages/tool_calls), Anthropic Messages (messages + top-level system +
 tool_use/tool_result), and Responses (instructions + input items). The window comes
 from the same live catalogue the provider lists, not a stale table.
+
+Measured on the Token Plan channel: a 199,066-token prompt with a 65,536 reply
+budget was served, and so was a 278,187-token prompt. The declared 262,144 window is
+therefore not a hard vendor ceiling; the guard never refuses on it, and the
+re-labelled error says the prompt is over the **declared** window, keeping the
+vendor's own message.
 
 The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the
 ambiguous one, so re-labelling it is the only way to tell an over-window request

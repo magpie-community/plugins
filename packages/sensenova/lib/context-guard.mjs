@@ -358,7 +358,7 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat") {
       error: {
         type: "context_length_exceeded",
         code: "context_length_exceeded",
-        message: `prompt is at least ${need} tokens, which cannot fit ${modelIdOf(body)}'s context window of ${window}` +
+        message: `prompt is at least ${need} tokens, over ${modelIdOf(body)}'s declared context window of ${window}` +
           (vendorMessage ? `; upstream said: ${vendorMessage}` : ""),
         prompt_tokens: need,
         limit: window,
