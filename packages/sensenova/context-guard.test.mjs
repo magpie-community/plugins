@@ -1,15 +1,23 @@
 // Tests for the SenseNova plugin-local context guard.
 // Run: bun test packages/sensenova/context-guard.test.mjs
 //
-// The estimate must UNDER-COUNT: a refusal is only safe when the estimate
-// never exceeds the real token count. These tests pin that direction, per
-// review point on PR #2088:
-//   1. bytes/3 over-counted -> now 6 B/token for ASCII (measured 4-5),
-//      so 800KB of text that bytes/3 refused must pass through.
+// The guard never refuses before sending: the vendor's 400 is the only proof
+// a request did not fit. It re-labels that one generic 400 as
+// context_length_exceeded when its own estimate — an UNDER-count — already
+// cannot fit the declared window. These tests pin that direction and the
+// reply-side behaviour, per review point on PR #2088:
+//   0. pre-send refusal -> removed: the wrapper awaits the reply, passes any
+//      non-400 through untouched (identity, streaming included), and only
+//      re-labels a generic 400 whose request cannot fit.
+//   1. bytes/3 over-counted -> 6 B/token for ASCII (measured 4-5), plus
+//      per-character run caps measured on the API (8/128/16/8/64).
 //   2. images counted as text -> image_url / data: URL are skipped entirely.
-//   3. max_tokens counted against the window -> not counted: unproven.
+//   3. max_tokens counted against the window -> not counted: measured served.
+//   4. the three wires have different template overheads: chat 127,
+//      anthropic/responses 4 (STRUCTURAL_BY_WIRE).
 import { expect, test } from "bun:test";
 import {
+  STRUCTURAL_BY_WIRE,
   estimateNeed,
   estimateTokens,
   guardFetch,
@@ -26,6 +34,16 @@ const MODELS = [
 
 const post = (body) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
+// What SenseNova actually answers for an over-window request (measured): the
+// generic text it also uses for tool-shape/schema/plan failures.
+const GENERIC_400 = JSON.stringify({
+  error: { message: "inference request is invalid", type: "invalid_request_error" },
+});
+const generic400 = () => Promise.resolve(new Response(GENERIC_400, {
+  status: 400,
+  headers: { "content-type": "application/json" },
+}));
+
 test("modelIdOf / windowForModel / estimateNeed basics", () => {
   const body = { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "hi" }], max_tokens: 100 };
   expect(modelIdOf(body)).toEqual("sensenova-6.8-flash-lite");
@@ -35,25 +53,48 @@ test("modelIdOf / windowForModel / estimateNeed basics", () => {
   expect(need > 100).toEqual(true);
 });
 
-test("over-window request is rejected locally, upstream not called", async () => {
+test("review point 4: a vendor 200 is never refused locally, even when the estimate is over the window", async () => {
+  // The old guard refused before sending. The reviewer's #4: the wrapper sees
+  // the reply, so let the vendor decide. A request it serves proves it fit.
   let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("upstream", { status: 200 })); };
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const fetch = guardFetch(upstream, () => MODELS, true);
-  // 262144 tokens of ASCII at 6 B/token needs ~1.6MB; 1.8MB filler exceeds it.
-  const huge = "x".repeat(1_800_000);
-  const res = await fetch("/v1/chat/completions", post({
+  // 2.4M chars at the run cap of 8 = 300,000 tokens > 262,144 estimate
+  const huge = "x".repeat(2_400_000);
+  const body = {
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: huge }],
     max_tokens: 1000,
-  }));
+  };
+  expect(estimateNeed(body)).toBeGreaterThan(262_144);
+  const res = await fetch("/v1/chat/completions", post(body));
+  expect(res.status).toEqual(200);
+  expect(called).toEqual(1);
+});
+
+test("review point 4: over-window generic 400 is re-labelled context_length_exceeded", async () => {
+  // A 400 with the vendor's generic text, on a request our under-count says
+  // cannot fit: the one case the guard may classify. The vendor's message is
+  // kept, so the original evidence is not lost.
+  let called = 0;
+  const upstream = () => { called++; return generic400(); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const body = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }],
+    max_tokens: 1000,
+  };
+  const res = await fetch("/v1/chat/completions", post(body));
+  expect(called).toEqual(1);
   expect(res.status).toEqual(400);
-  const body = await res.json();
-  expect(body.error.type).toEqual("context_length_exceeded");
-  expect(body.error.code).toEqual("context_length_exceeded");
-  expect(body.error.message).toContain("context window of 262144");
-  expect(typeof body.error.prompt_tokens).toEqual("number");
-  expect(body.error.limit).toEqual(262_144);
-  expect(called).toEqual(0);
+  const parsed = await res.json();
+  expect(parsed.error.type).toEqual("context_length_exceeded");
+  expect(parsed.error.code).toEqual("context_length_exceeded");
+  expect(parsed.error.message).toContain("at least");
+  expect(parsed.error.message).toContain("context window of 262144");
+  expect(parsed.error.upstream_message).toEqual("inference request is invalid");
+  expect(parsed.error.prompt_tokens).toBeGreaterThanOrEqual(262_144);
+  expect(parsed.error.limit).toEqual(262_144);
 });
 
 test("review point 1: 800KB of English text with max_tokens:65536 passes through", async () => {
@@ -127,7 +168,9 @@ test("normal short request passes through untouched", async () => {
   expect(JSON.parse(body.echo).model).toEqual("sensenova-6.8-flash-lite");
 });
 
-test("upstream generic 400 is NOT rewritten (5486 lesson)", async () => {
+test("generic 400 on a request that fits is NOT rewritten (5486 lesson)", async () => {
+  // Same generic text, small request: our estimate cannot prove overflow, so
+  // the vendor's ambiguous error must pass through byte-for-byte.
   const generic = { error: { message: "SenseNova: inference request is invalid", type: "invalid_request_error" } };
   const upstream = () => Promise.resolve(new Response(JSON.stringify(generic), { status: 400 }));
   const fetch = guardFetch(upstream, () => MODELS, true);
@@ -140,6 +183,37 @@ test("upstream generic 400 is NOT rewritten (5486 lesson)", async () => {
   const body = await res.json();
   expect(body.error.type).toEqual("invalid_request_error");
   expect(body.error.message).toEqual("SenseNova: inference request is invalid");
+});
+
+test("non-generic 400 on an over-window request is NOT rewritten", async () => {
+  // The estimate being over the window only permits re-labelling the generic
+  // text (measured). A vendor error that names another cause must survive.
+  const precise = { error: { message: "tool schema is invalid", type: "invalid_request_error" } };
+  const upstream = () => Promise.resolve(new Response(JSON.stringify(precise), { status: 400 }));
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const res = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }],
+    max_tokens: 1000,
+  }));
+  expect(res.status).toEqual(400);
+  const body = await res.json();
+  expect(body.error.type).toEqual("invalid_request_error");
+  expect(body.error.message).toEqual("tool schema is invalid");
+});
+
+test("non-JSON generic 400 is re-labelled with the raw text kept", async () => {
+  const upstream = () => Promise.resolve(new Response("inference request is invalid", { status: 400 }));
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const res = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }],
+    max_tokens: 1000,
+  }));
+  const body = await res.json();
+  expect(body.error.type).toEqual("context_length_exceeded");
+  expect(body.error.upstream_message).toBeUndefined(); // no JSON message to keep
+  expect(body.error.message).toContain("cannot fit");
 });
 
 test("unknown model / disabled guard passes through", async () => {
@@ -165,31 +239,41 @@ test("readBodyText supports a Request clone", async () => {
 
 // --- boundary / adversarial cases (added after red-green calibration) ---
 
-test("boundary: need==window rejects (conservative >=); need==window-1 passes", async () => {
+test("boundary: need>=window never refuses; it only classifies a generic 400", async () => {
   const tiny = [{ id: "tiny", contextLength: 10_000 }];
-  let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
-  const fetch = guardFetch(upstream, () => tiny, true);
 
   // Binary-search a filler length whose estimate equals exactly 10_000.
+  // With the letter run cap at 8, reaching ~9,900 content tokens needs ~79k
+  // characters; the search range must exceed that.
   const sizeAt = (n) => estimateNeed({ model: "tiny", messages: [{ role: "user", content: "x".repeat(n) }], max_tokens: 0 });
-  let lo = 0, hi = 60_000;
+  let lo = 0, hi = 120_000;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     if (sizeAt(mid) < 10_000) lo = mid + 1; else hi = mid;
   }
   const exact = { model: "tiny", messages: [{ role: "user", content: "x".repeat(lo) }], max_tokens: 0 };
   expect(estimateNeed(exact)).toEqual(10_000);
-  // The guard is deliberately conservative: need >= window is rejected.
-  const res = await fetch("/v1/chat/completions", post(exact));
-  expect(res.status).toEqual(400);
-  expect(called).toEqual(0);
 
+  // The vendor serving it ends the matter: no local refusal at any estimate.
+  let called = 0;
+  const ok = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetchOk = guardFetch(ok, () => tiny, true);
+  const r1 = await fetchOk("/v1/chat/completions", post(exact));
+  expect(r1.status).toEqual(200);
+  expect(called).toEqual(1);
+
+  // The vendor rejecting it generically is the one case we may classify.
+  const bad = guardFetch(() => generic400(), () => tiny, true);
+  const r2 = await bad("/v1/chat/completions", post(exact));
+  expect(r2.status).toEqual(400);
+  expect((await r2.json()).error.type).toEqual("context_length_exceeded");
+
+  // One token under the window: the same generic 400 cannot be proven overflow.
   const under = { ...exact, messages: [{ role: "user", content: "x".repeat(lo - 1) }] };
   expect(estimateNeed(under)).toEqual(9_999);
-  const res2 = await fetch("/v1/chat/completions", post(under));
-  expect(res2.status).toEqual(200);
-  expect(called).toEqual(1);
+  const r3 = await bad("/v1/chat/completions", post(under));
+  expect(r3.status).toEqual(400);
+  expect((await r3.json()).error.type).toEqual("invalid_request_error");
 });
 
 test("adversarial: malformed JSON body / non-object body passes through", async () => {
@@ -205,15 +289,15 @@ test("adversarial: malformed JSON body / non-object body passes through", async 
 
 test("guardFetch works with a Request input, not just init.body", async () => {
   let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const upstream = () => { called++; return generic400(); };
   const fetch = guardFetch(upstream, () => MODELS, true);
-  const huge = "x".repeat(1_800_000);
   const req = new Request("https://token.sensenova.cn/v1/chat/completions", post({
-    model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: huge }], max_tokens: 1000,
+    model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(2_400_000) }], max_tokens: 1000,
   }));
   const res = await fetch(req);
   expect(res.status).toEqual(400);
-  expect(called).toEqual(0);
+  expect(called).toEqual(1);
+  expect((await res.json()).error.type).toEqual("context_length_exceeded");
 });
 
 // --- under-counting direction (the reviewer's core point) ---
@@ -303,21 +387,23 @@ test("mixed CJK + emoji does not crash and under-counts", () => {
   expect(n).toBeLessThan(mixed.length); // under-count: 19 chars, count < 19
 });
 
-test("long Chinese prompt over the window is rejected locally", async () => {
-  // 1,320,000 CJK chars at 0.4 token/char = 528,000 + 100 structural > window
-  let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
-  const fetch = guardFetch(upstream, () => MODELS, true);
+test("long Chinese prompt: served if the vendor serves it, classified only on a generic 400", async () => {
+  // 1,320,000 CJK chars at 0.4 token/char = 528,000 + structural > window.
   const zh = "你好".repeat(660_000); // 1.32M chars = 528K tokens at 0.4/char
-  const res = await fetch("/v1/chat/completions", post({
+  const body = {
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: zh }],
     max_tokens: 1000,
-  }));
-  expect(res.status).toEqual(400);
-  expect(called).toEqual(0);
-  const body = await res.json();
-  expect(body.error.type).toEqual("context_length_exceeded");
+  };
+  let called = 0;
+  const ok = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const served = await guardFetch(ok, () => MODELS, true)("/v1/chat/completions", post(body));
+  expect(served.status).toEqual(200);
+  expect(called).toEqual(1);
+
+  const classified = await guardFetch(() => generic400(), () => MODELS, true)("/v1/chat/completions", post(body));
+  expect(classified.status).toEqual(400);
+  expect((await classified.json()).error.type).toEqual("context_length_exceeded");
 });
 
 // --- the core promise: our estimate never exceeds what the vendor counted ---
@@ -357,10 +443,69 @@ test("measured table: the guard's own estimate never exceeds the vendor's", () =
   for (const { name, text, content } of MEASURED) {
     // the guard counts the text plus structural overhead, so compare the
     // text part alone against the vendor's content count
-    const ours = estimateNeed({ model: "m", messages: [{ role: "user", content: text }] }) - 100;
+    const ours = estimateNeed({ model: "m", messages: [{ role: "user", content: text }] }) -
+      STRUCTURAL_BY_WIRE.chat;
     if (ours > content) over.push(`${name}: ours ${ours.toFixed(2)} > measured ${content}`);
   }
   expect(over).toEqual([]);
+});
+
+// --- run caps: long runs of one character (the reviewer's filler point) ---
+//
+// Measured on the API (single-character fills): a run of N identical chars
+// costs ceil(N / cap) tokens, caps 8 (letters), 128 (space), 16 (newline),
+// 8 (tab), 64 ('=' and ASCII punctuation). Without the cap, an 8000-char run
+// of 'x' estimated 1.33x its real count and a 20,000-space run 21x.
+test("run caps match the API: letters 8, space 128, newline 16, tab 8, '=' 64", () => {
+  expect(estimateTokens("x".repeat(1_800_000))).toEqual(225_000);
+  expect(estimateTokens(" ".repeat(1_800_000))).toEqual(Math.ceil(1_800_000 / 128));
+  expect(estimateTokens("\n".repeat(1_800_000))).toEqual(112_500);
+  expect(estimateTokens("\t".repeat(1_800_000))).toEqual(225_000);
+  expect(estimateTokens("=".repeat(1_800_000))).toEqual(28_125);
+  // the 8000-char filler the reviewer used: 1000 tokens, not 1333
+  expect(estimateTokens("x".repeat(8000))).toEqual(1000);
+  expect(estimateTokens(" ".repeat(20_000))).toEqual(157);
+  expect(estimateTokens("\n".repeat(4000))).toEqual(250);
+});
+
+test("short runs keep the per-character ratio; only longer runs reach the cap", () => {
+  // 'abc' is 3/6, not ceil(3/8)=1: the rounded cap is larger than the ratio,
+  // so the ratio wins and normal prose keeps 6-bytes-per-token.
+  expect(estimateTokens("abc")).toBeCloseTo(0.5, 5);
+  expect(estimateTokens("hello")).toBeCloseTo(5 / 6, 5);
+  // spaces between words keep 1/6 each below the cap
+  expect(estimateTokens("a b")).toBeCloseTo(3 / 6, 5);
+  // 8 identical letters: the rounded cap (1) is below 8/6, so the cap holds it at 1
+  expect(estimateTokens("x".repeat(8))).toEqual(1);
+  expect(estimateTokens("x".repeat(24))).toEqual(3);
+  expect(estimateTokens("x".repeat(25))).toEqual(4);
+});
+
+test("run caps never raise an estimate above the uncapped ratio", () => {
+  for (const n of [1, 4, 7, 8, 9, 24, 25, 64, 100, 1000]) {
+    expect(estimateTokens("x".repeat(n))).toBeLessThanOrEqual(n / 6 + 1e-9);
+    expect(estimateTokens(" ".repeat(n))).toBeLessThanOrEqual(n / 6 + 1e-9);
+  }
+});
+
+// --- per-wire structural overhead (measured: chat 127, anthropic/responses 4) ---
+
+test("structural overhead is per wire: chat 100, anthropic/responses 4", () => {
+  expect(STRUCTURAL_BY_WIRE).toEqual({ chat: 100, anthropic: 4, responses: 4 });
+  const body = { model: "m", messages: [{ role: "user", content: "hello world" }] };
+  const chat = estimateNeed(body);
+  const anthropic = estimateNeed(body, "anthropic");
+  const responses = estimateNeed(body, "responses");
+  expect(chat - anthropic).toEqual(STRUCTURAL_BY_WIRE.chat - STRUCTURAL_BY_WIRE.anthropic);
+  expect(anthropic).toEqual(responses);
+  expect(anthropic).toEqual(Math.ceil(estimateTokens("hello world")) + 4);
+  // an unknown protocol falls back to the chat overhead, not to 0
+  expect(estimateNeed(body, "bogus")).toEqual(chat);
+  // the system/instructions fields are counted on top for their wires
+  expect(estimateNeed({ ...body, system: "be brief" }, "anthropic"))
+    .toBeGreaterThan(anthropic);
+  expect(estimateNeed({ model: "m", input: "hello world" }, "responses"))
+    .toEqual(responses);
 });
 
 // --- failure-mode coverage: the shapes that can still go wrong ---
@@ -489,14 +634,14 @@ test("scope: default guards only sensenova-* models", async () => {
 });
 
 test("scope: the sensenova model is guarded, a non-sensenova one is not", async () => {
-  // Same over-window body, two models: the one whose 400 is ambiguous is
-  // refused locally, the other is passed through.
+  // Same over-window body, two models: a generic 400 for the one whose 400 is
+  // ambiguous is classified; the other keeps the vendor's error untouched.
   const tiny = [
     { id: "sensenova-6.8-flash-lite", contextLength: 10_000 },
-    { id: "deepseek-flash", contextLength: 1_048_576 },
+    { id: "deepseek-flash", contextLength: 10_000 },
   ];
   let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const upstream = () => { called++; return generic400(); };
   const fetch = guardFetch(upstream, () => tiny, (modelId) => guardCovers(modelId, true, false));
   const huge = "x".repeat(1_000_000);
 
@@ -505,34 +650,67 @@ test("scope: the sensenova model is guarded, a non-sensenova one is not", async 
   }));
   expect(snRes.status).toEqual(400);
   expect((await snRes.json()).error.type).toEqual("context_length_exceeded");
-  expect(called).toEqual(0);
 
+  // deepseek's window is the same tiny 10k: if the guard leaked its scope, the
+  // same estimate would classify this one too. It must not.
   const dsRes = await fetch("/v1/chat/completions", post({
     model: "deepseek-flash", messages: [{ role: "user", content: huge }],
   }));
-  expect(dsRes.status).toEqual(200);
-  expect(called).toEqual(1);
+  expect(dsRes.status).toEqual(400);
+  expect((await dsRes.json()).error.type).toEqual("invalid_request_error");
+  expect(called).toEqual(2);
 });
 
 test("scope: contextGuardAllModels extends coverage, and off disables all", async () => {
   const tiny = [{ id: "deepseek-flash", contextLength: 10_000 }];
   let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const upstream = () => { called++; return generic400(); };
   const huge = "x".repeat(1_000_000);
 
   // all models: deepseek is guarded too
   const all = guardFetch(upstream, () => tiny, (m) => guardCovers(m, true, true));
-  expect((await all("/v1/chat/completions", post({
+  const allRes = await all("/v1/chat/completions", post({
     model: "deepseek-flash", messages: [{ role: "user", content: huge }],
-  }))).status).toEqual(400);
-  expect(called).toEqual(0);
-
-  // off: nothing is guarded
-  const off = guardFetch(upstream, () => tiny, (m) => guardCovers(m, false, false));
-  expect((await off("/v1/chat/completions", post({
-    model: "deepseek-flash", messages: [{ role: "user", content: huge }],
-  }))).status).toEqual(200);
+  }));
+  expect((await allRes.json()).error.type).toEqual("context_length_exceeded");
   expect(called).toEqual(1);
+
+  // off: nothing is guarded, the vendor's 400 comes back untouched
+  const off = guardFetch(upstream, () => tiny, (m) => guardCovers(m, false, false));
+  const offRes = await off("/v1/chat/completions", post({
+    model: "deepseek-flash", messages: [{ role: "user", content: huge }],
+  }));
+  expect((await offRes.json()).error.type).toEqual("invalid_request_error");
+  expect(called).toEqual(2);
+});
+
+test("enabled=false does not even read the body", async () => {
+  // A hard-off guard must not touch a one-shot body: the upstream gets the
+  // original object, and the guard never consumed it.
+  let reads = 0;
+  const oneShot = { text: async () => { reads++; return "{}"; }, getReader() {} };
+  let got = null;
+  const fetch = guardFetch((_input, init) => { got = init.body; return Promise.resolve(new Response("ok")); },
+    () => MODELS, false);
+  const res = await fetch("/v1/chat/completions", { method: "POST", body: oneShot });
+  expect(res.status).toEqual(200);
+  expect(reads).toEqual(0);
+  expect(got).toBe(oneShot);
+});
+
+test("a non-400 response is the very same object: streaming stays untouched", async () => {
+  const sent = new Response(new ReadableStream({
+    start(c) {
+      c.enqueue(new TextEncoder().encode("data: hello\n\n"));
+      c.close();
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  const fetch = guardFetch(() => Promise.resolve(sent), () => MODELS, true);
+  const res = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "hi" }],
+  }));
+  expect(res).toBe(sent);
+  expect(await res.text()).toEqual("data: hello\n\n");
 });
 
 test("failure mode (combo): guard-off does not consume a stream init.body", async () => {

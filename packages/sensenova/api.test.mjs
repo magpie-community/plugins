@@ -42,8 +42,8 @@ function serve(list = CATALOGUE, planIds = ["glm-5.2", "sensenova-6.8-flash-lite
   })
 }
 
-async function plugin() {
-  return SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+async function plugin(options) {
+  return SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, options)
 }
 
 // the host's own default for a lead it isn't told (host.js RENEW_LEAD)
@@ -175,15 +175,52 @@ test("the loader serves the models with the key, at the platform's base URL", as
   // itself (host.js sdkHeaders), so the loader only says where and with what
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
-  // The loader now supplies a plugin-local context guard (context-guard.mjs).
-  // It is a function and only intercepts an over-window request; upstream
-  // errors are passed through untouched (context-guard.test.mjs).
+  // The loader supplies a plugin-local context guard (context-guard.mjs). It
+  // never refuses before sending: it awaits the vendor's reply and re-labels
+  // only a generic 400 the prompt cannot fit (context-guard.test.mjs).
   expect(typeof loader.fetch).toBe("function")
-  // An over-window request is rejected locally before any upstream call.
+  f.route("POST /chat/completions", () =>
+    json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400),
+  )
   const res = await loader.fetch(`${f.origin}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(1_800_000) }], max_tokens: 1000 }),
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(2_400_000) }], max_tokens: 1000 }),
+  })
+  expect(res.status).toBe(400)
+  expect((await res.json()).error.type).toBe("context_length_exceeded")
+  // the vendor really was called: this classified a reply, it did not refuse
+  // before sending
+  expect(f.seen.filter((r) => r.path === "/chat/completions").length).toBe(1)
+})
+
+test("guard off: the loader leaves fetch untouched (no wrapper, no body read)", async () => {
+  f = fakeSenseNova()
+  const p = await plugin({ context_guard: false })
+  const loader = await p.auth.loader(async () => auth)
+  expect(loader.fetch).toBe(globalThis.fetch)
+})
+
+test("context_guard_all_models reaches the loader's guard, against the live catalogue window", async () => {
+  // Two wiring facts in one request: the all-models option reaches the guard,
+  // and the window comes from the live catalogue (10,000 here), not the
+  // curated fallback (deepseek-flash: 1,048,576, which would not classify).
+  f = fakeSenseNova()
+  f.route("GET /models", () => json({
+    data: [{ id: "deepseek-flash", name: "deepseek-flash", context_length: 10_000, max_output_length: 1000,
+      input_modalities: ["text"], output_modalities: ["text"] }],
+  }))
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["deepseek-flash"])))
+  const p = await plugin({ context_guard_all_models: true })
+  await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth }) // populate the live catalogue
+  const loader = await p.auth.loader(async () => auth)
+  f.route("POST /chat/completions", () =>
+    json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400),
+  )
+  const res = await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: "x".repeat(1_000_000) }], max_tokens: 1000 }),
   })
   expect(res.status).toBe(400)
   expect((await res.json()).error.type).toBe("context_length_exceeded")

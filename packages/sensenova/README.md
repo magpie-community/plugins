@@ -91,21 +91,31 @@ the same account share the prefix. Two provider options:
 create a key on browser sign-in (default on), prune old magpie keys (default off,
 keeps this account's newest two).
 
-A third option adds the context guard (default on): an over-window request is refused
-locally with 400 `context_length_exceeded` before it is sent upstream, instead of
-dying on SenseNova's generic 400 (which it shares with tool-shape and schema errors).
-The estimate deliberately under-counts — English ~6 bytes/token, CJK ~0.4 tokens/char,
-digit runs ~3.5 chars/token, emoji 2 tokens/char, images skipped entirely, reply budget
-not counted. It reads all three wires the plugin can speak: chat (messages/tool_calls),
-Anthropic Messages (messages + top-level system + tool_use/tool_result), and Responses
-(instructions + input items) — so it never refuses what the vendor would serve. Upstream errors are never
-rewritten.
+A third option adds the context guard (default on): it waits for the vendor's reply
+and re-labels the generic 400 (`inference request is invalid`) as 400
+`context_length_exceeded` when the prompt cannot fit the model's declared window.
+It never refuses before sending — a request the vendor serves is passed through
+untouched, so the vendor, not an estimate, decides what fits — and every other
+response, streaming included, is returned as the very same object.
+
+The estimate deliberately under-counts: English ~6 bytes/token with measured caps
+of 8 chars/token (letters), 128 (spaces), 16 (newlines), 8 (tabs) and 64 (`=` and
+other ASCII punctuation) on long runs; CJK ~0.4 tokens/char; digit runs ~3.5
+chars/token; emoji 2 tokens/char; images skipped entirely; reply budget not counted.
+Against a 21-family corpus measured on the API it never exceeds any family's real
+count (median 0.58x, three single-character fills pinned at exactly 1.00x by the
+caps). Structural overhead is per wire: chat 100 (measured 127), Anthropic
+Messages 4, Responses 4. It reads all three wires the plugin can speak: chat
+(messages/tool_calls), Anthropic Messages (messages + top-level system +
+tool_use/tool_result), and Responses (instructions + input items). The window comes
+from the same live catalogue the provider lists, not a stale table.
 
 The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the
-ambiguous one, so a local refusal is the only way to tell an over-window request from
-a malformed one. DeepSeek answers with a precise Go error (`json: cannot unmarshal ...`),
-so its 400 already says what went wrong — guarding it there would add false-refusal
-risk without adding disambiguation. Two options control this:
+ambiguous one, so re-labelling it is the only way to tell an over-window request
+from a malformed one. DeepSeek answers with a precise Go error
+(`json: cannot unmarshal ...`), so its 400 already says what went wrong — guarding
+it there would add false-classification risk without adding disambiguation. Two
+options control this:
 
 - `context_guard` (default on) — the guard itself; off disables it everywhere.
 - `context_guard_all_models` (default off) — also guard the non-sensenova models.

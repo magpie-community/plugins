@@ -687,17 +687,23 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        // Plugin-local context guard: reject an over-window request before it
-        // reaches SenseNova's ambiguous generic 400. The option decides which
-        // models it covers — default: only sensenova-*, whose 400 is the
-        // ambiguous one; "all models": every model this provider serves.
-        // Upstream errors are never rewritten either way.
+        // Plugin-local context guard: re-label SenseNova's ambiguous generic
+        // 400 as context_length_exceeded when the prompt cannot fit the
+        // model's declared window. The option decides which models it covers
+        // — default: only sensenova-*, whose 400 is the ambiguous one; "all
+        // models": every model this provider serves. It never refuses before
+        // sending: only the vendor's own 400 is re-labelled.
         const guardOn = optionEnabled(magpie, options, "context_guard", true);
         const guardAll = optionEnabled(magpie, options, "context_guard_all_models", false);
         const upstreamFetch = globalThis.fetch;
-        const models = chatModels(FALLBACK_MODELS);
-        const fetch = guardFetch(upstreamFetch, () => models,
-          (modelId) => guardCovers(modelId, guardOn, guardAll));
+        // Same table the provider declares (live catalog, curated fallback):
+        // the guard must judge against the window magpie shows, not a stale copy.
+        const models = chatModels(catalog.peek() ?? FALLBACK_MODELS);
+        // Off: leave the fetch untouched, not even a body read.
+        const fetch = guardOn
+          ? guardFetch(upstreamFetch, () => models,
+            (modelId) => guardCovers(modelId, guardOn, guardAll), protocol)
+          : upstreamFetch;
         return {
           baseURL,
           apiKey,
