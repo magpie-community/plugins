@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, findParkedByCall, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -74,6 +74,88 @@ test("at AGY_TUI_MAX_PARKED, park closes the oldest waiting turn, and a stale wa
       }
     }
   })
+})
+
+test("findParkedByCall resumes unnamed Gemini tool calls with rotated synthetic ids, enforces isolation and refuses ambiguity", () => {
+  const mkTurn = (home, scope, messages) => ({ home, scope, messages, ended: false, close() {} })
+  const base = [{ role: "system", content: "Be brief." }, { role: "user", content: "read a and b" }]
+  const t1 = mkTurn("/tmp/h1", "s1", [
+    ...base,
+    { role: "assistant", content: null, tool_calls: [{ id: "call_old_0", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+    { role: "tool", tool_call_id: "call_old_0", content: "A" },
+  ])
+  const tOtherScope = mkTurn("/tmp/h1", "s2", t1.messages)
+  try {
+    park([
+      { id: "call_mcp_1", name: "read", arguments: { path: "b.txt" } },
+      { id: "call_mcp_2", name: "read", arguments: { path: "c.txt" } },
+    ], t1)
+    park([{ id: "call_other", name: "read", arguments: { path: "b.txt" } }], tOtherScope)
+
+    // Gateway re-randomized BOTH the historical call id (call_old_0 -> call_rand_0)
+    // and the new pending call ids (call_mcp_1/2 -> call_rand_1/2), and results arrived out of order.
+    const nextMsgs = [
+      ...base,
+      { role: "assistant", content: null, tool_calls: [{ id: "call_rand_0", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+      { role: "tool", tool_call_id: "call_rand_0", content: "A" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "call_rand_1", type: "function", function: { name: "read", arguments: '{ "path": "b.txt" }' } },
+          { id: "call_rand_2", type: "function", function: { name: "read", arguments: '{"path":"c.txt"}' } },
+        ],
+      },
+      { role: "tool", tool_call_id: "call_rand_2", content: "C" },
+      { role: "tool", tool_call_id: "call_rand_1", content: "B" },
+    ]
+    const results = nextMsgs.slice(-2)
+    const found = findParkedByCall("/tmp/h1", "s1", nextMsgs, results)
+    expect(found).not.toBeNull()
+    expect(found.key).toBe(t1.parkedKey)
+    expect(found.idMap.get("call_rand_1")).toBe("call_mcp_1")
+    expect(found.idMap.get("call_rand_2")).toBe("call_mcp_2")
+
+    // Different scope or home must not match.
+    expect(findParkedByCall("/tmp/h2", "s1", nextMsgs, results)).toBeNull()
+    expect(findParkedByCall("/tmp/h1", "s2", nextMsgs, results)).toBeNull()
+
+    // Edited earlier message must not match.
+    const edited = nextMsgs.map((m, i) => (i === 1 ? { ...m, content: "read x and y" } : m))
+    expect(findParkedByCall("/tmp/h1", "s1", edited, results)).toBeNull()
+
+    // Ambiguous second identical parked turn in the same (home, scope) must refuse to guess.
+    const tDup = mkTurn("/tmp/h1", "s1", t1.messages)
+    try {
+      park([
+        { id: "call_mcp_dup_1", name: "read", arguments: { path: "b.txt" } },
+        { id: "call_mcp_dup_2", name: "read", arguments: { path: "c.txt" } },
+      ], tDup)
+      expect(findParkedByCall("/tmp/h1", "s1", nextMsgs, results)).toBeNull()
+    } finally {
+      if (tDup.parkedKey) takeParked(tDup.parkedKey)
+    }
+  } finally {
+    if (t1.parkedKey) takeParked(t1.parkedKey)
+    if (tOtherScope.parkedKey) takeParked(tOtherScope.parkedKey)
+  }
+})
+
+test("normalizeCallIds preserves pairing across rotated synthetic ids without collapsing unmatched tool ids", () => {
+  const a = [
+    { role: "assistant", content: null, tool_calls: [{ id: "call_aaa", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_aaa", content: "ok" },
+  ]
+  const b = [
+    { role: "assistant", content: null, tool_calls: [{ id: "call_bbb", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_bbb", content: "ok" },
+  ]
+  const broken = [
+    { role: "assistant", content: null, tool_calls: [{ id: "call_bbb", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_dangling", content: "ok" },
+  ]
+  expect(chatKey(normalizeCallIds(a))).toBe(chatKey(normalizeCallIds(b)))
+  expect(chatKey(normalizeCallIds(a))).not.toBe(chatKey(normalizeCallIds(broken)))
 })
 
 test("agy waits for a tool call longer than the turn waits for its result, whatever the wait is set to", () => {
@@ -2747,6 +2829,43 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
       else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
     }
+  }, 30_000)
+
+  test("a parked tool turn resumes when an id-less Gemini client comes back with a synthesized tool_call_id", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    const req1 = [{ role: "system", content: "Be brief." }, { role: "user", content: "read a.txt for me" }]
+    const res1 = await call({ messages: req1 })
+    expect(res1.status).toBe(200)
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    const first = (await res1.json()).choices[0]
+    expect(first.finish_reason).toBe("tool_calls")
+    expect(first.message.tool_calls[0].id).toBe("call_fake1")
+    const prompt1 = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt
+    // Simulate Gemini id-less client (e.g. Antigravity Desktop IDE) whose gateway
+    // synthesized a fresh tool_call_id ("call_synth_999") instead of "call_fake1".
+    const rotatedAssistant = {
+      ...first.message,
+      tool_calls: first.message.tool_calls.map((c) => ({ ...c, id: "call_synth_999" })),
+    }
+    const req2 = [
+      ...req1,
+      rotatedAssistant,
+      { role: "tool", tool_call_id: "call_synth_999", content: "hello from a.txt" },
+    ]
+    const res2 = await call({ messages: req2 })
+    expect(res2.status).toBe(200)
+    const second = (await res2.json()).choices[0]
+    expect(second.finish_reason).toBe("stop")
+    expect(second.message.content).toBe("the fake's answer after the tool")
+    // Same live agy resumed (no replay) and MCP received the original parked call id.
+    expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe(prompt1)
+    const delivered = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+    expect(delivered.id).toBe("call_fake1")
+    expect(delivered.content).toBe("hello from a.txt")
+    expect(await gone(r.home)).toBe(true)
+    expect(await gone(r.dir)).toBe(true)
   }, 30_000)
 
   // Claude Code's plugin MCP tools have names past what agy's functions

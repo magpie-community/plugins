@@ -2410,7 +2410,10 @@ export function parkedHistoryCut(waitingMessages, messages, calls) {
   if (assistant < 0) return false
   const asked = Array.isArray(messages[assistant].tool_calls) ? messages[assistant].tool_calls : []
   const callKey = (id, name, args) => JSON.stringify([id ?? "", name ?? "", canonical(args)])
-  const given = (a) => { try { return JSON.parse(a) } catch { return a } }
+  const given = (a) => {
+    if (typeof a !== "string") return a ?? {}
+    try { return JSON.parse(a) } catch { return a }
+  }
   if (asked.length !== calls.length || asked.some((c, i) =>
     callKey(c?.id, c?.function?.name, given(c?.function?.arguments)) !== callKey(calls[i].id, calls[i].name, calls[i].arguments ?? {}))) return false
   const last = waitingMessages.at(-1)
@@ -2459,6 +2462,81 @@ function traceToolContinuation(request, outcome, reason, conversation) {
   if (process.env.AGY_TUI_TRACE_RESUME === "1") {
     console.error(JSON.stringify({ plugin: PROVIDER_ID, request, event: "tool_continuation", outcome, reason, conversation }))
   }
+}
+
+// Clients that follow Gemini's id-less functionCall/functionResponse wire
+// format (such as Antigravity Desktop IDE) omit call ids, so a gateway
+// translating to Chat synthesizes fresh call_* ids on every request.
+// normalizeCallIds rewrites each tool call id (and the matching tool result's
+// tool_call_id) to its first-seen ordinal while preserving call-to-result
+// pairing, so prefix comparison still sees unchanged history.
+export function normalizeCallIds(messages) {
+  if (!Array.isArray(messages)) return messages
+  const seen = new Map()
+  let next = 0
+  const remap = (id) => {
+    if (!id) return ""
+    if (!seen.has(id)) seen.set(id, `#${next++}`)
+    return seen.get(id)
+  }
+  return messages.map((m) => {
+    if (!m || typeof m !== "object") return m
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      return { ...m, tool_calls: m.tool_calls.map((c) => (c && typeof c === "object" ? { ...c, id: remap(c.id) } : c)) }
+    }
+    if (m.role === "tool" && m.tool_call_id) {
+      const mapped = seen.get(m.tool_call_id)
+      return mapped ? { ...m, tool_call_id: mapped } : m
+    }
+    return m
+  })
+}
+
+// Fallback lookup for Gemini clients (such as Antigravity Desktop IDE) that
+// omit functionCall/functionResponse ids: the gateway synthesizes fresh
+// tool_call_ids on each request, so direct id lookup misses parked turns.
+// Match only when a single alive parked turn in the same (home, scope) has
+// the exact same pending calls (name + canonical args in order) and an
+// unchanged conversation prefix (up to rotated synthetic call ids).
+// Ambiguous matches return null and fall back to replay.
+export function findParkedByCall(home, scope, messages, results) {
+  if (!Array.isArray(messages) || !Array.isArray(results) || !results.length) return null
+  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  if (assistant < 0) return null
+  const asked = Array.isArray(messages[assistant]?.tool_calls) ? messages[assistant].tool_calls : []
+  if (!asked.length || asked.length !== results.length) return null
+  const given = (a) => {
+    if (typeof a !== "string") return a ?? {}
+    try { return JSON.parse(a) } catch { return a }
+  }
+  const sig = (name, args) => JSON.stringify([String(name ?? ""), canonical(given(args))])
+  const askedSigs = asked.map((c) => sig(c?.function?.name, c?.function?.arguments))
+  const askedIndex = new Map()
+  for (let i = 0; i < asked.length; i++) {
+    const cid = asked[i]?.id
+    if (!cid || askedIndex.has(cid)) return null
+    askedIndex.set(cid, i)
+  }
+  const seenResults = new Set()
+  for (const r of results) {
+    if (!askedIndex.has(r?.tool_call_id) || seenResults.has(r.tool_call_id)) return null
+    seenResults.add(r.tool_call_id)
+  }
+  const normMessages = normalizeCallIds(messages)
+  let hit = null
+  for (const [k, entry] of parked.entries()) {
+    const turn = entry?.turn
+    if (!turn || turn.ended || turn.home !== home || turn.scope !== scope) continue
+    if (!Array.isArray(entry.calls) || entry.calls.length !== asked.length) continue
+    if (entry.calls.some((c, i) => sig(c?.name, c?.arguments ?? {}) !== askedSigs[i])) continue
+    const changes = []
+    if (!parkedPrefixMatches(normalizeCallIds(turn.messages), normMessages, changes)) continue
+    if (hit) return null
+    const idMap = new Map()
+    for (let i = 0; i < asked.length; i++) idMap.set(asked[i].id, entry.ids[i])
+    hit = { key: k, entry, changes, idMap }
+  }
+  return hit
 }
 
 export function takeParked(key) {
@@ -3933,28 +4011,37 @@ export async function handle(home, input, init = {}) {
     const noteAt = notes.findIndex((message) => message?.role !== "tool")
     const results = [result, ...(noteAt < 0 ? notes : notes.slice(0, noteAt))]
     const keys = results.map((message) => parkedKey(home, scope, message.tool_call_id))
-    const key = keys.find((candidate) => parked.has(candidate))
-    const entry = key && parked.get(key)
+    let key = keys.find((candidate) => parked.has(candidate))
+    let entry = key && parked.get(key)
+    let fallback = null
+    if (!entry) {
+      fallback = findParkedByCall(home, scope, body.messages, results)
+      if (fallback) {
+        key = fallback.key
+        entry = fallback.entry
+      }
+    }
     const waiting = entry?.turn
     if (waiting && !waiting.ended) {
       // a cut is taken only while agy holds more of the generation: with
       // nothing held, a compacted chat starts over from the client's
       // history, so the usage is the compacted chat's (#1991)
-      const changes = []
-      const same = parkedPrefixMatches(waiting.messages, body.messages, changes)
+      const changes = fallback ? fallback.changes : []
+      const same = fallback ? true : parkedPrefixMatches(waiting.messages, body.messages, changes)
       const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls)
       const prefixMatches = same || cut
+      const idOf = (cid) => (fallback ? fallback.idMap.get(cid) : cid)
       let replies
       let imaged = false
       if (prefixMatches) {
         try {
-          if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
+          if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => idOf(message.tool_call_id) === id))) {
             const trailing = [
               ...(changes.length ? [{ role: "system", content: changedInstructions(changes) }] : []),
               ...notes.slice(results.length - 1),
             ]
             replies = results.map((message, i) => ({
-              id: message.tool_call_id,
+              id: idOf(message.tool_call_id),
               content: resultContent(message, i === results.length - 1 ? trailing : []),
               isError: message.is_error === true,
             }))
@@ -3976,7 +4063,7 @@ export async function handle(home, input, init = {}) {
       if (replies && waiting.replyAll(replies)) {
         waiting.messages = body.messages
         waiting.watch(signal)
-        traceToolContinuation(id, "resumed", cut ? "history_cut" : imaged ? "image_steered" : undefined, waiting.conversation())
+        traceToolContinuation(id, "resumed", cut ? "history_cut" : imaged ? "image_steered" : fallback ? "unnamed_call" : undefined, waiting.conversation())
         return respond(id, model, waiting, body)
       }
       traceToolContinuation(
