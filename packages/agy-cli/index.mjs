@@ -2014,6 +2014,9 @@ function modelLimits(id) {
   if (/^(?:gemini-4-argon|gemini-3\.8-flash)$/i.test(family)) return { context: 1048576, output: 65536 }
   // Gemini 4 Carbon (Ultra plans): the numbers Antigravity's own model list gives it
   if (/^gemini-4-carbon$/i.test(family)) return { context: 1048576, output: 262144 }
+  // Gemini 4 Neon: Antigravity docs (antigravity.google/docs/models) list Up to 512K context;
+  // Google's Gemini API listing sets 65536 max output tokens.
+  if (/^gemini-4-neon$/i.test(family)) return { context: 524288, output: 65536 }
   if (/^claude-(?:opus|sonnet)-5-5$/i.test(family)) return { context: 1000000, output: 64000 }
   // Antigravity's own model list (internal/provider/testdata/antigravity-models-2026-10-20.json
   // in magpie): maxTokens/maxOutputTokens

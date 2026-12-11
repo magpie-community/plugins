@@ -896,6 +896,7 @@ test("服务端换了开放的型号，下一个请求的会话一说目录就�
     assert.equal(parsed.error, null, JSON.stringify(parsed.error))
     const after = await kit.models()
     for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5", "claude-sonnet-5-5"]) assert.ok(after[id], `会话说了以后应列出 ${id}`)
+    assert.deepEqual(JSON.parse(JSON.stringify(after["gemini-4-neon"]?.limit ?? null)), { context: 524288, output: 65536 })
     assert.equal(after["claude-sonnet-4-6"], undefined, "不应再列出已不开放的型号")
     assert.equal(after["claude-opus-4-6-thinking"], undefined, "不应再列出已不开放的型号")
     assert.equal(after["gemini-3.1-flash-image"]?.capabilities?.output?.text, false, "图片模型仍不应是聊天型号")
