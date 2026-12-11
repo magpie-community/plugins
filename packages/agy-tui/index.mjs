@@ -1528,6 +1528,16 @@ function spareKey({ agy, home, model, tools, helper, conversation, scope = "" })
   return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope]))
 }
 
+// fitOf is what an agy was started with that a request has to ask the same
+// of to go on in it, as spareKey has them: the model at its level, and the
+// tools. A parked turn goes on only for a request that fits it; another
+// model, level or set of tools (including a tool list that grew mid-turn,
+// since the parked agy cannot call newly added tools) closes the parked
+// turn and replays in a fresh agy.
+export function fitOf(model, tools) {
+  return sha(JSON.stringify([model ?? "", tools ?? []]))
+}
+
 async function takeSpare(key) {
   const s = spares.get(key)
   if (!s) {
@@ -2113,6 +2123,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       live,
       home,
       scope,
+      // the model and tools its agy runs with (fitOf)
+      fit: fitOf(model, tools),
       // the request's chat, which the conversation is kept under once the
       // turn answers (handle gives each request's that goes on with it)
       messages: req.messages ?? null,
@@ -4091,7 +4103,21 @@ export async function handle(home, input, init = {}) {
       }
     }
     const waiting = entry?.turn
+    // the request's model (at its level) and tools are the parked agy's, or
+    // it isn't the one to go on in: the turn is replayed in an agy started
+    // for them, its answer not the old model's under the new one's name
+    let fits = false
     if (waiting && !waiting.ended) {
+      try {
+        fits = waiting.fit === fitOf(agyModel, mcpToolsOf(body))
+      } catch {
+        // tools the request can't have: the replay below says why
+      }
+    }
+    if (waiting && !waiting.ended && !fits) {
+      takeParked(key)
+      traceToolContinuation(id, "replay", "model_or_tools_changed")
+    } else if (waiting && !waiting.ended) {
       // a cut is taken only while agy holds more of the generation: with
       // nothing held, a compacted chat starts over from the client's
       // history, so the usage is the compacted chat's (#1991)

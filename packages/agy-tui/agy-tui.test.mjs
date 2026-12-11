@@ -3451,6 +3451,97 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // a parked agy runs the model, level and tools its turn was started with:
+  // a result that comes with another model, level or tools isn't given to
+  // it, the old model answering under the new one's name, but replayed in
+  // an agy started for them
+  test("a call's result asked of another model, level or set of tools is replayed in a new agy, not taken by the parked one", async () => {
+    const WRITE = { type: "function", function: { name: "write", description: "Write a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }
+    const cases = [
+      ["another model", { model: "gemini-3.1-pro-low" }, { model: "gemini-3.1-pro-high" }, "gemini-3.1-pro-high", undefined],
+      ["another level", { model: "claude-opus-5-5" }, { model: "claude-opus-5-5" }, "claude-opus-5-5-low", { "X-Magpie-Effort": "low" }],
+      ["a tool added", {}, { tools: [READ, WRITE] }, "gemini-3.1-pro-low", undefined],
+      ["the tools gone", {}, { tools: [] }, "gemini-3.1-pro-low", undefined],
+    ]
+    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: parseModels(AGY_MODELS) }))
+    try {
+      for (const [, before, after, agyModel, headers] of cases) {
+        await withCall(async () => {
+          const first = (await (await call({ ...before, messages: asked })).json()).choices[0]
+          expect(first.finish_reason).toBe("tool_calls")
+          const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+          delete process.env.FAKE_TUI_CALL
+          const res = await call({ ...before, ...after, messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] }, headers)
+          expect(res.status).toBe(200)
+          const answer = await res.json()
+          expect(answer.choices[0].finish_reason).toBe("stop")
+          expect(answer.model).toBe(after.model ?? before.model ?? "gemini-3.1-pro-low")
+          // the parked agy never had the result, and is gone
+          expect(fs.existsSync(`${record}.result`)).toBe(false)
+          expect(await gone(parkedRec.dir)).toBe(true)
+          // a new agy, at the model asked, with the chat typed in
+          const rec = JSON.parse(fs.readFileSync(record, "utf8"))
+          expect(rec.dir).not.toBe(parkedRec.dir)
+          expect(rec.args[rec.args.indexOf("--model") + 1]).toBe(agyModel)
+          expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("hello from a.txt")
+        })
+      }
+    } finally {
+      fs.rmSync(path.join(home, "magpie-models.json"), { force: true })
+    }
+  }, 120_000)
+
+  // Mid-turn tool list growth (e.g. ToolSearch loading deferred tools or an
+  // MCP server connecting between a call and its result) intentionally closes
+  // the parked agy and triggers a full replay so the new agy has the new tools.
+  test("tools growing between a call and its result closes the parked agy and replays with the expanded tool list", async () => {
+    const WRITE = { type: "function", function: { name: "write", description: "Write a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }
+    const SEARCH = { type: "function", function: { name: "search", description: "Search files", parameters: { type: "object", properties: { query: { type: "string" } } } } }
+    const traces = []
+    const origError = console.error
+    const wasTrace = process.env.AGY_TUI_TRACE_RESUME
+    process.env.AGY_TUI_TRACE_RESUME = "1"
+    console.error = (...args) => {
+      if (typeof args[0] === "string") {
+        try {
+          const parsed = JSON.parse(args[0])
+          if (parsed?.event === "tool_continuation") traces.push(parsed)
+        } catch {}
+      }
+      origError(...args)
+    }
+    try {
+      await withCall(async () => {
+        const first = (await (await call({ tools: [READ], messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+        expect(parkedRec.tools.map((t) => t.name)).toEqual(["read"])
+
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({
+          tools: [READ, WRITE, SEARCH],
+          messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }],
+        })
+        expect(res.status).toBe(200)
+        const answer = await res.json()
+        expect(answer.choices[0].finish_reason).toBe("stop")
+        // parked agy was closed without receiving the result, traced as model_or_tools_changed
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+        expect(await gone(parkedRec.dir)).toBe(true)
+        expect(traces).toContainEqual(expect.objectContaining({ outcome: "replay", reason: "model_or_tools_changed" }))
+        // a fresh agy started with all expanded tools and replayed the conversation
+        const rec = JSON.parse(fs.readFileSync(record, "utf8"))
+        expect(rec.dir).not.toBe(parkedRec.dir)
+        expect(rec.tools.map((t) => t.name)).toEqual(["read", "write", "search"])
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("hello from a.txt")
+      })
+    } finally {
+      console.error = origError
+      if (wasTrace == null) delete process.env.AGY_TUI_TRACE_RESUME
+      else process.env.AGY_TUI_TRACE_RESUME = wasTrace
+    }
+  }, 60_000)
+
   test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
