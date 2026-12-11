@@ -2021,6 +2021,48 @@ test("agy's Third-party quota reached ending fails the turn as a rate limit with
   })
 })
 
+// plugins#2371: Google reworded the third-party ending to a 5-hour usage
+// limit, and it was again the whole reply of a 200.
+const LIMIT_LINE = "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h46m34s."
+const LIMIT = "\n" + LIMIT_LINE + "\n"
+
+test("agy's 5-hour third-party usage limit ending fails the turn as a rate limit with its reset", async () => {
+  for (const chunks of [
+    [LIMIT],
+    [LIMIT.slice(0, 9), LIMIT.slice(9, 40), LIMIT.slice(40)],
+    [LIMIT_LINE],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const response = await kit.request(baseBody({ metadata: { user_id: "third-party-limit-end" },
+        messages: [{ role: "user", content: "hello" }] }))
+      const text = await response.text()
+      const error = sseError(text)
+      assert.equal(error?.type, "rate_limit_error", text)
+      assert.equal(error.message, "agy bridge: Antigravity quota reached: " + LIMIT_LINE.replace(/^⚠ /, ""))
+      assert.ok(!text.includes("⚠"), "no banner reaches the client")
+      assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
+    })
+  }
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [LIMIT])
+    const response = await kit.request(baseBody({ metadata: { user_id: "third-party-limit-json" },
+      messages: [{ role: "user", content: "hello" }], stream: false }))
+    const body = await response.json()
+    assert.equal(response.status, 429)
+    assert.match(body.error.message, /5-hour third-party usage limit reached\. .*Resets in 4h46m34s\./)
+  })
+  // the model quoting it, with more text after, is the model's
+  await withKit({}, async (kit) => {
+    const chunks = ["agy said\n⚠ 5-hour third-party usage", " limit reached. Resets in 1h.\nThat line is agy's, not mine."]
+    markerAgent(kit, chunks)
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "third-party-limit-quoted" },
+      messages: [{ role: "user", content: "what did agy print?" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(replyText(parsed), chunks.join(""))
+  })
+})
+
 // ifccod (opencode-agy-cli-auth FORK.md, 11-18): when every retry met
 // Google's "no capacity" 503, agy ended the reply with this notice, and the
 // client got it as the whole answer, a 200 nothing behind magpie retried.

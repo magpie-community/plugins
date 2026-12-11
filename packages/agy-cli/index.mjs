@@ -212,9 +212,14 @@ const QUOTA_CORE = "⚠ Individual quota reached"
 // to increase your limits. Resets in 3h22m19s." It was the whole reply to
 // every Claude request once that quota was out (@Airan_FS on X, 11-23).
 const THIRD_PARTY_CORE = "⚠ Third-party quota reached"
-const QUOTA_CORES = [QUOTA_CORE, THIRD_PARTY_CORE]
+// Google's newer wording of the same ending, when the account's 5-hour
+// third-party allowance is used up: "⚠ 5-hour third-party usage limit
+// reached. Switch to Gemini models or wait for your limit to reset. Resets in
+// 4h46m34s." (plugins#2371)
+const THIRD_PARTY_LIMIT_CORE = "⚠ 5-hour third-party usage limit reached"
+const QUOTA_CORES = [QUOTA_CORE, THIRD_PARTY_CORE, THIRD_PARTY_LIMIT_CORE]
 const QUOTA_MARKERS = QUOTA_CORES.map((core) => "\n" + core)
-const quotaReached = (detail) => /\b(?:individual|third-party) quota reached\b/i.test(detail || "")
+const quotaReached = (detail) => /\b(?:(?:individual|third-party) quota|third-party usage limit) reached\b/i.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
 // Google's content safety refusal of a model call, as agy logs it
