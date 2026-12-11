@@ -379,8 +379,11 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     // aliases produce 400; leaving one alias gives 200 with empty content.
     if (isFlash68(modelIdOf(body)) && isChatCompletions(input) && dropReasoningAliases(body)) {
       // Fetch semantics: an explicit init.headers overrides the Request's
-      // headers; when init.headers is absent, the Request's headers are used.
-      const source = Object.hasOwn(init, "headers")
+      // headers; an absent OR explicitly-undefined init.headers leaves the
+      // Request's headers in effect (WebIDL treats an undefined dictionary
+      // member as absent). Verified against the real fetch: passing
+      // `{ headers: undefined }` keeps the Request's Authorization.
+      const source = init.headers !== undefined
         ? init.headers
         : (input instanceof Request ? input.headers : undefined);
       const headers = new Headers(source);

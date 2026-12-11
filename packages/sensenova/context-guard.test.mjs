@@ -1042,6 +1042,25 @@ test("reasoning rewrite with explicit init.headers overrides Request headers", a
   expect(Object.hasOwn(sent.messages[0], "reasoning_content")).toBe(false);
 });
 
+test("reasoning rewrite treats an explicitly-undefined init.headers as absent (Fetch semantics)", async () => {
+  // WebIDL: an undefined dictionary member is absent, so the Request's headers
+  // stay in effect. Verified against the real fetch before pinning it here.
+  let got = null;
+  const next = (input, init) => { got = init; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const g = guardFetch(next, () => MODELS, true);
+  const req = new Request("https://token.sensenova.cn/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: "Bearer inherited", "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [
+      { role: "assistant", content: "x", reasoning: "a", reasoning_content: "a" },
+    ] }),
+  });
+  await g(req, { headers: undefined });
+  expect(got.headers.get("authorization")).toEqual("Bearer inherited");
+  expect(got.headers.get("content-type")).toEqual("application/json");
+  expect(got.headers.has("content-length")).toBe(false);
+});
+
 test("reasoning rewrite with URL + init.body keeps init headers", async () => {
   let got = null;
   const next = (input, init) => { got = init; return Promise.resolve(new Response("ok", { status: 200 })); };
