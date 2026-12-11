@@ -256,6 +256,9 @@ const SITES = {
           const w = { name: "Credits", used: Math.max(0, Math.min(100, (c.used / c.limit) * 100)), amount: round(c.used), limit: round(c.limit), unit: "credits" }
           if (c.until) w.resetsAt = new Date(c.until).toISOString()
           if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+          // credits given for nothing are left: magpie spends this account
+          // first in a group that spends free quota first, whatever its plan
+          if (c.free) w.free = true
           out.windows = [w]
         }
         return out
@@ -3369,8 +3372,16 @@ class NativeCalls {
     if (c.index !== null && o.index === null) o.index = c.index
     const prev = o.arguments
     const next = c.arguments
-    if (!next || prev.startsWith(next)) return // nothing new
-    if (next.startsWith(prev) || done(prev)) o.arguments = next // the arguments so far
+    if (!next) return // nothing new
+    // a piece can be a start of what came before, or all of it: `{"`
+    // opening an array's first object after `{"steps": [`, `***` opening a
+    // patch's second line, `*` after `*`, as gpt-6-luna and
+    // deepseek-v4.1-flash stream them (plugins#2348: `[{"title":` arrived as
+    // `[title":`). Only an earlier snapshot of the call is nothing new: one
+    // that opens with its first key whole, comes after the arguments are
+    // whole, or is all of them again and longer than a piece is
+    if (prev.startsWith(next) && (done(prev) || sameFirstKey(prev, next) || (next === prev && next.length >= 8))) return
+    if ((next !== prev && next.startsWith(prev)) || done(prev)) o.arguments = next // the arguments so far
     else if (resent(prev, next)) o.arguments = next // the whole call again, written apart (plugins#24)
     else o.arguments = prev + next // a piece
   }
@@ -3424,10 +3435,19 @@ function nameArgs(native, fromName) {
 // prev and it joined don't make whole; a piece that is a value of its own
 // (12, "ls", {}) doesn't open with prev's first key.
 function resent(prev, next) {
-  const key = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
   if (!next.trimStart().startsWith("{") || !done(next) || done(prev + next)) return false
-  const k = key(prev)
-  return k !== undefined && k === key(next)
+  return sameFirstKey(prev, next)
+}
+
+// firstKey is the first key a call's arguments open with, once it is whole
+const firstKey = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
+
+// sameFirstKey says next opens with prev's first key, whole: a snapshot of
+// the same call, not a piece of it (a piece that opens an object, `{"`, has
+// no key yet)
+function sameFirstKey(prev, next) {
+  const k = firstKey(prev)
+  return k !== undefined && k === firstKey(next)
 }
 
 // done says arguments are a whole JSON value already
@@ -4303,12 +4323,21 @@ const effortOf = (levels, effort) => {
 // the soonest end of a pack that still has credits left and has not ended:
 // a spent daily pack or one already past its end changes nothing on the
 // account, so it does not name the date the credits turn over (#718, #1157).
-function credits(v, now = Date.now()) {
+//
+// free is whether a pack that still has credits left and has not ended was
+// given for nothing: Trae charged nothing for it (charge_amount 0, as the
+// monthly 每月登录赠送 pack and each 签到奖励 reward are, #718) and it is no
+// paid plan's own pack (plans: the realm's [product_type, identity] table,
+// identity 0 being Free). A paid plan's pack is never counted free, so an
+// answer that left charge_amount at 0 on one can't make a paid account free.
+function credits(v, now = Date.now(), plans = []) {
   let limit = 0
   let used = 0
   let unlimited = false
   let soonest = 0
   let lapsing = 0
+  let free = false
+  const paid = new Set((Array.isArray(plans) ? plans : []).filter(([, id]) => id !== 0).map(([type]) => type))
   for (const p of v?.user_entitlement_pack_list ?? []) {
     const bi = p?.entitlement_base_info ?? {}
     const l = Number(bi?.quota?.credits_limit)
@@ -4320,6 +4349,7 @@ function credits(v, now = Date.now()) {
     const end = whenOf(bi.end_time ?? bi.expire_time ?? p.end_time)
     const left = l === -1 || (l > 0 && u < l)
     if (!(end && end > now && left)) continue
+    if (l > 0 && bi.charge_amount !== undefined && bi.charge_amount !== null && Number(bi.charge_amount) === 0 && !paid.has(Number(bi.product_type))) free = true
     // what a finite pack has left is lost at its end, whether or not a
     // new pack follows: lapsing is the credits that go at the soonest end
     // (#718: a TraeCode CN account's sign-in rewards are 31-day packs of
@@ -4328,7 +4358,7 @@ function credits(v, now = Date.now()) {
     if (!soonest || end < soonest) (soonest = end), (lapsing = rest)
     else if (end === soonest) lapsing += rest
   }
-  return { limit, used, unlimited, until: soonest, lapsing }
+  return { limit, used, unlimited, until: soonest, lapsing, free }
 }
 
 const round = (n) => Math.round(n * 100) / 100
@@ -5181,7 +5211,7 @@ const makePlugin = (site) => async ({ client }) => {
     const e = errorOf(r.v)
     if (r.status === 401 || lapsedCode(e.code, site)) return { error: `${a.name || a.uid}: ${site.realm}'s sign-in has expired — sign in again`, signIn: "expired" }
     if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: `${site.realm} ${site.usage.label}: ${e.message || statusLine(r.status)}`, signIn, user: a.name }
-    return site.usage.read(r.v, a, signIn, { credits, round, statusLine })
+    return site.usage.read(r.v, a, signIn, { credits: (v, now) => credits(v, now, site.plans), round, statusLine })
   }
 
   // batchLists is every chat function's model list in one ask, as TRAE

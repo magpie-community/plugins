@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs"
 /**
  * SenseNova (SenseTime 日日新) Token Plan for OpenCode and magpie.
  *
@@ -110,12 +111,81 @@ function browserAvailable() {
   }
 }
 
+/** The browser's display name for a select prompt: Chrome/Edge/Chromium/Brave. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  // macOS names the executable after the app ("Microsoft Edge"), Windows uses
+  // msedge.exe: match both, and keep "knowledge" from reading as Edge.
+  const lower = stem.toLowerCase()
+  if (lower === "msedge" || /(^|[^a-z])edge([^a-z]|$)/.test(lower)) return "Edge"
+  if (lower.includes("chromium")) return "Chromium"
+  if (lower.includes("brave")) return "Brave"
+  if (lower.includes("chrome")) return "Chrome"
+  return stem
+}
+
+/** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
+function browserSelectEntries(paths) {
+  const seen = new Set()
+  const installs = new Set()
+  const entries = []
+  for (const p of paths) {
+    let real = p
+    try { real = realpathSync(p) } catch {}
+    const key = real || p
+    if (seen.has(key)) continue
+    seen.add(key)
+    const label = browserName(p)
+    // One install can have more than one entry point (Brave's /usr/bin
+    // wrapper and its own binary in /opt/brave.com/brave): the same browser
+    // in the same directory is one choice, not two same-named ones.
+    const cut = Math.max(real.lastIndexOf("/"), real.lastIndexOf("\\"))
+    const install = `${label}\u0000${cut >= 0 ? real.slice(0, cut) : real}`
+    if (installs.has(install)) continue
+    installs.add(install)
+    entries.push({ value: p, hint: p, label })
+  }
+  const counts = new Map()
+  for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
+  const used = new Map()
+  for (const e of entries) {
+    if ((counts.get(e.label) ?? 0) > 1) {
+      const n = (used.get(e.label) ?? 0) + 1
+      used.set(e.label, n)
+      e.label = e.label + " " + n
+    }
+  }
+  return entries
+}
+
 export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {}) {
   const baseURL =
     typeof options.baseURL === "string" && options.baseURL.trim()
       ? options.baseURL.trim().replace(/\/+$/, "")
       : ENDPOINTS.api;
   const browserPath = typeof options.browser === "string" && options.browser.trim() ? options.browser.trim() : undefined;
+  const browserList = typeof options.browserCandidates === "function" ? options.browserCandidates : undefined;
+  /** 用户通过 select prompt 选的浏览器优先；没选就用 options.browser / 机器默认。 */
+  const browserPathOf = (chosen) =>
+    typeof chosen === "string" && chosen.trim() ? chosen.trim() : browserPath;
+  /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Edge 优先）。 */
+  const browserSelectOptions = (() => {
+    try {
+      const list = browserList ? browserList() : browserCandidates();
+      if (Array.isArray(list) && list.length) return browserSelectEntries(list);
+    } catch {
+      /* no candidate list -> no options; the authorize() error is the real message */
+    }
+    return undefined;
+  })();
+  // One browser -> no prompt: the host draws a button per option and would
+  // only offer the single choice again. Two or more -> the user picks which
+  // one; none -> the host maps a select prompt's options list, and authorize's
+  // "No Chromium browser" error is the message worth showing.
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : [];
   const quotaTtlMs =
     Number.isFinite(Number(options.quotaTtlMs)) && Number(options.quotaTtlMs) > 0
       ? Number(options.quotaTtlMs)
@@ -503,7 +573,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
            * redirect before the console SPA consumes the code, and returns
            * opened:true with url:"" so magpie does not open a second page.
            */
-          async authorize() {
+          prompts: browserPrompt,
+          async authorize(inputs) {
             // through _internal so a test can stand in for the browser
             if (!_internal.browserAvailable()) {
               throw new Error(
@@ -516,7 +587,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               authorizeUrl,
               expectedState: pkce.state,
               timeoutMs: loginTimeoutMs,
-              browserPath,
+              browserPath: browserPathOf(inputs?.browser),
               log: (message) => log("info", `sensenova: ${message}`),
             });
             return {
@@ -729,6 +800,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
 export const _internal = {
   settleMs: SETTLE_MS,
   ENDPOINTS,
+  browserName,
   startLoginCapture,
   passwordLogin,
   refreshToken: refreshPasswordTokens,

@@ -20,7 +20,13 @@
 // added to the transcript and the store after what they hold. Its log names
 // its workspace as it starts, and says it has its experiments after
 // FAKE_TUI_EXPERIMENTS_MS (never with FAKE_TUI_NO_EXPERIMENTS); the turn
-// records whether its message came after them.
+// records whether its message came after them. A message sent while a call
+// waits is taken into the turn when the start's settings say Send
+// Immediately (queuedMessages), as agy 1.5 does: its text and what was
+// attached are added to FAKE_TUI_RECORD.steer, and the model reads it after
+// the call's result; otherwise it is held (FAKE_TUI_RECORD.queued), as
+// agy's default, Queue, holds it until the turn ends. FAKE_TUI_NO_SEND:
+// agy takes it but draws nothing that says so.
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
@@ -51,6 +57,13 @@ let activeConversation = null
 // agy left out the conversation it was started with
 let forgot = false
 const media = []
+// the messages sent into the turn while a call waits (steer)
+const steered = []
+// what the start's settings make of a message sent while agy is busy
+const sendsImmediately = () => {
+  const args = start?.args ?? []
+  try { return JSON.parse(args[args.indexOf("--settings") + 1]).queuedMessages === "send-immediately" } catch { return false }
+}
 
 // mediaOf is the files a paste names, when it names nothing else: one path
 // a line or quoted, each an image or a video that is there
@@ -228,16 +241,27 @@ rl.on("line", (line) => {
       const files = paste != null && !folded && !process.env.FAKE_TUI_NO_MEDIA ? mediaOf(paste) : null
       if (files) {
         for (const f of files) media.push({ name: path.basename(f), base64: fs.readFileSync(f).toString("base64") })
-        out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${READY}` })
+        out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${waiting ? BUSY : READY}` })
         return
       }
       typed += m.write
-      if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
+      if (waiting) out({ screen: `agy\n${media.length ? `  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n` : ""}────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${BUSY}` })
+      else if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
       else if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
       return
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
     typed = ""
+    if (waiting) {
+      // a message while the call waits: into the turn, or held
+      const attachments = media.splice(0)
+      const into = sendsImmediately()
+      fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.${into ? "steer" : "queued"}`, JSON.stringify({ prompt, media: attachments, pid: process.pid }) + "\n")
+      if (into) steered.push({ prompt, attachments })
+      const shown = into ? (process.env.FAKE_TUI_NO_SEND ? "" : "\n  ⎿  Sending to agent...") : ""
+      out({ screen: `agy\n▸ ${prompt}${shown}\n  Press up to edit queued messages\n────\n>\n────\n  ${BUSY}` })
+      return
+    }
     const args = start?.args ?? []
     const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
     const attachments = media.splice(0)
@@ -260,13 +284,15 @@ rl.on("line", (line) => {
     let off = 0
     let genOff = 0
     const dbFile = path.join(ac, "conversations", `${conversation}.db`)
-    if (!carried && (process.env.FAKE_TUI_WORKSPACE_METADATA || process.env.FAKE_TUI_ANSWER_PID)) {
+    // a new conversation's store names the folder agy runs in, as every
+    // real agy's does; FAKE_TUI_NO_WORKSPACE_METADATA leaves it out
+    if (!carried && !process.env.FAKE_TUI_NO_WORKSPACE_METADATA) {
       fs.mkdirSync(path.dirname(dbFile), { recursive: true })
       const db = openStore(dbFile)
       db.run("PRAGMA journal_mode = WAL")
-      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
-      db.run("CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
-      db.run("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
+      db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
+      db.run("INSERT OR REPLACE INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
       db.close()
     }
     if (carried && fs.existsSync(dbFile)) {
@@ -422,7 +448,8 @@ rl.on("line", (line) => {
           db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
-          writeTranscript([asked, planner, { type: "PLANNER_RESPONSE", content: answer }])
+          const into = steered.splice(0).map((m) => ({ type: "USER_INPUT", content: `<USER_REQUEST>\n${m.prompt}\n</USER_REQUEST>${m.attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${m.attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }))
+          writeTranscript([asked, planner, ...into, { type: "PLANNER_RESPONSE", content: answer }])
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
         },
       }
@@ -438,10 +465,20 @@ rl.on("line", (line) => {
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
     // the thinking, in pieces, before the text's first
     const thoughts = process.env.FAKE_TUI_THINK ? JSON.parse(process.env.FAKE_TUI_THINK) : []
-    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER_PID ? `answer from ${process.pid}` : process.env.FAKE_TUI_ANSWER || "the fake's answer"
+    // FAKE_TUI_ANSWER_LAST_LINE: the answer names the prompt's last line,
+    // and a last line that says "after <n>ms" has agy write the request at
+    // once and its answer that late, so turns typing the same first line
+    // are in the transcripts together and answer in an order a test sets
+    const lastLine = prompt.split("\n").map((l) => l.trim()).filter(Boolean).at(-1) ?? ""
+    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER_PID ? `answer from ${process.pid}` : process.env.FAKE_TUI_ANSWER_LAST_LINE ? `answer to ${lastLine}` : process.env.FAKE_TUI_ANSWER || "the fake's answer"
     const finish = () => {
       writeTranscript([asked, { type: "PLANNER_RESPONSE", content: answer }])
       setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+    }
+    const late = process.env.FAKE_TUI_ANSWER_LAST_LINE ? Number(/after (\d+)ms/.exec(lastLine)?.[1] ?? 0) : 0
+    if (!pieces && late) {
+      writeTranscript([asked])
+      return setTimeout(finish, late)
     }
     if (!pieces) return finish()
     writeTranscript([asked])

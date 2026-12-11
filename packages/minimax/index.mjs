@@ -566,13 +566,72 @@ async function accountCall(site, path, opts, what) {
     }
   }
   if (res.status === 401 || res.status === 403) throw new AccountRefused(`${what}: the sign-in was refused (HTTP ${res.status})`, res.status)
-  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}`), { status: res.status })
+  const read = await replyText(res)
+  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}: ${saidIn(read, opts?.access)}`), { status: res.status })
+  if (read.text === undefined) throw new Error(`${what}: ${saidIn(read, opts?.access)}`)
   let env
   try {
-    env = obj(JSON.parse(await res.text()))
+    env = obj(JSON.parse(read.text))
   } catch {}
-  if (!env) throw new Error(`${what}: not JSON`)
+  if (!env) throw new Error(`${what}: not JSON: ${saidIn(read, opts?.access)}`)
   return checked(env, what)
+}
+
+// replyText reads a reply's body: { text } when it could be read, else
+// { why } (a reset connection, the call's timeout); a body that couldn't
+// be read is unknown, never taken for an empty one.
+async function replyText(res) {
+  try {
+    return { text: await res.text() }
+  } catch (e) {
+    return { why: whyUnreached(e) }
+  }
+}
+
+// saidIn is what a reply's body says, short and safe to show and log: the
+// JSON error and message fields when the body is JSON with any (error,
+// message, msg, error_description, code, base_resp's and statusInfo's),
+// else its first ~200 characters, whitespace collapsed and an HTML page's
+// tags dropped. MiniMax's 500 to a check-in (plugins#2326) had only the
+// status to show, so neither the Usage card nor magpie's log said what
+// MiniMax answered. It is the reply alone: no header, cookie or token of
+// the request goes in, and a token-like run in the reply (the access token
+// itself, a JWT, a Bearer value) is masked.
+const SAID_MAX = 200
+function saidIn(read, access) {
+  if (read.text === undefined) return `the reply couldn't be read (${read.why})`
+  const raw = read.text.trim()
+  if (!raw) return "an empty reply"
+  let j
+  try {
+    j = obj(JSON.parse(raw))
+  } catch {}
+  const words = []
+  const add = (label, v) => {
+    if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+    if (typeof v !== "string" || (label === "code" && v.trim() === "0")) return
+    v = v.replace(/\s+/g, " ").trim()
+    if (v && !words.some((w) => w.endsWith(v))) words.push(label ? `${label} ${v}` : v)
+  }
+  if (j) {
+    const err = j.error
+    add("error", typeof err === "string" ? err : obj(err)?.message ?? obj(err)?.msg)
+    if (obj(err)) add("code", err.code ?? err.type)
+    add("", j.message ?? j.msg ?? j.error_description ?? j.error_msg)
+    add("code", j.code ?? j.error_code ?? j.status_code)
+    const br = obj(j.base_resp)
+    if (br) add("", br.status_msg), add("code", br.status_code)
+    const si = obj(j.statusInfo)
+    if (si) add("", si.message ?? si.msg), add("code", si.code)
+  }
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let out = words.length ? words.join("; ") : (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim()
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…")
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  if (!out) return "an empty reply"
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out
 }
 
 // identity is who the account is: its MiniMax user id, email and name.
@@ -907,9 +966,12 @@ async function ledgerBatches(site, access, userID) {
 
 // creditsWindow is the batches not yet expired as one window: what they
 // granted, what of it is used, and when the soonest of them runs out. None
-// when no batch is live or a batch can't be read.
+// when no batch is live or a batch can't be read. free when a live check-in
+// batch (credit_type 2) has credits left: they were given for nothing, so a
+// group spending free quota first spends this account first, whatever its
+// plan (Jiabubu on Discord).
 function creditsWindow(batches, now = Date.now()) {
-  let total = 0, left = 0, soonest
+  let total = 0, left = 0, soonest, free = false
   for (const b of batches) {
     const granted = amountOf(b?.granted_amount), rest = amountOf(b?.remaining_amount, true), exp = Number(b?.expire_at_ms)
     if (b?.credit_type !== 1 && b?.credit_type !== 2) continue
@@ -917,6 +979,7 @@ function creditsWindow(batches, now = Date.now()) {
     if (exp <= now) continue
     total += granted
     left += Math.min(rest, granted)
+    if (b.credit_type === 2 && Math.min(rest, granted) > 0) free = true
     if (rest > 0 && (!soonest || exp < soonest.at)) soonest = { at: exp, n: rest }
   }
   if (!(total > 0)) return undefined
@@ -930,6 +993,7 @@ function creditsWindow(batches, now = Date.now()) {
     limit: round(total),
     unit: "credits",
     ...(soonest ? { runsOutAt: new Date(soonest.at).toISOString(), runsOut: round(soonest.n) } : {}),
+    ...(free ? { free: true } : {}),
   }
 }
 
@@ -996,10 +1060,12 @@ function usageOf(m, windows = []) {
 // token minimax-cloud turned away still chatted (Magic_zero on Discord).
 const CHECKIN_QUERY = { device_platform: "web", is_desktop: "1", desktop_version: "0.6.12" }
 
-async function checkinCall(site, access, userID, path, body) {
+// Each call names itself in its errors (check-in status, check-in claim),
+// so a failed check-in says which of the two MiniMax answered so.
+async function checkinCall(site, access, userID, path, body, what) {
   const opts = { access, userID, origin: site.agent, query: CHECKIN_QUERY }
   if (body !== undefined) opts.body = body
-  return accountCall(site, path, opts, "check-in")
+  return accountCall(site, path, opts, what)
 }
 
 // checkinOf reads the panel and claims today: claimed (checked in now,
@@ -1009,14 +1075,14 @@ async function checkinCall(site, access, userID, path, body) {
 // including today.
 async function checkinOf(site, access, userID) {
   if (!String(userID ?? "").trim()) userID = (await identity(site, access)).realUserID
-  const panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status")
+  const panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
   const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
-  if (!days?.length) throw new Error("check-in: no panel in the reply")
+  if (!days?.length) throw new Error("check-in status: no panel in the reply")
   const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))
-  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error("check-in: malformed panel")
+  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error("check-in status: malformed panel")
   const todays = sorted.filter((d) => d?.is_today)
   const claimable = sorted.filter((d) => d?.status === 2)
-  if (todays.length > 1 || claimable.length > 1) throw new Error("check-in: malformed panel")
+  if (todays.length > 1 || claimable.length > 1) throw new Error("check-in status: malformed panel")
   const today = todays[0]
   if (!today) return { outcome: "inactive" }
   const streakFrom = (i) => {
@@ -1029,13 +1095,13 @@ async function checkinOf(site, access, userID) {
     return { outcome: "done", ...(points ? { credit: points } : {}), streak: streakFrom(sorted.indexOf(today)) }
   }
   if (today.status === 2) {
-    const claim = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/claim", {})
+    const claim = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/claim", {}, "check-in claim")
     const r = pos(claim?.data, "claim_result")
     const credit = pos(claim?.data, "points")
     const got = { ...(credit ? { credit } : {}), streak: streakFrom(sorted.indexOf(today) - 1) + 1 }
     if (r === 1) return { outcome: "claimed", ...got }
     if (r === 2) return { outcome: "done", ...got }
-    throw new Error(`check-in: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
+    throw new Error(`check-in claim: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
   }
   if (today.status === 4) return { outcome: "ineligible" }
   return { outcome: "inactive" } // 1: the day hasn't started
@@ -1791,4 +1857,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { settleMs: SETTLE_MS, saidIn, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }

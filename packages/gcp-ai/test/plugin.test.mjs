@@ -1,7 +1,7 @@
 import "./network.mjs"
 import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
-import test from "node:test"
+import test from "./serial.mjs"
 import plugin from "../index.mjs"
 import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"

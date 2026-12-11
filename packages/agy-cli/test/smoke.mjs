@@ -31,6 +31,9 @@ const bridgeStateFile = path.join(stateDir, "bridge-sessions.json")
 process.env.AGY_BRIDGE_STATE_FILE = bridgeStateFile
 process.env.AGY_BRIDGE_TOOL_TIMEOUT_MS = "1000"
 process.env.AGY_BRIDGE_TURN_TIMEOUT_MS = "5000"
+// This fake agy never logs a preload of its sessions' MCP servers
+// (plugins#2297): a session with tools waits this long for it, once per agy
+process.env.AGY_BRIDGE_SESSION_MCP_MS = "50"
 
 // Windows has no POSIX mode bits (stat mirrors the owner bits into group and other),
 // so "private" is judged on the file ACL: no broad-group ACE may be present.
@@ -141,9 +144,6 @@ const agentConfig = workspaceFile("AGENTS.md")
 const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["magpie-tool-gate"].PreToolUse[0] } catch { return null } })()
 const agentDefinitions = fs.existsSync(path.join(process.cwd(), ".agents", "agents"))
 const agentLog = flag("--log-file")
-// agy has the experiments it fetches after signing in (plugins#2297); the
-// bridge waits for this line before a session's first prompt with tools
-if (agentLog) fs.appendFileSync(agentLog, "I1103 17:11:20.000000 685 experiment_manager.go:120] Experiments refreshed after login\n")
 const idePort = flag("--ide-mcp-port")
 const addDir = flag("--add-dir")
 const statePath = id => path.join(process.env.FAKE_AGY_STATE, id + ".json")
@@ -773,7 +773,7 @@ const legacyModel = "agy-cli/gemini-test-low"
   const pw = usage.windows?.find(w => !w.model)
   check("auth.usage exposes measured CLI quota", pw?.used === 40 && pw.pool === "Gemini" && pw.name === "7 days")
   check("auth.usage preserves explicit cadence and reset", pw?.span === 604800 && pw.resetsAt === "2026-10-27T00:00:00.000Z")
-  check("auth.usage sets the pools' windows aside, its models' not, and keeps bridge auth", usage.windows?.every(w => (w.aside === true) === !w.model) && usage.signIn === "kept")
+  check("auth.usage sets the pools' windows aside, its models' not, and says the sign-in works", usage.windows?.every(w => (w.aside === true) === !w.model) && usage.signIn === "renewed")
   // agy -p /usage (checked below) names no account or plan; only a direct
   // read does
   check("auth.usage does not invent Google account identity", !usage.user && !usage.plan)

@@ -2,6 +2,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { baseBody, createBridgeKit, readSse } from "./testkit.mjs"
 
+// A name over 50 characters is listed to agy under its 50-character alias
+// (plugins#2303): with agy's own mcp_ide-tools_ in front it would be 65.
+const LISTED_AS = {
+  "mcp_ide-tools_mcp_magpie-artifacts_publish_artifact": "t28501ec1_ls_mcp_magpie-artifacts_publish_artifact",
+}
+
 async function callTool(name, inputSchema, args) {
   const kit = await createBridgeKit()
   try {
@@ -12,7 +18,7 @@ async function callTool(name, inputSchema, args) {
     })
     const body = baseBody({ tools: [{ name, input_schema: inputSchema }] })
     const result = await readSse(await kit.request(body))
-    const tool = listed.result.tools.find((item) => item.name === name)
+    const tool = listed.result.tools.find((item) => item.name === (LISTED_AS[name] ?? name))
     return { schema: tool.inputSchema, call: result.content.find((item) => item.type === "tool_use") }
   } finally {
     await kit.dispose()

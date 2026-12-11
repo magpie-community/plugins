@@ -22,7 +22,7 @@
 import { spawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, posix, win32 } from "node:path"
 import { profileHasNewCookie, cookieBaseline } from "./cookieProbe.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -60,41 +60,64 @@ const exclusive = async (fn, cancelled = () => false) => {
   }
 }
 
+/**
+ * Chromium 系浏览器的标准安装位置，按平台列出（Edge 优先，与本插件的习惯一致）。
+ * 只构造路径；存在性由调用方查——测试可以在 Linux 上注入各平台的 env。
+ */
+export function browserCandidatePaths(platform = process.platform, env = process.env) {
+  const path = platform === "win32" ? win32 : posix
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || ""
+  const app = (name) => path.join("/Applications", `${name}.app/Contents/MacOS/${name}`)
+  if (platform === "win32") {
+    const pf = env.ProgramFiles || ""
+    const pf86 = env["ProgramFiles(x86)"] || ""
+    const local = env.LOCALAPPDATA || ""
+    return [
+      pf86 && path.join(pf86, "Microsoft/Edge/Application/msedge.exe"),
+      pf && path.join(pf, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "Google/Chrome/Application/chrome.exe"),
+      pf && path.join(pf, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      pf && path.join(pf, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      local && path.join(local, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ]
+  }
+  if (platform === "darwin") {
+    return [
+      app("Microsoft Edge"),
+      app("Google Chrome"),
+      app("Chromium"),
+      home && path.join(home, "Applications/Chromium.app/Contents/MacOS/Chromium"),
+      app("Brave Browser"),
+      home && path.join(home, "Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+    ]
+  }
+  return [
+    "/usr/bin/microsoft-edge",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/brave-browser",
+    "/usr/bin/brave",
+    "/opt/brave.com/brave/brave",
+  ]
+}
+
 /** 本机可用的 Chromium 系浏览器；`MAGPIE_INKSTONE_BROWSER` 可覆盖。 */
-export function browserCandidates(explicit) {
+export function browserCandidates(explicit, { platform = process.platform, env = process.env, exists = existsSync } = {}) {
   if (explicit && typeof explicit === "string") {
-    if (!existsSync(explicit)) throw new Error(`指定的浏览器不存在: ${explicit}`)
+    if (!exists(explicit)) throw new Error(`指定的浏览器不存在: ${explicit}`)
     return [explicit]
   }
-  const env = process.env
   const out = []
   const push = (p) => {
-    if (p && existsSync(p) && !out.includes(p)) out.push(p)
+    if (p && exists(p) && !out.includes(p)) out.push(p)
   }
   if (env.MAGPIE_INKSTONE_BROWSER) push(env.MAGPIE_INKSTONE_BROWSER)
-  const pf = env.ProgramFiles
-  const pf86 = env["ProgramFiles(x86)"]
-  const local = env.LOCALAPPDATA
-  const home = env.HOME
-  if (process.platform === "win32") {
-    push(pf86 && join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"))
-    push(pf && join(pf, "Microsoft", "Edge", "Application", "msedge.exe"))
-    push(pf86 && join(pf86, "Google", "Chrome", "Application", "chrome.exe"))
-    push(pf && join(pf, "Google", "Chrome", "Application", "chrome.exe"))
-    push(local && join(local, "Google", "Chrome", "Application", "chrome.exe"))
-    push(local && join(local, "Microsoft", "Edge", "Application", "msedge.exe"))
-  } else if (process.platform === "darwin") {
-    push("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
-    push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    push("/Applications/Chromium.app/Contents/MacOS/Chromium")
-    push(home && join(home, "Applications", "Chromium.app", "Contents", "MacOS", "Chromium"))
-  } else {
-    push("/usr/bin/microsoft-edge")
-    push("/usr/bin/google-chrome")
-    push("/usr/bin/google-chrome-stable")
-    push("/usr/bin/chromium")
-    push("/usr/bin/chromium-browser")
-  }
+  for (const p of browserCandidatePaths(platform, env)) push(p)
   return out
 }
 
@@ -107,7 +130,7 @@ export function requireBrowser(explicit, { candidates = browserCandidates, platf
   const list = candidates(explicit)
   if (list.length) return list[0]
   let msg =
-    "The browser sign-in needs Microsoft Edge, Google Chrome or Chromium, and none is installed. " +
+    "The browser sign-in needs Microsoft Edge, Google Chrome, Chromium or Brave, and none is installed. " +
     'Sign in with "API key only", or with "API key + console token" to also get the ink-credit card. ' +
     "Or install one of those browsers, or set MAGPIE_INKSTONE_BROWSER to its path."
   if (platform === "darwin") msg += " Safari can't be used: the sign-in runs in its own browser profile, which Safari doesn't support."

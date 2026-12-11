@@ -416,3 +416,43 @@ test("a sign-in reward pack's credits run out at its end", async () => {
   expect(later.until).toBe(1796054399 * 1000)
   expect(later.lapsing).toBe(500)
 })
+
+// Jiabubu on Discord: a group spending free quota first passed over Trae CN
+// accounts holding the monthly grant and check-in rewards. Those packs are
+// charged 0 (#718's bytes), so the window says its credits were free.
+test("credits given for nothing mark the window free, a paid plan's never", async () => {
+  const site = _internal.SITES["trae-cn"].plans
+  const reward = (end, used, extra = {}) => ({ display_desc: "签到奖励", entitlement_base_info: { charge_amount: 0, currency: 1, end_time: end, ent_status: 0, product_extra: { package_extra: { duration: 31, package_duration_type: 0, package_name: "签到奖励", package_source_type: 9, quota: { credits_limit: 100 } } }, product_id: 208, product_type: 2, quota: { credits_limit: 100 }, start_time: end - 31 * 86400, ...extra }, expire_time: end, group_name: "每日签到", group_type: 1, is_hide: false, status: 1, usage: { credits_amount: used } })
+  const now = Date.parse("2026-11-14T16:31:21Z")
+  // #718 account B: a reward with 95.85 left
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794758624, 100), reward(1794931244, 4.1456)] }, now, site).free).toBe(true)
+  // spent, or past its end: nothing free is left
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 100)] }, now, site).free).toBe(false)
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4)] }, Date.parse("2026-11-20T00:00:00Z"), site).free).toBe(false)
+  // a pack Trae charged for, or one that names no charge
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4, { charge_amount: 3900 })] }, now, site).free).toBe(false)
+  const { charge_amount, ...unnamed } = reward(1794931244, 4).entitlement_base_info
+  expect(_internal.credits({ user_entitlement_pack_list: [{ ...reward(1794931244, 4), entitlement_base_info: unnamed }] }, now, site).free).toBe(false)
+  // a Pro plan's own pack (product_type 1) is paid even at charge 0
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4, { product_type: 1 })] }, now, site).free).toBe(false)
+  // through usage: a Pro account holding a live reward
+  const end = Math.floor(Date.now() / 1000) + 10 * 86400
+  f = fakeTrae()
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { display_desc: "Pro", entitlement_base_info: { charge_amount: 3900, currency: 1, end_time: end + 20 * 86400, product_type: 1, quota: { credits_limit: 2000 } }, is_hide: false, usage: { credits_amount: 10 } },
+    reward(end, 4),
+  ] }))
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn())
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0].free).toBe(true)
+  // the same account once its reward is spent
+  f.close()
+  f = fakeTrae()
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { display_desc: "Pro", entitlement_base_info: { charge_amount: 3900, currency: 1, end_time: end + 20 * 86400, product_type: 1, quota: { credits_limit: 2000 } }, is_hide: false, usage: { credits_amount: 10 } },
+    reward(end, 100),
+  ] }))
+  const again = await (await TraeCNAuthPlugin({ client: {} })).auth.usage(async () => signedIn())
+  expect(again.windows[0].free).toBeUndefined()
+})

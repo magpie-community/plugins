@@ -69,6 +69,10 @@ export async function settled() {
 
 export const READY = "? for shortcuts"
 export const BUSY = "esc to cancel"
+// what agy 1.5 draws under a message sent while it is busy that it takes
+// into the turn (its Queued Messages setting at Send Immediately), not
+// one it holds until the turn ends ("Press up to edit queued messages")
+export const SENDING = "Sending to agent..."
 
 // What agy asks the terminal before it draws, answered as xterm does.
 export const REPLIES = [
@@ -529,8 +533,71 @@ function fileOf(part) {
   return mediaOf(`data:${type};base64,${src}`)
 }
 
+// mediaPart is the image or video a message's part is, or null for a part
+// that is none
+function mediaPart(part) {
+  const type = part?.type
+  if (type === "image_url" || type === "input_image") return mediaOf(typeof part.image_url === "string" ? part.image_url : part.image_url?.url)
+  if (type === "video_url" || type === "input_video") return mediaOf(typeof part.video_url === "string" ? part.video_url : part.video_url?.url)
+  if (type === "file" || type === "input_file") return fileOf(part)
+  return null
+}
+
+// A chat typed into a new agy (turnOf, seedSteps) attaches the images and
+// videos of its newest message, the user's or the tool results after the
+// last answer, every one, and of the turns before it only the newest few:
+// RECENT_MEDIA at most, RECENT_MEDIA_BYTES in all. Each older one is a
+// line that says it was there (EARLIER_MEDIA). All of them go on the one
+// message typed, so a chat whose tools return a screenshot a turn would
+// otherwise send each one again, every time it is typed in, as new input
+// (the cache is of the agy before), and push the conversation agy had
+// compacted back over its size (mayne_wong on X: 20 to 40 images, 12 to
+// 16 MB a request).
+export const RECENT_MEDIA = 3
+export const RECENT_MEDIA_BYTES = 4 * MB
+const EARLIER_MEDIA = (kind) => `[an earlier ${kind}, not attached again]`
+
+// earlierMedia is the parts of the chat's media that go as EARLIER_MEDIA:
+// before the newest message, past the newest RECENT_MEDIA or
+// RECENT_MEDIA_BYTES, and every one older than the first that doesn't fit.
+// Each is the part's kind by the part itself. One that can't be read is
+// left to partsOf to refuse while it would be attached, and goes as a line
+// past that.
+export function earlierMedia(messages) {
+  const skip = new Map()
+  const last = messages.findLastIndex((m) => m?.role === "assistant")
+  let n = 0
+  let size = 0
+  let full = false
+  for (let i = last; i >= 0; i--) {
+    const parts = Array.isArray(messages[i]?.content) ? messages[i].content : []
+    for (let j = parts.length - 1; j >= 0; j--) {
+      let m
+      try {
+        m = mediaPart(parts[j])
+      } catch {
+        if (full) skip.set(parts[j], /video/.test(parts[j]?.type) ? "video" : "image")
+        continue
+      }
+      if (!m) continue
+      if (!full && n < RECENT_MEDIA && size + m.data.length <= RECENT_MEDIA_BYTES) {
+        n++
+        size += m.data.length
+        continue
+      }
+      full = true
+      skip.set(parts[j], kindOf(m.type))
+    }
+  }
+  return skip
+}
+
+// media is a list partsOf adds a chat's media to, those in skip
+// (earlierMedia) left out
+const mediaList = (skip = new Map()) => Object.assign([], { skip })
+
 // partsOf is a message's text, each image or video in it marked where it
-// was and added to media.
+// was and added to media, or, one media.skip has, a line that it was there.
 function partsOf(content, media) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
@@ -541,6 +608,10 @@ function partsOf(content, media) {
   }
   for (const part of content) {
     const type = part?.type
+    if (media.skip?.has(part)) {
+      out.push(EARLIER_MEDIA(media.skip.get(part)))
+      continue
+    }
     if (type === "text" || type === "input_text") out.push(part.text ?? "")
     else if (type === "image_url" || type === "input_image") add(mediaOf(typeof part.image_url === "string" ? part.image_url : part.image_url?.url))
     else if (type === "video_url" || type === "input_video") add(mediaOf(typeof part.video_url === "string" ? part.video_url : part.video_url?.url))
@@ -639,7 +710,8 @@ export function continued(messages) {
 // then the conversation from its newest turn back, as much as fits; the
 // oldest turns that don't are left out, with a line in their place that
 // says so, and their images with them. A last message over budget alone
-// is refused.
+// is refused. Of the earlier turns' images and videos only the newest few
+// are attached again (earlierMedia).
 // A file magpie could only name in words (ATTACHMENT_NOTE) in the last
 // user message is refused: the model would be told of a file it can't
 // see. One in an earlier turn stays, as what was said then.
@@ -679,7 +751,8 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
     }
     return { system, turns }
   }
-  let { system, turns } = read(messages, [])
+  const skip = earlierMedia(messages)
+  let { system, turns } = read(messages, mediaList(skip))
   if (!turns.length || turns.at(-1).role === "assistant" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
   const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
   if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
@@ -714,18 +787,18 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
     used += n
   }
   const kept = new Set([...earlier.slice(from), turns.at(-1)].map((t) => t.m))
-  const media = []
+  const media = mediaList(skip)
   ;({ system, turns } = read(messages.filter((m) => m?.role === "system" || m?.role === "developer" || kept.has(m)), media))
   // cut: something of the chat is left out
   const cut = cutInstructions || from > 0
-  if (bare && !system.length) return { prompt: turns[0].text, media, cut }
+  if (bare && !system.length) return { prompt: turns[0].text, media: [...media], cut }
   const parts = []
   if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
   const before = turns.slice(0, -1).map(said)
   if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
   if (before.length) parts.push(before.join("\n\n"))
   parts.push(bare ? turns[0].text : said(turns.at(-1)))
-  return { prompt: parts.join("\n\n"), media, cut }
+  return { prompt: parts.join("\n\n"), media: [...media], cut }
 }
 
 // promptOf is the text turnOf pastes.
@@ -745,11 +818,12 @@ const GOES_ON = "\n\n[continued in the next message]"
 // several in a row, each but the last saying the next goes on with it, a
 // newest message over budget too, its last part typed. The images and
 // videos are attached to the typed message, numbered in the order they
-// came, as their marks in the steps say.
+// came, as their marks in the steps say: the newest message's, and of the
+// steps' only the newest few (earlierMedia), the rest a line in the step.
 export function seedSteps(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
   messages = continued(messages)
-  const media = []
+  const media = mediaList(earlierMedia(messages))
   const system = []
   const groups = []
   const add = (role, text) => {
@@ -791,7 +865,7 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
   const typed = users(newest.text)
   const prompt = typed.pop()
   for (const text of typed) steps.push({ role: "user", text })
-  return { steps, prompt, media }
+  return { steps, prompt, media: [...media] }
 }
 
 // seedOf is a chat too long for one message (turnOf would leave some of it
@@ -1565,8 +1639,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // the folder is trusted for this session only (never saved); the
   // caller's tools run without agy asking at its prompt
   // agy's own tools denied by rule too (AGY_DENIED), so none waits at its
-  // prompt for an approval
-  const settings = { trustedWorkspaces: [ws], permissions: { ...(withTools ? { allow: [`mcp(${MCP_SERVER}/*)`] } : {}), deny: AGY_DENIED } }
+  // prompt for an approval. A message typed while agy is busy joins the
+  // turn (Send Immediately), never held until it ends: that is how a tool
+  // result's images reach the model (the turn's steer); agy's default,
+  // Queue, would hold them past the answer they are for
+  const settings = { trustedWorkspaces: [ws], queuedMessages: "send-immediately", permissions: { ...(withTools ? { allow: [`mcp(${MCP_SERVER}/*)`] } : {}), deny: AGY_DENIED } }
   const args = ["--settings", JSON.stringify(settings)]
   // agy's own default customizations stay out, as the old agent's
   // inheritCustomizations: false kept them
@@ -1609,6 +1686,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // the calls agy waits on, by id; one it stopped waiting for can't be
   // answered
   const pending = new Set()
+  // the messages steer has sent this agy, each one's files in a folder of
+  // its own
+  let steers = 0
   let found = null
   // a conversation carried on: where this turn's part of it starts, in its
   // transcript (from) and its store (stepBase)
@@ -1617,16 +1697,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // whether stepBase is where this turn starts in the store (a carried-on
   // conversation's store that can't be read leaves it unknown)
   let storeBaselineKnown = true
-  // A scoped terminal may run beside another one typing the same prompt.
-  // The workspace in agy's store ties a new conversation to its terminal.
-  const owns = scope ? (id) => {
+  // Any terminal may run beside another one typing the same first line,
+  // scoped or not: two requests with no session header are as alike as
+  // two callers' (rubbzha on X). The workspace in agy's store ties a new
+  // conversation to its terminal; one it can't be read for yet is not
+  // this terminal's, and is looked at again on the next look.
+  const owns = (id) => {
     try {
       const dir = path.normalize(fileURLToPath(conversationWorkspace(home, id)))
       return process.platform === "win32" ? dir.toLowerCase() === ws.toLowerCase() : dir === ws
     } catch {
       return false
     }
-  } : null
+  }
   const look = () => {
     found = answerOf(brain, before, prompt, found?.id, from, owns) ?? (from ? { id: from.id, answer: "" } : null)
     if (found?.id) {
@@ -2067,6 +2150,39 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // parked ones: calls its transcript lists for that step and the
       // client hasn't had, or calls already in from agy and not handed on
       holding: () => previousCalls.length > 0 || stops.some((s) => s.call),
+      // steer gives agy, while it waits on the caller's calls (ids), a
+      // message that joins the turn: the images their results have, which
+      // agy's MCP reply can't carry to the model (it offloads them to a file
+      // the model never reads, plugins#2265). The files are attached and
+      // the message sent while agy is busy, which the turn's settings
+      // (queuedMessages) make Send Immediately: agy gives it to the model
+      // after the calls' results, in the same conversation, so nothing
+      // before it is sent again (no new agy, no replay). True once agy has
+      // taken it; false, with nothing sent, the caller replays as before.
+      steer: async (text, media, ids) => {
+        if (ended || cleaning || !screen.includes(BUSY) || !ids.every((id) => pending.has(id))) return false
+        let files
+        try {
+          files = writeMedia(path.join(ws, "attachments", `steer-${++steers}`), media)
+        } catch {
+          return false
+        }
+        try {
+          let sent = 0
+          for (const paste of attachmentPastes(files)) {
+            send({ write: paste })
+            sent = Math.min(files.length, sent + PASTE_LINES)
+            await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
+          }
+          send({ write: `\x1b[200~${text}\x1b[201~` })
+          await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+          send({ write: "\r" })
+          await waitFor("message sent to the agent", () => screen.includes(SENDING), KEY_MS)
+        } catch {
+          return false
+        }
+        return true
+      },
       watch,
       conversation: () => found?.id,
       close: () => cleanup(),
@@ -2294,7 +2410,10 @@ export function parkedHistoryCut(waitingMessages, messages, calls) {
   if (assistant < 0) return false
   const asked = Array.isArray(messages[assistant].tool_calls) ? messages[assistant].tool_calls : []
   const callKey = (id, name, args) => JSON.stringify([id ?? "", name ?? "", canonical(args)])
-  const given = (a) => { try { return JSON.parse(a) } catch { return a } }
+  const given = (a) => {
+    if (typeof a !== "string") return a ?? {}
+    try { return JSON.parse(a) } catch { return a }
+  }
   if (asked.length !== calls.length || asked.some((c, i) =>
     callKey(c?.id, c?.function?.name, given(c?.function?.arguments)) !== callKey(calls[i].id, calls[i].name, calls[i].arguments ?? {}))) return false
   const last = waitingMessages.at(-1)
@@ -2345,6 +2464,81 @@ function traceToolContinuation(request, outcome, reason, conversation) {
   }
 }
 
+// Clients that follow Gemini's id-less functionCall/functionResponse wire
+// format (such as Antigravity Desktop IDE) omit call ids, so a gateway
+// translating to Chat synthesizes fresh call_* ids on every request.
+// normalizeCallIds rewrites each tool call id (and the matching tool result's
+// tool_call_id) to its first-seen ordinal while preserving call-to-result
+// pairing, so prefix comparison still sees unchanged history.
+export function normalizeCallIds(messages) {
+  if (!Array.isArray(messages)) return messages
+  const seen = new Map()
+  let next = 0
+  const remap = (id) => {
+    if (!id) return ""
+    if (!seen.has(id)) seen.set(id, `#${next++}`)
+    return seen.get(id)
+  }
+  return messages.map((m) => {
+    if (!m || typeof m !== "object") return m
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      return { ...m, tool_calls: m.tool_calls.map((c) => (c && typeof c === "object" ? { ...c, id: remap(c.id) } : c)) }
+    }
+    if (m.role === "tool" && m.tool_call_id) {
+      const mapped = seen.get(m.tool_call_id)
+      return mapped ? { ...m, tool_call_id: mapped } : m
+    }
+    return m
+  })
+}
+
+// Fallback lookup for Gemini clients (such as Antigravity Desktop IDE) that
+// omit functionCall/functionResponse ids: the gateway synthesizes fresh
+// tool_call_ids on each request, so direct id lookup misses parked turns.
+// Match only when a single alive parked turn in the same (home, scope) has
+// the exact same pending calls (name + canonical args in order) and an
+// unchanged conversation prefix (up to rotated synthetic call ids).
+// Ambiguous matches return null and fall back to replay.
+export function findParkedByCall(home, scope, messages, results) {
+  if (!Array.isArray(messages) || !Array.isArray(results) || !results.length) return null
+  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  if (assistant < 0) return null
+  const asked = Array.isArray(messages[assistant]?.tool_calls) ? messages[assistant].tool_calls : []
+  if (!asked.length || asked.length !== results.length) return null
+  const given = (a) => {
+    if (typeof a !== "string") return a ?? {}
+    try { return JSON.parse(a) } catch { return a }
+  }
+  const sig = (name, args) => JSON.stringify([String(name ?? ""), canonical(given(args))])
+  const askedSigs = asked.map((c) => sig(c?.function?.name, c?.function?.arguments))
+  const askedIndex = new Map()
+  for (let i = 0; i < asked.length; i++) {
+    const cid = asked[i]?.id
+    if (!cid || askedIndex.has(cid)) return null
+    askedIndex.set(cid, i)
+  }
+  const seenResults = new Set()
+  for (const r of results) {
+    if (!askedIndex.has(r?.tool_call_id) || seenResults.has(r.tool_call_id)) return null
+    seenResults.add(r.tool_call_id)
+  }
+  const normMessages = normalizeCallIds(messages)
+  let hit = null
+  for (const [k, entry] of parked.entries()) {
+    const turn = entry?.turn
+    if (!turn || turn.ended || turn.home !== home || turn.scope !== scope) continue
+    if (!Array.isArray(entry.calls) || entry.calls.length !== asked.length) continue
+    if (entry.calls.some((c, i) => sig(c?.name, c?.arguments ?? {}) !== askedSigs[i])) continue
+    const changes = []
+    if (!parkedPrefixMatches(normalizeCallIds(turn.messages), normMessages, changes)) continue
+    if (hit) return null
+    const idMap = new Map()
+    for (let i = 0; i < asked.length; i++) idMap.set(asked[i].id, entry.ids[i])
+    hit = { key: k, entry, changes, idMap }
+  }
+  return hit
+}
+
 export function takeParked(key) {
   const p = parked.get(key)
   if (!p) return null
@@ -2380,9 +2574,50 @@ function contentBlocks(content) {
 // a tiny one in the functionResponse; any screenshot-sized one (27 KB here)
 // it writes to .system_generated/steps/<n>/media_0.png and gives the model
 // "[Resource offloaded to file://…]", a path the tool gate never lets it
-// read, so the model never sees it (plugins#2265). Such a result is typed
-// into a new turn instead, its images attached as a user's are.
+// read, so the model never sees it (plugins#2265). Such a result goes
+// without its images, which follow in a message of their own that joins
+// agy's turn (steerOf, the turn's steer).
 export const withImage = (content) => Array.isArray(content) && content.some((block) => block?.type === "image")
+
+// IMAGE_FOLLOWS stands in a result for each image it had, which the
+// message after it has attached (as agy-cli's does)
+export const IMAGE_FOLLOWS = "[The image this tool returned is attached to the next message.]"
+
+// steerOf splits MCP replies with images into the replies without them and
+// the message that gives agy the images: its text names each one's call
+// and where it was ("[Image 1]"), its media in that order. Null when an
+// image is of a type agy can't attach, or too big for it: the turn is then
+// replayed, as before, and the replay says why.
+export function steerOf(replies, calls = []) {
+  const media = []
+  const lines = []
+  const out = []
+  for (const reply of replies) {
+    if (!withImage(reply.content)) {
+      out.push(reply)
+      continue
+    }
+    const marks = []
+    const content = []
+    for (const block of reply.content) {
+      if (block?.type !== "image") {
+        content.push(block)
+        continue
+      }
+      const said = String(block.mimeType ?? "").toLowerCase()
+      const type = SAME_TYPE[said] ?? said
+      const data = Buffer.from(String(block.data ?? ""), "base64")
+      if (!MEDIA_TYPES[type] || kindOf(type) !== "image" || !data.length || data.length > maxBytes(type)) return null
+      media.push({ type, data })
+      marks.push(mediaMark("image", media.length))
+      content.push({ type: "text", text: IMAGE_FOLLOWS })
+    }
+    const name = calls.find((call) => call?.id === reply.id)?.name
+    lines.push(`[From the result of ${name ? `${name} (tool call ${reply.id})` : `tool call ${reply.id}`}:] ${marks.join(" ")}`)
+    out.push({ ...reply, content })
+  }
+  return { replies: out, text: lines.join("\n"), media }
+}
 
 // The CLI helper replies to agy through MCP. Keep the tool's own output
 // first and label the later user content as such in separate MCP blocks.
@@ -3776,45 +4011,59 @@ export async function handle(home, input, init = {}) {
     const noteAt = notes.findIndex((message) => message?.role !== "tool")
     const results = [result, ...(noteAt < 0 ? notes : notes.slice(0, noteAt))]
     const keys = results.map((message) => parkedKey(home, scope, message.tool_call_id))
-    const key = keys.find((candidate) => parked.has(candidate))
-    const entry = key && parked.get(key)
+    let key = keys.find((candidate) => parked.has(candidate))
+    let entry = key && parked.get(key)
+    let fallback = null
+    if (!entry) {
+      fallback = findParkedByCall(home, scope, body.messages, results)
+      if (fallback) {
+        key = fallback.key
+        entry = fallback.entry
+      }
+    }
     const waiting = entry?.turn
     if (waiting && !waiting.ended) {
       // a cut is taken only while agy holds more of the generation: with
       // nothing held, a compacted chat starts over from the client's
       // history, so the usage is the compacted chat's (#1991)
-      const changes = []
-      const same = parkedPrefixMatches(waiting.messages, body.messages, changes)
+      const changes = fallback ? fallback.changes : []
+      const same = fallback ? true : parkedPrefixMatches(waiting.messages, body.messages, changes)
       const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls)
       const prefixMatches = same || cut
+      const idOf = (cid) => (fallback ? fallback.idMap.get(cid) : cid)
       let replies
       let imaged = false
       if (prefixMatches) {
         try {
-          if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
+          if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => idOf(message.tool_call_id) === id))) {
             const trailing = [
               ...(changes.length ? [{ role: "system", content: changedInstructions(changes) }] : []),
               ...notes.slice(results.length - 1),
             ]
             replies = results.map((message, i) => ({
-              id: message.tool_call_id,
+              id: idOf(message.tool_call_id),
               content: resultContent(message, i === results.length - 1 ? trailing : []),
               isError: message.is_error === true,
             }))
-            if (replies.some((reply) => withImage(reply.content))) {
-              replies = undefined
-              imaged = true
-            }
+            if (replies.some((reply) => withImage(reply.content))) imaged = true
           }
         } catch {
           // A fresh prompt can carry content the MCP reply cannot, such as video.
         }
       }
       takeParked(key)
+      if (replies && imaged) {
+        // the images go to agy in a message that joins its turn, the
+        // results without them (steer): the conversation goes on in the
+        // agy that has it, nothing before sent again. One that can't is
+        // replayed in a new agy, as before.
+        const steered = steerOf(replies, entry.calls)
+        replies = steered && (await waiting.steer(steered.text, steered.media, steered.replies.map((r) => r.id))) ? steered.replies : undefined
+      }
       if (replies && waiting.replyAll(replies)) {
         waiting.messages = body.messages
         waiting.watch(signal)
-        traceToolContinuation(id, "resumed", cut ? "history_cut" : undefined, waiting.conversation())
+        traceToolContinuation(id, "resumed", cut ? "history_cut" : imaged ? "image_steered" : fallback ? "unnamed_call" : undefined, waiting.conversation())
         return respond(id, model, waiting, body)
       }
       traceToolContinuation(

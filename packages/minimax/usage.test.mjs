@@ -198,9 +198,23 @@ test("the credits ledger is a Credits window of the live batches", () => {
     batch(3, "100", "0", "100", now + day), // a type the client doesn't show
   ], now)
   expect(w).toEqual({ name: "Credits", used: (100 * 750) / 1700, display: "750 / 1700", amount: 750, limit: 1700, unit: "credits",
-    runsOutAt: new Date(now + 5 * day).toISOString(), runsOut: 200 })
+    runsOutAt: new Date(now + 5 * day).toISOString(), runsOut: 200, free: true })
   expect(_internal.creditsWindow([batch(2, "100", "0", "100", now - 1)], now)).toBeUndefined() // nothing live
   expect(_internal.creditsWindow([batch(1, "abc", "0", "1", now + day)], now)).toBeUndefined() // unreadable: unknown
+})
+
+// Jiabubu on Discord: a group spending free quota first passed over MiniMax
+// accounts holding check-in credits. Check-in batches (credit_type 2) with
+// credits left make the window free; bought ones (1) never do.
+test("check-in credits left mark the Credits window free", () => {
+  const now = Date.now()
+  const w = (...b) => _internal.creditsWindow(b, now)
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day), batch(2, "50", "10", "40", now + day)).free).toBe(true)
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day)).free).toBeUndefined() // bought only
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day), batch(2, "50", "50", "0", now + day)).free).toBeUndefined() // spent
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day), batch(2, "50", "0", "50", now - 1)).free).toBeUndefined() // expired
+  // beside an M Plan it stays free, set aside
+  expect(_internal.onCredits([{ name: "5 hours", used: 10 }], w(batch(2, "50", "10", "40", now + day)), true).at(-1)).toMatchObject({ aside: true, free: true })
 })
 
 function ledger(f, pages) {
@@ -219,7 +233,7 @@ test("a free account's card shows how much of its credits is used", async () => 
   const u = await hooks.auth.usage(async () => auth)
   expect(u.balance).toBe("1200 credits")
   expect(u.windows).toEqual([{ name: "Credits", used: 10, display: "200 / 2000", amount: 200, limit: 2000, unit: "credits",
-    runsOutAt: new Date(live).toISOString(), runsOut: 40 }])
+    runsOutAt: new Date(live).toISOString(), runsOut: 40, free: true }])
   const asks = f.seen.filter((r) => r.path === "/minimax-cloud/api/v1/credit/details")
   expect(asks.map((r) => [r.method, r.query.get("page_number"), r.query.get("page_size"), r.query.get("include_expired"), r.query.get("user_id")]))
     .toEqual([["GET", "1", "20", "true", "u-42"], ["GET", "2", "20", "true", "u-42"]])
@@ -337,5 +351,5 @@ test("a site without the membership API shows its credits and no plan", async ()
   expect(u.windows.map((w) => [w.name, w.display])).toEqual([["Credits", "100 / 500"]])
   // one of them failing another way is still an error
   f.route("POST /matrix/api/v1/commerce/get_membership_info", () => new Response("no", { status: 500 }))
-  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500")
+  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500: no")
 })

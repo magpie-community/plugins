@@ -294,7 +294,10 @@ The usage card shows:
 - a Credits window: how much of the credits not yet expired is used, and
   when the soonest of them runs out, from the credit details MiniMax's own
   client lists (`/minimax-cloud/api/v1/credit/details`); beside an M Plan
-  it is aside, since the plan's windows come first;
+  it is aside, since the plan's windows come first. While a check-in batch
+  (credit_type 2) not yet expired has credits left, the window says `free`
+  (since 0.2.20), so a magpie group spending free quota first spends the
+  account first, whatever its plan;
 - the plan: Free, or the subscription's name as the console says it (else
   its tier) and when it ends; none when the
   site has no membership API (the international site answers both of its
@@ -341,7 +344,10 @@ renewed and asked once more, with the user id read again, as MiniMax Code
 does. magpie can run it once a day per account, when its
 MiniMax check-in switch is on; Settings → Usage → Plugins has that switch
 and a *Check in now* button, and the outcome — claimed, done, inactive,
-ineligible, with the streak — lands on the account's Usage card.
+ineligible, with the streak — lands on the account's Usage card. A failed
+check-in says which call failed (`check-in status` or `check-in claim`) and
+what MiniMax answered: the reply's error and message fields, or the start of
+its text, never the request's token or headers.
 OpenCode doesn't call this hook: there, check in from MiniMax Code or
 MiniMax's site.
 

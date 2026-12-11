@@ -58,6 +58,20 @@ const CLIENT_INFO = (() => {
 const MCP_SERVER_PATH = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
 // agy exposes tools from the --ide-mcp-port server as direct functions with this prefix.
 const IDE_TOOL_PREFIX = "mcp_ide-tools_"
+// A function name the model sees holds 64 characters at most, and agy leaves
+// a tool whose name with IDE_TOOL_PREFIX is longer out of the model's
+// functions without a word (plugins#2303: Claude Code's
+// mcp__plugin_<plugin>_<server>__<tool> names). Such a tool is listed to agy
+// under a name of IDE_TOOL_NAME_MAX characters: the name's end, where an MCP
+// tool's own name is, after a hash of the whole name, so two long names never
+// meet. The model's calls and agy's permission asks come back under that
+// name and go to the client under the client's own (Proc#clientToolName).
+const IDE_TOOL_NAME_MAX = 64 - IDE_TOOL_PREFIX.length
+export function agyToolName(name) {
+  if (typeof name !== "string" || name.length <= IDE_TOOL_NAME_MAX) return name
+  const hash = createHash("sha256").update(name).digest("hex").slice(0, 8)
+  return `t${hash}_${name.slice(-(IDE_TOOL_NAME_MAX - hash.length - 2))}`
+}
 // agy 1.3.5+: a tools/list entry with this _meta key is never deferred.
 const ALWAYS_LOAD = "antigravity/alwaysLoad"
 const IDLE_MS = positiveTimeout(process.env.AGY_BRIDGE_IDLE_MS, 10 * 60 * 1000)
@@ -120,16 +134,22 @@ const SELF_POLL_NOTE = "agy bridge: gave up waiting for this tool: the client ne
 // ide-tools MCP server. One whose agy never does fails rather than running a
 // turn the model sees none of the client's tools in (plugins#1239).
 const TOOL_LIST_WAIT_MS = positiveTimeout(process.env.AGY_BRIDGE_TOOL_LIST_WAIT_MS, 20_000)
-// agy applies the workspace's customizations (its MCP servers, rules and
-// hooks) only once it has the experiments it fetches after signing in, some
-// seconds after it starts; a prompt sent before then goes without the
-// client's tools (agy-tui #1997, plugins#2297). Its log says when it has
-// them (EXPERIMENTS) or couldn't fetch them (EXPERIMENTS_FAILED, agy 1.5's
-// experiment_manager.go). A session waits for either this long at most.
-const EXPERIMENTS = "Experiments refreshed after login"
-const EXPERIMENTS_FAILED = "Failed to refresh experiments"
-const EXPERIMENTS_WAIT_MS = positiveTimeout(process.env.AGY_BRIDGE_EXPERIMENTS_MS, 10_000)
-const EXPERIMENTS_POLL_MS = 50
+// agy loads a session's MCP servers, the bridge's ide-tools among them, some
+// seconds after the session opens, and gives them 5s (agy 1.5's
+// session_handlers.go). One that misses it says so in its log
+// (SESSION_MCP_FAILED), and every prompt of that session goes without the
+// client's tools (plugins#2297); one that makes it says nothing. So a session
+// that declares tools waits for agy to say it is preloading them
+// (SESSION_MCP_PRELOAD), then for SESSION_MCP_MS with no failure: agy's 5s
+// and a second of room. A preload line that doesn't come within SESSION_MCP_MS
+// of the session opening is not waited for longer, nor in that agy again.
+// A session whose preload failed opens again in another agy
+// (SESSION_MCP_RETRIES at most).
+const SESSION_MCP_PRELOAD = /Preloading \d+ MCP servers of the session/
+const SESSION_MCP_FAILED = "Failed to preload the session's MCP servers"
+const SESSION_MCP_MS = positiveTimeout(process.env.AGY_BRIDGE_SESSION_MCP_MS, 6_000)
+const SESSION_MCP_POLL_MS = 50
+const SESSION_MCP_RETRIES = 2
 const STDERR_TAIL = 32 * 1024
 const CONTROL_LINE_LIMIT = 16 * 1024 * 1024
 const ACP_LINE_LIMIT = 64 * 1024 * 1024
@@ -2180,6 +2200,18 @@ function toolsUnlistedError(count, diagnosis = "") {
   return error
 }
 
+// agy said it couldn't load the session's MCP servers, the bridge's
+// ide-tools among them, in time (plugins#2297): every prompt of the session
+// would go without the client's tools. The session opens again in another
+// agy; this is what's left when none of them could.
+function sessionMcpMissingError(count) {
+  const error = new Error(`agy bridge: agy couldn't load the request's ${count} tool${count === 1 ? "" : "s"} into its session ` +
+    `("${SESSION_MCP_FAILED}" in its log), in ${SESSION_MCP_RETRIES + 1} agy processes. The model would have seen none of them`)
+  error.statusCode = 502
+  error.code = "session_mcp_missing"
+  return error
+}
+
 // What an agy that never listed the tools had to reach the bridge with, in
 // a few words for the error and the log, and both made again where one was
 // broken, so the next try needs no restart (#1766): the nc shim its PATH
@@ -2289,6 +2321,22 @@ function authError(detail) {
   )
   error.statusCode = 401
   error.keepProcess = false
+  return error
+}
+
+// A turn that ended on agy's sign-in when agy's renewal of it never reached
+// Google (renewalStalled: a proxy's 502, a keyring or DNS stall) and Google
+// refused nothing: a 503 that keeps the sign-in (plugins#2310), as the usage
+// read (#2304), the search (#2306) and agy-tui's turns (#2305) do. A stream
+// ends with its status, and a non-stream reply also says X-Magpie-Sign-In:
+// kept (jsonResponseFromStream), which magpie reads from the head. The
+// process goes, as for authError, so the next agy loads the sign-in again.
+const RENEWAL_STALLED_TURN = `agy bridge: ${RENEWAL_STALLED} Retry shortly.`
+function renewalStalledError() {
+  const error = new AgentTurnError(RENEWAL_STALLED_TURN, "api_error")
+  error.httpStatus = 503
+  error.keepProcess = false
+  error.renewalStalled = true
   return error
 }
 
@@ -3620,10 +3668,11 @@ class Proc {
     this.siblingHistories = []
     this.toolsVersion = 1
     this.listedVersion = 0
-    // whether this agy's log has said it has its experiments (or gave
-    // up on them), and how far #waitForExperiments has read it
-    this.experimented = false
-    this.experimentsRead = 0
+    // whether a session of this agy has had its MCP servers loaded (or
+    // this agy never says it loads them), and how far #waitForSessionMcp
+    // has read its log
+    this.sessionMcpKnown = false
+    this.sessionMcpRead = 0
     this.listWaiters = []
     this.watchers = new Set()
     this.deniedPermissions = 0
@@ -3782,8 +3831,8 @@ class Proc {
     this.workspaceFiles = workspaceSnapshot(this.workspace)
     this.logPath = path.join(this.workspace, "agy-acp.log")
     // agy starts its log afresh: what it says is this agy's own
-    this.experimented = false
-    this.experimentsRead = 0
+    this.sessionMcpKnown = false
+    this.sessionMcpRead = 0
 
     const args = [
       "acp",
@@ -3926,6 +3975,8 @@ class Proc {
 
     let session = null
     this.sessionPrompts = 0
+    // what agy logs from here on is of this session
+    this.sessionMcpRead = await fileSize(this.logPath)
     const opened = Date.now()
     if (!this.sessionsOpened) {
       this.sessionsOpened = true
@@ -3976,60 +4027,73 @@ class Proc {
     this.phases.set_model_ms = Date.now() - configured
     if (this.tools.length) await this.#waitForToolList(this.toolsVersion)
     if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""))
-    // a session resumed in an agy just started is open in some 40ms, well
-    // before agy has its experiments: its first prompt would go without the
+    // agy loads the session's MCP servers seconds after it opened the
+    // session; a prompt sent to one that failed to goes without the
     // client's tools (plugins#2297)
     if (this.tools.length) {
       const waited = Date.now()
-      this.phases.experiments = await this.#waitForExperiments()
-      this.phases.experiments_ms = Date.now() - waited
+      this.phases.session_mcp = await this.#waitForSessionMcp()
+      this.phases.session_mcp_ms = Date.now() - waited
+      if (this.phases.session_mcp === "failed") throw sessionMcpMissingError(this.tools.length)
     }
   }
 
-  // #waitForExperiments waits until this agy's log says it has its
-  // experiments or couldn't fetch them, EXPERIMENTS_WAIT_MS at most, and
-  // says which: "seen", "failed", "unseen" (gave up; the session goes on as
-  // before) or "earlier" (said before, no wait). An agy that never says it
-  // isn't waited for again.
-  async #waitForExperiments() {
-    if (this.experimented) return "earlier"
-    let late = false
-    const timer = setTimeout(() => { late = true }, EXPERIMENTS_WAIT_MS)
+  // #waitForSessionMcp waits until this session's MCP servers are loaded,
+  // as far as agy's log tells: "loaded" (agy said it was loading them and
+  // SESSION_MCP_MS went by without a failure), "failed" (agy said it
+  // couldn't), "unseen" (agy didn't say it was loading them within
+  // SESSION_MCP_MS) or "earlier" (an agy whose earlier session had them
+  // loaded, or that never says: only what its log has said so far is read).
+  async #waitForSessionMcp() {
+    if (this.sessionMcpKnown) return (await this.#readSessionMcp()).failed ? "failed" : "earlier"
+    let preloading = false
+    let due = false
+    let timer = setTimeout(() => { due = true }, SESSION_MCP_MS)
     try {
       for (;;) {
-        const said = await this.#readExperiments()
-        if (said || late || this.dead) {
-          this.experimented = true
-          return said || "unseen"
+        // read before the deadline is judged: a failure logged by then counts
+        const said = await this.#readSessionMcp()
+        if (said.failed) return "failed"
+        if (said.preloading && !preloading) {
+          // from when the bridge read the line, never before agy wrote it
+          preloading = true
+          due = false
+          clearTimeout(timer)
+          timer = setTimeout(() => { due = true }, SESSION_MCP_MS)
         }
-        await new Promise((resolve) => setTimeout(resolve, EXPERIMENTS_POLL_MS))
+        if (due || this.dead) {
+          this.sessionMcpKnown = true
+          return preloading ? "loaded" : "unseen"
+        }
+        await new Promise((resolve) => setTimeout(resolve, SESSION_MCP_POLL_MS))
       }
     } finally {
       clearTimeout(timer)
     }
   }
 
-  // what agy's log says of its experiments since the last read: "seen",
-  // "failed" or null; a line cut by the read is read whole next time
-  async #readExperiments() {
-    if (!this.logPath) return null
+  // what agy's log says of the session's MCP servers since the last read;
+  // a line cut by the read is read whole next time
+  async #readSessionMcp() {
+    const said = { preloading: false, failed: false }
+    if (!this.logPath) return said
     let handle
     try {
       handle = await fs.promises.open(this.logPath, "r")
       const { size } = await handle.stat()
-      if (size < this.experimentsRead) this.experimentsRead = 0
-      if (size <= this.experimentsRead) return null
-      const buffer = Buffer.alloc(size - this.experimentsRead)
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, this.experimentsRead)
-      const text = buffer.subarray(0, bytesRead).toString("utf8")
-      const end = text.lastIndexOf("\n") + 1
-      this.experimentsRead += Buffer.byteLength(text.slice(0, end))
-      const lines = text.slice(0, end)
-      if (lines.includes(EXPERIMENTS)) return "seen"
-      if (lines.includes(EXPERIMENTS_FAILED)) return "failed"
-      return null
+      if (size < this.sessionMcpRead) this.sessionMcpRead = 0
+      if (size <= this.sessionMcpRead) return said
+      const buffer = Buffer.alloc(size - this.sessionMcpRead)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, this.sessionMcpRead)
+      const bytes = buffer.subarray(0, bytesRead)
+      const end = bytes.lastIndexOf(0x0a) + 1
+      this.sessionMcpRead += end
+      const lines = bytes.subarray(0, end).toString("utf8")
+      said.preloading = SESSION_MCP_PRELOAD.test(lines)
+      said.failed = lines.includes(SESSION_MCP_FAILED)
+      return said
     } catch {
-      return null
+      return said
     } finally {
       await handle?.close().catch(() => {})
     }
@@ -4112,6 +4176,13 @@ class Proc {
     })
   }
 
+  // The client's name of a tool agy names: its own, or the one agyToolName
+  // listed it under. A name the client declared as it is comes first.
+  clientToolName(name) {
+    if (typeof name !== "string" || !name || this.tools.some((tool) => tool.name === name)) return name
+    return this.tools.find((tool) => agyToolName(tool.name) === name)?.name ?? name
+  }
+
   listTools() {
     this.listedVersion = Math.max(this.listedVersion, this.toolsVersion)
     for (const waiter of this.listWaiters.filter((item) => item.version <= this.listedVersion)) {
@@ -4129,7 +4200,7 @@ class Proc {
     // instead, so every tool stays (plugins#1140). The trimmed list is kept
     // per catalog: agy asks again on every tools/list_changed.
     if (this.fittedFor !== this.toolsSignature) {
-      this.fitted = fitTools(this.tools.map((tool) => ({ ...tool, _meta: { ...tool._meta, [ALWAYS_LOAD]: true } })))
+      this.fitted = fitTools(this.tools.map((tool) => ({ ...tool, name: agyToolName(tool.name), _meta: { ...tool._meta, [ALWAYS_LOAD]: true } })))
       this.fittedFor = this.toolsSignature
     }
     return this.fitted
@@ -4195,7 +4266,7 @@ class Proc {
       // that names ide-tools and a tool the client declared is allowed once.
       // Anything that would run inside agy itself (shell, file edits,
       // questions, browser) is denied.
-      const tool = ideToolOf(params?.toolCall)
+      const tool = this.clientToolName(ideToolOf(params?.toolCall))
       const planTool = this.orchestrator ? planModeToolOf(params?.toolCall) : ""
       if (!this.seeding && ((tool && this.tools.some((t) => t.name === tool)) || planTool)) {
         const allow = (params?.options || []).find((option) => option?.kind === "allow_once")
@@ -4578,6 +4649,9 @@ class Proc {
 
   async #runTurn(turn, content, model, selection, seeds = []) {
     let logWatch
+    // where this turn's agy log starts (#signInKept): a new agy's from its
+    // start, since it renews the sign-in as it starts, too
+    turn.logFrom = this.hasSentFirstTurn ? null : 0
     try {
       // The store's rows after a left turn's cursor are its own until this
       // turn prompts; from then on they are this turn's too (plugins#2136)
@@ -4619,6 +4693,7 @@ class Proc {
       let lateCalls = null
       for (;;) {
         turn.logOffset = await logWatch.beginPrompt()
+        turn.logFrom ??= turn.logOffset
         if (turn.done) return
         // A cancel that arrived before the prompt would be ignored by agy.
         if (turn.cancelRequested) {
@@ -4670,11 +4745,11 @@ class Proc {
         }
         turn.endText()
         if (turn.agentError) {
-          throw await this.#agentError(turn)
+          throw await this.#signInKept(turn, await this.#agentError(turn))
         }
         if (result?.stopReason === "refusal") {
           const detail = await lastAgentError(this.logPath, turn.logOffset)
-          if (detail) throw this.#formatAgentError(detail)
+          if (detail) throw await this.#signInKept(turn, this.#formatAgentError(detail))
         }
         turn.flushText()
         // agy ended the turn without waiting for a long-running client tool:
@@ -4745,6 +4820,18 @@ class Proc {
       turn.settle()
       if (turn.cancelRequested) this.finalizeTurn(turn)
     }
+  }
+
+  // A turn's sign-in failure (authError: agy's sign-in ending, a status
+  // 401, UNAUTHENTICATED) when this turn's agy log shows its renewal of a
+  // sign-in it can renew never reached Google, and nothing of Google's
+  // refusal (invalid_grant, revoked): renewalStalledError, not a 401 that
+  // has magpie end the sign-in (plugins#2310). Anything else is as it was.
+  async #signInKept(turn, error) {
+    if (error?.kind !== "authentication_error") return error
+    const said = `${error.message}\n${await logTail(this.logPath, turn.logFrom ?? turn.logOffset)}`
+    const stored = inAccount(this.home, () => storedSignInNow()) ?? this.signIn
+    return stalledRenewal(said, stored) ? renewalStalledError() : error
   }
 
   async #agentError(turn) {
@@ -5023,6 +5110,8 @@ class Proc {
   }
 
   acceptMcpCall(message, socket) {
+    // a call reached the bridge: this agy's sessions have the tools
+    this.sessionMcpKnown = true
     const turn = this.turn
     if (!turn || turn.done || turn.finalized) {
       throw new Error("agy bridge: no active turn for MCP call")
@@ -5037,7 +5126,8 @@ class Proc {
     if (!turn.promptInFlight) {
       throw new Error("agy bridge: no prompt in flight for MCP call")
     }
-    const name = message.name
+    // the client's name, whatever agy listed it as (agyToolName)
+    const name = this.clientToolName(message.name)
     let args = message.arguments ?? {}
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("agy bridge: invalid tool arguments")
     // what the model copied out of a prompt with a slash command defused
@@ -5045,9 +5135,10 @@ class Proc {
     args = restoreSlashCommands(args, this.slashCommands)
     const tool = this.tools.find((item) => item.name === name)
     if (!tool) throw new Error(`agy bridge: undeclared tool ${name}`)
-    const spilled = spilledOutput(this.agyDir, name, args, {
-      readTool: (this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
-        this.tools.find((item) => /read|view/i.test(item.name)))?.name ?? "",
+    // the model is told the names it calls them by
+    const spilled = spilledOutput(this.agyDir, agyToolName(name), args, {
+      readTool: agyToolName((this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
+        this.tools.find((item) => /read|view/i.test(item.name)))?.name ?? ""),
       here: this.clientHere === true,
       // this conversation's own saved outputs only (plugins#2027)
       sessions: sessionsHeld(this),
@@ -5723,6 +5814,12 @@ function addUsage(total, usage) {
     if (Number.isFinite(Number(value))) out[key] = tokenCount(tokenCount(out[key]) + tokenCount(value))
   }
   return out
+}
+
+// a file's size in bytes, 0 if it can't be read (not written yet)
+async function fileSize(file) {
+  if (!file) return 0
+  try { return (await fs.promises.stat(file)).size } catch { return 0 }
 }
 
 async function logCursor(file) {
@@ -6844,13 +6941,22 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       throw new BusyError(`agy bridge: ${maxProcs()} agy processes are running and all have unfinished responses`)
     }
   }
-  const proc = spare ?? new Proc(agyPath, key, { ...opts, resume })
-  try {
-    if (spare) await spare.adopt(key, { ...opts, resume })
-    else await proc.start()
-  } catch (error) {
-    await proc.stop().catch(() => {})
-    throw error
+  let proc = spare ?? new Proc(agyPath, key, { ...opts, resume })
+  // an agy that couldn't load the session's MCP servers (the client's
+  // tools) is stopped, and the session opens again in a new one: stopped
+  // first, so a resumed session is never held by two (plugins#2297)
+  let sessionMcpRetries = 0
+  for (;;) {
+    try {
+      if (proc === spare) await spare.adopt(key, { ...opts, resume })
+      else await proc.start()
+      break
+    } catch (error) {
+      await proc.stop().catch(() => {})
+      if (error?.code !== "session_mcp_missing" || sessionMcpRetries >= SESSION_MCP_RETRIES) throw error
+      sessionMcpRetries++
+      proc = new Proc(agyPath, key, { ...opts, resume })
+    }
   }
   pool.set(key, proc)
   if (siblings) proc.siblingHistories = siblings
@@ -6869,6 +6975,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     ...resume?.step ? { step: true } : {},
     ...resume?.rebase ? { rebase: resume.expectedMessages.length } : {},
     ...historyDiff !== undefined ? { first_diff: historyDiff } : {},
+    ...sessionMcpRetries ? { session_mcp_retries: sessionMcpRetries } : {},
     ...proc.phases,
   })
   return { proc, history: proc.resumedStep || proc.resumedRebase ? resume.expectedMessages : opts.history }
@@ -9459,7 +9566,7 @@ function blockText(block) {
   if (block.type === "text") return typeof block.text === "string" ? block.text : ""
   if (block.type === "tool_addition" || block.type === "tool_removal") return ""
   if (block.type === "tool_reference" && typeof block.tool_name === "string") {
-    return `Loaded tool: ${block.tool_name}`
+    return `Loaded tool: ${agyToolName(block.tool_name)}`
   }
   if (isMedia(block)) {
     mediaData(block)
@@ -9621,7 +9728,8 @@ function renderAssistantTurn(message) {
   for (const block of blocks) {
     if (block.type === "text") parts.push(block.text || "")
     else if (block.type === "tool_use") {
-      parts.push(`[tool call ${block.name} id=${block.id || ""} args=${JSON.stringify(block.input ?? {})}]`)
+      // under the name the model calls it by (agyToolName)
+      parts.push(`[tool call ${agyToolName(block.name)} id=${block.id || ""} args=${JSON.stringify(block.input ?? {})}]`)
     } else {
       const rendered = renderServerAssistantBlock(block)
       if (rendered) parts.push(rendered)
@@ -10977,7 +11085,7 @@ function toolResult(block) {
     content = block.content.map((part) => {
       if (part?.type === "text" && typeof part.text === "string") return { type: "text", text: part.text }
       if (part?.type === "tool_reference" && typeof part.tool_name === "string") {
-        return { type: "text", text: `Loaded tool: ${part.tool_name}` }
+        return { type: "text", text: `Loaded tool: ${agyToolName(part.tool_name)}` }
       }
       if (part?.type === "document") return { type: "text", text: parseUserDocumentText(part, true) }
       if (part?.type === "search_result") return { type: "text", text: parseSearchResultText(part) }
@@ -12225,7 +12333,9 @@ function makeAnthropicStream(proc, turn, body, msgId, signal, step = turn.regist
             // its hourly OAuth refresh while disk/keyring credentials are
             // valid. When nothing has been emitted yet, restart a fresh
             // process once so it reloads the current token transparently.
-            if (event.error?.kind === "authentication_error" && !authRetried &&
+            // A renewal that didn't reach Google (#signInKept) is retried
+            // the same way: a new agy loads the sign-in again.
+            if ((event.error?.kind === "authentication_error" || event.error?.renewalStalled) && !authRetried &&
                 typeof retryFresh === "function" &&
                 blockIndex === 0 && !open && responseContent.length === 0 &&
                 !finished && !signal?.aborted) {
@@ -12424,9 +12534,12 @@ async function jsonResponseFromStream(stream, fallbackModel, fallbackId) {
   if (streamError) {
     const status = streamError.status || (streamError.type === "rate_limit_error" ? 429 : 502)
     const reset = streamError.resets_in_seconds > 0 ? { "Retry-After": String(streamError.resets_in_seconds) } : {}
+    // a renewal that didn't reach Google (renewalStalledError): magpie keeps
+    // the sign-in, which it reads from this head
+    const kept = status === 503 && streamError.message === RENEWAL_STALLED_TURN ? { "X-Magpie-Sign-In": "kept" } : {}
     return new Response(JSON.stringify({ type: "error", error: streamError }), {
       status,
-      headers: { "Content-Type": "application/json", ...reset, ...(streamError.noRetry ? NO_RETRY_HEADERS : {}) },
+      headers: { "Content-Type": "application/json", ...reset, ...kept, ...(streamError.noRetry ? NO_RETRY_HEADERS : {}) },
     })
   }
   return new Response(JSON.stringify(message), {
@@ -12565,7 +12678,7 @@ function bufferedAnthropicResponse(body, { msgId, model, content, stopReason, us
 // (textOnlyResult), so its images go in the prompt, under the result's id.
 // The prompt that goes on from a step ended for tools loaded mid-turn.
 function grownToolsNote(names) {
-  return `These tools were loaded and can be called now: ${names.join(", ")}. Continue the task.`
+  return `These tools were loaded and can be called now: ${names.map(agyToolName).join(", ")}. Continue the task.`
 }
 
 function withoutAnswered(messages, answered) {
@@ -12912,10 +13025,20 @@ function tierNameOf(name) {
 }
 
 // tierPlan is the plan of a tier: TIER_PLANS' for one it lists, else the
-// name agy acp gave it, else none
+// name agy acp gave it, else none. A listed tier whose name is its plan with
+// a suffix after it keeps agy's name: g1-pro-tier is "Google AI Pro" for a
+// paid account and "Google AI Pro · Trial" for a trial or promotional one
+// (Jio's free Pro), and the table's name alone read both as Pro. A name that
+// only starts with the plan's letters ("Google AI Professional") or doesn't
+// start with it ("Gemini Code Assist in Google One AI Pro") keeps the table's.
 export function tierPlan(tier, name) {
   if (!tier) return undefined
-  if (Object.hasOwn(TIER_PLANS, tier)) return TIER_PLANS[tier]
+  if (Object.hasOwn(TIER_PLANS, tier)) {
+    const plan = TIER_PLANS[tier]
+    const given = tierNameOf(name)
+    if (given && given.startsWith(plan) && /^[^\p{L}\p{N}]/u.test(given.slice(plan.length))) return given
+    return plan
+  }
   return tierNameOf(name) ?? undefined
 }
 
