@@ -345,7 +345,7 @@ export async function fetchRecordingQuota(cred, deps = {}) {
 // （desc 录音时长消耗、bizId recording:<contentId>:<session>:to<seconds>），5 积分 = 1 分钟。
 export async function fetchRecordingUsage(cred, deps = {}) {
   const balance = await fetchBalance(cred, deps)
-  const page = await fetchFlowPages(cred, { flowQueryType: 2, pageSize: 200, accountId: balance.accountId }, deps)
+  const page = await fetchFlowPages(cred, { flowQueryType: 2, pageSize: 1000, accountId: balance.accountId }, deps)
   const rows = (page.records ?? []).filter((row) => String(row.desc ?? '').includes('录音时长消耗'))
   const points = rows.reduce((n, row) => n + Number(row.pointAmount || 0), 0)
   return {
@@ -805,19 +805,11 @@ function flowTimeMs(record) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-// isSpendRecord 判断一条流水是不是支出。服务端按 flowQueryType 过滤时字段会带上；
-// 兼容没有该字段的响应，调用方可以说明“这批本来就是支出查询的结果”。
-function isSpendRecord(record, { assumeSpend = false } = {}) {
-  if (Number(record?.flowQueryType) === FLOW_QUERY.spend) return true
-  if (Number(record?.direction) === 2) return true
-  if (Number(record?.pointType) === 2) return true
-  if (flowAmount(record) < 0) return true
-  return assumeSpend
-}
-
 // fetchFlowPages 逐页读墨滴流水。flowQueryType：0 = 全部，1 = 获得，2 = 消耗。
 // accountId 是墨滴账户自己的 id（/point/getUserPointAccount 的 data.id），不是用户 id。
-export async function fetchFlowPages(cred, { flowQueryType = 0, accountId = 0, pageSize = 200, maxPages = 12 } = {}, deps = {}) {
+// 每页取 1000 条（接口实测支持）：重度账号的消耗流水会超过旧的 200×12=2400 条上限，
+// 录音时长等仍要读消耗流水的调用不能停在 2400 条。
+export async function fetchFlowPages(cred, { flowQueryType = 0, accountId = 0, pageSize = 1000, maxPages = 30 } = {}, deps = {}) {
   const id = Number(accountId) || Number(cred?.accountId) || 0
   const records = []
   let totalCount = 0
@@ -839,18 +831,14 @@ export async function fetchFlowPages(cred, { flowQueryType = 0, accountId = 0, p
   return { records, totalCount: totalCount || records.length, truncated }
 }
 
-// fetchLedgerTotals 汇总墨滴账本：未过期批次的发放总额、每笔还剩多少、最近一次到期。
-// 用量卡的口径很直接：已用 = 未过期批次的发放总和 − 账户当前余额。余额来自
-// /point/getUserPointAccount，它恰好等于各未过期批次剩余量之和，所以进度条与卡片天然对账。
-// 支出流水只用来算「每个批次还剩多少」，不再做周期/月度之类的二次推断——
-// 那套口径（cycleStart / 今日 / 本月）曾经算过，但卡片从没读过，只会让文档和实现对不上。
-export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 200 } = {}, deps = {}) {
-  const [income, spend] = await Promise.all([
-    fetchFlowPages(cred, { flowQueryType: FLOW_QUERY.income, accountId, pageSize }, deps),
-    fetchFlowPages(cred, { flowQueryType: FLOW_QUERY.spend, accountId, pageSize }, deps),
-  ])
-  // 收入按批次记账：每条收入有自己的到期时间，支出记录带 batchId，
-  // 所以“哪个池子还剩多少”可以直接算出来。没有 batchId 的收入不进账本（无法归属到某一笔）。
+// fetchLedgerTotals 汇总「还有效的发放批次」：发放总额、到期时间、还有剩余的批次数。
+// 账户剩余墨滴只看 /point/getUserPointAccount 的余额，不再读消耗流水倒推每个批次剩多少：
+// 重度账号的消耗流水可到几千条，读不全就会把剩余算高，而余额接口本身就是权威值。
+// 获得流水只用来拿到期时间；余额从最新批次往旧批次回填，仅用于判断哪些批次还有剩余
+// （决定「充值/礼包（N 笔）」和最近到期），不当作每笔的精确余额展示。
+export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, balance = 0 } = {}, deps = {}) {
+  const income = await fetchFlowPages(cred, { flowQueryType: FLOW_QUERY.income, accountId, pageSize }, deps)
+  // 收入按批次记账：每条收入有自己的到期时间。没有 batchId 的收入无法归属到某一笔，跳过。
   const batches = new Map()
   for (const record of income.records) {
     const batchId = Number(record?.batchId) || 0
@@ -862,41 +850,34 @@ export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 200 } 
       status: Number(record?.batchPointStatus),
       createdAt: flowTimeMs(record) || 0,
       expiresAt: record?.batchPointExpiryDate ? Number(record.batchPointExpiryDate) * 1000 : 0,
-      spent: 0,
     })
-  }
-  // 支出只记到它所属的批次上；batchId 缺失或不在本次读取范围内的，不归属。
-  for (const record of spend.records) {
-    if (!isSpendRecord(record, { assumeSpend: true })) continue
-    const batch = batches.get(Number(record?.batchId) || 0)
-    if (batch) batch.spent += Math.abs(flowAmount(record))
   }
   const nowMs = Date.now()
   const isExpired = (batch) => batch.status === -1 || (batch.expiresAt > 0 && batch.expiresAt <= nowMs)
-  // 过期批次的额度与它对应的消耗都整体剔除：别让过期积分把分母撑大。
-  const activeBatches = [...batches.values()]
-    .map((batch) => ({ ...batch, remaining: batch.amount - batch.spent }))
-    .filter((batch) => !isExpired(batch))
+  const activeBatches = [...batches.values()].filter((batch) => !isExpired(batch))
   const incomeTotal = activeBatches.reduce((n, batch) => n + batch.amount, 0)
+  // 平台按发放先后消耗，剩余优先落在最新发放的批次上。用余额从新到旧回填，
+  // 只用于挑选「最近到期」和统计还有剩余的批次，不展示每笔的估算剩余。
+  let left = Math.max(0, Number(balance) || 0)
+  const batchesWithLeft = [...activeBatches]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((batch) => {
+      const covered = Math.min(batch.amount, left)
+      left -= covered
+      return { ...batch, estimatedRemaining: covered }
+    })
+    .filter((batch) => batch.estimatedRemaining > 0)
   // 有效期只有一天左右的是“今日积分”（墨宝加油站/签到类奖励），不算进长期池子的“充值/礼包”里。
   const isDaily = (batch) =>
     batch.createdAt > 0 && batch.expiresAt > batch.createdAt &&
     batch.expiresAt - batch.createdAt <= 36 * 3600 * 1000
-  const pools = activeBatches
-    .filter((batch) => batch.remaining > 0 && !isDaily(batch))
+  const pools = batchesWithLeft
+    .filter((batch) => !isDaily(batch))
     .sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity))
-  // 最近一次「真的会有墨滴作废」的到期：只在还有剩余量的未过期批次里取最早的一个
-  // （已经用光的批次到时不会损失什么，拿它做提示会显示「0 墨滴过期」）。
-  const futureWithLeft = activeBatches
-    .filter((batch) => Number.isFinite(batch.expiresAt) && batch.expiresAt > nowMs && batch.remaining > 0)
-    .sort((a, b) => a.expiresAt - b.expiresAt)
-  const nearestExpiry = futureWithLeft[0]?.expiresAt || 0
-  // 那一刻会作废的剩余量：卡片提示写作「N 墨滴 将于 <时间> 过期」（runsOutAt/runsOut 语义）。
-  const expiringAtNearest = nearestExpiry
-    ? futureWithLeft
-      .filter((batch) => batch.expiresAt === nearestExpiry)
-      .reduce((n, batch) => n + Math.max(0, batch.remaining), 0)
-    : 0
+  // 最近一次「真的会有墨滴作废」的到期：只在估算还有剩余量的未过期批次里取最早的一个。
+  const nearestExpiry = batchesWithLeft
+    .filter((batch) => Number.isFinite(batch.expiresAt) && batch.expiresAt > nowMs)
+    .sort((a, b) => a.expiresAt - b.expiresAt)[0]?.expiresAt || 0
   const earliestCreated = activeBatches
     .map((batch) => batch.createdAt)
     .filter((ms) => Number.isFinite(ms) && ms > 0)
@@ -904,11 +885,10 @@ export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 200 } 
   return {
     income: incomeTotal,
     nearestExpiry,
-    expiringAtNearest,
     earliestCreated,
     expiredCount: [...batches.values()].filter(isExpired).length,
     pools,
-    truncated: income.truncated || spend.truncated,
+    truncated: income.truncated,
   }
 }
 
