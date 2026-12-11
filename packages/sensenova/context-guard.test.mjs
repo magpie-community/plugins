@@ -1076,3 +1076,16 @@ test("postflight classifies the same generic 400 on chat, anthropic and response
     expect(parsed.error.upstream_message).toEqual("inference request is invalid");
   }
 });
+
+
+test("reasoning aliases on a non-chat path are left untouched (only chat is measured)", async () => {
+  const body = { model: "sensenova-6.8-flash-lite", messages: [
+    { role: "assistant", content: "x", reasoning: "a", reasoning_content: "a" },
+  ] };
+  let seen = null;
+  const g = guardFetch((_input, init) => { seen = JSON.parse(init.body); return Promise.resolve(new Response("ok", { status: 200 })); },
+    () => MODELS, true);
+  await g("/v1/messages", post(body));
+  expect(seen.messages[0].reasoning).toEqual("a");
+  expect(seen.messages[0].reasoning_content).toEqual("a");
+});

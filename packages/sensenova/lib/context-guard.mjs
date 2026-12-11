@@ -317,6 +317,15 @@ export function isFlash68(modelId) {
   return ["sensenova", "6", "8", "flash"].every((part) => name.includes(part));
 }
 
+function isChatCompletions(input) {
+  try {
+    const raw = input instanceof Request ? input.url : String(input);
+    return new URL(raw, "http://localhost").pathname.endsWith("/chat/completions");
+  } catch {
+    return false;
+  }
+}
+
 function dropReasoningAliases(body) {
   if (!Array.isArray(body.messages)) return false;
   let changed = false;
@@ -368,7 +377,7 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     // chat message for a 6.8 Flash model. Direct probes showed even
     // non-streaming, different values, user/tool messages and object/number
     // aliases produce 400; leaving one alias gives 200 with empty content.
-    if (isFlash68(modelIdOf(body)) && dropReasoningAliases(body)) {
+    if (isFlash68(modelIdOf(body)) && isChatCompletions(input) && dropReasoningAliases(body)) {
       // Fetch semantics: an explicit init.headers overrides the Request's
       // headers; when init.headers is absent, the Request's headers are used.
       const source = Object.hasOwn(init, "headers")
