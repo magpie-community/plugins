@@ -72,7 +72,7 @@ export async function dotsSearch({
           answer_markdown: markdown,
           sources,
         };
-        const pageLimit = Math.max(1, Number(maxPages) || Number(options.searchChunkLimit) || 8);
+        const pageLimit = Math.max(1, Number(maxPages) || 8);
         return { full, pages: searchPages(full, pageLimit) };
       } finally {
         await page.close().catch(() => {});

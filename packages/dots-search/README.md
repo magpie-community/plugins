@@ -15,7 +15,7 @@ magpie plugin add @magpie-community/tools-dots-search
 
 - **Web search source `dots`**: every Magpie web search also asks Dots and returns its answer with the notes and web pages it cites. A failed or timed-out Dots call returns nothing, so the other search sources still answer.
 - **`xhs_dots_search`**: ask Dots a question and get the full answer, conversation link and cited notes or web pages.
-- **`xhs_dots_note`**: read one note's text, images, author, publish time and comments. `max_comments: 0` (the default) loads every comment and expands sub-replies.
+- **`xhs_dots_note`**: read one note's text, images, author, publish time and comments. `note_id` is the 24-character hexadecimal id; a full note link works too. `max_comments: 0` (the default) loads every comment and expands sub-replies.
 - **`xhs_dots_collect`**: search, then collect several notes in one call; `remaining` lets the next call continue.
 
 Magpie serves these tools on its own tools MCP server, `/mcp/magpie/tools`, named `<plugin>_<tool>`. The package contains the plugin and tool definitions; **there is no separate MCP server to download or start**.
@@ -47,7 +47,7 @@ The profile is never part of the package and is never uploaded. If the session e
 ## Options
 
 - `timeoutMs`: how long `xhs_dots_search` waits, default `50000`.
-- `searchTimeoutMs`: how long the `web_search` search source waits, default `26000` (Magpie's search source limit is 30 seconds).
+- `searchTimeoutMs`: how long the `web_search` search source waits, default `28500` (Magpie's search source limit is 30 seconds).
 - `maxSources`: maximum cited sources, default `15`.
 - `profileDir`: override the Chrome profile path. A leading `~` is expanded.
 - `chromePath`: override Chrome. Otherwise Magpie looks in the usual Windows, macOS and Linux locations and honors `CHROME_PATH`.

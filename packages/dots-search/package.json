@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/tools-dots-search",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Xiaohongshu's Dots AI as a Magpie web search source, with tools to read a note's text, images and comments",
   "type": "module",
   "main": "./index.mjs",
@@ -17,12 +17,12 @@
     "test": "bun test"
   },
   "dependencies": {
-    "puppeteer-core": "^26.0.0"
+    "puppeteer-core": "26.1.0"
   },
   "magpie": {
     "options": {
       "timeoutMs": 50000,
-      "searchTimeoutMs": 26000,
+      "searchTimeoutMs": 28500,
       "maxSources": 15,
       "profileDir": "",
       "chromePath": "",

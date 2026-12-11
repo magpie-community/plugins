@@ -9,7 +9,7 @@ export const DotsSearch = async (_input, options = {}) => {
   const timeoutMs = configInt(options, "timeoutMs", "DOTS_TIMEOUT_MS", 50_000, 5_000, 120_000);
   const searchTimeoutMs = Math.min(
     timeoutMs,
-    configInt(options, "searchTimeoutMs", "DOTS_SEARCH_TIMEOUT_MS", 26_000, 5_000, 29_000),
+    configInt(options, "searchTimeoutMs", "DOTS_SEARCH_TIMEOUT_MS", 28_500, 5_000, 29_000),
   );
   const maxSources = configInt(options, "maxSources", "DOTS_MAX_SOURCES", 15, 1, 30);
 
@@ -45,7 +45,7 @@ export const DotsSearch = async (_input, options = {}) => {
     args: {
       type: "object",
       properties: {
-        note_id: { type: "string", description: "小红书笔记 ID" },
+        note_id: { type: "string", pattern: "^[0-9a-fA-F]{24}$", description: "24 位十六进制小红书笔记 ID" },
         xsec_token: { type: "string", description: "点点来源返回的 xsec_token" },
         note_url: { type: "string", description: "完整笔记链接，会从中解析 note_id 和 xsec_token" },
         timeout_ms: { type: "integer", minimum: 5000, maximum: 52000, description: "最长等待毫秒数" },
