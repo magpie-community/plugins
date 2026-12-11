@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   CONTINUE,
-  isSenseNovaFlash68,
+  isSenseNovaFlashLite68,
   repairTrailingAssistant,
 } from "./lib/normalize-trailing-assistant.mjs";
 
@@ -13,11 +13,22 @@ const base = (tail) => ({
 });
 
 describe("sensenova trailing-assistant repair", () => {
-  test("model filter covers both token-plan and raccoon 6.8 flash", () => {
-    expect(isSenseNovaFlash68(MODEL)).toBe(true);
-    expect(isSenseNovaFlash68("raccoon/sn-sensenova-6-8-flash")).toBe(true);
-    expect(isSenseNovaFlash68("sensenova-token-plan/deepseek-flash")).toBe(false);
-    expect(isSenseNovaFlash68("sensenova-6.8-pro")).toBe(false);
+  test("model filter covers both flash-lite ids and nothing else", () => {
+    expect(isSenseNovaFlashLite68(MODEL)).toBe(true);
+    expect(isSenseNovaFlashLite68("raccoon/sn-sensenova-6-8-flash-lite")).toBe(true);
+    // the non-lite flash models answer this shape normally: left alone
+    expect(isSenseNovaFlashLite68("sensenova-token-plan/sensenova-6.8-flash")).toBe(false);
+    expect(isSenseNovaFlashLite68("raccoon/sn-sensenova-6-8-flash")).toBe(false);
+    expect(isSenseNovaFlashLite68("sensenova-token-plan/deepseek-flash")).toBe(false);
+    expect(isSenseNovaFlashLite68("sensenova-6.8-pro")).toBe(false);
+  });
+
+  test("a non-lite flash request is left byte-for-byte unchanged", () => {
+    const body = base([{ role: "assistant", content: "4" }]);
+    body.model = "sensenova-token-plan/sensenova-6.8-flash";
+    const before = JSON.stringify(body);
+    expect(repairTrailingAssistant(body, { modelId: body.model })).toBe(false);
+    expect(JSON.stringify(body)).toBe(before);
   });
 
   test("a trailing assistant without tool_calls gets a continuation user turn", () => {

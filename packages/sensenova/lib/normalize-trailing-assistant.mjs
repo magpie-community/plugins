@@ -2,25 +2,30 @@
  * SenseNova trailing-assistant repair.
  *
  * A request whose last message is a plain assistant message (no tool_calls)
- * is a valid prefill shape for some APIs, but SenseNova's 6.8 flash models
- * answer it with an empty message (HTTP 200, finish_reason stop, empty
- * content), or occasionally reasoning only. Appending an explicit user turn
- * makes the model answer the previous question; an empty user turn does not
- * (measured: empty user still 3/3 empty on flash-lite).
+ * is a valid prefill shape for some APIs, but SenseNova's 6.8 flash **lite**
+ * models answer it with an empty message (HTTP 200, finish_reason stop, no
+ * content and no reasoning), or occasionally reasoning only. Appending an
+ * explicit continuation user turn makes the model answer the previous
+ * question; an empty user turn is only a partial, model-dependent fix
+ * (measured at max_tokens 1024: token-plan flash-lite 4/10 -> 7/10 with an
+ * empty turn, raccoon flash-lite 0/10 -> 0/10, both 10/10 with the
+ * instruction).
  *
- * Scope: only SenseNova 6.8 flash model ids, only a trailing assistant with no
- * tool calls, and only when no other repair has already appended a user turn.
- * The appended text is deliberately generic: "Continue. Answer the previous
- * question." It is a continuation instruction, not an invented user statement.
+ * Scope: only the 6.8 flash **lite** ids. The non-lite `6.8-flash` models
+ * answer the trailing-assistant shape normally (10/10 in the same runs), so
+ * their requests are left byte-for-byte as they came. Also only a trailing
+ * assistant with no tool calls. The appended text is deliberately generic:
+ * "Continue. Answer the previous question." It is a continuation
+ * instruction, not an invented user statement.
  */
 
 export function shortModelId(modelId) {
   return String(modelId ?? "").split("/").pop()?.toLowerCase() || "";
 }
 
-export function isSenseNovaFlash68(modelId) {
+export function isSenseNovaFlashLite68(modelId) {
   const name = shortModelId(modelId);
-  return ["sensenova", "6", "8", "flash"].every((part) => name.includes(part));
+  return ["sensenova", "6", "8", "flash", "lite"].every((part) => name.includes(part));
 }
 
 export const CONTINUE = "Continue. Answer the previous question.";
@@ -30,7 +35,7 @@ export const CONTINUE = "Continue. Answer the previous question.";
  * Returns true when the body was changed.
  */
 export function repairTrailingAssistant(body, { modelId = "", enabled = true } = {}) {
-  if (!enabled || !isSenseNovaFlash68(modelId)) return false;
+  if (!enabled || !isSenseNovaFlashLite68(modelId)) return false;
   const messages = body?.messages;
   if (!Array.isArray(messages) || messages.length === 0) return false;
   const last = messages[messages.length - 1];
