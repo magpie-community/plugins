@@ -527,8 +527,8 @@
       "name": "gpt 降智指纹批检",
       "kind": "page",
       "summary": {
-        "en": "Sends 3–6 extra fingerprint challenges per selected GPT model through each selected ChatGPT subscription. These requests consume usage and may put accounts at risk. Scheduling is off until enabled, uses a saved account list and starts accounts at least 15 seconds apart. With a separately granted local management key, the page can disable an account after you confirm it individually. Results stay on this device and the page listens on 127.0.0.1:45676. The private Magpie Mobile bridge is off by default.",
-        "zh": "通过每个选中的 ChatGPT 订阅为每个所选 GPT 模型额外发送 3–6 条指纹请求，消耗订阅额度，并可能带来账号被标记或限制的风险。定时巡检需主动启用，使用保存的账号名单，各账号开测至少间隔 15 秒。另行授予仅本机管理权限后，可在逐一确认后停用账号。结果存于本机，页面监听 127.0.0.1:45676。Magpie Mobile 自用桥接默认关闭。"
+        "en": "Sends 3–6 extra fingerprint challenges per selected GPT model through each selected ChatGPT subscription. These requests consume usage and may put accounts at risk. Scheduling is off until enabled, uses a saved account list and starts accounts at least 15 seconds apart. Accounts whose quota windows are exhausted are shown but excluded from probes, scheduled checks, disabled-account rechecks and reruns. With a separately granted local management key, the page can disable an account after you confirm it individually. The optional private Magpie Mobile bridge adds read-only inspection reports and confirmed mobile controls, including enable-only mode that enables selected non-Luna accounts before disabling the rest. Results stay on this device and the page listens on 127.0.0.1:45676.",
+        "zh": "通过每个选中的 ChatGPT 订阅为每个所选 GPT 模型额外发送 3–6 条指纹请求，消耗订阅额度，并可能带来账号被标记或限制的风险。定时巡检需主动启用，使用保存的账号名单，各账号开测至少间隔 15 秒。额度窗口已用完的账号仍会显示，但会从检测、定时巡检、停用复检和二次校验中排除。另行授予仅本机管理权限后，可在逐一确认后停用账号。可选的 Magpie Mobile 自用桥接提供只读巡检报告和移动端控制，包括先启用选中的非 Luna 账号再停用其余账号的安全模式。结果存于本机，页面监听 127.0.0.1:45676。"
       }
     },
     {
