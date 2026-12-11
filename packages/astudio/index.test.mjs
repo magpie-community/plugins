@@ -1,10 +1,15 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { AStudioPlugin, _internal } from "./index.mjs"
 import * as astroBrowser from "./browser.mjs"
 
 const {
   createPlugin,
+  browserName,
+  browserSelectEntries,
   rowFromCatalogEntry,
   bootstrapRows,
   readDesktopCredential,
@@ -1205,11 +1210,12 @@ test("module export is a plugin factory", async () => {
 
 // 假浏览器模块：startBrowserHarvest 立刻给出一个收割结果，removeProfile 记账。
 function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSessionId: "sso-web" }, profilePath = "C:/tmp/astudio-profile" } = {}) {
-  const calls = { started: 0, closed: 0, released: 0, removed: [] }
+  const calls = { started: 0, closed: 0, released: 0, removed: [], harvestOptions: [] }
   return {
     calls,
-    startBrowserHarvest() {
+    startBrowserHarvest(options = {}) {
       calls.started++
+      calls.harvestOptions.push(options)
       return {
         promise: Promise.resolve({
           session,
@@ -1235,13 +1241,93 @@ const webFetch = ({ uid = "u-web", token = "tok-model-web", exchangeStatus = 200
 }
 
 test("web login is the recommended oauth method, listed first", () => {
+  // 不在这里断言 browser prompt：它取决于测试机装了几个浏览器（下面两条用
+  // 注入的候选做确定性断言）。
   const plugin = createPlugin()
   const method = webMethod(plugin)
   assert.equal(method.type, "oauth")
   assert.match(method.label, /推荐/)
   assert.match(method.label, /多账号/)
-  assert.equal(method.prompts, undefined)
   assert.equal(plugin.auth.methods[0], method)
+})
+
+test("browser select lists installed browsers by name, path in hint", () => {
+  // 两个都存在的候选（两个"chrome"文件验证同名后缀），不依赖测试机装了什么。
+  const dirA = fs.mkdtempSync(join(tmpdir(), "astudio-list-a-"))
+  const dirB = fs.mkdtempSync(join(tmpdir(), "astudio-list-b-"))
+  const chromeA = join(dirA, "chrome")
+  const chromeB = join(dirB, "chrome")
+  fs.writeFileSync(chromeA, "")
+  fs.writeFileSync(chromeB, "")
+  const browser = {
+    ...fakeBrowser(),
+    browserCandidates: () => [chromeA, chromeB, "C:/astudio-missing/chrome.exe"],
+  }
+  const plugin = createPlugin({ browserModule: browser })
+  const select = webMethod(plugin).prompts.find((p) => p.type === "select" && p.key === "browser")
+  assert.ok(select)
+  assert.equal(select.options.length, 2)
+  for (const option of select.options) {
+    assert.equal(option.hint, option.value)
+    assert.equal(typeof option.label, "string")
+    assert.ok(option.label.length > 0)
+    assert.notEqual(option.label, option.value)
+  }
+  assert.notEqual(select.options[0].label, select.options[1].label)
+  fs.rmSync(dirA, { recursive: true, force: true })
+  fs.rmSync(dirB, { recursive: true, force: true })
+})
+
+test("browser select is omitted with none or exactly one installed browser", () => {
+  for (const list of [[], ["C:/astudio-missing/chrome.exe"], [process.execPath]]) {
+    const browser = { ...fakeBrowser(), browserCandidates: () => list }
+    const plugin = createPlugin({ browserModule: browser })
+    assert.equal(webMethod(plugin).prompts.some((p) => p.type === "select" && p.key === "browser"), false)
+  }
+})
+
+test("the web sign-in harvests with the browser the user picked", async () => {
+  const browser = fakeBrowser()
+  const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
+  await webMethod(plugin).authorize({ browser: "/opt/edge/msedge" })
+  assert.equal(browser.calls.harvestOptions[0].browser, "/opt/edge/msedge")
+  await webMethod(plugin).authorize({})
+  assert.equal(browser.calls.harvestOptions[1].browser, undefined)
+})
+
+test("browser names normalize case, spaces and platform paths", () => {
+  const cases = [
+    ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "Chrome"],
+    ["/Applications/Google Chrome.app/Contents/MacOS/google chrome", "Chrome"],
+    ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Edge"],
+    ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "Edge"],
+    ["/Applications/Chromium.app/Contents/MacOS/Chromium", "Chromium"],
+    ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "Brave"],
+    ["/usr/bin/google-chrome-stable", "Chrome"],
+    ["/usr/bin/chromium-browser", "Chromium"],
+    ["C:\\Users\\me\\AppData\\Local\\Chromium\\Application\\chrome.exe", "Chromium"],
+    ["/usr/bin/firefox", "firefox"],
+    ["C:\\tools\\knowledge.exe", "knowledge"],
+    ["/opt/my-chrome-tool", "my-chrome-tool"],
+  ]
+  for (const [path, expected] of cases) assert.equal(browserName(path), expected, path)
+})
+
+test("two installs with the same name get distinct buttons", () => {
+  assert.deepEqual(browserSelectEntries(["/a/Google Chrome", "/b/Google Chrome"]), [
+    { label: "Chrome", value: "/a/Google Chrome", hint: "/a/Google Chrome" },
+    { label: "Chrome 2", value: "/b/Google Chrome", hint: "/b/Google Chrome" },
+  ])
+})
+
+test("a chosen browser that cannot be launched fails before the window opens", async () => {
+  const browser = {
+    ...fakeBrowser(),
+    browserExecutable: async (explicit) => { throw new Error(`你选择的浏览器不存在：${explicit}`) },
+  }
+  const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
+  await assert.rejects(() => webMethod(plugin).authorize({ browser: "/no/such/edge" }), /不存在/)
+  assert.equal(browser.calls.started, 0)
 })
 
 test("web login harvests cookies, exchanges the model token, and drops the browser profile", async () => {
@@ -1304,7 +1390,7 @@ test("web login retries a membership read that answered 5xx", async () => {
 test("web login refuses to promise a window when no browser is installed", async () => {
   const browser = {
     ...fakeBrowser(),
-    browserExecutable: async () => { throw new Error("找不到 Chrome/Edge；请安装其中一个") },
+    browserExecutable: async () => { throw new Error("找不到 Chrome / Edge / Chromium / Brave；请安装其中一个") },
   }
   const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
   await assert.rejects(() => webMethod(plugin).authorize({}, {}), /找不到 Chrome/)
@@ -1416,6 +1502,72 @@ test("the same account signed in both ways lands on one accountId", async () => 
 const fakeChrome = (cookies = []) => ({
   connection: { send: async () => ({ cookies }), closed: false },
   close: async () => {},
+})
+
+test("browserExecutable returns the explicit path when it exists", async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "astudio-exe-"))
+  try {
+    const exe = join(dir, "chrome")
+    fs.writeFileSync(exe, "#!/bin/sh")
+    fs.chmodSync(exe, 0o755)
+    assert.equal(await astroBrowser.browserExecutable(exe), exe)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("browserCandidates offers Brave on every platform", () => {
+  const win = astroBrowser.browserCandidates({
+    platform: "win32",
+    env: { PROGRAMFILES: "C:\\PF", "PROGRAMFILES(X86)": "C:\\PF86", LOCALAPPDATA: "C:\\LA" },
+  })
+  assert.ok(win.includes("C:\\PF\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"))
+  assert.ok(win.includes("C:\\LA\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"))
+  const linux = astroBrowser.browserCandidates({ platform: "linux", env: {} })
+  assert.ok(linux.includes("/usr/bin/brave-browser"))
+  assert.ok(linux.includes("/snap/bin/brave"))
+  const mac = astroBrowser.browserCandidates({ platform: "darwin", env: {} })
+  assert.ok(mac.some((p) => p.includes("Brave Browser.app")))
+})
+
+test("browserExecutable checks the executable bit on POSIX", async () => {
+  const modes = []
+  await assert.rejects(
+    astroBrowser.browserExecutable("/usr/bin/not-executable", {
+      platform: "linux",
+      accessImpl: async (_path, mode) => {
+        modes.push(mode)
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+      },
+    }),
+    /不存在或不可执行/,
+  )
+  assert.deepEqual(modes, [fs.constants.X_OK])
+})
+
+test("openBrowser starts the executable the user chose", async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "astudio-open-"))
+  try {
+    const exe = join(dir, "msedge")
+    fs.writeFileSync(exe, "#!/bin/sh")
+    fs.chmodSync(exe, 0o755)
+    const launched = []
+    const opened = await astroBrowser.openBrowser({
+      profilePath: join(dir, "profile"),
+      browser: exe,
+      launchProcess: async (executable) => {
+        launched.push(executable)
+        return { browser: fakeChrome(), page: {} }
+      },
+    })
+    try {
+      assert.deepEqual(launched, [exe])
+    } finally {
+      await opened.release()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("browserExecutable uses the Windows default browser command", async () => {
@@ -1815,4 +1967,51 @@ test("a Spark window with no model to count is shown only", async () => {
   assert.equal(spark.aside, true)
   assert.equal(spark.models, undefined)
   assert.equal(exhaustedFor(out.windows, "xopdsv4flash0731in"), false)
+})
+
+test("Edge gets the compat-layer relaunch switch; Chrome does not", () => {
+  // Edge on Windows relaunches through its compat layer and the new process
+  // loses the CDP fds the launcher handed it; the switch stops that relaunch.
+  assert.deepEqual(astroBrowser.edgeCompatArgs("C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("/usr/bin/microsoft-edge"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("/usr/bin/google-chrome"), [])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("C:\Program Files\Google\Chrome\Application\chrome.exe"), [])
+})
+
+test("browser select dedupes real paths before counting", () => {
+  const dirA = fs.mkdtempSync(join(tmpdir(), "astudio-a-"))
+  const dirB = fs.mkdtempSync(join(tmpdir(), "astudio-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    fs.writeFileSync(chromeA, "")
+    fs.rmSync(chromeLink, { force: true })
+    fs.symlinkSync(chromeA, chromeLink)
+    fs.writeFileSync(chromeB, "")
+    const entries = browserSelectEntries([chromeA, chromeLink, chromeB])
+    assert.deepEqual(entries, [
+      { label: "Chrome", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    fs.rmSync(dirA, { recursive: true, force: true })
+    fs.rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("startBrowserHarvest hands the picked browser to open", async () => {
+  const seen = []
+  const harvest = astroBrowser.startBrowserHarvest({
+    startUrl: "https://example.com",
+    browser: "/opt/edge/msedge",
+    open: async ({ browser }) => {
+      seen.push(browser)
+      throw new Error("stop here")
+    },
+    removeProfileImpl: async () => {},
+  })
+  await assert.rejects(() => harvest.promise, /stop here/)
+  assert.deepEqual(seen, ["/opt/edge/msedge"])
 })

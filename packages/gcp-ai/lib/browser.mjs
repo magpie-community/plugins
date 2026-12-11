@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process"
+import { constants } from "node:fs"
 import { createHash } from "node:crypto"
 import { access, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { isNavigationContextError, launch } from "./cdp.mjs"
+import { edgeCompatArgs, isNavigationContextError, launch } from "./cdp.mjs"
+export { edgeCompatArgs }
 import { apart, take, wanted } from "./lock.mjs"
 
 // The browser here is the user's own Chrome, started for this plugin alone on a
@@ -31,7 +33,7 @@ export const cacheRoot = () => process.env.XDG_CACHE_HOME
 
 export const defaultProfile = () => join(configRoot(), "gcp-auto-profile")
 
-// One Chrome user-data directory can hold several Chrome profiles ("Default",
+// One Chromium user-data directory can hold several profiles ("Default",
 // "Profile 1", …), each signed in to its own Google accounts. Without
 // --profile-directory Chrome opens whichever one was used last, so switching
 // profiles by hand changes whose cookies a credit read uses (kidchen94,
@@ -40,7 +42,7 @@ export const defaultProfile = () => join(configRoot(), "gcp-auto-profile")
 export function validateProfileDirectory(value) {
   if (value === undefined || value === null || value === "") return undefined
   if (typeof value !== "string" || value.length > 255 || value !== value.trim() || /[\\/\0]/.test(value) || value === "." || value === ".." || value.startsWith("-")) {
-    throw new Error(`Invalid Chrome profile directory: ${JSON.stringify(value)}; use the folder's name inside the profile, such as "Default" or "Profile 1"`)
+    throw new Error(`Invalid browser profile directory: ${JSON.stringify(value)}; use the folder's name inside the profile, such as "Default" or "Profile 1"`)
   }
   return value
 }
@@ -60,22 +62,50 @@ export async function safeGoto(page, url, options = { waitUntil: "domcontentload
 
 // Where Chrome keeps its binary on each platform. The macOS entry is a path
 // inside the app bundle, which is where Chrome installs itself for everyone.
-export async function chromeExecutable() {
-  if (process.env.VERTEX_CHROME_PATH) return expandPath(process.env.VERTEX_CHROME_PATH)
-  const candidates = process.platform === "win32"
-    ? [
-      process.env.PROGRAMFILES && join(process.env.PROGRAMFILES, "Google", "Chrome", "Application", "chrome.exe"),
-      process.env["PROGRAMFILES(X86)"] && join(process.env["PROGRAMFILES(X86)"], "Google", "Chrome", "Application", "chrome.exe"),
-      process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe"),
-      process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
-    ].filter(Boolean)
-    : process.platform === "darwin"
-      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", join(home(), "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome")]
-      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"]
-  for (const path of candidates) {
-    try { await access(path); return path } catch {}
+// `explicit` is the user's own choice from the sign-in select prompt (a path):
+// it wins over VERTEX_CHROME_PATH and the candidate list, so a wrong path gets
+// its own message instead of silently falling back to another browser.
+// Edge is a candidate like Chrome: its Windows compat-layer relaunch is
+// switched off by edgeCompatArgs wherever a browser is started (see cdp.mjs).
+export async function chromeExecutable(explicit, { platform = process.platform, accessImpl = access } = {}) {
+  // POSIX needs X_OK: a file that merely exists would pass this check and then
+  // fail at spawn. Windows has no executable bit, so F_OK is the whole test.
+  const mode = platform === "win32" ? constants.F_OK : constants.X_OK
+  if (typeof explicit === "string" && explicit.trim()) {
+    const path = expandPath(explicit.trim())
+    try { await accessImpl(path, mode); return path } catch {}
+    throw new Error(`The browser you chose does not exist or is not executable: ${path}. Pick another, or set VERTEX_CHROME_PATH to a Chrome / Edge / Chromium / Brave executable.`)
   }
-  throw new Error("Chrome not found; set VERTEX_CHROME_PATH to its executable")
+  if (process.env.VERTEX_CHROME_PATH) return expandPath(process.env.VERTEX_CHROME_PATH)
+  const candidates = browserCandidates({ platform })
+  for (const path of candidates) {
+    try { await accessImpl(path, mode); return path } catch {}
+  }
+  throw new Error("Chrome / Edge / Chromium / Brave not found; set VERTEX_CHROME_PATH to its executable")
+}
+
+// Every Chromium-family browser this plugin could drive, in priority order, on
+// each platform. platform/env injectable so a test does not depend on what the
+// machine has installed. Edge is beside Chrome and Chromium: the compat-layer
+// relaunch that loses its CDP fds is switched off by edgeCompatArgs (cdp.mjs).
+export function browserCandidates({ platform = process.platform, env = process.env } = {}) {
+  const candidates = platform === "win32"
+    ? [
+      env.PROGRAMFILES && join(env.PROGRAMFILES, "Google", "Chrome", "Application", "chrome.exe"),
+      env["PROGRAMFILES(X86)"] && join(env["PROGRAMFILES(X86)"], "Google", "Chrome", "Application", "chrome.exe"),
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe"),
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
+      env.PROGRAMFILES && join(env.PROGRAMFILES, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env["PROGRAMFILES(X86)"] && join(env["PROGRAMFILES(X86)"], "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env.PROGRAMFILES && join(env.PROGRAMFILES, "Microsoft", "Edge", "Application", "msedge.exe"),
+      env["PROGRAMFILES(X86)"] && join(env["PROGRAMFILES(X86)"], "Microsoft", "Edge", "Application", "msedge.exe"),
+      env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Microsoft", "Edge", "Application", "msedge.exe"),
+    ].filter(Boolean)
+    : platform === "darwin"
+      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", join(home(), "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"), "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"]
+      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/usr/bin/brave-browser-stable", "/usr/bin/brave", "/snap/bin/brave", "/opt/brave.com/brave/brave"]
+  return candidates
 }
 
 // One browser at a time per profile, across processes: magpie asks each
@@ -113,7 +143,7 @@ function idleAfter() {
   return seconds * 1000
 }
 
-// The lock is kept beside the cache rather than inside the Chrome profile: the
+// The lock is kept beside the cache rather than inside the browser profile: the
 // profile is Chrome's own directory and nothing of this plugin's belongs in it.
 export function profileLock(profilePath) {
   return join(cacheRoot(), "magpie", "gcp-ai", "profiles", createHash("sha256").update(profilePath).digest("hex").slice(0, 16))
@@ -121,7 +151,7 @@ export function profileLock(profilePath) {
 
 async function claimProfile(profilePath, { timeout = 180000, gap = profileGap() } = {}) {
   const lockfile = profileLock(profilePath)
-  const release = await take(lockfile, { timeout, busy: `The Chrome profile ${profilePath} is still busy with another Vertex operation; retry shortly` })
+  const release = await take(lockfile, { timeout, busy: `The browser profile ${profilePath} is still busy with another Vertex operation; retry shortly` })
   try { await apart(lockfile, gap) } catch { /* a gap is a courtesy, not a requirement */ }
   return release
 }
@@ -241,12 +271,14 @@ async function stepAside(key, entry) {
 // the read is done and the browser stays, so the next account's read is a tab
 // rather than another Chrome — and it is closed once nothing has asked for a
 // while. Reads on one profile take turns; reads on different profiles do not.
-export async function withPage({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [] } = {}, use) {
+export async function withPage({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser, launchProcess } = {}, use) {
   const profilePath = expandPath(profile)
   profileDirectory = validateProfileDirectory(profileDirectory)
-  // A browser kept for one Chrome profile is never handed to a read that
-  // pinned another: it holds the other profile's cookies.
-  const key = JSON.stringify([profilePath, headless, javaScriptEnabled, launchArgs, ...(profileDirectory ? [profileDirectory] : [])])
+  // A browser kept for one profile directory is never handed to a read that
+  // pinned another: it holds the other profile's cookies. The chosen browser
+  // is part of the key too: two accounts on one profile must not swap
+  // executables under each other.
+  const key = JSON.stringify([profilePath, headless, javaScriptEnabled, launchArgs, ...(profileDirectory ? [profileDirectory] : []), ...(chosenBrowser ? [chosenBrowser] : [])])
   return serialize(key, async () => {
     let entry = kept.get(key)
     if (entry) {
@@ -260,7 +292,7 @@ export async function withPage({ profile = defaultProfile(), profileDirectory, h
       }
     }
     if (!entry) {
-      const handle = await openBrowser({ profile: profilePath, profileDirectory, headless, javaScriptEnabled, launchArgs })
+      const handle = await openBrowser({ profile: profilePath, profileDirectory, headless, javaScriptEnabled, launchArgs, chosenBrowser, launchProcess })
       entry = { handle, browser: handle.context, timer: null, watch: null, lockfile: profileLock(profilePath), takenAt: Date.now() }
       kept.set(key, entry)
       // A Chrome that ends on its own must not stay in the table.
@@ -281,7 +313,7 @@ export async function withPage({ profile = defaultProfile(), profileDirectory, h
   })
 }
 
-export async function openBrowser({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [] } = {}) {
+export async function openBrowser({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser, launchProcess = launch } = {}) {
   const profilePath = expandPath(profile)
   // The lock stays the user-data directory's: Chrome runs one process per
   // user-data directory, whichever of its profiles a window shows.
@@ -322,7 +354,7 @@ export async function openBrowser({ profile = defaultProfile(), profileDirectory
       ...launchArgs,
       "about:blank",
     ]
-    const started = await launch(await chromeExecutable(), args)
+    const started = await launchProcess(await chromeExecutable(chosenBrowser), args)
     browser = started.browser
     const page = started.page
     // A Chrome that ends on its own (a crash, or a window the user closed)
@@ -335,7 +367,7 @@ export async function openBrowser({ profile = defaultProfile(), profileDirectory
   } catch (error) {
     try { await browser?.close() } finally { release(); await cleanDownloads() }
     if (/Singleton|ProcessSingleton|profile.*in use|already in use/i.test(error.message)) {
-      throw new Error(`Chrome profile is already open: ${profilePath}. Close Chrome using that profile and retry.`)
+      throw new Error(`Browser profile is already open: ${profilePath}. Close the browser using that profile and retry.`)
     }
     throw error
   }
@@ -363,7 +395,7 @@ export async function openBrowser({ profile = defaultProfile(), profileDirectory
 // openTab hook also hands URLs to this window without attaching a client, for
 // a caller that has a page to put in front of the person in the window they
 // already have open.
-export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false } = {}) {
+export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false, chosenBrowser, spawnProcess = spawn } = {}) {
   const profilePath = expandPath(profile)
   const pinned = profileDirectoryArgs(profileDirectory)
   await mkdir(profilePath, { recursive: true, mode: 0o700 })
@@ -390,7 +422,11 @@ export async function openSignInWindow({ profile = defaultProfile(), profileDire
     ]
     // No pipes on 3 and 4: those are what --remote-debugging-pipe would use, and
     // the point of this window is that no such client exists.
-    const child = spawn(await chromeExecutable(), args, { stdio: "ignore", detached: false })
+    const executable = await chromeExecutable(chosenBrowser)
+    // The same Edge switch as the pipe transport: a compat-layer relaunch would
+    // swap the window for a new process the plugin no longer holds, and `ended`
+    // would fire while the person still looks at the consent page.
+    const child = spawnProcess(executable, [...args, ...edgeCompatArgs(executable)], { stdio: "ignore", detached: false })
     let ended = false
     const exited = new Promise((resolve) => {
       const finish = (error) => {
@@ -401,7 +437,7 @@ export async function openSignInWindow({ profile = defaultProfile(), profileDire
       }
       child.once("exit", (code, signal) => finish(code === 0 || signal ? undefined : new Error(`Chrome exited with code ${code}`)))
       child.once("error", (error) => finish(new Error(error.code === "ENOENT"
-        ? "Chrome not found; set VERTEX_CHROME_PATH to its executable"
+        ? "Chrome / Edge / Chromium / Brave not found; set VERTEX_CHROME_PATH to its executable"
         : `Chrome could not be started: ${error.message}`)))
     })
     // Waiting for the person, with no timeout of its own: the caller decides
@@ -422,7 +458,9 @@ export async function openSignInWindow({ profile = defaultProfile(), profileDire
       openTab: async (tabUrl) => {
         if (child.exitCode !== null || child.signalCode !== null) return false
         if (typeof tabUrl !== "string" || !/^(https?|file):\/\//i.test(tabUrl)) return false
-        const helper = spawn(await chromeExecutable(), [
+        const helperExecutable = await chromeExecutable(chosenBrowser)
+        const helper = spawnProcess(helperExecutable, [
+          ...edgeCompatArgs(helperExecutable),
           `--user-data-dir=${profilePath}`, ...pinned,
           "--no-first-run", "--no-default-browser-check",
           ...(process.platform === "darwin" ? ["--use-mock-keychain"] : process.platform === "linux" ? ["--password-store=basic"] : []),
@@ -475,7 +513,7 @@ export async function checkConsoleSession(page) {
     if (!isNavigationContextError(error)) throw error
   })
   if (state?.signIn) {
-    throw Object.assign(new Error("Google session expired. Sign in again in the Chrome profile used for Google Cloud credits."), {
+    throw Object.assign(new Error("Google session expired. Sign in again in the browser profile used for Google Cloud credits."), {
       code: CONSOLE_SIGN_IN_REQUIRED,
     })
   }

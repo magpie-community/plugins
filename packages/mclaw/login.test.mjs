@@ -2,8 +2,14 @@
 // 存 profile 与手机号；取消（callback 没被调）后定时器收尾关浏览器、放锁；
 // 续期只开账号自己的 profile 且校验票的归属，别人的票拒写。
 import './nonet.mjs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, afterEach, expect, test } from 'bun:test'
 import { MclawAuthPlugin, _internal } from './index.mjs'
+import { startBrowserHarvest } from './browser.mjs'
+
+const { browserName, browserSelectEntries } = _internal
 import { fakeUpstream, TICKET_A, TICKET_B, PHONE_A, PHONE_B } from './fake.mjs'
 import { fakeBrowserModule } from './fake-browser.mjs'
 
@@ -55,12 +61,15 @@ test('续期：只开账号自己的 profile；票换了 key 跟着刷', async (
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
   const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
-  const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: Date.now() - 1000, metadata: { apiKey: 'na-old', email: PHONE_A, profile: 'profile-of-A' } }
+  const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: Date.now() - 1000, metadata: { apiKey: 'na-old', email: PHONE_A, profile: 'profile-of-A', browser: '/opt/edge/msedge' } }
   const out = await plugin.auth.refresh(auth)
   expect(fb.state.refreshProfiles).toEqual(['profile-of-A'])
+  // 续期复开 profile 必须用当初登录选的那个浏览器，不能换回默认浏览器。
+  expect(fb.state.refreshBrowsers).toEqual(['/opt/edge/msedge'])
   expect(out.access).toBe(TICKET_A)
   expect(out.metadata.apiKey).toBe('na-test-key')
   expect(out.metadata.profile).toBe('profile-of-A')
+  expect(out.metadata.browser).toBe('/opt/edge/msedge')
 })
 
 test('续期收割到别人的票 → 拒写（expired），绝不张冠李戴', async () => {
@@ -85,6 +94,7 @@ test('0.5.0 前的老账号（metadata 无 profile）：退回老共享目录续
   const auth = { type: 'oauth', refresh: 'browser', access: TICKET_B, expires: Date.now() - 1000, metadata: { apiKey: 'na-b', email: PHONE_B } }
   const out = await plugin.auth.refresh(auth)
   expect(fb.state.refreshProfiles).toEqual([undefined]) // fake 的缺省路径
+  expect(fb.state.refreshBrowsers).toEqual([undefined]) // 老账号没有浏览器记录 → 自动探测
   expect(out.metadata.profile).toBe('fake-profile-legacy')
   expect(out.metadata.email).toBe(PHONE_B)
 })
@@ -103,18 +113,104 @@ test('llm key 自动获取失败（网络抖动）→ 登录失败并提示重�
   expect(fb.state.released).toBe(1)
 })
 
-test('authorize 不需要任何输入：无 prompts，直接开登', async () => {
+test('authorize 无需输入也能开登；两个浏览器时带浏览器选择 prompt', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
+  // 两个都存在的候选（两个 "chrome" 文件验证同名后缀），不依赖测试机装了什么。
+  const dirA = mkdtempSync(join(tmpdir(), 'mclaw-list-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'mclaw-list-b-'))
+  const chromeA = join(dirA, 'chrome')
+  const chromeB = join(dirB, 'chrome')
+  writeFileSync(chromeA, '')
+  writeFileSync(chromeB, '')
+  fb.module.browserCandidates = () => [chromeA, chromeB]
   const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
   const method = oauthMethod(plugin)
-  expect(method.prompts).toBeUndefined()
+  expect(Array.isArray(method.prompts)).toBe(true)
+  const select = method.prompts.find((p) => p.type === 'select' && p.key === 'browser')
+  expect(select).toBeTruthy()
+  expect(select.options.length).toBe(2)
+  for (const option of select.options) {
+    expect(option.hint).toBe(option.value)
+    expect(typeof option.label).toBe('string')
+    expect(option.label).not.toBe(option.value)
+  }
+  expect(select.options[0].label).not.toBe(select.options[1].label)
+  rmSync(dirA, { recursive: true, force: true })
+  rmSync(dirB, { recursive: true, force: true })
   const flow = await method.authorize()
   expect(flow.opened).toBe(true)
   fb.module.deliverHarvest()
   const result = await flow.callback()
   expect(result.type).toBe('success')
   expect(result.metadata.email).toBe(PHONE_A)
+})
+
+test('一个浏览器或无浏览器时不弹 select（4a：单选项不问）', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  for (const list of [[], [process.execPath]]) {
+    fb.module.browserCandidates = () => list
+    const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
+    const method = oauthMethod(plugin)
+    expect(method.prompts.some((p) => p.type === 'select' && p.key === 'browser')).toBe(false)
+  }
+})
+
+test('用户选的浏览器传进预检（不是候选里的第一个）', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  // 候选里有一个存在；用户选的路径不存在。预检必须按用户选的路径失败，
+  // 不能被候选里的第一个掩盖（4a 的测试缝 bug：{ explicit } 被当成字符串丢）。
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module, browserCandidates: [process.execPath],
+    signinPlatform: 'win32', signinEnv: {}, signinAbortMs: 60_000,
+  })
+  const out = await oauthMethod(plugin).authorize({ browser: 'C:/no/such/browser.exe' })
+  expect(out.type).toBe('failed')
+  expect(out.error).toContain('你选择的浏览器不存在')
+  expect(fb.state.harvests).toBe(0)
+})
+
+test('用户选的浏览器真传到 harvest 那一步', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module, signinPrerequisites: async () => {}, signinAbortMs: 60_000,
+  })
+  const flow = await oauthMethod(plugin).authorize({ browser: process.execPath })
+  expect(fb.state.signinBrowsers).toEqual([process.execPath])
+  expect(flow.opened).toBe(true)
+  fb.module.deliverHarvest()
+  const result = await flow.callback()
+  expect(result.type).toBe('success')
+  // 选中的浏览器随账号存进 metadata，续期才找得到同一个浏览器。
+  expect(result.metadata.browser).toBe(process.execPath)
+})
+
+test('browserName：大小写/空格/平台路径归一化，未知名保持可读', () => {
+  const cases = [
+    ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "Chrome"],
+    ["/Applications/Google Chrome.app/Contents/MacOS/google chrome", "Chrome"],
+    ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Edge"],
+    ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "Edge"],
+    ["/Applications/Chromium.app/Contents/MacOS/Chromium", "Chromium"],
+    ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "Brave"],
+    ["/usr/bin/google-chrome-stable", "Chrome"],
+    ["/usr/bin/chromium-browser", "Chromium"],
+    ["C:\\Users\\me\\AppData\\Local\\Chromium\\Application\\chrome.exe", "Chromium"],
+    ["/usr/bin/firefox", "firefox"],
+    ["C:\\tools\\knowledge.exe", "knowledge"],
+    ["/opt/my-chrome-tool", "my-chrome-tool"],
+  ]
+  for (const [path, expected] of cases) expect(browserName(path)).toBe(expected)
+})
+
+test('同名两份安装加序号', () => {
+  expect(browserSelectEntries(['/a/Google Chrome', '/b/Google Chrome'])).toEqual([
+    { label: 'Chrome', value: '/a/Google Chrome', hint: '/a/Google Chrome' },
+    { label: 'Chrome 2', value: '/b/Google Chrome', hint: '/b/Google Chrome' },
+  ])
 })
 
 test('magpie 式取消：callback 立即被调 + signal abort → 立即收尾', async () => {
@@ -165,7 +261,9 @@ test('预检失败（找不到浏览器）→ authorize 直接 failed，不开 h
     browserModule: fb.module, browserCandidates: [], signinAbortMs: 60_000,
     signinPlatform: 'linux', signinEnv: { DISPLAY: ':0' },
   })
-  const out = await oauthMethod(plugin).authorize({})
+  const method = oauthMethod(plugin)
+  expect(method.prompts.some((p) => p.type === 'select' && p.key === 'browser')).toBe(false)
+  const out = await method.authorize({})
   expect(out.type).toBe('failed')
   expect(out.error).toContain('找不到可用的 Chrome')
   expect(out.opened).toBeUndefined()
@@ -201,4 +299,37 @@ test('预检通过（注入可执行候选）→ 正常开 harvest，instruction
   fb.module.deliverHarvest()
   const result = await flow.callback()
   expect(result.type).toBe('success')
+})
+
+test('browser select dedupes real paths before counting', () => {
+  const dirA = mkdtempSync(join(tmpdir(), 'mclaw-dedupe-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'mclaw-dedupe-b-'))
+  try {
+    const chromeA = join(dirA, 'chrome')
+    const chromeLink = join(dirA, 'google-chrome')
+    const chromeB = join(dirB, 'chrome')
+    writeFileSync(chromeA, '')
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, '')
+    expect(browserSelectEntries([chromeA, chromeLink, chromeB])).toEqual([
+      { label: 'Chrome', value: chromeA, hint: chromeA },
+      { label: 'Chrome 2', value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test('startBrowserHarvest hands the picked browser to open', async () => {
+  const seen = []
+  const harvest = startBrowserHarvest({
+    browser: '/opt/edge/msedge',
+    open: async ({ browser }) => {
+      seen.push(browser)
+      throw new Error('stop here')
+    },
+  })
+  await expect(harvest.promise).rejects.toThrow(/stop here/)
+  expect(seen).toEqual(['/opt/edge/msedge'])
 })
