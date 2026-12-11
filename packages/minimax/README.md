@@ -294,7 +294,10 @@ The usage card shows:
 - a Credits window: how much of the credits not yet expired is used, and
   when the soonest of them runs out, from the credit details MiniMax's own
   client lists (`/minimax-cloud/api/v1/credit/details`); beside an M Plan
-  it is aside, since the plan's windows come first;
+  it is aside, since the plan's windows come first. While a check-in batch
+  (credit_type 2) not yet expired has credits left, the window says `free`
+  (since 0.2.20), so a magpie group spending free quota first spends the
+  account first, whatever its plan;
 - the plan: Free, or the subscription's name as the console says it (else
   its tier) and when it ends; none when the
   site has no membership API (the international site answers both of its
