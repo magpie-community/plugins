@@ -20,7 +20,13 @@
 // added to the transcript and the store after what they hold. Its log names
 // its workspace as it starts, and says it has its experiments after
 // FAKE_TUI_EXPERIMENTS_MS (never with FAKE_TUI_NO_EXPERIMENTS); the turn
-// records whether its message came after them.
+// records whether its message came after them. A message sent while a call
+// waits is taken into the turn when the start's settings say Send
+// Immediately (queuedMessages), as agy 1.5 does: its text and what was
+// attached are added to FAKE_TUI_RECORD.steer, and the model reads it after
+// the call's result; otherwise it is held (FAKE_TUI_RECORD.queued), as
+// agy's default, Queue, holds it until the turn ends. FAKE_TUI_NO_SEND:
+// agy takes it but draws nothing that says so.
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
@@ -51,6 +57,13 @@ let activeConversation = null
 // agy left out the conversation it was started with
 let forgot = false
 const media = []
+// the messages sent into the turn while a call waits (steer)
+const steered = []
+// what the start's settings make of a message sent while agy is busy
+const sendsImmediately = () => {
+  const args = start?.args ?? []
+  try { return JSON.parse(args[args.indexOf("--settings") + 1]).queuedMessages === "send-immediately" } catch { return false }
+}
 
 // mediaOf is the files a paste names, when it names nothing else: one path
 // a line or quoted, each an image or a video that is there
@@ -228,16 +241,27 @@ rl.on("line", (line) => {
       const files = paste != null && !folded && !process.env.FAKE_TUI_NO_MEDIA ? mediaOf(paste) : null
       if (files) {
         for (const f of files) media.push({ name: path.basename(f), base64: fs.readFileSync(f).toString("base64") })
-        out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${READY}` })
+        out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${waiting ? BUSY : READY}` })
         return
       }
       typed += m.write
-      if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
+      if (waiting) out({ screen: `agy\n${media.length ? `  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n` : ""}────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${BUSY}` })
+      else if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
       else if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
       return
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
     typed = ""
+    if (waiting) {
+      // a message while the call waits: into the turn, or held
+      const attachments = media.splice(0)
+      const into = sendsImmediately()
+      fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.${into ? "steer" : "queued"}`, JSON.stringify({ prompt, media: attachments, pid: process.pid }) + "\n")
+      if (into) steered.push({ prompt, attachments })
+      const shown = into ? (process.env.FAKE_TUI_NO_SEND ? "" : "\n  ⎿  Sending to agent...") : ""
+      out({ screen: `agy\n▸ ${prompt}${shown}\n  Press up to edit queued messages\n────\n>\n────\n  ${BUSY}` })
+      return
+    }
     const args = start?.args ?? []
     const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
     const attachments = media.splice(0)
@@ -424,7 +448,8 @@ rl.on("line", (line) => {
           db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
-          writeTranscript([asked, planner, { type: "PLANNER_RESPONSE", content: answer }])
+          const into = steered.splice(0).map((m) => ({ type: "USER_INPUT", content: `<USER_REQUEST>\n${m.prompt}\n</USER_REQUEST>${m.attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${m.attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }))
+          writeTranscript([asked, planner, ...into, { type: "PLANNER_RESPONSE", content: answer }])
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
         },
       }

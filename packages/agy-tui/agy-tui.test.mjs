@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -500,6 +500,82 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
 // fixtures are the reporter's: a Claude Code session seeded as 477 steps,
 // its model steps each with a Bash call (call_<24 hex>) and its result,
 // and a Codex session with an exec_command call nobody answered.
+// A tool that returns a screenshot a turn, typed into a new agy: each
+// earlier image went attached again, every time (mayne_wong on X: 20 to 40
+// images, 12 to 16 MB a request, the conversation agy had compacted to
+// ~70K back at 400K to 500K)
+describe("the earlier turns' images, typed into a new agy", () => {
+  const shot = (i, size = 0) => Buffer.concat([PNG, Buffer.alloc(size), Buffer.from(`shot ${i}`)])
+  const named = (m) => /shot \d+$/.exec(m.data.toString("latin1"))[0]
+  const loop = (n, size = 0, newest = []) => {
+    const out = [{ role: "user", content: "check the page after each step" }]
+    for (let i = 0; i < n; i++) {
+      out.push({ role: "assistant", content: "Looking.", tool_calls: [{ id: `c${i}`, type: "function", function: { name: "screenshot", arguments: "{}" } }] })
+      out.push({ role: "tool", tool_call_id: `c${i}`, content: [{ type: "text", text: `page ${i}` }, { type: "image_url", image_url: { url: `data:image/png;base64,${shot(i, size).toString("base64")}` } }] })
+    }
+    return [...out, ...newest]
+  }
+  const LINE = "[an earlier image, not attached again]"
+  test("seedSteps attaches the newest result's image and the few before it, the older ones a line each in their own step", () => {
+    const { steps, prompt, media } = seedSteps(loop(10))
+    expect(RECENT_MEDIA).toBe(3)
+    expect(media.map(named)).toEqual(["shot 6", "shot 7", "shot 8", "shot 9"])
+    const text = steps.map((s) => s.text).join("\n")
+    expect(text.split(LINE).length - 1).toBe(6)
+    expect(text).toContain(`page 0\n${LINE}`)
+    expect(text).toContain(`page 5\n${LINE}`)
+    expect(text).toContain("page 6\n[Image 1]")
+    expect(text).toContain("page 8\n[Image 3]")
+    expect(prompt).toBe("[result of the assistant's call screenshot {} (c9)]\npage 9\n[Image 4]")
+  })
+  test("turnOf does the same", () => {
+    const { prompt, media } = turnOf(loop(10))
+    expect(media.map(named)).toEqual(["shot 6", "shot 7", "shot 8", "shot 9"])
+    expect(prompt.split(LINE).length - 1).toBe(6)
+    expect(prompt).toContain("page 9\n[Image 4]")
+  })
+  test("the earlier ones attached again are RECENT_MEDIA_BYTES at most, none older than one left out", () => {
+    const size = Math.floor(RECENT_MEDIA_BYTES / 2) - 1000
+    const { media, steps } = seedSteps(loop(5, size))
+    // the newest whole, then two before it fit
+    expect(media.map(named)).toEqual(["shot 2", "shot 3", "shot 4"])
+    expect(media.slice(0, -1).reduce((n, m) => n + m.data.length, 0)).toBeLessThanOrEqual(RECENT_MEDIA_BYTES)
+    expect(steps.map((s) => s.text).join("\n").split(LINE).length - 1).toBe(2)
+  })
+  test("the newest message's images are every one, however many", () => {
+    const newest = [{ role: "assistant", content: "Done." }, { role: "user", content: Array.from({ length: 5 }, (_, i) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${shot(100 + i).toString("base64")}` } })) }]
+    const { media, prompt } = seedSteps(loop(6, 0, newest))
+    expect(media.map(named)).toEqual(["shot 3", "shot 4", "shot 5", "shot 100", "shot 101", "shot 102", "shot 103", "shot 104"])
+    expect(prompt).toBe("[Image 4]\n[Image 5]\n[Image 6]\n[Image 7]\n[Image 8]")
+  })
+  test("a chat of few images is attached as before", () => {
+    expect(seedSteps(loop(4)).media.map(named)).toEqual(["shot 0", "shot 1", "shot 2", "shot 3"])
+  })
+})
+
+describe("a tool result's images, for the agy that waits on the call", () => {
+  test("steerOf takes the images out of the results, a line where each was, and gives them to the message after, named by call", () => {
+    const data = PNG.toString("base64")
+    const { replies, text, media } = steerOf([
+      { id: "c1", content: [{ type: "text", text: "one" }, { type: "image", data, mimeType: "image/png" }], isError: false },
+      { id: "c2", content: "plain", isError: false },
+      { id: "c3", content: [{ type: "image", data, mimeType: "image/jpg" }, { type: "image", data, mimeType: "image/png" }], isError: true },
+    ], [{ id: "c1", name: "screenshot" }, { id: "c3", name: "snap" }])
+    expect(replies).toEqual([
+      { id: "c1", content: [{ type: "text", text: "one" }, { type: "text", text: IMAGE_FOLLOWS }], isError: false },
+      { id: "c2", content: "plain", isError: false },
+      { id: "c3", content: [{ type: "text", text: IMAGE_FOLLOWS }, { type: "text", text: IMAGE_FOLLOWS }], isError: true },
+    ])
+    expect(text).toBe("[From the result of screenshot (tool call c1):] [Image 1]\n[From the result of snap (tool call c3):] [Image 2] [Image 3]")
+    expect(media.map((m) => m.type)).toEqual(["image/png", "image/jpeg", "image/png"])
+    expect(Buffer.compare(media[0].data, PNG)).toBe(0)
+  })
+  test("an image agy can't attach leaves the results to be replayed", () => {
+    expect(steerOf([{ id: "c1", content: [{ type: "image", data: PNG.toString("base64"), mimeType: "image/heic" }] }])).toBeNull()
+    expect(steerOf([{ id: "c1", content: [{ type: "image", data: "", mimeType: "image/png" }] }])).toBeNull()
+  })
+})
+
 describe("earlier calls in a replay (plugins#2023)", () => {
   const hex = (i) => i.toString(16).padStart(24, "0")
   const ARGS = '{"command":"…","timeout":900000}'
@@ -3201,26 +3277,69 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   }, 30_000)
 
   // agy offloads an image in an MCP reply to a file its model can't read
-  // (plugins#2265): the result is typed into a new turn, the image attached
-  for (const [where, tail] of [
+  // (plugins#2265), and a new agy typed the whole chat in again for it,
+  // every earlier image attached, each time a tool returned one (mayne_wong
+  // on X): the agy that waits on the call gets the result without its
+  // image, and the image in a message that joins its turn, sent while it
+  // is busy, which its settings make Send Immediately
+  const images = [
     ["in the result", [{ role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "The screenshot." }, { type: "image_url", image_url: { url: pngURL } }] }]],
     ["in the message after it", [
       { role: "tool", tool_call_id: "call_fake1", content: "The screenshot.\n\n[The tool returned an image; it follows in the next message.]" },
       { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }] },
     ]],
-  ]) test(`a tool result with an image ${where} is replayed with the image attached, not given to agy's MCP call (plugins#2265)`, async () => {
+  ]
+  for (const [where, tail] of images) test(`a tool result with an image ${where} goes on in the agy that waits on the call, the image in a message that joins its turn, nothing typed again (plugins#2265)`, async () => {
     await withCall(async () => {
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      fs.rmSync(`${record}.queued`, { force: true })
       const first = (await (await call({ messages: asked })).json()).choices[0]
       expect(first.finish_reason).toBe("tool_calls")
+      const started = fs.readFileSync(`${record}.turn`, "utf8")
       delete process.env.FAKE_TUI_CALL
       const res = await call({ messages: [...asked, first.message, ...tail] })
       expect(res.status).toBe(200)
-      expect((await res.json()).choices[0].finish_reason).toBe("stop")
-      expect(fs.existsSync(`${record}.result`)).toBe(false)
-      const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
-      expect(replay.prompt).toContain("The screenshot.")
-      expect(replay.prompt).toContain("[Image 1]")
-      expect(replay.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
+      const answer = (await res.json()).choices[0]
+      expect(answer.finish_reason).toBe("stop")
+      expect(answer.message.content).toBe("the fake's answer after the tool")
+      // one agy, its one message the first request's: nothing typed again
+      const starts = fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(starts.length).toBe(1)
+      expect(fs.readFileSync(`${record}.turn`, "utf8")).toBe(started)
+      // the call's result, a line where its image was
+      const result = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+      expect(result.id).toBe("call_fake1")
+      expect(result.content.some((b) => b.type === "image")).toBe(false)
+      expect(result.content.at(-1)).toEqual({ type: "text", text: "[The image this tool returned is attached to the next message.]" })
+      expect(result.content[0].text).toContain("The screenshot.")
+      // the image, in a message agy took into the turn, not one it holds
+      const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(steer).toEqual([{ prompt: "[From the result of read (tool call call_fake1):] [Image 1]", media: [{ name: "image-1.png", base64: PNG.toString("base64") }], pid: starts[0].pid }])
+      expect(fs.existsSync(`${record}.queued`)).toBe(false)
+    })
+  }, 30_000)
+
+  test("a tool result's image agy doesn't take into its turn is replayed in a new agy, as before", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_NO_SEND", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({ messages: [...asked, first.message, ...images[0][1]] })
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].finish_reason).toBe("stop")
+        // the waiting agy got no result, and a new one the chat
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+        expect(fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length).toBe(2)
+        const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+        expect(replay.prompt).toContain("The screenshot.")
+        expect(replay.prompt).toContain("[Image 1]")
+        expect(replay.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
+      } finally {
+        delete process.env.FAKE_TUI_NO_SEND
+      }
     })
   }, 30_000)
 
@@ -4409,7 +4528,8 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         // screenshot's pixels reached the model (plugins#2265)
         const all = JSON.stringify(body.contents ?? [])
         if (offered.includes("mcp_magpie_screenshot") && all.includes("take a screenshot with the tool")) {
-          if (!answered && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
+          const shot = (body.contents ?? []).some((c) => c.parts?.some((p) => p.functionResponse?.name === "mcp_magpie_screenshot"))
+          if (!shot && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
           return piece([{ text: all.includes(SHOT.toString("base64")) ? "I see the screenshot." : `no screenshot came: ${all.includes("Resource offloaded") ? "offloaded" : "missing"}` }])
         }
         // agy's own ask_question, called as a model calls it, and what the
@@ -4896,6 +5016,19 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const body = await (await call([...asked, first.choices[0].message, ...tail])).json()
     expect(body.error).toBeUndefined()
     expect(body.choices[0].message.content).toBe("I see the screenshot.")
+    // in the conversation the call was in: the call, its result, then the
+    // pixels in a message after it, the chat not typed in again
+    const parts = lastContents.flatMap((c) => (c.parts ?? []).map((p) => ({ role: c.role, ...p })))
+    const at = (f) => parts.findIndex(f)
+    const called = at((p) => p.functionCall?.name === "mcp_magpie_screenshot")
+    const answered = at((p) => p.functionResponse?.name === "mcp_magpie_screenshot")
+    const pixels = at((p) => p.inlineData?.data === SHOT.toString("base64"))
+    expect(called).toBeGreaterThanOrEqual(0)
+    expect(answered).toBeGreaterThan(called)
+    expect(pixels).toBeGreaterThan(answered)
+    expect(parts[pixels].role).toBe("user")
+    expect(JSON.stringify(lastContents)).not.toContain("call screenshot")
+    expect(JSON.stringify(lastContents).split("take a screenshot with the tool").length - 1).toBe(1)
     expect(await emptied(brain)).toEqual([])
   }, 120_000)
 
