@@ -688,6 +688,21 @@ async function withCatalog(env, fn) {
   }
 }
 
+test("modelList preserves the native effort order", async () => {
+  await withCatalog({}, (cache) => {
+    const payload = JSON.parse(fs.readFileSync(CATALOG_FILE, "utf8"))
+    const model = payload.models.find((m) => m.id === "deepseek-v4-1-flash-1017")
+    model.parameters.reasoning = ["off", "low", "high", "max"]
+    fs.mkdirSync(path.dirname(cache), { recursive: true })
+    fs.writeFileSync(cache, JSON.stringify({
+      account: { stored_at_timestamp: Math.floor(Date.now() / 1000), payload },
+    }))
+
+    const models = plugin.modelList()
+    expect(Object.keys(models[model.id].variants)).toEqual(["none", "low", "high", "max"])
+  })
+})
+
 test("the account's catalog, downloaded after the first session, is listed and served", async () => {
   await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "100" }, async (cache) => {
     const first = [{ role: "user", content: "SAY one" }]
