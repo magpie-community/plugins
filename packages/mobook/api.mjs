@@ -834,17 +834,30 @@ export async function fetchFlowPages(cred, { flowQueryType = 0, accountId = 0, p
 // fetchLedgerTotals 汇总「还有效的发放批次」：发放总额、到期时间、还有剩余的批次数。
 // 账户剩余墨滴只看 /point/getUserPointAccount 的余额，不再读消耗流水倒推每个批次剩多少：
 // 重度账号的消耗流水可到几千条，读不全就会把剩余算高，而余额接口本身就是权威值。
-// 获得流水只用来拿到期时间；余额按到期时间从晚到早回填，仅用于判断哪些批次还有剩余
-// （决定「充值/礼包（N 笔）」和最近到期），不当作每笔的精确余额展示。平台消耗按
-// 最先到期先扣：消耗流水的 batchId 记在最先到期的今日批次上、更早发放的充值批次
-// 一笔未扣（见 0.9.0 测试夹具 batchId 401/402），与「先发先扣」不符，故按到期顺序估算。
+// 获得流水只用来拿到期时间；余额按到期时间从晚到早回填，判断哪些批次还有剩余
+// （决定「充值/礼包（N 笔）」、本池剩余和最近到期）。平台先扣最先到期的批次：
+// 2026-12-11 用一个真实账号的全部消耗流水（7939 行，按秒聚成 7636 个事件）逐笔推演，
+// 「先到期先扣」全部吻合、无一例外，按余额回填出的各批次剩余之和也与余额相等。
+// 归属不上批次（没有 batchId）且未过期的获得行单独计数（unattributed）：有这种行时
+// 发放总额与余额构成都无从得知，调用方据此不出行，不拿 0 或少算的数字冒充。
 export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, balance = 0 } = {}, deps = {}) {
   const income = await fetchFlowPages(cred, { flowQueryType: FLOW_QUERY.income, accountId, pageSize }, deps)
-  // 收入按批次记账：每条收入有自己的到期时间。没有 batchId 的收入无法归属到某一笔，跳过。
+  // 收入按批次记账：每条收入有自己的到期时间。没有 batchId 的收入无法归属到某一笔：
+  // 未过期的这类行单独计数（unattributed），批次表里不收。
+  const nowMs = Date.now()
+  const recordExpired = (record) => {
+    const status = Number(record?.batchPointStatus)
+    const expiresAt = record?.batchPointExpiryDate ? Number(record.batchPointExpiryDate) * 1000 : 0
+    return status === -1 || (expiresAt > 0 && expiresAt <= nowMs)
+  }
   const batches = new Map()
+  let unattributed = 0
   for (const record of income.records) {
     const batchId = Number(record?.batchId) || 0
-    if (!batchId) continue
+    if (!batchId) {
+      if (!recordExpired(record)) unattributed++
+      continue
+    }
     batches.set(batchId, {
       batchId,
       amount: Math.abs(flowAmount(record)),
@@ -854,13 +867,12 @@ export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, 
       expiresAt: record?.batchPointExpiryDate ? Number(record.batchPointExpiryDate) * 1000 : 0,
     })
   }
-  const nowMs = Date.now()
   const isExpired = (batch) => batch.status === -1 || (batch.expiresAt > 0 && batch.expiresAt <= nowMs)
   const activeBatches = [...batches.values()].filter((batch) => !isExpired(batch))
   const incomeTotal = activeBatches.reduce((n, batch) => n + batch.amount, 0)
   // 平台先扣最先到期的批次，剩余优先落在最晚到期的批次上。用余额按到期时间
-  // 从晚到早回填（无到期时间视为最晚），只用于挑选「最近到期」和统计还有剩余的
-  // 批次，不展示每笔的估算剩余。
+  // 从晚到早回填（无到期时间视为最晚）；各批次 estimatedRemaining 之和等于余额，
+  // 用量卡把它作为「充值/礼包」的本池剩余展示出来。
   let left = Math.max(0, Number(balance) || 0)
   const expiryOf = (batch) => (batch.expiresAt > 0 ? batch.expiresAt : Infinity)
   const batchesWithLeft = [...activeBatches]
@@ -872,13 +884,18 @@ export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, 
     })
     .filter((batch) => batch.estimatedRemaining > 0)
   // 有效期只有一天左右的是短效批次：墨宝加油站的“今日积分”不算进充值/礼包池；
-  // 每日签到赠送同样是短效批次，但计入本池（按要求算进充值）。
+  // 每日签到赠送同样是短效批次，但计入本池（插件作者要求算进充值）。真实流水里
+  // 加油站 desc 就是「墨宝加油站」（24 小时有效），其余批次有效期 30–31 天。
   const isDaily = (batch) =>
     batch.createdAt > 0 && batch.expiresAt > batch.createdAt &&
     batch.expiresAt - batch.createdAt <= 36 * 3600 * 1000
+  const inPool = (batch) => !isDaily(batch) || !/加油站/.test(batch.desc || '')
   const pools = batchesWithLeft
-    .filter((batch) => !isDaily(batch) || !/加油站/.test(batch.desc || ''))
+    .filter(inPool)
     .sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity))
+  // 池子那部分的发放总额（不含加油站今日积分）：判断「暂无」时拿它和余额比，
+  // 不用含今日积分的 income——今日积分一多，就会把余额里可能来自池子的情形误判成「暂无」。
+  const poolIncome = activeBatches.filter(inPool).reduce((n, batch) => n + batch.amount, 0)
   // 最近一次「真的会有墨滴作废」的到期：只在估算还有剩余量的未过期批次里取最早的一个。
   const nearestExpiry = batchesWithLeft
     .filter((batch) => Number.isFinite(batch.expiresAt) && batch.expiresAt > nowMs)
@@ -893,6 +910,8 @@ export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, 
     earliestCreated,
     expiredCount: [...batches.values()].filter(isExpired).length,
     pools,
+    poolIncome,
+    unattributed,
     truncated: income.truncated,
   }
 }

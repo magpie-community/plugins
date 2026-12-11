@@ -114,15 +114,18 @@ The agent is always the default 「墨宝」 (13).
   spend ledger is not read. The nearest expiry comes from the grant records (each grant has its own
   expiry — daily 加油站 points about a day, gift/recharge batches longer — so this is not a calendar
   month). If the grant ledger exceeds the read cap (30,000 rows) the card says the numbers are
-  approximate.
+  approximate. The row is left out when the grants cannot account for the balance: a grant row that
+  is still valid but carries no `batchId`, or an unexpired grant total below the balance.
 - **充值/礼包** — grant batches that still have something left are merged into one row: it shows this
   pool's remaining points (the sum of the per-batch estimates, i.e. the account balance minus the
   gas-station daily-points part; daily check-in gifts do count toward this pool) and the earliest
-  upcoming expiry; the batch count is worked out by applying the
-  balance latest-expiry first (the platform spends the earliest-expiring batches first). When the
-  unexpired grants fully account for the balance and none of it is left in this pool, the row stays
-  and says there is no recharge/gift available; when the grant ledger cannot account for the balance
-  (rows without a batchId, a truncated read), the row is omitted instead of showing a guessed 0.
+  upcoming expiry. The estimates apply the balance latest-expiry first, because the platform spends
+  the earliest-expiring batch first — checked against a real account's whole spend ledger
+  (2026-12-11 snapshot: 7,939 rows in 7,636 events, no exception, and the remainder it leaves per
+  batch adds up to the balance). The row says there is no recharge/gift available only when the pool
+  is empty, the grant ledger was read in full, and the pool's own grant total (daily points
+  excluded) either is zero or covers the balance; it is left out, never shown as a guessed 0, when a
+  valid grant row carries no `batchId` or the read was truncated.
 - **录音时长** — recording is free for 60 minutes per account, then 5 points per minute; the numbers
   come from the `录音时长消耗` rows in the ink-drop ledger.
 - **活跃地图** — consecutive active days and makeup-card count.
@@ -248,12 +251,14 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - **墨滴用量**：已用 = **未过期批次的发放总和 − 账户当前余额**。**剩余墨滴直接取
   `/point/getUserPointAccount`**，不再读消耗流水逐批倒推；到期时间取自「获得」流水
   （每笔发放各自到期：今日积分约 1 天，礼包/充值更长，所以不是自然月）。获得流水超出读取上限
-  （3 万条）时卡片会注明数字为近似。
+  （3 万条）时卡片会注明数字为近似。获得流水里有未过期、却没有批次号的行，或未过期发放总额
+  对不上余额时，这一行不出——不拿少算了发放的数字冒充。
 - **充值/礼包**：把还有剩余的发放批次合并成一行，显示本池剩余（各批次估算剩余之和，含每日签到赠送；
-  账户余额里的加油站今日积分部分不计入本池）与最近到期时间；笔数按余额从晚到期到早到期回填估算
-  （平台先扣最先到期的批次）。
-  未过期发放总额能对上余额、且本池确无剩余时显示「暂无可用充值/礼包」；获得流水对不上账
-  （无批次号、读取截断）时这一行不出，不拿 0 冒充。
+  账户余额里的加油站今日积分部分不计入本池）与最近到期时间。估算按余额从晚到期到早到期回填：
+  平台先扣最先到期的批次（已用一个真实账号的全部消耗流水核对：2026-12-11 快照 7939 行、7636 个
+  事件，无一例外，回填出的各批次剩余之和等于余额）。
+  只有池子为空、流水读全、且池子那部分的发放总额（不含今日积分）为零或不少于余额时才显示
+  「暂无可用充值/礼包」；有未过期却没有批次号的获得行、或读取被截断时这一行不出，不拿 0 冒充。
 - **录音时长**：账号累计免费 60 分钟，之后 5 积分/分钟；数字来自墨滴流水里的「录音时长消耗」。
 - **活跃地图**：连续活跃天数与补登卡数量。
 

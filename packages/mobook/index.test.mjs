@@ -550,6 +550,8 @@ test('墨滴账本：只读获得流水，按余额倒推还有剩余的批次�
     assert.equal(ledger.pools.length, 1)
     assert.equal(ledger.pools[0].batchId, 301)
     assert.equal(ledger.pools[0].estimatedRemaining, 30000)
+    assert.equal(ledger.poolIncome, 30000)
+    assert.equal(ledger.unattributed, 0)
     assert.equal(ledger.nearestExpiry, (nowSecs + 1000) * 1000)
     assert.equal(ledger.truncated, false)
     assert.ok(calls.length >= 1)
@@ -582,6 +584,9 @@ test('墨滴账本：每日签到赠送计入充值池，加油站今日积分�
     assert.deepEqual(ledger.pools.map((p) => p.batchId), [304, 301])
     assert.equal(ledger.pools[0].estimatedRemaining, 2000)
     assert.equal(ledger.pools[1].estimatedRemaining, 30000)
+    // 池子那部分的发放总额含签到、不含加油站：30000 + 2000。
+    assert.equal(ledger.poolIncome, 32000)
+    assert.equal(ledger.unattributed, 0)
   } finally {
     Date.now = realNow
   }
@@ -694,6 +699,79 @@ test('用量卡：获得流水归属不上批次时不出充值/礼包行（未�
   }
 })
 
+test('墨滴账本：归属不上批次的未过期获得行单独计数，过期的不计', async () => {
+  const realNow = Date.now
+  const ANCHOR = Date.parse('2026-06-15T04:00:00Z')
+  Date.now = () => ANCHOR
+  try {
+    const nowSecs = Math.floor(Date.now() / 1000)
+    const { fetchImpl } = mockFetch({
+      '/point/getUserPointFlowInfo': (body) => {
+        assert.equal(body.flowQueryType, 1, '只读获得流水，不读消耗流水')
+        return { code: 0, success: true, data: { pageNo: 1, pageSize: body.pageSize, totalCount: 3, list: [
+          { pointAmount: 1000, batchId: 601, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 80000 },
+          { pointAmount: 5000, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+          { pointAmount: 2000, desc: '礼包', batchPointStatus: -1, batchPointExpiryDate: nowSecs - 86400, gmtCreated: nowSecs - 950400 },
+        ] } }
+      },
+    })
+    const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 818 }, { fetchImpl })
+    // 没 batchId 的两行里，只有未过期的那一行计数；已过期的（status -1）不算。
+    assert.equal(ledger.unattributed, 1)
+    assert.equal(ledger.income, 1000)
+    assert.equal(ledger.poolIncome, 0)
+    assert.equal(ledger.pools.length, 0)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('用量卡：部分获得流水归属不上批次时不出充值/礼包行（今日积分 + 无批次充值）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 818 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { pageNo: 1, pageSize: 1000, totalCount: 2, list: [
+      { pointAmount: 1000, batchId: 601, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 80000 },
+      { pointAmount: 5000, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+    ] } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    // 818 全被回填到加油站那一批上、池子为空，但还有一笔 5000 的充值归属不上批次：
+    // 818 里可能有充值的钱，不能说「暂无」，也不报任何确定的数字。
+    assert.ok(!usage.windows.some((w) => w.name.startsWith('充值/礼包')), '部分归属不上时不应出现充值/礼包行')
+    assert.ok(!usage.windows.some((w) => w.name === '墨滴用量'), '发放总额无从归属时墨滴用量行也不应出现')
+    assert.equal(usage.balance, '818 墨滴')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('用量卡：部分获得流水归属不上批次时不出充值/礼包行（充值 + 无批次礼包）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 7000 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { pageNo: 1, pageSize: 1000, totalCount: 2, list: [
+      { pointAmount: 5000, batchId: 701, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+      { pointAmount: 3000, desc: '礼包', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 86400 },
+    ] } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    // 余额 7000 怎么分在充值与礼包上插件并不知道，不能报「剩余 5000」。
+    assert.ok(!usage.windows.some((w) => w.name.startsWith('充值/礼包')), '部分归属不上时不应出现充值/礼包行')
+    assert.ok(!usage.windows.some((w) => w.name === '墨滴用量'), '发放总额无从归属时墨滴用量行也不应出现')
+    assert.equal(usage.balance, '7000 墨滴')
+  } finally {
+    globalThis.fetch = original
+  }
+})
 test('appIdForApi 按客户端约定映射', () => {
   assert.equal(appIdForApi(100), 40)
   assert.equal(appIdForApi(110, 'win32'), 200)
