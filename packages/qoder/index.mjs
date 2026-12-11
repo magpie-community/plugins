@@ -3552,6 +3552,14 @@ function parseUsage(env) {
     // credits refresh when the plan says, as the panel's "refreshes on" does
     const w = { name: b.name || name, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${unit}`, amount: used, limit: total, unit }
     if (name === "Credits" && until) w.resetsAt = until
+    // The daily check-in's credits (100 a day, each lasting 30 days) are
+    // added to the account's add-on credits, the 资源包 pool (Qoder CN's
+    // campaign page: 计入 Add-on Credits). What is left there was given for
+    // nothing, so a group spending free quota first spends this account
+    // first, whatever its plan (Jiabubu on Discord). Qoder answers one
+    // add-on pool with no split, so add-on credits bought in a pack count
+    // too: there is nothing to tell them apart by.
+    if (name === "Add-on credits" && used < total) w.free = true
     out.windows.push(w)
     if (SPENT_IN_TURN.has(name)) turn.push({ w, used: Math.min(used, total), total, unit })
   }

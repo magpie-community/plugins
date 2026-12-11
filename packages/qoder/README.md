@@ -509,6 +509,14 @@ A sign-in reads the user info, and a renewal reads it again (outside the token l
 so an account stored by an earlier version shows the phone on the card at its next
 renewal. A failed read changes nothing and never costs a sign-in.
 
+## Free credits (since 0.2.98)
+
+The daily check-in's credits are added to the account's add-on credits.
+While that pool has credits left, its window says `free`, so a magpie
+group spending free quota first spends the account first, whatever its
+plan. Qoder answers one add-on pool with no split, so add-on credits
+bought in a pack count as free too. The plan's own credits never do.
+
 ## Dedicated credit packages (since 0.2.91)
 
 A package in the usage's `dedicatedResourcePackages` (SOTA Exclusive
