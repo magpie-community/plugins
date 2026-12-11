@@ -49,6 +49,33 @@ function choice(body, names) {
   return {}
 }
 
+// toolsOn says the request offers the model tools it may call now
+export function toolsOn(body) {
+  const tools = (Array.isArray(body?.tools) ? body.tools : []).filter((t) => toolLine(t))
+  return tools.length > 0 && !choice(body ?? {}, []).off
+}
+
+// toolLimitClaims are a reply saying its tool calls are used up, limited
+// or at zero, in the words 4 Neon used for it (Simplified and Traditional,
+// 调用 or 呼叫) and in English. No limit applies to the client's tools:
+// such a reply is the model taking them for the web app's own.
+const TOOL_LIMIT_CLAIMS = [
+  /(工具|函[数數])[^。！？\n]{0,8}(次[数數]|[额額]度|配[额額]|上限|限[额額])[^。！？\n]{0,12}(用[尽盡完]|耗[尽盡]|已?[经經]?[达達]|[为為] ?[`『「]?0|剩[余餘] ?0|只剩 ?0)/,
+  /剩[余餘][^。！？\n]{0,12}(工具|函[数數])[^。！？\n]{0,8}([额額]度|次[数數])[^。！？\n]{0,6}0/,
+  /(tool|function)[ -]?(calls?|uses?|usage|invocations?)[^.!?\n]{0,40}(limit|quota|budget|allowance)[^.!?\n]{0,30}(reached|exhausted|exceeded|used up|hit|depleted)/i,
+  /(exhausted|used up|run out of|ran out of)[^.!?\n]{0,40}(tool|function)[ -]?(calls?|uses?)/i,
+  /(maximum|max) (allowed |number of )?(tool|function)[ -]?(calls?|uses?|usage)[^.!?\n]{0,30}(reached|exhausted|exceeded|hit)/i,
+  /(no|zero|0) (more |remaining )?(tool|function)[ -]?calls? (left|remaining|available)/i,
+  /(reached|hit|exceeded|used up)[^.!?\n]{0,20}(tool|function)[ -]?(calls?|uses?|usage) ?(limit|quota|budget|allowance)/i,
+]
+
+export const claimsToolLimit = (text) => TOOL_LIMIT_CLAIMS.some((re) => re.test(String(text ?? "")))
+
+// TOOL_LIMIT_CORRECTION goes after the prompt when the reply is asked for
+// again
+export const TOOL_LIMIT_CORRECTION =
+  "Your last reply said the tool calls were used up or limited. That is wrong: these tools run on the caller's machine and have no limit. Write the next [assistant] turn again, calling the tools the task needs."
+
 // flatten writes an OpenAI chat request as one message.
 export function flatten(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
@@ -60,6 +87,12 @@ export function flatten(body) {
   if (useTools) {
     out.push(
       `When an action is needed, reply with one or more blocks of exactly\n${OPEN}{"name": "<tool>", "arguments": {...}}${CLOSE}\nand nothing after them. The caller runs them and sends you the results in the next message. When no action is needed, answer in plain text with no ${OPEN} block.`,
+    )
+    // 4 Neon in a tool loop has answered a step with "本轮可用工具调用次数
+    // 已耗尽" (tool calls used up this turn) instead of the next call: the
+    // web app's own tools have limits, and the model took these for them
+    out.push(
+      "These tools run on the caller's machine, not in this chat. No quota, budget or limit on tool calls applies to them in any turn. Never say tool calls are used up, limited or at zero, and never ask the user to reply so you can go on: call the next tool the task needs.",
     )
     if (ch.only) out.push(`You must call the tool ${ch.only} now.`)
     else if (ch.must) out.push("You must call at least one tool now.")

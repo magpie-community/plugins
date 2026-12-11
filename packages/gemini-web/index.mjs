@@ -11,12 +11,45 @@ import { join } from "node:path"
 import { browserCandidates, renew, profileRoot, signIn } from "./browser.mjs"
 import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
 import { completion, sse } from "./openai.mjs"
-import { flatten } from "./prompt.mjs"
+import { TOOL_LIMIT_CORRECTION, claimsToolLimit, flatten, parse, toolsOn } from "./prompt.mjs"
 
 const ID = "gemini-web"
 const BASE = "https://gemini-web.invalid/v1"
 const ANONYMOUS = "anonymous"
 const VISITOR = { "gemini-auto": MODELS["gemini-auto"] }
+
+// a reply that says its tool calls are used up (claimsToolLimit) is held
+// back while it is short: the first HOLD_SHORT characters are held until
+// they are known to say no such thing, and a reply that says it, up to
+// HOLD_LONG characters, is held to its end and asked for again, once
+const HOLD_SHORT = 240
+const HOLD_LONG = 1200
+
+// held says text can't be shown yet: it is short, and may say its tool
+// calls are used up (or does), with no call in it
+const held = (text) => !/<tool_call>|^\s*\{\s*"tool_calls"/m.test(text) && text.length <= HOLD_LONG && (text.length < HOLD_SHORT || claimsToolLimit(text))
+
+// askOnce asks, and when the reply says its tool calls are used up instead
+// of calling one, with nothing of it shown yet, asks once more with the
+// correction after the prompt. What the second ask answers goes back as it
+// is. Without tools nothing is held.
+async function askOnce(ask, prompt, { tools, onUpdate, signal } = {}) {
+  if (!tools) return ask(prompt, { onUpdate, signal })
+  let shown = false
+  const hold = (r) => {
+    if (!shown && held(r.text ?? "")) {
+      // thinking goes on as it comes; the text waits
+      if (r.reasoning) onUpdate?.({ text: "", reasoning: r.reasoning })
+      return
+    }
+    shown = true
+    onUpdate?.(r)
+  }
+  const first = await ask(prompt, { onUpdate: hold, signal })
+  const text = first.text ?? ""
+  if (shown || text.length > HOLD_LONG || !claimsToolLimit(text) || parse(text).calls.length) return first
+  return ask(prompt + "\n\n" + TOOL_LIMIT_CORRECTION, { onUpdate, signal })
+}
 
 const json = (status, message, type) =>
   new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
@@ -307,10 +340,12 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           const promptTokens = () => Math.ceil(prompt.length / 3)
           // a visitor is given what Google gives visitors: no picker header
           const pick = s.signedIn ? m : {}
+          const ask = (text, o) => s.ask(text, { ...o, model: pick })
+          const tools = toolsOn(body)
           try {
             if (body.stream)
-              return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => s.ask(prompt, { model: pick, signal: sig, onUpdate }) })
-            const final = await s.ask(prompt, { model: pick, signal })
+              return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
+            const final = await askOnce(ask, prompt, { tools, signal })
             return Response.json(completion({ id, model, final, promptTokens: promptTokens(), newId }))
           } catch (e) {
             return failed(e)
@@ -325,4 +360,4 @@ export default async function GeminiWebProvider({ client } = {}) {
   return createPlugin({ client })
 }
 
-export const _internal = { createPlugin, models, BASE, ID, GeminiError, browserName }
+export const _internal = { createPlugin, models, BASE, ID, GeminiError, browserName, askOnce }

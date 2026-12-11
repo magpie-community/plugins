@@ -588,13 +588,20 @@ export class Session {
 }
 
 // errors names what Gemini's error codes (BardErrorInfo) mean, as the
-// app and Gemini-API read them
+// app and Gemini-API read them. Only 1037 says a usage limit; the others
+// are worded so magpie doesn't read them as one (no 额度, 用量, 上限,
+// quota): 1061 as the model not served to this account, so only the
+// model rests, and 1030 as Google busy for everyone just now.
 const ERRORS = {
   1013: { status: 502, code: "gemini_temporary", say: "Gemini 网页版出了临时错误（1013），重试一般就好。" },
+  1030: { status: 503, code: "gemini_overloaded", say: "Gemini 服务器繁忙（1030），过一会儿再试。" },
+  1031: { status: 400, code: "gemini_storage_full", say: "这个 Google 账号的存储空间已满（1031），Gemini 存不下新对话。清理 Google 账号的存储后再试。" },
+  1033: { status: 503, code: "gemini_verify", say: "Google 要先确认这个账号或网络（1033）。在浏览器里打开 gemini.google.com，照提示完成验证后再试。" },
   1037: { status: 429, code: "rate_limited", say: "这个账号在所选模型上的用量已到上限（1037），等额度恢复或换个模型。" },
   1050: { status: 400, code: "gemini_model_inconsistent", say: "Gemini 网页版说所选模型和会话历史不一致（1050）。" },
   1052: { status: 502, code: "gemini_model_unavailable", say: "Gemini 网页版说所选模型暂不可用，或请求的模型参数已过时（1052）。请先换个模型，并在插件仓库提 issue。" },
   1060: { status: 503, code: "gemini_blocked", say: "Google 暂时限制了这个网络出口（1060）。换个网络或代理，或过一阵再试。" },
+  1061: { status: 403, code: "gemini_model_unsupported", say: "所选模型不支持这个账号（1061），换个模型再试。" },
   1095: { status: 429, code: "rate_limited", say: "这个账号的请求太频繁（1095），过一两分钟再试。" },
   1100: { status: 400, code: "gemini_bad_attachment", say: "Gemini 网页版读不了请求里的附件（1100）。" },
 }
