@@ -1,115 +1,939 @@
 [
-  { "name": "Anthropic: none is given this one",
-    "options": { "system_prompt": "Be brief." },
-    "request": { "model": "m", "messages": [] },
-    "expect_request": { "model": "m", "messages": [], "system": "Be brief." } },
-  { "name": "Anthropic: an agent's own stays without override",
-    "options": { "system_prompt": "Be brief." },
-    "request": { "model": "m", "system": "You code." } },
-  { "name": "Anthropic: override appends a block after the cached ones",
-    "options": { "system_prompt": "Be brief.", "override": true },
-    "request": { "model": "m", "system": [{ "type": "text", "text": "You code.", "cache_control": { "type": "ephemeral" } }] },
-    "expect_request": { "model": "m", "system": [{ "type": "text", "text": "You code.", "cache_control": { "type": "ephemeral" } }, { "type": "text", "text": "Be brief." }] } },
-  { "name": "Anthropic: override prepends to a string, New API's way",
-    "options": { "system_prompt": "Be brief.", "override": true, "position": "prepend" },
-    "request": { "model": "m", "system": "You code." },
-    "expect_request": { "model": "m", "system": "Be brief.\nYou code." } },
-  { "name": "Chat: a system message first",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief." },
-    "request": { "model": "m", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "m", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "Chat: override on a developer message",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "override": true },
-    "request": { "model": "m", "messages": [{ "role": "developer", "content": "You code." }, { "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "m", "messages": [{ "role": "developer", "content": "You code.\nBe brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "Responses: instructions",
-    "ctx": { "protocol": "responses" },
-    "options": { "system_prompt": "Be brief.", "override": true },
-    "request": { "model": "m", "instructions": "You code.", "input": [] },
-    "expect_request": { "model": "m", "instructions": "You code.\nBe brief.", "input": [] } },
-  { "name": "Gemini: systemInstruction",
-    "ctx": { "protocol": "gemini" },
-    "options": { "system_prompt": "Be brief." },
-    "request": { "contents": [] },
-    "expect_request": { "contents": [], "systemInstruction": { "parts": [{ "text": "Be brief." }] } } },
-  { "name": "only the agents named",
-    "ctx": { "agent": "codex" },
-    "options": { "system_prompt": "Be brief.", "agents": ["claude"] },
-    "request": { "model": "m" } },
-  { "name": "only the models named",
-    "options": { "system_prompt": "Be brief.", "models": ["deepseek"] },
-    "request": { "model": "deepseek-chat" },
-    "expect_request": { "model": "deepseek-chat", "system": "Be brief." } },
-  { "name": "models: a model's own name matches magpie's provider/model id (@liucl)",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"] },
-    "request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: and the model under a reseller's provider/vendor/model id",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"] },
-    "request": { "model": "openrouter/google/gemini-3.8-flash", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "openrouter/google/gemini-3.8-flash", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: a shorter prefix of the name still matches",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8"] },
-    "request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: case aside",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"] },
-    "request": { "model": "google/Gemini-3.8-Flash", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "google/Gemini-3.8-Flash", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: a full-id prefix as before",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["google/"] },
-    "request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: another model gets none",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"] },
-    "request": { "model": "google/gemini-3.8-pro", "messages": [{ "role": "user", "content": "hi" }] } },
-  { "name": "models: a name only inside a segment is no match",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"] },
-    "request": { "model": "google/xgemini-3.8-flash", "messages": [{ "role": "user", "content": "hi" }] } },
-  { "name": "models: a group's try on the model named gets the prompt",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"] },
-    "provider": { "id": "google", "name": "Google", "model": "gemini-3.8-flash" },
-    "request": { "model": "group/fast", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "group/fast", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: a group's try on another model gets none",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"] },
-    "provider": { "id": "deepseek", "name": "DeepSeek", "model": "deepseek-v4.1-flash" },
-    "request": { "model": "group/fast", "messages": [{ "role": "user", "content": "hi" }] } },
-  { "name": "models: a group's try named by provider/model",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["google/gemini-3.8"] },
-    "provider": { "id": "google", "name": "Google", "model": "gemini-3.8-flash" },
-    "request": { "model": "group/fast", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "group/fast", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: a try after onRequest gave the prompt is not given it twice",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"], "override": true },
-    "provider": { "id": "google", "name": "Google", "model": "gemini-3.8-flash" },
-    "request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "google/gemini-3.8-flash", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "models: a group's try for an agent not named gets none",
-    "ctx": { "protocol": "chat", "agent": "codex" },
-    "options": { "system_prompt": "Be brief.", "models": ["gemini-3.8-flash"], "agents": ["claude"] },
-    "provider": { "id": "google", "name": "Google", "model": "gemini-3.8-flash" },
-    "request": { "model": "group/fast", "messages": [{ "role": "user", "content": "hi" }] } },
-  { "name": "no models: a try is left to onRequest's prompt",
-    "ctx": { "protocol": "chat" },
-    "options": { "system_prompt": "Be brief." },
-    "provider": { "id": "google", "name": "Google", "model": "gemini-3.8-flash" },
-    "request": { "model": "group/fast", "messages": [{ "role": "user", "content": "hi" }] },
-    "expect_request": { "model": "group/fast", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }] } },
-  { "name": "no prompt, nothing done",
+  {
+    "name": "Anthropic: none is given this one",
+    "options": {
+      "system_prompt": "Be brief."
+    },
+    "request": {
+      "model": "m",
+      "messages": []
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [],
+      "system": "Be brief."
+    }
+  },
+  {
+    "name": "Anthropic: an agent's own stays without override",
+    "options": {
+      "system_prompt": "Be brief."
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    }
+  },
+  {
+    "name": "Anthropic: override appends a block after the cached ones",
+    "options": {
+      "system_prompt": "Be brief.",
+      "override": true
+    },
+    "request": {
+      "model": "m",
+      "system": [
+        {
+          "type": "text",
+          "text": "You code.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": [
+        {
+          "type": "text",
+          "text": "You code.",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Be brief."
+        }
+      ]
+    }
+  },
+  {
+    "name": "Anthropic: override prepends to a string, New API's way",
+    "options": {
+      "system_prompt": "Be brief.",
+      "override": true,
+      "position": "prepend"
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "Be brief.\nYou code."
+    }
+  },
+  {
+    "name": "Chat: a system message first",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief."
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "Chat: override on a developer message",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "override": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "You code."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "You code.\nBe brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "Responses: instructions",
+    "ctx": {
+      "protocol": "responses"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "override": true
+    },
+    "request": {
+      "model": "m",
+      "instructions": "You code.",
+      "input": []
+    },
+    "expect_request": {
+      "model": "m",
+      "instructions": "You code.\nBe brief.",
+      "input": []
+    }
+  },
+  {
+    "name": "Gemini: systemInstruction",
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "options": {
+      "system_prompt": "Be brief."
+    },
+    "request": {
+      "contents": []
+    },
+    "expect_request": {
+      "contents": [],
+      "systemInstruction": {
+        "parts": [
+          {
+            "text": "Be brief."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "only the agents named",
+    "ctx": {
+      "agent": "codex"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "agents": [
+        "claude"
+      ]
+    },
+    "request": {
+      "model": "m"
+    }
+  },
+  {
+    "name": "only the models named",
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "deepseek"
+      ]
+    },
+    "request": {
+      "model": "deepseek-chat"
+    },
+    "expect_request": {
+      "model": "deepseek-chat",
+      "system": "Be brief."
+    }
+  },
+  {
+    "name": "models: a model's own name matches magpie's provider/model id (@liucl)",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ]
+    },
+    "request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: and the model under a reseller's provider/vendor/model id",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ]
+    },
+    "request": {
+      "model": "openrouter/google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "openrouter/google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a shorter prefix of the name still matches",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8"
+      ]
+    },
+    "request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: case aside",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ]
+    },
+    "request": {
+      "model": "google/Gemini-3.8-Flash",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "google/Gemini-3.8-Flash",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a full-id prefix as before",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "google/"
+      ]
+    },
+    "request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: another model gets none",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ]
+    },
+    "request": {
+      "model": "google/gemini-3.8-pro",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a name only inside a segment is no match",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ]
+    },
+    "request": {
+      "model": "google/xgemini-3.8-flash",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a group's try on the model named gets the prompt",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ]
+    },
+    "provider": {
+      "id": "google",
+      "name": "Google",
+      "model": "gemini-3.8-flash"
+    },
+    "request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a group's try on another model gets none",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ]
+    },
+    "provider": {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "model": "deepseek-v4.1-flash"
+    },
+    "request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a group's try named by provider/model",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "google/gemini-3.8"
+      ]
+    },
+    "provider": {
+      "id": "google",
+      "name": "Google",
+      "model": "gemini-3.8-flash"
+    },
+    "request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a try after onRequest gave the prompt is not given it twice",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ],
+      "override": true
+    },
+    "provider": {
+      "id": "google",
+      "name": "Google",
+      "model": "gemini-3.8-flash"
+    },
+    "request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "google/gemini-3.8-flash",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "models: a group's try for an agent not named gets none",
+    "ctx": {
+      "protocol": "chat",
+      "agent": "codex"
+    },
+    "options": {
+      "system_prompt": "Be brief.",
+      "models": [
+        "gemini-3.8-flash"
+      ],
+      "agents": [
+        "claude"
+      ]
+    },
+    "provider": {
+      "id": "google",
+      "name": "Google",
+      "model": "gemini-3.8-flash"
+    },
+    "request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "no models: a try is left to onRequest's prompt",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "system_prompt": "Be brief."
+    },
+    "provider": {
+      "id": "google",
+      "name": "Google",
+      "model": "gemini-3.8-flash"
+    },
+    "request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "no prompt, nothing done",
     "options": {},
-    "request": { "model": "m" } }
+    "request": {
+      "model": "m"
+    }
+  },
+  {
+    "name": "rules: each agent gets its own text",
+    "ctx": {
+      "agent": "dsh"
+    },
+    "options": {
+      "rules": [
+        {
+          "agents": [
+            "claude"
+          ],
+          "system_prompt": "For Claude.",
+          "override": true
+        },
+        {
+          "agents": [
+            "dsh"
+          ],
+          "system_prompt": "For dsh.",
+          "override": true
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You code.\nFor dsh."
+    }
+  },
+  {
+    "name": "rules: a common rule then the agent's own, both with override",
+    "ctx": {
+      "agent": "dsh"
+    },
+    "options": {
+      "rules": [
+        {
+          "system_prompt": "Common.",
+          "override": true
+        },
+        {
+          "agents": [
+            "dsh"
+          ],
+          "system_prompt": "Own.",
+          "override": true
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You code.\nCommon.\nOwn."
+    }
+  },
+  {
+    "name": "rules: on a request with no prompt of its own, every matching rule applies",
+    "ctx": {
+      "agent": "dsh"
+    },
+    "options": {
+      "rules": [
+        {
+          "system_prompt": "A"
+        },
+        {
+          "agents": [
+            "dsh"
+          ],
+          "system_prompt": "B"
+        }
+      ]
+    },
+    "request": {
+      "model": "m"
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "A\nB"
+    }
+  },
+  {
+    "name": "rules: a later rule without override leaves an existing prompt alone",
+    "ctx": {
+      "agent": "dsh"
+    },
+    "options": {
+      "rules": [
+        {
+          "system_prompt": "A",
+          "override": true
+        },
+        {
+          "agents": [
+            "dsh"
+          ],
+          "system_prompt": "B"
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You code.\nA"
+    }
+  },
+  {
+    "name": "rules: persona rides after the prompt under its heading",
+    "ctx": {
+      "agent": "dsh"
+    },
+    "options": {
+      "rules": [
+        {
+          "agents": [
+            "dsh"
+          ],
+          "system_prompt": "Report errors verbatim.",
+          "persona": "Speak plainly.",
+          "override": true
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You code.\nReport errors verbatim.\n\nPersona:\nSpeak plainly."
+    }
+  },
+  {
+    "name": "rules: a persona-only rule",
+    "ctx": {
+      "protocol": "chat",
+      "agent": "copilot"
+    },
+    "options": {
+      "rules": [
+        {
+          "agents": [
+            "copilot"
+          ],
+          "persona": "Be terse."
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Persona:\nBe terse."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "rules: in a group, list order holds once the member is known",
+    "ctx": {
+      "protocol": "chat",
+      "agent": "claude"
+    },
+    "options": {
+      "rules": [
+        {
+          "models": [
+            "gemini"
+          ],
+          "system_prompt": "A",
+          "override": true
+        },
+        {
+          "agents": [
+            "claude"
+          ],
+          "system_prompt": "B",
+          "override": true
+        }
+      ]
+    },
+    "provider": {
+      "id": "google",
+      "name": "Google",
+      "model": "gemini-3.8-flash"
+    },
+    "request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "system",
+          "content": "S"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "system",
+          "content": "S\nA\nB"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "rules: in a group, a member no model rule names still gets the agent rule",
+    "ctx": {
+      "protocol": "chat",
+      "agent": "claude"
+    },
+    "options": {
+      "rules": [
+        {
+          "models": [
+            "gemini"
+          ],
+          "system_prompt": "A",
+          "override": true
+        },
+        {
+          "agents": [
+            "claude"
+          ],
+          "system_prompt": "B",
+          "override": true
+        }
+      ]
+    },
+    "provider": {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "model": "deepseek-v4.1-flash"
+    },
+    "request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "system",
+          "content": "S"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "group/fast",
+      "messages": [
+        {
+          "role": "system",
+          "content": "S\nB"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  }
 ]
