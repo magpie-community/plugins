@@ -20,6 +20,7 @@ import {
   STRUCTURAL_BY_WIRE,
   estimateNeed,
   estimateTokens,
+  estimateTokensHigh,
   guardFetch,
   modelIdOf,
   readBodyText,
@@ -802,4 +803,67 @@ test("wire responses: input string/items and instructions are counted", () => {
     .toBeGreaterThan(withItems);
   // input_image adds nothing
   expect(estimateNeed({ model: "m", input: [items[3]] })).toEqual(bare);
+});
+
+// --- pre / post detection switch (context_guard_preflight) ---
+
+test("post mode (default) never refuses before sending", async () => {
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const body = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }], // estimate 300K > 262144
+  };
+  const res = await guardFetch(upstream, () => MODELS, true)("/v1/chat/completions", post(body));
+  expect(res.status).toEqual(200);
+  expect(called).toEqual(1);
+});
+
+test("preflight mode refuses locally before sending and marks the check", async () => {
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const body = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }],
+  };
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { preflight: true })(
+    "/v1/chat/completions", post(body));
+  expect(called).toEqual(0);
+  expect(res.status).toEqual(400);
+  const parsed = await res.json();
+  expect(parsed.error.type).toEqual("context_length_exceeded");
+  expect(parsed.error.message).toContain("pre-flight check");
+  expect(parsed.error.prompt_tokens).toBeGreaterThanOrEqual(262_144);
+});
+
+test("preflight mode uses the generous estimator (documented false-refuse direction)", async () => {
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  // 1.8M filler is 225,000 real tokens (measured) and fits the 262,144 window.
+  // The post estimator says 225,000; the generous one charges 1.08M and
+  // refuses — pre mode is conservative and can false-refuse, hence opt-in.
+  const body = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(1_800_000) }],
+  };
+  expect(estimateNeed(body)).toBeLessThan(262_144);
+  expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { preflight: true })(
+    "/v1/chat/completions", post(body));
+  expect(res.status).toEqual(400);
+  expect(called).toEqual(0);
+});
+
+test("generous estimator never under-counts the measured corpus", () => {
+  const measured = [
+    ["english", "The quick brown fox jumps over the lazy dog. ", 8],
+    ["chinese", "人工智能正在改变世界，分词器决定了模型看到的最小语言单元。", 28],
+    ["digits", "1234567890", 4],
+    ["emoji", "\u{1F600}".repeat(10), 20],
+    ["base64", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==", 57],
+  ];
+  for (const [name, text, real] of measured) {
+    expect(estimateTokensHigh(text)).toBeGreaterThanOrEqual(real);
+  }
+  expect(estimateTokensHigh(" ".repeat(20_000))).toBeGreaterThanOrEqual(20_000 * 0.6);
 });

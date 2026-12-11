@@ -1,48 +1,21 @@
 /**
- * SenseNova context-window guard (plugin-local, opt-out).
+ * SenseNova context-window guard (plugin-local). Two detection modes:
  *
- * Why this lives in the plugin, not core: SenseNova answers an over-window
- * request with the same generic 400 (`inference request is invalid`) it uses
- * for many unrelated failures (tool shape, schema, reasoning fields, plan
- * errors). Core's `tooLongUnsaid` infers overflow from request size, which is
- * exactly the false-positive class magpie #5486 fixed.
+ * - Post (default): send first, then re-label a generic 400 when the prompt's
+ *   under-estimate cannot fit. Nothing is ever refused that the vendor served.
+ * - Pre (opt-in): refuse locally before sending when the prompt's
+ *   UNDER-estimate cannot fit. False refusals are possible and are the reason
+ *   this is opt-in — see README and the PR discussion.
  *
- * The guard never refuses a request before sending it: the vendor's answer is
- * the only proof a request did not fit, and pre-refusing turns every estimate
- * error into a request the vendor would have served. After a generic 400 it
- * re-labels that error as `context_length_exceeded` only when its own estimate
- * — deliberately an UNDER-count — already cannot fit the declared window.
- * Every other response is passed through untouched.
- *
- * Scope: only requests this plugin's fetch wrapper sees, and only when the
- * model is one of CHAT_MODELS with a known contextLength.
- *
- * The estimate under-counts on purpose: a re-label is only honest when the
- * estimate can never exceed the real token count. The ratios below come from
- * measured behaviour of SenseNova's own tokenizer (see tests and the PR
- * discussion):
- *
- *   - English/code prose runs at 4-5 UTF-8 bytes per token; this counts 6.
- *   - CJK runs at one token per two characters for short strings (你好 = 1
- *     token) and slightly above one per character for long prose, so this
- *     counts 0.4 per character — below the lowest measurement.
- *   - Digit runs at ~3 chars per token; this counts 3.5.
- *   - Emoji cost 2 tokens each; a skin-tone modifier costs 0.
- *   - A long run of ONE repeated character costs at most ceil(run / cap)
- *     tokens, with caps measured on the API (8 letters, 128 spaces, 16
- *     newlines, 8 tabs, 64 '='). Without the cap, an 8000-char run of 'x'
- *     estimated 1.33x its real count (the reviewer's point).
- *   - The chat wire adds a ~127-token template; Anthropic Messages and
- *     Responses add ~4. Structural overhead is per wire, not per message.
- *   - Images are skipped entirely: the vendor counts an image by its pixels,
- *     not by its encoded size, so an image's text encoding must never enter
- *     the estimate.
- *   - The reply budget (`max_tokens`) is NOT counted: measured 199,066 prompt
- *     tokens plus a 65,536 budget were served, so the window is a prompt-only
- *     limit (and the declared 262,144 is not a hard ceiling either: a 278,187
- *     token prompt was served).
+ * The estimate deliberately UNDER-COUNTS. In post mode that only makes the
+ * re-label conservative; in pre mode it bounds but cannot eliminate false
+ * refusals. Ratios are from API measurements (tests and PR discussion):
+ * English/code 4-5 bytes/token (count 6), CJK 1 token per 2 chars for short
+ * strings (count 0.4/char), digits ~3 chars/token, emoji 2, skin-tone 0,
+ * per-character run caps measured on the API, images skipped, reply budget
+ * not counted. The declared window is the threshold; direct probes show
+ * ~280K is refused on this channel.
  */
-
 // Under-count ratios (see header). Round down everywhere.
 const ASCII_BYTES_PER_TOKEN = 6; // measured 4-5; 6 under-counts
 const CJK_CHARS_PER_TOKEN = 0.4; // measured: 你好 = 1 token per 2 chars (0.5/char); long prose ~0.62-0.9/char; below the lowest measurement
@@ -174,6 +147,36 @@ export function estimateTokens(text) {
 }
 
 /**
+ * Generous ("high") estimator for PRE mode. Unlike the under-count used in
+ * post mode, this is meant to be at or above the real token count so a
+ * pre-flight refusal cannot reject a request the vendor would serve.
+ * Ratios are upper bounds measured on the API corpus: every family's real
+ * tokens/char is below these (max observed: base64 0.58, emoji 0.94,
+ * CJK prose 0.9, ASCII prose 0.45). Long single-character runs are the one
+ * direction where a per-char ratio CAN under-count (a token can cover 128
+ * chars), so runs are counted in full here — generous, by design.
+ */
+export function estimateTokensHigh(text) {
+  if (typeof text !== "string" || text.length === 0) return 0;
+  let n = 0;
+  for (let i = 0; i < text.length;) {
+    const ch = text.charCodeAt(i);
+    if (ch >= 0xd800 && ch <= 0xdbff) {
+      const cp = text.codePointAt(i);
+      if (cp >= 0x1f3fb && cp <= 0x1f3ff) { i += 2; continue; }
+      n += 3; // emoji: API 2 tokens each; 3 gives margin for ZWJ/flag clusters
+      i += 2;
+      continue;
+    }
+    if (isCjk(ch)) n += 1; // measured 0.5-0.9 tokens/char
+    else if (ch >= 0x20 && ch <= 0x7e) n += 0.6; // measured max 0.58 (base64)
+    else n += 1; // other non-ASCII and whitespace: generous
+    i++;
+  }
+  return n;
+}
+
+/**
  * Text of one content part, whichever wire the request uses.
  *
  * The plugin speaks three wires (chat / Anthropic Messages / Responses), and
@@ -237,33 +240,34 @@ function messageText(msg) {
  *   anthropic  — messages[] with blocks, TOP-LEVEL system, tools
  *   responses  — instructions, input (string or items), tools
  */
-export function estimateNeed(body, protocol = "chat") {
+export function estimateNeed(body, protocol = "chat", { high = false } = {}) {
   if (!body || typeof body !== "object") return 0;
+  const tokens = high ? estimateTokensHigh : estimateTokens;
   let n = STRUCTURAL_BY_WIRE[protocol] ?? STRUCTURAL_BY_WIRE.chat;
   for (const m of body?.messages ?? []) {
-    n += estimateTokens(messageText(m));
+    n += tokens(messageText(m));
     // assistant tool calls: the arguments are JSON the model must reason over
     for (const call of m?.tool_calls ?? []) {
-      n += estimateTokens(typeof call?.function?.arguments === "string"
+      n += tokens(typeof call?.function?.arguments === "string"
         ? call.function.arguments : "");
     }
   }
   // Anthropic Messages: the system prompt is a top-level field, not a message
-  n += estimateTokens(contentText(body?.system));
+  n += tokens(contentText(body?.system));
   // Responses: instructions, and input as a string or a list of items
-  if (typeof body?.instructions === "string") n += estimateTokens(body.instructions);
+  if (typeof body?.instructions === "string") n += tokens(body.instructions);
   const input = body?.input;
   if (typeof input === "string") {
-    n += estimateTokens(input);
+    n += tokens(input);
   } else if (Array.isArray(input)) {
     for (const item of input) {
       if (typeof item === "string") {
-        n += estimateTokens(item);
+        n += tokens(item);
         continue;
       }
       if (!item || typeof item !== "object") continue;
-      n += estimateTokens(contentText(item.content));
-      n += estimateTokens(partText(item));
+      n += tokens(contentText(item.content));
+      n += tokens(partText(item));
     }
   }
   // tool definitions are part of the prompt the vendor must encode.
@@ -271,9 +275,9 @@ export function estimateNeed(body, protocol = "chat") {
   // "[]", two characters that would round up to a whole token of noise.
   const tools = body?.tools;
   if (typeof tools === "string") {
-    if (tools.length > 0) n += estimateTokens(tools);
+    if (tools.length > 0) n += tokens(tools);
   } else if (Array.isArray(tools) && tools.length > 0) {
-    n += estimateTokens(JSON.stringify(tools));
+    n += tokens(JSON.stringify(tools));
   }
   return Math.ceil(n);
 }
@@ -310,7 +314,7 @@ const GENERIC_INVALID = /inference request is invalid/i;
  * `context_length_exceeded` (keeping the vendor's message); otherwise the
  * upstream response is returned untouched, streaming included.
  */
-export function guardFetch(next, getModels, enabled = true, protocol = "chat") {
+export function guardFetch(next, getModels, enabled = true, protocol = "chat", { preflight = false } = {}) {
   return async function senseNovaGuardFetch(input, init = {}) {
     // Off for every caller: do not even read the body.
     if (enabled === false) return next(input, init);
@@ -329,13 +333,27 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat") {
 
     const window = windowForModel(getModels?.(), modelIdOf(body));
     if (window <= 0) return next(input, init);
+    const need = estimateNeed(body, protocol);
+    const preNeed = preflight ? estimateNeed(body, protocol, { high: true }) : need;
 
-    // Send first: an estimate alone is never grounds to refuse. Only a 400
+    if (preflight && preNeed >= window) {
+      return jsonResponse(400, {
+        error: {
+          type: "context_length_exceeded",
+          code: "context_length_exceeded",
+          message: `prompt is at least ${preNeed} tokens, over ${modelIdOf(body)}'s declared context window of ${window} (pre-flight check)`,
+          prompt_tokens: preNeed,
+          limit: window,
+        },
+      });
+    }
+
+    // In post mode (the default) the estimate alone is never grounds to
+    // refuse. Only a 400
     // can prove the request did not fit.
     const res = await next(input, init);
     if (res.status !== 400) return res;
 
-    const need = estimateNeed(body, protocol);
     if (need < window) return res;
 
     let errText = "";
@@ -359,7 +377,7 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat") {
         type: "context_length_exceeded",
         code: "context_length_exceeded",
         message: `prompt is at least ${need} tokens, over ${modelIdOf(body)}'s declared context window of ${window}` +
-          (vendorMessage ? `; upstream said: ${vendorMessage}` : ""),
+          (vendorMessage ? `; upstream said: ${vendorMessage}` : "") + " (post-error check)",
         prompt_tokens: need,
         limit: window,
         ...(vendorMessage ? { upstream_message: vendorMessage } : {}),

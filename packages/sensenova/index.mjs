@@ -620,6 +620,25 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           },
           default: false,
         },
+        {
+          key: "context_guard_preflight",
+          label: "Pre-flight check (refuse before sending)",
+          labels: {
+            zh: "发送前预检（本地直接拒绝）",
+            "zh-TW": "傳送前預檢（本地直接拒絕）",
+            ja: "送信前チェック（ローカルで拒否）",
+            de: "Vorabprüfung (vor dem Senden ablehnen)",
+          },
+          description:
+            "Off (default): post-detection only — send first and re-label only a generic 400, so nothing the vendor would serve is refused. On: additionally refuse locally before sending when the deliberately under-counted estimate already exceeds the declared window. The estimate is not a tokenizer; in pre mode it can refuse a request the vendor would have served. The under-count bounds but cannot eliminate that risk.",
+          descriptions: {
+            zh: "默认关闭：只做后检测——先发送，只在厂商返回通用 400 时改写，绝不拒绝厂商会服务的请求。打开后：额外做发送前预检，刻意偏低的估算一旦超过声明窗口就本地拒绝。估算不是精确分词；预检模式可能拒绝厂商本来会服务的请求，低估只能降低而不能消除这个风险。",
+            "zh-TW": "預設關閉：只做後檢測——先傳送，只在廠商回傳通用 400 時改寫，絕不拒絕廠商會服務的請求。開啟後：額外做傳送前預檢，刻意偏低的估算一旦超過宣告視窗就本地拒絕。估算不是精確分詞；預檢模式可能拒絕廠商本來會服務的請求，低估只能降低而不能消除這個風險。",
+            ja: "既定はオフ：後検出のみ — 先に送信し、ベンダーの汎用 400 のときだけ書き換えます。ベンダーが処理できるリクエストを拒否しません。オンにすると、送信前にもチェックし、意図的に低めの推定値が宣言ウィンドウを超えた時点でローカル拒否します。推定は正確なトークナイザーではないため、プリチェックではベンダーが処理できたリクエストを拒否する可能性があります。低估はそのリスクを減らすだけで排除できません。",
+            de: "Standard aus: nur Nacherkennung — zuerst senden und nur einen generischen 400 umetikettieren; nichts wird abgelehnt, was der Anbieter bedienen würde. An: zusätzlich eine Vorabprüfung; überschreitet die absichtlich niedrige Schätzung das deklarierte Fenster, wird lokal abgelehnt. Die Schätzung ist kein genauer Tokenizer: im Vorabmodus kann eine Anfrage abgelehnt werden, die der Anbieter bedient hätte. Die Unterzählung begrenzt dieses Risiko, schließt es aber nicht aus.",
+          },
+          default: false,
+        },
       ],
 
       methods: [
@@ -802,6 +821,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // sending: only the vendor's own 400 is re-labelled.
         const guardOn = optionEnabled(magpie, options, "context_guard", true);
         const guardAll = optionEnabled(magpie, options, "context_guard_all_models", false);
+        const guardPreflight = optionEnabled(magpie, options, "context_guard_preflight", false);
         const upstreamFetch = globalThis.fetch;
         // Same table the provider declares (live catalog, curated fallback):
         // the guard must judge against the window magpie shows, not a stale copy.
@@ -809,7 +829,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // Off: leave the fetch untouched, not even a body read.
         const fetch = guardOn
           ? guardFetch(upstreamFetch, () => models,
-            (modelId) => guardCovers(modelId, guardOn, guardAll), protocol)
+            (modelId) => guardCovers(modelId, guardOn, guardAll), protocol,
+            { preflight: guardPreflight })
           : upstreamFetch;
         return {
           baseURL,

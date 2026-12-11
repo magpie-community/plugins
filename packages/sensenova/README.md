@@ -94,35 +94,36 @@ the same account share the prefix. Two provider options:
 create a key on browser sign-in (default on), prune old magpie keys (default off,
 keeps this account's newest two).
 
-A third option adds the context guard (default on): it waits for the vendor's reply
-and re-labels the generic 400 (`inference request is invalid`) as 400
-`context_length_exceeded` when the prompt's under-counted estimate already exceeds
-the model's declared window. It never refuses before sending — a request the vendor
-serves is passed through untouched, so the vendor, not an estimate, decides what
-fits — and every other response, streaming included, is returned as the very same
-object.
+A third option adds the context guard (default on), with two detection modes:
 
-The estimate deliberately under-counts: English ~6 bytes/token with measured caps
-of 8 chars/token (letters), 128 (spaces), 16 (newlines), 8 (tabs) and 64 (`=` and
-other ASCII punctuation) on long runs; CJK ~0.4 tokens/char; digit runs ~3.5
-chars/token; emoji 2 tokens/char; images skipped entirely; reply budget not counted.
-Against a 21-family corpus measured on the API it never exceeds any family's real
-count (median 0.58x, three single-character fills pinned at exactly 1.00x by the
-caps). Structural overhead is per wire: chat 100 (measured 127), Anthropic
-Messages 4, Responses 4. It reads all three wires the plugin can speak: chat
-(messages/tool_calls), Anthropic Messages (messages + top-level system +
-tool_use/tool_result), and Responses (instructions + input items). The window comes
-from the same live catalogue the provider lists, not a stale table.
+- **Post (default)** — send first; only if SenseNova answers its generic 400
+  (`inference request is invalid`) and the prompt's UNDER-estimate already
+  exceeds the declared window, re-label it 400 `context_length_exceeded`,
+  keeping the vendor's own message. Nothing the vendor would serve is refused.
+- **Pre (opt-in, `context_guard_preflight`)** — also refuse locally before
+  sending when a generous estimate exceeds the declared window. This can
+  refuse a request the vendor would have served; the generous estimate bounds
+  but cannot eliminate that risk. Use it only when an early local refusal is
+  worth that trade-off.
 
-Measured on the Token Plan channel: a 199,066-token prompt with a 65,536 reply
-budget was served. ~280K- and ~320K-token varied-text prompts (1.31M and 1.50M
-characters) sent **directly** to token.sensenova.cn were both refused with the
-generic 400. (An earlier 278,187-token result came through magpie's group
-routing, whose log shows it was served by deepseek-flash, not flash-lite — it
-said nothing about this model.) Nothing on this channel has served a prompt
-above the declared 262,144; the guard never refuses before sending, and the
-re-labelled error says the prompt is over the **declared** window, keeping the
-vendor's own message.
+The post-mode estimate deliberately under-counts: English ~6 bytes/token with
+measured caps of 8 chars/token (letters), 128 (spaces), 16 (newlines), 8 (tabs)
+and 64 (`=` and other ASCII punctuation) on long runs; CJK ~0.4 tokens/char;
+digit runs ~3.5 chars/token; emoji 2 tokens/char; images skipped entirely;
+reply budget not counted. Against a 21-family corpus measured on the API it
+never exceeds any family's real count (median 0.58x, three single-character
+fills pinned at exactly 1.00x by the caps). Structural overhead is per wire:
+chat 100 (measured 127), Anthropic Messages 4, Responses 4. It reads all three
+wires the plugin can speak: chat (messages/tool_calls), Anthropic Messages
+(messages + top-level system + tool_use/tool_result), and Responses
+(instructions + input items). The window comes from the same live catalogue
+the provider lists, not a stale table.
+
+The pre-mode "high" estimate is deliberately generous: 1 token per CJK/non-ASCII
+char, 0.6 per ASCII char, 3 per emoji, and a full charge for every whitespace
+and filler character (no run cap). On the same 21-family corpus it is **never
+below** the vendor's count (min 1.03x, median 2.07x, max 76.43x on a 20,000-space
+run). That over-count is the price of an upper bound for pre-flight refusal.
 
 The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the
 ambiguous one, so re-labelling it is the only way to tell an over-window request
@@ -133,6 +134,7 @@ options control this:
 
 - `context_guard` (default on) — the guard itself; off disables it everywhere.
 - `context_guard_all_models` (default off) — also guard the non-sensenova models.
+- `context_guard_preflight` (default off) — also check before sending and refuse locally (can false-refuse).
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue

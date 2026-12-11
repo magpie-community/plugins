@@ -345,3 +345,20 @@ test("guard options are wired through the loader to the guard's scope", async ()
   // the host value overrides the plugin's fallback
   expect(optionEnabled({ option: () => false }, { context_guard: true }, "context_guard", true)).toBe(false)
 })
+
+
+test("context_guard_preflight reaches the loader: pre mode refuses before sending", async () => {
+  f = fakeSenseNova()
+  const p = await plugin({ context_guard_preflight: true })
+  const loader = await p.auth.loader(async () => auth)
+  expect(loader.fetch).not.toBe(globalThis.fetch)
+  const res = await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(2_400_000) }] }),
+  })
+  expect(res.status).toBe(400)
+  expect((await res.json()).error.message).toContain("pre-flight check")
+  // pre mode refused locally: no upstream call at all
+  expect(f.seen.some((r) => r.path === "/chat/completions")).toBe(false)
+})
