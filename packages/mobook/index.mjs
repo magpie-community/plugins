@@ -1173,21 +1173,27 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           })
         }
         if (ledger) {
-          // 充值/礼包只报「笔数 + 最近到期」；剩余墨滴以余额接口为准，不按批次倒推。
+          // 充值/礼包只报「笔数 + 本池剩余 + 最近到期」：本池剩余是各池估算剩余之和
+          // （账户总余额减去加油站今日积分那部分，每日签到赠送计入本池），不拿总余额
+          // 冒充本池剩余——总额已在顶层
+          // balance 与「墨滴用量」行各出现一次。
           const pools = ledger.pools ?? []
           if (pools.length) {
             const first = pools[0]
+            const poolLeft = pools.reduce((n, p) => n + (Number(p.estimatedRemaining) || 0), 0)
             windows.push({
               name: '充值/礼包（' + pools.length + ' 笔）',
-              display: '剩余 ' + balance.amount + ' 墨滴' +
-                (first?.expiresAt ? ' · 最近到期 ' + beijingTimeLabel(first.expiresAt) : ''),
-              balance: Number(balance.amount || 0),
+              display: '剩余 ' + poolLeft + ' 墨滴' +
+                (first?.expiresAt ? ' · 最近到期 ' + beijingTimeLabel(first.expiresAt) : '') +
+                (ledger.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
+              balance: poolLeft,
               unit: '墨滴',
               aside: true,
             })
-          } else {
-            // 只有今日积分、充值/礼包已用完或从未充值时也要显示这一行，
-            // 否则用量卡看起来像漏了一块。余额仍以账户余额接口为准。
+          } else if (ledger.income > 0 && ledger.income >= Number(balance.amount || 0)) {
+            // 只有对得上账（未过期发放总额 ≥ 余额）时才能断定充值/礼包确已用完；
+            // 获得流水归属不上批次（无 batchId）或读不全时余额构成未知，
+            // 不拿 0 冒充「暂无」，这一行干脆不出。
             windows.push({
               name: '充值/礼包',
               display: '暂无可用充值/礼包',
