@@ -1840,6 +1840,23 @@ test("browser select dedupes real paths before counting", () => {
   }
 })
 
+test("browser select dedupes differently-named links to one real file (#2319)", () => {
+  // Yetone's remaining note on #1437: same-name dedup alone would still pass
+  // with realpath dedup removed. Two names for one binary must be one button.
+  const dir = mkdtempSync(join(tmpdir(), "gcp-ai-dedupe-real-"))
+  try {
+    const chrome = join(dir, "chrome")
+    const chromium = join(dir, "chromium")
+    writeFileSync(chrome, "")
+    symlinkSync(chrome, chromium)
+    assert.deepEqual(browserSelectEntries([chrome, chromium]), [
+      { label: "Chrome", value: chrome, hint: chrome },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("startLogin hands the chosen browser to the window opener", { timeout: 30000 }, async () => {
   // The select's value must survive into openSignInWindow, not just the
   // plugin-level startLogin call (yetone 2026-12-07: dropping it there left

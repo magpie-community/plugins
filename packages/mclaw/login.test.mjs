@@ -321,6 +321,24 @@ test('browser select dedupes real paths before counting', () => {
   }
 })
 
+test('browser select dedupes differently-named links to one real file (#2319)', () => {
+  // Yetone's remaining note on #1437: the same-name dedup above would still
+  // pass with realpath dedup removed. Two different names for one binary —
+  // e.g. /usr/bin/chromium symlinked to google-chrome — must be one button.
+  const dir = mkdtempSync(join(tmpdir(), 'mclaw-dedupe-real-'))
+  try {
+    const chrome = join(dir, 'chrome')
+    const chromium = join(dir, 'chromium')
+    writeFileSync(chrome, '')
+    symlinkSync(chrome, chromium)
+    expect(browserSelectEntries([chrome, chromium])).toEqual([
+      { label: 'Chrome', value: chrome, hint: chrome },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('startBrowserHarvest hands the picked browser to open', async () => {
   const seen = []
   const harvest = startBrowserHarvest({

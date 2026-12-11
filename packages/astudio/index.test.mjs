@@ -2001,6 +2001,23 @@ test("browser select dedupes real paths before counting", () => {
   }
 })
 
+test("browser select dedupes differently-named links to one real file (#2319)", () => {
+  // Yetone's remaining note on #1437: same-name dedup alone would still pass
+  // with realpath dedup removed. Two names for one binary must be one button.
+  const dir = fs.mkdtempSync(join(tmpdir(), "astudio-dedupe-real-"))
+  try {
+    const chrome = join(dir, "chrome")
+    const chromium = join(dir, "chromium")
+    fs.writeFileSync(chrome, "")
+    fs.symlinkSync(chrome, chromium)
+    assert.deepEqual(browserSelectEntries([chrome, chromium]), [
+      { label: "Chrome", value: chrome, hint: chrome },
+    ])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("startBrowserHarvest hands the picked browser to open", async () => {
   const seen = []
   const harvest = astroBrowser.startBrowserHarvest({
