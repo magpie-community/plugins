@@ -127,7 +127,7 @@ test("an account signed in since 0.2.16 (16 digits) checks in on a 15-digit id m
   expect(id).not.toBe("123456789012345")
   expect(_internal.ugDevice(signedIn({ deviceId: "1234567890123456", uid: "u-2" }))).not.toBe(id)
   expect(_internal.ugDevice(signedIn({ deviceId: "6543210987654321" }))).not.toBe(id)
-  // a fresh sign-in since 0.2.69 is 15 digits, so its check-in goes on it as
+  // a fresh sign-in since 0.2.71 is 15 digits, so its check-in goes on it as
   // it is (an older 16-digit auth is still made into a 15-digit one above)
   for (let i = 0; i < 50; i++) {
     const d = _internal.newDevice(_internal.SITES["trae-cn"]).deviceId
