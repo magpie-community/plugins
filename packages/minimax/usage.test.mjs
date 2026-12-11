@@ -337,5 +337,5 @@ test("a site without the membership API shows its credits and no plan", async ()
   expect(u.windows.map((w) => [w.name, w.display])).toEqual([["Credits", "100 / 500"]])
   // one of them failing another way is still an error
   f.route("POST /matrix/api/v1/commerce/get_membership_info", () => new Response("no", { status: 500 }))
-  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500")
+  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500: no")
 })

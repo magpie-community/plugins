@@ -341,7 +341,10 @@ renewed and asked once more, with the user id read again, as MiniMax Code
 does. magpie can run it once a day per account, when its
 MiniMax check-in switch is on; Settings → Usage → Plugins has that switch
 and a *Check in now* button, and the outcome — claimed, done, inactive,
-ineligible, with the streak — lands on the account's Usage card.
+ineligible, with the streak — lands on the account's Usage card. A failed
+check-in says which call failed (`check-in status` or `check-in claim`) and
+what MiniMax answered: the reply's error and message fields, or the start of
+its text, never the request's token or headers.
 OpenCode doesn't call this hook: there, check in from MiniMax Code or
 MiniMax's site.
 
