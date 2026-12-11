@@ -955,6 +955,42 @@ export function attachmentPaste(files, platform = process.platform) {
   return input
 }
 
+// textPastes is the bracketed pastes that type text into agy's prompt.
+// agy 1.5.29 takes a paste that names only files that are there (one path
+// or several, quoted or not, a newline after or not) for attachments, not
+// text: pi sent a screenshot's quoted path as the whole message, agy
+// attached it and left the prompt empty, Enter sent nothing, and the turn
+// ended in "no turn in 60s". Such text goes in two pastes, cut before the
+// first path's last character, so neither names a file and agy types
+// both as one message. Paths are read against cwd, agy's folder.
+export function textPastes(text, cwd = process.cwd(), platform = process.platform, exists = fs.existsSync) {
+  const one = [`\x1b[200~${text}\x1b[201~`]
+  const names = (f) => namesFile(f, cwd, platform, exists)
+  // the end of a line's first path: the whole line when it names a file
+  // (a bare path with spaces), else its first word when every word does
+  const firstPath = (line) => {
+    const bare = line.trim()
+    if (names(bare)) return line.indexOf(bare) + bare.length
+    const words = [...line.matchAll(/"[^"]*"|'[^']*'|(?:\\.|[^\s"'])+/g)]
+    if (!words.length || line.replace(/"[^"]*"|'[^']*'|(?:\\.|[^\s"'])+/g, "").trim() || !words.every((w) => names(w[0]))) return -1
+    return words[0].index + words[0][0].length
+  }
+  const lines = text.split("\n")
+  const at = lines.findIndex((l) => l.trim())
+  if (at < 0 || !lines.every((l) => !l.trim() || firstPath(l) >= 0)) return one
+  const cut = Math.max(1, lines.slice(0, at).join("\n").length + (at ? 1 : 0) + firstPath(lines[at]) - 1)
+  return [`\x1b[200~${text.slice(0, cut)}\x1b[201~`, `\x1b[200~${text.slice(cut)}\x1b[201~`]
+}
+
+function namesFile(token, cwd, platform, exists) {
+  let f = /^(["']).*\1$/s.test(token) ? token.slice(1, -1) : platform === "win32" ? token : token.replace(/\\(.)/g, "$1")
+  if (/^file:\/\//i.test(f)) {
+    try { f = fileURLToPath(f) } catch { return false }
+  }
+  if (f === "~" || f.startsWith("~/") || (platform === "win32" && f.startsWith("~\\"))) f = path.join(os.homedir(), f.slice(1))
+  return f !== "" && exists(path.resolve(cwd, f))
+}
+
 // attached is how many files agy's prompt shows attached ("📎 2 media
 // attached"), 0 for none.
 export function attached(screen) {
@@ -2041,7 +2077,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       await pick("question", from, (c) => c.n === choice.n)
       if (!/^Write-in/.test(choice.text)) continue
       await waitFor("question", () => /Your answer:/.test(screen), KEY_MS, true)
-      send({ write: `\x1b[200~${answers[i - 1]}\x1b[201~` })
+      for (const paste of textPastes(answers[i - 1], ws)) send({ write: paste })
       await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
       send({ write: "\r" })
     }
@@ -2170,7 +2206,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         }
       }
       if (!answering) {
-        send({ write: `\x1b[200~${prompt}\x1b[201~` })
+        for (const paste of textPastes(prompt, ws)) send({ write: paste })
         await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
         send({ write: "\r" })
       }
@@ -2302,7 +2338,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             sent = Math.min(files.length, sent + PASTE_LINES)
             await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
           }
-          send({ write: `\x1b[200~${text}\x1b[201~` })
+          for (const paste of textPastes(text, ws)) send({ write: paste })
           await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
           send({ write: "\r" })
           await waitFor("message sent to the agent", () => screen.includes(SENDING), KEY_MS)

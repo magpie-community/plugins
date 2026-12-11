@@ -3,7 +3,7 @@
 // and the turn's folder as agy would find it (FAKE_TUI_RECORD), runs the
 // folder's PreToolUse hook on a run_command call as agy would, attaches a
 // paste of image and video paths as agy 1.5.19 does (FAKE_TUI_NO_MEDIA: takes it for
-// text), and answers a typed message in agy's transcript the way agy 1.5
+// text), sends nothing for an empty prompt as agy 1.5.29 does, and answers a typed message in agy's transcript the way agy 1.5
 // writes it, recording the message and what was attached
 // (FAKE_TUI_RECORD.turn). With FAKE_TUI_STREAM (the answer's pieces, a JSON
 // array), it commits the reply to the conversation's store piece by piece
@@ -258,8 +258,14 @@ rl.on("line", (line) => {
       else if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
       return
     }
-    const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
+    // pastes in a row are one message, as agy types them
+    const prompt = typed.replace(/\x1b\[20[01]~/g, "")
     typed = ""
+    // agy 1.5.29 sends nothing for an empty prompt, files attached or not
+    if (!prompt.trim()) {
+      out({ screen: `agy\n${media.length ? `  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n` : ""}────\n>\n────\n  ${waiting ? BUSY : READY}` })
+      return
+    }
     if (waiting) {
       // a message while the call waits: into the turn, or held
       const attachments = media.splice(0)

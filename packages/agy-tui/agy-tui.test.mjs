@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -2792,6 +2792,45 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(turn.media).toEqual(images.map((base64, i) => ({ name: `image-${i + 1}.png`, base64 })))
     expect(turn.prompt).toBe(["what are these", ...images.map((_, i) => `[Image ${i + 1}]`)].join("\n"))
   }, 30_000)
+
+  // agy 1.5.29 attaches a paste that names only files that are there, and
+  // then sends nothing: pi's message that was only a screenshot's quoted
+  // path ended in "no turn in 60s"
+  for (const [name, text] of [["quoted, with a space", (f) => `"${f}"`], ["quoted, a newline after", (f) => `"${f}"\n`], ["bare", (f) => f], ["two of them", (f) => `"${f}"\n"${f}"`]]) test(`a message that is only an image's path (${name}) goes to agy as text`, async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy path "))
+    try {
+      const shot = path.join(name === "bare" ? fs.mkdtempSync(path.join(dir, "bare")) : dir, "shot.png")
+      fs.writeFileSync(shot, PNG)
+      const res = await askImage(text(shot))
+      expect((await res.json()).error).toBeUndefined()
+      expect(res.status).toBe(200)
+      const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      // the message as typed, the newline after it trimmed as before
+      expect(turn.prompt).toBe(text(shot).trim())
+      expect(turn.media).toEqual([])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  test("textPastes cuts only a text that names nothing but files that are there, inside its first path", () => {
+    const there = new Set(["/a/b c.png", "/a/d.png", "/w/rel.png", path.join(os.homedir(), "s.png"), "/a/e f.png", "/a/g h/i.png"])
+    const exists = (f) => there.has(f)
+    const pastes = (t, platform = "darwin") => textPastes(t, "/w", platform, exists)
+    const join = (ps) => ps.map((p) => p.replace(/^\x1b\[200~|\x1b\[201~$/g, "")).join("")
+    for (const t of ['"/a/b c.png"', '"/a/b c.png"\n', "/a/d.png", "  /a/d.png", "'/a/b c.png' /a/d.png", '"/a/b c.png"\n"/a/d.png"', "rel.png", "~/s.png", "file:///a/d.png", "/a/e\\ f.png", "/a/g h/i.png", "\n/a/g h/i.png\n/a/d.png"]) {
+      const ps = pastes(t)
+      expect(ps.length, t).toBe(2)
+      expect(join(ps), t).toBe(t)
+      for (const p of ps) expect(p).toMatch(/^\x1b\[200~[\s\S]+\x1b\[201~$/)
+      // neither piece names a file that is there
+      for (const p of ps.map((p) => join([p]))) expect(pastes(p).length, p).toBe(1)
+    }
+    for (const t of ["what is /a/d.png", "/a/d.png please", "/a/d.png\nplease", "'/a/d.png", "/a/missing.png", "", "  ", "hello"]) expect(pastes(t), t).toEqual([`\x1b[200~${t}\x1b[201~`])
+    expect(pastes("C:\\a\\d.png", "win32").length).toBe(1)
+  })
 
   test("the paste of paths is split at 20 lines, each a bracketed paste of its own", () => {
     const files = Array.from({ length: 45 }, (_, i) => `/t/a/image-${i + 1}.png`)
