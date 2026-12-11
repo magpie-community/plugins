@@ -91,6 +91,9 @@ test("closing channels in expanded or search views survives refresh", { skip: !p
     assert.equal(await visiblePills(page, "c1").count(), 0, "search-view close survives refresh");
     await page.locator("#addedSearch").fill("");
     assert.equal(await visiblePills(page, "c1").count(), 5, "leaving search removes its view-local closure");
+    await page.locator("#addedSearch").fill("model-c1");
+    assert.equal(await visiblePills(page, "c1").count(), 20, "the same search again starts without its old closure");
+    await page.locator("#addedSearch").fill("");
     await page.locator('[data-action="toggle-changes"][data-kind="added"]').click();
     assert.equal(await visiblePills(page, "c1").count(), 5, "a new expanded view starts without the old search closure");
     assert.deepEqual(errors, []);

@@ -1302,17 +1302,15 @@
     const changeSummary = closest(event.target, "[data-change-channel] > summary");
     if (changeSummary && !actionButton) {
       const details = changeSummary.parentElement;
-      setTimeout(() => {
-        if (!details.isConnected) return;
-        const kind = details.closest(".change-panel")?.id.replace("Panel", "");
-        if (!kind) return;
-        const key = `${kind}:${details.dataset.changeChannel}`;
-        if (state.changeQueries[kind].trim() || state.expandedChanges.has(kind)) {
-          if (details.open) state.changeViewClosures[kind].delete(details.dataset.changeChannel);
-          else state.changeViewClosures[kind].add(details.dataset.changeChannel);
-        } else if (details.open) state.closedChangeChannels.delete(key);
-        else state.closedChangeChannels.add(key);
-      }, 0);
+      const kind = details.closest(".change-panel")?.id.replace("Panel", "");
+      if (!kind) return;
+      const opening = !details.open;
+      const key = `${kind}:${details.dataset.changeChannel}`;
+      if (state.changeQueries[kind].trim() || state.expandedChanges.has(kind)) {
+        if (opening) state.changeViewClosures[kind].delete(details.dataset.changeChannel);
+        else state.changeViewClosures[kind].add(details.dataset.changeChannel);
+      } else if (opening) state.closedChangeChannels.delete(key);
+      else state.closedChangeChannels.add(key);
       return;
     }
     const action = actionButton?.dataset.action;
