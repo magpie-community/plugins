@@ -1,0 +1,23 @@
+{
+  "name": "@magpie-community/middleware-codex-image-history",
+  "version": "0.1.0",
+  "description": "Reduce redundant historical image payload transmission and upstream bandwidth for Codex while preserving current-turn uploads and rereads",
+  "type": "module",
+  "files": ["codex-image-history.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware", "catboss", "codex", "images", "history"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/codex-image-history"
+  },
+  "magpie": {
+    "middleware": "./codex-image-history.middleware.js",
+    "options": {
+      "mode": "observe",
+      "legacyTimestamps": false,
+      "sessions": [],
+      "log": false
+    }
+  }
+}
