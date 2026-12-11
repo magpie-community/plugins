@@ -115,11 +115,10 @@ The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the
 ambiguous one, so re-labelling it is the only way to tell an over-window request
 from a malformed one. DeepSeek answers with a precise Go error
 (`json: cannot unmarshal ...`), so its 400 already says what went wrong — guarding
-it there would add false-classification risk without adding disambiguation. Three
+it there would add false-classification risk without adding disambiguation. Two
 options control this:
 
 - `context_guard` (default on) — the guard itself; off disables it everywhere and keeps every vendor error.
-- `context_guard_all_models` (default off) — also guard the non-sensenova models.
 - `context_guard_under_estimate` (default off) — classify the generic 400 with the low estimate instead of the default generous one.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full

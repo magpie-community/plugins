@@ -201,17 +201,16 @@ test("guard off: the loader leaves fetch untouched (no wrapper, no body read)", 
   expect(loader.fetch).toBe(globalThis.fetch)
 })
 
-test("context_guard_all_models reaches the loader's guard, against the live catalogue window", async () => {
-  // Two wiring facts in one request: the all-models option reaches the guard,
-  // and the window comes from the live catalogue (10,000 here), not the
-  // curated fallback (deepseek-flash: 1,048,576, which would not classify).
+test("the guard judges against the live catalogue window, not the curated fallback", async () => {
+  // The window comes from the live catalogue (10,000 here), not the curated
+  // fallback (sensenova-6.8-flash-lite: 262,144, which would not classify).
   f = fakeSenseNova()
   f.route("GET /models", () => json({
-    data: [{ id: "deepseek-flash", name: "deepseek-flash", context_length: 10_000, max_output_length: 1000,
+    data: [{ id: "sensenova-6.8-flash-lite", name: "sensenova-6.8-flash-lite", context_length: 10_000, max_output_length: 1000,
       input_modalities: ["text"], output_modalities: ["text"] }],
   }))
-  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["deepseek-flash"])))
-  const p = await plugin({ context_guard_all_models: true })
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["sensenova-6.8-flash-lite"])))
+  const p = await plugin()
   await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth }) // populate the live catalogue
   const loader = await p.auth.loader(async () => auth)
   f.route("POST /chat/completions", () =>
@@ -220,7 +219,7 @@ test("context_guard_all_models reaches the loader's guard, against the live cata
   const res = await loader.fetch(`${f.origin}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: "x".repeat(1_000_000) }], max_tokens: 1000 }),
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(1_000_000) }], max_tokens: 1000 }),
   })
   expect(res.status).toBe(400)
   expect((await res.json()).error.type).toBe("context_length_exceeded")
@@ -322,26 +321,17 @@ test("a key-only account lists what its key serves, with no plan read (plugins#1
 })
 
 
-test("guard options are wired through the loader to the guard's scope", async () => {
-  // The two options are declared and read in the loader; assert the wiring,
-  // not just optionEnabled in isolation (claimed != tested otherwise).
+test("guard scope: only the ambiguous vendor is covered, and off disables it", async () => {
+  // guardCovers is what the loader hands the guard; assert its wiring, not just
+  // optionEnabled in isolation (claimed != tested otherwise).
   const { guardCovers } = await import("./index.mjs")
-  // magpie host options feed the scope
-  expect(guardCovers("sensenova-6.8-flash-lite", true, false)).toBe(true)
-  expect(guardCovers("deepseek-flash", true, false)).toBe(false)
-  expect(guardCovers("deepseek-flash", true, true)).toBe(true)
-  expect(guardCovers("sensenova-6.8-flash-lite", false, true)).toBe(false)
-  // outside magpie, the fallbacks decide: guard on, all-models off
+  expect(guardCovers("sensenova-6.8-flash-lite", true)).toBe(true)
+  expect(guardCovers("deepseek-flash", true)).toBe(false)
+  expect(guardCovers("sensenova-6.8-flash-lite", false)).toBe(false)
+  // outside magpie, the fallback decides: guard on
   const on = optionEnabled(undefined, {}, "context_guard", true)
-  const all = optionEnabled(undefined, {}, "context_guard_all_models", false)
   expect(on).toBe(true)
-  expect(all).toBe(false)
-  expect(guardCovers("deepseek-flash", on, all)).toBe(false)
-  // explicit opt-in to guarding every model
-  const opts = { context_guard: true, context_guard_all_models: true }
-  expect(guardCovers("deepseek-flash",
-    optionEnabled(undefined, opts, "context_guard", true),
-    optionEnabled(undefined, opts, "context_guard_all_models", false))).toBe(true)
+  expect(guardCovers("deepseek-flash", on)).toBe(false)
   // the host value overrides the plugin's fallback
   expect(optionEnabled({ option: () => false }, { context_guard: true }, "context_guard", true)).toBe(false)
 })

@@ -111,12 +111,11 @@ export function optionEnabled(magpie, options, key, fallback = false) {
  * over-window request from a malformed one. DeepSeek answers with the
  * precise Go error (`json: cannot unmarshal ...`), so there the guard adds no
  * disambiguation and only risks mislabelling an error — it stays off for
- * those models unless the user asks for it.
+ * those models.
  */
-export function guardCovers(modelId, enabled, allModels) {
+export function guardCovers(modelId, enabled) {
   if (!enabled || !modelId) return false;
-  if (allModels) return true;
-  // default: only the vendor whose 400 is ambiguous
+  // only the vendor whose 400 is ambiguous
   const id = String(modelId).split("/").pop() || String(modelId);
   return /^sensenova-/i.test(id);
 }
@@ -602,25 +601,6 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           default: true,
         },
         {
-          key: "context_guard_all_models",
-          label: "Also re-label non-sensenova models",
-          labels: {
-            zh: "同时改写非 sensenova 模型",
-            "zh-TW": "同時改寫非 sensenova 模型",
-            ja: "sensenova 以外のモデルも書き換える",
-            de: "Auch nicht-sensenova-Modelle umetikettieren",
-          },
-          description:
-            "Extends the generic-400 re-label to every model this provider serves. Off by default: DeepSeek answers with a precise Go error, so re-labelling there adds only misclassification risk.",
-          descriptions: {
-            zh: "把通用 400 改写扩展到该供应商的所有模型。默认关闭：DeepSeek 返回精确的 Go 错误，在那里改写只会增加误分类风险。",
-            "zh-TW": "把通用 400 改寫擴展到該供應商的所有模型。預設關閉：DeepSeek 回傳精確的 Go 錯誤，在那裡改寫只會增加誤分類風險。",
-            ja: "汎用 400 の書き換えをこのプロバイダーの全モデルに拡張します。既定はオフ。DeepSeek は正確な Go エラーを返すため、そこでの書き換えは誤分類リスクを増やすだけです。",
-            de: "Erweitert das Umetikettieren des generischen 400 auf alle Modelle dieses Anbieters. Standard aus: DeepSeek antwortet mit einem präzisen Go-Fehler; das Umetikettieren erhöht dort nur das Risiko einer Fehlklassifikation.",
-          },
-          default: false,
-        },
-        {
           key: "context_guard_under_estimate",
           label: "Classify with the low estimate instead of the generous one",
           labels: {
@@ -817,9 +797,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // re-labels the error as context_length_exceeded using one estimate,
         // chosen by context_guard_under_estimate: the generous high estimate
         // by default, the low under-count when that switch is on. It never
-        // refuses before sending. The other option decides model coverage.
+        // refuses before sending.
         const guardOn = optionEnabled(magpie, options, "context_guard", true);
-        const guardAll = optionEnabled(magpie, options, "context_guard_all_models", false);
         const guardUnder = optionEnabled(magpie, options, "context_guard_under_estimate", false);
         const upstreamFetch = globalThis.fetch;
         // Same table the provider declares (live catalog, curated fallback):
@@ -828,7 +807,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // Off: leave the fetch untouched, not even a body read.
         const fetch = guardOn
           ? guardFetch(upstreamFetch, () => models,
-            (modelId) => guardCovers(modelId, guardOn, guardAll), protocol,
+            (modelId) => guardCovers(modelId, guardOn), protocol,
             { underEstimate: guardUnder })
           : upstreamFetch;
         return {

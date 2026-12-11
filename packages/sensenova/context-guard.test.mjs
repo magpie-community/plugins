@@ -666,7 +666,7 @@ test("scope: default guards only sensenova-* models", async () => {
   // misclassification risk — a default-on guard must leave it alone.
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
-  const fetch = guardFetch(upstream, () => MODELS, (modelId) => guardCovers(modelId, true, false));
+  const fetch = guardFetch(upstream, () => MODELS, (modelId) => guardCovers(modelId, true));
 
   // deepseek-flash: 1M window, and this body is not over it anyway
   const res = await fetch("/v1/chat/completions", post({
@@ -676,8 +676,8 @@ test("scope: default guards only sensenova-* models", async () => {
   expect(called).toEqual(1);
 
   // a vendor-prefixed id resolves the same way
-  expect(guardCovers("vendor/sensenova-6.8-flash-lite", true, false)).toBe(true);
-  expect(guardCovers("vendor/deepseek-flash", true, false)).toBe(false);
+  expect(guardCovers("vendor/sensenova-6.8-flash-lite", true)).toBe(true);
+  expect(guardCovers("vendor/deepseek-flash", true)).toBe(false);
 });
 
 test("scope: the sensenova model is guarded, a non-sensenova one is not", async () => {
@@ -689,7 +689,7 @@ test("scope: the sensenova model is guarded, a non-sensenova one is not", async 
   ];
   let called = 0;
   const upstream = () => { called++; return generic400(); };
-  const fetch = guardFetch(upstream, () => tiny, (modelId) => guardCovers(modelId, true, false));
+  const fetch = guardFetch(upstream, () => tiny, (modelId) => guardCovers(modelId, true));
   const huge = "x".repeat(1_000_000);
 
   const snRes = await fetch("/v1/chat/completions", post({
@@ -705,29 +705,6 @@ test("scope: the sensenova model is guarded, a non-sensenova one is not", async 
   }));
   expect(dsRes.status).toEqual(400);
   expect((await dsRes.json()).error.type).toEqual("invalid_request_error");
-  expect(called).toEqual(2);
-});
-
-test("scope: contextGuardAllModels extends coverage, and off disables all", async () => {
-  const tiny = [{ id: "deepseek-flash", contextLength: 10_000 }];
-  let called = 0;
-  const upstream = () => { called++; return generic400(); };
-  const huge = "x".repeat(1_000_000);
-
-  // all models: deepseek is guarded too
-  const all = guardFetch(upstream, () => tiny, (m) => guardCovers(m, true, true));
-  const allRes = await all("/v1/chat/completions", post({
-    model: "deepseek-flash", messages: [{ role: "user", content: huge }],
-  }));
-  expect((await allRes.json()).error.type).toEqual("context_length_exceeded");
-  expect(called).toEqual(1);
-
-  // off: nothing is guarded, the vendor's 400 comes back untouched
-  const off = guardFetch(upstream, () => tiny, (m) => guardCovers(m, false, false));
-  const offRes = await off("/v1/chat/completions", post({
-    model: "deepseek-flash", messages: [{ role: "user", content: huge }],
-  }));
-  expect((await offRes.json()).error.type).toEqual("invalid_request_error");
   expect(called).toEqual(2);
 });
 
@@ -770,7 +747,7 @@ test("failure mode (combo): guard-off does not consume a stream init.body", asyn
     upstreamBody = init.body;
     return Promise.resolve(new Response("ok", { status: 200 }));
   };
-  const fetch = guardFetch(upstream, () => MODELS, (m) => guardCovers(m, true, false));
+  const fetch = guardFetch(upstream, () => MODELS, (m) => guardCovers(m, true));
   const payload = JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: "hi" }] });
   let readCount = 0;
   const oneShot = {
