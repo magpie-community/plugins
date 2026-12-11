@@ -563,6 +563,25 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             de: "Ältere magpie-* Keys dieses Kontos werden gelöscht; manuell erstellte Keys und Keys anderer Konten bleiben erhalten.",
           },
         },
+        {
+          key: "repair_trailing_assistant",
+          label: "Answer a chat that ends on an assistant turn",
+          labels: {
+            zh: "修复以 assistant 结尾的对话",
+            "zh-TW": "修復以 assistant 結尾的對話",
+            ja: "assistant ターンで終わる会話を修復",
+            de: "Eine Unterhaltung, die mit einer Assistant-Nachricht endet, beantworten",
+          },
+          description:
+            "Before the request is sent: a chat whose last message is a plain assistant turn (no tool_calls) is answered by the 6.8 flash-lite model with an empty reply. Append an explicit continuation user turn so the model answers. Only that model; the non-lite 6.8-flash answers the shape normally and is left untouched. On by default.",
+          descriptions: {
+            zh: "发送前：若对话最后一条是普通 assistant 消息（无 tool_calls），6.8 flash-lite 模型会返回空回复。追加一条明确的续问 user 消息，让模型作答。只对该模型生效；非 lite 的 6.8-flash 正常回答，不改动。默认开启。",
+            "zh-TW": "發送前：若對話最後一則是一般 assistant 訊息（無 tool_calls），6.8 flash-lite 模型會回傳空回覆。追加一則明確的續問 user 訊息，讓模型作答。只對該模型生效；非 lite 的 6.8-flash 正常回答，不改動。預設開啟。",
+            ja: "リクエスト送信前：最後のメッセージが通常の assistant ターン（tool_calls なし）の会話は、6.8 flash-lite モデルが空の返信を返します。明示的な継続の user ターンを追加して回答させます。このモデルのみ対象で、非 lite の 6.8-flash は通常どおり回答するため変更しません。既定でオン。",
+            de: "Vor dem Senden: Eine Unterhaltung, deren letzte Nachricht ein reiner Assistant-Turn ist (ohne tool_calls), wird vom 6.8 flash-lite-Modell leer beantwortet. Ein expliziter Fortsetzungs-User-Turn wird angehängt, damit das Modell antwortet. Nur dieses Modell; das Nicht-Lite-6.8-flash antwortet normal und bleibt unverändert. Standardmäßig an.",
+          },
+          default: true,
+        },
       ],
 
       methods: [
@@ -738,11 +757,16 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
         // A chat that ends on a plain assistant message is answered with an
-        // empty message by SenseNova's 6.8 flash models. Append an explicit
-        // continuation user turn so the model answers; measured: an empty
-        // user turn does not help, a real continuation instruction does.
+        // empty reply by the 6.8 flash-lite model. Append an explicit
+        // continuation user turn so the model answers; measured at
+        // max_tokens 1024: an empty user turn is only a partial fix, an
+        // instruction is 10/10. The switch is declared in the options below
+        // with default true, so `magpie.option` returns true rather than the
+        // false an undeclared key would.
+        const trailingOn = optionEnabled(magpie, options, "repair_trailing_assistant", true);
         const nativeFetch = globalThis.fetch;
         const repairFetch = async (input, init = {}) => {
+          if (!trailingOn) return nativeFetch(input, init);
           let bodyText = null;
           if (init?.body != null) bodyText = typeof init.body === "string" ? init.body : null;
           else if (input instanceof Request) {
