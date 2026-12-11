@@ -295,6 +295,17 @@ rl.on("line", (line) => {
       db.run("INSERT OR REPLACE INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
       db.close()
     }
+    // FAKE_TUI_CRASH: agy exits partway through a turn after writing its
+    // conversation store (with its workspace) and brain folder, before writing
+    // a transcript look() could match, to test forgetOwned cleanup.
+    if (process.env.FAKE_TUI_CRASH) {
+      fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.crashed`, JSON.stringify({ conversation, pid: process.pid }))
+      setTimeout(() => {
+        out({ exit: { code: 1 } })
+        process.exit(1)
+      }, 100)
+      return
+    }
     if (carried && fs.existsSync(dbFile)) {
       const db = openStore(dbFile)
       off = (db.query("SELECT max(idx) AS n FROM steps").get()?.n ?? -1) + 1
