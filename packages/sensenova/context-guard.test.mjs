@@ -1134,9 +1134,13 @@ test("over a real fetch, the reasoning rewrite keeps inherited headers and fixes
     const body = {
       model: "sensenova-6.8-flash-lite",
       stream: false,
+      temperature: 0.3,
+      tools: [{ type: "function", function: { name: "search", parameters: { type: "object", properties: { q: { type: "string" } } } } }],
       messages: [
         { role: "user", content: "hi" },
-        { role: "assistant", content: "x", reasoning: "a", reasoning_content: "b" },
+        { role: "assistant", content: "x", reasoning: "a", reasoning_content: "b",
+          tool_calls: [{ id: "c1", type: "function", function: { name: "search", arguments: '{"q":"magpie"}' } }] },
+        { role: "tool", tool_call_id: "c1", content: "result" },
       ],
     };
     const req = new Request(`${base}/v1/chat/completions`, {
@@ -1154,8 +1158,14 @@ test("over a real fetch, the reasoning rewrite keeps inherited headers and fixes
     const sent = JSON.parse(got.body);
     expect(sent.model).toEqual("sensenova-6.8-flash-lite");
     expect(sent.stream).toEqual(false);
+    expect(sent.temperature).toEqual(0.3);
     expect(Object.hasOwn(sent.messages[1], "reasoning")).toBe(false);
     expect(Object.hasOwn(sent.messages[1], "reasoning_content")).toBe(false);
+    // the reserialization must not disturb the rest of the turn
+    expect(sent.tools[0].function.name).toEqual("search");
+    expect(sent.messages[1].content).toEqual("x");
+    expect(sent.messages[1].tool_calls[0].function.arguments).toEqual('{"q":"magpie"}');
+    expect(sent.messages[2]).toEqual({ role: "tool", tool_call_id: "c1", content: "result" });
   } finally {
     server.stop(true);
   }
