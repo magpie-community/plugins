@@ -218,6 +218,12 @@ const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
 // What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
 // as a 403: the request was turned away, not the sign-in.
 const GATEWAY_REFUSED = "TM.00000001"
+// The codes the vendor's own agent (CodeArts Agent, huaweicloud.codearts-snap's
+// handleErrorCode) logs the user out on: the token missing (DEV.00000001 to 3)
+// or expired (APIG.0613). It names every other 403 NOT_IN_WHITELIST and keeps
+// the sign-in, as it does the authorisation codes TM.00001005 (not authorised),
+// TM.00001021 (free time over), TM.00020025 and TM.00020007 (no project).
+const SIGN_IN_GONE = /^(APIG\.0613|DEV\.0000000[123])$/
 // A gateway that queues the request answers 429 with `queue-status: queued`
 // and a `trace-id`; the agent polls this until the trace is `promoted`, then
 // sends the request again, and DELETEs it when it gives up.
@@ -1767,6 +1773,35 @@ function signInExpiredResponse(text) {
 }
 
 /**
+ * A request turned away again right after its credential was renewed. STS
+ * has just honoured the sign-in's refresh token, so the sign-in is alive:
+ * the request (or the account's access to it) is what was refused. A 503 that
+ * keeps the sign-in, for magpie to fail over; a refresh token that is gone
+ * shows at the next renewal, which marks it (unrenewedResponse).
+ */
+function refusedAfterRenewalResponse(status, text) {
+  return errorResponse(503, errorCodeOf(text), `CodeArts 续期后仍拒绝了这次请求（HTTP ${status}），登录仍有效，请稍后再试`, { "X-Magpie-Sign-In": "kept" })
+}
+
+/**
+ * A 403 is the account's sign-in gone only for the codes the vendor's agent
+ * logs out on (SIGN_IN_GONE). Any other 403 (an account, plan or permission
+ * refusal) is passed on as it came, with the sign-in kept; the WAF's
+ * `TM.00000001` is a 503 (gatewayRefusedResponse).
+ */
+function forbiddenResponse(res, text) {
+  const code = errorCodeOf(text)
+  if (SIGN_IN_GONE.test(code)) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+  if (isGatewayBusy(code, text)) return gatewayRefusedResponse(text)
+  return rebuildResponse(res, text, { "X-Magpie-Sign-In": "kept" })
+}
+
+/** The WAF's refusal, by its code or by its words (网络繁忙) under another code or none. */
+function isGatewayBusy(code, text) {
+  return code === GATEWAY_REFUSED || /网络繁忙/.test(String(text ?? ""))
+}
+
+/**
  * A stale credential that couldn't be renewed: turned away for good, a 401
  * that marks the sign-in; or only for now (STS unreachable, a DPoP proof
  * refused), a 503 that keeps it, for magpie to try again or fail over.
@@ -1999,17 +2034,16 @@ async function signFor(cred, method, url, body, extraSigned) {
 }
 
 /**
- * Mark a 401/403 the way magpie reads a sign-in that is gone; a 403 the
- * gateway's WAF gave (`TM.00000001`) is the request turned away, not the
- * sign-in (#1900).
+ * Mark a 401 the way magpie reads a sign-in that is gone, unless the
+ * credential was just renewed (`renewed`): then the sign-in is alive and the
+ * refusal a 503 that keeps it (refusedAfterRenewalResponse). A 403 marks it
+ * only for a code that means it (forbiddenResponse); the WAF's `TM.00000001`
+ * is the request turned away (#1900).
  */
-async function withSignInMark(res) {
+async function withSignInMark(res, renewed = false) {
   if (res.status !== 401 && res.status !== 403) return res
-  if (res.status === 403) {
-    const text = await res.text().catch(() => "")
-    if (errorCodeOf(text) === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
-    return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
-  }
+  if (res.status === 403) return forbiddenResponse(res, await res.text().catch(() => ""))
+  if (renewed) return refusedAfterRenewalResponse(res.status, await res.text().catch(() => ""))
   const h = new Headers(res.headers)
   h.set("X-Magpie-Sign-In", "expired")
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h })
@@ -2020,7 +2054,7 @@ async function withSignInMark(res) {
  * The sign-in is kept, and magpie tries the next account or member.
  */
 function gatewayRefusedResponse(text) {
-  return errorResponse(503, GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
+  return errorResponse(503, errorCodeOf(text) || GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
 }
 
 /**
@@ -2117,7 +2151,7 @@ async function signedFetch(cred, input, init, context) {
     const next = await context.renewCredential(active)
     if (!next) return unrenewedResponse(context, text)
     active = next
-    return withSignInMark(await send())
+    return withSignInMark(await send(), true)
   }
 
   const release = await context.gate.acquire(signal)
@@ -2177,10 +2211,9 @@ async function signedFetch(cred, input, init, context) {
           }
           return unrenewedResponse(context, text)
         }
-        return signInExpiredResponse(text)
+        return renewed ? refusedAfterRenewalResponse(res.status, text) : signInExpiredResponse(text)
       }
-      if (res.status === 403 && code === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
-      if (res.status === 403) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+      if (res.status === 403) return forbiddenResponse(res, text)
       // The thinking parameter is the plugin's own: a model that refuses it
       // gets the request again as the caller wrote it.
       if (res.status === 400 && chat.injected && /thinking/i.test(text)) {

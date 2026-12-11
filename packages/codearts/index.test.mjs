@@ -2003,26 +2003,108 @@ test("InferHub's 001001005 on a chat over 10 MB is the size: a 413 that names it
   }
 })
 
-test("a 403 is a sign-in the account no longer has, on chats and other requests alike", async () => {
+// EKvan (plugins#2334): accounts signed in from the web kept turning 已退出登录
+// while their refresh tokens still worked (a usage read's renewal brought them
+// back). CodeArts Agent logs out only on DEV.00000001 to 3 and APIG.0613; any
+// other 403 it calls NOT_IN_WHITELIST and keeps the sign-in.
+const MODELS_URL = "https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models"
+
+test("a 403 keeps the sign-in unless its code is one CodeArts Agent logs out on (#2334)", async () => {
   const cred = await makeCred()
-  const denied = '{"error_code":"APIG.0305","error_msg":"access denied"}'
+  let denied
   let calls = 0
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {
-    fetch: async () => {
+    fetch: async (url) => {
+      assert.notEqual(String(url), x.STS_TOKEN_ENDPOINT, "a 403 is not a renewal")
       calls += 1
       return new Response(denied, { status: 403 })
     },
   })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
-  const chat = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))
-  assert.equal(chat.status, 403)
-  assert.equal(chat.headers.get("x-magpie-sign-in"), "expired")
-  assert.equal(await chat.text(), denied)
-  const other = await loaded.fetch("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models", { method: "GET" })
-  assert.equal(other.status, 403)
-  assert.equal(other.headers.get("x-magpie-sign-in"), "expired")
-  assert.equal(await other.text(), denied)
-  assert.equal(calls, 2, "a 403 is not retried")
+  const cases = [
+    ['{"error_code":"APIG.0305","error_msg":"access denied"}', "kept"],
+    ['{"error_code":"APIG.0302","error_msg":"The IAM user is not authorized to access the API."}', "kept"],
+    ['{"error_code":"TM.00001005","error_msg":"not authorized"}', "kept"],
+    ['{"error_code":"TM.00001021","error_msg":"free time expired"}', "kept"],
+    ['{"error_code":"TM.00020025","error_msg":"no project"}', "kept"],
+    ['{"error_code":"TM.00020007","error_msg":"no project user"}', "kept"],
+    ['{"error_code":"InferHub.ModelArts.81002.403","error_msg":"forbidden"}', "kept"],
+    ["<html>403 Forbidden</html>", "kept"],
+    ['{"error_code":"APIG.0613","error_msg":"token expired"}', "expired"],
+    ['{"error_code":"DEV.00000001","error_msg":"token missing"}', "expired"],
+    ['{"error_code":"DEV.00000002","error_msg":"token missing"}', "expired"],
+    ['{"error_code":"DEV.00000003","error_msg":"token missing"}', "expired"],
+  ]
+  for (const [body, said] of cases) {
+    denied = body
+    calls = 0
+    const chat = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))
+    assert.equal(chat.status, 403, body)
+    assert.equal(chat.headers.get("x-magpie-sign-in"), said, body)
+    assert.equal(await chat.text(), body)
+    const other = await loaded.fetch(MODELS_URL, { method: "GET" })
+    assert.equal(other.status, 403, body)
+    assert.equal(other.headers.get("x-magpie-sign-in"), said, body)
+    assert.equal(await other.text(), body)
+    assert.equal(calls, 2, `${body}: a 403 is not retried`)
+  }
+})
+
+test("a request refused again right after a renewal keeps the sign-in: STS just honoured it (#2334)", async () => {
+  const signatureFail = '{"error_code":"APIG.0301","error_msg":"Incorrect IAM authentication information: verify aksk signature fail"}'
+  const tokenExpired = '{"error_code":"APIG.0602","error_msg":"the security token has expired"}'
+  const chat = (loaded) => loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  const models = (loaded) => loaded.fetch(MODELS_URL, { method: "GET" })
+  for (const [what, status, body, send] of [
+    ["a chat's 401", 401, signatureFail, chat],
+    ["a chat's stale 400", 400, tokenExpired, chat],
+    ["another request's 401", 401, signatureFail, models],
+  ]) {
+    const cred = await makeCred()
+    let renewals = 0
+    let calls = 0
+    let refuse = 2
+    const fetcher = async (url) => {
+      if (String(url) === x.STS_TOKEN_ENDPOINT) {
+        renewals += 1
+        return new Response(stsBody(`AK${renewals + 1}`, `R${renewals + 1}`), { status: 200 })
+      }
+      calls += 1
+      return refuse-- > 0 ? new Response(body, { status }) : sseResponse(okStream)
+    }
+    const plugin = await CodeArtsAuthPlugin({ client: { auth: { set: async () => true } } }, { fetch: fetcher })
+    const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+    const res = await send(loaded)
+    assert.equal(res.status, 503, what)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept", what)
+    assert.match(await res.text(), /续期后仍拒绝/, what)
+    assert.equal(renewals, 1, `${what}: renewed once`)
+    assert.equal(calls, 2, `${what}: sent once more after the renewal, not again`)
+    // the sign-in still works: the next request goes out and is answered
+    const next = await send(loaded)
+    assert.equal(next.status, 200, what)
+    assert.equal(next.headers.get("x-magpie-sign-in"), null, what)
+  }
+})
+
+test("a 401 with no renewal to try, or a refresh token STS refuses, still marks the sign-in", async () => {
+  const cred = await makeCred()
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      return new Response(JSON.stringify({ error: "invalid_grant", error_description: "refresh token has been used" }), { status: 400 })
+    }
+    return new Response('{"error_code":"APIG.0301","error_msg":"verify aksk signature fail"}', { status: 401 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  for (const send of [
+    () => loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] })),
+    () => loaded.fetch(MODELS_URL, { method: "GET" }),
+  ]) {
+    const res = await send()
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
+  }
 })
 
 // yanyjb1 (plugins#1900): Huawei's WAF answers these bytes, as a 403, to a
@@ -2086,6 +2168,40 @@ test("a 403 TM.00000001 is the gateway's WAF turning the request away: the sign-
     assert.equal(body.error.message, "网络繁忙，请稍后重试 (TM.00000001)", what)
   }
   assert.equal(calls, 3, "asked once each, not again")
+})
+
+// EKvan (plugins#2334): ten chats in four seconds, each answered these
+// bytes as a 403 (auto/deepseek-v4.1-flash, reasoning high, from OpenClaw and
+// Codex), then 「CodeArts · kungogo 登录已失效」. None of them is the sign-in.
+test("a burst of 403 网络繁忙 never marks the sign-in, by its code or by its words (#2334)", async () => {
+  const cred = await makeCred()
+  const bodies = [
+    wafRefused,
+    '{"error_code":"TM.00000002","error_msg":"网络繁忙，请稍后重试"}',
+    '{"error_msg":"网络繁忙，请稍后重试"}',
+  ]
+  let calls = 0
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, {
+    fetch: async () => {
+      calls += 1
+      return new Response(bodies[calls % bodies.length], { status: 403, headers: { "content-type": "application/json" } })
+    },
+  })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const asks = []
+  for (let i = 0; i < 9; i += 1) {
+    const body = { model: "deepseek-v4.1-flash-1017", messages: [{ role: "user", content: "hi" }], stream: i % 2 === 0, reasoning_effort: "high" }
+    asks.push(loaded.fetch(CHAT_URL, { ...chatInit(body), headers: { "content-type": "application/json", "user-agent": "OpenClaw/2026.12.1" } }))
+  }
+  asks.push(loaded.fetch(MODELS_URL, { method: "GET" }))
+  for (const res of await Promise.all(asks)) {
+    assert.equal(res.status, 503)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
+    const body = await res.json()
+    assert.match(body.error.message, /网络繁忙/)
+  }
+  // every request the plugin made, STS included: each asked once, no renewal
+  assert.equal(calls, 10)
 })
 
 test("isSignedHostUrl takes only https URLs on the two hosts the plugin calls, by name", () => {
