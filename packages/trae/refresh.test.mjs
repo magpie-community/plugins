@@ -337,16 +337,21 @@ for (const [name, ans] of [["names no end", () => ({})], ["names the same end", 
 // auth.refresh's near(): the kept renewal it hands back isn't renewed again
 // when a renewal for its end was already settled (a device-bound one that
 // can't move the end), so magpie's renewal loop doesn't spend it every time.
+// The renewal's JWT runs longer than the one it replaces, as Trae's does:
+// newerHere wants a later end, and both read off one clock in the same
+// millisecond tied and renewed again (plugins#2336).
 test("auth.refresh doesn't renew a kept renewal whose end was already settled", async () => {
+  const t0 = Date.now()
+  setSystemTime(new Date(t0))
   f = fakeTrae()
   let renewals = 0
-  const X = Date.now() + 12 * 3600_000
+  const X = t0 + 12 * 3600_000
   f.route("POST /trae/api/v3/oauth/ExchangeToken", () => {
     renewals++
-    return json({ Result: { Token: "jwt-" + (renewals + 1), RefreshToken: "r-1", TokenExpireAt: Date.now() + 10 * 86400_000 } })
+    return json({ Result: { Token: "jwt-" + (renewals + 1), RefreshToken: "r-1", TokenExpireAt: t0 + 10 * 86400_000 } })
   })
   f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "hi" }], ["done", {}]]))
-  let stored = signedIn({ expires: Date.now() + 10 * 86400_000, refreshExpiresAt: X, refreshLead: 86400_000 })
+  let stored = signedIn({ expires: t0 + 9 * 86400_000, refreshExpiresAt: X, refreshLead: 86400_000 })
   const was = stored
   const hooks = await TraeCNAuthPlugin({ client: { auth: { set: async (x) => { stored = { type: "oauth", ...x.body } } } } })
   const opts = await hooks.auth.loader(async () => stored)
