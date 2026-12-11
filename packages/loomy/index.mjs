@@ -217,6 +217,100 @@ function retryableRefusal(status, body) {
   })
 }
 
+/**
+ * Loomy's gateway refuses a request whose content is over 3 MiB with a 400
+ * whose words say nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」
+ * ("the request is wrong, try again; if it keeps happening update the app").
+ *
+ * Measured against loomyad.xunfei.cn on 2026-12-11, four accounts, every
+ * rate-limited 429 retried rather than counted: one message whose content is
+ * 3,145,476 bytes is answered and one of 3,145,477 is refused, every time.
+ * The cap is on the content's bytes — not the tokens and not the characters
+ * (1M CJK characters, three times the bytes, are refused where the same
+ * ASCII characters are answered), and not the body as it was sent (the same
+ * request, pretty-printed to the same body size with a shorter content, is
+ * answered). So it is the content that is counted, and the JSON around it is
+ * not.
+ *
+ * The cap below leaves a few KiB under that measured boundary: a request of
+ * several messages reaches it a little sooner than one message does (a
+ * two-message request of 3,145,473 bytes was refused), and the room keeps a
+ * request the gateway answers from ever being claimed against it. What the
+ * room costs is nothing in practice: a session over the cap is over it by
+ * megabytes, not by kilobytes.
+ *
+ * magpie reads such a 400 as the request's own fault and ends the turn with
+ * it: the words match neither of the host's patterns — not `tooLongRe` (the
+ * conversation's length) nor `bodyCapWords` (the body's bytes) — so the agent
+ * is never told to compact and the group's other members are never asked,
+ * while a member that holds the request would have answered it. A session
+ * whose tool results and images carry it past the cap loses every turn that
+ * way (#2083).
+ *
+ * So a 400 that came with a request over the cap is said as what it is: the
+ * request's bytes over Loomy's 3 MiB. The status is 413, the one the host
+ * reads as a body's bytes being over a cap (`byteCapRefusal`), so magpie does
+ * what it does for any provider's cap: it learns the cap, fits later requests
+ * under it (the oldest images of the history left out), and asks the group's
+ * other members for a request this one can't take. The vendor's own words are
+ * kept in the body, so the agent is told what Loomy said as well.
+ *
+ * A 400 under that size is something else — a model that is gone, a tool
+ * schema the gateway can't read — and is left as it came, and a refusal that
+ * names its own cause is left as it came whatever the size.
+ */
+const CONTENT_CAP = 3_141_000 // bytes of content Loomy still answers, with room
+// the refusal Loomy answers a request over its cap with, and the one it
+// answers a request it can't read with; the first is told as what it is, the
+// second only when the request was over the cap
+const CAP_SAID = /请求有误，请重试|若多次出现请更新应用版本/
+
+// contentBytes is what Loomy's cap counts: every message's content, in UTF-8.
+// A message's content is a string, or a list of parts whose text and images
+// count as they lie (the images as the data URI they are sent as).
+function contentBytes(chat) {
+  let n = 0
+  const add = (s) => {
+    if (typeof s === "string") n += Buffer.byteLength(s, "utf8")
+  }
+  for (const message of chat?.messages ?? []) {
+    const content = message?.content
+    if (typeof content === "string") add(content)
+    else if (Array.isArray(content))
+      for (const part of content) {
+        add(part?.text)
+        if (typeof part?.image_url === "string") add(part.image_url)
+        else add(part?.image_url?.url)
+      }
+  }
+  return n
+}
+
+function bodyCapRefusal(status, body, sent) {
+  if (status !== 400 && status !== 413 && status !== 422) return null
+  if (sent <= CONTENT_CAP) return null
+  if (!CAP_SAID.test(body)) return null
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: `request body is too large: the request is ${(sent / 1048576).toFixed(1)} MB of content, over the 3 MB Loomy takes in one request`,
+        type: "request_too_large",
+        param: null,
+        code: 413,
+        metadata: { provider_name: "iflytek-spark-loomy-2" },
+      },
+    }),
+    {
+      status: 413,
+      headers: {
+        "content-type": "application/json",
+        "x-loomy-vendor-status": String(status),
+        "x-loomy-body-bytes": String(sent),
+      },
+    },
+  )
+}
+
 // The gateway refuses a session with HTTP 200 and a business code, on the
 // model paths as on the others: a made-up or dropped session on
 // /api/v1/chat/completions, asked for a stream, got 200 application/json
@@ -963,6 +1057,10 @@ export async function LoomyAuthPlugin({ client } = {}) {
               foldReasoning(chat)
               if (prefersTagFormat(chat.model)) rewriteImagesToTags(chat)
             } catch {}
+            // the content as it goes on the wire: its bytes are what Loomy's
+            // cap is on, the JSON around it is not
+            const body = JSON.stringify(chat)
+            const sent = contentBytes(chat)
             let res
             try {
               res = await fetch(`${modelBase()}/chat/completions`, {
@@ -976,7 +1074,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
                   Authorization: `Bearer ${session}`,
                   ...clientHeaders(now),
                 },
-                body: JSON.stringify(chat),
+                body,
                 signal: init.signal,
               })
             } catch (e) {
@@ -987,6 +1085,8 @@ export async function LoomyAuthPlugin({ client } = {}) {
               const raw = await res.text().catch(() => "")
               const refusal = retryableRefusal(res.status, raw)
               if (refusal) return refusal
+              const capped = bodyCapRefusal(res.status, raw, sent)
+              if (capped) return capped
               return errorResponse(res.status, `Loomy 上游返回 ${res.status}: ${raw.slice(0, 4096) || "无错误说明"}`)
             }
             // the answer streams through as it came (OpenAI-shaped); a 200
@@ -1159,6 +1259,9 @@ function fellBack(models) {
 // for tests
 export const _internal = {
   retryableRefusal,
+  bodyCapRefusal,
+  contentBytes,
+  CONTENT_CAP,
   businessRefusal,
   ID,
   NAME,

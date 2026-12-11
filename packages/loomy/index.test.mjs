@@ -232,6 +232,80 @@ describe("chat", () => {
     expect(await res.text()).toContain("上下文超出长度限制")
   })
 
+  test("a request over Loomy's 3 MiB cap is said as a byte cap, not as a bad request", async () => {
+    // Loomy's gateway refuses a request whose content is over 3 MiB with a 400
+    // that says nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」.
+    // magpie's tooLongRe and bodyCapWords match neither, so it ends the turn
+    // with it instead of asking the group's other members (#2083).
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.CONTENT_CAP + 1)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    // 413 is the status magpie reads as a body's bytes being over a cap
+    expect(res.status).toBe(413)
+    const body = JSON.parse(await res.text())
+    expect(body.error.type).toBe("request_too_large")
+    expect(body.error.message).toContain("request body is too large")
+    expect(res.headers.get("x-loomy-vendor-status")).toBe("400")
+  })
+
+  test("a request under Loomy's 3 MiB cap keeps the vendor's own refusal", async () => {
+    // the same words, but a request the gateway could take: something else is
+    // wrong with it, and it is not a size, so it is left as it came
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("请求有误，请重试")
+  })
+
+  test("a refusal that names its cause is left as it came", async () => {
+    // a request over the cap, but a refusal that says what is wrong: not a size
+    fake.state.chatRefusal = "模型不存在"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.CONTENT_CAP + 1)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("模型不存在")
+  })
+
+  test("the cap counts the content, not the JSON around it", async () => {
+    // the same request, sent with the JSON padded: the content is what Loomy
+    // counts, so a fat body around a short content is not over the cap
+    const short = "x".repeat(1000)
+    const chat = { model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: short }] }
+    chat.pad = "p".repeat(4 * 1024 * 1024)
+    expect(_internal.contentBytes(chat)).toBe(1000)
+    expect(_internal.bodyCapRefusal(400, "请求有误，请重试", _internal.contentBytes(chat))).toBeNull()
+    // and the content of every message counts, images as they lie
+    const many = _internal.contentBytes({
+      messages: [
+        { role: "user", content: "a".repeat(10) },
+        { role: "assistant", content: [{ type: "text", text: "b".repeat(20) }] },
+        { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,".padEnd(30, "c") } }] },
+      ],
+    })
+    expect(many).toBe(10 + 20 + 30)
+  })
+
+  test("the cap is on the content's bytes, not on its characters", async () => {
+    // 1M CJK characters are three times the bytes of 1M ASCII ones, and the
+    // gateway refuses the CJK where it answers the ASCII: bytes are counted
+    expect(Buffer.byteLength("字", "utf8")).toBe(3)
+    expect(_internal.contentBytes({ messages: [{ role: "user", content: "字".repeat(1_048_576) }] })).toBe(3_145_728)
+    expect(_internal.contentBytes({ messages: [{ role: "user", content: "x".repeat(1_048_576) }] })).toBe(1_048_576)
+  })
+
+
   test("reasoning effort folds to low/medium/high", async () => {
     const loader = await plugin.auth.loader(getAuth)
     await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
