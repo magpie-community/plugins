@@ -293,8 +293,30 @@ export function mergeSetCookie(cookies, setCookies = []) {
 
 const setCookiesOf = (res) => (typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [])
 
+// the page's tokens are fresh for 15 minutes. Older ones are still sent,
+// up to TOKENS_KEPT, while the page is read again in the background: a
+// request after a pause no longer waits for /app (several seconds on its
+// own), and a token Google has stopped taking gets its 400 and one more
+// try with the page read again, as before.
 const TOKENS_FOR = 15 * 60_000
+const TOKENS_KEPT = 6 * 60 * 60_000
+const PAGE_WAIT = 120_000
 const ROTATE_AFTER = 10 * 60_000
+
+// waitFor is p, given up on when signal aborts: a read several requests
+// share isn't cancelled by one of them going away
+const waitFor = (p, signal) => {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const off = () => reject(signal.reason)
+    signal.addEventListener("abort", off, { once: true })
+    p.then(
+      (v) => (signal.removeEventListener("abort", off), resolve(v)),
+      (e) => (signal.removeEventListener("abort", off), reject(e)),
+    )
+  })
+}
 
 // Session is one account (or no account: cookies null). It keeps the page
 // tokens for a while instead of fetching /app before every request, keeps
@@ -311,6 +333,7 @@ export class Session {
     this.ua = userAgent(platform)
     this.tok = null
     this.tokAt = 0
+    this.reading = null
     this.rotatedAt = now()
     this.renewing = null
     this.forgetting = new Set()
@@ -348,20 +371,43 @@ export class Session {
     return pageTokens(await res.text())
   }
 
-  // tokens answers the page's tokens; signed in, a page with no SNlM0e
-  // means the cookies were taken as signed out, so they are renewed once
-  async tokens({ signal, force = false } = {}) {
-    if (!force && this.tok && this.now() - this.tokAt < TOKENS_FOR) return this.tok
-    let t = await this.page(signal)
-    if (this.cookies && !t.at) {
-      await this.renew(signal)
-      t = await this.page(signal)
-      if (!t.at) throw new GeminiError("Google 账号的登录已失效，请在 magpie 里重新登录 Gemini 网页版。", { code: "gemini_signed_out", status: 401, signIn: true })
+  // tokens answers the page's tokens: fresh ones at once, older ones
+  // (up to TOKENS_KEPT) at once too while the page is read again in the
+  // background, and else after reading the page. force (Google refused
+  // refused, the ones sent) waits for a read: the one under way, or a new
+  // one unless a read since has replaced them already.
+  async tokens({ signal, force = false, refused = null } = {}) {
+    if (force && this.reading) return waitFor(this.reading, signal)
+    if (force && refused && this.tok && this.tok !== refused) return this.tok
+    const age = this.now() - this.tokAt
+    if (!force && this.tok && age < TOKENS_FOR) return this.tok
+    if (!force && this.tok && age < TOKENS_KEPT) {
+      this.readTokens().catch(() => {})
+      return this.tok
     }
-    if (!t.bl) throw new GeminiError("gemini.google.com/app 的页面里没有 cfb2h，Gemini 网页版可能改版了。", { code: "gemini_page_changed" })
-    this.tok = t
-    this.tokAt = this.now()
-    return t
+    return waitFor(this.readTokens(), signal)
+  }
+
+  // readTokens reads the page once for everyone asking: a request, the
+  // model list and a background refresh that come while it is out wait on
+  // the same read. Signed in, a page with no SNlM0e means the cookies were
+  // taken as signed out, so they are renewed once.
+  readTokens() {
+    if (this.reading) return this.reading
+    const signal = AbortSignal.timeout(PAGE_WAIT)
+    this.reading = (async () => {
+      let t = await this.page(signal)
+      if (this.cookies && !t.at) {
+        await this.renew(signal)
+        t = await this.page(signal)
+        if (!t.at) throw new GeminiError("Google 账号的登录已失效，请在 magpie 里重新登录 Gemini 网页版。", { code: "gemini_signed_out", status: 401, signIn: true })
+      }
+      if (!t.bl) throw new GeminiError("gemini.google.com/app 的页面里没有 cfb2h，Gemini 网页版可能改版了。", { code: "gemini_page_changed" })
+      this.tok = t
+      this.tokAt = this.now()
+      return t
+    })().finally(() => (this.reading = null))
+    return this.reading
   }
 
   // rotate is the page's own keep-alive: a POST that renews
@@ -423,8 +469,9 @@ export class Session {
         { code: "context_length_exceeded", status: 413 },
       )
     this.keepAlive()
+    let t = null
     for (let attempt = 0; ; attempt++) {
-      const t = await this.tokens({ signal, force: attempt > 0 })
+      t = await this.tokens({ signal, force: attempt > 0, refused: t })
       const res = await this.post(prompt, model, t, signal)
       if (res.ok) {
         const f = new Frames()
@@ -517,8 +564,9 @@ export class Session {
   // models lists what the account's model picker shows (otAQ7b). A reply
   // with no list is an error that says what came back, never an empty list.
   async models({ signal } = {}) {
+    let t = null
     for (let attempt = 0; ; attempt++) {
-      const t = await this.tokens({ signal, force: attempt > 0 })
+      t = await this.tokens({ signal, force: attempt > 0, refused: t })
       const form = { "f.req": JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]) }
       if (t.at) form.at = t.at
       const q = new URLSearchParams({ rpcids: "otAQ7b", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })

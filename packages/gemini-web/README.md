@@ -35,8 +35,12 @@ text. Unofficial: Google can change or stop it at any time.
    the app's own Delete does (`GzXR5e`); a delete that fails never fails
    the request. The reply is read as it streams and given back as an
    OpenAI chat completion (SSE or whole). The page's tokens (`SNlM0e`,
-   `cfb2h`, `FdrFJe`) are read from `/app` once and kept for 15 minutes,
-   not fetched before every request.
+   `cfb2h`, `FdrFJe`) are read from `/app` once and kept, not fetched
+   before every request. After 15 minutes they are still sent, for up to
+   six hours, while `/app` is read again in the background, so a request
+   after a pause doesn't wait for the page; a token Google refuses is
+   replaced and the request sent once more. Requests, and the model list,
+   that need the page at the same time share one read.
 3. **Tools** are asked for as `<tool_call>{"name": …, "arguments": …}</tool_call>`
    blocks and given back as `tool_calls`.
 4. **Keeping the sign-in.** Cookies Google renews on its replies are saved
@@ -109,7 +113,7 @@ time to start answering.
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
 - **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器；装了两个及以上时先问用哪个）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
-- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
+- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌读一次后留着，不会每次请求都去取；过了 15 分钟仍照用（最多六小时），同时在后台重新读 `/app`，所以停了一阵后的请求不用等页面；Google 不认的令牌会换新的再发一次。同时需要页面的请求和模型列表共用一次读取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让浏览器自己续期，都不行才请你重新登录。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。

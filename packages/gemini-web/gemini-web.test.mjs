@@ -345,6 +345,103 @@ test("a 400 reads the page again and tries once more", async () => {
   await expect(new Session({ fetchImpl: always }).ask("ping")).rejects.toMatchObject({ code: "rate_limited", status: 429 })
 })
 
+// held answers each /app read only when its gate is opened, so a test sees
+// what waits on the page and what doesn't
+function gatedPage(g) {
+  const gates = []
+  const f = async (url, init = {}) => {
+    if (new URL(String(url)).pathname === "/app") {
+      f.pages++
+      if (gates.length) await gates.shift().promise
+    }
+    return g(url, init)
+  }
+  f.pages = 0
+  f.calls = g.calls
+  f.generates = g.generates
+  f.hold = () => {
+    let open
+    const promise = new Promise((r) => (open = r))
+    gates.push({ promise })
+    return open
+  }
+  return f
+}
+
+const within = (p, ms = 1000) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`still waiting after ${ms}ms`)), ms))])
+// the /app reads asked for, answered or not
+const apps = (g) => g.pages ?? g.calls.filter((c) => c.path === "/app").length
+
+test("after a pause the page's tokens are sent as they are while the page is read again in the background", async () => {
+  let at = "AJvLN6Mtoken"
+  let now = 1_000_000
+  const g = gatedPage(fakeGoogle({ page: () => PAGE(at) }))
+  const s = new Session({ cookies: COOKIES, fetchImpl: g, now: () => now })
+  await s.ask("ping")
+  // 16 minutes later the page is slow to come; the request doesn't wait for it
+  now += 16 * 60_000
+  at = "AJvLN6Mnext"
+  const open = g.hold()
+  expect((await within(s.ask("ping"))).text).toBe("pong")
+  expect(g.generates()[1].body.at).toBe("AJvLN6Mtoken")
+  expect(apps(g)).toBe(2)
+  // the read finishes behind it, and the next request has the new token
+  open()
+  await within(s.reading ?? Promise.resolve())
+  await s.ask("ping")
+  expect(g.generates()[2].body.at).toBe("AJvLN6Mnext")
+  expect(apps(g)).toBe(2)
+  // tokens older than six hours are read again before the request
+  now += 7 * 60 * 60_000
+  at = "AJvLN6Mlate"
+  await s.ask("ping")
+  expect(g.generates()[3].body.at).toBe("AJvLN6Mlate")
+  expect(apps(g)).toBe(3)
+})
+
+test("a stale token Google refuses is sent again as the page read since has it, with one read", async () => {
+  let at = "AJvLN6Mtoken"
+  let now = 1_000_000
+  const g = fakeGoogle({ page: () => PAGE(at), status: (calls) => (calls.at(-1).body?.at === "AJvLN6Mtoken" && calls.filter((c) => c.path.endsWith("/StreamGenerate")).length > 1 ? 400 : 200) })
+  const s = new Session({ cookies: COOKIES, fetchImpl: g, now: () => now })
+  await s.ask("ping")
+  now += 20 * 60_000
+  at = "AJvLN6Mnext"
+  expect((await s.ask("ping")).text).toBe("pong")
+  expect(g.generates().map((c) => c.body.at)).toEqual(["AJvLN6Mtoken", "AJvLN6Mtoken", "AJvLN6Mnext"])
+  expect(apps(g)).toBe(2)
+})
+
+test("requests that need the page at once read it once, and one going away doesn't stop it for the others", async () => {
+  const g = gatedPage(fakeGoogle())
+  const s = new Session({ cookies: COOKIES, fetchImpl: g })
+  const open = g.hold()
+  const gone = new AbortController()
+  const a = s.ask("a", { signal: gone.signal })
+  const b = s.ask("b")
+  const list = s.models()
+  await Bun.sleep(5)
+  gone.abort()
+  await expect(a).rejects.toMatchObject({ name: "AbortError" })
+  open()
+  expect((await within(b)).text).toBe("pong")
+  expect(Object.keys(await within(list))).toEqual(["gemini-auto"])
+  expect(apps(g)).toBe(1)
+})
+
+test("the account's list asked for twice at once is read once", async () => {
+  const g = fakeGoogle()
+  const { p } = await load(g, SIGNED_IN)
+  const [x, y] = await Promise.all([p.provider.models({}, { auth: SIGNED_IN }), p.provider.models({}, { auth: SIGNED_IN })])
+  expect(Object.keys(x)).toEqual(["gemini-auto"])
+  expect(Object.keys(y)).toEqual(["gemini-auto"])
+  expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b").length).toBe(1)
+  expect(apps(g)).toBe(1)
+  // and read again when asked again after
+  await p.provider.models({}, { auth: SIGNED_IN })
+  expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b").length).toBe(2)
+})
+
 test("a prompt past what the app reads is refused before it is sent", async () => {
   const g = fakeGoogle()
   await expect(new Session({ fetchImpl: g }).ask("x".repeat(MAX_PROMPT + 1))).rejects.toMatchObject({ status: 413, code: "context_length_exceeded" })

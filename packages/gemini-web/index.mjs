@@ -188,18 +188,28 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
 
   const tableFor = (key, s) => (s.signedIn ? tables.get(key) ?? MODELS : VISITOR)
 
+  // the account's list, read once for everyone asking: magpie's listing
+  // and a request for a model not in the table yet share one read
+  const listing = new Map()
   const listFor = async (auth) => {
     const { key, s } = sessionFor(auth)
     if (!s.signedIn) return { table: VISITOR, read: true }
-    try {
-      const read = await s.models({ signal: AbortSignal.timeout(20000) })
-      tables.set(key, read)
-      unread.delete(key)
-      return { table: read, read: true }
-    } catch (e) {
-      if (!tables.has(key)) unread.set(key, String(e?.message ?? e))
+    let p = listing.get(key)
+    if (!p) {
+      p = (async () => {
+        try {
+          const read = await s.models({ signal: AbortSignal.timeout(20000) })
+          tables.set(key, read)
+          unread.delete(key)
+          return { table: read, read: true }
+        } catch (e) {
+          if (!tables.has(key)) unread.set(key, String(e?.message ?? e))
+        }
+        return { table: tables.get(key) ?? MODELS, read: tables.has(key) }
+      })().finally(() => listing.delete(key))
+      listing.set(key, p)
     }
-    return { table: tables.get(key) ?? MODELS, read: tables.has(key) }
+    return p
   }
 
   const failed = (e) => {
