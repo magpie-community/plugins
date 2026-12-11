@@ -175,10 +175,9 @@ test("the loader serves the models with the key, at the platform's base URL", as
   // itself (host.js sdkHeaders), so the loader only says where and with what
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
-  // The loader supplies a plugin-local context guard (context-guard.mjs). With
-  // the defaults (postflight on, preflight off) it awaits the vendor's reply
-  // and re-labels only a generic 400 the prompt cannot fit; preflight is a
-  // separate opt-in switch (context-guard.test.mjs).
+  // The loader supplies a plugin-local context guard (context-guard.mjs). It
+  // sends first and re-labels only a generic 400; context_guard_under_estimate
+  // picks the low estimate instead of the default generous one.
   expect(typeof loader.fetch).toBe("function")
   f.route("POST /chat/completions", () =>
     json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400),
@@ -348,20 +347,25 @@ test("guard options are wired through the loader to the guard's scope", async ()
 })
 
 
-test("context_guard_preflight reaches the loader: pre mode refuses before sending", async () => {
+test("context_guard_under_estimate reaches the loader: the low estimate classifies", async () => {
   f = fakeSenseNova()
-  const p = await plugin({ context_guard_preflight: true })
+  const p = await plugin({ context_guard_under_estimate: true })
   const loader = await p.auth.loader(async () => auth)
   expect(loader.fetch).not.toBe(globalThis.fetch)
+  f.route("POST /chat/completions", () =>
+    json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400),
+  )
   const res = await loader.fetch(`${f.origin}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(2_400_000) }] }),
   })
   expect(res.status).toBe(400)
-  expect((await res.json()).error.message).toContain("pre-flight check")
-  // pre mode refused locally: no upstream call at all
-  expect(f.seen.some((r) => r.path === "/chat/completions")).toBe(false)
+  const parsed = await res.json()
+  expect(parsed.error.type).toBe("context_length_exceeded")
+  expect(parsed.error.message).toContain("low estimate")
+  // the request was sent first: the vendor's 400 is what got re-labelled
+  expect(f.seen.some((r) => r.path === "/chat/completions")).toBe(true)
 })
 
 

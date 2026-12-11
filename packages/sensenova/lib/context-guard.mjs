@@ -1,17 +1,19 @@
 /**
- * SenseNova context-window guard (plugin-local). Two detection modes:
+ * SenseNova context-window guard (plugin-local). It never touches a request
+ * before it is sent: every response that is not a 400, and every 400 that is
+ * not the vendor's generic text, is returned untouched (HTTP 200 included).
  *
- * - Post (default on): send first. Only a generic upstream 400 may be
- *   re-labelled, and only when the deliberately HIGH, recall-oriented
- *   estimate reaches the declared window. HTTP 200 and every non-400 or
- *   non-generic response are returned untouched. The high estimate is an
- *   empirical heuristic tuned on measured corpora, not a mathematical upper
- *   bound or a tokenizer. A false positive can cause an extra compaction and
- *   retry; it never blocks a request the vendor already served.
- * - Pre (default off): optional local pre-check using the deliberately LOW,
- *   heuristic estimate. Character ratios are not a mathematical lower bound
- *   for arbitrary input; measured non-over-count on historical corpora is
- *   not a proof, so a false refusal remains possible.
+ * One classification runs after the vendor's generic 400, with one of two
+ * estimates chosen by the setting:
+ *
+ * - High (default): the deliberately generous, recall-oriented estimate. It
+ *   is an empirical heuristic tuned on measured corpora, not a mathematical
+ *   upper bound or a tokenizer. A false positive can cause an extra
+ *   compaction and retry; it never blocks a request the vendor already served.
+ * - Low (opt-in): the deliberately low, under-count estimate. Character
+ *   ratios are not a mathematical lower bound for arbitrary input, so a
+ *   false positive remains possible; it is the more conservative of the two
+ *   at re-labelling a generic 400.
  *
  * Ratios are from API measurements (tests and PR discussion):
  * English/code 4-5 bytes/token (count 6), CJK 1 token per 2 chars for short
@@ -151,14 +153,14 @@ export function estimateTokens(text) {
 }
 
 /**
- * Generous estimator for POSTFLIGHT classification. It is a recall-oriented
- * heuristic, not a tokenizer or a mathematical upper bound. Instead of one
- * flat multiplier it uses the Shannon entropy of the character distribution
- * as a proxy for tokenization efficiency: high-entropy alphanumeric/base64
- * text needs a larger margin, while low-entropy runs stay covered by the
- * run-capped under-count. Bands were calibrated on 33 API-measured families
- * (21 training + 12 held-out); on that measured corpus no family fell below
- * the API count and the largest over-count was ~3.1x.
+ * Generous estimator: a recall-oriented heuristic, not a tokenizer or a
+ * mathematical upper bound. Instead of one flat multiplier it uses the
+ * Shannon entropy of the character distribution as a proxy for tokenization
+ * efficiency: high-entropy alphanumeric/base64 text needs a larger margin,
+ * while low-entropy runs stay covered by the run-capped under-count. Bands
+ * were calibrated on 33 API-measured families (21 training + 12 held-out);
+ * on that measured corpus no family fell below the API count and the largest
+ * over-count was ~3.1x.
  */
 export function estimateTokensHigh(text) {
   if (typeof text !== "string" || text.length === 0) return 0;
@@ -346,17 +348,21 @@ function dropReasoningAliases(body) {
  * — a model-scoped guard needs the id, which is only known after the body
  * is read. `protocol` selects the measured template overhead.
  *
- * Two independently toggled detections:
+ * One classification, after the vendor's generic 400, with one of two
+ * estimates:
  *
- * - Pre (`preflight`, default off): optional local pre-check. Uses the
- *   LOW/under-count heuristic; it is not a proof for arbitrary tokenizers,
- *   so a false refusal remains possible.
- * - Post (`postflight`, default on): send first. Only a generic upstream 400
- *   is classified, using the HIGH/entropy heuristic tuned for recall. This
- *   is intentionally generous: a false positive may cause an extra
- *   compaction/retry upstream, but never blocks a request already served.
+ * - High (`underEstimate` false, default): the deliberately generous,
+ *   recall-oriented estimate. Intentionally generous: a false positive may
+ *   cause an extra compaction/retry upstream, but never blocks a request
+ *   already served.
+ * - Low (`underEstimate` true, opt-in): the deliberately low, under-count
+ *   estimate. It is not a proof for arbitrary tokenizers, so a false positive
+ *   remains possible; it re-labels fewer generic 400s than the high estimate.
+ *
+ * Nothing is judged before sending: a request the vendor serves is never
+ * blocked locally.
  */
-export function guardFetch(next, getModels, enabled = true, protocol = "chat", { preflight = false, postflight = true } = {}) {
+export function guardFetch(next, getModels, enabled = true, protocol = "chat", { underEstimate = false } = {}) {
   return async function senseNovaGuardFetch(input, init = {}) {
     // Off for every caller: do not even read the body.
     if (enabled === false) return next(input, init);
@@ -394,33 +400,15 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     const window = windowForModel(getModels?.(), modelIdOf(body));
     if (window <= 0) return next(input, init);
 
-    // Pre: LOW/under-count heuristic only. It is tuned to stay below measured
-    // token counts, not mathematically proven for arbitrary text; a false
-    // refusal remains possible. The postflight high estimator is NOT used here.
-    if (preflight) {
-      const lowNeed = estimateNeed(body, protocol);
-      if (lowNeed >= window) {
-        return jsonResponse(400, {
-          error: {
-            type: "context_length_exceeded",
-            code: "context_length_exceeded",
-            message: `prompt is at least ${lowNeed} tokens, over ${modelIdOf(body)}'s declared context window of ${window} (pre-flight check)`,
-            prompt_tokens: lowNeed,
-            limit: window,
-          },
-        });
-      }
-    }
-
-    // Send first. Post detection only re-labels a response the vendor already
-    // refused, so a generous recall-oriented estimate is safe with respect to
-    // requests the vendor served: the cost of a false positive is at most an
-    // extra compaction/retry upstream.
+    // Send first. Nothing is judged before the request goes out, so a request
+    // the vendor serves is never blocked locally.
     const res = await next(input, init);
-    if (!postflight || res.status !== 400) return res;
+    if (res.status !== 400) return res;
 
-    const postNeed = estimateNeed(body, protocol, { high: true });
-    if (postNeed < window) return res;
+    // Only the vendor's generic 400 is classified, with the estimate the
+    // setting chose: generous (default) or the low under-count (opt-in).
+    const need = estimateNeed(body, protocol, { high: !underEstimate });
+    if (need < window) return res;
 
     let errText = "";
     try {
@@ -443,9 +431,9 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
       error: {
         type: "context_length_exceeded",
         code: "context_length_exceeded",
-        message: `generous estimate ${postNeed} tokens reaches ${modelIdOf(body)}'s declared context window of ${window}` +
+        message: `${underEstimate ? "low" : "generous"} estimate ${need} tokens reaches ${modelIdOf(body)}'s declared context window of ${window}` +
           (vendorMessage ? `; upstream said: ${vendorMessage}` : "") + " (post-error check)",
-        prompt_tokens: postNeed,
+        prompt_tokens: need,
         limit: window,
         ...(vendorMessage ? { upstream_message: vendorMessage } : {}),
       },

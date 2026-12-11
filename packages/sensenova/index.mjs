@@ -592,12 +592,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             de: "Generische Über-Kontext-400 von SenseNova umetikettieren",
           },
           description:
-            "Default on. The request is sent first. Only an upstream generic 400 (`inference request is invalid`) is classified; when the deliberately generous, recall-oriented heuristic estimate reaches the model's declared window, the error is re-labelled as 400 context_length_exceeded and the vendor's message is kept. The estimate is not an exact tokenizer or a mathematical upper bound. A false positive may cause an extra context compaction and retry; it never blocks a request the vendor already served. Turn off to keep the vendor's original error.",
+            "Default on. The request is always sent first: HTTP 200 and every non-400 response pass through untouched, so a request the vendor serves is never blocked locally. After an upstream generic 400 (`inference request is invalid`), an estimate of the prompt that reaches the model's declared window re-labels the error as 400 context_length_exceeded, keeping the vendor's message. Off keeps the vendor's original error for every model.",
           descriptions: {
-            zh: "默认开启。请求先发送给上游；只处理通用 400（`inference request is invalid`）。当刻意偏高、偏向召回率的启发式估算达到模型声明窗口时，改写成 400 context_length_exceeded 并保留厂商原文。该估算不是精确分词，也不是数学上界；误分类最多导致上层多一次上下文压缩与重试，不会阻断厂商已经服务的请求。关闭后保留厂商原始错误。",
-            "zh-TW": "預設開啟。請求先傳送給上游；只處理通用 400（`inference request is invalid`）。當刻意偏高、偏向召回率的啟發式估算達到模型宣告視窗時，改寫成 400 context_length_exceeded 並保留廠商原文。該估算不是精確分詞，也不是數學上界；誤分類最多導致上層多一次上下文壓縮與重試，不會阻斷廠商已經服務的請求。關閉後保留廠商原始錯誤。",
-            ja: "既定はオン。リクエストはまず送信されます。汎用 400（`inference request is invalid`）のみを分類し、意図的に高めで再現率重視のヒューリスティック推定がモデルの宣言ウィンドウに達した場合に、ベンダーの文言を保持したまま 400 context_length_exceeded に書き換えます。この推定は正確なトークナイザーでも数学的な上界でもありません。誤分類でも高々追加のコンテキスト圧縮と再試行が起きるだけで、ベンダーがすでに処理したリクエストを止めることはありません。オフにするとベンダーの元のエラーを保持します。",
-            de: "Standard an. Die Anfrage wird zuerst gesendet. Nur ein generischer 400 (`inference request is invalid`) wird klassifiziert; erreicht die bewusst großzügige, recall-orientierte Heuristik das deklarierte Fenster, wird der Fehler als 400 context_length_exceeded umetikettiert und die Anbietermeldung bleibt erhalten. Die Schätzung ist kein genauer Tokenizer und keine mathematische obere Schranke. Eine Fehlklassifizierung führt höchstens zu einer zusätzlichen Kontextkomprimierung und Wiederholung; sie blockiert keine Anfrage, die der Anbieter bereits bedient hat. Aus bewahrt den ursprünglichen Anbieterfehler.",
+            zh: "默认开启。请求总是先发送：HTTP 200 与所有非 400 响应原样透传，厂商会服务的请求绝不会被本地拦下。收到上游通用 400（`inference request is invalid`）后，如果对提示词的估算达到模型声明窗口，就改写成 400 context_length_exceeded 并保留厂商原文。关闭后所有模型都保留厂商原始错误。",
+            "zh-TW": "預設開啟。請求總是先傳送：HTTP 200 與所有非 400 回應原樣透傳，廠商會服務的請求絕不會被本機攔下。收到上游通用 400（`inference request is invalid`）後，如果對提示詞的估算達到模型宣告視窗，就改寫成 400 context_length_exceeded 並保留廠商原文。關閉後所有模型都保留廠商原始錯誤。",
+            ja: "既定はオン。リクエストは常に先に送信されます。HTTP 200 とすべての非 400 応答はそのまま通るため、ベンダーが処理するリクエストをローカルで止めることはありません。上流の汎用 400（`inference request is invalid`）の後、プロンプトの推定値がモデルの宣言ウィンドウに達していれば、ベンダーの文言を保持したまま 400 context_length_exceeded に書き換えます。オフにすると全モデルでベンダーの元のエラーを保持します。",
+            de: "Standard an. Die Anfrage wird immer zuerst gesendet: HTTP 200 und jede Nicht-400-Antwort gehen unverändert durch, eine vom Anbieter bediente Anfrage wird also nie lokal blockiert. Nach einem generischen Upstream-400 (`inference request is invalid`) wird der Fehler als 400 context_length_exceeded umetikettiert, wenn eine Schätzung des Prompts das deklarierte Fenster erreicht; die Anbietermeldung bleibt erhalten. Aus bewahrt für alle Modelle den ursprünglichen Anbieterfehler.",
           },
           default: true,
         },
@@ -610,52 +610,34 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             ja: "sensenova 以外のモデルも書き換える",
             de: "Auch nicht-sensenova-Modelle umetikettieren",
           },
-          description: "Extends postflight classification to every model this provider serves. Off by default: DeepSeek answers with a precise Go error, so re-labelling there adds only misclassification risk.",
+          description:
+            "Extends the generic-400 re-label to every model this provider serves. Off by default: DeepSeek answers with a precise Go error, so re-labelling there adds only misclassification risk.",
           descriptions: {
-            zh: "把发送后改写扩展到该供应商的所有模型。默认关闭：DeepSeek 返回精确的 Go 错误，在那里改写只会增加误分类风险。",
-            "zh-TW": "把傳送後改寫擴展到該供應商的所有模型。預設關閉：DeepSeek 回傳精確的 Go 錯誤，在那裡改寫只會增加誤分類風險。",
-            ja: "送信後のラベル付けをこのプロバイダーの全モデルに拡張します。既定はオフ。DeepSeek は正確な Go エラーを返すため、そこでの書き換えは誤分類リスクを増やすだけです。",
-            de: "Erweitert die Nachbearbeitung auf alle Modelle dieses Anbieters. Standard aus: DeepSeek antwortet mit einem präzisen Go-Fehler; das Umetikettieren erhöht dort nur das Risiko einer Fehlklassifikation.",
+            zh: "把通用 400 改写扩展到该供应商的所有模型。默认关闭：DeepSeek 返回精确的 Go 错误，在那里改写只会增加误分类风险。",
+            "zh-TW": "把通用 400 改寫擴展到該供應商的所有模型。預設關閉：DeepSeek 回傳精確的 Go 錯誤，在那裡改寫只會增加誤分類風險。",
+            ja: "汎用 400 の書き換えをこのプロバイダーの全モデルに拡張します。既定はオフ。DeepSeek は正確な Go エラーを返すため、そこでの書き換えは誤分類リスクを増やすだけです。",
+            de: "Erweitert das Umetikettieren des generischen 400 auf alle Modelle dieses Anbieters. Standard aus: DeepSeek antwortet mit einem präzisen Go-Fehler; das Umetikettieren erhöht dort nur das Risiko einer Fehlklassifikation.",
           },
           default: false,
         },
         {
-          key: "context_guard_preflight",
-          label: "Pre-send over-window guard (heuristic low estimate)",
+          key: "context_guard_under_estimate",
+          label: "Classify with the low estimate instead of the generous one",
           labels: {
-            zh: "发送前超窗拦截（启发式低估）",
-            "zh-TW": "傳送前超窗攔截（啟發式低估）",
-            ja: "送信前ウィンドウ超過チェック（ヒューリスティック低推定）",
-            de: "Vorab-Prüfung der Kontextlänge (heuristische Unterzählung)",
+            zh: "改用低估判断（而不是高估）",
+            "zh-TW": "改用低估判斷（而不是高估）",
+            ja: "高めの推定ではなく低めの推定で判定する",
+            de: "Mit der niedrigen statt der großzügigen Schätzung klassifizieren",
           },
           description:
-            "Default off. Optional local pre-check: if a LOW-direction heuristic estimate reaches the declared window, return 400 context_length_exceeded before sending. This is not a mathematical lower bound or a tokenizer; measured corpora without over-count do not prove zero false refusals for arbitrary input. Do not apply postflight's safety rationale here.",
+            "Default off: the generic 400 is classified with the deliberately generous, recall-oriented estimate, which catches more real over-window cases; a false positive costs at most one extra compaction/retry and never blocks a served request. On: the deliberately low under-count estimate is used instead, re-labelling fewer 400s. Neither estimate is an exact tokenizer; the low one is not a mathematical lower bound, so a false positive is still possible. Has no effect while the guard above is off.",
           descriptions: {
-            zh: "默认关闭。可选的本地发送前检查：当低估方向的启发式估算达到声明窗口时，在发送前返回 400 context_length_exceeded。它不是数学下界，也不是精确分词；历史语料不高估并不能证明对任意输入零误拒。不要把后处理的安全性理由套用到这里。",
-            "zh-TW": "預設關閉。可選的本機傳送前檢查：當低估方向的啟發式估算達到宣告視窗時，在傳送前回傳 400 context_length_exceeded。它不是數學下界，也不是精確分詞；歷史語料不高估並不能證明對任意輸入零誤拒。不要把後處理的安全性理由套用到這裡。",
-            ja: "既定はオフ。任意のローカル送信前チェックです。低め方向のヒューリスティック推定が宣言ウィンドウに達すると、送信前に 400 context_length_exceeded を返します。これは数学的な下界でも正確なトークナイザーでもありません。過去のコーパスで過大推定がなかったことは、任意入力での誤拒否ゼロを証明しません。後処理の安全性の理由をここに当てはめないでください。",
-            de: "Standard aus. Optionale lokale Vorabprüfung: Erreicht eine nach unten heuristicierte Schätzung das deklarierte Fenster, wird vor dem Senden 400 context_length_exceeded zurückgegeben. Dies ist keine mathematische untere Schranke und kein genauer Tokenizer; historische Korpora ohne Überschätzung beweisen keine Null-Fehlabweisung für beliebige Eingaben. Die Sicherheitsoverlegung des Nachlaufs gilt hier nicht.",
+            zh: "默认关闭：用刻意偏高、偏向召回率的估算判断通用 400，能抓到更多真正的超窗；误判最多多一次上下文压缩与重试，绝不会阻断已服务的请求。打开：改用刻意偏低的低估估算，改写的 400 更少。两种都不是精确分词；低估也不是数学下界，仍可能误判。上面的总开关关闭时此项无效。",
+            "zh-TW": "預設關閉：用刻意偏高、偏向召回率的估算判斷通用 400，能抓到更多真正的超窗；誤判最多多一次上下文壓縮與重試，絕不會阻斷已服務的請求。開啟：改用刻意偏低的低估估算，改寫的 400 更少。兩種都不是精確分詞；低估也不是數學下界，仍可能誤判。上面的總開關關閉時此項無效。",
+            ja: "既定はオフ：意図的に高めで再現率重視の推定で汎用 400 を判定し、実際のオーバーウィンドウをより多く捉えます。誤判定のコストは高々追加のコンテキスト圧縮と再試行 1 回で、処理済みのリクエストを止めることはありません。オン：意図的に低めの過小推定で判定し、書き換える 400 は少なくなります。どちらも正確なトークナイザーではなく、低い推定は数学的な下界でもないため、誤判定はあり得ます。上のスイッチがオフの間は効果がありません。",
+            de: "Standard aus: Der generische 400 wird mit der bewusst großzügigen, recall-orientierten Schätzung klassifiziert, was mehr echte Über-Kontext-Fälle erfasst; ein Fehlalarm kostet höchstens eine zusätzliche Komprimierung/Wiederholung und blockiert keine bediente Anfrage. An: Stattdessen wird die bewusst niedrige Unterzählung verwendet, es werden weniger 400er umetikettiert. Keine der beiden ist ein genauer Tokenizer; die niedrige ist keine mathematische untere Schranke, ein Fehlalarm bleibt also möglich. Ohne Wirkung, solange der Schalter darüber aus ist.",
           },
           default: false,
-        },
-        {
-          key: "context_guard_postflight",
-          label: "Post-send over-window re-label (generous high estimate)",
-          labels: {
-            zh: "发送后超窗改写（高估召回）",
-            "zh-TW": "傳送後超窗改寫（高估召回）",
-            ja: "送信後ウィンドウ超過ラベル付け（高めの推定・再現率重視）",
-            de: "Nachträgliche Über-Kontext-Umetikettierung (großzügige Schätzung)",
-          },
-          description:
-            "Default on. Send first; only a generic upstream 400 is classified with a deliberately generous, recall-oriented high heuristic. A false positive may cause an extra context compaction and retry upstream, but never blocks a request already served. This is not a mathematical upper bound. Off keeps the vendor's original error.",
-          descriptions: {
-            zh: "默认开启。先发送；只对上游通用 400 使用刻意偏高、偏向召回率的高估启发式分类。误分类最多导致额外一次上下文压缩与重试，不会阻断厂商已经服务的请求。这不是数学上界。关闭后保留厂商原始错误。",
-            "zh-TW": "預設開啟。先傳送；只對上游通用 400 使用刻意偏高、偏向召回率的高估啟發式分類。誤分類最多導致額外一次上下文壓縮與重試，不會阻斷廠商已經服務的請求。這不是數學上界。關閉後保留廠商原始錯誤。",
-            ja: "既定はオン。先に送信し、上流の汎用 400 のみを意図的に高めで再現率重視のヒューリスティックで分類します。誤分類でも高々追加のコンテキスト圧縮と再試行が起きるだけで、すでに処理されたリクエストを止めることはありません。数学的な上界ではありません。オフにするとベンダーの元のエラーを保持します。",
-            de: "Standard an. Erst senden; nur ein generischer Upstream-400 wird mit einer bewusst großzügigen, recall-orientierten Heuristik klassifiziert. Eine Fehlklassifizierung führt höchstens zu zusätzlicher Kontextkomprimierung und Wiederholung; sie blockiert keine bereits bediente Anfrage. Dies ist keine mathematische obere Schranke. Aus bewahrt den ursprünglichen Anbieterfehler.",
-          },
-          default: true,
         },
       ],
 
@@ -831,14 +813,14 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        // Plugin-local context guard: postflight (default) re-labels only
-        // SenseNova's generic 400 with a generous heuristic after the vendor
-        // has refused; preflight (opt-in) may refuse locally using a separate
-        // low heuristic. The option below decides model coverage.
+        // Plugin-local context guard: after SenseNova's generic 400 it
+        // re-labels the error as context_length_exceeded using one estimate,
+        // chosen by context_guard_under_estimate: the generous high estimate
+        // by default, the low under-count when that switch is on. It never
+        // refuses before sending. The other option decides model coverage.
         const guardOn = optionEnabled(magpie, options, "context_guard", true);
         const guardAll = optionEnabled(magpie, options, "context_guard_all_models", false);
-        const guardPreflight = optionEnabled(magpie, options, "context_guard_preflight", false);
-        const guardPostflight = optionEnabled(magpie, options, "context_guard_postflight", true);
+        const guardUnder = optionEnabled(magpie, options, "context_guard_under_estimate", false);
         const upstreamFetch = globalThis.fetch;
         // Same table the provider declares (live catalog, curated fallback):
         // the guard must judge against the window magpie shows, not a stale copy.
@@ -847,7 +829,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const fetch = guardOn
           ? guardFetch(upstreamFetch, () => models,
             (modelId) => guardCovers(modelId, guardOn, guardAll), protocol,
-            { preflight: guardPreflight, postflight: guardPostflight })
+            { underEstimate: guardUnder })
           : upstreamFetch;
         return {
           baseURL,

@@ -1,17 +1,15 @@
 // Tests for the SenseNova plugin-local context guard.
 // Run: bun test packages/sensenova/context-guard.test.mjs
 //
-// The guard has two independent detections. Postflight (default on) sends
-// first: the vendor's 400 is the only evidence a request did not fit, and
-// only that generic 400 is re-labelled as context_length_exceeded, using the
-// deliberately HIGH, recall-oriented estimate. Preflight (default off) is an
-// optional local check that refuses before sending using the LOW-direction
-// heuristic; it is not a mathematical lower bound, so a false refusal is
-// possible. These tests pin both directions and the reply-side behaviour,
-// per review point on PR #2088:
-//   0. pre-send refusal -> opt-in only (preflight, default off): with it off
-//      the wrapper awaits the reply, passes any non-400 through untouched
-//      (identity, streaming included), and only re-labels a generic 400.
+// The guard never judges a request before it is sent: every non-400 response
+// (streaming included) passes through untouched, and only the vendor's generic
+// 400 is re-labelled as context_length_exceeded. One estimate decides that
+// re-label: the deliberately HIGH, recall-oriented one by default, or the LOW
+// under-count when the setting asks for it. These tests pin both estimates and
+// the reply-side behaviour, per review point on PR #2088:
+//   0. pre-send refusal -> gone: the wrapper awaits the reply, passes any
+//      non-400 through untouched (identity, streaming included), and only
+//      re-labels a generic 400 after the vendor has refused.
 //   1. bytes/3 over-counted -> 6 B/token for ASCII (measured 4-5), plus
 //      per-character run caps measured on the API (8/128/16/8/64).
 //   2. images counted as text -> image_url / data: URL are skipped entirely.
@@ -79,7 +77,7 @@ test("review point 4: a vendor 200 is never refused locally, even when the estim
 
 test("review point 4: over-window generic 400 is re-labelled context_length_exceeded", async () => {
   // A 400 with the vendor's generic text, on a request our estimate says
-  // cannot fit: the one case postflight may classify. The vendor's message is
+  // cannot fit: the one case the guard may classify. The vendor's message is
   // kept, so the original evidence is not lost.
   let called = 0;
   const upstream = () => { called++; return generic400(); };
@@ -259,7 +257,7 @@ test("readBodyText supports a Request clone", async () => {
 
 // --- boundary / adversarial cases (added after red-green calibration) ---
 
-test("boundary: preflight off means no local refusal; a generic 400 is still classified", async () => {
+test("boundary: nothing is judged before sending; a generic 400 is still classified", async () => {
   const tiny = [{ id: "tiny", contextLength: 10_000 }];
 
   // Binary-search a filler length whose estimate equals exactly 10_000.
@@ -288,17 +286,20 @@ test("boundary: preflight off means no local refusal; a generic 400 is still cla
   expect(r2.status).toEqual(400);
   expect((await r2.json()).error.type).toEqual("context_length_exceeded");
 
-  // One token under the window by the LOW estimate: preflight does not refuse
-  // (the low estimate stays below the window), and postflight may classify
-  // with the HIGH recall heuristic on a vendor 400.
+  // One token under the window by the LOW estimate, over it by the high one:
+  // the request still goes out (no local refusal), and on a vendor generic 400
+  // the default high estimate classifies it while the low one does not.
   const under = { ...exact, messages: [{ role: "user", content: "x".repeat(lo - 1) }] };
   expect(estimateNeed(under)).toEqual(9_999);
   expect(estimateNeed(under, "chat", { high: true })).toBeGreaterThanOrEqual(10_000);
-  const offPre = guardFetch(() => Promise.resolve(new Response("ok", { status: 200 })), () => tiny, true,
-    "chat", { preflight: true });
-  expect((await offPre("/v1/chat/completions", post(under))).status).toEqual(200);
+  const sentOut = guardFetch(() => Promise.resolve(new Response("ok", { status: 200 })), () => tiny, true);
+  expect((await sentOut("/v1/chat/completions", post(under))).status).toEqual(200);
   const r3 = await bad("/v1/chat/completions", post(under));
   expect((await r3.json()).error.type).toEqual("context_length_exceeded");
+  const low = guardFetch(() => generic400(), () => tiny, true, "chat", { underEstimate: true });
+  const r4 = await low("/v1/chat/completions", post(under));
+  expect(r4.status).toEqual(400);
+  expect((await r4.json()).error.type).toEqual("invalid_request_error");
 });
 
 test("adversarial: malformed JSON body / non-object body passes through", async () => {
@@ -829,9 +830,9 @@ test("wire responses: input string/items and instructions are counted", () => {
   expect(estimateNeed({ model: "m", input: [items[3]] })).toEqual(bare);
 });
 
-// --- pre / post detection switch (context_guard_preflight) ---
+// --- the estimate the setting chooses (context_guard_under_estimate) ---
 
-test("post mode (default) never refuses before sending", async () => {
+test("the default never judges before sending, even far over the window", async () => {
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const body = {
@@ -843,34 +844,14 @@ test("post mode (default) never refuses before sending", async () => {
   expect(called).toEqual(1);
 });
 
-test("preflight mode refuses locally before sending and marks the check", async () => {
+test("the low-estimate setting never judges before sending either", async () => {
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const body = {
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: "x".repeat(2_400_000) }],
   };
-  const res = await guardFetch(upstream, () => MODELS, true, "chat", { preflight: true })(
-    "/v1/chat/completions", post(body));
-  expect(called).toEqual(0);
-  expect(res.status).toEqual(400);
-  const parsed = await res.json();
-  expect(parsed.error.type).toEqual("context_length_exceeded");
-  expect(parsed.error.message).toContain("pre-flight check");
-  expect(parsed.error.prompt_tokens).toBeGreaterThanOrEqual(262_144);
-});
-
-test("preflight mode uses the under-estimate heuristic: fitting filler still passes", async () => {
-  let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
-  // 1.8M filler is 225,000 real tokens at the measured cap and fits the
-  // 262,144 window. Pre mode uses the UNDER-estimate, so it must pass through.
-  const body = {
-    model: "sensenova-6.8-flash-lite",
-    messages: [{ role: "user", content: "x".repeat(1_800_000) }],
-  };
-  expect(estimateNeed(body)).toBeLessThan(262_144);
-  const res = await guardFetch(upstream, () => MODELS, true, "chat", { preflight: true })(
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { underEstimate: true })(
     "/v1/chat/completions", post(body));
   expect(res.status).toEqual(200);
   expect(called).toEqual(1);
@@ -908,23 +889,24 @@ test("magpie core's own overflow fixtures stay below the high estimator", () => 
 });
 
 
-test("postflight false keeps a generic 400 untouched even when the high estimate is over the window", async () => {
+test("the low-estimate setting keeps a generic 400 untouched when the low estimate fits", async () => {
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response(
     JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
     { status: 400 })); };
   const body = {
     model: "sensenova-6.8-flash-lite",
-    messages: [{ role: "user", content: "x".repeat(2_400_000) }],
+    messages: [{ role: "user", content: "x".repeat(1_800_000) }], // low fits, high over
   };
+  expect(estimateNeed(body)).toBeLessThan(262_144);
   expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
-  const res = await guardFetch(upstream, () => MODELS, true, "chat", { postflight: false })(
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { underEstimate: true })(
     "/v1/chat/completions", post(body));
   expect(called).toEqual(1);
   expect((await res.json()).error.type).toEqual("invalid_request_error");
 });
 
-test("postflight uses the high estimate: a generic 400 is re-labelled", async () => {
+test("the default uses the high estimate: a generic 400 is re-labelled", async () => {
   const upstream = () => Promise.resolve(new Response(
     JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
     { status: 400 }));
@@ -934,9 +916,27 @@ test("postflight uses the high estimate: a generic 400 is re-labelled", async ()
   };
   expect(estimateNeed(body)).toBeLessThan(262_144);
   expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
-  const res = await guardFetch(upstream, () => MODELS, true, "chat", { postflight: true })(
+  const res = await guardFetch(upstream, () => MODELS, true)(
     "/v1/chat/completions", post(body));
-  expect((await res.json()).error.type).toEqual("context_length_exceeded");
+  const parsed = await res.json();
+  expect(parsed.error.type).toEqual("context_length_exceeded");
+  expect(parsed.error.message).toContain("generous estimate");
+});
+
+test("the low-estimate setting re-labels a generic 400 when the low estimate itself is over", async () => {
+  const upstream = () => Promise.resolve(new Response(
+    JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
+    { status: 400 }));
+  const body = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }], // low estimate over too
+  };
+  expect(estimateNeed(body)).toBeGreaterThanOrEqual(262_144);
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { underEstimate: true })(
+    "/v1/chat/completions", post(body));
+  const parsed = await res.json();
+  expect(parsed.error.type).toEqual("context_length_exceeded");
+  expect(parsed.error.message).toContain("low estimate");
 });
 
 
@@ -1079,9 +1079,9 @@ test("reasoning rewrite with URL + init.body keeps init headers", async () => {
 });
 
 
-// --- postflight across all three wires ---
+// --- the estimate across all three wires ---
 
-test("postflight classifies the same generic 400 on chat, anthropic and responses wires", async () => {
+test("the same generic 400 is classified on chat, anthropic and responses wires", async () => {
   const generic = () => Promise.resolve(new Response(
     JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
     { status: 400 }));

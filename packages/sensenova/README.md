@@ -94,10 +94,19 @@ the same account share the prefix. Two provider options:
 create a key on browser sign-in (default on), prune old magpie keys (default off,
 keeps this account's newest two).
 
-A third option adds the context guard with two independent switches:
+A third option adds the context guard. It never touches a request before it is
+sent — HTTP 200 and every non-400 response pass through untouched, so a request
+the vendor serves is never blocked locally. After an upstream generic 400
+(`inference request is invalid`) an estimate of the prompt decides whether to
+re-label it as `400 context_length_exceeded`, keeping the vendor's message:
 
-- **Post-send re-label (`context_guard_postflight`, default on)** — the request is sent first. Only an upstream generic 400 (`inference request is invalid`) is classified; a deliberately HIGH, recall-oriented heuristic estimate at or above the model's declared window re-labels it as `400 context_length_exceeded`, keeping the vendor's message. This is not an exact tokenizer or a mathematical upper bound. A false positive may cause an extra context compaction and retry upstream; it never blocks a request the vendor already served. Turning this off keeps the vendor's original error untouched.
-- **Pre-send guard (`context_guard_preflight`, default off)** — an optional local pre-check using a LOW-direction heuristic estimate. It is not a proof for all tokenizer inputs: historical corpora with no over-count do not guarantee zero false refusals on arbitrary text. It must be explicitly enabled.
+- **Generous estimate (default)** — the deliberately HIGH, recall-oriented
+  heuristic, which catches more real over-window cases. It is not an exact
+  tokenizer or a mathematical upper bound; a false positive costs at most one
+  extra context compaction and retry and never blocks a served request.
+- **Low estimate (`context_guard_under_estimate`, off by default)** — the
+  deliberately LOW under-count instead, so fewer 400s are re-labelled. It is not
+  a mathematical lower bound, so a false positive is still possible.
 
 The low estimator under-counts measured text families (English ~6 bytes/token with measured run caps of 8/128/16/8/64, CJK 0.4/char, digits 3.5/char, emoji 2, images skipped, reply budget not counted); on the 21 training families it never exceeds the real count (median 0.58x). The high estimator is entropy-band calibrated on 33 API-measured families; it favours recall over precision. Measured data: 21 training + 12 held-out corpora, no family below the API count; across all 38 measured families (those 33 plus five magpie-core repeated-word fixtures) the high estimate stays at or above the real count, min 1.005x, median ~1.9x, max 3.08x. Structural overhead is per wire: chat 100 (measured 127), Anthropic 4, Responses 4. The window comes from the live catalogue.
 
@@ -106,13 +115,12 @@ The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the
 ambiguous one, so re-labelling it is the only way to tell an over-window request
 from a malformed one. DeepSeek answers with a precise Go error
 (`json: cannot unmarshal ...`), so its 400 already says what went wrong — guarding
-it there would add false-classification risk without adding disambiguation. Two
+it there would add false-classification risk without adding disambiguation. Three
 options control this:
 
-- `context_guard` (default on) — the guard itself; off disables it everywhere.
+- `context_guard` (default on) — the guard itself; off disables it everywhere and keeps every vendor error.
 - `context_guard_all_models` (default off) — also guard the non-sensenova models.
-- `context_guard_preflight` (default off) — optional pre-send local check using the heuristic low estimate; not a mathematical zero-false-refusal guarantee.
-- `context_guard_postflight` (default on) — post-send generic-400 re-label using the generous high estimate.
+- `context_guard_under_estimate` (default off) — classify the generic 400 with the low estimate instead of the default generous one.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue
