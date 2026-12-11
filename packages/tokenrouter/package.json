@@ -1,0 +1,44 @@
+{
+  "name": "@magpie-community/opencode-tokenrouter-auth",
+  "version": "0.1.0",
+  "description": "TokenRouter provider plugin for magpie and OpenCode: API-key requests, live models, wallet/key allowance card",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "util.mjs",
+    "pricing.mjs",
+    "billing.mjs",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "tokenrouter"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins",
+    "directory": "packages/tokenrouter"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "engines": {
+    "node": ">=20.3",
+    "magpie": ">=0.1.6179"
+  },
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMwYjEyMjAiLz48Y2lyY2xlIGN4PSIyMCIgY3k9IjMyIiByPSI2IiBmaWxsPSIjNGFkN2ZmIi8+PGNpcmNsZSBjeD0iNDQiIGN5PSIyMCIgcj0iNiIgZmlsbD0iIzdjZjI5YSIvPjxjaXJjbGUgY3g9IjQ0IiBjeT0iNDQiIHI9IjYiIGZpbGw9IiNmZmQxNjYiLz48cGF0aCBkPSJNMjUgMjkgMzkgMjJNMjUgMzVsMTQgNyIgc3Ryb2tlPSIjZTZlZGYzIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg==",
+    "maxConcurrency": 8
+  }
+}
