@@ -127,10 +127,12 @@ test("an account signed in since 0.2.16 (16 digits) checks in on a 15-digit id m
   expect(id).not.toBe("123456789012345")
   expect(_internal.ugDevice(signedIn({ deviceId: "1234567890123456", uid: "u-2" }))).not.toBe(id)
   expect(_internal.ugDevice(signedIn({ deviceId: "6543210987654321" }))).not.toBe(id)
-  // every fresh Trae CN sign-in's device: none is checked in on as it is
+  // a fresh sign-in since 0.2.69 is 15 digits, so its check-in goes on it as
+  // it is (an older 16-digit auth is still made into a 15-digit one above)
   for (let i = 0; i < 50; i++) {
     const d = _internal.newDevice(_internal.SITES["trae-cn"]).deviceId
-    expect(_internal.ugDevice(signedIn({ deviceId: d }))).toMatch(/^[1-9]\d{14}$/)
+    expect(d).toMatch(/^[1-9]\d{14}$/)
+    expect(_internal.ugDevice(signedIn({ deviceId: d }))).toBe(d)
   }
 })
 
@@ -139,9 +141,13 @@ test("an id already 15 digits is the account's own, as it is", () => {
   expect(_internal.ugDevice(signedIn({ deviceId: "", uid: "" }))).toBe("")
 })
 
-test("a new Trae CN sign-in's device is 16 digits; Trae Global's stays 19", () => {
-  expect(_internal.newDevice(_internal.SITES["trae-cn"]).deviceId).toMatch(/^[1-9]\d{15}$/)
-  expect(_internal.newDevice(_internal.SITES["trae-global"]).deviceId).toMatch(/^[1-9]\d{18}$/)
+test("a new Trae CN sign-in's device is 15 digits and 64 hex; Trae Global's stays 19 and 32", () => {
+  const cn = _internal.newDevice(_internal.SITES["trae-cn"])
+  expect(cn.deviceId).toMatch(/^[1-9]\d{14}$/)
+  expect(cn.machineId).toMatch(/^[0-9a-f]{64}$/)
+  const global = _internal.newDevice(_internal.SITES["trae-global"])
+  expect(global.deviceId).toMatch(/^[1-9]\d{18}$/)
+  expect(global.machineId).toMatch(/^[0-9a-f]{32}$/)
 })
 
 test("an account with a 16-digit device checks in on 15 digits; chat pages keep the device each signed in with", async () => {
