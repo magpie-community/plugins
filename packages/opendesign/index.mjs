@@ -142,10 +142,208 @@ function withoutBillingLine(body) {
   return out
 }
 
-// billingLineGone is the body of a request to a model without Claude Code's
-// billing line (withoutBillingLine), or undefined when it goes as it came:
-// not a model's API, not JSON, or no such line in it.
-async function billingLineGone(input, init = {}) {
+// amr-link's chat completions turn away shapes every other vendor takes, with
+// a 400 "[code=upstream_error] The request could not be completed." that
+// names no field (plugins#2330, pcc-258's measurements on
+// deepseek-v4.1-flash-eco: each shape refused as sent, answered once
+// repaired). An MCP-rich client (Antigravity) sends its whole tool set every
+// turn, so one tool with no parameters, or two servers' tools of one name,
+// ended every turn at this account:
+//
+//   - a tool whose parameters are missing, null or {}; a root with
+//     properties and no type; a type word in upper case anywhere
+//     ("OBJECT", "STRING"); a root that is a union (oneOf / anyOf) with no
+//     type; two tools of one name;
+//   - response_format {"type":"json_object"}, streamed or not, while
+//     json_schema is answered;
+//   - a message whose content is [] or only empty text parts, and a user
+//     message whose content is "" (a tool message's "" is answered).
+//
+// chatShaped repairs each the way the request still means the same thing: a
+// tool with no parameters takes none ({"type":"object","properties":{}}), a
+// root that says no type is an object's (a tool's arguments are always one,
+// as Chat Completions says), type words go in lower case, a root union of
+// objects is one object with every branch's properties and the properties
+// all of them require, a second tool of a name already given is left out
+// (the caller can't tell the two apart in a call either), json_object is
+// asked as json_schema of any object, an empty text part is left out, and a
+// message with nothing left in it is left out, or "" for an assistant's or a
+// tool's. Nested unions and nested type lists are answered and stay as
+// given. A root of another type (string, array, ["string","null"]) has
+// nothing it could be sent as that means the same, so it goes as given and
+// its 400 fails over (relayUpstreamFailed). Only Chat Completions was
+// measured; Responses and Anthropic's messages go as they came.
+const CHAT = /\/chat\/completions\/?$/
+// CHAT_SHAPE is a look, before parsing, for what chatShaped could repair
+const CHAT_SHAPE = /"tools"\s*:|"json_object"|"content"\s*:\s*(?:""|\[\s*\])|"text"\s*:\s*""/
+const plainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+// the keywords whose value is one schema, or (items) a list of them
+const ONE_SCHEMA = ["items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"]
+const SCHEMA_LISTS = ["anyOf", "oneOf", "allOf", "prefixItems"]
+const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]
+
+// lowerTypes is a schema with every type word in lower case, at every depth;
+// the same value when it had none in upper case. A property named "type" is
+// a schema of its own, and enum, const and default values are data, never
+// changed.
+function lowerTypes(s) {
+  if (Array.isArray(s)) {
+    let changed = false
+    const out = s.map((x) => {
+      const y = lowerTypes(x)
+      if (y !== x) changed = true
+      return y
+    })
+    return changed ? out : s
+  }
+  if (!plainObject(s)) return s
+  let out = s
+  const put = (k, v) => {
+    if (v === s[k]) return
+    if (out === s) out = { ...s }
+    out[k] = v
+  }
+  if (typeof s.type === "string") put("type", s.type.toLowerCase())
+  else if (Array.isArray(s.type) && s.type.every((t) => typeof t === "string") && s.type.some((t) => t !== t.toLowerCase())) put("type", s.type.map((t) => t.toLowerCase()))
+  for (const k of [...ONE_SCHEMA, ...SCHEMA_LISTS]) if (k in s) put(k, lowerTypes(s[k]))
+  for (const k of SCHEMA_MAPS) {
+    if (!plainObject(s[k])) continue
+    let changed = false
+    const map = {}
+    for (const [name, sub] of Object.entries(s[k])) {
+      map[name] = lowerTypes(sub)
+      if (map[name] !== sub) changed = true
+    }
+    if (changed) put(k, map)
+  }
+  return out
+}
+
+// isObjectSchema is a schema of an object: type "object", or properties and
+// no type
+const isObjectSchema = (b) => plainObject(b) && (b.type === "object" || (b.type === undefined && plainObject(b.properties))) && (b.properties === undefined || plainObject(b.properties))
+
+// unionOfObjects is a root union whose every branch is an object's as one
+// object: every branch's properties (a property two branches give
+// differently is either), required where every branch requires it, and the
+// root's other words (description, $defs) as they were. Undefined when a
+// branch isn't an object's ($ref, another type) or the root has both
+// unions.
+function unionOfObjects(r) {
+  if (r.anyOf && r.oneOf) return undefined
+  const key = r.anyOf ? "anyOf" : "oneOf"
+  const branches = r[key]
+  if (!Array.isArray(branches) || !branches.length || !branches.every(isObjectSchema)) return undefined
+  const given = new Map()
+  for (const b of branches)
+    for (const [name, sub] of Object.entries(b.properties ?? {})) {
+      const list = given.get(name) ?? []
+      if (!list.some((x) => JSON.stringify(x) === JSON.stringify(sub))) list.push(sub)
+      given.set(name, list)
+    }
+  const properties = {}
+  for (const [name, list] of given) properties[name] = list.length === 1 ? list[0] : { anyOf: list }
+  const required = branches.map((b) => (Array.isArray(b.required) ? b.required : [])).reduce((a, b) => a.filter((n) => b.includes(n)))
+  const { [key]: _, ...rest } = r
+  return { ...rest, type: "object", properties, ...(required.length ? { required } : {}) }
+}
+
+// toolSchema is a tool's parameters as amr-link takes them (above); the same
+// value when they need nothing
+function toolSchema(s) {
+  if (!plainObject(s) || !Object.keys(s).length) return { type: "object", properties: {} }
+  let r = lowerTypes(s)
+  if (r.type === undefined && r.properties === undefined && (r.anyOf || r.oneOf)) return unionOfObjects(r) ?? r
+  if (r.type === undefined) r = { type: "object", ...r }
+  else if (Array.isArray(r.type) && r.type.includes("object") && r.type.every((t) => t === "object" || t === "null")) r = { ...r, type: "object" }
+  if (r.type === "object" && r.properties === undefined) r = { ...r, properties: {} }
+  return r
+}
+
+// chatTools is a request's tools with their parameters repaired and a
+// second tool of a name already given left out; the same list when none
+// needed it
+function chatTools(list) {
+  let changed = false
+  const seen = new Set()
+  const out = []
+  for (const t of list) {
+    const fn = plainObject(t) ? t.function : undefined
+    if (!plainObject(fn) || typeof fn.name !== "string") {
+      out.push(t)
+      continue
+    }
+    if (seen.has(fn.name)) {
+      changed = true
+      continue
+    }
+    seen.add(fn.name)
+    const parameters = toolSchema(fn.parameters)
+    if (parameters === fn.parameters) {
+      out.push(t)
+      continue
+    }
+    changed = true
+    out.push({ ...t, function: { ...fn, parameters } })
+  }
+  return changed ? out : list
+}
+
+// filledMessages are a request's messages with no empty text part, and none
+// with nothing in it but an assistant's or a tool's, which say ""; the same
+// list when none needed it
+function filledMessages(list) {
+  let changed = false
+  const out = []
+  for (const m of list) {
+    if (!plainObject(m)) {
+      out.push(m)
+      continue
+    }
+    let c = m.content
+    if (Array.isArray(c) && c.some((p) => plainObject(p) && p.type === "text" && p.text === "")) c = c.filter((p) => !(plainObject(p) && p.type === "text" && p.text === ""))
+    if (isEmpty(c)) {
+      if (m.role !== "assistant" && m.role !== "tool") {
+        changed = true
+        continue
+      }
+      c = ""
+    }
+    if (c === m.content) {
+      out.push(m)
+      continue
+    }
+    changed = true
+    out.push({ ...m, content: c })
+  }
+  return changed ? out : list
+}
+
+// JSON_OBJECT is response_format's json_object as amr-link answers it: a
+// json_schema of any object
+const JSON_OBJECT = { type: "json_schema", json_schema: { name: "response", schema: { type: "object" } } }
+
+// chatShaped is a chat completions body as amr-link takes it (above); the
+// same object when it needed nothing
+function chatShaped(body) {
+  if (!plainObject(body)) return body
+  let out = body
+  const put = (k, v) => {
+    if (v === body[k]) return
+    if (out === body) out = { ...body }
+    out[k] = v
+  }
+  if (Array.isArray(body.tools)) put("tools", chatTools(body.tools))
+  if (body.response_format?.type === "json_object") put("response_format", JSON_OBJECT)
+  if (Array.isArray(body.messages)) put("messages", filledMessages(body.messages))
+  return out
+}
+
+// bodyToSend is the body of a request to a model as it goes to amr-link:
+// without Claude Code's billing line (withoutBillingLine), and on chat
+// completions in the shape amr-link takes (chatShaped). Undefined when it
+// goes as it came: not a model's API, not JSON, or nothing to change.
+async function bodyToSend(input, init = {}) {
   const req = input instanceof Request ? input : null
   let path = ""
   try {
@@ -154,15 +352,19 @@ async function billingLineGone(input, init = {}) {
   if (!MODEL_API.test(path)) return undefined
   let text = init.body ?? (req && req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined)
   if (text instanceof ArrayBuffer || ArrayBuffer.isView(text)) text = new TextDecoder().decode(text)
-  if (typeof text !== "string" || !text.includes(BILLING_MARK)) return undefined
+  if (typeof text !== "string") return undefined
+  const billing = text.includes(BILLING_MARK)
+  const shape = CHAT.test(path) && CHAT_SHAPE.test(text)
+  if (!billing && !shape) return undefined
   let body
   try {
     body = JSON.parse(text)
   } catch {
     return undefined
   }
-  const bare = withoutBillingLine(body)
-  return bare === body ? undefined : JSON.stringify(bare)
+  let out = billing ? withoutBillingLine(body) : body
+  if (shape) out = chatShaped(out)
+  return out === body ? undefined : JSON.stringify(out)
 }
 
 // relayUpstreamFailed tells magpie that a 400 was the relay's failure, not
@@ -230,8 +432,9 @@ const signFor = (key, workspace = "") => async (input, init = {}) => {
   // an account signed in to a chosen workspace is billed there; one signed in
   // with none sends whatever the caller sent, as before
   for (const [name, value] of Object.entries(workspaceHeaders(workspace))) h.set(name, value)
-  // a model's request without Claude Code's billing line (billingLineGone)
-  const body = await billingLineGone(input, init)
+  // a model's request without Claude Code's billing line, in the shape
+  // amr-link takes (bodyToSend)
+  const body = await bodyToSend(input, init)
   if (body !== undefined) h.delete("content-length")
   // the global fetch as it is when the request is sent: the host's own,
   // with its proxy and redirect rules, never one captured at load
@@ -1830,4 +2033,4 @@ export const OpenDesignAuthPlugin = async (input) => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { accountIdsOf, authOf, chooseWorkspace, deviceSignIn, pinOf, pinned, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, chatShaped, chooseWorkspace, deviceSignIn, pinOf, pinned, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
