@@ -23,10 +23,18 @@ export function compactSources(items, limit = 15) {
   return out;
 }
 
+const NOTE_ID = /^[0-9a-f]{24}$/i;
+
+export function normalizeNoteId(value) {
+  const id = String(value ?? "").trim();
+  if (!NOTE_ID.test(id)) throw new Error("note_id 无效：必须是 24 位十六进制字符");
+  return id.toLowerCase();
+}
+
 export function noteUrl(noteId, xsecToken = "") {
   const token = String(xsecToken ?? "").trim();
   const suffix = token ? `?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_search` : "";
-  return `https://www.xiaohongshu.com/explore/${noteId}${suffix}`;
+  return `https://www.xiaohongshu.com/explore/${encodeURIComponent(String(noteId ?? "").trim())}${suffix}`;
 }
 
 export function extractJsonAt(text, start) {
@@ -242,9 +250,10 @@ export function parseNoteArgs(args = {}) {
       if (tokenMatch) urlToken = decodeURIComponent(tokenMatch[1]);
     }
   }
-  const noteId = String(args.note_id ?? "").trim() || urlId;
+  const rawNoteId = String(args.note_id ?? "").trim() || urlId;
   const xsecToken = String(args.xsec_token ?? "").trim() || urlToken;
-  if (!noteId) throw new Error("请提供 note_id 或 note_url");
+  if (!rawNoteId) throw new Error("请提供 note_id 或包含有效 note_id 的 note_url");
+  const noteId = normalizeNoteId(rawNoteId);
   return { noteId, xsecToken };
 }
 

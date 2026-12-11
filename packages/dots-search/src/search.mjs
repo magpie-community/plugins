@@ -3,7 +3,7 @@ import { dotsSearch } from "./dots.mjs";
 const ERROR = "[magpie-dots-search]";
 
 export function createDotsSearchHook({
-  searchTimeoutMs = 26_000,
+  searchTimeoutMs = 28_500,
   maxSources = 15,
   options = {},
   searchFn = dotsSearch,
