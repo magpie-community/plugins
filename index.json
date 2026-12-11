@@ -50709,9 +50709,65 @@
               "maxConcurrency": 8
             }
           }
+        },
+        "0.1.14": {
+          "file": "tgz/magpie-community-opencode-mistral-vibe-auth-0.1.14.tgz",
+          "integrity": "sha512-DA9BErp/JKcj//pjWPVbHQ618wd7lrvFN22B61C9F7s9XmZ+/91INOm5w/y6wKv/+4jCjm3+qJEAeWeAJTcbnw==",
+          "time": "2026-12-11T18:52:35.377Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-mistral-vibe-auth",
+            "version": "0.1.14",
+            "description": "Magpie/OpenCode model provider for a Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe harness over the Agent Client Protocol (vibe-acp)",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "relay.mjs",
+              "anthropic.mjs",
+              "acp.mjs",
+              "mcp-server.mjs",
+              "platform.mjs",
+              "install.mjs",
+              "signin.mjs",
+              "usage.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md",
+              "README.en.md",
+              "LICENSE",
+              "NOTICE.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "mistral",
+              "vibe",
+              "acp"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/mistral-vibe"
+            },
+            "scripts": {
+              "test": "bun test"
+            },
+            "engines": {
+              "magpie": ">=0.1.4246"
+            },
+            "magpie": {
+              "maxConcurrency": 8
+            }
+          }
         }
       },
-      "latest": "0.1.13",
+      "latest": "0.1.14",
       "readme": "# Mistral Vibe\n\n用 Le Chat 套餐（Pro、Team、Student）里的 Vibe 额度，在任意 Agent 里使用 Mistral 的模型。\n\n请求由 Mistral 自己的 Vibe 通过 ACP（`vibe-acp`）发出，本插件自己不向 Mistral 发模型请求（自己发的只有卡片读取套餐账单、读取账号的模型目录，都和 Vibe CLI 的做法一样）。Mistral 的说法是：通过 ACP 在第三方工具里使用 Mistral 的 harness 是允许的。所以从 12-01 起，用量照样算在套餐的 Vibe 额度里，不算 API 额度。\n\n## 使用\n\n1. 在 magpie 的「插件」页安装 Mistral Vibe。\n2. 在「提供方」里添加 Mistral Vibe，点「使用 Mistral 登录」，在浏览器里登录并选工作区。也可以粘贴在 console.mistral.ai 上生成的 Vibe 密钥。\n3. 本机没有 `vibe-acp` 时，登录会自动把 Mistral 发布的 vibe-acp 3.2.0 装到插件自己的目录。已经用 `uv tool install mistral-vibe` 装过的，会优先用那一份。\n\n账号卡片显示套餐本月的 Vibe 额度。\n\n## 说明\n\n- 每个对话在自己的 `vibe-acp` 里运行，用的是插件自己的 Vibe 目录，不读也不改你的 `~/.vibe` 和系统钥匙串。\n- Vibe 的提示缓存跟着会话走，所以 Agent 的对话在最后一条消息后保留 `vibe-acp` 一小时，一次性的请求（生成标题、补全建议）保留十分钟。同时超过八个对话时，先让出一次性的请求。不接着上一轮的请求（比如 Claude Code 自动模式的审查请求，每次都整段重发）会把同一个会话回退到开头再整段发进去，会话不变，和上一次相同的开头都能命中缓存。Agent 带上自己的会话时（Claude Code 经 magpie 会带），同一会话、同一子 Agent、同一系统提示的请求不论第一条消息是什么都算一个对话，所以审查请求在整个 Claude Code 会话里只用一个会话。从对话历史分出去的旁路请求（补全建议、压缩、`/btw`）接着主对话的会话发，主对话的下一条消息来时会话回退到旁路请求之前，这条消息仍然只发它自己。为了拿到回退要用的消息 id，插件对 vibe-acp 自称 Mistral 的 VS Code 扩展。必须开新会话的对话（magpie 或插件重启、工具变了）这第一条消息只有 Vibe 自己的系统提示能命中缓存。\n- Agent 的工具以 MCP 的形式交给 Vibe。Vibe 每次调用工具前都会询问，插件把这个询问转成 `tool_use` 交回 Agent，拿到结果后同一轮继续。\n- Vibe 不会为对话生成标题，不保存会话记录，也不向 Mistral 发送它的使用和工具事件（Vibe 自带的遥测开关已关闭）。\n- Vibe 不会在提交里加 \"Co-Authored-By: Mistral Vibe\"（它的 `include_commit_signature` 已关闭），提交怎么署名由智能体自己的设置决定。\n- 模型：账号的 Vibe 模型目录里有的（视套餐而定，包括 DeepSeek V4.1 Flash、GLM 5.3 等），列模型时就读取，登录后马上就有；读不到目录、或目录里没有能用的模型时，是 Mistral Medium 3.5 和 Mistral Large 4。\n"
     },
     "@magpie-community/opencode-mobook-auth": {
@@ -77442,10 +77498,63 @@
               }
             }
           }
+        },
+        "0.1.1": {
+          "file": "tgz/magpie-community-tools-dots-search-0.1.1.tgz",
+          "integrity": "sha512-lC+FRQfeQwGm03ptpwbh1RrSUfS3XYfPlGhebLCGpKFMfVMefmfYbmfapPyiekVt5jLX9VuzrAqyLCgx7rKzYQ==",
+          "time": "2026-12-11T18:52:35.109Z",
+          "manifest": {
+            "name": "@magpie-community/tools-dots-search",
+            "version": "0.1.1",
+            "description": "Xiaohongshu's Dots AI as a Magpie web search source, with tools to read a note's text, images and comments",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "src",
+              "README.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-tools",
+              "mcp",
+              "xiaohongshu",
+              "xhs",
+              "dots",
+              "web-search",
+              "puppeteer"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/dots-search"
+            },
+            "engines": {
+              "node": ">=20"
+            },
+            "scripts": {
+              "test": "bun test"
+            },
+            "dependencies": {
+              "puppeteer-core": "26.1.0"
+            },
+            "magpie": {
+              "options": {
+                "timeoutMs": 50000,
+                "searchTimeoutMs": 28500,
+                "maxSources": 15,
+                "profileDir": "",
+                "chromePath": "",
+                "headless": true
+              }
+            }
+          }
         }
       },
-      "latest": "0.1.0",
-      "readme": "# @magpie-community/tools-dots-search\n\nXiaohongshu's built-in “点点” (Dots) AI as a web search source in Magpie, plus tools for every agent to read a note's full text, images and all comments.\n\n```sh\nmagpie plugin add @magpie-community/tools-dots-search\n```\n\n## Account risk\n\n- This plugin drives a signed-in Xiaohongshu web session with browser automation. Xiaohongshu may rate-limit, restrict features or ban accounts it detects as automated. Use a secondary account, not your main one.\n- With the Dots web search source enabled, **every** Magpie web search sends a query to Xiaohongshu through this account and leaves a new Dots conversation (`ai_chat_tab?searchKeyWord=…`). Xiaohongshu can see those records; decide whether the frequency and volume are acceptable for you.\n\n## What it adds\n\n- **Web search source `dots`**: every Magpie web search also asks Dots and returns its answer with the notes and web pages it cites. A failed or timed-out Dots call returns nothing, so the other search sources still answer.\n- **`xhs_dots_search`**: ask Dots a question and get the full answer, conversation link and cited notes or web pages.\n- **`xhs_dots_note`**: read one note's text, images, author, publish time and comments. `max_comments: 0` (the default) loads every comment and expands sub-replies.\n- **`xhs_dots_collect`**: search, then collect several notes in one call; `remaining` lets the next call continue.\n\nMagpie serves these tools on its own tools MCP server, `/mcp/magpie/tools`, named `<plugin>_<tool>`. The package contains the plugin and tool definitions; **there is no separate MCP server to download or start**.\n\n## Sign in once\n\nDots uses the Xiaohongshu web session in a dedicated Chrome profile, not an official API. The default profile is:\n\n- Windows: `C:\\Users\\<you>\\.config\\magpie\\plugin-data\\magpie-dots-search\\profile`\n- macOS/Linux: `~/.config/magpie/plugin-data/magpie-dots-search/profile`\n\nOn first use, open Chrome with that profile, sign in to Xiaohongshu (QR code or the normal web login), then close the window:\n\n```powershell\n# Windows PowerShell\n& \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --user-data-dir=\"$HOME\\.config\\magpie\\plugin-data\\magpie-dots-search\\profile\" \"https://www.xiaohongshu.com\"\n```\n\n```sh\n# macOS\n\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --user-data-dir=\"$HOME/.config/magpie/plugin-data/magpie-dots-search/profile\" \"https://www.xiaohongshu.com\"\n\n# Linux\ngoogle-chrome --user-data-dir=\"$HOME/.config/magpie/plugin-data/magpie-dots-search/profile\" \"https://www.xiaohongshu.com\"\n```\n\nThe profile is never part of the package and is never uploaded. If the session expires or Xiaohongshu asks for verification, sign in again the same way.\n\n## Options\n\n- `timeoutMs`: how long `xhs_dots_search` waits, default `50000`.\n- `searchTimeoutMs`: how long the `web_search` search source waits, default `26000` (Magpie's search source limit is 30 seconds).\n- `maxSources`: maximum cited sources, default `15`.\n- `profileDir`: override the Chrome profile path. A leading `~` is expanded.\n- `chromePath`: override Chrome. Otherwise Magpie looks in the usual Windows, macOS and Linux locations and honors `CHROME_PATH`.\n- `headless`: run Chrome headless, default `true`.\n\n## Notes and limits\n\n- Dots is an interactive web product. Results depend on the signed-in account, region and what Xiaohongshu currently returns; it may change or stop working without notice.\n- Comments are loaded from the web page. Deleted comments, comments visible only in the app, or a verification challenge cannot be guaranteed.\n- Images are returned as URLs and sizes. Text inside images is read by the model's own vision when needed; this package performs **no local OCR**.\n- Unofficial. Use it within Xiaohongshu's terms and your local rules.\n\n## Test\n\n```sh\nbun test packages/dots-search\n```\n\nThe tests check the hooks and parsing only; they do not launch Chrome or call Xiaohongshu.\n"
+      "latest": "0.1.1",
+      "readme": "# @magpie-community/tools-dots-search\n\nXiaohongshu's built-in “点点” (Dots) AI as a web search source in Magpie, plus tools for every agent to read a note's full text, images and all comments.\n\n```sh\nmagpie plugin add @magpie-community/tools-dots-search\n```\n\n## Account risk\n\n- This plugin drives a signed-in Xiaohongshu web session with browser automation. Xiaohongshu may rate-limit, restrict features or ban accounts it detects as automated. Use a secondary account, not your main one.\n- With the Dots web search source enabled, **every** Magpie web search sends a query to Xiaohongshu through this account and leaves a new Dots conversation (`ai_chat_tab?searchKeyWord=…`). Xiaohongshu can see those records; decide whether the frequency and volume are acceptable for you.\n\n## What it adds\n\n- **Web search source `dots`**: every Magpie web search also asks Dots and returns its answer with the notes and web pages it cites. A failed or timed-out Dots call returns nothing, so the other search sources still answer.\n- **`xhs_dots_search`**: ask Dots a question and get the full answer, conversation link and cited notes or web pages.\n- **`xhs_dots_note`**: read one note's text, images, author, publish time and comments. `note_id` is the 24-character hexadecimal id; a full note link works too. `max_comments: 0` (the default) loads every comment and expands sub-replies.\n- **`xhs_dots_collect`**: search, then collect several notes in one call; `remaining` lets the next call continue.\n\nMagpie serves these tools on its own tools MCP server, `/mcp/magpie/tools`, named `<plugin>_<tool>`. The package contains the plugin and tool definitions; **there is no separate MCP server to download or start**.\n\n## Sign in once\n\nDots uses the Xiaohongshu web session in a dedicated Chrome profile, not an official API. The default profile is:\n\n- Windows: `C:\\Users\\<you>\\.config\\magpie\\plugin-data\\magpie-dots-search\\profile`\n- macOS/Linux: `~/.config/magpie/plugin-data/magpie-dots-search/profile`\n\nOn first use, open Chrome with that profile, sign in to Xiaohongshu (QR code or the normal web login), then close the window:\n\n```powershell\n# Windows PowerShell\n& \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --user-data-dir=\"$HOME\\.config\\magpie\\plugin-data\\magpie-dots-search\\profile\" \"https://www.xiaohongshu.com\"\n```\n\n```sh\n# macOS\n\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --user-data-dir=\"$HOME/.config/magpie/plugin-data/magpie-dots-search/profile\" \"https://www.xiaohongshu.com\"\n\n# Linux\ngoogle-chrome --user-data-dir=\"$HOME/.config/magpie/plugin-data/magpie-dots-search/profile\" \"https://www.xiaohongshu.com\"\n```\n\nThe profile is never part of the package and is never uploaded. If the session expires or Xiaohongshu asks for verification, sign in again the same way.\n\n## Options\n\n- `timeoutMs`: how long `xhs_dots_search` waits, default `50000`.\n- `searchTimeoutMs`: how long the `web_search` search source waits, default `28500` (Magpie's search source limit is 30 seconds).\n- `maxSources`: maximum cited sources, default `15`.\n- `profileDir`: override the Chrome profile path. A leading `~` is expanded.\n- `chromePath`: override Chrome. Otherwise Magpie looks in the usual Windows, macOS and Linux locations and honors `CHROME_PATH`.\n- `headless`: run Chrome headless, default `true`.\n\n## Notes and limits\n\n- Dots is an interactive web product. Results depend on the signed-in account, region and what Xiaohongshu currently returns; it may change or stop working without notice.\n- Comments are loaded from the web page. Deleted comments, comments visible only in the app, or a verification challenge cannot be guaranteed.\n- Images are returned as URLs and sizes. Text inside images is read by the model's own vision when needed; this package performs **no local OCR**.\n- Unofficial. Use it within Xiaohongshu's terms and your local rules.\n\n## Test\n\n```sh\nbun test packages/dots-search\n```\n\nThe tests check the hooks and parsing only; they do not launch Chrome or call Xiaohongshu.\n"
     },
     "@magpie-community/tools-goanyapi": {
       "versions": {
