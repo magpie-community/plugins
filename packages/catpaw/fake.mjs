@@ -37,6 +37,7 @@ export function fakeCatPaw() {
     turnBodies: [],
     balanceCalls: 0,
     balancePlan: null, // extra userPlan fields a test sets (nextRefreshTime)
+    balance: "1134.67", // availableCredits the balance endpoint reports
     // POST /api/agent/maas/model-types, the list the desktop client asks for
     // (items as its renderer reads them: modelTypeId, modelTypeName, provider,
     // supportImage). The ids here are the table's own, plus one the table has
@@ -65,6 +66,7 @@ export function fakeCatPaw() {
       state.turnBodies = []
       state.balanceCalls = 0
       state.balancePlan = null
+      state.balance = "1134.67"
       state.modelTypes = defaultModelTypes()
       state.modelTypeCalls = []
       state.modelTypeRequests = []
@@ -89,7 +91,7 @@ export function fakeCatPaw() {
         return json(200, {
           code: 0,
           message: "success",
-          data: { availableCredits: "1134.67", userPlan: { planId: "plan_free", planName: "体验版", pro: false, status: "active", ...state.balancePlan } },
+          data: { availableCredits: state.balance, userPlan: { planId: "plan_free", planName: "体验版", pro: false, status: "active", ...state.balancePlan } },
           errorCode: null,
         })
       }
