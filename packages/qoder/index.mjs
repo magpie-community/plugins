@@ -1847,6 +1847,20 @@ const BUSY_WAIT = 30
 // model fails the same way, and magpie tells that one apart by its size
 // (tooLongUnsaid), at 502 as at 400.
 const UPSTREAM_FAILED = /\berror in upstream response\b/i
+// ALLOWANCE_USED is Qoder saying, with a 401/403, that a plan's allowance
+// is used up, in words and with no code of its own. "Daily allowance
+// exhausted. Confirm to continue at 0.8 times the normal model price using
+// credits." came as a 403 on an international personal_ultra account with
+// credits left (plugins#2332); its body and any code weren't recorded, and
+// no Qoder client we have (Qoder.app 0.4.3, qodercli 1.1.110) holds the
+// words or a code for them, so it is matched on its words. The other two
+// are the words Qoder's own client reads as a used-up allowance with no
+// code (todayUsageLimitExceeded and usageLimitExceeded in qodercli's
+// error-text reader). The sign-in is fine, so it is a quota: a 429 with
+// Qoder's words, the sign-in kept and no renewal tried. Continuing on
+// credits is the user's own choice, which Qoder's client asks for each
+// request: the plugin never confirms it for them.
+const ALLOWANCE_USED = /\b(?:daily allowance exhausted|billing daily count exceeded|user quota exhausted)\b/i
 
 function failure(status, text) {
   if (status < 400 || status > 599) status = 502
@@ -1914,6 +1928,8 @@ function failure(status, text) {
   // lapsed: the job token the call carried was refused, which the loader
   // renews once and asks again with (plugins#474) before it says so.
   if (status === 401 || status === 403) {
+    if (code !== "105" && ALLOWANCE_USED.test(msg))
+      return { status: 429, message: `usage limit reached: ${msg} (Qoder said ${status}; the plugin never confirms paying with credits for you)`, signIn: "" }
     const said = msg && msg !== STATUS_CODES[status] ? ` (Qoder said ${status}: ${msg.slice(0, 300)})` : ""
     return { status: 401, message: "the sign-in lapsed — sign in again" + said, lapsed: true }
   }
