@@ -269,12 +269,16 @@ test("boundary: need>=window never refuses; it only classifies a generic 400", a
   expect(r2.status).toEqual(400);
   expect((await r2.json()).error.type).toEqual("context_length_exceeded");
 
-  // One token under the window: the same generic 400 cannot be proven overflow.
+  // One token under the window by the UNDER-estimate: pre cannot refuse, and
+  // post may classify with the HIGH estimate (upper bound) on a vendor 400.
   const under = { ...exact, messages: [{ role: "user", content: "x".repeat(lo - 1) }] };
   expect(estimateNeed(under)).toEqual(9_999);
+  expect(estimateNeed(under, "chat", { high: true })).toBeGreaterThanOrEqual(10_000);
+  const offPre = guardFetch(() => Promise.resolve(new Response("ok", { status: 200 })), () => tiny, true,
+    "chat", { preflight: true });
+  expect((await offPre("/v1/chat/completions", post(under))).status).toEqual(200);
   const r3 = await bad("/v1/chat/completions", post(under));
-  expect(r3.status).toEqual(400);
-  expect((await r3.json()).error.type).toEqual("invalid_request_error");
+  expect((await r3.json()).error.type).toEqual("context_length_exceeded");
 });
 
 test("adversarial: malformed JSON body / non-object body passes through", async () => {
@@ -836,22 +840,20 @@ test("preflight mode refuses locally before sending and marks the check", async 
   expect(parsed.error.prompt_tokens).toBeGreaterThanOrEqual(262_144);
 });
 
-test("preflight mode uses the generous estimator (documented false-refuse direction)", async () => {
+test("preflight mode uses the under-estimate: only a provable overflow is refused", async () => {
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
-  // 1.8M filler is 225,000 real tokens (measured) and fits the 262,144 window.
-  // The post estimator says 225,000; the generous one charges 1.08M and
-  // refuses — pre mode is conservative and can false-refuse, hence opt-in.
+  // 1.8M filler is 225,000 real tokens at the measured cap and fits the
+  // 262,144 window. Pre mode uses the UNDER-estimate, so it must pass through.
   const body = {
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: "x".repeat(1_800_000) }],
   };
   expect(estimateNeed(body)).toBeLessThan(262_144);
-  expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
   const res = await guardFetch(upstream, () => MODELS, true, "chat", { preflight: true })(
     "/v1/chat/completions", post(body));
-  expect(res.status).toEqual(400);
-  expect(called).toEqual(0);
+  expect(res.status).toEqual(200);
+  expect(called).toEqual(1);
 });
 
 test("generous estimator never under-counts the measured corpus", () => {
@@ -883,4 +885,36 @@ test("magpie core's own overflow fixtures stay below the high estimator", () => 
     expect(estimateTokens(text)).toBeLessThanOrEqual(api);
     expect(estimateTokensHigh(text)).toBeGreaterThanOrEqual(api);
   }
+});
+
+
+test("postflight false keeps a generic 400 untouched even when the high estimate is over the window", async () => {
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response(
+    JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
+    { status: 400 })); };
+  const body = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(2_400_000) }],
+  };
+  expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { postflight: false })(
+    "/v1/chat/completions", post(body));
+  expect(called).toEqual(1);
+  expect((await res.json()).error.type).toEqual("invalid_request_error");
+});
+
+test("postflight uses the high estimate: a generic 400 is re-labelled", async () => {
+  const upstream = () => Promise.resolve(new Response(
+    JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
+    { status: 400 }));
+  const body = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: "x".repeat(1_800_000) }], // low fits, high over
+  };
+  expect(estimateNeed(body)).toBeLessThan(262_144);
+  expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { postflight: true })(
+    "/v1/chat/completions", post(body));
+  expect((await res.json()).error.type).toEqual("context_length_exceeded");
 });

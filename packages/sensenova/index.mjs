@@ -622,22 +622,41 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         },
         {
           key: "context_guard_preflight",
-          label: "Pre-flight check (refuse before sending)",
+          label: "Pre-send over-window guard (safe under-estimate)",
           labels: {
-            zh: "发送前预检（本地直接拒绝）",
-            "zh-TW": "傳送前預檢（本地直接拒絕）",
-            ja: "送信前チェック（ローカルで拒否）",
-            de: "Vorabprüfung (vor dem Senden ablehnen)",
+            zh: "发送前超窗拦截（用安全低估）",
+            "zh-TW": "傳送前超窗攔截（用安全低估）",
+            ja: "送信前のウィンドウ超過チェック（安全な過小推定）",
+            de: "Vorab-Prüfung der Kontextlänge (sichere Unterzählung)",
           },
           description:
-            "Off (default): post-detection only — send first and re-label only a generic 400, so nothing the vendor would serve is refused. On: additionally refuse locally before sending when the deliberately under-counted estimate already exceeds the declared window. The estimate is not a tokenizer; in pre mode it can refuse a request the vendor would have served. The under-count bounds but cannot eliminate that risk.",
+            "Off (default). When on, refuse locally before sending with a normal 400 context_length_exceeded if the deliberately UNDER-counted estimate already reaches the model's declared context window. Because the estimate is a lower bound, a request that would fit is never refused. Turn on only if you want an early local error instead of waiting for the vendor.",
           descriptions: {
-            zh: "默认关闭：只做后检测——先发送，只在厂商返回通用 400 时改写，绝不拒绝厂商会服务的请求。打开后：额外做发送前预检，刻意偏低的估算一旦超过声明窗口就本地拒绝。估算不是精确分词；预检模式可能拒绝厂商本来会服务的请求，低估只能降低而不能消除这个风险。",
-            "zh-TW": "預設關閉：只做後檢測——先傳送，只在廠商回傳通用 400 時改寫，絕不拒絕廠商會服務的請求。開啟後：額外做傳送前預檢，刻意偏低的估算一旦超過宣告視窗就本地拒絕。估算不是精確分詞；預檢模式可能拒絕廠商本來會服務的請求，低估只能降低而不能消除這個風險。",
-            ja: "既定はオフ：後検出のみ — 先に送信し、ベンダーの汎用 400 のときだけ書き換えます。ベンダーが処理できるリクエストを拒否しません。オンにすると、送信前にもチェックし、意図的に低めの推定値が宣言ウィンドウを超えた時点でローカル拒否します。推定は正確なトークナイザーではないため、プリチェックではベンダーが処理できたリクエストを拒否する可能性があります。低估はそのリスクを減らすだけで排除できません。",
-            de: "Standard aus: nur Nacherkennung — zuerst senden und nur einen generischen 400 umetikettieren; nichts wird abgelehnt, was der Anbieter bedienen würde. An: zusätzlich eine Vorabprüfung; überschreitet die absichtlich niedrige Schätzung das deklarierte Fenster, wird lokal abgelehnt. Die Schätzung ist kein genauer Tokenizer: im Vorabmodus kann eine Anfrage abgelehnt werden, die der Anbieter bedient hätte. Die Unterzählung begrenzt dieses Risiko, schließt es aber nicht aus.",
+            zh: "默认关闭。打开后，如果刻意偏低的估算已达到模型声明窗口，就在发送前本地返回正常的 400 context_length_exceeded。因为估算保证是下界，绝不会拒绝厂商本来会服务的请求。只有想提前拿到本地错误时才打开。",
+            "zh-TW": "預設關閉。開啟後，如果刻意偏低的估算已達到模型宣告視窗，就在傳送前本地回傳正常的 400 context_length_exceeded。因為估算保證是下界，絕不會拒絕廠商本來會服務的請求。只有想提前取得本地錯誤時才開啟。",
+            ja: "既定はオフ。オンにすると、意図的に低めの推定値がモデルの宣言ウィンドウに達した時点で、送信前に通常の 400 context_length_exceeded をローカルで返します。推定は下界なので、ベンダーが処理できるリクエストを拒否することはありません。早期のローカルエラーが必要な場合のみオンにしてください。",
+            de: "Standard aus. Wenn an, wird vor dem Senden ein normales 400 context_length_exceeded lokal zurückgegeben, sobald die absichtlich niedrige Schätzung das deklarierte Fenster erreicht. Die Schätzung ist eine untere Schranke; eine Anfrage, die passen würde, wird nie abgelehnt. Nur einschalten, wenn ein früher lokaler Fehler gewünscht ist.",
           },
           default: false,
+        },
+        {
+          key: "context_guard_postflight",
+          label: "Post-send over-window re-label (generous high-estimate)",
+          labels: {
+            zh: "发送后超窗改写（用高估）",
+            "zh-TW": "傳送後超窗改寫（用高估）",
+            ja: "送信後のウィンドウ超過ラベル付け（高めの推定）",
+            de: "Nachträgliche Über-Kontext-Umetikettierung (großzügige Schätzung)",
+          },
+          description:
+            "On by default. Send first; if SenseNova answers its generic 400 (`inference request is invalid`) and the generous HIGH estimate reaches the declared window, re-label it as 400 context_length_exceeded while keeping the vendor's message. The high estimate is an upper bound; since the vendor already refused the request, re-labelling cannot block anything that would have been served.",
+          descriptions: {
+            zh: "默认开启。先发送请求；如果 SenseNova 返回通用 400（`inference request is invalid`），且高估估算达到声明窗口，就改写成 400 context_length_exceeded，同时保留厂商原文。高估是上界；厂商已经拒绝了请求，所以改写不会阻断任何本来会成功的请求。",
+            "zh-TW": "預設開啟。先傳送請求；如果 SenseNova 回傳通用 400（`inference request is invalid`），且高估估算達到宣告視窗，就改寫成 400 context_length_exceeded，同時保留廠商原文。高估是上界；廠商已經拒絕了請求，所以改寫不會阻斷任何本來會成功的請求。",
+            ja: "既定はオン。先に送信し、SenseNova が汎用 400（`inference request is invalid`）を返し、高めの推定値が宣言ウィンドウに達した場合に、ベンダーの文言を保持したまま 400 context_length_exceeded に書き換えます。高めの推定は上界です。ベンダーがすでに拒否したリクエストなので、書き換えで成功したはずのリクエストが阻害されることはありません。",
+            de: "Standard an. Erst senden; antwortet SenseNova mit dem generischen 400 (`inference request is invalid`) und die großzügige Schätzung erreicht das deklarierte Fenster, wird die Antwort als 400 context_length_exceeded umetikettiert, wobei die Meldung des Anbieters erhalten bleibt. Die hohe Schätzung ist eine obere Schranke; da der Anbieter die Anfrage bereits abgelehnt hat, kann das Umetikettieren nichts blockieren.",
+          },
+          default: true,
         },
       ],
 
@@ -822,6 +841,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const guardOn = optionEnabled(magpie, options, "context_guard", true);
         const guardAll = optionEnabled(magpie, options, "context_guard_all_models", false);
         const guardPreflight = optionEnabled(magpie, options, "context_guard_preflight", false);
+        const guardPostflight = optionEnabled(magpie, options, "context_guard_postflight", true);
         const upstreamFetch = globalThis.fetch;
         // Same table the provider declares (live catalog, curated fallback):
         // the guard must judge against the window magpie shows, not a stale copy.
@@ -830,7 +850,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const fetch = guardOn
           ? guardFetch(upstreamFetch, () => models,
             (modelId) => guardCovers(modelId, guardOn, guardAll), protocol,
-            { preflight: guardPreflight })
+            { preflight: guardPreflight, postflight: guardPostflight })
           : upstreamFetch;
         return {
           baseURL,

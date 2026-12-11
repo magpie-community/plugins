@@ -311,17 +311,21 @@ const GENERIC_INVALID = /inference request is invalid/i;
  * Build a fetch wrapper. `next` is the upstream fetch (or a previous wrapper).
  * `getModels` returns the model table (live catalog may override).
  * `enabled` may be a boolean or a function receiving the resolved model id
- * — a model-scoped guard (e.g. only sensenova-* whose 400 is ambiguous) needs
- * the id, which is only known after the body is read.
- * `protocol` is the wire the plugin speaks, selecting the measured template
- * overhead (`chat` unless the provider is configured as anthropic/responses).
+ * — a model-scoped guard needs the id, which is only known after the body
+ * is read. `protocol` selects the measured template overhead.
  *
- * Never refuses before sending. After a generic 400 whose body cannot fit the
- * window by our under-counted estimate, the error is re-labelled
- * `context_length_exceeded` (keeping the vendor's message); otherwise the
- * upstream response is returned untouched, streaming included.
+ * Two independently toggled detections:
+ *
+ * - Pre (`preflight`, default off): refuse locally with a normal
+ *   `400 context_length_exceeded` before sending. Uses the UNDER-count:
+ *   if even the lower bound reaches the window, the real prompt provably
+ *   exceeds it, so nothing that would fit is refused.
+ * - Post (`postflight`, default on): send first; on the vendor's generic
+ *   400, re-label it. Uses the HIGH estimate: it is an upper bound, and a
+ *   reply the vendor already refused costs nothing to re-label, so a
+ *   generous bound catches more real over-window cases.
  */
-export function guardFetch(next, getModels, enabled = true, protocol = "chat", { preflight = false } = {}) {
+export function guardFetch(next, getModels, enabled = true, protocol = "chat", { preflight = false, postflight = true } = {}) {
   return async function senseNovaGuardFetch(input, init = {}) {
     // Off for every caller: do not even read the body.
     if (enabled === false) return next(input, init);
@@ -340,28 +344,33 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
 
     const window = windowForModel(getModels?.(), modelIdOf(body));
     if (window <= 0) return next(input, init);
-    const need = estimateNeed(body, protocol);
-    const preNeed = preflight ? estimateNeed(body, protocol, { high: true }) : need;
 
-    if (preflight && preNeed >= window) {
-      return jsonResponse(400, {
-        error: {
-          type: "context_length_exceeded",
-          code: "context_length_exceeded",
-          message: `prompt is at least ${preNeed} tokens, over ${modelIdOf(body)}'s declared context window of ${window} (pre-flight check)`,
-          prompt_tokens: preNeed,
-          limit: window,
-        },
-      });
+    // Pre: UNDER-count only. If the lower bound already reaches the window,
+    // the real prompt provably cannot fit — no request that would fit is
+    // refused. High estimate is deliberately NOT used here.
+    if (preflight) {
+      const lowNeed = estimateNeed(body, protocol);
+      if (lowNeed >= window) {
+        return jsonResponse(400, {
+          error: {
+            type: "context_length_exceeded",
+            code: "context_length_exceeded",
+            message: `prompt is at least ${lowNeed} tokens, over ${modelIdOf(body)}'s declared context window of ${window} (pre-flight check)`,
+            prompt_tokens: lowNeed,
+            limit: window,
+          },
+        });
+      }
     }
 
-    // In post mode (the default) the estimate alone is never grounds to
-    // refuse. Only a 400
-    // can prove the request did not fit.
+    // Send first. Post detection only re-labels a response the vendor already
+    // refused, so it may use the HIGH (upper-bound) estimate to avoid missing
+    // an over-window failure.
     const res = await next(input, init);
-    if (res.status !== 400) return res;
+    if (!postflight || res.status !== 400) return res;
 
-    if (need < window) return res;
+    const postNeed = estimateNeed(body, protocol, { high: true });
+    if (postNeed < window) return res;
 
     let errText = "";
     try {
@@ -383,9 +392,9 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
       error: {
         type: "context_length_exceeded",
         code: "context_length_exceeded",
-        message: `prompt is at least ${need} tokens, over ${modelIdOf(body)}'s declared context window of ${window}` +
+        message: `prompt is at least ${postNeed} tokens, over ${modelIdOf(body)}'s declared context window of ${window}` +
           (vendorMessage ? `; upstream said: ${vendorMessage}` : "") + " (post-error check)",
-        prompt_tokens: need,
+        prompt_tokens: postNeed,
         limit: window,
         ...(vendorMessage ? { upstream_message: vendorMessage } : {}),
       },
