@@ -100,7 +100,7 @@ test("review point 4: over-window generic 400 is re-labelled context_length_exce
 test("review point 1: 800KB of English text with max_tokens:65536 passes through", async () => {
   // The reviewer's own example: 620KB of ordinary English (~125-155K real
   // tokens) with max_tokens:65536 was refused at an estimate of 272,017 under
-  // bytes/3. The vendor would have served it; under-counting keeps it local.
+  // bytes/3. The vendor would have served it; under-counting keeps it passing.
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const fetch = guardFetch(upstream, () => MODELS, true);
@@ -141,8 +141,8 @@ test("review point 2: a huge screenshot passes through", async () => {
 
 test("review point 3: max_tokens / max_completion_tokens do not affect the decision", async () => {
   // Whether prompt + max_tokens > window is rejected is unproven; counting
-  // the reply budget only adds false refusals. The guard refuses on the
-  // prompt alone, so a maxed-out reply budget changes nothing.
+  // the reply budget would only make the estimate over-count. The guard
+  // classifies on the prompt alone, so a maxed-out reply budget changes nothing.
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const fetch = guardFetch(upstream, () => MODELS, true);
@@ -411,8 +411,8 @@ test("long Chinese prompt: served if the vendor serves it, classified only on a 
 // Measured against sensenova-6.8-flash-lite on 2026-12-06 (single user
 // message, max_tokens: 1): the API's prompt_tokens minus the fixed +127
 // template overhead is the real content cost. Our estimate must stay at or
-// below every one of those, or the guard refuses a request the vendor would
-// have served (the false-refusal class the review keeps naming).
+// below every one of those, or the re-label could claim overflow for a
+// request the vendor served (the false-positive class the review keeps naming).
 //
 // This table is the regression anchor for the ratios: it fails if any ratio
 // is raised above the measured value, which is exactly how the bytes/3 and
@@ -636,8 +636,8 @@ test("failure mode: an empty tools list adds no token noise", () => {
 
 test("scope: default guards only sensenova-* models", async () => {
   // The guard exists for the vendor whose 400 is ambiguous. DeepSeek answers
-  // with a precise Go unmarshal error, so guarding it adds only false-refusal
-  // risk — a default-on guard must leave it alone.
+  // with a precise Go unmarshal error, so re-labelling it adds only
+  // misclassification risk — a default-on guard must leave it alone.
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const fetch = guardFetch(upstream, () => MODELS, (modelId) => guardCovers(modelId, true, false));

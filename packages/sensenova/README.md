@@ -112,13 +112,14 @@ tool_use/tool_result), and Responses (instructions + input items). The window co
 from the same live catalogue the provider lists, not a stale table.
 
 Measured on the Token Plan channel: a 199,066-token prompt with a 65,536 reply
-budget was served. A ~280K-token varied-text prompt sent **directly** to
-token.sensenova.cn was refused with the generic 400. (An earlier 278,187-token
-result came through magpie's group routing, whose log shows it was served by
-deepseek-flash, not flash-lite — it said nothing about this model.) Nothing on
-this channel has served a prompt above the declared 262,144; the guard never
-refuses before sending, and the re-labelled error says the prompt is over the
-**declared** window, keeping the vendor's own message.
+budget was served. ~280K- and ~320K-token varied-text prompts (1.31M and 1.50M
+characters) sent **directly** to token.sensenova.cn were both refused with the
+generic 400. (An earlier 278,187-token result came through magpie's group
+routing, whose log shows it was served by deepseek-flash, not flash-lite — it
+said nothing about this model.) Nothing on this channel has served a prompt
+above the declared 262,144; the guard never refuses before sending, and the
+re-labelled error says the prompt is over the **declared** window, keeping the
+vendor's own message.
 
 The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the
 ambiguous one, so re-labelling it is the only way to tell an over-window request

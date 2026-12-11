@@ -109,8 +109,8 @@ export function optionEnabled(magpie, options, key, fallback = false) {
  * tool-shape, schema and reasoning-field failures, so an agent cannot tell an
  * over-window request from a malformed one. DeepSeek answers with the
  * precise Go error (`json: cannot unmarshal ...`), so there the guard adds no
- * disambiguation and only risks a false refusal — it stays off for those
- * models unless the user asks for it.
+ * disambiguation and only risks mislabelling an error — it stays off for
+ * those models unless the user asks for it.
  */
 export function guardCovers(modelId, enabled, allModels) {
   if (!enabled || !modelId) return false;
