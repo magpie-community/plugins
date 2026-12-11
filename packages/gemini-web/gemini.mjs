@@ -71,7 +71,9 @@ export const slug = (name) =>
 const uuid = () => crypto.randomUUID().toUpperCase()
 
 // innerRequest is the StreamGenerate request as the app builds it for a
-// temporary chat (slot 45): it is not kept in the account's history.
+// temporary chat (slot 45). Google still lists some of them in the
+// account's history, so the chat is also deleted once its reply ends
+// (Session.forget).
 export function innerRequest(prompt, model = {}) {
   const inner = new Array(99).fill(null)
   inner[0] = [prompt, 0, null, null, null, null, 0]
@@ -177,6 +179,7 @@ export class Frames {
     this.text = ""
     this.reasoning = ""
     this.model = ""
+    this.cid = ""
     this.frames = 0
     this.content = false
     this.refusal = null
@@ -228,6 +231,9 @@ export class Frames {
         continue
       }
       if (typeof b?.[42] === "string" && b[42]) this.model = b[42]
+      // the chat this request made: [cid, rid] in slot 1 of every entry
+      const cid = b?.[1]?.[0]
+      if (!this.cid && typeof cid === "string" && /^c_[0-9A-Za-z_-]+$/.test(cid)) this.cid = cid
       const r = b?.[2]
       if (r && typeof r === "object" && !Array.isArray(r) && r["46"]) this.done = true
       const c = b?.[4]?.[0]
@@ -307,6 +313,7 @@ export class Session {
     this.tokAt = 0
     this.rotatedAt = now()
     this.renewing = null
+    this.forgetting = new Set()
   }
 
   get signedIn() {
@@ -419,7 +426,15 @@ export class Session {
     for (let attempt = 0; ; attempt++) {
       const t = await this.tokens({ signal, force: attempt > 0 })
       const res = await this.post(prompt, model, t, signal)
-      if (res.ok) return await this.read(res, onUpdate)
+      if (res.ok) {
+        const f = new Frames()
+        try {
+          return await this.read(res, onUpdate, f)
+        } finally {
+          // a reply that failed or was cut off may still have made the chat
+          this.forget(f.cid, t)
+        }
+      }
       const body = await res.text().catch(() => "")
       // a stale XSRF token or session: fetch the page again, once
       if (attempt === 0 && (res.status === 400 || res.status === 401 || res.status === 403)) {
@@ -448,9 +463,8 @@ export class Session {
     return this.fetch(GENERATE + "?" + q, { method: "POST", headers: h, body: new URLSearchParams(form), signal })
   }
 
-  async read(res, onUpdate) {
+  async read(res, onUpdate, f = new Frames()) {
     this.took(res)
-    const f = new Frames()
     const dec = new TextDecoder()
     // text that may still be Gemini's failure text is held, so it is never
     // streamed as the model's answer; thinking goes on as it comes
@@ -465,6 +479,39 @@ export class Session {
     const tail = f.push(dec.decode())
     if (f.end() || tail) update()
     return outcome(f)
+  }
+
+  // forget deletes the chat a request made, with the app's own delete
+  // (GzXR5e, as its list's Delete sends it). The request is a temporary
+  // chat, but Google still lists some: one with slot 49 set (4 Carbon's
+  // slots) shows up in the account's list, as a chat that won't open
+  // (gemini-web2api-go measured 16 of 16 on 2026-11-30). Only the chat this
+  // request's reply named is deleted, after the reply has ended, in the
+  // background: a delete that fails never fails the request. A visitor's
+  // chat isn't kept in any account, and there is no token to delete it with.
+  forget(cid, t) {
+    if (!cid || !this.cookies || !t?.at) return
+    const q = new URLSearchParams({ rpcids: "GzXR5e", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })
+    const form = { "f.req": JSON.stringify([[["GzXR5e", JSON.stringify([cid]), null, "generic"]]]), at: t.at }
+    const p = (async () => {
+      try {
+        const res = await this.fetch(BATCH + "?" + q, {
+          method: "POST",
+          headers: this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/" }),
+          body: new URLSearchParams(form),
+          signal: AbortSignal.timeout(20_000),
+        })
+        this.took(res)
+        await res.text().catch(() => {})
+      } catch {}
+    })()
+    this.forgetting.add(p)
+    p.finally(() => this.forgetting.delete(p))
+  }
+
+  // forgotten waits for the deletes still out
+  forgotten() {
+    return Promise.all([...this.forgetting])
   }
 
   // models lists what the account's model picker shows (otAQ7b). A reply

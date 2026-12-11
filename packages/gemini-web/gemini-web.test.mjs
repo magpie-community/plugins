@@ -61,7 +61,7 @@ const streamOf = (chunks) =>
 
 // fakeGoogle answers /app, StreamGenerate, batchexecute and RotateCookies
 // as Google does, and records what was asked
-function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () => 200, setCookie = [], models = OTAQ7B, listStatus = () => 200, rotate = 200 } = {}) {
+function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () => 200, setCookie = [], models = OTAQ7B, listStatus = () => 200, rotate = 200, forget = () => 200 } = {}) {
   const calls = []
   const f = async (url, init = {}) => {
     const u = new URL(String(url))
@@ -71,6 +71,12 @@ function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () 
     for (const c of setCookie) h.append("set-cookie", c)
     if (u.pathname === "/app") return new Response(page(init), { status: 200, headers: h })
     if (u.pathname === "/RotateCookies") return new Response("", { status: rotate, headers: h })
+    if (u.pathname.endsWith("/batchexecute") && u.searchParams.get("rpcids") === "GzXR5e") {
+      const s = forget(calls)
+      if (s === "throw") throw new TypeError("fetch failed")
+      // the reply isn't read; only its status
+      return new Response(s === 200 ? ")]}'\n" : "nope", { status: s, headers: h })
+    }
     if (u.pathname.endsWith("/batchexecute")) {
       const s = listStatus(calls)
       return new Response(s === 200 ? models : "nope", { status: s, headers: h })
@@ -84,6 +90,7 @@ function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () 
   }
   f.calls = calls
   f.generates = () => calls.filter((c) => c.path.endsWith("/StreamGenerate"))
+  f.deletes = () => calls.filter((c) => c.query.rpcids === "GzXR5e")
   return f
 }
 
@@ -255,6 +262,78 @@ test("no account sends no at and no cookie", async () => {
   const [r] = g.generates()
   expect(r.body.at).toBeUndefined()
   expect(r.headers.cookie).toBeUndefined()
+})
+
+// ---- the chat a request made ----
+
+// PONG's chat, as its reply names it in every entry
+const PONG_CID = "c_d3f36400b81a4940"
+
+test("a signed-in request's chat is deleted once its reply has ended, by the id the reply named", async () => {
+  const g = fakeGoogle()
+  const s = new Session({ cookies: COOKIES, fetchImpl: g })
+  expect((await s.ask("ping", { model: KNOWN["gemini-carbon"] })).text).toBe("pong")
+  await s.forgotten()
+  const dels = g.deletes()
+  expect(dels.length).toBe(1)
+  const [d] = dels
+  expect(g.calls.indexOf(d)).toBeGreaterThan(g.calls.indexOf(g.generates()[0]))
+  expect(JSON.parse(d.body["f.req"])).toEqual([[["GzXR5e", JSON.stringify([PONG_CID]), null, "generic"]]])
+  expect(d.body.at).toBe("AJvLN6Mtoken")
+  expect(d.query).toMatchObject({ rpcids: "GzXR5e", "source-path": "/app", bl: "boq_assistant-bard-web-server_20261117.06_p0", "f.sid": "-4096", rt: "c" })
+  expect(d.headers.cookie).toBe("__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid")
+  // every model, not only 4 Carbon's: Google decides which it lists
+  await s.ask("ping")
+  await s.ask("ping", { model: MODELS["gemini-3.1-pro"] })
+  await s.forgotten()
+  expect(g.deletes().length).toBe(3)
+})
+
+test("a delete that fails or can't be sent never fails the request", async () => {
+  for (const forget of [() => 500, () => "throw"]) {
+    const g = fakeGoogle({ forget })
+    const s = new Session({ cookies: COOKIES, fetchImpl: g })
+    expect((await s.ask("ping")).text).toBe("pong")
+    await s.forgotten()
+    expect(g.deletes().length).toBe(1)
+  }
+})
+
+test("a reply cut off or refused after it named the chat still has the chat deleted", async () => {
+  // the stream breaks after the first entry, which names the chat
+  const first = PONG.slice(0, PONG.indexOf("\n", PONG.indexOf("wrb.fr")) + 1)
+  expect(first).toContain(PONG_CID)
+  const g = fakeGoogle()
+  const broken = async (url, init) => {
+    if (!String(url).includes("/StreamGenerate")) return g(url, init)
+    g.calls.push({ path: "/StreamGenerate", query: {}, headers: {}, body: {} })
+    let n = 0
+    const body = new ReadableStream({
+      pull(c) {
+        if (n++ === 0) c.enqueue(enc.encode(first))
+        else c.error(new TypeError("connection reset"))
+      },
+    })
+    return new Response(body, { status: 200 })
+  }
+  const s = new Session({ cookies: COOKIES, fetchImpl: broken })
+  await expect(s.ask("ping")).rejects.toThrow("connection reset")
+  await s.forgotten()
+  expect(g.deletes().map((d) => JSON.parse(JSON.parse(d.body["f.req"])[0][0][1])[0])).toEqual([PONG_CID])
+  // a reply that never named a chat deletes nothing
+  const r = fakeGoogle({ generate: () => [REFUSED] })
+  const s2 = new Session({ cookies: COOKIES, fetchImpl: r })
+  await expect(s2.ask("ping")).rejects.toMatchObject({ code: "gemini_refused" })
+  await s2.forgotten()
+  expect(r.deletes().length).toBe(0)
+})
+
+test("a visitor's chat is not deleted: it is in no account, and there is no token", async () => {
+  const g = fakeGoogle({ generate: () => RIVER_CHUNKS, page: () => PAGE("") })
+  const s = new Session({ fetchImpl: g })
+  expect((await s.ask("rivers")).text.length).toBe(233)
+  await s.forgotten()
+  expect(g.deletes().length).toBe(0)
 })
 
 test("a 400 reads the page again and tries once more", async () => {

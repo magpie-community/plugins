@@ -29,8 +29,11 @@ text. Unofficial: Google can change or stop it at any time.
    visitors (3.5 Flash-Lite on 2026-11-19).
 2. **Each request** is one POST to the app's own `StreamGenerate`
    endpoint, with the whole request (system prompt, tools, every turn)
-   inline as one message, in a temporary chat, so nothing is kept in your
-   Gemini history. The reply is read as it streams and given back as an
+   inline as one message, in a temporary chat. Google still lists some
+   temporary chats in your Gemini history, as an entry that won't open, so
+   once the reply has ended the plugin deletes the chat it made, the way
+   the app's own Delete does (`GzXR5e`); a delete that fails never fails
+   the request. The reply is read as it streams and given back as an
    OpenAI chat completion (SSE or whole). The page's tokens (`SNlM0e`,
    `cfb2h`, `FdrFJe`) are read from `/app` once and kept for 15 minutes,
    not fetched before every request.
@@ -91,6 +94,8 @@ time to start answering.
 - Whether the browser's device-bound sessions (DBSC) stop `RotateCookies`; the
   windowless renewal is there for that case.
 - Thinking output and paid-plan models (4 Carbon, 4 Neon).
+- The delete after each reply against a real account: its request is the
+  one the app and gemini-webapi send, and was not sent from here.
 
 ## Settings
 
@@ -104,7 +109,7 @@ time to start answering.
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
 - **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器；装了两个及以上时先问用哪个）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
-- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
+- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让浏览器自己续期，都不行才请你重新登录。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
