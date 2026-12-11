@@ -5,6 +5,12 @@
 // and serves them through /mcp/magpie/image, its videos API, and
 // /mcp/magpie/web-search, so an agent can drop the separate MiniMax tools.
 //
+// Speech (POST /v1/audio/speech) and transcription (POST
+// /v1/audio/transcriptions) are the same: MiniMax-Speech calls
+// synthesize_speech, then get_asset_url, and answers the audio's bytes;
+// MiniMax-Transcribe uploads the file through upload_temp_url and calls
+// listen_audio. Magpie lists them in Settings › Models › Speech.
+//
 // The named tools stay; this is additive.
 //
 // How Magpie finds them:
@@ -55,7 +61,14 @@ const VIDEO_DEFAULTS = {
   "MiniMax-Hailuo-2.3": { duration: 6, resolution: "768P" },
 }
 
-export const MEDIA_MODEL_IDS = Object.freeze([IMAGE_MODEL_ID, ...VIDEO_MODEL_IDS])
+// The audio models. synthesize_speech names no model of its own, so the
+// speech model is MiniMax-Speech. magpie tells a transcription model by its
+// id ("transcribe" or "whisper" in it, catalog.ServesOf), so the
+// listen_audio model is MiniMax-Transcribe, not -ASR.
+export const SPEECH_MODEL_ID = "MiniMax-Speech"
+export const TRANSCRIBE_MODEL_ID = "MiniMax-Transcribe"
+
+export const MEDIA_MODEL_IDS = Object.freeze([IMAGE_MODEL_ID, ...VIDEO_MODEL_IDS, SPEECH_MODEL_ID, TRANSCRIBE_MODEL_ID])
 
 const emptyCost = { input: 0, output: 0, cache_read: 0, cache_write: 0 }
 const emptyCache = { input: 0, output: 0, cache: { read: 0, write: 0 } }
@@ -89,19 +102,53 @@ export function mediaConfigModels() {
       variants: {},
     }
   }
+  // speech gives audio alone, so magpie keeps it out of the chat lists and
+  // offers it for reading aloud; transcription gives nothing magpie would
+  // talk to, so it is out of them too, and offered for dictation
+  out[SPEECH_MODEL_ID] = {
+    name: "MiniMax Speech",
+    reasoning: false,
+    tool_call: false,
+    attachment: false,
+    modalities: { input: ["text"], output: ["audio"] },
+    limit: { context: 0, output: 0 },
+    cost: { ...emptyCost },
+    variants: {},
+    provider: { npm: IMAGE_NPM },
+  }
+  out[TRANSCRIBE_MODEL_ID] = {
+    name: "MiniMax Transcribe",
+    reasoning: false,
+    tool_call: false,
+    attachment: true,
+    modalities: { input: ["audio"], output: [] },
+    limit: { context: 0, output: 0 },
+    cost: { ...emptyCost },
+    variants: {},
+    provider: { npm: IMAGE_NPM },
+  }
   return out
 }
 
 // mediaModelOf is one media model as provider.models returns it (OpenCode
-// internal form). Image models name @ai-sdk/openai-compatible so Magpie
-// lists them as drawers; video models only need output.video.
+// internal form). Image and audio models name @ai-sdk/openai-compatible so
+// Magpie lists them as drawers and speakers; video models only need
+// output.video. Each says what it takes and gives, every kind, so a
+// speech model gives audio alone and a transcription model gives nothing
+// a chat list would take.
 export function mediaModelOf(site, provider, m) {
-  const image = m.outputs[0] === "image"
+  const inputs = m.inputs ?? ["text", "image"]
+  const outputs = m.outputs ?? []
+  const kinds = (list) => ({
+    text: list.includes("text"), image: list.includes("image"), audio: list.includes("audio"),
+    video: list.includes("video"), pdf: list.includes("pdf"),
+  })
+  const openai = outputs.includes("image") || outputs.includes("audio") || inputs.includes("audio")
   return {
     id: m.id,
     providerID: provider.id,
     name: m.name,
-    api: { id: m.id, url: site.llm + "/mavis/api/v1/llm/v1", npm: image ? IMAGE_NPM : "@ai-sdk/anthropic" },
+    api: { id: m.id, url: site.llm + "/mavis/api/v1/llm/v1", npm: openai ? IMAGE_NPM : "@ai-sdk/anthropic" },
     status: "active",
     headers: {},
     options: {},
@@ -110,10 +157,10 @@ export function mediaModelOf(site, provider, m) {
     capabilities: {
       temperature: false,
       reasoning: false,
-      attachment: true,
+      attachment: m.attachment ?? true,
       toolcall: false,
-      input: { text: true, image: true, audio: false, video: false, pdf: false },
-      output: { text: false, image, audio: false, video: !image, pdf: false },
+      input: kinds(inputs),
+      output: kinds(outputs),
       interleaved: false,
     },
     release_date: "",
@@ -125,7 +172,7 @@ export function mediaModels(site, provider) {
   const conf = mediaConfigModels()
   return Object.fromEntries(MEDIA_MODEL_IDS.map((id) => {
     const c = conf[id]
-    return [id, mediaModelOf(site, provider, { id, name: c.name, outputs: c.modalities.output })]
+    return [id, mediaModelOf(site, provider, { id, name: c.name, inputs: c.modalities.input, outputs: c.modalities.output, attachment: c.attachment })]
   }))
 }
 
@@ -217,6 +264,8 @@ export function mediaPath(url) {
   }
   if (path.endsWith("/images/generations")) return { kind: "image.generations" }
   if (path.endsWith("/images/edits")) return { kind: "image.edits" }
+  if (path.endsWith("/audio/speech")) return { kind: "audio.speech" }
+  if (path.endsWith("/audio/transcriptions")) return { kind: "audio.transcriptions" }
   if (path.endsWith("/videos")) return { kind: "video.create" }
   const got = /\/videos\/([^/]+)(?:\/(content))?$/.exec(path)
   if (!got) return null
@@ -225,12 +274,14 @@ export function mediaPath(url) {
   return { kind: got[2] === "content" ? "video.content" : "video.get", id }
 }
 
-// handleMediaFetch answers an OpenAI images or videos request by calling
-// MiniMax Code's Matrix tools. It returns null when url is not a media
-// route, so the chat fetch can send the request on. headers must include
-// the request Content-Type when the body is multipart/form-data, as Magpie
-// sends it for /images/edits.
-export async function handleMediaFetch(url, { method, body, headers, signal } = {}, { request, siteId } = {}) {
+// handleMediaFetch answers an OpenAI images, videos or audio request by
+// calling MiniMax Code's Matrix tools. It returns null when url is not a
+// media route, so the chat fetch can send the request on. headers must
+// include the request Content-Type when the body is multipart/form-data,
+// as Magpie sends it for /images/edits and /audio/transcriptions. account
+// names the signed-in account (its realUserID), which the voice list is
+// kept by.
+export async function handleMediaFetch(url, { method, body, headers, signal } = {}, { request, siteId, account } = {}) {
   const route = mediaPath(url)
   if (!route) return null
   if (typeof request !== "function" || !siteId) {
@@ -242,6 +293,14 @@ export async function handleMediaFetch(url, { method, body, headers, signal } = 
       if (verb !== "POST") return errorResponse(405, "use POST to generate an image")
       return await generateImage(request, siteId, body, headers, signal, route.kind === "image.edits")
     }
+    if (route.kind === "audio.speech") {
+      if (verb !== "POST") return errorResponse(405, "use POST for speech")
+      return await synthesize(request, siteId, account, body, signal)
+    }
+    if (route.kind === "audio.transcriptions") {
+      if (verb !== "POST") return errorResponse(405, "use POST for a transcription")
+      return await transcribe(request, siteId, body, headers, signal)
+    }
     if (route.kind === "video.create") {
       if (verb !== "POST") return errorResponse(405, "use POST to start a video")
       return await startVideo(request, siteId, body, headers, signal)
@@ -250,8 +309,11 @@ export async function handleMediaFetch(url, { method, body, headers, signal } = 
     if (route.kind === "video.get") return await getVideo(request, siteId, route.id, signal)
     return await videoContent(request, siteId, route.id, signal)
   } catch (e) {
-    const status = e?.status && Number.isInteger(e.status) ? e.status : 502
-    return errorResponse(status, e?.message ?? String(e))
+    // a call that ran out of its own time is worth asking again: 504, not
+    // a vendor failure (the caller's own abort is not a timeout)
+    const timedOut = e?.name === "TimeoutError" && !signal?.aborted
+    const status = e?.status && Number.isInteger(e.status) ? e.status : timedOut ? 504 : 502
+    return errorResponse(status, timedOut ? "MiniMax Code timed out; try again" : e?.message ?? String(e))
   }
 }
 
@@ -348,14 +410,23 @@ async function videoContent(request, siteId, id, signal) {
   const node = str(result?.node_id ?? result?.success_items?.[0]?.node_id)
   if (!node) throw new Error("MiniMax video returned no node_id")
   const url = await assetUrl(request, siteId, node, signal)
+  return download(url, "video", (t) => t || "video/mp4", signal)
+}
+
+// download answers an asset's bytes from MiniMax's CDN. Only its type and
+// disposition are passed on: the CDN's cookies and the rest are MiniMax's,
+// not the caller's, and fetch has already decoded the body, so an encoding
+// or length passed on would have the client decode it again, or expect the
+// encoded length. typeOf(cdnType) is the type answered.
+async function download(url, what, typeOf, signal) {
+  if (!/^https:\/\//i.test(url)) throw new Error("MiniMax " + what + " download: the asset URL is not HTTPS")
   const res = await _native.fetch(url, { signal, redirect: "follow" })
-  if (!res.ok) throw new Error("MiniMax video download: HTTP " + res.status)
-  const headers = new Headers(res.headers)
-  // fetch has already decoded the body: passing these on would have the
-  // client decode it again, or expect the encoded length
-  headers.delete("content-encoding")
-  headers.delete("content-length")
-  if (!headers.get("content-type")) headers.set("content-type", "video/mp4")
+  if (!res.ok) throw new Error("MiniMax " + what + " download: HTTP " + res.status)
+  const headers = new Headers()
+  const cdnType = (res.headers.get("content-type") ?? "").trim()
+  headers.set("content-type", typeOf(cdnType.toLowerCase().startsWith("application/octet-stream") ? "" : cdnType) || "application/octet-stream")
+  const disposition = res.headers.get("content-disposition")
+  if (disposition) headers.set("content-disposition", disposition)
   return new Response(res.body, { status: 200, headers })
 }
 
@@ -403,6 +474,294 @@ export function videoStatus(result) {
     return { openai: "in_progress", progress: p > 0 && p < 100 ? p : 50 }
   }
   return { openai: "queued", progress: integer(result?.progress, 0) }
+}
+
+// ---- speech and transcription --------------------------------------------------
+
+const SPEECH_FORMATS = new Set(["", "mp3"])
+const EMOTIONS = new Set(["happy", "sad", "angry", "fearful", "disgusted", "surprised", "neutral"])
+const TRANSCRIPT_FORMATS = new Set(["json", "text", "verbose_json"])
+const VOICES_MS = 10 * 60 * 1000
+
+// OPENAI_VOICES are OpenAI's voice names as MiniMax's system voices, in the
+// order they are tried against the account's get_voice_list: the English
+// voice MiniMax Design's TTS was checked with (minimax-design-auth 0.3.0,
+// #1629) first, then the closest Chinese one.
+const OPENAI_VOICES = {
+  alloy: ["Friendly_Person", "female-yujie"],
+  ash: ["Deep_Voice_Man", "male-qn-jingying"],
+  ballad: ["Friendly_Person", "male-qn-qingse"],
+  coral: ["Wise_Woman", "female-chengshu"],
+  echo: ["Casual_Guy", "male-qn-daxuesheng"],
+  fable: ["Friendly_Person", "male-qn-qingse"],
+  nova: ["Lively_Girl", "female-shaonv"],
+  onyx: ["Deep_Voice_Man", "male-qn-jingying"],
+  sage: ["Calm_Woman", "female-chengshu"],
+  shimmer: ["Calm_Woman", "female-tianmei"],
+  verse: ["Casual_Guy", "male-qn-daxuesheng"],
+}
+
+// AUDIO_TYPES are an audio file's extension as its media type.
+const AUDIO_TYPES = {
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/opus", flac: "audio/flac",
+  m4a: "audio/mp4", mp4: "audio/mp4", aac: "audio/aac", webm: "audio/webm", pcm: "audio/pcm",
+}
+const AUDIO_MIMES = new Set(["audio/mpeg", "audio/wav", "audio/ogg", "audio/opus", "audio/flac", "audio/mp4", "audio/aac", "audio/webm"])
+
+// voiceLists is each account's get_voice_list, by site and account, read
+// again after VOICES_MS, or at once when a voice asked for isn't in it.
+const voiceLists = new Map()
+
+// synthesize answers POST /audio/speech: synthesize_speech, then
+// get_asset_url for its node, then the audio's bytes. Everything the
+// request says is checked before anything is sent, since a speech is
+// paid for.
+async function synthesize(request, siteId, account, body, signal) {
+  // the model needs no check: magpie sent the request here for it
+  const req = jsonBody(body)
+  const text = typeof req.input === "string" && req.input.trim() ? req.input : typeof req.text === "string" && req.text.trim() ? req.text : ""
+  if (!text) throw Object.assign(new Error("input is required"), { status: 400 })
+  const format = str(req.response_format).toLowerCase()
+  if (!SPEECH_FORMATS.has(format)) {
+    throw Object.assign(new Error("MiniMax-Speech answers mp3 only; response_format " + JSON.stringify(format) + " can't be given"), { status: 400 })
+  }
+  const args = { text }
+  const speed = ranged(req.speed, "speed", 0.5, 2)
+  if (speed !== undefined) args.speed = speed
+  const pitch = ranged(req.pitch, "pitch", -12, 12)
+  if (pitch !== undefined) {
+    if (!Number.isInteger(pitch)) throw Object.assign(new Error("pitch must be an integer from -12 to 12"), { status: 400 })
+    args.pitch = pitch
+  }
+  const volume = ranged(req.volume ?? req.vol, "volume", 0, 10)
+  if (volume !== undefined) args.volume = volume
+  const emotion = str(req.emotion).toLowerCase()
+  if (emotion) {
+    if (!EMOTIONS.has(emotion)) throw Object.assign(new Error("emotion must be one of " + [...EMOTIONS].join(", ")), { status: 400 })
+    args.emotion = emotion
+  }
+  const voice = await voiceOf(request, siteId, account, str(req.voice_id) || str(req.voice), signal)
+  if (voice) args.voice_id = voice
+  const result = await callMatrixTool(request, siteId, "synthesize_speech", args, { signal, timeoutMs: GEN_MS })
+  const item = Array.isArray(result?.success_items) ? result.success_items[0] : result
+  const node = str(item?.node_id)
+  if (!node) throw new Error("MiniMax speech returned no node_id")
+  const ext = /\.([a-z0-9]+)$/i.exec(str(item?.file_name))?.[1]?.toLowerCase()
+  const url = await assetUrl(request, siteId, node, signal)
+  return download(url, "speech", (t) => (t.toLowerCase().startsWith("audio/") ? t : AUDIO_TYPES[ext] ?? "audio/mpeg"), signal)
+}
+
+// ranged is a number field checked to [min, max], undefined when absent.
+function ranged(value, name, min, max) {
+  if (value === undefined || value === null || value === "") return undefined
+  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN
+  if (!Number.isFinite(n) || n < min || n > max) {
+    throw Object.assign(new Error(name + " must be a number from " + min + " to " + max), { status: 400 })
+  }
+  return n
+}
+
+// voiceOf is the voice_id asked for: an OpenAI name as the first of its
+// MiniMax voices the account has, any other as it is when the account's
+// list has it. A voice the list hasn't got is a 400 before the paid call.
+// When the list can't be read, nothing is known of it: an OpenAI name goes
+// as its first MiniMax voice, any other as it is, and MiniMax judges.
+// No voice is MiniMax's default.
+async function voiceOf(request, siteId, account, asked, signal) {
+  if (!asked) return undefined
+  const mapped = Object.hasOwn(OPENAI_VOICES, asked.toLowerCase()) ? OPENAI_VOICES[asked.toLowerCase()] : null
+  let voices = await voiceList(request, siteId, account, signal, false)
+  const pick = (list) => (mapped ? mapped.find((v) => list.has(v)) : list.has(asked) ? asked : undefined)
+  // a voice cloned since the list was read: read again once (an OpenAI
+  // name's system voices don't come and go)
+  if (voices && !mapped && !pick(voices)) voices = await voiceList(request, siteId, account, signal, true)
+  if (!voices) return mapped ? mapped[0] : asked
+  const got = pick(voices)
+  if (got) return got
+  if (mapped) return undefined
+  throw Object.assign(new Error("voice " + JSON.stringify(asked) + " isn't one of this account's MiniMax voices (get_voice_list)"), { status: 400 })
+}
+
+// voiceList is the account's voice ids, or null when get_voice_list can't
+// be read or names none.
+async function voiceList(request, siteId, account, signal, again) {
+  const key = siteId + "\n" + (account ?? "")
+  const kept = voiceLists.get(key)
+  if (!again && kept && Date.now() - kept.at < VOICES_MS) return kept.voices
+  let result
+  try {
+    result = await callMatrixTool(request, siteId, "get_voice_list", {}, { signal, timeoutMs: CALL_MS })
+  } catch (e) {
+    if (signal?.aborted) throw e
+    return kept?.voices ?? null
+  }
+  const voices = voiceIds(result)
+  if (!voices.size) return kept?.voices ?? null
+  voiceLists.delete(key)
+  voiceLists.set(key, { at: Date.now(), voices })
+  while (voiceLists.size > 32) voiceLists.delete(voiceLists.keys().next().value)
+  return voices
+}
+
+// voiceIds are the voice_ids anywhere in a get_voice_list answer (a list,
+// or lists under keys such as system_voice and voice_cloning).
+function voiceIds(value, out = new Set(), depth = 0) {
+  if (depth > 4 || !value || typeof value !== "object") return out
+  if (Array.isArray(value)) {
+    for (const v of value) voiceIds(v, out, depth + 1)
+    return out
+  }
+  const id = str(value.voice_id ?? value.voiceId)
+  if (id) out.add(id)
+  for (const v of Object.values(value)) if (v && typeof v === "object") voiceIds(v, out, depth + 1)
+  return out
+}
+
+// transcribe answers POST /audio/transcriptions: the form's file (or an
+// audio_url) uploaded through upload_temp_url when it isn't an HTTPS URL
+// already, then listen_audio. A file over 64 MB is a 413 and nothing is
+// sent.
+async function transcribe(request, siteId, body, headers, signal) {
+  const input = await mediaInput(body, headers)
+  const req = input.fields
+  const format = str(req.response_format).toLowerCase() || "json"
+  if (!TRANSCRIPT_FORMATS.has(format)) {
+    throw Object.assign(new Error("MiniMax-Transcribe answers json, text or verbose_json; response_format " + JSON.stringify(format) + " can't be given"), { status: 400 })
+  }
+  let audio
+  const part = input.files.find((f) => f.field === "file")
+  if (part) {
+    audio = audioFile(part)
+  } else if (req.audio_url !== undefined) {
+    const ref = mediaRef(req.audio_url)
+    if (!ref) throw Object.assign(new Error("audio file or audio_url is required"), { status: 400 })
+    if (ref.url.startsWith("data:")) {
+      const file = parseDataUrl(ref.url, "the audio")
+      audio = audioFile({ ...file, filename: "" })
+    } else {
+      const given = audioMime(str(req.mime_type) || str(req.audio_url?.mime_type))
+      audio = { url: ref.url, mime: AUDIO_MIMES.has(given) ? given : "" }
+    }
+  } else {
+    throw Object.assign(new Error("audio file or audio_url is required"), { status: 400 })
+  }
+  if (!audio.url) {
+    const up = await uploadBytes(request, siteId, audio, signal, "the audio")
+    audio = { url: up.url, mime: audio.mime }
+  }
+  const info = { url: audio.url }
+  if (audio.mime) info.mime_type = audio.mime
+  const prompt = transcriptPrompt(str(req.prompt), str(req.language))
+  if (prompt) info.prompt = prompt
+  const result = await callMatrixTool(request, siteId, "listen_audio", { audio_info: info }, { signal, timeoutMs: GEN_MS })
+  const said = transcriptOf(result)
+  if (said.text === undefined) throw new Error("MiniMax listen_audio returned no transcript")
+  if (format === "text") {
+    return new Response(said.text, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } })
+  }
+  if (format === "verbose_json") {
+    const out = { task: "transcribe", language: said.language || str(req.language), duration: said.duration ?? 0, text: said.text }
+    if (said.segments) out.segments = said.segments
+    return jsonResponse(out)
+  }
+  return jsonResponse({ text: said.text })
+}
+
+// audioFile is an uploaded audio part checked: its size (64 MB, else 413)
+// and its type, the browser's word for it put as MiniMax names it, or
+// read from its first bytes and name when it gave none or the wrong one.
+function audioFile(part) {
+  const bytes = part.bytes
+  if (!bytes?.length) throw Object.assign(new Error("the audio file is empty"), { status: 400 })
+  if (bytes.length > MAX_UPLOAD) throw Object.assign(new Error("the audio file is larger than 64 MB"), { status: 413 })
+  const given = audioMime(part.mime)
+  const mime = AUDIO_MIMES.has(given) ? given : sniffAudio(bytes, part.filename)
+  if (!mime) throw Object.assign(new Error("the audio's type " + JSON.stringify(part.mime || "unknown") + " isn't one MiniMax transcribes"), { status: 400 })
+  const ext = Object.entries(AUDIO_TYPES).find(([, t]) => t === mime)?.[0] ?? "bin"
+  const filename = /\.[a-z0-9]+$/i.test(str(part.filename)) && AUDIO_TYPES[part.filename.split(".").pop().toLowerCase()] === mime ? part.filename : "audio." + ext
+  return { bytes, mime, filename }
+}
+
+// audioMime is a media type as MiniMax names audio: parameters off, and
+// the names browsers and Bun give (video/webm for a recording, audio/x-wav,
+// audio/mp3…) as the standard one.
+export function audioMime(value) {
+  const base = String(value ?? "").split(";")[0].trim().toLowerCase()
+  if (!base || base === "application/octet-stream") return ""
+  return {
+    "video/webm": "audio/webm",
+    "video/mp4": "audio/mp4",
+    "video/ogg": "audio/ogg",
+    "audio/x-flac": "audio/flac",
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+    "audio/vnd.wave": "audio/wav",
+    "audio/x-m4a": "audio/mp4",
+    "audio/m4a": "audio/mp4",
+    "audio/x-aac": "audio/aac",
+    "audio/mp3": "audio/mpeg",
+    "audio/mpeg3": "audio/mpeg",
+    "audio/x-mpeg": "audio/mpeg",
+  }[base] ?? base
+}
+
+// sniffAudio is an audio file's type from its first bytes, else from its
+// name's extension; "" when neither says.
+export function sniffAudio(bytes, filename = "") {
+  const at = (i, ...b) => bytes.length >= i + b.length && b.every((x, j) => bytes[i + j] === x)
+  if (at(0, 0x49, 0x44, 0x33)) return "audio/mpeg"
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x41, 0x56, 0x45)) return "audio/wav"
+  if (at(0, 0x4f, 0x67, 0x67, 0x53)) return "audio/ogg"
+  if (at(0, 0x66, 0x4c, 0x61, 0x43)) return "audio/flac"
+  if (at(4, 0x66, 0x74, 0x79, 0x70)) return "audio/mp4"
+  if (at(0, 0x1a, 0x45, 0xdf, 0xa3)) return "audio/webm"
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) return "audio/aac"
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return "audio/mpeg"
+  const ext = /\.([a-z0-9]+)$/i.exec(str(filename))?.[1]?.toLowerCase()
+  const byName = ext ? AUDIO_TYPES[ext] : undefined
+  return byName && AUDIO_MIMES.has(byName) ? byName : ""
+}
+
+// transcriptPrompt is listen_audio's instruction: none (its default,
+// verbatim) unless the request gave a prompt or a language, which OpenAI's
+// API takes as hints for the transcript, never as a question to answer.
+function transcriptPrompt(prompt, language) {
+  if (!prompt && !language) return ""
+  let out = "Transcribe the audio verbatim."
+  if (language) out += " Its language: " + language + "."
+  if (prompt) out += " Context and spellings to follow:\n" + prompt
+  return out
+}
+
+// transcriptOf reads listen_audio's answer: its text (a string answer, or
+// text/transcript/transcription/content/result, under data too), and the
+// language, duration and timed segments when it gives them.
+export function transcriptOf(result) {
+  if (typeof result === "string") return { text: result.trim() }
+  if (!result || typeof result !== "object" || Array.isArray(result)) return {}
+  for (const key of ["text", "transcript", "transcription", "content", "result"]) {
+    if (typeof result[key] === "string") {
+      const out = { text: result[key].trim() }
+      const language = str(result.language)
+      if (language) out.language = language
+      const duration = Number(result.duration ?? result.audio_duration)
+      if (Number.isFinite(duration) && duration > 0) out.duration = duration
+      if (Array.isArray(result.segments)) {
+        const segments = result.segments
+          .filter((g) => g && typeof g === "object" && Number.isFinite(g.start) && Number.isFinite(g.end))
+          .map((g, id) => ({ id, start: g.start, end: g.end, text: typeof g.text === "string" ? g.text : "" }))
+        if (segments.length) out.segments = segments
+      }
+      return out
+    }
+  }
+  for (const key of ["data", "result", "output"]) {
+    if (result[key] && typeof result[key] === "object") {
+      const inner = transcriptOf(result[key])
+      if (inner.text !== undefined) return inner
+    }
+  }
+  return {}
 }
 
 async function referenceImages(request, siteId, req, files, signal, edits) {
@@ -471,15 +830,15 @@ export function mediaRef(value) {
   return undefined
 }
 
-async function uploadBytes(request, siteId, file, signal) {
+async function uploadBytes(request, siteId, file, signal, what = "the reference image") {
   const bytes = file?.bytes
-  if (!bytes || !bytes.length) throw Object.assign(new Error("the reference image was empty"), { status: 400 })
-  if (bytes.length > MAX_UPLOAD) throw Object.assign(new Error("the reference image is larger than 64 MB"), { status: 400 })
+  if (!bytes || !bytes.length) throw Object.assign(new Error(what + " was empty"), { status: 400 })
+  if (bytes.length > MAX_UPLOAD) throw Object.assign(new Error(what + " is larger than 64 MB"), { status: 400 })
   const mime = normalizeMime(file.mime) || "application/octet-stream"
   const filename = str(file.filename) || filenameOf(mime)
   const signed = await requestUpload(request, siteId, { bytes, mime, filename }, signal)
   if (signed.maxBytes != null && bytes.length > signed.maxBytes) {
-    throw new Error("the reference image is larger than the upload limit (" + signed.maxBytes + " bytes)")
+    throw new Error(what + " is larger than the upload limit (" + signed.maxBytes + " bytes)")
   }
   if (signed.uploadHost) await postSignedUpload(signed, { bytes, mime, filename }, signal)
   else if (!signed.sentBytes) throw new Error("upload_temp_url returned no upload_host")
@@ -590,7 +949,7 @@ function allowedUploadHost(url) {
   return u.protocol === "https:"
 }
 
-function parseDataUrl(url) {
+function parseDataUrl(url, what = "the reference image") {
   const m = /^data:([^,]*),(.*)$/s.exec(url)
   if (!m) throw Object.assign(new Error("media data: URL is malformed"), { status: 400 })
   const meta = m[1]
@@ -603,7 +962,7 @@ function parseDataUrl(url) {
   } catch {
     throw Object.assign(new Error("media data: URL isn't valid"), { status: 400 })
   }
-  if (!bytes.length) throw Object.assign(new Error("the reference image was empty"), { status: 400 })
+  if (!bytes.length) throw Object.assign(new Error(what + " was empty"), { status: 400 })
   return { bytes: new Uint8Array(bytes), mime, filename: filenameOf(mime), field: "image" }
 }
 
@@ -817,6 +1176,7 @@ function sleep(ms, signal) {
 // for tests
 export const _native = {
   IMAGE_NPM, MATRIX, mediaPath, aspectFromSize, durationOf, resolutionOf, areaOf, areaFromSize, mediaRef,
+  OPENAI_VOICES, voiceLists, MAX_UPLOAD,
   visibleWaitMs: 8000, visibleStepMs: 1000, sleep,
   // the upload POST and the video download; tests swap in a fake
   fetch: (...args) => globalThis.fetch(...args),

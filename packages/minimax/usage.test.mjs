@@ -245,6 +245,79 @@ test("beside an M Plan the credits are aside; a ledger it can't read leaves the 
   expect(u.error).toBeUndefined()
 })
 
+// plugins#2214 (iSaddam): the plan's 5 hours used up with credits left is
+// not the account used up. MiniMax spends the credits after the plan, so
+// that window goes on to them (credits, aside for an older magpie). Its
+// week, not used up, and the credits themselves stay as they were; with
+// no credits left the window stops the account again.
+test("a plan window used up goes on to the credits left, and stops the account once they are spent", async () => {
+  f = fakeMiniMax()
+  account(f, { plan: true })
+  f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({ model_remains: [
+    { model_name: "general", start_time: 1790800000000, end_time: 1790800000000 + 5 * h, current_interval_remaining_percent: 0, current_interval_status: 2,
+      weekly_start_time: 1790500000000, weekly_end_time: 1790500000000 + 168 * h, current_weekly_remaining_percent: 63, current_weekly_status: 1 },
+    { model_name: "video", start_time: 1790800000000, end_time: 1790800000000 + 24 * h, current_interval_used_count: 3, current_interval_total_count: 3, current_interval_status: 2,
+      weekly_start_time: 1790500000000, weekly_end_time: 1790500000000 + 168 * h, current_weekly_remaining_percent: 50, current_weekly_status: 1 },
+  ], base_resp: { status_code: 0 } }))
+  // the reporter's: 10,999.73 of 18,800 used
+  ledger(f, [[batch(1, "18,800", "10,999.73", "7,800.27", Date.now() + 30 * day)]])
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  let u = await hooks.auth.usage(async () => auth)
+  const row = (w) => [w.name, Math.round(w.used), !!w.aside, !!w.credits]
+  expect(u.windows.map(row)).toEqual([
+    ["5 hours", 100, true, true],
+    ["7 days", 37, false, false],
+    ["Video · 24 hours", 100, true, false],
+    ["Video · 7 days", 50, true, false],
+    ["Credits", 59, true, false],
+  ])
+  // the credits spent: the 5 hours stops the account
+  ledger(f, [[batch(1, "18,800", "18,800", "0", Date.now() + 30 * day)]])
+  u = await hooks.auth.usage(async () => auth)
+  expect(u.windows.map(row)).toEqual([
+    ["5 hours", 100, false, false],
+    ["7 days", 37, false, false],
+    ["Video · 24 hours", 100, true, false],
+    ["Video · 7 days", 50, true, false],
+    ["Credits", 100, true, false],
+  ])
+  // no credits at all (none live): as before
+  ledger(f, [[batch(1, "100", "0", "100", Date.now() - day)]])
+  u = await hooks.auth.usage(async () => auth)
+  expect(u.windows.map(row)).toEqual([
+    ["5 hours", 100, false, false],
+    ["7 days", 37, false, false],
+    ["Video · 24 hours", 100, true, false],
+    ["Video · 7 days", 50, true, false],
+  ])
+})
+
+// plugins#2214's sibling: magpie's Smart routing counts an account spent
+// from 98% (provider.SpentShare), so a window at 98.5% with credits left
+// benched it as one at 100% did.
+test("a plan window magpie counts spent (98% and up) goes on to the credits left; one under it doesn't", () => {
+  const cw = { name: "Credits", used: 59, amount: 1, limit: 10, unit: "credits" }
+  const ws = [{ name: "5 hours", used: 98.5 }, { name: "7 days", used: 98 }, { name: "7 days", used: 97.9 }]
+  expect(_internal.onCredits(ws, cw, true)).toEqual([
+    { name: "5 hours", used: 98.5, credits: true, aside: true },
+    { name: "7 days", used: 98, credits: true, aside: true },
+    { name: "7 days", used: 97.9 },
+    { ...cw, aside: true },
+  ])
+  // no credits left: as they came
+  expect(_internal.onCredits(ws, { ...cw, used: 100 }, true)).toEqual([...ws, { ...cw, used: 100, aside: true }])
+})
+
+test("a free account's credits are no plan's: nothing goes on to them", () => {
+  const cw = { name: "Credits", used: 10, amount: 1, limit: 10, unit: "credits" }
+  expect(_internal.onCredits([], cw, false)).toEqual([cw])
+  expect(_internal.onCredits([{ name: "7 days", used: 100 }, { name: "7 days", display: "Unlimited", aside: true }], cw, true)).toEqual([
+    { name: "7 days", used: 100, credits: true, aside: true },
+    { name: "7 days", display: "Unlimited", aside: true },
+    { ...cw, aside: true },
+  ])
+})
+
 // #666's side note: on the international site both membership endpoints
 // answer 404 "404 page not found", even through a proxy. That is no plan
 // read, not a Free one, and the card goes on with the credits ledger.
@@ -264,5 +337,5 @@ test("a site without the membership API shows its credits and no plan", async ()
   expect(u.windows.map((w) => [w.name, w.display])).toEqual([["Credits", "100 / 500"]])
   // one of them failing another way is still an error
   f.route("POST /matrix/api/v1/commerce/get_membership_info", () => new Response("no", { status: 500 }))
-  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500")
+  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500: no")
 })

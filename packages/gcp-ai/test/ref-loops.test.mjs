@@ -1,6 +1,6 @@
 import "./network.mjs"
 import assert from "node:assert/strict"
-import test from "node:test"
+import test from "./serial.mjs"
 import { harden, hardenRequest } from "../lib/history.mjs"
 import { breakRefLoops } from "../lib/ref-loops.mjs"
 

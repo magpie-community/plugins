@@ -16,6 +16,7 @@ afterAll(() => (globalThis.fetch = real))
 afterEach(() => {
   globalThis.fetch = offline
   _internal.renewing.clear()
+  _internal.refusedRefresh.clear()
   _internal.renewed.clear()
   _internal.aheadHeld.clear()
 })
@@ -282,7 +283,8 @@ test("a failed renewal whose token is kept is said in magpie's log, without a to
   // near its end, the connection reset: the network's code is said
   _internal.aheadHeld.clear()
   globalThis.fetch = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) }) }
-  const near = auth({ refresh: "secret-refresh", expires: Date.now() + 30 * 1000 })
+  // (another refresh token: the one turned away above isn't spent again)
+  const near = auth({ refresh: "secret-refresh-2", expires: Date.now() + 30 * 1000 })
   expect((await _internal.fresh(_internal.SITES.workbuddy, client, near)).access).toBe("old")
   expect(logs.length).toBe(2)
   expect(logs[1].message).toContain("near its end failed: fetch failed (ECONNRESET)")

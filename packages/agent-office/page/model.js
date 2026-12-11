@@ -700,6 +700,7 @@
       case "kimi": return `${cd}kimi --session ${id}`
       case "grok": return `${cd}grok --resume ${id}`
       case "omp": return `${cd}omp --resume ${id}`
+      case "agy": return `${cd}agy --resume ${id}`
       case "dsh": return `${cd}dsh --resume ${shellQuote(id0.replace(/^session-/, ""))}`
       default: return ""
     }
@@ -869,7 +870,7 @@
   // Pack labels in CSS pixels after clamping to the viewport. Candidates
   // above and below an anchor let dense crowds spread without clamping
   // every label to the same top edge. Omit a label if no safe box exists.
-  function layoutTags(items, width, height, limit = 8) {
+  function layoutTags(items, width, height, limit = 8, prev = null) {
     const gap = 6, edge = 6, placed = []
     if (width <= edge * 2 || height <= edge * 2) return placed
     for (const item of items) {
@@ -878,18 +879,49 @@
       if (h > height - edge * 2) continue
       const clampX = x => Math.max(edge + w / 2, Math.min(width - edge - w / 2, x))
       const clampY = y => Math.max(edge + h, Math.min(height - edge, y))
-      const xs = [...new Set([item.x, item.x - w - gap, item.x + w + gap, width / 2].map(clampX))]
+      const rawOld = typeof prev?.get === "function" ? prev.get(item.key) : prev?.[item.key]
+      const old = rawOld && Number.isFinite(rawOld.x) && Number.isFinite(rawOld.y) ? { x: clampX(rawOld.x), y: clampY(rawOld.y) } : null
+      const xsRaw = [clampX(item.x)]
+      if (old) xsRaw.push(old.x)
+      for (const q of placed) {
+        xsRaw.push(clampX(q.x - q.w / 2 - w / 2 - gap - 0.05))
+        xsRaw.push(clampX(q.x + q.w / 2 + w / 2 + gap + 0.05))
+      }
+      xsRaw.push(clampX(item.x - w - gap), clampX(item.x + w + gap), clampX(width / 2))
+      const xs = [], seenX = new Set()
+      for (const x of xsRaw) {
+        const kx = Math.round(x * 100)
+        if (!seenX.has(kx)) { seenX.add(kx); xs.push(x) }
+      }
       const baseY = clampY(item.y)
+      const ys = [], seenY = new Set()
+      const pushY = (y) => {
+        if (y - h < edge || y > height - edge) return
+        const ky = Math.round(y * 100)
+        if (seenY.has(ky)) return
+        seenY.add(ky)
+        ys.push(y)
+      }
+      pushY(baseY)
+      if (old) pushY(old.y)
+      for (const q of placed) {
+        pushY(q.y - q.h - gap - 0.05)
+        pushY(q.y + h + gap + 0.05)
+      }
+      for (let row = 1; row <= Math.ceil(height / (h + gap)); row++) {
+        pushY(baseY - row * (h + gap))
+        pushY(baseY + row * (h + gap))
+      }
       const candidates = []
-      for (let row = 0; row <= Math.ceil(height / (h + gap)); row++) {
-        for (const y of row ? [baseY - row * (h + gap), baseY + row * (h + gap)] : [baseY]) {
-          if (y - h < edge || y > height - edge) continue
-          for (const x of xs) candidates.push({x, y, score: Math.abs(x - item.x) + Math.abs(y - item.y) * 1.4})
+      for (const y of ys) {
+        for (const x of xs) {
+          const score = Math.abs(x - item.x) + Math.abs(y - item.y) * 1.4 + (old ? Math.hypot(x - old.x, y - old.y) * 0.95 : 0)
+          candidates.push({ x, y, score })
         }
       }
-      candidates.sort((a,b) => a.score-b.score)
-      const fit = candidates.find(p => !placed.some(q => p.x-w/2 < q.x+q.w/2+gap && p.x+w/2+gap > q.x-q.w/2 && p.y-h < q.y+gap && p.y+gap > q.y-q.h))
-      if (fit) placed.push({key: item.key, x: fit.x, y: fit.y, w, h})
+      candidates.sort((a, b) => a.score - b.score)
+      const fit = candidates.find(p => !placed.some(q => p.x - w / 2 < q.x + q.w / 2 + gap && p.x + w / 2 + gap > q.x - q.w / 2 && p.y - h < q.y + gap && p.y + gap > q.y - q.h))
+      if (fit) placed.push({ key: item.key, x: fit.x, y: fit.y, w, h })
     }
     return placed
   }

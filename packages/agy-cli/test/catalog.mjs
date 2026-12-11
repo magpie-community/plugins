@@ -950,23 +950,37 @@ test("#1064 慢 agy：第一次 models() 给静态目录，后台列完只列 Ge
 // showing Google AI Pro after it became Ultra. agy acp named g1-ultra-tier,
 // but the usage reading named no plan, and magpie keeps the last plan it
 // was told. The reading now names the plan of the tier agy acp last named,
-// after a restart too (the saved catalog), and none for a tier it doesn't
-// know.
-test("the usage reading names the plan of the tier agy acp named for the account, after a restart too", { timeout: 30_000 }, async () => {
+// after a restart too (the saved catalog). plugins#2210 (TODD257): Ultra 5x
+// is g1-ultra-lite-tier, named "Google AI Ultra" (the reporter's literal
+// _meta), which had no plan. A tier TIER_PLANS doesn't list has the name
+// agy acp gives it; a listed one keeps the table's, unless agy's name is that
+// plan followed by a suffix ("Google AI Pro · Trial", Jio's free Pro, same
+// g1-pro-tier as a paid one), which it keeps; a tier with no name has none.
+test("the usage reading names the plan of the tier agy acp named for the account, after a restart too", { timeout: 60_000 }, async () => {
   const keyring = email => "go-keyring-base64:" + Buffer.from(JSON.stringify({
     token: { access_token: "ya29." + email, refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
     auth_method: "consumer", id_token_email: email,
   })).toString("base64") + "\n"
   const net = noFetch()
   try {
-    for (const [tier, plan] of [["g1-ultra-tier", "Google AI Ultra"], ["g1-pro-tier", "Google AI Pro"], ["g1-someday-tier", undefined]]) {
+    for (const [tier, name, plan] of [
+      ["g1-ultra-tier", "Google AI Ultra", "Google AI Ultra"],
+      ["g1-ultra-lite-tier", "Google AI Ultra", "Google AI Ultra"],
+      ["g1-pro-tier", "Gemini Code Assist in Google One AI Pro", "Google AI Pro"],
+      ["g1-pro-tier", "Google AI Pro", "Google AI Pro"],
+      ["g1-pro-tier", "Google AI Pro · Trial", "Google AI Pro · Trial"],
+      ["g1-pro-tier", "Google AI Professional", "Google AI Pro"],
+      ["g1-ultra-tier", "Google AI Ultra · Trial", "Google AI Ultra · Trial"],
+      ["g1-someday-tier", "  Google AI\nSomeday ", "Google AI Someday"],
+      ["g1-nameless-tier", "", undefined],
+    ]) {
       const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plan-"))
       try {
         const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
         fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
         const env = { XDG_STATE_HOME: path.join(shared, "state") }
         const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
-        const options = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring("a@example.com"), sessionTier: { id: tier, name: plan ?? "Someday" } }
+        const options = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring("a@example.com"), sessionTier: { name, id: tier, upgradeUri: "https://antigravity.google/g1-upgrade" } }
         options.onSpawn = usageThroughAgy(options, { asked: [] })
         await withKit(options, async (kit) => {
           const before = await kit.plugin.auth.usage(async () => a, {})
@@ -997,6 +1011,71 @@ test("the usage reading names the plan of the tier agy acp named for the account
       }
     }
   } finally {
+    net.restore()
+  }
+})
+
+// kkunkunya, plugins#2258: agy's usage command refuses a g1-ultra-lite-tier
+// account as ineligible while its chats work. magpie's reads stay on that
+// command alone (plugins#1824: no agy acp or TUI for the quota), so the
+// refusal stands, but once agy acp has named a tier for the account the
+// reading says that agy serves it and where its quota shows, after a
+// restart too (the saved catalog), rather than only that it isn't eligible.
+test("an eligibility refusal for an account agy acp named a tier for says the quota is read through agy's usage command alone", { timeout: 60_000 }, async () => {
+  const keyring = "go-keyring-base64:" + Buffer.from(JSON.stringify({
+    token: { access_token: "ya29.a", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
+    auth_method: "consumer", id_token_email: "a@example.com",
+  })).toString("base64") + "\n"
+  const refusal = JSON.stringify({ status: "ERROR", response: "", error: "Account ineligible: Your current account is not eligible for Antigravity, because it is not currently available in your location." })
+  const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
+  const refusing = (runs) => (_file, args) => {
+    runs.push(args[0])
+    if (args[0] === "--version") return { code: 0, stdout: "1.5.27\n" }
+    // agy usage on an agy that has it, agy -p /usage before
+    if (args[0] === "-p" || args[0] === "usage") return { code: 1, stdout: refusal + "\n" }
+    return 1
+  }
+  const net = noFetch()
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-served-"))
+  try {
+    const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
+    fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
+    const env = { XDG_STATE_HOME: path.join(shared, "state") }
+    const runs = []
+    const options = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring, sessionTier: { name: "Google AI Ultra", id: "g1-ultra-lite-tier" } }
+    options.onSpawn = refusing(runs)
+    await withKit(options, async (kit) => {
+      const before = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.match(before.error, /^agy reports that this account is not eligible for Antigravity\./, JSON.stringify(before))
+      assertFallbackPresent(await kit.models())
+      await warmed(kit)
+      kit.clock.advance(60_000)
+      await kit.refresh()
+      await warmed(kit)
+      assert.ok(kit.acpSpawns.length >= 1, "agy acp never opened a session")
+      const acpBefore = kit.acpSpawns.length
+      kit.clock.advance(60 * 60_000)
+      const after = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.match(after.error, /^agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it \(Google AI Ultra\)\./, JSON.stringify(after))
+      assert.match(after.error, /plugins#1824/)
+      assert.match(after.error, /\/usage in agy's own TUI/)
+      assert.equal(after.plan, "Google AI Ultra")
+      assert.deepEqual(after.windows, [])
+      assert.equal(kit.acpSpawns.length, acpBefore, "a printOnly read started agy acp")
+      await warmed(kit)
+    })
+    const restarted = { ...SLOW_AGY, platform: "darwin", agyPath: agy, env, storedSignIn: keyring }
+    const again = []
+    restarted.onSpawn = refusing(again)
+    await withKit(restarted, async (kit) => {
+      const u = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.match(u.error, /^agy's usage command reports .* \(Google AI Ultra\)\./, JSON.stringify(u))
+      assert.equal(kit.acpSpawns.length, 0, "agy acp started for the quota")
+      assert.ok(!again.some(r => !["--version", "-p", "usage", "--help"].includes(r)), JSON.stringify(again))
+      await warmed(kit)
+    })
+  } finally {
+    fs.rmSync(shared, { recursive: true, force: true })
     net.restore()
   }
 })
@@ -1272,39 +1351,189 @@ test("Gemini 4 Carbon（Ultra）：会话开放就列出，limit 是 Antigravity
   })
 })
 
-// @jiangnan_ (X, agy 1.5.9): Orchestrator through the bridge is its planner
-// alone, since the Hydrogen handoff needs agy's own tools (tools: []).
+// Orchestrator (Neon, Carbon, Argon) hands off between its planner and
+// Gemini 4 Hydrogen inside agy via exit_plan_mode / enter_plan_mode without
+// touching disk, while file edits and commands run through mcp_ide-tools_*.
 const ORCH_ROWS = [
   ["gemini-4-carbon-high", "Gemini 4 Carbon (High)"], ["gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"], ["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"],
   ["gemini-4-argon-high", "Gemini 4 Argon (High)"], ["gemini-4-argon-low", "Gemini 4 Argon (Low)"],
   ["gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"], ["gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"],
   ["gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"], ["gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"],
+  ["gemini-4-neon-high", "Gemini 4 Neon (High)"], ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
   ["gemini-pro-orchestrator", "Orchestrator (Carbon)"], ["gemini-pro-orchestrator-g1-pro", "Orchestrator (Argon)"],
+  // agy 1.5.26's three (plugins#2199)
+  ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)"], ["gemini-pro-orchestrator-argon", "Orchestrator (Argon)"],
   ["claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"], ["claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"],
 ]
 
-test("Orchestrator 不列出，点名它的请求得 400 并指向它实际会跑的型号；Hydrogen 等有 limit", async () => {
+function gateCommandOf(spawn) {
+  const hooks = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))
+  const command = hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  if (process.platform === "win32") {
+    const wrapper = path.join(spawn.cwd, ".agents", "tool-gate.cmd")
+    if (fs.existsSync(wrapper)) return fs.readFileSync(wrapper, "utf8")
+  }
+  return command
+}
+
+test("Orchestrator 开放时列出并带 limit，会话放行 exit_plan_mode / enter_plan_mode 且不影响普通型号", async () => {
   await withKit({ modelsBehavior: { stdout: modelsOutput(ORCH_ROWS) }, offeredModels: ORCH_ROWS }, async (kit) => {
     await kit.refresh()
     await settle(kit)
     const models = await kit.models()
-    for (const id of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-g1-pro"]) assert.equal(models[id], undefined, `列出了 ${id}`)
-    for (const model of Object.values(models)) assert.doesNotMatch(String(model.name), /Orchestrator/i)
     const plain = (value) => JSON.parse(JSON.stringify(value))
+    for (const id of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-g1-pro", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon"]) {
+      assert.ok(models[id], `未列出 ${id}`)
+      assert.deepEqual(plain(models[id].limit), { context: 1048576, output: 65536 }, `${id} limit`)
+    }
     assert.deepEqual(plain(models["gemini-4-hydrogen"].limit), { context: 1048576, output: 65536 })
     assert.deepEqual(Object.keys(models["gemini-4-hydrogen"].variants ?? {}).sort(), ["high", "low", "medium", "xhigh"])
     assert.deepEqual(plain(models["gemini-4-carbon"].limit), { context: 1048576, output: 262144 })
     assert.deepEqual(plain(models["claude-sonnet-4-6"].limit), { context: 250000, output: 64000 })
     assert.deepEqual(plain(models["claude-opus-4-6-thinking"].limit), { context: 250000, output: 64000 })
-    const spawned = kit.children.size
-    for (const [requested, planner] of [["agy-cli/gemini-pro-orchestrator", "gemini-4-carbon"], ["gemini-pro-orchestrator-g1-pro", "gemini-4-argon"]]) {
-      const response = await kit.request(baseBody({ model: requested, tools: [], messages: [{ role: "user", content: "hi" }] }))
-      assert.equal(response.status, 400)
-      const body = await response.json()
-      assert.match(body.error.message, new RegExp(`Choose ${planner}`))
+
+    const seen = []
+    kit.defaultPrompt = async (agent) => {
+      const spawn = kit.acpSpawns.at(-1)
+      const exitPerm = await agent.requestPermission({ name: "exit_plan_mode", title: "Run exit_plan_mode" })
+      const enterPerm = await agent.requestPermission({ name: "enter_plan_mode", title: "Run enter_plan_mode" })
+      const shellPerm = await agent.requestPermission({ name: "run_command", title: "Run command" })
+      seen.push({
+        cwd: spawn.cwd,
+        agents: fs.readFileSync(path.join(spawn.cwd, "AGENTS.md"), "utf8"),
+        gate: gateCommandOf(spawn),
+        exitPerm: exitPerm?.result?.outcome?.optionId,
+        enterPerm: enterPerm?.result?.outcome?.optionId,
+        shellPerm: shellPerm?.result?.outcome?.optionId,
+      })
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "plan1", name: "exit_plan_mode", status: "in_progress" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "plan1", name: "exit_plan_mode", status: "completed" })
+      await agent.text("planned and executed")
+      return { stopReason: "end_turn" }
     }
-    assert.equal(kit.children.size, spawned, "被拒的 Orchestrator 请求起了 agy")
+
+    const orchRes = await kit.request(baseBody({ model: "agy-cli/gemini-pro-orchestrator-neon", tools: [], messages: [{ role: "user", content: "plan and edit" }] }))
+    assert.equal(orchRes.status, 200)
+    const orchParsed = await readSse(orchRes)
+    assert.match(orchParsed.content.filter((b) => b.type === "text").map((b) => b.text).join(""), /planned and executed/)
+    assert.equal(seen.length, 1)
+    assert.match(seen[0].gate, /exit_plan_mode/)
+    assert.match(seen[0].gate, /enter_plan_mode/)
+    assert.match(seen[0].agents, /exit_plan_mode and enter_plan_mode/)
+    assert.equal(seen[0].exitPerm, "allow")
+    assert.equal(seen[0].enterPerm, "allow")
+    assert.equal(seen[0].shellPerm, "deny")
+
+    // Non-Orchestrator sessions keep exit_plan_mode / enter_plan_mode closed,
+    // and switching mid-conversation from regular model to Orchestrator opens a compatible workspace.
+    const plainRes = await kit.request(baseBody({ model: "gemini-4-neon", tools: [], messages: [{ role: "user", content: "hi regular" }] }))
+    assert.equal(plainRes.status, 200)
+    await readSse(plainRes)
+    assert.equal(seen.length, 2)
+    assert.doesNotMatch(seen[1].gate, /exit_plan_mode|enter_plan_mode/)
+    assert.doesNotMatch(seen[1].agents, /exit_plan_mode|enter_plan_mode/)
+    assert.equal(seen[1].exitPerm, "deny")
+    assert.equal(seen[1].enterPerm, "deny")
+    assert.equal(seen[1].shellPerm, "deny")
+
+    const switchRes = await kit.request(baseBody({
+      model: "gemini-pro-orchestrator-neon",
+      tools: [],
+      messages: [
+        { role: "user", content: "hi regular" },
+        { role: "assistant", content: "planned and executed" },
+        { role: "user", content: "now switch to orchestrator" },
+      ],
+    }))
+    assert.equal(switchRes.status, 200)
+    await readSse(switchRes)
+    assert.equal(seen.length, 3)
+    assert.notEqual(seen[2].cwd, seen[1].cwd, "switching to Orchestrator should not reuse a non-Orchestrator tool gate")
+    assert.match(seen[2].gate, /exit_plan_mode/)
+    assert.equal(seen[2].exitPerm, "allow")
   })
+})
+
+test("generic gemini-pro alias does not route onto an Orchestrator model", async () => {
+  const cases = [
+    {
+      label: "single-effort models (catalog.models fallback)",
+      rows: [
+        ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)"],
+        ["gemini-4-neon", "Gemini 4 Neon"],
+      ],
+      expected: "gemini-4-neon",
+    },
+    {
+      label: "multi-effort families (routeKeys fallback)",
+      rows: [
+        ["gemini-pro-orchestrator-neon-high", "Orchestrator (Neon) (High)"],
+        ["gemini-pro-orchestrator-neon-low", "Orchestrator (Neon) (Low)"],
+        ["gemini-4-neon-high", "Gemini 4 Neon (High)"],
+        ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
+      ],
+      expected: "gemini-4-neon-high",
+    },
+  ]
+  for (const { label, rows, expected } of cases) {
+    await withKit({ modelsBehavior: { stdout: modelsOutput(rows) }, offeredModels: rows }, async (kit) => {
+      await kit.refresh()
+      await settle(kit)
+      let gate = ""
+      kit.defaultPrompt = async (agent) => {
+        gate = gateCommandOf(kit.acpSpawns.at(-1))
+        await agent.text("ok")
+        return { stopReason: "end_turn" }
+      }
+      const res = await kit.request(baseBody({ model: "gemini-2.5-pro", tools: [], messages: [{ role: "user", content: "hi" }] }))
+      assert.equal(res.status, 200, label)
+      await readSse(res)
+      assert.equal(kit.setModels.at(-1), expected, label)
+      assert.ok(gate, `should inspect spawned tool gate (${label})`)
+      assert.doesNotMatch(gate, /exit_plan_mode|enter_plan_mode/, label)
+    })
+  }
+})
+
+test("generic gemini-flash alias fallback does not route onto an Orchestrator model", async () => {
+  const cases = [
+    {
+      label: "single-effort models (catalog.models fallback)",
+      rows: [
+        ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)"],
+        ["gemini-4-neon", "Gemini 4 Neon"],
+      ],
+      expected: "gemini-4-neon",
+    },
+    {
+      label: "multi-effort families (routeKeys fallback)",
+      rows: [
+        ["gemini-pro-orchestrator-neon-high", "Orchestrator (Neon) (High)"],
+        ["gemini-pro-orchestrator-neon-low", "Orchestrator (Neon) (Low)"],
+        ["gemini-4-neon-high", "Gemini 4 Neon (High)"],
+        ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
+      ],
+      expected: "gemini-4-neon-low",
+    },
+  ]
+  for (const { label, rows, expected } of cases) {
+    await withKit({ modelsBehavior: { stdout: modelsOutput(rows) }, offeredModels: rows }, async (kit) => {
+      await kit.refresh()
+      await settle(kit)
+      let gate = ""
+      kit.defaultPrompt = async (agent) => {
+        gate = gateCommandOf(kit.acpSpawns.at(-1))
+        await agent.text("ok")
+        return { stopReason: "end_turn" }
+      }
+      const res = await kit.request(baseBody({ model: "gemini-3.1-flash-lite-preview", tools: [], messages: [{ role: "user", content: "hi" }] }))
+      assert.equal(res.status, 200, label)
+      await readSse(res)
+      assert.equal(kit.setModels.at(-1), expected, label)
+      assert.ok(gate, `should inspect spawned tool gate (${label})`)
+      assert.doesNotMatch(gate, /exit_plan_mode|enter_plan_mode/, label)
+    })
+  }
 })
 
 // plugins#1542: on an account without Claude 5.5, the sonnet family alias

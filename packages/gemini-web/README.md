@@ -10,8 +10,12 @@ text. Unofficial: Google can change or stop it at any time.
 1. **Sign in.** "在单独的浏览器窗口登录 Google 账号" opens Chrome (or Edge,
    Chromium, Brave) with a profile of the plugin's own, under
    `~/.config/magpie/gemini-web-browser/<id>` (`%LOCALAPPDATA%\magpie\gemini-web-browser`
-   on Windows), at Google's sign-in page. You sign in there yourself; the
-   plugin never sees your password. The window stays open through the
+   on Windows), at Google's sign-in page. The browsers are found in their
+   standard install locations (on Windows: Chrome, Edge and Brave; on macOS
+   and Linux: all four); when two or more are installed, the plugin asks
+   which to open first (one browser, or none, opens or fails straight away
+   as before). You sign in there yourself; the plugin never sees your
+   password. The window stays open through the
    pages Google may show after the password (recovery options, passkeys,
    consent) until a tab is on gemini.google.com and the profile holds
    Google's session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`). The
@@ -36,7 +40,7 @@ text. Unofficial: Google can change or stop it at any time.
    back to the account. Every ten minutes the short-lived cookie is renewed
    the way the app's page does it (`RotateCookies`). When Google takes the
    cookies as signed out, the plugin renews them once more, and then opens
-   the same profile again without a window, where Chrome renews them
+   the same profile again without a window, where that browser renews them
    itself. Only when that fails too are you asked to sign in again.
 
 ## Models
@@ -84,7 +88,7 @@ time to start answering.
   itself was not made, and Google may refuse to sign in a browser that
   has a DevTools port open ("This browser or app may not be secure"). If
   it does, say so in an issue.
-- Whether Chrome's device-bound sessions (DBSC) stop `RotateCookies`; the
+- Whether the browser's device-bound sessions (DBSC) stop `RotateCookies`; the
   windowless renewal is there for that case.
 - Thinking output and paid-plan models (4 Carbon, 4 Neon).
 
@@ -99,9 +103,9 @@ time to start answering.
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
-- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
+- **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器；装了两个及以上时先问用哪个）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
-- **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。
+- **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让浏览器自己续期，都不行才请你重新登录。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
 - **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1037 用量到顶、1052 模型不可用、1060 出口被限）；插件都按 HTTP 错误（502、429 或 503）返回并说明原因，不会当成模型的回答。

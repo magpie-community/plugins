@@ -3,7 +3,7 @@ import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import test from "node:test"
+import test from "./serial.mjs"
 import { adcDirectoryFor, knownAccounts, startLogin } from "../lib/credentials.mjs"
 import { fakeGcloud } from "./gcloud.mjs"
 

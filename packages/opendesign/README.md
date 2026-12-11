@@ -2,9 +2,10 @@
 
 Open Design (open-design.ai) Cloud as a magpie / OpenCode provider: sign in
 with the Open Design account, use the models its **Design Plan** entitles the
-account to, generate videos with **Seedance 2.5 / 2.5 Flash / 2.0, Wan 2.7
-and MAGI-2**, and watch the plan's **5-hour and 7-day allowance** and wallet
-balance where every other subscription's usage shows.
+account to, generate and edit images with the plan's **Seedream, Nano Banana
+and GPT Image** models, generate videos with **Seedance 2.5 / 2.5 Flash / 2.0,
+Wan 2.7 and MAGI-2**, and watch the plan's **5-hour and 7-day allowance** and
+wallet balance where every other subscription's usage shows.
 
 Works in [magpie](https://usemagpie.ai) (which runs OpenCode provider plugins)
 and in OpenCode.
@@ -51,9 +52,24 @@ written.
 | --- | --- | --- |
 | **Open Design account** | the account's control + runtime keys | 5-hour and 7-day windows, wallet balance, plan |
 | **Open Design API key** | a pasted `sk-amr-…` key | not readable: `amr-api` doesn't take API keys |
+| **Open Design account, another workspace** | the same keys and the workspace named | that workspace's windows, wallet balance, plan |
 
 The account sign-in is the one that shows the allowance; the API key one
 is there for a machine that can't open the approval page.
+
+### Workspaces
+
+The account sign-in uses the account's active workspace. An account with a
+plan in more than one workspace signs in once more per workspace with
+**Open Design account, another workspace**, naming it by name or ID. Each
+is an account of its own, shown as `email · workspace`. Its model and media
+requests, its allowance and its reset cards go to that workspace: every
+request carries `x-vela-workspace-id`, the header Open Design's console and
+`vela` CLI send for a workspace. (`X-Open-Design-Workspace-Id` is not sent:
+Open Design takes it only with an Open Design app run's ID, and refuses it
+alone with 409 `open_design_run_id_required`.) Nothing is switched on
+Open Design's side, so the app and the console keep the workspace they had.
+A name the account doesn't have is refused with the list of its workspaces.
 
 ## Models
 
@@ -166,6 +182,163 @@ later without maintaining local state.
 The account's key goes to `amr-link.open-design.ai` only: the presigned
 upload URL and a download redirected to storage never receive it.
 
+### Image generation and edits
+
+The nine image models are native magpie image models, not chat models. They
+use the same `opendesign.access` runtime key as chat and video; no separate,
+metered Cloud API key is needed. Before sign-in, or while the media catalog is
+temporarily unavailable, these models and reference-image limits are seeded:
+
+| Model | ID | Reference images |
+| --- | --- | --- |
+| Seedream 5.5 | `seedream-5.5` | 1 |
+| Seedream 5.0 | `seedream-5.0` | 5 |
+| Seedream 5.0 Pro | `seedream-5.0-pro` | 5 |
+| Seedream 5.0 Flash | `seedream-5.0-flash` | 10 |
+| Nano Banana 2 | `nano-banana-2` | 5 |
+| Nano Banana 2 Lite | `nano-banana-2-lite` | 5 |
+| GPT Image 2 | `gpt-image-2` | 5 |
+| GPT Image 2.6 Flare | `gpt-image-2.6-flare` | 16 |
+| GPT Image 2.6 Sunburst | `gpt-image-2.6-sunburst` | 16 |
+
+After sign-in, the account's `GET /api/v1/media/models` rows with
+`kind: "image"` decide which image models and profiles are offered. A row is
+advertised as `image-edit` and admitted by the edit handler only when it has
+both `capabilities.edits: true` and a positive integer `max_input_images`.
+The seed table above is the fallback only when no successful account catalog
+exists; a successful empty catalog, a missing row, or `edits: false` is
+authoritative and is never re-authorized from the seed. An uncapped dynamic
+row is refused before an upload rather than defaulted to five. The named
+1/5/5 limits stay hard even if a later catalog reports a larger number.
+Every edit accepts one output per request. Accepted: omitted `n`; in
+direct JSON, `n:""`, `n:"1"`, or `n:1` as a number; in multipart, omitted,
+empty (`n=`), or the string `"1"`. Refused before upload in either shape:
+booleans, arrays, objects, `null`, numbers other than `1`, strings other
+than `""` or `"1"`, and any other value.
+
+Text-to-image uses the ordinary OpenAI shape:
+
+```http
+POST /v1/images/generations
+Content-Type: application/json
+
+{"model":"seedream-5.0-flash","prompt":"A ceramic cup on a wooden table","size":"1024x1024"}
+```
+
+The upstream response body is returned unchanged, normally
+`{"created":…,"data":[{"url":"…"}]}`. At the direct plugin boundary,
+`/v1/images/generations` is text-only: any `image`, `images`, `image_url`,
+`input_image`, `input_reference`, `reference_images`, `mask` or `markup`
+field, or a multipart file, gets a 400 that names `/v1/images/edits` before
+any upstream call. Magpie v0.1.4916 rewrites an image-bearing public
+`POST /v1/images/generations` to multipart `/images/edits` before invoking
+the plugin, so the public generations 400 is host-owned and this package
+cannot produce it; public callers get the edit behavior instead.
+
+A public edit can arrive as multipart with one file under `image` and any
+additional files under repeated `image[]` parts; core accepts that mixed
+form:
+
+```http
+POST /v1/images/edits
+Content-Type: multipart/form-data; boundary=…
+
+model=gpt-image-2
+prompt=Replace the background with white
+n=1
+size=16:9
+image=@reference.png
+image[]=@second-reference.png
+```
+
+Core forwards one reference as `image`; for two or more it sends repeated
+`image[]` parts instead. It also forwards `model`, `prompt`, `n`, `size`,
+`quality`, and those image parts. It drops standalone `ratio`,
+`aspect_ratio` and `response_format` on this path, so a public caller must
+put a ratio in `size`, for example `size:"16:9"`. A direct plugin caller may
+instead send JSON with strict JPEG/PNG/WebP data URLs; `image` may be a
+string or array, and `images` and `reference_images` add more references:
+
+```json
+{
+  "model": "nano-banana-2",
+  "prompt": "Put the cup on a blue table",
+  "size": "16:9",
+  "quality": "standard",
+  "images": ["data:image/png;base64,..."]
+}
+```
+
+At the direct plugin boundary, each image is limited to 50 MiB and the whole
+request to 64 MiB; plain HTTP(S) references and local paths are refused, not
+fetched. On the public route, core fetches an HTTP(S) reference before
+invoking the plugin; a local path is still rejected. The object form is
+direct-only: `image.mjs` accepts an object whose `data` field is a data: URL,
+such as `{"type":"base64","data":...}`, but core's `imageSources()` ignores
+an object without `url` or `image_url` and returns 400 `an edit needs the
+image to edit`; public callers should send a string or array of strings
+instead. Masks, markup, empty references and malformed data URLs are refused
+before upload. The plugin then uploads every reference through
+`POST /api/v1/media/uploads`, a credential-free PUT to the presigned URL,
+and `/commit`, submits
+`{model,prompt,images:[asset_id…]}` to `/api/v1/media/images/edits`, polls
+the image task, and returns `{"created":…,"data":[{"url":"…"}]}`. A direct
+caller may request `response_format:"b64_json"` to have the asset
+downloaded bounded to 50 MiB and returned as base64; the default is `url`.
+After a task id is known, any polling failure, including a 4xx, 5xx, or
+network error, returns 502 with the task id and says the edit was submitted
+and may still finish; the adapter never submits it again. The one exception
+is the edit budget below, which answers 504. A validation error
+before submission keeps the upstream status.
+
+The adapter polls the edit task for magpie's Image generation timeout
+(`imageTimeout` in settings.json, minutes; 5 when unset, at most 60) less
+30 seconds, so its own 504 with the task id arrives before magpie stops
+waiting. The budget starts when the request arrives and covers the
+reference uploads too: if the uploads use it up, the adapter answers 504
+`OpenDesign edit budget ran out while uploading references; nothing was
+submitted or charged.` before `POST /images/edits`, so no paid edit is
+created. When settings.json can't be read, `OPENDESIGN_EDIT_BUDGET_MS`
+(milliseconds) sets the budget, else it is 270 seconds. Polls are never more
+than 5 seconds apart. When that budget runs out the answer is 504
+`OpenDesign edit was submitted and may still finish. Task ID …`.
+
+Geometry is sent upstream as the nested `output:{aspect_ratio,resolution}`
+object for every model that publishes edit profiles. A public caller puts a
+pixel size, ratio or tier in `size`; a direct caller may also use `ratio`,
+`aspect_ratio` or `resolution`. A pixel size such as `1024x1024` resolves to
+a published edit profile within 1% and up to a 2K longest side, and is sent
+as `output`, never as the pixel string. For `gpt-image-2`,
+`1024x1024` becomes `{aspect_ratio:"1:1",resolution:"1K"}`. A model with
+tiers but no edit profiles, such as `seedream-5.0-flash`, keeps the legacy
+`size` tier (`1K`, `1.5K` or `2K`); at the direct plugin boundary a ratio or
+pixel size on that kind of model gets a 400. No geometry input sends neither
+`output` nor `size`.
+
+At the direct plugin boundary, a size sent with a conflicting ratio or
+resolution is refused with a 400 before upload rather than silently dropping
+one value; conflicting aliases and unsupported standalone ratio/resolution
+pairs also get a 400. Public core instead accepts those extra fields and
+resolves or drops them before the plugin runs: a size tier plus a different
+resolution can become a pixel `size`, a ratio beside a recognized `size` is
+dropped, and conflicting ratio aliases can leave no geometry.
+`gpt-image-2` accepts `low`/`medium`/`high`; quality-only edits on an
+otherwise editable 2.6 catalog row are allowed and reach upstream without a
+size profile. `standard` is the default-equivalent and omitted for Seedream
+and Nano. The `output` wire shape is verified by the vendor CLI capture and
+the zero-cost live schema probe, with mocked transport tests; the resulting
+pixel dimensions of a paid edit, and the visual effect of `quality`, remain
+live-unverified.
+
+The model rows set boolean `capabilities.input.image` and
+`capabilities.output.image`, image-only `modalities`, and add
+`image-edit` to `supported_endpoint_types` only for entries the shared
+predicate admits, so `?kind=image` can list them while a bare `/v1/models`
+chat listing does not. They also carry a
+top-level numeric `max_input_images` for direct plugin consumers. Magpie's
+model serializer does not currently expose that numeric field; the boolean
+image input/output capabilities are the public edit signal.
+
 `models.mjs` is the seed the provider has *before* anyone signs in. Refresh
 it from the live catalog with:
 
@@ -224,6 +397,36 @@ Claude's included, and a real redacted block must keep its encrypted `data`.
 The rewrite is streaming and per event, and touches only a streaming
 `/messages` response.
 
+## Relay failures in routing
+
+`amr-link` answers a request it, or the vendor behind it, turned away with
+`400 "[code=upstream_error] …"`. That is the relay's failure, not the
+request's, so the plugin's own `fetch` marks it with magpie's
+`X-Magpie-Shape-Refused` header (#5219): a routing group's next member is
+asked once and this account doesn't rest, as for a relay's own "Upstream
+request failed". The request's own 400 stays the request's, and the header
+never reaches the vendor or the client.
+
+## Request shapes amr-link refuses
+
+`amr-link`'s chat completions turn away some ordinary shapes with a `400
+"[code=upstream_error]"` that names no field (#2330). The plugin sends each
+in a shape it answers that means the same:
+
+| Sent | Goes as |
+| --- | --- |
+| a tool with no `parameters`, `null` or `{}` | `{"type":"object","properties":{}}` |
+| a root with `properties` and no `type` | the same with `"type":"object"` |
+| `"OBJECT"`, `"STRING"` … anywhere in a tool's schema | lower case |
+| a root `oneOf` / `anyOf` of objects | one object: every branch's properties, required where all require them |
+| two tools of one name | the first |
+| `response_format` `json_object` | `json_schema` of any object |
+| an empty text part; a message with nothing in it | left out (an assistant's or tool's says `""`) |
+
+A tool whose root is another type (`string`, `array`) has nothing it could
+be sent as, so it goes as given and its 400 fails over (above). Responses
+and Anthropic's messages go as they came.
+
 ## Where the sign-in is kept
 
 magpie's `plugin-auth.json` (mode 600), as an oauth account:
@@ -266,6 +469,14 @@ Since Open Design falls back to the wallet balance once the Design Plan
 allowance is out, an exhausted window holds the account rather than spending
 the wallet. Set the account to spend its credits, or cap the windows, to
 choose which of the two magpie does.
+
+Each window also tells its exact count, `amount` of `limit` in `credits`
+(16251 of 50000, where the card rounds to 16.3k / 50k), whenever both of the
+preflight's figures are real numbers and the limit is above zero; a figure
+that isn't one leaves the window its share and text as before. The
+preflight's `funding` is not passed on: it forecasts what would pay the next
+request rather than what paid the calls made, and what it says for a read
+with no model hasn't been checked against a real account (plugins#2221).
 
 ## Reset cards
 

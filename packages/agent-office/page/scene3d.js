@@ -2319,7 +2319,7 @@
     const h = this.height || 1
     for (const rt of this._map.values()) {
       if (!rt.group || rt.leaving) continue
-      const y = (rt.group.position.y || 0) + 1.74
+      const y = (rt.mode === "sit" ? -0.14 : 0) + 1.74
       this._v.set(rt.pos.x, y, rt.pos.z).project(this.camera)
       const x = (this._v.x + 1) * 0.5 * w
       const sy = (1 - this._v.y) * 0.5 * h

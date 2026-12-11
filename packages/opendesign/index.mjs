@@ -22,7 +22,19 @@ import pkg from "./package.json" with { type: "json" }
 
 import { MODELS } from "./models.mjs"
 import { RATES } from "./rates.mjs"
-import { handleVideoFetch, videoConfigModels, videoModels, videoPath, withFallbackVideos } from "./video.mjs"
+import {
+  handleImageFetch,
+  imageCatalogFor,
+  imageConfigModels,
+  denyImageCatalog,
+  hasImageCatalog,
+  imageModels,
+  imagePath,
+  isImageRow,
+  IMAGE_MODELS,
+  learnImageCatalog,
+} from "./image.mjs"
+import { handleVideoFetch, videoConfigModels, videoModels, videoPath, withFallbackVideos, workspaceHeaders } from "./video.mjs"
 
 const ID = "opendesign"
 const CONTROL = "https://amr-api.open-design.ai"
@@ -130,10 +142,208 @@ function withoutBillingLine(body) {
   return out
 }
 
-// billingLineGone is the body of a request to a model without Claude Code's
-// billing line (withoutBillingLine), or undefined when it goes as it came:
-// not a model's API, not JSON, or no such line in it.
-async function billingLineGone(input, init = {}) {
+// amr-link's chat completions turn away shapes every other vendor takes, with
+// a 400 "[code=upstream_error] The request could not be completed." that
+// names no field (plugins#2330, pcc-258's measurements on
+// deepseek-v4.1-flash-eco: each shape refused as sent, answered once
+// repaired). An MCP-rich client (Antigravity) sends its whole tool set every
+// turn, so one tool with no parameters, or two servers' tools of one name,
+// ended every turn at this account:
+//
+//   - a tool whose parameters are missing, null or {}; a root with
+//     properties and no type; a type word in upper case anywhere
+//     ("OBJECT", "STRING"); a root that is a union (oneOf / anyOf) with no
+//     type; two tools of one name;
+//   - response_format {"type":"json_object"}, streamed or not, while
+//     json_schema is answered;
+//   - a message whose content is [] or only empty text parts, and a user
+//     message whose content is "" (a tool message's "" is answered).
+//
+// chatShaped repairs each the way the request still means the same thing: a
+// tool with no parameters takes none ({"type":"object","properties":{}}), a
+// root that says no type is an object's (a tool's arguments are always one,
+// as Chat Completions says), type words go in lower case, a root union of
+// objects is one object with every branch's properties and the properties
+// all of them require, a second tool of a name already given is left out
+// (the caller can't tell the two apart in a call either), json_object is
+// asked as json_schema of any object, an empty text part is left out, and a
+// message with nothing left in it is left out, or "" for an assistant's or a
+// tool's. Nested unions and nested type lists are answered and stay as
+// given. A root of another type (string, array, ["string","null"]) has
+// nothing it could be sent as that means the same, so it goes as given and
+// its 400 fails over (relayUpstreamFailed). Only Chat Completions was
+// measured; Responses and Anthropic's messages go as they came.
+const CHAT = /\/chat\/completions\/?$/
+// CHAT_SHAPE is a look, before parsing, for what chatShaped could repair
+const CHAT_SHAPE = /"tools"\s*:|"json_object"|"content"\s*:\s*(?:""|\[\s*\])|"text"\s*:\s*""/
+const plainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+// the keywords whose value is one schema, or (items) a list of them
+const ONE_SCHEMA = ["items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"]
+const SCHEMA_LISTS = ["anyOf", "oneOf", "allOf", "prefixItems"]
+const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]
+
+// lowerTypes is a schema with every type word in lower case, at every depth;
+// the same value when it had none in upper case. A property named "type" is
+// a schema of its own, and enum, const and default values are data, never
+// changed.
+function lowerTypes(s) {
+  if (Array.isArray(s)) {
+    let changed = false
+    const out = s.map((x) => {
+      const y = lowerTypes(x)
+      if (y !== x) changed = true
+      return y
+    })
+    return changed ? out : s
+  }
+  if (!plainObject(s)) return s
+  let out = s
+  const put = (k, v) => {
+    if (v === s[k]) return
+    if (out === s) out = { ...s }
+    out[k] = v
+  }
+  if (typeof s.type === "string") put("type", s.type.toLowerCase())
+  else if (Array.isArray(s.type) && s.type.every((t) => typeof t === "string") && s.type.some((t) => t !== t.toLowerCase())) put("type", s.type.map((t) => t.toLowerCase()))
+  for (const k of [...ONE_SCHEMA, ...SCHEMA_LISTS]) if (k in s) put(k, lowerTypes(s[k]))
+  for (const k of SCHEMA_MAPS) {
+    if (!plainObject(s[k])) continue
+    let changed = false
+    const map = {}
+    for (const [name, sub] of Object.entries(s[k])) {
+      map[name] = lowerTypes(sub)
+      if (map[name] !== sub) changed = true
+    }
+    if (changed) put(k, map)
+  }
+  return out
+}
+
+// isObjectSchema is a schema of an object: type "object", or properties and
+// no type
+const isObjectSchema = (b) => plainObject(b) && (b.type === "object" || (b.type === undefined && plainObject(b.properties))) && (b.properties === undefined || plainObject(b.properties))
+
+// unionOfObjects is a root union whose every branch is an object's as one
+// object: every branch's properties (a property two branches give
+// differently is either), required where every branch requires it, and the
+// root's other words (description, $defs) as they were. Undefined when a
+// branch isn't an object's ($ref, another type) or the root has both
+// unions.
+function unionOfObjects(r) {
+  if (r.anyOf && r.oneOf) return undefined
+  const key = r.anyOf ? "anyOf" : "oneOf"
+  const branches = r[key]
+  if (!Array.isArray(branches) || !branches.length || !branches.every(isObjectSchema)) return undefined
+  const given = new Map()
+  for (const b of branches)
+    for (const [name, sub] of Object.entries(b.properties ?? {})) {
+      const list = given.get(name) ?? []
+      if (!list.some((x) => JSON.stringify(x) === JSON.stringify(sub))) list.push(sub)
+      given.set(name, list)
+    }
+  const properties = {}
+  for (const [name, list] of given) properties[name] = list.length === 1 ? list[0] : { anyOf: list }
+  const required = branches.map((b) => (Array.isArray(b.required) ? b.required : [])).reduce((a, b) => a.filter((n) => b.includes(n)))
+  const { [key]: _, ...rest } = r
+  return { ...rest, type: "object", properties, ...(required.length ? { required } : {}) }
+}
+
+// toolSchema is a tool's parameters as amr-link takes them (above); the same
+// value when they need nothing
+function toolSchema(s) {
+  if (!plainObject(s) || !Object.keys(s).length) return { type: "object", properties: {} }
+  let r = lowerTypes(s)
+  if (r.type === undefined && r.properties === undefined && (r.anyOf || r.oneOf)) return unionOfObjects(r) ?? r
+  if (r.type === undefined) r = { type: "object", ...r }
+  else if (Array.isArray(r.type) && r.type.includes("object") && r.type.every((t) => t === "object" || t === "null")) r = { ...r, type: "object" }
+  if (r.type === "object" && r.properties === undefined) r = { ...r, properties: {} }
+  return r
+}
+
+// chatTools is a request's tools with their parameters repaired and a
+// second tool of a name already given left out; the same list when none
+// needed it
+function chatTools(list) {
+  let changed = false
+  const seen = new Set()
+  const out = []
+  for (const t of list) {
+    const fn = plainObject(t) ? t.function : undefined
+    if (!plainObject(fn) || typeof fn.name !== "string") {
+      out.push(t)
+      continue
+    }
+    if (seen.has(fn.name)) {
+      changed = true
+      continue
+    }
+    seen.add(fn.name)
+    const parameters = toolSchema(fn.parameters)
+    if (parameters === fn.parameters) {
+      out.push(t)
+      continue
+    }
+    changed = true
+    out.push({ ...t, function: { ...fn, parameters } })
+  }
+  return changed ? out : list
+}
+
+// filledMessages are a request's messages with no empty text part, and none
+// with nothing in it but an assistant's or a tool's, which say ""; the same
+// list when none needed it
+function filledMessages(list) {
+  let changed = false
+  const out = []
+  for (const m of list) {
+    if (!plainObject(m)) {
+      out.push(m)
+      continue
+    }
+    let c = m.content
+    if (Array.isArray(c) && c.some((p) => plainObject(p) && p.type === "text" && p.text === "")) c = c.filter((p) => !(plainObject(p) && p.type === "text" && p.text === ""))
+    if (isEmpty(c)) {
+      if (m.role !== "assistant" && m.role !== "tool") {
+        changed = true
+        continue
+      }
+      c = ""
+    }
+    if (c === m.content) {
+      out.push(m)
+      continue
+    }
+    changed = true
+    out.push({ ...m, content: c })
+  }
+  return changed ? out : list
+}
+
+// JSON_OBJECT is response_format's json_object as amr-link answers it: a
+// json_schema of any object
+const JSON_OBJECT = { type: "json_schema", json_schema: { name: "response", schema: { type: "object" } } }
+
+// chatShaped is a chat completions body as amr-link takes it (above); the
+// same object when it needed nothing
+function chatShaped(body) {
+  if (!plainObject(body)) return body
+  let out = body
+  const put = (k, v) => {
+    if (v === body[k]) return
+    if (out === body) out = { ...body }
+    out[k] = v
+  }
+  if (Array.isArray(body.tools)) put("tools", chatTools(body.tools))
+  if (body.response_format?.type === "json_object") put("response_format", JSON_OBJECT)
+  if (Array.isArray(body.messages)) put("messages", filledMessages(body.messages))
+  return out
+}
+
+// bodyToSend is the body of a request to a model as it goes to amr-link:
+// without Claude Code's billing line (withoutBillingLine), and on chat
+// completions in the shape amr-link takes (chatShaped). Undefined when it
+// goes as it came: not a model's API, not JSON, or nothing to change.
+async function bodyToSend(input, init = {}) {
   const req = input instanceof Request ? input : null
   let path = ""
   try {
@@ -142,18 +352,42 @@ async function billingLineGone(input, init = {}) {
   if (!MODEL_API.test(path)) return undefined
   let text = init.body ?? (req && req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined)
   if (text instanceof ArrayBuffer || ArrayBuffer.isView(text)) text = new TextDecoder().decode(text)
-  if (typeof text !== "string" || !text.includes(BILLING_MARK)) return undefined
+  if (typeof text !== "string") return undefined
+  const billing = text.includes(BILLING_MARK)
+  const shape = CHAT.test(path) && CHAT_SHAPE.test(text)
+  if (!billing && !shape) return undefined
   let body
   try {
     body = JSON.parse(text)
   } catch {
     return undefined
   }
-  const bare = withoutBillingLine(body)
-  return bare === body ? undefined : JSON.stringify(bare)
+  let out = billing ? withoutBillingLine(body) : body
+  if (shape) out = chatShaped(out)
+  return out === body ? undefined : JSON.stringify(out)
 }
 
-const signFor = (key) => async (input, init = {}) => {
+// relayUpstreamFailed tells magpie that a 400 was the relay's failure, not
+// the request's. amr-link answers a request it, or the vendor behind it,
+// turned away with `400 "[code=upstream_error]"`; magpie read that as the
+// request's own shape, so a routing group ended at this account while its
+// next members were never asked (#5219: Open Design's plan models answered
+// 52 requests that way in one day, every one ending the turn). The header is
+// magpie's own (provider.ShapeRefusedHeader): the group's next member is
+// asked once and this account doesn't rest, as for a relay's own "Upstream
+// request failed". It goes no further than magpie.
+async function relayUpstreamFailed(res) {
+  if (res.status !== 400 || !res.body) return res
+  const text = await res.clone().text().catch(() => "")
+  if (!text.includes("[code=upstream_error]")) return res
+  const out = new Headers(res.headers)
+  out.delete("content-length")
+  out.delete("content-encoding")
+  out.set("X-Magpie-Shape-Refused", "1")
+  return new Response(text, { status: res.status, statusText: res.statusText, headers: out })
+}
+
+const signFor = (key, workspace = "") => async (input, init = {}) => {
   const req = input instanceof Request ? input : null
   const url = req ? req.url : String(input)
   if (videoPath(url)) {
@@ -166,7 +400,20 @@ const signFor = (key) => async (input, init = {}) => {
       body,
       headers: init.headers ?? req?.headers,
       signal,
-    }, { key, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
+    }, { key, workspace, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
+    if (media) return media
+  }
+  if (imagePath(url)) {
+    const signal = init.signal ?? req?.signal
+    if (signal?.aborted) throw signal.reason ?? new Error("The operation was aborted")
+    let body = init.body
+    if (body === undefined && req && req.method !== "GET" && req.method !== "HEAD") body = req.clone().body
+    const media = await handleImageFetch(url, {
+      method: init.method ?? req?.method ?? "GET",
+      body,
+      headers: init.headers ?? req?.headers,
+      signal,
+    }, { key, workspace, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
     if (media) return media
   }
   const h = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -182,15 +429,20 @@ const signFor = (key) => async (input, init = {}) => {
     h.delete("x-api-key")
     h.set("authorization", `Bearer ${key}`)
   }
-  // a model's request without Claude Code's billing line (billingLineGone)
-  const body = await billingLineGone(input, init)
+  // an account signed in to a chosen workspace is billed there; one signed in
+  // with none sends whatever the caller sent, as before
+  for (const [name, value] of Object.entries(workspaceHeaders(workspace))) h.set(name, value)
+  // a model's request without Claude Code's billing line, in the shape
+  // amr-link takes (bodyToSend)
+  const body = await bodyToSend(input, init)
   if (body !== undefined) h.delete("content-length")
   // the global fetch as it is when the request is sent: the host's own,
   // with its proxy and redirect rules, never one captured at load
   const res = await (body === undefined
     ? globalThis.fetch(input, { ...init, headers: h })
     : globalThis.fetch(url, { ...init, method: init.method ?? req?.method ?? "POST", signal: init.signal ?? req?.signal, headers: h, body }))
-  if (!MESSAGES.test(path) || !res.ok || !res.body) return res
+  if (!res.ok) return relayUpstreamFailed(res)
+  if (!MESSAGES.test(path) || !res.body) return res
   if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return res
   const out = new Headers(res.headers)
   out.delete("content-length")
@@ -321,6 +573,41 @@ function authOf(user, keys = {}) {
   }
 }
 
+// pinOf is the workspace an account was signed in to, "" for an account
+// that goes to its default one.
+const pinOf = (a) => text(a?.workspace?.id)
+
+// pinned is a sign-in kept for one workspace of the account (#2259): an
+// account with plans in several workspaces signs in once per workspace, and
+// each is an account of its own, named by the workspace beside the email, so
+// magpie keeps them apart and can switch between them.
+function pinned(auth, ws) {
+  const who = text(auth.email) || text(auth.uid)
+  return { ...auth, workspace: { id: ws.id, name: ws.name }, ...(who && { accountId: `${who} · ${ws.name || ws.id}` }) }
+}
+
+// chooseWorkspace finds the workspace a sign-in asked for among the
+// account's own, by ID or by name, with case and spaces at the ends not
+// counting. A name two workspaces share, or one the account doesn't have,
+// says which there are, so the next try can name one.
+async function chooseWorkspace(controlKey, wanted, { signal } = {}) {
+  const r = await api(CONTROL, "/api/v1/workspaces", { key: controlKey, signal })
+  if (!r.ok) throw new Error(`Open Design sign-in: the workspaces read answered ${r.status} (${said(r.body, "no reading")})`)
+  if (!Array.isArray(r.body?.items)) throw new Error("Open Design sign-in: the workspaces list answered a shape this plugin does not know")
+  const all = r.body.items
+    .map((w) => ({ id: text(w?.workspaceId), name: text(w?.workspaceName) }))
+    .filter((w) => w.id)
+  const want = text(wanted).toLowerCase()
+  const byId = all.filter((w) => w.id.toLowerCase() === want)
+  const found = byId.length ? byId : all.filter((w) => w.name.toLowerCase() === want)
+  if (found.length === 1) return found[0]
+  const list = all.map((w) => (w.name ? `${w.name} (${w.id})` : w.id)).join(", ") || "none"
+  if (found.length > 1) {
+    throw new Error(`Open Design sign-in: more than one workspace is called "${text(wanted)}"; sign in again with its ID: ${list} · 有多个工作区叫这个名字，请用工作区 ID 重新登录：${list}`)
+  }
+  throw new Error(`Open Design sign-in: this account has no workspace "${text(wanted)}". Its workspaces: ${list} · 这个账号没有这个工作区，它的工作区有：${list}`)
+}
+
 // ---- HTTP --------------------------------------------------------------------
 
 async function readJSON(res) {
@@ -373,8 +660,8 @@ function said(body, fallback) {
 
 const MAX_BODY = 1 << 20
 
-async function api(base, path, { key, body, method = "GET", signal } = {}) {
-  const headers = { accept: "application/json", "user-agent": SOURCE }
+async function api(base, path, { key, body, method = "GET", signal, workspace = "" } = {}) {
+  const headers = { accept: "application/json", "user-agent": SOURCE, ...workspaceHeaders(workspace) }
   if (key) headers.authorization = "Bearer " + key
   if (body !== undefined) headers["content-type"] = "application/json"
   const res = await fetch(base + path, {
@@ -449,15 +736,40 @@ async function waitForDevice(d, { signal, sleep: nap = sleep } = {}) {
   }
 }
 
+// deviceSignIn is the account sign-in, for the account's default workspace
+// or, when one is named, for that one (pinned).
+async function deviceSignIn(wanted = "", { start = startDevice, wait = waitForDevice } = {}) {
+  const d = await start()
+  return {
+    url: d.url,
+    instructions: d.userCode
+      ? `Approve the CLI sign-in on the page that opens (code ${d.userCode}). It finishes here by itself.`
+      : "Approve the CLI sign-in on the page that opens. It finishes here by itself.",
+    method: "auto",
+    async callback() {
+      try {
+        const auth = await wait(d)
+        if (!wanted) return auth
+        return pinned(auth, await chooseWorkspace(auth.control, wanted))
+      } catch (e) {
+        return { type: "failed", error: scrub(String(e?.message ?? e)) }
+      }
+    },
+  }
+}
+
 // ---- shaping the readings ----------------------------------------------------
 
 // The workspace whose allowance is shown; a personal account has one.
 // `selected` chooses the workspace the console's reset page acts on
 // (`workspaceId`); the default keeps the app's active workspace for the
 // allowance read (`activeWorkspaceId`), as it did before reset cards used it.
-async function workspaceOf(controlKey, { signal, selected = false } = {}) {
-  const r = await api(CONTROL, "/api/v1/workspaces/current", { key: controlKey, signal })
+// An account signed in to a chosen workspace (pin) reads and acts on that
+// one, whichever the console has selected.
+async function workspaceOf(controlKey, { signal, selected = false, pin = "" } = {}) {
+  const r = await api(CONTROL, "/api/v1/workspaces/current", { key: controlKey, signal, workspace: pin })
   if (!r.ok) throw new Error(`the workspaces read answered ${r.status} (${said(r.body, "unauthorized")})`)
+  if (pin) return { id: pin, activeId: pin, selectedId: pin, tier: text(r.body?.personalMembershipTier) }
   const active = text(r.body?.activeWorkspaceId)
   const chosen = text(r.body?.workspaceId)
   const id = selected ? (chosen || active) : (active || chosen)
@@ -523,20 +835,43 @@ const when = (v) => {
   return Number.isFinite(t) ? new Date(t).toISOString() : undefined
 }
 
+// creditCount is one of the preflight's credit figures as a number: the
+// control plane sends them as strings of digits ("16251"), and a decimal
+// is kept as it is. Anything else (empty, null, a word, below zero) is
+// not a count, so null, never 0: Number("") and Number(null) are 0, and
+// a window must not be told as unused for want of a figure.
+function creditCount(v) {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : null
+  const s = text(v)
+  if (!/^\d+(\.\d+)?$/.test(s)) return null
+  const n = Number(s)
+  return Number.isFinite(n) ? n : null
+}
+
 // allowances() turns the Design Plan's windows into magpie's, shortest
-// first, as the vendor's card lists them.
+// first, as the vendor's card lists them. Each window also tells its
+// exact count (amount of limit, in credits) where both figures are real
+// ones and the limit is above zero, as magpie's host reads a window's
+// own count (plugin.UsageWindow amount/limit/unit): the card's "16.3k"
+// is rounded, and a count is what a cap in credits and the card's
+// exact figure go by (plugins#2221). A window whose figures aren't both
+// real keeps its share and display alone, as before.
 function allowances(plan) {
   const out = []
   for (const w of plan?.windows ?? []) {
     const used = usedPercent(w?.usedCredits, w?.limitCredits)
     if (used === null) continue
-    out.push({
+    const row = {
       name: windowName(w?.durationSeconds),
       used,
       span: Math.max(0, Number(w?.durationSeconds) || 0),
       resetsAt: when(w?.resetsAt),
       display: `${credits(w?.usedCredits)} / ${credits(w?.limitCredits)} credits`,
-    })
+    }
+    const amount = creditCount(w?.usedCredits)
+    const limit = creditCount(w?.limitCredits)
+    if (amount !== null && limit !== null && limit > 0) Object.assign(row, { amount, limit, unit: "credits" })
+    out.push(row)
   }
   return out.sort((a, b) => a.span - b.span)
 }
@@ -1223,13 +1558,15 @@ export const OpenDesignAuthPlugin = async (input) => {
 
   // the account's workspace, one read for a while; `id` is the active one
   // (billing), `selectedId` the one the reset page acts on
+  // (pin: the workspace an account was signed in to, which is both)
   const workspaces = new Map()
-  const workspace = async (controlKey) => {
-    const had = workspaces.get(controlKey)
+  const cacheKey = (controlKey, pin) => `${controlKey}\0${pin}`
+  const workspace = async (controlKey, pin = "") => {
+    const had = workspaces.get(cacheKey(controlKey, pin))
     if (had && Date.now() - had.at < 10 * 60_000) return had
-    const { activeId, selectedId, tier } = await workspaceOf(controlKey)
+    const { activeId, selectedId, tier } = await workspaceOf(controlKey, { pin })
     const row = { id: activeId || selectedId, selectedId: selectedId || activeId, tier, at: Date.now() }
-    workspaces.set(controlKey, row)
+    workspaces.set(cacheKey(controlKey, pin), row)
     return row
   }
 
@@ -1246,7 +1583,8 @@ export const OpenDesignAuthPlugin = async (input) => {
     }
     const signal = AbortSignal.timeout(30_000)
     try {
-      const ws = await workspace(controlKey)
+      const pin = pinOf(a)
+      const ws = await workspace(controlKey, pin)
       const id = ws.id
       const preflight = await api(CONTROL, `/api/v1/workspaces/${encodeURIComponent(id)}/billing/preflight`, { key: controlKey, signal })
       if (preflight.status === 401 || preflight.status === 403) {
@@ -1255,11 +1593,19 @@ export const OpenDesignAuthPlugin = async (input) => {
       if (!preflight.ok) throw new Error(`the Design Plan read answered ${preflight.status} (${said(preflight.body, "no reading")}) · 读取 Design Plan 额度失败（${preflight.status}）`)
       // the summary takes a timeZone, but nothing read here depends on it
       // (only its own updatedAt and usageCount do), so none is sent
-      const summary = await api(CONTROL, "/api/v1/billing/summary", { key: controlKey, signal })
+      const summary = await api(CONTROL, "/api/v1/billing/summary", { key: controlKey, signal, workspace: pin })
       const plan = preflight.body?.codingPlan ?? null
+      // preflight's `funding` (coding_plan, wallet or gateway in Open
+      // Design's own client) is not passed on: it forecasts what would pay
+      // the next request, read here with no model, which Open Design's
+      // client says tells the member's quota and not a model's coverage;
+      // it doesn't say what paid the calls already made, and this repo's
+      // fixture reads "wallet" beside an eligible plan with credits left.
+      // Until a real reading settles what it says, magpie is told nothing
+      // rather than a guess (plugins#2221).
       const out = {
         plan: thePlan(summary.ok ? summary.body : null, ""),
-        user: text(a?.email) || text(a?.accountId),
+        user: pin ? text(a?.accountId) || text(a?.email) : text(a?.email) || text(a?.accountId),
         balance: money(preflight.body?.balanceUsd ?? (summary.ok ? summary.body?.balanceUsd : "")),
         windows: allowances(plan),
         signIn: "kept",
@@ -1355,7 +1701,7 @@ export const OpenDesignAuthPlugin = async (input) => {
     // the whole click so the click that shares this promise gets it too. A
     // message with no key-shaped run is rethrown as it is, so nothing else
     // changes shape.
-    const run = spend(controlKey, ids, { signal, settleOnly, expectedId }).catch((e) => {
+    const run = spend(controlKey, ids, { signal, settleOnly, expectedId, pin: pinOf(a) }).catch((e) => {
       const m = String(e?.message ?? e)
       throw KEY_SHAPED.test(m) ? new Error(scrub(m)) : e
     })
@@ -1387,7 +1733,7 @@ export const OpenDesignAuthPlugin = async (input) => {
   //
   // The record goes to disk before the POST, so a host that never sees the
   // answer can still learn what became of that operation afterwards.
-  const spend = async (controlKey, ids, { signal, settleOnly = false, expectedId = "" } = {}) => {
+  const spend = async (controlKey, ids, { signal, settleOnly = false, expectedId = "", pin = "" } = {}) => {
     const budget = AbortSignal.timeout(ACTION_BUDGET)
     // where `any` is missing the caller's cancel counts for more than the
     // budget: a click the user stopped must stop, even at the cost of the
@@ -1478,10 +1824,10 @@ export const OpenDesignAuthPlugin = async (input) => {
       // is only this spend's if the workspace matches. The fresh read also
       // refreshes the cache, so a reading after a refusal names this workspace
       // and the next click can match.
-      const fresh = carried ? null : await workspaceOf(controlKey, { signal: bound, selected: true })
+      const fresh = carried ? null : await workspaceOf(controlKey, { signal: bound, selected: true, pin })
       const workspaceId = carried?.workspaceId || fresh.id
       if (fresh) {
-        workspaces.set(controlKey, {
+        workspaces.set(cacheKey(controlKey, pin), {
           id: fresh.activeId || fresh.selectedId,
           selectedId: fresh.selectedId || fresh.activeId,
           tier: fresh.tier,
@@ -1558,8 +1904,14 @@ export const OpenDesignAuthPlugin = async (input) => {
       // kept from an earlier version would otherwise stay on the Responses API
       // it chose for every model, or on a rate the plan no longer charges
       const videos = videoConfigModels()
-      const models = { ...seed(), ...videos, ...(was.models ?? {}) }
+      const images = imageConfigModels()
+      const models = { ...seed(), ...videos, ...images, ...(was.models ?? {}) }
       for (const [id, m] of Object.entries(models)) {
+        if (images[id]) {
+          models[id] = { ...images[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: ["text", "image"], output: ["image"] }, limit: { context: 0, output: 0 } }
+          delete models[id].also
+          continue
+        }
         if (videos[id]) {
           models[id] = { ...videos[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } }
           delete models[id].also
@@ -1587,21 +1939,49 @@ export const OpenDesignAuthPlugin = async (input) => {
       async models(provider, { auth } = {}) {
         const key = runtimeKeyOf(auth)
         if (!key) return provider.models
+        // a workspace's plan decides its models, so a chosen one is named
+        const workspace = pinOf(auth)
         const [r, media] = await Promise.all([
-          api(LINK, "/models", { key }),
-          api(MEDIA, "/models", { key }).catch(() => ({ ok: false, status: 0, body: null })),
+          api(LINK, "/models", { key, workspace }),
+          api(MEDIA, "/models", { key, workspace }).catch(() => ({ ok: false, status: 0, body: null })),
         ])
         if (r.status === 401 || r.status === 403) {
           throw Object.assign(new Error(`Open Design refused the account's key (${said(r.body, "unauthorized")}) — sign in again`), { signIn: "expired" })
         }
         const listed = r.ok ? videoModels(r.body) : {}
+        const imageListed = r.ok ? imageModels({ data: (r.body?.data ?? []).filter((row) => isImageRow(row)) }) : {}
+        if (media.ok) learnImageCatalog(key, media.body)
+        else if (media.status === 401 || media.status === 403) denyImageCatalog(key)
+        // a successful account list is authoritative even when it names no
+        // image models: a later media failure must not resurrect seed rows
+        const images = media.ok ? imageModels(media.body)
+          : media.status === 401 || media.status === 403 ? {}
+            : hasImageCatalog(key) ? imageCatalogFor(key) : imageConfigModels()
         const videos = media.ok ? videoModels(media.body)
           : media.status === 401 || media.status === 403 ? {}
             : withFallbackVideos(listed)
-        const previous = Object.fromEntries(Object.entries(provider.models ?? {}).filter(([, model]) => !model.capabilities?.output?.video && !model.modalities?.output?.includes("video")))
-        if (!r.ok) return { ...previous, ...videos } // magpie keeps the chat list it had
-        const models = Object.fromEntries(Object.entries(modelsOf(r.body)).filter(([id]) => !listed[id]))
-        return Object.keys(models).length ? { ...models, ...videos } : { ...previous, ...videos }
+        const chat = r.ok ? modelsOf(r.body) : {}
+        const chatImageIds = new Set((r.body?.data ?? []).filter((row) => isImageRow(row)).map((row) => row.id))
+        const imageIds = new Set(Object.keys(imageListed))
+        const isImage = (model, id) => chatImageIds.has(id) || imageIds.has(id) || !!images[id] ||
+          !!IMAGE_MODELS[id] || model.capabilities?.output?.image === true || model.modalities?.output?.includes("image")
+        const chatModels = Object.fromEntries(
+          Object.entries(chat).filter(([id, model]) =>
+            !listed[id] && !chatImageIds.has(id) && !imageListed[id] && !images[id] && !isImage(model, id)
+          ),
+        )
+        const previous = Object.fromEntries(
+          Object.entries(provider.models ?? {}).filter(([id, model]) =>
+            !isImage(model, id) && !model.capabilities?.output?.video &&
+            !model.modalities?.output?.includes("video") && !listed[id]
+          ),
+        )
+        const chatBase = Object.keys(chatModels).length ? chatModels : previous
+        // a refused media list affects only image/video rows: keep every prior
+        // chat row too, with a freshly refreshed row winning its id
+        if (media.status === 401 || media.status === 403) return { ...previous, ...chatModels }
+        if (!r.ok) return { ...previous, ...videos, ...images }
+        return { ...chatBase, ...videos, ...images }
       },
     },
     auth: {
@@ -1609,31 +1989,16 @@ export const OpenDesignAuthPlugin = async (input) => {
       usage,
       action,
       loader: async (getAuth) => {
-        const key = runtimeKeyOf(await getAuth().catch(() => null))
+        const a = await getAuth().catch(() => null)
+        const key = runtimeKeyOf(a)
         if (!key) return {}
-        return { baseURL: LINK, apiKey: key, fetch: signFor(key) }
+        return { baseURL: LINK, apiKey: key, fetch: signFor(key, pinOf(a)) }
       },
       methods: [
         {
           type: "oauth",
           label: "Open Design account",
-          async authorize() {
-            const d = await startDevice()
-            return {
-              url: d.url,
-              instructions: d.userCode
-                ? `Approve the CLI sign-in on the page that opens (code ${d.userCode}). It finishes here by itself.`
-                : "Approve the CLI sign-in on the page that opens. It finishes here by itself.",
-              method: "auto",
-              async callback() {
-                try {
-                  return await waitForDevice(d)
-                } catch (e) {
-                  return { type: "failed", error: e?.message ?? String(e) }
-                }
-              },
-            }
-          },
+          authorize: () => deviceSignIn(),
         },
         {
           // magpie's own key prompt: the key it saves is taken as it is, so
@@ -1642,6 +2007,25 @@ export const OpenDesignAuthPlugin = async (input) => {
           label: "Open Design API key",
           placeholder: "sk-amr-…",
         },
+        {
+          // an account with plans in more than one workspace (#2259): each
+          // workspace is signed in to as an account of its own. Last, so the
+          // usual sign-in stays the first and asks nothing.
+          type: "oauth",
+          label: "Open Design account, another workspace",
+          labels: { zh: "Open Design 账号，指定工作区", "zh-TW": "Open Design 帳號，指定工作區", ja: "Open Design アカウント（ワークスペースを指定）" },
+          prompts: [
+            {
+              type: "text",
+              key: "workspace",
+              message: "Workspace name or ID",
+              messages: { zh: "工作区名称或 ID", "zh-TW": "工作區名稱或 ID", ja: "ワークスペース名または ID" },
+              placeholder: "My Team",
+              validate: (v) => (text(v) ? undefined : "Name a workspace · 请填写工作区"),
+            },
+          ],
+          authorize: (inputs) => deviceSignIn(text(inputs?.workspace)),
+        },
       ],
     },
   }
@@ -1649,4 +2033,4 @@ export const OpenDesignAuthPlugin = async (input) => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, chatShaped, chooseWorkspace, deviceSignIn, pinOf, pinned, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }

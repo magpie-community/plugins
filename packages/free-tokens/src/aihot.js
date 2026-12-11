@@ -17,15 +17,19 @@ export async function fetchFreeTokens(fetchImpl) {
     },
   });
   if (!res.ok) {
-    let why = "", rid = "";
+    let why = "", requestId = "";
     try {
       const j = JSON.parse(await res.text());
       if (j && typeof j.error === "string") why = " " + j.error;
-      if (j && typeof j.requestId === "string" && j.requestId) rid = ` (requestId ${j.requestId})`;
+      if (j && typeof j.requestId === "string" && j.requestId) requestId = j.requestId;
     } catch {}
     // Bun 对非标准状态码 567 给 statusText "Unknown Status"，滤掉以免日志出现噪声
     const st = res.statusText && res.statusText !== "Unknown Status" ? " " + res.statusText : "";
-    throw new Error(`AIHOT ${res.status}${st}` + why + rid);
+    const err = new Error(`AIHOT ${res.status}${st}` + why + (requestId ? ` (requestId ${requestId})` : ""));
+    // 页面要分清"拦下了"和"连不上"：566/567 是 AIHOT 按产品名拦本插件，稍后重试也读不到
+    err.status = res.status;
+    if (requestId) err.requestId = requestId;
+    throw err;
   }
   return parseFreeTokensMd(await res.text());
 }

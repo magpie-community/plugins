@@ -15,7 +15,7 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 
 | 方式 | 做什么 | 需要 |
 |---|---|---|
-| **浏览器登录（会创建 API Key），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`，随后复用或创建本账号的 Token Plan API Key | 有 Edge 或 Chrome 的桌面环境 |
+| **浏览器登录（会创建 API Key），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`，随后复用或创建本账号的 Token Plan API Key | 有 Edge、Chrome、Chromium 或 Brave 的桌面环境（标准安装位置：Windows 上是 Edge、Chrome、Brave；macOS / Linux 上是 Edge、Chrome、Chromium、Brave；装了两个及以上时先问用哪个） |
 | **账号密码** | 控制台自己的 OIDC 授权码流，密码在本机封成 JWE 后才离开，明文不上网、不落盘。可同时粘贴一个已有的 API Key | 无（无头可用） |
 | **仅 API Key** | 只用粘贴的 key 服务模型；额度不可见 | 一个 API Key |
 
@@ -80,7 +80,10 @@ Windows 上 DPAPI 不可用时（漫游配置、损坏的 profile、没有用户
 ## English
 
 Unofficial. Three sign-in methods produce the same `sensenova-token-plan` account:
-browser sign-in (one-off Chromium, CDP capture of the OAuth redirect, then reuse or
+browser sign-in (one-off Chromium — Edge, Chrome, Chromium or Brave from its
+standard install location; on Windows that means Edge, Chrome and Brave, on
+macOS and Linux all four; when two or more are installed it asks which — CDP
+capture of the OAuth redirect, then reuse or
 create a Token Plan API key), the console password walk (headless fallback; the
 password is sealed to a JWE before it leaves the machine), and API key only
 (models, no credit pools).

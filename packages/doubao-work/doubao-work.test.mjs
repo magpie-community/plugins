@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX } from "./doubao.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, QUOTA_PATH, replayOf, quotaReplay, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX, SESSION_AGE } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -1719,7 +1719,7 @@ test("a notice after a stream began with thinking ends it with a 429 frame, and 
 // bundle (UgCampaignApiService, the sidebar popup host) shapes them: the
 // check-in scripts run as the page runs them, in a context whose fetch is
 // this fake and whose performance holds the page's own /alice/ calls.
-function fakeDoubao(routes, { entries, storage } = {}) {
+function fakeDoubao(routes, { entries, storage, cookies } = {}) {
   const seen = []
   // the 每日签到 the check-in reads first: the campaign's detail, which offers
   // no daily_signin task unless a test gives one
@@ -1742,8 +1742,15 @@ function fakeDoubao(routes, { entries, storage } = {}) {
       page.calls.push(expr)
       return vm.runInNewContext(expr, {
         fetch, performance, URL, URLSearchParams, JSON, String, Promise, setTimeout,
+        navigator: { userAgent: "Doubao/3.47.4" },
         localStorage: { getItem: (k) => storage?.[k] ?? null },
       })
+    },
+    // the cookies the app's profile holds, as CDP hands them over
+    async call(method) {
+      page.calls.push(method)
+      if (method !== "Network.getCookies") return {}
+      return { cookies: cookies ?? [{ name: "sessionid", value: "s1", domain: ".doubao.com" }, { name: "ttwid", value: "t1", domain: ".doubao.com" }] }
     },
   }
   return { seen, page }
@@ -1852,6 +1859,193 @@ test("a closed window is not opened to check in", async () => {
 test("checkinOf leaves the reply's own code to decide, 0 and 200 alike", async () => {
   const call = async (p) => (p === LANDING ? { status: 200, body: MAIN } : p === CHECKIN ? { status: 200, body: { code: 200, data: { checked_in: true } } } : { status: 200, body: { code: 0 } })
   expect(await checkinOf(call)).toEqual({ outcome: "claimed", message: "签到成功，已连续签到 3 天" })
+})
+
+// ---- 窗口关着：额度和签到从记下的会话读 ----
+
+// replayFetch is the plugin's own process asking Doubao (replayOf): it records
+// what went out and answers from routes, as fakeDoubao does for a page's fetch
+const replayFetch = (routes, seen = []) => async (url, init) => {
+  const u = new URL(url)
+  seen.push({ path: u.pathname, query: Object.fromEntries(u.searchParams), body: JSON.parse(init.body), cookie: init.headers.cookie, ua: init.headers["user-agent"], method: init.method })
+  const r = routes[u.pathname]
+  if (!r) throw new TypeError("Failed to fetch")
+  const { status = 200, body } = typeof r === "function" ? r() : r
+  return { status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) }
+}
+
+// keep writes the replay.json a window that was open last time left behind.
+// The cookie it holds is a whole jar's worth on purpose: what is used is the
+// sign-in alone (onlySignIn), whichever file it comes from.
+const keep = (dir, session = { query: "runtime_version=3.47.4&aid=497858&device_id=7001", cookie: "sessionid=s1; ttwid=t1", ua: "Doubao/3.47.4", at: Date.now() }) =>
+  fs.writeFileSync(path.join(dir, "replay.json"), JSON.stringify(session))
+
+test("窗口关着，额度用记下的会话读，不必拉起豆包", async () => {
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { body: SUMMARY.body } }, seen) })
+  keep(dir)
+  expect(await p.auth.usage(async () => ({}))).toEqual({ plan: "标准套餐", windows: [{ name: "额度", used: 0 }] })
+  // the app's own query, the sign-in cookie alone, and the page's own UA
+  expect(seen).toMatchObject([{ path: QUOTA_PATH, method: "POST", cookie: "sessionid=s1", ua: "Doubao/3.47.4" }])
+  expect(seen[0].query).toEqual({ runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
+  expect(seen[0].body).toEqual({ product_line: "membership" })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("the allowance falls back to the bare path when Doubao won't take the kept query", async () => {
+  let n = 0
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: () => (++n === 1
+    ? { body: { code: 710010702, msg: "系统错误" } }
+    : { body: { code: 0, data: { window_limit_section: { window_limit_groups: [{ window_limits: [{ start_time: 0, end_time: 0, used_percent: 7 }] }] } } } }) }, seen) })
+  keep(dir)
+  expect((await p.auth.usage(async () => ({}))).windows).toEqual([{ name: "额度", used: 7 }])
+  expect(seen.map((s) => Object.keys(s.query).length > 0)).toEqual([true, false])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a kept session with no cookies is no session: a closed window still says so", async () => {
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { body: SUMMARY.body } }, seen) })
+  keep(dir, { query: "runtime_version=3.47.4", cookie: "", ua: "", at: 1 })
+  expect((await p.auth.usage(async () => ({}))).error).toContain("没有打开")
+  expect(seen).toEqual([])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a kept session Doubao turns down says the sign-in is over, as an open window's would", async () => {
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { status: 401, body: null } }) })
+  keep(dir)
+  const u = await p.auth.usage(async () => ({}))
+  expect(u.signIn).toBe("kept")
+  expect(u.error).toContain("过期")
+  // and it is not sent again on the next poll
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a kept session older than the app's own was is not used", async () => {
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { body: SUMMARY.body } }, seen) })
+  keep(dir, { query: "runtime_version=3.47.4&aid=497858&device_id=7001", cookie: "sessionid=s1", ua: "Doubao/3.47.4", at: Date.now() - SESSION_AGE - 1 })
+  expect((await p.auth.usage(async () => ({}))).error).toContain("没有打开")
+  expect(seen).toEqual([])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a check-in Doubao turns down drops the session even though it raises", async () => {
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [DETAIL]: { status: 403, body: null }, [LANDING]: { status: 403, body: null } }) })
+  keep(dir)
+  expect((await p.auth.checkin(async () => ({}), {})).outcome).not.toBe("done")
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// what Doubao answers a replay with an empty jar (read off a real account):
+// HTTP 200, and a code that is the only sign the session is not signed in
+const SIGNED_OUT = { code: 710012001, msg: "登录已过期，请重新登录", message: "login invalid", data: null }
+
+test("a 710012001 answer drops the kept session: 200 is still a refused sign-in", async () => {
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { body: SIGNED_OUT } }, seen) })
+  keep(dir)
+  expect((await p.auth.usage(async () => ({}))).error).toBeTruthy()
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a 710012001 answer to the check-in drops the kept session too", async () => {
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [DETAIL]: { body: SIGNED_OUT }, [LANDING]: { body: SIGNED_OUT } }) })
+  keep(dir)
+  expect((await p.auth.checkin(async () => ({}), {})).outcome).not.toBe("done")
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a replayed call carries the app's own headers, not a copied UA and nothing else", async () => {
+  const seen = []
+  const fetch = async (url, init) => {
+    seen.push(init.headers)
+    return { status: 200, text: async () => JSON.stringify({ code: 0 }) }
+  }
+  const uaData = { brands: [{ brand: "Chromium", version: "147" }, { brand: "Not.A/Brand", version: "8" }], mobile: false, platform: "Windows" }
+  await replayOf({ query: "", cookie: "sessionid=s1", ua: "Doubao/3.47.4", uaData }, fetch)(QUOTA_PATH, {})
+  expect(seen[0]).toEqual({
+    accept: "application/json, text/plain, */*",
+    "content-type": "application/json",
+    "agw-js-conv": "str",
+    referer: "chrome://doubao-chat/",
+    cookie: "sessionid=s1",
+    "user-agent": "Doubao/3.47.4",
+    "sec-ch-ua": '"Chromium";v="147", "Not.A/Brand";v="8"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+  })
+})
+
+test("a window that was open keeps the page's query and sign-in for the next read", async () => {
+  const { page, seen } = fakeDoubao({ [QUOTA_PATH]: { body: SUMMARY.body } })
+  const { p, dir } = checkinPlugin(page)
+  expect((await p.auth.usage(async () => ({}))).plan).toBe("标准套餐")
+  const kept = JSON.parse(fs.readFileSync(path.join(dir, "replay.json"), "utf8"))
+  // the app's own query without msToken and a_bogus, and of the profile's
+  // doubao.com cookies only the one /alice/ is signed by
+  expect(kept.query).toBe("version_code=20800&runtime_version=3.47.4&aid=497858&device_id=7001")
+  expect(kept.cookie).toBe("sessionid=s1")
+  expect(kept.ua).toBe("Doubao/3.47.4")
+  expect(typeof kept.at).toBe("number")
+  expect(seen.map((s) => s.path)).toEqual([QUOTA_PATH])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("the kept session is written where only this user can read it", async () => {
+  // a sign-in, so not the default umask — including the temp file, which a
+  // crashed write can leave behind at any mode, and rename carries that mode
+  // onto replay.json. Windows has no POSIX bits to set: there the file is
+  // protected by the profile's own ACL
+  const { page } = fakeDoubao({ [QUOTA_PATH]: { body: SUMMARY.body } })
+  const { p, dir } = checkinPlugin(page)
+  const posix = process.platform !== "win32"
+  if (posix) {
+    fs.writeFileSync(path.join(dir, "replay.json.tmp"), "{}")
+    fs.chmodSync(path.join(dir, "replay.json.tmp"), 0o644)
+    expect(fs.statSync(path.join(dir, "replay.json.tmp")).mode & 0o777).toBe(0o644)
+  }
+  await p.auth.usage(async () => ({}))
+  if (posix) expect(fs.statSync(path.join(dir, "replay.json")).mode & 0o777).toBe(0o600)
+  expect(fs.readdirSync(dir)).toEqual(["replay.json"])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a window that made no call of its own keeps no session: its query would be a guess", async () => {
+  const { page } = fakeDoubao({ [QUOTA_PATH]: { body: SUMMARY.body } }, { entries: [] })
+  const { p, dir } = checkinPlugin(page)
+  await p.auth.usage(async () => ({}))
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("窗口关着，签到用记下的会话按，且当作页面自己发出过请求", async () => {
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({
+    [DETAIL]: { body: signinDetail({ checked_in_today: false, continuous_days: 3, reward: { reward_amount: 200 } }) },
+    [CHECKIN]: { body: { code: 0, msg: "", data: { checked_in: true, continuous_days: 4, idempotent: false, reward_amount: 200, reward_status: 3 } } },
+  }, seen) })
+  keep(dir)
+  expect(await p.auth.checkin(async () => ({}), {})).toEqual({ outcome: "claimed", streak: 4, credit: 200 })
+  expect(seen.map((s) => s.path)).toEqual([DETAIL, CHECKIN])
+  expect(seen.every((s) => s.cookie === "sessionid=s1")).toBe(true)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a closed window's check-in is not called incomplete: its kept query is the app's own", async () => {
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({
+    [DETAIL]: { body: { code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [] } } },
+    [LANDING]: { body: { code: 0, data: { chosen_type: 1, main_page_info: { buttons: [] } } } },
+  }) })
+  keep(dir)
+  expect((await p.auth.checkin(async () => ({}), {})).outcome).toBe("inactive")
+  fs.rmSync(dir, { recursive: true, force: true })
 })
 
 // ---- the app's own 每日签到 (daily_signin) ----
