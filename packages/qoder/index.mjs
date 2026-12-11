@@ -1861,6 +1861,24 @@ const UPSTREAM_FAILED = /\berror in upstream response\b/i
 // credits is the user's own choice, which Qoder's client asks for each
 // request: the plugin never confirms it for them.
 const ALLOWANCE_USED = /\b(?:daily allowance exhausted|billing daily count exceeded|user quota exhausted)\b/i
+// PAID_CONFIRM_CODES are the codes with which Qoder says a model's free
+// use for the day is spent and it would go on with the account's Credits
+// once the user says so: 145 "Free usage limit reached for this model" and
+// 146 "Daily free usage limit reached for this model", whose card in Qoder
+// Desktop 0.6.8 has a Continue button (continueWithCredits). The 403
+// "Daily allowance exhausted. Confirm to continue at 0.8 times the normal
+// model price using credits." came with 146 (KKRainbow, plugins#2332).
+// Continue sends the next request with Cosy-Paid-Confirmed: true, for that
+// request alone (Qoder Desktop 0.6.8's app.asar: resolveErrorAction answers
+// {paidConfirmed: true}, which goes out as extra_headers
+// {"Cosy-Paid-Confirmed": "true"}; qodercli 1.1.110's remote-chat stream
+// sets the same header). Each is a quota here, and the loader sends the
+// request once more with that header only when the user turned on the
+// provider's PAID_OPTION switch. Qoder's 147 (an exclusive pack running
+// low) has the button too and is left out: it isn't a used-up allowance.
+const PAID_CONFIRM_CODES = new Set(["145", "146"])
+const PAID_HEADER = "Cosy-Paid-Confirmed"
+const PAID_OPTION = "continue_with_credits"
 
 function failure(status, text) {
   if (status < 400 || status > 599) status = 502
@@ -1906,6 +1924,7 @@ function failure(status, text) {
     return { status: 503, message: `Qoder ${what}${model}${tier}; try again in ${wait}s`, retryAfter: wait, signIn: "", queue: queue ?? {} }
   }
   if (QUOTA_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "" }
+  if (PAID_CONFIRM_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "", paidConfirm: code }
   if (code === SENSITIVE || (status === 406 && !/^\d+$/.test(code)))
     return {
       status: 400,
@@ -3787,6 +3806,7 @@ const SITES = {
     redirect: "",
     models: MODELS,
     freeCredits: { who: "Pro trials and paid personal plans", page: "https://docs.qoder.com/events/100credits" },
+    paidContinue: true, // the Continue with Credits switch (PAID_OPTION)
   },
   "qoder-cn": {
     id: "qoder-cn",
@@ -3803,6 +3823,7 @@ const SITES = {
     vpcDomain: "vpc.qoder.com.cn",
     models: CN_MODELS,
     freeCredits: { who: "trials, paid personal plans and membership cards (会员卡)", page: "https://docs.qoder.cn/events/100credits" },
+    paidContinue: true,
   },
   // Qoder CN's Teams (团队版) households. qoder.com.cn is where an
   // organization is managed and where its invitations and SSO point; it
@@ -3851,8 +3872,13 @@ const SITES = {
   },
 }
 
-const makePlugin = (site) => async ({ client }) => {
+const makePlugin = (site) => async (input) => {
+  const { client } = input ?? {}
   const ID = site.id
+  // the user's own Continue with Credits switch (PAID_OPTION), read at
+  // each refusal so a change reaches the next request; off wherever
+  // magpie's option isn't there (OpenCode) or the site doesn't offer it
+  const paidContinue = () => site.paidContinue === true && input?.magpie?.option?.(ID, PAID_OPTION) === true
   // The SDK identity is account-specific. Share an in-flight read, refresh
   // after an hour, and leave a failed read available for the next attempt.
   const runtime = RUNTIMES[ID]
@@ -4473,6 +4499,10 @@ const makePlugin = (site) => async ({ client }) => {
     let relogged = false
     let renamed = false
     let reclamped = false
+    // paid: Qoder asked to confirm paying with Credits (145/146) and the
+    // user's switch says yes, so the request goes once more with
+    // Cosy-Paid-Confirmed, and its queue resends with it too
+    let paid = false
     const listed = (ms) => ms.find((x) => x.key === chat.model)
     try {
       m = listed(await models(cred)) ?? listed(await models(cred, true))
@@ -4550,6 +4580,7 @@ const makePlugin = (site) => async ({ client }) => {
         }
         const wire = encodeBody(JSON.stringify(body))
         const headers = chatHeaders(CHAT_URL, cred, wire, siteOf(site, cred), m, chatIdentity(cred.uid))
+        if (paid) headers[PAID_HEADER] = "true"
         // a refused call's stream is closed: Qoder keeps a 10605 stream open
         // after its one event, and a connection held open while the call is
         // waited out and sent again is one more the account holds
@@ -4612,6 +4643,16 @@ const makePlugin = (site) => async ({ client }) => {
             continue
           }
         }
+        // Qoder asking whether to go on with the account's Credits (145,
+        // 146): sent once more with Cosy-Paid-Confirmed, as Qoder's
+        // Continue does, only when the user turned Continue with Credits
+        // on; a second ask is the 429. Off, it is the 429 with the way on.
+        if (f?.paidConfirm && !paid && paidContinue()) {
+          paid = true
+          continue
+        }
+        if (f?.paidConfirm && !paid && site.paidContinue)
+          f.message += ` (Qoder ${f.paidConfirm}: going on would spend the account's Credits, which magpie does only with this provider's "Continue with Credits" switch on)`
         // a reply whose only answer was a native tool call the model never
         // named (plugins#579): nothing of it was given, so it is asked once
         // more, under a new request_id; a second one is the gateway's 502 to
@@ -4759,6 +4800,34 @@ const makePlugin = (site) => async ({ client }) => {
     },
     auth: {
       provider: ID,
+      // magpie's switches for the provider (#2038), read with
+      // input.magpie.option at each refusal: Continue with Credits, off
+      // unless the user turns it on (plugins#2332)
+      options: site.paidContinue
+        ? [
+            {
+              key: PAID_OPTION,
+              label: "Continue with Credits",
+              labels: { zh: "额度用完后使用 Credits 继续", "zh-TW": "額度用完後使用 Credits 繼續", ja: "上限後は Credits で続行", de: "Mit Credits fortfahren" },
+              description:
+                "When a model's free use for the day is spent and Qoder offers to go on with Credits (145, 146), the request is sent once more with that confirmation, as Qoder's Continue does. Later requests can spend Credits.",
+              descriptions: {
+                zh: "模型当日免费次数用完、Qoder 提示可消耗 Credits 继续时（145、146），带上确认再发一次这个请求，和 Qoder 的“继续”一样。之后的请求可能扣 Credits。",
+                "zh-TW": "模型當日免費次數用完、Qoder 提示可消耗 Credits 繼續時（145、146），帶上確認再送一次這個請求，和 Qoder 的「繼續」一樣。之後的請求可能扣 Credits。",
+                ja: "モデルの当日の無料枠を使い切り、Qoder が Credits での続行を求めたとき（145、146）、Qoder の「続行」と同じく確認を付けてリクエストをもう一度送ります。以降のリクエストで Credits を消費することがあります。",
+                de: "Ist die freie Nutzung eines Modells für heute aufgebraucht und bietet Qoder an, mit Credits weiterzumachen (145, 146), wird die Anfrage wie mit Qoders „Fortfahren“ mit dieser Bestätigung noch einmal gesendet. Spätere Anfragen können Credits verbrauchen.",
+              },
+              confirm: "Requests past a model's free daily use will spend the account's Credits, at the price Qoder states, without asking each time.",
+              confirms: {
+                zh: "模型当日免费次数用完后，请求会按 Qoder 说明的价格扣这个账号的 Credits，不再逐次询问。",
+                "zh-TW": "模型當日免費次數用完後，請求會按 Qoder 說明的價格扣這個帳號的 Credits，不再逐次詢問。",
+                ja: "モデルの当日の無料枠を超えたリクエストは、毎回確認せずに Qoder が示す価格でこのアカウントの Credits を消費します。",
+                de: "Anfragen über die freie Tagesnutzung eines Modells hinaus verbrauchen ohne Rückfrage die Credits des Kontos, zu dem Preis, den Qoder nennt.",
+              },
+              default: false,
+            },
+          ]
+        : undefined,
       // magpie renews the chat token RENEW_LEAD before its end, once for
       // the account, before its requests, models and usage ask for it; the
       // check before each request (REFRESH_LEAD) stays for OpenCode, which
