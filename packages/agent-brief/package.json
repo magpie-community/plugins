@@ -1,1 +1,48 @@
-{"description":"A different supplementary system prompt per agent or model, as magpie gateway middleware: each agent gets its own brief, in each API's own place for one","files":["agent-brief.middleware.js","README.md"],"keywords":["magpie","magpie-middleware","system-prompt","agent","llm-gateway"],"license":"MIT","magpie":{"middleware":"./agent-brief.middleware.js","options":{"rules":[{"agents":["claude","codex"],"override":true,"position":"append","system_prompt":"Reply in the language the user writes in."},{"agents":["dsh"],"override":true,"position":"append","system_prompt":"Reply in the language the user writes in. Report tool results and errors verbatim; never polish a failure into a success."}]}},"name":"@magpie-community/middleware-agent-brief","repository":{"directory":"packages/agent-brief","type":"git","url":"git+https://github.com/magpie-community/plugins.git"},"type":"module","version":"0.1.0"}
+{
+  "description": "A different supplementary system prompt per agent or model, as magpie gateway middleware: each agent gets its own brief and persona, in each API's own place for one",
+  "files": [
+    "agent-brief.middleware.js",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-middleware",
+    "system-prompt",
+    "agent",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "middleware": "./agent-brief.middleware.js",
+    "options": {
+      "rules": [
+        {
+          "agents": [
+            "claude",
+            "codex"
+          ],
+          "override": true,
+          "position": "append",
+          "system_prompt": "Reply in the language the user writes in."
+        },
+        {
+          "agents": [
+            "dsh"
+          ],
+          "override": true,
+          "position": "append",
+          "system_prompt": "Reply in the language the user writes in. Report tool results and errors verbatim; never polish a failure into a success.",
+          "persona": "Speak plainly and directly, without flattery or filler."
+        }
+      ]
+    }
+  },
+  "name": "@magpie-community/middleware-agent-brief",
+  "repository": {
+    "directory": "packages/agent-brief",
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}

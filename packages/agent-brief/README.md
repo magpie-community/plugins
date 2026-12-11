@@ -34,7 +34,13 @@ options under **Plugins › Installed › Options**, or with
 
 Each rule is a system-prompt rule of its own:
 
-- **`system_prompt`.** The brief. A rule without one is skipped.
+- **`system_prompt`.** The brief: work discipline, standing
+  instructions. A rule needs this, a `persona`, or both.
+- **`persona`.** Who the agent is and how it speaks, kept apart from
+  the brief so either can change without touching the other. It rides
+  after the brief under a `Persona:` heading; a rule with only a
+  persona is a persona-only rule, handy for giving each agent its own
+  character on top of a shared discipline rule.
 - **`agents`.** When given, the rule applies only to these agents, by
   magpie's agent ids: `claude`, `claude-desktop`, `codex`, `copilot`,
   `dsh`, and so on. Left out, it applies to every agent.
@@ -56,7 +62,7 @@ Every matching rule applies, in list order: put a common rule first
 and an agent's own rule after it and they layer in that order. Layering
 past the first brief needs `override: true` on the later rules, since
 by then the request has a system prompt. Rules that match nothing,
-name no prompt, or are not objects are skipped, and a request no rule
+name no brief or persona, or are not objects are skipped, and a request no rule
 matches goes through untouched.
 
 中文：按智能体（或模型）分别下发不同的补充系统提示词，作为 magpie

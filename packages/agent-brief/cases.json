@@ -529,5 +529,102 @@
       "model": "m",
       "messages": []
     }
+  },
+  {
+    "name": "persona rides after the brief under its heading",
+    "ctx": {
+      "agent": "dsh"
+    },
+    "options": {
+      "rules": [
+        {
+          "agents": [
+            "dsh"
+          ],
+          "system_prompt": "Report errors verbatim.",
+          "persona": "Speak plainly, no flattery.",
+          "override": true
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You code.\nReport errors verbatim.\n\nPersona:\nSpeak plainly, no flattery."
+    }
+  },
+  {
+    "name": "a persona-only rule",
+    "ctx": {
+      "protocol": "chat",
+      "agent": "copilot"
+    },
+    "options": {
+      "rules": [
+        {
+          "agents": [
+            "copilot"
+          ],
+          "persona": "Be terse."
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Persona:\nBe terse."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "name": "persona layers after a discipline rule",
+    "ctx": {
+      "agent": "dsh"
+    },
+    "options": {
+      "rules": [
+        {
+          "agents": [
+            "dsh"
+          ],
+          "system_prompt": "Discipline.",
+          "override": true
+        },
+        {
+          "agents": [
+            "dsh"
+          ],
+          "persona": "Dry humor.",
+          "override": true
+        }
+      ]
+    },
+    "request": {
+      "model": "m",
+      "system": "You code."
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You code.\nDiscipline.\nPersona:\nDry humor."
+    }
   }
 ]

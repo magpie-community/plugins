@@ -11,6 +11,11 @@
 //     {"agents": ["dsh"], "system_prompt": "Report errors verbatim.",
 //      "override": true}] }
 //
+// A rule may also carry a persona: who the agent is and how it speaks,
+// kept apart from the brief's work discipline so either can change
+// without touching the other. It is appended after the brief under its
+// own heading, and a rule with only a persona is a persona-only rule.
+//
 // A rule matches when its agents (magpie's agent ids) and models (model
 // name prefixes) both allow the request; either left out allows all.
 // Every matching rule applies, in list order, so a common rule first and
@@ -73,7 +78,7 @@ function rulesOf(options) {
 }
 
 function wanted(rule, ctx) {
-  if (typeof rule.system_prompt !== "string" || !rule.system_prompt) return false
+  if (!textOf(rule)) return false
   return !(Array.isArray(rule.agents) && rule.agents.length && !rule.agents.includes(ctx.agent))
 }
 
@@ -92,8 +97,18 @@ function matches(id, prefixes) {
   return prefixes.some((m) => starts.some((at) => s.startsWith(m, at)))
 }
 
+// textOf is a rule's brief and persona as one text, persona last under
+// its heading; "" when the rule carries neither
+function textOf(rule) {
+  const brief = typeof rule.system_prompt === "string" ? rule.system_prompt : ""
+  const persona = typeof rule.persona === "string" ? rule.persona : ""
+  if (!persona) return brief
+  const headed = "Persona:\n" + persona
+  return brief ? brief + "\n\n" + headed : headed
+}
+
 function give(body, ctx, rule) {
-  const prompt = rule.system_prompt
+  const prompt = textOf(rule)
   const before = rule.position === "prepend"
   const over = !!rule.override
   switch (ctx.protocol) {
