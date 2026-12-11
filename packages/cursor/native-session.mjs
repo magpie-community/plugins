@@ -691,6 +691,90 @@ function trimCited(s) {
   const chars = Array.from(t)
   return chars.length > CITED_TEXT_MAX ? chars.slice(0, CITED_TEXT_MAX).join("") : t
 }
+function collapseCited(s) {
+  const t = String(s ?? "").trim().replace(/\s+/g, " ")
+  if (!t) return ""
+  const chars = Array.from(t)
+  return chars.length > CITED_TEXT_MAX ? chars.slice(0, CITED_TEXT_MAX).join("") : t
+}
+function httpUrl(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s || /\s/.test(s)) return null
+  try {
+    const u = new URL(s)
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null
+    if (!u.hostname) return null
+    return { url: s, host: u.hostname }
+  } catch {
+    return null
+  }
+}
+// parseSearchChunk extracts individual source hits from Cursor's summary
+// WebSearchReference (url === "", title === "Web search results"), whose chunk
+// lists "Links:\n1. [title](url)..." followed by "<result id=\"N\">" blocks.
+function parseSearchChunk(chunk) {
+  const text = String(chunk ?? "")
+  if (!text) return []
+  const results = []
+  const byUrl = new Map()
+  const resultRe = /<result\b[^>]*>([\s\S]*?)<\/result>/g
+  let m
+  while ((m = resultRe.exec(text))) {
+    const body = m[1]
+    const parsed = httpUrl(/<url>([\s\S]*?)<\/url>/.exec(body)?.[1] ?? "")
+    if (!parsed) continue
+    const title = (/<title>([\s\S]*?)<\/title>/.exec(body)?.[1] ?? "").trim()
+    const content = /<content>([\s\S]*)<\/content>/.exec(body)?.[1] ?? ""
+    const cited = collapseCited(content)
+    const entry = { url: parsed.url, host: parsed.host, title, cited }
+    if (!byUrl.has(parsed.url)) {
+      byUrl.set(parsed.url, entry)
+      results.push(entry)
+    }
+  }
+  const links = []
+  const outside = text.replace(resultRe, "")
+  let inLinks = false
+  let sawLink = false
+  for (const line of outside.split(/\r?\n/)) {
+    if (!inLinks) {
+      if (/^\s*Links:\s*$/.test(line)) inLinks = true
+      continue
+    }
+    if (!line.trim()) {
+      if (sawLink) break
+      continue
+    }
+    const lead = /^\s*\d+\.\s+\[/.exec(line)
+    if (!lead) break
+    const trimmed = line.trimEnd()
+    if (!trimmed.endsWith(")")) break
+    const sep = trimmed.lastIndexOf("](")
+    if (sep < lead[0].length) break
+    sawLink = true
+    const parsed = httpUrl(trimmed.slice(sep + 2, -1))
+    if (!parsed) continue
+    const title = trimmed.slice(lead[0].length, sep).trim()
+    links.push({ url: parsed.url, host: parsed.host, title })
+  }
+  const hits = []
+  const seen = new Set()
+  for (const item of links) {
+    if (seen.has(item.url)) continue
+    seen.add(item.url)
+    const res = byUrl.get(item.url)
+    const title = item.title || res?.title || item.host
+    const cited = res?.cited ?? ""
+    hits.push(cited ? { title, url: item.url, cited_text: cited } : { title, url: item.url })
+  }
+  for (const res of results) {
+    if (seen.has(res.url)) continue
+    seen.add(res.url)
+    const title = res.title || res.host
+    hits.push(res.cited ? { title, url: res.url, cited_text: res.cited } : { title, url: res.url })
+  }
+  return hits
+}
 // readWebSearchCall reads a ToolCall.web_search_tool_call (18) payload:
 // WebSearchToolCall { args (1): WebSearchArgs { search_term (1), tool_call_id (2) },
 // result (2): WebSearchResult oneof { success (1): WebSearchSuccess { references (1):
@@ -717,7 +801,10 @@ function readWebSearchCall(data, parse) {
               if (r.num !== 1 || r.wire !== 2) continue
               const rf = parse(r.data)
               const url = str(rf, 2)
-              if (!url) continue
+              if (!url) {
+                for (const h of parseSearchChunk(str(rf, 3))) hits.push(h)
+                continue
+              }
               const title = str(rf, 1)
               const cited = trimCited(str(rf, 3))
               hits.push(cited ? { title, url, cited_text: cited } : { title, url })
