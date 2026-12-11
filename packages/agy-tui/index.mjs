@@ -2804,8 +2804,10 @@ const replyKey = (c) => sha(replyText(c))
 // model (systemChange); the answer the same, or the same but for masking,
 // or (an operator's choice, AGY_TUI_STRIP_REPLY_TAGS) without its trailing
 // blocks of the tags named. Nothing added to a message but its instructions
-// is ever forgiven, nor anything taken out that isn't such a block, and
-// nothing of any client's own is named here: only the shapes of blocks.
+// is ever forgiven, nor anything taken out that isn't such a block (but,
+// an operator's choice, AGY_TUI_CARRY_DROPPED_LINES, whole lines of a last
+// turn's user message: droppedLines), and nothing of any client's own is
+// named here: only the shapes of blocks and lines.
 // Only the list in memory has the words to tell (keptRows), and only so
 // many. The list on disk has hashes alone (matchRecord), each
 // message's, and for each of the last turn's user and tool messages the
@@ -3150,10 +3152,38 @@ export function movedBlocks(expected, actual) {
 function droppedContent(e, a, role) {
   if (sameContentUpToMasking(e, a)) return true
   const user = role === "user"
-  const dropped = (x, y) => droppedBlocks(x, y) || (user && movedBlocks(x, y))
+  const dropped = (x, y) => droppedBlocks(x, y) || (user && (movedBlocks(x, y) || (droppingLines() && droppedLines(x, y))))
   if (typeof e === "string") return dropped(e, a)
   return Array.isArray(e) && Array.isArray(a) && e.length === a.length && e.every((p, i) =>
     typeof p === "string" ? typeof a[i] === "string" && (sameTextUpToMasking(p, a[i]) || dropped(p, a[i])) : JSON.stringify(p) === JSON.stringify(a[i]))
+}
+
+// A client can also add words of its own to its newest user message for
+// that turn alone, written as no block that closes itself (Alma's "[How to
+// talk here] …" and "[Main conversation] …" paragraphs), and send the
+// message without them after. With AGY_TUI_CARRY_DROPPED_LINES=1 (an
+// operator's choice, off by default) a last turn's user message the client
+// sends back with whole lines taken out still carries the conversation on:
+// every line it has is one it had, in the same order, word for word, so
+// nothing is put in or changed, and the model, which read the lines
+// taken out before it answered, keeps them. Words only the list in memory
+// has (keptRows); after a restart, as any partial change, a new
+// conversation.
+const droppingLines = () => process.env.AGY_TUI_CARRY_DROPPED_LINES === "1"
+
+// whether actual is expected with whole lines taken out, the rest of its
+// lines in order and as they were
+export function droppedLines(expected, actual) {
+  if (typeof expected !== "string" || typeof actual !== "string" || expected === actual) return false
+  // a message with nothing left is no lines kept: "" splits to one
+  // empty line, which any blank line of the original would match
+  if (!actual.trim()) return false
+  const e = expected.split("\n")
+  const a = actual.split("\n")
+  if (a.length >= e.length) return false
+  let k = 0
+  for (const line of e) if (k < a.length && line === a[k]) k++
+  return k === a.length
 }
 
 // where a chat's last turn starts: after its last answer (an assistant
@@ -3240,7 +3270,10 @@ export function keptRows(messages, replies) {
   const rowMax = textMax("AGY_TUI_ROW_TEXT_MAX", ROW_TEXT_MAX)
   const fits = (n) => n <= rowMax && n <= budget && ((budget -= n), true)
   const texts = new Array(rows.length).fill(null)
-  for (let i = turn; i < rows.length; i++) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
+  // newest first: a chat whose every turn ended on a call has its last
+  // turn from its first message, and its newest message is the one a
+  // next request is matched on (AGY_TUI_CARRY_DROPPED_LINES)
+  for (let i = rows.length - 1; i >= turn; i--) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
   if (systemDiff()) for (let i = 0; i < turn; i++) if (rows[i][0] === "system" && fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
   const answers = [...new Set(replies.filter(Boolean).map(replyText))].filter((r) => fits(r.length))
   for (let i = turn - 1; i >= 0; i--) if (texts[i] == null && fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]

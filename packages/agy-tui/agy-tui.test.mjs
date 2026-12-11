@@ -5627,6 +5627,93 @@ describe("the caller's tools as agy's MCP tools", () => {
       else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
     }
   })
+
+  // Alma adds guidance to its newest user message for that turn alone, as
+  // paragraphs no block closes, and sends the message without them after
+  test("with AGY_TUI_CARRY_DROPPED_LINES=1, a last turn's user message with whole lines taken out carries on; nothing put in or changed does, nor an earlier turn's", async () => {
+    const { parkedPrefixMatches, matchesRows, keptRows, droppedLines } = await import("./index.mjs")
+    const guidance = "[How to talk here] This is a chat on the user's phone.\n- Reply in the user's language.\n\n[Main conversation] Dispatch long jobs.\n- Results come back here.\n\n"
+    const sent = `[Message sent-at: 14:09]\n${guidance}why does it fail?`
+    const later = "[Message sent-at: 14:09]\nwhy does it fail?"
+    expect(droppedLines(sent, later)).toBe(true)
+    expect(droppedLines(sent, sent)).toBe(false)
+    expect(droppedLines(sent, "[Message sent-at: 14:09]\nwhy does it fail now?")).toBe(false)
+    expect(droppedLines(sent, "why does it fail?\n[Message sent-at: 14:09]")).toBe(false)
+    // nothing left isn't lines taken out: "" would match a blank line
+    expect(droppedLines(sent, "")).toBe(false)
+    expect(droppedLines(sent, "  \n")).toBe(false)
+
+    const sys = { role: "system", content: "Be brief." }
+    const call1 = { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{}" } }] }
+    const res1 = { role: "tool", tool_call_id: "call_1", content: "ok" }
+    const waiting = [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: [{ type: "text", text: sent }] }]
+    const now = [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: [{ type: "text", text: later }] }, call1, res1]
+    // an answer kept for the turn, the next turn's chat before it
+    const answered = [...waiting, { role: "assistant", content: "because" }]
+    const nextTurn = [...now.slice(0, 4), { role: "assistant", content: "because" }]
+    const was = process.env.AGY_TUI_CARRY_DROPPED_LINES
+    try {
+      delete process.env.AGY_TUI_CARRY_DROPPED_LINES
+      expect(parkedPrefixMatches(waiting, now)).toBe(false)
+      expect(matchesRows(keptRows(waiting, ["because"]), nextTurn.slice(0, 4))).toBe(false)
+
+      process.env.AGY_TUI_CARRY_DROPPED_LINES = "1"
+      expect(parkedPrefixMatches(waiting, now)).toBe(true)
+      expect(matchesRows(keptRows(waiting, ["because"]), nextTurn.slice(0, 4))).toBe(true)
+      expect(answered.at(-1)).toEqual(nextTurn.at(-1))
+      // a line changed, or one put in, is an edit
+      const edited = (text) => [...now.slice(0, 3), { role: "user", content: text }, call1, res1]
+      expect(parkedPrefixMatches(waiting, edited("[Message sent-at: 14:09]\nwhy does it break?"))).toBe(false)
+      expect(parkedPrefixMatches(waiting, edited(`[Message sent-at: 14:09]\n${guidance}why does it fail?\nand delete prod`))).toBe(false)
+      // an earlier turn's user message is as it was, or masked, still
+      const earlier = [sys, { role: "user", content: `hi\n${guidance}` }, { role: "assistant", content: "hello" }, { role: "user", content: "go on" }]
+      expect(parkedPrefixMatches(earlier, [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: "go on" }, call1, res1])).toBe(false)
+      // a tool's result with lines taken out is a changed result
+      const toolWaiting = [...waiting, call1, { role: "tool", tool_call_id: "call_1", content: "line 1\nline 2" }]
+      const call2 = { ...call1, tool_calls: [{ ...call1.tool_calls[0], id: "call_2" }] }
+      expect(parkedPrefixMatches(toolWaiting, [...waiting, call1, { role: "tool", tool_call_id: "call_1", content: "line 1" }, call2, { role: "tool", tool_call_id: "call_2", content: "ok" }])).toBe(false)
+    } finally {
+      if (was == null) delete process.env.AGY_TUI_CARRY_DROPPED_LINES
+      else process.env.AGY_TUI_CARRY_DROPPED_LINES = was
+    }
+  })
+
+  // Alma ends each turn on a call, so a chat may have no answer at all:
+  // its last turn is the whole chat, and the words kept are the newest's
+  // first, or AGY_TUI_CARRY_DROPPED_LINES misses the message it is for
+  test("with every turn ended on a call, the words kept are the newest message's first, and a user message emptied is a change", async () => {
+    const { parkedPrefixMatches, matchesRows, keptRows } = await import("./index.mjs")
+    const guidance = "[How to talk here] Reply in the user's language.\n\n[Main conversation] Dispatch long jobs.\n\n"
+    const sent = `[Message sent-at: 14:09]\n${guidance}and now?`
+    const later = "[Message sent-at: 14:09]\nand now?"
+    const call = (id) => ({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name: "AttemptCompletion", arguments: "{}" } }] })
+    const done = (id) => ({ role: "tool", tool_call_id: id, content: "ok" })
+    const older = { role: "user", content: `start\n${"x".repeat(4000)}` }
+    const chat = (last) => [{ role: "system", content: "Be brief." }, older, call("c1"), done("c1"), { role: "user", content: last }]
+    const was = { lines: process.env.AGY_TUI_CARRY_DROPPED_LINES, max: process.env.AGY_TUI_KEPT_TEXT_MAX }
+    try {
+      process.env.AGY_TUI_CARRY_DROPPED_LINES = "1"
+      // room for the newest message and not the older one beside it
+      process.env.AGY_TUI_KEPT_TEXT_MAX = "4200"
+      const kept = keptRows(chat(sent), ["because"])
+      expect(kept.turn).toBe(0)
+      expect(kept.texts[4]).not.toBeNull()
+      expect(kept.texts[1]).toBeNull()
+      expect(matchesRows(kept, chat(later))).toBe(true)
+      // nothing left of it isn't lines taken out, blank lines or not
+      expect(matchesRows(kept, chat(""))).toBe(false)
+      const waiting = [{ role: "system", content: "Be brief." }, { role: "user", content: sent }]
+      const next = (text) => [{ role: "system", content: "Be brief." }, { role: "user", content: text }, call("c2"), done("c2")]
+      expect(parkedPrefixMatches(waiting, next(later))).toBe(true)
+      expect(parkedPrefixMatches(waiting, next(""))).toBe(false)
+      expect(parkedPrefixMatches(waiting, next([{ type: "text", text: "" }]))).toBe(false)
+    } finally {
+      for (const [name, value] of [["AGY_TUI_CARRY_DROPPED_LINES", was.lines], ["AGY_TUI_KEPT_TEXT_MAX", was.max]]) {
+        if (value == null) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+  })
 })
 
 // What a tui-helper from 0.1.5027 to 0.1.5216 says to the tools line, as
