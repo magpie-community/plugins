@@ -308,6 +308,31 @@ export function windowForModel(models, id) {
 const GENERIC_INVALID = /inference request is invalid/i;
 
 /**
+ * magpie#7668 (candidate by @skygunner): streamed SenseNova 6.8 Flash chat
+ * rejects assistant history carrying the same reasoning twice under two
+ * aliases. Drop only the duplicate `reasoning` key when it is a string and
+ * decodes exactly equal to `reasoning_content`. Apply to any model whose
+ * (last path segment) name contains "sensenova" AND "6" AND "8" AND "flash".
+ */
+export function isFlash68(modelId) {
+  const name = String(modelId ?? "").split("/").pop()?.toLowerCase() ?? "";
+  return ["sensenova", "6", "8", "flash"].every((part) => name.includes(part));
+}
+
+function dropDuplicateReasoning(body) {
+  if (body?.stream !== true || !Array.isArray(body.messages)) return false;
+  let changed = false;
+  for (const message of body.messages) {
+    if (message?.role === "assistant" && typeof message.reasoning === "string" &&
+        message.reasoning === message.reasoning_content) {
+      delete message.reasoning;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
  * Build a fetch wrapper. `next` is the upstream fetch (or a previous wrapper).
  * `getModels` returns the model table (live catalog may override).
  * `enabled` may be a boolean or a function receiving the resolved model id
@@ -341,6 +366,14 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     }
     const on = typeof enabled === "function" ? enabled(modelIdOf(body)) : Boolean(enabled);
     if (!on || !body) return next(input, init);
+
+    // Pre-send normalization (magpie#7668): only streaming chat on a 6.8
+    // Flash model, only an exact duplicate string reasoning alias.
+    if (isFlash68(modelIdOf(body)) && dropDuplicateReasoning(body)) {
+      const headers = new Headers(init.headers);
+      headers.delete("content-length");
+      init = { ...init, headers, body: JSON.stringify(body) };
+    }
 
     const window = windowForModel(getModels?.(), modelIdOf(body));
     if (window <= 0) return next(input, init);

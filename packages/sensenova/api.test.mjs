@@ -362,3 +362,20 @@ test("context_guard_preflight reaches the loader: pre mode refuses before sendin
   // pre mode refused locally: no upstream call at all
   expect(f.seen.some((r) => r.path === "/chat/completions")).toBe(false)
 })
+
+
+test("loader pre-send drops equal reasoning aliases only on flash68 streamed chat", async () => {
+  f = fakeSenseNova()
+  const p = await plugin()
+  const loader = await p.auth.loader(async () => auth)
+  const assistant = { role: "assistant", content: "", reasoning: "look up", reasoning_content: "look up" }
+  let seen
+  f.route("POST /chat/completions", (req) => { seen = req.json; return json({ choices: [] }) })
+  await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", stream: true, messages: [assistant] }),
+  })
+  expect(seen.messages[0].reasoning).toBeUndefined()
+  expect(seen.messages[0].reasoning_content).toBe("look up")
+})

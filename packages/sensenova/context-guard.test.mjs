@@ -21,6 +21,7 @@ import {
   estimateNeed,
   estimateTokens,
   estimateTokensHigh,
+  isFlash68,
   guardFetch,
   modelIdOf,
   readBodyText,
@@ -917,4 +918,35 @@ test("postflight uses the high estimate: a generic 400 is re-labelled", async ()
   const res = await guardFetch(upstream, () => MODELS, true, "chat", { postflight: true })(
     "/v1/chat/completions", post(body));
   expect((await res.json()).error.type).toEqual("context_length_exceeded");
+});
+
+
+test("flash68 model matching is AND over sensenova/6/8/flash", () => {
+  expect(isFlash68("sensenova-6.8-flash-lite")).toBe(true);
+  expect(isFlash68("vendor/sensenova-6-8-flash-p")).toBe(true);
+  expect(isFlash68("sn-sensenova-6-8-flash-lite")).toBe(true);
+  expect(isFlash68("sensenova-6.8-pro")).toBe(false);
+  expect(isFlash68("sensenova-7.0-flash")).toBe(false);
+  expect(isFlash68("deepseek-flash")).toBe(false);
+});
+
+test("pre-send drops only equal reasoning aliases on streamed flash68 chat", async () => {
+  const assistant = { role: "assistant", content: "", reasoning: "look up", reasoning_content: "look up",
+    reasoning_details: [{ text: "look up" }], tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] };
+  const tool = { role: "tool", tool_call_id: "c1", content: "2" };
+  let seen = null;
+  const upstream = (_input, init) => { seen = JSON.parse(init.body); return Promise.resolve(new Response("ok", { status: 200 })); };
+  const g = guardFetch(upstream, () => MODELS, true);
+  const { reasoning, ...single } = assistant;
+  for (const [model, stream, message, expected] of [
+    ["sensenova-6.8-flash-lite", false, assistant, assistant],
+    ["deepseek-flash", true, assistant, assistant],
+    ["sensenova-6.8-flash-lite", true, { ...assistant, reasoning: "other" }, { ...assistant, reasoning: "other" }],
+    ["sensenova-6.8-flash-lite", true, single, single],
+    ["sensenova-6.8-flash-lite", true, assistant, single],
+  ]) {
+    const res = await g("/v1/chat/completions", post({ model, stream, messages: [message, tool] }));
+    expect(res.status).toEqual(200);
+    expect(seen.messages).toEqual([expected, tool]);
+  }
 });
