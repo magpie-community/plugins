@@ -24,6 +24,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [codearts](packages/codearts) | Huawei Cloud CodeArts (码道) coding plans (Trial, personal and enterprise credits), with Huawei Cloud OAuth sign-in (unofficial) | `codearts` |
 | [comate](packages/comate) | Baidu Comate (文心快码, comate.baidu.com), with device sign-in, local Comate license reuse or pasted License/Cookie: live models with multipliers, session reuse, XML/MCP tool calls, images and points card (unofficial) | `comate` |
 | [commandcode](packages/commandcode) | Command Code plans (Pro, GOAT, Max, Ultra, Go, Teams Pro) | `commandcode-plan` |
+| [codebuddy](packages/codebuddy) | Tencent CodeBuddy (copilot.tencent.com), with the local CodeBuddy desktop login — its own plaintext login files, read and renewed with CodeBuddy, no browser (unofficial) | `codebuddy` |
 | [copilot](packages/copilot) | GitHub Copilot on GitHub.com or GitHub Enterprise, with premium request or credit quotas | `github-copilot` |
 | [cursor](packages/cursor) | Cursor subscriptions (Pro, Pro+, Ultra, Teams), on the API cursor-agent talks to | `cursor` |
 | [devin](packages/devin) | Devin subscription (the devin CLI's account) | `devin` |
