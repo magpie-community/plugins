@@ -36,11 +36,20 @@
 export function onRequest(body, ctx) {
   const rules = rulesOf(ctx.options || {})
   const model = String(body.model ?? ctx.model ?? "")
-  // A routing group's member model is known only per try, so when any
-  // rule names models the whole list waits for onProvider, where it is
-  // applied in list order once the model is known.
-  if (model.startsWith("group/") && rules.some((r) => modelsOf(r))) {
-    if (ctx.state) ctx.state.deferred = true
+  // The model a try is sent to may not be the one the request names: a
+  // routing group (named "group/…" or bare), a tier stand-in, an agent's
+  // own stand-in. So when a wanted rule names models the request's own
+  // model doesn't match, the whole list waits for onProvider, where it
+  // is applied in list order against the member actually being tried.
+  const pending = rules.some((r) => {
+    const models = wanted(r, ctx) && modelsOf(r)
+    return models && !matches(model, models)
+  })
+  if (pending) {
+    if (ctx.state) {
+      ctx.state.deferred = true
+      ctx.state.model = model
+    }
     return
   }
   return apply(body, ctx, rules, model)
@@ -56,19 +65,21 @@ export function onProvider(body, ctx) {
   const model = String(p.model ?? "")
   if (!model) return
   const rules = rulesOf(ctx.options || {})
-  return apply(body, ctx, rules, model, p.id ? p.id + "/" + model : null)
+  const named = String(ctx.state.model ?? "")
+  return apply(body, ctx, rules, model, p.id ? p.id + "/" + model : null, named)
 }
 
 // apply gives every rule matching the agent and the model, in list
 // order. "Came with no system prompt" is decided once, from the body as
 // it arrived: then every matching rule applies, override or not.
-function apply(body, ctx, rules, model, altModel) {
+function apply(body, ctx, rules, model, altModel, namedModel) {
   const empty = !hasOwn(body, ctx)
   let out
   for (const rule of rules) {
     if (!wanted(rule, ctx)) continue
     const models = modelsOf(rule)
-    if (models && !matches(model, models) && !(altModel && matches(altModel, models))) continue
+    if (models && !matches(model, models) && !(altModel && matches(altModel, models)) &&
+        !(namedModel && matches(namedModel, models))) continue
     out = give(body, ctx, rule, empty) ?? out
   }
   return out
