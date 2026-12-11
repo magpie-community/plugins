@@ -35,12 +35,16 @@ but leaves the load decision to the request turn.
   neutral name (`QuickWay Client 1` … `QuickWay Client 4`), and the routing
   text refers to it by that name and id only.
 - The client identity (surfaceType / appVersion) is read from the installed
-  upstream plugin's source at load time, so this bridge always presents the
-  same desktop client as upstream on the same OAuth session and stays in step
-  when upstream bumps its version.
-- Device ids are deterministic per account and slot (at most four). putOutpost
-  upserts by id, so a gateway restart re-registers the same devices instead of
-  accumulating new registrations on the account.
+  upstream plugin's source at load time, so this bridge presents the same
+  desktop client as the pinned upstream dependency on the same OAuth session.
+  The dependency is pinned to an exact version, so the identity moves when
+  this package bumps that dependency — both paths then use the same copy.
+  The upstream `surfaceType` / `appVersion` options are honoured here too.
+- Device ids are deterministic per host and slot (at most four), built from
+  the session store's per-host random `device_id`: two hosts on one account
+  never compute the same ids. putOutpost upserts by id, so a gateway restart
+  re-registers the same devices instead of accumulating new registrations on
+  the account, and a slot is only reused once its unregister has settled.
 
 ## How it hooks in
 
@@ -56,13 +60,20 @@ but leaves the load decision to the request turn.
 
 ## Reliability
 
-Regression-tested (`npm test`, 41 checks):
+Regression-tested (`npm test`, 46 checks; also green under `bun test`):
+
+- The package loaded the way the host loads it (plugin export, auth.loader,
+  the returned fetch) registers a device and answers with a native response
+  id — a text-convention fallback cannot pass this test.
 
 - No vendor-bound request (device registration, socket URL, any frame) names
-  the gateway; surface and app version on the wire equal upstream's current
-  values, and the identity reader follows upstream bumps.
+  the gateway; surface and app version on the wire equal the pinned
+  upstream's values, and the identity reader follows a bumped constant.
+- Two hosts on one account register different device ids; a restarted host
+  with the same per-host device_id reuses its ids; a slot is only reused
+  after its unregister settles (vendor-side registry replayed in order).
+- The surfaceType / appVersion options reach every vendor-bound frame.
 - qbs calls go through the injected fetch (`fetchImpl`), like upstream's.
-- A restarted bridge reuses the same account device ids.
 - A thread abandoned because the tool set changed releases its device at once.
 - A new thread never fails for capacity while older threads only wait for
   tool results.

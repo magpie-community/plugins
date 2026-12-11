@@ -2,12 +2,13 @@
 
 通过 Magpie 原生 `search` hook 注册 **39 个独立搜索来源**和 **1 个聚合来源**，共 40 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.9.8`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.0.5`（提交 `45b3c6d`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.9.10`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.0.7`（提交 `00e826c`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **20 个免密钥来源**：可参与聚合、自动回退和语言池；AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **19 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
 - **结果处理**：按 URL 去重，并按可注册域名轮转，减少单一网站占满首屏。
 - **扩展工具**：网页抓取、研究、视频、天气等 11 个工具默认关闭，可在设置页逐个选择。
+- **抓取正文抽取**：可选开启（`extract: simple`），抓取后剔除导航、侧栏、页脚与评论区；代码块里的内联标注标签（twoslash、MDN 一类 `<button>`）只保留文字，不会丢标识符；抽取失败自动回退原内容，默认关闭。
 - **插件显示名**：`免费搜索`；简介和图标由 `package.json` 的 `magpie.summary`、`magpie.icon` 提供。
 
 > 本项目是独立的 Magpie 插件移植版，受 [DDDMUC/dsh-free-search](https://github.com/DDDMUC/dsh-free-search) 启发，并参考 [guotree/magpie-websearch](https://github.com/guotree/magpie-websearch) 的搜索 API 接入方式；不是上游项目的官方适配版。
@@ -49,7 +50,7 @@ magpie plugin add /绝对路径/magpie-free-search
 | 分类 | 主要选项 | 说明 |
 | --- | --- | --- |
 | 搜索路由 | `mode`、`fallback`、`zhPool`、`enPool`、`bingMarket`、`keylessFirst` | 选择 Auto / Multi / 单引擎，设置回退顺序与中英文并发池；`keylessFirst` 默认开启，可选密钥来源先走匿名档。 |
-| 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`blockedDomains`、`deepseekMinScore` | 结果数 1–20；缓存 0–60 分钟；域名黑名单匹配主域及子域。 |
+| 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`extract`、`blockedDomains`、`deepseekMinScore` | 结果数 1–20；缓存 0–60 分钟；域名黑名单匹配主域及子域；`extract: simple` 开启抓取正文抽取。 |
 | Multi 并发 | `multiMaxEngines`、`multiMinSources`、`multiMaxResults` | 并发上限、目标成功源数和合并结果上限。 |
 | 回退策略 | `fallbackOn` | 按额度、鉴权、反爬、超时、解析失败等类别决定是否继续回退。 |
 | 引擎专属 | `searxngUrl`、`tavilyBaseUrl`、`perplexityBaseUrl`、`perplexityModel`、`deepseekBaseUrl`、`zhipuSearchEngine`、`metasoScope`、`yuanbaoMode`、`yuanbaoSite`、`deepseekSnippetMax`、`deepseekSnippetBudget` | SearXNG 实例、兼容端点、模型和来源专属参数。 |
@@ -136,6 +137,7 @@ Magpie 只接受 ASCII 技术名，因此不修改包名或工具名。启用扩
 - `web_fetch` 只接受公开 HTTP(S) 地址，拦截回环、私网、链路本地、组播、文档保留地址、IPv4 映射 IPv6 私网地址，以及 NAT64、6to4、Teredo 等 IPv6 过渡前缀，并限制重定向、响应大小和超时。
 - 所有结果 URL 只允许 `http:` / `https:`，拒绝带用户名密码、控制字符或非网页协议。
 - 密钥只通过请求头发送，不写入 URL、日志或缓存键；缺密钥的来源不会发送空密钥请求。
+- 只有 Perplexity 官方端点会带上 `x-pplx-integration: magpie-free-search` 归因头；自定义网关不会收到，避免把插件名暴露给第三方代理。
 - 不加载上游 `0.9.100` 的 npm 扩展引擎机制。本插件只运行内置来源，避免在 Magpie 进程内执行任意第三方代码。
 - Tavily、Perplexity、DeepSeek 自定义端点只校验协议、凭据和路径；http 端点会明文传输密钥，只应使用可信的本机或内网网关。
 - 搜索服务、匿名接口和额度由供应商控制，可能随时变化；单次搜索预算为 30 秒，Magpie 工具调用约 55 秒超时。

@@ -7,7 +7,7 @@
 - 登录：浏览器登录；或从本机已登录的 Floatboat 客户端导入（Windows / macOS / Linux；Windows 已实测）
 - 多账号：宿主「导入账号」一次导入全部（JSON / 回调链接 / sk- key / access|refresh）
 - 模型目录：运行时读上游 `GET /v1/models`；上游不提供时用桌面端 0.7.2 官方目录，并把失败原因显示出来
-- 积分：接口只给余额（无总量），用文字窗口显示；证据见 `docs/reverse/floatboat/quota.md`
+- 积分：接口只给余额（无总量），给 `balance` + `balanceText`；证据见 `docs/reverse/floatboat/quota.md`
 - 新手积分：登录与续期时静默领取
 - token 自动续期
 - 官方同款 FBK1 加密鉴权；只有 sk- key 的账号回退裸 Bearer

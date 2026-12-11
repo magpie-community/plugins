@@ -12,7 +12,7 @@
 
 ## 调研结论：Vibe CLI 是如何发起请求的
 
-以下全部读自官方开源仓库 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe)（v3.1.5）及其依赖的 SDK：
+以下全部读自官方开源仓库 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe)（v3.2.3，2026-12-11）及其依赖的 SDK：
 
 ### 端点与认证
 
@@ -27,7 +27,7 @@
 
 - `vibe/core/config/_defaults.py`：`DEFAULT_MISTRAL_API_BASE = "https://api.mistral.ai/v1"`、`DEFAULT_VIBE_BASE_URL = "https://chat.mistral.ai"`
 - `harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/adapters/mistral.py`：`execute_mistral_completion()` 用官方 `mistralai` SDK 的 `client.chat.stream_async(...)` 发请求，`server_url` 由 `api_base` 推导
-- `pyproject.toml`：CLI 固定依赖 `mistralai==3.5.0`
+- `pyproject.toml`：CLI 固定依赖 `mistralai==3.5.0`（PyPI 上 SDK 已到 3.11.0，但 CLI 仍锁 3.5.0，所以 UA 不变）
 
 ### 请求长什么样
 
@@ -60,19 +60,26 @@ Accept: text/event-stream        # 流式时
 - 请求体就是标准 OpenAI chat completions；`reasoning_effort` 只对会推理的模型发；Mistral 拒绝 greedy sampling 带 `top_p`，所以 CLI 有温度时才带 `top_p`。
 - 响应是标准 OpenAI SSE（`choices[0].delta.content` 可能是字符串，也可能是 `[{type:"text"}]` / `[{type:"thinking"}]` 分片数组；usage 在最后一个 chunk）。
 
-### CLI 实际请求的模型名：`mistral-vibe-cli-*`
+### CLI 实际请求的模型名：`mistral-vibe-cli-*`（v3.2.x 起默认改用 Large 4）
 
 用真实 Vibe key 实测 `/v1/models` 和 `/v1/model-catalog?surface=vibe-code`（CLI 自己读这个目录）发现：
 
 | 线报模型名 | 实际身份 |
 | --- | --- |
-| `mistral-vibe-cli-latest` | harness `LocalModelRoute` 的默认模型，即 Mistral Medium 3.5（`mistral-medium-latest` 的别名） |
+| `mistral-vibe-cli-latest` | 旧版 harness `LocalModelRoute` 的默认模型，即 Mistral Medium 3.5（`mistral-medium-latest` 的别名） |
 | `mistral-vibe-cli-with-tools` | 联网搜索等 utility 调用的默认模型 |
-| `mistral-vibe-cli-fast` | 快速 utility 模型（标题生成等） |
+| `mistral-vibe-cli-fast` | 快速 utility 模型（标题生成等），v3.2.3 仍在使用（`_narration.py` 的 `_NARRATION_MODEL`） |
+
+**v3.2.0 起的两个变化**（读 `vibe/core/config/vibe_schema.py` 与 `_retired_medium_3_5.py`）：
+
+- CLI 的内置默认模型从 `mistral-vibe-cli-latest`（Medium 3.5）换成 **`mistral-large-4-0`**（`DEFAULT_ACTIVE_MODEL_CONFIG`，`thinking="high"`、1M 上下文）。
+- Medium 3.5 已从内置模型里移除，且 **Mistral 对 t3 及以下（Free / Pro）的 Vibe key 直接拒绝该模型**；CLI 只保留一个提示，并把 `mistral-vibe-cli-latest` / `mistral-vibe-cli-with-tools` 作为"替代模型"的别名继续出现在目录里。
+
+所以代理的静态目录仍保留三个 `mistral-vibe-cli-*` 名字（老配置、老客户端还在用），**但默认推荐 `mistral-large-4-0`**——这是官方 CLI 现在真正发上去的模型名。
 
 模型目录原文（节选）：`{"id":"mistral-medium-latest","label":"Mistral Medium 3.5","aliases":["mistral-medium","mistral-medium-3.5","mistral-vibe-cli-latest"],"max_context_length":262144,...}`。
 
-**这很可能是计量归属的真正开关**：Mistral 的 Vibe 表面按模型名路由（目录里还有 `zai-glm-5-3-flash-vibe-free` 这种 Vibe 专属变体），所以代理默认优先使用 `mistral-vibe-cli-*` 系列名字，其次才是通用模型名。
+**这很可能是计量归属的真正开关**：Mistral 的 Vibe 表面按模型名路由（目录里还有 `zai-glm-5-3-flash-vibe-free` 这种 Vibe 专属变体），所以代理默认优先使用 Vibe 表面的模型名（`mistral-vibe-cli-*` 与 CLI 的新默认 `mistral-large-4-0`），其次才是通用模型名。
 
 ### Vibe 表面目录全貌（实测 6 条）
 
@@ -80,8 +87,8 @@ Accept: text/event-stream        # 流式时
 
 | id | 名称 | 上下文 | 备注 |
 | --- | --- | --- | --- |
-| `mistral-large-4-0` | Mistral Large 4 | 1M | 目录标记 recommended |
-| `mistral-medium-latest` | Mistral Medium 3.5 | 256K | 别名含 `mistral-vibe-cli-latest` |
+| `mistral-large-4-0` | Mistral Large 4 | 1M | 目录标记 recommended；v3.2.0 起是 CLI 的内置默认 |
+| `mistral-medium-latest` | Mistral Medium 3.5 | 256K | 别名含 `mistral-vibe-cli-latest`；t3 及以下被拒 |
 | `zai-glm-5-3` | GLM 5.3 | 1M | 无视觉 |
 | `zai-glm-5-3-flash` | GLM 5.3 Flash | 1M | |
 | `zai-glm-5-3-flash-vibe-free` | GLM 5.3 Flash（免套餐变体） | 256K | **不是"免费不计费"**，见下 |
@@ -102,7 +109,7 @@ Accept: text/event-stream        # 流式时
 1. 同一个端点 `https://api.mistral.ai/v1/chat/completions`；
 2. 同一个 Vibe key（Bearer）；
 3. 同一个 User-Agent（`speakeasy-sdk/python 3.5.0 …`，可用环境变量/插件选项覆盖，SDK 升级时跟着改）；
-4. **优先使用 Vibe 表面的模型名**（`mistral-vibe-cli-latest` 等），这是 CLI 真正发上去的线报名；
+4. **优先使用 Vibe 表面的模型名**（CLI 现默认 `mistral-large-4-0`，`mistral-vibe-cli-*` 作为兼容名保留），这是 CLI 真正发上去的线报名；
 5. **只透传 `content-type` 和 `accept`**，其余客户端头全部剥掉（`user-agent`、`x-stainless-*`、`x-title`、`origin`、`referer`、`anthropic-*`、`x-api-key`、cookie……）， Mistral 看不到前端是哪个 harness。
 
 ### ✅ 2026-12-01 政策生效后：关键在请求体的归属 metadata（实测）
@@ -127,14 +134,17 @@ Accept: text/event-stream        # 流式时
 "metadata": {
   "call_source": "vibe_code", "call_type": "main_call", "host_kind": "local",
   "session_id": "vibe-<同一对话稳定>", "agent_entrypoint": "cli",
-  "client_name": "vibe_cli", "client_version": "3.1.5", "agent_version": "3.1.5",
-  "version": "3.1.5", "os": "<本机>", "arch": "<本机>"
+  "client_name": "vibe_cli", "client_version": "3.2.3", "agent_version": "3.2.3",
+  "version": "3.2.3", "os": "<本机>", "arch": "<本机>", "os_version": "<本机>"
 }
 ```
 
 - **`session_id` 按对话稳定**（由首条用户消息派生），同一对话的多轮请求归为同一会话
 - 调用方显式提供的同名字段优先（逐字段保留）
+- **`version` / `agent_version` / `client_version` 跟官方 CLI 版本走**：v3.1.5 之前它们也是 3.1.5，v3.2.0 起是 CLI 的 `__version__`（当前 3.2.3，见 `src/core.mjs` 的 `VIBE_CLI_VERSION`）。旧版本号会让请求看起来像被重放的老客户端，所以用 `VIBE_CLI_VERSION`（插件选项 `vibeVersion`）覆盖，而不是手改。
+- `os` 和 `arch` 取自代理运行时（Windows 使用 `windows` 作为系统名），`os_version` 取自 `node:os` 的 `release()`。空字段会省略
 - 同时按 Mistral schema 清理 assistant 消息里的 `reasoning_content` / `reasoning`（否则 422，这是 PR 修的另一半问题）
+- **没有伪造的部分**：`user_plan`、`message_id`、`parent_session_id`、`experiment_attributes` 依赖账号或会话内部状态，代理不发；CLI 的 `metadata` 里它们本身也常是缺省的（`exclude_none`）
 
 #### 仍然存在的限制
 
@@ -142,9 +152,9 @@ Accept: text/event-stream        # 流式时
 2. **需要 Vibe 类型 key**（`plan_type: CHAT`）：API key 无论带什么 metadata 都记 API 池（见下一节实测）。
 3. **OAuth 路径不可行**：CLI 有 OAuth 登录（`auth.mistral.ai`，`client_id` 为内部注册，`VIBE_CLI_OIDC_ENABLED` 控制），但那是私有的客户端身份，第三方实现属于冒用，且 token 校验（issuer/audience/client_id）随时可收紧。
 
-### 关键实测：计量归属由 key 类型决定，不是客户端指纹
+### 历史记录：早先以为计量归属由 key 类型决定（已被上一节推翻）
 
-### 关键实测：计量归属由 key 类型决定，不是客户端指纹
+> 以下是 2026-11 的实测记录，结论是"归属由 key 类型决定"。**2026-12-01 政策生效后的实测推翻了它**：归属由请求里的 metadata 归属块决定，key 类型只影响模型门控。保留这段是因为它解释了 `identifyKey` / 额度窗口为什么还在（用它区分免费 Vibe key 能调哪些模型）。
 
 用三种 key 交叉实测（2026-11，同账户）：
 
@@ -257,6 +267,7 @@ magpie provider test mistral-vibe
 | --- | --- |
 | `upstreamBase` | 覆盖上游，默认 `https://api.mistral.ai/v1`（区域端点如 `https://api.eu.mistral.ai/v1`） |
 | `userAgent` | 覆盖伪装的 User-Agent |
+| `vibeVersion` | 归属块里报的 CLI 版本，默认 `3.2.3`（想装成旧版 CLI 时用） |
 | `extraHeaders` | 额外上游头，如 `{"origin": "https://chat.mistral.ai"}` |
 | `usageUrl` | 可选用量查询地址，返回 `{plan, used, limit}`；Mistral 没有公开的按 key 用量 API，默认不查 |
 | `attribution` | 计费池开关（默认 `true`）：`true` = 请求带 Vibe 归属块，**流量记 Vibe 池（$300）**；`false` = 不带，流量记 API 池（$30）。实测对 Vibe key 和 API key 都生效——归属块才是计费开关，key 类型只管模型门控 |
@@ -330,6 +341,7 @@ MISTRAL_API_KEY=你的Vibekey node src/server.mjs
 | `ALLOW_CLIENT_KEY` | 关 | 置 `1` 时优先用客户端自己的 Bearer token（多租户） |
 | `MISTRAL_UPSTREAM_BASE` | `https://api.mistral.ai/v1` | 上游地址 |
 | `VIBE_USER_AGENT` | `speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai` | 伪装的 UA |
+| `VIBE_CLI_VERSION` | `3.2.3` | 归属块里报的 CLI 版本（`version`/`agent_version`/`client_version`） |
 | `VIBE_EXTRA_HEADERS` | 无 | JSON，额外上游头 |
 | `MODEL_MAP` | 无 | JSON，模型别名，如 `{"fast":"mistral-small-latest"}` |
 | `QUIET` | 关 | 置 `1` 关闭请求日志 |
@@ -376,7 +388,29 @@ MISTRAL_API_KEY=mstrl_… node --test test/live.test.mjs   # 线上回归（真�
 
 ## 风险与限制
 
-- **这是指纹伪装，不是官方通道。** Mistral 随时可以改判定逻辑（比如要求 SDK 签名、TLS 指纹、额外的 vibe 专属头）。UA 可配置就是为了跟随官方 SDK 版本变化；如果失效，先检查 `mistralai` SDK 的 `_version.py` 更新 `VIBE_USER_AGENT`。
+- **这是指纹伪装，不是官方通道。** Mistral 随时可以改判定逻辑（比如要求 SDK 签名、TLS 指纹、额外的 vibe 专属头）。UA 可配置就是为了跟随官方 SDK 版本变化；如果失效，先检查 `mistralai` SDK 的 `_version.py` 更新 `VIBE_USER_AGENT`，再按下面的流程核对 `metadata`。
+- **跟着官方版本走。** 本仓库对齐 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe) **v3.2.3**。官方发版后，按这个顺序核对：
+
+  ```bash
+  cd /tmp && git clone --depth 50 https://github.com/mistralai/mistral-vibe git-vibe
+  cd git-vibe && git tag | tail -5
+  cd /tmp/git-vibe && git diff v3.2.3 <新版本> -- \
+    vibe/core/telemetry/types.py vibe/core/telemetry/build_metadata.py \
+    pyproject.toml vibe/core/config/vibe_schema.py \
+    harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/adapters/mistral.py
+  ```
+
+  | 看什么 | 对应改动 |
+  | --- | --- |
+  | `vibe/__init__.py` 的 `__version__` | 更新 `src/core.mjs` 的 `VIBE_CLI_VERSION` |
+  | `pyproject.toml` 的 `mistralai==` | 更新 `VIBE_SDK_USER_AGENT`（SDK 的 Speakeasy 版本号在 `mistralai/client/_version.py`） |
+  | `TelemetryRequestMetadata` / `build_request_metadata()` 新增字段 | 补进 `buildVibeAttribution`；`user_plan`/`message_id` 这类依赖账号状态的字段不必伪造 |
+  | `vibe_schema.py` 的 `DEFAULT_ACTIVE_MODEL_CONFIG`、`_retired_*.py`、`_narration.py` 的模型名 | 更新 `MODELS` 静态目录与 `test/live.test.mjs` 的候选列表 |
+  | `adapters/mistral.py` 的 `_message_payload` / `kwargs` | 请求体形状（推理回放、`top_p`、`parallel_tool_calls`、`max_tokens`） |
+  | 请求头（`request_headers()`、`extra_headers`） | 如需跟踪，用 `VIBE_EXTRA_HEADERS` 或插件 `extraHeaders` |
+
+  改完跑 `npm test`；有 key 时再跑 `npm run test:live`，后者会用真实上游验证归属块能被接受。
+
 - Vibe key 的额度、限流由 Mistral 侧控制；超出套餐后表现（PAYG 或停用）取决于你自己的账单设置。
 - 反代看得见全部流量，只建议跑在本地或你信任的机器上；不要把代理端口暴露到公网。
 - 本项目与 Mistral 无关联，使用请自行评估是否违反其服务条款。

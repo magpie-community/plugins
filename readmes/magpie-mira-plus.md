@@ -1,6 +1,5 @@
 # Mira Plus（magpie-mira-plus）
 
-在 `opencode-mirasim-auth` 0.9.1（Fim98，MIT）基础上扩展，**保留原有签名 / 封包 / roster / 额度逻辑**，只加防风控与客户端对齐。
 
 > 已按用户要求移除「读取本机 Mira 桌面登录态」方式：实测该令牌是 `mrs1:` 加密的桌面会话（AES-256-GCM，主密钥在系统钥匙串），与 relay 的 OAuth 凭据不同源，无法直接换 relay 令牌。登录请用浏览器或邮箱验证码。
 

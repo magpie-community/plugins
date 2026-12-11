@@ -80,6 +80,7 @@ direct 模式的链路：harness → magpie → 插件 `bridgeUrl` → 本服务
 - **推理强度**：`reasoning_effort`（`none` / `low` / `medium` / `high` / `xhigh` / `max`）映射成 Responses 的 `reasoning.effort`；显式给 `reasoning` 对象时原样透传。`minimal` 和 `ultra` 是 gpt-6.2 系的档位，luna 拒绝。插件模型声明了 `variants`，magpie UI / 各 agent 的推理强度选择器可直接用。
 - **原生工具调用**：`tools` / `tool_choice` / 多轮 `tool_calls` 历史全部透传。
 - **上下文 / 输出**：上游 `context_length_exceeded` 实测边界在 844k（接受）与 ~1M tokens 之间，模型声明取 1M；`max_output_tokens` 上游不校验数值，但预算超过 ~16k 时模型开始自拒（自报 16377），实际输出按 16384 声明。大预算（128k）非流式请求会触发上游 500，长输出请把预算压在 16k 内。
+- **采样参数**：`temperature` / `top_p` 会被静默丢弃（2026-12-11 实测：上游对 gpt-6-luna 无条件 400 `unsupported_parameter`，连默认值 `top_p: 1` 都拒——OpenAI 推理系模型的典型行为；cline 等客户端总会带上这两个参数）。`presence_penalty` / `frequency_penalty` / `logprobs` 等其余采样参数同样不转发。
 - **并发**：上游 free 档实测 ~10 路并发全绿（11/12 路出现 429 "personal limit reached"，滚动窗口配额）；429 无 Retry-After，约 20s 内自动恢复。桥不排队不重试，429 原样透传给 harness 自行退避。
 
 放行的两个关键头（反编译 `IngrazzioLicenseHeadersKt` / `JunieProjectKt` 实证，2026-11-28）：

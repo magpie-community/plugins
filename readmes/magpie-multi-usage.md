@@ -6,7 +6,7 @@ Running separate [Magpie](https://github.com/yetone/magpie) setups across a work
 
 Works out of the box with zero configuration for local usage across Claude Code, Codex, OpenCode, Antigravity, and Gemini CLI, complete with a headless CLI. Whenever you want to combine machines that do not share Magpie's built-in sync, connect a dedicated private GitHub repository in a minute: each device commits only sanitized daily aggregate counters, never prompts, responses, or credentials.
 
-![Multi-Device Usage dashboard in Magpie](docs/images/overview-light.png)
+![Multi-Device Usage in Magpie showing a 7-day stacked bar chart with sample data](docs/images/overview-light.png)
 
 > [!NOTE]
 > Magpie's built-in sync (WebDAV / S3 / Azure / GitHub) only combines usage across devices that sync the **same** configuration. If all your devices already share one Magpie sync config, you can simply enable Magpie's built-in usage sync instead.

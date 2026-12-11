@@ -28,7 +28,7 @@ You can refresh quotas or switch an existing account while another Magpie sign-i
 
 The table shows the 5-hour and weekly quotas for Gemini on the left and GPT / Claude on the right. Narrow views use circular meters. Reset countdowns use formats such as `6h32min`, `32min`, and `6d4h`. Gemini 4 Carbon appears when a separate reading is available. Disabled accounts appear under **Unavailable accounts**. Missing readings show a dash and expired readings show **Needs refresh**. Common plans use short labels such as Pro and Starter. If agy-cli omits the plan, the plugin looks up the saved Antigravity sign-in for the same email.
 
-The CLI toggle shows or hides both the CLI badge and the **CLI only** buttons. They start hidden and the plugin remembers your choice. On macOS with local agy 1.5 or later, **CLI only** updates the Keychain sign-in used by new CLI processes and shared with the desktop app. Reconnect an existing CodexHost session to use the new CLI sign-in. The checkmark shows which account is saved in Keychain. Click it for details.
+The CLI toggle shows or hides the CLI badge and account action. They start hidden and the plugin remembers your choice. On macOS with local agy 1.5 or later, **Switch default** changes the sign-in shared by the desktop app and new CLI sessions. The open desktop window stays open and uses the new default the next time it reads its sign-in. **CLI only** appears when the CLI uses a separate sign-in. Reconnect an existing CodexHost session to use the new CLI sign-in. The checkmark shows which account is saved in Keychain. Click it for details.
 
 Use **Paid only** next to the account count to show available paid accounts. The plugin remembers this choice.
 

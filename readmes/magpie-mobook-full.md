@@ -1,6 +1,6 @@
 # magpie-mobook-full
 
-**Version: 0.9.3**
+**Version: 0.9.4**
 
 > **Unreviewed build** — this package is not in the community `registry.json` and has not been reviewed
 > by the magpie-community maintainers; Magpie finds it through the GitHub topic `magpie-plugin` and
@@ -28,13 +28,14 @@ background runner that joins and completes the growth-plan task list, and the `m
 | Images | `mobook-image` (Doubao-Seedream-5.0-Pro) on `/v3/images/generations` |
 | Speech | `mobook-tts` (Doubao Seed-Audio 1.0) on `/v1/audio/speech`; `/v1/audio/transcriptions` through Tencent realtime ASR |
 | Usage card | ink-drop usage over non-expired batches with the nearest expiry, recharge/gift pools, recording minutes + points, activity-map streak + makeup cards |
-| Check-in | daily check-in; the activity map is checked first, so the punch-in conversation only runs when today is not active yet (can be switched off) |
+| Check-in | daily check-in; the activity map is checked first, so the punch-in conversation only runs when today is not active yet (can be switched off); auto-claims the 7/14/28-day streak (连续活跃) rewards the server marks claimable |
+| Heartbeat | posts the same /collab-notify/heartbeat the site collaboration panel sends — the first time the plugin sees a signed-in account (loader / model list / usage card / check-in), then every 60 s per account — online status only (no conversations, no ink drops); option `heartbeat` (on by default) |
 | Agent tools **(full build only)** | `mobook_task_status` (read-only) and `mobook_tasks` (background runner, easiest-first, human-like waits, JSONL log) — the growth-plan task automation this variant adds |
 
 ## Install
 
 ```
-magpie plugin add github:dolacmeo/magpie-mobook-full   # or: magpie plugin add C:\Projects\magpie-mobook-full
+magpie plugin add github:dolacmeo/magpie-mobook-full   # or: magpie plugin add /path/to/magpie-mobook-full
 magpie plugin on mobook
 ```
 
@@ -123,15 +124,18 @@ The agent is always the default 「墨宝」 (13).
   spend ledger is not read. The nearest expiry comes from the grant records (each grant has its own
   expiry — daily 加油站 points about a day, gift/recharge batches longer — so this is not a calendar
   month). If the grant ledger exceeds the read cap (30,000 rows) the card says the numbers are
-  approximate.
+  approximate. The row is left out when the grants cannot account for the balance: a grant row that
+  is still valid but carries no `batchId`, or an unexpired grant total below the balance.
 - **充值/礼包** — grant batches that still have something left are merged into one row: it shows this
   pool's remaining points (the sum of the per-batch estimates, i.e. the account balance minus the
   gas-station daily-points part; daily check-in gifts do count toward this pool) and the earliest
-  upcoming expiry; the batch count is worked out by applying the
-  balance latest-expiry first (the platform spends the earliest-expiring batches first). When the
-  unexpired grants fully account for the balance and none of it is left in this pool, the row stays
-  and says there is no recharge/gift available; when the grant ledger cannot account for the balance
-  (rows without a batchId, a truncated read), the row is omitted instead of showing a guessed 0.
+  upcoming expiry. The estimates apply the balance latest-expiry first, because the platform spends
+  the earliest-expiring batch first — checked against a real account's whole spend ledger
+  (2026-12-11 snapshot: 7,939 rows in 7,636 events, no exception, and the remainder it leaves per
+  batch adds up to the balance). The row says there is no recharge/gift available only when the pool
+  is empty, the grant ledger was read in full, and the pool's own grant total (daily points
+  excluded) either is zero or covers the balance; it is left out, never shown as a guessed 0, when a
+  valid grant row carries no `batchId` or the read was truncated.
 - **录音时长** — recording is free for 60 minutes per account, then 5 points per minute; the numbers
   come from the `录音时长消耗` rows in the ink-drop ledger.
 - **活跃地图** — consecutive active days and makeup-card count; while growth-plan tasks are unfinished
@@ -145,6 +149,43 @@ conversation (`deepseek-v4-flash`, falling back to 快速/eco) with a 120 s time
 confirms by polling `/activity/queryUserActiveList`. Option `skip_activity_chat` turns that conversation
 off. When the background runner claimed the check-in first, the check-in thread re-reads the activity
 and reports it as done.
+
+After the daily check-in and the activity-map punch-in the hook auto-claims the **streak rewards** of the
+growth-center activity map:
+`/activity/queryUserActiveStat` gives the `userActiveStatId`, `/activity/queryUserActiveRewardList` lists
+the 7 / 14 / 28-day tiers, and `/activity/redeemUserActiveReward` claims a tier. Only tiers the server
+marks claimable (`status === 1`; 2 = redeemed, 3 = used) are claimed, in ascending order — the plugin
+never manufactures activity (an active day = one ink-drop-consuming conversation that day). Ink drops
+from a tier join the check-in `credit`; a tier that fails because another client claimed it first
+counts as claimed, any other per-tier failure marks the whole check-in failed so the host retries
+(the daily check-in itself is idempotent). When there is no daily check-in activity at all the streak
+rewards still run (task sync and the punch-in conversation stay skipped). Claims are serialized per
+account in-process, and the runner never claims them — runner and check-in are two processes and would
+only double-claim.
+
+`skip_activity_chat` only stops the plugin from *making* today active: claiming the rewards is not
+affected — a tier that has become claimable is still claimed, the plugin just does not send the punch-in
+conversation.
+
+## Collaboration heartbeat
+
+While the plugin host is running the plugin posts the same heartbeat the site's collaboration panel sends
+when it is open: `POST /collab-notify/heartbeat`. It reports online status only — no conversations, no
+ink drops.
+
+- **When it starts** — the first time the plugin sees a signed-in account through the loader, the model
+  list, the usage card or the check-in, it posts one heartbeat immediately and then every 60 s, one timer
+  per account. If you turn the option on later, the account registers at the next such event.
+- **How to turn it off** — option `heartbeat` under Settings › Plugins › Options (on by default). The
+  switch is read on every beat: after turning it off the timer keeps running but sends nothing; turning
+  it back on resumes with the next beat.
+- **Failures and expiry** — an ordinary failure silently skips that beat; an expired sign-in stops that
+  account's timer, and it resumes automatically after the next sign-in.
+- The timer is `unref()`ed, so it never keeps the host process alive. What the server does with the
+  heartbeat is not verified by the plugin. This heartbeat has nothing to do with the runner's
+  `run.heartbeat` liveness file.
+- **OpenCode 2.x** has no plugin-options UI, so the heartbeat is always on there; it starts at the first
+  model list or the first chat request, and after an expiry it resumes the next time that account is used.
 
 Check-in starts **two independent threads**: the flow above and the growth-plan runner (background, it
 never blocks the check-in). The runner reads the task list first: when everything is claimed it records
@@ -220,13 +261,18 @@ and from `done.json`, so a day with only them left counts as done.
   the web sign-in; Cookie and imported-client routes only reuse; desktop clients each hold their own bot
   token.
 - Recording: 60 free minutes per account, then 5 points per minute, 3 hours per recording.
+- Streak rewards are claimed only when the server marks a tier claimable (`status === 1`); the plugin
+  never manufactures activity, so a tier that is not claimable yet is simply left for the next day.
+  The shared `apiCall` only treats a response as a failure when `code !== 0` and `success !== true`, so
+  a `code === 0` with `success === false` body is not detected as a failure (the shared `apiCall` is left
+  untouched; both the heartbeat and the streak rewards are affected).
 - The imported-client route keeps the desktop scope (`appId` 200), so its task list is the desktop
   catalog (12 automatable) while phone / Cookie accounts see the web one (15 tasks, 13 automatable).
 
 ## Tests
 
 ```
-bun test   # 121 tests
+bun test   # 160 tests
 ```
 
 ## 中文
@@ -249,13 +295,14 @@ bun test   # 121 tests
 | 图片 | `mobook-image`（Doubao-Seedream-5.0-Pro），`/v3/images/generations` |
 | 语音 | `mobook-tts`（Doubao Seed-Audio 1.0）走 `/v1/audio/speech`；转写走腾讯实时 ASR |
 | 用量卡 | 未过期额度的墨滴用量 + 最近到期、充值/礼包合并行、录音时长与积分、活跃地图 |
-| 签到 | 每日签到；先查活跃地图，今天还没活跃才发打卡对话（可关） |
+| 签到 | 每日签到；先查活跃地图，今天还没活跃才发打卡对话（可关）；自动领取成长中心「活跃地图」的 7 / 14 / 28 天连续活跃奖励（只领服务端标成可领的档） |
+| 心跳 | 发的是官网协作面板同一条 /collab-notify/heartbeat：插件第一次在 loader / 取模型 / 用量卡 / 签到里见到已登录账号时立刻发一次，之后每 60 秒一次（每账号一个定时器），只上报在线状态（不产生对话、不花墨滴）；选项 heartbeat 默认开启 |
 | 智能体工具（仅完整版） | `mobook_task_status`（只读）、`mobook_tasks`（后台跑、从易到难、拟人等待、JSONL 日志）——完整版多出来的成长计划任务自动化 |
 
 ### 安装
 
 ```
-magpie plugin add github:dolacmeo/magpie-mobook-full   # 或本机路径：magpie plugin add C:\Projects\magpie-mobook-full
+magpie plugin add github:dolacmeo/magpie-mobook-full   # 或本机路径：magpie plugin add /path/to/magpie-mobook-full
 magpie plugin on mobook
 ```
 
@@ -318,12 +365,14 @@ magpie plugin on mobook
 - **墨滴用量**：已用 = **未过期批次的发放总和 − 账户当前余额**。**剩余墨滴直接取
   `/point/getUserPointAccount`**，不再读消耗流水逐批倒推；到期时间取自「获得」流水
   （每笔发放各自到期：今日积分约 1 天，礼包/充值更长，所以不是自然月）。获得流水超出读取上限
-  （3 万条）时卡片会注明数字为近似。
+  （3 万条）时卡片会注明数字为近似。获得流水里有未过期、却没有批次号的行，或未过期发放总额
+  对不上余额时，这一行不出——不拿少算了发放的数字冒充。
 - **充值/礼包**：把还有剩余的发放批次合并成一行，显示本池剩余（各批次估算剩余之和，含每日签到赠送；
-  账户余额里的加油站今日积分部分不计入本池）与最近到期时间；笔数按余额从晚到期到早到期回填估算
-  （平台先扣最先到期的批次）。
-  未过期发放总额能对上余额、且本池确无剩余时显示「暂无可用充值/礼包」；获得流水对不上账
-  （无批次号、读取截断）时这一行不出，不拿 0 冒充。
+  账户余额里的加油站今日积分部分不计入本池）与最近到期时间。估算按余额从晚到期到早到期回填：
+  平台先扣最先到期的批次（已用一个真实账号的全部消耗流水核对：2026-12-11 快照 7939 行、7636 个
+  事件，无一例外，回填出的各批次剩余之和等于余额）。
+  只有池子为空、流水读全、且池子那部分的发放总额（不含今日积分）为零或不少于余额时才显示
+  「暂无可用充值/礼包」；有未过期却没有批次号的获得行、或读取被截断时这一行不出，不拿 0 冒充。
 - **录音时长**：账号累计免费 60 分钟，之后 5 积分/分钟；数字来自墨滴流水里的「录音时长消耗」。
 - **活跃地图**：连续活跃天数与补登卡数量；成长计划没做完时这一行还会带 `任务 x/y`。
 
@@ -334,8 +383,35 @@ magpie plugin on mobook
 `/activity/queryUserActiveList` 确认。选项 `skip_activity_chat` 可彻底关掉这条对话。后台 runner 先领掉
 签到时，签到线程会复查并记成功。
 
+每日签到与活跃打卡之后自动领取成长中心「活跃地图」的**连续活跃奖励**：`/activity/queryUserActiveStat` 拿到
+`userActiveStatId`，`/activity/queryUserActiveRewardList` 列出 7 / 14 / 28 天三档，
+`/activity/redeemUserActiveReward` 逐档领取。只领服务端标成可领的档（`status === 1`；2 = 已兑、
+3 = 已用），按天数升序——插件不替用户制造活跃（活跃日 = 当天完成过一次消耗墨滴的对话），
+还没到可领的档就留给第二天。档位发放的墨滴并入本次签到的 `credit`；某档报错但复查发现已被
+别的端领走时记「已领取」不算失败，其余单档失败把整次签到记 failed（宿主会重试，每日签到本身幂等）。
+当前没有进行中的签到活动时连续奖励照常领取（任务同步与打卡对话保持跳过）。领取按账号进程内串行，
+也不放进 task-runner.mjs——runner 与签到线程是跨进程的两套，重复领取没意义。
+
 签到现在会同时起**两个互不干扰的线程**：上面的签到流程，以及成长计划任务 runner（后台启动，不阻塞签到）。
 runner 启动时先读任务清单：已经全部领取就写 `done.json` 并直接结束，当天后续签到看到缓存就不再起任务线程。
+
+`skip_activity_chat` 只是让插件不再替你**制造**当天的活跃：不影响领取——已到期的可领档照领，
+只是当天不再发打卡对话。
+
+### 协作通知心跳
+
+插件宿主运行期间，插件发的是官网协作面板打开时同一条心跳：`POST /collab-notify/heartbeat`。
+只上报在线状态——不产生对话、不花墨滴。
+
+- **什么时候开始**：插件第一次在 loader、取模型、用量卡或签到里见到已登录账号时立刻发一次，
+  之后每 60 秒一次，每个账号一个定时器。中途才打开开关的，要等下一次这类事件才登记。
+- **怎么关**：设置 › 插件 › 选项里的 `heartbeat`（默认开启）。开关每一拍都会查一次：关掉后定时器
+  保留但不再发请求；重新打开即从下一拍恢复。
+- **失败与过期**：普通失败静默跳过这一拍；登录态过期会停掉该账号的定时器，重新登录后自动恢复。
+- 定时器 `unref()`，不会吊住宿主进程。服务端拿心跳做什么插件未核实。这条心跳与 runner 的
+  `run.heartbeat` 判活文件无关。
+- **OpenCode 2.x** 没有插件选项界面：心跳默认开启且无法关闭；第一次取模型或第一次对话请求才开始；
+  expired 停掉后，再次使用该账号时恢复。
 
 ### 成长计划任务（智能体工具）
 
@@ -393,11 +469,15 @@ magpie 把插件工具挂到内置 MCP 服务器 `http://127.0.0.1:3425/mcp/magp
 - 网页会话同一账号同时只有一个。手机号登录登记为客户端（`deviceToken`），不会替换网页端登录态；
   粘贴 Cookie 与导入本机客户端只复用；每台桌面客户端各自持有 botToken，可同时存在多个。
 - 录音：账号累计免费 60 分钟，之后 5 积分/分钟，单条上限 3 小时。
+- 连续活跃奖励只在服务端把档位标成可领（`status === 1`）时才领；插件不制造活跃，
+  还没到可领的档就留给第二天。连续奖励只在 full 版有。
+- 共享的 `apiCall` 只在 code !== 0 且 success !== true 时判失败：code === 0 且 success === false
+  的响应不会被判为失败（未改共享的 apiCall；心跳与连续奖励都受影响）。
 - 「导入本机客户端登录态」保留桌面作用域（`appId` 200），任务清单是桌面那份（12 条可自动化）；
   手机号 / Cookie 走网页作用域 40（15 条，其中 13 条可自动化）。这是服务端按 `_appId` 分区。
 
 ### 测试
 
 ```
-bun test   # 121 个用例，约 2 秒
+bun test   # 160 个用例，约 2 秒
 ```

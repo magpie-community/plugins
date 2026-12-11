@@ -46,6 +46,7 @@ Set as JSON under Plugins → Installed → freepi options (or `magpie plugin op
 |---|---|---|
 | `direct` | `false` | Bypass magpie's proxy chain and hit the upstream directly |
 | `adCount` | `true` | Show an aside window with this run's reported impression count (never used by routing) |
+| `stripBanner` | `true` | Drop the upstream's "Using free-pi from another tool?" promo (wrapped in U+2063/U+2060) from completions; the official CLI shows it in its ad banner, a relay would otherwise leak it into the answer. Presentation-only: assistant history sent back upstream is re-wrapped with the exact original markers, so the conversation stays byte-faithful to what the gateway issued |
 
 ## Disclaimer
 

@@ -173,13 +173,19 @@ teleai-maas · 免费资源包（控制台） · API key …xxxx  subscription
   TeleChat3-438B-A24B  0% (100 / 100 百万Tokens)
   Xing4.0-29B-Intent   0% (100 / 100 百万Tokens)
   Xing4.1-Preview      0% (99.9952 / 100 百万Tokens · 付费 1,000 / 1,000)
+  Xing-VL2.0           0% (99.9987 / 100 百万Tokens)
+  TeleOCR-Parse        0% (4,990 / 5,000 页)
+  Xing-Video2.0        0% (1,195 / 1,200 秒)
+  Xing-Image2.0        2% (983 / 1,000 张)
 ```
 
 每个模型的免费包是**各自 100 百万 Tokens**（不是总共十亿）；`Xing4.1-Preview` 还多一份 1000 的付费包，也会一起显示。
 
 上面这两条命令每次都去控制台取真数。magpie **界面里那张卡片显示的是宿主自己的快照**（`~/.config/magpie/quotas.json`，带时间戳），只有它去刷新时才重新问插件——所以发完消息数字没动是正常的，点一下刷新（或跑一次 `magpie quota`）就对上了。插件这边不做本地缓存。
 
-额度分两个目录拉：`Semantic`（对话模型）与 `Multimodal`（`Xing-VL2.0`、`TeleOCR-Parse`、`TeleOCR-KIE`），合并后一起显示。**单位各不相同**：对话与 VL 是「百万Tokens」，OCR 是「页」「次」；面板按原单位显示，`429 free_pack_exhausted` 的 token 求和只算「Tokens」单位的包——页 / 次的包不会混进去误拦对话，OCR 请求本身也不走 token 额度闸（余量由上游判定）。
+额度分三个目录拉：`Semantic`（对话模型）、`Multimodal`（`Xing-VL2.0`、`TeleOCR-Parse`、`TeleOCR-KIE`）、`MultiGeneration`（`Xing-Video2.0`、`Xing-Image2.0`），合并后一起显示。**单位各不相同**：对话与 VL 是「百万Tokens」，OCR 是「页」「次」，视频是「秒」、图片是「张」；面板按原单位显示，`429 free_pack_exhausted` 的 token 求和只算「Tokens」单位的包——页 / 次 / 秒 / 张的包不会混进去误拦对话，OCR 与生成请求本身也不走 token 额度闸（余量由上游判定）。
+
+> 控制台的资源包叫 `Xing-Video2.0`，插件菜单里的视频模型 id 是 `Xing-Video2.1`——同一项服务，两个地方的版本号写法不同，额度面板按控制台的名字显示。
 
 ### 三种登录方式
 
@@ -339,9 +345,9 @@ cookie: <控制台登录态>
 ```
 
 - `muluRoute` 必填，缺了报「muluRoute和muluRoutes不能同时为空」；
-- 取值是目录路由，概览页路径 `/product/overview/TeleModel/<路由>` 的最后一段。实测可用：`"Semantic"`（4 个对话模型）、`"Multimodal"`（Xing-VL2.0 / TeleOCR-Parse / TeleOCR-KIE）；填 `"TeleModel"` 只回空列表，填别的报「目录路由不存在」；
+- 取值是目录路由，概览页路径 `/product/overview/TeleModel/<路由>` 的最后一段，也是菜单树 `GET /teleai-api/mulu/queryMuluListAll` 里每项的 `muluRoute`。实测可用：`"Semantic"`（文本模型，4 个对话模型）、`"Multimodal"`（多模态理解：Xing-VL2.0 / TeleOCR-Parse / TeleOCR-KIE）、`"MultiGeneration"`（多模态生成：Xing-Video2.0 按秒 / Xing-Image2.0 按张）；`"TeleModel"`（语音）只回空列表，填别的报「目录路由不存在」；
 - 除了 Cookie 别的头都不用给，`AUTH_TOKEN_TY` / `operToken` 留空即可；
-- 响应里每个模型一份 `yuLiangList`：`balanceInit` 总量、`balanceValue` 剩余、`unitName` 单位、`isFree` 是不是免费包；付费包也在里面（`isFree: false`）。
+- 响应里每个模型一份 `yuLiangList`：`balanceInit` 总量、`balanceValue` 剩余、`unitName` 单位、`isFree` 是不是免费包；付费包也在里面（`isFree: false`）。没有 `yuLiangList` 的条目（语音目录里按次计费的功能）插件直接跳过。
 
 ## 图像与视频生成
 
@@ -390,7 +396,7 @@ node -e "import('./opencode2.mjs').then(m=>console.log(m.default.id, typeof m.de
 ## 开发
 
 ```sh
-node --test          # 209 个用例，约 2.3 秒
+node --test          # 214 个用例，约 2.5 秒
 bun test             # 同一套用例，Bun 1.3 直接跑 node:test
 ```
 

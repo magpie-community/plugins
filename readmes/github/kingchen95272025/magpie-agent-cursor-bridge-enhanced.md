@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.67`（本地增强版）
+- **当前版本**：`0.2.70`（本地增强版）
 - **适配范围**：Grok Build（Cursor）3.28.x ～ 3.33.30（已实测；3.33.30 已验证）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
-- **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎为 `bin/darwin-x64/cursor-magpie-bridge`）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；`bin/win32-x64/cursor-magpie-bridge.exe`，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，`bin/linux-<arch>/cursor-magpie-bridge`；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
+- **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎从对应 Release 资产按平台下载）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；引擎从 win32-x64 Release 资产按平台下载，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，引擎从 linux-<arch> Release 资产按平台下载；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
 - **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其 `engine-0.2.24` 标签，不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.67`，也支持本机源码安装
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.70`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -196,7 +196,8 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 ```text
 ~/.local/share/magpie-cursor-bridge/
   agent.js、package.json          # 注册到 Magpie 的稳定插件入口
-  releases/版本-随机后缀/          # 完整版本目录（含 bin/runtime）
+  releases/版本-随机后缀/          # 完整版本目录（含下载的引擎与 bin/runtime）
+  engine-cache/平台/              # 原生引擎下载缓存（激活后只保留当前版本）
 ~/.config/magpie-cursor-bridge/
   connection.json                 # Magpie 写入的私有连接配置（含网关 key）
   effective.json                  # 当前生效的模型目录快照
@@ -235,7 +236,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.51
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.70
 ```
 
 安装后在终端运行一次包内初始化：
@@ -253,11 +254,13 @@ bash setup.command
 
 初始化会：
 
-1. 校验二进制摘要与版本配对（`integrity.json` 分别固定插件版本 `version` 与随包引擎版本 `engineVersion`；个别平台未随包重建时用 `platformEngineVersions` 单独固定，分平台摘要见 `platforms`）；
+1. 校验源码载荷与版本一致性，并按当前平台下载原生引擎（GitHub Release 资产）：用 `integrity.json` 的 `platforms[key]` 做 SHA-256 校验、用 `engineVersion` 校验 `--version`；源码 `bin/` 或 `engine-cache/` 中已有可信引擎时优先复用。离线/镜像安装可把资产放到 `CURSOR_BRIDGE_ENGINE_ASSET_DIR` 指定目录；
 2. 复用已有证书，或在首次安装时生成本机 CA 并完成平台信任：macOS 请求系统授权、Windows 加入本机 Root、Linux 写入 Grok Build `argv.json` 并尽力导入用户 NSS 库；
 3. 把完整版本目录 stage 到 `releases/0.2.46-xxxxxx`；载荷、引擎与运行时都未变化时直接复用已有目录，各平台只保留当前激活的 release；
 4. 把 `~/.local/share/magpie-cursor-bridge` 注册为本地 Magpie 插件；
 5. 停止旧后台、切换服务定义（LaunchAgent / 启动文件夹或 Run 注册表项 / systemd 用户单元）、启动新后台。
+
+> 首次初始化会下载约 50–80 MB 的当前平台引擎；下载失败时安装器会打印资产 URL 与离线目录提示。引擎按 `engineVersion` 命名缓存，插件升级但引擎未重建时不会重复下载。
 
 完成后在 **Magpie → Agents** 选择 **Grok Build（Cursor）· Magpie Bridge** 和一个模型，再重启 Grok Build。也可以直接在插件控制台的「连接模型」卡片中从 Magpie 模型目录选择并点「连接并启动」：控制台会调用 Magpie 的 agent 接口写入连接，随后自动拉起原生引擎；首次安装时连后台服务也一并启动。**未选择模型时原生引擎显示「等待连接」属于正常待机（省电）状态，不是故障**，选择模型后数秒内会变为「运行中」。
 
@@ -418,7 +421,7 @@ bash setup.command uninstall
 | Windows 日志出现 `EADDRINUSE` 或 agent id 重复 | Magpie 插件列表登记了两份本插件 | 在 Magpie 插件页保留一份，移除 `%LOCALAPPDATA%\magpie-cursor-bridge` 或仓库路径的其余登记 |
 | Windows 控制台「后台服务」显示未加载 | 登录自启文件被删除，或从未完成「启动」 | 检查 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\local.magpie.cursor-bridge.vbs`；若曾因安全软件拦截而回退，另查 `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v local.magpie.cursor-bridge`。重新点「启动」会重新注册 |
 | Windows setup 提示「启动文件夹自启动不可用」 | 安全软件拦截 Startup 目录中的 `.vbs` | 属预期回退：安装器改用 `HKCU` Run 注册表项，后台照常启动；若同时提示「未能注册登录自启动」，把安装目录加入安全软件白名单后重跑 setup 或点「启动」 |
-| Intel Mac 提示缺少引擎 | 包内缺少 `bin/darwin-x64` 产物 | 使用 v0.2.31+ 版本；或在 Apple Silicon 上运行 `scripts/build-native-macos-x64.sh` 重新构建并更新 `integrity.json` |
+| Intel Mac 提示缺少引擎 | 对应平台的 Release 资产下载失败，或 `integrity.json` 未配置该平台 | 检查网络/代理后重跑 `setup.command`；或把 `cursor-magpie-bridge-<engineVersion>-darwin-x64` 放到 `CURSOR_BRIDGE_ENGINE_ASSET_DIR` 指定目录；也可运行 `scripts/build-native-macos-x64.sh` 本地构建 |
 | Cursor CLI 仍走官方后端 | 未通过包装器启动，或桥接断开 | 用 `cursor-agent-bridge` 启动；确认控制台「Cursor CLI 接管」中环境文件为「已写入」 |
 | Grok CLI 菜单没有 Magpie 模型 | 未接管、桥接未连接，或 `config.toml` 中已有手动定义的 `magpie-*` 模型 | 在控制台「Grok CLI 接管」中点「接管 Grok CLI」；确认状态为「已接管」且配置文件路径正确 |
 | Grok CLI 菜单只有 Magpie 模型，找不到 grok-4.7 | Grok 2.0.9 的目录行为：存在自定义模型时不再请求官方目录 | 属预期；官方模型可用 `grok -m grok-4.7` 或 `/model grok-4.7`；点「恢复官方配置」可完全回到官方菜单 |
@@ -541,19 +544,18 @@ Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveSh
 │   ├── bridge-settings.js   # 可编辑参数（运行模式、保留策略、模型显示名/顺序/隐藏）
 │   ├── supervisor.js        # 引擎启停/重启/断线容错状态机（依赖注入，可测试）
 │   ├── install.js           # 版本配对、证书、release stage、LaunchAgent / systemd 单元
+│   ├── engine-assets.js     # 按平台解析/下载/校验原生引擎（Release 资产或本地目录）
 │   └── settings.js          # Grok Build settings.json 的原子写与代理恢复
-├── bin/cursor-magpie-bridge # macOS arm64 编译产物（Rust，历史布局）
-├── bin/darwin-x64/          # macOS Intel 引擎
-├── bin/win32-x64/           # Windows x64 引擎
-├── bin/linux-x64|arm64/     # Linux 引擎（按架构分目录）
+├── bin/                     # 本地构建产物（gitignored；发布时上传为 Release 资产）
 ├── scripts/build-native.sh  # macOS arm64：克隆 cursor-byok-enhanced → cargo build → 写摘要
 ├── scripts/build-native-macos-x64.sh # Apple Silicon 上交叉编译 Intel x64
 ├── scripts/build-native-windows.sh        # macOS 上交叉编译 Windows x64
 ├── scripts/build-native-linux.sh          # Linux 原生构建（Linux 主机或容器内）
 ├── scripts/build-native-linux-docker.sh   # macOS/Linux 上用 Docker 构建 x64 + arm64
+├── scripts/upload-engine-assets.sh        # 把五平台引擎上传到对应 GitHub Release
 ├── .github/workflows/test.yml # 三平台 CI：语法检查、测试、固定引擎标签校验
 ├── test/                    # Node 测试
-├── integrity.json           # 二进制版本与 SHA-256
+├── integrity.json           # 插件/引擎版本、SHA-256 与 Release 资产计划
 └── CHANGELOG.md
 ```
 
@@ -566,8 +568,10 @@ Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveSh
 2. 校验 HEAD == a2a613c5a33a453280405be91bafea28d62ddf58
 3. cargo build --release --locked -p cursor-server --bin cursor-magpie-bridge
 4. 复制到 bin/，校验 --version 与 integrity.json 的 engineVersion 一致
-5. 重写 integrity.json（version + engine + platforms.darwin-arm64）
+5. 重写 integrity.json（version + engine + platforms.darwin-arm64 + engineAssets.darwin-arm64）
 ```
+
+`engineAssets` 记录该平台资产所在的 Release 与文件名（`cursor-magpie-bridge-<engineVersion>-<平台>`）。安装器按此下载；某平台本次未重建时保留原来的 Release 指向，不会重复上传。
 
 Windows x64 产物在 macOS 上交叉编译：
 
@@ -608,7 +612,25 @@ bash scripts/build-native-linux.sh
 CARGO_BUILD_JOBS=4 bash scripts/build-native.sh
 ```
 
-### 4.3 修改引擎的正确姿势
+### 4.3 发布引擎资产
+
+二进制不再提交到仓库。创建 Release 后，把本次重建的平台引擎上传为该 Release 的资产：
+
+```sh
+GITHUB_TOKEN_kingchen95272025=... bash scripts/upload-engine-assets.sh vX.Y.Z
+```
+
+脚本只上传 `integrity.json.engineAssets.files[key].release == vX.Y.Z` 的平台，逐个校验 SHA-256，并在同名资产存在时先删除。上传完成后，用户运行 `setup.command` 才能自动下载到新引擎；引擎未重建的版本可以不执行。
+
+推荐先建**草稿** Release（draft），再上传，最后发布：
+
+```sh
+RELEASE_ID=<草稿 Release id> bash scripts/upload-engine-assets.sh vX.Y.Z
+```
+
+这样 `vX.Y.Z` tag 只在资产就绪后才创建，用户不会拿到缺资产的版本。
+
+### 4.4 修改引擎的正确姿势
 
 **不要直接改编译产物，也不要在本仓库给上游打补丁**。原生引擎的源码、构建与发布都在 `cursor-byok-enhanced`：
 
@@ -625,6 +647,7 @@ git push origin main engine-0.2.24
 # 3. 回到本仓库更新四个构建脚本与 CI 的固定标签/commit
 #    scripts/build-native*.sh、.github/workflows/test.yml
 # 4. 重建五平台引擎，更新 integrity.json 的 engineVersion 与摘要
+# 5. 创建 Release 后上传本次重建的平台资产：scripts/upload-engine-assets.sh vX.Y.Z
 ```
 
 插件版本号变更时，三处必须同步：
@@ -633,9 +656,9 @@ git push origin main engine-0.2.24
 2. `package.json` 的 `version`
 3. `integrity.json` 的 `version`
 
-原生引擎版本由引擎仓库的标签与 `server/src/bin/cursor-magpie-bridge.rs` 的三处字符串（`--version`、Usage、User-Agent）决定；本仓库通过 `integrity.json` 的 `engineVersion` 与各平台摘要匹配随包二进制。`verifyPackage` 会同时校验 `version.js`、`package.json`、`integrity.json` 与原生引擎版本，任一不一致都会拒绝安装；测试中的版本断言直接从 `version.js` 读取，无需手改。
+原生引擎版本由引擎仓库的标签与 `server/src/bin/cursor-magpie-bridge.rs` 的三处字符串（`--version`、Usage、User-Agent）决定；本仓库通过 `integrity.json` 的 `engineVersion` 与各平台摘要匹配随包二进制。`verifyPackageFiles` 与 `verifyEngine` 会同时校验 `version.js`、`package.json`、`integrity.json` 与原生引擎版本，任一不一致都会拒绝安装；测试中的版本断言直接从 `version.js` 读取，无需手改。
 
-### 4.4 测试
+### 4.5 测试
 
 ```sh
 node --test test/*.test.js

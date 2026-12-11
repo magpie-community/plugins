@@ -29,7 +29,7 @@ Plus 提供多账号看板，以及成长任务、猫猫旅行、连登福利和
   <tr><td><strong>看清哪些模型能用</strong></td><td>「模型」视图列出国内版和国际版（添加了企业账号时还有企业）的模型、模型 ID、原生推理档位、上下文和积分倍率，把国际版只给 Pro 的模型单独收起来，标出订阅优先和限时优惠。</td></tr>
   <tr><td><strong>国际版也领</strong></td><td>在 Magpie 登录了 WorkBuddy AI 的，国际版账号同样每天活跃、兑换连登档位，有签到活动时自动签到。国际版有自己的定时开关和时段，和国内版互不影响。</td></tr>
   <tr><td><strong>提醒你该做的</strong></td><td>快作废的积分、企业额度重置、已过期的登录，集中列在看板底部；模型额度用完或排队单独成一张「模型额度监控与防限流路由」卡片。</td></tr>
-  <tr><td><strong>添加账号</strong></td><td>选国内版或国际版，直接打开 Magpie 官方 WorkBuddy 插件的浏览器登录，登录和续期仍由 Magpie 负责。</td></tr>
+  <tr><td><strong>添加账号与重登</strong></td><td>选国内版或国际版添加账号；登录失效时，可在「看板」的列表或「账号与健康」选择该账号的「重新登录」，推荐通过 WorkBuddy 插件打开登录页，也可手动打开登录地址（需 Magpie v0.1.5479 或更新版本）。认证与续期仍由 Magpie 负责。</td></tr>
   <tr><td><strong>多设备管理账号（试用）</strong></td><td>在 Magpie 的「WorkBuddy Plus → 设置 → 账号同步」共享勾选的账号、查看设备状态，也可更换同步主机。使用 Magpie 已配置的私有存储，默认关闭。 <a href="#多设备管理账号">操作说明</a></td></tr>
 </table>
 
@@ -562,6 +562,23 @@ bun install.mjs
 | 固定版本 | `magpie plugin list` 显示标签或提交后缀（如 `#v0.8.24`）时，可按上方方法切到 npm 正式版。要继续跟随 GitHub 默认分支，用不带 `#` 的 `github:sabercomo/magpie-workbuddy-plus` 安装地址。不需要删除 Plus 的配置或执行记录。 |
 | 0.5.5 起 | 从 0.5.5 起，Magpie 重载更新后的插件时会发现旧版后台服务、请它退出并以新版启动，不用再手动重启（有任务正在执行时会等它跑完，每分钟再试）。 |
 | 0.5.4 或更早 | 从 0.5.4 及更早版本升级时，旧服务还不认识这个请求，需要最后一次结束它（或注销、重启电脑、重启容器）。 |
+
+**v0.8.46 变更**
+
+- 看板和「账号与健康」的「重新登录」菜单优先推荐通过 WorkBuddy 插件登录；手动打开登录地址仅作备用。
+- 重新登录后，Plus 会用当前凭据核验看板状态，核验期间不重复发起同一账号的登录。核验成功后移除重登入口；新凭据仍返回 401 或已过期时，可重新登录（[#79](https://github.com/sabercomo/magpie-workbuddy-plus/pull/79)）。
+
+**v0.8.45 变更**
+
+- 登录失效的账号才显示「重新登录」。在看板列表里，按钮紧挨失效提示、同一行显示；「账号与健康」也只给失效账号显示入口。可针对该账号手动打开登录地址，或使用 Magpie 的浏览器配置；登录与续期仍由 Magpie 负责（[#77](https://github.com/sabercomo/magpie-workbuddy-plus/pull/77)）。
+- 在 Magpie 停用账号后，即使该账号的任务已在运行，Plus 也不再为它发起后续请求或重试；已发出的请求可以正常结束（[#75](https://github.com/sabercomo/magpie-workbuddy-plus/pull/75)）。
+- 修复连续升级插件时，Magpie 侧栏可能仍使用上一版启动脚本的问题（[#76](https://github.com/sabercomo/magpie-workbuddy-plus/pull/76)）。
+
+**v0.8.43 变更**
+
+- 修复「添加账号」的备用登录地址：即使 Magpie 分段输出地址，Plus 也会等完整的一行再显示链接。国内版与国际版均适用（[#74](https://github.com/sabercomo/magpie-workbuddy-plus/pull/74)）。
+- 修复 Magpie 侧栏升级后仍加载旧脚本或样式的问题。设置页打开或有操作待确认时，侧栏不会为升级而重载（[#73](https://github.com/sabercomo/magpie-workbuddy-plus/pull/73)）。
+- npm 发布中断后，重跑时会核对已上传的包并接着验证安装，不重复上传同一个版本（[#72](https://github.com/sabercomo/magpie-workbuddy-plus/pull/72)）。
 
 **v0.8.42 变更**
 

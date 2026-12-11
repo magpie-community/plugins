@@ -21,7 +21,7 @@
 ```bash
 magpie plugin add magpie-plugin-loomy-auth          # npm（上游账号发布的那版）
 magpie plugin add github:nircikt/magpie--Loomy  # 本仓库（含 0.2.0 的 429 分档）
-magpie plugin list            # 应看到 loomy (讯飞 Loomy (native))
+magpie plugin list            # 应看到 loomy (讯飞 Loomy)
 ```
 
 ## 登录

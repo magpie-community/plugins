@@ -1,17 +1,18 @@
-# Magpie Sqlens Page
+# Sqlens 数据库
 
-把 `sqlens-vscode` 的数据库能力搬进 magpie：一个三栏工作台，同时向 magpie Library 自动注册 MCP 工具。原有 VS Code 扩展工程保持不变。
+Sqlens 是运行在 Magpie 中的数据库工作台，用于连接数据库、浏览库表结构、编写并执行查询，以及查看和分析结果。它把日常数据查询、轻量运维与 AI 辅助集中在同一页面，减少在数据库客户端、终端和聊天窗口之间来回切换。
 
-## 结论
+支持 MySQL、MariaDB、PostgreSQL、SQLite、SQL Server、Redis、MongoDB、ClickHouse 与 Elasticsearch，并支持 SSH 隧道。编辑器可识别 SQL、`redis-cli`、Kibana Console 与 `mongosh` 命令。
 
-- 布局为三栏结构：左侧自上而下依次为连接、Schema 与收藏 SQL 三块，块间分隔条可拖动调整高度，双击恢复默认比例；右侧上方 SQL 编辑器、下方 SQL 控制台。左侧沿用 magpie 窗口背景色，右侧编辑区与结果区使用卡片白底。
-- 左侧提供「收藏 SQL」分区，读写 sqlens VS Code 扩展共用的 `saved-queries` 目录；支持打开、重命名与删除。
-- 表节点提供右键菜单：关系型驱动支持查看结构与 DDL、复制建表语句、生成测试数据、导出与导入数据、重命名、复制、清空与删除；ClickHouse 支持复制建表语句、导出与导入数据。
-- 支持在页面内新建表；MySQL、MariaDB 与 PostgreSQL 支持新建数据库，列类型与常见约束由表单生成。
-- Redis 连接按键类型分组浏览，支持分组展开、按键名筛选、分页加载更多与单键条目查看。
-- 复用 sqlens 的连接文件与驱动实现，已覆盖 MySQL/MariaDB、PostgreSQL、SQLite、Redis、MongoDB、MSSQL、ClickHouse、Elasticsearch，并支持 SSH 隧道。
-- 插件加载时 `server()` 立即返回 `tool` 钩子，同时在后台启动共享 MCP 服务，并把 `http://127.0.0.1:37421/mcp` 与共享令牌写入 magpie Library 的 `magpie-sqlens-page` 条目；该条目由 magpie 为插件自动生成，插件只补充请求头与下发助手，不会产生重复工具。无需手写 `mcp.json`；页面服务与 Node daemon 在后台按需启动，不占用插件加载窗口。
-- AI 默认只读；写操作、DDL、危险语句分别受设置与安全策略约束。
+## 主要功能
+
+- **统一工作台**：左侧为连接与结构栏，中间为可折叠、可拖动的 AI 对话栏，右侧为查询编辑器与结果区。
+- **结构浏览与轻量运维**：浏览数据库、schema、表、视图与列；查看结构与 DDL、建库建表、生成测试数据、导入导出、重命名、复制、清空与删除。
+- **查询与控制台**：执行、解释、取消、格式化 SQL，保留执行历史，支持选区执行与常用快捷键。
+- **结果处理与可视化**：表格与 JSON 视图、列筛选、多列排序、分页、单元格编辑与批量保存；结果可导出、生成图表、加入仪表盘，也可生成 ER 图。
+- **AI 助手**：根据当前连接与表结构生成 SQL、Redis、Kibana 与 MongoDB 命令，预览确认后插入编辑器；可调用 MCP 工具查询表结构与验证结果。可用模型由 Magpie Agents 页面授权。
+- **MCP 工具**：自动向 Magpie Library 注册数据库工具，Magpie 内其他助手可复用同一套连接与只读查询能力。
+- **安全默认值**：AI 默认只读，写操作与 DDL 需显式开启，危险语句始终拒绝。
 
 ## 页面能力
 
@@ -27,12 +28,21 @@
 - Redis 浏览：按 String、Hash、List、Set、ZSet、Stream 等类型分组，支持筛选、分页加载更多与单键条目查看。
 - 设置：安全模式、自动收藏 SQL、自动大写关键字、结果每页行数、Redis 扫描批量与值预览、ClickHouse 字符串预览、AI 可用连接与禁用表。
 
+## AI 助手
+
+- 左侧栏顶部的 AI 图标用于显示或隐藏对话栏；对话栏可拖动宽度，空间不足时自动折叠。
+- 可用模型由 Magpie Agents 页面按 agent 授权，对话栏只展示授权范围内的模型；授权调整后自动刷新，无需重启。
+- 支持生成 SQL、`redis-cli`、Kibana Console 与 `mongosh` 命令。生成结果先预览，点击「插入」后写入当前页签；有选区时替换选区，否则插入光标位置。
+- 对话可调用与页面共用的 MCP 工具，查询表结构、执行只读查询并验证结果；单次回答最多执行 100 轮工具调用。
+- 会话保存在本机，支持历史列表、切换、重命名、删除与一键清空；重新打开页面时恢复上次会话，不跨机器同步。
+- AI 默认只读，写操作与 DDL 受设置、MCP 连接白名单与禁用表规则约束。
+
 ## 安装与运行
 
 ```bash
 npm install
 npm run build
-magpie plugin add /Users/wwenc/Documents/code/extensions/magpie-sqlens-page
+magpie plugin add .
 ```
 
 也可以从远端安装，或直接使用命令行安装：
@@ -106,9 +116,9 @@ npm run dev
 
 ## 安全默认值
 
-- `readOnly: true`：AI 工具默认只执行查询。
-- `allowWrite: false`：写语句默认关闭。
-- `allowDdl: false`：建表、改表等 DDL 默认关闭。
+- `readOnly: true`：MCP 与 AI 助手默认只执行查询。
+- `allowWrite: false`：MCP 与 AI 助手的写语句默认关闭。
+- `allowDdl: false`：MCP 与 AI 助手的建表、改表等 DDL 默认关闭；该开关独立于写语句。
 - `safeMode: true`：页面执行写语句或结构变更前要求二次确认。
 - `UPDATE` / `DELETE` 必须带 `WHERE`。
 - `DROP`、`TRUNCATE`、`INTO OUTFILE`、`LOAD_FILE` 等危险语句始终拒绝。
@@ -121,9 +131,9 @@ npm run dev
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `readOnly` | `true` | AI 工具只执行查询 |
-| `allowWrite` | `false` | 允许 AI 执行写语句 |
-| `allowDdl` | `false` | 允许 AI 执行 DDL |
+| `readOnly` | `true` | MCP 与 AI 助手只执行查询 |
+| `allowWrite` | `false` | 允许 MCP 与 AI 助手执行写语句 |
+| `allowDdl` | `false` | 允许 MCP 与 AI 助手执行 DDL，独立于写语句开关 |
 | `safeMode` | `true` | 页面写操作与结构变更前二次确认 |
 | `autoSaveQueries` | `false` | 运行前自动收藏 SQL，相同内容不重复保存 |
 | `autoUppercaseKeywords` | `false` | 输入过程中自动大写 SQL 关键字 |
