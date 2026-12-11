@@ -11,6 +11,7 @@ import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
+import { repairTrailingAssistant } from "./lib/trailing-assistant.mjs"
 
 const PROVIDER_ID = "raccoon"
 const PROVIDER_NAME = "商汤小浣熊"
@@ -1945,6 +1946,16 @@ function turnOf(session, body) {
 // ---- Plugin export ----------------------------------------------------------
 
 export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
+  // A provider option: the host's value when it has one, else the fallback.
+  // The key must be declared in the auth options below, or magpie.option
+  // returns false for the undeclared key and a true fallback never applies.
+  const repairOn = () => {
+    try {
+      const v = magpie?.option?.(PROVIDER_ID, "repair_trailing_assistant")
+      if (typeof v === "boolean") return v
+    } catch {}
+    return true
+  }
   const saveAuth = async (next) => {
     try {
       await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: next })
@@ -1994,6 +2005,27 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
     auth: {
       provider: PROVIDER_ID,
       refreshLead: LEAD_MS,
+      options: [
+        {
+          key: "repair_trailing_assistant",
+          label: "Answer a chat that ends on an assistant turn",
+          labels: {
+            zh: "修复以 assistant 结尾的对话",
+            "zh-TW": "修復以 assistant 結尾的對話",
+            ja: "assistant ターンで終わる会話を修復",
+            de: "Eine Unterhaltung, die mit einer Assistant-Nachricht endet, beantworten",
+          },
+          description:
+            "Before the request is sent: a chat whose last message is a plain assistant turn (no tool_calls) is answered by sn-sensenova-6-8-flash-lite with an empty reply. Append an explicit continuation user turn so the model answers. Only that model; the non-lite sn-sensenova-6-8-flash answers the shape normally and is left untouched. On by default.",
+          descriptions: {
+            zh: "发送前：若对话最后一条是普通 assistant 消息（无 tool_calls），sn-sensenova-6-8-flash-lite 会返回空回复。追加一条明确的续问 user 消息，让模型作答。只对该模型生效；非 lite 的 sn-sensenova-6-8-flash 正常回答，不改动。默认开启。",
+            "zh-TW": "發送前：若對話最後一則是一般 assistant 訊息（無 tool_calls），sn-sensenova-6-8-flash-lite 會回傳空回覆。追加一則明確的續問 user 訊息，讓模型作答。只對該模型生效；非 lite 的 sn-sensenova-6-8-flash 正常回答，不改動。預設開啟。",
+            ja: "リクエスト送信前：最後のメッセージが通常の assistant ターン（tool_calls なし）の会話は、sn-sensenova-6-8-flash-lite が空の返信を返します。明示的な継続の user ターンを追加して回答させます。このモデルのみ対象で、非 lite の sn-sensenova-6-8-flash は通常どおり回答するため変更しません。既定でオン。",
+            de: "Vor dem Senden: Eine Unterhaltung, deren letzte Nachricht ein reiner Assistant-Turn ist (ohne tool_calls), wird von sn-sensenova-6-8-flash-lite leer beantwortet. Ein expliziter Fortsetzungs-User-Turn wird angehängt, damit das Modell antwortet. Nur dieses Modell; das Nicht-Lite-sn-sensenova-6-8-flash antwortet normal und bleibt unverändert. Standardmäßig an.",
+          },
+          default: true,
+        },
+      ],
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || auth.source === "desktop") return undefined
         if (!auth.refresh) return undefined
@@ -2028,6 +2060,15 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
+            // A chat ending on a plain assistant turn is answered with an
+            // empty reply by sn-sensenova-6-8-flash-lite (measured 6/6
+            // empty). Append an explicit continuation user turn so the model
+            // answers. Only that model and only on the chat path; the
+            // non-lite flash answers the shape normally and is untouched.
+            if (repairOn() && parsedBody && new URL(req?.url ?? input).pathname.endsWith("/chat/completions")
+              && repairTrailingAssistant(parsedBody, { modelId: requestedModel })) {
+              bodyText = JSON.stringify(parsedBody)
+            }
 
             let a
             let didRenew = false
