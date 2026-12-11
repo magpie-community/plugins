@@ -760,7 +760,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // empty reply by the 6.8 flash-lite model. Append an explicit
         // continuation user turn so the model answers; measured at
         // max_tokens 1024: an empty user turn is only a partial fix, an
-        // instruction is 10/10. The switch is declared in the options below
+        // instruction is 10/10. The switch is declared in the options above
         // with default true, so `magpie.option` returns true rather than the
         // false an undeclared key would.
         const trailingOn = optionEnabled(magpie, options, "repair_trailing_assistant", true);
