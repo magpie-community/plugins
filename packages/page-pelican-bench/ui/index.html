@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="pelican-token" content="__PELICAN_TOKEN__">
+  <title>鹈鹕骑车 · 模型试验场</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="page-header">
+      <div class="brand-row">
+        <img class="brand-icon" src="./icon.svg" alt="" width="58" height="58">
+        <div>
+          <p class="eyebrow">A LITTLE RIDE, A MODEL TEST</p>
+          <h1>鹈鹕骑车 <span>· 模型试验场</span></h1>
+        </div>
+        <span class="native-badge"><i></i> Magpie 原生插件</span>
+      </div>
+      <p class="page-intro">同一道题，多位选手。让模型写出一只骑自行车的鹈鹕，再把它们的动画放在一起看。</p>
+      <div class="steps" aria-label="测试步骤">
+        <span><b>01</b> 选择模型</span><i aria-hidden="true"></i>
+        <span><b>02</b> 一键开始，等待生成</span><i aria-hidden="true"></i>
+        <span><b>03</b> 自动并排预览</span>
+      </div>
+    </header>
+
+    <div id="notice" class="notice" role="alert" hidden>
+      <span id="notice-message"></span>
+      <button id="notice-action" class="text-button" type="button" hidden>重新连接</button>
+    </div>
+
+    <main class="workspace">
+      <aside class="setup-column" aria-label="测试设置">
+        <section class="panel model-panel" aria-labelledby="models-title">
+          <div class="panel-heading">
+            <div><p class="section-kicker">选手名单</p><h2 id="models-title">选择模型 <span id="model-total" class="quiet-count">—</span></h2></div>
+            <button id="refresh-models" class="icon-button" type="button" title="刷新模型目录" aria-label="刷新模型目录">↻</button>
+          </div>
+          <p id="connection-state" class="connection-state"><i></i><span>正在读取 Magpie 模型目录…</span></p>
+          <label class="search-field"><span aria-hidden="true">⌕</span><input id="model-search" type="search" placeholder="搜索名称、模型 ID 或提供方" aria-label="搜索模型" autocomplete="off" disabled></label>
+          <div class="model-tools">
+            <span id="selection-count">已选 <b>0</b> 个</span>
+            <div><button id="select-visible" class="text-button" type="button" disabled>选择可见</button><span class="tool-divider">/</span><button id="clear-models" class="text-button muted-button" type="button" disabled>清空</button></div>
+          </div>
+          <div id="model-list" class="model-list" aria-label="可用模型列表"><p class="list-message">正在加载模型…</p></div>
+          <p class="micro-note">直接读取当前 Magpie 网关的模型目录；每轮最多选择 64 个，默认不会自动选择或调用。</p>
+        </section>
+
+        <form id="run-form" class="panel task-panel">
+          <div class="panel-heading">
+            <div><p class="section-kicker">同一张考卷</p><h2>测试题目</h2></div>
+            <button id="reset-prompt" class="text-button" type="button">恢复默认</button>
+          </div>
+          <label class="sr-only" for="prompt">发送给每个模型的测试题目</label>
+          <textarea id="prompt" rows="9" maxlength="32000" required spellcheck="false"></textarea>
+          <div class="prompt-caption"><span>所有选中模型收到完全相同的题目</span><span id="prompt-count">0 字符</span></div>
+          <div class="parameter-grid">
+            <label>同时生成<select id="concurrency" aria-describedby="concurrency-help"><option value="1">1 个模型</option><option value="2">2 个模型</option><option value="3" selected>3 个模型</option><option value="4">4 个模型</option><option value="5">5 个模型</option><option value="6">6 个模型</option><option value="7">7 个模型</option><option value="8">8 个模型</option></select></label>
+            <label>单模型等待上限<div class="number-field"><input id="timeout" type="number" min="1" max="60" step="1" value="10" required aria-label="单模型等待上限，分钟"><span>分钟</span></div></label>
+          </div>
+          <p id="concurrency-help" class="micro-note">最多 8 个并发，其他模型排队等待；单个失败不会中断其余模型。</p>
+          <button id="start-button" class="primary-button" type="button" disabled><span aria-hidden="true">▶</span><span id="start-label">先选择模型</span></button>
+          <button id="cancel-button" class="stop-button" type="button" hidden>停止本轮测试</button>
+          <p class="billing-note">手动测试仅在点击「开始测试」或重试后调用；定时巡检须另行确认开启。调用可能产生费用。</p>
+        </form>
+      </aside>
+
+      <section class="results-column" aria-labelledby="results-title">
+        <section class="panel monitor-panel" aria-labelledby="monitor-title">
+          <div class="panel-heading monitor-heading">
+            <div><p class="section-kicker">同一批模型，定期看看</p><h2 id="monitor-title">定时鹈鹕巡检 <span id="monitor-status" class="monitor-status">正在读取…</span></h2></div>
+            <button id="monitor-toggle" class="secondary-button" type="button" disabled>开启定时巡检</button>
+          </div>
+          <p class="monitor-description">巡检是作品生成与调用可用性的观察，不是严格的智商评分。默认关闭，保存配置不会自动开启。</p>
+          <div id="monitor-error" class="monitor-error" role="status" hidden><span id="monitor-error-text"></span><button id="monitor-reconnect" class="text-button" type="button">重新连接</button></div>
+          <p id="monitor-schedule" class="monitor-schedule" role="status" aria-live="polite">正在读取巡检状态…</p>
+          <p id="monitor-dirty" class="monitor-dirty" hidden>有未保存修改。开启前请先保存；暂停不会丢弃这些修改。</p>
+          <div id="monitor-confirm" class="monitor-confirm" role="region" aria-labelledby="monitor-confirm-title" hidden>
+            <h3 id="monitor-confirm-title">确认开启定时巡检？</h3>
+            <p id="monitor-confirm-text"></p>
+            <p>每轮会真实调用模型，可能持续产生用量与费用。首次执行在一个完整间隔之后，不会立即生成。关闭页面后仍会继续，直到暂停或 Magpie 服务停止。</p>
+            <div class="monitor-confirm-actions"><button id="monitor-confirm-enable" class="secondary-button accent-button" type="button">确认开启，接受可能产生的费用</button><button id="monitor-confirm-cancel" class="text-button muted-button" type="button">暂不开启</button></div>
+          </div>
+          <details id="monitor-config-details" class="monitor-details">
+            <summary>巡检名单与参数 <span id="monitor-selection-summary">尚未配置</span></summary>
+            <div class="monitor-config-body">
+              <div class="monitor-config-grid">
+                <div class="monitor-roster">
+                  <div class="monitor-roster-heading"><h3>巡检名单</h3><button id="monitor-use-selected" class="text-button" type="button" disabled>用当前已选模型</button></div>
+                  <p class="micro-note">与左侧手动测试名单独立，修改一份不会改变另一份。每轮最多 64 个。</p>
+                  <label class="search-field"><span aria-hidden="true">⌕</span><input id="monitor-search" type="search" placeholder="搜索巡检模型" aria-label="搜索巡检名单中的可用模型" autocomplete="off" disabled></label>
+                  <div class="model-tools"><span id="monitor-selection-count">巡检已选 0 个</span><div><button id="monitor-select-visible" class="text-button" type="button" disabled>选择可见</button><span class="tool-divider">/</span><button id="monitor-clear-models" class="text-button muted-button" type="button" disabled>清空</button></div></div>
+                  <div id="monitor-model-list" class="model-list monitor-model-list" aria-label="独立巡检模型列表"><p class="list-message">正在加载模型…</p></div>
+                  <div id="monitor-missing" class="monitor-missing" hidden><p id="monitor-missing-text"></p><button id="monitor-remove-missing" class="text-button" type="button">移除当前不可用模型</button></div>
+                </div>
+                <div class="monitor-parameters">
+                  <label class="monitor-interval-label" for="monitor-interval">巡检间隔</label>
+                  <div class="number-field"><input id="monitor-interval" type="number" min="5" max="10080" step="1" value="60" required aria-describedby="monitor-interval-help"><span>分钟</span></div>
+                  <p id="monitor-interval-help" class="micro-note">5–10080 分钟（最多 7 天）。首轮将在开启后的一个间隔后运行；忙碌时不叠加调用。</p>
+                  <div class="monitor-parameter-heading"><h3>待保存的题目与参数</h3><button id="monitor-use-parameters" class="text-button" type="button" disabled>用当前测试参数</button></div>
+                  <p id="monitor-draft-parameters" class="monitor-parameter-summary"></p>
+                  <p id="monitor-draft-prompt" class="monitor-prompt-summary"></p>
+                  <p class="micro-note">此按钮复制左侧的题目、并发与超时；以后修改手动参数不会悄悄改变巡检。</p>
+                </div>
+              </div>
+              <div class="monitor-save-row"><button id="monitor-save" class="secondary-button" type="button" disabled>保存巡检配置</button><p>保存会先暂停未来巡检，不会取消正在运行的一轮；保存后须单独确认开启。</p></div>
+            </div>
+          </details>
+          <div class="monitor-saved"><span>已保存参数</span><p id="monitor-saved-summary">尚未保存巡检名单。</p><p id="monitor-saved-prompt" class="monitor-prompt-summary" hidden></p></div>
+          <div class="monitor-live-actions"><p class="micro-note">依赖 Magpie 服务运行。设置会在宿主重启后恢复；页面关闭不影响巡检。暂停仅停止未来轮次。</p><button id="monitor-stop-button" class="text-button danger-button" type="button" hidden>停止本轮</button></div>
+          <details class="monitor-details"><summary>模型健康记录 <span id="monitor-health-count">0 个</span></summary><div id="monitor-health" class="monitor-record-list"><p class="list-message">还没有巡检记录。</p></div><p class="micro-note monitor-health-note">这里只表示最近一次调用与作品状态，不代表模型能力排名；失败可由网关、超时或输出格式等原因造成。</p></details>
+          <details class="monitor-details"><summary>最近巡检轮次 <span id="monitor-history-count">0 / 50</span></summary><div id="monitor-history" class="monitor-record-list"><p class="list-message">开启后才会按间隔开始首轮巡检。</p></div></details>
+        </section>
+        <div class="results-heading">
+          <div><p class="section-kicker">看作品，不猜分数</p><h2 id="results-title">作品对照台</h2></div>
+          <div class="results-actions"><button id="retry-failed-button" class="text-button" type="button" hidden>重试失败模型</button><span id="round-status" class="round-status">等待出发</span></div>
+        </div>
+        <div id="run-progress" class="run-progress" hidden>
+          <div class="progress-caption"><span id="progress-text" role="status" aria-live="polite"></span><span id="round-duration"></span></div>
+          <progress id="progress-bar" max="1" value="0" aria-label="本轮已结束模型数量"></progress>
+        </div>
+        <div id="results-empty" class="empty-state">
+          <div class="empty-illustration"><span class="orbit orbit-one"></span><span class="orbit orbit-two"></span><img src="./icon.svg" alt="骑自行车的鹈鹕" width="130" height="130"></div>
+          <span class="empty-tag">READY WHEN YOU ARE</span>
+          <h3>先选模型，再让鹈鹕出发</h3>
+          <p>点击开始后，模型会在服务端并发生成。<br>每完成一份作品，就会在这里自动播放。</p>
+          <div class="empty-facts"><span>SVG / HTML</span><span>同题对照</span><span>隔离预览</span></div>
+        </div>
+        <div id="result-list" class="result-grid"></div>
+        <footer class="results-footer">
+          <p><strong>这不是严格的「智商」测试。</strong>它用于直观比较图形与动画代码、运动关系和指令遵循表现，不自动打分。</p>
+          <p>离开页面不会自动停止测试，重新打开会接回进度。本轮作品仅保存在插件宿主内存，下一轮开始或宿主重载后清除；巡检设置与摘要由宿主保存。</p>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <template id="result-template">
+    <article class="result-card">
+      <div class="result-card-header"><div class="result-model"><p class="result-provider"></p><h3 class="result-name"></h3><p class="result-model-id"></p></div><span class="status-pill"></span></div>
+      <div class="artwork-surface"><div class="artwork-placeholder"><span class="placeholder-symbol" aria-hidden="true"></span><p class="placeholder-title"></p><span class="placeholder-caption"></span></div><div class="preview-mount" hidden></div></div>
+      <div class="result-meta"><span class="result-time"></span><span class="result-length"></span><span class="result-attempt"></span><button class="text-button enlarge-button" type="button" disabled>放大预览 ↗</button></div>
+      <p class="result-warning" hidden></p>
+      <div class="result-retry-row" hidden><button class="text-button retry-model-button" type="button">重试此模型</button><span>仅重新调用这一个模型，可能产生费用</span></div>
+      <details class="raw-details"><summary>原始输出<span class="raw-summary-note"></span></summary><div class="raw-body"><p class="raw-hint">生成完成后可查看完整原文。</p><pre class="raw-output" hidden></pre><button class="text-button raw-retry" type="button" hidden>重试读取原文</button></div></details>
+    </article>
+  </template>
+
+  <dialog id="preview-modal" class="preview-modal" aria-labelledby="modal-title">
+    <div class="modal-header"><div><p class="section-kicker">隔离动画预览</p><h2 id="modal-title">作品预览</h2></div><button id="close-modal" class="icon-button" type="button" aria-label="关闭放大预览">×</button></div>
+    <div id="modal-mount" class="modal-mount"></div>
+    <p class="modal-note">仅展示模型生成的作品；页面不提供网络访问，也不向作品传递插件凭证。</p>
+  </dialog>
+  <noscript><p class="noscript-message">请启用 JavaScript 后重新打开此插件，才能读取模型目录和运行测试。</p></noscript>
+</body>
+</html>

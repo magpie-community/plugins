@@ -1,0 +1,410 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { createServer } from "node:http";
+import { createMonitor, DEFAULT_MONITOR_CONFIG } from "../lib/monitor.mjs";
+import { startServer } from "../lib/server.mjs";
+
+const models = [{ id: "mock/a", name: "A", provider: "Mock" }, { id: "mock/b", name: "B", provider: "Mock" }];
+const svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+const config = (patch = {}) => ({ ...DEFAULT_MONITOR_CONFIG, models: [models[1].id], intervalMs: 300_000, ...patch });
+const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
+const flush = async () => { for (let n = 0; n < 16; n++) await Promise.resolve(); };
+
+async function temporaryDirectory(t) {
+  const path = await mkdtemp(join(tmpdir(), "pelican-monitor-"));
+  t.after(async () => {
+    const absolute = resolve(path);
+    assert.equal(dirname(absolute), resolve(tmpdir()));
+    assert.ok(basename(absolute).startsWith("pelican-monitor-"));
+    await rm(absolute, { recursive: true, force: true });
+  });
+  return path;
+}
+
+class FakeClock {
+  time = 1_700_000_000_000;
+  timers = new Map();
+  now = () => this.time;
+  setTimeout = (fn, delay) => {
+    const handle = { unrefCalled: false, unref() { this.unrefCalled = true; } };
+    this.timers.set(handle, { fn, due: this.time + delay });
+    return handle;
+  };
+  clearTimeout = (handle) => { this.timers.delete(handle); };
+  fire() {
+    const next = [...this.timers].sort((a, b) => a[1].due - b[1].due)[0];
+    assert.ok(next, "a server-side timer must be armed");
+    this.timers.delete(next[0]);
+    this.time = next[1].due;
+    return next[1].fn();
+  }
+}
+
+async function fixture(t, overrides = {}) {
+  const clock = overrides.clock || new FakeClock();
+  let count = 0;
+  const monitor = await createMonitor({ clock, listModels: async () => models, isBusy: () => false,
+    run: async (options) => ({ id: `round-${++count}`, startedAt: clock.now(), endedAt: clock.now(),
+      records: options.models.map((id) => ({ model: models.find((model) => model.id === id), status: "completed", error: null })) }),
+    ...overrides });
+  t.after(() => monitor.close());
+  return { clock, monitor, calls: () => count };
+}
+
+async function serverFixture(t, { clock = new FakeClock(), generate = async () => ({ text: svg }), ...options } = {}) {
+  const info = await startServer({ port: 0, monitorClock: clock, gateway: { generate, listModels: async () => models }, ...options });
+  t.after(() => info.close());
+  const base = `http://127.0.0.1:${info.port}`;
+  const token = (await (await fetch(base)).text()).match(/name="pelican-token" content="([a-f0-9]{64})"/)?.[1];
+  assert.ok(token);
+  const api = (path, data) => fetch(`${base}/api/${path}`, { headers: { "x-pelican-token": token,
+    ...(data !== undefined ? { "content-type": "application/json" } : {}) },
+    ...(data !== undefined ? { method: "POST", body: JSON.stringify(data) } : {}) });
+  return { clock, api, info };
+}
+
+test("disabled defaults and saved disabled config never schedule or generate", async (t) => {
+  const { monitor, clock, calls } = await fixture(t);
+  assert.deepEqual(monitor.snapshot(), { config: DEFAULT_MONITOR_CONFIG, nextRunAt: null, running: false,
+    lastError: null, skipped: 0, history: [], health: [] });
+  await monitor.save(config({ models: [] }));
+  await monitor.save(config());
+  assert.equal(clock.timers.size, 0);
+  assert.equal(calls(), 0);
+});
+
+test("enabling waits one interval, selected models only; disabling cancels future timers", async (t) => {
+  const { monitor, clock, calls } = await fixture(t);
+  await monitor.save(config());
+  const enabled = await monitor.toggle(true);
+  assert.equal(calls(), 0);
+  assert.equal(enabled.nextRunAt, clock.now() + 300_000);
+  assert.equal([...clock.timers.keys()][0].unrefCalled, true);
+  await clock.fire();
+  const snapshot = monitor.snapshot();
+  assert.equal(calls(), 1);
+  assert.equal(snapshot.running, false);
+  assert.equal(snapshot.history[0].source, "scheduled");
+  assert.equal(snapshot.history[0].success, 1);
+  assert.deepEqual(snapshot.history[0].results.map((row) => row.model.id), [models[1].id]);
+  assert.equal(snapshot.health[0].status, "completed");
+  await monitor.toggle(false);
+  assert.equal(monitor.snapshot().nextRunAt, null);
+  assert.equal(clock.timers.size, 0);
+});
+
+test("deferred monitor never arms until host startup, and elapsed bind deadlines move into the future", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const first = await fixture(t, { dataDir });
+  await first.monitor.save(config({ enabled: true }));
+  const due = first.monitor.snapshot().nextRunAt;
+  await first.monitor.close();
+  const clock = new FakeClock();
+  const restored = await fixture(t, { dataDir, clock, deferStart: true });
+  assert.equal(restored.monitor.snapshot().nextRunAt, due);
+  assert.equal(clock.timers.size, 0);
+  assert.equal(restored.calls(), 0);
+  clock.time = due + 1;
+  restored.monitor.start();
+  assert.equal(restored.calls(), 0);
+  assert.equal(restored.monitor.snapshot().nextRunAt, clock.time + 300_000);
+  await clock.fire();
+  assert.equal(restored.calls(), 1);
+});
+
+test("failed listener binding cannot arm a restored enabled monitor", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const first = await fixture(t, { dataDir });
+  await first.monitor.save(config({ enabled: true }));
+  await first.monitor.close();
+  const blocker = createServer();
+  await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => blocker.close(resolve)));
+  const clock = new FakeClock();
+  let calls = 0;
+  await assert.rejects(startServer({ port: blocker.address().port, dataDir, monitorClock: clock,
+    gateway: { listModels: async () => models, generate: async () => { calls++; return { text: svg }; } } }), /无法监听/);
+  assert.equal(clock.timers.size, 0);
+  assert.equal(calls, 0);
+});
+
+test("validation rejects limits and unknown models, with disabled empty config supported", async (t) => {
+  const { monitor, clock } = await fixture(t);
+  for (const patch of [{ enabled: "true" }, { enabled: true, models: [] }, { models: ["unknown"] },
+    { models: Array(65).fill(models[0].id) }, { intervalMs: 299_999 }, { intervalMs: 604_800_001 },
+    { intervalMs: 300_000.5 }, { concurrency: 0 }, { concurrency: 9 }, { prompt: " " },
+    { prompt: "x".repeat(32_001) }, { timeoutMs: 59_999 }, { timeoutMs: 3_600_001 }]) {
+    await assert.rejects(monitor.save(config(patch)), { status: 400 });
+  }
+  await assert.rejects(monitor.toggle("true"), { status: 400 });
+  assert.equal(clock.timers.size, 0);
+  assert.equal(monitor.snapshot().config.enabled, false);
+});
+
+test("busy manual/retry work and active monitor rounds skip without overlap", async (t) => {
+  const gate = deferred();
+  let busy = true;
+  let calls = 0;
+  const { monitor, clock } = await fixture(t, { isBusy: () => busy,
+    run: async () => { calls++; await gate.promise; return { records: [{ model: models[0], status: "completed" }] }; } });
+  await monitor.save(config({ enabled: true }));
+  await clock.fire();
+  assert.equal(monitor.snapshot().skipped, 1);
+  assert.equal(monitor.snapshot().history.length, 0);
+  assert.equal(calls, 0);
+  busy = false;
+  const active = clock.fire();
+  await flush();
+  assert.equal(monitor.snapshot().running, true);
+  await clock.fire();
+  assert.equal(calls, 1);
+  assert.equal(monitor.snapshot().skipped, 2);
+  // Pause is independent of the active model request; it must not abort it.
+  await monitor.toggle(false);
+  assert.equal(monitor.snapshot().running, true);
+  assert.equal(clock.timers.size, 0);
+  gate.resolve();
+  await active;
+  assert.equal(monitor.snapshot().running, false);
+  assert.equal(monitor.snapshot().history.length, 1);
+});
+
+test("runner exceptions, catalog race 409 and completed warnings are explicit and bounded", async (t) => {
+  let mode = "throw";
+  const { monitor, clock } = await fixture(t, { run: async () => {
+    if (mode === "throw") throw new Error("catalog offline");
+    if (mode === "race") throw Object.assign(new Error("busy"), { status: 409 });
+    return { records: [{ model: models[1], status: "completed", error: "model output length limit" }] };
+  } });
+  await monitor.save(config({ enabled: true }));
+  await clock.fire();
+  assert.equal(monitor.snapshot().history[0].failed, 1);
+  assert.equal(monitor.snapshot().history[0].results[0].status, "failed");
+  assert.match(monitor.snapshot().lastError, /catalog offline/);
+  mode = "race";
+  await clock.fire();
+  assert.equal(monitor.snapshot().skipped, 1);
+  assert.equal(monitor.snapshot().history.length, 1);
+  mode = "warning";
+  for (let n = 0; n < 55; n++) await clock.fire();
+  const snapshot = monitor.snapshot();
+  assert.equal(snapshot.history.length, 50);
+  assert.equal(snapshot.history[0].success, 0);
+  assert.equal(snapshot.history[0].failed, 1);
+  assert.equal(snapshot.health[0].status, "completed");
+  assert.match(snapshot.health[0].error, /length limit/);
+  assert.match(snapshot.lastError, /length limit/);
+  assert.ok(!JSON.stringify(snapshot).includes('"output"'));
+});
+
+test("keeps only each model's latest complete pelican artwork, never raw model output", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const clock = new FakeClock();
+  let mode = "complete";
+  const monitor = await createMonitor({ clock, dataDir, listModels: async () => models, isBusy: () => false,
+    run: async () => ({ records: [{ model: models[1], status: mode === "complete" ? "completed" : "failed",
+      error: mode === "complete" ? null : "upstream unavailable", output: "RAW MODEL TEXT MUST NOT BE SAVED",
+      artwork: mode === "complete" ? { kind: "svg", code: svg } : null, endedAt: clock.now() }] }) });
+  t.after(() => monitor.close());
+  await monitor.save(config({ enabled: true }));
+  await clock.fire();
+  const saved = monitor.artwork(models[1].id);
+  assert.deepEqual(saved, { kind: "svg", code: svg, savedAt: clock.time });
+  assert.equal(JSON.stringify(monitor.snapshot()).includes(svg), false);
+  assert.equal((await readFile(join(dataDir, "monitor.json"), "utf8")).includes("RAW MODEL TEXT"), false);
+  mode = "failed";
+  await clock.fire();
+  assert.equal(monitor.snapshot().health[0].status, "failed");
+  assert.deepEqual(monitor.artwork(models[1].id), saved, "a failed run must not erase the last complete artwork");
+  const disk = JSON.parse(await readFile(join(dataDir, "monitor.json"), "utf8"));
+  assert.deepEqual(disk.health[0].lastArtwork, saved);
+  assert.equal(JSON.stringify(disk).includes("RAW MODEL TEXT"), false);
+  await monitor.close();
+  const restored = await createMonitor({ clock: new FakeClock(), dataDir, listModels: async () => models,
+    isBusy: () => false, run: async () => ({ records: [] }) });
+  t.after(() => restored.close());
+  assert.deepEqual(restored.artwork(models[1].id), saved);
+  assert.deepEqual(restored.snapshot().health[0].lastArtwork, { kind: "svg", savedAt: saved.savedAt });
+});
+
+test("does not replace a complete artwork with a warning-marked truncated result", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const clock = new FakeClock();
+  let warning = false;
+  const monitor = await createMonitor({ clock, dataDir, listModels: async () => models, isBusy: () => false,
+    run: async () => ({ records: [{ model: models[1], status: "completed",
+      error: warning ? "模型达到输出上限，作品可能不完整；请查看原始输出。" : null,
+      artwork: { kind: "svg", code: warning ? "<svg>partial" : svg }, endedAt: clock.now() }] }) });
+  t.after(() => monitor.close());
+  await monitor.save(config({ enabled: true }));
+  await clock.fire();
+  const saved = monitor.artwork(models[1].id);
+  warning = true;
+  await clock.fire();
+  assert.deepEqual(monitor.artwork(models[1].id), saved);
+  assert.equal(monitor.snapshot().health[0].error, "模型达到输出上限，作品可能不完整；请查看原始输出。");
+});
+
+test("serves persisted monitor artwork only through the authenticated read endpoint", async (t) => {
+  const clock = new FakeClock();
+  const { api, info } = await serverFixture(t, { clock });
+  await api("monitor", config());
+  await api("monitor/toggle", { enabled: true });
+  await clock.fire();
+  const snapshot = await (await api("monitor")).json();
+  assert.equal(snapshot.health[0].lastArtwork.kind, "svg");
+  assert.equal(JSON.stringify(snapshot).includes(svg), false);
+  const artwork = await (await api(`monitor/artwork?model=${encodeURIComponent(models[1].id)}`)).json();
+  assert.equal(artwork.artwork.kind, "svg");
+  assert.equal(artwork.artwork.code, svg);
+  assert.ok(Number.isFinite(artwork.artwork.savedAt));
+  const unauthenticated = await fetch(`http://127.0.0.1:${info.port}/api/monitor/artwork?model=${encodeURIComponent(models[1].id)}`);
+  assert.equal(unauthenticated.status, 403);
+});
+
+test("bounds retained artwork to 8 MiB without dropping health summaries", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const clock = new FakeClock();
+  const manyModels = Array.from({ length: 9 }, (_, index) => ({ id: `mock/${index}`, name: `M${index}`, provider: "Mock" }));
+  const artwork = `<svg>${"x".repeat(1_000_000 - 11)}</svg>`;
+  const monitor = await createMonitor({ clock, dataDir, listModels: async () => manyModels, isBusy: () => false,
+    run: async () => ({ records: manyModels.map((model) => ({ model, status: "completed", artwork: { kind: "svg", code: artwork } })) }) });
+  t.after(() => monitor.close());
+  await monitor.save({ ...DEFAULT_MONITOR_CONFIG, enabled: true, models: manyModels.map((model) => model.id), intervalMs: 300_000 });
+  await clock.fire();
+  const saved = JSON.parse(await readFile(join(dataDir, "monitor.json"), "utf8"));
+  assert.equal(saved.health.length, 9);
+  assert.equal(saved.health.filter((row) => row.lastArtwork).length, 8);
+  assert.equal(monitor.artwork(manyModels[8].id), null);
+  assert.equal(monitor.snapshot().health.every((row) => !Object.hasOwn(row, "code")), true);
+});
+
+test("private atomic storage restores future deadlines and overdue restarts never catch up", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const clock = new FakeClock();
+  const first = await fixture(t, { clock, dataDir });
+  await first.monitor.save(config({ enabled: true }));
+  await clock.fire();
+  const original = first.monitor.snapshot();
+  assert.equal((await stat(dataDir)).mode & 0o777, 0o700);
+  assert.equal((await stat(join(dataDir, "monitor.json"))).mode & 0o777, 0o600);
+  const disk = JSON.parse(await readFile(join(dataDir, "monitor.json"), "utf8"));
+  assert.deepEqual(disk.config.models, [models[1].id]);
+  assert.equal(disk.history.length, 1);
+  assert.equal(disk.health.length, 1);
+  assert.ok(!JSON.stringify(disk).includes(svg));
+  await first.monitor.close();
+  assert.equal(clock.timers.size, 0);
+  const futureClock = new FakeClock();
+  futureClock.time = clock.time + 10_000;
+  const restored = await fixture(t, { clock: futureClock, dataDir });
+  assert.equal(restored.monitor.snapshot().nextRunAt, original.nextRunAt);
+  assert.deepEqual(restored.monitor.snapshot().history, original.history);
+  assert.deepEqual(restored.monitor.snapshot().health, original.health);
+  assert.equal(restored.calls(), 0);
+  await restored.monitor.close();
+  const overdueClock = new FakeClock();
+  overdueClock.time = clock.time + 9_000_000;
+  const overdue = await fixture(t, { clock: overdueClock, dataDir });
+  assert.equal(overdue.calls(), 0);
+  assert.equal(overdue.monitor.snapshot().nextRunAt, overdueClock.time + 300_000);
+  await overdueClock.fire();
+  assert.equal(overdue.calls(), 1);
+});
+
+test("corrupt storage is safely disabled and write failures cannot report successful enabling", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  await writeFile(join(dataDir, "monitor.json"), "not json");
+  const corrupt = await fixture(t, { dataDir });
+  assert.equal(corrupt.monitor.snapshot().config.enabled, false);
+  assert.match(corrupt.monitor.snapshot().lastError, /恢复.*安全暂停/);
+  assert.equal(corrupt.clock.timers.size, 0);
+  const notDirectory = join(dataDir, "not-a-directory");
+  await writeFile(notDirectory, "x");
+  const failing = await fixture(t, { dataDir: notDirectory });
+  await assert.rejects(failing.monitor.save(config({ enabled: true })), { status: 500 });
+  assert.equal(failing.monitor.snapshot().config.enabled, false);
+  assert.equal(failing.monitor.snapshot().nextRunAt, null);
+  assert.equal(failing.clock.timers.size, 0);
+  assert.match(failing.monitor.snapshot().lastError, /保存失败/);
+});
+
+test("pause does not require a working model catalog", async (t) => {
+  let offline = false;
+  const { monitor, clock } = await fixture(t, { listModels: async () => {
+    if (offline) throw new Error("offline");
+    return models;
+  } });
+  await monitor.save(config({ enabled: true }));
+  offline = true;
+  await monitor.toggle(false);
+  assert.equal(clock.timers.size, 0);
+  assert.equal(monitor.snapshot().config.enabled, false);
+});
+
+test("monitor API triggers selected scheduled rows and skips an active manual round", async (t) => {
+  const calls = [];
+  const gate = deferred();
+  const { api, clock } = await serverFixture(t, { generate: async ({ model, prompt }) => {
+    calls.push({ id: model.id, prompt });
+    if (prompt === "manual") await gate.promise;
+    return { text: svg };
+  } });
+  assert.equal((await (await api("monitor")).json()).config.enabled, false);
+  assert.equal((await api("monitor", config())).status, 200);
+  assert.equal((await api("monitor/toggle", { enabled: true })).status, 200);
+  assert.equal(calls.length, 0);
+  await clock.fire();
+  assert.deepEqual(calls.map((call) => call.id), [models[1].id]);
+  let current = await (await api("state")).json();
+  assert.equal(current.source, "scheduled");
+  assert.equal(current.records[0].attempt, 1);
+  assert.equal(current.running, false);
+  const manual = { models: [models[0].id], prompt: "manual", concurrency: 1, timeoutMs: 60_000 };
+  assert.equal((await api("run", manual)).status, 202);
+  const id = (await (await api("state")).json()).id;
+  await clock.fire();
+  let monitor = await (await api("monitor")).json();
+  assert.equal(monitor.skipped, 1);
+  assert.equal(monitor.history.length, 1);
+  current = await (await api("state")).json();
+  assert.equal(current.id, id);
+  assert.equal(current.source, "manual");
+  assert.equal(calls.length, 2);
+  assert.equal((await api("monitor/toggle", { enabled: false })).status, 200);
+  gate.resolve();
+  for (let n = 0; n < 20; n++) if (!(await (await api("state")).json()).running) break;
+  monitor = await (await api("monitor")).json();
+  assert.equal(monitor.config.enabled, false);
+});
+
+test("server close clears future timers and aborts/drains the current scheduled request", async (t) => {
+  const called = deferred();
+  let aborted = false;
+  const { api, clock, info } = await serverFixture(t, { generate: ({ signal }) => new Promise((resolve, reject) => {
+    called.resolve();
+    signal.addEventListener("abort", () => { aborted = true; reject(signal.reason); }, { once: true });
+  }) });
+  await api("monitor", config({ enabled: true }));
+  const running = clock.fire();
+  await called.promise;
+  await info.close();
+  await running;
+  assert.equal(aborted, true);
+  assert.equal(clock.timers.size, 0);
+});
+
+test("monitor API write errors return 500 without an enabled config", async (t) => {
+  const temporary = await temporaryDirectory(t);
+  const dataDir = join(temporary, "blocked");
+  await writeFile(dataDir, "file, not a plugin data directory");
+  const { api, clock } = await serverFixture(t, { dataDir });
+  assert.equal((await api("monitor", config({ enabled: true }))).status, 500);
+  const snapshot = await (await api("monitor")).json();
+  assert.equal(snapshot.config.enabled, false);
+  assert.match(snapshot.lastError, /保存失败/);
+  assert.equal(clock.timers.size, 0);
+});

@@ -1,0 +1,19 @@
+# Dependencies and generated local artifacts
+node_modules/
+verification/
+*.tgz
+*.zip
+
+# Local secrets and runtime data
+.env
+.env.*
+monitor.json
+**/monitor.json
+*.log
+*.log.*
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
