@@ -1112,3 +1112,78 @@ test("reasoning aliases on a non-chat path are left untouched (only chat is meas
   expect(seen.messages[0].reasoning).toEqual("a");
   expect(seen.messages[0].reasoning_content).toEqual("a");
 });
+
+// --- real downstream fetch (not just the next() helper) ---
+
+test("over a real fetch, the reasoning rewrite keeps inherited headers and fixes content-length", async () => {
+  // The unit tests above assert the arguments handed to next(). This one runs
+  // guardFetch over the real global fetch against a local server, so what an
+  // actual upstream receives is what gets checked.
+  const seen = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      seen.push({ headers: req.headers, body: await req.text() });
+      return Response.json({ ok: true });
+    },
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+  try {
+    const g = guardFetch((input, init) => globalThis.fetch(input, init), () => MODELS, true);
+    const body = {
+      model: "sensenova-6.8-flash-lite",
+      stream: false,
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "x", reasoning: "a", reasoning_content: "b" },
+      ],
+    };
+    const req = new Request(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: "Bearer abc", "Content-Type": "application/json", "Content-Length": "99999" },
+      body: JSON.stringify(body),
+    });
+    const res = await g(req);
+    expect(res.status).toEqual(200);
+    const got = seen.at(-1);
+    expect(got.headers.get("authorization")).toEqual("Bearer abc");
+    expect(got.headers.get("content-type")).toEqual("application/json");
+    // a stale content-length must not survive the body rewrite
+    expect(Number(got.headers.get("content-length"))).toEqual(Buffer.byteLength(got.body, "utf8"));
+    const sent = JSON.parse(got.body);
+    expect(sent.model).toEqual("sensenova-6.8-flash-lite");
+    expect(sent.stream).toEqual(false);
+    expect(Object.hasOwn(sent.messages[1], "reasoning")).toBe(false);
+    expect(Object.hasOwn(sent.messages[1], "reasoning_content")).toBe(false);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("over a real fetch, a non-JSON generic 400 keeps the vendor text verbatim", async () => {
+  const raw = "inference request is invalid (upstream plain text)";
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch() { return new Response(raw, { status: 400, headers: { "content-type": "text/plain" } }); },
+  });
+  const base = `http://127.0.0.1:${server.port}`;
+  try {
+    const tiny = [{ id: "sensenova-6.8-flash-lite", contextLength: 100 }];
+    const g = guardFetch((input, init) => globalThis.fetch(input, init), () => tiny, true);
+    const filler = "The quick brown fox jumps over the lazy dog. ".repeat(40);
+    const res = await g(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: filler }] }),
+    });
+    expect(res.status).toEqual(400);
+    const parsed = await res.json();
+    expect(parsed.error.type).toEqual("context_length_exceeded");
+    expect(parsed.error.upstream_message).toEqual(raw);
+    expect(parsed.error.message).toContain(raw);
+  } finally {
+    server.stop(true);
+  }
+});
