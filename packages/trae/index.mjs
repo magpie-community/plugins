@@ -3369,8 +3369,16 @@ class NativeCalls {
     if (c.index !== null && o.index === null) o.index = c.index
     const prev = o.arguments
     const next = c.arguments
-    if (!next || prev.startsWith(next)) return // nothing new
-    if (next.startsWith(prev) || done(prev)) o.arguments = next // the arguments so far
+    if (!next) return // nothing new
+    // a piece can be a start of what came before, or all of it: `{"`
+    // opening an array's first object after `{"steps": [`, `***` opening a
+    // patch's second line, `*` after `*`, as gpt-6-luna and
+    // deepseek-v4.1-flash stream them (plugins#2348: `[{"title":` arrived as
+    // `[title":`). Only an earlier snapshot of the call is nothing new: one
+    // that opens with its first key whole, comes after the arguments are
+    // whole, or is all of them again and longer than a piece is
+    if (prev.startsWith(next) && (done(prev) || sameFirstKey(prev, next) || (next === prev && next.length >= 8))) return
+    if ((next !== prev && next.startsWith(prev)) || done(prev)) o.arguments = next // the arguments so far
     else if (resent(prev, next)) o.arguments = next // the whole call again, written apart (plugins#24)
     else o.arguments = prev + next // a piece
   }
@@ -3424,10 +3432,19 @@ function nameArgs(native, fromName) {
 // prev and it joined don't make whole; a piece that is a value of its own
 // (12, "ls", {}) doesn't open with prev's first key.
 function resent(prev, next) {
-  const key = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
   if (!next.trimStart().startsWith("{") || !done(next) || done(prev + next)) return false
-  const k = key(prev)
-  return k !== undefined && k === key(next)
+  return sameFirstKey(prev, next)
+}
+
+// firstKey is the first key a call's arguments open with, once it is whole
+const firstKey = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
+
+// sameFirstKey says next opens with prev's first key, whole: a snapshot of
+// the same call, not a piece of it (a piece that opens an object, `{"`, has
+// no key yet)
+function sameFirstKey(prev, next) {
+  const k = firstKey(prev)
+  return k !== undefined && k === firstKey(next)
 }
 
 // done says arguments are a whole JSON value already
