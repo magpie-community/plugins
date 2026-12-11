@@ -61,15 +61,17 @@ const MODELS_PATH = "/algo/api/v2/model/list?Encode=1"
 // talks through — the worker runtime bundled in the app — because the
 // envelope also says Cosy-ClientType: 10 (desktop) and carries that app's
 // machine identity; the CLI's channel publishes a different, later number
-// that no desktop build runs. Taken from app 0.6.6 (both feeds, Qoder
-// and Qoder CN, released 2026-12-08), whose bundled worker runtime's
-// runtime-info.json names 1.1.102-hotfix.6, the number its envelope
-// (Cosy-Version) says; its chat body is 0.5.20's field for field. 0.5.20
-// named 1.1.96-hotfix.8, and 0.4.8 1.1.69: sending that, every request of
+// that no desktop build runs. Taken from app 0.6.8 (both feeds, Qoder
+// and Qoder CN, released 2026-12-10), whose bundled worker runtime's
+// runtime-info.json names 1.1.107-hotfix.5, the number its envelope
+// (Cosy-Version) says; its chat body is 0.5.20's field for field. 0.6.6
+// named 1.1.102-hotfix.6 (plugins#2186: a Qoder CN account was queued
+// in a frozen p4 again on 12-11, after 0.6.8 shipped), 0.5.20
+// 1.1.96-hotfix.8, and 0.4.8 1.1.69: sending that, every request of
 // one Qoder CN account was queued again after each wait, while the app
 // answered the same account at once (plugins#1560). Raise it when the app
 // moves, not when the CLI does.
-const COSY_VERSION = "1.1.102-hotfix.6"
+const COSY_VERSION = "1.1.107-hotfix.5"
 const SIGN_IN_TIMEOUT = 15 * 60 * 1000
 const REFRESH_LEAD = 5 * 60 * 1000 // a chat token this close to its end is refreshed before a request
 const RENEW_LEAD = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
