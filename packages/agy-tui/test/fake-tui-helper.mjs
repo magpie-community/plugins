@@ -222,6 +222,14 @@ rl.on("line", (line) => {
       out({ screen: dialog.draw(dialog) })
       return
     }
+    // FAKE_TUI_INELIGIBLE: Google's eligibility check refused the account
+    // as agy started, and agy 1.5.29 draws the variable's text (its
+    // "⚠ Eligibility Check" block) above its prompt; with
+    // FAKE_TUI_INELIGIBLE_LATE only once a message is typed
+    if (process.env.FAKE_TUI_INELIGIBLE && !process.env.FAKE_TUI_INELIGIBLE_LATE) {
+      out({ screen: `agy\n\n${process.env.FAKE_TUI_INELIGIBLE}\n\n────\n>\n────\n  ${READY}` })
+      return
+    }
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
   } else if (typeof m.write === "string" && dialog) {
     // agy's own prompt takes the keys: arrows move, enter picks; a
@@ -260,6 +268,14 @@ rl.on("line", (line) => {
       if (into) steered.push({ prompt, attachments })
       const shown = into ? (process.env.FAKE_TUI_NO_SEND ? "" : "\n  ⎿  Sending to agent...") : ""
       out({ screen: `agy\n▸ ${prompt}${shown}\n  Press up to edit queued messages\n────\n>\n────\n  ${BUSY}` })
+      return
+    }
+    // FAKE_TUI_INELIGIBLE: the message is taken to no turn, as agy 1.5.29
+    // takes it: its block drawn again under the message, agy back at its
+    // prompt, nothing in its transcript (FAKE_TUI_RECORD.typed records it)
+    if (process.env.FAKE_TUI_INELIGIBLE) {
+      fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.typed`, JSON.stringify({ prompt, pid: process.pid }) + "\n")
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_INELIGIBLE}\n────\n>\n────\n  ${READY}` }), 300)
       return
     }
     const args = start?.args ?? []

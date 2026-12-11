@@ -280,6 +280,18 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/Limits not available/) })
   })
 
+  test("char1es_lu: Google wanting the account verified is said on the card with the whole link, not as an account that isn't eligible", async () => {
+    // real agy 1.5.29's `agy usage` stderr, sandboxed against a fake Cloud
+    // Code answering VALIDATION_REQUIRED
+    const real = fs.readFileSync(path.join(import.meta.dir, "test", "agy-1.5.29-eligibility-usage.txt"), "utf8")
+    const link = /https:\/\/accounts\.google\.com\/\S+/.exec(real)[0]
+    said({ stderr: real, code: 1 })
+    const u = await usage()
+    expect(u).toMatchObject({ windows: [], signIn: "kept" })
+    expect(u.error).toContain(`this Google account needs to be verified: open ${link} in a browser`)
+    expect(u.error).not.toContain("not eligible")
+  })
+
   // TODD257, plugins#2304 (agy-cli's test/usage.mjs lines, as agy writes
   // them): agy's renewal of an ended access token never reached Google
   const BAD_GATEWAY = [

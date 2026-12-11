@@ -6,7 +6,7 @@ import path from "node:path"
 import { inAccount } from "./account.mjs"
 import { storeCatalogRows } from "./model-ids.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
-import { commandFailure, parseUsageReport, UsageError } from "./usage-report.mjs"
+import { agyRefusal, commandFailure, parseUsageReport, UsageError, VERIFY_ADVICE } from "./usage-report.mjs"
 
 // An account's quota, as agy says it: `agy usage --output-format json`
 // (agy 1.5.22 and later), run with the account's home (on a folder of its
@@ -160,13 +160,14 @@ async function fetchUsage(agy, home, { env, list, timeoutMs }) {
       storeCatalogRows(list)
       return parseUsageReport(value)
     })
+    let said = ""
     try {
       // as agy-cli's fetchUsage: a report agy says it made, or output
       // that isn't one, read as a report; an empty stdout (agy 1.5.22
       // prints a failed request to stderr alone) is what stderr says
       if (result.code === 0 && report?.status === "SUCCESS") return { ...parsed(report), signIn: "kept" }
       if (result.code === 0 && !report?.status && result.stdout.trim()) return { ...parsed(result.stdout), signIn: "kept" }
-      const said = report?.status && report.status !== "SUCCESS"
+      said = report?.status && report.status !== "SUCCESS"
         ? String(report.error || report.response || "").trim()
         : result.stderr + "\n" + result.stdout
       throw commandFailure(said)
@@ -179,6 +180,11 @@ async function fetchUsage(agy, home, { env, list, timeoutMs }) {
       const outputOf = (r) => r ? r.stderr + "\n" + r.stdout : ""
       if (error?.kind === "auth" && stalledRenewal(outputOf(result), home, first !== result ? outputOf(first) : "")) return { windows: [], error: RENEWAL_STALLED, signIn: "kept" }
       if (error?.kind === "auth") return { windows: [], error: "agy's sign-in for this account no longer works: sign in to it again", signIn: "expired" }
+      // Google wants the account verified (agy 1.5.29: "Eligibility check
+      // failed: Verify your account to continue." and its link): the card
+      // says so, with the whole link, not that the account isn't eligible
+      const verify = said ? agyRefusal(said) : ""
+      if (verify.includes(VERIFY_ADVICE)) return { windows: [], error: verify, signIn: "kept" }
       return { windows: [], error: message, signIn: "kept" }
     }
   } finally {

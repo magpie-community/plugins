@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -1708,6 +1708,66 @@ test("an error shows agy's warning, not its whole screen", () => {
   expect(disabledNotice(`${real}\nError ID: two words`)).toBe(false)
 })
 
+// char1es_lu on X: agy 1.5.29's screen when Google wants the account
+// verified, as real agy 1.5.29 drew it at 110 columns (sandboxed, against a
+// fake Cloud Code answering loadCodeAssist with VALIDATION_REQUIRED): its
+// "⚠ Eligibility Check" block above the prompt as it starts, and again
+// under a message typed, its link wrapped at "/" and "&plt=" and the
+// terminal's width. `agy usage` printed the same link on one line.
+const ELIGIBILITY_SCREEN = fs.readFileSync(path.join(import.meta.dir, "test", "agy-1.5.29-eligibility-screen.txt"), "utf8")
+const ELIGIBILITY_USAGE = fs.readFileSync(path.join(import.meta.dir, "test", "agy-1.5.29-eligibility-usage.txt"), "utf8")
+const ELIGIBILITY_LINK = /https:\/\/accounts\.google\.com\/\S+/.exec(ELIGIBILITY_USAGE)[0]
+// the block alone, as agy draws it above its prompt
+const ELIGIBILITY_BLOCK = (() => {
+  const lines = ELIGIBILITY_SCREEN.split("\n")
+  const at = lines.findIndex((l) => l.startsWith("⚠ Eligibility Check"))
+  return lines.slice(at, lines.findIndex((l, i) => i > at && /^─{3,}/.test(l))).join("\n").trimEnd()
+})()
+// what magpie's gateway takes the link to verify at from (provider.verifyLink)
+const MAGPIE_VERIFY_LINK = /this Google account needs to be verified: open (https:\/\/[^\s"\\]+) in a browser/
+
+test("char1es_lu: agy 1.5.29's Eligibility Check is read with its wrapped link whole", () => {
+  expect(ELIGIBILITY_LINK).toEndWith("&flowName=GlifWebSignIn")
+  expect(ELIGIBILITY_BLOCK.split("\n").length).toBeGreaterThan(5)
+  // the screen as agy starts (its block above the prompt), and after a
+  // message typed (the block again under it)
+  const booted = ELIGIBILITY_SCREEN.slice(0, ELIGIBILITY_SCREEN.indexOf("> hello"))
+  for (const screen of [ELIGIBILITY_SCREEN, booted]) {
+    const text = eligibilityText(screenTail(screen))
+    expect(text.split("\n")).toEqual([
+      "Eligibility check failed: Verify your account to continue.",
+      "Please verify your account in your browser to continue:",
+      ELIGIBILITY_LINK,
+    ])
+    for (const error of [eligibilityFailure(screenTail(screen)), noticeFailure(screenTail(screen))]) {
+      expect(error).toMatchObject({ status: 403, kind: "permission_error", noRetry: true, headers: { "x-should-retry": "false" } })
+      expect(error.message).toContain('Google: "Eligibility check failed: Verify your account to continue."')
+      expect(error.message).toContain('agy: "Eligibility Check"')
+      expect(MAGPIE_VERIFY_LINK.exec(error.message)?.[1]).toBe(ELIGIBILITY_LINK)
+    }
+  }
+})
+
+test("char1es_lu: agy's Eligibility Check that isn't Google's refusal fails nothing; Google's other refusals there are a 403", () => {
+  const block = (said) => `agy\n\n⚠ Eligibility Check\n  ⎿  ${said}\n\n────\n>\n────\n  ? for shortcuts`
+  // a check that failed on the way to Google, which agy tries again
+  for (const said of ["Eligibility check failed: EOF", 'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused']) {
+    expect(eligibilityFailure(screenTail(block(said)))).toBeNull()
+    expect(noticeFailure(screenTail(block(said)))).toBeNull()
+  }
+  const region = eligibilityFailure(screenTail(block("Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.")))
+  expect(region).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  expect(region.message).toContain("not currently available in your location")
+  expect(region.message).not.toContain("needs to be verified")
+  // no link drawn: still a verification, told where to do it
+  const bare = eligibilityFailure(screenTail(block("Eligibility check failed: Verify your account to continue.")))
+  expect(bare).toMatchObject({ status: 403, kind: "permission_error" })
+  expect(bare.message).toContain("this Google account needs to be verified: open the Antigravity app, or run `agy` in a terminal")
+  // no block, or an answer drawn after it went on
+  expect(eligibilityFailure(screenTail("agy\n────\n>\n────\n  ? for shortcuts"))).toBeNull()
+  expect(eligibilityText("> hi\n\n● hello there\n────\n>")).toBe("")
+})
+
 // sinsoul's literal bytes (plugins#2093, agy 1.5.24/1.5.25 under
 // agy-tui): agy's quota notices, its Error ID, and its survey under them
 const THIRD_PARTY_SEEN = "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h41m53s.\nError ID: 34526e3d-1c13-40bc-b614-85c5f2ddfb2d-179\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
@@ -2352,6 +2412,50 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.FAKE_TUI_NOTICE
       }
+    }
+  }, 60_000)
+
+  test("char1es_lu: agy refused at Google's eligibility check as it starts fails the turn at once, nothing typed, with the whole link to verify at, a stream asked for or not", async () => {
+    set("FAKE_TUI_INELIGIBLE", ELIGIBILITY_BLOCK)
+    try {
+      for (const stream of [false, true]) {
+        clearRecords()
+        fs.rmSync(record + ".typed", { force: true })
+        const began = Date.now()
+        // failed before a turn began: an error reply, a stream asked for
+        // or not, which magpie reads the status of
+        const res = await chatOn(resumes, [hello], stream)
+        expect(res.status).toBe(403)
+        expect(res.headers.get("x-should-retry")).toBe("false")
+        const { error } = await res.json()
+        expect(error.type).toBe("permission_error")
+        expect(MAGPIE_VERIFY_LINK.exec(error.message)?.[1]).toBe(ELIGIBILITY_LINK)
+        // agy's wait for a turn was a minute, then a 504
+        expect(Date.now() - began).toBeLessThan(15_000)
+        expect(fs.existsSync(record + ".typed")).toBe(false)
+      }
+    } finally {
+      delete process.env.FAKE_TUI_INELIGIBLE
+    }
+  }, 60_000)
+
+  test("char1es_lu: agy that draws its Eligibility Check only once a message is typed fails the turn then, not at the minute's 504", async () => {
+    set("FAKE_TUI_INELIGIBLE", ELIGIBILITY_BLOCK)
+    set("FAKE_TUI_INELIGIBLE_LATE", "1")
+    try {
+      clearRecords()
+      fs.rmSync(record + ".typed", { force: true })
+      const began = Date.now()
+      const res = await chatOn(resumes, [hello])
+      expect(res.status).toBe(403)
+      const { error } = await res.json()
+      expect(error.type).toBe("permission_error")
+      expect(MAGPIE_VERIFY_LINK.exec(error.message)?.[1]).toBe(ELIGIBILITY_LINK)
+      expect(Date.now() - began).toBeLessThan(15_000)
+      expect(fs.readFileSync(record + ".typed", "utf8")).toContain("hello on the default agent")
+    } finally {
+      delete process.env.FAKE_TUI_INELIGIBLE
+      delete process.env.FAKE_TUI_INELIGIBLE_LATE
     }
   }, 60_000)
 

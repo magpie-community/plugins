@@ -15,7 +15,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
-import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, VERIFY_ADVICE, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -1364,9 +1364,68 @@ function limited(why, notice) {
   return error
 }
 
+// agy's eligibility notice (agy 1.5.29, char1es_lu on X): agy asks Google
+// whether the account may use Antigravity as it starts, and draws a
+// refusal above its prompt as
+//   ⚠ Eligibility Check
+//     ⎿  Eligibility check failed: Verify your account to continue.
+//        Please verify your account in your browser to continue:
+//        https://accounts.google.com/signin/continue?…&plt=
+//        AKgnsbt…&flowName=GlifWebSignIn
+// its link wrapped with the terminal. A message typed then draws it again,
+// and agy is back at its prompt: never busy, nothing in its transcript, no
+// model asked. The turn waited for it to 504 ("agy: no turn in 60s"), the
+// link cut at its first wrap, so magpie never rested the account as
+// "verify" and showed no Verify.
+const ELIGIBILITY_NOTICE = /^⚠ Eligibility Check$/
+// a line that is only more of a link: no spaces, a URL's characters
+const LINK_PIECE = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/
+
+// eligibilityText is the eligibility notice what agy drew last
+// (screenTail, or the screen) holds, a line each, with "⎿" left out and
+// its wrapped link joined whole, or ""
+export function eligibilityText(tail) {
+  const lines = String(tail ?? "").split("\n").map((l) => l.trim())
+  const at = lines.findLastIndex((l) => ELIGIBILITY_NOTICE.test(l))
+  if (at < 0) return ""
+  const out = []
+  let linking = false
+  for (const line of lines.slice(at + 1)) {
+    const l = line.replace(/^⎿\s*/, "")
+    if (/^─{3,}/.test(l) || l.includes(READY)) break
+    if (!l) {
+      linking = false
+      continue
+    }
+    if (linking && LINK_PIECE.test(l)) {
+      out[out.length - 1] += l
+      continue
+    }
+    out.push(l)
+    linking = /\bhttps:\/\/\S*$/.test(l)
+  }
+  return out.join("\n")
+}
+
+// eligibilityFailure is how the turn fails on that notice: Google wants
+// the account verified (a 403 with the whole link, which magpie rests the
+// account on as "verify" and shows Verify for) or turns it away, as
+// agy-cli's agyRefusal reads agy's words. A check that failed on the
+// network ("Eligibility check failed: EOF"), which agy tries again, fails
+// nothing: null.
+export function eligibilityFailure(tail) {
+  const said = eligibilityText(tail)
+  const refusal = said ? googleRefusal(said) : ""
+  if (!refusal) return null
+  if (!refusal.includes(VERIFY_ADVICE)) return refused(refusal)
+  return refused(verifyRefused(verifyLinkIn(said), { google: said.split("\n")[0] })
+    .replace('(agy: "Verification Required"', '(agy: "Eligibility Check"'))
+}
+
 // noticeFailure is how the turn fails when what agy drew last (screenTail)
 // is one of its ending notices alone, with agy's survey left out, or null.
 export function noticeFailure(tail) {
+  if (ELIGIBILITY_NOTICE.test(String(tail ?? "").trimStart().split("\n")[0].trim())) return eligibilityFailure(tail)
   const notice = noticeIn(tail)
   if (!notice.startsWith("⚠")) return null
   const said = notice.replace(/^⚠\s*/, "")
@@ -2070,6 +2129,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       opened(activeConversation)
     }
     try {
+      // agy that Google's eligibility check refused as it started draws
+      // the refusal above its prompt (eligibilityFailure) and takes no
+      // message: the turn fails with it at once, nothing typed
+      const ineligible = eligibilityFailure(screenTail(screen))
+      if (ineligible) throw ineligible
       let files
       try {
         // the images and videos, in the turn's folder: agy copies each one
@@ -2113,7 +2177,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // agy has the message once it is in a turn, or its transcript has it
       // (a turn that failed at once may never draw "esc to cancel"); a
       // prompt of its own agy stops at is the answer's to meet
-      await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from, owns)), SUBMIT_MS, true)
+      // agy's eligibility notice drawn again for the message ends the
+      // wait too: agy took the message to no turn (eligibilityFailure)
+      const refusedNow = () => !screen.includes(BUSY) && eligibilityFailure(screenTail(screen))
+      await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from, owns)) || Boolean(refusedNow()), SUBMIT_MS, true)
+      const refusal = refusedNow()
+      if (refusal) throw refusal
     } catch (error) {
       await leaving(cleanup().then(() => forgetOwned(found?.id)))
       throw error
