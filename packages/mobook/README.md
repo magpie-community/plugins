@@ -1,6 +1,6 @@
 # @magpie-community/opencode-mobook-auth
 
-**Version: 0.9.3**
+**Version: 0.9.4**
 
 MoBook / 书灵墨宝 (`mobook.me`) **subscription** provider for Magpie and OpenCode: sign in with a phone
 number and SMS code, with the whole site Cookie, or by importing the local desktop client's login state;
@@ -20,6 +20,7 @@ check-in; and use image generation, TTS and realtime ASR.
 | Images | `mobook-image` (Doubao-Seedream-5.0-Pro) on `/v3/images/generations` |
 | Speech | `mobook-tts` (Doubao Seed-Audio 1.0) on `/v1/audio/speech`; `/v1/audio/transcriptions` through Tencent realtime ASR |
 | Usage card | ink-drop usage over non-expired batches with the nearest expiry, recharge/gift pools, recording minutes + points, activity-map streak + makeup cards |
+| Collaboration | one bounded heartbeat run per daily check-in (option `heartbeat`, off by default): 10 beats a minute apart in the background; online status only — helps a normal check-in not be rejected as invalid |
 | Check-in | daily check-in (claim only — no conversation is sent); the usage card still shows the read-only activity-map streak |
 
 ## Install
@@ -139,6 +140,30 @@ read-only activity-map streak and makeup cards.
 A check-in that arrives after the server-side claim (or after another click) re-reads the activity and
 reports it as already done instead of failing.
 
+## Collaboration heartbeat
+
+`POST /collab-notify/heartbeat` — the same heartbeat the site's collaboration panel sends when it
+opens. It is no longer an always-on timer, and it is **off by default**: when enabled, the plugin
+fires one bounded run **when you check in**.
+
+- **When it runs** — only from the daily check-in. One run per account per day, so clicking check-in
+  again the same day does not start a second run.
+- **Cadence** — the first beat goes out immediately after the check-in completes, then once a minute
+  for 10 beats in total (about 10 minutes).
+- **Parallel, non-blocking** — the run is fire-and-forget: the check-in result returns at once and the
+  beats continue in the background on their own `unref`'d timers, so they never keep the host process
+  alive.
+- **Turning it on / off** — Settings › Plugins › Options › `heartbeat`, **off by default**. When it is
+  off, the check-in does not start a run; turn it on to have the check-in send the 10-minute burst.
+- **Failures and expiry** — an ordinary send failure is skipped silently for that beat; when the
+  sign-in is expired the whole run stops.
+- **Server purpose** — the plugin has not verified what the service does with this heartbeat; it only
+  reports online status and sends no conversation or ink drops. It runs around the check-in so a normal
+  check-in is submitted while the account looks online, which keeps the service from treating it as an
+  invalid check-in.
+- **OpenCode 2.x** — the 2.x adapter passes no `magpie`, so there is no plugin-options UI: the heartbeat
+  is off there and cannot be turned on.
+
 ## Media
 
 - **Images** — `POST /v3/images/generations` (usually no model field; a specific gateway model id is
@@ -163,11 +188,17 @@ reports it as already done instead of failing.
 - Recording: 60 free minutes per account, then 5 points per minute, 3 hours per recording.
 - The phone route keeps the web scope (`_appId` 40) for sign-in and ordinary requests; only the
   device registration (`getBotListV3` with `deviceId`/`botName`) runs in the desktop scope (`200`/`210`).
+- The collaboration heartbeat is off by default (option `heartbeat`) and no longer always-on: when
+  enabled, one bounded run per daily check-in. The first beat goes out right after the check-in, then
+  once a minute for 10 beats (about 10 minutes), in parallel with the check-in (fire-and-forget,
+  `unref`'d timers). It only reports online status and stops the run when the sign-in is expired.
+- `apiCall` treats a response as failed only when `code !== 0` **and** `success !== true`, so a
+  `code === 0` / `success === false` response is not treated as a failure (the shared `apiCall` is unchanged).
 
 ## Tests
 
 ```
-bun test   # 70 tests
+bun test   # 89 tests
 ```
 
 ## 中文
@@ -184,6 +215,7 @@ bun test   # 70 tests
 | 图片 | `mobook-image`（Doubao-Seedream-5.0-Pro），`/v3/images/generations` |
 | 语音 | `mobook-tts`（Doubao Seed-Audio 1.0）走 `/v1/audio/speech`；转写走腾讯实时 ASR |
 | 用量卡 | 未过期额度的墨滴用量 + 最近到期、充值/礼包合并行、录音时长与积分、活跃地图 |
+| 协作通知 | 每次打卡触发一轮限时心跳（`POST /collab-notify/heartbeat`，选项 `heartbeat` **默认关闭**）：开启后打卡立刻一拍、之后每分钟一拍、共 10 拍（约 10 分钟），后台并行；只上报在线状态：不发对话、不耗墨滴，用来避免正常签到被判不合规 |
 | 签到 | 每日签到（只领取，不发对话）；用量卡上仍显示只读的活跃地图 |
 
 ### 安装
@@ -269,6 +301,21 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 
 签到若被别人先领掉，会复查并记成功，而不是报「签到请求失败」。
 
+### 协作通知心跳
+
+`POST /collab-notify/heartbeat` —— 与官网协作面板打开时发送的是同一条心跳。它不再是常驻定时器，且
+**默认关闭**；开启后只在**打卡**时触发一次限时任务。
+
+- **什么时候跑**：只在每日打卡时触发；每个账号每天只跑一次，同一天重复打卡不会起第二轮。
+- **节奏**：打卡完成后立刻发第一拍，之后每分钟一拍，共 10 拍（约 10 分钟）。
+- **并行、不阻塞**：任务 fire-and-forget——打卡结果立即返回，心跳在后台用自己的 `unref` 定时器继续跑，
+  不会吊住宿主进程。
+- **怎么开关**：设置 › 插件 › 选项里的 `heartbeat`，**默认关闭**；关着时打卡不会起心跳，需要时手动开启。
+- **失败与过期**：普通发送失败只跳过这一拍；登录态过期时整轮停止。
+- **服务端用途**：插件没有核实服务端拿这条心跳做什么；它只上报在线状态，不发对话、不产生墨滴。
+  它跟着打卡发，是为了让正常签到在账号显示在线时提交，避免服务端把签到判为不合规而拒绝。
+- **OpenCode 2.x**：2.x 适配器不传 `magpie`，没有插件选项界面，心跳在那边默认关闭且无法开启。
+
 ### 媒体
 
 - **图片**：`POST /v3/images/generations`（通常不带 model 字段；指定具体网关模型 id 时原样透传；
@@ -289,9 +336,14 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - 录音：账号累计免费 60 分钟，之后 5 积分/分钟，单条上限 3 小时。
 - 手机号登录的登录与普通请求保持网页作用域（`_appId` 40）；只有登记客户端的那几次
   `getBotListV3`（带 `deviceId` / `botName`）走桌面作用域（`200`/`210`）。
+- 协作通知心跳默认关闭（选项 `heartbeat`），只在打卡时触发：开启后打卡立刻发一拍，之后每分钟一拍、共 10 拍
+  （约 10 分钟），与打卡并行（fire-and-forget，定时器 `unref`）。每个账号每天一次；只上报在线状态，
+  普通发送失败静默跳过，登录态过期时整轮停止。
+- `apiCall` 只在 `code !== 0` **且** `success !== true` 时判为失败，所以 `code === 0` / `success === false`
+  的响应不会被判为失败（未改共享的 `apiCall`）。
 
 ### 测试
 
 ```
-bun test   # 70 个用例，约 2 秒
+bun test   # 89 个用例，约 2 秒
 ```

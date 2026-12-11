@@ -20,6 +20,7 @@ import {
   fetchLedgerTotals,
   fetchActiveMap,
   beijingTimeLabel,
+  beijingToday,
   fetchRecordingQuota,
   fetchRecordingUsage,
   ensureBot,
@@ -42,6 +43,7 @@ import {
   sendSmsCode,
   parseSession,
   promptFromMessages,
+  sendHeartbeat,
 } from './api.mjs'
 import { allModels, bootstrapModels, curatedModels } from './models.mjs'
 import { deviceIdFrom, windowsClientName } from './device.mjs'
@@ -673,6 +675,96 @@ export function speechModels() {
 }
 
 export const SHOW_ALL_MODELS = 'show_all_models'
+// 协作通知心跳的插件选项（默认关闭，需在设置里手动开启）。
+export const HEARTBEAT = 'heartbeat'
+// 心跳节奏：打卡后每分钟一拍，共 10 拍（约 10 分钟）。
+export const HEARTBEAT_BEATS = 10
+export const HEARTBEAT_INTERVAL_MS = 60 * 1000
+
+// ---- 协作通知心跳：打卡触发的限时后台任务 ----
+
+// 进程内登记所有心跳调度器：
+//   - 测试收尾能一次性停干净，避免残留的心跳定时器在测试进程里用真实 fetch 打接口；
+//   - 宿主重载时旧实例的定时器也靠这里统一收尾。
+const heartbeaters = new Set()
+
+// stopAllHeartbeats 停掉本进程所有插件的全部心跳定时器并清空登记。
+export function stopAllHeartbeats() {
+  for (const hb of heartbeaters) {
+    try { hb.stopAll() } catch {}
+  }
+  heartbeaters.clear()
+}
+
+// createCheckinHeartbeat 管理「打卡时触发一次」的心跳任务：
+//   - 只有每天第一次打卡（按北京时间日期）触发一次，同一账号同一天不重复；
+//   - 触发后立刻发第一拍，之后每 intervalMs 一拍，共 beats 拍（默认 10 拍 ≈ 10 分钟）；
+//   - 任务用一串独立的 unref 定时器驱动，不阻塞打卡主流程，也不会吊住宿主进程；
+//   - 发送失败静默跳过这一拍；只有 signIn === 'expired' 才整轮停掉。
+// 关于“单独线程”：JS 没有轻量的「另开一个 OS 线程」做法（worker_threads 要另传凭据、单独打包），
+// 这里用 fire-and-forget 的定时器链实现同样的「并行后台」效果——打卡立即返回，心跳在后台继续跑。
+export function createCheckinHeartbeat({
+  beat,
+  beats = HEARTBEAT_BEATS,
+  intervalMs = HEARTBEAT_INTERVAL_MS,
+  now = Date.now,
+  todayOf = beijingToday,
+  setTimeoutImpl = setTimeout,
+  clearTimeoutImpl = clearTimeout,
+} = {}) {
+  const send = typeof beat === 'function' ? beat : async () => {}
+  const startedOn = new Map() // uid -> 北京日期（当天已触发过，避免重复打卡再发）
+  const runs = new Map() // uid -> { active, timer }
+
+  const clearRun = (uid, run) => {
+    if (run?.timer) { try { clearTimeoutImpl(run.timer) } catch {} run.timer = null }
+    if (runs.get(uid) === run) runs.delete(uid)
+  }
+
+  const beatOnce = async (uid, cred, run, index) => {
+    if (!run.active) return
+    try {
+      await send(cred)
+    } catch (error) {
+      if (error?.signIn === 'expired') { clearRun(uid, run); return }
+    }
+    if (!run.active) return
+    if (index + 1 >= beats) { clearRun(uid, run); return }
+    run.timer = setTimeoutImpl(() => { run.timer = null; void beatOnce(uid, cred, run, index + 1) }, intervalMs)
+    try { run.timer?.unref?.() } catch {}
+  }
+
+  // trigger 由打卡流程调用：当天已触发过、缺 uid/tk 就跳过（同步返回，不等心跳）。
+  const trigger = (cred) => {
+    const uid = String(cred?.uid ?? '').trim()
+    if (!uid || !cred?.tk) return false
+    const day = todayOf(now())
+    if (startedOn.get(uid) === day) return false
+    // 宿主重载后旧实例可能还在跑同一账号：先停掉，避免两轮叠在一起。
+    for (const other of heartbeaters) {
+      if (other === api) continue
+      try { other.stop(uid) } catch {}
+    }
+    startedOn.set(uid, day)
+    const run = { active: true, timer: null }
+    runs.set(uid, run)
+    void beatOnce(uid, cred, run, 0)
+    return true
+  }
+
+  const stop = (uid) => {
+    const key = String(uid ?? '')
+    const run = runs.get(key)
+    if (!run) return
+    run.active = false
+    clearRun(key, run)
+  }
+  const stopAll = () => { for (const uid of [...runs.keys()]) stop(uid) }
+
+  const api = { trigger, stop, stopAll, isRunning: (uid) => runs.has(String(uid ?? '')) }
+  heartbeaters.add(api)
+  return api
+}
 
 // 老凭据/登录时没拿到 key 的账号：首次用到时按桌面作用域自动补取一次，放内存里缓存 10 分钟。
 // 取不到也记一笔（60 秒内不再重试）：宁可当次失败，也不要每个请求都去撞一次接口。
@@ -838,6 +930,26 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
       return false
     }
   }
+  // 协作通知心跳：只在「打卡」时触发一次限时后台任务（默认 10 拍 ≈ 10 分钟，仅北京时间 8–17 点）。
+  const heartbeat = createCheckinHeartbeat({
+    beat: async (cred) => {
+      // 每一拍现取 bot（ensureBot 有 60 秒缓存）；拿不到 bot 就跳过这一拍。
+      // 但登录态过期要原样抛给调度器（它会整轮停掉）：最常见的过期路径是 getBotListV3 回 401。
+      const bot = await ensureBot(cred).catch((error) => {
+        if (error?.signIn === 'expired') throw error
+        return null
+      })
+      if (!bot) return
+      await sendHeartbeat(cred, { botId: bot.id, botToken: bot.token })
+    },
+  })
+  // 打卡流程里调用：默认关闭，只有设置里显式开启才发；当天已触发过也会跳过。任何异常都不能影响打卡。
+  const triggerHeartbeat = (cred) => {
+    try {
+      if (magpie?.option?.(PROVIDER_ID, HEARTBEAT) !== true) return
+      heartbeat.trigger(cred)
+    } catch {}
+  }
   return {
     config: async (config) => {
       config.provider ??= {}
@@ -890,6 +1002,13 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           description:
             '默认只列网页端在售的 23 个模型（都有倍率与厂商窗口）。打开后把网关的 62 个 id 全列出来，' +
             '历史/内部别名（-l3、-unsafe、旧版本号）没有公开倍率，上下文按 262144 / 131072 兜底。改完重新载入插件（或刷新模型列表）生效。',
+        },
+        {
+          key: HEARTBEAT,
+          label: '协作通知心跳（打卡时发 10 分钟，默认关闭）',
+          description:
+            '默认关闭，需要时在这里手动开启。开启后只在每日打卡完成时触发一次：立刻发一拍，之后每分钟一拍，共 10 拍（约 10 分钟），' +
+            '与打卡并行跑、不阻塞打卡。只上报在线状态（/collab-notify/heartbeat），不产生对话、不消耗墨滴。',
         },
       ],
       methods: [
@@ -1287,6 +1406,8 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           // 签到失败不重试第二次（服务端一天只让领一次，重试也是白请求）。
         }
         const message = notes.join('；')
+        // 打卡完成后触发心跳：每日一次去重和限时节奏都在调度器里；这里只负责点火，不等待。
+        triggerHeartbeat(cred)
         if (credit > 0) return { outcome: 'claimed', credit, message }
         return { outcome: 'done', message }
       },
