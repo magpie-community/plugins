@@ -834,8 +834,10 @@ export async function fetchFlowPages(cred, { flowQueryType = 0, accountId = 0, p
 // fetchLedgerTotals 汇总「还有效的发放批次」：发放总额、到期时间、还有剩余的批次数。
 // 账户剩余墨滴只看 /point/getUserPointAccount 的余额，不再读消耗流水倒推每个批次剩多少：
 // 重度账号的消耗流水可到几千条，读不全就会把剩余算高，而余额接口本身就是权威值。
-// 获得流水只用来拿到期时间；余额从最新批次往旧批次回填，仅用于判断哪些批次还有剩余
-// （决定「充值/礼包（N 笔）」和最近到期），不当作每笔的精确余额展示。
+// 获得流水只用来拿到期时间；余额按到期时间从晚到早回填，仅用于判断哪些批次还有剩余
+// （决定「充值/礼包（N 笔）」和最近到期），不当作每笔的精确余额展示。平台消耗按
+// 最先到期先扣：消耗流水的 batchId 记在最先到期的今日批次上、更早发放的充值批次
+// 一笔未扣（见 0.9.0 测试夹具 batchId 401/402），与「先发先扣」不符，故按到期顺序估算。
 export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, balance = 0 } = {}, deps = {}) {
   const income = await fetchFlowPages(cred, { flowQueryType: FLOW_QUERY.income, accountId, pageSize }, deps)
   // 收入按批次记账：每条收入有自己的到期时间。没有 batchId 的收入无法归属到某一笔，跳过。
@@ -856,23 +858,26 @@ export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, 
   const isExpired = (batch) => batch.status === -1 || (batch.expiresAt > 0 && batch.expiresAt <= nowMs)
   const activeBatches = [...batches.values()].filter((batch) => !isExpired(batch))
   const incomeTotal = activeBatches.reduce((n, batch) => n + batch.amount, 0)
-  // 平台按发放先后消耗，剩余优先落在最新发放的批次上。用余额从新到旧回填，
-  // 只用于挑选「最近到期」和统计还有剩余的批次，不展示每笔的估算剩余。
+  // 平台先扣最先到期的批次，剩余优先落在最晚到期的批次上。用余额按到期时间
+  // 从晚到早回填（无到期时间视为最晚），只用于挑选「最近到期」和统计还有剩余的
+  // 批次，不展示每笔的估算剩余。
   let left = Math.max(0, Number(balance) || 0)
+  const expiryOf = (batch) => (batch.expiresAt > 0 ? batch.expiresAt : Infinity)
   const batchesWithLeft = [...activeBatches]
-    .sort((a, b) => b.createdAt - a.createdAt)
+    .sort((a, b) => (expiryOf(b) - expiryOf(a)) || (b.createdAt - a.createdAt))
     .map((batch) => {
       const covered = Math.min(batch.amount, left)
       left -= covered
       return { ...batch, estimatedRemaining: covered }
     })
     .filter((batch) => batch.estimatedRemaining > 0)
-  // 有效期只有一天左右的是“今日积分”（墨宝加油站/签到类奖励），不算进长期池子的“充值/礼包”里。
+  // 有效期只有一天左右的是短效批次：墨宝加油站的“今日积分”不算进充值/礼包池；
+  // 每日签到赠送同样是短效批次，但计入本池（按要求算进充值）。
   const isDaily = (batch) =>
     batch.createdAt > 0 && batch.expiresAt > batch.createdAt &&
     batch.expiresAt - batch.createdAt <= 36 * 3600 * 1000
   const pools = batchesWithLeft
-    .filter((batch) => !isDaily(batch))
+    .filter((batch) => !isDaily(batch) || !/加油站/.test(batch.desc || ''))
     .sort((a, b) => (a.expiresAt || Infinity) - (b.expiresAt || Infinity))
   // 最近一次「真的会有墨滴作废」的到期：只在估算还有剩余量的未过期批次里取最早的一个。
   const nearestExpiry = batchesWithLeft

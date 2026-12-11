@@ -542,17 +542,46 @@ test('墨滴账本：只读获得流水，按余额倒推还有剩余的批次�
         ] } }
       },
     })
-    // 余额 30500：从最新批次回填，302（今日积分）1000 + 301 充值 29500；303 已过期，整体剔除。
+    // 余额 30500：平台先扣最先到期的批次，按到期从晚到早回填——301 充值剩满 30000、
+    // 302 今日积分剩 500；303 已过期，整体剔除。nearestExpiry 仍是 302（还有剩余）。
     const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 30500 }, { fetchImpl })
     assert.equal(ledger.income, 31000)
     assert.equal(ledger.expiredCount, 1)
     assert.equal(ledger.pools.length, 1)
     assert.equal(ledger.pools[0].batchId, 301)
-    assert.equal(ledger.pools[0].estimatedRemaining, 29500)
+    assert.equal(ledger.pools[0].estimatedRemaining, 30000)
     assert.equal(ledger.nearestExpiry, (nowSecs + 1000) * 1000)
     assert.equal(ledger.truncated, false)
     assert.ok(calls.length >= 1)
     assert.ok(calls.every((c) => c.body.flowQueryType === 1))
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('墨滴账本：每日签到赠送计入充值池，加油站今日积分不计', async () => {
+  const realNow = Date.now
+  const ANCHOR = Date.parse('2026-06-15T04:00:00Z')
+  Date.now = () => ANCHOR
+  try {
+    const nowSecs = Math.floor(Date.now() / 1000)
+    const { fetchImpl } = mockFetch({
+      '/point/getUserPointFlowInfo': (body) => {
+        assert.equal(body.flowQueryType, 1, '只读获得流水，不读消耗流水')
+        return { code: 0, success: true, data: { pageNo: 1, pageSize: body.pageSize, totalCount: 3, list: [
+          { pointAmount: 30000, batchId: 301, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+          { pointAmount: 1000, batchId: 302, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 85400 },
+          { pointAmount: 2000, batchId: 304, desc: '每日签到', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 7200, gmtCreated: nowSecs - 3600 },
+        ] } }
+      },
+    })
+    // 余额 32500：按到期从晚到早回填，301 剩 30000、304 签到剩 2000、302 加油站剩 500。
+    // 池子含签到批次 304、不含加油站批次 302（按到期升序，304 在前）。
+    const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 32500 }, { fetchImpl })
+    assert.equal(ledger.income, 33000)
+    assert.deepEqual(ledger.pools.map((p) => p.batchId), [304, 301])
+    assert.equal(ledger.pools[0].estimatedRemaining, 2000)
+    assert.equal(ledger.pools[1].estimatedRemaining, 30000)
   } finally {
     Date.now = realNow
   }
@@ -598,8 +627,10 @@ test('用量卡：已用 = 未过期发放 − 余额，录音时长与活跃地
     assert.match(usage.windows[0].display, /最近到期 /)
     assert.equal(usage.balance, '30500 墨滴')
     assert.equal(names[1], '充值/礼包（1 笔）')
-    assert.equal(usage.windows[1].balance, 30500)
-    assert.match(usage.windows[1].display, /剩余 30500 墨滴/)
+    // 本行报本池剩余：402 充值池估算剩余 30000，不是账户总余额 30500
+    // （其中 1000 是加油站今日积分，已消耗的 500 记在该批次 401 上，不计入本池）。
+    assert.equal(usage.windows[1].balance, 30000)
+    assert.match(usage.windows[1].display, /剩余 30000 墨滴/)
     assert.match(usage.windows[1].display, /最近到期 /)
     assert.equal(usage.windows[1].runsOutAt, undefined)
     assert.equal(names[2], '录音时长')
@@ -634,6 +665,29 @@ test('用量卡：没有可用充值/礼包时也显示这一行（0 墨滴）',
     assert.ok(recharge, '没有可用充值/礼包时也要有这一行')
     assert.equal(recharge.balance, 0)
     assert.match(recharge.display, /暂无可用充值\/礼包/)
+    assert.equal(usage.balance, '818 墨滴')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('用量卡：获得流水归属不上批次时不出充值/礼包行（未知不当作 0）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 818 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { pageNo: 1, pageSize: 1000, totalCount: 2, list: [
+      { pointAmount: 1000, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 80000 },
+      { pointAmount: 5000, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+    ] } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    // 流水行都没有 batchId：余额 818 由哪些批次组成无从得知，不能断言「暂无」。
+    assert.ok(!usage.windows.some((w) => w.name.startsWith('充值/礼包')), '归属不上时不应出现充值/礼包行')
+    assert.ok(!usage.windows.some((w) => w.name === '墨滴用量'), '发放总额无从归属时墨滴用量行也不应出现')
     assert.equal(usage.balance, '818 墨滴')
   } finally {
     globalThis.fetch = original
