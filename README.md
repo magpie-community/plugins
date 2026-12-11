@@ -84,6 +84,7 @@ These packages aren't OpenCode plugins. magpie runs them in its gateway, on the 
 | [param-override](packages/param-override) | New API's 参数覆盖 (`param_override`): set, delete, move, copy or rewrite request fields, for some models or under conditions, or turn a request away |
 | [model-map](packages/model-map) | New API's 模型重定向 (`model_mapping`): send a model under another name, by name or `/pattern/`; replies name the model asked for |
 | [system-prompt](packages/system-prompt) | Your own system prompt on every request, or on some agents' or models', in each API's own place |
+| [agent-brief](packages/agent-brief) | A different supplementary system prompt per agent or model: a list of rules, each with its own brief, agents, models, override and position |
 | [session-title](packages/session-title) | Format automatic session titles with presets or your own rule (`{date}`, `{verb}`, `{topic}`), timezone-aware dates, and a visual settings page; rewrites Claude Desktop Code by default, with opt-in targets for Claude Code, Codex, DeepSeek Harness (dsh), Chat, custom matchers, and non-streamed reply sanitization |
 | [output-strategy](packages/output-strategy) | Seven composable output styles with a selection panel; off by default, cache-stable, and Codex `instructions` stay untouched |
 | [word-guard](packages/word-guard) | New API's 敏感词过滤: turn away or mask words and patterns in what users send, and in replies |
