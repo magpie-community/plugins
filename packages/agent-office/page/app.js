@@ -47,6 +47,7 @@
     preferredJumpHost: typeof opts.preferredJumpHost === "string" ? opts.preferredJumpHost : "",
   }
   let manualLang = opts.lang === "auto" || M.LANG_NAMES[opts.lang] ? opts.lang : "auto"
+  const activityMemo = new Map()
   const state = {
     snap: null, loaded: false, all: [], list: [], open: "", hover: "", showText: true,
     alerts: new Map(), alertsSeeded: false, scene3Failed: false,
@@ -1023,6 +1024,8 @@
       if (wasText) $("toasts").replaceChildren()
       if (!state.open) clearPanelText()
     }
+    // a worker walks to where its work settles, not to each tool for a second
+    state.list = M.settleActivity(activityMemo, state.list, now)
     const c = M.counts(state.list)
     const set = (id, v) => { const n = $(id); if (n.textContent !== String(v)) n.textContent = v }
     set("nNeed", c.needYou)

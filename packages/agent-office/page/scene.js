@@ -62,8 +62,31 @@
   const ZONE_SPOTS = []
   for (let j = 0; j < 3; j++) for (let i = 0; i < 4; i++) ZONE_SPOTS.push([ZONE.x + 0.6 + i * 1.05 + (j % 2) * 0.3, ZONE.y + 0.6 + j * 1.05])
   const ERROR_SPOTS = [[12.3, 9.6], [14.5, 8.6], [12.9, 10.45], [14.6, 10.3]]
-  const WANDER = [[7.0, 4.4], [8.6, 5.7], [6.0, 5.8], [9.0, 8.0], [10.2, 9.0], [4.9, 4.8], [5.0, 3.4], [9.6, 2.9], [2.4, 6.0]]
+  const WANDER = [[7.0, 4.4], [9.4, 6.0], [5.2, 5.4], [9.0, 8.0], [10.2, 9.0], [4.9, 4.8], [5.0, 3.4], [9.6, 2.9], [2.4, 6.0]]
   const DOOR = [0.6, 2.6]
+
+  // ---- work stations ---------------------------------------------------
+  // A working worker goes where its work is (AgentOfficeModel.activity): a
+  // shell at the terminal on the far wall, reading and searching at the
+  // bookshelf, the web at the holo globe, thinking at the huddle's board,
+  // a reply at the outbox by the east wall. Editing, and a tool we don't
+  // know, stay at the worker's own desk, which is kept for it while it is
+  // away. Each spot faces what it works at.
+  const TERMINAL = { x: 14.0, y: 0.5, w: 1.6, d: 1.0 }
+  const OUTBOX = { x: 15.0, y: 4.4, w: 0.6, d: 1.3 }
+  const STATIONS = {
+    shell: [[14.4, 1.95, "n"], [15.0, 1.95, "n"], [13.6, 1.05, "e"]],
+    read: [[1.7, 1.6, "n"], [2.8, 1.6, "n"]],
+    web: [[5.85, 5.7, "e"], [8.35, 5.7, "w"], [5.85, 6.35, "e"], [8.35, 6.35, "w"]],
+    think: [[7.15, 3.95, "n"], [8.35, 3.95, "n"]],
+    reply: [[14.5, 4.75, "e"], [14.5, 5.4, "e"]],
+  }
+  // where each station's sign hangs, in the venues' manner
+  const STATION_SIGNS = [
+    { kind: "shell", key: "venueTerminal", label: "TERMINAL", x: TERMINAL.x + TERMINAL.w / 2, y: TERMINAL.y + 0.3, z: 1.85, color: "#f59e0b" },
+    { kind: "web", key: "venueWeb", label: "WEB", x: 7.1, y: 6.0, z: 2.2, color: "#93c5fd" },
+    { kind: "reply", key: "venueOutbox", label: "OUTBOX", x: OUTBOX.x + OUTBOX.w / 2, y: OUTBOX.y + OUTBOX.d / 2, z: 1.55, color: "#2dd4bf" },
+  ]
 
   // ---- activity venues -------------------------------------------------
   // A finished worker doesn't only sleep on the sofa any more: it drifts
@@ -98,9 +121,10 @@
     [8.4, 10.5, 1.35, 1.25], // crates
     [12.65, 8.85, 1.2, 1.2], // the reactor
     [14.3, 6.6, 1.2, 1.6], // the broken console
-    [14.0, 0.5, 1.6, 1.0], // the console on the far wall
+    [TERMINAL.x, TERMINAL.y, TERMINAL.w, TERMINAL.d], // the terminal on the far wall
+    [OUTBOX.x, OUTBOX.y, OUTBOX.w, OUTBOX.d], // the outbox by the east wall
   ]
-  const FREE = [...DESKS.map((d) => d.seat), ...SOFA_APPROACH, ...ZONE_SPOTS, ...ERROR_SPOTS, ...WANDER, ...ACTIVITIES.map((a) => [a.ax, a.ay]), DOOR]
+  const FREE = [...DESKS.map((d) => d.seat), ...SOFA_APPROACH, ...ZONE_SPOTS, ...ERROR_SPOTS, ...WANDER, ...ACTIVITIES.map((a) => [a.ax, a.ay]), ...Object.values(STATIONS).flat(), DOOR]
 
   // A coarse grid of where a worker may walk, and the shortest way across
   // it: eight neighbours, diagonals only when both sides are free, then
@@ -825,6 +849,12 @@
         g.beginPath(); g.moveTo(hx - r * 1.1, hy); g.lineTo(hx + r * 1.1, hy); g.lineTo(hx + r * 0.5, hy + S.s * 0.68); g.lineTo(hx - r * 0.5, hy + S.s * 0.68); g.fill()
         g.fillStyle = "#93c5fd"
         g.beginPath(); g.arc(hx, hy, r, 0, Math.PI * 2); g.fill()
+        // a globe's meridian and parallels: where a worker looks up the web
+        g.strokeStyle = "rgba(30,64,175,.45)"; g.lineWidth = 1
+        g.beginPath(); g.ellipse(hx, hy, r * 0.45, r, 0, 0, Math.PI * 2); g.stroke()
+        g.beginPath(); g.moveTo(hx - r, hy); g.lineTo(hx + r, hy); g.stroke()
+        g.beginPath(); g.ellipse(hx, hy - r * 0.5, r * 0.86, r * 0.12, 0, 0, Math.PI * 2); g.stroke()
+        g.beginPath(); g.ellipse(hx, hy + r * 0.5, r * 0.86, r * 0.12, 0, 0, Math.PI * 2); g.stroke()
         g.strokeStyle = "#dbeafe"; g.lineWidth = 2
         g.beginPath(); g.ellipse(hx, hy, r * 1.7, r * 0.45, -0.2 + Math.sin(this.t) * 0.05, 0, Math.PI * 2); g.stroke()
         g.restore()
@@ -865,11 +895,38 @@
         S.onRight(14.4, 6.7, 0.75, 0.9, 1.4, 0.55, 0.1, 0.15, 0.9, 0.85, broken ? (Math.sin(this.t * 8) > 0 ? "#ef4444" : "#7f1d1d") : "#0ea5e9")
         S.box(14.75, 7.25, 1.3, 0.2, 0.2, 0.2, broken ? "#ef4444" : "#22c55e", { line: false })
       })
-      // a console on the far wall's right
-      add(14.0, 0.5, 1.6, 1.0, () => {
-        S.box(14.0, 0.5, 0, 1.6, 1.0, 0.8, "#4b5563")
-        S.box(14.1, 0.5, 0.8, 1.4, 0.35, 0.6, "#374151")
-        S.onFront(14.1, 0.5, 0.8, 1.4, 0.35, 0.6, 0.1, 0.15, 0.9, 0.85, glow("#f59e0b"))
+      // the terminal on the far wall's right: a prompt and its output
+      // scroll while somebody runs a command at it
+      const T = TERMINAL
+      add(T.x, T.y, T.w, T.d, () => {
+        S.box(T.x, T.y, 0, T.w, T.d, 0.8, "#4b5563")
+        S.box(T.x + 0.1, T.y, 0.8, T.w - 0.2, 0.35, 0.6, "#374151")
+        S.onFront(T.x + 0.1, T.y, 0.8, T.w - 0.2, 0.35, 0.6, 0.1, 0.15, 0.9, 0.85, "#1c1917")
+        const busy = [...this.workers.values()].some((w) => w.kind === "shell" && !w.walking)
+        const roll = this.reducedMotion ? 0 : Math.floor(this.t * 2.5)
+        for (let l = 0; l < 4; l++) {
+          const v = 0.7 - l * 0.15
+          const len = l === 3 ? 0.16 : 0.3 + 0.45 * rnd(roll + l, 5)
+          S.onFront(T.x + 0.1, T.y, 0.8, T.w - 0.2, 0.35, 0.6, 0.16, v, 0.16 + (busy || l < 2 ? len : 0.12) * 0.74, v + 0.07, l === 3 ? glow("#f59e0b") : "rgba(251,191,36,.7)")
+        }
+        // the keyboard shelf
+        S.box(T.x + 0.2, T.y + 0.62, 0.8, T.w - 0.4, 0.3, 0.04, "#1f2937", { line: false })
+      })
+      // the outbox: a mail sorter against the east wall, letters in its
+      // slots, a lamp that lights while a reply goes out
+      const O = OUTBOX
+      add(O.x, O.y, O.w, O.d, () => {
+        S.box(O.x, O.y, 0, O.w, O.d, 1.05, "#3f6a68")
+        S.box(O.x - 0.02, O.y - 0.02, 1.05, O.w + 0.04, O.d + 0.04, 0.06, "#2c4a48")
+        for (let i = 0; i < 3; i++) {
+          // three trays, stepping up toward the wall, each with letters
+          const ty = O.y + 0.12 + i * 0.38
+          S.box(O.x + 0.06, ty, 1.11, 0.42, 0.3, 0.05, "#e7e5e4", { line: false })
+          for (let k = 0; k < 2; k++) S.box(O.x + 0.1 + k * 0.05, ty + 0.04 + k * 0.1, 1.16 + k * 0.03, 0.32, 0.16, 0.02, ["#f8fafc", "#fef3c7", "#dbeafe"][(i + k) % 3], { line: false })
+        }
+        const sending = [...this.workers.values()].some((w) => w.kind === "reply" && !w.walking)
+        S.box(O.x + 0.2, O.y + O.d - 0.25, 1.11, 0.16, 0.16, 0.12, sending ? glow("#2dd4bf") : "#475569", { line: false })
+        S.onFront(O.x, O.y, 0.2, O.w, O.d, 1.05, 0.15, 0.2, 0.85, 0.75, "#2c4a48")
       })
       // the activity venues: coffee counter, table tennis, reading shelf,
       // whiteboard huddle, arcade cabinet, and the office cat on the shelf
@@ -1010,6 +1067,10 @@
         const [x, y] = this.P(a.x + a.w / 2, a.y + a.d / 2, a.lz)
         this.text(globalThis.AgentOfficeModel?.text(this.lang)?.[({bookshelf:"venueReading",arcade:"venueArcade",meeting:"venueMeeting",pingpong:"venuePingpong",coffee:"venueCoffee"})[a.id]] || a.label, x, y, Math.max(7, this.s * 0.14), a.color, "800")
       }
+      for (const st of STATION_SIGNS) {
+        const [x, y] = this.P(st.x, st.y, st.z)
+        this.text(globalThis.AgentOfficeModel?.text(this.lang)?.[st.key] || st.label, x, y, Math.max(7, this.s * 0.14), st.color, "800")
+      }
     }
 
     sofaLayer(front) {
@@ -1059,8 +1120,12 @@
     setAgents(list) {
       const seen = new Set()
       const used = { seat: new Set(), sofa: new Set(), zone: new Set(), err: new Set(), activity: new Set(), wander: new Set() }
-      const kindOf = (a) => (a.status === "waiting" ? "zone" : a.status === "error" ? "err" : a.status === "done" ? "activity" : "seat")
+      for (const k of Object.keys(STATIONS)) used[k] = new Set()
+      const working = (a) => a.status !== "waiting" && a.status !== "error" && a.status !== "done"
+      const kindOf = (a) => (a.status === "waiting" ? "zone" : a.status === "error" ? "err" : a.status === "done" ? "activity"
+        : STATIONS[a.activity] ? a.activity : "seat")
       const spots = {
+        ...STATIONS,
         seat: DESKS.map((d) => [d.seat[0], d.seat[1], d.face || "n"]),
         sofa: SOFA.map(([x, y], i) => [x, y, SOFA_FACE[i]]),
         zone: ZONE_SPOTS.map(([x, y]) => [x, y, "s"]),
@@ -1068,10 +1133,13 @@
         activity: ACTIVITY_SPOTS,
         wander: WANDER.map(([x, y]) => [x, y, "s"]),
       }
-      // the ones whose place is still theirs keep it
+      // the ones whose place is still theirs keep it, and a worker away at
+      // a station keeps its desk to come back to
       for (const a of list) {
         const w = this.workers.get(a.key)
-        if (w && w.kind === kindOf(a) && w.slot >= 0) used[w.kind].add(w.slot)
+        if (!w) continue
+        if (working(a) && w.desk >= 0) used.seat.add(w.desk)
+        if (w.kind === kindOf(a) && w.slot >= 0) used[w.kind].add(w.slot)
       }
       for (const a of list) {
         seen.add(a.key)
@@ -1079,19 +1147,34 @@
         if (!w) {
           const sk = SKIN[a.seed % SKIN.length], hr = HAIR[(a.seed >>> 5) % HAIR.length]
           // its own place in the doorway, so a crowd doesn't stand in one spot
-          const [sx, sy] = this.first ? [null, null] : [DOOR[0], DOOR[1] + (((a.seed >>> 3) % 7) - 3) * 0.3]
-          w = { key: a.key, x: sx, y: sy, skin: sk, hair: hr, pants: PANTS[(a.seed >>> 9) % PANTS.length], long: (a.seed >>> 13) % 3 === 0, kind: "", slot: -1, phase: rnd(a.seed, 3) * 6 }
+          // (with reduced motion it fades in where it is going instead)
+          const [sx, sy] = this.first || this.reducedMotion ? [null, null] : [DOOR[0], DOOR[1] + (((a.seed >>> 3) % 7) - 3) * 0.3]
+          w = { key: a.key, x: sx, y: sy, skin: sk, hair: hr, pants: PANTS[(a.seed >>> 9) % PANTS.length], long: (a.seed >>> 13) % 3 === 0, kind: "", slot: -1, desk: -1, phase: rnd(a.seed, 3) * 6 }
+          if (this.reducedMotion && !this.first) { w.alpha = 0; w.fading = "in" }
           this.workers.set(a.key, w)
         }
         w.a = a
         w.color = a.brand.color
         let kind = kindOf(a)
+        if (!working(a)) w.desk = -1
+        else if (!(w.desk >= 0)) {
+          // its own desk, held while it works, wherever the work takes it
+          for (let i = 0; i < DESKS.length; i++) {
+            const j = (a.seed + i) % DESKS.length
+            if (!used.seat.has(j)) { w.desk = j; used.seat.add(j); break }
+          }
+        }
         if (w.kind !== kind || w.slot < 0) {
-          const n = spots[kind].length
           let slot = -1
-          for (let i = 0; i < n; i++) {
-            const j = (a.seed + i) % n
-            if (!used[kind].has(j)) { slot = j; break }
+          if (kind === "seat") slot = w.desk >= 0 ? w.desk : -1
+          else {
+            const n = spots[kind].length
+            for (let i = 0; i < n; i++) {
+              const j = (a.seed + i) % n
+              if (!used[kind].has(j)) { slot = j; break }
+            }
+            // a full station: work at its own desk instead
+            if (slot < 0 && STATIONS[kind] && w.desk >= 0) { kind = "seat"; slot = w.desk }
           }
           if (slot < 0) {
             // no room left there: stand about
@@ -1153,6 +1236,7 @@
     step(dt) {
       const v = 2.6 * dt
       for (const w of this.workers.values()) {
+        if (this.reducedMotion) { this.fadeTo(w, dt); continue }
         if (!w.path) w.path = NAV.path([w.x, w.y], [w.tx, w.ty], w.transit)
         w.transit = w.path[0]?.[2] ?? null
         let left = v
@@ -1173,6 +1257,23 @@
         if (!w.walking) w.transit = null
       }
       this.spread()
+    }
+
+    // With reduced motion nobody walks: a worker fades out where it was and
+    // back in where it goes, 150 ms each way.
+    fadeTo(w, dt) {
+      const k = dt / 0.15
+      w.walking = false
+      w.transit = null
+      w.path = []
+      if (!w.fading && Math.hypot(w.tx - w.x, w.ty - w.y) > 0.01) w.fading = "out"
+      if (w.fading === "out") {
+        w.alpha = Math.max(0, (w.alpha ?? 1) - k)
+        if (w.alpha === 0) { w.x = w.tx; w.y = w.ty; w.fading = "in" }
+      } else if (w.fading === "in") {
+        w.alpha = Math.min(1, (w.alpha ?? 0) + k)
+        if (w.alpha === 1) w.fading = null
+      }
     }
 
     // nobody stands inside anybody: the ones on the move give way, and a
@@ -1200,6 +1301,15 @@
     }
 
     worker(w) {
+      if ((w.alpha ?? 1) >= 1) return this.figure(w)
+      if (w.alpha <= 0) return
+      this.g.save()
+      this.g.globalAlpha = w.alpha
+      this.figure(w)
+      this.g.restore()
+    }
+
+    figure(w) {
       const S = this, t = this.t + w.phase, a = w.a
       const st = a.status
       const sitting = !w.walking && (w.kind === "seat" || this.sofaSlot(w) >= 0)
@@ -1448,6 +1558,7 @@
 
   globalThis.AgentOfficeScene = {
     Scene, ROOM, DESKS, SOFA, ZONE, ZONE_SPOTS, NAV, BLOCKERS, SOFA_APPROACH, SOFA_FACE, DESKS, idlePose,
+    STATIONS, STATION_SIGNS, TERMINAL, OUTBOX, WANDER, DOOR,
     // activity venues and the new clock/camera helpers
     ACTIVITIES, POIS, POI_APPROACHES, ACTIVITY_SPOTS, SKY_PHASES, CAMERA,
     dayPhase, phaseOfHour, activityDwell,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.11 · 2026-12-12
+
+### Added
+
+- **Workers go where the work is.** A worker running a shell command walks to the terminal, one reading or searching files to the bookshelf, one fetching or searching the web to the globe; thinking happens at the whiteboard and a reply goes out at the outbox. Editing, writing and tools with no place of their own stay at the worker's own desk, which is kept for it while it is away. Waiting for you, done and error are where they were. Tool names are sorted for every agent the office reads: Claude Code, Codex (`shell`, `exec_command`, `apply_patch`), Gemini CLI and Qwen Code, Copilot CLI, Kimi Code, Pi and omp, agy, Cursor, Grok Build's titles, and `mcp__` tools.
+- Every scene has the five stations: the 3D office and its ten themes (a terminal bank, a globe and an outbox in each theme's materials, the bookshelf moved to the west wall, and a chalkboard, map, parchment, cork or glass board where a theme had no whiteboard), and the ISO and 2D views (a terminal and an outbox with signs in all nine languages, and a globe on the hologram table).
+- A worker between two tool calls doesn't run back and forth: a move from one station to another waits until the new activity has held for 1.5 s. With reduced motion on, workers don't walk: in ISO and 2D they fade out and back in at the new spot, in 3D they leave and reappear there after a short cut.
+
 ## 0.3.10 · 2026-12-08
 
 ### Added
