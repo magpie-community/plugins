@@ -605,6 +605,11 @@ page the realm bills on:
 - **What it shows:** one Credits window: the credits used of the packs'
   total, with the share, which magpie shows as used or left like
   WorkBuddy's.
+- **Free credits (since 0.2.70):** the window says `free` while a live pack
+  with credits left was given for nothing: Trae charged nothing for it
+  (`charge_amount` 0, as the monthly 每月登录赠送 pack and each 签到奖励
+  reward are) and it is no paid plan's own pack. A magpie group spending
+  free quota first then spends the account first, whatever its plan.
 
 **Trae CN, an enterprise (SaaS) account** — Trae's enterprise console, which
 bills in yuan rather than in the credits the consumer page counts. The

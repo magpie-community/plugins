@@ -256,6 +256,9 @@ const SITES = {
           const w = { name: "Credits", used: Math.max(0, Math.min(100, (c.used / c.limit) * 100)), amount: round(c.used), limit: round(c.limit), unit: "credits" }
           if (c.until) w.resetsAt = new Date(c.until).toISOString()
           if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+          // credits given for nothing are left: magpie spends this account
+          // first in a group that spends free quota first, whatever its plan
+          if (c.free) w.free = true
           out.windows = [w]
         }
         return out
@@ -4320,12 +4323,21 @@ const effortOf = (levels, effort) => {
 // the soonest end of a pack that still has credits left and has not ended:
 // a spent daily pack or one already past its end changes nothing on the
 // account, so it does not name the date the credits turn over (#718, #1157).
-function credits(v, now = Date.now()) {
+//
+// free is whether a pack that still has credits left and has not ended was
+// given for nothing: Trae charged nothing for it (charge_amount 0, as the
+// monthly 每月登录赠送 pack and each 签到奖励 reward are, #718) and it is no
+// paid plan's own pack (plans: the realm's [product_type, identity] table,
+// identity 0 being Free). A paid plan's pack is never counted free, so an
+// answer that left charge_amount at 0 on one can't make a paid account free.
+function credits(v, now = Date.now(), plans = []) {
   let limit = 0
   let used = 0
   let unlimited = false
   let soonest = 0
   let lapsing = 0
+  let free = false
+  const paid = new Set((Array.isArray(plans) ? plans : []).filter(([, id]) => id !== 0).map(([type]) => type))
   for (const p of v?.user_entitlement_pack_list ?? []) {
     const bi = p?.entitlement_base_info ?? {}
     const l = Number(bi?.quota?.credits_limit)
@@ -4337,6 +4349,7 @@ function credits(v, now = Date.now()) {
     const end = whenOf(bi.end_time ?? bi.expire_time ?? p.end_time)
     const left = l === -1 || (l > 0 && u < l)
     if (!(end && end > now && left)) continue
+    if (l > 0 && bi.charge_amount !== undefined && bi.charge_amount !== null && Number(bi.charge_amount) === 0 && !paid.has(Number(bi.product_type))) free = true
     // what a finite pack has left is lost at its end, whether or not a
     // new pack follows: lapsing is the credits that go at the soonest end
     // (#718: a TraeCode CN account's sign-in rewards are 31-day packs of
@@ -4345,7 +4358,7 @@ function credits(v, now = Date.now()) {
     if (!soonest || end < soonest) (soonest = end), (lapsing = rest)
     else if (end === soonest) lapsing += rest
   }
-  return { limit, used, unlimited, until: soonest, lapsing }
+  return { limit, used, unlimited, until: soonest, lapsing, free }
 }
 
 const round = (n) => Math.round(n * 100) / 100
@@ -5198,7 +5211,7 @@ const makePlugin = (site) => async ({ client }) => {
     const e = errorOf(r.v)
     if (r.status === 401 || lapsedCode(e.code, site)) return { error: `${a.name || a.uid}: ${site.realm}'s sign-in has expired — sign in again`, signIn: "expired" }
     if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: `${site.realm} ${site.usage.label}: ${e.message || statusLine(r.status)}`, signIn, user: a.name }
-    return site.usage.read(r.v, a, signIn, { credits, round, statusLine })
+    return site.usage.read(r.v, a, signIn, { credits: (v, now) => credits(v, now, site.plans), round, statusLine })
   }
 
   // batchLists is every chat function's model list in one ask, as TRAE
