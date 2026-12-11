@@ -16,6 +16,7 @@ import { browserCandidates, startLoginCapture } from "./lib/browser.mjs";
 import { seal, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
 import { createPkce } from "./lib/pkce.mjs";
+import { repairTrailingAssistant } from "./lib/normalize-trailing-assistant.mjs";
 import { passwordLogin, walkInternals } from "./lib/password.mjs";
 import {
   ENDPOINTS,
@@ -732,11 +733,35 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         },
       ],
 
-      async loader(getAuth) {
+      async loader(getAuth, provider) {
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        return { baseURL, apiKey };
+        // A chat that ends on a plain assistant message is answered with an
+        // empty message by SenseNova's 6.8 flash models. Append an explicit
+        // continuation user turn so the model answers; measured: an empty
+        // user turn does not help, a real continuation instruction does.
+        const nativeFetch = globalThis.fetch;
+        const repairFetch = async (input, init = {}) => {
+          let bodyText = null;
+          if (init?.body != null) bodyText = typeof init.body === "string" ? init.body : null;
+          else if (input instanceof Request) {
+            try { bodyText = await input.clone().text(); } catch { bodyText = null; }
+          }
+          let parsed = null;
+          if (bodyText) {
+            try { parsed = JSON.parse(bodyText); } catch { parsed = null; }
+          }
+          const modelId = parsed?.model || provider?.id || provider?.model || "";
+          const changed = parsed ? repairTrailingAssistant(parsed, { modelId }) : false;
+          if (!changed) return nativeFetch(input, init);
+          const nextInit = { ...init, body: JSON.stringify(parsed) };
+          if (input instanceof Request) {
+            return nativeFetch(new Request(input, nextInit), nextInit);
+          }
+          return nativeFetch(input, nextInit);
+        };
+        return { baseURL, apiKey, fetch: repairFetch };
       },
 
       async usage(getAuth) {
