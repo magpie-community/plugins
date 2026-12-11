@@ -4,10 +4,11 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, droppedBlocks, evictedKeys, findParkedByCall, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
-import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
+import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
+import { putBack, stageSnapshot, takeSnapshot } from "./snapshot.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
@@ -4771,6 +4772,32 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       delete process.env.FAKE_TUI_NO_TOOLS
     }
   }, 30_000)
+
+  test("a turn whose agy exits partway through leaves no brain or conversation store behind (forgetOwned)", async () => {
+    const mine = path.join(state, "magpie-agy-tui", "accounts", "deadbeef12345678")
+    fs.mkdirSync(path.dirname(tokenFile(mine)), { recursive: true })
+    fs.writeFileSync(tokenFile(mine), "")
+    const ac = path.join(mine, ".gemini", "antigravity-cli")
+    const crashedFile = `${record}.crashed`
+    fs.rmSync(crashedFile, { force: true })
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CRASH", "1")
+    try {
+      const res = await handle(mine, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "turn that crashes before transcript" }] }),
+      })
+      expect(res.status).toBeGreaterThanOrEqual(500)
+      await settled()
+      const { conversation } = JSON.parse(fs.readFileSync(crashedFile, "utf8"))
+      expect(conversation).toMatch(/^fake-conversation-/)
+      expect(fs.existsSync(path.join(ac, "brain", conversation))).toBe(false)
+      expect(fs.existsSync(path.join(ac, "conversations", `${conversation}.db`))).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_CRASH
+      fs.rmSync(crashedFile, { force: true })
+    }
+  }, 30_000)
 })
 
 // The real agy (AGY_TUI_TEST_AGY) in magpie's terminal (MAGPIE_EXE, a magpie
@@ -5860,5 +5887,311 @@ describe("one model for each of agy's models, its levels as variants", () => {
     expect(agyModelOf("claude-opus-5-5", null, {})).toBe("claude-opus-5-5")
     expect(agyModelOf("mystery", parseModels(AGY_MODELS), {})).toBe("mystery")
     expect(agyModelOf("gemini-3.8-flash-low", parseModels(AGY_MODELS), { reasoning_effort: "high" })).toBe("gemini-3.8-flash-low")
+  })
+})
+
+describe("disk cleanup: periodic orphan sweep, log pruning, and conversation_summaries.db compaction", () => {
+  test("pruneSummaryStore chunks temp-table FTS5 deletes, skips optimize when nothing removed, requires freelist ratio for VACUUM, gates cache JSON on cleanCache, and works off-thread", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-prune-summary-"))
+    try {
+      const ac = path.join(home, ".gemini", "antigravity-cli")
+      fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+      fs.mkdirSync(path.join(ac, "brain", "on-disk-brain"), { recursive: true })
+      fs.mkdirSync(path.join(ac, "cache"), { recursive: true })
+      fs.writeFileSync(path.join(ac, "conversations", "on-disk-db.db"), "")
+
+      const dbFile = path.join(ac, "conversation_summaries.db")
+      const db = new Database(dbFile)
+      db.run("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT '', workspace_uris text NOT NULL DEFAULT '[]')")
+      db.run("CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID")
+      db.run("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, user_body, agent_body, prefix = '1 2 3')")
+      const insSum = db.prepare("INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES (?, ?, '[]')")
+      const insPar = db.prepare("INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)")
+      const insFts = db.prepare("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES (?, ?, ?)")
+      const rowBody = (prefix, i) => Array.from({ length: 80 }, (_, w) => `${prefix}${i}w${w}`).join(" ")
+      const keepIds = ["kept-in-list", "on-disk-db", "on-disk-brain"]
+      for (const id of keepIds) {
+        insSum.run(id, id)
+        insFts.run(id, `user ${id}`, `agent ${id}`)
+      }
+      const allDead = []
+      db.exec("BEGIN")
+      for (let i = 0; i < 60; i++) {
+        const id = `dead-${i}`
+        allDead.push(id)
+        insSum.run(id, id)
+        insPar.run(id, `parent-${i}`)
+        insFts.run(id, rowBody("deaduser", i), rowBody("deadagent", i))
+      }
+      db.exec("COMMIT")
+      // Optimize once up front so the initial DB is clean with 0 free pages
+      db.exec("INSERT INTO conversations_fts(conversations_fts) VALUES('optimize')")
+      db.exec("VACUUM")
+      db.close(true)
+
+      fs.writeFileSync(path.join(ac, "cache", "conversation_metadata.json"), JSON.stringify({
+        conversations: { "kept-in-list": { ok: 1 }, "on-disk-db": { ok: 1 }, "dead-0": { ok: 0 } },
+      }))
+      fs.writeFileSync(path.join(ac, "cache", "last_conversations.json"), JSON.stringify({
+        a: "kept-in-list",
+        b: "dead-1",
+      }))
+
+      // 1) Compact with nothing dead (all ids kept) and dirty=false must skip both FTS5 optimize and VACUUM
+      const noop = pruneSummaryStore(home, new Set(["kept-in-list", ...allDead]), { compact: true, dirty: false, cleanCache: false, vacuumMinBytes: 4096 })
+      expect(noop).toEqual({ removed: 0, optimized: false, vacuumed: false })
+
+      // 2) Removing a single row (< 25% free pages) runs optimize on compact, but skips VACUUM even with vacuumMinBytes: 0
+      const tiny = pruneSummaryStore(home, new Set(["kept-in-list", ...allDead.slice(1)]), { compact: true, cleanCache: false, vacuumMinBytes: 0 })
+      expect(tiny.removed).toBe(1)
+      expect(tiny.optimized).toBe(true)
+      expect(tiny.vacuumed).toBe(false)
+
+      const beforeSize = fs.statSync(dbFile).size
+      // 3) Delete remaining dead rows in chunks without compact or cleanCache
+      const delOnly = pruneSummaryStore(home, new Set(["kept-in-list"]), { compact: false, cleanCache: false, chunkSize: 25 })
+      expect(delOnly.removed).toBe(59)
+      expect(delOnly.optimized).toBe(false)
+      expect(delOnly.vacuumed).toBe(false)
+      // Cache JSONs untouched when cleanCache is false
+      expect(Object.keys(JSON.parse(fs.readFileSync(path.join(ac, "cache", "conversation_metadata.json"), "utf8")).conversations)).toContain("dead-0")
+
+      // 4) Compact with dirty=true and >= 25% free pages runs optimize + VACUUM and shrinks the DB
+      const compacted = pruneSummaryStore(home, new Set(["kept-in-list"]), { deleteRows: false, compact: true, dirty: true, cleanCache: true, vacuumMinBytes: 4096 })
+      const afterSize = fs.statSync(dbFile).size
+      expect(compacted.optimized).toBe(true)
+      expect(compacted.vacuumed).toBe(true)
+      expect(afterSize).toBeLessThan(beforeSize / 2)
+
+      // 5) Off-thread worker prunes dead rows without blocking the event loop
+      const db2 = new Database(dbFile)
+      db2.run("INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES ('worker-dead', 'worker-dead', '[]')")
+      db2.run("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES ('worker-dead', 'u', 'a')")
+      db2.close(true)
+      const workerRes = await pruneSummaryStoreOffThread(home, new Set(["kept-in-list"]), { deleteRows: true, compact: true, cleanCache: false, vacuumMinBytes: 4096 })
+      expect(workerRes.removed).toBe(1)
+      expect(workerRes.optimized).toBe(true)
+
+      const check = new Database(dbFile)
+      expect(check.query("SELECT conversation_id FROM conversation_summaries ORDER BY conversation_id").all().map((r) => r.conversation_id)).toEqual([...keepIds].sort())
+      expect(check.query("SELECT conversation_id FROM conversation_parents").all()).toEqual([])
+      expect(check.query("SELECT conversation_id FROM conversations_fts ORDER BY conversation_id").all().map((r) => r.conversation_id)).toEqual([...keepIds].sort())
+      check.close(true)
+
+      expect(Object.keys(JSON.parse(fs.readFileSync(path.join(ac, "cache", "conversation_metadata.json"), "utf8")).conversations).sort()).toEqual(["kept-in-list", "on-disk-db"])
+      expect(JSON.parse(fs.readFileSync(path.join(ac, "cache", "last_conversations.json"), "utf8"))).toEqual({ a: "kept-in-list" })
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("sweepHome protects other processes' conversations even after saveKept, never starves the timer prune, leaves cache JSON alone on timer ticks, and compacts off-thread", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-sweep-"))
+    try {
+      const ac = path.join(home, ".gemini", "antigravity-cli")
+      const convDir = path.join(ac, "conversations")
+      const brainDir = path.join(ac, "brain")
+      const logDir = path.join(ac, "log")
+      const cacheDir = path.join(ac, "cache")
+      fs.mkdirSync(convDir, { recursive: true })
+      fs.mkdirSync(brainDir, { recursive: true })
+      fs.mkdirSync(logDir, { recursive: true })
+      fs.mkdirSync(cacheDir, { recursive: true })
+
+      const now = Date.now()
+      const minAgo = (m) => new Date(now - m * 60_000)
+
+      // 1) kept conversation in this process (real SQLite store so takeSnapshot/putBack work; old mtime, must survive)
+      const k1db = new Database(path.join(convDir, "kept-1.db"))
+      k1db.run("CREATE TABLE t (x INT)")
+      k1db.close(true)
+      fs.mkdirSync(path.join(brainDir, "kept-1"), { recursive: true })
+      fs.writeFileSync(path.join(brainDir, "kept-1", "marker"), "v1")
+      fs.utimesSync(path.join(convDir, "kept-1.db"), minAgo(120), minAgo(120))
+      fs.utimesSync(path.join(brainDir, "kept-1"), minAgo(120), minAgo(120))
+
+      // 2) conversation kept by ANOTHER process on disk, then overwritten by this process's saveKept (45m old, must survive < 24h)
+      fs.writeFileSync(path.join(convDir, "other-proc.db"), "other")
+      fs.mkdirSync(path.join(brainDir, "other-proc"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "other-proc.db"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(brainDir, "other-proc"), minAgo(45), minAgo(45))
+      fs.writeFileSync(path.join(home, "agy-tui-conversations.json"), JSON.stringify({
+        kept: [{ key: "k-other", id: "other-proc", replies: [], at: now - 45 * 60_000 }],
+      }))
+
+      // 2b) conversation held by ANOTHER process's parked tool-call turn (never in KEPT_FILE, 45m old < 60m PARK_DEFAULT_MS, must survive)
+      fs.writeFileSync(path.join(convDir, "other-parked.db"), "parked")
+      fs.mkdirSync(path.join(brainDir, "other-parked"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "other-parked.db"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(brainDir, "other-parked"), minAgo(45), minAgo(45))
+
+      // 2c) ancient conversation from another process (> 24h KEEP_MS, must be deleted)
+      fs.writeFileSync(path.join(convDir, "ancient-other.db"), "old")
+      fs.mkdirSync(path.join(brainDir, "ancient-other"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "ancient-other.db"), minAgo(25 * 60), minAgo(25 * 60))
+      fs.utimesSync(path.join(brainDir, "ancient-other"), minAgo(25 * 60), minAgo(25 * 60))
+
+      // 3) stale orphan created by THIS process (in `made`, 45m old > 30m ORPHAN_MS, must be deleted)
+      fs.writeFileSync(path.join(convDir, "stale-orphan.db"), "")
+      fs.writeFileSync(path.join(convDir, "stale-orphan.db-wal"), "")
+      fs.mkdirSync(path.join(brainDir, "stale-orphan"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "stale-orphan.db"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(convDir, "stale-orphan.db-wal"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(brainDir, "stale-orphan"), minAgo(45), minAgo(45))
+
+      // 4) orphan created by THIS process with old .db but fresh -wal (5m old, must survive)
+      fs.writeFileSync(path.join(convDir, "active-wal.db"), "")
+      fs.writeFileSync(path.join(convDir, "active-wal.db-wal"), "")
+      fs.utimesSync(path.join(convDir, "active-wal.db"), minAgo(90), minAgo(90))
+      fs.utimesSync(path.join(convDir, "active-wal.db-wal"), minAgo(5), minAgo(5))
+
+      const mine = new Set(["stale-orphan", "active-wal"])
+
+      // 5) logs: 55 files aged 40m (must ALL survive — parked turns can wait 60m) + 1 file aged 25h (deleted)
+      for (let i = 0; i < 55; i++) {
+        const f = path.join(logDir, `parked-${String(i).padStart(2, "0")}.log`)
+        fs.writeFileSync(f, "log")
+        const t = new Date(now - (40 * 60_000 + i * 1000))
+        fs.utimesSync(f, t, t)
+      }
+      const ancientLog = path.join(logDir, "ancient.log")
+      fs.writeFileSync(ancientLog, "ancient")
+      fs.utimesSync(ancientLog, minAgo(25 * 60), minAgo(25 * 60))
+
+      // 6) summary DB (with FTS5) + both cache JSON files
+      const dbFile = path.join(ac, "conversation_summaries.db")
+      const db = new Database(dbFile)
+      db.run("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT '', workspace_uris text NOT NULL DEFAULT '[]')")
+      db.run("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, user_body, agent_body)")
+      for (const id of ["kept-1", "other-proc", "other-parked", "stale-orphan", "ancient-other", "already-gone"]) {
+        db.run("INSERT INTO conversation_summaries (conversation_id) VALUES (?)", [id])
+        db.run("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES (?, ?, ?)", [id, id, id])
+      }
+      db.close(true)
+      const metaFile = path.join(cacheDir, "conversation_metadata.json")
+      const lastFile = path.join(cacheDir, "last_conversations.json")
+      fs.writeFileSync(metaFile, JSON.stringify({ conversations: { "kept-1": {}, "already-gone": {} } }))
+      fs.writeFileSync(lastFile, JSON.stringify({ a: "kept-1", b: "already-gone" }))
+
+      // 7) in-flight snapshot restore: stageSnapshot -> periodic sweepHome -> putBack must succeed
+      expect(takeSnapshot(home, "kept-1")).toBe(true)
+      const stage = stageSnapshot(home, "kept-1")
+      expect(stage).not.toBeNull()
+
+      const list = new Map([["k1", { id: "kept-1", replies: [], at: now, lent: true }]])
+      // Simulate this process saving its own list over KEPT_FILE, dropping other-proc from disk
+      saveKept(home, list)
+      expect(JSON.parse(fs.readFileSync(path.join(home, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)).toEqual(["kept-1"])
+
+      // AGY_TUI_KEEP=1 disables cleanup
+      withEnv({ AGY_TUI_KEEP: "1" }, () => {
+        const skipped = sweepHome(home, list, { now, force: true, fromTimer: true, made: mine })
+        expect(skipped).toEqual({ orphans: 0, logs: 0, summaries: 0, optimized: false, vacuumed: false })
+        expect(fs.existsSync(path.join(convDir, "stale-orphan.db"))).toBe(true)
+      })
+
+      // Request-path sweep (fromTimer: false, init: false): deletes stale-orphan, ancient-other & >24h log,
+      // does NOT touch staged snapshot, summary DB, or cache JSON, and protects other-proc & other-parked even after saveKept!
+      const reqSweep = sweepHome(home, list, { now, force: true, made: mine })
+      expect(reqSweep.orphans).toBe(2)
+      expect(reqSweep.logs).toBe(1)
+      expect(reqSweep.summaries).toBe(0)
+      expect(reqSweep.vacuumed).toBe(false)
+      expect(fs.existsSync(stage)).toBe(true)
+      putBack(home, "kept-1", stage)
+      expect(fs.readFileSync(path.join(brainDir, "kept-1", "marker"), "utf8")).toBe("v1")
+      expect(fs.existsSync(path.join(convDir, "other-proc.db"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "other-parked.db"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "ancient-other.db"))).toBe(false)
+      expect(fs.existsSync(path.join(convDir, "stale-orphan.db"))).toBe(false)
+      expect(fs.existsSync(path.join(convDir, "active-wal.db"))).toBe(true)
+      expect(fs.existsSync(ancientLog)).toBe(false)
+      expect(fs.readdirSync(logDir)).toHaveLength(55)
+      // cache JSONs still untouched during non-init sweep
+      expect(Object.keys(JSON.parse(fs.readFileSync(metaFile, "utf8")).conversations)).toContain("already-gone")
+      expect(JSON.parse(fs.readFileSync(lastFile, "utf8"))).toHaveProperty("b", "already-gone")
+
+      // Timer sweep right after a request sweep (30s later, well inside SWEEP_INTERVAL_MS) MUST NOT be starved!
+      const firstTimer = sweepHome(home, list, { now: now + 30_000, fromTimer: true, made: mine, vacuumMinBytes: 4096 })
+      expect(firstTimer).not.toBeNull()
+      expect(firstTimer.summaries).toBe(3)
+      expect(firstTimer.optimized).toBe(true)
+      // Timer sweep MUST leave BOTH cache JSON files alone (only init touches them)
+      expect(Object.keys(JSON.parse(fs.readFileSync(metaFile, "utf8")).conversations)).toContain("already-gone")
+      expect(JSON.parse(fs.readFileSync(lastFile, "utf8"))).toHaveProperty("b", "already-gone")
+
+      // Timer has its own 10-min clock: 5 min after previous timer tick returns null,
+      // even while a request sweep 10m+30s after the first request sweep runs fine.
+      expect(sweepHome(home, list, { now: now + 5 * 60_000, fromTimer: true, made: mine })).toBeNull()
+      const secondReq = sweepHome(home, list, { now: now + 10 * 60_000 + 10_000, made: mine })
+      expect(secondReq).not.toBeNull()
+      // Timer tick 25s after secondReq (and 10m+5s after firstTimer) runs and prunes newly dead rows
+      const db2 = new Database(dbFile)
+      for (let i = 0; i < 40; i++) {
+        db2.run("INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)", [`later-${i}`, "x".repeat(500)])
+        db2.run("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES (?, ?, ?)", [`later-${i}`, "x".repeat(500), "y".repeat(500)])
+      }
+      db2.close(true)
+      const secondTimer = sweepHome(home, list, { now: now + 10 * 60_000 + 35_000, fromTimer: true, made: mine, vacuumMinBytes: 4096 })
+      expect(secondTimer).not.toBeNull()
+      expect(secondTimer.summaries).toBe(40)
+      expect(secondTimer.optimized).toBe(false)
+      expect(secondTimer.vacuumed).toBe(false)
+
+      // After 24h, timer sweep sees summaryDirty from the 40 deletes and runs off-thread optimize + VACUUM
+      const nextDayTimer = sweepHome(home, list, { now: now + 25 * 3600_000, fromTimer: true, offThread: true, made: mine, vacuumMinBytes: 4096 })
+      expect(nextDayTimer.pruning).toBeDefined()
+      const nextDayRes = await nextDayTimer.pruning
+      expect(nextDayRes.optimized).toBe(true)
+      expect(nextDayRes.vacuumed).toBe(true)
+
+      // Another 24h later with 0 deletes in the interim: compact skips both optimize and VACUUM
+      const idleDayTimer = sweepHome(home, list, { now: now + 50 * 3600_000, fromTimer: true, made: mine, vacuumMinBytes: 4096 })
+      expect(idleDayTimer.optimized).toBe(false)
+      expect(idleDayTimer.vacuumed).toBe(false)
+
+      // Init sweep cleans both cache JSONs
+      sweepHome(home, list, { now: now + 50 * 3600_000 + 60_000, force: true, init: true, made: mine })
+      expect(Object.keys(JSON.parse(fs.readFileSync(metaFile, "utf8")).conversations)).toEqual(["kept-1"])
+      expect(JSON.parse(fs.readFileSync(lastFile, "utf8"))).toEqual({ a: "kept-1" })
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("dropKept defers forget while a conversation is held and deletes it once the last hold releases (pendingForget)", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-pending-forget-"))
+    try {
+      const ac = path.join(home, ".gemini", "antigravity-cli")
+      const convDir = path.join(ac, "conversations")
+      const brainDir = path.join(ac, "brain")
+      fs.mkdirSync(convDir, { recursive: true })
+      fs.mkdirSync(brainDir, { recursive: true })
+
+      const makeConv = (id) => {
+        fs.writeFileSync(path.join(convDir, `${id}.db`), "db")
+        fs.mkdirSync(path.join(brainDir, id), { recursive: true })
+        fs.writeFileSync(path.join(brainDir, id, "note"), id)
+      }
+
+      // Case 1: dropped while held -> stays on disk until both holds release, then deleted
+      makeConv("held-conv")
+      const list = new Map()
+      const r1 = hold("held-conv")
+      const r2 = hold("held-conv")
+      await dropKept(home, list, { id: "held-conv", replies: [], at: Date.now() })
+      expect(fs.existsSync(path.join(brainDir, "held-conv"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "held-conv.db"))).toBe(true)
+
+      r1()
+      expect(fs.existsSync(path.join(brainDir, "held-conv"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "held-conv.db"))).toBe(true)
+
+      r2()
+      expect(fs.existsSync(path.join(brainDir, "held-conv"))).toBe(false)
+      expect(fs.existsSync(path.join(convDir, "held-conv.db"))).toBe(false)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 })
