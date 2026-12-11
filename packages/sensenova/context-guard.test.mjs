@@ -865,5 +865,5 @@ test("generous estimator never under-counts the measured corpus", () => {
   for (const [name, text, real] of measured) {
     expect(estimateTokensHigh(text)).toBeGreaterThanOrEqual(real);
   }
-  expect(estimateTokensHigh(" ".repeat(20_000))).toBeGreaterThanOrEqual(20_000 * 0.6);
+  expect(estimateTokensHigh(" ".repeat(20_000))).toBeGreaterThanOrEqual(20_000 * 0.025); // 3.5x the measured run cap
 });

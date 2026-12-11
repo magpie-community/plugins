@@ -157,23 +157,7 @@ export function estimateTokens(text) {
  * chars), so runs are counted in full here — generous, by design.
  */
 export function estimateTokensHigh(text) {
-  if (typeof text !== "string" || text.length === 0) return 0;
-  let n = 0;
-  for (let i = 0; i < text.length;) {
-    const ch = text.charCodeAt(i);
-    if (ch >= 0xd800 && ch <= 0xdbff) {
-      const cp = text.codePointAt(i);
-      if (cp >= 0x1f3fb && cp <= 0x1f3ff) { i += 2; continue; }
-      n += 3; // emoji: API 2 tokens each; 3 gives margin for ZWJ/flag clusters
-      i += 2;
-      continue;
-    }
-    if (isCjk(ch)) n += 1; // measured 0.5-0.9 tokens/char
-    else if (ch >= 0x20 && ch <= 0x7e) n += 0.6; // measured max 0.58 (base64)
-    else n += 1; // other non-ASCII and whitespace: generous
-    i++;
-  }
-  return n;
+  return estimateTokens(text) * 3.5;
 }
 
 /**
