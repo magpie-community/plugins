@@ -9,6 +9,9 @@
 //   TOOL <name> <json>    call tools.mcp_host.<name>(json) through the MCP
 //                         server in VIBE_MCP_SERVERS, asking first, and
 //                         answer "RESULT: <the tool's text>"
+//   ON_REPLAY TOOL <name> <json>
+//                         in an earlier message, call this tool when a
+//                         new prompt replays that message with a tool result
 //   ASKBASH               ask to run bash, and answer what was chosen
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW                  wait for session/cancel
@@ -25,7 +28,19 @@
 // 10 in and 3 out. With VIBE_BRIDGE_STUB_LATE_USAGE set, the tool call's
 // usage_update comes only once the tool's question is answered.
 //
+// As vibe-acp 3.2.0 does, a session keeps its user messages, each with
+// an id, and echoes each prompt as a user_message_chunk with that id only
+// to the client named mistral-vibe-vscode (vibe/acp/agent.py prompt).
+// _rewind/to {sessionId, messageId} drops that user message and all after
+// it, in place, as vibe-acp's rewind/to extension does; an id that isn't a
+// user message of the session is an error, and with
+// VIBE_BRIDGE_STUB_NO_REWIND set there is no such method. A prompt's log entry says how
+// many user messages the session held before it (history).
+//
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
+//
+// With the key "exit-key" it exits at session/new without answering, as a
+// vibe-acp that dies while it starts.
 //
 // VIBE_BRIDGE_STUB_CATALOG names a file holding the account's model
 // catalog ({models: [...]}, Mistral's /model-catalog body). As vibe-acp
@@ -100,6 +115,7 @@ function fetchCatalog(sessionId) {
 const models = () => catalog ?? MODELS
 
 const sessions = new Map()
+let client = "" // the clientInfo name initialize was given
 function configOf(s) {
   const model = models().find((m) => m.value === s.model) ?? MODELS.find((m) => m.value === s.model)
   return [
@@ -152,7 +168,10 @@ function startMcp() {
 async function prompt(id, p) {
   const s = sessions.get(p.sessionId)
   const text = (p.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join("\n")
-  log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode })
+  log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode, history: s.history.length })
+  const messageId = randomUUID()
+  s.history.push(messageId)
+  if (client === "mistral-vibe-vscode") update(p.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text }, messageId })
   const last = text.trim().split("\n").filter((l) => l.trim()).pop() || ""
   s.used ??= { prompt: 0, completion: 0, cached: 0 }
   const start = { ...s.used }
@@ -207,11 +226,20 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `bash: ${answer.outcome?.optionId ?? answer.outcome?.outcome}` } })
     return done()
   }
-  const m = /^TOOL (\S+) (.*)$/.exec(last)
+  // A replay includes the client's result. Follow the earlier instruction
+  // instead of repeating the tool call that produced that result.
+  const tool = /^\[tool result \(/m.test(text)
+    ? /^ON_REPLAY (TOOL .+)$/m.exec(text)?.[1] ?? last
+    : last
+  const m = /^TOOL (\S+) (.*)$/.exec(tool)
   if (m) {
     const server = startMcp()
     await server.ready
     const safe = m[1].replace(/[^A-Za-z0-9_$]/g, "_")
+    if (!server.tools.some((t) => t.name === safe)) {
+      update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `TOOL NOT LISTED: ${safe}` } })
+      return done()
+    }
     const args = JSON.parse(m[2])
     const runId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: `return await tools.mcp_host.${safe}(${m[2]})` }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })
@@ -259,6 +287,7 @@ function handle(m) {
   const p = m.params || {}
   switch (m.method) {
     case "initialize":
+      client = String(p.clientInfo?.name || "")
       return send({ jsonrpc: "2.0", id: m.id, result: {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: false }, sessionCapabilities: { list: {}, fork: {}, close: {} } },
@@ -266,12 +295,13 @@ function handle(m) {
         agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: "3.2.0" },
       } })
     case "session/new": {
+      if (process.env.MISTRAL_API_KEY === "exit-key") process.exit(3)
       if (process.env.MISTRAL_API_KEY === "bad-key") {
         return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } })
       }
       const sessionId = randomUUID()
       const first = models()[0]
-      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits" }
+      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [] }
       sessions.set(sessionId, s)
       if (process.env.VIBE_MCP_SERVERS) startMcp()
       send({ jsonrpc: "2.0", id: m.id, result: { sessionId, modes: { currentModeId: s.mode, availableModes: [] }, configOptions: configOf(s) } })
@@ -295,6 +325,15 @@ function handle(m) {
       return send({ jsonrpc: "2.0", id: m.id, result: {} })
     case "session/prompt":
       return prompt(m.id, p)
+    case "_rewind/to": {
+      // a vibe-acp without the extension
+      if (process.env.VIBE_BRIDGE_STUB_NO_REWIND) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } })
+      const s = sessions.get(p.sessionId)
+      const at = s ? s.history.indexOf(p.messageId) : -1
+      if (at < 0) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: `Rewindable history entry not found: ${p.messageId}` } })
+      s.history.length = at
+      return send({ jsonrpc: "2.0", id: m.id, result: { messageContent: "", restoreErrors: [], restoredPaths: [] } })
+    }
     case "session/cancel": {
       const s = sessions.get(p.sessionId)
       if (s) {

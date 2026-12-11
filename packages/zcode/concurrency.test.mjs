@@ -48,6 +48,13 @@ beforeEach(() => {
   // other suites do (dual.test.mjs)
   _internal.routes.clear()
   _internal.blocked.clear()
+  // and from no kept balance: this file's sign-in is gift-only, and a
+  // balance kept for its jwt has the request read the balance again first
+  // (aloneNames). Every file's jwt is {exp} alone, an hour from the clock's
+  // second, so this file, loaded in the same second as noplan.test.mjs's
+  // last model list, had its first request read billing/balance from this
+  // fake (#2268)
+  _internal.aloneSeen.clear()
 })
 afterEach(() => {
   globalThis.fetch = real

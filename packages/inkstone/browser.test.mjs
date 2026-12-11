@@ -1,12 +1,17 @@
 // The browser helpers that can be tested without launching a browser: the
 // cookie parse, JWT expiry, argv, and the profile location.
 import "./nonet.mjs"
-import { join } from "node:path"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, win32 } from "node:path"
 import { expect, test } from "bun:test"
+import { _internal as I } from "./index.mjs"
 import {
   browserArgs,
   browserCandidates,
+  installSessionProfile,
   jwtExp,
+  oneOffProfileDir,
   profileDir,
   readUaaToken,
   requireBrowser,
@@ -142,3 +147,132 @@ test('the window title is read on Windows only, even when it already shows the c
   }
 })
 
+
+test("the one-off profile sits beside the renewal profile, and neither is created by merely asking for a one-off", () => {
+  // EXDEV: the fresh profile is renamed onto the renewal profile after the
+  // sign-in, so both live in the same parent folder (a /tmp one-off once
+  // broke this on tmpfs). Asking for a one-off must not create the renewal
+  // profile itself — an empty one would turn renewSession's "no profile"
+  // into "gone" and hold pasted accounts that never had a session.
+  const base = mkdtempSync(join(tmpdir(), "inkstone-oneside-"))
+  try {
+    const env = { MAGPIE_INKSTONE_PROFILE: join(base, "cfg", "magpie", "inkstone-browser") }
+    const oneOff = oneOffProfileDir(env)
+    expect(dirname(oneOff)).toBe(dirname(profileDir(env)))
+    expect(existsSync(profileDir(env))).toBe(false)
+    // a second one-off is a sibling with the same parent too
+    const again = oneOffProfileDir(env)
+    expect(dirname(again)).toBe(dirname(oneOff))
+    expect(again).not.toBe(oneOff)
+    rmSync(oneOff, { recursive: true, force: true })
+    rmSync(again, { recursive: true, force: true })
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("a failed move-in restores the previous renewal profile in place", async () => {
+  // the swap is move-old-aside → move-fresh-in → delete-old. If the
+  // move-fresh-in step fails (EXDEV on a volume the same-parent rule can't
+  // foresee, a scanner holding the folder), the old profile must come back
+  // and no -old- sibling may be left behind.
+  const base = mkdtempSync(join(tmpdir(), "inkstone-restore-"))
+  // installSessionProfile reads the renewal spot from MAGPIE_INKSTONE_PROFILE;
+  // without this it would touch the real ~/.config/magpie profile
+  const env = { MAGPIE_INKSTONE_PROFILE: join(base, "magpie", "inkstone-browser") }
+  try {
+    const keep = join(base, "magpie", "inkstone-browser")
+    const fresh = `${keep}-login-abc123`
+    mkdirSync(join(keep, "Default"), { recursive: true, mode: 0o700 })
+    writeFileSync(join(keep, "Default", "Preferences"), JSON.stringify({ account: "previous" }))
+    mkdirSync(join(fresh, "Default"), { recursive: true, mode: 0o700 })
+    writeFileSync(join(fresh, "Default", "Preferences"), JSON.stringify({ account: "fresh" }))
+    // rename that throws EXDEV exactly for the fresh→keep move (the injected
+    // failure the real thing hits on a second volume); the old-aside and the
+    // restore moves go through
+    const realRename = (await import("node:fs")).renameSync
+    const rename = (from, to) => {
+      if (from === fresh && to === keep) throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" })
+      realRename(from, to)
+    }
+    const logs = []
+    await installSessionProfile({ dir: fresh, env, log: (m) => logs.push(String(m)), rename })
+    // the previous profile is back at the renewal spot, byte for byte
+    expect(existsSync(keep)).toBe(true)
+    expect(JSON.parse(readFileSync(join(keep, "Default", "Preferences"), "utf8")).account).toBe("previous")
+    // the fresh one-off is still there (its owner deletes it in the finally)
+    expect(existsSync(fresh)).toBe(true)
+    // no -old- sibling parked next to it
+    const siblings = readdirSync(dirname(keep)).filter((n) => n.includes("-old-"))
+    expect(siblings).toEqual([])
+    // and the log says what happened
+    expect(logs.some((l) => l.includes("moving the fresh profile into place failed"))).toBe(true)
+    expect(logs.some((l) => l.includes("restored in place"))).toBe(true)
+    rmSync(fresh, { recursive: true, force: true })
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("browserName recognises the four Chromium browsers on every platform's path", () => {
+  const sep = win32.sep
+  const win = (...parts) => parts.join(sep)
+  const names = {
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome": "Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge": "Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium": "Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser": "Brave",
+    [win("C:", "Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe")]: "Edge",
+    [win("C:", "Program Files", "Google", "Chrome", "Application", "chrome.exe")]: "Chrome",
+    [win("C:", "Program Files", "BraveSoftware", "Brave-Browser", "Application", "brave.exe")]: "Brave",
+    "/usr/bin/google-chrome": "Chrome",
+    "/usr/bin/microsoft-edge": "Edge",
+    "/usr/bin/chromium": "Chromium",
+    "/usr/bin/brave-browser": "Brave",
+  }
+  for (const [p, name] of Object.entries(names)) expect(I.browserName(p)).toBe(name)
+  expect(I.browserName("/usr/bin/vivaldi-stable")).toBe("vivaldi-stable")
+  expect(I.browserName("/opt/knowledge/bin/knowledge")).toBe("knowledge")
+})
+
+test("Brave is discovered at all three Windows install scopes", () => {
+  const env = {
+    ProgramFiles: "C:" + win32.sep + "Program Files",
+    "ProgramFiles(x86)": "C:" + win32.sep + "Program Files (x86)",
+    LOCALAPPDATA: ["C:", "Users", "Ada", "AppData", "Local"].join(win32.sep),
+  }
+  const brave = [
+    win32.join(env["ProgramFiles(x86)"], "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    win32.join(env.ProgramFiles, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    win32.join(env.LOCALAPPDATA, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates(undefined, { platform: "win32", env, exists: existsIn(brave) })).toEqual(brave)
+  expect(browserCandidates(undefined, { platform: "win32", env, exists: existsIn([brave[1]]) })).toEqual([brave[1]])
+  expect(browserCandidates(undefined, { platform: "win32", env: {}, exists: () => true })).toEqual([])
+})
+
+test("macOS discovery covers the system and user Brave installs beside Chrome, Edge and Chromium", () => {
+  const env = { HOME: "/Users/ada" }
+  const app = (name) => `/Applications/${name}.app/Contents/MacOS/${name}`
+  const all = [
+    app("Microsoft Edge"),
+    app("Google Chrome"),
+    app("Chromium"),
+    "/Users/ada/Applications/Chromium.app/Contents/MacOS/Chromium",
+    app("Brave Browser"),
+    "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates(undefined, { platform: "darwin", env, exists: existsIn(all) })).toEqual(all)
+  const userBrave = "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+  expect(browserCandidates(undefined, { platform: "darwin", env, exists: existsIn([userBrave]) })).toEqual([userBrave])
+})
+
+test("Linux discovery covers Brave's three packaged locations and nothing that is not installed", () => {
+  const existsIn = (paths) => (p) => paths.includes(p)
+  const brave = ["/usr/bin/brave-browser", "/usr/bin/brave", "/opt/brave.com/brave/brave"]
+  expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn(brave) })).toEqual(brave)
+  expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn([]) })).toEqual([])
+  expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn(["/usr/bin/firefox"]) })).toEqual([])
+})

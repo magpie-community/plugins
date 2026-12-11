@@ -49,6 +49,14 @@ export function fakeTrae(siteId = "trae-cn") {
   }
 }
 
+// asIDE: a request that names the Trae CN IDE (site.ideClient) instead of
+// the site's own client. Every Trae CN list read asks the batch that way
+// too (plugins#2241), so a test counting list reads counts the others.
+export const asIDE = (r) => {
+  const v = _internal.SITES["trae-cn"].ideClient?.version
+  return !!v && r.headers.get("x-app-version") === v
+}
+
 export const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } })
 
 // sse is an answer in Trae's events: [event, data] pairs

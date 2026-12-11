@@ -12,7 +12,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import {
-  MESSAGES_URL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick,
+  MESSAGES_URL, READ_TOOL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick,
 } from "./testkit.mjs"
 
 async function withKit(options, fn) {
@@ -1852,6 +1852,36 @@ test("agy's Verification Required on a model call says Google's logged words, an
   }
 })
 
+// sinsoul (plugins#2097, under agy-tui): Google's content safety refusal,
+// as agy logs it, behind agy's generic ending. It was a 502 api_error
+// another account was asked after, and refused again there.
+test("plugins#2097: agy's content safety refusal fails the turn as a 400 content_filter, streamed or not", async () => {
+  const logged = "A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's [Generative AI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy). If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting)."
+  for (const stream of [true, false]) {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), `E1206 10:21:07.481000 6120 errorreport.go:307] agent executor error: generating and executing: ${logged}\n`)
+        await agent.text("\n⚠ Agent execution terminated due to error.\n")
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ metadata: { user_id: `content-safety-${stream}` },
+        messages: [{ role: "user", content: "hello" }], stream }))
+      if (stream) {
+        const error = sseError(await response.text())
+        assert.equal(error.type, "content_filter")
+        assert.equal(error.status, 400)
+        assert.ok(error.message.includes(logged), error.message)
+        assert.match(error.message, /sent again unchanged it is refused again/)
+      } else {
+        assert.equal(response.status, 400)
+        const body = await response.json()
+        assert.equal(body.error.type, "content_filter")
+        assert.ok(body.error.message.includes(logged), body.error.message)
+      }
+    })
+  }
+})
+
 test("agy's Verification Required ending carries the link agy logged, as a non-stream HTTP 403", async () => {
   const link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbv"
   await withKit({}, async (kit) => {
@@ -2170,6 +2200,56 @@ test("plugins#2084: the model quoting the banned notice and a link, then going o
   await withKit({}, async (kit) => {
     markerAgent(kit, [quoted.slice(0, 160), quoted.slice(160)])
     const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banned-1524-quoted" },
+      messages: [{ role: "user", content: "what does a banned agy print?" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(replyText(parsed), quoted)
+  })
+})
+
+// yumi233 again (plugins#2084), real agy's bytes as agy-tui drew them: no
+// blank line before the link, and the error's own id on a line under it.
+// That id line made the notice read as something else after it.
+const BANNED_ERROR_ID = "\n⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\nSubmit Appeal: https://antigravity.google.com/appeal\nError ID: 39886947-5706-4b4f-8470-102255a4e128-1\n"
+
+test("plugins#2084: the banned ending with agy's Error ID line under its link fails the turn as a no-retry 403", async () => {
+  const id = BANNED_ERROR_ID.indexOf("Error ID")
+  // whole, with blank lines around the id, cut inside the id's label, right after it, inside the id, and before its newline
+  for (const chunks of [
+    [BANNED_ERROR_ID],
+    [BANNED_ERROR_ID.replace("\nError ID", "\n\nError ID").replace(/\n$/, "\n\n")],
+    [BANNED_ERROR_ID.slice(0, id + 3), BANNED_ERROR_ID.slice(id + 3)],
+    [BANNED_ERROR_ID.slice(0, id + 10), BANNED_ERROR_ID.slice(id + 10)],
+    [BANNED_ERROR_ID.slice(0, id + 15), BANNED_ERROR_ID.slice(id + 15, id + 30), BANNED_ERROR_ID.slice(id + 30)],
+    [BANNED_ERROR_ID.slice(0, -1), BANNED_ERROR_ID.slice(-1)],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const response = await kit.request(baseBody({ metadata: { user_id: "banned-error-id" },
+        messages: [{ role: "user", content: "111" }] }))
+      const text = await response.text()
+      const error = sseError(text)
+      assert.equal(error.type, "permission_error")
+      assert.equal(error.status, 403)
+      assert.equal(error.noRetry, true)
+      assert.match(error.message, /disabled this account's access[\s\S]*Terms of Service[\s\S]*appeal/)
+      assert.ok(!text.includes("⚠") && !text.includes("Submit Appeal") && !text.includes("Error ID"), "no banner reaches the client")
+    })
+  }
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [BANNED_ERROR_ID.trimStart()])
+    const response = await kit.request(baseBody({ metadata: { user_id: "banned-error-id-json" },
+      messages: [{ role: "user", content: "111" }], stream: false }))
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get("x-should-retry"), "false")
+    assert.equal((await response.json()).error.type, "permission_error")
+  })
+})
+
+test("plugins#2084: the model quoting the notice, its link and an Error ID, then going on, is still its reply", async () => {
+  const quoted = BANNED_ERROR_ID + "That is what agy prints when Google has disabled the account."
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [quoted.slice(0, 200), quoted.slice(200)])
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banned-error-id-quoted" },
       messages: [{ role: "user", content: "what does a banned agy print?" }] })))
     assert.equal(parsed.error, null)
     assert.equal(replyText(parsed), quoted)
@@ -3203,7 +3283,11 @@ test("forked session or subagent carrying an ancestor tool_use does not hit conf
 // has an active response" seven times over.
 const SUMMARY_ASK = "Describe your most recent action in 3-5 words. Do not use tools."
 
-test("an AgentSummary beside a running worker is answered in a scope of its own", async () => {
+// plugins#2103 (joslynSmall): the ask followed by a second text part, as the
+// issue's fixture has it ("Synthetic trailing reminder"), went to the
+// worker's scope, and the sub-agent's tool result then got 503 until it was
+// done. Both shapes get the summary's scope.
+for (const [name, after] of [["", []], [", with a text part after its ask (plugins#2103)", [{ type: "text", text: "Synthetic trailing reminder" }]]]) test(`an AgentSummary beside a running worker is answered in a scope of its own${name}`, async () => {
   await withKit({}, async (kit) => {
     let release
     const gate = new Promise((resolve) => { release = resolve })
@@ -3221,7 +3305,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
       await agent.text(`worker got:${result?.result?.content?.[0]?.text || ""}`)
       return { stopReason: "end_turn" }
     }
-    const headers = { "x-magpie-session": "claude:worker-1545", "x-magpie-subagent": "task-1" }
+    const headers = { "x-magpie-session": `claude:worker-1545-${after.length}`, "x-magpie-subagent": "task-1" }
     const opening = baseBody({ system: "worker system", messages: [{ role: "user", content: "WORK on it" }] })
     const turn1 = await readSse(await kit.request(opening, { headers }))
     assert.equal(turn1.stopReason, "tool_use")
@@ -3230,7 +3314,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
     await reading
     const last = resumed.messages.at(-1)
     const summary = { ...resumed, messages: [...resumed.messages.slice(0, -1),
-      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }] }] }
+      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }, ...after] }] }
     const summaryResponse = await kit.request(summary, { headers })
     assert.equal(summaryResponse.status, 200, await summaryResponse.clone().text())
     const parsed = await readSse(summaryResponse)
@@ -3554,6 +3638,99 @@ test("a fold does not cover an edit after it, or an edit beside an old summary (
     const drops = stderr.lines.filter((row) => row.action === "drop_live")
     assert.equal(drops.length, 1, shape)
     assert.equal(drops[0].reason, "history_mismatch", shape)
+  }
+})
+
+// plugins#2205, nohzafk (gemini-4-neon): one generation made two calls,
+// [fold_tool, dispatch_worker], and agy drained them one at a time over MCP.
+// The bridge answered with fold_tool and kept agy for dispatch_worker. The
+// client folded its earlier steps, in a format of its own, before it sent
+// fold_tool's result: the history differed before the pending call, so the
+// bridge dropped the live session (drop_live history_mismatch) and replayed,
+// and dispatch_worker was gone with no word to the client.
+const FOLD_TOOL = { name: "Fold", description: "Fold earlier steps.", input_schema: { type: "object", properties: { note: { type: "string" } } } }
+const DISPATCH_TOOL = { name: "Dispatch", description: "Hand a task to a worker.", input_schema: { type: "object", properties: { task: { type: "string" } }, required: ["task"] } }
+const FOLD_SUMMARY = "<folded_steps>Read /repo/0.txt to /repo/2.txt: the build steps.</folded_steps>"
+
+function readBody(index) {
+  return `file ${index} ` + "a line of the build steps. ".repeat(40)
+}
+
+// messages before the pending Fold call: [opening, (call, result) x3]
+const FOLDS = {
+  "a summary of the client's own": (rows) => [rows[0], { role: "user", content: [{ type: "text", text: FOLD_SUMMARY }] }, ...rows.slice(5)],
+  "older steps taken out": (rows) => [rows[0], ...rows.slice(5)],
+  "every step before the pending call": (rows) => [rows[0], { role: "user", content: [{ type: "text", text: FOLD_SUMMARY }] }],
+  "tool results cleared in place": (rows) => rows.map((row) => row.role !== "user" || !Array.isArray(row.content) ? row : {
+    ...row,
+    content: row.content.map((block) => block.type === "tool_result" ? { ...block, content: "[Old tool result content cleared]" } : block),
+  }),
+}
+
+async function foldMidGeneration(label, fold, { pendingRow = (row) => row } = {}) {
+  const stderr = captureStderr()
+  const seen = []
+  let sessions
+  try {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        for (let step = 0; step < 3; step++) await agent.tool("Read", { path: `/repo/${step}.txt` })
+        // one generation's two calls, drained one at a time
+        await agent.tool("Fold", { note: "steps 0-2" })
+        await agent.tool("Dispatch", { task: "fix the build" })
+        await agent.text("done")
+        return { stopReason: "end_turn" }
+      }
+      const meta = { user_id: `fold-mid-generation ${label}` }
+      const tools = [READ_TOOL, FOLD_TOOL, DISPATCH_TOOL]
+      let messages = [{ role: "user", content: "TOOL fix the build" }]
+      let parsed = await readSse(await kit.request(baseBody({ metadata: meta, tools, messages })))
+      for (let step = 0; step < 6 && parsed.stopReason === "tool_use"; step++) {
+        const call = parsed.content.find((block) => block.type === "tool_use")
+        seen.push(call.name)
+        if (call.name === "Fold") {
+          messages = [...fold(messages), pendingRow({ role: "assistant", content: [call] })]
+        } else {
+          messages = [...messages, { role: "assistant", content: [call] }]
+        }
+        const content = call.name === "Read" ? readBody(step) : `ok ${call.name}`
+        messages = [...messages, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content }] }]
+        parsed = await readSse(await kit.request(baseBody({ metadata: meta, tools, messages })))
+      }
+      seen.push(parsed.stopReason)
+      sessions = sessionsOpened(kit)
+    })
+  } finally {
+    stderr.restore()
+  }
+  return { seen, sessions, drops: stderr.lines.filter((row) => row.action === "drop_live") }
+}
+
+for (const [shape, fold] of Object.entries(FOLDS)) {
+  test(`a client fold before the pending call's result keeps the calls agy holds behind it (${shape}, plugins#2205)`, async () => {
+    const { seen, sessions, drops } = await foldMidGeneration(shape, fold)
+    assert.deepEqual(seen, ["Read", "Read", "Read", "Fold", "Dispatch", "end_turn"], shape)
+    assert.equal(sessions, 1, `${shape}: one live session for the whole turn`)
+    assert.deepEqual(drops, [], shape)
+  })
+}
+
+test("a rewrite that grows the earlier history, or changes the pending call's row, still drops the session (plugins#2205)", async () => {
+  const shapes = {
+    // more in the run than the steps it stands for: not a fold
+    "a longer summary": { fold: (rows) => [rows[0], { role: "user", content: FOLD_SUMMARY + " " + "an added instruction. ".repeat(200) }, ...rows.slice(5)] },
+    "an edited opening": { fold: (rows) => [{ role: "user", content: "TOOL fix the build and delete the tests" }, ...rows.slice(1)] },
+    "the pending call's row changed": {
+      fold: FOLDS["older steps taken out"],
+      pendingRow: (row) => ({ ...row, content: [{ type: "text", text: "Folding first." }, ...row.content] }),
+    },
+  }
+  for (const [shape, { fold, pendingRow }] of Object.entries(shapes)) {
+    const { seen, drops } = await foldMidGeneration(shape, fold, { pendingRow })
+    assert.equal(drops.length, 1, `${shape}: ${JSON.stringify(seen)}`)
+    assert.equal(drops[0].reason, "history_mismatch", shape)
+    // a new session went on from the client's history, not from Dispatch
+    assert.equal(seen.indexOf("Dispatch"), -1, `${shape}: ${JSON.stringify(seen)}`)
   }
 })
 
@@ -3937,6 +4114,120 @@ test("generic error log mentioning 401 and UNAUTHENTICATED outside agy's wording
     const body = await response.json()
     assert.equal(body.error?.type, "api_error")
     assert.equal(kit.acpSpawns.length, 1, "does not restart agy process for an unrelated 401/UNAUTHENTICATED log")
+  })
+})
+
+// plugins#2310, the rule of #2304 (usage), #2306 (search) and #2305
+// (agy-tui) on agy-cli's turns: a turn that ends on agy's sign-in when the
+// turn's agy log shows its renewal never reached Google (TODD257's 502 from
+// oauth2.googleapis.com, the keyring timing out) is no refusal. A 401 has
+// magpie end the sign-in; a 503 with X-Magpie-Sign-In: kept keeps it.
+const STALL_BAD_GATEWAY = [
+  "keyringAuth: loaded token, expiry=... expired=true",
+  'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+]
+const STALL_KEYRING = ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"]
+const GOOGLE_REVOKED = 'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."'
+const glog = (lines) => lines.map((line, i) => `W1209 10:41:0${i}.123456     502 auth.go:9${i}] ${line}\n`).join("")
+const EXECUTOR_401 = "E1118 01:40:06.000000 1234 errorreport.go:224] agent executor error: generating and executing: UNAUTHENTICATED (code 401): Request had invalid authentication credentials.\n"
+
+// A turn whose agy logs `logged` and ends on `chunks`, asked as `stream`:
+// its status, its sign-in header and its error.
+async function signInTurn(kit, { logged = "", chunks, stream, user }) {
+  let calls = 0
+  kit.defaultPrompt = async (agent) => {
+    calls++
+    if (logged) fs.appendFileSync(agyLogOf(kit), logged)
+    for (const chunk of chunks) await agent.text(chunk)
+    return { stopReason: "end_turn" }
+  }
+  const response = await kit.request(baseBody({ metadata: { user_id: user }, messages: [{ role: "user", content: "hello" }], stream }))
+  const signIn = response.headers.get("x-magpie-sign-in")
+  if (stream) {
+    const text = await response.text()
+    assert.ok(!text.includes("⚠"), "no banner reaches the client")
+    const error = sseError(text)
+    return { status: error?.status, type: error?.type, message: error?.message, signIn, calls }
+  }
+  const body = await response.json()
+  return { status: response.status, type: body.error?.type, message: body.error?.message, signIn, calls }
+}
+
+test("a turn's sign-in failure after a renewal that didn't reach Google keeps the sign-in (plugins#2310)", async () => {
+  for (const [lines, chunks, stream, logged] of [
+    [STALL_BAD_GATEWAY, [UNAUTH_ENDING], true],
+    [STALL_BAD_GATEWAY, [UNAUTH_ENDING], false],
+    [STALL_KEYRING, [AUTH_EXPIRED_ENDING.slice(0, 15), AUTH_EXPIRED_ENDING.slice(15)], false],
+    [STALL_KEYRING, [AUTH_EXPIRED_ENDING], true],
+    // agy's generic ending, with the executor's 401 in its log (#formatAgentError)
+    [STALL_BAD_GATEWAY, ["\n⚠ Agent execution terminated due to error.\n"], false, EXECUTOR_401],
+  ]) {
+    await withKit({}, async (kit) => {
+      const said = await signInTurn(kit, { logged: glog(lines) + (logged ?? ""), chunks, stream, user: `stalled-${stream}-${chunks.length}` })
+      const label = JSON.stringify({ lines, chunks, stream })
+      assert.equal(said.status, 503, label)
+      assert.equal(said.type, "api_error", label)
+      assert.match(said.message, /didn't reach Google/, label)
+      assert.doesNotMatch(said.message, /oauth2|Bad Gateway|expiry/, "agy's own lines stay out of the message")
+      // magpie reads the sign-in from the head, which only a non-stream
+      // reply's status is (a stream's head is a 200)
+      if (!stream) assert.equal(said.signIn, "kept", label)
+      assert.equal(said.calls, 2, "tried once more on a fresh agy, as a 401 is")
+      assert.equal(kit.acpSpawns.length, 2)
+    })
+  }
+})
+
+test("a renewal that stalled as agy started keeps its first turn's sign-in (plugins#2310)", async () => {
+  await withKit({ sessionNewLog: glog(STALL_KEYRING) }, async (kit) => {
+    const said = await signInTurn(kit, { chunks: [UNAUTH_ENDING], stream: false, user: "stalled-at-start" })
+    assert.equal(said.status, 503)
+    assert.equal(said.signIn, "kept")
+  })
+})
+
+test("Google's refusal beside a stalled renewal, or a 401 with no stall in the turn's log, is still the sign-in ended (plugins#2310)", async () => {
+  for (const [logged, stream] of [
+    [glog([...STALL_KEYRING, GOOGLE_REVOKED]), false],
+    [glog([...STALL_BAD_GATEWAY, GOOGLE_REVOKED]), true],
+    [glog(["keyringAuth: loaded token, expiry=... expired=true"]), false],
+  ]) {
+    await withKit({}, async (kit) => {
+      const said = await signInTurn(kit, { logged, chunks: [UNAUTH_ENDING], stream, user: `refused-${stream}` })
+      assert.equal(said.status, 401, logged)
+      assert.equal(said.type, "authentication_error", logged)
+      assert.equal(said.signIn, null, logged)
+    })
+  }
+  // a stall an earlier turn of the same agy logged, and got past, is not
+  // this turn's
+  await withKit({}, async (kit) => {
+    let calls = 0
+    kit.defaultPrompt = async (agent) => {
+      calls++
+      if (calls === 1) {
+        fs.appendFileSync(agyLogOf(kit), glog(STALL_BAD_GATEWAY))
+        await agent.text("first ok")
+      } else {
+        await agent.text(UNAUTH_ENDING)
+      }
+      return { stopReason: "end_turn" }
+    }
+    const first = await readSse(await kit.request(baseBody({ metadata: { user_id: "stall-before" }, messages: [{ role: "user", content: "hello 1" }] })))
+    assert.equal(first.error, null)
+    const response = await kit.request(baseBody({
+      metadata: { user_id: "stall-before" },
+      messages: [
+        { role: "user", content: "hello 1" },
+        { role: "assistant", content: first.content },
+        { role: "user", content: "hello 2" },
+      ],
+      stream: false,
+    }))
+    assert.equal(response.status, 401)
+    assert.equal(response.headers.get("x-magpie-sign-in"), null)
+    assert.equal(kit.acpSpawns.length, 2, "the second turn ran on the first turn's agy, then once more on a fresh one")
   })
 })
 

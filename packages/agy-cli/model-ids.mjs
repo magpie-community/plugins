@@ -15,12 +15,8 @@ import { currentHome } from "./account.mjs"
 
 const states = new Map()
 
-// Orchestrator is a planner the bridge doesn't serve (index.mjs's
-// orchestratorRefusal): agy lists it, and its usage group names it beside
-// the Gemini models, but no window is made for it. A window of a model the
-// provider never lists is one magpie can't tell the account's picks from
-// (#1891: with the pools' models unpicked, Orchestrator (Argon) was the one
-// window left of the card, and the menu bar showed it alone).
+// Orchestrator models (Neon, Carbon, Argon) pair a planner with Gemini 4
+// Hydrogen via in-session plan-mode handoff (exit_plan_mode / enter_plan_mode).
 export function isOrchestrator(model) {
   const id = typeof model === "string" ? model : model?.id ?? ""
   const name = typeof model === "string" ? "" : model?.name ?? ""
@@ -29,7 +25,7 @@ export function isOrchestrator(model) {
 
 export function storeCatalogRows(list) {
   const key = currentHome() ?? ""
-  const rows = Array.isArray(list) ? list.filter(model => model && typeof model.id === "string" && model.id && !isOrchestrator(model)) : null
+  const rows = Array.isArray(list) ? list.filter(model => model && typeof model.id === "string" && model.id) : null
   if (!rows) {
     states.delete(key)
     return

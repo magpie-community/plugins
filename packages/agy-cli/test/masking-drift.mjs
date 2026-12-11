@@ -4,17 +4,21 @@
 // value sent as written go as a placeholder later. These are the drifts it
 // missed, each one masking makes as its local model catches up:
 //
-// - a value under one placeholder, then under another (a kind found late,
-//   or a span drawn wider);
 // - one value masked late while another goes back to as written;
+// - a placeholder the model wrote back mangled;
 // - the model's own text in the pending step, which the client writes back
 //   masked again, so it differs from the raw answer the session recorded.
+//
+// A value under one placeholder, then under another (a kind found late, or
+// a span drawn wider) was one of them until plugins#2160: another suffix or
+// another kind may be another value, so that history starts a new session.
 //
 // A drop now logs where the histories first differ, with no text.
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { baseBody, createBridgeKit, readSse } from "./testkit.mjs"
+import { sameHistoryUpToMasking, sameTextUpToMasking } from "../index.mjs"
 
 function captureStderr() {
   const lines = []
@@ -116,9 +120,6 @@ const unmask = (text) => Object.entries(VALUES).reduce((out, [p, v]) => out.spli
 const swap = (text, pairs) => pairs.reduce((out, [from, to]) => out.split(from).join(to), text)
 
 const DRIFTS = {
-  // the name goes as NAME first, then as PERSON once the model reads it
-  "a value under another placeholder later": (text, step) =>
-    swap(text, [["Alice Johnson", step >= 2 ? "{{PERSON_k5zq3wae}}" : "{{NAME_mfrgg2lq}}"]]),
   // the email goes masked by the rules first and as written later, while
   // the name goes as written first and masked later
   "one value masked later while another goes back to as written": (text, step) =>
@@ -129,6 +130,9 @@ const DRIFTS = {
   // back and magpie still reads it
   "a placeholder written back mangled": (text, step) =>
     swap(text, [["Alice Johnson", step >= 2 ? "NAME_mfrgg2lq" : "{{NAME_mfrgg2lq}}"]]),
+  // and with space in its braces and its case changed (plugins#2160)
+  "a placeholder written back spaced and upper-cased": (text, step) =>
+    swap(text, [["Alice Johnson", step >= 2 ? "{{ NAME_MFRGG2LQ }}" : "{{NAME_mfrgg2lq}}"]]),
   // a key goes as a made-up key of its own form once masking knows it
   "a key sent as a made-up key of its own form later": (text, step) =>
     swap(text, step >= 2 ? [["sk_w3axCByTQgK1Px9zQ", "sk_h7qmRDpXKcZ4Lb2tW"]] : []),
@@ -147,14 +151,14 @@ for (const [name, mask] of Object.entries(DRIFTS)) {
   }
 }
 
-// The model writes the placeholder it was given; the client keeps the
-// value, and masking sends it back under the kind it knows by then.
+// The model writes the placeholder it was given, mangled; the client keeps
+// the value, and masking sends it back as written once it is masked.
 for (const steer of [false, true]) {
   test(`the pending step's own text written back masked again keeps the live session${steer ? " (steered)" : ""}`, async () => {
     const { drops, opened, stops } = await run({
       steer,
-      speak: (_name, step) => `Reading part ${step} for {{NAME_mfrgg2lq}}.`,
-      mask: (text, step) => swap(text, [["Alice Johnson", step >= 1 ? "{{PERSON_k5zq3wae}}" : "{{NAME_mfrgg2lq}}"]]),
+      speak: (_name, step) => `Reading part ${step} for NAME_mfrgg2lq.`,
+      mask: (text) => swap(text, [["Alice Johnson", "{{NAME_mfrgg2lq}}"]]),
     })
     assert.deepEqual(drops, [], JSON.stringify(drops))
     assert.equal(opened.length, 1, JSON.stringify(opened))
@@ -169,8 +173,9 @@ test("a call written back with its defaults filled in, beside masking drift, kee
   const { drops, opened, stops } = await run({
     steer: true,
     canon: (input) => ({ ...input, limit: 2000 }),
-    speak: (_name, step) => `Reading part ${step} for {{NAME_mfrgg2lq}}.`,
-    mask: (text, step) => swap(text, [["Alice Johnson", step >= 1 ? "{{PERSON_k5zq3wae}}" : "{{NAME_mfrgg2lq}}"]]),
+    speak: (_name, step) => `Reading part ${step} for {{ name_MFRGG2LQ }}.`,
+    // the name as written first, masked from the next request on
+    mask: (text, step) => step >= 1 ? swap(text, [["Alice Johnson", "{{NAME_mfrgg2lq}}"]]) : text,
   })
   assert.deepEqual(drops, [], JSON.stringify(drops))
   assert.equal(opened.length, 1, JSON.stringify(opened))
@@ -179,7 +184,7 @@ test("a call written back with its defaults filled in, beside masking drift, kee
 
 for (const steer of [false, true]) {
   test(`an earlier message really changed still drops, and the log says where with no text${steer ? " (steered)" : ""}`, async () => {
-    const { drops } = await run({ steer, edit: true, mask: DRIFTS["a value under another placeholder later"] })
+    const { drops } = await run({ steer, edit: true, mask: DRIFTS["one value masked later while another goes back to as written"] })
     assert.deepEqual(drops.map((row) => row.reason), [steer ? "interrupted" : "history_mismatch"], JSON.stringify(drops))
     const [drop] = drops
     assert.equal(drop.history_matches, false)
@@ -207,6 +212,14 @@ const EDITS = {
     swap(text, step >= 2 ? [["Alice Johnson", "{{NAME_mfrgg2lq}}"], ["then mail", "then call"]] : [["Alice Johnson", "{{NAME_mfrgg2lq}}"]]),
   "a commit id changed to one of the same form": (text, step) =>
     swap(text, step >= 2 ? [["4f2a9c1e7b3d5a6f", "9e1b7d3c5a2f4e8d"]] : []),
+  // plugins#2160: a placeholder's suffix is a keyed hash of its kind and
+  // value, so another suffix is another value, and another kind may be
+  "a placeholder changed to another of its kind": (text, step) =>
+    swap(text, [["alice@example.org", step >= 2 ? "{{EMAIL_qrstuvwx}}" : "{{EMAIL_abcdefgh}}"]]),
+  "a placeholder changed to another kind's": (text, step) =>
+    swap(text, [["alice@example.org", step >= 2 ? "{{PHONE_abcdefgh}}" : "{{EMAIL_abcdefgh}}"]]),
+  "a value under another kind later": (text, step) =>
+    swap(text, [["Alice Johnson", step >= 2 ? "{{PERSON_k5zq3wae}}" : "{{NAME_mfrgg2lq}}"]]),
 }
 for (const [name, mask] of Object.entries(EDITS)) {
   test(`${name} still starts a new session`, async () => {
@@ -229,8 +242,8 @@ const GLUED_DRIFTS = {
     swap(text, step >= 2 ? [["alice123", "{{USER_mfrgg2lq}}"]] : []),
   "a value glued after '_' masked later": (text, step) =>
     swap(text, step >= 2 ? [["v4lu3xq9", "{{SECRET_nb2hi4dt}}"]] : []),
-  "a glued value under another placeholder later": (text, step) =>
-    swap(text, [["张三", step >= 2 ? "{{NAME_mfrgg2lq}}" : "{{PERSON_k5zq3wae}}"]]),
+  "a glued placeholder written back mangled": (text, step) =>
+    swap(text, [["张三", step >= 2 ? "{{ person_K5ZQ3WAE }}" : "{{PERSON_k5zq3wae}}"]]),
 }
 for (const [name, mask] of Object.entries(GLUED_DRIFTS)) {
   for (const steer of [false, true]) {
@@ -252,6 +265,9 @@ const GLUED_EDITS = {
     swap(text, step >= 2 ? [["alice123-project", "{{USER_mfrgg2lq}}-product"]] : []),
   "a word changed before a glued placeholder's '_'": (text, step) =>
     swap(text, step >= 2 ? [["Secret_v4lu3xq9", "Token_{{SECRET_nb2hi4dt}}"]] : []),
+  // plugins#2160
+  "a glued value under another kind later": (text, step) =>
+    swap(text, [["张三", step >= 2 ? "{{NAME_mfrgg2lq}}" : "{{PERSON_k5zq3wae}}"]]),
 }
 for (const [name, mask] of Object.entries(GLUED_EDITS)) {
   test(`${name} still starts a new session`, async () => {
@@ -458,4 +474,43 @@ test("wrapped <system-reminder> placeholder note before tool_result does not tri
     await kit.dispose()
     stderr.restore()
   }
+})
+
+
+// plugins#2160: two placeholders are one value only when they are the same
+// placeholder, written back mangled or not. Each case as the issue (and
+// plugins#1982's review) gives it.
+test("a placeholder is not another placeholder of its kind, nor one of another kind", () => {
+  assert.equal(sameTextUpToMasking("mail {{EMAIL_abcdefgh}} the report", "mail {{EMAIL_qrstuvwx}} the report"), false)
+  assert.equal(sameTextUpToMasking("mail {{EMAIL_qrstuvwx}} the report", "mail {{EMAIL_abcdefgh}} the report"), false)
+  assert.equal(sameTextUpToMasking("{{PHONE_abcdefgh}}", "{{EMAIL_abcdefgh}}"), false)
+  assert.equal(sameTextUpToMasking("call {{PHONE_abcdefgh}}", "call {{EMAIL_abcdefgh}}"), false)
+  assert.equal(sameTextUpToMasking("it is {{EMAIL_abcdefgh}}", "it is {{EMAIL_qrstuvwx}}"), false)
+  // braces gone, the other value's
+  assert.equal(sameTextUpToMasking("mail {{EMAIL_abcdefgh}} the report", "mail EMAIL_qrstuvwx the report"), false)
+  // two in a row, one of them another value's
+  assert.equal(sameTextUpToMasking("to {{NAME_mfrgg2lq}} {{EMAIL_abcdefgh}} now", "to {{NAME_mfrgg2lq}} {{EMAIL_qrstuvwx}} now"), false)
+})
+
+test("a placeholder written back mangled is the same placeholder", () => {
+  assert.equal(sameTextUpToMasking("mail {{EMAIL_abcdefgh}} the report", "mail {{ EMAIL_ABCDEFGH }} the report"), true)
+  assert.equal(sameTextUpToMasking("mail {{ EMAIL_ABCDEFGH }} the report", "mail {{EMAIL_abcdefgh}} the report"), true)
+  assert.equal(sameTextUpToMasking("mail {{EMAIL_abcdefgh}} the report", "mail EMAIL_abcdefgh the report"), true)
+  assert.equal(sameTextUpToMasking("{{ email_abcdefgh }}", "{{EMAIL_abcdefgh}}"), true)
+})
+
+test("a value and its placeholder are still the same but for masking", () => {
+  assert.equal(sameTextUpToMasking("mail alice@example.org the report", "mail {{EMAIL_abcdefgh}} the report"), true)
+  assert.equal(sameTextUpToMasking("mail {{EMAIL_abcdefgh}} the report", "mail alice@example.org the report"), true)
+})
+
+test("an earlier message edited in place to another placeholder is another history", () => {
+  const sys = { role: "system", content: "You are a helpful assistant." }
+  const u = (content) => ({ role: "user", content })
+  const a = (content) => ({ role: "assistant", content })
+  const before = [sys, u("send to {{EMAIL_abcdefgh}}"), a("sent"), u("thanks")]
+  assert.equal(sameHistoryUpToMasking(before, [sys, u("send to {{EMAIL_qrstuvwx}}"), a("sent"), u("thanks")]), false)
+  assert.equal(sameHistoryUpToMasking(before, [sys, u("send to {{PHONE_abcdefgh}}"), a("sent"), u("thanks")]), false)
+  assert.equal(sameHistoryUpToMasking(before, [sys, u("send to {{ EMAIL_ABCDEFGH }}"), a("sent"), u("thanks")]), true)
+  assert.equal(sameHistoryUpToMasking(before, [sys, u("send to alice@example.org"), a("sent"), u("thanks")]), true)
 })

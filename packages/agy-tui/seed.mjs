@@ -300,17 +300,31 @@ export const EXPERIMENTS_FAILED = "Failed to refresh experiments"
 // the path before it otherwise than it is given here (a drive letter's
 // case, a short name, the slashes on Windows).
 export function experimented(home, ws, before) {
+  return ownLogs(home, ws, before).some((text) => text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED))
+}
+
+// turnLog is the text of agy's own log of the turn started in ws (as
+// experimented finds it), its last `max` characters, or "": what agy said while
+// it ran, its renewal of the sign-in among it (plugins#2305)
+export function turnLog(home, ws, before, max = 256 * 1024) {
+  return ownLogs(home, ws, before).map((text) => text.length > max ? text.slice(-max) : text).join("\n")
+}
+
+// ownLogs is the text of each log agy, started in ws, wrote: one not among
+// `before` that names ws as its workspace
+function ownLogs(home, ws, before) {
   const dir = path.join(home, ".gemini", "antigravity-cli", "log")
   const base = ws.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const named = new RegExp(`workspaceDirs=\\[(?:[^\\]\\n]*[\\\\/])?${base}\\]`)
   let names = []
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return false }
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return [] }
+  const out = []
   for (const name of names) {
     let text
     try { text = fs.readFileSync(path.join(dir, name), "utf8") } catch { continue }
-    if (named.test(text) && (text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED))) return true
+    if (named.test(text)) out.push(text)
   }
-  return false
+  return out
 }
 
 // chunks cuts text into pieces of at most max bytes, at a line's end where

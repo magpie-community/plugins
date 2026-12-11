@@ -34,6 +34,10 @@
 // "auto", "scale"), goes on: only what would ask a speed is refused. A
 // policy magpie doesn't know is read as pass, so a typo changes nothing.
 
+// Optional model and provider IDs narrow the policy to exact matches.
+// A provider-scoped edit runs for each attempt. Block requires model-only
+// or global scope because rejection happens before provider selection.
+
 // FORCED is the tier a force policy asks for, "" taking the field out.
 const FORCED = { force_default: "", force_priority: "priority", force_flex: "flex", force_ultrafast: "ultrafast" }
 
@@ -41,13 +45,31 @@ const FORCED = { force_default: "", force_priority: "priority", force_flex: "fle
 const BLOCKED = ["priority", "fast", "flex", "ultrafast"]
 
 export function onRequest(body, ctx) {
+  return applyPolicy(body, ctx, false)
+}
+
+export function onProvider(body, ctx) {
+  return applyPolicy(body, ctx, true)
+}
+
+function applyPolicy(body, ctx, providerAttempt) {
   const o = ctx.options
   const policy = typeof (o && o.policy) === "string" ? o.policy.trim().toLowerCase() : ""
   if (!policy || policy === "pass") return
   // service_tier is the OpenAI APIs' field; the other APIs have none
   if (ctx.protocol !== "chat" && ctx.protocol !== "responses") return
   if (!body || typeof body !== "object") return
+  const provider = o.provider
+  const model = o.model
+  if ((provider != null && typeof provider !== "string") || (model != null && typeof model !== "string")) return
+  const providerID = (provider || "").trim()
+  const modelID = (model || "").trim()
+  // Provider selection happens after onRequest. A retry starts with its own body.
+  if (providerAttempt !== Boolean(providerID)) return
+  if (providerID && (!ctx.provider || ctx.provider.id !== providerID)) return
+  if (modelID && ctx.model !== modelID) return
   if (policy === "block") {
+    if (providerAttempt) return // only onRequest can reject
     const tier = typeof body.service_tier === "string" ? body.service_tier.trim().toLowerCase() : ""
     if (BLOCKED.includes(tier)) {
       const message = typeof o.message === "string" && o.message ? o.message : `service_tier "${body.service_tier}" is turned away by the service-tier policy`
@@ -56,7 +78,7 @@ export function onRequest(body, ctx) {
     return
   }
   const tier = policy === "filter" ? "" : FORCED[policy]
-  if (tier === undefined) return // a policy not known: pass
+  if (typeof tier !== "string") return // a policy not known: pass
   if (tier === "") {
     if (!("service_tier" in body)) return
     delete body.service_tier

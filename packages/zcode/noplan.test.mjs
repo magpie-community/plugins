@@ -27,6 +27,10 @@ afterEach(() => {
   globalThis.fetch = real
   _internal.noPlan.clear()
   _internal.startGate.lanes.clear()
+  // the balance the model list kept (aloneGift): keyed by a jwt another
+  // file makes the same in the same second, so it doesn't outlive the test
+  // (#2268)
+  _internal.aloneSeen.clear()
   // ZCode's config as another test left it, and the store this one wrote
   _internal.config(undefined)
   rmSync(home(), { recursive: true, force: true })

@@ -14,6 +14,9 @@ const {
   buildCookieHeader,
   studioJson,
   exchangeModelToken,
+  migrateModelCredential,
+  uidFromModelToken,
+  BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
   STUDIO_API_BASE,
@@ -215,6 +218,105 @@ test("loader hands the key to the OpenAI provider; no auth yields empty", async 
   assert.deepEqual(await plugin.auth.loader(async () => undefined), {})
   const out = await plugin.auth.loader(async () => ({ type: "api", key: "k" }))
   assert.deepEqual(out, { baseURL: MODEL_GATEWAY_BASE, apiKey: "k" })
+})
+
+// 模型凭据的形状：HS256 JWT，载荷 { uid, iat, exp }（签名部分测试里无所谓）。
+const modelJwt = (claims) =>
+  ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".")
+
+test("uidFromModelToken reads the JWT's uid and gives empty for anything else", () => {
+  assert.equal(uidFromModelToken(modelJwt({ uid: "30812345", iat: 1, exp: 2 })), "30812345")
+  assert.equal(uidFromModelToken(modelJwt({ uid: 30812345 })), "30812345")
+  assert.equal(uidFromModelToken("k"), "")
+  assert.equal(uidFromModelToken("a.!!!.c"), "")
+  assert.equal(uidFromModelToken(modelJwt({ iat: 1 })), "")
+})
+
+test("migrateModelCredential sends the desktop's request: POST, Bearer key, Idempotency-Key, {user_id}", async () => {
+  const calls = []
+  const ok = await migrateModelCredential("tok", "30812345", {
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return { ok: true, status: 200, text: async () => "{}" }
+    },
+  })
+  assert.equal(ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, BILLING_MIGRATION_URL)
+  assert.equal(BILLING_MIGRATION_URL, "https://astronstudio-api-volces-prod.xf-yun.com/billing-migration/api/migration/start")
+  const { init } = calls[0]
+  assert.equal(init.method, "POST")
+  assert.equal(init.headers.Authorization, "Bearer tok")
+  assert.equal(init.headers["Content-Type"], "application/json")
+  assert.match(init.headers["Idempotency-Key"], /^[0-9a-f-]{36}$/)
+  assert.deepEqual(JSON.parse(init.body), { user_id: "30812345" })
+})
+
+test("migrateModelCredential retries 408/425/429/5xx and network errors on one key, stops on other 4xx, never throws", async () => {
+  const statuses = [503, 429, "net", 408, 425]
+  const keys = []
+  let n = 0
+  assert.equal(
+    await migrateModelCredential("tok", "u", {
+      fetchImpl: async (_url, init) => {
+        keys.push(init.headers["Idempotency-Key"])
+        const s = statuses[n++]
+        if (s === "net") throw new Error("ECONNRESET")
+        return { ok: false, status: s, text: async () => "" }
+      },
+    }),
+    false,
+  )
+  assert.equal(n, 5, "five tries at most")
+  assert.equal(new Set(keys).size, 1, "one Idempotency-Key across the retries")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++, { ok: false, status: 400, text: async () => "" }) })
+  assert.equal(n, 1, "a 400 isn't retried")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++ ? { ok: true, status: 200, text: async () => "" } : { ok: false, status: 502, text: async () => "" }) })
+  assert.equal(n, 2, "stops at the first success")
+
+  // 5 秒的总时限按时钟算：过了时限不再发。
+  let clock = 0
+  n = 0
+  await migrateModelCredential("tok", "u", {
+    nowMs: () => clock,
+    fetchImpl: async () => {
+      n++
+      clock += 3000
+      return { ok: false, status: 503, text: async () => "" }
+    },
+  })
+  assert.equal(n, 2)
+
+  n = 0
+  assert.equal(await migrateModelCredential("tok", "", { fetchImpl: async () => (n++, null) }), false)
+  assert.equal(n, 0, "no uid, no call")
+})
+
+test("loader migrates each key once before handing it over, and a failed migration doesn't hold the key back", async () => {
+  const key = modelJwt({ uid: "30812345", iat: 1, exp: 2 })
+  const bodies = []
+  const plugin = createPlugin({
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), BILLING_MIGRATION_URL)
+      bodies.push(JSON.parse(init.body))
+      return { ok: false, status: 404, text: async () => "" }
+    },
+  })
+  // uid 以凭据里的为准，粘贴时手填的（这里是手机号）不用。
+  const auth = { type: "api", key, metadata: { uid: "18800000000" } }
+  const [a, b] = await Promise.all([plugin.auth.loader(async () => auth), plugin.auth.loader(async () => auth)])
+  assert.deepEqual(a, { baseURL: MODEL_GATEWAY_BASE, apiKey: key })
+  assert.deepEqual(b, a)
+  assert.deepEqual(await plugin.auth.loader(async () => auth), a)
+  assert.deepEqual(bodies, [{ user_id: "30812345" }], "one migration for the key, however many loads")
+
+  // 不是 JWT 的凭据退回账号 metadata 里的 uid。
+  await plugin.auth.loader(async () => ({ type: "api", key: "opaque", metadata: { uid: "u-meta" } }))
+  assert.deepEqual(bodies.at(-1), { user_id: "u-meta" })
 })
 
 const okRes = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
@@ -536,6 +638,47 @@ test("studioJson unwraps the envelope and flags dead sessions", async () => {
     studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => jsonRes({ flag: true, code: 500, desc: "boom" }) }),
     /boom/,
   )
+})
+
+// 上游 #2071：读失败/解析失败 = 未知，不是「登录失效」。只有明确鉴权答复才让用户重登。
+test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
+  const session = { token: "T", ssoSessionId: "S", accountId: "A" }
+  const html = { ok: false, status: 502, json: async () => { throw new SyntaxError("Unexpected token <") } }
+  await assert.rejects(
+    studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => html }),
+    (e) => e.signIn === undefined && /HTTP 502/.test(e.message),
+  )
+  const cutOff = { ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected end of JSON input") } }
+  await assert.rejects(
+    studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => cutOff }),
+    (e) => e.signIn === undefined && /不是 JSON/.test(e.message),
+  )
+  // 5xx 带 transient 供登录回调重试，且不标记失效。
+  await assert.rejects(
+    studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }) }),
+    (e) => e.transient === true && e.signIn === undefined,
+  )
+})
+
+test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {
+  const seen = []
+  const plugin = createPlugin({
+    fetchImpl: async (url, init) => {
+      seen.push({ url: String(url), init })
+      return String(url).includes("credits-balance")
+        ? jsonRes({ code: "000000", message: "success", data: BALANCE })
+        : jsonRes({ data: [MODEL_ENTRY] })
+    },
+  })
+  await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  await plugin.auth.usage(async () => ({ type: "api", key: "k" }))
+  assert.equal(seen.length, 2)
+  for (const { url, init } of seen) {
+    assert.equal(init.redirect, "error", url)
+    assert.ok(init.signal, `${url} 缺少超时 signal`)
+    assert.equal(init.headers.authorization, "Bearer k", url)
+    assert.match(String(init.headers.accept), /json/, url)
+  }
 })
 
 test("studioJson via usage: balance and membership map to quota windows", async () => {
@@ -901,25 +1044,63 @@ test("check-in does not report done when complete succeeds but no grant row appe
   assert.equal(out.outcome, "failed")
   assert.match(out.message, /流水未出现/)
   assert.equal(completed.length, 1)
-  // complete 前 1 次 + complete 后立即 1 次 + 短延迟后 1 次；不无限重试。
-  assert.equal(ledgerReads, 3)
-  assert.equal(sleeps, 1)
+  // complete 前 1 次 + complete 后立即 1 次 + 4 次轮询；不无限重试。
+  assert.equal(ledgerReads, 6)
+  assert.equal(sleeps, 4)
 })
 
-test("check-in reads the ledger once more after a short delay and claims", async () => {
-  const completed = []
+test("check-in stops polling the ledger as soon as the grant lands", async () => {
+  // 流水第 1 次轮询就出现：读 3 次、等 1 次即收工；忽略 grant 的循环会读完 4 次预算。
+  let sleeps = 0
+  let ledgerReads = 0
+  const inner = checkinFetch([7900, 8000], {
+    popups: dailyRewardPopup,
+    ledgerSequence: [[], [], [dailyGrantRow()]],
+    onComplete: () => {},
+  })
   const plugin = createPlugin({
-    fetchImpl: checkinFetch([7900, 8000], {
-      popups: dailyRewardPopup,
-      ledgerSequence: [[], [], [dailyGrantRow()]],
-      onComplete: (body) => completed.push(body),
-    }),
-    sleepImpl: async () => {},
+    fetchImpl: async (input, init) => {
+      if (String(input).includes("points/details")) {
+        const params = new URL(String(input)).searchParams
+        // 只数当日窗口的读；星火到期查询是跨 60 天窗口，不算轮询。
+        if (params.get("startTime")?.slice(0, 10) === params.get("endTime")?.slice(0, 10)) ledgerReads += 1
+      }
+      return inner(input, init)
+    },
+    sleepImpl: async () => { sleeps += 1 },
   })
   const out = await plugin.auth.checkin(async () => checkinAuth)
   assert.equal(out.outcome, "claimed")
   assert.equal(out.credit, 100)
-  assert.equal(completed.length, 1)
+  assert.equal(ledgerReads, 3)
+  assert.equal(sleeps, 1)
+})
+
+test("check-in keeps polling past a single retry when the grant is late", async () => {
+  // 流水第 2 次轮询才出现：读 4 次、等 2 次；main 的单次复读会在这里放弃。
+  let sleeps = 0
+  let ledgerReads = 0
+  const inner = checkinFetch([7900, 8000], {
+    popups: dailyRewardPopup,
+    ledgerSequence: [[], [], [], [dailyGrantRow()]],
+    onComplete: () => {},
+  })
+  const plugin = createPlugin({
+    fetchImpl: async (input, init) => {
+      if (String(input).includes("points/details")) {
+        const params = new URL(String(input)).searchParams
+        // 只数当日窗口的读；星火到期查询是跨 60 天窗口，不算轮询。
+        if (params.get("startTime")?.slice(0, 10) === params.get("endTime")?.slice(0, 10)) ledgerReads += 1
+      }
+      return inner(input, init)
+    },
+    sleepImpl: async () => { sleeps += 1 },
+  })
+  const out = await plugin.auth.checkin(async () => checkinAuth)
+  assert.equal(out.outcome, "claimed")
+  assert.equal(out.credit, 100)
+  assert.equal(ledgerReads, 4)
+  assert.equal(sleeps, 2)
 })
 
 test("check-in surfaces complete failures and does not claim", async () => {

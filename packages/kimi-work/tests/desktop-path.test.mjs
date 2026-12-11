@@ -91,3 +91,39 @@ for(const [label,fail,detail] of [
   expect(result.error).not.toContain(session.workToken);expect(result.error).not.toContain(session.webRefresh);
   expect(calls).toBe(1);
 });
+
+
+test('an isolated profile uses its own share directory and rejects pointers outside the profile',()=>{
+  expect(typeof I.desktopFileIn).toBe('function');
+  expect(I.desktopFileIn('/profiles/kimi-second')).toBe('/profiles/kimi-second/daimon-share/daimon/config.json');
+  expect(I.desktopFileIn('C:\\Profiles\\Kimi Second')).toBe('C:\\Profiles\\Kimi Second\\daimon-share\\daimon\\config.json');
+  const pointed=I.desktopFileIn('/profiles/kimi-second',{read:files({'/profiles/kimi-second/daimon-storage.json':
+    JSON.stringify({version:1,shareDir:'/profiles/kimi-second/storage/daimon-share'})})});
+  expect(pointed).toBe('/profiles/kimi-second/storage/daimon-share/daimon/config.json');
+  let error;
+  try {I.desktopFileIn('/profiles/kimi-second',{read:files({'/profiles/kimi-second/daimon-storage.json':
+    JSON.stringify({version:1,shareDir:'/Users/fred/Library/Application Support/kimi-desktop/daimon-share'})})});}
+  catch(e){error=e;}
+  expect(error?.code).toBe('kimi_work_profile_isolation');
+  expect(()=>I.desktopFileIn('relative-profile')).toThrow('absolute');
+});
+
+test('an isolated profile reader returns only that profile session and requires its own Work key',()=>{
+  expect(typeof I.readProfileSession).toBe('function');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'kimi-work-profile-read-'));
+  try{
+    const daimon=path.join(root,'daimon-share','daimon');
+    fs.mkdirSync(daimon,{recursive:true});
+    const file=path.join(daimon,'config.json');
+    fs.writeFileSync(file,JSON.stringify({credentials:{
+      kimiCode:{apiKey:'profile-work-key',baseUrl:I.BASE},
+      kimiWeb:{accessToken:'profile-web-access',refreshToken:'profile-web-refresh',userId:'profile-user'}}}));
+    fs.writeFileSync(path.join(daimon,'kimi-code-key.json'),JSON.stringify({v:2,keys:[{userId:'profile-user',apiKey:'profile-work-key'}]}));
+    const session=I.readProfileSession(root);
+    expect(session.workToken).toBe('profile-work-key');
+    expect(session.webToken).toBe('profile-web-access');
+    expect(session.webRefresh).toBe('profile-web-refresh');
+    fs.writeFileSync(file,JSON.stringify({credentials:{kimiWeb:{accessToken:'web-only',userId:'profile-user'}}}));
+    expect(()=>I.readProfileSession(root)).toThrow();
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

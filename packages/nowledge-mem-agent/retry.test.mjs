@@ -6,7 +6,7 @@ import {test,afterEach} from 'bun:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { tmpdir } from 'node:os';
+import { scratch } from './tests/scratch.mjs';
 import { startAdapter, RETRY_CAP, STABLE_MS, BUSY_TELL_MS } from './lib/runtime.mjs';
 import { withLock, writeJSON } from './lib/files.mjs';
 
@@ -16,7 +16,7 @@ afterEach(async()=>{for(const close of cleanups.splice(0).reverse())await close(
 // adapter starts one with a fake clock: step() runs the next poll at the
 // time it was scheduled for, sync is what runOnce does, logs what it logged
 async function adapter(sync,{random=()=>1,status=null}={}){
-  const dir=await fs.mkdtemp(path.join(tmpdir(),'nowledge-retry-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
+  const dir=await fs.mkdtemp(path.join(scratch,'nowledge-retry-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
   const config={selectionFile:path.join(dir,'selection.json'),statusFile:path.join(dir,'status.json'),apiUrl:'http://127.0.0.1:9',pollMs:500};
   if(status)await writeJSON(config.statusFile,status);
   const tasks=[],logs=[],runs=[];const a={clock:0,logs,runs};
@@ -66,7 +66,7 @@ test('the count starts again only after syncs went well for a while',async()=>{
 });
 
 test('a busy journal lock is tried again within a poll, quietly, and told only when it lasts',async()=>{
-  const dir=await fs.mkdtemp(path.join(tmpdir(),'nowledge-busy-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
+  const dir=await fs.mkdtemp(path.join(scratch,'nowledge-busy-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
   const file=path.join(dir,'state.json');let busy;
   await withLock(file,async()=>{busy=await withLock(file,async()=>{}).catch(e=>e);});
   assert.equal(busy.busy,true);

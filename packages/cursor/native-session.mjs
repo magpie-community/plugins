@@ -9,15 +9,26 @@ import { join } from "node:path"
 // checkpoint is kept for the conversation's next user turn, which goes on
 // from it only when its history is exactly what that checkpoint holds.
 export const NATIVE_LIMITS = {
-  // How long a retained Run waits for a tool batch's results: as long as a
-  // continuation could still go on in it, the lifetime less continueReserve.
-  // A tool of more than two minutes (a build, a test run) cut the Run at
-  // 120 s, and its results rebuilt the whole history uncached (plugins#1402).
+  // How long a retained Run waits for a tool batch's results. A tool of
+  // more than two minutes (a build, a test run) cut the Run at 120 s, and
+  // its results rebuilt the whole history uncached (plugins#1402). At most
+  // the lifetime less continueReserve, past which no continuation could go
+  // on anyway. It stayed 5 minutes when the lifetime grew (plugins#2105):
+  // a Run waiting on results is never let go for another conversation's
+  // (perAccount), and no tool of more than 5 minutes was reported.
   resultWait: 5 * 60_000,
-  lifetime: 15 * 60_000,
+  // A Run's absolute deadline from its start, never extended by activity.
+  // It is this plugin's bound, not Cursor's: Cursor served a Run to the
+  // 15 minutes it was in plugins#616, and its own client has an idle
+  // deadline only. At 15 minutes, less continueReserve, a Run took results
+  // for 5 minutes only, and every longer turn was rebuilt from its history
+  // each 5 minutes (plugins#2105); 25 gives a Run 15 minutes of steps, about
+  // the 14 it had before plugins#616.
+  lifetime: 25 * 60_000,
   // How much of the lifetime a retained Run must have left to take a tool
-  // batch's results and go on; with less, the step starts on a fresh Run
-  // from the supplied history. One step can be a long answer: a Pi turn on
+  // batch's results and go on; with less, the step starts on a fresh
+  // retained Run from the supplied history (plugins#2105). One step can be
+  // a long answer: a Pi turn on
   // grok-4.7 went on with 494 s left and was still answering at the
   // deadline (plugins#616, yetone/magpie#4419). At most two thirds of the
   // lifetime, so a short one set in a test still has room to continue.
@@ -187,11 +198,6 @@ export class Quiet {
   failed(error) {
     this.trace?.write(error, this)
   }
-  // ended is how the Run ended, when it succeeded: its trace is written
-  // only if Cursor asked it to search (plugins#635)
-  ended() {
-    this.trace?.write(null, this)
-  }
   // pause stops the clock while the Run waits on the caller's tool results;
   // resume starts it again from nothing, for Cursor's next model call
   pause() {
@@ -274,16 +280,6 @@ let traceDir = () => ""
 export function setWireTrace(dir) {
   traceDir = typeof dir === "function" ? dir : () => dir || ""
 }
-// The web-search test switch (plugins#635, off by default; the plugin's
-// "Cursor web search (test)" option). searchDir is the folder a Run's trace
-// goes to while it is on, "" while off, asked at each Run's start. On, the
-// Run lets Cursor's own web search and fetch through
-// (ToolCall.web_search_tool_call 18, web_fetch_tool_call 37) and approves
-// each when Cursor asks, as cursor-agent does when it auto-approves; and a
-// Run in which Cursor asked to search or fetch saves its wire trace whether
-// it succeeded or failed. Every other tool of Cursor's own is
-// refused as before.
-let searchDir = () => ""
 // The checkpoint-resume switch (plugins#1402, on by default since 0.2.57;
 // the plugin's "Checkpoint resume" option), asked at each request. On, a
 // finished turn's checkpoint is kept and the conversation's next user turn
@@ -406,16 +402,6 @@ export class StepScale {
   }
 }
 export const stepScale = new StepScale()
-export function setWebSearch(dir) {
-  searchDir = typeof dir === "function" ? dir : () => dir || ""
-}
-export function webSearchDir() {
-  try {
-    return String(searchDir() || "")
-  } catch {
-    return ""
-  }
-}
 // webSearchQuery reads an InteractionQuery (AgentServerMessage field 7):
 // id (1, uint32) and the query, a oneof of which web_search_request_query
 // is field 2 (WebSearchRequestQuery: args 1, WebSearchArgs of search_term 1
@@ -496,13 +482,7 @@ export class WireTrace {
   static open(meta) {
     let dir = ""
     try { dir = traceDir() } catch {}
-    // with Wire trace off, a Run under the web-search test switch is traced
-    // all the same, and saved only if Cursor asked it to search (plugins#635)
-    const search = meta?.search ? String(meta.search) : ""
-    if (!dir && !search) return null
-    const t = new WireTrace(dir || search, meta)
-    t.failures = !!dir
-    return t
+    return dir ? new WireTrace(dir, meta) : null
   }
   constructor(dir, meta = {}) {
     this.dir = dir
@@ -513,15 +493,10 @@ export class WireTrace {
     this.head = []
     this.tail = []
     this.dropped = 0
-    // failures: a failed Run is saved (Wire trace on); searched: Cursor
-    // asked this Run to search the web (the web-search test switch)
-    this.failures = true
-    this.searched = false
   }
-  // searchAsked notes that Cursor asked to search: the Run is saved however
-  // it ends (plugins#635)
+  // searchAsked notes that Cursor asked to search or fetch, recorded in
+  // a wire trace if the Run fails (plugins#635)
   searchAsked() {
-    this.searched = true
     this.event("web search")
   }
   push(entry) {
@@ -548,12 +523,10 @@ export class WireTrace {
   event(name, extra = {}) {
     this.push({ t: Date.now() - this.started, event: name, ...extra })
   }
-  // write saves the trace once, when the Run failed (error), or when one
-  // that searched succeeded (no error); a write that fails leaves the Run's
-  // error as it was
+  // write saves the trace once when the Run failed; a write that fails
+  // leaves the Run's error as it was
   write(error, quiet) {
-    if (this.written) return
-    if (!error ? !this.searched : !this.failures && !this.searched) return
+    if (this.written || !error) return
     this.written = true
     try {
       const at = new Date(this.started).toISOString().replace(/[:.]/g, "-")
@@ -711,6 +684,141 @@ const num = (fs, n) => field(fs, n)?.n ?? 0
 // parse is the path's field reader.
 export const EXEC_META = new Set([1, 15, 19, 55, 57, 58, 59])
 
+const CITED_TEXT_MAX = 150
+function trimCited(s) {
+  const t = String(s ?? "").trim()
+  if (!t) return ""
+  const chars = Array.from(t)
+  return chars.length > CITED_TEXT_MAX ? chars.slice(0, CITED_TEXT_MAX).join("") : t
+}
+function collapseCited(s) {
+  const t = String(s ?? "").trim().replace(/\s+/g, " ")
+  if (!t) return ""
+  const chars = Array.from(t)
+  return chars.length > CITED_TEXT_MAX ? chars.slice(0, CITED_TEXT_MAX).join("") : t
+}
+function httpUrl(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s || /\s/.test(s)) return null
+  try {
+    const u = new URL(s)
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null
+    if (!u.hostname) return null
+    return { url: s, host: u.hostname }
+  } catch {
+    return null
+  }
+}
+// parseSearchChunk extracts individual source hits from Cursor's summary
+// WebSearchReference (url === "", title === "Web search results"), whose chunk
+// lists "Links:\n1. [title](url)..." followed by "<result id=\"N\">" blocks.
+function parseSearchChunk(chunk) {
+  const text = String(chunk ?? "")
+  if (!text) return []
+  const results = []
+  const byUrl = new Map()
+  const resultRe = /<result\b[^>]*>([\s\S]*?)<\/result>/g
+  let m
+  while ((m = resultRe.exec(text))) {
+    const body = m[1]
+    const parsed = httpUrl(/<url>([\s\S]*?)<\/url>/.exec(body)?.[1] ?? "")
+    if (!parsed) continue
+    const title = (/<title>([\s\S]*?)<\/title>/.exec(body)?.[1] ?? "").trim()
+    const content = /<content>([\s\S]*)<\/content>/.exec(body)?.[1] ?? ""
+    const cited = collapseCited(content)
+    const entry = { url: parsed.url, host: parsed.host, title, cited }
+    if (!byUrl.has(parsed.url)) {
+      byUrl.set(parsed.url, entry)
+      results.push(entry)
+    }
+  }
+  const links = []
+  const outside = text.replace(resultRe, "")
+  let inLinks = false
+  let sawLink = false
+  for (const line of outside.split(/\r?\n/)) {
+    if (!inLinks) {
+      if (/^\s*Links:\s*$/.test(line)) inLinks = true
+      continue
+    }
+    if (!line.trim()) {
+      if (sawLink) break
+      continue
+    }
+    const lead = /^\s*\d+\.\s+\[/.exec(line)
+    if (!lead) break
+    const trimmed = line.trimEnd()
+    if (!trimmed.endsWith(")")) break
+    const sep = trimmed.lastIndexOf("](")
+    if (sep < lead[0].length) break
+    sawLink = true
+    const parsed = httpUrl(trimmed.slice(sep + 2, -1))
+    if (!parsed) continue
+    const title = trimmed.slice(lead[0].length, sep).trim()
+    links.push({ url: parsed.url, host: parsed.host, title })
+  }
+  const hits = []
+  const seen = new Set()
+  for (const item of links) {
+    if (seen.has(item.url)) continue
+    seen.add(item.url)
+    const res = byUrl.get(item.url)
+    const title = item.title || res?.title || item.host
+    const cited = res?.cited ?? ""
+    hits.push(cited ? { title, url: item.url, cited_text: cited } : { title, url: item.url })
+  }
+  for (const res of results) {
+    if (seen.has(res.url)) continue
+    seen.add(res.url)
+    const title = res.title || res.host
+    hits.push(res.cited ? { title, url: res.url, cited_text: res.cited } : { title, url: res.url })
+  }
+  return hits
+}
+// readWebSearchCall reads a ToolCall.web_search_tool_call (18) payload:
+// WebSearchToolCall { args (1): WebSearchArgs { search_term (1), tool_call_id (2) },
+// result (2): WebSearchResult oneof { success (1): WebSearchSuccess { references (1):
+// WebSearchReference { title (1), url (2), chunk (3) } }, error (2), rejected (3) } }.
+// resultKind is 0 when result is omitted, 1 for success, 2 for error, 3 for rejected.
+function readWebSearchCall(data, parse) {
+  try {
+    const wsf = parse(data)
+    const args = field(wsf, 1)
+    let query = ""
+    if (args?.wire === 2) {
+      try { query = str(parse(args.data), 1).trim() } catch {}
+    }
+    const res = field(wsf, 2)
+    let resultKind = 0
+    const hits = []
+    if (res?.wire === 2) {
+      try {
+        const oneof = parse(res.data).findLast((f) => (f.num === 1 || f.num === 2 || f.num === 3) && f.wire === 2)
+        if (oneof) {
+          resultKind = oneof.num
+          if (oneof.num === 1) {
+            for (const r of parse(oneof.data)) {
+              if (r.num !== 1 || r.wire !== 2) continue
+              const rf = parse(r.data)
+              const url = str(rf, 2)
+              if (!url) {
+                for (const h of parseSearchChunk(str(rf, 3))) hits.push(h)
+                continue
+              }
+              const title = str(rf, 1)
+              const cited = trimCited(str(rf, 3))
+              hits.push(cited ? { title, url, cited_text: cited } : { title, url })
+            }
+          }
+        }
+      } catch {}
+    }
+    return { query, resultKind, hits }
+  } catch {
+    return null
+  }
+}
+
 export class StepCalls {
   constructor(parse) {
     this.parse = parse
@@ -720,6 +828,12 @@ export class StepCalls {
     this.mcp = new Set() // MCP calls announced by a partial or started update
     this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
     this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
+    this.webSearches = new Set() // web_search_tool_call (18) call_ids seen in this Run
+    this.searchTerms = new Map() // web_search_tool_call (18) search_term by call_id seen in this Run
+    this.countedSearches = new Map() // web_search_tool_call (18) call_ids settled in this Run (1 counted, 0 rejected/error)
+    this.rejectedSearches = 0 // web_search_request_query (2) calls rejected for missing arguments in this step
+    this.replySearches = 0 // completed web_search_tool_call (18) calls awaiting this reply's usage
+    this.lastSearch = null // {query, hits} from the latest completed web_search_tool_call (18)
     this.completed44 = new Set() // get_mcp_tools_tool_call (44) completions in this step
     this.exec36 = 0 // mcp_state_exec_args (36) execs in this step (0 bytes, no call_id)
     this.byCursor = new Set()
@@ -733,14 +847,21 @@ export class StepCalls {
   // without sending mcp_state_exec_args (36) (plugins#635). A completion of
   // an earlier step's call is never counted again.
   update(n, uf) {
+    this.lastSearch = null
     if (n !== 2 && n !== 3 && n !== 7) return false
     this.listedAfter = false
     const id = str(uf, 1)
     if (!id) return false
     const call = n !== 3 ? field(uf, 2) : null
     const kinds = call ? this.parse(call.data) : null
+    const ws18 = kinds ? field(kinds, 18) : null
     if (kinds?.some((f) => f.num === 15)) this.mcp.add(id)
-    if (kinds?.some((f) => f.num === 18 || f.num === 37)) this.searches.add(id)
+    if (ws18) {
+      this.webSearches.add(id)
+      const ws = ws18.wire === 2 ? readWebSearchCall(ws18.data, this.parse) : null
+      if (ws?.query) this.searchTerms.set(id, ws.query)
+    }
+    if (ws18 || kinds?.some((f) => f.num === 37)) this.searches.add(id)
     if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
     if (n === 2) this.started.add(id)
     if (n === 7) this.partial.add(id)
@@ -754,7 +875,57 @@ export class StepCalls {
     const ownSearch = this.searches.has(id)
     if (!this.partial.has(id) || (!ownSearch && this.started.has(id)) || this.execs.has(id) || this.byCursor.has(id)) return false
     this.byCursor.add(id)
+    if (this.webSearches.has(id) && !this.countedSearches.has(id)) {
+      let ws = null
+      try {
+        const completed = field(uf, 2)
+        if (completed?.wire === 2) {
+          const c18 = field(this.parse(completed.data), 18)
+          if (c18?.wire === 2) ws = readWebSearchCall(c18.data, this.parse)
+        }
+      } catch {}
+      if (this.rejectedSearches > 0) {
+        this.rejectedSearches--
+        this.countedSearches.set(id, 0)
+      } else if (ws && (ws.resultKind === 2 || ws.resultKind === 3)) {
+        this.countedSearches.set(id, 0)
+      } else {
+        this.countedSearches.set(id, 1)
+        this.replySearches++
+        const query = ws?.query || this.searchTerms.get(id) || ""
+        const hits = ws?.hits ?? []
+        if (query || hits.length) this.lastSearch = { query, hits }
+      }
+    }
     return true
+  }
+  // noteSearchQuery remembers search_term (1) by tool_call_id (2) from an
+  // InteractionQuery's web_search_request_query (2 -> 1) as fallback when
+  // tool_call_completed (3) omits WebSearchArgs.
+  noteSearchQuery(data) {
+    try {
+      const q = this.parse(data).filter((f) => f.num !== 1).at(-1)
+      if (!q || q.num !== 2 || q.wire !== 2) return
+      const args = field(this.parse(q.data), 1)
+      if (!args || args.wire !== 2) return
+      const af = this.parse(args.data)
+      const term = str(af, 1).trim()
+      const callId = str(af, 2)
+      if (callId && term) this.searchTerms.set(callId, term)
+    } catch {}
+  }
+  // takeSearch returns and clears the {query, hits} search card extracted by
+  // the latest completed web_search_tool_call (18), or null when none.
+  takeSearch() {
+    const s = this.lastSearch
+    this.lastSearch = null
+    return s
+  }
+  // rejectSearch notes a web_search_request_query (2) rejected for missing
+  // arguments so its subsequent tool_call_completed (3) still seals the step
+  // without counting toward usage.magpie_searches.
+  rejectSearch() {
+    this.rejectedSearches++
   }
   // searchWrite reads an ExecServerMessage (2) whose WriteArgs (field 3:
   // path 1, tool_call_id 3) belongs to one of this Run's web_search_tool_call
@@ -798,6 +969,8 @@ export class StepCalls {
             const s = a.data.toString("utf8")
             this.execs.add(s)
             this.byCursor.delete(s)
+            if (this.countedSearches.get(s) && this.replySearches > 0) this.replySearches--
+            this.countedSearches.delete(s)
           }
         } catch {}
       }
@@ -824,6 +997,14 @@ export class StepCalls {
     for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
     return n
   }
+  // takeSearches returns how many web_search_tool_call (18) calls Cursor
+  // completed since the last reply of this Run, and resets the reply count;
+  // web_fetch_tool_call (37) is excluded (yetone/magpie#9584).
+  takeSearches() {
+    const n = this.replySearches
+    this.replySearches = 0
+    return n
+  }
   // nextStep starts the next step's count (searches stays for the whole Run
   // so a late spill write from an earlier search never counts against the
   // next step; partial.clear() keeps late completions out of completed)
@@ -833,6 +1014,8 @@ export class StepCalls {
     this.mcpList.clear()
     this.completed44.clear()
     this.exec36 = 0
+    this.rejectedSearches = 0
+    this.lastSearch = null
     this.byCursor.clear()
     this.listedAfter = false
   }
@@ -941,10 +1124,106 @@ function remindersOnly(m) {
 }
 // the reminders' words, each block as sent, for the tool result they go in
 const reminderParts = (m) => (typeof m.content === "string" ? [m.content] : m.content.map((p) => p.text)).map((text) => ({ type: "text", text }))
+// The images a tool returned, as magpie sends them (plugins#2200,
+// jjaychen1e). A chat's tool message holds text alone, so magpie's gateway
+// (chat.go buildChat's seeLater for a translated request such as Claude
+// Code's, chat_text_parts.go toolImagesFollowToolMessages for a chat
+// client's own body) ends each result that had images with a note of how
+// many follow, and sends them in the user message right after the results:
+// each result's images after a header naming its call, "[From the result
+// of <tool> (tool call <id>):]" or "[From the result of tool call <id>:]",
+// then what that user message carried itself (Claude Code's reminders).
+const IMAGES_NOTE = /(?:\n\n)?\[The tool returned (?:an image; it follows|(\d+) images; they follow) in the next message\.\]$/
+const FROM = "[From the result of "
+const imagePart = (p) => p?.type === "image_url" && Object.keys(p).every((k) => k === "type" || k === "image_url")
+// liftedImages reads user message m after the tool messages before it
+// (results) as the images those results said follow. It is that only when
+// every result saying so has its images, as many as it said, under its own
+// call's header, and the rest of m is nothing or reminders alone
+// (remindersOnly). The call ids give each image its result, so any number
+// of results may share m. Anything else in m (a user's words, an image of
+// their own, an image no result announced) is new input, a Run of its
+// own, as before. Gives each result's images and text without the note,
+// by call id, and the reminders, or null.
+function liftedImages(results, m) {
+  if (m?.role !== "user" || Object.keys(m).some((k) => k !== "role" && k !== "content") || !Array.isArray(m.content)) return null
+  const owed = new Map()
+  for (const r of results) {
+    if (r?.role !== "tool" || typeof r.tool_call_id !== "string" || typeof r.content !== "string") continue
+    const said = IMAGES_NOTE.exec(r.content)
+    if (said) owed.set(r.tool_call_id, { n: said[1] ? Number(said[1]) : 1, text: r.content.slice(0, said.index) })
+  }
+  if (!owed.size) return null
+  const images = new Map()
+  const parts = m.content
+  let i = 0
+  while (typeof parts[i]?.text === "string" && parts[i].type === "text" && parts[i].text.startsWith(FROM)) {
+    const head = parts[i].text
+    const id = [...owed.keys()].find((id) => !images.has(id) && (head === `${FROM}tool call ${id}:]` || head.endsWith(` (tool call ${id}):]`)))
+    if (!id) return null
+    const got = parts.slice(i + 1, i + 1 + owed.get(id).n)
+    if (got.length !== owed.get(id).n || !got.every(imagePart)) return null
+    images.set(id, { text: owed.get(id).text, images: got })
+    i += 1 + got.length
+  }
+  if (images.size !== owed.size) return null
+  const rest = parts.slice(i)
+  if (rest.length && !remindersOnly({ role: "user", content: rest })) return null
+  return { images, reminders: rest }
+}
+// the tool messages right before messages[at], in order
+function toolRun(messages, at) {
+  let i = at
+  while (i > 0 && messages[i - 1]?.role === "tool") i--
+  return messages.slice(i, at)
+}
+// sameArgs is whether arguments a client gave back for a call (given) are
+// the ones Cursor sent for it (sent), under the tool's schema. They are the
+// same value, or differ only where a client rewrites a call it was given
+// (plugins#2106, jjaychen1e):
+//   - a field the model left out that the client filled in with the
+//     default its schema declares (Claude Code's Edit gives back
+//     replace_all: false, which its schema's Zod default adds);
+//   - a string the schema asks for that the model wrote as a JSON object's
+//     text, given back as that object (magpie sends a Gemini model an
+//     object of any fields as a string of JSON text, and reads the string
+//     back into the object for the client: gemini_free_objects.go).
+// Anything else (another value, a field added without that default, one
+// taken away, a string that isn't that object) is a changed call.
+const plain = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+function sameArgs(given, sent, schema, depth = 0) {
+  if (canonical(given) === canonical(sent)) return true
+  if (depth > NATIVE_LIMITS.argumentDepth) return false
+  const s = plain(schema) ? schema : {}
+  if (typeof sent === "string" && plain(given)) {
+    if (s.type !== "string") return false
+    try {
+      const v = JSON.parse(sent)
+      return plain(v) && canonical(v) === canonical(given)
+    } catch { return false }
+  }
+  if (Array.isArray(given) && Array.isArray(sent))
+    return given.length === sent.length && given.every((v, i) => sameArgs(v, sent[i], s.items, depth + 1))
+  if (!plain(given) || !plain(sent)) return false
+  const props = plain(s.properties) ? s.properties : {}
+  const prop = (k) => Object.hasOwn(props, k) && plain(props[k]) ? props[k] : undefined
+  for (const k of Object.keys(sent)) if (!Object.hasOwn(given, k)) return false
+  for (const k of Object.keys(given)) {
+    if (Object.hasOwn(sent, k)) {
+      if (!sameArgs(given[k], sent[k], prop(k), depth + 1)) return false
+      continue
+    }
+    const p = prop(k)
+    if (!p || !Object.hasOwn(p, "default") || canonical(p.default) !== canonical(given[k])) return false
+  }
+  return true
+}
 // A complete result batch is validated before reserving or writing any exec.
 // Only the current exported assistant may omit display reasoning. All earlier
 // accepted history must match, including instruction order and attachments.
-function matchResults(batch, messages) {
+// tools are the request's (toolsOf), which are the owner's: its controls
+// hash them.
+function matchResults(batch, messages, tools = []) {
   if (historyDigest(messages.slice(0, batch.prefixLength)) !== batch.prefixDigest) invalid("native continuation history diverged")
   const suffix = messages.slice(batch.prefixLength)
   const assistants = []
@@ -967,7 +1246,10 @@ function matchResults(batch, messages) {
   if (content !== batch.content || reasoning && reasoning !== batch.reasoning) invalid("native continuation assistant output changed")
   const expected = batch.calls.map((c) => ({ id: c.id, name: c.name, args: argsOf(c.args) }))
   const sorted = (v) => [...v].sort((a, b) => String(a.id).localeCompare(String(b.id)))
-  if (canonical(sorted(calls)) !== canonical(sorted(expected))) invalid("native continuation tool calls changed")
+  const given = sorted(calls), sent = sorted(expected)
+  const schemaOf = (name) => tools.find((t) => t?.name === name)?.schema
+  if (given.length !== sent.length || given.some((c, i) => c.id !== sent[i].id || c.name !== sent[i].name || !sameArgs(c.args, sent[i].args, schemaOf(c.name))))
+    invalid("native continuation tool calls changed")
   let results = suffix.slice(assistants.length)
   // Pi's exact image suffix has no call IDs. Only a single complete result
   // gives it unambiguous ownership; all other shapes rebuild legacy history.
@@ -976,6 +1258,24 @@ function matchResults(batch, messages) {
     const content = typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content
     if (!Array.isArray(content)) invalid("unsupported native tool result")
     results = [{ ...result, content: [...content, ...attachment.content.slice(1)] }]
+  }
+  // magpie's do name their calls (liftedImages): each result's images go to
+  // the model in that result, in a batch of any size, and the reminders
+  // after them in the last result, as below. A new Run for them rebuilt the
+  // whole history uncached on every image a tool returned (plugins#2200).
+  // The request keeps them as sent, for the next step's history digest.
+  const lifted = results.length > 1 && results.at(-2)?.role === "tool" ? liftedImages(results.slice(0, -1), results.at(-1)) : null
+  if (lifted) {
+    results = results.slice(0, -1).map((r) => {
+      const own = lifted.images.get(r.tool_call_id)
+      return own ? { ...r, content: [{ type: "text", text: own.text }, ...own.images] } : r
+    })
+    if (lifted.reminders.length) {
+      const result = results.at(-1)
+      const content = typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content
+      if (!Array.isArray(content)) invalid("unsupported native tool result")
+      results = [...results.slice(0, -1), { ...result, content: [...content, ...reminderParts({ content: lifted.reminders })] }]
+    }
   }
   // Claude Code's reminders after the results go to the model in the last
   // result, after its own output: the live Run takes no user message
@@ -1129,22 +1429,25 @@ class Segment {
     let errorSent = false
     return {
       async next() {
-        while (!segment.closed && at >= segment.events.length) await new Promise((r) => segment.waiters.add(r))
-        if (!replay && segment.owner.error) {
-          if (errorSent) return { done: true }
-          errorSent = true
-          return { value: { error: segment.owner.error }, done: false }
+        for (;;) {
+          while (!segment.closed && at >= segment.events.length) await new Promise((r) => segment.waiters.add(r))
+          if (!replay && segment.owner.error) {
+            if (errorSent) return { done: true }
+            errorSent = true
+            return { value: { error: segment.owner.error }, done: false }
+          }
+          if (at < segment.events.length) {
+            const event = segment.events[at++]
+            if (replay && event.search) continue
+            if (replay && event.stop) return { value: { ...event, usage: {
+              prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+              prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+              magpie_native: { accounting: "replayed" },
+            } }, done: false }
+            return { value: event, done: false }
+          }
+          return { done: true }
         }
-        if (at < segment.events.length) {
-          const event = segment.events[at++]
-          if (replay && event.stop) return { value: { ...event, usage: {
-            prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
-            prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
-            magpie_native: { accounting: "replayed" },
-          } }, done: false }
-          return { value: event, done: false }
-        }
-        return { done: true }
       },
       async return() {
         if (!replay) await segment.owner.cancel("the Chat response was cancelled")
@@ -1198,7 +1501,10 @@ export class NativeSessionPool {
     const trailing = []
     const last = chat.messages.at(-1)
     const reminded = chat.messages.at(-2)?.role === "tool" && remindersOnly(last)
-    const end = chat.messages.length - (toolAttachment(last) || reminded ? 2 : 1)
+    // magpie's images after the results, which may carry reminders too
+    // (plugins#2200)
+    const lifted = chat.messages.at(-2)?.role === "tool" && !!liftedImages(toolRun(chat.messages, chat.messages.length - 1), last)
+    const end = chat.messages.length - (toolAttachment(last) || reminded || lifted ? 2 : 1)
     for (let i = end; i >= 0 && chat.messages[i]?.role === "tool"; i--) trailing.push(chat.messages[i].tool_call_id)
     const handles = trailing.filter((id) => typeof id === "string" && HANDLE.test(id))
     const goOn = () => {
@@ -1210,7 +1516,7 @@ export class NativeSessionPool {
       if (found.some((v) => v.owner !== owner || v.batch !== batch)) return fallback("different native batches")
       if (owner.account !== account || owner.controls !== controls || owner.error) return fallback("owner incompatible or expired")
       try {
-        const results = matchResults(batch, chat.messages)
+        const results = matchResults(batch, chat.messages, tools)
         // Encoding is pure for the entire batch before any reservation or write.
         const encoded = results.map((m) => owner.encodeResult(m))
         const digest = hash(canonical(results))
@@ -1224,10 +1530,16 @@ export class NativeSessionPool {
         // A retained Run's absolute timer spans all tool roundtrips. Rebuild
         // near its deadline before writing this batch: otherwise a new Chat
         // segment can lose its transport after already exposing output.
+        // The step goes on a fresh retained Run from the supplied history,
+        // its results imported, never written to the old exec. As a
+        // stateless step (0.2.71 and before) it left the turn's later steps
+        // nothing to go on in, each stateless again, and its end kept no
+        // checkpoint for the next turn (plugins#2105, jjaychen1e).
         const reserve = Math.min(owner.limits.continueReserve, owner.limits.lifetime * 2 / 3)
         if (owner.expiresAt - Date.now() <= reserve) {
           owner.fail({ status: 410, message: "native Run retired before lifetime deadline" }, "expired")
-          return fallback("owner near lifetime deadline")
+          const key = account + ":" + selector
+          return { account, selector, controls, keptControls: keptControlsOf(chat, tools), selected: !!selector && !this.selectors.has(key), chat, resuming: checkpointResume(), kept: null, keptWhy: "retired" }
         }
         return { owner, batch, results, encoded, digest, chat }
       } catch (e) {
@@ -1238,8 +1550,9 @@ export class NativeSessionPool {
     if (handles.length) {
       const resumed = goOn()
       // Reminders the results' owner can't take (gone, busy, changed) are
-      // new input past it, as they were before plugins#2062: below.
-      if (!reminded || !resumed.fallback) return resumed
+      // new input past it, as they were before plugins#2062: below. So are
+      // magpie's images after them (plugins#2200).
+      if (!(reminded || lifted) || !resumed.fallback) return resumed
     }
     // Pending ancestors, new input, and terminal old handles are ordinary
     // imported history, even while a parent Run is still awaiting its results.
@@ -1433,7 +1746,7 @@ export class NativeSessionPool {
     for (const [id, at] of entry.blobs) blobs.set(id, this.blobPool.get(at).buf)
     return { entry: { ...entry, blobs, kept: entry }, message: found.message }
   }
-  create(prepared, resolution, wire) {
+  create(prepared, resolution, wire, opts) {
     if (prepared.fallback || prepared.selected && this.selectors.has(prepared.account + ":" + prepared.selector)) return null
     const crowded = () => this.entries.size >= this.limits.perProcess || [...this.entries].filter((e) => e.account === prepared.account).length >= this.limits.perAccount
     while (crowded()) {
@@ -1444,7 +1757,7 @@ export class NativeSessionPool {
     }
     const from = this.take(prepared, resolution)
     let owner
-    try { owner = new NativeSession(this, prepared, resolution, wire) }
+    try { owner = new NativeSession(this, prepared, resolution, wire, opts) }
     catch (e) {
       if (!(e instanceof NativeSessionError)) throw e
       return null
@@ -1517,7 +1830,7 @@ export class NativeSessionPool {
 }
 
 class NativeSession {
-  constructor(pool, prepared, resolution, wire) {
+  constructor(pool, prepared, resolution, wire, { search = false, searchCards = false } = {}) {
     Object.assign(this, prepared)
     this.pool = pool
     this.limits = pool.limits
@@ -1549,9 +1862,12 @@ class NativeSession {
     this.segment = new Segment(this, prepared.chat)
     this.retain(bytes(prepared.chat))
     this.expireIn(this.limits.lifetime)
-    // the web-search test switch, as it is at the Run's start (plugins#635)
-    this.search = webSearchDir()
-    this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: this.search })
+    // whether this Run lets Cursor's own web search/fetch through
+    // (plugins#635, yetone/magpie#9027); defaults to off when omitted
+    this.search = !!search
+    // whether the host reads magpie_search SSE chunks (magpie.searchCards)
+    this.searchCards = !!searchCards
+    this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id })
     this.quiet.nextStep(this.steps)
   }
   // the account's conversation, session and model, for stepScale
@@ -1800,15 +2116,18 @@ class NativeSession {
     this.usageTimer = null
     segment.awaitingUsage = false
     if (segment.closed || this.error) return
+    const searches = this.stepCalls.takeSearches()
+    const searchUsage = searches > 0 ? { magpie_searches: searches } : {}
     const counted = entry && (entry.measuredInput || entry.measuredOutput)
     if (!counted) {
       const e = this.stepEstimate ?? 0
       segment.finish({ stop: "tool_calls", usage: e > 0 && estimateSteps()
-        ? estimatedUsage(stepScale.scaled(this.scaleKey, e), { magpie_native: { accounting: "pending" } })
+        ? estimatedUsage(stepScale.scaled(this.scaleKey, e), { magpie_native: { accounting: "pending" }, ...searchUsage })
         : {
             prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
             prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
             magpie_native: { accounting: "pending" },
+            ...searchUsage,
           } })
       return
     }
@@ -1821,6 +2140,7 @@ class NativeSession {
       prompt_tokens: prompt, completion_tokens: u.output, total_tokens: prompt + u.output,
       prompt_tokens_details: { cached_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite },
       ...(entry.hasReasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}),
+      ...searchUsage,
     } })
   }
   // waitForBatch gives the step batchWait from its latest call, answered
@@ -2087,11 +2407,13 @@ class NativeSession {
       u[k] = Math.max(0, u[k] - ((counted[k] ?? 0) - off))
     }
     const prompt = u.input + u.cacheRead + u.cacheWrite
+    const searches = this.stepCalls.takeSearches()
     this.finalUsage = {
       prompt_tokens: prompt, completion_tokens: u.output, total_tokens: prompt + u.output,
       prompt_tokens_details: { cached_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite },
       ...(this.usageFields?.some((f) => f.num === 5) || last?.hasReasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}),
       ...(!measuredInput || !measuredOutput ? { magpie_native: { accounting: "estimated" } } : {}),
+      ...(searches > 0 ? { magpie_searches: searches } : {}),
     }
     this.state = "finalizing"
     this.closeTransport()
@@ -2109,7 +2431,6 @@ class NativeSession {
         } } : {}),
       } })
       this.state = "complete"
-      this.quiet.ended()
       this.pool.release(this)
       this.replayTimer = later(() => this.pool.forget(this), this.limits.replayWait)
     }
@@ -2155,6 +2476,8 @@ class NativeSession {
                 } else if (u.num === 13) {
                   if (this.batchTimer && !this.terminal && this.state !== "awaiting-results") this.waitForBatch()
                 } else if ((u.num === 2 || u.num === 3 || u.num === 7) && this.stepCalls.update(u.num, uf)) {
+                  const search = this.stepCalls.takeSearch()
+                  if (search && this.searchCards) this.segment.emit({ search })
                   this.completedByCursor()
                   if (this.error) return
                 }
@@ -2204,11 +2527,13 @@ class NativeSession {
               }
               break
             case 7: {
-              // interaction_query: Cursor's own web search or fetch, approved under
-              // the web-search test switch (plugins#635); anything else, or
-              // the switch off, fails the Run as before
+              // interaction_query: Cursor's own web search or fetch, approved
+              // when this Run allows search (plugins#635, yetone/magpie#9027);
+              // anything else, or with search off, fails the Run as before
               const q = this.search ? webSearchQuery(m.data) : null
               if (!q) invalid("unsupported native interaction query", 502)
+              if (q.field === 2 && !q.args) this.stepCalls.rejectSearch()
+              else if (q.field === 2 && q.args) this.stepCalls.noteSearchQuery(m.data)
               this.quiet.trace?.searchAsked()
               if (this.batchTimer) this.waitForBatch()
               await this.reply(webSearchAnswer(pb, q))

@@ -73,6 +73,48 @@ test("credits run out is a 429, so another account takes over", async () => {
   expect((await res.json()).error).toEqual({ type: "rate_limit_error", message: "usage limit reached: 积分余额不足" })
 })
 
+// plugins#2214 (iSaddam): MiniMax's plan-limit 429 names no model, and one
+// model refused on it (MiniMax-M4) rested the whole account, the model
+// still answering on the credits (MiniMax-M3.1-Flash) with it. Named,
+// magpie rests that model alone.
+const PLAN_429 = { type: "error", error: { type: "rate_limit_error", message: "已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)" } }
+
+test("a plan-limit refusal names the request's model", async () => {
+  f = fakeMiniMax()
+  f.route("POST /mavis/api/v1/llm/v1/messages", () => json(PLAN_429, 429))
+  const opts = await (await MiniMaxCodeAuthPlugin({ client: {} })).auth.loader(async () => auth)
+  const m4 = '{"model":"MiniMax-M4","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}'
+  for (const sent of [m4, new TextEncoder().encode(m4), new TextEncoder().encode(m4).buffer]) {
+    const res = await opts.fetch(opts.baseURL + "/messages", { method: "POST", body: sent })
+    expect(res.status).toBe(429)
+    expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    expect((await res.json()).error).toEqual({ type: "rate_limit_error", message: PLAN_429.error.message + " (model: MiniMax-M4)" })
+  }
+  // not JSON: the words end with it
+  f.route("POST /mavis/api/v1/llm/v1/messages", () => new Response("Token Plan usage limit reached (2056)\n", { status: 429 }))
+  expect(await (await opts.fetch(opts.baseURL + "/messages", { method: "POST", body: m4 })).text()).toBe("Token Plan usage limit reached (2056) (model: MiniMax-M4)")
+})
+
+test("other refusals don't name the model, nor does a body with none", async () => {
+  f = fakeMiniMax()
+  const opts = await (await MiniMaxCodeAuthPlugin({ client: {} })).auth.loader(async () => auth)
+  // a rate limit, and credits run out, are the account's
+  const rate = { type: "error", error: { type: "rate_limit_error", message: "rate limit exceeded (1002)" } }
+  f.route("POST /mavis/api/v1/llm/v1/messages", () => json(rate, 429))
+  expect((await (await opts.fetch(opts.baseURL + "/messages", { method: "POST", body })).json())).toEqual(rate)
+  f.route("POST /mavis/api/v1/llm/v1/messages", () => json({ type: "error", error: { type: "permission_error", message: "insufficient balance (1008)" } }, 402))
+  expect((await (await opts.fetch(opts.baseURL + "/messages", { method: "POST", body })).json()).error.message).toBe("usage limit reached: insufficient balance (1008)")
+  // a body that names no model, or isn't JSON
+  f.route("POST /mavis/api/v1/llm/v1/messages", () => json(PLAN_429, 429))
+  for (const sent of ['{"messages":[]}', "not json"]) {
+    expect((await (await opts.fetch(opts.baseURL + "/messages", { method: "POST", body: sent })).json())).toEqual(PLAN_429)
+  }
+  // one that names the model already is left alone
+  const named = { type: "error", error: { type: "rate_limit_error", message: "MiniMax-M3.1-Flash-Preview: Token Plan 用量上限 (2056)" } }
+  f.route("POST /mavis/api/v1/llm/v1/messages", () => json(named, 429))
+  expect((await (await opts.fetch(opts.baseURL + "/messages", { method: "POST", body })).json())).toEqual(named)
+})
+
 test("other refusals go on as they came, the account kept", async () => {
   f = fakeMiniMax()
   f.route("POST /mavis/api/v1/llm/v1/messages", () => json({ type: "error", error: { type: "invalid_request_error", message: "bad model" } }, 400))

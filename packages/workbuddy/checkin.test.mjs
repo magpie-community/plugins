@@ -16,6 +16,7 @@ afterAll(() => (globalThis.fetch = real))
 afterEach(() => {
   globalThis.fetch = offline
   _internal.renewing.clear()
+  _internal.refusedRefresh.clear()
   _internal.renewed.clear()
 })
 
@@ -48,7 +49,7 @@ test("China asks the activity status, then claims through /v2", async () => {
   expect(c.init.body).toBe("{}")
   expect(c.headers.get("authorization")).toBe("Bearer at")
   expect(c.headers.get("x-user-id")).toBe("u")
-  expect(c.headers.get("user-agent")).toBe("WorkBuddy/5.9.3")
+  expect(c.headers.get("user-agent")).toBe("WorkBuddy/5.12.3")
 })
 
 test("the activity status already claimed is done without another claim", async () => {
@@ -152,6 +153,52 @@ test("an unclassified failure leaves the hook as a throw, not a failed answer", 
   globalThis.fetch = async () => { throw new Error("ECONNRESET: The socket connection was closed unexpectedly.") }
   const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
   expect(checkinOf(WorkBuddyAuthPlugin, auth)).rejects.toThrow("ECONNRESET")
+})
+
+// Bun's own errors for a fetch that got no answer, as it throws them: a
+// TypeError with a string code (bun 1.4.5; the reporter's was getaddrinfo
+// ENOTFOUND on a wake-up, plugins#2134), and AbortSignal.timeout's
+// DOMException, whose code is the number 23. Neither is WorkBuddy's answer.
+const unansweredErrors = () => [
+  Object.assign(new TypeError("getaddrinfo ENOTFOUND copilot.tencent.com"), { code: "ENOTFOUND", errno: -3008 }),
+  Object.assign(new TypeError("ECONNRESET: The socket connection was closed unexpectedly."), { code: "ECONNRESET", path: "https://copilot.tencent.com", errno: 0 }),
+  new DOMException("The operation timed out.", "TimeoutError"),
+]
+
+test("a status read that got no answer leaves as a throw, whatever code Bun gave it", async () => {
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  for (const err of unansweredErrors()) {
+    expect(err.code).toBeDefined()
+    globalThis.fetch = async () => { throw err }
+    await expect(checkinOf(WorkBuddyAuthPlugin, auth)).rejects.toBe(err)
+  }
+})
+
+test("a claim that got no answer leaves as a throw, whatever code Bun gave it", async () => {
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  for (const err of unansweredErrors()) {
+    const calls = []
+    globalThis.fetch = async (url) => {
+      const path = new URL(String(url)).pathname
+      calls.push(path)
+      if (path === "/v2/billing/meter/checkin-activity-status") return ok({ active: true, todayCheckedIn: false })
+      throw err
+    }
+    await expect(checkinOf(WorkBuddyAuthPlugin, auth)).rejects.toBe(err)
+    expect(calls).toEqual(["/v2/billing/meter/checkin-activity-status", "/v2/billing/meter/daily-checkin"])
+  }
+})
+
+test("WorkBuddy's own refusal is still the day's failed answer", async () => {
+  // a reply carries its HTTP status: an HTTP error and a business code alike
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  serve({ "/v2/billing/meter/checkin-activity-status": () => new Response(JSON.stringify({ code: 403, msg: "forbidden" }), { status: 403 }) })
+  expect(await checkinOf(WorkBuddyAuthPlugin, auth)).toEqual({ outcome: "failed", message: "forbidden" })
+  serve({
+    "/v2/billing/meter/checkin-activity-status": () => ok({ active: true, todayCheckedIn: false }),
+    "/v2/billing/meter/daily-checkin": () => business(4001, "活动太火爆"),
+  })
+  expect(await checkinOf(WorkBuddyAuthPlugin, auth)).toEqual({ outcome: "failed", message: "活动太火爆" })
 })
 
 test("WorkBuddy AI's plugin has no check-in", async () => {
