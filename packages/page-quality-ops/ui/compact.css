@@ -1,0 +1,222 @@
+#quality-ops-plugin {
+  --qo-panel-gap: clamp(14px, 1.5vw, 20px);
+  --qo-panel-pad: clamp(14px, 1.6vw, 22px);
+  padding: clamp(14px, 2.2vw, 30px);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+#quality-ops-plugin h1 { font-size: 18px; }
+.qo-master-row,.qo-master-row label {display:flex;align-items:center;gap:9px}
+.qo-master-row label {font-size:12px;color:var(--qo-muted);cursor:pointer}
+#quality-ops-plugin .qo-master-row .qo-setting-line {min-height:24px;padding:0;border:0;gap:6px;justify-content:flex-start}
+#quality-ops-plugin h2 { font-size: 14px; }
+#quality-ops-plugin h3 { font-size: 13px; }
+#quality-ops-plugin .qo-section-head { margin-bottom: 16px; gap: 12px 18px; }
+#quality-ops-plugin .qo-nav { margin-block: 16px 0; column-gap: 20px; }
+#quality-ops-plugin .qo-nav button { padding-block: 6px; }
+#quality-ops-plugin .qo-page { margin-block-start: var(--qo-panel-pad); }
+#quality-ops-plugin .qo-table :is(th,td) { padding-block: 11px; }
+#quality-ops-plugin .qo-actions { gap: 8px 10px; }
+#quality-ops-plugin .qo-filters { gap: 8px; margin-bottom: 16px; }
+#quality-ops-plugin .qo-history-actions { margin-bottom: 12px; }
+#quality-ops-plugin .qo-account-tools {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 0 14px}
+#quality-ops-plugin .qo-account-tools input {flex:1 1 180px;max-width:320px}
+#quality-ops-plugin .qo-account-tools select {max-width:100%}
+#quality-ops-plugin .qo-monitor-glyph {display:inline-block;width:16px;height:16px;flex:none;background:currentColor;mask-image:var(--qo-monitor-atlas);mask-size:300% 200%;mask-position:var(--glyph-position,0% 0%);mask-repeat:no-repeat}
+#quality-ops-plugin .qo-group-scan {display:inline-flex;align-items:center;gap:5px;margin-inline-end:8px;vertical-align:middle}
+#quality-ops-plugin .qo-group-limit {display:inline-block;margin-inline-start:8px;font-size:11px;color:var(--qo-muted)}
+#quality-ops-plugin .qo-seat-metrics {display:flex;flex-direction:column;align-items:flex-start;gap:3px;margin-top:3px;font-size:10.5px;line-height:1.5;font-weight:500;color:var(--qo-muted);font-variant-numeric:tabular-nums}
+#quality-ops-plugin .qo-seat-load {display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 6px;border:1px solid var(--qo-line);border-radius:999px;background:var(--qo-soft);white-space:nowrap}
+#quality-ops-plugin .qo-seat-load::before {content:'';inline-size:13px;block-size:13px;flex:none;background:currentColor;mask:url("seat-tune.png") center / contain no-repeat}
+#quality-ops-plugin .qo-seat-limit {inline-size:4em;block-size:20px;padding:0 3px;border:0;border-radius:999px;background:transparent;color:var(--qo-ink);font:inherit;font-weight:650;line-height:1.2;text-align:center}
+#quality-ops-plugin .qo-seat-limit:is(:hover,.qo-seat-limit-input) {background:color-mix(in srgb,var(--qo-focus) 13%,transparent)}
+#quality-ops-plugin .qo-seat-load:focus-within {border-color:var(--qo-focus)}
+#quality-ops-plugin .qo-seat-limit-input {caret-color:var(--qo-focus)}
+#quality-ops-plugin .qo-quota-controls {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:5px 6px;max-inline-size:360px}
+#quality-ops-plugin .qo-quota-controls [data-refresh-quota] {grid-area:1/1}
+#quality-ops-plugin .qo-quota-readout {grid-area:1/2;min-inline-size:0}
+#quality-ops-plugin .qo-quota-controls [data-refresh-reset] {grid-area:2/1}
+#quality-ops-plugin .qo-reset-row {grid-area:2/2;display:flex;align-items:center;gap:6px}
+#quality-ops-plugin .qo-cell-quota .qo-quota-line {grid-template-columns:4em minmax(0,1fr) 28px;gap:4px}
+#quality-ops-plugin .qo-cell-quota .qo-quota-line .qo-number {text-align:start}
+#quality-ops-plugin .qo-rest-time {display:grid;gap:2px;color:var(--qo-muted);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#quality-ops-plugin .qo-rest-time[data-resting] > span {color:var(--qo-ink);font-size:12px;font-weight:650}
+#quality-ops-plugin .qo-rest-elapsed {font-size:inherit}
+#quality-ops-plugin .qo-last-quality {display:block;margin-top:4px;color:var(--qo-muted);font-size:11px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#quality-ops-plugin .qo-cell-rest .qo-last-quality {margin-top:2px;line-height:16px;white-space:nowrap}
+#quality-ops-plugin .qo-reset-info {font-size:11px;font-variant-numeric:tabular-nums;color:var(--qo-muted);white-space:nowrap}
+#quality-ops-plugin .qo-use-reset {display:inline-flex;align-items:center;gap:5px;min-height:27px;padding:3px 7px;white-space:nowrap;font-size:11px;color:light-dark(#494099,#cbc3ff);border-color:color-mix(in srgb,currentColor 28%,transparent);background:color-mix(in srgb,currentColor 7%,var(--qo-card))}
+#quality-ops-plugin .qo-use-reset:disabled {opacity:.45}
+#quality-ops-plugin .qo-use-reset[data-reset-motion] {position:relative;z-index:1}
+#quality-ops-plugin .qo-reset-stack {--qo-reset-face:url("reset-card-foil.png");position:relative;display:inline-block;inline-size:34px;block-size:18px;flex:none;pointer-events:none}
+#quality-ops-plugin .qo-reset-card {position:absolute;display:block;background:var(--qo-reset-face) center / contain no-repeat}
+#quality-ops-plugin .qo-reset-card {inset:1px 0;filter:brightness(calc(1 + var(--qo-card-layer) * .09));transform:translate(calc(var(--qo-card-layer) * -2px),calc(var(--qo-card-layer) * 1px)) rotate(calc(var(--qo-card-layer) * -2deg));transform-origin:70% 50%}
+#quality-ops-plugin .qo-reset-foil {display:none;position:absolute}
+#quality-ops-plugin .qo-use-reset:is([data-reset-motion="dispersing"],[data-reset-motion="rewinding"]) .qo-reset-foil {display:block}
+#quality-ops-plugin .qo-reset-count {min-inline-size:12px;text-align:center;font-size:11px;font-weight:700}
+#quality-ops-plugin .qo-use-reset:enabled:is(:hover,:focus-visible) {background:color-mix(in srgb,currentColor 13%,var(--qo-card))}
+#quality-ops-plugin [data-reset-accounts] {max-height:12rem;overflow:auto;padding-inline-start:20px;overflow-wrap:anywhere}
+#quality-ops-plugin [data-feedback] {white-space:pre-line}
+#quality-ops-plugin .qo-region {grid-column:1/-1}
+#quality-ops-plugin .qo-region-control {position:relative;max-width:28rem}
+#quality-ops-plugin .qo-region-control input {width:100%;min-width:0}
+#quality-ops-plugin #qo-region-options {position:absolute;z-index:3;inset:100% 0 auto;max-height:min(16rem,45vh);overflow:auto;overscroll-behavior:contain;padding:4px;border:1px solid var(--qo-line);border-radius:8px;background:var(--qo-card);box-shadow:0 5px 18px #0002}
+#quality-ops-plugin #qo-region-options button {display:block;width:100%;padding:6px 8px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:start;font:inherit;overflow-wrap:anywhere}
+#quality-ops-plugin #qo-region-options button:is(:hover,[data-active]) {background:var(--qo-soft)}
+#quality-ops-plugin [data-region-status]:empty {display:none}
+#quality-ops-plugin .qo-window-role {display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+#quality-ops-plugin .qo-window-role .qo-monitor-glyph {width:13px;height:13px}
+#quality-ops-plugin [data-role=active] {--glyph-position:50% 100%;color:var(--qo-pass)}
+#quality-ops-plugin [data-role=retained] {--glyph-position:50% 0%}
+#quality-ops-plugin [data-role=reserve] {--glyph-position:100% 100%}
+#quality-ops-plugin .qo-run-progress {--glyph-position:50% 0%;display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:6px;row-gap:3px;align-items:center;max-width:100%;min-width:min(132px,100%);color:var(--qo-muted);font-size:10.5px;line-height:1.3;font-variant-numeric:tabular-nums}
+#quality-ops-plugin .qo-run-progress > .qo-monitor-glyph {grid-row:span 2}
+#quality-ops-plugin .qo-run-progress [role=progressbar] {grid-column:2/4;height:4px;border-radius:3px;overflow:hidden;background:var(--qo-line)}
+#quality-ops-plugin .qo-run-progress [role=progressbar] i {display:block;height:100%;width:var(--run-width,0%);border-radius:inherit;background:var(--qo-progress-fill) 0 center / 80px 12px repeat-x}
+#quality-ops-plugin .qo-run-progress[data-state=running] {--glyph-position:100% 0%;color:var(--qo-ink)}
+#quality-ops-plugin .qo-run-progress[data-state=complete] {--glyph-position:0% 100%;color:var(--qo-pass)}
+@media (prefers-reduced-motion:no-preference){
+  .qo-run-progress [role=progressbar] i {transition:width 350ms ease-out}
+  .qo-run-progress[data-state=running] .qo-monitor-glyph {animation:qo-monitor-scan 1.4s linear infinite}
+  .qo-run-progress[data-state=running] [role=progressbar] i {animation:qo-monitor-flow 1.6s linear infinite}
+  .qo-run-progress[data-state=complete] .qo-monitor-glyph {animation:qo-monitor-settle .34s ease-out}
+  .qo-window-role[data-role=active] i {animation:qo-monitor-pulse 2.2s ease-in-out infinite alternate}
+  .qo-window-role[data-role=reserve] i {animation:qo-monitor-settle .45s ease-out}
+  .qo-group-scan:active .qo-monitor-glyph {transform:scale(.9)}
+  @keyframes qo-monitor-scan {to{transform:rotate(360deg)}}
+  @keyframes qo-monitor-flow {to{background-position-x:80px}}
+  @keyframes qo-monitor-pulse {from{opacity:.65;transform:scale(.9)}to{opacity:1;transform:scale(1.05)}}
+  @keyframes qo-monitor-settle {from{opacity:.4;transform:translateY(2px) scale(.85)}to{opacity:1;transform:none}}
+}
+#quality-ops-plugin .qo-column-sort,#quality-ops-plugin .qo-group-fold {border:0;padding:3px 0;color:inherit;background:transparent;cursor:pointer;font:inherit}
+#quality-ops-plugin .qo-group-fold {font-weight:650;margin-right:16px;overflow-wrap:anywhere}
+#quality-ops-plugin .qo-accounts-table tbody .qo-group-row {display:table-row;background:var(--qo-soft)}
+#quality-ops-plugin .qo-accounts-table .qo-group-row td {padding:6px 12px}
+@container quality-ops (width > 1090px) {
+  #quality-ops-plugin .qo-accounts-table .qo-group-row td {padding-inline:22px}
+}
+#quality-ops-plugin .qo-group-pick {margin-inline-end:8px;vertical-align:middle;cursor:pointer}
+#quality-ops-plugin .qo-route-detail:empty {display:none}
+#quality-ops-plugin .qo-history-pending {padding:7px 13px;background:var(--qo-soft)}
+#quality-ops-plugin .qo-job-status {display:inline-block;padding:1px 6px;border-radius:999px;background:var(--qo-soft);color:var(--qo-muted);white-space:nowrap}
+#quality-ops-plugin [data-pending-state="running"] .qo-job-status {background:var(--qo-pass-bg);color:var(--qo-pass)}
+#quality-ops-plugin .qo-mobile-sort {display:none}
+#quality-ops-plugin [data-routing-off] .qo-account-link {color:var(--qo-muted)}
+#quality-ops-plugin .qo-route-toggle[aria-checked="true"],#quality-ops-plugin [data-tone="route-on"] {--qo-tone:light-dark(#23744c,#94d6ae);--qo-wash:light-dark(#e4f4eb,#203d2c);color:var(--qo-tone)}
+#quality-ops-plugin .qo-route-toggle[aria-checked="false"],#quality-ops-plugin [data-tone="route-off"] {--qo-tone:light-dark(#9a5157,#e5b2b5);--qo-wash:light-dark(#f9e9eb,#51353a);color:var(--qo-tone)}
+#quality-ops-plugin .qo-route-toggle[aria-checked="true"] .qo-route-track {--qo-track-color:light-dark(#34845a,#70bc8d);--qo-thumb-color:light-dark(white,#143523)}
+#quality-ops-plugin .qo-route-toggle[aria-checked="false"] .qo-route-track {--qo-track-color:var(--qo-wash);--qo-thumb-color:var(--qo-tone);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--qo-tone) 42%,transparent)}
+#quality-ops-plugin [data-move-selected]:disabled {visibility:hidden}
+#quality-ops-plugin .qo-group-dialog {width:min(320px,90vw);padding:18px}
+#quality-ops-plugin .qo-group-dialog input {width:100%;margin-top:12px}
+#quality-ops-plugin .qo-group-dialog .qo-actions {justify-content:end;margin-top:14px}
+#quality-ops-plugin .qo-context-menu {position:fixed;inset:auto;margin:0;max-height:65vh;max-width:90vw;overflow:auto;padding:4px;border:1px solid var(--qo-line);border-radius:9px;background:var(--qo-card);color:var(--qo-ink);box-shadow:0 4px 16px #0002}
+#quality-ops-plugin .qo-context-menu button {display:block;width:100%;text-align:start;border:0;background:transparent;color:inherit;border-radius:5px;padding:6px 10px;overflow-wrap:anywhere}
+#quality-ops-plugin .qo-context-menu button:is(:hover,:focus-visible) {background:var(--qo-soft)}
+#quality-ops-plugin[data-keyboard] input[type=search]:focus-visible,#quality-ops-plugin input[type=search]:focus {outline:none;box-shadow:none;border-color:var(--qo-muted)}
+#quality-ops-plugin .qo-model-fields {display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.5fr) minmax(0,.8fr);align-items:start;gap:10px}
+#quality-ops-plugin .qo-group-plan + .qo-group-plan {border-top:1px solid var(--qo-line);margin-top:12px;padding-top:6px}
+#quality-ops-plugin .qo-group-plan .qo-methods {display:flex;flex-wrap:wrap;column-gap:14px;margin:6px 0}
+#quality-ops-plugin .qo-group-plan .qo-option {min-height:28px;border:0}
+#quality-ops-plugin .qo-scope strong {display:flex;align-items:center;min-height:25px;font-weight:600;overflow-wrap:anywhere}
+#quality-ops-plugin .qo-group-auto {display:flex;align-items:center;gap:8px;cursor:pointer}
+#quality-ops-plugin .qo-group-auto .qo-toggle {flex:none}
+@container quality-ops (max-width:1090px){
+  #quality-ops-plugin .qo-mobile-sort {display:inline-flex;gap:6px;align-items:center}
+  #quality-ops-plugin .qo-accounts-table tbody .qo-group-row {display:block;padding:0}
+  #quality-ops-plugin .qo-accounts-table .qo-group-row td {display:block}
+}
+#quality-ops-plugin .qo-history-table thead th:nth-child(2) { width: 96px; }
+#quality-ops-plugin .qo-log-time { font-variant-numeric: tabular-nums; }
+#quality-ops-plugin .qo-settings-grid { gap: var(--qo-panel-gap); }
+#quality-ops-plugin .qo-settings-stack {display:grid;align-content:start;gap:var(--qo-panel-gap);min-width:0}
+#quality-ops-plugin .qo-settings-stack .qo-settings-panel {padding-block:clamp(12px,1.3vw,17px)}
+#quality-ops-plugin .qo-account-identity {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:start;gap:6px}
+#quality-ops-plugin .qo-account-plan {flex:none;display:inline-block;font-size:11px;font-weight:500;padding:1px 5px;border-radius:4px;background:var(--qo-soft);color:var(--qo-text);white-space:nowrap}
+#quality-ops-plugin .qo-idle-field { display:grid;grid-template-columns:max-content 5em;justify-content:space-between;align-items:center;gap:12px; }
+#quality-ops-plugin .qo-idle-field span {white-space:nowrap}
+#quality-ops-plugin .qo-idle-field input {width:100%}
+#quality-ops-plugin .qo-settings-panel { padding: var(--qo-panel-pad); border-radius: 12px; }
+#quality-ops-plugin .qo-settings-panel h3 { margin-bottom: 12px; }
+#quality-ops-plugin .qo-about h3 { margin: 0; }
+#quality-ops-plugin .qo-gateway { display: grid; grid-template-columns: minmax(100px, auto) minmax(0, 24rem) auto; align-items: start; justify-content: start; gap: 5px 12px; }
+#quality-ops-plugin .qo-gateway h3, #quality-ops-plugin .qo-gateway [data-gateway-status] { margin-block: 6px 0; }
+#quality-ops-plugin .qo-strength { gap: 6px; }
+#quality-ops-plugin .qo-secret-meter i { height: 3px; }
+#quality-ops-plugin .qo-secret-note { font-size: 11px; }
+#quality-ops-plugin .qo-methods { margin-top: 14px; }
+#quality-ops-plugin .qo-ticket-setup {display:grid;gap:6px;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--qo-line)}
+#quality-ops-plugin [data-ticket-state][data-ready] {display:flex;align-items:center;gap:7px;justify-self:start;padding:3px 9px 3px 5px;border-radius:8px;background:color-mix(in srgb,var(--qo-pass) 13%,transparent);color:var(--qo-pass);font-weight:650}
+#quality-ops-plugin [data-ticket-glyph] {flex:none}
+#quality-ops-plugin .qo-picture-media .qo-gallery-animation {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#quality-ops-plugin .qo-gallery-playback {position:absolute;z-index:1;inset:auto auto 7px 7px;min-height:30px;padding:4px 9px;border:1px solid rgb(255 255 255 / 24%);border-radius:7px;background:#141418;color:white;font:inherit;font-size:12px;pointer-events:auto}
+@media(prefers-reduced-motion:no-preference){
+  #quality-ops-plugin [data-ready] [data-ticket-glyph]{animation:qo-ticket-in 440ms cubic-bezier(.2,.9,.3,1.4) both;transform-origin:center}
+  #quality-ops-plugin [data-ready] .qo-ticket-check{stroke-dasharray:1;animation:qo-ticket-draw 300ms 140ms ease-out both}
+  #quality-ops-plugin [data-ready] .qo-ticket-spark{transform-box:fill-box;transform-origin:center;animation:qo-ticket-in 360ms 220ms ease-out both}
+  @keyframes qo-ticket-in{from{opacity:0;transform:scale(.4) rotate(-12deg)}to{opacity:1;transform:scale(1) rotate(0)}}
+  @keyframes qo-ticket-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+}
+#quality-ops-plugin [data-ticket-notice]:empty {display:none}
+#quality-ops-plugin .qo-fields { gap: 10px 14px; }
+#quality-ops-plugin .qo-field { gap: 6px; margin-block: 9px 5px; }
+#quality-ops-plugin .qo-field-hint { line-height: 1.6; overflow-wrap: anywhere; }
+#quality-ops-plugin .qo-summaries { gap: 12px; }
+#quality-ops-plugin .qo-summary-card { padding: 10px 12px; gap: 5px; }
+#quality-ops-plugin .qo-run-group { flex-wrap:nowrap;gap:4px; }
+#quality-ops-plugin .qo-run-label { min-inline-size: 0; }
+#quality-ops-plugin .qo-account-link { display:block;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere; }
+#quality-ops-plugin .qo-history-scope { display: flex; align-items: center; margin-inline-start: auto; gap: 8px; }
+#quality-ops-plugin [data-history-refresh] { flex: none; }
+@media (pointer: fine) {
+  #quality-ops-plugin .qo-input { min-height: 25px; font-size: 11.5px; }
+  #quality-ops-plugin :is(.qo-button,.qo-filter) { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+  #quality-ops-plugin .qo-model-editor {font-size:11.5px;padding-block:3px}
+  #quality-ops-plugin .qo-icon-refresh { min-height: 25px; padding: 0; }
+  #quality-ops-plugin .qo-run-option { min-height: 28px; font-size: 11.5px; }
+  #quality-ops-plugin .qo-run-icon { width: 22px; height: 22px; }
+  #quality-ops-plugin .qo-route-toggle { min-height: 28px; }
+  #quality-ops-plugin .qo-input:not(.qo-model-control):not(.qo-round-input):not(.qo-picker) { padding-block: 3px; }
+  #quality-ops-plugin .qo-secret-field { min-height: 33px; padding-inline: 9px 3px; border-radius: 8px; }
+  #quality-ops-plugin .qo-secret-field input { height: 31px; }
+  #quality-ops-plugin .qo-secret-eye { flex-basis: 28px; height: 28px; }
+  #quality-ops-plugin .qo-option, #quality-ops-plugin .qo-setting-line { min-height: 35px; }
+}
+@container quality-ops (min-width: 741px) {
+  #quality-ops-plugin .qo-settings-panel[aria-labelledby="qo-detection-title"] { grid-column: 1; }
+  #quality-ops-plugin .qo-settings-stack {grid-column:2}
+}
+@container quality-ops (max-width: 740px) {
+  #quality-ops-plugin .qo-settings-grid { grid-template-columns: minmax(0,1fr); }
+}
+@container quality-ops (max-width: 1120px) {
+  #quality-ops-plugin .qo-cell-run .qo-run-icon {width:18px;height:18px}
+}
+@container quality-ops (max-width: 1090px) {
+  #quality-ops-plugin .qo-accounts-table tbody tr { padding-block: 14px; row-gap: 10px; grid-template-areas:"pick account account" ". quota quota" ". quality route" ". rest rest" "html html controls"; }
+  #quality-ops-plugin .qo-cell-html { grid-area: html; max-inline-size: 64px; }
+  #quality-ops-plugin .qo-cell-rest { grid-area:rest; }
+}
+@container quality-ops (max-width: 380px) {
+  #quality-ops-plugin .qo-accounts-table tbody tr { grid-template-areas:"pick account account" "quota quota quota" ". quality route" ". rest rest" "html html html" "controls controls controls"; }
+  #quality-ops-plugin .qo-quota-controls .qo-use-reset {gap:3px;padding-inline:4px}
+  #quality-ops-plugin .qo-quota-controls .qo-reset-stack {inline-size:26px;block-size:16px}
+}
+@container quality-ops (max-width: 665px) {
+  #quality-ops-plugin .qo-history-table tbody tr { grid-template-columns: 24px 74px minmax(0, 1fr) 40px; }
+}
+@container quality-ops (max-width: 620px) {
+  #quality-ops-plugin .qo-model-fields {grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:0 10px}
+  #quality-ops-plugin .qo-model-fields > .qo-scope {grid-column:1/-1}
+  #quality-ops-plugin [data-history-search] {grid-column:1/-1;min-width:0;width:100%}
+  #quality-ops-plugin .qo-gateway { grid-template-columns: minmax(0,1fr) auto; }
+  #quality-ops-plugin .qo-gateway .qo-strength { grid-column: 1/-1; grid-row: 2; }
+  #quality-ops-plugin .qo-gateway [data-gateway-status] { grid-row: 1; grid-column: 2; }
+  #quality-ops-plugin .qo-history-scope { flex: 1 1 100%; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; }
+  #quality-ops-plugin .qo-history-scope > label:has([data-history-account]) { inline-size:100%; }
+  #quality-ops-plugin .qo-history-scope .qo-date-trigger { width: 100%; min-inline-size: 0; }
+}
+@media (pointer: coarse) {
+  #quality-ops-plugin .qo-icon-refresh { min-width: 44px; min-height: 44px; }
+  #quality-ops-plugin .qo-use-reset { min-height: 44px; }
+}

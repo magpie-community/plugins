@@ -208,6 +208,7 @@ These add a page to magpie's window, in the app and in `magpie web`, under Plugi
 
 | Package | Page | Reads |
 |---|---|---|
+| [page-quality-ops](packages/page-quality-ops) | Per-account Codex quality checks, test history and HTML captures, with configurable routing protection and recovery | none through the page bridge; its local service uses an authorized Magpie management key to read account, quota and routing data and apply configured routing rules |
 | [feishu-sidebar](packages/feishu-sidebar) | Generate an AppLink to open Magpie Web in Feishu desktop’s left sidebar | none |
 | [usage](packages/usage) | Usage glance: calls, errors, tokens and cost for today, 7 or 30 days, and the models behind them | `usage:summary` |
 | [free-tokens](packages/free-tokens) | AIHOT's Token freebies in three tiers (already configured and usable / needs one more plugin / no plugin yet), with the plugin to install or the exact login step for each | none; its host part reads magpie's folder (providers/checkin) and fetches aihot.news/free-tokens.md (AIHOT's open entry for programs) once each time the plugin host starts |

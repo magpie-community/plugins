@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>质量运维</title><link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script></head><body><section id="quality-ops-plugin" aria-labelledby="qo-title" data-keyboard>
+  <header class="qo-heading">
+    <div>
+      <p class="qo-location"><span>Magpie</span><span>扩展</span></p>
+      <div class="qo-master-row"><h1 id="qo-title">质量运维</h1><label class="qo-setting-line"><input class="qo-toggle" role="switch" type="checkbox" data-master aria-label="质量运维总开关" disabled><span data-master-label>插件开关</span></label></div>
+    </div>
+    <span class="qo-muted" data-host-status aria-live="polite"></span>
+  </header>
+
+  <dialog class="qo-dialog qo-pair" data-pair aria-labelledby="qo-pair-title" aria-describedby="qo-pair-help">
+    <span class="qo-pair-rings" aria-hidden="true"></span>
+    <h2 id="qo-pair-title">连接本机插件</h2>
+    <div class="qo-pair-row">
+      <label for="qo-pair-key">配对码连接</label>
+      <input class="qo-input" id="qo-pair-key" data-pair-key type="password" placeholder="粘贴 Magpie 网关密钥" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="网关密钥" aria-describedby="qo-pair-error" autofocus>
+      <button type="button" class="qo-button qo-primary" data-pair-submit>连接</button>
+    </div>
+    <p id="qo-pair-error" role="status" data-pair-error></p>
+    <p id="qo-pair-help">或在Magpie网关中开启局域网共享并粘贴网关密钥</p>
+  </dialog>
+  <nav class="qo-nav" aria-label="质量运维">
+    <button type="button" data-page="accounts" aria-current="page" aria-controls="qo-accounts" class="cursor-interaction">账号监测</button>
+    <button type="button" data-page="history" aria-controls="qo-history" class="cursor-interaction">测试历史</button>
+    <button type="button" data-page="settings" aria-controls="qo-settings" class="cursor-interaction">插件设置</button>
+  </nav>
+
+  <section id="qo-accounts" class="qo-page" data-panel="accounts" aria-labelledby="qo-accounts-title">
+    <div data-accounts-overview>
+    <header class="qo-section-head">
+      <div>
+        <h2 id="qo-accounts-title">ChatGPT 账号</h2>
+        <p class="qo-muted" data-selected></p>
+      </div>
+      <div class="qo-actions">
+        <button type="button" class="qo-button cursor-interaction" data-run="html">批量 HTML 检测</button>
+        <button type="button" class="qo-button qo-primary cursor-interaction" data-run="quality" disabled><span data-quality-run-label>降智检测</span></button>
+      </div>
+    </header>
+
+    <div class="qo-surface">
+      <div class="qo-account-tools">
+  <input type="search" class="qo-input" data-account-search placeholder="搜索账号、邮箱或订阅" aria-label="搜索账号">
+  <button type="button" class="qo-button" data-new-group>新建分组</button>
+  <div class="qo-run-progress" data-run-progress data-state="idle"><i class="qo-monitor-glyph" aria-hidden="true"></i><span data-progress-label>待检测</span><b data-progress-value>0%</b><div role="progressbar" aria-label="检测进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div></div>
+  <button type="button" class="qo-text-button" data-move-selected hidden>移动所选账号</button>
+  <label class="qo-mobile-sort">排序 <select data-mobile-sort class="qo-input"><option value="name">账号升序</option><option value="-name">账号降序</option><option value="quota">额度从多到少</option><option value="-quota">额度从少到多</option><option value="routing">启用优先</option><option value="-routing">禁用优先</option><option value="rest">静置剩余从短到长</option><option value="-rest">静置剩余从长到短</option></select></label>
+  </div><dialog class="qo-dialog qo-group-dialog" data-group-dialog aria-labelledby="qo-group-dialog-title">
+    <h3 id="qo-group-dialog-title"></h3><input class="qo-input" data-group-name aria-label="新分组名称" maxlength="64" autocomplete="off" required>
+    <p data-group-message role="status"></p><div class="qo-actions"><button type="button" class="qo-button" data-group-cancel>取消</button><button type="button" class="qo-button qo-primary" data-group-submit></button></div>
+  </dialog><div class="qo-context-menu" data-group-menu popover="auto" aria-label="账号操作"></div>
+  <dialog class="qo-dialog qo-group-dialog" data-reset-dialog aria-labelledby="qo-reset-title">
+    <h3 id="qo-reset-title">使用重置卡</h3><p data-reset-summary></p><ul data-reset-accounts></ul>
+    <div class="qo-actions"><button type="button" class="qo-button" data-reset-cancel>取消</button><button type="button" class="qo-button qo-danger" data-reset-submit>确认使用</button></div>
+  </dialog><table class="qo-table qo-accounts-table">
+        <thead>
+          <tr>
+            <th scope="col"><span class="qo-sr">选择账号</span></th>
+            <th scope="col"><button type="button" class="qo-column-sort" data-account-sort="name">订阅 / 账号<span aria-hidden="true"></span></button></th><th scope="col"><button type="button" class="qo-column-sort" data-account-sort="quota">额度<span aria-hidden="true"></span></button></th><th scope="col">账号质量</th><th scope="col"><button type="button" class="qo-column-sort" data-account-sort="routing">调度<span aria-hidden="true"></span></button></th><th scope="col">HTML 截图</th><th scope="col" class="qo-rest-heading"><button type="button" class="qo-column-sort" data-account-sort="rest" title="按静置剩余时长排序">静置时间<span aria-hidden="true"></span></button></th><th scope="col">手动检测</th>
+          </tr>
+        </thead>
+        <tbody data-accounts></tbody>
+      </table>
+    </div>
+
+    <div class="qo-overview-footer">
+      <dl class="qo-summaries">
+        <div class="qo-summary-card qo-summary-model"><dt>测试模型</dt><dd data-model-summary></dd></div>
+        <div class="qo-summary-card"><dt>质量检测</dt><dd data-method-summary></dd></div>
+        <div class="qo-summary-card"><dt>检测周期</dt><dd data-schedule-summary></dd></div>
+        <div class="qo-summary-card"><dt>降智后复测静置</dt><dd data-rest-summary></dd></div>
+      </dl>
+    </div>
+    </div>
+
+    <section id="qo-account-detail" data-account-detail aria-labelledby="qo-account-detail-title" hidden>
+      <button type="button" class="qo-text-button qo-back cursor-interaction" data-close-account>返回账号列表</button>
+      <header class="qo-section-head">
+        <div><h2 id="qo-account-detail-title" data-detail-title></h2><p class="qo-muted" data-detail-count></p></div>
+      </header>
+      <fieldset class="qo-filters" data-outcome-filters><legend class="qo-sr">筛选该账号的检测记录</legend><label class="qo-filter cursor-interaction" data-tone="neutral"><input type="checkbox" data-detail-captures checked>HTML 截图</label></fieldset>
+      <div class="qo-history-actions">
+        <div class="qo-actions">
+          <label class="qo-check cursor-interaction"><input type="checkbox" data-history-select-all aria-controls="qo-account-records"><span>全选本页测试</span></label>
+          <span class="qo-muted qo-history-selection" data-history-selection role="status"></span>
+        </div>
+        <button type="button" class="qo-button qo-danger cursor-interaction" data-delete-selected disabled>删除所选</button>
+      </div>
+      <div class="qo-surface">
+        <table class="qo-table qo-detail-table" id="qo-account-records" aria-label="账号检测记录和截图">
+          <thead><tr><th scope="col"><span class="qo-sr">选择记录</span></th><th scope="col">时间</th><th scope="col">检测项目</th><th scope="col">结果与截图</th><th scope="col">账号质量</th><th scope="col">调度</th><th scope="col"><span class="qo-sr">操作</span></th></tr></thead>
+          <tbody data-detail-rows></tbody>
+        </table>
+        <p class="qo-empty" data-detail-empty hidden>当前筛选下没有检测记录或 HTML 截图。</p>
+        <nav class="qo-pagination" aria-label="账号历史分页">
+          <p class="qo-muted qo-page-range" data-detail-range role="status"></p>
+          <div class="qo-page-actions">
+            <label class="qo-page-size"><span>每页最多</span><select class="qo-input" data-detail-size aria-controls="qo-account-records"><option value="10">10 条</option><option value="20">20 条</option><option value="50">50 条</option></select></label>
+            <div class="qo-page-nav">
+              <button type="button" class="qo-button cursor-interaction" data-detail-prev aria-controls="qo-account-records">上一页</button>
+              <label class="qo-page-position"><span>第</span><input type="number" min="1" value="1" class="qo-input" data-detail-jump aria-label="跳到页码" aria-describedby="qo-detail-total" aria-controls="qo-account-records"><span id="qo-detail-total" data-detail-pages></span></label>
+              <button type="button" class="qo-button cursor-interaction" data-detail-next aria-controls="qo-account-records">下一页</button>
+            </div>
+          </div>
+        </nav>
+      </div>
+    </section>
+  </section>
+
+  <section id="qo-history" class="qo-page" data-panel="history" aria-labelledby="qo-history-title" hidden>
+    <header class="qo-section-head">
+      <div><h2 id="qo-history-title">测试历史</h2><p class="qo-muted" data-record-count></p></div>
+      <div class="qo-actions qo-history-scope"><input type="search" class="qo-input" data-history-search maxlength="256" placeholder="搜索账号或邮箱" aria-label="搜索历史账号">
+        <label><span class="qo-sr">按账号筛选</span><select class="qo-input qo-picker cursor-interaction" data-history-account><option value="">全部账号</option></select></label>
+        <label><span class="qo-sr">按检测来源筛选</span><select class="qo-input qo-picker cursor-interaction" data-history-source><option value="">全部来源</option><option value="manual">手动单测</option><option value="batch">分组及批量</option><option value="scheduled">自动检测</option><option value="event">事件触发</option></select></label>
+        <label><span class="qo-sr">按日期筛选</span><input type="date" class="qo-input" data-history-date></label>
+        <div data-history-calendar-control hidden>
+          <button type="button" class="qo-input qo-date-trigger cursor-interaction" popovertarget="qo-history-calendar" aria-haspopup="dialog">
+            <span class="qo-sr">按日期筛选</span><span data-history-date-label></span><i data-lucide="calendar-days" class="qo-date-icon" aria-hidden="true"></i>
+          </button>
+          <div id="qo-history-calendar" class="qo-date-popover" popover="auto" role="dialog" aria-label="选择测试日期">
+            <div class="qo-date-nav">
+              <button type="button" class="qo-date-step cursor-interaction" data-date-previous aria-label="上个月"></button>
+              <span data-date-month aria-live="polite"></span>
+              <button type="button" class="qo-date-step cursor-interaction" data-date-next aria-label="下个月"></button>
+            </div>
+            <div class="qo-date-week" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+            <div class="qo-date-grid" data-date-grid role="group" aria-label="日期"></div>
+            <div class="qo-date-actions">
+              <button type="button" class="qo-text-button cursor-interaction" data-date-clear>清除日期</button>
+              <button type="button" class="qo-text-button cursor-interaction" data-date-today>今天</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="qo-button qo-icon-refresh" data-history-refresh aria-label="刷新测试历史" title="刷新测试历史"><span class="qo-refresh-glyph" aria-hidden="true"></span></button>
+      </div>
+    </header>
+    <fieldset class="qo-filters" data-outcome-filters>
+      <legend class="qo-sr">筛选检测结果</legend>
+    </fieldset>
+    <div class="qo-history-actions">
+      <div class="qo-actions">
+        <label class="qo-check cursor-interaction"><input type="checkbox" data-history-select-all aria-controls="qo-history-records"><span>全选本页测试</span></label>
+        <span class="qo-muted qo-history-selection" data-history-selection role="status"></span>
+      </div>
+      <button type="button" class="qo-button qo-danger cursor-interaction" data-delete-selected disabled>删除所选</button>
+    </div>
+    <div class="qo-surface">
+      <p class="qo-muted qo-history-pending" data-history-pending-summary role="status" hidden></p>
+      <table class="qo-table qo-history-table" id="qo-history-records" aria-labelledby="qo-history-title">
+        <thead><tr><th scope="col"><span class="qo-sr">选择记录</span></th><th scope="col">时间</th><th scope="col">账号</th><th scope="col">检测结果</th><th scope="col">账号质量</th><th scope="col">调度</th><th scope="col"><span class="qo-sr">操作</span></th></tr></thead>
+        <tbody data-history-pending></tbody><tbody data-history></tbody>
+      </table>
+      <p class="qo-empty" data-history-empty hidden>当前筛选下没有检测记录。</p>
+      <nav class="qo-pagination" aria-label="测试历史分页">
+        <p class="qo-muted qo-page-range" data-history-range role="status"></p>
+        <div class="qo-page-actions">
+          <label class="qo-page-size"><span>每页最多</span><select class="qo-input" data-history-size aria-controls="qo-history-records"><option value="10">10 条</option><option value="20">20 条</option><option value="50">50 条</option></select></label>
+          <div class="qo-page-nav">
+            <button type="button" class="qo-button cursor-interaction" data-history-prev aria-controls="qo-history-records">上一页</button>
+            <label class="qo-page-position"><span>第</span><input type="number" min="1" value="1" class="qo-input" data-history-jump aria-label="跳到页码" aria-describedby="qo-history-total" aria-controls="qo-history-records"><span id="qo-history-total" data-history-pages></span></label>
+            <button type="button" class="qo-button cursor-interaction" data-history-next aria-controls="qo-history-records">下一页</button>
+          </div>
+        </div>
+      </nav>
+    </div>
+  </section>
+
+  <section id="qo-settings" class="qo-page" data-panel="settings" aria-labelledby="qo-settings-title" hidden>
+    <header class="qo-section-head">
+      <h2 id="qo-settings-title">检测与调度</h2>
+    </header>
+    <form id="qo-settings-form" class="qo-settings-grid">
+<section class="qo-settings-panel qo-gateway" aria-label="网关连接">
+  <h3 id="qo-gateway-title"><label for="qo-gateway-key">Magpie 网关密钥</label></h3>
+  <div class="qo-strength" data-strength>
+  <div class="qo-secret-field">
+    <div class="qo-secret-value"><input id="qo-gateway-key" type="password" maxlength="4096" placeholder="粘贴网关密钥" autocomplete="new-password" spellcheck="false" autocapitalize="none" aria-describedby="qo-strength-note"><span class="qo-star-mask" aria-hidden="true"></span><span class="qo-key-transition" aria-hidden="true" hidden></span></div>
+    <button class="qo-secret-eye" type="button" data-key-visibility aria-label="显示密钥" aria-pressed="false" disabled>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><g class="lid"><path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10Z"/><circle cx="10" cy="10" r="2.4"/></g><path class="slash" d="M3.5 3.5l13 13"/></svg>
+    </button>
+  </div>
+  <div class="qo-secret-meter" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <p class="qo-secret-note" id="qo-strength-note" role="status">密钥强度 <strong>待输入</strong></p>
+</div>
+  <p class="qo-field-hint" role="status" data-gateway-status></p>
+</section>
+<section class="qo-settings-panel qo-region" aria-label="地区与时区">
+  <div class="qo-region-control">
+    <h3><label for="qo-region-zone">显示时区</label></h3>
+    <input class="qo-input" id="qo-region-zone" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qo-region-options" data-region-zone value="跟随系统" placeholder="搜索时区，例如 SG、CN、US" autocomplete="off" spellcheck="false" disabled>
+    <div id="qo-region-options" role="listbox" aria-label="可选时区" hidden></div>
+  </div>
+  <p class="qo-field-hint" data-region-status role="status"></p>
+</section>
+      <section class="qo-settings-panel" aria-labelledby="qo-detection-title">
+        <h3 id="qo-detection-title">质量检测</h3>
+        <div class="qo-ticket-setup" role="group" aria-label="门票透传">
+          <p class="qo-field-hint" data-ticket-state role="status"><svg data-ticket-glyph hidden aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M4 6h15v3a3 3 0 0 0 0 6v3H4v-3a3 3 0 0 0 0-6V6Z" fill="currentColor" opacity=".2"/><path d="M4 6h15v3a3 3 0 0 0 0 6v3H4v-3a3 3 0 0 0 0-6V6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path class="qo-ticket-check" d="m8 12 2.5 2.5L15 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/><path class="qo-ticket-spark" d="M20 1v5m-2.5-2.5h5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span data-ticket-label>正在检查门票透传状态…</span></p>
+          <div class="qo-actions"><button type="button" class="qo-button" data-ticket-action disabled>一键配置门票透传</button><button type="button" class="qo-button" data-ticket-restore disabled>还原门票透传配置</button><button type="button" class="qo-text-button" data-ticket-recheck hidden>重新检查</button></div>
+          <p class="qo-field-hint" data-ticket-notice></p>
+        </div>
+<label class="qo-setting-line"><b>动态检测</b><input type="checkbox" role="switch" name="dynamicWindow" class="qo-toggle"></label>
+  <div data-window-options hidden>
+  <div class="qo-setting-line qo-number-row"><label for="qo-coldStartCount"><b>冷启动预检账号数</b></label>
+    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-coldStartCount" name="coldStartCount" class="qo-round-input" min="1" max="10000" value="2" required inputmode="numeric"></div></div>
+  <div class="qo-setting-line qo-number-row"><label for="qo-idleMinutes"><b>闲置冷却时间（分钟）</b></label>
+    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-idleMinutes" name="idleMinutes" class="qo-round-input" min="1" max="10080" value="15" required inputmode="numeric"></div></div>
+  <div class="qo-setting-line qo-number-row"><label for="qo-recoveryMinutes"><b>低频检测频率（分钟）</b></label>
+    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-recoveryMinutes" name="recoveryMinutes" class="qo-round-input" min="1" max="10080" value="60" required inputmode="numeric"></div></div>
+  <div class="qo-setting-line qo-number-row"><label for="qo-minimumRestMinutes"><b>最低静置时长（分钟）</b></label>
+    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-minimumRestMinutes" name="minimumRestMinutes" class="qo-round-input" min="1" max="10080" value="10" required inputmode="numeric"></div></div></div>
+        <div data-group-rows></div><template data-group-row-template><div class="qo-group-plan"><div class="qo-fields qo-model-fields"><div class="qo-field qo-scope"><span>分组</span><label class="qo-group-auto" title="只控制本组的自动检测和动态检测，不影响手动检测"><input class="qo-toggle" role="switch" type="checkbox" name="groupEnabled" aria-label="自动检测" checked><strong data-group-name-label></strong></label></div>
+          <div class="qo-field">
+            <label for="qo-model-editor">测试模型</label>
+            <div class="qo-input qo-model-control">
+              <input type="text" id="qo-model-editor" class="qo-model-editor" placeholder="选择或输入模型" maxlength="128" autocomplete="off" spellcheck="false">
+              <select name="modelChoice" class="qo-input qo-picker qo-model-picker cursor-interaction" aria-label="选择测试模型"></select>
+            </div>
+            <p class="qo-field-hint" data-model-error role="status" hidden></p>
+          </div>
+          <div>
+            <label class="qo-field"><span>推理强度</span><select name="reasoningEffort" class="qo-input qo-picker cursor-interaction"></select></label>
+          </div>
+        </div>
+        <fieldset class="qo-methods">
+          <legend>检测项目</legend>
+          <label class="qo-option cursor-interaction"><input type="checkbox" name="probe" checked><b>Codex 门票探针</b></label>
+          <label class="qo-option cursor-interaction"><input type="checkbox" name="candy" checked><b>糖果测试</b></label>
+        </fieldset></div></template>
+        <div class="qo-fields">
+          <label class="qo-field"><span>自动检测频率</span><select name="qualityPeriod" class="qo-input qo-picker cursor-interaction" data-period="quality"></select></label>
+          <label class="qo-field" data-custom="quality" hidden><span>自定义间隔（分钟）</span><input type="number" name="qualityCustom" class="qo-input" min="1" value="30" required disabled></label>
+        </div>
+        <div class="qo-setting-line qo-number-row"><label for="qo-detectionConcurrency"><b>并发</b></label>
+    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-detectionConcurrency" name="detectionConcurrency" class="qo-round-input" min="1" max="32" value="2" required inputmode="numeric"></div></div>
+<label class="qo-setting-line cursor-interaction"><b>降智后复测静置</b><input type="checkbox" name="restEnabled" class="qo-toggle" checked></label>
+        <div class="qo-setting-line qo-number-row" data-rest-field>
+          <label for="qo-rest-minutes"><b>静置时长（分钟）</b></label>
+          <div class="qo-round-wheel" data-round-wheel>
+            <input type="number" id="qo-rest-minutes" name="restMinutes" class="qo-round-input" min="1" max="10080" value="20" required inputmode="numeric">
+          </div>
+        </div>
+      </section>
+
+      <div class="qo-settings-stack"><section class="qo-settings-panel" aria-labelledby="qo-html-title">
+        <h3 id="qo-html-title">HTML 检测</h3>
+        <div class="qo-field">
+          <div class="qo-field-heading"><label for="qo-html-prompt">HTML 提示词</label><button type="button" class="qo-text-button cursor-interaction" data-reset-html-prompt>恢复鹈鹕题</button></div>
+          <textarea id="qo-html-prompt" name="htmlPrompt" class="qo-input qo-prompt" rows="3" maxlength="3000" aria-describedby="qo-prompt-status"></textarea>
+          <p class="qo-field-hint" id="qo-prompt-status" data-prompt-status role="status" hidden></p>
+        </div>
+        <label class="qo-setting-line cursor-interaction"><b>定时 HTML 检测</b><input type="checkbox" name="htmlAuto" class="qo-toggle" checked></label>
+        <div class="qo-fields" data-html-frequency>
+          <label class="qo-field"><span>HTML 检测频率</span><select name="htmlPeriod" class="qo-input qo-picker cursor-interaction" data-period="html"></select></label>
+          <label class="qo-field" data-custom="html" hidden><span>自定义间隔（分钟）</span><input type="number" name="htmlCustom" class="qo-input" min="1" value="360" required disabled></label>
+        </div>
+        <div class="qo-setting-line qo-number-row"><label for="qo-htmlConcurrency"><b>并发</b></label>
+    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-htmlConcurrency" name="htmlConcurrency" class="qo-round-input" min="1" max="32" value="2" required inputmode="numeric"></div></div>
+<div class="qo-image-retention">
+          <div class="qo-setting-line qo-number-row">
+            <label for="qo-image-days"><b>图片保留天数</b></label>
+            <div class="qo-round-wheel" data-round-wheel>
+              <input type="number" id="qo-image-days" name="imageDays" class="qo-round-input" min="1" value="7" required inputmode="numeric">
+            </div>
+          </div>
+          <div class="qo-setting-line qo-number-row">
+            <label for="qo-image-limit"><b>每个账号最多保留（张）</b></label>
+            <div class="qo-round-wheel" data-round-wheel>
+              <input type="number" id="qo-image-limit" name="imageLimit" class="qo-round-input" min="1" value="10" required inputmode="numeric">
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="qo-settings-panel" aria-labelledby="qo-routing-title">
+        <h3 id="qo-routing-title">调度保护</h3>
+        <label class="qo-setting-line cursor-interaction"><b>额度用尽时自动禁用测试</b><input type="checkbox" name="quotaProtection" class="qo-toggle" checked></label>
+        <div class="qo-setting-line qo-number-row">
+          <div>
+            <label for="qo-401"><b>OAuth 连续 401 清理轮数</b></label>
+            <small>仅计入可信的自身直连 401。达阈值后清理规则与历史，保留账号及仍持有隔离或冷却的规则。</small>
+            <small id="qo-401-help">设为 0 关闭，范围 1 至 100 轮。</small>
+          </div>
+          <div class="qo-round-wheel" data-round-wheel>
+            <input type="number" id="qo-401" name="unauthorizedRounds" class="qo-round-input" min="0" max="100" step="1" value="6" required inputmode="numeric" aria-describedby="qo-401-help">
+          </div>
+        </div>
+        <label class="qo-setting-line cursor-interaction"><span><b>OAuth 账号返回 5xx 时立即检测</b><small>上游 HTTP 或流内 5xx 立即入队，同账号的重复事件合并。</small></span><input type="checkbox" name="trigger5xx" class="qo-toggle" checked></label>
+      </section>
+
+      <section class="qo-settings-panel" aria-labelledby="qo-storage-title">
+        <h3 id="qo-storage-title">数据清理</h3>
+        <div class="qo-setting-line"><span><b>插件缓存</b></span><button type="button" class="qo-button cursor-interaction" data-clean="cache">清理缓存</button></div>
+        <div class="qo-setting-line"><span><b>HTML 截图</b></span><button type="button" class="qo-button qo-danger cursor-interaction" data-clean="image">清理截图</button></div>
+        <div class="qo-setting-line"><span><b>测试历史</b></span><button type="button" class="qo-button qo-danger cursor-interaction" data-clean="history">清理记录</button></div>
+      </section>
+
+      <section class="qo-settings-panel qo-about" aria-labelledby="qo-about-title">
+        <div class="qo-about-row">
+          <div class="qo-about-heading">
+            <h3 id="qo-about-title">关于质量运维</h3>
+            <span class="qo-muted qo-version">v0.1.1</span>
+          </div>
+          <div class="qo-actions qo-about-actions">
+            <a class="qo-button cursor-interaction" aria-disabled="true" aria-label="检查更新" title="本地开发包暂无发布源" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span><span class="qo-update-label">检查更新</span></a>
+            <a class="qo-button qo-github-link cursor-interaction" aria-disabled="true" aria-label="插件项目" title="发布仓库待配置" data-repository>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/></svg>
+            </a>
+          </div>
+        </div>
+      </section></div>
+    </form>
+  </section>
+
+  <p class="qo-feedback" role="status" data-feedback hidden></p>
+  <div class="qo-undo-shelf" data-undo-shelf hidden></div>
+
+  <dialog class="qo-dialog qo-gallery" aria-labelledby="qo-gallery-title" data-gallery>
+    <header>
+      <h2 id="qo-gallery-title">HTML 截图</h2>
+      <button class="qo-text-button cursor-interaction" type="button" data-close-gallery>关闭</button>
+    </header>
+    <div class="qo-gallery-images" data-gallery-images role="group" aria-label="HTML 截图原图轮播"></div>
+    <p class="qo-gallery-empty" data-gallery-empty hidden>暂无 HTML 截图。</p>
+    <footer class="qo-gallery-footer" data-gallery-footer>
+      <button class="qo-gallery-step cursor-interaction" type="button" data-gallery-prev aria-label="上一张"></button>
+      <div class="qo-gallery-dot-window" data-gallery-dot-window>
+        <div class="qo-gallery-dots" data-gallery-dots role="group" aria-label="选择截图"></div>
+      </div>
+      <button class="qo-gallery-step cursor-interaction" type="button" data-gallery-next aria-label="下一张"></button>
+    </footer>
+    <p class="qo-sr" data-gallery-caption role="status"></p>
+  </dialog>
+  <dialog class="qo-dialog" aria-labelledby="qo-confirm-title" aria-describedby="qo-confirm-message" data-confirm>
+    <h2 id="qo-confirm-title"></h2><p id="qo-confirm-message" class="qo-muted"></p>
+    <div class="qo-actions"><button class="qo-button cursor-interaction" type="button" value="cancel">取消</button><button class="qo-button qo-danger cursor-interaction" type="button" value="confirm">确认清理</button></div>
+  </dialog>
+</section></body></html>

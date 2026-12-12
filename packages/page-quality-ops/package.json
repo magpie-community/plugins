@@ -1,0 +1,39 @@
+{
+  "name": "@magpie-community/page-quality-ops",
+  "version": "0.1.1",
+  "description": "Magpie 内的 ChatGPT 账号质量检测与调度管理",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.mjs",
+  "files": ["LICENSE", "THIRD-PARTY-NOTICES.md", "index.mjs", "src", "page/index.html", "page/boot.js", "page/icon.png", "ui", "!ui/history-refresh.png", "!ui/quota-check.png", "!ui/reset-card-sunburst.png", "scripts", "bun.lock"],
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "name": "质量运维",
+    "summary": {
+      "zh": "在 Magpie 内检测选定的 ChatGPT 账号，查看历史与 HTML 截图，按规则管理调度。",
+      "en": "Check selected ChatGPT accounts, inspect history and HTML captures, and manage account routing in Magpie."
+    },
+    "page": {
+      "title": "Quality Operations",
+      "titles": {
+        "zh": "质量运维"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.png",
+      "service": {
+        "port": 3468,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3468
+    }
+  },
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  },
+  "bundledDependencies": ["playwright-core"]
+}
