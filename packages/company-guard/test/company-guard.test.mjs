@@ -5,14 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {randomBytes} from "node:crypto";
+import {sign} from "../src/crypto.js";
 import {prepareRequest, onRequest, onResponse, onEvent, PREPARED} from "../src/company-guard.js";
 import {onRequest as hookRequest, onResponse as hookResponse} from "../company-guard.hooks.mjs";
-import {retainReceipts} from "../src/receipts.mjs";
+import {newReceipt,retainReceipts} from "../src/receipts.mjs";
 import {getReceiptReport,getRetainedReceiptRows} from "../src/receipt-report.mjs";
 import {onRequest as middlewareRequest, onResponse as middlewareResponse, onEvent as middlewareEvent} from "../dist/company-guard.middleware.js";
 import {initializeOptions,requireSupportedHost,validateCompanyRules,companyRulesRevision} from "../src/local-options.mjs";
 import {signAuthorization,readAuthorization,planAuthorizationEntries,AUTHORIZATION_ENTRY_LIMIT,receiptAuthorizationTarget,receiptAuthorizationSessions} from "../src/session-authorization.js";
-import {queueAuthorizationRequest,listAuthorizationRequests,closeAuthorizationRequest,reviewHeader,trustedReviewFile} from '../src/grant-store.mjs';
+import {queueAuthorizationRequest,listAuthorizationRequests,closeAuthorizationRequest,reviewHeader,trustedReviewFile,reviewAuthorization,matchesReviewOrigin} from '../src/grant-store.mjs';
 import * as pageEntry from "../receipt-page.mjs";
 import {recordRuleRevision,recordAuthorizationEvent,readAuditHistory} from '../src/rule-history.mjs';
 
@@ -578,13 +579,82 @@ installationTest("a prepared Guardian review belongs to one originating chat, re
   await fs.chmod(setup.configFile,0o600);
 });
 
-// Optional local integration check. Use only a specified real session header,
-// without committing a private rollout or reading its conversation.
-if (process.env.COMPANY_GUARD_REVIEW_THREAD) installationTest("local Guardian header: opt-in, scope and handoff", async t => {
-  const setup=await installation(t), options=await initializeOptions(setup.options);
-  const header=await reviewHeader(process.env.COMPANY_GUARD_REVIEW_THREAD);
+// The POSIX header checks also run without the macOS-only installation hook.
+test("Guardian review: verify one private rollout and fail closed on each mismatch",
+  {skip:typeof process.getuid!=="function", timeout:INSTALLATION_TIMEOUT}, async () => {
+  const home=await fs.mkdtemp(path.join(os.tmpdir(),"company-guard-test-"));
+  const previous=process.env.CODEX_HOME;
+  try {
+    // Scoped to this test process. Never search or write a user's sessions.
+    process.env.CODEX_HOME=home;
+    const started=new Date(), stamp=started.getTime().toString(16).padStart(12,"0");
+    const thread=stamp.slice(0,8)+"-"+stamp.slice(8)+"-7"+TURN.slice(15);
+    const day=started.toISOString().slice(0,10).replaceAll("-","/");
+    const dir=path.join(home,"sessions",day), file=path.join(dir,"rollout-test-"+thread+".jsonl");
+    await fs.mkdir(dir,{recursive:true,mode:0o700});
+    const ctx=context("responses",{stateDir:path.join(home,"company-guard")});
+    const base=readAuthorization(authorization(ctx,"active","all"),ctx.options.authKey);
+    const seal=fields=>signAuthorization({...base,allowApprovalReview:true,...fields},ctx.options.authKey);
+    const grant=seal({}), review={...metadata(),thread_id:thread,thread_source:"guardian_review",parent_thread_id:SESSION};
+    const header={id:thread,thread_source:review.thread_source,source:{subagent:{other:"guardian"}},
+      parent_thread_id:SESSION,cwd:ctx.cwd};
+    const write=changes=>fs.writeFile(file,JSON.stringify({type:"session_meta",payload:{...header,...changes}})+"\n",{mode:0o600});
+    const receipt=newReceipt(ctx,null,review);
+    const origin={parent:SESSION,thread,turn:TURN};
+    assert(matchesReviewOrigin(origin,receipt,ctx));
+    assert(!matchesReviewOrigin({...origin,parent:TURN},receipt,ctx));
+    const check=async (label,allowed,{entry=grant,cwd=ctx.cwd,parent=SESSION}={})=>{
+      const body=request("responses"), target={...ctx,cwd,state:{},options:{...ctx.options,sessionAuthorizations:[entry]}};
+      body.client_metadata={...review,parent_thread_id:parent};
+      const result=await reviewAuthorization(receipt,target,body.client_metadata);
+      assert.equal(!!result?.record,allowed,label);
+      prepareRequest(body,target,result);
+      assert.equal(target.state.guard.ready,true,label);
+      const text=body.input[0].content[0].text;
+      if (allowed) assert.equal(text,NAME,label);
+      else assert.match(text,/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/,label);
+    };
+    await check("missing rollout",false);
+    await write({});
+    await check("verified opt-in",true);
+    if (process.platform==="darwin") await checkReviewHandoff(header,ctx.options);
+    await check("request workspace",false,{cwd:ctx.cwd+"/other"});
+    await check("metadata parent",false,{parent:TURN});
+    await check("disabled",false,{entry:seal({allowApprovalReview:false})});
+    await check("revoked",false,{entry:seal({state:"revoked"})});
+    for (const [label,change] of [
+      ["header parent",{parent_thread_id:TURN}], ["header workspace",{cwd:ctx.cwd+"/other"}],
+      ["subagent",{source:{subagent:{other:"user"}}}], ["thread source",{thread_source:"user"}],
+      ["header id",{id:TURN}]
+    ]) {
+      await write(change);
+      await check(label,false);
+    }
+    await write({});
+    await fs.chmod(file,0o620);
+    await check("group writable",false);
+    await fs.chmod(file,0o600);
+    const second=path.join(dir,"rollout-duplicate-"+thread+".jsonl");
+    await fs.copyFile(file,second);
+    await check("ambiguous rollout",false);
+    await fs.unlink(second);
+    await fs.writeFile(file,"{\n");
+    await check("malformed first line",false);
+    await write({});
+    await check("verified after invalid headers",true);
+  } finally {
+    if (previous===undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME=previous;
+    await fs.rm(home,{recursive:true,force:true});
+  }
+});
+
+// Exercise both the default isolated header and the optional local header
+// through the same macOS hook and the shipped middleware.
+async function checkReviewHandoff(header, options) {
   assert(header?.thread_source==="guardian_review" && header.source?.subagent?.other==="guardian");
   const ctx={...context("responses",options),session:header.parent_thread_id,cwd:header.cwd};
+  const otherParent=ctx.session===SESSION ? TURN : SESSION, otherCwd=ctx.cwd+"/other";
   const review={...metadata(),thread_source:header.thread_source,thread_id:header.id,parent_thread_id:ctx.session};
   const prepared=async (grant, override={}, fields={})=>{
     const body=request("responses");
@@ -596,28 +666,42 @@ if (process.env.COMPANY_GUARD_REVIEW_THREAD) installationTest("local Guardian he
     const record={...base,session:ctx.session,allowApprovalReview:true};
     const seal=fields=>signAuthorization({...record,...fields},options.authKey);
     const grant=seal({}), body=await prepared(grant);
-    const forward=(entries,edit={})=>{
+    const forward=(entries,edit={},preparedBody=body)=>{
       const native=context("responses",{...options,sessionAuthorizations:entries});
-      const copy=structuredClone(body);
+      const copy=structuredClone(preparedBody);
       Object.assign(copy.client_metadata,edit);
       middlewareRequest(copy,{...native,cwd:undefined,session:undefined});
       return copy;
     };
     assert(JSON.stringify(forward([grant]).input).includes(NAME));
-    const revoked=seal({state:"revoked"});
-    for (const entries of [[],[grant,grant],[revoked],[seal({allowApprovalReview:false})]])
+    const revoked=seal({state:"revoked"}), disabled=seal({allowApprovalReview:false});
+    for (const entries of [[],[grant,grant],[revoked],[disabled]])
       assert.throws(()=>forward(entries),/授权已变更/);
-    for (const edit of [{parent_thread_id:SESSION},{turn_id:SESSION},{thread_source:"user"}])
+    // A changed grant normally fails the MAC check first. Bind the handoff
+    // to the disabled grant as well, so only the opt-in recheck can stop it.
+    const rebound=structuredClone(body), payload=JSON.parse(rebound[PREPARED].payload);
+    payload.grant.mac=payload.review.grantMac=disabled.mac;
+    rebound[PREPARED].payload=JSON.stringify(payload);
+    rebound[PREPARED].mac=sign(options.authKey,rebound[PREPARED].payload);
+    assert.throws(()=>forward([disabled],{},rebound),/授权已变更/);
+    for (const edit of [{parent_thread_id:otherParent},{turn_id:SESSION},{thread_source:"user"}])
       assert.throws(()=>forward([grant],edit),/审批来源/);
     for(const masked of [
-      await prepared(revoked),await prepared(seal({allowApprovalReview:false})),
-      await prepared(grant,{cwd:context("responses").cwd}),
-      await prepared(seal({workspace:context("responses").cwd}),{cwd:undefined}),
-      await prepared(grant,{}, {parent_thread_id:SESSION}),
-      await prepared(seal({session:SESSION}),{session:SESSION},{parent_thread_id:SESSION}),
+      await prepared(revoked),await prepared(disabled),
+      await prepared(grant,{cwd:otherCwd}),
+      await prepared(seal({workspace:otherCwd}),{cwd:undefined}),
+      await prepared(grant,{}, {parent_thread_id:otherParent}),
+      await prepared(seal({session:otherParent}),{session:otherParent},{parent_thread_id:otherParent}),
       await prepared(grant,{}, {thread_id:TURN})
     ]) assert(!JSON.stringify(masked.input).includes(NAME));
   }
+}
+
+// Optional local integration check. Use only a specified real session header,
+// without committing a private rollout or reading its conversation.
+if (process.env.COMPANY_GUARD_REVIEW_THREAD) installationTest("local Guardian header: opt-in, scope and handoff", async t => {
+  const setup=await installation(t), options=await initializeOptions(setup.options);
+  await checkReviewHandoff(await reviewHeader(process.env.COMPANY_GUARD_REVIEW_THREAD),options);
 });
 // Exercise the real hook -> bundled middleware handoff with the two option snapshots.
 for (const coverage of ["all", "names"]) {
@@ -637,6 +721,13 @@ for (const coverage of ["all", "names"]) {
       return body;
     };
     assert(JSON.stringify(forward([grant]).input).includes(NAME));
+    // Use an ordinary user turn so the independent review checks cannot
+    // conceal a regression in the expired, signed grant guard.
+    const now=Date.now, expiry=JSON.parse(prepared[PREPARED].payload).expires;
+    try {
+      Date.now=()=>expiry+1;
+      assert.throws(()=>forward([grant]),/过期/);
+    } finally { Date.now=now; }
     // Activity in an unrelated session must not invalidate this authorization.
     const otherGrant = signAuthorization({...readAuthorization(grant, options.authKey), session:TURN}, options.authKey);
     assert(JSON.stringify(forward([grant,otherGrant]).input).includes(NAME));

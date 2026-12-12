@@ -87,7 +87,7 @@ export function webTool(name) {
   return ["web.run", "web__run", "functions.web__run", "mcp__codex_apps__search_service__web_search", "mcp__codex_apps__search_service__search", "mcp__codex_apps__search_service__browse"].includes(name);
 }
 
-const LEGAL_NAME = /[\u3400-\u9fffA-Za-z0-9（(][\u3400-\u9fffA-Za-z0-9（）()·&．.\-]{1,79}?(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司)/;
+const LEGAL_NAME = /[\u3400-\u9fffA-Za-z0-9０-９（(][\u3400-\u9fffA-Za-z0-9０-９（）()·&．.\-]{1,79}?(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司)/;
 // Fold suffix letters only; keep the existing capitalized-name start and bounds.
 // Lowercase limited is also an adjective. Explicit name fields and configured
 // names can still declare that spelling; ordinary prose retains a capital L.
@@ -97,11 +97,109 @@ const GENERIC_PARTS = /(?:非上市|拟上市|非公众|供应商|交易对手|�
 const FIELD_DESCRIPTION = /的(?:公司|集团)$|避免|当作|当成|没有|并非|不是|是否|能否|不能|不应|不要|只对|仅对|包含|保留|保护|替换|脱敏|识别|显示|看到|查看|核实|确认|表示|说明|继续|启动|存在|属于|涉及|上传|下载|配置|插件|页面|功能|工具|规则|名称|原名|本轮|本次|字段|提示词|样本|包括|以及|而非|等非|某个|某家|一家|一个|哪些|这些|这种|这类|用于|构成|均以|通过|提供的/;
 const cleanName = name => name.replace(/^.*(?:映射最初包含|另查到|单独归入)/, "").replace(/^(?:(?:请帮我|帮我|请|查询|核查|分析|关于|公司名为|客户为|供应商为|交易对手为|以及|来自))+/, "");
 const genericName = name => name.replace(KIND_SUFFIX, "").replace(GENERIC_PARTS, "") === "";
-// These are bounded grammatical boundaries, not a dictionary of company names.
-// Unknown constructions remain masked. This installation treats leading
-// Arabic digits as outside a purely Chinese full name; explicit rules win.
+// Explicit rules and known brand spellings take precedence over the
+// ordinary Chinese prose boundaries for numbers and list markers.
 const SENTENCE_BOUNDARY = /^(?:为(?:了)?(?:进一步)?(?:提升|规范)|(?:本|该|此)项目(?:拟|将|计划)?由(?:公司|发行人|其)?(?:全资|控股)?子公司|(?:本|该|此)(?:项目|次|公司|企业)[\u3400-\u9fff]{0,24}?(?:主体|单位|对象|客户|供应商|交易对手)(?:为|是)(?:持有)?|(?:以下|上述)关于|于[\u3400-\u9fff]{1,24}?(?:时|前|后)在)/;
 const NUMBER_BOUNDARY = /^(?:[（(](?:[0-9０-９]{1,6}|[一二三四五六七八九十百千零〇]{1,8})[）)]|[0-9０-９]{1,6}[．.])(?=[\u3400-\u9fffA-Za-z])/;
+
+// Only consider the current legal-name window and its immediate neighbours.
+// Never split on an arbitrary 为, 是, 与 or 由 inside a registered spelling.
+const ROLE_CLAUSE = /(?:供应商|客户|交易对手|签约方|合作方|采购方|承包方|中标人|招标人|用人单位|收款方|付款方|(?:运营|签约|实施|责任)主体|服务提供者|服务提供商|主办单位|承办单位)(?:名称)?(?:为|是|系)/;
+const DEFINITION = /^[（(](?:以下简称|下称|简称|以下统称|「)/;
+const REGISTRATION_NOTE = /^(?:[（(]?[于於][\u3400-\u9fff]{2,16}(?:注册|註冊)成立[的之](?:獲豁免|获豁免)?|成立[為为](?:獲豁免|获豁免))有限公司$/;
+const RELATION = /(?:隶属于|包括但不限于|是指|指由|旗下·|服务提供者|开发者和运营者|(?:本协议|本政策|本合同|本平台)(?:是由|由|为)|(?:服务|平台|合伙企业|本公司|子公司|附屬公司|APP|即|業務更新|业务更新)由|(?:我们|我司|您|贵公司)与)/g;
+function proseName(raw, before, after) {
+  let name = raw;
+  if (/^[）)]/.test(after)) {
+    // An enclosing parenthesis is different from a regional qualifier.
+    let depth = 0;
+    for (let i=raw.length-1;i>=0;i--) {
+      if (/[）)]/.test(raw[i])) depth++;
+      else if (/[（(]/.test(raw[i])) {
+        if (!depth) { name=raw.slice(i+1); break; }
+        depth--;
+      }
+    }
+  }
+  if (/(?:有限公司|有限责任公司|股份公司|集团公司)$/.test(before))
+    name = name.replace(/^(?:以及|及|与|或|與)/,"");
+  name = name.replace(/^(?:19|20)[0-9]{2}年(?:[0-9]{1,2}月(?:[0-9]{1,2}日)?)?/,"");
+  const role = ROLE_CLAUSE.exec(name);
+  if (role) name = name.slice(role.index+role[0].length);
+  else {
+    let start = 0;
+    for (const marker of name.matchAll(RELATION)) start = marker.index+marker[0].length;
+    name = name.slice(start);
+  }
+  name = name.replace(/^指提供.{1,16}服务的主体/,"");
+  if (/[”」』]$/.test(before) || DEFINITION.test(after))
+    name = name.replace(/^指/,"");
+  if (/^(?:旗下|的下属)/.test(after)) name = name.replace(/^[^是]*是/,"");
+  if (/^(?:运营|提供|开发|承办|承担|负责|生产|制造|建设|承建|主办|组织|承保)/.test(after))
+    name = name.replace(/^(?:由|.*(?:项目|活动|产品|网站|应用|软件|工程|业务|系统|游)由)/,"");
+  if (/^(?:签署|签订|签约|共同签|共同订立|共同缔结|达成|开展|合作)/.test(after))
+    name = name.replace(/^(?:与|我们和|我司和|双方与|本公司与)/,"");
+  if (DEFINITION.test(after) && /[）)]$/.test(before))
+    name = name.replace(/^(?:与|由)/,"");
+  if (DEFINITION.test(after)) name = name.replace(/^(?:我們於|我们于)/,"");
+  return name;
+}
+
+// Splitting "brand 是 company 旗下..." must not expose the brand that
+// previously sat inside one long match. Return only this occurrence, never
+// a new alias for unrelated parts of the request.
+export function linkedSubject(left, relation, after) {
+  const subject = /(?:^|[\s，。；：、·,;:"“”「」【】])([\u3400-\u9fffA-Za-z0-9０-９（）()]{2,24})$/.exec(left)?.[1];
+  if (!subject || !validName(subject) || genericName(subject) || FIELD_DESCRIPTION.test(subject) ||
+      /^(?:我们|我方|对方|双方|该|此|上述|以下|他们|这些|它们|这家|那家|这款|这项|编号|序号|型号|第[0-9０-９])|^(?:其|本)?(?:公司|集团|官网|网站|品牌|服务|产品|平台|应用|软件|商标|用户|员工|供应商|经销商|业务|业务部门|合作伙伴|总部|团队)$|[0-9０-９](?:元|万元|亿元|年|月|日|号|条|款|件|家)$/.test(subject)) return null;
+  if (relation==="是" && /^旗下/.test(after) && /品牌|站点|门店|服务|产品|平台/.test(after)) return subject;
+  if (relation==="旗下·" || (relation==="是指" && subject.endsWith("集团"))) return subject;
+  if (relation.endsWith("隶属于") && (/^旗下/.test(after) || BRAND_FRAGMENT.test(subject))) return subject;
+  if (relation==="由" && /^(?:开发|运营)/.test(after) && /(?:APP|App|app|[0-9]人游)$/.test(subject)) return subject;
+  if ((relation==="（" || relation==="(") && /^[）)]/.test(after) &&
+      /^[0-9]{1,5}[A-Z]{2,8}$/.test(subject)) return subject;
+  return null;
+}
+
+// Only inspect a bounded legal-name candidate or a named field. Do not add
+// these fragments to the global replacement list or authorize their aliases.
+const BRAND_FRAGMENT = new RegExp(namePattern([
+  "58同城","五八同城","58到家","58同镇","58数科","58速运","58爱房","58安居客","58集团","北京58信息技术",
+  "360集团","奇虎360","360安全科技","360政企安全","360数字安全","360数科","360數科","360金融","360鲁大师","360魯大師",
+  "51信用卡","51社保","51家庭管家","51米多多","36氪","21世纪不动产","21世纪经济报道","21世纪教育集团","21世紀教育集團",
+  "263云通信","263网络通信","创蓝253","2345网址导航","2345网络科技","101贝考","56视频",
+  "37游戏","37网游","37手游","37互娱","4399游戏","4399小游戏","4399网络","9377游戏","19196手游",
+  "39健康网","39互联网医院","1药网","1号药网","1药城","1号会员店","1688严选","1919酒类直供",
+  "7天酒店","7天连锁酒店","7天优品","7分甜","99旅馆","6人游旅行网","361度国际","361度國際"
+]));
+
+function brandedName(raw, before, field = false) {
+  if (/[A-Za-z]/.test(raw)) return null;
+  // A PDF can separate the number from the brand by one space (361 度國際).
+  // A separate row number must not be joined to an already numbered name.
+  const hasMarker = /[0-9０-９]|五八同城/.test(raw);
+  const separated = hasMarker ? "" :
+    /(?:^|[\n\r|：:"“《、，,;；])\s*([0-9０-９]{1,5}[ 　])$/.exec(before)?.[1] || "";
+  if (!hasMarker && !separated) return null;
+  const name = separated + raw;
+  // Fold only for lookup. Keep the exact spelling in the replacement map.
+  const view = name.replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xfee0)).replace(/^(\d+)[ 　](?=[\u3400-\u9fff])/,"$1");
+  const hit = BRAND_FRAGMENT.exec(view);
+  if (!hit || (separated && hit.index) || /[0-9]$/.test(view.slice(0,hit.index))) return null;
+  const tail = view.slice(hit.index+hit[0].length);
+  // Do not bind a brand mentioned earlier in a sentence to a different firm.
+  if (field && tail && LEGAL_NAME.exec(view)?.[0] !== view) return null;
+  if (/[0-9]|查询|搜索|显示|发布|推荐|招聘|订单|住宿费|与|向|来自|客户为|供应商为|交易对手|以下简称|^(?:和|为|在|上|及|由|的|等|旗下)/.test(tail)) return null;
+  const prefix = name.slice(0,hit.index);
+  if (/(?:编号|序号|型号|第|金额|价格|人民币|[0-9０-９][.．])$/.test(prefix)) return null;
+  const head = cleanName(chineseNameTail(prefix.replace(/^[（(][一二三四五六七八九十百千零〇]{1,8}[）)]/,""))).replace(SENTENCE_BOUNDARY,"")
+    .replace(/^.*(?:我们和|与|签约主体为|签约方为|合作方为|实施方为|供应商为|客户为|交易对手为|委托|支付给|采购自|销售给)/,"");
+  // Never let an exception consume arbitrary prose or a preceding list number.
+  if (!/^[\u3400-\u9fff]{0,10}$/.test(head) || FIELD_DESCRIPTION.test(head) ||
+      /(?:代码|共计|截至|住了|入住|连续)$/.test(head)) return null;
+  return head + name.slice(hit.index);
+}
+
 function chineseNameTail(name) {
   if (/[A-Za-z]/.test(name)) return name;
   let after = 0;
@@ -124,8 +222,20 @@ function chineseNameTail(name) {
   }
   return after ? name.slice(after) : name;
 }
-function legalCandidate(raw, before = "", protectedNames = new Set()) {
+function legalCandidate(raw, before = "", protectedNames = new Set(), after = "") {
   if (protectedNames.has(raw.toLowerCase())) return {name:raw,source:"configured",boundaries:[]};
+  if (REGISTRATION_NOTE.test(raw)) return null;
+  const core = proseName(raw,before,after);
+  if (core !== raw && LEGAL_NAME.exec(core)?.[0] === core && !genericName(core)) {
+    const parsed = parseLegalName(core,"",protectedNames);
+    if (parsed) return {...parsed,boundaries:[...new Set(["sentence_prefix",...parsed.boundaries])]};
+  }
+  return parseLegalName(raw,before,protectedNames);
+}
+function parseLegalName(raw,before,protectedNames) {
+  if (protectedNames.has(raw.toLowerCase())) return {name:raw,source:"configured",boundaries:[]};
+  const brand = brandedName(raw,before);
+  if (brand) return {name:brand,source:"automatic",brand:true,boundaries:[]};
   let name = cleanName(raw);
   const boundaries = name !== raw ? ["sentence_prefix"] : [];
   const complete = value => { const m = LEGAL_NAME.exec(value); return m?.[0] === value && !genericName(value); };
@@ -167,7 +277,7 @@ export function nameFieldCandidate(text, field = "", protectedNames = new Set())
   if (typeof text !== "string") return null;
   const name = text.trim();
   if (protectedNames.has(name.toLowerCase())) return {name,source:"configured",boundaries:[]};
-  if (!validName(name) || genericName(name)) return null;
+  if (!validName(name) || genericName(name) || REGISTRATION_NOTE.test(name)) return null;
   if (/^(?:unknown|none|null|n\/a|string|number|boolean|object|array)$/i.test(name)) return null;
   // Only a whole, single Chinese legal name in a named field can override
   // the prose limits. A list marker, instruction or second name is not one.
@@ -177,10 +287,19 @@ export function nameFieldCandidate(text, field = "", protectedNames = new Set())
     return {name,source:"explicit_field",boundaries:["whole_field"],anchor:true};
   }
   const full = LEGAL_NAME.exec(name);
+  // A labelled line can continue with a definition or a sentence. Keep
+  // these outside the field without cutting legal branch names in half.
+  if (field && full && full.index === 0 && full[0].length < name.length) {
+    const rest = name.slice(full[0].length).trimStart();
+    if (DEFINITION.test(rest) || /^(?:成立于|成立於|注册于|位于|[。！？]|(?:公司地址|注册地址|办公地址|地址|法定代表人|联系人|电话|联系电话|统一社会信用代码|邮箱)\s*[:：])/.test(rest))
+      return nameFieldCandidate(full[0],field,protectedNames);
+  }
   if (full && full[0] === name) {
     const candidate = legalCandidate(name,"",protectedNames);
     return candidate && {...candidate,source:candidate.source === "configured" ? "configured" : "explicit_field"};
   }
+  const brand = field && brandedName(name,"",true);
+  if (brand) return {name:brand,source:"explicit_field",boundaries:["whole_field"]};
   const tail = chineseNameTail(name);
   if (tail !== name) {
     const candidate = nameFieldCandidate(tail,field,protectedNames);
@@ -200,7 +319,13 @@ function recognitionText(text, quotes = false) {
 
 const LEGAL_HINT = /有限公司|有限责任公司|股份公司|集团公司/;
 const ENGLISH_HINT = new RegExp("[ ,](?:"+ENGLISH_KIND+")\\b");
-const FIELD_HINT = /company|customer|supplier|counterparty|entity_name|公司名称|客户名称|供应商名称|交易对手名称/i;
+// Serialized tool results and native object keys use the same field names.
+const CHINESE_FIELD = /(?:(?:公司|企业)(?:名称|全称)|(?:客户|供应商|交易对手)名称)/;
+const FIELD_KEY = /(?:company|customer|supplier|counterparty)(?:_name)?|entity_name/.source+"|"+CHINESE_FIELD.source;
+const FIELD_HINT = new RegExp(FIELD_KEY,"i");
+export const NAME_FIELD = new RegExp("^(?:"+FIELD_KEY+")$","i");
+const TEXT_FIELDS = new RegExp('"('+FIELD_KEY+')"'+/\s*:\s*"((?:[^"\\]|\\.)*)"/.source+"|"+
+  CHINESE_FIELD.source+/[：:][ 　\t]*([^\r\n,，;；。！？|\t]{2,120})/.source,"gi");
 
 function scanLegalNames(text, visit) {
   const suffixes = ["股份有限公司","有限责任公司","有限公司","股份公司","集团公司"];
@@ -239,10 +364,10 @@ export function detectNameCandidates(text, protectedNames = new Set()) {
   // longer declare names; explicit fields and configured aliases still do.
   if (legalHint) scanLegalNames(text,m => {
     const before = text.slice(Math.max(0,m.index-80),m.index);
-    const candidate = legalCandidate(m[0],before,protectedNames);
+    const candidate = legalCandidate(m[0],before,protectedNames,text.slice(m.index+m[0].length,m.index+m[0].length+12));
     if (candidate?.source === "automatic") {
       candidate.raw = m[0];
-      candidate.anchor = !candidate.boundaries.length &&
+      candidate.anchor = !candidate.boundaries.length && (!candidate.brand || candidate.name === m[0]) &&
         /(?:^|[\n\r|：:"“《、，,;；])\s*$/.test(before);
     }
     add(candidate);
@@ -252,8 +377,7 @@ export function detectNameCandidates(text, protectedNames = new Set()) {
     // A standard disclaimer phrase is not a company named Limited.
     if (!/\bBUT\s+NOT\s+LIMITED\.?$/i.test(m[0])) add({name:m[0],source:"automatic",boundaries:[]});
   }
-  const fields = /(?:"(company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)"\s*:\s*"((?:[^"\\]|\\.)*)"|(?:公司名称|客户名称|供应商名称|交易对手名称)[：:]\s*([^\n,，;；|\t]{2,120}))/gi;
-  for (const m of fieldHint ? text.matchAll(fields) : []) {
+  for (const m of fieldHint ? text.matchAll(TEXT_FIELDS) : []) {
     if (m[2] !== undefined) { try { add(nameFieldCandidate(JSON.parse('"' + m[2] + '"'),m[1],protectedNames)); } catch { /* Malformed data cannot declare a name. */ } }
     else add(nameFieldCandidate(m[3],"名称",protectedNames));
   }
@@ -262,9 +386,14 @@ export function detectNameCandidates(text, protectedNames = new Set()) {
 // A matching suffix alone is insufficient: a longer legal name may end
 // with another company's name. Require a separate grammatical boundary.
 const ANCHOR_PREFIX = /(?:关于|委托|来自|持有|支付给|采购自|销售给|供应商为|客户为|签约方为|实施方为|合作方为|收款方为|付款方为|交易对手为|以下简称|[0-9０-９]+[.．\-－]?)$/;
+const SHORT_CONNECTOR = /^(?:与|向|由|从|指|系|和|成立|本公司与|本公司向|我方与|我们向|公司向)$/;
 export function addRequestCandidates(candidates, configured, add) {
   const declared = new Set(configured.filter(s=>LEGAL_HINT.test(s)));
-  for (const c of candidates) if (c.source==="explicit_field" && c.anchor) declared.add(c.name);
+  const material = new Set(declared);
+  for (const c of candidates) if (c.source==="explicit_field" && c.anchor) {
+    declared.add(c.name);
+    if (c.material) material.add(c.name);
+  }
   const anchors = new Set(declared);
   for (const c of candidates) if (c.anchor) anchors.add(c.name);
   const lengths = [...new Set([...anchors].map(s=>s.length))].sort((a,b)=>b-a);
@@ -277,10 +406,14 @@ export function addRequestCandidates(candidates, configured, add) {
         const start = raw.length-length;
         if (start <= 0) continue;
         const name = raw.slice(start);
-        if (anchors.has(name) && ANCHOR_PREFIX.test(raw.slice(0,start))) {match = name; break;}
+        if (!anchors.has(name)) continue;
+        const left = raw.slice(0,start);
+        if (ANCHOR_PREFIX.test(left) || (material.has(name) && SHORT_CONNECTOR.test(left))) {match = name; break;}
       }
     }
-    if (match && match !== candidate.name)
+    // A suffix anchor following the digits of a known brand must not
+    // silently cut that brand back in half.
+    if (match && match !== candidate.name && !(candidate.brand && match.length < candidate.name.length))
       add({name:match, source:"automatic", boundaries:["request_anchor"]});
     else add(candidate);
   }
@@ -298,10 +431,10 @@ export function taskAliases(slots, protectedNames) {
     const original = slot.owner[slot.key];
     if (environmentText(original)) continue;
     const text = recognitionText(original.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, "\n"), true);
-    const definitions = /[（(，,][ \t]*(?:(?:以下|下文)(?:简称|亦称|称)|简称(?:为)?)[ \t]*[：:]?[ \t]*(?=[“"「『])/g;
+    const definitions = /[（(，,][ \t]*(?:(?:以下|下文)(?:简称|亦称|称)|简称|下称)(?:为)?[ \t]*[：:]?[ \t]*(?=[“"「『])/g;
     for (const marker of text.matchAll(definitions)) {
       const prefix = text.slice(Math.max(0, marker.index - 180), marker.index).trimEnd();
-      const full = detectNames(prefix,protectedNames).filter(n => prefix.endsWith(n) && (LEGAL_NAME.test(n) || /(?:Corporation|Corp\.?|Incorporated|Inc\.?|Limited|Ltd\.?|LLC|L\.L\.C\.|PLC|GmbH)$/i.test(n))).sort((a, b) => b.length - a.length)[0];
+      const full = detectNames(prefix+marker[0],protectedNames).filter(n => prefix.endsWith(n) && (LEGAL_NAME.test(n) || /(?:Corporation|Corp\.?|Incorporated|Inc\.?|Limited|Ltd\.?|LLC|L\.L\.C\.|PLC|GmbH)$/i.test(n))).sort((a, b) => b.length - a.length)[0];
       if (!full || /(?:例如|示例|举例|样例|例子|假设|虚构)/.test(prefix.slice(prefix.lastIndexOf("\n") + 1, -full.length))) continue;
       let tail = text.slice(marker.index + marker[0].length, marker.index + marker[0].length + 180);
       for (let count = 0; count < 4; count++) {

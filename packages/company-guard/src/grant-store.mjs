@@ -95,15 +95,20 @@ export async function reviewHeader(thread) {
   } finally { await file.close(); }
 }
 
+// Check the normalized identity independently of the metadata parser.
+export function matchesReviewOrigin(origin, receipt, ctx) {
+  return !!origin && origin.parent === ctx.session && origin.thread === receipt.thread &&
+    origin.turn === receipt.turn && receipt.task === ctx.session &&
+    ["local","magpie-key"].includes(ctx.origin);
+}
+
 export async function reviewAuthorization(receipt, ctx, metadata) {
   const masked = reason => ({managed:true,record:null,reason});
   if (receipt.requestSource !== "guardian_review") return null;
   const {record,mac} = currentAuthorization(ctx.session,ctx);
   if (record?.allowApprovalReview !== true) return masked("independent_approval_review");
   const origin = reviewOrigin(metadata,ctx);
-  if (!origin || origin.parent !== ctx.session || origin.thread !== receipt.thread ||
-      origin.turn !== receipt.turn || receipt.task !== ctx.session ||
-      !["local","magpie-key"].includes(ctx.origin)) return masked("review_identity_unverified");
+  if (!matchesReviewOrigin(origin,receipt,ctx)) return masked("review_identity_unverified");
   try {
     const header = await reviewHeader(receipt.thread);
     if (header?.source?.subagent?.other === "guardian" && header.thread_source === "guardian_review" &&

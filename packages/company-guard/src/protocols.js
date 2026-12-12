@@ -1,6 +1,5 @@
-import { environmentText, webTool } from "./policy.js";
+import { environmentText, webTool, NAME_FIELD } from "./policy.js";
 
-const NAME_FIELD = /^(?:company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)$/i;
 const OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|image_url|file_data|file_id|mime_type|mimeType|media_type|inlineData|inline_data|fileData|blob|bytes)$/;
 
 function binaryPayload(value) {

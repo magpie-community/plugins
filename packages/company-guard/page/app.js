@@ -103,7 +103,7 @@ async function showDetail(r,tr,button) {
     if(!d.pairs.length){content.append(el('p','本次没有名称替换。','detail-message'));return;}
     const table=el('table',undefined,'pairs'),head=el('thead'),hr=el('tr');hr.append(el('th','替换前'),el('th','替换后的代号'));head.append(hr);table.append(head);const body=el('tbody');
     const sourceLabels={configured:'自定义规则',explicit_field:'明确名称字段',automatic:'内置全称识别',declared_alias:'材料中的简称关系',turn_directive:'本轮名称指令'};
-    const boundaryLabels={sentence_prefix:'已排除句子前缀',numbering:'已排除前置序号',leading_digits:'已分离数字或连字符',chinese_length_limit:'正文按末尾 20 个汉字截取',whole_field:'按完整字段保护',request_anchor:'依据本次请求中的完整名称确定边界',uncertain:'边界待复核'};
+    const boundaryLabels={sentence_prefix:'已排除句子前缀',numbering:'已排除前置序号',leading_digits:'已分离数字或连字符',chinese_length_limit:'正文按末尾 20 个汉字截取',whole_field:'按完整字段保护',request_anchor:'依据本次请求中的完整名称确定边界',linked_subject:'仅保护本句中与公司明确关联的名称',uncertain:'边界待复核'};
     for(const pair of d.pairs){
       const line=el('tr'),name=el('td',pair.original),sources=(pair.sources||[]).map(s=>sourceLabels[s]).filter(Boolean),boundaries=(pair.boundaries||[]).map(s=>boundaryLabels[s]).filter(Boolean);
       const notes=[sources.length?'来源：'+sources.join('、'):'',...boundaries].filter(Boolean);

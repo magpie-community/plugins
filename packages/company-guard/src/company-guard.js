@@ -1,10 +1,11 @@
 import { sign, scopedSigner, same, validKey } from "./crypto.js";
-import { PROOF, TOKEN_PREFIX, addRequestCandidates, configuredNames, detectNameCandidates, directive, escapeRE, expandAllowed, identity, nameFieldCandidate, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
+import { PROOF, TOKEN_PREFIX, addRequestCandidates, configuredNames, detectNameCandidates, directive, escapeRE, expandAllowed, identity, linkedSubject, nameFieldCandidate, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
 import { inspectRequest, publicContextSafe, safeInput } from "./protocols.js";
 import {currentAuthorization,resolveAuthorization,reviewOrigin,sessionIdentity,sessionWorkspace} from "./session-authorization.js";
 
 const ESCAPED_STRING = /"[^"\\]*(?:\\.[^"\\]*)+"/g;
 const TOKEN = /\[\[NERO_ORG_[a-f0-9]{24}\]\]/g;
+const LINKED_COMPANY = new RegExp("(是隶属于|隶属于|旗下·|是指|是|由|（|\\()("+TOKEN.source+")","g");
 const NOTE = "Company identifiers of the form [[NERO_ORG_…]] are opaque local labels. Copy them exactly in text and tool arguments; do not infer or expand them.";
 const fail = (ctx, code) => { ctx.reject(400, "NERO 公司名保护：" + code); };
 
@@ -77,19 +78,26 @@ export function prepareRequest(body, ctx, verifiedReview = null, resolved = null
     metrics.aliasLimitReached = aliases.limited;
     if(!proof?.pattern)for (const name of allowed) addCandidate({name,source:"turn_directive"});
     const detected = new Map();
-    const collect = c => {
-      if (c) detected.set(c.source+"\0"+(c.raw || c.name)+"\0"+c.boundaries.join(",")+(c.anchor?"!":""),c);
+    const collect = (c,slot) => {
+      if (!c) return;
+      // A field in model output or a tool schema is not independent evidence
+      // for cutting a short connector from another candidate.
+      const key=c.source+"\0"+(c.raw || "")+"\0"+c.name+"\0"+c.boundaries.join(",")+(c.anchor?"!":"");
+      if (c.anchor && c.source==="explicit_field") {
+        c.material = slot.source==="user" || slot.source==="tool" || !!detected.get(key)?.material;
+      }
+      detected.set(key,c);
     };
     for (const s of view.slots) {
       budget();
       const text = s.owner[s.key];
-      for (const candidate of detectNameCandidates(text,protectedNames)) collect(candidate);
-      if (s.nameField) collect(nameFieldCandidate(text,s.nameField,protectedNames));
+      for (const candidate of detectNameCandidates(text,protectedNames)) collect(candidate,s);
+      if (s.nameField) collect(nameFieldCandidate(text,s.nameField,protectedNames),s);
       // Historical control text is a recognition hint, never an authorization.
       if (s.source === "user") for (const name of directive(text)?.names || []) addCandidate({name,source:"turn_directive"});
       if (text.includes("\\u")) for (const q of text.matchAll(ESCAPED_STRING)) {
         let t; try { t = JSON.parse(q[0]); } catch { continue; }
-        for (const candidate of detectNameCandidates(t,protectedNames)) collect(candidate);
+        for (const candidate of detectNameCandidates(t,protectedNames)) collect(candidate,s);
       }
 
     }
@@ -119,7 +127,7 @@ export function prepareRequest(body, ctx, verifiedReview = null, resolved = null
       if (reverse[token] && reverse[token] !== name) throw new Error("名称代号冲突");
       forward[name] = token; reverse[token] = name; return token;
     };
-    const replaceName = (name, offset, original, allow) => {
+    const replaceName = (name, offset, original, allow, linked = false) => {
       if (/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/.test(name)) return name;
       if (/[A-Za-z0-9_]/.test(name[0]) && offset > 0 && /[A-Za-z0-9_]/.test(original[offset - 1])) return name;
       if (/[A-Za-z0-9_]/.test(name.at(-1)) && /[A-Za-z0-9_]/.test(original[offset + name.length] || "")) return name;
@@ -128,6 +136,7 @@ export function prepareRequest(body, ctx, verifiedReview = null, resolved = null
       const token = tokenFor(name);
       const info = folded.get(name.toLowerCase());
       if (info) recognition[token] = {sources:[...info.sources],boundaries:[...info.boundaries].filter(b=>b!=="uncertain" || !info.sources.has("configured"))};
+      else if (linked) recognition[token] = {sources:["automatic"],boundaries:["linked_subject"]};
       metrics.replacements++; metrics.scopes[currentScope].replacements++;
       return token;
     };
@@ -172,6 +181,21 @@ export function prepareRequest(body, ctx, verifiedReview = null, resolved = null
         const next = sub(value, allow); return next === value ? raw : JSON.stringify(next);
       });
       text = sub(text, allow);
+      if ((s.source==="user" || s.source==="tool") && text!==s.owner[s.key] && text.includes(TOKEN_PREFIX)) {
+        // Only a full company actually masked in this request can supply
+        // evidence. An opaque token copied from a different request cannot.
+        let start=0, result="";
+        for (const m of text.matchAll(LINKED_COMPANY)) {
+          if (!/(?:有限公司|有限责任公司|股份公司|集团公司)$/.test(reverse[m[2]] || "")) continue;
+          const end=m.index+m[0].length;
+          const subject=linkedSubject(text.slice(Math.max(0,m.index-32),m.index),m[1],text.slice(end,end+24));
+          if (!subject) continue;
+          const at=m.index-subject.length;
+          result+=text.slice(start,at)+replaceName(subject,at,text,allow,true);
+          start=m.index;
+        }
+        if (start) text=result+text.slice(start);
+      }
       if (s.sealed && text !== s.owner[s.key]) throw new Error("签名思考内容不能安全改写，请使用干净的新上下文");
       // The async host does not transport modified tools. Save just their
       // changed strings for the signed handoff, in inspectRequest order.
