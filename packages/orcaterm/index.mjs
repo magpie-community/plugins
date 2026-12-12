@@ -1634,18 +1634,19 @@ function isActionEnvelope(obj) {
 }
 
 /**
- * Whether a parsed object is the assistant's own tool traffic: an action
- * envelope carrying a `tool` payload and no answer of its own. A
- * `taskCompletion` is an answer whatever the verb (a review can carry one;
- * `answerField` reads it), so such an envelope is not this.
+ * The measured client tool-traffic shape: a review with sibling ph_* fields
+ * and a named MCP tool, but no answer of its own. Ordinary action/tool JSON
+ * (for example a deploy config) is an answer, not this client's protocol.
+ * A taskCompletion is an answer whatever the verb; answerField reads it.
  */
 function isToolActionEnvelope(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false
-  const action = obj.action ?? obj.Action
-  if (typeof action !== "string") return false
+  if (obj.action !== "review") return false
   if (typeof (obj.taskCompletion ?? obj.TaskCompletion) === "string") return false
-  const tool = obj.tool ?? obj.Tool
-  return Boolean(tool && typeof tool === "object")
+  if (!Object.keys(obj).some((key) => key.startsWith("ph_"))) return false
+  const tool = obj.tool
+  return Boolean(tool && typeof tool === "object" && !Array.isArray(tool) &&
+    tool.type === "mcp" && typeof tool.name === "string")
 }
 
 /**

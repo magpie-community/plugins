@@ -138,6 +138,61 @@ test("a truncated envelope on its own stays text", async () => {
   expect(error).toBeNull()
 })
 
+// These ordinary action/tool answers were refused by the broad predicate at
+// b73a11d1; neither is the client's measured review/MCP envelope.
+const ordinaryReplies = [
+  ["a fenced action runner config", 'Here is a config for the action runner:\n```json\n{"action":"deploy","tool":{"name":"docker","image":"nginx"}}\n```'],
+  ["a bare action/tool JSON answer", '{"action":"deploy","tool":{"name":"docker"}}'],
+]
+
+// Each part of the measured shape is required, without case aliases or
+// accepting any string action/type or any object as the tool payload.
+const measured = JSON.parse(ENVELOPE)
+const nearMisses = [
+  ["a different action", { ...measured, action: "deploy" }],
+  ["a non-MCP tool type", { ...measured, tool: { ...measured.tool, type: "function" } }],
+  ["a tool with no type", { ...measured, tool: { name: "execute_command" } }],
+  ["a non-string tool type", { ...measured, tool: { ...measured.tool, type: 1 } }],
+  ["a tool with no name", { ...measured, tool: { type: "mcp" } }],
+  ["a non-string tool name", { ...measured, tool: { ...measured.tool, name: 1 } }],
+  ["an array tool", { ...measured, tool: [] }],
+  ["a review without sibling ph_* fields", { action: "review", tool: measured.tool }],
+  ["a review with ph_* only inside the tool", { action: "review", tool: { ...measured.tool, ph_1: "--" } }],
+  ["an uppercase Action alias", { Action: "review", ph_1: "--", tool: measured.tool }],
+  ["an uppercase Tool alias", { action: "review", ph_1: "--", Tool: measured.tool }],
+].map(([name, obj]) => [name, JSON.stringify(obj)])
+
+for (const [name, text] of [...ordinaryReplies, ...nearMisses]) {
+  for (const size of [text.length, 7]) {
+    test(`${name} stays an answer in ${size}-character streamed frames`, async () => {
+      const res = _internal.upstreamToOpenAI(sse(pieces(text, size).map(frame)), { model: "m" })
+      const { content, error } = read(await res.text())
+      expect(content).toBe(text)
+      expect(error).toBeNull()
+    })
+  }
+  test(`${name} stays an answer through upstreamToJSON`, async () => {
+    const res = await _internal.upstreamToJSON(sse([frame(text)]), { model: "m" })
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.choices[0].message.content).toBe(text)
+    expect(body.error).toBeUndefined()
+  })
+}
+
+for (const [name, text] of [
+  ["a bare envelope", ENVELOPE],
+  ["prose plus an envelope", `Reading the script first.\n${ENVELOPE}`],
+]) {
+  test(`without tools declared, ${name} is refused through upstreamToJSON`, async () => {
+    const res = await _internal.upstreamToJSON(sse([frame(text)]), { model: "m" })
+    const body = await res.json()
+    expect(res.status).toBe(502)
+    expect(body.error.code).toBe("text_tool_call")
+    expect(body.choices).toBeUndefined()
+  })
+}
+
 // The tools a request declares travel in the prompt, and a call written back in
 // that shape is lifted out of the text and handed over; this envelope is not
 // that shape, so it is refused the same way rather than sent on as an answer.
