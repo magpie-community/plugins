@@ -569,8 +569,9 @@ function normalizeAnthropicSse(source) {
 }
 
 /**
- * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}`.
- * Remove that extra layer without waiting for the response to finish.
+ * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}` and each event
+ * name as `data: event: …`, ended by a blank line of its own. Remove that extra layer and
+ * join each event name to its data without waiting for the response to finish.
  * Standard Responses SSE, and every other line, is passed through unchanged.
  */
 function normalizeResponsesSse(source) {
@@ -578,6 +579,7 @@ function normalizeResponsesSse(source) {
   const encoder = new TextEncoder()
   let pending = ''
   let frameLines = []
+  let awaitingData = false
   let sawOutput = false
   let terminalSeen = false
   let stopAfterError = false
@@ -646,6 +648,7 @@ function normalizeResponsesSse(source) {
     if (!frameLines.length) return
     const lines = frameLines
     frameLines = []
+    awaitingData = false
     atEventBoundary = delimited
     if (stopAfterError) return
 
@@ -661,6 +664,14 @@ function normalizeResponsesSse(source) {
       try { payload = JSON.parse(data.join('\n')) } catch {}
     }
 
+    // A frame not ended by a blank line is where the stream was cut. SSE only hands a
+    // client a frame at its blank line, so it is left out and the error flush appends
+    // ends the stream on its own. Check this before converting any business failure.
+    if (!delimited) {
+      atEventBoundary = true
+      return
+    }
+
     if (payload && typeof payload === 'object' && payload.status === 'FAILED_RESPONSE' && nonZeroCode(payload.code)) {
       emitError(controller, { ...payload, type: 'error' }, lines.find(entry => entry.ending)?.ending || '\n')
       terminalSeen = true
@@ -668,7 +679,14 @@ function normalizeResponsesSse(source) {
       return
     }
 
-    const type = payload?.type || eventName
+    // [DONE] does not replace a missing terminal event, but must survive after one.
+    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]' && !terminalSeen && eventName !== 'done') {
+      atEventBoundary = true
+      return
+    }
+
+    // A name on its own says nothing about the response: only data can end it.
+    const type = payload?.type || (data.length ? eventName : '')
     if (type === 'response.completed') {
       const output = payload?.response?.output ?? payload?.output
       if (!sawOutput && !hasValidOutput(output)) {
@@ -689,33 +707,101 @@ function normalizeResponsesSse(source) {
       terminalSeen = true
     }
     controller.enqueue(encoder.encode(lines.map(entry => entry.text).join('')))
+    return true
   }
 
   const processLine = (line, controller) => {
-    if (stopAfterError) return
+    if (stopAfterError) return 'discard'
     const ending = line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : line.endsWith('\r') ? '\r' : ''
     const body = ending ? line.slice(0, -ending.length) : line
+    const unwrappedEvent = body.startsWith('data: event: ')
+    const comment = body.startsWith(':')
+    // Standalone and wrapped-event heartbeats must not wait for data; a comment inside a
+    // standard frame stays in place. An unterminated comment is dropped with the cut frame.
+    if (comment && ending && (awaitingData || !frameLines.length)) {
+      controller.enqueue(encoder.encode(line))
+      lineEnding = ending
+      lastLineEnding = ending
+      return 'emit'
+    }
     const normalizedBody = body.startsWith('data: data: ')
       ? `data: ${body.slice('data: data: '.length)}`
-      : body
-    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending })
+      : unwrappedEvent
+        ? `event: ${body.slice('data: event: '.length)}`
+        : body
+    if (!body && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) {
+      // The unwrapped event name is followed by a blank line of its own. Hold that
+      // separator back so the name and its data leave as one standard SSE event.
+      lastLineEnding = ending
+      lineEnding = ending
+      return 'discard'
+    }
+    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending, wrapped: unwrappedEvent })
+    if (unwrappedEvent) awaitingData = true
     if (ending) lineEnding = ending
     lastLineEnding = ending
-    if (!body) processFrame(controller)
-    else atEventBoundary = false
+    if (body) {
+      atEventBoundary = false
+      return 'append'
+    }
+    return processFrame(controller) === true ? 'emit' : 'discard'
+  }
+
+  // SSE permits LF, CRLF, and a lone CR as line endings. Treat a trailing CR as a line
+  // end right away. If the next chunk supplies an LF, it belongs to that exact ending:
+  // preserve it in the stored line (or emit it when the line was already forwarded),
+  // without letting it be parsed as another line.
+  let crTail = null
+  let scanFrom = 0
+  const decodeChunk = (chunk, controller) => {
+    let text = decoder.decode(chunk, { stream: true })
+    if (!text) return text
+    if (crTail && text.startsWith('\n')) {
+      if (crTail === 'append') {
+        const last = frameLines.at(-1)
+        last.text += '\n'
+        last.ending = '\r\n'
+      } else if (crTail === 'emit') {
+        controller.enqueue(encoder.encode('\n'))
+      }
+      lineEnding = '\r\n'
+      lastLineEnding = '\r\n'
+      text = text.slice(1)
+    }
+    crTail = null
+    return text
+  }
+  const nextLineEnd = () => {
+    for (let i = scanFrom; i < pending.length; i++) {
+      if (pending[i] === '\n') return i + 1
+      if (pending[i] !== '\r') continue
+      return i + (pending[i + 1] === '\n' ? 2 : 1)
+    }
+    scanFrom = pending.length
+    return -1
   }
 
   return source.pipeThrough(new TransformStream({
     transform(chunk, controller) {
-      pending += decoder.decode(chunk, { stream: true })
-      let newline
-      while ((newline = pending.indexOf('\n')) !== -1) {
-        processLine(pending.slice(0, newline + 1), controller)
-        pending = pending.slice(newline + 1)
+      pending += decodeChunk(chunk, controller)
+      let end
+      while ((end = nextLineEnd()) !== -1) {
+        const line = pending.slice(0, end)
+        const atTrailingCR = end === pending.length && line.endsWith('\r')
+        const disposition = processLine(line, controller)
+        pending = pending.slice(end)
+        scanFrom = 0
+        crTail = atTrailingCR ? disposition : null
       }
     },
     flush(controller) {
       pending += decoder.decode()
+      let end
+      while ((end = nextLineEnd()) !== -1) {
+        processLine(pending.slice(0, end), controller)
+        pending = pending.slice(end)
+        scanFrom = 0
+      }
       if (pending) processLine(pending, controller)
       if (frameLines.length) processFrame(controller, false)
       if (!terminalSeen) {

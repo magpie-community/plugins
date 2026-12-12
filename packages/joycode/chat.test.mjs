@@ -450,6 +450,115 @@ test('Responses double-wrapped SSE is normalized across chunk boundaries', async
   ].join(''))
 })
 
+{
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.output_text.delta\n\n',
+    'data: data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":2}\n\n',
+  ].join('')
+  const expected = [
+    'event: response.created\n',
+    'data: {"type":"response.created","sequence_number":0}\n\n',
+    'event: response.output_text.delta\n',
+    'data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'event: response.completed\n',
+    'data: {"type":"response.completed","sequence_number":2}\n\n',
+  ].join('')
+  const payload = { model: 'GPT-6 Astra', input: 'OK', stream: true }
+  for (const split of [1, 8, 20, 29, 41, 55, 62, 83, 97, 110, 130, 150]) {
+    test(`Responses joins a double-wrapped event name to its data: chunk split at ${split}`, async t => {
+      const r = await request(t, new Response(chunks([
+        upstreamText.slice(0, split),
+        upstreamText.slice(split),
+      ]), { headers: { 'content-type': 'text/event-stream' } }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload,
+      })
+      assert.equal(r.status, 200)
+      assert.equal(await r.text(), expected)
+    })
+  }
+}
+
+test('Responses joins a double-wrapped CRLF event name to its data', async t => {
+  const upstreamText = [
+    'data: event: response.created\r\n\r\n',
+    'data: data: {"type":"response.created","sequence_number":0}\r\n\r\n',
+    'data: event: response.output_text.delta\r\n\r\n',
+    'data: data: {"type":"response.output_text.delta","delta":"OK"}\r\n\r\n',
+    'data: event: response.completed\r\n\r\n',
+    'data: data: {"type":"response.completed","sequence_number":2}\r\n\r\n',
+  ].join('')
+  const r = await request(t, new Response(chunks([upstreamText.slice(0, 21), upstreamText.slice(21)]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), [
+    'event: response.created\r\n',
+    'data: {"type":"response.created","sequence_number":0}\r\n\r\n',
+    'event: response.output_text.delta\r\n',
+    'data: {"type":"response.output_text.delta","delta":"OK"}\r\n\r\n',
+    'event: response.completed\r\n',
+    'data: {"type":"response.completed","sequence_number":2}\r\n\r\n',
+  ].join(''))
+})
+
+test('Responses keeps a standard comment inside its frame across mixed line endings', async t => {
+  const event = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `event: response.completed\rdata: ${JSON.stringify(event)}\r: heartbeat\n\n`
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
+test('Responses keeps a standard event-only block byte for byte', async t => {
+  const upstreamText = [
+    'event: ping\n\n',
+    'data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'data: {"type":"response.completed","sequence_number":1}\n\n',
+  ].join('')
+  const r = await request(t, new Response(chunks([upstreamText]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
+test('Responses keeps an empty completion error intact at a CRLF chunk split', async t => {
+  const event = { type: 'response.completed', response: { output: [] } }
+  const upstreamText = `event: response.completed\r\ndata: ${JSON.stringify(event)}\r\n\r`
+  const r = await request(t, new Response(chunks([upstreamText, '\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"empty_response","message":"JoyCode 返回空响应"}\r\n\r\n')
+})
+
+test('Responses keeps an incomplete response error in CRLF at a chunk split', async t => {
+  const event = { type: 'response.output_text.delta', delta: 'partial' }
+  const upstreamText = `event: response.output_text.delta\r\ndata: ${JSON.stringify(event)}\r\n\r`
+  const r = await request(t, new Response(chunks([upstreamText, '\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), `${upstreamText}\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n`)
+})
+
 test('Responses malformed completed payload emits one empty_response without throwing', async t => {
   const r = await request(t, new Response('event: response.completed\ndata: oops\n\n', {
     headers: { 'content-type': 'text/event-stream' },
@@ -464,6 +573,46 @@ test('Responses malformed completed payload emits one empty_response without thr
   assert.equal(events.length, 1)
   assert.equal(events[0].type, 'error')
   assert.equal(events[0].code, 'empty_response')
+})
+
+test('Responses error uses the held LF separator when it crosses a CR chunk', async t => {
+  const r = await request(t, new Response(chunks(['data: event: response.completed\r', '\n\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+})
+
+test('Responses preserves an independently wrapped [DONE] but reports a missing terminal event', async t => {
+  const r = await request(t, new Response('data: event: done\n\ndata: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'event: done\ndata: [DONE]\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+})
+
+test('Responses records a held CRLF separator split after CR', async t => {
+  const r = await request(t, new Response(chunks(['data: event: response.completed\r\n\r', '\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n')
+})
+
+test('Responses preserves a closed [DONE] but reports a missing terminal event', async t => {
+  const r = await request(t, new Response('data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: [DONE]\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
 test('Responses converts a double-wrapped JoyCode failure and suppresses later success', async t => {
@@ -493,6 +642,53 @@ test('Responses converts a double-wrapped JoyCode failure and suppresses later s
   assert.equal(events[0].code, failure.code)
   assert.equal(events[0].cause.detail, failure.cause.detail)
   assert.equal(events.some(event => event.type === 'response.completed'), false)
+})
+
+test('Responses leaves out a valid business failure that lacks its blank line', async t => {
+  const failure = { status: 'FAILED_RESPONSE', code: 'QUOTA_EXHAUSTED', message: 'credits exhausted' }
+  const r = await request(t, new Response(`data: data: ${JSON.stringify(failure)}\n`, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+})
+
+test('Responses preserves a wrapped [DONE] after a successful terminal event', async t => {
+  const event = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `data: ${JSON.stringify(event)}\n\ndata: event: done\n\ndata: [DONE]\n\n`
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), `data: ${JSON.stringify(event)}\n\nevent: done\ndata: [DONE]\n\n`)
+})
+
+test('Responses errors end the same way after whole or split CRLF heartbeats', async t => {
+  let parts = [': heartbeat\r\n']
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: '', orgFullName: '' } })
+    }
+    return new Response(chunks(parts), { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  let first
+  for (let split of [false, true]) {
+    parts = split ? [': heartbeat\r', '\n'] : [': heartbeat\r\n']
+    const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+    })
+    const body = await r.text()
+    assert.equal(body, first ?? ': heartbeat\r\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n')
+    first ??= body
+  }
 })
 
 // Separate contexts avoid stacked fetch mocks leaking under Bun's node:test adapter.
@@ -528,6 +724,366 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
   assert.equal(body.startsWith(upstreamText), true)
   assert.equal(events.at(-1).type, 'error')
   assert.equal(events.at(-1).code, 'incomplete_response')
+})
+
+{
+  for (const [label, marker] of [
+    ['a terminal', 'data: event: response.completed\n\n'],
+    ['a non-terminal', 'data: event: response.output_item.added\n\n'],
+  ]) {
+    test(`Responses reports incomplete_response when the stream is cut after ${label} wrapped event name`, async t => {
+      const upstreamText = [
+        'data: event: response.created\n\n',
+        'data: data: {"type":"response.created","sequence_number":0}\n\n',
+        'data: event: response.output_text.delta\n\n',
+        'data: data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+        marker,
+      ].join('')
+      const r = await request(t, new Response(upstreamText, {
+        headers: { 'content-type': 'text/event-stream' },
+      }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+      })
+      const body = await r.text()
+      const frames = body.split('\n\n').filter(frame => frame.trim())
+      assert.deepEqual(frames.map(frame => frame.split('\n')), [
+        ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
+        ['event: response.output_text.delta', 'data: {"type":"response.output_text.delta","delta":"OK"}'],
+        ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+      ])
+    })
+  }
+}
+
+{
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":2,"response":{"output":[]}}',
+  ].join('')
+  for (const [label, length] of [
+    ['is cut inside its data line', upstreamText.length - 40],
+    ['lacks its closing blank line', upstreamText.length],
+  ]) {
+    test(`Responses leaves out a wrapped terminal event that ${label}, and ends with incomplete_response`, async t => {
+      const r = await request(t, new Response(upstreamText.slice(0, length), {
+        headers: { 'content-type': 'text/event-stream' },
+      }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+      })
+      const body = await r.text()
+      assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+        ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
+        ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+      ])
+    })
+  }
+}
+
+test('Responses unwraps a double-wrapped data line whose CRLF crosses chunks', async t => {
+  const completed = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `data: event: response.output_text.delta\r\n\r\ndata: data: {"type":"response.output_text.delta","delta":"OK"}\r\n\ndata: event: response.completed\r\n\r\ndata: data: ${JSON.stringify(completed)}\r\n\r\n`
+  const split = upstreamText.indexOf('}\r\n\n') + 2
+  const r = await request(t, new Response(chunks([upstreamText.slice(0, split), upstreamText.slice(split)]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), `event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"OK"}\r\n\nevent: response.completed\r\ndata: ${JSON.stringify(completed)}\r\n\r\n`)
+})
+
+test('Responses does not clear a pending CR when an empty chunk arrives', async t => {
+  const completed = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `event: response.completed\rdata: ${JSON.stringify(completed)}\r`
+  const r = await request(t, new Response(chunks([upstreamText, '', '\n']), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n')
+})
+
+test('Responses keeps a [DONE] frame with a standard event name but reports a missing terminal event', async t => {
+  const upstreamText = 'event: done\ndata: [DONE]\n\n'
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), `${upstreamText}data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n`)
+})
+
+test('Responses leaves out a wrapped terminal event name followed by a complete [DONE] instead of its payload', async t => {
+  const upstreamText = [
+    'data: event: response.output_text.delta\n\n',
+    'data: data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'data: event: response.completed\n\n',
+    'data: [DONE]\n\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+    ['event: response.output_text.delta', 'data: {"type":"response.output_text.delta","delta":"OK"}'],
+    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+  ])
+})
+
+test('Responses leaves out a comment cut mid-line after a wrapped event name', async t => {
+  const upstreamText = 'data: event: response.output_text.delta\n\ndata: data: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: event: response.completed\n\n: heartbee'
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.deepEqual(await r.text(), 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+})
+
+test('Responses keeps a cross-chunk CRLF separate from an LF event separator', async t => {
+  const upstreamText = 'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"OK"}\r\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n'
+  const split = upstreamText.indexOf('}\r\n\n') + 2
+  const r = await request(t, new Response(chunks([upstreamText.slice(0, split), upstreamText.slice(split)]), {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
+test('Responses preserves a standard CRLF stream byte-for-byte at every split', async t => {
+  const completed = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const upstreamText = `event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"OK"}\r\n\r\nevent: response.completed\r\ndata: ${JSON.stringify(completed)}\r\n\r\n`
+  let split = 1
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(chunks([upstreamText.slice(0, split), upstreamText.slice(split)]), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  for (; split < upstreamText.length; split++) {
+    const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+    })
+    assert.equal(await r.text(), upstreamText, `split at ${split} changes the standard stream`)
+  }
+})
+
+test('Responses delivers a frame ended by a lone CR before more chunks arrive', async t => {
+  const completed = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const first = `event: response.completed\rdata: ${JSON.stringify(completed)}\r\r`
+  let source
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(new ReadableStream({ start(controller) { source = controller; controller.enqueue(new TextEncoder().encode(first)) } }), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+  })
+  const reader = r.body.getReader()
+  const decoder = new TextDecoder()
+  let body = ''
+  while (!body.includes('response.completed')) {
+    const { value, done } = await reader.read()
+    assert.equal(done, false, 'the CR-terminated frame waits for another chunk or EOF')
+    body += decoder.decode(value, { stream: true })
+  }
+  source.close()
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    body += decoder.decode(value, { stream: true })
+  }
+  assert.equal(body, first)
+})
+
+test('Responses passes a heartbeat before a wrapped event name on at once', async t => {
+  const created = { type: 'response.created', sequence_number: 0 }
+  const completed = { type: 'response.completed', sequence_number: 1, response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const untilTheHeartbeat = `: heartbeat\ndata: event: response.created\n\n`
+  const rest = `data: data: ${JSON.stringify(created)}\n\n`
+    + `data: event: response.completed\n\ndata: data: ${JSON.stringify(completed)}\n\n`
+  let source
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(new ReadableStream({
+      start(controller) {
+        source = controller
+        controller.enqueue(new TextEncoder().encode(untilTheHeartbeat))
+      },
+    }), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+  })
+  const reader = r.body.getReader()
+  const decoder = new TextDecoder()
+  let body = ''
+  while (!body.includes(': heartbeat\n')) {
+    const { value, done } = await reader.read()
+    assert.equal(done, false, 'the heartbeat is held back until the data arrives')
+    body += decoder.decode(value, { stream: true })
+  }
+  source.enqueue(new TextEncoder().encode(rest))
+  source.close()
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    body += decoder.decode(value, { stream: true })
+  }
+  assert.equal(body, [
+    ': heartbeat\n',
+    `event: response.created\ndata: ${JSON.stringify(created)}\n\n`,
+    `event: response.completed\ndata: ${JSON.stringify(completed)}\n\n`,
+  ].join(''))
+})
+
+test('Responses joins a wrapped event name to its data when a comment comes right before the name', async t => {
+  const upstreamText = [
+    ': heartbeat\n',
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":1,"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), [
+    ': heartbeat\n',
+    'event: response.created\n',
+    'data: {"type":"response.created","sequence_number":0}\n\n',
+    'event: response.completed\n',
+    'data: {"type":"response.completed","sequence_number":1,"response":{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n',
+  ].join(''))
+})
+
+test('Responses leaves out a wrapped terminal event that ends at a bare [DONE], and ends with incomplete_response', async t => {
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.completed\n\n',
+    'data: [DONE]',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+    ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
+    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+  ])
+})
+
+test('Responses leaves nothing unparseable at any cut of a wrapped stream', async t => {
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0}\n\n',
+    'data: event: response.output_item.added\n\n',
+    'data: data: {"type":"response.output_item.added","sequence_number":1,"item":{"id":"msg_1","type":"message"}}\n\n',
+    'data: event: response.output_text.delta\n\n',
+    'data: data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"OK"}\n\n',
+    'data: event: response.completed\n\n',
+    'data: data: {"type":"response.completed","sequence_number":3,"response":{"output":[]}}\n\n',
+  ].join('')
+  let cut = upstreamText.length
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(upstreamText.slice(0, cut), { headers: { 'content-type': 'text/event-stream' } })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  for (let at = 1; at <= upstreamText.length; at++) {
+    cut = at
+    const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+    })
+    const body = await r.text()
+    // Only a frame that a blank line ended reaches a client, so the body ends with one.
+    assert.ok(body.endsWith('\n\n'), `cut at ${at}: ends without a blank line`)
+    const events = []
+    for (const frame of body.split('\n\n').filter(text => text.trim())) {
+      const lines = frame.split('\n')
+      const data = lines.filter(line => line.startsWith('data:'))
+      // A frame with data has a JSON payload; a frame without one names no event.
+      if (!data.length) assert.ok(!lines.some(line => line.startsWith('event:')), `cut at ${at}: ${JSON.stringify(frame)}`)
+      for (const line of data) {
+        try {
+          events.push(JSON.parse(line.slice(5)))
+        } catch (error) {
+          assert.fail(`cut at ${at}: unparseable frame ${JSON.stringify(frame)}: ${error.message}`)
+        }
+      }
+    }
+    const last = events.at(-1)?.type
+    assert.ok(last === 'response.completed' || last === 'error', `cut at ${at}: ends with ${last}`)
+  }
+})
+
+test('Responses keeps the text of a stream whose lines end at a lone CR', async t => {
+  const upstreamText = 'event: response.output_text.delta\rdata: {"type":"response.output_text.delta","delta":"OK"}\r\r'
+    + 'event: response.completed\rdata: {"type":"response.completed","sequence_number":1}\r\r'
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), upstreamText)
+})
+
+test('Responses leaves out a standard terminal event that lacks its closing blank line', async t => {
+  const upstreamText = 'event: response.completed\ndata: {"type":"response.completed","response":{"output":[]}}'
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.equal(await r.text(), 'data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
 })
 
 test('Responses preserves standard CRLF events byte for byte', async t => {
