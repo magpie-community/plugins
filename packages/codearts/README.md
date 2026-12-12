@@ -196,9 +196,12 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   no-project codes `TM.00001005`, `TM.00001021`, `TM.00020025` and
   `TM.00020007`. The WAF's `TM.00000001` (or any response whose text contains
   `网络繁忙`) becomes a 503 and keeps the sign-in. On the chat path a
-  stale-token 403 (`APIG.0301`, `APIG.0307`, `APIG.0602` or "security token has
-  expired") is renewed through STS first; only a 403 still stale after renewal
-  marks the sign-in expired. The content-safety refusal
+  stale-token 403 (`APIG.0301`, `APIG.0307`, `APIG.0602`, "security token has
+  expired" or "verify ak sk signature fail") is renewed through STS first: a
+  successful renewal sends the request again once; an STS-confirmed dead sign-in
+  marks it expired, and a temporary renewal failure is a 503 that keeps it.
+  Ordinary 403s (authorisation, free-time, no-project codes) still never renew.
+  The content-safety refusal
   (`InferHub.ModelArts.81011.403`) is handled separately, as a
   `400 content_filter` (above).
 
@@ -401,6 +404,16 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   不是账号，同一账号下一次请求照常回答。0.3.30 起它不论放在 200 里还是带别的状态码，都换算为错误类型
   `content_filter` 的 `400`（附码道原话和错误码），magpie 会交给路由组的下一个成员，不让账号休息；
   其中的 `.403` 不会触发续期，也不会把登录标为过期。
+- **403 不都是登录失效**：只有码道客户端自己当作 token 缺失或过期的错误码
+  `APIG.0613`、`DEV.00000001`～`DEV.00000003` 会把登录标为失效；其他普通 403
+  （鉴权、免费时长、无项目，例如 `TM.00001005`、`TM.00001021`、`TM.00020025`、
+  `TM.00020007`）保留登录（`NOT_IN_WHITELIST`）。WAF 的 `TM.00000001`（或正文含
+  `网络繁忙`）换算为保留登录的 503。聊天路径上，带临时凭据失效信息的 403
+  （`APIG.0301`、`APIG.0307`、`APIG.0602`、`security token has expired`、
+  `verify ak sk signature fail`）会先走 STS 续期：续期成功则重发一次；STS 明确
+  判定 refresh token 永久失效才标记登录失效；STS 暂时不可用或暂时失败则是保留
+  登录的 503。普通权限 403 不会触发续期。内容审核拒绝
+  （`InferHub.ModelArts.81011.403`）另按 `400 content_filter` 处理（见上）。
   0.3.32 起（#1900）每个请求都带码道客户端自己对话时的 user-agent `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4`
   （取自 CodeArts Agent 26.11.200 的 agent kernel），不再带调用方的：华为的 WAF 对 `magpie/<版本>` 一律回
   `403 TM.00000001`「网络繁忙，请稍后重试」。这个 `403` 拒绝的是请求而不是账号，换算为保留登录的 `503`，

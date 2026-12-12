@@ -351,10 +351,11 @@ function dropReasoningAliases(body) {
 /**
  * Standalone pre-send normalization for magpie#7668. It is independent of the
  * context guard: turning the guard off must not turn off this fix, and a
- * request whose body is not covered here goes out unchanged. Only flash-6.8
- * chat requests with an assistant turn carrying both `reasoning` and
- * `reasoning_content` are rewritten; a request with only a lone `reasoning`
- * key goes out unchanged.
+ * request whose body is not covered here goes out unchanged. Only supported
+ * SenseNova 6.8 Flash chat-completions requests are rewritten: an assistant
+ * turn carrying both `reasoning` and `reasoning_content` loses only
+ * `reasoning`, and `reasoning_content` is kept. A lone `reasoning`, user/tool
+ * messages and every other model or path pass through untouched.
  */
 export function reasoningAliasFetch(next) {
   return async function normalizeReasoning(input, init = {}) {
