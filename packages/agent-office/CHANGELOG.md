@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.12 · 2026-12-12
+
+### Fixed
+
+- The code scrolling on a busy worker's desk monitor stays on its screen in the ISO and 2D views; its longest line ran out past the monitor's edge. Reported by enocxzlw on X ([@cxzlw](https://github.com/cxzlw)).
+
 ## 0.3.11 · 2026-12-12
 
 ### Added

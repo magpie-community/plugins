@@ -811,10 +811,12 @@
           const face = south ? "onBack" : "onFront"
           S[face](dk.x + 0.25, my, 0.85, dk.w - 0.5, 0.12, 0.5, 0.06, 0.1, 0.94, 0.9, screen)
           if (who) {
-            // lines of code scrolling on the screen
+            // lines of code scrolling on the screen, every one inside its
+            // glass (0.06 to 0.94): the longest ran out past the monitor's
+            // edge (enocxzlw on X)
             for (let l = 0; l < 3; l++) {
               const u = 0.12 + 0.15 * ((l + Math.floor(this.t * 3)) % 3)
-              S[face](dk.x + 0.25, my, 0.85, dk.w - 0.5, 0.12, 0.5, 0.12, 0.25 + l * 0.2, 0.12 + u * 3, 0.32 + l * 0.2, "rgba(255,255,255,.55)")
+              S[face](dk.x + 0.25, my, 0.85, dk.w - 0.5, 0.12, 0.5, 0.12, 0.25 + l * 0.2, 0.12 + u * 1.8, 0.32 + l * 0.2, "rgba(255,255,255,.55)")
             }
           }
         })
