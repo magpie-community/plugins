@@ -2302,7 +2302,21 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             { type: "password", key: "password", message: "密码" },
           ],
           authorize: async (inputs) => {
-            try { return await passwordSignIn(inputs?.phone, inputs?.password) } catch (e) { return { type: "failed", error: e?.message ?? String(e) } }
+            const phone = String(inputs?.phone ?? "").trim()
+            const password = String(inputs?.password ?? "")
+            return {
+              url: "",
+              instructions: "正在用手机号和密码登录商汤小浣熊…",
+              method: "auto",
+              opened: true,
+              callback: async () => {
+                try {
+                  return await passwordSignIn(phone, password)
+                } catch (e) {
+                  return { type: "failed", error: e?.message ?? String(e) }
+                }
+              },
+            }
           },
         },
         {
