@@ -134,6 +134,37 @@ test("the status call asks for the scene the service takes", async () => {
   }
 })
 
+test("a failed status call names itself and keeps the body's words", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async () => new Response("status gateway down", { status: 500 })
+  try {
+    await assert.rejects(
+      () => checkinOf(creds),
+      (error) => /sign-in status call/.test(error.message) && /status gateway down/.test(error.message),
+    )
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("a failed sign-in call names itself and keeps the body's words", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url)
+    return url.pathname.endsWith("/sign-in/status")
+      ? Response.json(open())
+      : new Response("claim gateway down", { status: 502 })
+  }
+  try {
+    await assert.rejects(
+      () => checkinOf(creds),
+      (error) => /sign-in call/.test(error.message) && /claim gateway down/.test(error.message),
+    )
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test("a reward's number is read out of whatever shape it arrives in", () => {
   assert.equal(_internal.rewardOf({ usage_reward_result: { amount: 3 } }), 3)
   assert.equal(_internal.rewardOf({ usage_reward_result: { credit: "7" } }), 7)
