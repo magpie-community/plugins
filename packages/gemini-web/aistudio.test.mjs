@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { _internal as I } from "./index.mjs"
 import { BASE, KNOWN, tableOf } from "./aistudio.mjs"
-import { creditHooks, nextAttempt } from "./credits.mjs"
+import { creditHooks, nextAttempt, retryAt } from "./credits.mjs"
 
 const servers = []
 const dirs = []
@@ -179,4 +179,64 @@ test("a claim window that landed on Google's sign-in asks for a new sign-in inst
   const { pageState } = await import("./credits.mjs")
   expect(pageState({ host: "accounts.google.com", text: "Sign in to continue to AI Studio", label: null }).state).toBe("signin")
   expect(pageState({ host: "aistudio.google.com", text: "Claim monthly credits", label: "Redeem" }).action).toBe("click")
+})
+
+test("a failed look waits hours before starting another browser", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-credits-"))
+  dirs.push(dir)
+  let clock = 1_790_000_000_000
+  let calls = 0
+  const p = I.createPlugin({
+    client: {},
+    credits: {
+      claimImpl: async () => (calls++, { outcome: "failed", message: "Google 账号登录已失效。" }),
+      path: join(dir, "credits.json"),
+      now: () => clock,
+      random: () => 0.5,
+    },
+  })
+  const auth = { access: JSON.stringify({ cookies: { __Secure_1PSID: "x" } }), refresh: "/profiles/a", accountId: "a@example.com" }
+  const first = await p.auth.checkin(async () => auth)
+  expect(first.outcome).toBe("failed")
+  expect(first.message).toContain("下次重试")
+  expect(calls).toBe(1)
+
+  clock += 60 * 60 * 1000
+  const second = await p.auth.checkin(async () => auth)
+  expect(second.outcome).toBe("inactive")
+  expect(calls).toBe(1)
+
+  // six hours plus half of the 0-6 hour spread
+  clock += 8 * 60 * 60 * 1000
+  await p.auth.checkin(async () => auth)
+  expect(calls).toBe(2)
+})
+
+test("the claim opens the browser the sign-in used, not the first one installed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-credits-"))
+  dirs.push(dir)
+  let seen
+  const p = I.createPlugin({
+    client: {},
+    credits: {
+      claimImpl: async (_profile, opts) => (seen = opts, { outcome: "inactive", message: "没有待领取的抵扣金。" }),
+      path: join(dir, "credits.json"),
+      now: () => 1_790_000_000_000,
+      random: () => 0,
+    },
+  })
+  const auth = {
+    access: JSON.stringify({ cookies: { __Secure_1PSID: "x" } }),
+    refresh: "/profiles/a",
+    accountId: "a@example.com",
+    metadata: { browser: "/usr/bin/microsoft-edge" },
+  }
+  await p.auth.checkin(async () => auth)
+  expect(seen.browser).toBe("/usr/bin/microsoft-edge")
+})
+
+test("a failed look waits six hours plus the spread, not thirty minutes", () => {
+  const now = 1_790_000_000_000
+  expect(retryAt(now, () => 0)).toBe(now + 6 * 60 * 60 * 1000)
+  expect(retryAt(now, () => 0.5)).toBe(now + 9 * 60 * 60 * 1000)
 })

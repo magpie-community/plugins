@@ -23,6 +23,12 @@ export function nextAttempt(now, random = Math.random) {
   return now + DAY + Math.floor(random() * JITTER)
 }
 
+// A failed look waits hours before the next one: magpie retries a failed
+// check-in every 30 minutes, and each look starts a browser.
+export function retryAt(now, random = Math.random) {
+  return now + 6 * 60 * 60 * 1000 + Math.floor(random() * JITTER)
+}
+
 export function ledgerPath(env = process.env, platform = process.platform) {
   if (env.GEMINI_WEB_CREDITS) return env.GEMINI_WEB_CREDITS
   if (platform === "win32") return join(env.LOCALAPPDATA || env.APPDATA || homedir(), "magpie", "gemini-web-credits.json")
@@ -36,6 +42,14 @@ export function readLedger(path) {
   } catch {
     return {}
   }
+}
+
+// saveLedger re-reads before writing so another account's entry, written
+// since this check-in read the file, is kept.
+export function saveLedger(path, key, entry) {
+  const ledger = readLedger(path)
+  ledger[key] = entry
+  writeLedger(path, ledger)
 }
 
 export function writeLedger(path, ledger) {
@@ -90,6 +104,7 @@ export async function claim(profile, { opener = open, browser = findBrowser(), t
     return { outcome: "failed", message: `打开 AI Studio 失败：${String(e?.message ?? e)}` }
   }
   let last = ""
+  const pressed = new Set()
   try {
     const deadline = Date.now() + timeout
     while (Date.now() < deadline) {
@@ -105,9 +120,12 @@ export async function claim(profile, { opener = open, browser = findBrowser(), t
       last = page.text
       const s = pageState(page)
       if (s.action === "click") {
-        const pressed = await b.evaluate(press(s.label)).catch(() => false)
-        if (!pressed) continue
-        // the dialog's next step is read on the next pass
+        // a button that stayed after its press (a menu entry the dialog
+        // opened over, say) is not pressed again and again
+        if (!pressed.has(s.label)) {
+          const ok = await b.evaluate(press(s.label)).catch(() => false)
+          if (ok) pressed.add(s.label)
+        }
         await sleep(poll)
         continue
       }
@@ -141,14 +159,16 @@ export function creditHooks({ claimImpl = claim, path = ledgerPath(), now = Date
         return { outcome: "inactive", message: `下次自动领取安排在 ${new Date(due).toLocaleString()}。` }
       let r
       try {
-        r = await claimImpl(auth?.refresh, { opener, browser })
+        r = await claimImpl(auth?.refresh, { opener, browser: browser ?? auth?.metadata?.browser })
       } catch (e) {
-        return { outcome: "failed", message: `领取抵扣金失败：${String(e?.message ?? e)}` }
+        r = { outcome: "failed", message: `领取抵扣金失败：${String(e?.message ?? e)}` }
       }
-      if (r.outcome === "claimed" || r.outcome === "inactive" || r.outcome === "needs_setup") {
-        ledger[key] = { nextAt: nextAttempt(at, random), outcome: r.outcome, at: new Date(at).toISOString() }
-        writeLedger(path, ledger)
+      if (r.outcome === "failed") {
+        const next = retryAt(at, random)
+        saveLedger(path, key, { nextAt: next, outcome: "failed", message: r.message, at: new Date(at).toISOString() })
+        return { outcome: "failed", message: `${r.message} 下次重试在 ${new Date(next).toLocaleString()}。` }
       }
+      saveLedger(path, key, { nextAt: nextAttempt(at, random), outcome: r.outcome, at: new Date(at).toISOString() })
       return { outcome: r.outcome === "needs_setup" ? "failed" : r.outcome, message: r.message }
     },
   }

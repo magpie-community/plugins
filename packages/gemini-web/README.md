@@ -143,8 +143,11 @@ and reports what the dialog answered. It never sets up billing and never
 pays the $5 prepay deposit: if the dialog asks for them, the check-in stops
 and says so. After each look, the next one waits a day plus a random 0–6
 hours, so a monthly grant is taken within the day it appears without many
-accounts pressing Google at once. Claimed credits apply to the API key
-linked in AI Studio, which `ai-studio` uses.
+accounts pressing Google at once. A failed look (for example an expired
+sign-in) waits six hours plus the same spread rather than the host's
+30-minute check-in retry, since every look starts a browser. The window is
+opened with the browser the sign-in used. Claimed credits apply to the API
+key linked in AI Studio, which `ai-studio` uses.
 
 ## Settings
 
@@ -174,4 +177,4 @@ linked in AI Studio, which `ai-studio` uses.
 
 `ai-studio` 是 Google 自己的 Gemini API，凭 [AI Studio](https://aistudio.google.com/api-keys) 的 API Key 使用。对话与流式返回走文档里的 [OpenAI 兼容端点](https://aistudio.google.com/docs/openai)；账号的模型列表取自 `GET /v1beta/models`，只保留能生成文本的模型。列表读不到时，提供 Google AI 套餐文档里的 `gemini-4-carbon`、`gemini-4-neon`、`gemini-4-hydrogen`，并在 magpie 里说明原因。Key 只发往 `generativelanguage.googleapis.com`。
 
-**月度 API 抵扣金**：Google AI Pro 与 Ultra 套餐包含每月用于 Gemini API 的 Google Cloud 抵扣金，领取走 AI Studio 的引导界面，Google 没有公开 API。打开每日签到后，插件在已登录账号自己的浏览器配置里打开 `https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits`，点击界面上的 Redeem，并把界面的结果如实报告。插件不设置结算、不支付 $5 预付款；界面要求这些步骤时，签到停在报告上。每次查看后，下一次在一天再加随机 0–6 小时后，因此当月抵扣金在出现当天就会被领取，又不会让多个账号同时请求 Google。领到的抵扣金作用于 AI Studio 里绑定的 API Key，也就是 `ai-studio` 使用的 Key。
+**月度 API 抵扣金**：Google AI Pro 与 Ultra 套餐包含每月用于 Gemini API 的 Google Cloud 抵扣金，领取走 AI Studio 的引导界面，Google 没有公开 API。打开每日签到后，插件在已登录账号自己的浏览器配置里打开 `https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits`，点击界面上的 Redeem，并把界面的结果如实报告。插件不设置结算、不支付 $5 预付款；界面要求这些步骤时，签到停在报告上。每次查看后，下一次在一天再加随机 0–6 小时后，因此当月抵扣金在出现当天就会被领取，又不会让多个账号同时请求 Google。领取失败时（例如登录已失效）下一次等待六小时再加同样的随机间隔，不按宿主的 30 分钟签到重试，因为每次查看都会启动浏览器。窗口使用登录时选的那个浏览器。领到的抵扣金作用于 AI Studio 里绑定的 API Key，也就是 `ai-studio` 使用的 Key。
