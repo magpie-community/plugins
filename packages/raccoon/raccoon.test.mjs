@@ -910,7 +910,7 @@ test("60s renewed cache persists tokens via save without calling /refresh twice"
   expect(savesB.at(-1)?.refresh).toBe("RT-1")
 })
 
-test("SenseNova 6.8 Flash chat drops both reasoning aliases (magpie#7668 scope probe)", async () => {
+test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (magpie#7668)", async () => {
   const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const model = "sn-sensenova-6-8-flash-p"
   const sse = "data: " + JSON.stringify({ model: "upstream", choices: [{ delta: { content: "2" } }] }) + String.fromCharCode(10,10) + "data: [DONE]" + String.fromCharCode(10,10)
@@ -942,19 +942,32 @@ test("SenseNova 6.8 Flash chat drops both reasoning aliases (magpie#7668 scope p
     })
     expect(result.status).toBe(200)
     expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false)
-    expect(Object.hasOwn(seen.messages[0], "reasoning_content")).toBe(false)
+    expect(seen.messages[0].reasoning_content).toEqual(extra.reasoning_content)
     expect(seenHeaders.get("authorization")).toBe(`Bearer ${token}`)
     expect(seenHeaders.get("content-type")).toContain("application/json")
     const cl = seenHeaders.get("content-length")
     if (cl !== null) expect(Number(cl)).toBe(Buffer.byteLength(rawBody, "utf8"))
   }
-  // negative: other model and single alias are untouched
-  const single = { role: "assistant", content: "c", reasoning: "x" }
-  await loader.fetch(`${loader.baseURL}/chat/completions`, {
-    method: "POST",
-    body: JSON.stringify({ model: "sn-kimi-k3", stream: true, messages: [single] }),
-  })
-  expect(seen.messages[0]).toEqual(single)
+  // negative: ids that merely contain the parts, and a non-flash id, are
+  // untouched - the match is exact (yetone's review).
+  const untouched = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+  for (const other of ["sn-sensenova-6-8-flash-lite-p", "sn-sensenova-6-5-flash", "sn-glm-5-3-flash", "sn-kimi-k3"]) {
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: other, stream: true, messages: [untouched] }),
+    })
+    expect(seen.messages[0]).toEqual(untouched)
+  }
+  // positive: both measured ids get the rewrite
+  for (const exact of ["sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-lite"]) {
+    const msg = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: exact, stream: true, messages: [msg] }),
+    })
+    expect(seen.messages[0].reasoning).toBeUndefined()
+    expect(seen.messages[0].reasoning_content).toEqual("x")
+  }
 })
 
 test("loader refreshes on 401, strips x-api-key, rewrites split SSE stream, and passes 402 through", async () => {

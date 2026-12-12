@@ -6,14 +6,14 @@
  * One classification runs after the vendor's generic 400, with one of two
  * estimates chosen by the setting:
  *
- * - High (default): the deliberately generous, recall-oriented estimate. It
- *   is an empirical heuristic tuned on measured corpora, not a mathematical
- *   upper bound or a tokenizer. A false positive can cause an extra
- *   compaction and retry; it never blocks a request the vendor already served.
- * - Low (opt-in): the deliberately low, under-count estimate. Character
+ * - Low (default): the deliberately low, under-count estimate. Character
  *   ratios are not a mathematical lower bound for arbitrary input, so a
- *   false positive remains possible; it is the more conservative of the two
- *   at re-labelling a generic 400.
+ *   false positive remains possible; it re-labels only a 400 whose prompt
+ *   already reaches the window by that estimate.
+ *
+ * The #7668 reasoning rewrite is a separate pre-send wrapper
+ * (`reasoningAliasFetch`), with its own switch (default on). It is independent
+ * of this guard: turning the guard off does not turn the rewrite off.
  *
  * Ratios are from API measurements (tests and PR discussion):
  * English/code 4-5 bytes/token (count 6), CJK 1 token per 2 chars for short
@@ -305,16 +305,13 @@ export function windowForModel(models, id) {
 const GENERIC_INVALID = /inference request is invalid/i;
 
 /**
- * magpie#7668: streamed and non-streamed SenseNova 6.8 Flash chat rejects
- * replayed reasoning aliases. Direct upstream probes showed 400 for equal
- * strings, different strings, equal objects/numbers, equal aliases on user
- * and tool messages, and for non-streaming requests; leaving only one alias
- * gives 200 with empty content. Drop BOTH `reasoning` and `reasoning_content`
- * whenever both keys are present on any message; `reasoning_details` is left
- * untouched. The set is exact: a parts test (`sensenova` + `6` + `8` +
- * `flash`) also matches ids like `sensenova-6.5-flash-128k` and
- * `sensenova-v6-flash-lite-8k`, which were never measured (yetone's review of
- * #2366).
+ * magpie#7668: streamed and non-streamed SenseNova 6.8 Flash chat rejects a
+ * replayed `reasoning` alias. Direct probes showed 400 for equal strings,
+ * different strings, object/number values, on user/tool messages and without
+ * streaming. Magpie core keeps `reasoning_content` and drops only `reasoning`;
+ * this follows the same rule so the reasoning text is not lost. `reasoning_details`
+ * is left untouched. The id set is exact: a parts test also matches ids like
+ * `sensenova-6.5-flash-128k` that were never measured.
  */
 const FLASH68_IDS = new Set(["sensenova-6.8-flash-lite", "sensenova-6.8-flash"]);
 
@@ -336,12 +333,40 @@ function dropReasoningAliases(body) {
   let changed = false;
   for (const message of body.messages) {
     if (!message || typeof message !== "object") continue;
-    if (!Object.hasOwn(message, "reasoning") || !Object.hasOwn(message, "reasoning_content")) continue;
+    // magpie#7668 / magpie core: only `reasoning` is replayed as an alias;
+    // keep `reasoning_content` so the reasoning text survives.
+    if (!Object.hasOwn(message, "reasoning")) continue;
     delete message.reasoning;
-    delete message.reasoning_content;
     changed = true;
   }
   return changed;
+}
+
+/**
+ * Standalone pre-send normalization for magpie#7668. It is independent of the
+ * context guard: turning the guard off must not turn off this fix, and a
+ * request whose body is not covered here goes out unchanged. Only flash-6.8
+ * chat requests with a `reasoning` key on at least one message are rewritten.
+ */
+export function reasoningAliasFetch(next) {
+  return async function normalizeReasoning(input, init = {}) {
+    const text = await readBodyText(input, init);
+    let body = null;
+    if (text) {
+      try { body = JSON.parse(text); } catch { body = null; }
+    }
+    if (!body || !isFlash68(modelIdOf(body)) || !isChatCompletions(input) || !dropReasoningAliases(body)) {
+      return next(input, init);
+    }
+    // Fetch semantics: an explicit init.headers overrides the Request's
+    // headers; an absent OR explicitly-undefined member leaves them in effect.
+    const source = init.headers !== undefined
+      ? init.headers
+      : (input instanceof Request ? input.headers : undefined);
+    const headers = new Headers(source);
+    headers.delete("content-length");
+    return next(input, { ...init, headers, body: JSON.stringify(body) });
+  };
 }
 
 /**
@@ -354,18 +379,20 @@ function dropReasoningAliases(body) {
  * One classification, after the vendor's generic 400, with one of two
  * estimates:
  *
- * - High (`underEstimate` false, default): the deliberately generous,
- *   recall-oriented estimate. Intentionally generous: a false positive may
- *   cause an extra compaction/retry upstream, but never blocks a request
- *   already served.
- * - Low (`underEstimate` true, opt-in): the deliberately low, under-count
- *   estimate. It is not a proof for arbitrary tokenizers, so a false positive
- *   remains possible; it re-labels fewer generic 400s than the high estimate.
+ * - Generous (`generousEstimate` true, opt-in): the deliberately generous,
+ *   recall-oriented estimate. It is an empirical heuristic, not a tokenizer
+ *   or a mathematical upper bound; a false positive may cause an extra
+ *   compaction/retry upstream, but never blocks a request already served.
+ * - Low (default): the deliberately low, under-count estimate. It is not a
+ *   mathematical lower bound either, so a false positive remains possible;
+ *   it re-labels only a 400 whose prompt already reaches the window by that
+ *   estimate, which is the reviewer's requested default.
  *
  * Nothing is judged before sending: a request the vendor serves is never
- * blocked locally.
+ * blocked locally. The #7668 reasoning rewrite is a separate wrapper
+ * (`reasoningAliasFetch`), independent of this guard.
  */
-export function guardFetch(next, getModels, enabled = true, protocol = "chat", { underEstimate = false } = {}) {
+export function guardFetch(next, getModels, enabled = true, protocol = "chat", { generousEstimate = false } = {}) {
   return async function senseNovaGuardFetch(input, init = {}) {
     // Off for every caller: do not even read the body.
     if (enabled === false) return next(input, init);
@@ -382,24 +409,6 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     const on = typeof enabled === "function" ? enabled(modelIdOf(body)) : Boolean(enabled);
     if (!on || !body) return next(input, init);
 
-    // Pre-send normalization (magpie#7668): drop reasoning aliases on any
-    // chat message for a 6.8 Flash model. Direct probes showed even
-    // non-streaming, different values, user/tool messages and object/number
-    // aliases produce 400; leaving one alias gives 200 with empty content.
-    if (isFlash68(modelIdOf(body)) && isChatCompletions(input) && dropReasoningAliases(body)) {
-      // Fetch semantics: an explicit init.headers overrides the Request's
-      // headers; an absent OR explicitly-undefined init.headers leaves the
-      // Request's headers in effect (WebIDL treats an undefined dictionary
-      // member as absent). Verified against the real fetch: passing
-      // `{ headers: undefined }` keeps the Request's Authorization.
-      const source = init.headers !== undefined
-        ? init.headers
-        : (input instanceof Request ? input.headers : undefined);
-      const headers = new Headers(source);
-      headers.delete("content-length");
-      init = { ...init, headers, body: JSON.stringify(body) };
-    }
-
     const window = windowForModel(getModels?.(), modelIdOf(body));
     if (window <= 0) return next(input, init);
 
@@ -409,8 +418,9 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
     if (res.status !== 400) return res;
 
     // Only the vendor's generic 400 is classified, with the estimate the
-    // setting chose: generous (default) or the low under-count (opt-in).
-    const need = estimateNeed(body, protocol, { high: !underEstimate });
+    // setting chose: the low under-count by default, or the generous one when
+    // explicitly opted into.
+    const need = estimateNeed(body, protocol, { high: generousEstimate });
     if (need < window) return res;
 
     let errText = "";
@@ -434,7 +444,7 @@ export function guardFetch(next, getModels, enabled = true, protocol = "chat", {
       error: {
         type: "context_length_exceeded",
         code: "context_length_exceeded",
-        message: `${underEstimate ? "low" : "generous"} estimate ${need} tokens reaches ${modelIdOf(body)}'s declared context window of ${window}` +
+        message: `${generousEstimate ? "generous" : "low"} estimate ${need} tokens reaches ${modelIdOf(body)}'s declared context window of ${window}` +
           (vendorMessage ? `; upstream said: ${vendorMessage}` : "") + " (post-error check)",
         prompt_tokens: need,
         limit: window,

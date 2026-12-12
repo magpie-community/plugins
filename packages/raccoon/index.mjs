@@ -2034,20 +2034,22 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
             // magpie#7668: direct probes showed SenseNova 6.8 Flash rejects
-            // replayed reasoning aliases on stream and non-stream chat, with
-            // equal/different values, and on any message role; leaving only
-            // one alias gives 200 with empty content. Drop both aliases.
-            // Exact ids measured with that 400; an id-parts test would also
-            // match never-measured ids like sensenova-v6-flash-lite-8k.
+            // a replayed `reasoning` alias on stream and non-stream chat, with
+            // equal/different values, and on any message role. Magpie core
+            // keeps `reasoning_content` and drops only `reasoning`, so the
+            // reasoning text survives. Exact ids measured with that 400; an
+            // id-parts test would also match never-measured ids.
             const modelName = String(requestedModel).split("/").pop() || ""
             const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
-            if (inScope && Array.isArray(parsedBody.messages)
-              && new URL(req?.url ?? input).pathname.endsWith("/chat/completions")) {
+            let chatPath = false
+            try {
+              chatPath = new URL(req?.url ?? String(input), "http://localhost").pathname.endsWith("/chat/completions")
+            } catch {}
+            if (inScope && Array.isArray(parsedBody.messages) && chatPath) {
               let changed = false
               for (const message of parsedBody.messages) {
-                if (message && typeof message === "object" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
+                if (message && typeof message === "object" && Object.hasOwn(message, "reasoning")) {
                   delete message.reasoning
-                  delete message.reasoning_content
                   changed = true
                 }
               }

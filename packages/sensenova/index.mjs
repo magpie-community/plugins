@@ -13,7 +13,7 @@ import { realpathSync } from "node:fs"
  */
 
 import { browserCandidates, startLoginCapture } from "./lib/browser.mjs";
-import { guardFetch } from "./lib/context-guard.mjs";
+import { guardFetch, reasoningAliasFetch } from "./lib/context-guard.mjs";
 import { seal, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
 import { createPkce } from "./lib/pkce.mjs";
@@ -601,23 +601,42 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           default: true,
         },
         {
-          key: "context_guard_under_estimate",
-          label: "Classify with the low estimate instead of the generous one",
+          key: "context_guard_generous_estimate",
+          label: "Classify with the generous estimate instead of the low one",
           labels: {
-            zh: "改用低估判断（而不是高估）",
-            "zh-TW": "改用低估判斷（而不是高估）",
-            ja: "高めの推定ではなく低めの推定で判定する",
-            de: "Mit der niedrigen statt der großzügigen Schätzung klassifizieren",
+            zh: "改用高估判断（而不是低估）",
+            "zh-TW": "改用高估判斷（而不是低估）",
+            ja: "低めの推定ではなく高めの推定で判定する",
+            de: "Mit der großzügigen statt der niedrigen Schätzung klassifizieren",
           },
           description:
-            "Default off: the generic 400 is classified with the deliberately generous, recall-oriented estimate, which catches more real over-window cases; a false positive costs at most one extra compaction/retry and never blocks a served request. On: the deliberately low under-count estimate is used instead, re-labelling fewer 400s. Neither estimate is an exact tokenizer; the low one is not a mathematical lower bound, so a false positive is still possible. Has no effect while the guard above is off.",
+            "Default off: the generic 400 is classified with the deliberately low under-count estimate, so a request is re-labelled only when that estimate already reaches the model's declared window. On: the generous, recall-oriented estimate is used instead, re-labelling more generic 400s; it is not a tokenizer or a mathematical upper bound, so a false positive may cause an extra context compaction/retry but never blocks a request the vendor served. Neither estimate proves anything for arbitrary input. Has no effect while context_guard is off.",
           descriptions: {
-            zh: "默认关闭：用刻意偏高、偏向召回率的估算判断通用 400，能抓到更多真正的超窗；误判最多多一次上下文压缩与重试，绝不会阻断已服务的请求。打开：改用刻意偏低的低估估算，改写的 400 更少。两种都不是精确分词；低估也不是数学下界，仍可能误判。上面的总开关关闭时此项无效。",
-            "zh-TW": "預設關閉：用刻意偏高、偏向召回率的估算判斷通用 400，能抓到更多真正的超窗；誤判最多多一次上下文壓縮與重試，絕不會阻斷已服務的請求。開啟：改用刻意偏低的低估估算，改寫的 400 更少。兩種都不是精確分詞；低估也不是數學下界，仍可能誤判。上面的總開關關閉時此項無效。",
-            ja: "既定はオフ：意図的に高めで再現率重視の推定で汎用 400 を判定し、実際のオーバーウィンドウをより多く捉えます。誤判定のコストは高々追加のコンテキスト圧縮と再試行 1 回で、処理済みのリクエストを止めることはありません。オン：意図的に低めの過小推定で判定し、書き換える 400 は少なくなります。どちらも正確なトークナイザーではなく、低い推定は数学的な下界でもないため、誤判定はあり得ます。上のスイッチがオフの間は効果がありません。",
-            de: "Standard aus: Der generische 400 wird mit der bewusst großzügigen, recall-orientierten Schätzung klassifiziert, was mehr echte Über-Kontext-Fälle erfasst; ein Fehlalarm kostet höchstens eine zusätzliche Komprimierung/Wiederholung und blockiert keine bediente Anfrage. An: Stattdessen wird die bewusst niedrige Unterzählung verwendet, es werden weniger 400er umetikettiert. Keine der beiden ist ein genauer Tokenizer; die niedrige ist keine mathematische untere Schranke, ein Fehlalarm bleibt also möglich. Ohne Wirkung, solange der Schalter darüber aus ist.",
+            zh: "默认关闭：用刻意偏低的低估估算判断通用 400，只有低估本身达到模型声明窗口才改写。打开：改用刻意偏高、偏向召回率的估算，会改写更多通用 400；它不是精确分词也不是数学上界，误判最多多一次上下文压缩与重试，不会阻断厂商已服务的请求。两种估算都不能对任意输入作保证。上面的总开关关闭时此项无效。",
+            "zh-TW": "預設關閉：用刻意偏低的低估估算判斷通用 400，只有低估本身達到模型宣告視窗才改寫。開啟：改用刻意偏高、偏向召回率的估算，會改寫更多通用 400；它不是精確分詞也不是數學上界，誤判最多多一次上下文壓縮與重試，不會阻斷廠商已服務的請求。兩種估算都不能對任意輸入作保證。上面的總開關關閉時此項無效。",
+            ja: "既定はオフ：意図的に低めの過小推定で汎用 400 を判定し、その推定がモデルの宣言ウィンドウに達したときだけ書き換えます。オン：意図的に高めで再現率重視の推定を使い、より多くの汎用 400 を書き換えます。正確なトークナイザーでも数学的上界でもないため、誤判定でも高々追加のコンテキスト圧縮と再試行が起き、処理済みリクエストを止めることはありません。どちらの推定も任意入力を保証するものではありません。上のスイッチがオフの間は効果がありません。",
+            de: "Standard aus: Der generische 400 wird mit der bewusst niedrigen Unterzählung klassifiziert; umetikettiert wird nur, wenn diese Schätzung das deklarierte Fenster erreicht. An: Es wird die großzügige, recall-orientierte Schätzung verwendet, was mehr generische 400er umetikettiert. Sie ist kein genauer Tokenizer und keine mathematische obere Schranke; ein Fehlalarm kostet höchstens eine zusätzliche Komprimierung/Wiederholung und blockiert keine bereits bediente Anfrage. Keine der beiden Schätzungen garantiert etwas für beliebige Eingaben. Ohne Wirkung, solange context_guard aus ist.",
           },
           default: false,
+        },
+        {
+          key: "repair_reasoning_alias",
+          label: "Drop the replayed reasoning alias on 6.8 Flash chat",
+          labels: {
+            zh: "6.8 Flash 聊天时删掉重复 reasoning 字段",
+            "zh-TW": "6.8 Flash 聊天時刪掉重複 reasoning 欄位",
+            ja: "6.8 Flash のチャットで重複 reasoning フィールドを削除",
+            de: "Wiederholten reasoning-Alias bei 6.8-Flash-Chat entfernen",
+          },
+          description:
+            "Default on. magpie#7668: SenseNova 6.8 Flash answers 400 when a chat turn replays both `reasoning` and `reasoning_content`. Before sending, drop only `reasoning` and keep `reasoning_content`, as magpie core does, for the exact measured 6.8 Flash ids on the chat-completions path. Other messages and models pass unchanged. Independent of context_guard: turning that off does not turn this off.",
+          descriptions: {
+            zh: "默认开启。magpie#7668：SenseNova 6.8 Flash 在聊天轮次同时回放 `reasoning` 和 `reasoning_content` 时返回 400。发送前只删 `reasoning`、保留 `reasoning_content`（与 magpie core 一致），只针对实测的 6.8 Flash id 和 chat-completions 路径。其他消息和模型原样通过。与 context_guard 独立：关掉后者不影响此项。",
+            "zh-TW": "預設開啟。magpie#7668：SenseNova 6.8 Flash 在聊天回合同時回放 `reasoning` 和 `reasoning_content` 時回傳 400。傳送前只刪 `reasoning`、保留 `reasoning_content`（與 magpie core 一致），只針對實測的 6.8 Flash id 和 chat-completions 路徑。其他訊息和模型原樣通過。與 context_guard 獨立：關閉後者不影響此項。",
+            ja: "既定はオン。magpie#7668：SenseNova 6.8 Flash はチャットターンで `reasoning` と `reasoning_content` の両方を再送すると 400 を返します。送信前に `reasoning` だけを削除し `reasoning_content` は保持します（magpie core と同じ）。対象は実測済みの 6.8 Flash id と chat-completions パスのみ。他のメッセージとモデルは変更しません。context_guard から独立しており、そちらをオフにしても影響しません。",
+            de: "Standard an. magpie#7668: SenseNova 6.8 Flash antwortet mit 400, wenn eine Chat-Nachricht `reasoning` und `reasoning_content` zugleich wiederholt. Vor dem Senden wird nur `reasoning` entfernt, `reasoning_content` bleibt erhalten (wie in magpie core). Betroffen sind nur die gemessenen 6.8-Flash-IDs auf dem chat-completions-Pfad; andere Nachrichten und Modelle bleiben unverändert. Unabhängig von context_guard: dessen Ausschalten wirkt sich nicht darauf aus.",
+          },
+          default: true,
         },
       ],
 
@@ -793,23 +812,24 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        // Plugin-local context guard: after SenseNova's generic 400 it
-        // re-labels the error as context_length_exceeded using one estimate,
-        // chosen by context_guard_under_estimate: the generous high estimate
-        // by default, the low under-count when that switch is on. It never
-        // refuses before sending.
+        // Two independent fetch wrappers:
+        // (1) magpie#7668 reasoning-alias repair before sending, with its own
+        //     switch (default on); (2) the context guard re-labels a generic
+        //     400 after the vendor replied, using the low estimate by default
+        //     or the generous one when explicitly opted in.
+        const repairOn = optionEnabled(magpie, options, "repair_reasoning_alias", true);
         const guardOn = optionEnabled(magpie, options, "context_guard", true);
-        const guardUnder = optionEnabled(magpie, options, "context_guard_under_estimate", false);
-        const upstreamFetch = globalThis.fetch;
-        // Same table the provider declares (live catalog, curated fallback):
-        // the guard must judge against the window magpie shows, not a stale copy.
-        const models = chatModels(catalog.peek() ?? FALLBACK_MODELS);
-        // Off: leave the fetch untouched, not even a body read.
-        const fetch = guardOn
-          ? guardFetch(upstreamFetch, () => models,
+        const guardGenerous = optionEnabled(magpie, options, "context_guard_generous_estimate", false);
+        // Same table the provider declares: read it per request so a catalog
+        // that loads/changes after the loader is cached is still seen.
+        const liveModels = () => chatModels(catalog.peek() ?? FALLBACK_MODELS);
+        let fetch = globalThis.fetch;
+        fetch = guardOn
+          ? guardFetch(fetch, liveModels,
             (modelId) => guardCovers(modelId, guardOn), protocol,
-            { underEstimate: guardUnder })
-          : upstreamFetch;
+            { generousEstimate: guardGenerous })
+          : fetch;
+        fetch = repairOn ? reasoningAliasFetch(fetch) : fetch;
         return {
           baseURL,
           apiKey,

@@ -1,0 +1,36 @@
+{
+  "what": "Measured text families behind the SenseNova context-guard estimators. Each row has the exact text used and the token count the SenseNova API reported for the content (prompt_tokens minus the measured +127 template overhead; for the core fixtures the reported content tokens). These are the probes still on record in the repository's test suite; they are measurements, not a guarantee for arbitrary input.",
+  "api": "token.sensenova.cn/v1/chat/completions, model sensenova-6.8-flash-lite, max_tokens: 1 for the content probes",
+  "template_overhead": 127,
+  "low_estimator_families": [
+    { "name": "english sentence", "text": "The quick brown fox jumps over the lazy dog. Tokenization splits text into subword units.", "api_content_tokens": 19 },
+    { "name": "chinese paragraph", "text": "商汤日日新大模型提供多模态理解与生成能力，支持中英文对话。", "api_content_tokens": 19 },
+    { "name": "mixed cjk and english", "text": "Magpie 网关把 Anthropic Messages 协议转换成 OpenAI Chat Completions，然后转发给上游 provider。The gateway translates request and response formats.", "api_content_tokens": 31 },
+    { "name": "two cjk words", "text": "你好", "api_content_tokens": 1 },
+    { "name": "digits", "text": "1234567890", "api_content_tokens": 4 },
+    { "name": "emoji run", "text": "😀😀😀😀😀😀😀😀😀😀", "api_content_tokens": 20 },
+    { "name": "code snippet", "text": "def f(x):\n    return x * 2 + int(str(x))\n# https://example.com/path?q=1&r=2\nprint(f(10))", "api_content_tokens": 36 },
+    { "name": "json", "text": "{\"name\":\"tokenizer\",\"version\":\"0.23.3\",\"models\":[\"qwen2-7b\"],\"flags\":{}}", "api_content_tokens": 29 },
+    { "name": "numbers and symbols", "text": "2026-12-06 09:30:45 UTC+08:00 — cost=¥12.50, discount=15%, qty=3.", "api_content_tokens": 34 }
+  ],
+  "high_estimator_families": [
+    { "name": "english", "text": "The quick brown fox jumps over the lazy dog. ", "api_content_tokens": 8 },
+    { "name": "chinese", "text": "人工智能正在改变世界，分词器决定了模型看到的最小语言单元。", "api_content_tokens": 28 },
+    { "name": "digits", "text": "1234567890", "api_content_tokens": 4 },
+    { "name": "emoji", "text": "😀😀😀😀😀😀😀😀😀😀", "api_content_tokens": 20 },
+    { "name": "base64", "text": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==", "api_content_tokens": 57 },
+    { "name": "space run", "text": "20_000 spaces (see context-guard.test.mjs)", "api_content_tokens": 157, "generated": { "char": " ", "repeat": 20000 } }
+  ],
+  "magpie_core_repeated_word_fixtures": [
+    { "name": "core big", "generated": { "text": "word ", "repeat": 2400 }, "api_content_tokens": 2401 },
+    { "name": "core near", "generated": { "text": "word ", "repeat": 1760 }, "api_content_tokens": 1761 },
+    { "name": "core small", "generated": { "text": "word ", "repeat": 100 }, "api_content_tokens": 101 },
+    { "name": "alpha filler", "generated": { "text": "alpha ", "repeat": 5000 }, "api_content_tokens": 5001 },
+    { "name": "two-word filler", "generated": { "text": "foo bar ", "repeat": 3000 }, "api_content_tokens": 6001 }
+  ],
+  "notes": [
+    "The high estimator's entropy bands were fitted against a wider set of 33 API-measured families (21 training + 12 held-out). The rows above are the probes preserved in this repository's tests; the full 33-family corpus was kept in the working notes and is not available as a standalone file.",
+    "The low estimator at or below every recorded API count is the property the tests pin; it is not a proof for arbitrary input.",
+    "The high estimator being at or above every recorded API count is likewise empirical; it is a recall-oriented heuristic, not a tokenizer or a mathematical upper bound."
+  ]
+}

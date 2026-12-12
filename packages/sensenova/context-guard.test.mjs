@@ -24,6 +24,7 @@ import {
   estimateTokensHigh,
   isFlash68,
   guardFetch,
+  reasoningAliasFetch,
   modelIdOf,
   readBodyText,
   windowForModel,
@@ -75,13 +76,13 @@ test("review point 4: a vendor 200 is never refused locally, even when the estim
   expect(called).toEqual(1);
 });
 
-test("review point 4: over-window generic 400 is re-labelled context_length_exceeded", async () => {
+test("review point 4: over-window generic 400 is re-labelled context_length_exceeded (generous mode)", async () => {
   // A 400 with the vendor's generic text, on a request our estimate says
   // cannot fit: the one case the guard may classify. The vendor's message is
   // kept, so the original evidence is not lost.
   let called = 0;
   const upstream = () => { called++; return generic400(); };
-  const fetch = guardFetch(upstream, () => MODELS, true);
+  const fetch = guardFetch(upstream, () => MODELS, true, "chat", { generousEstimate: true });
   const body = {
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: "x".repeat(2_400_000) }],
@@ -295,11 +296,11 @@ test("boundary: nothing is judged before sending; a generic 400 is still classif
   const sentOut = guardFetch(() => Promise.resolve(new Response("ok", { status: 200 })), () => tiny, true);
   expect((await sentOut("/v1/chat/completions", post(under))).status).toEqual(200);
   const r3 = await bad("/v1/chat/completions", post(under));
-  expect((await r3.json()).error.type).toEqual("context_length_exceeded");
-  const low = guardFetch(() => generic400(), () => tiny, true, "chat", { underEstimate: true });
-  const r4 = await low("/v1/chat/completions", post(under));
+  expect((await r3.json()).error.type).toEqual("invalid_request_error"); // default low leaves it alone
+  const generous = guardFetch(() => generic400(), () => tiny, true, "chat", { generousEstimate: true });
+  const r4 = await generous("/v1/chat/completions", post(under));
   expect(r4.status).toEqual(400);
-  expect((await r4.json()).error.type).toEqual("invalid_request_error");
+  expect((await r4.json()).error.type).toEqual("context_length_exceeded");
 });
 
 test("adversarial: malformed JSON body / non-object body passes through", async () => {
@@ -828,7 +829,7 @@ test("the low-estimate setting never judges before sending either", async () => 
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: "x".repeat(2_400_000) }],
   };
-  const res = await guardFetch(upstream, () => MODELS, true, "chat", { underEstimate: true })(
+  const res = await guardFetch(upstream, () => MODELS, true)(
     "/v1/chat/completions", post(body));
   expect(res.status).toEqual(200);
   expect(called).toEqual(1);
@@ -877,13 +878,13 @@ test("the low-estimate setting keeps a generic 400 untouched when the low estima
   };
   expect(estimateNeed(body)).toBeLessThan(262_144);
   expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
-  const res = await guardFetch(upstream, () => MODELS, true, "chat", { underEstimate: true })(
+  const res = await guardFetch(upstream, () => MODELS, true)(
     "/v1/chat/completions", post(body));
   expect(called).toEqual(1);
   expect((await res.json()).error.type).toEqual("invalid_request_error");
 });
 
-test("the default uses the high estimate: a generic 400 is re-labelled", async () => {
+test("the generous opt-in re-labels a generic 400 that the default low leaves alone", async () => {
   const upstream = () => Promise.resolve(new Response(
     JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
     { status: 400 }));
@@ -893,14 +894,14 @@ test("the default uses the high estimate: a generic 400 is re-labelled", async (
   };
   expect(estimateNeed(body)).toBeLessThan(262_144);
   expect(estimateNeed(body, "chat", { high: true })).toBeGreaterThanOrEqual(262_144);
-  const res = await guardFetch(upstream, () => MODELS, true)(
+  const res = await guardFetch(upstream, () => MODELS, true, "chat", { generousEstimate: true })(
     "/v1/chat/completions", post(body));
   const parsed = await res.json();
   expect(parsed.error.type).toEqual("context_length_exceeded");
   expect(parsed.error.message).toContain("generous estimate");
 });
 
-test("the low-estimate setting re-labels a generic 400 when the low estimate itself is over", async () => {
+test("the default low estimate re-labels a generic 400 when it reaches the window", async () => {
   const upstream = () => Promise.resolve(new Response(
     JSON.stringify({ error: { message: "inference request is invalid", type: "invalid_request_error" } }),
     { status: 400 }));
@@ -909,7 +910,7 @@ test("the low-estimate setting re-labels a generic 400 when the low estimate its
     messages: [{ role: "user", content: "x".repeat(2_400_000) }], // low estimate over too
   };
   expect(estimateNeed(body)).toBeGreaterThanOrEqual(262_144);
-  const res = await guardFetch(upstream, () => MODELS, true, "chat", { underEstimate: true })(
+  const res = await guardFetch(upstream, () => MODELS, true)(
     "/v1/chat/completions", post(body));
   const parsed = await res.json();
   expect(parsed.error.type).toEqual("context_length_exceeded");
@@ -931,7 +932,7 @@ test("flash68 model matching uses the exact ids measured with #7668", () => {
   expect(isFlash68("deepseek-flash")).toBe(false);
 });
 
-test("pre-send drops both reasoning aliases on flash68 chat (magpie#7668 scope probe)", async () => {
+test("pre-send drops only reasoning and keeps reasoning_content (magpie#7668)", async () => {
   const aliasSets = [
     { reasoning: "look up", reasoning_content: "look up" },
     { reasoning: "look up", reasoning_content: "different" },
@@ -943,31 +944,31 @@ test("pre-send drops both reasoning aliases on flash68 chat (magpie#7668 scope p
       for (const stream of [true, false]) {
         const message = { role, content: "c", ...extra };
         let seen = null;
-        const fetch = guardFetch((_input, init) => {
+        const fetch = reasoningAliasFetch((_input, init) => {
           seen = JSON.parse(init.body);
           return Promise.resolve(new Response("ok", { status: 200 }));
-        }, () => MODELS, true);
+        });
         const res = await fetch("/v1/chat/completions", post({
           model: "sensenova-6.8-flash-lite", stream, messages: [message],
         }));
         expect(res.status).toEqual(200);
         expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false);
-        expect(Object.hasOwn(seen.messages[0], "reasoning_content")).toBe(false);
+        expect(seen.messages[0].reasoning_content).toEqual(extra.reasoning_content);
         expect(seen.messages[0].content).toEqual("c");
       }
     }
   }
   // negative: one alias only, no aliases, non-flash model leave the body alone
   for (const [model, message] of [
-    ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning: "x" }],
+    ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning_content: "x" }],
     ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }],
     ["deepseek-flash", { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }],
   ]) {
     let seen = null;
-    const fetch = guardFetch((_input, init) => {
+    const fetch = reasoningAliasFetch((_input, init) => {
       seen = JSON.parse(init.body);
       return Promise.resolve(new Response("ok", { status: 200 }));
-    }, () => MODELS, true);
+    });
     await fetch("/v1/chat/completions", post({ model, stream: true, messages: [message] }));
     expect(seen.messages[0]).toEqual(message);
   }
@@ -982,7 +983,7 @@ test("reasoning rewrite with Request input inherits Request headers when init.he
     got = { input, init };
     return Promise.resolve(new Response("ok", { status: 200 }));
   };
-  const g = guardFetch(next, () => MODELS, true);
+  const g = reasoningAliasFetch(next);
   const req = new Request("https://token.sensenova.cn/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: "Bearer inherited", "Content-Type": "application/json", "Content-Length": "99999" },
@@ -995,7 +996,7 @@ test("reasoning rewrite with Request input inherits Request headers when init.he
   expect(got.init.body).toBeDefined();
   const sent = JSON.parse(got.init.body);
   expect(Object.hasOwn(sent.messages[0], "reasoning")).toBe(false);
-  expect(Object.hasOwn(sent.messages[0], "reasoning_content")).toBe(false);
+  expect(sent.messages[0].reasoning_content).toBeDefined();
   expect(got.init.headers.get("authorization")).toEqual("Bearer inherited");
   expect(got.init.headers.get("content-type")).toEqual("application/json");
   expect(got.init.headers.has("content-length")).toBe(false);
@@ -1007,7 +1008,7 @@ test("reasoning rewrite with explicit init.headers overrides Request headers", a
     got = { input, init };
     return Promise.resolve(new Response("ok", { status: 200 }));
   };
-  const g = guardFetch(next, () => MODELS, true);
+  const g = reasoningAliasFetch(next);
   const req = new Request("https://token.sensenova.cn/v1/chat/completions", {
     method: "POST", headers: { Authorization: "Bearer original" }, body: "{}",
   });
@@ -1021,7 +1022,7 @@ test("reasoning rewrite with explicit init.headers overrides Request headers", a
   expect(got.init.headers.has("content-length")).toBe(false);
   const sent = JSON.parse(got.init.body);
   expect(Object.hasOwn(sent.messages[0], "reasoning")).toBe(false);
-  expect(Object.hasOwn(sent.messages[0], "reasoning_content")).toBe(false);
+  expect(sent.messages[0].reasoning_content).toBeDefined();
 });
 
 test("reasoning rewrite treats an explicitly-undefined init.headers as absent (Fetch semantics)", async () => {
@@ -1029,7 +1030,7 @@ test("reasoning rewrite treats an explicitly-undefined init.headers as absent (F
   // stay in effect. Verified against the real fetch before pinning it here.
   let got = null;
   const next = (input, init) => { got = init; return Promise.resolve(new Response("ok", { status: 200 })); };
-  const g = guardFetch(next, () => MODELS, true);
+  const g = reasoningAliasFetch(next);
   const req = new Request("https://token.sensenova.cn/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: "Bearer inherited", "Content-Type": "application/json" },
@@ -1046,7 +1047,7 @@ test("reasoning rewrite treats an explicitly-undefined init.headers as absent (F
 test("reasoning rewrite with URL + init.body keeps init headers", async () => {
   let got = null;
   const next = (input, init) => { got = init; return Promise.resolve(new Response("ok", { status: 200 })); };
-  const g = guardFetch(next, () => MODELS, true);
+  const g = reasoningAliasFetch(next);
   const body = { model: "sensenova-6.8-flash-lite", messages: [
     { role: "user", content: "x", reasoning: "v", reasoning_content: "v" },
   ] };
@@ -1112,7 +1113,7 @@ test("over a real fetch, the reasoning rewrite keeps inherited headers and fixes
   });
   const base = `http://127.0.0.1:${server.port}`;
   try {
-    const g = guardFetch((input, init) => globalThis.fetch(input, init), () => MODELS, true);
+    const g = reasoningAliasFetch((input, init) => globalThis.fetch(input, init));
     const body = {
       model: "sensenova-6.8-flash-lite",
       stream: false,
@@ -1142,7 +1143,7 @@ test("over a real fetch, the reasoning rewrite keeps inherited headers and fixes
     expect(sent.stream).toEqual(false);
     expect(sent.temperature).toEqual(0.3);
     expect(Object.hasOwn(sent.messages[1], "reasoning")).toBe(false);
-    expect(Object.hasOwn(sent.messages[1], "reasoning_content")).toBe(false);
+    expect(sent.messages[1].reasoning_content).toEqual("b");
     // the reserialization must not disturb the rest of the turn
     expect(sent.tools[0].function.name).toEqual("search");
     expect(sent.messages[1].content).toEqual("x");

@@ -194,11 +194,23 @@ test("the loader serves the models with the key, at the platform's base URL", as
   expect(f.seen.filter((r) => r.path === "/chat/completions").length).toBe(1)
 })
 
-test("guard off: the loader leaves fetch untouched (no wrapper, no body read)", async () => {
+test("guard off still keeps the reasoning repair wrapper (independent switches)", async () => {
   f = fakeSenseNova()
   const p = await plugin({ context_guard: false })
   const loader = await p.auth.loader(async () => auth)
-  expect(loader.fetch).toBe(globalThis.fetch)
+  // The context guard is off but the #7668 repair has its own switch: the
+  // fetch is still wrapped, and the reasoning alias is still dropped.
+  expect(loader.fetch).not.toBe(globalThis.fetch)
+  const assistant = { role: "assistant", content: "", reasoning: "look up", reasoning_content: "look up" }
+  let seen
+  f.route("POST /chat/completions", (req) => { seen = req.json; return json({ choices: [] }) })
+  await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", stream: true, messages: [assistant] }),
+  })
+  expect(seen.messages[0].reasoning).toBeUndefined()
+  expect(seen.messages[0].reasoning_content).toEqual("look up")
 })
 
 test("the guard judges against the live catalogue window, not the curated fallback", async () => {
@@ -359,7 +371,7 @@ test("context_guard_under_estimate reaches the loader: the low estimate classifi
 })
 
 
-test("loader pre-send drops both reasoning aliases on flash68 chat", async () => {
+test("loader pre-send drops only reasoning, keeps reasoning_content", async () => {
   f = fakeSenseNova()
   const p = await plugin()
   const loader = await p.auth.loader(async () => auth)
@@ -372,5 +384,5 @@ test("loader pre-send drops both reasoning aliases on flash68 chat", async () =>
     body: JSON.stringify({ model: "sensenova-6.8-flash-lite", stream: true, messages: [assistant] }),
   })
   expect(seen.messages[0].reasoning).toBeUndefined()
-  expect(Object.hasOwn(seen.messages[0], "reasoning_content")).toBe(false)
+  expect(seen.messages[0].reasoning_content).toEqual("look up")
 })
