@@ -1,15 +1,14 @@
 import assert from "node:assert/strict"
 import plugin from "../opencode.mjs"
 
-process.env.GEMINI_WEB_PROFILE = "/tmp/gemini-verify"
+assert.ok(process.env.GEMINI_WEB_BROWSER_CDP || process.env.MAGPIE_BROWSER_CDP, "Set MAGPIE_BROWSER_CDP or GEMINI_WEB_BROWSER_CDP to the shared browser CDP endpoint")
 const first = await plugin()
 const flow = await first.auth.methods[0].authorize()
 assert.equal(flow.method, "auto")
-assert.ok(flow.url, "Set GEMINI_WEB_DESKTOP_URL to the private noVNC page")
-console.log(flow.url, flow.instructions)
+console.log(flow.instructions)
 const auth = await flow.callback()
 assert.equal(auth.type, "success", auth.error)
-assert.ok(auth.refresh && auth.access !== "anonymous", "Expected a signed-in browser profile")
+assert.ok(auth.access && auth.access !== "anonymous", "Expected a signed-in account")
 
 const { provider, auth: { loader } } = await plugin()
 const models = await provider.models({}, { auth })
@@ -25,4 +24,4 @@ const response = await client.fetch(client.baseURL + "/chat/completions", {
 assert.equal(response.status, 200, `Chat failed: HTTP ${response.status}`)
 const answer = (await response.json()).choices[0].message.content
 assert.match(answer, /pong/i)
-console.log(`OK: ${model} replied to a signed-in request after the login window closed.`)
+console.log(`OK: ${model} replied to a signed-in request via the shared browser kernel.`)

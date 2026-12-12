@@ -5,55 +5,46 @@ gemini.google.com, on your Google account (or on none), used the way the
 app's own page uses it. Text only; the client's tools are asked for as
 text. Unofficial: Google can change or stop it at any time.
 
-## Docker
+## Shared Browser Kernel (Docker / CDP)
 
-The stock Magpie image has no browser. The [Compose example](docker/compose.yaml)
-adds Chromium and a private noVNC desktop. It also applies
-[`docker/chromium-seccomp.json`](docker/chromium-seccomp.json): Docker's default
-seccomp profile blocks the namespace calls Chromium's sandbox makes. The profile
-is Docker's default plus those calls. Regenerate it from your Docker's default
-profile if a later Chromium fails to start. The desktop controls the container's browser, so restrict it to one
-trusted operator. Keep the ports on loopback. The desktop traffic is unencrypted.
+Instead of bundling Chromium and VNC into the Magpie image, `gemini-web`
+connects to an independent Chromium kernel over the Chrome DevTools Protocol
+(`GEMINI_WEB_BROWSER_CDP`, falling back to `MAGPIE_BROWSER_CDP`) or reuses a
+shared browser binary (`GEMINI_WEB_BROWSER`, falling back to `MAGPIE_BROWSER`)
+with a persistent profile volume (`GEMINI_WEB_PROFILE`). Other browser-using
+Magpie plugins can share the same browser service and profile volume without
+modifying `ghcr.io/yetone/magpie`.
 
-For an existing deployment, stop the old container and set `MAGPIE_VOLUME`
-to its named `/config` volume (default: `magpie`). For a bind mount, keep
-that mount in Compose instead. Retain your gateway settings.
+The [Compose example](docker/compose.yaml) runs the stock Magpie image beside
+an independent Chromium container backed by a persistent `browser-data` volume:
 
 ```sh
 cd packages/gemini-web
-export GEMINI_VNC_PASSWORD="$(openssl rand -base64 6)"
-docker compose -f docker/compose.yaml up -d --build
-docker compose -f docker/compose.yaml logs magpie
+docker compose -f docker/compose.yaml up -d
 ```
 
-On a remote host, forward the two UI ports from your computer:
+To reuse an existing Chromium/Chrome instance on the host instead of running a
+containerized browser, start it with `--remote-debugging-port=9222` and a
+dedicated `--user-data-dir`, and point `MAGPIE_BROWSER_CDP` at that endpoint
+(for example `http://127.0.0.1:9222` or `http://host.docker.internal:9222`).
+
+1. Open Magpie Web on `127.0.0.1:3430`.
+2. Select **在共享浏览器中登录 Google 账号**. The plugin opens a login tab in the
+   shared browser via `Target.createTarget`, waits up to 15 minutes
+   (overridable with `GEMINI_WEB_LOGIN_TIMEOUT_MIN`, 1–60) until Gemini accepts
+   the session cookies, and closes only that tab via `Target.closeTarget`.
+3. Silent cookie renewal reuses the same shared CDP endpoint and persistent
+   profile volume without terminating the browser process.
+
+**Live check (optional):**
 
 ```sh
-ssh -N -L 3430:127.0.0.1:3430 -L 6080:127.0.0.1:6080 user@server
+MAGPIE_BROWSER_CDP=http://127.0.0.1:9222 NODE_OPTIONS=--max-http-header-size=65536 \
+  node packages/gemini-web/docker/verify.mjs
 ```
 
-1. Open the Magpie Web link from the logs using `127.0.0.1:3430`. Keep its access key private.
-2. Install or update Gemini Web to 0.2.2. Select **在容器的 Chromium 窗口登录 Google 账号**.
-3. Open the link. Use the value of `GEMINI_VNC_PASSWORD` to connect to the desktop, then sign in to Google in Chromium. The window stays open for 15 minutes; on a slow link, set `GEMINI_WEB_LOGIN_TIMEOUT_MIN` (1 to 60).
-4. When the window closes, return to Magpie and send a message. The browser profile persists under `/config/magpie/gemini-web-browser` for automatic renewal.
-
-**Live check (optional):** Before `up`, with the same environment and SSH
-tunnel, run this from `packages/gemini-web`. It needs port 6080 free. Open
-the printed link and sign in. The check uses a temporary profile, reads the
-account's model picker and spends one request to check for a `pong` reply.
-
-```sh
-docker compose -f docker/compose.yaml run --rm --build \
-  -p 127.0.0.1:6080:6080 -e NODE_OPTIONS=--max-http-header-size=65536 \
-  -v "$PWD:/plugin:ro" magpie node /plugin/docker/verify.mjs
-```
-
-The mount gives the check the plugin's own files. Without it the container
-reports `Cannot find module '/plugin/docker/verify.mjs'`.
-
-`NODE_OPTIONS` is needed because Gemini answers with about 26 KB of headers,
-above Node's 16 KB limit. Magpie itself runs plugins on Bun, which has no such
-limit.
+`NODE_OPTIONS` is needed on Node because Gemini answers `/app` with about 26 KB
+of headers, above Node's 16 KB default; Bun has no such limit.
 
 ## How it works
 

@@ -11,15 +11,12 @@
     "prompt.mjs",
     "opencode.mjs",
     "opencode2.mjs",
-    "docker/Dockerfile",
-    "docker/chromium-seccomp.json",
     "docker/compose.yaml",
-    "docker/start.sh",
     "docker/verify.mjs",
     "README.md",
     "LICENSE"
   ],
-  "description": "The Gemini web app (gemini.google.com) as a model provider with local and remote browser sign-in and streamed replies",
+  "description": "The Gemini web app (gemini.google.com) as a model provider with local or shared-CDP browser sign-in and streamed replies",
   "magpie": {
     "icon": "gemini-color",
     "maxConcurrency": 2
