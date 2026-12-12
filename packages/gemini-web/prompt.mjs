@@ -1,8 +1,6 @@
 const OPEN = "<tool_call>", CLOSE = "</tool_call>", JSON_KEY = '{"tool_calls"'
 // OpenAI-shape {"tool_calls":[...]} on its own line outside code fences (plugins#1114).
 const JSON_AT = /(^|\n)[ \t]*\{\s*"tool_calls"\s*:/g
-const EMPTY_FENCE = /```[a-z]*\s*```/gi
-
 const tryJson = (s, fb = null) => { try { return JSON.parse(s) } catch { return fb } }
 
 const partText = (c) => {
@@ -32,8 +30,7 @@ const choice = (body, names) => {
   return name && names.includes(name) ? { must: true, only: name } : {}
 }
 
-export const toolsOn = (body) =>
-  (Array.isArray(body?.tools) ? body.tools : []).some((t) => toolLine(t)) && !choice(body, []).off
+export const toolsOn = (body) => (Array.isArray(body?.tools) ? body.tools : []).some((t) => toolLine(t)) && !choice(body, []).off
 
 // Gemini web models sometimes confuse client tools with the web app's own capped tools.
 const TOOL_LIMIT_CLAIMS = [
@@ -48,15 +45,14 @@ const TOOL_LIMIT_CLAIMS = [
 
 export const claimsToolLimit = (text) => TOOL_LIMIT_CLAIMS.some((re) => re.test(String(text ?? "")))
 export const hasToolCall = (text) => /<tool_call>|^\s*\{\s*"tool_calls"/m.test(text)
-export const stripEmptyFences = (text) => text.replace(EMPTY_FENCE, "")
+export const stripEmptyFences = (text) => text.replace(/```[a-z]*\s*```/gi, "")
 export const TOOL_LIMIT_CORRECTION =
   "Your last reply said the tool calls were used up or limited. That is wrong: these tools run on the caller's machine and have no limit. Write the next [assistant] turn again, calling the tools the task needs."
 
 export function flatten(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
   const tools = (Array.isArray(body?.tools) ? body.tools : []).map((t) => ({ line: toolLine(t), name: (t?.function ?? t)?.name })).filter((t) => t.line)
-  const ch = choice(body, tools.map((t) => t.name))
-  const useTools = tools.length > 0 && !ch.off
+  const ch = choice(body, tools.map((t) => t.name)), useTools = tools.length > 0 && !ch.off
   const out = ["You are the language model behind a client application. You cannot run anything yourself and must not use your own tools, web search, files or computer: you only write text."]
   if (useTools) {
     out.push(
@@ -82,8 +78,7 @@ export function flatten(body) {
       for (const c of m.tool_calls ?? []) {
         const f = c?.function ?? c
         names.set(c.id, f?.name)
-        const args = typeof f?.arguments === "string" ? tryJson(f.arguments || "{}", f.arguments) : (f?.arguments ?? {})
-        parts.push(OPEN + JSON.stringify({ name: f?.name, arguments: args }) + CLOSE)
+        parts.push(OPEN + JSON.stringify({ name: f?.name, arguments: typeof f?.arguments === "string" ? tryJson(f.arguments || "{}", f.arguments) : (f?.arguments ?? {}) }) + CLOSE)
       }
       if (parts.length) turns.push("[assistant]\n" + parts.join("\n"))
     } else if (m.role === "tool" || m.role === "function") {
@@ -113,8 +108,7 @@ function jsonCalls(v) {
   const list = tryJson(v)?.tool_calls
   if (!Array.isArray(list) || !list.length) return null
   const calls = list.map((e) => {
-    const fn = e?.function ?? e, name = String(fn?.name ?? "").trim()
-    const args = typeof fn?.arguments === "string" ? tryJson(fn.arguments) : (fn?.arguments ?? {})
+    const fn = e?.function ?? e, name = String(fn?.name ?? "").trim(), args = typeof fn?.arguments === "string" ? tryJson(fn.arguments) : (fn?.arguments ?? {})
     return name && args && typeof args === "object" && !Array.isArray(args) ? { name, arguments: JSON.stringify(args) } : null
   })
   return calls.every(Boolean) ? calls : null
@@ -125,8 +119,7 @@ export function heldFrom(text) {
   const j = jsonStarts(text)[0]
   if (j !== undefined && (at < 0 || j < at)) at = text.lastIndexOf("\n", j) + 1
   if (at >= 0) return at
-  const nl = text.lastIndexOf("\n")
-  const bare = text.slice(nl + 1).replace(/\s+/g, "")
+  const nl = text.lastIndexOf("\n"), bare = text.slice(nl + 1).replace(/\s+/g, "")
   if (bare && JSON_KEY.startsWith(bare) && !inCode(text, nl + 1)) return nl + 1
   for (let n = Math.min(OPEN.length - 1, text.length); n > 0; n--) if (OPEN.startsWith(text.slice(-n))) return text.length - n
   return text.length
@@ -149,15 +142,13 @@ export function parse(text, newId = () => "call_" + Math.random().toString(36).s
     const at = text.indexOf(OPEN, i)
     if (at < 0) { rest += text.slice(i); break }
     rest += text.slice(i, at)
-    const end = text.indexOf(CLOSE, at + OPEN.length)
-    const call = parseCall(text.slice(at + OPEN.length, end < 0 ? text.length : end))
+    const end = text.indexOf(CLOSE, at + OPEN.length), call = parseCall(text.slice(at + OPEN.length, end < 0 ? text.length : end))
     if (call) calls.push({ id: newId(), type: "function", function: call })
     else rest += text.slice(at, end < 0 ? text.length : end + CLOSE.length)
     i = end < 0 ? text.length : end + CLOSE.length
   }
   for (const at of jsonStarts(rest).reverse()) {
-    const end = jsonEnd(rest.slice(at))
-    const got = end < 0 ? null : jsonCalls(rest.slice(at, at + end))
+    const end = jsonEnd(rest.slice(at)), got = end < 0 ? null : jsonCalls(rest.slice(at, at + end))
     if (!got) continue
     lifted.unshift(...got)
     rest = rest.slice(0, at) + rest.slice(at + end)
