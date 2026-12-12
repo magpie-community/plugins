@@ -1898,13 +1898,13 @@ const zcodeDir = () => join(dataIn(), ".zcode", "v2")
 // serves when this was written, which a machine with no ZCode (a server, a
 // container, an account moved over) or an old one asks as.
 //
-// Only the version: ZCode 4.0.0's engine (Resources/glm/zcode.cjs) builds a
-// Start Plan request's headers as 3.17.2's does (buildZCodeSourceHeadersFromContext
-// and buildCliZCodeSourceHeaders unchanged, the same header names), and signs
-// no Start Plan request (requiresClientRequestSigning is false for a
-// zhipu-account in start-plan, off-peak or highspeed mode), so 4.0.0 asks as
-// this plugin does with the number changed.
-const FALLBACK_APP_VERSION = "4.0.0"
+// Only the version: ZCode 4.2.0's engine (zai-org/ZCode@82a618d4) builds a
+// Start Plan request's headers with the same header names as 4.0.0's
+// (packages/shared/src/zcode-source-headers.ts and
+// packages/services/src/providers/sourceHeaders.ts unchanged), while zcode.z.ai
+// stopped serving 4.0.0 with empty 200 {"code":0,"msg":"","logid":"…"}
+// envelopes, so 4.2.0 asks as this plugin does with the number changed.
+const FALLBACK_APP_VERSION = "4.2.0"
 
 // SEMVER is a folder ZCode unpacks one engine into, a version of its own: it
 // keeps one per version it can fall back to, under runtime/provider.
@@ -4314,9 +4314,11 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             // a trial entry's gift answer that can't serve the request is
             // the agent's answer, not the coding plan's: the user picked the
             // gift, so a spent bucket says 429 (its quota error inside a 200
-            // among them) and anything else goes on as it came. A quota
-            // answer keeps that model off the gift for a minute, so a rate
-            // limit is not knocked twice. A stream's body is never read here.
+            // among them), an empty 200 version-refusal envelope becomes the
+            // 400 versionRefused() builds without blocking the model, and
+            // anything else goes on as it came. A quota answer keeps that
+            // model off the gift for a minute, so a rate limit is not knocked
+            // twice. A stream's body is never read here.
             if (start && forcedGift) {
               const json = (res.headers.get("content-type") ?? "").includes("application/json")
               if (res.status >= 400 || json) {
@@ -4326,20 +4328,24 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                 // no rest
                 const held = res.headers.get(BUSY_HOLD_MARK) === "1"
                 const spent = !held && spentUp(text, res.status)
-                if (!spent && res.status < 400) return done(kept(res, text))
+                if (!spent && res.status < 400) {
+                  if (res.status === 200 && refusedEnvelope(text)) return done(kept(versionRefused()))
+                  return done(kept(res, text))
+                }
                 if (spent) rest(blocked, s.key + "\0" + s.jwt + "\0" + modelOf(orig).toLowerCase())
                 return spent && res.status < 400 ? kept(new Response(text, { status: 429, headers: res.headers })) : done(kept(res, text))
               }
             }
             // free first's gift answer: the choice was the plugin's, so the
-            // plan answers what the gift would fail — a spent bucket and a
-            // refusal like any other 4xx or 5xx among them, the gift's own
-            // waited-out busy cap included, since the plan's cap is its own.
-            // A spent answer or a block page rests the model a minute and
-            // drops the route read; a 401/403 drops the read alone, so the
-            // next request learns whether the session is gone. Anything
-            // else — a 200 carrying the answer — goes on as it came. A
-            // stream's body is never read here.
+            // plan answers what the gift would fail — a spent bucket, an empty
+            // 200 version-refusal envelope (sidelined, not blocked, so explicit
+            // -Trial picks still ask ZCode), and a refusal like any other 4xx
+            // or 5xx among them, the gift's own waited-out busy cap included,
+            // since the plan's cap is its own. A spent answer or a block page
+            // rests the model a minute and drops the route read; a 401/403
+            // drops the read alone, so the next request learns whether the
+            // session is gone. Anything else — a 200 carrying the answer —
+            // goes on as it came. A stream's body is never read here.
             else if (start && freeGift) {
               const json = (res.headers.get("content-type") ?? "").includes("application/json")
               if (res.status >= 400 || json) {
@@ -4350,6 +4356,10 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                 const spent = !cap && res.headers.get(BUSY_HOLD_MARK) !== "1" && spentUp(text, res.status)
                 if (spent) {
                   restModel(true)
+                  return done(kept(await spentSaid(await replayOnPlan())))
+                }
+                if (res.status === 200 && refusedEnvelope(text)) {
+                  restModel(false)
                   return done(kept(await spentSaid(await replayOnPlan())))
                 }
                 if (res.status >= 400) {
