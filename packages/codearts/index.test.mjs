@@ -3021,6 +3021,19 @@ test("checkin claims and confirms the daily benefit the way the IDE does", async
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 1)
 })
 
+test("a check-in found in already says what the day's campaigns give", async () => {
+  const cred = await makeCred()
+  // claimed in the CodeArts IDE before magpie asked: nothing to claim, and
+  // the card still says what the day gave
+  const { fetcher, calls } = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: 100 }) })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  assert.deepEqual(await plugin.auth.checkin(async () => makeAuth(cred)), { outcome: "done", credit: 100, message: "今天已领取" })
+  assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 0)
+  // a list that names no amount says none
+  const bare = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: undefined }) })
+  assert.deepEqual(await x.dailyCheckin(cred, bare.fetcher), { outcome: "done", message: "今天已领取" })
+})
+
 test("checkin claims both daily check-ins, and leaves a contest's one-time sign-up gift alone", async () => {
   const cred = await makeCred()
   const items = [
@@ -3061,7 +3074,7 @@ test("checkin claims both daily check-ins, and leaves a contest's one-time sign-
   )
 
   // Later the same day: both are in, and neither is claimed again.
-  assert.equal((await x.dailyCheckin(cred, fetcher)).outcome, "done")
+  assert.deepEqual(await x.dailyCheckin(cred, fetcher), { outcome: "done", credit: 1100, message: "今天已领取" })
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 2)
 })
 

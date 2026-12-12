@@ -2591,7 +2591,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       const again = await dailyCampaigns(cred, fetcher)
       const seen = again.items?.find((it) => sameCampaign(it, item))
       if (isClaimedToday(seen) && seen.status !== "CLAIMED") {
-        results.push({ outcome: "done", message: "今天已领取" })
+        results.push(doneOutcome(seen, credit))
         continue
       }
       kept.push(leftHere)
@@ -2599,7 +2599,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       continue
     }
     if (isClaimedToday(item)) {
-      results.push({ outcome: "done", message: "今天已领取" })
+      results.push(doneOutcome(item, credit))
       continue
     }
     if (!item.claimable) {
@@ -2617,7 +2617,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       const again = await dailyCampaigns(cred, fetcher)
       const seen = again.items?.find((it) => sameCampaign(it, item))
       if (isClaimedToday(seen)) {
-        results.push({ outcome: "done", message: "今天已领取" })
+        results.push(doneOutcome(seen, credit))
         continue
       }
       if (isIneligibleClaim(claimed)) {
@@ -2657,7 +2657,11 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
     credit = claimed.reduce((sum, result) => sum + (result.credit ?? 0), 0)
     message = credit > 0 ? `+${credit} 积分` : "已领取"
   } else if (done.length > 0) {
+    // In already (the IDE, the CodeArts Desktop, or magpie before), so the
+    // card can still say what the day's check-in gave (Dark_Modest on
+    // Discord): each campaign's own listed amount.
     outcome = "done"
+    credit = done.reduce((sum, result) => sum + (result.credit ?? 0), 0)
     message = "今天已领取"
   } else {
     outcome = "ineligible"
@@ -2670,6 +2674,12 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
   if (kept.length === 1) answer.unconfirmed = kept[0]
   else if (kept.length > 1) answer.unconfirmed = kept
   return answer
+}
+
+/** A daily campaign found in already today, with what its list says it gives. */
+function doneOutcome(item, credit) {
+  const got = num(item?.benefitAmount) || credit
+  return { outcome: "done", ...(got > 0 ? { credit: got } : {}), message: "今天已领取" }
 }
 
 /** The outcome of a check-in that went through, with the grant the ledger keeps. */
