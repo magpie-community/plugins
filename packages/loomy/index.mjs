@@ -465,8 +465,24 @@ async function tokenRequest(method, path, session, body) {
     if (AUTH_CODES.has(codeOf(payload))) throw expired(messageOf(payload) || `code=${codeOf(payload)}`)
     throw new Error(deniedText(res.status, messageOf(payload) || text))
   }
-  const payload = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(`Loomy 接口返回 HTTP ${res.status}`)
+  const text = await res.text().catch(() => "")
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!res.ok) {
+    // what the reply says, when it has no message field: the first ~200
+    // characters of a body that isn't JSON, so a failed check-in's card and
+    // magpie's log say more than the status (plugins#2342)
+    let said = messageOf(payload)
+    if (!said && !payload) {
+      const head = text.trim().slice(0, 16384)
+      said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+        .replace(/\s+/g, " ").trim()
+      if (said.length > 200) said = said.slice(0, 200).trimEnd() + "…"
+    }
+    throw new Error(`Loomy 接口返回 HTTP ${res.status}${said ? `：${said}` : ""}`)
+  }
   if (!payload) throw new Error("Loomy 接口返回了无法解析的内容")
   return payload
 }
