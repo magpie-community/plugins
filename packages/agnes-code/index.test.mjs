@@ -580,6 +580,55 @@ test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
   assert.ok(out2.error)
 })
 
+// plugins#2342：失败应答的 body 以前从不读，卡片和日志里只剩一个状态码。
+// 应答自己说的话要带上；空 body、没有报错字段的 JSON、401/403 一律和以前一字不差。
+test("a failed balance read says what the reply's body said", async () => {
+  const textRes = (text, status) => ({ ok: false, status, text: async () => text })
+  const key = "k-1234567890"
+
+  // JSON：取它的报错字段。
+  const jsonSaid = createPlugin(SITES.intl, { fetchImpl: async () => textRes(JSON.stringify({ code: "500001", message: "上游积分服务不可用" }), 502) })
+  const out = await jsonSaid.auth.usage(async () => ({ type: "api", key }))
+  assert.equal(out.signIn, undefined)
+  assert.match(out.error, /HTTP 502/)
+  assert.match(out.error, /上游积分服务不可用/)
+
+  // 签到走的是同一条读余额的路：失败消息里也要有 body 的话。
+  const checkinOut = await jsonSaid.auth.checkin(async () => ({ type: "api", key }))
+  assert.equal(checkinOut.outcome, "failed")
+  assert.match(checkinOut.message, /上游积分服务不可用/)
+
+  // 不是 JSON：正文开头约 200 字，HTML 标签去掉、空白折叠。
+  const html = `<html><head><title>502</title></head><body>\n  <p>网关超时，请稍后再试</p>\n</body></html>`
+  const htmlSaid = createPlugin(SITES.intl, { fetchImpl: async () => textRes(html, 502) })
+  const out2 = await htmlSaid.auth.usage(async () => ({ type: "api", key }))
+  assert.match(out2.error, /网关超时，请稍后再试/)
+  assert.doesNotMatch(out2.error, /<p>/)
+
+  const long = createPlugin(SITES.intl, { fetchImpl: async () => textRes("x".repeat(500), 502) })
+  const out3 = await long.auth.usage(async () => ({ type: "api", key }))
+  assert.match(out3.error, /x{200}…/)
+
+  // 空 body 与没有报错字段的 JSON：消息和以前完全一样。
+  const empty = createPlugin(SITES.intl, { fetchImpl: async () => textRes("", 502) })
+  assert.equal((await empty.auth.usage(async () => ({ type: "api", key }))).error, "积分余额读取失败（HTTP 502）")
+  const bare = createPlugin(SITES.intl, { fetchImpl: async () => textRes(JSON.stringify({ data: null }), 502) })
+  assert.equal((await bare.auth.usage(async () => ({ type: "api", key }))).error, "积分余额读取失败（HTTP 502）")
+
+  // 应答里像令牌的一串要打码，请求里的凭据更不能回显。
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJl"].join(".")
+  const leaky = createPlugin(SITES.intl, { fetchImpl: async () => textRes(`拒绝：${jwt}`, 500) })
+  const out4 = await leaky.auth.usage(async () => ({ type: "api", key }))
+  assert.doesNotMatch(out4.error, /eyJhbGci/)
+  assert.doesNotMatch(out4.error, new RegExp(key))
+  assert.match(out4.error, /拒绝/)
+
+  // 401/403 仍是登录失效分支，不读 body。
+  const dead = createPlugin(SITES.intl, { fetchImpl: async () => ({ ok: false, status: 401, text: async () => { throw new Error("不该读 body") } }) })
+  const out5 = await dead.auth.usage(async () => ({ type: "api", key }))
+  assert.equal(out5.signIn, "expired")
+})
+
 test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {
   const seen = []
   const plugin = createPlugin(SITES.intl, { fetchImpl: async (url, init) => {
