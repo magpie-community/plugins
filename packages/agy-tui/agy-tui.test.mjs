@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -1491,6 +1491,22 @@ describe("attaching", () => {
     }
     expect(attachmentPaste(["/tmp/image.png"], "linux")).toBe("\x1b[200~/tmp/image.png\x1b[201~")
   })
+  // plugins#2406 (km404i): typed as VT text, ConPTY gave agy "ask  a" for
+  // "ask — a" and "请检查示例.xlsx" for "请检查“示例.xlsx”"
+  test("Windows sends a text paste as console key events too, every character as it is", () => {
+    const text = "Task done — please reply OK.\n请检查“示例.xlsx”并回复 OK。\n...weight of the ask — a one-line question...\n– ‘x’ … · • → 😀"
+    const events = /\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g
+    const [input, ...more] = textPastes(text, "/w", "win32", () => false)
+    expect(more).toEqual([])
+    expect(input.replace(events, "")).toBe("")
+    expect([...input.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).toBe(`\x1b[200~${text}\x1b[201~`)
+    for (const match of input.matchAll(events)) expect(Math.floor(match.index / 256)).toBe(Math.floor((match.index + match[0].length - 1) / 256))
+    // a text cut in two pastes (it names only files) is two pastes of events
+    const cut = textPastes("C:\\a\\d.png", "C:\\a", "win32", (f) => f.endsWith("d.png"))
+    expect(cut.length).toBe(2)
+    expect(cut.map((p) => [...p.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).join("")).toBe("\x1b[200~C:\\a\\d.pn\x1b[201~\x1b[200~g\x1b[201~")
+    expect(textPastes(text, "/w", "darwin", () => false)).toEqual([`\x1b[200~${text}\x1b[201~`])
+  })
   test("Windows attachment paste never splits a key-event record across a 256-byte boundary", () => {
     const files = Array.from({ length: 20 }, (_, i) => `C:\\Users\\Wizard\\AppData\\Local\\Temp\\agy-tui-1\\attachments\\image-${i + 1}.jpg`)
     const expected = `\x1b[200~${pastedPaths(files, "win32")}\x1b[201~`
@@ -1957,6 +1973,52 @@ describe("answerOf", () => {
   })
   test("nothing before the turn is taken for it", () => {
     expect(answerOf(brain, new Set(["old", "ours"]), "the question")).toBeNull()
+  })
+})
+
+// plugins#2406 (km404i): Windows' ConPTY dropped —, “ ” and … from the
+// paste before agy wrote the user's input, so the prompt's first words
+// were never found in it and a whole reply ended "agy answered nothing"
+describe("answerOf when the input agy wrote lost characters of the prompt", () => {
+  const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-lost-"))
+  const conv = (id, rows) => {
+    const dir = path.join(brain, id, ".system_generated", "logs")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+  }
+  const input = (text) => ({ type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` })
+  const planner = (content) => ({ type: "PLANNER_RESPONSE", status: "DONE", content })
+  afterAll(() => fs.rmSync(brain, { recursive: true, force: true }))
+
+  test("a new conversation is found by the prompt's letters and digits", () => {
+    conv("dash", [input("Task done  please reply OK."), planner("OK")])
+    conv("quotes", [input("请检查示例.xlsx并回复 OK。"), planner("好的")])
+    conv("ask", [input("...weight of the ask  a one-line question..."), planner("one line")])
+    conv("accent", [input("Rsum  draft 2"), planner("done")])
+    expect(answerOf(brain, new Set(["quotes", "ask"]), "Task done — please reply OK.")).toEqual({ id: "dash", answer: "OK" })
+    expect(answerOf(brain, new Set(["dash", "ask"]), "请检查“示例.xlsx”并回复 OK。")).toEqual({ id: "quotes", answer: "好的" })
+    expect(answerOf(brain, new Set(["dash", "quotes"]), "...weight of the ask — a one-line question...")).toEqual({ id: "ask", answer: "one line" })
+    expect(answerOf(brain, new Set(["dash", "quotes", "ask"]), "Résumé — draft 2")).toEqual({ id: "accent", answer: "done" })
+    // other words are still not the turn's
+    expect(answerOf(brain, new Set(["quotes", "ask"]), "Task done — please reply NO.")).toBeNull()
+  })
+  test("a carried-on conversation's first input past its lines before the turn is the turn's", () => {
+    const rows = [input("Reply with OK."), planner("OK")]
+    conv("carried", [...rows, input("Task done  please reply OK."), planner("OK again")])
+    expect(answerOf(brain, new Set(), "Task done — please reply OK.", null, { id: "carried", line: 2 })).toEqual({ id: "carried", answer: "OK again" })
+    // words with no letter or digit at all
+    conv("carried", [...rows, input(""), planner("👍")])
+    expect(answerOf(brain, new Set(), "👍 — …", null, { id: "carried", line: 2 })).toEqual({ id: "carried", answer: "👍" })
+    // written again shorter (compacted): an earlier input is not this turn's
+    conv("carried", [input("Reply with OK."), planner("OK")])
+    expect(answerOf(brain, new Set(), "👍 — …", null, { id: "carried", line: 4 })).toBeNull()
+  })
+  test("letters and digits are what every paste kept", () => {
+    expect(lettersOf("Task done — please reply OK.")).toBe("TaskdonepleasereplyOK")
+    expect(lettersOf("请检查“示例.xlsx”并回复 OK。")).toBe(lettersOf("请检查示例.xlsx并回复 OK。"))
+    // km404i's 26300 kept nothing from U+0080 to U+2FFF, not even é
+    expect(lettersOf("café 😀 𠀀 ‘x’ → 2 Привет")).toBe(lettersOf("caf    x  2 "))
+    expect(lettersOf("请检查“示例.xlsx”、《表》か 한")).toBe("请检查示例xlsx表か한")
   })
 })
 

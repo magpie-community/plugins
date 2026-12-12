@@ -930,14 +930,26 @@ function win32KeyEvent(code, pad = 0) {
 
 export function attachmentPaste(files, platform = process.platform) {
   const paste = `\x1b[200~${pastedPaths(files, platform)}\x1b[201~`
-  if (platform !== "win32") return paste
-  // ConPTY drops the paste markers from ordinary VT input. Win32 input
-  // mode carries the whole paste as Unicode key-down events, markers and all.
-  // Each record is CSI Vk;Sc;Uc;Kd;Cs;Rc_, with Uc one UTF-16 code unit.
-  // Older Windows ConPTY (e.g. Windows 11 22000 conhost) corrupts a Win32
-  // input-mode sequence that straddles a 256-byte read boundary; leading
-  // zeros on numeric parameters keep every record within one 256-byte block
-  // so the whole paste still goes in a single write.
+  return platform === "win32" ? win32Input(paste) : paste
+}
+
+// win32Input is a paste as Windows' pseudo console takes it whole.
+// ConPTY drops the paste markers from ordinary VT input (Windows 10's), and
+// turns its text into key events of the keyboard layout: a character that
+// is neither on the layout, a letter nor wide (—, “ ”, …, →, ™, every
+// emoji) goes as Alt+numpad keys whose character comes only as Alt is
+// let go, and agy (bubbletea, which reads key presses) never gets it:
+// "ask — a" reached agy as "ask  a" (plugins#2406). Win32 input mode
+// carries the whole paste as Unicode key-down events, markers and all.
+// Each record is CSI Vk;Sc;Uc;Kd;Cs;Rc_, with Uc one UTF-16 code unit.
+// Older Windows ConPTY (e.g. Windows 11 22000 conhost) corrupts a Win32
+// input-mode sequence that straddles a 256-byte read boundary; leading
+// zeros on numeric parameters keep every record within one 256-byte block
+// so the whole paste still goes in a single write. A paste of tens of
+// thousands of characters can still reach agy with a stretch out of order,
+// as raw text can: its reader hands on a buffer it then writes the next
+// read into (charmbracelet/ultraviolet#241).
+function win32Input(paste) {
   let input = ""
   let block = 0
   for (let i = 0; i < paste.length; i++) {
@@ -962,8 +974,14 @@ export function attachmentPaste(files, platform = process.platform) {
 // attached it and left the prompt empty, Enter sent nothing, and the turn
 // ended in "no turn in 60s". Such text goes in two pastes, cut before the
 // first path's last character, so neither names a file and agy types
-// both as one message. Paths are read against cwd, agy's folder.
+// both as one message. Paths are read against cwd, agy's folder. On
+// Windows each goes as key events (win32Input), as an attachment does.
 export function textPastes(text, cwd = process.cwd(), platform = process.platform, exists = fs.existsSync) {
+  const pastes = bracketed(text, cwd, platform, exists)
+  return platform === "win32" ? pastes.map(win32Input) : pastes
+}
+
+function bracketed(text, cwd, platform, exists) {
   const one = [`\x1b[200~${text}\x1b[201~`]
   const names = (f) => namesFile(f, cwd, platform, exists)
   // the end of a line's first path: the whole line when it names a file
@@ -1043,10 +1061,18 @@ export function hold(id) {
 // call there too. A turn that carries a conversation on (`from`: its id
 // and the transcript's length in lines before the turn) looks in that
 // one alone, past those lines.
+//
+// The input agy wrote may not be the prompt to the character: a paste can
+// lose some (Windows' ConPTY dropped —, “ ” and … before agy had them,
+// plugins#2406), so the words are also found by their letters and digits
+// alone (lettersOf), and a carried-on conversation's first user input
+// past those lines is the turn's.
 export function answerOf(brain, before, prompt, own = null, from = null, owns = null) {
   // its own words, not an image's or a video's mark, which other turns have too
   const lines = prompt.split("\n").map((l) => l.trim())
   const snip = (lines.find((l) => l.replace(MEDIA_MARK, "").trim()) ?? lines.find(Boolean))?.slice(0, 60) ?? ""
+  const letters = lettersOf(snip)
+  const has = (v) => typeof v === "string" && (v.includes(snip) || (letters !== "" && lettersOf(v).includes(letters)))
   let ids = []
   if (from) ids = [from.id]
   else try { ids = fs.readdirSync(brain) } catch {}
@@ -1055,7 +1081,10 @@ export function answerOf(brain, before, prompt, own = null, from = null, owns = 
     if (!from && (before.has(id) || (claimed.has(id) && id !== own))) continue
     let rows
     try { rows = fs.readFileSync(transcriptOf(brain, id), "utf8").split("\n") } catch { continue }
-    // a transcript agy wrote again shorter (compacted) is read whole
+    // a transcript agy wrote again shorter (compacted) is read whole. Past
+    // the lines it had before the turn, when it had some, every row is the
+    // turn's, as finalOf counts them
+    const past = Boolean(from) && from.line > 0 && rows.length > from.line
     if (from && rows.length > from.line) rows = rows.slice(from.line)
     let mine = false
     let answer = ""
@@ -1066,7 +1095,7 @@ export function answerOf(brain, before, prompt, own = null, from = null, owns = 
       const content = row.content ?? row.Content
       if (type === "PLANNER_RESPONSE") {
         if (mine && typeof content === "string" && content) answer = content
-      } else if (!mine && snip && Object.values(row).some((v) => typeof v === "string" && v.includes(snip))) {
+      } else if (!mine && ((past && type === "USER_INPUT") || (snip && Object.values(row).some(has)))) {
         mine = true
       }
     }
@@ -1074,6 +1103,13 @@ export function answerOf(brain, before, prompt, own = null, from = null, owns = 
   }
   return null
 }
+
+// lettersOf is text's ASCII letters and digits and its letters from U+3000
+// to U+FFFF (中, か, 한), with nothing between them: what a raw paste kept
+// on every Windows it was seen on, where U+0080 to U+2FFF (—, “ ”, é on a
+// layout without it) and every emoji were lost (plugins#2406). A turn's
+// words are matched on it when they aren't found as they are.
+export const lettersOf = (s) => String(s ?? "").replace(/[^A-Za-z0-9\u3000-\uFFFF]|[^\p{L}0-9]/gu, "")
 
 const transcriptOf = (brain, id) => path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl")
 
