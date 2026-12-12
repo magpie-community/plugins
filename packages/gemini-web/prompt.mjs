@@ -7,12 +7,7 @@ const partText = (c) => {
   if (c == null) return ""
   if (typeof c === "string") return c
   if (!Array.isArray(c)) return typeof c === "object" ? JSON.stringify(c) : String(c)
-  return c.map((p) => {
-    if (typeof p === "string") return p
-    if (/^(input_)?image(_url)?$/.test(p?.type)) return "[image omitted: only text reaches this model]"
-    if (/^(input_)?file$/.test(p?.type)) return "[file omitted: only text reaches this model]"
-    return p?.text ?? ""
-  }).join("")
+  return c.map((p) => typeof p === "string" ? p : /^(input_)?image(_url)?$/.test(p?.type) ? "[image omitted: only text reaches this model]" : /^(input_)?file$/.test(p?.type) ? "[file omitted: only text reaches this model]" : (p?.text ?? "")).join("")
 }
 
 const toolLine = (t) => {
@@ -23,11 +18,8 @@ const toolLine = (t) => {
 }
 
 const choice = (body, names) => {
-  const c = body?.tool_choice
-  if (c === "none") return { off: true }
-  if (c === "required") return { must: true }
-  const name = c?.function?.name ?? c?.name
-  return name && names.includes(name) ? { must: true, only: name } : {}
+  const c = body?.tool_choice, name = c?.function?.name ?? c?.name
+  return c === "none" ? { off: true } : c === "required" ? { must: true } : name && names.includes(name) ? { must: true, only: name } : {}
 }
 
 export const toolsOn = (body) => (Array.isArray(body?.tools) ? body.tools : []).some((t) => toolLine(t)) && !choice(body, []).off
@@ -76,8 +68,7 @@ export function flatten(body) {
     else if (m.role === "assistant") {
       const parts = [partText(m.content)].filter((t) => t.trim())
       for (const c of m.tool_calls ?? []) {
-        const f = c?.function ?? c
-        names.set(c.id, f?.name)
+        const f = c?.function ?? c; names.set(c.id, f?.name)
         parts.push(OPEN + JSON.stringify({ name: f?.name, arguments: typeof f?.arguments === "string" ? tryJson(f.arguments || "{}", f.arguments) : (f?.arguments ?? {}) }) + CLOSE)
       }
       if (parts.length) turns.push("[assistant]\n" + parts.join("\n"))
@@ -138,15 +129,14 @@ function parseCall(raw) {
 export function parse(text, newId = () => "call_" + Math.random().toString(36).slice(2, 14)) {
   const calls = [], lifted = []
   let rest = "", i = 0
-  while (i < text.length) {
-    const at = text.indexOf(OPEN, i)
-    if (at < 0) { rest += text.slice(i); break }
+  for (let at; (at = text.indexOf(OPEN, i)) >= 0; ) {
     rest += text.slice(i, at)
     const end = text.indexOf(CLOSE, at + OPEN.length), call = parseCall(text.slice(at + OPEN.length, end < 0 ? text.length : end))
     if (call) calls.push({ id: newId(), type: "function", function: call })
     else rest += text.slice(at, end < 0 ? text.length : end + CLOSE.length)
     i = end < 0 ? text.length : end + CLOSE.length
   }
+  rest += text.slice(i)
   for (const at of jsonStarts(rest).reverse()) {
     const end = jsonEnd(rest.slice(at)), got = end < 0 ? null : jsonCalls(rest.slice(at, at + end))
     if (!got) continue
