@@ -6,9 +6,7 @@ import { completion, sse } from "./openai.mjs"
 import { TOOL_LIMIT_CORRECTION, claimsToolLimit, flatten, hasToolCall, parse, toolsOn } from "./prompt.mjs"
 
 const ID = "gemini-web", BASE = "https://gemini-web.invalid/v1", ANONYMOUS = "anonymous"
-const VISITOR = { "gemini-auto": MODELS["gemini-auto"] }
-const HOLD_SHORT = 240, HOLD_LONG = 1200
-
+const VISITOR = { "gemini-auto": MODELS["gemini-auto"] }, HOLD_SHORT = 240, HOLD_LONG = 1200
 const held = (text) => !hasToolCall(text) && text.length <= HOLD_LONG && (text.length < HOLD_SHORT || claimsToolLimit(text))
 
 // Retry once when a tool-enabled reply falsely claims tool calls are exhausted instead of calling a tool.
@@ -25,10 +23,8 @@ async function askOnce(ask, prompt, { tools, onUpdate, signal } = {}) {
 }
 
 const json = (status, message, type) => new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
-
 // Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
-const models = (table) =>
-  Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { context: 128000, output: 32768 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } }]))
+const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { context: 128000, output: 32768 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } }]))
 
 export function cookiesOf(auth) {
   if (!auth?.access || auth.access === ANONYMOUS) return null
@@ -102,8 +98,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
 
   return {
     config: async (cfg) => {
-      cfg.provider ??= {}
-      cfg.provider[ID] ??= { name: "Gemini 网页版", npm: "@ai-sdk/openai-compatible", api: BASE }
+      cfg.provider ??= {}; cfg.provider[ID] ??= { name: "Gemini 网页版", npm: "@ai-sdk/openai-compatible", api: BASE }
       cfg.provider[ID].models = { ...models(MODELS), ...(cfg.provider[ID].models ?? {}) }
     },
     provider: {
@@ -136,10 +131,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
         },
         {
           type: "oauth", label: "不登录使用",
-          authorize: async () => ({
-            url: "", method: "auto", instructions: "不登录时，Gemini 网页版只给访客的模型（目前是 3.5 Flash-Lite）。",
-            callback: async () => ({ type: "success", access: ANONYMOUS, refresh: "", expires: 0, accountId: ANONYMOUS, name: "访客（未登录）" }),
-          }),
+          authorize: async () => ({ url: "", method: "auto", instructions: "不登录时，Gemini 网页版只给访客的模型（目前是 3.5 Flash-Lite）。", callback: async () => ({ type: "success", access: ANONYMOUS, refresh: "", expires: 0, accountId: ANONYMOUS, name: "访客（未登录）" }) }),
         },
       ],
       loader: async (getAuth) => ({
@@ -147,8 +139,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
         async fetch(input, init = {}) {
           const request = input instanceof Request ? new Request(input, init) : null
           const url = new URL(request ? request.url : String(input)), method = request ? request.method : init.method ?? "GET"
-          if (url.origin !== new URL(BASE).origin || !url.pathname.endsWith("/chat/completions") || method !== "POST")
-            return json(404, "Gemini 网页版只提供 chat/completions。", "not_found")
+          if (url.origin !== new URL(BASE).origin || !url.pathname.endsWith("/chat/completions") || method !== "POST") return json(404, "Gemini 网页版只提供 chat/completions。", "not_found")
           const signal = request ? request.signal : init.signal
           let body
           try { body = JSON.parse(request ? await request.text() : typeof init.body === "string" ? init.body : await new Response(init.body).text()) }
@@ -161,12 +152,11 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
           }
-          const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
+  const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
           const ask = (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} }), tools = toolsOn(body)
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
-            const final = await askOnce(ask, prompt, { tools, signal })
-            return Response.json(completion({ id, model, final, promptTokens: promptTokens(), newId }))
+            return Response.json(completion({ id, model, final: await askOnce(ask, prompt, { tools, signal }), promptTokens: promptTokens(), newId }))
           } catch (e) {
             if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
             if (e?.signIn) throw Object.assign(new Error(e.message), { signIn: "expired" })
@@ -177,13 +167,11 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     },
   }
 }
-
 const CREDITS_ACTION = {
   id: "ai-studio-credits", label: "AI Studio API credits", labels: { zh: "AI Studio API 抵扣金" },
   confirm: "Open Google’s AI Studio credit instructions in your default browser? Check the primary subscriber account and keep Auto-apply checked for future monthly credits.",
   confirms: { zh: "在默认浏览器中打开 AI Studio 抵扣金领取说明？请确认登录的是主订阅账号，首次领取时保留自动应用选项，后续抵扣金将按月入账。" },
 }
-
 export default async function GeminiWebProvider({ client, magpie } = {}) {
   const plugin = createPlugin({ client })
   if (!magpie?.cardActions) return plugin
@@ -194,5 +182,4 @@ export default async function GeminiWebProvider({ client, magpie } = {}) {
   }
   return plugin
 }
-
 export const _internal = { createPlugin, loginTimeout, models, BASE, ID, GeminiError, browserName, askOnce }
