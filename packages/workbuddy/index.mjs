@@ -2554,6 +2554,230 @@ function unsaid(res) {
   return new Response(body, { status: res.status, statusText: res.statusText, headers })
 }
 
+// ---- DeepSeek's closing tags left of a tool call (plugins#2381) -------------
+//
+// WorkBuddy's DeepSeek-family models (deepseek-v4.1-flash, -sg, v4-pro) may
+// write a tool call in DeepSeek's own text markup when the call they meant
+// is lost upstream:
+//
+//   <｜｜DSML｜｜ calls>
+//   <｜｜DSML｜｜ invoke name="exec_command">
+//   …
+//   </｜｜DSML｜｜ invoke>
+//   </｜｜DSML｜｜ calls>
+//
+// (U+FF5C FULLWIDTH VERTICAL LINE, two of them around DSML or one). Its
+// opening and the invoke may be lost too: measured 2026-12-12 on
+// www.workbuddy.ai's deepseek-v4.1-flash-sg (Barrierml, plugins#2381), the
+// reply's whole content was the last two closing lines, finish_reason
+// "stop", no tool_calls. Relayed as text, the agent took them for the
+// answer and the turn ended with the call never run, under a 200 magpie had
+// nothing to fail over on.
+//
+// So, for a chat that offered tools, a line that is nothing but such closing
+// tags is dropped (a tag split across deltas is held until its line is
+// whole), and a reply left with nothing visible and no tool call ends as the
+// contract's cut-short error (CUT_SHORT, as packages/trae and packages/qoder
+// say it): magpie reads those words as "cut" (cutWords), asks again or the
+// group's next member, and rests nobody. Prose that quotes a tag on a line
+// of its own words goes byte for byte; a chat that offered no tools isn't
+// waiting on a call, and goes as it came.
+const DSML_CLOSE = String.raw`<\s*\/\s*[|｜][\s|｜]*DSML[\s|｜]*[A-Za-z_]+\s*>`
+const DSML_RESIDUE_LINE = new RegExp(String.raw`^\s*(?:` + DSML_CLOSE + String.raw`\s*)+$`)
+// a line that may still become one: closing tags so far, then the start of
+// another, or only white space
+const DSML_CLOSE_START = String.raw`<(?:\s*(?:\/(?:\s*(?:[|｜](?:[\s|｜]*(?:D(?:S(?:M(?:L(?:[\s|｜]*(?:[A-Za-z_]+(?:\s*>?)?)?)?)?)?)?)?)?)?)?)?)?`
+const DSML_RESIDUE_SO_FAR = new RegExp(String.raw`^\s*(?:` + DSML_CLOSE + String.raw`\s*)*(?:` + DSML_CLOSE_START + ")?$")
+const CUT_SHORT = "the model's tool call, written as text, was cut short; it is not sent on as the answer"
+const DSML_CUT = `${CUT_SHORT} (all that was left of it was DeepSeek's closing tool-call tags, plugins#2381)`
+
+// dsmlText is what reads a reply's text for the residue: push(text) gives
+// what goes out now, end() what is left once the reply is whole
+function dsmlText() {
+  let cur = "" // the line so far, held while it may be residue
+  let passing = false // the line is known not to be: the rest goes out
+  let pre = "" // white space before anything visible, held
+  const st = { visible: false, dropped: 0 }
+  const take = (text, end) => {
+    let out = ""
+    for (const piece of text.split(/(\n)/)) {
+      if (!piece) continue
+      if (piece === "\n") {
+        if (passing) out += "\n"
+        else if (DSML_RESIDUE_LINE.test(cur)) st.dropped++
+        else out += cur + "\n"
+        cur = ""
+        passing = false
+        continue
+      }
+      if (passing) {
+        out += piece
+        continue
+      }
+      cur += piece
+      if (!DSML_RESIDUE_SO_FAR.test(cur)) {
+        out += cur
+        cur = ""
+        passing = true
+      }
+    }
+    if (end && !passing && cur) {
+      if (DSML_RESIDUE_LINE.test(cur)) st.dropped++
+      else out += cur
+      cur = ""
+    }
+    if (st.visible) return out
+    pre += out
+    if (!/\S/.test(pre)) return ""
+    st.visible = true
+    out = pre
+    pre = ""
+    return out
+  }
+  return {
+    st,
+    push: (text) => take(text, false),
+    end: () => take("", true),
+    // the white space held, for a reply that isn't an error after all
+    rest() {
+      const r = pre
+      pre = ""
+      return r
+    },
+  }
+}
+
+// offersTools tells whether a chat offered the model tools to call.
+function offersTools(chat) {
+  return (Array.isArray(chat?.tools) && chat.tools.length > 0) || (Array.isArray(chat?.functions) && chat.functions.length > 0)
+}
+
+const hasCall = (o) => (Array.isArray(o?.tool_calls) ? o.tool_calls.length > 0 : !!o?.tool_calls) || (o?.function_call != null && o.function_call !== "" && !(typeof o.function_call === "object" && !Object.keys(o.function_call).length))
+
+function dsmlCutError(site) {
+  return { message: `${site.name}: ${DSML_CUT}`, type: "api_error", code: null, status: 502 }
+}
+
+// undsml is res, a chat's reply, without DeepSeek's closing tags left on
+// lines of their own, and a reply that was only those as the cut-short
+// error (see above). A stream is read event by event; a JSON answer whole.
+async function undsml(res, site) {
+  const type = res.headers.get("content-type") ?? ""
+  if (!res.body || res.status >= 400) return res
+  const headers = new Headers(res.headers)
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  if (!/event-stream/i.test(type)) {
+    if (!/json/i.test(type)) return res
+    const text = await res.text()
+    const again = (t, status = res.status) => new Response(t, { status, statusText: status === res.status ? res.statusText : "Bad Gateway", headers })
+    let v
+    try {
+      v = JSON.parse(text)
+    } catch {
+      return again(text)
+    }
+    const choices = Array.isArray(v?.choices) ? v.choices : []
+    const msg = choices.length === 1 ? choices[0]?.message : null
+    if (typeof msg?.content !== "string" || !/DSML/.test(msg.content)) return again(text)
+    const t = dsmlText()
+    const said = t.push(msg.content) + t.end()
+    if (!t.st.dropped) return again(text)
+    if (!t.st.visible && !hasCall(msg) && choices[0].finish_reason !== "content_filter") {
+      headers.set("content-type", "application/json")
+      return again(JSON.stringify({ error: dsmlCutError(site) }), 502)
+    }
+    msg.content = t.st.visible ? said : t.rest()
+    return again(JSON.stringify(v))
+  }
+  const dec = new TextDecoder()
+  const enc = new TextEncoder()
+  const t = dsmlText()
+  let rest = ""
+  let called = false
+  let ended = false // the reply was judged whole
+  let cut = false // and was only residue: the error went in its place
+  const chunkOf = (ev) => {
+    const m = /^data:\s?(.*)$/m.exec(ev)
+    if (!m || m[1] === "[DONE]") return null
+    try {
+      const v = JSON.parse(m[1])
+      return v && typeof v === "object" ? v : null
+    } catch {
+      return null
+    }
+  }
+  const cutFrame = () => `data: ${JSON.stringify({ error: dsmlCutError(site) })}`
+  // judge is the reply judged whole: true when it was only residue
+  const judge = (finish) => {
+    ended = true
+    return !t.st.visible && t.st.dropped > 0 && !called && finish !== "content_filter"
+  }
+  const event = (ev) => {
+    if (cut) return /^data:\s?\[DONE\]/m.test(ev) ? [ev] : []
+    if (/^data:\s?\[DONE\]/m.test(ev)) {
+      if (ended) return [ev]
+      if (judge(null)) {
+        cut = true
+        return [cutFrame(), ev]
+      }
+      const left = t.end() + t.rest()
+      if (!left) return [ev]
+      return [`data: ${JSON.stringify({ object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: left }, finish_reason: null }] })}`, ev]
+    }
+    const v = chunkOf(ev)
+    if (!v || !Array.isArray(v.choices) || v.choices.length !== 1 || ended) return [ev]
+    const c = v.choices[0]
+    const d = c?.delta
+    if (hasCall(d)) called = true
+    const finish = c?.finish_reason
+    const named = finish != null && finish !== ""
+    const had = typeof d?.content === "string" && d.content !== ""
+    let said = had ? t.push(d.content) : ""
+    if (named) {
+      said += t.end()
+      if (judge(finish)) {
+        cut = true
+        return [cutFrame()]
+      }
+      said += t.rest()
+    }
+    if (!had && !said) return [ev]
+    d.content = said
+    if (!said) {
+      // nothing of its own left: the chunk goes only if it carries more
+      const others = Object.keys(d).filter((k) => k !== "role" && k !== "content" && filled(d[k]))
+      if (!others.length && !named && !filled(v.usage) && !filled(c.logprobs)) return []
+    }
+    return [`data: ${JSON.stringify(v)}`]
+  }
+  const body = res.body.pipeThrough(
+    new TransformStream({
+      transform(chunk, ctl) {
+        rest = (rest + dec.decode(chunk, { stream: true })).replace(/\r\n/g, "\n")
+        const evs = rest.split("\n\n")
+        rest = evs.pop()
+        const out = evs.flatMap(event)
+        if (out.length) ctl.enqueue(enc.encode(out.map((e) => e + "\n\n").join("")))
+      },
+      flush(ctl) {
+        rest += dec.decode()
+        const out = rest.trim() ? event(rest) : []
+        // a stream that ended without [DONE] or a finish is judged here
+        if (!ended && !cut) {
+          if (judge(null)) out.push(cutFrame())
+          else {
+            const left = t.end() + t.rest()
+            if (left) out.push(`data: ${JSON.stringify({ object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: left }, finish_reason: null }] })}`)
+          }
+        }
+        if (out.length) ctl.enqueue(enc.encode(out.map((e) => e + "\n\n").join("")))
+      },
+    }),
+  )
+  return new Response(body, { status: res.status, statusText: res.statusText, headers })
+}
+
 
 // ---- the reasoning signature (extra_fields) --------------------------------
 //
@@ -6563,6 +6787,9 @@ function makePlugin(site) {
             if (!native && endsAfterTools.has(model) && replyAfterToolsOn(chat)) changed = true
             if (changed) body = JSON.stringify(chat)
             else if (grownFor) body = withVars(body, chat.extra_vars)
+            // a chat that offered tools may be waiting on a call DeepSeek's
+            // closing tags are all that is left of (undsml)
+            const offered = completion && offersTools(chat)
             chat = null
             let res = await send(body)
             // a signature WorkBuddy's own signing didn't make — a session
@@ -6648,7 +6875,11 @@ function makePlugin(site) {
             if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
             // kept as the account it went as, after any renewal
             const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
-            const told = native ? res : coalesced(await extraKept(unsaid(await renamed(res, names)), keptFor), FLUSH_MS, extraTap(keptFor))
+            const relayed = async () => {
+              const r = await renamed(res, names)
+              return unsaid(offered ? await undsml(r, site) : r)
+            }
+            const told = native ? res : coalesced(await extraKept(await relayed(), keptFor), FLUSH_MS, extraTap(keptFor))
             // the ids are the ones the chat went with, after any renewal
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
@@ -7042,4 +7273,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
