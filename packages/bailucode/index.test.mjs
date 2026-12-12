@@ -131,7 +131,7 @@ test("modelEntry carries both the v5 capabilities and the v4 keys the host still
   expectEqual(seen.tool_call, seen.capabilities.toolcall)
   expectEqual(seen.attachment, seen.capabilities.input.image === true)
   const [, blind] = modelEntry({ id: "bailu-2.7", reasoning: {} }, BASE, npm)
-  expectSame(blind.capabilities, { reasoning: true, toolcall: true, input: { text: true }, output: { text: true } })
+  expectSame(blind.capabilities, { reasoning: true, toolcall: true, input: { text: true, image: false }, output: { text: true } })
   expectEqual(blind.attachment, false)
 })
 
@@ -149,6 +149,33 @@ test("models hides the embedding ids the gateway advertises but does not serve",
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: false })
   const models = await plugin.provider.models({ api: BASE }, { auth: fakeAuth() })
   expectSame(Object.keys(models).sort(), ["apex-embedding", "bailu-2.8"])
+})
+
+test("each capability field is judged on its own, not all at once", () => {
+  const npm = "@ai-sdk/openai-compatible"
+  // Vision is said out loud and reasoning is not mentioned: reasoning falls
+  // back to the family rule instead of being dragged along by the vision field.
+  const [, v] = modelEntry({ id: "bailu-2.7", multimodal: { vision: false } }, BASE, npm)
+  expectEqual(v.attachment, false)
+  expectEqual(v.reasoning, true)
+  // An empty effort list is the platform saying "this one does not think",
+  // even on a model whose name says otherwise.
+  const [, e] = modelEntry({ id: "bailu-2.8", multimodal: { vision: true }, reasoning: { supported_efforts: [] } }, BASE, npm)
+  expectEqual(e.reasoning, false)
+  expectEqual(e.attachment, true)
+  // Efforts present: it thinks.
+  const [, t] = modelEntry({ id: "bailu-2.9-preview", reasoning: { supported_efforts: ["low"] } }, BASE, npm)
+  expectEqual(t.reasoning, true)
+})
+
+test("an embedding model is not offered as a chat model", () => {
+  const npm = "@ai-sdk/openai-compatible"
+  const [, emb] = modelEntry({ id: "apex-embedding", context_length: 8192, architecture: { output_modalities: ["text"] } }, BASE, npm)
+  expectSame(emb.capabilities.output, { text: false }) // magpie drops it from chat on this
+  expectEqual(emb.capabilities.reasoning, false)
+  expectEqual(emb.capabilities.toolcall, false)
+  expectEqual(emb.attachment, false)
+  expectSame(emb.modalities.output, [])
 })
 
 test("config follows the anthropic protocol option", async () => {
@@ -507,7 +534,7 @@ test("with a captcha ticket the claim goes through", async () => {
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", captchaTicket: "ticket-123" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 10500000)
+  expectEqual(got.credit, 0) // the claim quotes no unit, so no credit is invented
   expectMatch(got.message, /白鹿编码签到/)
   expectMatch(got.until, /T\d{2}:00:00\.000Z$/) // 00:00 Asia/Shanghai
 })
@@ -630,7 +657,7 @@ test("a refusal on one claim keeps what was taken and still asks the rest", asyn
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 10500000)
+  expectEqual(got.credit, 0)
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2) // the closed one did not stop the next
   expectMatch(got.message, /门户点一次/)
 })
@@ -671,6 +698,62 @@ test("a switched-off API entitlement outranks the field warning", async () => {
   expectNotMatch(usage.error, /改版/)
 })
 
+// The page wallet lags (it still read 0 used after a million tokens), so every
+// number on the card has to come from check_session. These four-ish assertions
+// are the ones that would have caught the card reading 0: they give the two
+// sources deliberately different numbers and look at what the plugin returns.
+const pageWallet = (remain, quota) =>
+  `<html><body><script>var S = ${JSON.stringify({ code: { planRemain: remain, planQuota: quota }, api: {}, packs: [] })};</script></body></html>`
+
+test("the card's numbers come from check_session, not from the page wallet", async () => {
+  const fetch = mockFetch((url) =>
+    url.endsWith("/api/auth")
+      ? response({ success: true, user: { credits_used: 1000, credits_quota: 8000 } })
+      : response(pageWallet(8000, 8000), 200) // the page says "nothing used"
+  )
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const usage = await plugin.auth.usage(async () => fakeAuth())
+  const code = usage.windows.find((w) => w.name === "白鹿编码")
+  expectTruthy(code)
+  expectEqual(code.amount, 1000) // check_session, not the page's 0
+  expectEqual(code.limit, 8000)
+  expectTruthy(!usage.error)
+})
+
+test("a check_session that fails keeps the last good read, never the lagging page", async () => {
+  let live = true
+  const fetch = mockFetch((url) => {
+    if (url.endsWith("/api/auth")) return live ? response({ success: true, user: { credits_used: 2000, credits_quota: 8000 } }) : response("boom", 500)
+    return response(pageWallet(8000, 8000), 200) // a page that would say 0 used
+  })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", usageTtlMs: 0 })
+  const first = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(first.windows.find((w) => w.name === "白鹿编码").amount, 2000)
+
+  live = false
+  const second = await plugin.auth.usage(async () => fakeAuth())
+  const code = second.windows.find((w) => w.name === "白鹿编码")
+  expectEqual(code.amount, 2000) // still the live figure, not the page's 0
+  expectMatch(second.error, /之前那次成功的读数/) // and the card says it is old
+})
+
+test("a session whose check_session never answered falls back to the page and says it lags", async () => {
+  const fetch = mockFetch((url) => (url.endsWith("/api/auth") ? response("nope", 500) : response(pageWallet(5000, 8000), 200)))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const usage = await plugin.auth.usage(async () => fakeAuth())
+  const code = usage.windows.find((w) => w.name === "白鹿编码")
+  expectEqual(code.amount, 3000) // 8000 - 5000 remain, the page's own arithmetic
+  expectMatch(usage.error, /滞后/)
+})
+
+test("a Cloudflare HTML 400 is reported as Cloudflare, not as a bad key", async () => {
+  const fetch = mockFetch(() => response("<!doctype html><html>Just a moment…</html>", 400))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: false })
+  const usage = await plugin.auth.usage(async () => fakeAuth())
+  expectMatch(usage.error, /Cloudflare|验证页/)
+  expectNotMatch(usage.error, /key 无效/)
+})
+
 test("no session anywhere means no portal read — not a default file, not an env var", async () => {
   // The real hazard this pins down: an account without its own cookie must
   // never quietly read some other file on the machine. Nothing here sets
@@ -701,7 +784,7 @@ test("a refusal on the first claim still asks the next", async () => {
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2)
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 5000000) // no `sub` to quote a unit: the reward passes through as before
+  expectEqual(got.credit, 0) // no `sub` to quote a unit: nothing is added
 })
 
 test("a portal that is down fails the run instead of asking for a person", async () => {

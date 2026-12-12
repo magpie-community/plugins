@@ -96,31 +96,47 @@ function normalizeBase(raw) {
   return value
 }
 
-// The platform says what a model is: `multimodal.vision`,
-// `architecture.input_modalities`, `input_modalities`, and a `reasoning`
-// object. Trust those when they are there and fall back to the family name
-// only for a bare id or a seed that carries no capability fields.
-function capabilitySignal(model) {
-  return (
-    !!model &&
-    typeof model === "object" &&
-    (model.multimodal != null ||
-      model.architecture != null ||
-      Array.isArray(model.input_modalities) ||
-      Array.isArray(model.modalities?.input) ||
-      typeof model.vision === "boolean" ||
-      model.reasoning != null)
-  )
+// The platform says what a model is, one field at a time: `multimodal.vision`,
+// `architecture.input_modalities`, `input_modalities` and `reasoning`. Each is
+// read on its own, and a field the platform does not state falls back to the
+// family name — a model is never assumed to be silent about everything just
+// because it says nothing about one thing.
+function said(value) {
+  return typeof value === "boolean" ? value : undefined
 }
 
-function seesImages(model) {
-  if (typeof model !== "object" || !model) return false
+function visionSaid(model) {
+  if (!model || typeof model !== "object") return undefined
+  const direct = said(model.multimodal?.vision) ?? said(model.vision)
+  if (direct !== undefined) return direct
   const inputs = [
     ...(Array.isArray(model.architecture?.input_modalities) ? model.architecture.input_modalities : []),
     ...(Array.isArray(model.input_modalities) ? model.input_modalities : []),
     ...(Array.isArray(model.modalities?.input) ? model.modalities.input : []),
   ]
-  return model.multimodal?.vision === true || model.vision === true || inputs.includes("image")
+  return inputs.length ? inputs.includes("image") : undefined
+}
+
+function reasoningSaid(model) {
+  if (!model || typeof model !== "object") return undefined
+  const direct = said(model.reasoning)
+  if (direct !== undefined) return direct
+  if (model.reasoning && typeof model.reasoning === "object") {
+    // `{supported_efforts: []}` is the platform saying this model does not
+    // think; any other reasoning object is a model that does.
+    if (Array.isArray(model.reasoning.supported_efforts)) return model.reasoning.supported_efforts.length > 0
+    return true
+  }
+  return undefined
+}
+
+// An embedding is not a chat model: magpie drops a model from the chat picker
+// when `capabilities.output.text` is false, and it must not claim tools or
+// reasoning on the way out.
+function isEmbedding(model, id) {
+  if (/embedding/i.test(id)) return true
+  const output = model?.architecture?.output_modalities
+  return Array.isArray(output) && output.includes("embedding")
 }
 
 function modelEntry(model, base, npm) {
@@ -130,14 +146,11 @@ function modelEntry(model, base, npm) {
     Number(typeof model === "object" && (model.context_length || model.context_window || model.context || model.max_context_tokens)) || 262144
   const output =
     Number(typeof model === "object" && (model.max_output_tokens || model.max_completion_tokens || model.max_tokens)) || 65536
-  const known = capabilitySignal(model)
-  const vision = known
-    ? seesImages(model)
-    : // BAILU 2.8 / 2.9 are natively multimodal; older families are text-only unless told.
-      /vision|vl\b|omni|2\.(?:8|9)/i.test(id)
-  const reasoning =
-    typeof model?.reasoning === "boolean" ? model.reasoning : known ? model?.reasoning != null : /2\.(?:7|8|9)|apex|think/i.test(id)
-  const toolcall = typeof model?.toolcall === "boolean" ? model.toolcall : !/embedding/i.test(id)
+  const embedding = isEmbedding(model, id)
+  const vision = visionSaid(model) ?? // BAILU 2.8 / 2.9 are natively multimodal; older families are text-only unless told.
+    /vision|vl\b|omni|2\.(?:8|9)/i.test(id)
+  const reasoning = embedding ? false : reasoningSaid(model) ?? /2\.(?:7|8|9)|apex|think/i.test(id)
+  const toolcall = typeof model?.toolcall === "boolean" ? model.toolcall : !embedding
   const input = vision ? ["text", "image"] : ["text"]
   return [
     id,
@@ -151,13 +164,15 @@ function modelEntry(model, base, npm) {
       capabilities: {
         reasoning,
         toolcall,
-        input: Object.fromEntries(input.map((kind) => [kind, true])),
-        output: { text: true },
+        // magpie's imageSaid() wants a boolean, not a missing key: saying
+        // "no image" out loud is what keeps a text model out of image chats.
+        input: { text: true, image: vision },
+        output: { text: !embedding },
       },
       reasoning,
       tool_call: toolcall,
       attachment: vision,
-      modalities: { input, output: ["text"] },
+      modalities: { input, output: embedding ? [] : ["text"] },
     },
   ]
 }
@@ -178,6 +193,7 @@ function authError(status, body) {
   const html = typeof body === "string" && body.trimStart().startsWith("<")
   const error = new Error(said || (html || status === 403 ? CLOUDFLARE_HINT : `HTTP ${status}`))
   error.status = status
+  if (html) error.cloudflare = true
   return error
 }
 
@@ -828,15 +844,16 @@ const CLAIMS = {
 
 // tokens per credit, as the portal itself states it: a claim whose reward is
 // in tokens and whose line quotes credits ("+3,500 Credits"). 0 when unknown.
-function tokensPerCredit(S) {
-  for (const claim of Array.isArray(S?.claims) ? S.claims : []) {
-    const credits = /\+\s*([\d,]+)\s*Credits/i.exec(String(claim?.sub || ""))
-    const reward = Number(claim?.reward) || 0
-    if (!credits || reward <= 0) continue
-    const n = Number(credits[1].replace(/,/g, ""))
-    if (n > 0) return reward / n
-  }
-  return 0
+// The credits a claim quotes in its own line (" +3,500 Credits · 签到额度 "),
+// read straight off the portal's words. `null` when the line quotes no credits
+// — a "+500 万 Tokens" pack, or a claim with no line at all — and then nothing
+// is added: a token count is not a credit count.
+function creditsInSub(sub) {
+  const match = /\+\s*([\d.,]+)\s*(万|亿)?\s*Credits/i.exec(String(sub || ""))
+  if (!match) return null
+  const n = Number(match[1].replace(/[,，]/g, ""))
+  if (!Number.isFinite(n)) return null
+  return match[2] === "万" ? n * 10_000 : match[2] === "亿" ? n * 100_000_000 : n
 }
 
 // 门户按北京时间的自然日发这份额度。
@@ -949,9 +966,6 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
   }
   const authHook = {
     provider: PROVIDER,
-    // magpie shows this next to the credential form; the key page is where a
-    // user gets one.
-    website: "https://bailucode.com/api_platform/#api-keys",
     async loader(getAuth) {
       const auth = await getAuth()
       if (auth?.type !== "api" || !auth.key) return {}
@@ -1028,14 +1042,23 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       if (session) {
         try {
           const { wallet, html, email } = await portalWallet(session, fetchImpl)
-          // 先用 check_session 的实时数字（已用/剩余都在那儿），页面钱包只作兜底
+          const pageWindows = quotaWindows(wallet, html)
+          // check_session is the live figure; the page wallet lags behind it
+          // (it read 0 used after a million tokens). A page that answers is
+          // therefore only a last resort for a session that never answered at
+          // all, and the card says so instead of quietly showing stale rows.
           let windows = []
+          let note = ""
           try {
             windows = sessionWindows(await portalSession(session, fetchImpl))
           } catch (error) {
+            note = `实时额度没读到（${error?.message || error}）`
             log(`BAILU: check_session failed — ${error?.message || error}`)
           }
-          if (!windows.length) windows = quotaWindows(wallet, html)
+          if (!windows.length && !lastGood.has(scope) && pageWindows.length) {
+            windows = pageWindows
+            note = `${note ? note + "；" : ""}下面这组来自门户页面的钱包，会滞后`
+          }
           value = {
             plan: "白鹿通行证",
             windows,
@@ -1044,9 +1067,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
             // 才说页面可能改版。
             ...(wallet?.api?.ok === false
               ? { error: "API 额度当前不可用（门户显示未开通或已停用）" }
-              : windows.length
-                ? {}
-                : { error: "门户的额度字段读不到（页面可能改版），不敢当成 0 显示" }),
+              : note && windows.length
+                ? { error: note }
+                : windows.length
+                  ? {}
+                  : {
+                      error: `${note ? note + "；" : ""}门户的额度字段读不到（页面可能改版），不敢当成 0 显示`,
+                    }),
           }
           log(`BAILU: quota read — ${windows.length} window(s)`)
         } catch (error) {
@@ -1108,13 +1135,11 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const done = []
       const refused = [] // the portal would not take it from here; a person can
       const failed = [] // the request itself broke
-      // The portal quotes one currency in `sub` and pays another in `reward`:
-      // the checkin line reads "+3,500 Credits" while `reward` is 10,500,000
-      // tokens, i.e. 3,000 tokens per credit. The host prints `credit` as
-      // credits, so convert with the portal's own rate and never add a
-      // token-only pack in.
+      // The portal quotes the unit in each claim's own line (`+3,500 Credits`,
+      // `+500 万 Tokens`) while `reward` is always tokens. `credit` is read
+      // from the line, so a token figure is never counted as credits and a
+      // claim that quotes no unit adds nothing.
       let credit = 0
-      const rate = tokensPerCredit(wallet)
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
         let data
@@ -1132,12 +1157,11 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         }
         if (data?.success || data?.already_claimed) {
           const quote = String(claim.sub || "").split("·")[0].trim()
-          const reward = Number(claim.reward) || 0
-          done.push(target.label + (data?.already_claimed ? "已领" : quote ? " " + quote : reward ? " +" + reward : ""))
+          done.push(target.label + (data?.already_claimed ? "已领" : quote ? " " + quote : ""))
           if (!data?.already_claimed) {
-            if (/Credits/i.test(quote)) credit += rate > 0 ? Math.round(reward / rate) : reward
-            else if (!quote) credit += reward // units unknown: keep the old behaviour
-            // a "+N Tokens" claim is a pack, not credits — nothing to add here
+            const quoted = creditsInSub(claim.sub)
+            if (quoted !== null) credit += quoted
+            // a "+N Tokens" pack, or a line with no unit: nothing to add
           }
           continue
         }
@@ -1176,6 +1200,9 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         ...(was.name === undefined ? { name: PROVIDER_NAME } : {}),
         ...(was.npm === undefined ? { npm } : {}),
         ...(was.api === undefined ? { api: base } : {}),
+        // magpie shows the provider's website next to its card and form; the
+        // key page is the only address worth linking here.
+        ...(was.website === undefined ? { website: KEY_PAGE } : {}),
         models: {
           ...Object.fromEntries(seedEntries(base, npm)),
           ...(was.models ?? {}),

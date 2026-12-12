@@ -44,13 +44,14 @@ Three ways, all from the provider's own sign-in:
 
 ## What the card shows
 
-`GET /openapi/v1/models` gives the key's own model list (9 ids at the time of
-writing, all `bailu-*` / `yuyu-*`; the gateway's count is its own, and it served
-27 earlier that day). The quota is account-scoped: its live numbers come from
-the signed-in session (`POST /api/auth {"action":"check_session"}`), because the
-page's embedded wallet `var S = {...}` lags (it read `api.used = 0` after a
-million tokens). The card follows magpie's `amount = used` convention (not
-remaining):
+`GET /openapi/v1/models` gives the key's own model list (26 ids on 2026-12-12,
+all `bailu-*` / `yuyu-*` / `apex-*`; the gateway's count is its own). The quota
+is account-scoped: its live numbers come from the signed-in session
+(`POST /api/auth {"action":"check_session"}`), because the page's embedded wall
+`var S = {...}` lags (it read `api.used = 0` after a million tokens). A page
+wallet is used only when the session has never answered, and the card says the
+figures are old rather than passing them off as live. The card follows magpie's
+`amount = used` convention (not remaining):
 
 | Line | From (check_session) | Example |
 | --- | --- | --- |
@@ -85,17 +86,21 @@ three daily items when it can, and reports what the portal said when it can't:
   (`{"captchaTicket":"…"}`, `BAILUCODE_CAPTCHA`).
 - `claimed` — at least one item was taken and the credit is reported; anything
   the portal refused is listed in the message, and the next round reads the
-  updated wallet. The portal quotes one currency per item (`+3,500 Credits`,
-  `+500 万 Tokens`) while its `reward` is always tokens; `credit` is reported in
-  credits at the portal's own 3,000 tokens/credit, and a token-only pack is
-  quoted in tokens instead of being added to it.
+  updated wallet. The portal quotes the unit in each item's own line
+  (`+3,500 Credits`, `+500 万 Tokens`) while `reward` is always tokens; `credit`
+  is read off that line, so a token-only pack stays a token figure and an item
+  that quotes no unit adds nothing instead of passing a token count as credits.
 
 ## Notes
 
-- Model capabilities come from `GET /models` itself (`multimodal.vision`,
-  `architecture.input_modalities`, `reasoning`), not from the name: `bailu-auto`
-  sees images, `bailu-2.7` does not. Entries are written both ways, ai-sdk v5
-  (`capabilities.*`, `limit.input`) for magpie and the v4 keys for OpenCode.
+- Model capabilities come from `GET /models` itself, one field at a time
+  (`multimodal.vision`, `architecture.input_modalities`, `reasoning`), not from
+  the name: `bailu-auto` sees images, `bailu-2.7` does not, and a model that
+  says nothing about reasoning still gets the family rule. Entries are written
+  both ways, ai-sdk v5 (`capabilities.*`, `limit.input`) for magpie and the v4
+  keys for OpenCode; `capabilities.input.image` is always a boolean, and an
+  embedding model carries `capabilities.output.text: false` so magpie keeps it
+  out of the chat picker.
 - `GET /models` still lists `bailu-embedding` and `yuyu-embedding`, but
   `POST /embeddings` answers `404 model_not_found` for both (2026-12-12;
   `apex-embedding` works), so they are filtered out of the list.
