@@ -9,14 +9,13 @@
     "browser.mjs",
     "openai.mjs",
     "prompt.mjs",
-    "aistudio.mjs",
     "credits.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",
     "LICENSE"
   ],
-  "description": "The Gemini web app (gemini.google.com) as a model provider, plus Google AI Studio through an API key: the web app signed in through a browser window of its own, each request one streamed call to the app's own endpoint, and the plan's monthly API credits claimed through AI Studio's daily check-in",
+  "description": "The Gemini web app (gemini.google.com) as a model provider: your Google account signed in through a browser window of its own, each request one streamed call to the app's own endpoint, and a daily check-in that reports the monthly Gemini API credits an AI plan has waiting in AI Studio",
   "magpie": {
     "icon": "gemini-color",
     "maxConcurrency": 2
@@ -31,8 +30,7 @@
     "magpie-plugin",
     "opencode-plugin",
     "gemini",
-    "gemini-web",
-    "ai-studio"
+    "gemini-web"
   ],
   "license": "MIT",
   "exports": {
