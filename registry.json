@@ -250,6 +250,8 @@
         "zh": "用腾讯云遨驰终端（OrcaTerm）AI 助手的模型——DeepSeek、混元、GLM、Kimi——走账号每月问答额度。非官方，条款风险见 README。"
       }
     },
+    { "package": "@superhuangzy/zen-free-multi-auth", "name": "OpenCode Zen Free 多账号版", "icon": "opencode", "providers": ["zen-free-multi"],
+      "summary": { "en": "Multi-account OpenCode Zen Free: an account pool with per-account sessions, one Magpie proxy or Clash-subscription node per account (exit-IP dedupe), proxy/Clash import and rotation, health checks with retry and pause, 429 cooldown display, and a usage page with hourly token charts. Unlike @magpie-community/opencode-zen-free-auth, it keeps several accounts and binds each to its own proxy; provider id zen-free-multi, so both can be installed side by side.", "zh": "多账号版 OpenCode Zen Free：账号池与按账号会话隔离，每账号绑定一个 Magpie 代理或 Clash 订阅节点（按出口 IP 去重），支持代理/订阅导入与定期轮转，测活重试与失败暂停，429 冷却展示，附今日 Token 卡片与按节点/出口的小时趋势页面。与社区版 @magpie-community/opencode-zen-free-auth 的区别：多账号、代理绑定、Clash 轮转与用量页面；provider id 为 zen-free-multi，可与社区版并存。" } },
     { "package": "magpie-aws-bedrock-sso", "name": "AWS Bedrock SSO", "providers": ["bedrock-sso"],
       "summary": { "en": "Use Amazon Bedrock Claude and GPT models with your AWS CLI profile, including SSO / IAM Identity Center. SigV4 authentication; no Bedrock API key needed.", "zh": "使用 AWS CLI 配置（支持 SSO / IAM Identity Center）接入 Amazon Bedrock 的 Claude 和 GPT 模型，通过 SigV4 签名，无需 Bedrock API 密钥。" } },
     { "package": "magpie-aws-quick", "name": "Amazon Quick", "icon": "https://aws.amazon.com/favicon.ico", "providers": ["aws-quick"],
