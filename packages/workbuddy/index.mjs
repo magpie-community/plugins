@@ -3842,9 +3842,27 @@ async function meter(site, a, path, body = {}) {
   if (!res.ok) said.invalidToken = invalidToken(res)
   const err = (message) => Object.assign(new Error(message), said)
   if (!res.ok) {
-    if (code) throw err(env.msg || `error ${code}`)
+    // what the reply says when it has no msg: another message field of its
+    // JSON, else the first ~200 characters of a body that isn't JSON (an
+    // HTML page's tags dropped, whitespace collapsed), so a failed check-in's
+    // card and magpie's log say more than the status (plugins#2342). An
+    // empty body, or JSON with no message field, reads as before. A
+    // token-like run in the reply is masked.
+    const field = (v) => (typeof v === "string" && v.trim() ? v : "")
+    let more = field(env.message) || field(env.error?.message) || (parsed ? "" : raw.trim().slice(0, 16384))
+    more = (/^\s*</.test(more) ? more.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : more)
+      .replace(/\s+/g, " ")
+      .trim()
+    if (more) {
+      if (a?.access && String(a.access).length >= 8) more = more.split(String(a.access)).join("…")
+      more = more
+        .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+        .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+      if (more.length > 200) more = more.slice(0, 200).trimEnd() + "…"
+    }
+    if (code) throw err(env.msg || (more ? `error ${code}: ${more}` : `error ${code}`))
     if (env.msg) throw err(env.msg)
-    throw err(statusText(res.status))
+    throw err(more || statusText(res.status))
   }
   if (code) throw err(env.msg || `error ${code}`)
   return env.data ?? null
