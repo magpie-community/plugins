@@ -73,6 +73,18 @@ test("claim：三档都失败 → claimed false 且不抛出", async () => {
   assert.equal(r.message, "c");
 });
 
+test("claim：JSON 没有 message 时保留状态码与响应体的说明", async () => {
+  const { fetchImpl } = sequenceFetch([
+    { status: 400, body: JSON.stringify({ success: false, error: "没有可用计划" }) },
+    { status: 400, body: JSON.stringify({ success: false, error: "没有可用计划" }) },
+    { status: 400, body: JSON.stringify({ success: false, error: "没有可用计划" }) },
+  ]);
+  const r = await claimCodingPlan("https://gitcode.example", "tok", { fetchImpl, clientVersion: "5.2.3" });
+  assert.equal(r.claimed, false);
+  assert.equal(r.attempts[0].message, "HTTP 400: 没有可用计划");
+  assert.equal(r.message, "HTTP 400: 没有可用计划");
+});
+
 test("planNeedsClaim：缺失/空名 → 需要领取", () => {
   assert.equal(planNeedsClaim({}), true);
   assert.equal(planNeedsClaim(null), true);
