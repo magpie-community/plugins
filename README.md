@@ -138,6 +138,7 @@ These give tools to every agent magpie connects. magpie serves them on its MCP s
 | [searchapi](packages/searchapi) | `web_search` (Google's organic results with title, link and snippet, 1 to 10 a page), with a SearchApi API key; also listed under Web search |
 | [dots-search](packages/dots-search) | Xiaohongshu's Dots AI as a web search source, plus `xhs_dots_search`, `xhs_dots_note` and `xhs_dots_collect` to read a note's text, images and all comments; also listed under Web search |
 | [calc](packages/calc) | `eval` exact arithmetic in fractions, `convert` units (data, time, length, mass, angle, temperature), `date` calendar date math across time zones and DST. No network, no key |
+| [ccx](packages/ccx) | `sessions` lists Claude Code or Codex conversations, `read` reads one in pages (messages, tool calls in short, the plan) so another agent can carry on the task. Nothing is read until you allow it; what is read goes to the model that asks |
 
 ```sh
 magpie plugin add @magpie-community/tools-<name>
