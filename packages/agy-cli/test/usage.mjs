@@ -2649,3 +2649,39 @@ test("AntigravityBridgePlugin declares plugin.auth.usageCmdOnly === true", async
   const plugin = await AntigravityBridgePlugin({}, {})
   assert.strictEqual(plugin.auth.usageCmdOnly, true)
 })
+
+test("Google wanting the account verified is said on the usage card with the whole link, not as an account that isn't eligible (#2369)", async t => {
+  const real = readFileSync(path.join(import.meta.dirname, "..", "..", "agy-tui", "test", "agy-1.5.29-eligibility-usage.txt"), "utf8")
+  const link = /https:\/\/accounts\.google\.com\/\S+/.exec(real)[0]
+
+  const f = await fixture(t, { TEST_VERSION: "1.5.29", TEST_MODE: "fail", TEST_ERROR: real })
+  const read = usageReader(() => f.executable, {
+    ...f.options,
+    signIn: async () => ({ state: "present", fp: "fp-verify-2369", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }),
+  })
+  const u = await read({ printOnly: true, asked: true })
+  assert.deepEqual(u.windows, [])
+  assert.equal(u.signIn, "kept")
+  assert.ok(u.error.includes(`this Google account needs to be verified: open ${link} in a browser`), u.error)
+  assert.ok(!u.error.includes("not eligible"), u.error)
+  await f.assertClean()
+
+  // -p /usage JSON error report whose link is on stderr, and a non-printOnly read must not treat it as ineligible fallback to acp
+  const fReport = await fixture(t, {
+    TEST_VERSION: "1.5.29",
+    TEST_MODE: "fail",
+    TEST_FAILURE_REPORT: JSON.stringify({ status: "ERROR", response: "", error: "Eligibility check failed: Verify your account to continue." }),
+    TEST_ERROR: real,
+  })
+  const readReport = usageReader(() => fReport.executable, {
+    ...fReport.options,
+    signIn: async () => ({ state: "present", fp: "fp-verify-2369-json", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }),
+  })
+  const uReport = await readReport({ asked: true })
+  assert.equal(uReport.signIn, "kept")
+  assert.ok(uReport.error.includes(`this Google account needs to be verified: open ${link} in a browser`), uReport.error)
+  assert.ok(!uReport.error.includes("not eligible"), uReport.error)
+  const calls = (await fReport.logs()).map(l => l.args)
+  assert.ok(calls.every(a => a[0] !== "acp"), JSON.stringify(calls))
+  await fReport.assertClean()
+})

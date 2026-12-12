@@ -196,11 +196,16 @@ export function agyRefusal(output) {
 // account agy acp named a tier for, plugins#2258)
 export const INELIGIBLE_READ = "agy reports that this account is not eligible for Antigravity."
 
-function commandFailure(output) {
-  if (/not (?:logged|signed) in(?:to)?\b|unauthenticated|authentication required|login required|please (?:log|sign) in|sign in again|\binvalid_grant\b/i.test(withoutDiagnostics(output))) {
+function commandFailure(output, raw = "") {
+  const said = withoutDiagnostics(output)
+  const rawSaid = raw ? withoutDiagnostics(raw) : ""
+  if (/not (?:logged|signed) in(?:to)?\b|unauthenticated|authentication required|login required|please (?:log|sign) in|sign in again|\binvalid_grant\b/i.test(said)) {
     return new UsageError("agy usage needs authentication. Run `agy` in a terminal to sign in again.", { kind: "auth" })
   }
-  if (LICENSE_REFUSAL.test(withoutDiagnostics(output))) return new UsageError(LICENSE_REFUSED)
+  if (LICENSE_REFUSAL.test(said)) return new UsageError(LICENSE_REFUSED)
+  if (VERIFY_REFUSAL.test(said) || VERIFY_REFUSAL.test(rawSaid)) {
+    return new UsageError(verifyRefused(verifyLinkIn(said) || verifyLinkIn(rawSaid)))
+  }
   const eligibility = ELIGIBILITY.test(output)
   const network = NETWORK.test(output)
   if (network) return new UsageError(`agy usage ${eligibility ? "eligibility check " : ""}failed on a network request. Check network or proxy settings.`)
@@ -892,7 +897,7 @@ export async function fetchUsage(agy, {
     const said = report?.status && report.status !== "SUCCESS"
       ? text(report.error) || text(report.response)
       : result.stderr + "\n" + result.stdout
-    const failure = commandFailure(said)
+    const failure = commandFailure(said, result.stderr + "\n" + result.stdout)
     failure.output ||= result.stderr + "\n" + result.stdout
     if (failure.ineligible && !printOnly && !usageCmdOnly) {
       const served = await servedQuota(agy, folder, options, { acpArgs: await acpArgs(agy).catch(() => []), clientInfo, onSession })
