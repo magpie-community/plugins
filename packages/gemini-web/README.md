@@ -5,11 +5,6 @@ gemini.google.com, on your Google account (or on none), used the way the
 app's own page uses it. Text only; the client's tools are asked for as
 text. Unofficial: Google can change or stop it at any time.
 
-The daily check-in reads AI Studio's billing page in the signed-in account
-and reports whether the monthly API credits a Google AI plan includes are
-waiting. It presses nothing: terms, billing and the claim itself stay with
-the account holder. See [Monthly API credits](#monthly-api-credits).
-
 ## How it works
 
 1. **Sign in.** "在单独的浏览器窗口登录 Google 账号" opens Chrome (or Edge,
@@ -113,49 +108,35 @@ time to start answering.
 - Thinking output and paid-plan models (4 Carbon, 4 Neon).
 - The delete after each reply against a real account: its request is the
   one the app and gemini-webapi send, and was not sent from here.
-- The credit check against a real plan: the signed-in billing page, its
-  claim card and its balance text could not be observed without a Google AI
-  plan. The classifier recognises only the wording Google's AI-plan and
-  billing docs use; anything else is reported as an unrecognised page, not
-  as a claim or as nothing waiting.
 
-## Monthly API credits
+## Monthly Gemini API credits
 
-Google AI Pro and Ultra plans include monthly Google Cloud credits for the
-Gemini API (`https://aistudio.google.com/docs/google-ai-plans`). Google
-publishes no API to claim them. With the daily check-in on, the plugin opens
-`https://aistudio.google.com/billing` in the account's own browser profile,
-reads what the page shows, and closes the window:
+In magpie versions with account card actions, select **AI Studio API credits**
+on a signed-in Gemini Web card. Confirm to open [Google's claim page](https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits)
+in your default browser. Check that the browser is signed in as the primary
+Google AI Pro or Ultra subscriber. It may use a different account from the
+plugin's separate browser profile. The button shows no eligibility or balance.
 
-- a claim control (`Redeem`, `Claim monthly credits`) → credits are waiting,
-  with a link for the account holder to claim them;
-- billing or prepay text → the first claim needs the holder's setup and the
-  $5 prepay deposit;
-- a credit balance and neither of those → nothing waiting;
-- anything else, or Google's sign-in page → a failure that says so.
+For the first claim, choose the project and billing account, review the terms
+and redeem in AI Studio. New Prepay accounts require a minimum $5 deposit.
+Leave **Auto-apply future Google Developer Program credits to this billing account**
+checked so Google applies future monthly grants automatically. See
+[Google's instructions](https://aistudio.google.com/docs/google-ai-plans).
 
-The plugin never presses a button, so it cannot accept the Developer Program
-terms, set up billing or pay the deposit. After each look, the next one waits
-a day plus a random 0–6 hours; a failed or unrecognised look waits six hours
-plus the same spread, because the host retries a failed check-in after 30
-minutes and every look starts a browser. The window uses the browser the
-sign-in picked. A lock file keeps two magpie instances from opening the same
-profile.
+To use the credits for code generation, enter the project's paid AI Studio key
+in magpie's **Google Gemini** preset (`google`). Usage beyond the credits may
+incur charges. Requests to `gemini-web` still use the web app.
 
 ## Settings
 
 - `GEMINI_WEB_BROWSER`: the browser to open, when it isn't found.
 - `GEMINI_WEB_PROFILE`: where the plugin keeps its browser profiles.
-- `GEMINI_WEB_CREDITS`: the check-in's ledger (default
-  `~/.config/magpie/gemini-web-credits.json`).
 
 ---
 
 ## 中文
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
-
-每日签到会在已登录账号自己的浏览器里读取 AI Studio 的结算页，报告 Google AI 套餐附带的月度 API 抵扣金是否有待领取。插件不按任何按钮：条款、结算和领取都由账号持有人完成。见下文「月度 API 抵扣金」。
 
 - **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器；装了两个及以上时先问用哪个）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌读一次后留着，不会每次请求都去取；过了 15 分钟仍照用（最多六小时），同时在后台重新读 `/app`，所以停了一阵后的请求不用等页面；Google 不认的令牌会换新的再发一次。同时需要页面的请求和模型列表共用一次读取。没有本地后端、没有文件上传、没有重试等待。
@@ -164,15 +145,12 @@ profile.
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
 - **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。
-- **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型；以及用真实套餐检查抵扣金（没有套餐账号，登录后的结算页、领取卡片和余额文字都未能观察。页面识别只用 Google AI 套餐与结算文档里的措辞，其他页面按无法识别报告，不当成已领取或没有待领取）。
+- **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型。
 
-## 月度 API 抵扣金
+### 每月 Gemini API 抵扣金
 
-Google AI Pro 与 Ultra 套餐包含每月用于 Gemini API 的 Google Cloud 抵扣金（`https://aistudio.google.com/docs/google-ai-plans`），Google 没有公开的领取 API。打开每日签到后，插件在账号自己的浏览器配置里打开 `https://aistudio.google.com/billing`，读取页面后关闭窗口：
+在支持账号卡片操作的 magpie 中，点击已登录的 Gemini 网页版账号卡片上的 **AI Studio API 抵扣金**，确认后在默认浏览器打开 [Google 领取页](https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits)。默认浏览器与插件的独立浏览器可能登录了不同账号，请核对当前账号是否为 Google AI Pro 或 Ultra 主订阅账号。按钮不显示领取资格或余额。
 
-- 有领取控件（`Redeem`、`Claim monthly credits`）：有抵扣金待领取，消息里给出链接，由账号持有人领取；
-- 出现结算或预付款文字：首次领取需要持有人完成结算设置和 $5 预付款；
-- 有抵扣金余额但没有上述两项：没有待领取的抵扣金；
-- 其他页面或 Google 登录页：按无法识别报告失败。
+首次领取时，在 AI Studio 选择项目和结算账号，阅读条款并自行确认领取。新建 Prepay 结算账号至少需要预付 5 美元。保留 **Auto-apply future Google Developer Program credits to this billing account** 选项，Google 会自动将后续每月的抵扣金计入该结算账号。详见 [Google 套餐说明](https://aistudio.google.com/docs/google-ai-plans)。
 
-插件不按任何按钮，因此不会替用户接受 Developer Program 条款、设置结算或支付预付款。每次读取后，下一次在一天再加随机 0–6 小时；失败或无法识别时等待六小时再加同样的随机间隔，因为宿主会在 30 分钟后重试失败的签到，而每次读取都会启动浏览器。窗口使用登录时选的浏览器。锁文件防止两个 magpie 实例同时打开同一配置。
+要用抵扣金生成代码，请在 magpie 内置的 **Google Gemini**（`google`）中填入该项目的付费 API Key。超出抵扣金的用量可能产生费用。`gemini-web` 仍使用网页版额度。

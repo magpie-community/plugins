@@ -9,7 +9,6 @@ import { realpathSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { browserCandidates, renew, profileRoot, signIn } from "./browser.mjs"
-import { creditHooks } from "./credits.mjs"
 import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
 import { completion, sse } from "./openai.mjs"
 import { TOOL_LIMIT_CORRECTION, claimsToolLimit, flatten, parse, toolsOn } from "./prompt.mjs"
@@ -163,7 +162,7 @@ function browserSelectEntries(paths) {
   return entries
 }
 
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList, credits } = {}) {
+export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
   const sessions = new Map()
@@ -271,15 +270,6 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     auth: {
       provider: ID,
       maxConcurrency: 2,
-      // A Google AI plan's monthly API credits belong to the account signed
-      // in here: magpie's daily check-in reads AI Studio's billing page and
-      // reports what it shows, with a random 0-6 hours between looks.
-      checkin: async (getAuth) => {
-        const auth = await getAuth()
-        if (!cookiesOf(auth) || !auth?.refresh)
-          return { outcome: "inactive", message: "领取抵扣金需要先用 Google 账号登录；访客没有可领取的订阅抵扣金。" }
-        return await creditHooks(credits).checkin(auth)
-      },
       methods: [
         {
           type: "oauth",
@@ -366,8 +356,30 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
   }
 }
 
-export default async function GeminiWebProvider({ client } = {}) {
-  return createPlugin({ client })
+export default async function GeminiWebProvider({ client, magpie } = {}) {
+  const plugin = createPlugin({ client })
+  if (!magpie?.cardActions) return plugin
+
+  const credits = {
+    id: "ai-studio-credits",
+    label: "AI Studio API credits",
+    labels: { zh: "AI Studio API 抵扣金" },
+    confirm: "Open AI Studio in your default browser? Check the primary subscriber account and keep Auto-apply checked for future monthly credits.",
+    confirms: { zh: "在默认浏览器中打开 AI Studio？请确认登录的是主订阅账号，首次领取时保留自动应用选项，后续抵扣金将按月入账。" },
+  }
+  plugin.auth.usage = async (getAuth) => {
+    const account = await getAuth()
+    return { user: account?.accountId, signIn: "kept", windows: [], actions: cookiesOf(account) ? [credits] : [] }
+  }
+  plugin.auth.action = async (getAuth, _provider, { id }) => {
+    if (id !== credits.id || !cookiesOf(await getAuth())) throw new Error("此账号无法打开 AI Studio 抵扣金设置。")
+    return {
+      url: "https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits",
+      message: "Complete setup in AI Studio. Google applies future credits when Auto-apply is enabled.",
+      messages: { zh: "请在 AI Studio 完成首次领取。启用自动应用后，Google 会按月入账。" },
+    }
+  }
+  return plugin
 }
 
 export const _internal = { createPlugin, models, BASE, ID, GeminiError, browserName, askOnce }
