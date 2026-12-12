@@ -94,6 +94,39 @@ the same account share the prefix. Two provider options:
 create a key on browser sign-in (default on), prune old magpie keys (default off,
 keeps this account's newest two).
 
+A third option adds the context guard. It never judges a request before it is
+sent — HTTP 200 and every non-400 response pass through untouched, so a request
+the vendor serves is never blocked locally. After an upstream generic 400
+(`inference request is invalid`) an estimate of the prompt decides whether to
+re-label it as `400 context_length_exceeded`, keeping the vendor's message:
+
+- **Low estimate (default)** — the deliberately LOW under-count. A generic 400
+  is re-labelled only when that estimate already reaches the declared window.
+  It is not a mathematical lower bound, so a false positive is still possible.
+- **Generous estimate (`context_guard_generous_estimate`, off by default)** —
+  the entropy-fitted HIGH estimate, which re-labels more generic 400s. It is not
+  a tokenizer or a mathematical upper bound; a false positive costs at most one
+  extra context compaction/retry and never blocks a served request.
+
+Separately, `repair_reasoning_alias` (default on) drops only the replayed
+`reasoning` alias on flash-6.8 chat before sending, keeping `reasoning_content`
+as magpie core does. It has its own switch: turning `context_guard` off does not
+turn this repair off. The guard itself does not touch the request body.
+
+The low estimator under-counts measured text families (English ~6 bytes/token with measured run caps of 8/128/16/8/64, CJK 0.4/char, digits 3.5/char, emoji 2, images skipped, reply budget not counted); on the 21 training families it never exceeds the real count (median 0.58x). The high estimator is entropy-band calibrated on 33 API-measured families; it favours recall over precision. The full 33-family corpus (21 training + 12 held-out; each row has the exact text and API prompt_tokens/content) is committed in `testdata/high-estimator-corpus.json`. Across all 38 measured families (those 33 plus five magpie-core repeated-word fixtures) the high estimate stays at or above the real count, min 1.005x, median ~1.9x, max 3.08x. Structural overhead is per wire: chat 100 (measured 127), Anthropic 4, Responses 4. The window comes from the live catalogue.
+
+
+The guard covers **sensenova-\* models only**: SenseNova's 400 is the
+ambiguous one, so re-labelling it is the only way to tell an over-window request
+from a malformed one. DeepSeek answers with a precise Go error
+(`json: cannot unmarshal ...`), so its 400 already says what went wrong — guarding
+it there would add false-classification risk without adding disambiguation. Two
+options control the guard, plus the separate repair switch:
+
+- `context_guard` (default on) — the guard itself; off disables it everywhere and keeps every vendor error.
+- `context_guard_generous_estimate` (default off) — classify with the high estimate instead of the default low one.
+- `repair_reasoning_alias` (default on) — drop the replayed `reasoning` alias before sending; independent of the guard.
+
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue
 intersected with the plan's coverage. On Windows credentials are DPAPI-sealed; when

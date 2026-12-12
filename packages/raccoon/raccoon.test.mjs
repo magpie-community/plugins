@@ -910,6 +910,118 @@ test("60s renewed cache persists tokens via save without calling /refresh twice"
   expect(savesB.at(-1)?.refresh).toBe("RT-1")
 })
 
+test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (magpie#7668)", async () => {
+  const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const model = "sn-sensenova-6-8-flash-p"
+  const sse = "data: " + JSON.stringify({ model: "upstream", choices: [{ delta: { content: "2" } }] }) + String.fromCharCode(10,10) + "data: [DONE]" + String.fromCharCode(10,10)
+  let seen
+  let seenHeaders
+  let rawBody
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": async (req) => {
+      rawBody = await req.text()
+      seen = JSON.parse(rawBody)
+      seenHeaders = req.headers
+      return seen.stream
+        ? new Response(sse, { headers: { "content-type": "text/event-stream" } })
+        : Response.json({ choices: [{ message: { content: "2" } }] })
+    },
+  })
+  const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const cases = [
+    [{ reasoning: "x", reasoning_content: "x" }, "assistant", true],
+    [{ reasoning: "x", reasoning_content: "different" }, "assistant", false],
+    [{ reasoning: { text: "x" }, reasoning_content: { text: "x" } }, "assistant", true],
+    [{ reasoning: 1, reasoning_content: 1 }, "assistant", false],
+  ]
+  for (const [extra, role, stream] of cases) {
+    const message = { role, content: "c", ...extra }
+    const result = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model, stream, messages: [message] }),
+    })
+    expect(result.status).toBe(200)
+    expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false)
+    expect(seen.messages[0].reasoning_content).toEqual(extra.reasoning_content)
+    expect(seenHeaders.get("authorization")).toBe(`Bearer ${token}`)
+    expect(seenHeaders.get("content-type")).toContain("application/json")
+    const cl = seenHeaders.get("content-length")
+    if (cl !== null) expect(Number(cl)).toBe(Buffer.byteLength(rawBody, "utf8"))
+  }
+  // standalone reasoning is real thinking text: keep it, including on an
+  // assistant tool-call turn, and keep reasoning_details untouched.
+  const toolTurn = { role: "assistant", content: "", reasoning: "plan A: call get_number",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "get_number", arguments: "{}" } }] }
+  for (const [msg, label] of [
+    [{ role: "assistant", content: "c", reasoning: "x" }, "lone reasoning"],
+    [{ role: "assistant", content: "c", reasoning_content: "x" }, "lone reasoning_content"],
+    [{ role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }, "reasoning_details"],
+    [{ role: "tool", tool_call_id: "c1", content: "result", reasoning: "x", reasoning_content: "x" }, "tool message"],
+    [toolTurn, "assistant tool-call turn"],
+  ]) {
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model, stream: false, messages: [msg] }),
+    })
+    expect(seen.messages[0]).toEqual(msg)
+  }
+
+  // negative: ids that merely contain the parts, and a non-flash id, are
+  // untouched - the match is exact (yetone's review).
+  const untouched = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+  for (const other of ["sn-sensenova-6-8-flash-lite-p", "sn-sensenova-6-5-flash", "sn-glm-5-3-flash", "sn-kimi-k3"]) {
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: other, stream: true, messages: [untouched] }),
+    })
+    expect(seen.messages[0]).toEqual(untouched)
+  }
+  // positive: both measured ids get the rewrite
+  for (const exact of ["sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-lite"]) {
+    const msg = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: exact, stream: true, messages: [msg] }),
+    })
+    expect(seen.messages[0].reasoning).toBeUndefined()
+    expect(seen.messages[0].reasoning_content).toEqual("x")
+  }
+})
+
+test("a relative URL input bypasses the optional rewrite safely and reaches fetch unchanged", async () => {
+  // The reasoning hook calls new URL() on the request path. A relative/odd
+  // input must not throw there: the request continues on the normal path
+  // with its original input and init untouched.
+  const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    calls.push({ input, init })
+    return Response.json({ choices: [] })
+  }
+  try {
+    const input = "http://[not-a-valid-url"
+    const body = JSON.stringify({ model: "sn-sensenova-6-8-flash-lite", messages: [
+      { role: "assistant", content: "x", reasoning: "a", reasoning_content: "b" },
+    ] })
+    const init = { method: "POST", body, headers: { "content-type": "application/json" } }
+    const res = await loader.fetch(input, init)
+    expect(res.status).toBe(200)
+    const chat = calls.find((c) => c.input === input)
+    expect(chat).toBeDefined()
+    // The malformed URL cannot be parsed, so the hook leaves the body alone
+    // rather than throwing or rewriting it.
+    expect(chat.init.body).toBe(body)
+    // The normal fetch path builds the desktop headers; only require that
+    // the caller's Content-Type survived and the request was not corrupted.
+    expect(new Headers(chat.init.headers).get("content-type")).toBe("application/json")
+    expect(chat.init.method).toBe("POST")
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 test("loader refreshes on 401, strips x-api-key, rewrites split SSE stream, and passes 402 through", async () => {
   const tok1 = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const tok2 = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 7200 })

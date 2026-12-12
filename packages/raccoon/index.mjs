@@ -13,6 +13,11 @@ import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 
 const PROVIDER_ID = "raccoon"
+// Exact short ids measured with magpie#7668's double-reasoning 400:
+// the raccoon flash and flash-lite ids plus the issue's own -p spelling.
+const FLASH68_RACCOON_IDS = new Set([
+  "sn-sensenova-6-8-flash-lite", "sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-p",
+])
 const PROVIDER_NAME = "商汤小浣熊"
 const NPM = "@ai-sdk/openai-compatible"
 
@@ -2028,6 +2033,34 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
+            // magpie#7668: direct probes showed SenseNova 6.8 Flash rejects
+            // a replayed `reasoning` alias on stream and non-stream chat, with
+            // equal/different values, and on any message role. Magpie core
+            // keeps `reasoning_content` and drops only `reasoning`, so the
+            // reasoning text survives. Exact ids measured with that 400; an
+            // id-parts test would also match never-measured ids.
+            const modelName = String(requestedModel).split("/").pop() || ""
+            const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
+            let chatPath = false
+            try {
+              chatPath = new URL(req?.url ?? String(input), "http://localhost").pathname.endsWith("/chat/completions")
+            } catch {}
+            if (inScope && Array.isArray(parsedBody.messages) && chatPath) {
+              let changed = false
+              for (const message of parsedBody.messages) {
+                // A lone `reasoning` carries real thinking (pi sends it that
+                // way); only drop the replayed alias when reasoning_content
+                // is present too, as magpie#7668 measured.
+                if (message && typeof message === "object" && message.role === "assistant" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
+                  delete message.reasoning
+                  changed = true
+                }
+              }
+              if (changed) {
+                bodyText = JSON.stringify(parsedBody)
+                parsedBody = JSON.parse(bodyText)
+              }
+            }
 
             let a
             let didRenew = false
