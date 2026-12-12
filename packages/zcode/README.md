@@ -98,7 +98,9 @@ over Anthropic's Messages API. Provider id: `zcode`.
   - Uses the account the ZCode app on this computer is signed in to, its
     China sign-in too: then the plan's key is read with the BigModel
     account ZCode linked to it, only while that link is the signed-in
-    account's. For
+    account's (its user id read as ZCode reads it: ZCode 4.0 and later keep
+    Z.ai's user as given, id under `user_id`; before 0.1.84 that link was
+    missed and the sign-in fell back to Z.ai). For
     every request it reads ZCode's own credentials (`~/.zcode/v2`), so it
     follows ZCode as it signs in again, renews its session or switches to a
     team's plan, but only while ZCode is signed in to that same account.

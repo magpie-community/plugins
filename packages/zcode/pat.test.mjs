@@ -227,13 +227,16 @@ function enc(text) {
 const loc = (account) =>
   "project-key-location:v1:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel", account, null, 1, "non-team"]))
 
-function appHas() {
+// ZCode 3.18's own profile (id, username, displayName) by default; ZCode
+// 4.0 on keeps Z.ai's user as the site gave it, its id under user_id
+const PROFILE_318 = { id: "zc-1", username: "Ada", displayName: "Ada" }
+function appHas(userInfo = PROFILE_318) {
   mkdirSync(dir(), { recursive: true })
   const store = {
     zcodejwttoken: "Bearer " + ZJWT,
     "oauth:active_provider": "zai_cn",
     "oauth:zai_cn:access_token": "cn-oauth-token",
-    "oauth:zai_cn:user_info": JSON.stringify({ id: "zc-1", username: "Ada", displayName: "Ada" }),
+    "oauth:zai_cn:user_info": JSON.stringify(userInfo),
     "oauth:linked_bigmodel": JSON.stringify({ userId: "zc-1", customerId: "bm-cust-1", accessToken: "bm-linked-jwt" }),
     [loc("bm-cust-1")]: JSON.stringify({ organizationId: "org7", projectId: "proj7", apiKeyId: "k7" }),
   }
@@ -270,4 +273,35 @@ test("the ZCode app's key location whose key is gone, its copy gone too, is left
   const got = await (await m.authorize()).callback()
   const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
   expect(s.key).toBe("")
+})
+
+// caowuli on Discord (12-12), ZCode 4.2.0 signed in on China: its
+// user_info is Z.ai's user as given (commitSession saves rawProfile), id
+// under user_id, and the linked BigModel account names that id. Read as
+// ZCode reads it, the linked account's key location is taken, not passed
+// over for no one.
+test("ZCode 4.x's China sign-in (user_info as Z.ai gave it) takes the linked BigModel account's key", async () => {
+  appHas({ user_id: "zc-1", name: "Ada", email: "ada@example.cn", avatar: "" })
+  const calls = vendor({ copy: noRoute(200) })
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  expect(got.error).toBeUndefined()
+  expect(got.type).toBe("success")
+  const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
+  expect(s.site).toBe("bigmodel")
+  expect(s.key).toMatch(/^pat-/)
+  expect(tokenAsks(calls)[0]).toMatchObject({ path: "/api/biz/v1/organization/org7/projects/proj7/api_keys/k7/access_tokens", auth: "Bearer bm-linked-jwt" })
+})
+
+// a linked account named for someone else is still passed over
+test("ZCode 4.x's China sign-in whose linked BigModel account is another user's is not taken", async () => {
+  appHas({ user_id: "zc-2", name: "Bob", email: "bob@example.cn", avatar: "" })
+  const calls = vendor({ copy: noRoute(200) })
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  const s = got.type === "success" ? await _internal.located(_internal.stateOf({ ...got, type: "oauth" })) : {}
+  expect(s.key ?? "").not.toMatch(/^pat-/)
+  expect(calls.some((c) => c.auth === "Bearer bm-linked-jwt" || c.auth === "bm-linked-jwt")).toBe(false)
 })

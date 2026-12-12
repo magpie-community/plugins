@@ -2410,13 +2410,34 @@ function readJSON(path) {
 // ZCode linked to it, kept in oauth:linked_bigmodel while it is bound to
 // the signed-in user (oauthCredentialRepo's materialFromSnapshot). The
 // China sign-in's own token is never a business token.
+// profileId is the user id of a sign-in's user_info, read as ZCode reads it
+// (parseStoredUserProfile in zai-org/ZCode
+// packages/services/src/oauth/repo/oauthCredentialRepo.ts): its id when it
+// is ZCode's own profile (id, username and displayName), else, for Z.ai's
+// sign-ins (zai, zai_cn), Z.ai's user as the site gave it, whose id is
+// user_id. ZCode 4.0 on keeps the latter (commitSession saves rawProfile),
+// so reading id alone found no one, and the China sign-in's linked BigModel
+// account was never taken (caowuli on Discord, 12-12).
+function profileId(text, fam) {
+  let u
+  try {
+    u = JSON.parse(text ?? "null")
+  } catch {
+    return ""
+  }
+  if (!u || typeof u !== "object") return ""
+  if (typeof u.id === "string" && typeof u.username === "string" && typeof u.displayName === "string") return u.id
+  if ((fam === "zai" || fam === "zai_cn") && typeof u.user_id === "string") return u.user_id
+  return ""
+}
+
 function familyToken(store, key, fam) {
   const active = first(decrypt(key, store["oauth:active_provider"]))
   if (fam === "bigmodel" && active === "zai_cn") {
     let linked, me
     try {
       linked = JSON.parse(decrypt(key, store["oauth:linked_bigmodel"]) ?? "null")
-      me = String(JSON.parse(decrypt(key, store["oauth:zai_cn:user_info"]) ?? "{}")?.id ?? "")
+      me = profileId(decrypt(key, store["oauth:zai_cn:user_info"]), "zai_cn")
     } catch {}
     const token = first(linked?.accessToken)
     if (token && me && String(linked?.userId ?? "") === me) return { token, ids: [first(linked?.customerId), me].filter(Boolean) }
@@ -2425,7 +2446,7 @@ function familyToken(store, key, fam) {
   const token = first(decrypt(key, store[`oauth:${fam}:access_token`]))
   let me = ""
   try {
-    me = String(JSON.parse(decrypt(key, store[`oauth:${fam}:user_info`]) ?? "{}")?.id ?? "")
+    me = profileId(decrypt(key, store[`oauth:${fam}:user_info`]), fam)
   } catch {}
   return { token, ids: me ? [me] : [] }
 }
