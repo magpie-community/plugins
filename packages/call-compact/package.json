@@ -1,0 +1,74 @@
+{
+  "name": "@magpie-community/middleware-call-compact",
+  "version": "0.3.8",
+  "type": "module",
+  "main": "./src/plugin.mjs",
+  "description": "Per-agent context compaction for Codex and Claude in Magpie, including session turn limits on providers such as 星驰 (Xingchi) and Omni.",
+  "license": "MIT",
+  "engines": {
+    "bun": ">=1.4.2",
+    "node": ">=22"
+  },
+  "files": [
+    "src/",
+    "page/",
+    "bin/",
+    "README.md",
+    "LICENSE",
+    "options.example.json"
+  ],
+  "bin": {
+    "magpie-call-compact": "./bin/call-compact.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node scripts/check.mjs",
+    "pack:plugin": "node scripts/pack.mjs"
+  },
+  "keywords": [
+    "magpie-plugin",
+    "magpie",
+    "codex",
+    "claude-desktop",
+    "claude-code",
+    "compaction",
+    "turn-limit",
+    "星驰",
+    "xingchi",
+    "omni"
+  ],
+  "magpie": {
+    "page": {
+      "title": "Call Compact",
+      "titles": {
+        "zh": "轮次压缩",
+        "zh-TW": "輪次壓縮"
+      },
+      "file": "page/entry.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 48196,
+        "option": "pagePort"
+      }
+    },
+    "hooks": "./src/counter.hooks.mjs",
+    "middleware": "./src/trigger.middleware.js",
+    "options": {
+      "enabled": true,
+      "triggerOnInterval": true,
+      "summaryModel": "",
+      "interval": 95,
+      "providers": [],
+      "modelPrefixes": [],
+      "triggerTokens": 1000000,
+      "stateDir": "",
+      "pagePort": 48196,
+      "recoverTurnLimit": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/call-compact"
+  }
+}

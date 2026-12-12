@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="call-compact-token" content="__PAGE_TOKEN__">
+  <title>轮次压缩 · Call Compact</title>
+  <link rel="stylesheet" href="style.css"><script src="host.js" defer></script><script src="app.js" defer></script>
+</head>
+<body>
+  <div class="workspace">
+    <header class="page-head">
+      <div class="identity"><div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M19.4 8A8 8 0 0 0 5.7 5.4L3 8m0-5v5h5M4.6 16a8 8 0 0 0 13.7 2.6L21 16m0 5v-5h-5M9 12h6"/></svg></div><div><p class="eyebrow">CALL COMPACT</p><h1>轮次压缩</h1></div></div>
+      <div class="head-actions"><span id="enabled-badge" class="status-dot">连接中</span><button id="settings-open" class="button secondary"><svg viewBox="0 0 24 24"><path d="m9 3-1 3-3 1 1 3-2 2 2 2-1 3 3 1 1 3h6l1-3 3-1-1-3 2-2-2-2 1-3-3-1-1-3z"/><circle cx="12" cy="12" r="3"/></svg>压缩设置</button></div>
+    </header>
+    <p class="page-intro">主代理与每个子代理独立计数，分别请求客户端压缩上下文。</p>
+    <div id="connection-error" class="notice error" role="alert" hidden></div>
+    <section class="overview" aria-label="对话概览">
+      <div><span class="metric-label">独立计数记录</span><strong id="metric-total">—</strong><small>主代理与子代理分别记录</small></div>
+      <div><span class="metric-label">近期有调用</span><strong id="metric-active">—</strong><small>最近 5 分钟</small></div>
+      <div><span class="metric-label">等待压缩确认</span><strong id="metric-waiting">—</strong><small>已发信号，等待新摘要</small></div>
+      <div><span class="metric-label">未完成回复</span><strong id="metric-errors">—</strong><small>已观察到的累计次数</small></div>
+    </section>
+    <div class="policy"><span class="policy-icon" aria-hidden="true">↻</span><span id="policy-text">正在读取压缩策略…</span><span id="sync-state" class="sync-state">自动刷新 · 3 秒</span><button id="refresh" class="icon-button" aria-label="立即刷新" title="立即刷新">↻</button></div>
+    <section class="session-section" aria-labelledby="sessions-title">
+      <div class="section-head"><h2 id="sessions-title">对话</h2><span id="result-count" class="subtle"></span></div>
+      <div class="toolbar">
+        <div class="filters" role="group" aria-label="状态筛选"><button data-filter="all" aria-pressed="true">全部</button><button data-filter="near" aria-pressed="false">接近阈值</button><button data-filter="waiting" aria-pressed="false">等待确认</button><button data-filter="error" aria-pressed="false">异常</button></div>
+        <div class="search-group"><label class="search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="search" type="search" aria-label="搜索对话" placeholder="搜索备注、会话 ID 或模型"></label><select id="client-filter" aria-label="筛选客户端"><option value="all">所有客户端</option><option value="codex">Codex</option><option value="claude-desktop">Claude Desktop</option><option value="claude">Claude Code</option></select><select id="role-filter" aria-label="筛选代理"><option value="all">主代理与子代理</option><option value="main">仅主代理</option><option value="subagent">仅子代理</option><option value="legacy">旧版记录</option></select><select id="sort" aria-label="排序"><option value="recent">最近活动</option><option value="count">本轮调用最多</option></select></div>
+      </div>
+      <div class="table-scroll"><table><thead><tr><th>对话 / 模型</th><th class="count-column">本轮调用</th><th>压缩状态</th><th class="cycle-column">周期</th><th>最近活动</th><th class="row-action"><span class="sr-only">详情</span></th></tr></thead><tbody id="session-list"></tbody></table></div>
+      <div id="empty" class="empty" hidden><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M49 23A20 20 0 0 0 15 16L9 22m0-12v12h12M15 41a20 20 0 0 0 34 7l6-6m0 12V42H43M25 32h14"/></svg><h3 id="empty-title">还没有记录到对话</h3><p id="empty-text">使用匹配供应商的模型发送请求后，对话就会出现在这里。</p></div>
+      <p class="table-note">每个代理分别累计模型请求，包含工具循环。子代理达到阈值或压缩，只影响自身；本地计数从开始跟踪时累计，可能与供应商不同。</p>
+    </section>
+    <footer><span>Call Compact <span id="version">0.3.8</span></span><span>状态只保存在本机，不记录对话正文。</span></footer>
+  </div>
+
+  <dialog id="settings-dialog" class="drawer" aria-labelledby="settings-title">
+    <div id="settings-form" class="drawer-content">
+      <div class="drawer-head"><div><p class="eyebrow">CONFIGURATION</p><h2 id="settings-title">压缩设置</h2></div><button type="button" class="icon-button close" data-close="settings-dialog" aria-label="关闭设置">×</button></div>
+      <div class="drawer-body">
+        <label class="toggle-row"><span><strong>启用插件</strong><small>跟踪所选供应商的调用并应用压缩设置。</small></span><input id="opt-enabled" type="checkbox" role="switch"></label>
+        <label class="toggle-row"><span><strong>按本地调用次数触发</strong><small>关闭后仍记录调用次数。上游会话限次由下方开关独立控制。</small></span><input id="opt-local" type="checkbox" role="switch"></label>
+        <div class="field"><label for="opt-interval">每个周期的模型调用次数</label><div class="number-field"><input id="opt-interval" type="number" min="1" step="1" required><span>次</span></div><p class="hint">建议略低于供应商上限，为摘要请求保留余量。例如上限 100 次时，可设为 95。</p></div>
+        <div class="field"><div class="field-heading"><label id="providers-label" for="provider-search">适用供应商</label><span id="provider-selection-count" class="subtle"></span></div><div class="provider-picker"><input id="provider-search" type="search" placeholder="搜索供应商或路由组" aria-label="搜索供应商" autocomplete="off"><div id="provider-list" class="provider-list" role="group" aria-labelledby="providers-label"></div><div class="provider-picker-foot"><span id="provider-catalog-state">正在读取 Magpie 模型目录…</span><button id="provider-reload" class="text-button" type="button">刷新目录</button></div></div><p class="hint">同一供应商共用触发阈值，每个代理独立计数。通过路由组调用时，请勾选实际供应商。</p></div>
+        <label class="toggle-row"><span><strong>遇到会话限次时请求压缩</strong><small>识别明确的 session_turn_limit_exceeded，即使本地次数未到阈值，也请求客户端压缩后继续。</small></span><input id="opt-recovery" type="checkbox" role="switch"></label>
+        <div class="field"><label for="summary-provider">Claude 压缩供应商</label><select id="summary-provider"><option value="">沿用对话供应商</option></select><p class="hint">专用供应商会收到 Claude 原生摘要请求中的对话历史。压缩完成后，普通推理继续使用原对话模型。</p></div>
+        <div class="field" id="summary-model-field" hidden><label for="summary-model">摘要模型</label><select id="summary-model"></select></div>
+        <section class="connection-setup" aria-labelledby="connection-title"><div class="field-heading"><h3 id="connection-title">供应商接管</h3><span id="relay-badge" class="subtle"></span></div><p class="hint">客户端继续由 Magpie 接管。插件通过转发路径识别独立代理并处理限次错误；暂停插件或取消选择会还原供应商地址。</p><p id="relay-status" class="hint"></p></section>
+        <details class="advanced"><summary>高级设置</summary><div class="field"><label for="opt-prefixes">额外模型前缀</label><textarea id="opt-prefixes" rows="2" placeholder="按需补充完整模型路径前缀" spellcheck="false"></textarea><p class="hint">可选，每行一个。与供应商选择共同生效；旧版供应商前缀会自动迁移为勾选项。</p></div><div class="field"><label for="opt-tokens">压缩触发用量</label><input id="opt-tokens" type="number" min="1" step="1" required><p class="hint">必须高于客户端自动压缩阈值。信号会影响客户端的 token 显示和费用估算。</p></div><div class="field"><label for="opt-state">状态目录</label><input id="opt-state" type="text" placeholder="使用系统默认目录" spellcheck="false"><p class="hint">更改目录不会搬迁已有记录。</p></div><div class="field"><label for="opt-port">插件本地端口</label><input id="opt-port" type="number" min="1" max="65535" step="1" required><p class="hint">仅监听 127.0.0.1。更改后会同步更新供应商恢复路径。</p></div><p class="storage-label">当前状态目录</p><code id="storage-path" class="path"></code></details>
+        <p id="settings-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="drawer-footer"><span id="save-state">更改后对后续请求生效</span><button type="button" class="button secondary" data-close="settings-dialog">取消</button><button id="save-settings" class="button primary" type="button">保存设置</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="detail-dialog" class="drawer" aria-labelledby="detail-title">
+    <div class="drawer-content"><div class="drawer-head"><div><p class="eyebrow">CONVERSATION</p><h2 id="detail-title">对话详情</h2></div><button class="icon-button close" data-close="detail-dialog" aria-label="关闭详情">×</button></div><div id="detail-body" class="drawer-body"></div><div class="drawer-footer"><span>重置计数不会压缩客户端</span><button id="reset-open" class="button secondary">重置本地计数</button></div></div>
+  </dialog>
+  <dialog id="reset-dialog" class="confirm-dialog" aria-labelledby="reset-title"><h2 id="reset-title">重置这个对话的计数？</h2><p>本轮调用将从 0 重新开始。这个操作不会压缩客户端上下文，也不会解除供应商的 100 轮限制。</p><p id="reset-error" class="form-error" role="alert" hidden></p><div class="confirm-actions"><button class="button secondary" data-close="reset-dialog">取消</button><button id="reset-confirm" class="button primary">重置计数</button></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body></html>

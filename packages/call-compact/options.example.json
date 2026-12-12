@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "triggerOnInterval": true,
+  "summaryModel": "",
+  "interval": 95,
+  "providers": ["your-provider-id"],
+  "modelPrefixes": [],
+  "triggerTokens": 1000000,
+  "stateDir": "",
+  "pagePort": 48196,
+  "recoverTurnLimit": true
+}
