@@ -15,6 +15,7 @@ import {
   fetchApiKeyConfig,
   fetchFlowPages,
   apiCall,
+  claimCheckin,
   ensureBot,
   loginBySms,
   parseSession,
@@ -1047,6 +1048,33 @@ test('签到：领取失败且复查失败时不虚报每日额度', async () =>
   } finally { globalThis.fetch = original }
 })
 
+
+test('签到：5xx 即使正文 code 0 也算失败，并说出状态和正文里的话（plugins#2342）', async () => {
+  const json500 = async () => Response.json({ code: 0, message: '渠道暂时不可用', trace: 'internal trace' }, { status: 500 })
+  await assert.rejects(
+    () => claimCheckin({ tk: 'pu', uid: '6810' }, 36, { fetchImpl: json500 }),
+    { message: '墨宝接口失败（/activity/dailyCheckin，HTTP 500）：渠道暂时不可用' },
+  )
+})
+
+test('签到：5xx 正文回显的 _tk、JWT 和 Bearer 值会被打码', async () => {
+  const tk = 'tk-abcdef123456'
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sigvalue'
+  const fetchImpl = async () => Response.json({ code: 0, msg: `busy ${tk} ${jwt} Bearer plainvalue` }, { status: 503 })
+  await assert.rejects(
+    () => claimCheckin({ tk, uid: '6810' }, 36, { fetchImpl }),
+    { message: '墨宝接口失败（/activity/dailyCheckin，HTTP 503）：busy … … Bearer …' },
+  )
+})
+
+test('签到：HTML 失败正文去掉标签，截断到 200 个字符', async () => {
+  const heading = 'Bad gateway '
+  const fetchImpl = async () => new Response(`<html><body><h1>${heading}</h1><p>${'x'.repeat(400)}</p></body></html>`, { status: 502 })
+  await assert.rejects(
+    () => claimCheckin({ tk: 'pu', uid: '6810' }, 36, { fetchImpl }),
+    { message: '墨宝接口返回的不是 JSON（/activity/dailyCheckin，HTTP 502）：' + heading + 'x'.repeat(200 - heading.length) + '…' },
+  )
+})
 
 test('流水截断：触顶时 truncated=true', async () => {
   const { fetchImpl } = mockFetch({
