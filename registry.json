@@ -440,10 +440,10 @@
       "package": "magpie-kettu-quotas",
       "name": "Kettu Quotas",
       "kind": "page",
-      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.3.3/page/icon.svg",
+      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.4.0/page/icon.svg",
       "summary": {
-        "en": "Shows per-account and pooled Magpie quotas inside Kettu Plan limits. Prefers matching native readings. Unofficial Windows Kettu 0.1.65 integration. Automatically backs up and modifies the matching app.asar after Kettu exits. Restore it from the plugin page before uninstalling.",
-        "zh": "在 Kettu 套餐限额中显示 Magpie 各账号额度与多账号汇总，重复时优先使用原生额度。非官方插件，仅支持 Windows Kettu 0.1.65。启用后在 Kettu 退出时自动备份并修改匹配的 app.asar，卸载前请在插件页还原。"
+        "en": "Shows Magpie quotas and totals in Kettu, preferring native readings. Unofficial, Windows Kettu 0.1.65 only. Automatically backs up and modifies app.asar including device sessions after Kettu exits. Restore before uninstalling. Sending quota cards with masked emails to paired Android devices is off by default.",
+        "zh": "在 Kettu 显示 Magpie 账号额度与汇总，原生额度优先。非官方，仅支持 Windows Kettu 0.1.65。Kettu 退出后自动备份并修改 app.asar（含设备会话模块），卸载前请还原。向已配对 Android 设备发送邮箱已遮挡的额度卡片，默认关闭。"
       }
     },
     {
