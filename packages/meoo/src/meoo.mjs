@@ -49,12 +49,123 @@ async function responseText(res) {
   return JSON.stringify(res ?? {});
 }
 
-async function readJson(res) {
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  bsol: "\\",
+  percnt: "%",
+  colon: ":",
+  semi: ";",
+  comma: ",",
+  period: ".",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+  tilde: "~",
+  quest: "?",
+  num: "#",
+};
+
+function decodeHtmlOnce(text) {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (full, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec);
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16);
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    return HTML_ENTITIES[named.toLowerCase()] ?? full;
+  });
+}
+
+function decodeHtmlEntities(text) {
+  const s = String(text ?? "");
+  if (!s.includes("&")) return s;
+  const once = decodeHtmlOnce(s);
+  return once.includes("&") ? decodeHtmlOnce(once) : once;
+}
+
+function secretForms(secrets) {
+  const bases = new Set();
+  for (const raw of secrets) {
+    const s = String(raw ?? "").trim();
+    if (s.length >= 8) bases.add(s);
+    if (/%[0-9a-f]{2}/i.test(s)) {
+      try {
+        const dec = decodeURIComponent(s).trim();
+        if (dec.length >= 8) bases.add(dec);
+      } catch {}
+    }
+  }
+  const forms = new Set();
+  for (const s of bases) {
+    const jsonEsc = JSON.stringify(s).slice(1, -1);
+    const uriComp = encodeURIComponent(s);
+    const uri = encodeURI(s);
+    for (const f of [
+      s,
+      s.replaceAll("/", "\\/"),
+      jsonEsc,
+      jsonEsc.replaceAll("/", "\\/"),
+      uriComp,
+      uriComp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+      uriComp.replaceAll("%20", "+"),
+      uri,
+      uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+    ]) {
+      if (f.length >= 8) forms.add(f);
+    }
+  }
+  return [...forms].sort((a, b) => b.length - a.length);
+}
+
+// maskSaid hides a token-like run a reply may echo: the account's own key or
+// cookie, a JWT or a Bearer value. Only the reply's own words are shown, never
+// a credential of the request (plugins#2342, #2403).
+function maskSaid(text, secrets = [], { max = 200, stripHtml = false } = {}) {
+  let said = String(text ?? "");
+  if (stripHtml) {
+    const head = said.trim().slice(0, 16384);
+    said = /^\s*</.test(head)
+      ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+      : head;
+    said = decodeHtmlEntities(said).replace(/\s+/g, " ").trim();
+  } else {
+    said = decodeHtmlEntities(said);
+  }
+  for (const form of secretForms(secrets)) said = said.replaceAll(form, "…");
+  said = said
+    .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
+    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …");
+  return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said;
+}
+
+function cookieSecrets(cookie, ...more) {
+  const raw = String(cookie ?? "").trim();
+  const secrets = [raw, ...more];
+  for (const pair of raw.split(";")) {
+    const separator = pair.indexOf("=");
+    if (separator >= 0) secrets.push(pair.slice(separator + 1).trim());
+  }
+  return secrets;
+}
+
+async function readJson(res, secrets = []) {
   const text = await responseText(res);
   try {
     return JSON.parse(text);
   } catch {
-    throw new MeooError(`上游返回的不是 JSON（HTTP ${res.status}）: ${text.slice(0, 120)}`, {
+    const said = maskSaid(text, secrets, { max: 120, stripHtml: true });
+    throw new MeooError(`上游返回的不是 JSON（HTTP ${res.status}）: ${said}`, {
       status: res.status,
     });
   }
@@ -128,7 +239,7 @@ export async function identity(ak, { cookie = "" } = {}, fetchImpl = fetch) {
     redirect: "error",
     signal: AbortSignal.timeout(15_000),
   });
-  const body = await readJson(res);
+  const body = await readJson(res, cookieSecrets(cookie, ak));
   if (res.status === 401 || res.status === 403) throw expired();
   if (!res.ok) throw new MeooError(`身份读取失败: HTTP ${res.status}`, { status: res.status });
   return body?.data ?? body ?? {};
@@ -140,7 +251,7 @@ export async function points(ak, fetchImpl = fetch) {
     headers: bearer(ak),
     signal: AbortSignal.timeout(15_000),
   });
-  const body = await readJson(res);
+  const body = await readJson(res, [ak]);
   assertOk(res, body, "积分查询");
   const value = Number(body?.data?.account?.availableBalance);
   return Number.isFinite(value) ? value : null;
@@ -187,7 +298,7 @@ export async function pointGrants(cookie, fetchImpl = fetch) {
     signal: AbortSignal.timeout(15_000),
   });
   if (res.status === 401 || res.status === 403) throw expired();
-  const body = await readJson(res);
+  const body = await readJson(res, cookieSecrets(cookie));
   const grants = body?.data?.userPointInfo?.activeGrants;
   if (!Array.isArray(grants)) return [];
   const out = [];
@@ -206,21 +317,6 @@ export async function pointGrants(cookie, fetchImpl = fetch) {
 }
 
 // ── 每日登录积分（网页 Cookie）───────────────────────────────────────
-
-// maskSaid hides a token-like run a reply may echo: the account's own key or
-// cookie, a JWT or a Bearer value. Only the reply's own words are shown, never
-// a credential of the request (plugins#2342).
-function maskSaid(text, secrets = []) {
-  let said = String(text ?? "");
-  for (const secret of secrets) {
-    const s = String(secret ?? "");
-    if (s.length >= 8) said = said.split(s).join("…");
-  }
-  said = said
-    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
-    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …");
-  return said.length > 200 ? said.slice(0, 200).trimEnd() + "…" : said;
-}
 
 // 结果三种：{ granted: true, amount, balanceAfter } / { granted: false, already: true }
 // / { granted: false, unsupported: true }。Cookie 为空直接 unsupported，绝不请求。
@@ -241,15 +337,11 @@ export async function dailyLogin(auth, fetchImpl = fetch) {
   if (res.status === 401 || res.status === 403) throw expired("Meoo 网页 Cookie 已失效，请补充新 Cookie");
   // 登录页重定向 = Cookie 不再是登录态。
   if (res.status >= 300 && res.status < 400) throw expired("Meoo 网页 Cookie 已失效（被重定向到登录页），请补充新 Cookie");
-  const body = await readJson(res);
+  const secrets = cookieSecrets(cookie, auth?.apiKey);
+  const body = await readJson(res, secrets);
   if (!res.ok || body?.success === false) {
     // The reply's own words: its error.message, else its top-level message
     // (which used to be dropped), else only the status. plugins#2342
-    const secrets = [cookie, auth?.apiKey];
-    for (const pair of cookie.split(";")) {
-      const separator = pair.indexOf("=");
-      if (separator >= 0) secrets.push(pair.slice(separator + 1).trim());
-    }
     const message = maskSaid(body?.error?.message || body?.message || `HTTP ${res.status}`, secrets);
     throw new MeooError(`每日积分领取失败: ${message}`, { status: res.status });
   }
@@ -284,7 +376,7 @@ async function cliGet(fetchImpl, path, ak, what) {
     headers: bearer(ak),
     signal: AbortSignal.timeout(20_000),
   });
-  const body = await readJson(res);
+  const body = await readJson(res, [ak]);
   if (res.status === 401 || res.status === 403) throw expired();
   if (!res.ok) throw new MeooError(`${what}失败: HTTP ${res.status}`, { status: res.status });
   return body?.data ?? {};
@@ -339,7 +431,7 @@ export async function ensureProjectAk(auth, fetchImpl = fetch) {
     body: JSON.stringify({ name, type: "create-desktop" }),
     signal: AbortSignal.timeout(20_000),
   });
-  const createdBody = await readJson(createRes);
+  const createdBody = await readJson(createRes, [ak]);
   if (createRes.status === 401 || createRes.status === 403) throw expired();
   const biz = String(createdBody?.error?.code || createdBody?.code || "");
   if (biz === "QUOTA_EXCEEDED") {
@@ -401,7 +493,7 @@ export async function loginByCookie(cookie, fetchImpl = fetch) {
   });
   if (meRes.status === 401 || meRes.status === 403) throw expired("Cookie 无效或已过期（未登录态）");
   if (meRes.status >= 300 && meRes.status < 400) throw expired("Cookie 无效（被重定向到登录页）");
-  const meBody = await readJson(meRes);
+  const meBody = await readJson(meRes, cookieSecrets(jar));
   if (!meRes.ok) throw new MeooError(`身份验证失败: HTTP ${meRes.status}`, { status: meRes.status });
   const me = meBody?.data ?? {};
   const redirectUrl = String(meBody?.redirectUrl || "");
@@ -429,7 +521,7 @@ export async function loginByCookie(cookie, fetchImpl = fetch) {
     }),
     signal: AbortSignal.timeout(30_000),
   });
-  const keyBody = await readJson(keyRes).catch(() => ({}));
+  const keyBody = await readJson(keyRes, cookieSecrets(jar)).catch(() => ({}));
   let apiKey = String(keyBody?.data?.apiKey || "");
   if (!apiKey && (keyRes.status === 400 || keyRes.status === 422)) {
     // scopes 词表上游改过时退回不带 scopes 再试（上游会给默认集）
@@ -439,7 +531,7 @@ export async function loginByCookie(cookie, fetchImpl = fetch) {
       body: JSON.stringify({ name: "magpie-meoo" }),
       signal: AbortSignal.timeout(30_000),
     });
-    apiKey = String((await readJson(retry).catch(() => ({})))?.data?.apiKey || "");
+    apiKey = String((await readJson(retry, cookieSecrets(jar)).catch(() => ({})))?.data?.apiKey || "");
   }
   if (!apiKey) {
     // AK 建不了不挡登录：Cookie 仍可签到，模型可后续手动补
@@ -456,7 +548,7 @@ export async function modelCatalog(projectAk, fetchImpl = fetch) {
     signal: AbortSignal.timeout(15_000),
   });
   if (res.status === 401 || res.status === 403) throw expired();
-  const body = await readJson(res);
+  const body = await readJson(res, [projectAk]);
   // 上游实测两种形状：OpenAI 的 {data:[{id}]} 和 meoo 自己的
   // {models:["id",…], defaultModel}（2026-11 实测后者）。
   const rows = Array.isArray(body?.data) ? body.data : [];
@@ -488,6 +580,7 @@ export const _internal = {
   identity,
   loginByCookie,
   loginPageUrl,
+  maskSaid,
   modelCatalog,
   pointGrants,
   points,

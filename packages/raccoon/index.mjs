@@ -255,6 +255,93 @@ function vendorErrorText(payload, fallback) {
 // (plugins#2342). "" for an empty body and for one that is JSON, which read
 // as before.
 const SAID_MAX = 200
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  bsol: "\\",
+  percnt: "%",
+  colon: ":",
+  semi: ";",
+  comma: ",",
+  period: ".",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+  tilde: "~",
+  quest: "?",
+  num: "#",
+}
+
+function decodeHtmlOnce(text) {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (full, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    return HTML_ENTITIES[named.toLowerCase()] ?? full
+  })
+}
+
+function decodeHtmlEntities(text) {
+  const s = String(text ?? "")
+  if (!s.includes("&")) return s
+  const once = decodeHtmlOnce(s)
+  return once.includes("&") ? decodeHtmlOnce(once) : once
+}
+
+function secretForms(secret) {
+  const bases = new Set()
+  const s = String(secret ?? "").trim()
+  if (s.length >= 8) bases.add(s)
+  if (/%[0-9a-f]{2}/i.test(s)) {
+    try {
+      const dec = decodeURIComponent(s).trim()
+      if (dec.length >= 8) bases.add(dec)
+    } catch {}
+  }
+  const forms = new Set()
+  for (const base of bases) {
+    const jsonEsc = JSON.stringify(base).slice(1, -1)
+    const uriComp = encodeURIComponent(base)
+    const uri = encodeURI(base)
+    for (const f of [
+      base,
+      base.replaceAll("/", "\\/"),
+      jsonEsc,
+      jsonEsc.replaceAll("/", "\\/"),
+      uriComp,
+      uriComp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+      uriComp.replaceAll("%20", "+"),
+      uri,
+      uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+    ]) {
+      if (f.length >= 8) forms.add(f)
+    }
+  }
+  return [...forms].sort((a, b) => b.length - a.length)
+}
+
+function maskSaid(text, secret, max = SAID_MAX) {
+  let said = decodeHtmlEntities(text).replace(/\s+/g, " ").trim()
+  if (!said) return ""
+  for (const form of secretForms(secret)) said = said.replaceAll(form, "…")
+  said = said
+    .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
+    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+  return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
+}
+
 function replySaid(text, secret) {
   const raw = String(text ?? "").trim()
   if (!raw) return ""
@@ -263,20 +350,15 @@ function replySaid(text, secret) {
     return ""
   } catch {}
   const head = raw.slice(0, 16384) // a page's start is enough for its first words
-  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
-    .replace(/\s+/g, " ")
-    .trim()
-  if (secret && String(secret).length >= 8) said = said.split(String(secret)).join("…")
-  said = said
-    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
-    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
-  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+  const plain = /^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head
+  return maskSaid(plain, secret)
 }
 
 // vendorSaid is vendorErrorText's words, and what the reply's body says when
 // it has none of them.
 function vendorSaid(payload, fallback, text, secret) {
-  const said = vendorErrorText(payload, fallback)
+  const fromJson = vendorErrorText(payload, "")
+  const said = fromJson ? maskSaid(fromJson, secret) : fallback
   const more = replySaid(text, secret)
   return more ? `${said}：${more}` : said
 }
@@ -375,7 +457,8 @@ async function callRefreshApi(refreshToken) {
   const data = payload?.data ?? {}
   const access = stripBearer(data?.access_token)
   if (!access) {
-    const msg = vendorErrorText(payload, "未返回新 Token")
+    const fromJson = vendorErrorText(payload, "")
+    const msg = (fromJson ? maskSaid(fromJson, refreshToken) : "") || "未返回新 Token"
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     err.signIn = "expired"
     throw err
@@ -907,7 +990,7 @@ function restrictedSaid(payload, text) {
 // 200109, and null for any other answer, which goes on as it came. Only a
 // 429's body is read here: it is the status the restriction comes with,
 // and any other answer, a stream above all, is left unread.
-async function restrictedAnswer(res, signInState) {
+async function restrictedAnswer(res, signInState, secret) {
   if (res.status !== 429) return null
   let text = ""
   try {
@@ -921,7 +1004,8 @@ async function restrictedAnswer(res, signInState) {
   } catch {}
   if (!restrictedSaid(payload, text)) return null
   res.body?.cancel().catch(() => {})
-  const said = vendorErrorText(payload, "") || text.trim().slice(0, 500) || "商汤小浣熊已临时限制这个账号"
+  const fromJson = vendorErrorText(payload, "")
+  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "商汤小浣熊已临时限制这个账号"
   const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
   const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
   return new Response(
@@ -2167,7 +2251,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
-            const restricted = await restrictedAnswer(res, signInState)
+            const restricted = await restrictedAnswer(res, signInState, a?.access)
             if (restricted) return restricted
             return rewriteSseModel(res, requestedModel, signInState)
           },
@@ -2292,6 +2376,8 @@ export const _internal = {
   clientChatHeaders,
   clientPlatform,
   desktopOnboardingSettled,
+  maskSaid,
+  replySaid,
   renewed,
   renewing,
 }

@@ -1200,6 +1200,103 @@ test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839
   expect(await res.text()).toBe(body)
 })
 
+test("a 200109 restriction with a non-JSON or credential-echoing body strips HTML tags, masks tokens and caps length (#2400)", async () => {
+  const opaqueAccess = "rac_opaque_access_token_987654"
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": () =>
+      new Response(
+        `<html><body><h1>受限 [200109]</h1><p>token=${opaqueAccess} ${otherJwt} Bearer secretBearer888 ${"长".repeat(260)}</p></body></html>`,
+        { status: 429, headers: { "content-type": "text/html" } },
+      ),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: opaqueAccess, expires: Date.now() + 3600_000 }))
+  const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+  expect(res.status).toBe(429)
+  const { error } = await res.json()
+  expect(error.code).toBe(200109)
+  expect(error.message).toContain("受限 [200109]")
+  expect(error.message).toContain("Bearer …")
+  expect(error.message).not.toContain(opaqueAccess)
+  expect(error.message).not.toContain("eyJzdWIi")
+  expect(error.message).not.toContain("secretBearer888")
+  expect(error.message).not.toMatch(/<[a-z/]/i)
+  expect(error.message.length).toBeLessThanOrEqual(240)
+  server.stop(true)
+  server = null
+})
+
+test("a 200109 restriction masks URL-encoded, HTML-entity and \\/-escaped tokens, including across the cut (#2400)", async () => {
+  const b64Access = "Zq9+fK3/xYw7mN2pQ8rT5v=="
+  const encoded = encodeURIComponent(b64Access)
+  const cases = [
+    `${"x".repeat(155)} [200109] cb?access_token=${encoded} tail`,
+    `<html><body><h1>受限 [200109]</h1><p>Zq9&#43;fK3&#x2F;xYw7mN2pQ8rT5v&#61;&#61;</p></body></html>`,
+    `受限 [200109] {"callback":"https:\\/\\/x\\/Zq9+fK3\\/xYw7mN2pQ8rT5v=="}`,
+  ]
+  for (const body of cases) {
+    startServer({
+      "POST /api/web/llm/v2/chat/completions": () =>
+        new Response(body, { status: 429, headers: { "content-type": "text/html" } }),
+    })
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: b64Access, expires: Date.now() + 3600_000 }))
+    const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+    })
+    const { error } = await res.json()
+    expect(error.code).toBe(200109)
+    expect(error.message).not.toContain("Zq9")
+    expect(error.message).not.toContain("xYw7")
+    server.stop(true)
+    server = null
+  }
+})
+
+test("vendorSaid masks echoed credentials in JSON failure messages on refresh and API reads (#2400)", async () => {
+  const b64Refresh = "Zq9+fK3/xYw7mN2pQ8rT5v=="
+  const b64Access = "Ac8+gL4/yZx8nO3qR9sU6w=="
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")
+  const expiredTok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) - 60 })
+  startServer({
+    "POST /api/web/auth/v1/refresh": () =>
+      Response.json(
+        { code: 100002, message: "params_invalid_error", details: `rejected ${b64Refresh} and ${otherJwt}` },
+        { status: 400 },
+      ),
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 500, message: `balance failed for ${b64Access}` }, { status: 500 }),
+    "GET /api/web/office/v3/setting_info": () =>
+      Response.json({ code: 500, message: `setting failed for ${b64Access}` }, { status: 500 }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u1 = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: expiredTok,
+    refresh: b64Refresh,
+    expires: Date.now() - 60_000,
+  }))
+  expect(u1.error).toContain("rejected")
+  expect(u1.error).not.toContain("Zq9")
+  expect(u1.error).not.toContain("eyJzdWIi")
+
+  const u2 = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: b64Access,
+    refresh: "rt-unused",
+    expires: Date.now() + 3600_000,
+  }))
+  expect(u2.error).toContain("balance failed for")
+  expect(u2.error).not.toContain("Ac8")
+  server.stop(true)
+  server = null
+})
+
 test("a chat goes with the desktop client's headers, not the agent's (plugins#2290)", async () => {
   const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   let seen = null
