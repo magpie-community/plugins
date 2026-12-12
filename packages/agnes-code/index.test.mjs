@@ -617,7 +617,7 @@ test("a failed balance read says what the reply's body said", async () => {
 
   // 应答里像令牌的一串要打码，请求里的凭据更不能回显。
   const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJl"].join(".")
-  const leaky = createPlugin(SITES.intl, { fetchImpl: async () => textRes(`拒绝：${jwt}`, 500) })
+  const leaky = createPlugin(SITES.intl, { fetchImpl: async () => textRes(`拒绝：${jwt} / ${key}`, 500) })
   const out4 = await leaky.auth.usage(async () => ({ type: "api", key }))
   assert.doesNotMatch(out4.error, /eyJhbGci/)
   assert.doesNotMatch(out4.error, new RegExp(key))
