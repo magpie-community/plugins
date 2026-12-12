@@ -1,16 +1,18 @@
 import "./network.mjs"
 import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { EventEmitter } from "node:events"
 import test from "./serial.mjs"
-import { assertConsoleSession, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, routeAll, withPage } from "../lib/browser.mjs"
+import { assertConsoleSession, browserCandidates, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, edgeCompatArgs, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, openSignInWindow, routeAll, withPage } from "../lib/browser.mjs"
 
 // A kept browser is meant to outlive one read; a test that opens several must
 // not leave them running behind it.
 process.env.VERTEX_CHROME_IDLE = "0"
-import { discoverBillingAccount, fetchCredits, usageOf } from "../lib/credits.mjs"
+import { discoverBillingAccount, fetchCredits, usageOf, browserReadOptions } from "../lib/credits.mjs"
 
 restoreFetchAfterEach()
 
@@ -441,7 +443,7 @@ test("a Console page Chrome translated is named as translated, not as an expired
   })
   await consoleFixture("translated", () => page, async ({ profile, browser }) => {
     const started = Date.now()
-    await assert.rejects(fetchCredits({ profile, browser, billingAccount: "AAAAAA-BBBBBB-CCCCCC", account: "reader@example.com", scrapeTimeout: 20000 }), /translated by Chrome/)
+    await assert.rejects(fetchCredits({ profile, browser, billingAccount: "AAAAAA-BBBBBB-CCCCCC", account: "reader@example.com", scrapeTimeout: 20000 }), /translated by the browser/)
     assert.ok(Date.now() - started < 15000, `the translation was named after ${Date.now() - started}ms, not at once`)
   })
   // The same columns without Chrome's mark (a Console in another language)
@@ -483,10 +485,159 @@ test("a pinned profile directory is the Chrome profile every read opens", { time
     assert.ok(entries.includes("Profile 1"), `Chrome used ${entries.filter((e) => /^(Default|Profile \d+)$/.test(e)).join(", ") || "no profile"}, not Profile 1`)
     assert.ok(!entries.includes("Default"), "the unpinned Default profile was opened too")
     for (const bad of ["../escape", "a/b", "-flag", ".."]) {
-      await assert.rejects(withPage({ profile, profileDirectory: bad, launchArgs }, async () => {}), /Invalid Chrome profile directory/)
+      await assert.rejects(withPage({ profile, profileDirectory: bad, launchArgs }, async () => {}), /Invalid browser profile directory/)
     }
   } finally {
     await endKeptBrowsers()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("an explicit browser that is not on disk is rejected", async () => {
+  await assert.rejects(() => chromeExecutable("/no/such/edge"), /does not exist/)
+  // The chosen path is used as given when it exists: that is what the select
+  // prompt's value must become at the spawn.
+  const dir = await mkdtemp(join(tmpdir(), "vertex-exe-"))
+  try {
+    const exe = join(dir, "chrome")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    assert.equal(await chromeExecutable(exe), exe)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+// A child process stand-in for openSignInWindow: it stays open until killed,
+// and reports the signal like a real child would.
+function fakeChild() {
+  const child = new EventEmitter()
+  child.exitCode = null
+  child.signalCode = null
+  child.kill = (signal) => {
+    child.signalCode = signal
+    queueMicrotask(() => child.emit("exit", null, signal))
+  }
+  return child
+}
+
+test("openBrowser starts the executable the user chose", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vertex-open-"))
+  try {
+    const exe = join(dir, "msedge")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    const launched = []
+    const fakeBrowser = { close: async () => {}, connection: { onClosed: () => {} } }
+    const opened = await openBrowser({
+      profile: join(dir, "profile"),
+      chosenBrowser: exe,
+      launchProcess: async (executable) => {
+        launched.push(executable)
+        return { browser: fakeBrowser, page: {} }
+      },
+    })
+    try {
+      assert.deepEqual(launched, [exe])
+    } finally {
+      await opened.close()
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("openSignInWindow and its openTab helper start the executable the user chose", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vertex-signin-"))
+  try {
+    const exe = join(dir, "msedge")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    const launched = []
+    const windowChild = fakeChild()
+    const opened = await openSignInWindow({
+      profile: join(dir, "profile"),
+      url: "about:blank",
+      chosenBrowser: exe,
+      spawnProcess: (executable) => {
+        launched.push(executable)
+        if (launched.length === 1) return windowChild
+        // Handing a URL to the running window is done by a short-lived Chrome
+        // that exits as soon as the running instance takes the URL.
+        const helper = fakeChild()
+        queueMicrotask(() => helper.emit("exit", 0, null))
+        return helper
+      },
+    })
+    try {
+      assert.equal(await opened.openTab("https://example.com/"), true)
+      assert.deepEqual(launched, [exe, exe])
+    } finally {
+      await opened.close()
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("Edge gets the compat-layer relaunch switch; Chrome does not", () => {
+  // Edge on Windows relaunches through its compat layer and the new process
+  // loses the CDP fds the launcher handed it; the switch stops that relaunch.
+  assert.deepEqual(edgeCompatArgs("C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(edgeCompatArgs("/usr/bin/microsoft-edge"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(edgeCompatArgs("/usr/bin/google-chrome"), [])
+  assert.deepEqual(edgeCompatArgs("/usr/bin/chromium"), [])
+})
+
+test("browserCandidates offers Brave on every platform", () => {
+  const win = browserCandidates({ platform: "win32", env: { PROGRAMFILES: "C:\\PF", "PROGRAMFILES(X86)": "C:\\PF86", LOCALAPPDATA: "C:\\LA" } })
+  assert.equal(win.filter((p) => p.includes("BraveSoftware") && p.endsWith("brave.exe")).length, 3)
+  const linux = browserCandidates({ platform: "linux", env: {} })
+  assert.ok(linux.includes("/usr/bin/brave-browser"))
+  assert.ok(linux.includes("/snap/bin/brave"))
+  const mac = browserCandidates({ platform: "darwin", env: {} })
+  assert.ok(mac.some((p) => p.includes("Brave Browser.app")))
+})
+
+test("chromeExecutable checks the executable bit on POSIX", async () => {
+  const modes = []
+  await assert.rejects(chromeExecutable("/usr/bin/chrome", {
+    platform: "linux",
+    accessImpl: async (_path, mode) => {
+      modes.push(mode)
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+    },
+  }), /does not exist or is not executable/)
+  assert.deepEqual(modes, [constants.X_OK])
+})
+
+test("a credit read hands the stored browser to withPage", () => {
+  assert.deepEqual(browserReadOptions({ profile: "/p", profileDirectory: "Profile 1", chosenBrowser: "/opt/edge/msedge" }), {
+    profile: "/p", profileDirectory: "Profile 1", headless: true, chosenBrowser: "/opt/edge/msedge",
+  })
+  assert.equal(browserReadOptions({ profile: "/p", headless: false }).chosenBrowser, undefined)
+})
+
+test("withPage starts the executable the user chose", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vertex-withpage-"))
+  try {
+    const exe = join(dir, "msedge")
+    await writeFile(exe, "#!/bin/sh")
+    await chmod(exe, 0o755)
+    const launched = []
+    const fakeBrowser = {
+      close: async () => {},
+      child: { exitCode: null },
+      connection: { closed: false, onClosed: () => {} },
+      newPage: async () => ({ close: async () => {} }),
+    }
+    try {
+      const seen = await withPage({
+        profile: join(dir, "profile"),
+        chosenBrowser: exe,
+        launchProcess: async (executable) => {
+          launched.push(executable)
+          return { browser: fakeBrowser, page: {} }
+        },
+      }, async () => "ok")
+      assert.equal(seen, "ok")
+      assert.deepEqual(launched, [exe])
+    } finally {
+      await endKeptBrowsers()
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

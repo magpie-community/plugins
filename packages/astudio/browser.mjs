@@ -1,12 +1,15 @@
 // AStudio 网页登录的浏览器收割（CDP 管道客户端，移植自 mclaw/browser.mjs，
 // 后者整体移植自 gcp-ai 插件，MIT）。
 //
-// Chrome/Edge 以 --remote-debugging-pipe 启动：CDP 走本进程的 fd 3/4（NUL 分隔
+// Chrome/Edge 以 --remote-debugging-pipe 启动（Edge 在 Windows 上会做兼容层
+// 重启并丢 fd 3/4，launch 对它自动加 --edge-skip-compat-layer-relaunch 禁掉）：
+// CDP 走本进程的 fd 3/4（NUL 分隔
 // JSON），不监听任何 TCP 端口，机器上其他进程碰不到这个浏览器会话。每次登录用
 // 全新 profile（随机子目录），绝不复用旧登录态——换账号登录、会话被吊销后重登
 // 都不会捡到上一次的 Cookie；登录收尾后目录即删（会话已进账号 metadata.session，
 // 浏览器目录只是第二份凭据副本）。
 import { execFileSync, spawn } from "node:child_process"
+import { constants } from "node:fs"
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createHash, randomBytes } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
@@ -211,8 +214,12 @@ export class Browser {
   }
 }
 
+const EDGE_RE = /msedge|microsoft[- ]edge/i
+export const edgeCompatArgs = (executable) =>
+  EDGE_RE.test(String(executable ?? "")) ? ["--edge-skip-compat-layer-relaunch"] : []
+
 function launch(executable, args, { timeout = 30000 } = {}) {
-  const child = spawn(executable, [...args, "--remote-debugging-pipe"], {
+  const child = spawn(executable, [...args, ...edgeCompatArgs(executable), "--remote-debugging-pipe"], {
     stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
     detached: false,
   })
@@ -221,7 +228,7 @@ function launch(executable, args, { timeout = 30000 } = {}) {
     child.once("error", (error) => {
       connection.shut("Browser could not be started")
       reject(error.code === "ENOENT"
-        ? new Error("找不到浏览器；请安装 Chrome/Edge，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
+        ? new Error("找不到浏览器；请安装 Chrome / Edge / Chromium / Brave，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
         : new Error(`浏览器无法启动：${error.message}`))
     })
     child.once("exit", (code) => {
@@ -269,17 +276,63 @@ function windowsDefaultBrowserCommand(run = runCommand) {
   }
 }
 
-export async function browserExecutable({
-  platform = process.platform,
-  env = process.env,
-  accessImpl = access,
-  run = runCommand,
-} = {}) {
+/** 各平台 Chromium 内核浏览器候选（去重、按优先级）；供 select prompt 用。 */
+export function browserCandidates({ platform = process.platform, env = process.env } = {}) {
+  const pathJoin = platform === "win32" ? win32.join : join
+  const candidates = platform === "win32"
+    ? [
+      env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "Google", "Chrome", "Application", "chrome.exe"),
+      env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "Google", "Chrome", "Application", "chrome.exe"),
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe"),
+      env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "Microsoft", "Edge", "Application", "msedge.exe"),
+      env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "Microsoft", "Edge", "Application", "msedge.exe"),
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Microsoft", "Edge", "Application", "msedge.exe"),
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
+      env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+    ]
+    : platform === "darwin"
+      ? [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        join(homedir(), "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      ]
+      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/usr/bin/brave-browser-stable", "/usr/bin/brave", "/snap/bin/brave", "/opt/brave.com/brave/brave"]
+  const seen = new Set()
+  return candidates.filter((p) => p && !seen.has(p) && seen.add(p))
+}
+
+export async function browserExecutable(explicitOrOptions = {}, maybeOptions = {}) {
+  // Two call forms: the select prompt passes the chosen path first
+  // (browserExecutable(path, {...})); main's newer callers/tests pass a single
+  // options object (browserExecutable({ platform, env, ... })).
+  const explicit = typeof explicitOrOptions === "string" ? explicitOrOptions : undefined
+  const options = explicit ? maybeOptions : explicitOrOptions
+  const {
+    platform = process.platform,
+    env = process.env,
+    accessImpl = access,
+    run = runCommand,
+  } = options
   const pathJoin = platform === "win32" ? win32.join : join
   const pathResolve = platform === "win32" ? win32.resolve : resolve
+  // POSIX needs X_OK: a file that merely exists would pass this check and then
+  // fail at spawn. Windows has no executable bit, so F_OK is the whole test.
+  const accessMode = platform === "win32" ? constants.F_OK : constants.X_OK
   const expand = (value) => pathResolve(value.startsWith("~")
     ? pathJoin(homedir(), value.slice(2))
     : value)
+  // 用户在 select prompt 里选的浏览器（完整路径）优先，先于环境变量与候选表。
+  if (typeof explicit === "string" && explicit.trim()) {
+    const path = pathResolve(explicit.trim().startsWith("~")
+      ? pathJoin(homedir(), explicit.trim().slice(2))
+      : explicit.trim())
+    try { await accessImpl(path, accessMode); return path } catch {}
+    throw new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或用 ASTUDIO_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave 的可执行文件。`)
+  }
   const override = env.ASTUDIO_CHROME_PATH
   if (override) return expand(override)
   const defaultCommand = platform === "win32" ? windowsDefaultBrowserCommand(run) : null
@@ -296,19 +349,25 @@ export async function browserExecutable({
       env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "Microsoft", "Edge", "Application", "msedge.exe"),
       env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "Microsoft", "Edge", "Application", "msedge.exe"),
       env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
+      env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
     ].filter(Boolean)
     : platform === "darwin"
       ? [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         join(homedir(), "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       ]
-      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"]
+      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/brave-browser", "/usr/bin/brave-browser-stable", "/usr/bin/brave", "/snap/bin/brave", "/opt/brave.com/brave/brave"]
   for (const path of candidates) {
-    try { await accessImpl(path); return path } catch {}
+    try { await accessImpl(path, accessMode); return path } catch {}
   }
-  throw new Error("找不到 Chrome/Edge；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
+  throw new Error("找不到 Chrome / Edge / Chromium / Brave；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
 }
+
 
 async function hasChromePlusPlusMarker(executable, { platform = process.platform, accessImpl = access } = {}) {
   const dir = platform === "win32" ? win32.dirname(executable) : dirname(executable)
@@ -329,8 +388,10 @@ export async function browserLaunchArgs(executable, args, options = {}) {
 // ---------------------------------------------------------------- 打开/收割
 
 /** 用专属 profile 开浏览器（登录用 headless: false，用户手动操作窗口）。
+ *  `browser` 是用户在 select prompt 里选的浏览器路径，优先于自动探测。
+ *  `launchProcess` 是测试缝：注入后可以断言真正启动的是选中的那个可执行文件。
  *  返回 { browser, page, profilePath, release }：release() 在 close() 之后调用才放锁。 */
-export async function openBrowser({ headless = false, startUrl = "about:blank", profilePath = freshSigninProfile() } = {}) {
+export async function openBrowser({ headless = false, startUrl = "about:blank", profilePath = freshSigninProfile(), browser, launchProcess = launch } = {}) {
   const release = await claimProfileLock(profilePath)
   try {
     await mkdir(profilePath, { recursive: true, mode: 0o700 })
@@ -349,8 +410,8 @@ export async function openBrowser({ headless = false, startUrl = "about:blank", 
       "--crash-dumps-dir=" + tmpdir(),
       startUrl,
     ]
-    const executable = await browserExecutable()
-    const started = await launch(executable, await browserLaunchArgs(executable, args))
+    const executable = await browserExecutable(browser)
+    const started = await launchProcess(executable, await browserLaunchArgs(executable, args))
     return { ...started, profilePath, release }
   } catch (error) {
     await release()
@@ -398,7 +459,7 @@ export async function harvestAstronSession(browser) {
  *  release, close }。abort() 随时可调（宿主取消）；成功/失败/取消/超时都删掉
  *  profile 目录——会话已进账号 metadata，浏览器目录不留第二份凭据。
  *  removeProfileImpl 只为测试能观测清理动作，生产不传。 */
-export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, profilePath = freshSigninProfile(), open = openBrowser, removeProfileImpl = removeProfile } = {}) {
+export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, profilePath = freshSigninProfile(), open = openBrowser, removeProfileImpl = removeProfile, browser } = {}) {
   const harvest = { promise: undefined, abort: async () => {} }
   harvest.promise = (async () => {
     let aborted = false
@@ -416,16 +477,16 @@ export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, profilePat
       await removeProfileImpl(usedPath)
     }
     try {
-      const { browser, profilePath: used, release } = await open({ headless: false, startUrl, profilePath })
-      opened = { browser, release }
+      const { browser: b, profilePath: used, release } = await open({ headless: false, startUrl, profilePath, browser })
+      opened = { browser: b, release }
       usedPath = used
       if (aborted) throw new Error("登录已取消")
       const deadline = Date.now() + deadlineMs
       for (;;) {
         if (aborted) throw new Error("登录已取消")
-        if (browser.connection.closed) throw new Error("浏览器被关闭，登录中断")
-        const found = await harvestAstronSession(browser).catch(() => undefined)
-        if (found) return { ...found, profilePath: used, release, close: () => browser.close() }
+        if (b.connection.closed) throw new Error("浏览器被关闭，登录中断")
+        const found = await harvestAstronSession(b).catch(() => undefined)
+        if (found) return { ...found, profilePath: used, release, close: () => b.close() }
         if (Date.now() >= deadline) throw timeoutError(`登录超时（${durationLabel(deadlineMs)}内没有检测到 AStudio 登录）`)
         await sleep(1500)
       }

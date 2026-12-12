@@ -108,7 +108,7 @@ export function parseCreditTables(tables, { now = Date.now(), currency = "USD", 
   // another language (Chrome's translation, or a Console that ignored hl=en),
   // not a lapsed session: say what was there.
   if (!recognized && unread.length) {
-    throw new Error(`The Cloud Console credits table's columns are not the English ones this plugin reads (it found: ${unread[0].slice(0, 6).join(", ")}); the page may have been translated or shown in another language. Turn off translation for console.cloud.google.com in the plugin's Chrome profile and retry`)
+    throw new Error(`The Cloud Console credits table's columns are not the English ones this plugin reads (it found: ${unread[0].slice(0, 6).join(", ")}); the page may have been translated or shown in another language. Turn off translation for console.cloud.google.com in the plugin's browser profile and retry`)
   }
   if (!recognized || !credits.size) throw new Error("Google Cloud Credits table was not found or is empty; the session may be expired, the page may still be loading, or its layout changed")
   const active = [...credits.values()].filter((credit) => credit.eligible)
@@ -181,7 +181,7 @@ async function confirmAccount(page, account, subject) {
   // silent: the URL still says this account while the page is another person's.
   if (!shown || !account) throw new Error("Cloud Console did not show which account the credits belong to with a verifiable identity; refusing to report a balance that may be another account's")
   if (shown.toLowerCase() !== account.toLowerCase()) {
-    throw new Error(`Cloud Console is signed in as ${shown}, not ${account}; sign in as ${account} in the Chrome profile and retry`)
+    throw new Error(`Cloud Console is signed in as ${shown}, not ${account}; sign in as ${account} in the browser profile used for this account and retry`)
   }
   return { account: shown }
 }
@@ -208,7 +208,7 @@ export function consoleAccountFor(account, aliases) {
 // The per-account and per-project maps a machine with several Google
 // accounts needs, since one machine-wide variable would point every account at
 // one value: which billing account a project's credits are read from, which
-// currency a billing account bills in, and which Chrome profile directory
+// currency a billing account bills in, and which browser profile directory
 // holds an account's Console session.
 function readMap(name, value, key, entry) {
   const map = new Map()
@@ -237,7 +237,7 @@ const currencyOf = (currencies, billingAccount) => currencies.get(String(billing
 
 // Chrome marks a page it translated on its root element. Such a page's table
 // is words Chrome chose, not the Console's: it is never parsed.
-const TRANSLATED = "The Cloud Console page was translated by Chrome, so its credits table can't be read; turn off translation for console.cloud.google.com in the plugin's Chrome profile and retry"
+const TRANSLATED = "The Cloud Console page was translated by the browser, so its credits table can't be read; turn off translation for console.cloud.google.com in the plugin's browser profile and retry"
 const translated = (page) => page.evaluate(() => location.origin === "https://console.cloud.google.com" && /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? ""))
 
 async function readPage(page, options) {
@@ -290,13 +290,24 @@ async function readPage(page, options) {
   throw new Error("Credits table exceeded 100 pages; refusing an incomplete balance")
 }
 
+// The options a credit read hands to withPage. Exported so a test can pin the
+// chosen browser's journey from the account record to the page opener.
+export function browserReadOptions(options) {
+  return {
+    profile: options.profile,
+    profileDirectory: options.profileDirectory,
+    headless: options.headless ?? true,
+    chosenBrowser: options.chosenBrowser,
+  }
+}
+
 async function scrape(options) {
   // A caller that brought its own browser (a test, or a sign-in that already
   // has a window) reads on its page; otherwise the read takes a tab of the
   // browser this process keeps for the profile, so a second account costs a
   // tab rather than another Chrome.
   if (options.browser) return readPage(options.browser.page, options)
-  return withPage({ profile: options.profile, profileDirectory: options.profileDirectory, headless: options.headless ?? true }, (page) => readPage(page, options))
+  return withPage(browserReadOptions(options), (page) => readPage(page, options))
 }
 
 const pending = new Map()
@@ -330,7 +341,7 @@ export async function fetchCredits(options = {}) {
     profileDirectories.get(settings.account?.toLowerCase()) ?? profileDirectories.get(settings.consoleAccount?.toLowerCase())
     ?? options.profileDirectory ?? process.env.VERTEX_CHROME_PROFILE_DIRECTORY,
   )
-  // The Chrome profile alone does not tell two Google accounts apart: one
+  // The browser profile alone does not tell two Google accounts apart: one
   // profile can hold both, so each read also names the account whose cookies
   // it used (and, when it has one, that account's own ADC directory).
   const identityParts = [expandPath(settings.profile), settings.project ?? "", settings.billingAccount ?? "", settings.account ?? "", settings.cloudsdkConfig ?? ""]
@@ -340,7 +351,7 @@ export async function fetchCredits(options = {}) {
   // A subject-verified request must not reuse legacy email-only balances or
   // mismatch failures. Include the subject and validation version in its key.
   if (settings.googleSubject) identityParts.push({ googleSubject: settings.googleSubject, identityVersion: 2 })
-  // Another Chrome profile is another session, and another currency another
+  // Another browser profile is another session, and another currency another
   // reading of the same page: neither may reuse what the other cached. Added
   // only when set, so the caches of reads that set neither are kept.
   if (settings.profileDirectory) identityParts.push({ profileDirectory: settings.profileDirectory })

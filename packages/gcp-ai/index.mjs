@@ -1,5 +1,6 @@
+import { existsSync, realpathSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { CONSOLE_SIGN_IN_REQUIRED, defaultProfile, validateProject } from "./lib/browser.mjs"
+import { CONSOLE_SIGN_IN_REQUIRED, browserCandidates, defaultProfile, validateProject } from "./lib/browser.mjs"
 import { resolveIdentity, startLogin, tokenProvider, identityOf } from "./lib/credentials.mjs"
 import { consoleAccountFor, fetchCredits, usageOf } from "./lib/credits.mjs"
 import { hardenRequest } from "./lib/history.mjs"
@@ -16,13 +17,13 @@ const RETRY_CREDITS = { id: "retry-credits", label: "Retry credits" }
 // Two Google accounts can share one Magpie row: the host keeps each sign-in as
 // its own account and calls these hooks once per account, handing that
 // account's record in. So what an account recorded beats what the row says —
-// otherwise the second account would read the first one's project, Chrome
+// otherwise the second account would read the first one's project, browser
 // profile and ADC. So what an account recorded beats what the row says, and
 // both beat the environment: one machine can hold several Google accounts, and
 // a machine-wide variable would point all of them at one account's project.
 // An environment variable is the last resort, for a machine with no account
 // record yet (a first sign-in).
-function settings(provider = {}, auth = {}) {
+export function settings(provider = {}, auth = {}) {
   auth ??= {}
   const options = provider.options ?? {}
   const env = process.env
@@ -31,6 +32,10 @@ function settings(provider = {}, auth = {}) {
     location: auth.location || options.location || env.GOOGLE_VERTEX_LOCATION || "global",
     billingAccount: auth.billingAccount || options.billingAccount || env.VERTEX_BILLING_ACCOUNT,
     profile: auth.profile || options.profile || env.VERTEX_CHROME_PROFILE || defaultProfile(),
+    // The browser picked at sign-in, kept with the account so the credit reads
+    // that come later start the same executable. Accounts signed in before the
+    // select prompt existed have none and fall back to auto-detection.
+    chosenBrowser: auth.chosenBrowser || options.chosenBrowser,
     // A Chrome profile directory inside that profile ("Default", "Profile 1"),
     // pinned so Chrome's last-used profile doesn't decide whose session a
     // read uses; profileDirectories picks one per credential account.
@@ -133,9 +138,81 @@ function endorse(identity, location, owner) {
   return key
 }
 
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome.
+ *  Classification lowercases the stem because the same browser ships as
+ *  "Google Chrome" (macOS), "chrome.exe" (Windows) and "google-chrome" (Linux);
+ *  an unknown name is returned as written so the user still sees what was
+ *  found. Matching is whole-name, never a substring: "knowledge.exe" is not
+ *  Edge and "my-chrome-tool" is not Chrome. */
+export function browserName(path) {
+  const parts = String(path ?? "").split(/[\\/]+/).filter(Boolean)
+  const base = parts.pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  const key = stem.toLowerCase().replace(/[\s_]+/g, "-")
+  // Chromium's Windows package ships chrome.exe; only its directory names it.
+  const dirs = parts.join("/").toLowerCase()
+  if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return "Edge"
+  if (/^chromium(-browser)?$/.test(key) || (key === "chrome" && /(^|\/)chromium(\/|$)/.test(dirs))) return "Chromium"
+  if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return "Brave"
+  if (key === "chrome" || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return "Chrome"
+  return stem
+}
+
+/** select options: the browser name on the button, the full path as hint and
+ *  value. Two installs with the same name (system and user Chrome) get a
+ *  numeric suffix so the buttons stay distinct. */
+export function browserSelectEntries(paths) {
+  // 先按 realpath 去重：Ubuntu 上 /usr/bin/google-chrome 是
+  // /etc/alternatives/google-chrome 指向 google-chrome-stable 的链接，两个
+  // 路径都存在，只装一个 Chrome 也会出现两个按钮（yetone 2026-12-07）。
+  const real = new Set()
+  const unique = []
+  for (const path of paths) {
+    let resolved = path
+    try { resolved = realpathSync(path) } catch {}
+    const key = resolved || path
+    if (real.has(key)) continue
+    real.add(key)
+    unique.push(path)
+  }
+  const seen = new Map()
+  return unique.map((path) => {
+    const name = browserName(path)
+    const count = (seen.get(name) ?? 0) + 1
+    seen.set(name, count)
+    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
+  })
+}
+
 export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => {
   const client = input.client
   let configured = {}
+  // 浏览器选择 prompt 的 options：本机真实存在的 Chromium 内核浏览器
+  // （Chrome/Edge/Chromium/Brave；Edge 的兼容层重启由 launch 里的
+  // --edge-skip-compat-layer-relaunch 禁用，见 lib/cdp.mjs）。
+  const browserSelectOptions = (() => {
+    try {
+      const candidates = typeof pluginOptions.browserCandidates === "function"
+        ? pluginOptions.browserCandidates
+        : browserCandidates
+      const list = candidates()
+      if (Array.isArray(list) && list.length) {
+        // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
+        const installed = list.filter(existsSync)
+        if (installed.length) return browserSelectEntries(installed)
+      }
+    } catch {
+      /* no candidate list -> no options; the sign-in error is the real message */
+    }
+    return undefined
+  })()
+  // No candidates -> no prompt (the host maps an empty options list, and
+  // startLogin's browser-not-found error is the message worth showing).
+  // Exactly one -> no prompt either: the host draws a button per option,
+  // so it would only ask for the choice it already made (#1437).
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
   const canRetryCredits = input.magpie?.cardActions === true
   const hooks = {
     // The row's name, protocol and the list it starts with. Magpie lists a
@@ -179,18 +256,24 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
       provider: ID,
       ...(icon ? { icon } : {}),
       methods: [{
-        type: "oauth", label: "Google Cloud ADC / gcloud account (Chrome for credits)",
+        type: "oauth", label: "Google Cloud ADC / gcloud account (browser for credits)",
+        // 浏览器选择 prompt：本机真实存在的 Chromium 内核浏览器（Chrome/Edge/
+        // Chromium/Brave；Edge 的兼容层重启由 launch 加开关禁用，见 lib/cdp.mjs）。
+        prompts: browserPrompt,
         // The first account on a machine opens gcloud's consent page directly;
         // a later one opens Google's add-account page first so the account can
         // be picked. Both continue in the same window, and gcloud's exit tells
         // the plugin when to close it; the person never closes it themselves.
-        async authorize() {
+        async authorize(inputs = {}) {
+          const chosenBrowser = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
           const options = settings(configured)
           options.profileDirectory ??= pluginOptions.profileDirectory
-          const login = await startLogin(options)
+          // 测试缝：假 startLogin 用来断言用户选的浏览器真传到启动那一步。
+          const performLogin = typeof pluginOptions.startLogin === "function" ? pluginOptions.startLogin : startLogin
+          const login = await performLogin(options, undefined, chosenBrowser)
           return {
             url: "", method: "auto",
-            instructions: `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
+            instructions: `The browser you selected opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
             async callback() {
               try {
                 const identity = await login.result
@@ -202,7 +285,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
                 // the hooks that were closed over before the sign-in still
                 // resolve to the project and profile it used.
                 configured = { ...configured, options: { ...(configured.options ?? {}), ...options } }
-                const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), creditsSession: identity.creditsSession }
+                const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), ...(chosenBrowser ? { chosenBrowser } : {}), creditsSession: identity.creditsSession }
                 if (identity.creditsSession === "ready") record.creditsSignedInAt = Date.now()
                 // Each account's ADC lives in its own directory: without this
                 // the next sign-in would resolve against another account's.
@@ -216,7 +299,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
                 return { ...record, ...(identity.warning ? { warning: identity.warning } : {}) }
               } catch (error) {
                 return { type: "failed", error: error.message }
-              } finally { await login.close() } // ends the sign-in's Chrome window
+              } finally { await login.close() } // ends the sign-in's browser window
             },
           }
         },
