@@ -211,12 +211,17 @@ export async function claimCodingPlan(
     }
     const success = status >= 200 && status < 300 && response?.success === true;
     const duplicate = status >= 200 && status < 300 && response?.duplicate === true;
-    const message =
+    // A failed reply that is JSON without a `message` still has a status and,
+    // often, another field saying what went wrong; before, both were dropped
+    // and the check-in card and magpie's log showed nothing (plugins#2342).
+    let message =
       typeof response?.message === "string" && response.message
-        ? response.message
-        : response
-          ? ""
-          : upstreamMessage(raw) || `HTTP ${status}`;
+        ? upstreamMessage(raw, token)
+        : "";
+    if (!message && !success && !duplicate) {
+      const detail = upstreamMessage(raw, token);
+      message = detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`;
+    }
     attempts.push({ tier, httpStatus: status, success, duplicate, message });
     if (success || duplicate) {
       return {
