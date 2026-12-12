@@ -73,6 +73,21 @@ test("dailyLogin：失败时保留顶层 message", async () => {
   )
 })
 
+test("dailyLogin masks short credentials from individual cookie pairs", async () => {
+  const cookie = "sessionid=abcdefgh; csrf=abc123456=="
+  for (const value of ["abcdefgh", "abc123456==", cookie]) {
+    const fetchImpl = async () => Response.json({ message: "bad " + value }, { status: 429 })
+    await assert.rejects(() => meoo.dailyLogin({ cookie }, fetchImpl), { message: "每日积分领取失败: bad …" })
+  }
+})
+
+test("dailyLogin caps long replies after masking", async () => {
+  const fetchImpl = async () => Response.json({ message: "x".repeat(600) }, { status: 500 })
+  await assert.rejects(() => meoo.dailyLogin({ cookie: "a=b" }, fetchImpl), {
+    message: "每日积分领取失败: " + "x".repeat(200) + "…",
+  })
+})
+
 test("dailyLogin：失败消息里回显的凭据和令牌都打码", async () => {
   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sigvalue"
   const cookie = "cookie-value-123456"

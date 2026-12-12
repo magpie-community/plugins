@@ -216,9 +216,10 @@ function maskSaid(text, secrets = []) {
     const s = String(secret ?? "");
     if (s.length >= 8) said = said.split(s).join("…");
   }
-  return said
+  said = said
     .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
     .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …");
+  return said.length > 200 ? said.slice(0, 200).trimEnd() + "…" : said;
 }
 
 // 结果三种：{ granted: true, amount, balanceAfter } / { granted: false, already: true }
@@ -244,10 +245,12 @@ export async function dailyLogin(auth, fetchImpl = fetch) {
   if (!res.ok || body?.success === false) {
     // The reply's own words: its error.message, else its top-level message
     // (which used to be dropped), else only the status. plugins#2342
-    const message = maskSaid(body?.error?.message || body?.message || `HTTP ${res.status}`, [
-      auth?.apiKey,
-      auth?.cookie,
-    ]);
+    const secrets = [cookie, auth?.apiKey];
+    for (const pair of cookie.split(";")) {
+      const separator = pair.indexOf("=");
+      if (separator >= 0) secrets.push(pair.slice(separator + 1).trim());
+    }
+    const message = maskSaid(body?.error?.message || body?.message || `HTTP ${res.status}`, secrets);
     throw new MeooError(`每日积分领取失败: ${message}`, { status: res.status });
   }
   const data = body?.data ?? {};
