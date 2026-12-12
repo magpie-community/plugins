@@ -1382,3 +1382,57 @@ test("hosts without card actions retain the web-only provider", async () => {
   expect(auth.usage).toBeUndefined()
   expect(auth.action).toBeUndefined()
 })
+
+test("streaming JSON tool_calls emits tool_calls delta and stops with tool_calls", async () => {
+  const raw = reply(PONG, 'Checking.\n{"tool_calls":[{"name":"lookup","arguments":{"q":"rivers"}}]}')
+  const p = I.createPlugin({ fetchImpl: fakeGoogle({ generate: () => [raw] }), newId: () => "call_json_1" })
+  const { fetch } = await p.auth.loader(async () => SIGNED_IN)
+  const res = await fetch(I.BASE + "/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "gemini-auto", stream: true, messages: [{ role: "user", content: "check" }], tools: [{ type: "function", function: { name: "lookup", parameters: {} } }] }),
+  })
+  expect(res.status).toBe(200)
+  const events = (await res.text()).split("\n\n").filter((x) => x.startsWith("data: ") && !x.includes("[DONE]")).map((x) => JSON.parse(x.slice(6)))
+  const content = events.map((e) => e.choices[0]?.delta?.content ?? "").join("")
+  const calls = events.flatMap((e) => e.choices[0]?.delta?.tool_calls ?? [])
+  expect(content).toBe("Checking.\n")
+  expect(calls).toEqual([{ index: 0, id: "call_json_1", type: "function", function: { name: "lookup", arguments: '{"q":"rivers"}' } }])
+  expect(events.some((e) => e.choices[0]?.finish_reason === "tool_calls")).toBe(true)
+})
+
+test("non-streaming completion flattens tool history, tool_choice and json_schema response_format", async () => {
+  const g = fakeGoogle({ generate: () => [reply(PONG, '{"ok":true}')] })
+  const p = I.createPlugin({ fetchImpl: g })
+  const { fetch } = await p.auth.loader(async () => SIGNED_IN)
+  const res = await fetch(I.BASE + "/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({
+      model: "gemini-auto",
+      tool_choice: { type: "function", function: { name: "ping" } },
+      response_format: { type: "json_schema", json_schema: { schema: { type: "object" } } },
+      tools: [{ type: "function", function: { name: "ping", description: "Ping", parameters: { type: "object" } } }],
+      messages: [
+        { role: "system", content: "Be concise." },
+        { role: "user", content: [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url: "https://x" } }] },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "ping", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "pong" },
+      ],
+    }),
+  })
+  expect(res.status).toBe(200)
+  const data = await res.json()
+  expect(data.choices[0].message.content).toBe('{"ok":true}')
+  expect(data.choices[0].finish_reason).toBe("stop")
+  const sent = JSON.parse(JSON.parse(g.generates()[0].body["f.req"])[1])[0][0]
+  expect(sent).toContain("You must call the tool ping now.")
+  expect(sent).toContain("[image omitted: only text reaches this model]")
+  expect(sent).toContain("[tool result of ping]\npong")
+  expect(sent).toContain('It must match this JSON Schema: {"type":"object"}')
+})
+
+test("invalid route or malformed JSON body returns 404 or 400", async () => {
+  const p = I.createPlugin({ fetchImpl: fakeGoogle() })
+  const { fetch } = await p.auth.loader(async () => SIGNED_IN)
+  expect((await fetch(I.BASE + "/models", { method: "GET" })).status).toBe(404)
+  expect((await fetch(I.BASE + "/chat/completions", { method: "POST", body: "{not json" })).status).toBe(400)
+})
