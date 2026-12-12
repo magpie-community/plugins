@@ -2,9 +2,11 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import * as zlib from "node:zlib";
+import {Readable} from "node:stream";
 import { createHash, randomBytes } from "node:crypto";
 import {inspectRequest} from "./protocols.js";
-import {sessionIdentity, sessionWorkspace} from "./session-authorization.js";
+import {currentAuthorization, reviewOrigin, sessionIdentity, sessionWorkspace} from "./session-authorization.js";
 
 export const hash = s => createHash("sha256").update(s).digest("hex");
 export const configRoot = () => path.join(path.isAbsolute(process.env.XDG_CONFIG_HOME || "") ? process.env.XDG_CONFIG_HOME : path.join(os.homedir(), ".config"), "magpie");
@@ -27,6 +29,97 @@ export async function readGrant(root, session) {
     return record;
   } finally { await f.close(); }
 }
+const HEADER_LIMIT = 256 * 1024;
+export function trustedReviewFile(stat, uid) {
+  return stat.isFile() && stat.uid === uid && !(stat.mode & 0o022);
+}
+async function* headerChunks(file) {
+  for (let offset = 0; offset < HEADER_LIMIT + 8192;) {
+    const chunk = Buffer.alloc(8192);
+    const {bytesRead} = await file.read(chunk,0,chunk.length,offset);
+    if (!bytesRead) break;
+    offset += bytesRead;
+    yield chunk.subarray(0,bytesRead);
+  }
+}
+
+// Bound compressed input and decoded output independently. Stop at line one.
+async function firstHeader(file, compressed) {
+  const input = Readable.from(headerChunks(file),{objectMode:false, highWaterMark:8192});
+  const stream = compressed ? zlib.createZstdDecompress() : input;
+  if (compressed) input.on("error",error=>stream.destroy(error)).pipe(stream);
+  try {
+    const buffer = Buffer.alloc(HEADER_LIMIT);
+    let pos = 0;
+    for await (const chunk of stream) {
+      const end = chunk.indexOf(10);
+      const n = end < 0 ? chunk.length : end;
+      if (pos + n >= HEADER_LIMIT) return null;
+      chunk.copy(buffer,pos,0,n);
+      pos += n;
+      if (end >= 0) {
+        const header = JSON.parse(buffer.toString("utf8",0,pos));
+        return header.type === "session_meta" ? header.payload : null;
+      }
+    }
+    return null;
+  } finally { input.destroy(); stream.destroy(); }
+}
+
+// A configured root may be a link. Never follow a link below that resolved root.
+export async function reviewHeader(thread) {
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(thread)) return null;
+  const started = parseInt(thread.slice(0, 13).replace("-", ""), 16);
+  const home = await fs.realpath(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
+  const root = await fs.stat(home);
+  if (!root.isDirectory() || root.uid !== process.getuid() || (root.mode & 0o022)) return null;
+  const matches = [];
+  for (const offset of [0, -1, 1]) {
+    const day = new Date(started + offset * 86400000).toISOString().slice(0,10).replaceAll("-", "/");
+    const dir = path.join(home, "sessions", day);
+    let names;
+    try {
+      if (await fs.realpath(dir) !== dir) return null;
+      names = await fs.readdir(dir);
+    } catch (error) { if (error.code === "ENOENT") continue; throw error; }
+    for (const name of names) {
+      if (name.startsWith("rollout-") && [".jsonl",".jsonl.zst"].some(ext=>name.endsWith("-"+thread+ext))) matches.push(path.join(dir,name));
+    }
+  }
+  if (matches.length !== 1 || await fs.realpath(matches[0]) !== matches[0]) return null;
+  const file = await fs.open(matches[0], constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!trustedReviewFile(stat,process.getuid())) return null;
+    return await firstHeader(file,matches[0].endsWith(".zst"));
+  } finally { await file.close(); }
+}
+
+// Check the normalized identity independently of the metadata parser.
+export function matchesReviewOrigin(origin, receipt, ctx) {
+  return !!origin && origin.parent === ctx.session && origin.thread === receipt.thread &&
+    origin.turn === receipt.turn && receipt.task === ctx.session &&
+    ["local","magpie-key"].includes(ctx.origin);
+}
+
+export async function reviewAuthorization(receipt, ctx, metadata) {
+  const masked = reason => ({managed:true,record:null,reason});
+  if (receipt.requestSource !== "guardian_review") return null;
+  const {record,mac} = currentAuthorization(ctx.session,ctx);
+  if (record?.allowApprovalReview !== true) return masked("independent_approval_review");
+  const origin = reviewOrigin(metadata,ctx);
+  if (!matchesReviewOrigin(origin,receipt,ctx)) return masked("review_identity_unverified");
+  try {
+    const header = await reviewHeader(receipt.thread);
+    if (header?.source?.subagent?.other === "guardian" && header.thread_source === "guardian_review" &&
+        header.id === receipt.thread && header.parent_thread_id === ctx.session && header.cwd === record.workspace &&
+        (!ctx.cwd || ctx.cwd === record.workspace)) {
+      return {managed:true,record,mac,reason:record.coverage === "all" ? "review_all_active" : "review_names_active"};
+    }
+  } catch { /* Missing or malformed local metadata keeps the request masked. */ }
+  return masked("review_identity_unverified");
+}
+
 export async function writeGrant(root, session, record) {
   await secureDir(root, true); await secureDir(path.join(root, "grants"), true);
   const file = grantPath(root, session), temp = file + "." + randomBytes(8).toString("hex");

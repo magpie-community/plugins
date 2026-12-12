@@ -3,16 +3,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {fileURLToPath} from "node:url";
+import {fileURLToPath,pathToFileURL} from "node:url";
 import {randomBytes} from "node:crypto";
+import {sign} from "../src/crypto.js";
 import {prepareRequest, onRequest, onResponse, onEvent, PREPARED} from "../src/company-guard.js";
 import {onRequest as hookRequest, onResponse as hookResponse} from "../company-guard.hooks.mjs";
-import {retainReceipts} from "../src/receipts.mjs";
+import {newReceipt,retainReceipts} from "../src/receipts.mjs";
 import {getReceiptReport,getRetainedReceiptRows} from "../src/receipt-report.mjs";
 import {onRequest as middlewareRequest, onResponse as middlewareResponse, onEvent as middlewareEvent} from "../dist/company-guard.middleware.js";
-import {initializeOptions,validateCompanyRules,companyRulesRevision} from "../src/local-options.mjs";
+import {initializeOptions,requireSupportedHost,validateCompanyRules,companyRulesRevision} from "../src/local-options.mjs";
 import {signAuthorization,readAuthorization,planAuthorizationEntries,AUTHORIZATION_ENTRY_LIMIT,receiptAuthorizationTarget,receiptAuthorizationSessions} from "../src/session-authorization.js";
-import {queueAuthorizationRequest,listAuthorizationRequests,closeAuthorizationRequest} from '../src/grant-store.mjs';
+import {queueAuthorizationRequest,listAuthorizationRequests,closeAuthorizationRequest,reviewHeader,trustedReviewFile,reviewAuthorization,matchesReviewOrigin} from '../src/grant-store.mjs';
 import * as pageEntry from "../receipt-page.mjs";
 import {recordRuleRevision,recordAuthorizationEvent,readAuditHistory} from '../src/rule-history.mjs';
 
@@ -141,6 +142,22 @@ for (const protocol of ["responses", "chat", "anthropic", "gemini"]) {
     assert.equal(ctx.state.guard.ready, true);
     assert(!JSON.stringify(body).includes(NAME));
     assert.equal(Object.values(ctx.state.guard.reverse)[0], NAME);
+    // Reuse the same tool input as structured results, including a nested
+    // dataset and a binary field that must not be rewritten.
+    const result={data:[{data:NAME},{company_name:NAME}],type:"tool_result"};
+    const value={data:result,attachment:{type:"base64",data:NAME},id:NAME};
+    const output={
+      responses:()=>({input:[{type:"function_call_output",output:value}]}),
+      chat:()=>({messages:[{role:"tool",content:[value]}]}),
+      anthropic:()=>({messages:[{role:"user",content:[{type:"tool_result",content:[value]}]}]}),
+      gemini:()=>({contents:[{role:"user",parts:[{functionResponse:{response:value}}]}]})
+    }[protocol]();
+    for (const processRequest of [prepareRequest,middlewareRequest]) {
+      const copy=structuredClone(output), target=context(protocol);
+      processRequest(copy,target);
+      assert.equal(target.state.guard.metrics.scopes.tool_results.replacements,2);
+      assert.equal(JSON.stringify(copy).split(NAME).length-1,2);
+    }
   });
 }
 
@@ -221,7 +238,16 @@ test("authorization cannot cross sessions or workspaces; altered seals do not au
 const INSTALLATION_TIMEOUT = 120_000;
 let installations = Promise.resolve();
 after(() => installations);
+test("unsupported hosts reject initialization before writing settings", async () => {
+  for (const platform of ["win32","linux"]) assert.throws(()=>requireSupportedHost(platform),/仅支持 macOS/);
+  assert.throws(()=>requireSupportedHost("darwin",null),/仅支持 macOS/);
+  if (process.platform !== "darwin") {
+    await assert.rejects(initializeOptions({}), /仅支持 macOS/);
+    assert(!process.env.COMPANY_GUARD_PREVIOUS_ROOT && process.env.COMPANY_GUARD_REQUIRE_PREVIOUS !== "1", "Run upgrade validation on macOS");
+  }
+});
 function installationTest(name, fn) {
+  if (process.platform !== "darwin") return test.skip(name + " (macOS only)", fn);
   test(name, {timeout:INSTALLATION_TIMEOUT}, async () => {
     const previous = installations, cleanups = [];
     let ended;
@@ -342,11 +368,13 @@ installationTest("fresh hook preparation and native middleware share keys and re
   hook.options = setup.options;
   await hookRequest(body, hook);
   assert(body[PREPARED]);
+  const signed = structuredClone(body);
   const native = context("responses", JSON.parse(await fs.readFile(setup.configFile)).plugins[0].options);
   const messages=[], info=console.info;
   console.info=value=>messages.push(value);
   t.after(()=>{console.info=info;});
   middlewareRequest(body, native);
+  assert.equal((await getReceiptReport({root:path.dirname(setup.keyFile)})).rows[0].statusCode,"awaiting_completion");
   assert.equal(body[PREPARED], undefined);
   assert(!JSON.stringify(body).includes(NAME));
   for (const field of keyFields) assert(!JSON.stringify(body).includes(native.options[field]));
@@ -354,6 +382,70 @@ installationTest("fresh hook preparation and native middleware share keys and re
   middlewareEvent({type:"response.completed",response:reply}, native);
   middlewareResponse(reply, native); assert(JSON.stringify(reply).includes(NAME));
   console.info=info;
+  assert.equal(messages.length,1);
+  assert.equal(JSON.parse(messages[0].slice("NERO_COMPANY_GUARD_RECEIPT ".length)).requestChecked,true);
+  const now = Date.now, expiry = JSON.parse(signed[PREPARED].payload).expires;
+  try {
+    Date.now = () => expiry + 1;
+    const retry = structuredClone(signed), restored = context("responses",native.options);
+    middlewareRequest(retry,restored);
+    assert.equal(retry[PREPARED],undefined);
+    assert.equal(restored.state.guard.reverse[token],NAME);
+    assert(!JSON.stringify(retry).includes(NAME));
+    const other = structuredClone(signed);
+    other.client_metadata.turn_id = SESSION;
+    assert.throws(()=>middlewareRequest(other,context("responses",native.options)),/过期/);
+    const invalid = structuredClone(signed);
+    invalid[PREPARED].mac = "";
+    assert.throws(()=>middlewareRequest(invalid,context("responses",native.options)),/签名不匹配/);
+    Date.now = () => expiry + 5001;
+    assert.throws(()=>middlewareRequest(structuredClone(signed),context("responses",native.options)),/过期/);
+  } finally { Date.now = now; }
+
+  // Magpie can reload the middleware before replacing its running hook.
+  // Exercise both mixed pairs when the previous release is available.
+  if (process.env.COMPANY_GUARD_REQUIRE_PREVIOUS === "1")
+    assert(process.env.COMPANY_GUARD_PREVIOUS_ROOT,"升级检查必须指定当前安装版本的独立目录");
+  if (process.env.COMPANY_GUARD_PREVIOUS_ROOT) {
+    const prior = await fs.realpath(process.env.COMPANY_GUARD_PREVIOUS_ROOT);
+    const manifest = async root => JSON.parse(await fs.readFile(path.join(root,"package.json"),"utf8"));
+    const before = await manifest(prior), next = await manifest(ROOT);
+    assert.equal(before.name,next.name);
+    assert.notEqual(before.version,next.version);
+    assert.notEqual(prior,await fs.realpath(ROOT));
+    const previous = file => import(pathToFileURL(path.resolve(process.env.COMPANY_GUARD_PREVIOUS_ROOT,file)).href);
+    const oldHook=await previous("company-guard.hooks.mjs");
+    const oldMiddleware=await previous("dist/company-guard.middleware.js");
+    for(const [producer,consumer] of [[oldHook.onRequest,middlewareRequest],[hookRequest,oldMiddleware.onRequest]]) {
+      const opts={...native.options,stateDir:path.join(path.dirname(setup.keyFile),"mixed")};
+      const incoming=await producer(request("responses"),context("responses",opts));
+      const gateway=context("responses",opts);
+      delete gateway.cwd; delete gateway.origin; delete gateway.session;
+      consumer(incoming,gateway);
+      assert(!JSON.stringify(incoming).includes(NAME));
+      assert.equal(incoming[PREPARED],undefined);
+      assert.equal(Object.values(gateway.state.guard.reverse)[0],NAME);
+      const key = Object.keys(gateway.state.guard.reverse)[0];
+      const response = structuredClone(reply);
+      response.output[0].content[0].text = key;
+      (consumer === middlewareRequest ? middlewareResponse : oldMiddleware.onResponse)(response,gateway);
+      assert.equal(response.output[0].content[0].text,NAME);
+    }
+    const opts={...native.options,stateDir:path.join(path.dirname(setup.keyFile),"mixed")};
+    const previousCtx=context("responses",opts);
+    previousCtx.options.sessionAuthorizations=[authorization(previousCtx,"active","all")];
+    const incoming=await oldHook.onRequest(request("responses"),previousCtx);
+    assert(JSON.stringify(incoming.input).includes(NAME));
+    if (JSON.parse(incoming[PREPARED].payload).grant) {
+      assert.throws(()=>middlewareRequest(incoming,context("responses",opts)),/授权已变更/);
+      const current = await hookRequest(request("responses"),previousCtx);
+      oldMiddleware.onRequest(structuredClone(current),context("responses",previousCtx.options));
+      assert.throws(()=>oldMiddleware.onRequest(current,context("responses",opts)),/授权已变更/);
+    } else {
+      middlewareRequest(incoming,context("responses",opts));
+      assert(!JSON.stringify(incoming).includes(NAME));
+    }
+  }
 
   // Reuse this real hook/middleware exchange to exercise confirmation loss.
   const root=path.dirname(setup.keyFile), appLog=path.join(root,"app.log"), day=hook.state.receipt.startedAt.slice(0,10);
@@ -420,6 +512,244 @@ installationTest("receipt application reuses the pending queue and cannot grant 
   assert(receiptAuthorizationSessions([{...stale,authorizationWorkspace:ROOT+'/other'}],[],setup.options.authKey,[],rejected).every(r=>r.workspace!==ROOT+'/other'||!r.reapplyRequestId),'a different verified workspace never reuses the rejected scope');
   const renewed=await queueAuthorizationRequest(root,{session:SESSION,turn:SESSION},ROOT);assert.notEqual(renewed.id,first.id);assert.equal((await listAuthorizationRequests(root)).length,1);assert.equal(await fs.readFile(setup.configFile,'utf8'),before);
 });
+installationTest("independent Codex approval review has its own thread receipt and remains masked", async t => {
+  const setup = await installation(t);
+  const options = await initializeOptions(setup.options);
+  const ctx = context("responses", options);
+  ctx.options.sessionAuthorizations = [authorization(ctx, "active", "all")];
+  const body = request("responses");
+  body.client_metadata = {"x-codex-turn-metadata": JSON.stringify({
+    ...metadata(), thread_source:"guardian_review", thread_id:TURN
+  })};
+  const checked = await hookRequest(body, ctx);
+  assert(!JSON.stringify(checked.input).includes(NAME));
+  const report = await getReceiptReport({root:path.dirname(setup.keyFile)});
+  const row = report.rows.find(r => r.id === ctx.state.receipt.id);
+  assert.equal(row.requestSource, "guardian_review");
+  assert.equal(row.authorizationReason, "independent_approval_review");
+  assert.equal(row.authorizationCoverage, "none");
+  assert.equal(row.thread, TURN);
+  assert.equal(row.task, SESSION);
+  assert.equal(receiptAuthorizationTarget(row), null);
+
+  // Even an opted-in parent cannot confer access using request metadata alone.
+  const opted = signAuthorization({...readAuthorization(ctx.options.sessionAuthorizations[0],options.authKey),allowApprovalReview:true},options.authKey);
+  ctx.options.sessionAuthorizations = [opted];
+  const next = request("responses");
+  next.client_metadata = body.client_metadata;
+  const masked = await hookRequest(next,ctx);
+  assert(!JSON.stringify(masked.input).includes(NAME));
+  const after = await getReceiptReport({root:path.dirname(setup.keyFile)});
+  assert.equal(after.rows.find(r=>r.id===ctx.state.receipt.id).authorizationReason,"review_identity_unverified");
+});
+installationTest("a prepared Guardian review belongs to one originating chat, reviewer and turn", async t => {
+  const setup = await installation(t);
+  const options = await initializeOptions(setup.options);
+  const ctx = context("responses", options);
+  ctx.options.sessionAuthorizations = [authorization(ctx, "active", "all")];
+  const review = {...metadata(), thread_source:"guardian_review", thread_id:TURN, parent_thread_id:SESSION};
+  const body = request("responses");
+  body.client_metadata = {"x-codex-turn-metadata":JSON.stringify(review),
+    "x-codex-parent-thread-id":SESSION, "x-openai-subagent":"guardian", thread_id:TURN, turn_id:review.turn_id};
+  const prepared = await hookRequest(body, ctx);
+  const consume = (mutate, outer) => {
+    const copy = structuredClone(prepared);
+    if (mutate) mutate(copy.client_metadata);
+    const native = {...context("responses", ctx.options), session:outer};
+    middlewareRequest(copy, native);
+    return copy;
+  };
+  assert(!JSON.stringify(consume(undefined, undefined).input).includes(NAME));
+  assert.throws(() => consume(cm => {
+    cm["x-codex-parent-thread-id"] = "changed-id";
+    cm["x-codex-turn-metadata"] = JSON.stringify({...review, parent_thread_id:"changed-id"});
+  }), /审批来源/);
+  for (const field of ["parent_thread_id","thread_id","turn_id","thread_source"]) {
+    assert.throws(() => consume(cm => {
+      cm["x-codex-turn-metadata"] = JSON.stringify({...review, [field]:field === "thread_source" ? "other" : "changed-id"});
+    }), /审批来源/);
+  }
+  assert.throws(() => consume(cm => {cm["x-codex-parent-thread-id"]="changed-id";}), /审批来源/);
+  assert.throws(() => consume(undefined, TURN), /审批来源/);
+  const stat = await fs.stat(setup.configFile);
+  assert(trustedReviewFile(stat,process.getuid()));
+  assert(!trustedReviewFile(stat,process.getuid()+1));
+  await fs.chmod(setup.configFile,0o620);
+  assert(!trustedReviewFile(await fs.stat(setup.configFile),process.getuid()));
+  await fs.chmod(setup.configFile,0o600);
+});
+
+// The POSIX header checks also run without the macOS-only installation hook.
+test("Guardian review: verify one private rollout and fail closed on each mismatch",
+  {skip:typeof process.getuid!=="function", timeout:INSTALLATION_TIMEOUT}, async () => {
+  const home=await fs.mkdtemp(path.join(os.tmpdir(),"company-guard-test-"));
+  const previous=process.env.CODEX_HOME;
+  try {
+    // Scoped to this test process. Never search or write a user's sessions.
+    process.env.CODEX_HOME=home;
+    const started=new Date(), stamp=started.getTime().toString(16).padStart(12,"0");
+    const thread=stamp.slice(0,8)+"-"+stamp.slice(8)+"-7"+TURN.slice(15);
+    const day=started.toISOString().slice(0,10).replaceAll("-","/");
+    const dir=path.join(home,"sessions",day), file=path.join(dir,"rollout-test-"+thread+".jsonl");
+    await fs.mkdir(dir,{recursive:true,mode:0o700});
+    const ctx=context("responses",{stateDir:path.join(home,"company-guard")});
+    const base=readAuthorization(authorization(ctx,"active","all"),ctx.options.authKey);
+    const seal=fields=>signAuthorization({...base,allowApprovalReview:true,...fields},ctx.options.authKey);
+    const grant=seal({}), review={...metadata(),thread_id:thread,thread_source:"guardian_review",parent_thread_id:SESSION};
+    const header={id:thread,thread_source:review.thread_source,source:{subagent:{other:"guardian"}},
+      parent_thread_id:SESSION,cwd:ctx.cwd};
+    const write=changes=>fs.writeFile(file,JSON.stringify({type:"session_meta",payload:{...header,...changes}})+"\n",{mode:0o600});
+    const receipt=newReceipt(ctx,null,review);
+    const origin={parent:SESSION,thread,turn:TURN};
+    assert(matchesReviewOrigin(origin,receipt,ctx));
+    assert(!matchesReviewOrigin({...origin,parent:TURN},receipt,ctx));
+    const check=async (label,allowed,{entry=grant,cwd=ctx.cwd,parent=SESSION}={})=>{
+      const body=request("responses"), target={...ctx,cwd,state:{},options:{...ctx.options,sessionAuthorizations:[entry]}};
+      body.client_metadata={...review,parent_thread_id:parent};
+      const result=await reviewAuthorization(receipt,target,body.client_metadata);
+      assert.equal(!!result?.record,allowed,label);
+      prepareRequest(body,target,result);
+      assert.equal(target.state.guard.ready,true,label);
+      const text=body.input[0].content[0].text;
+      if (allowed) assert.equal(text,NAME,label);
+      else assert.match(text,/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/,label);
+    };
+    await check("missing rollout",false);
+    await write({});
+    await check("verified opt-in",true);
+    if (process.platform==="darwin") await checkReviewHandoff(header,ctx.options);
+    await check("request workspace",false,{cwd:ctx.cwd+"/other"});
+    await check("metadata parent",false,{parent:TURN});
+    await check("disabled",false,{entry:seal({allowApprovalReview:false})});
+    await check("revoked",false,{entry:seal({state:"revoked"})});
+    for (const [label,change] of [
+      ["header parent",{parent_thread_id:TURN}], ["header workspace",{cwd:ctx.cwd+"/other"}],
+      ["subagent",{source:{subagent:{other:"user"}}}], ["thread source",{thread_source:"user"}],
+      ["header id",{id:TURN}]
+    ]) {
+      await write(change);
+      await check(label,false);
+    }
+    await write({});
+    await fs.chmod(file,0o620);
+    await check("group writable",false);
+    await fs.chmod(file,0o600);
+    const second=path.join(dir,"rollout-duplicate-"+thread+".jsonl");
+    await fs.copyFile(file,second);
+    await check("ambiguous rollout",false);
+    await fs.unlink(second);
+    await fs.writeFile(file,"{\n");
+    await check("malformed first line",false);
+    await write({});
+    await check("verified after invalid headers",true);
+  } finally {
+    if (previous===undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME=previous;
+    await fs.rm(home,{recursive:true,force:true});
+  }
+});
+
+// Exercise both the default isolated header and the optional local header
+// through the same macOS hook and the shipped middleware.
+async function checkReviewHandoff(header, options) {
+  assert(header?.thread_source==="guardian_review" && header.source?.subagent?.other==="guardian");
+  const ctx={...context("responses",options),session:header.parent_thread_id,cwd:header.cwd};
+  const otherParent=ctx.session===SESSION ? TURN : SESSION, otherCwd=ctx.cwd+"/other";
+  const review={...metadata(),thread_source:header.thread_source,thread_id:header.id,parent_thread_id:ctx.session};
+  const prepared=async (grant, override={}, fields={})=>{
+    const body=request("responses");
+    body.client_metadata={...review,...fields};
+    return hookRequest(body,{...ctx,...override,state:{},options:{...options,sessionAuthorizations:[grant]}});
+  };
+  for (const coverage of ["all","names"]) {
+    const base=readAuthorization(authorization(ctx,"active",coverage),options.authKey);
+    const record={...base,session:ctx.session,allowApprovalReview:true};
+    const seal=fields=>signAuthorization({...record,...fields},options.authKey);
+    const grant=seal({}), body=await prepared(grant);
+    const forward=(entries,edit={},preparedBody=body)=>{
+      const native=context("responses",{...options,sessionAuthorizations:entries});
+      const copy=structuredClone(preparedBody);
+      Object.assign(copy.client_metadata,edit);
+      middlewareRequest(copy,{...native,cwd:undefined,session:undefined});
+      return copy;
+    };
+    assert(JSON.stringify(forward([grant]).input).includes(NAME));
+    const revoked=seal({state:"revoked"}), disabled=seal({allowApprovalReview:false});
+    for (const entries of [[],[grant,grant],[revoked],[disabled]])
+      assert.throws(()=>forward(entries),/授权已变更/);
+    // A changed grant normally fails the MAC check first. Bind the handoff
+    // to the disabled grant as well, so only the opt-in recheck can stop it.
+    const rebound=structuredClone(body), payload=JSON.parse(rebound[PREPARED].payload);
+    payload.grant.mac=payload.review.grantMac=disabled.mac;
+    rebound[PREPARED].payload=JSON.stringify(payload);
+    rebound[PREPARED].mac=sign(options.authKey,rebound[PREPARED].payload);
+    assert.throws(()=>forward([disabled],{},rebound),/授权已变更/);
+    for (const edit of [{parent_thread_id:otherParent},{turn_id:SESSION},{thread_source:"user"}])
+      assert.throws(()=>forward([grant],edit),/审批来源/);
+    for(const masked of [
+      await prepared(revoked),await prepared(disabled),
+      await prepared(grant,{cwd:otherCwd}),
+      await prepared(seal({workspace:otherCwd}),{cwd:undefined}),
+      await prepared(grant,{}, {parent_thread_id:otherParent}),
+      await prepared(seal({session:otherParent}),{session:otherParent},{parent_thread_id:otherParent}),
+      await prepared(grant,{}, {thread_id:TURN})
+    ]) assert(!JSON.stringify(masked.input).includes(NAME));
+  }
+}
+
+// Optional local integration check. Use only a specified real session header,
+// without committing a private rollout or reading its conversation.
+if (process.env.COMPANY_GUARD_REVIEW_THREAD) installationTest("local Guardian header: opt-in, scope and handoff", async t => {
+  const setup=await installation(t), options=await initializeOptions(setup.options);
+  await checkReviewHandoff(await reviewHeader(process.env.COMPANY_GUARD_REVIEW_THREAD),options);
+});
+// Exercise the real hook -> bundled middleware handoff with the two option snapshots.
+for (const coverage of ["all", "names"]) {
+  installationTest("recheck the prepared " + coverage + " grant before forwarding", async t => {
+    const setup = await installation(t);
+    const options = await initializeOptions(setup.options);
+    const hook = context("responses", options);
+    const grant = authorization(hook, "active", coverage);
+    hook.options.sessionAuthorizations = [grant];
+    const prepared = await hookRequest(request("responses"), hook);
+    const forward = (entries, edit, overrides = {}) => {
+      const body = structuredClone(prepared);
+      if (edit) edit(body);
+      const ctx = {...context("responses", {...options, sessionAuthorizations:entries}), ...overrides};
+      middlewareRequest(body, ctx);
+      assert.equal(ctx.state.guard.ready, true);
+      return body;
+    };
+    assert(JSON.stringify(forward([grant]).input).includes(NAME));
+    // Use an ordinary user turn so the independent review checks cannot
+    // conceal a regression in the expired, signed grant guard.
+    const now=Date.now, expiry=JSON.parse(prepared[PREPARED].payload).expires;
+    try {
+      Date.now=()=>expiry+1;
+      assert.throws(()=>forward([grant]),/过期/);
+    } finally { Date.now=now; }
+    // Activity in an unrelated session must not invalidate this authorization.
+    const otherGrant = signAuthorization({...readAuthorization(grant, options.authKey), session:TURN}, options.authKey);
+    assert(JSON.stringify(forward([grant,otherGrant]).input).includes(NAME));
+    // The native middleware can lack cwd; the authenticated hook saw it.
+    assert(JSON.stringify(forward([grant], null, {cwd:undefined,session:undefined}).input).includes(NAME));
+    for (const replacement of [
+      [], [authorization(hook, "revoked", coverage)],
+      [signAuthorization({...readAuthorization(grant, options.authKey), requestId:TURN}, options.authKey)],
+      [authorization(hook, "active", coverage === "all" ? "names" : "all")],
+      [grant, grant]
+    ]) {
+      assert.throws(() => forward(replacement), /会话授权已变更/);
+    }
+    assert.throws(() => forward([grant], body => {body.client_metadata.turn_id = SESSION;}), /会话授权已变更/);
+    assert.throws(() => forward([grant], null, {cwd:hook.cwd + "/other"}), /会话授权已变更/);
+    const revoked = authorization(hook, "revoked", coverage);
+    hook.options.sessionAuthorizations = [revoked];
+    const fresh = await hookRequest(request("responses"), hook);
+    middlewareRequest(fresh, context("responses", hook.options));
+    assert(!JSON.stringify(fresh.input).includes(NAME));
+  });
+}
 installationTest("full-session approval suppresses ordinary receipts; partial approvals and failures remain visible",async t=>{
   const setup=await installation(t),options=await initializeOptions(setup.options),root=path.dirname(setup.keyFile);
   const all=context("responses",options);all.options.sessionAuthorizations=[authorization(all,"active","all")];

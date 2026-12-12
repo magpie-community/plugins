@@ -10,7 +10,7 @@
     <button id="refresh" type="button">刷新</button><label class="auto"><input id="auto" type="checkbox" checked>自动刷新</label>
   </form>
   <div class="summary-line"><div id="totals" aria-label="当前筛选汇总"></div><span id="notice" role="status" aria-live="polite">正在读取…</span></div>
-  <p id="receipt-health" class="detail-message" role="status" hidden></p>
+  <p id="receipt-health" class="receipt-health" role="status" aria-atomic="true" hidden></p>
   <p id="diagnostics" class="detail-message" role="status" hidden></p>
   <section aria-label="逐请求回执">
     <div class="table-wrap" tabindex="0" aria-label="回执表格，可横向滚动">

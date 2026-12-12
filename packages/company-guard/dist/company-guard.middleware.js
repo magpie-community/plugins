@@ -450,7 +450,8 @@ var sha256 = /* @__PURE__ */ createHasher(
 
 // src/crypto.js
 function utf8(text) {
-  const out = [];
+  const out = new Uint8Array(text.length * 3);
+  let at = 0;
   for (let i = 0; i < text.length; i++) {
     let cp = text.charCodeAt(i);
     if (cp >= 55296 && cp <= 56319) {
@@ -460,12 +461,22 @@ function utf8(text) {
         i++;
       } else cp = 65533;
     } else if (cp >= 56320 && cp <= 57343) cp = 65533;
-    if (cp < 128) out.push(cp);
-    else if (cp < 2048) out.push(192 | cp >> 6, 128 | cp & 63);
-    else if (cp < 65536) out.push(224 | cp >> 12, 128 | cp >> 6 & 63, 128 | cp & 63);
-    else out.push(240 | cp >> 18, 128 | cp >> 12 & 63, 128 | cp >> 6 & 63, 128 | cp & 63);
+    if (cp < 128) {
+      out[at++] = cp;
+      continue;
+    }
+    if (cp < 2048) out[at++] = 192 | cp >> 6;
+    else {
+      if (cp < 65536) out[at++] = 224 | cp >> 12;
+      else {
+        out[at++] = 240 | cp >> 18;
+        out[at++] = 128 | cp >> 12 & 63;
+      }
+      out[at++] = 128 | cp >> 6 & 63;
+    }
+    out[at++] = 128 | cp & 63;
   }
-  return new Uint8Array(out);
+  return out.subarray(0, at);
 }
 function hex(bytes) {
   let out = "";
@@ -595,29 +606,262 @@ function environmentText(s) {
 function webTool(name) {
   return ["web.run", "web__run", "functions.web__run", "mcp__codex_apps__search_service__web_search", "mcp__codex_apps__search_service__search", "mcp__codex_apps__search_service__browse"].includes(name);
 }
-var LEGAL_NAME = /[\u3400-\u9fffA-Za-z0-9（(][\u3400-\u9fffA-Za-z0-9（）()·&．.\-]{1,79}?(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司)/;
+var LEGAL_NAME = /[\u3400-\u9fffA-Za-z0-9０-９（(][\u3400-\u9fffA-Za-z0-9０-９（）()·&．.\-]{1,79}?(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司)/;
 var ENGLISH_KIND = /(?:Co\.,?[ \t]+Ltd\.?|Corporation|Corp\.?|Incorporated|Inc\.?|Limited|Ltd\.?|LLC|L\.L\.C\.|PLC|GmbH)/.source.replace(/\\.|Limited|[A-Za-z]/g, (value) => value === "Limited" ? "L[Ii][Mm][Ii][Tt][Ee][Dd]" : value.length === 1 ? `[${value.toUpperCase()}${value.toLowerCase()}]` : value);
 var KIND_SUFFIX = /(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司|集团|公司)$/;
 var GENERIC_PARTS = /(?:非上市|拟上市|非公众|供应商|交易对手|发行人|保荐人|可比|其他|任何|所有|全部|上述|相关|目标|项目|主体|企业|真实|实际|一般|普通|外部|内部|境内|境外|国内|国外|上市|公众|有限|股份|母子|集团|关联|同控|控股|参股|全资|被投|投资|持股|合作|客户|这家|那家|本|贵|该|各|某|母|子|孙)/g;
 var FIELD_DESCRIPTION = /的(?:公司|集团)$|避免|当作|当成|没有|并非|不是|是否|能否|不能|不应|不要|只对|仅对|包含|保留|保护|替换|脱敏|识别|显示|看到|查看|核实|确认|表示|说明|继续|启动|存在|属于|涉及|上传|下载|配置|插件|页面|功能|工具|规则|名称|原名|本轮|本次|字段|提示词|样本|包括|以及|而非|等非|某个|某家|一家|一个|哪些|这些|这种|这类|用于|构成|均以|通过|提供的/;
 var cleanName = (name) => name.replace(/^.*(?:映射最初包含|另查到|单独归入)/, "").replace(/^(?:(?:请帮我|帮我|请|查询|核查|分析|关于|公司名为|客户为|供应商为|交易对手为|以及|来自))+/, "");
 var genericName = (name) => name.replace(KIND_SUFFIX, "").replace(GENERIC_PARTS, "") === "";
-function nameFieldValue(text, field = "") {
+var SENTENCE_BOUNDARY = /^(?:为(?:了)?(?:进一步)?(?:提升|规范)|(?:本|该|此)项目(?:拟|将|计划)?由(?:公司|发行人|其)?(?:全资|控股)?子公司|(?:本|该|此)(?:项目|次|公司|企业)[\u3400-\u9fff]{0,24}?(?:主体|单位|对象|客户|供应商|交易对手)(?:为|是)(?:持有)?|(?:以下|上述)关于|于[\u3400-\u9fff]{1,24}?(?:时|前|后)在)/;
+var NUMBER_BOUNDARY = /^(?:[（(](?:[0-9０-９]{1,6}|[一二三四五六七八九十百千零〇]{1,8})[）)]|[0-9０-９]{1,6}[．.])(?=[\u3400-\u9fffA-Za-z])/;
+var ROLE_CLAUSE = /(?:供应商|客户|交易对手|签约方|合作方|采购方|承包方|中标人|招标人|用人单位|收款方|付款方|(?:运营|签约|实施|责任)主体|服务提供者|服务提供商|主办单位|承办单位)(?:名称)?(?:为|是|系)/;
+var DEFINITION = /^[（(](?:以下简称|下称|简称|以下统称|「)/;
+var REGISTRATION_NOTE = /^(?:[（(]?[于於][\u3400-\u9fff]{2,16}(?:注册|註冊)成立[的之](?:獲豁免|获豁免)?|成立[為为](?:獲豁免|获豁免))有限公司$/;
+var RELATION = /(?:隶属于|包括但不限于|是指|指由|旗下·|服务提供者|开发者和运营者|(?:本协议|本政策|本合同|本平台)(?:是由|由|为)|(?:服务|平台|合伙企业|本公司|子公司|附屬公司|APP|即|業務更新|业务更新)由|(?:我们|我司|您|贵公司)与)/g;
+function proseName(raw, before, after) {
+  let name = raw;
+  if (/^[）)]/.test(after)) {
+    let depth = 0;
+    for (let i = raw.length - 1; i >= 0; i--) {
+      if (/[）)]/.test(raw[i])) depth++;
+      else if (/[（(]/.test(raw[i])) {
+        if (!depth) {
+          name = raw.slice(i + 1);
+          break;
+        }
+        depth--;
+      }
+    }
+  }
+  if (/(?:有限公司|有限责任公司|股份公司|集团公司)$/.test(before))
+    name = name.replace(/^(?:以及|及|与|或|與)/, "");
+  name = name.replace(/^(?:19|20)[0-9]{2}年(?:[0-9]{1,2}月(?:[0-9]{1,2}日)?)?/, "");
+  const role = ROLE_CLAUSE.exec(name);
+  if (role) name = name.slice(role.index + role[0].length);
+  else {
+    let start = 0;
+    for (const marker of name.matchAll(RELATION)) start = marker.index + marker[0].length;
+    name = name.slice(start);
+  }
+  name = name.replace(/^指提供.{1,16}服务的主体/, "");
+  if (/[”」』]$/.test(before) || DEFINITION.test(after))
+    name = name.replace(/^指/, "");
+  if (/^(?:旗下|的下属)/.test(after)) name = name.replace(/^[^是]*是/, "");
+  if (/^(?:运营|提供|开发|承办|承担|负责|生产|制造|建设|承建|主办|组织|承保)/.test(after))
+    name = name.replace(/^(?:由|.*(?:项目|活动|产品|网站|应用|软件|工程|业务|系统|游)由)/, "");
+  if (/^(?:签署|签订|签约|共同签|共同订立|共同缔结|达成|开展|合作)/.test(after))
+    name = name.replace(/^(?:与|我们和|我司和|双方与|本公司与)/, "");
+  if (DEFINITION.test(after) && /[）)]$/.test(before))
+    name = name.replace(/^(?:与|由)/, "");
+  if (DEFINITION.test(after)) name = name.replace(/^(?:我們於|我们于)/, "");
+  return name;
+}
+function linkedSubject(left, relation, after) {
+  const subject = /(?:^|[\s，。；：、·,;:"“”「」【】])([\u3400-\u9fffA-Za-z0-9０-９（）()]{2,24})$/.exec(left)?.[1];
+  if (!subject || !validName(subject) || genericName(subject) || FIELD_DESCRIPTION.test(subject) || /^(?:我们|我方|对方|双方|该|此|上述|以下|他们|这些|它们|这家|那家|这款|这项|编号|序号|型号|第[0-9０-９])|^(?:其|本)?(?:公司|集团|官网|网站|品牌|服务|产品|平台|应用|软件|商标|用户|员工|供应商|经销商|业务|业务部门|合作伙伴|总部|团队)$|[0-9０-９](?:元|万元|亿元|年|月|日|号|条|款|件|家)$/.test(subject)) return null;
+  if (relation === "\u662F" && /^旗下/.test(after) && /品牌|站点|门店|服务|产品|平台/.test(after)) return subject;
+  if (relation === "\u65D7\u4E0B\xB7" || relation === "\u662F\u6307" && subject.endsWith("\u96C6\u56E2")) return subject;
+  if (relation.endsWith("\u96B6\u5C5E\u4E8E") && (/^旗下/.test(after) || BRAND_FRAGMENT.test(subject))) return subject;
+  if (relation === "\u7531" && /^(?:开发|运营)/.test(after) && /(?:APP|App|app|[0-9]人游)$/.test(subject)) return subject;
+  if ((relation === "\uFF08" || relation === "(") && /^[）)]/.test(after) && /^[0-9]{1,5}[A-Z]{2,8}$/.test(subject)) return subject;
+  return null;
+}
+var BRAND_FRAGMENT = new RegExp(namePattern([
+  "58\u540C\u57CE",
+  "\u4E94\u516B\u540C\u57CE",
+  "58\u5230\u5BB6",
+  "58\u540C\u9547",
+  "58\u6570\u79D1",
+  "58\u901F\u8FD0",
+  "58\u7231\u623F",
+  "58\u5B89\u5C45\u5BA2",
+  "58\u96C6\u56E2",
+  "\u5317\u4EAC58\u4FE1\u606F\u6280\u672F",
+  "360\u96C6\u56E2",
+  "\u5947\u864E360",
+  "360\u5B89\u5168\u79D1\u6280",
+  "360\u653F\u4F01\u5B89\u5168",
+  "360\u6570\u5B57\u5B89\u5168",
+  "360\u6570\u79D1",
+  "360\u6578\u79D1",
+  "360\u91D1\u878D",
+  "360\u9C81\u5927\u5E08",
+  "360\u9B6F\u5927\u5E2B",
+  "51\u4FE1\u7528\u5361",
+  "51\u793E\u4FDD",
+  "51\u5BB6\u5EAD\u7BA1\u5BB6",
+  "51\u7C73\u591A\u591A",
+  "36\u6C2A",
+  "21\u4E16\u7EAA\u4E0D\u52A8\u4EA7",
+  "21\u4E16\u7EAA\u7ECF\u6D4E\u62A5\u9053",
+  "21\u4E16\u7EAA\u6559\u80B2\u96C6\u56E2",
+  "21\u4E16\u7D00\u6559\u80B2\u96C6\u5718",
+  "263\u4E91\u901A\u4FE1",
+  "263\u7F51\u7EDC\u901A\u4FE1",
+  "\u521B\u84DD253",
+  "2345\u7F51\u5740\u5BFC\u822A",
+  "2345\u7F51\u7EDC\u79D1\u6280",
+  "101\u8D1D\u8003",
+  "56\u89C6\u9891",
+  "37\u6E38\u620F",
+  "37\u7F51\u6E38",
+  "37\u624B\u6E38",
+  "37\u4E92\u5A31",
+  "4399\u6E38\u620F",
+  "4399\u5C0F\u6E38\u620F",
+  "4399\u7F51\u7EDC",
+  "9377\u6E38\u620F",
+  "19196\u624B\u6E38",
+  "39\u5065\u5EB7\u7F51",
+  "39\u4E92\u8054\u7F51\u533B\u9662",
+  "1\u836F\u7F51",
+  "1\u53F7\u836F\u7F51",
+  "1\u836F\u57CE",
+  "1\u53F7\u4F1A\u5458\u5E97",
+  "1688\u4E25\u9009",
+  "1919\u9152\u7C7B\u76F4\u4F9B",
+  "7\u5929\u9152\u5E97",
+  "7\u5929\u8FDE\u9501\u9152\u5E97",
+  "7\u5929\u4F18\u54C1",
+  "7\u5206\u751C",
+  "99\u65C5\u9986",
+  "6\u4EBA\u6E38\u65C5\u884C\u7F51",
+  "361\u5EA6\u56FD\u9645",
+  "361\u5EA6\u570B\u969B"
+]));
+function brandedName(raw, before, field = false) {
+  if (/[A-Za-z]/.test(raw)) return null;
+  const hasMarker = /[0-9０-９]|五八同城/.test(raw);
+  const separated = hasMarker ? "" : /(?:^|[\n\r|：:"“《、，,;；])\s*([0-9０-９]{1,5}[ 　])$/.exec(before)?.[1] || "";
+  if (!hasMarker && !separated) return null;
+  const name = separated + raw;
+  const view = name.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248)).replace(/^(\d+)[ 　](?=[\u3400-\u9fff])/, "$1");
+  const hit = BRAND_FRAGMENT.exec(view);
+  if (!hit || separated && hit.index || /[0-9]$/.test(view.slice(0, hit.index))) return null;
+  const tail = view.slice(hit.index + hit[0].length);
+  if (field && tail && LEGAL_NAME.exec(view)?.[0] !== view) return null;
+  if (/[0-9]|查询|搜索|显示|发布|推荐|招聘|订单|住宿费|与|向|来自|客户为|供应商为|交易对手|以下简称|^(?:和|为|在|上|及|由|的|等|旗下)/.test(tail)) return null;
+  const prefix = name.slice(0, hit.index);
+  if (/(?:编号|序号|型号|第|金额|价格|人民币|[0-9０-９][.．])$/.test(prefix)) return null;
+  const head = cleanName(chineseNameTail(prefix.replace(/^[（(][一二三四五六七八九十百千零〇]{1,8}[）)]/, ""))).replace(SENTENCE_BOUNDARY, "").replace(/^.*(?:我们和|与|签约主体为|签约方为|合作方为|实施方为|供应商为|客户为|交易对手为|委托|支付给|采购自|销售给)/, "");
+  if (!/^[\u3400-\u9fff]{0,10}$/.test(head) || FIELD_DESCRIPTION.test(head) || /(?:代码|共计|截至|住了|入住|连续)$/.test(head)) return null;
+  return head + name.slice(hit.index);
+}
+function chineseNameTail(name) {
+  if (/[A-Za-z]/.test(name)) return name;
+  let after = 0;
+  for (const marker of name.matchAll(/[0-9０-９]+(?:[.．\-‐‑‒–—－−]+)?|[\-‐‑‒–—－−]+/g)) after = marker.index + marker[0].length;
+  let depth = 0;
+  for (let i = 0; i < after; i++) {
+    if (/[（(]/.test(name[i])) depth++;
+    else if (/[）)]/.test(name[i])) depth = Math.max(0, depth - 1);
+  }
+  if (depth) {
+    let end = after;
+    for (; end < name.length && depth; end++) {
+      if (/[（(]/.test(name[end])) depth++;
+      else if (/[）)]/.test(name[end])) depth--;
+    }
+    if (depth) return "";
+    after = end;
+  }
+  return after ? name.slice(after) : name;
+}
+function legalCandidate(raw, before = "", protectedNames = /* @__PURE__ */ new Set(), after = "") {
+  if (protectedNames.has(raw.toLowerCase())) return { name: raw, source: "configured", boundaries: [] };
+  if (REGISTRATION_NOTE.test(raw)) return null;
+  const core = proseName(raw, before, after);
+  if (core !== raw && LEGAL_NAME.exec(core)?.[0] === core && !genericName(core)) {
+    const parsed = parseLegalName(core, "", protectedNames);
+    if (parsed) return { ...parsed, boundaries: [.../* @__PURE__ */ new Set(["sentence_prefix", ...parsed.boundaries])] };
+  }
+  return parseLegalName(raw, before, protectedNames);
+}
+function parseLegalName(raw, before, protectedNames) {
+  if (protectedNames.has(raw.toLowerCase())) return { name: raw, source: "configured", boundaries: [] };
+  const brand = brandedName(raw, before);
+  if (brand) return { name: brand, source: "automatic", brand: true, boundaries: [] };
+  let name = cleanName(raw);
+  const boundaries = name !== raw ? ["sentence_prefix"] : [];
+  const complete = (value) => {
+    const m = LEGAL_NAME.exec(value);
+    return m?.[0] === value && !genericName(value);
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    if (/(?:^|[\n\r|：:"“])\s*$/.test(before) && NUMBER_BOUNDARY.test(name) && complete(name.replace(NUMBER_BOUNDARY, ""))) {
+      name = name.replace(NUMBER_BOUNDARY, "");
+      boundaries.push("numbering");
+    }
+    const tail = chineseNameTail(name);
+    if (tail !== name) {
+      if (!complete(tail)) return null;
+      name = tail;
+      boundaries.push("leading_digits");
+    }
+    const prefix = SENTENCE_BOUNDARY.exec(name);
+    if (prefix && complete(name.slice(prefix[0].length))) {
+      name = name.slice(prefix[0].length);
+      boundaries.push("sentence_prefix");
+    }
+  }
+  if (name.startsWith("\u4E0E") && /(?:用户|您|你|贵方)[”"」』]?[）)]$/.test(before.trimEnd().replace(/\\+(?=")/g, ""))) {
+    name = name.slice(1);
+    boundaries.push("sentence_prefix");
+  }
+  if (!/[A-Za-z]/.test(name)) {
+    const han = [...name.matchAll(/[\u3400-\u9fff]/g)];
+    if (han.length > 20) {
+      name = name.slice(han[han.length - 20].index);
+      boundaries.push("chinese_length_limit", "uncertain");
+    }
+  }
+  if (!validName(name) || genericName(name) || !LEGAL_NAME.test(name)) return null;
+  if (SENTENCE_BOUNDARY.test(name) || /^[0-9０-９]|^(?:为了|以下关于|本次|本项目)|^(?:发展|科技|电子|信息|投资|贸易)(?:股份有限公司|有限责任公司|有限公司)$/.test(name) || /[0-9０-９]/.test(name) && !/[A-Za-z]/.test(name) || FIELD_DESCRIPTION.test(name)) boundaries.push("uncertain");
+  return { name, source: "automatic", boundaries: [...new Set(boundaries)] };
+}
+function nameFieldCandidate(text, field = "", protectedNames = /* @__PURE__ */ new Set()) {
   if (typeof text !== "string") return null;
   const name = text.trim();
-  if (!validName(name) || genericName(name)) return null;
+  if (protectedNames.has(name.toLowerCase())) return { name, source: "configured", boundaries: [] };
+  if (!validName(name) || genericName(name) || REGISTRATION_NOTE.test(name)) return null;
   if (/^(?:unknown|none|null|n\/a|string|number|boolean|object|array)$/i.test(name)) return null;
+  if (field && /^[\u3400-\u9fff][\u3400-\u9fff0-9０-９（）()·&\-‐‑‒–—－−]+(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司)$/.test(name) && !LEGAL_HINT.test(name.slice(0, -2)) && !FIELD_DESCRIPTION.test(name) && !SENTENCE_BOUNDARY.test(name) && cleanName(name) === name) {
+    return { name, source: "explicit_field", boundaries: ["whole_field"], anchor: true };
+  }
   const full = LEGAL_NAME.exec(name);
-  if (full && full[0] === name) return name;
+  if (field && full && full.index === 0 && full[0].length < name.length) {
+    const rest = name.slice(full[0].length).trimStart();
+    if (DEFINITION.test(rest) || /^(?:成立于|成立於|注册于|位于|[。！？]|(?:公司地址|注册地址|办公地址|地址|法定代表人|联系人|电话|联系电话|统一社会信用代码|邮箱)\s*[:：])/.test(rest))
+      return nameFieldCandidate(full[0], field, protectedNames);
+  }
+  if (full && full[0] === name) {
+    const candidate = legalCandidate(name, "", protectedNames);
+    return candidate && { ...candidate, source: candidate.source === "configured" ? "configured" : "explicit_field" };
+  }
+  const brand = field && brandedName(name, "", true);
+  if (brand) return { name: brand, source: "explicit_field", boundaries: ["whole_field"] };
+  const tail = chineseNameTail(name);
+  if (tail !== name) {
+    const candidate = nameFieldCandidate(tail, field, protectedNames);
+    return candidate && { ...candidate, boundaries: [.../* @__PURE__ */ new Set([...candidate.boundaries, "leading_digits"])] };
+  }
   if (/^(?:company|customer|supplier|counterparty)$/i.test(field) && /^(?:[A-Za-z_][A-Za-z0-9_]*\.)*[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(name)) return null;
-  return FIELD_DESCRIPTION.test(name) ? null : name;
+  return FIELD_DESCRIPTION.test(name) ? null : { name, source: "explicit_field", boundaries: [] };
+}
+function nameFieldValue(text, field = "", protectedNames) {
+  return nameFieldCandidate(text, field, protectedNames)?.name || null;
 }
 function recognitionText(text, quotes = false) {
   return text.replace(/\\+(r\\+n|[nrt"])?/g, (raw, escaped) => !escaped ? raw : escaped === '"' ? quotes ? '"' : raw : "\n");
 }
 var LEGAL_HINT = /有限公司|有限责任公司|股份公司|集团公司/;
 var ENGLISH_HINT = new RegExp("[ ,](?:" + ENGLISH_KIND + ")\\b");
-var FIELD_HINT = /company|customer|supplier|counterparty|entity_name|公司名称|客户名称|供应商名称|交易对手名称/i;
+var CHINESE_FIELD = /(?:(?:公司|企业)(?:名称|全称)|(?:客户|供应商|交易对手)名称)/;
+var FIELD_KEY = /(?:company|customer|supplier|counterparty)(?:_name)?|entity_name/.source + "|" + CHINESE_FIELD.source;
+var FIELD_HINT = new RegExp(FIELD_KEY, "i");
+var NAME_FIELD = new RegExp("^(?:" + FIELD_KEY + ")$", "i");
+var TEXT_FIELDS = new RegExp('"(' + FIELD_KEY + ')"' + /\s*:\s*"((?:[^"\\]|\\.)*)"/.source + "|" + CHINESE_FIELD.source + /[：:][ 　\t]*([^\r\n,，;；。！？|\t]{2,120})/.source, "gi");
 function scanLegalNames(text, visit) {
   const suffixes = ["\u80A1\u4EFD\u6709\u9650\u516C\u53F8", "\u6709\u9650\u8D23\u4EFB\u516C\u53F8", "\u6709\u9650\u516C\u53F8", "\u80A1\u4EFD\u516C\u53F8", "\u96C6\u56E2\u516C\u53F8"];
   const next = suffixes.map((s) => text.indexOf(s));
@@ -640,39 +884,75 @@ function scanLegalNames(text, visit) {
     visit(m);
   }
 }
-function detectNames(text) {
+function detectNameCandidates(text, protectedNames = /* @__PURE__ */ new Set()) {
   const out = [];
-  const add = (s) => {
-    if (validName(s)) out.push(s);
+  const add = (candidate) => {
+    if (candidate && validName(candidate.name)) out.push(candidate);
   };
   const legalHint = LEGAL_HINT.test(text), englishHint = ENGLISH_HINT.test(text), fieldHint = FIELD_HINT.test(text);
   if (!legalHint && !englishHint && !fieldHint) return out;
   text = recognitionText(text);
   if (legalHint) scanLegalNames(text, (m) => {
-    let name = cleanName(m[0]);
-    if (name.startsWith("\u4E0E") && /(?:用户|您|你|贵方)[”"」』]?[）)]$/.test(text.slice(Math.max(0, m.index - 24), m.index).trimEnd().replace(/\\+(?=")/g, ""))) name = name.slice(1);
-    if (!genericName(name)) add(name);
+    const before = text.slice(Math.max(0, m.index - 80), m.index);
+    const candidate = legalCandidate(m[0], before, protectedNames, text.slice(m.index + m[0].length, m.index + m[0].length + 12));
+    if (candidate?.source === "automatic") {
+      candidate.raw = m[0];
+      candidate.anchor = !candidate.boundaries.length && (!candidate.brand || candidate.name === m[0]) && /(?:^|[\n\r|：:"“《、，,;；])\s*$/.test(before);
+    }
+    add(candidate);
   });
   const en = new RegExp(/\b[A-Z][A-Za-z0-9&.'’-]*(?:[ \t]+[A-Za-z0-9&.'’-]+){0,7}[ ,]+/.source + ENGLISH_KIND + /\b\.?/.source, "g");
   for (const m of englishHint ? text.matchAll(en) : []) {
-    if (!/\bBUT\s+NOT\s+LIMITED\.?$/i.test(m[0])) add(m[0]);
+    if (!/\bBUT\s+NOT\s+LIMITED\.?$/i.test(m[0])) add({ name: m[0], source: "automatic", boundaries: [] });
   }
-  const fields = /(?:"(company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)"\s*:\s*"((?:[^"\\]|\\.)*)"|(?:公司名称|客户名称|供应商名称|交易对手名称)[：:]\s*([^\n,，;；|\t]{2,120}))/gi;
-  for (const m of fieldHint ? text.matchAll(fields) : []) {
+  for (const m of fieldHint ? text.matchAll(TEXT_FIELDS) : []) {
     if (m[2] !== void 0) {
       try {
-        const name = nameFieldValue(JSON.parse('"' + m[2] + '"'), m[1]);
-        if (name) add(name);
+        add(nameFieldCandidate(JSON.parse('"' + m[2] + '"'), m[1], protectedNames));
       } catch {
       }
-    } else {
-      const name = nameFieldValue(m[3]);
-      if (name) add(name);
-    }
+    } else add(nameFieldCandidate(m[3], "\u540D\u79F0", protectedNames));
   }
-  return [...new Set(out)];
+  return out;
 }
-function taskAliases(slots) {
+var ANCHOR_PREFIX = /(?:关于|委托|来自|持有|支付给|采购自|销售给|供应商为|客户为|签约方为|实施方为|合作方为|收款方为|付款方为|交易对手为|以下简称|[0-9０-９]+[.．\-－]?)$/;
+var SHORT_CONNECTOR = /^(?:与|向|由|从|指|系|和|成立|本公司与|本公司向|我方与|我们向|公司向)$/;
+function addRequestCandidates(candidates, configured, add) {
+  const declared = new Set(configured.filter((s) => LEGAL_HINT.test(s)));
+  const material = new Set(declared);
+  for (const c of candidates) if (c.source === "explicit_field" && c.anchor) {
+    declared.add(c.name);
+    if (c.material) material.add(c.name);
+  }
+  const anchors = new Set(declared);
+  for (const c of candidates) if (c.anchor) anchors.add(c.name);
+  const lengths = [...new Set([...anchors].map((s) => s.length))].sort((a, b) => b - a);
+  for (const candidate of candidates) {
+    const raw = candidate.raw;
+    let match;
+    if (raw && declared.has(raw)) match = raw;
+    else if (raw && !/[A-Za-z]/.test(raw)) {
+      for (const length of lengths) {
+        const start = raw.length - length;
+        if (start <= 0) continue;
+        const name = raw.slice(start);
+        if (!anchors.has(name)) continue;
+        const left = raw.slice(0, start);
+        if (ANCHOR_PREFIX.test(left) || material.has(name) && SHORT_CONNECTOR.test(left)) {
+          match = name;
+          break;
+        }
+      }
+    }
+    if (match && match !== candidate.name && !(candidate.brand && match.length < candidate.name.length))
+      add({ name: match, source: "automatic", boundaries: ["request_anchor"] });
+    else add(candidate);
+  }
+}
+function detectNames(text, protectedNames) {
+  return [...new Set(detectNameCandidates(text, protectedNames).map((c) => c.name))];
+}
+function taskAliases(slots, protectedNames) {
   const relations = /* @__PURE__ */ new Map(), blocked = /* @__PURE__ */ new Set();
   const generic = /^(?:我们|我方|对方|双方|各方|甲方|乙方|丙方|用户|您|你|本平台|本服务|本产品|本项目|本系统|平台|服务|产品|游戏|项目|系统|科技|电子|信息|中国|简称|全称|co|corp|inc|ltd|llc)$/i;
   const quoted = /^[“"「『]([^”"」』]{2,40})[”"」』]/;
@@ -681,10 +961,10 @@ function taskAliases(slots) {
     const original = slot.owner[slot.key];
     if (environmentText(original)) continue;
     const text = recognitionText(original.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, "\n"), true);
-    const definitions = /[（(，,][ \t]*(?:(?:以下|下文)(?:简称|亦称|称)|简称(?:为)?)[ \t]*[：:]?[ \t]*(?=[“"「『])/g;
+    const definitions = /[（(，,][ \t]*(?:(?:以下|下文)(?:简称|亦称|称)|简称|下称)(?:为)?[ \t]*[：:]?[ \t]*(?=[“"「『])/g;
     for (const marker of text.matchAll(definitions)) {
       const prefix = text.slice(Math.max(0, marker.index - 180), marker.index).trimEnd();
-      const full = detectNames(prefix).filter((n) => prefix.endsWith(n) && (LEGAL_NAME.test(n) || /(?:Corporation|Corp\.?|Incorporated|Inc\.?|Limited|Ltd\.?|LLC|L\.L\.C\.|PLC|GmbH)$/i.test(n))).sort((a, b) => b.length - a.length)[0];
+      const full = detectNames(prefix + marker[0], protectedNames).filter((n) => prefix.endsWith(n) && (LEGAL_NAME.test(n) || /(?:Corporation|Corp\.?|Incorporated|Inc\.?|Limited|Ltd\.?|LLC|L\.L\.C\.|PLC|GmbH)$/i.test(n))).sort((a, b) => b.length - a.length)[0];
       if (!full || /(?:例如|示例|举例|样例|例子|假设|虚构)/.test(prefix.slice(prefix.lastIndexOf("\n") + 1, -full.length))) continue;
       let tail = text.slice(marker.index + marker[0].length, marker.index + marker[0].length + 180);
       for (let count = 0; count < 4; count++) {
@@ -736,8 +1016,12 @@ function namePattern(names) {
 }
 
 // src/protocols.js
-var NAME_FIELD = /^(?:company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)$/i;
-var OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|data|image_url|file_data|file_id|mime_type|mimeType|media_type)$/;
+var OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|image_url|file_data|file_id|mime_type|mimeType|media_type|inlineData|inline_data|fileData|blob|bytes)$/;
+function binaryPayload(value) {
+  if (typeof value.data !== "string" && !Array.isArray(value.data)) return false;
+  const mime = value.mime_type || value.mimeType || value.media_type || "";
+  return /^(?:base64|image|audio|video|file|input_image|input_audio|input_file|binary|Buffer|encrypted)$/.test(value.type) || /^(?:base64|binary)$/i.test(value.encoding) || /^(?:image|audio|video)\/|^application\/(?:octet-stream|pdf|zip)/i.test(mime) || typeof value.data === "string" && /^data:[^,]{0,128};base64,/i.test(value.data);
+}
 function inspectRequest(body, protocol) {
   const slots = [], records = [], calls = /* @__PURE__ */ Object.create(null);
   let nodes = 0;
@@ -748,7 +1032,7 @@ function inspectRequest(body, protocol) {
     if (++nodes > 5e4 || depth > 48) throw new Error("input_structure_limit");
     if (!value || typeof value !== "object") return;
     for (const k of Object.keys(value)) {
-      if (OPAQUE_FIELD.test(k)) continue;
+      if (OPAQUE_FIELD.test(k) || k === "data" && binaryPayload(value)) continue;
       if (typeof value[k] === "string") add(value, k, { ...meta, nameField: NAME_FIELD.test(k) ? k : null });
       else data(value[k], meta, depth + 1);
     }
@@ -759,8 +1043,12 @@ function inspectRequest(body, protocol) {
       data(value, meta, depth + 1);
       return;
     }
-    for (const p of value) {
-      if (!p || typeof p !== "object") continue;
+    for (let index = 0; index < value.length; index++) {
+      const p = value[index];
+      if (!p || typeof p !== "object") {
+        if (meta.source === "tool" && typeof p === "string") add(value, index, meta);
+        continue;
+      }
       if (["text", "input_text", "output_text", "summary_text", "reasoning_text"].includes(p.type) || !p.type && typeof p.text === "string") add(p, "text", meta);
       else if (p.type === "thinking") add(p, "thinking", { ...meta, sealed: !!p.signature });
       else if (p.type === "tool_result") {
@@ -773,6 +1061,14 @@ function inspectRequest(body, protocol) {
       } else if (p.functionCall) data(p.functionCall.args, { ...meta, source: "call", tool: p.functionCall.name || "" }, depth + 1);
       else if (p.functionResponse) data(p.functionResponse.response, { ...meta, source: "tool", tool: p.functionResponse.name || "" }, depth + 1);
       else if (p.type === "input_file" || p.type === "file") add(p, "filename", meta);
+      else if (meta.source === "tool") {
+        data(p, meta, depth + 1);
+        continue;
+      }
+      if (meta.source === "tool" && Object.prototype.hasOwnProperty.call(p, "data") && !binaryPayload(p)) {
+        if (typeof p.data === "string") add(p, "data", meta);
+        else data(p.data, meta, depth + 1);
+      }
     }
   };
   let list;
@@ -862,6 +1158,29 @@ function safeInput(body, protocol) {
 var PREFIX = "nero.session.authorization.v1\0";
 var validId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$/.test(value);
 var AUTHORIZATION_ENTRY_LIMIT = 100;
+function approvalReviewTurn(metadata) {
+  let turn = metadata?.["x-codex-turn-metadata"] ?? metadata;
+  if (typeof turn === "string") {
+    try {
+      turn = JSON.parse(turn);
+    } catch {
+      return null;
+    }
+  }
+  if (turn?.thread_source !== "guardian_review" || !validId(turn.thread_id) || !validId(turn.turn_id)) return null;
+  return { thread: turn.thread_id, turn: turn.turn_id };
+}
+function reviewOrigin(metadata, ctx, preparedParent) {
+  if (ctx.agent !== "codex" || ctx.origin && !["local", "magpie-key"].includes(ctx.origin)) return null;
+  const id = approvalReviewTurn(metadata);
+  if (!id) return null;
+  let inner = metadata["x-codex-turn-metadata"] ?? metadata;
+  if (typeof inner === "string") inner = JSON.parse(inner);
+  const parent = ctx.session || inner.parent_thread_id || metadata["x-codex-parent-thread-id"] || metadata.parent_thread_id || preparedParent;
+  const agrees = (value, expected) => value === void 0 || value === expected;
+  if (!validId(parent) || parent === id.thread || !agrees(inner.parent_thread_id, parent) || !agrees(metadata.parent_thread_id, parent) || !agrees(metadata["x-codex-parent-thread-id"], parent) || !agrees(metadata["x-openai-subagent"], "guardian") || !agrees(metadata.thread_id, id.thread) || !agrees(metadata.turn_id, id.turn) || !agrees(metadata.thread_source, "guardian_review")) return null;
+  return { ...id, parent };
+}
 function sessionIdentity(body, ctx) {
   if (ctx?.agent !== "codex" || ctx.origin && !["local", "magpie-key"].includes(ctx.origin)) return null;
   let meta = body?.client_metadata?.["x-codex-turn-metadata"] || body?.client_metadata;
@@ -902,28 +1221,35 @@ function readAuthorization(envelope, key, verifyContents = true) {
   record.names = envelope.names;
   record.pattern = envelope.pattern;
   if (record.v !== 1 || !validId(record.session) || record.session !== envelope.session || typeof record.workspace !== "string" || !record.workspace.startsWith("/") || !["active", "revoked"].includes(record.state) || !["all", "names"].includes(record.coverage) || !Number.isFinite(record.created) || record.created > Date.now() || !Array.isArray(record.names) || record.names.length > 32 || record.names.some((n) => typeof n !== "string" || n.length < 2 || n.length > 120) || record.coverage === "names" && record.state === "active" && !record.names.length || record.coverage === "all" && record.names.length) return null;
+  if (record.allowApprovalReview !== void 0 && typeof record.allowApprovalReview !== "boolean") return null;
   if (record.nameCount !== record.names.length || typeof record.pattern !== "string") return null;
   if (verifyContents && digest(JSON.stringify({ names: record.names, pattern: record.pattern })) !== record.contentsHash) return null;
   return record;
 }
+function currentAuthorization(session, ctx) {
+  const entries = ctx.options?.sessionAuthorizations;
+  if (entries == null) return { record: null, managed: false };
+  if (!Array.isArray(entries) || entries.length > AUTHORIZATION_ENTRY_LIMIT) return { record: null, managed: true, reason: "authorization_invalid" };
+  const matching = entries.filter((e) => e?.session === session);
+  if (!matching.length) return { record: null, managed: false };
+  if (matching.length !== 1) return { record: null, managed: true, reason: "authorization_invalid" };
+  const record = readAuthorization(matching[0], ctx.options?.authKey);
+  if (!record) return { record: null, managed: true, reason: "authorization_invalid" };
+  if (record.state !== "active") return { record: null, managed: true, reason: "session_revoked" };
+  return { record, mac: matching[0].mac, managed: true, reason: record.coverage === "all" ? "session_all_active" : "session_names_active" };
+}
 function resolveAuthorization(body, ctx) {
   const id = sessionIdentity(body, ctx);
   if (!id) return { record: null, reason: "request_identity_unavailable", managed: false };
-  const entries = ctx.options?.sessionAuthorizations;
-  if (!Array.isArray(entries) || entries.length > AUTHORIZATION_ENTRY_LIMIT) return { record: null, managed: false };
-  const matching = entries.filter((e) => e?.session === id.session);
-  if (!matching.length) return { record: null, managed: false };
-  if (matching.length !== 1) return { record: null, managed: true, reason: "authorization_invalid" };
-  const record = readAuthorization(matching[0], ctx.options?.authKey, false);
-  if (!record) return { record: null, managed: true, reason: "authorization_invalid" };
-  if (record.state !== "active") return { record: null, managed: true, reason: "session_revoked" };
-  if (sessionWorkspace(body, ctx) !== record.workspace) return { record: null, managed: true, reason: "task_identity_mismatch" };
-  return { record, managed: true, reason: record.coverage === "all" ? "session_all_active" : "session_names_active" };
+  const grant = currentAuthorization(id.session, ctx);
+  if (grant.record && sessionWorkspace(body, ctx) !== grant.record.workspace) return { record: null, managed: true, reason: "task_identity_mismatch" };
+  return grant;
 }
 
 // src/company-guard.js
 var ESCAPED_STRING = /"[^"\\]*(?:\\.[^"\\]*)+"/g;
 var TOKEN = /\[\[NERO_ORG_[a-f0-9]{24}\]\]/g;
+var LINKED_COMPANY = new RegExp("(\u662F\u96B6\u5C5E\u4E8E|\u96B6\u5C5E\u4E8E|\u65D7\u4E0B\xB7|\u662F\u6307|\u662F|\u7531|\uFF08|\\()(" + TOKEN.source + ")", "g");
 var NOTE = "Company identifiers of the form [[NERO_ORG_\u2026]] are opaque local labels. Copy them exactly in text and tool arguments; do not infer or expand them.";
 var fail = (ctx, code) => {
   ctx.reject(400, "NERO \u516C\u53F8\u540D\u4FDD\u62A4\uFF1A" + code);
@@ -940,7 +1266,7 @@ function addNote(body, protocol) {
     body.systemInstruction.parts.push({ text: NOTE });
   } else if (Array.isArray(body.messages)) body.messages.unshift({ role: "system", content: NOTE });
 }
-function prepareRequest(body, ctx) {
+function prepareRequest(body, ctx, verifiedReview = null, resolved = null) {
   var _a;
   const budget = () => {
     if (ctx.signal?.aborted) throw new Error("\u672C\u5730\u5904\u7406\u5DF2\u53D6\u6D88");
@@ -954,7 +1280,12 @@ function prepareRequest(body, ctx) {
     }
     let proof = readProof(body[PROOF], body, o.authKey, ctx);
     delete body[PROOF];
-    const managed = resolveAuthorization(body, ctx);
+    const managed = resolved ?? verifiedReview ?? resolveAuthorization(body, ctx);
+    if (managed.record) {
+      const turn = verifiedReview ? reviewOrigin(body.client_metadata, ctx)?.turn : sessionIdentity(body, ctx)?.turn;
+      if (!turn) throw new Error("\u65E0\u6CD5\u6838\u9A8C\u6388\u6743\u8F6E\u6B21");
+      ctx.state.guard.preparedGrant = { session: managed.record.session, turn, workspace: managed.record.workspace, mac: managed.mac };
+    }
     if (managed.managed) proof = managed.record ? { mode: "original", scope: "session_task", coverage: managed.record.coverage, names: managed.record.names, pattern: managed.record.pattern } : null;
     if (!["responses", "chat", "anthropic", "gemini"].includes(ctx.protocol)) throw new Error("\u4E0D\u652F\u6301\u7684\u8BF7\u6C42\u534F\u8BAE");
     safeInput(body, ctx.protocol);
@@ -988,22 +1319,38 @@ function prepareRequest(body, ctx) {
     metrics.authorization = ctx.state.guard.authorization;
     metrics.authorizationReason = managed.managed ? managed.reason : proof ? proof.scope === "session_task" ? "session_task_active" : "turn_grant_active" : ctx.grantStatus || "no_matching_grant";
     metrics.authorizationCoverage = proof ? "names" : "none";
-    const names = new Set(configuredNames(o));
-    const aliases = taskAliases(view.slots);
-    for (const n of aliases.names) names.add(n);
+    const configured = configuredNames(o), protectedNames = new Set(configured.map((n) => n.toLowerCase()));
+    const names = /* @__PURE__ */ new Map();
+    const addCandidate = (candidate) => {
+      if (!candidate) return;
+      const { name, source, boundaries = [] } = candidate;
+      const prior = names.get(name) || { sources: /* @__PURE__ */ new Set(), boundaries: /* @__PURE__ */ new Set() };
+      prior.sources.add(source);
+      for (const boundary of boundaries) prior.boundaries.add(boundary);
+      names.set(name, prior);
+    };
+    for (const name of configured) addCandidate({ name, source: "configured" });
+    const aliases = taskAliases(view.slots, protectedNames);
+    for (const name of aliases.names) addCandidate({ name, source: "declared_alias" });
     metrics.taskAliases = aliases.names.length;
     metrics.aliasConflicts = aliases.conflicts;
     metrics.aliasLimitReached = aliases.limited;
-    if (!proof?.pattern) for (const n of allowed) names.add(n);
+    if (!proof?.pattern) for (const name of allowed) addCandidate({ name, source: "turn_directive" });
+    const detected = /* @__PURE__ */ new Map();
+    const collect = (c, slot) => {
+      if (!c) return;
+      const key = c.source + "\0" + (c.raw || "") + "\0" + c.name + "\0" + c.boundaries.join(",") + (c.anchor ? "!" : "");
+      if (c.anchor && c.source === "explicit_field") {
+        c.material = slot.source === "user" || slot.source === "tool" || !!detected.get(key)?.material;
+      }
+      detected.set(key, c);
+    };
     for (const s of view.slots) {
       budget();
       const text = s.owner[s.key];
-      for (const n of detectNames(text)) names.add(n);
-      if (s.nameField) {
-        const name = nameFieldValue(text, s.nameField);
-        if (name) names.add(name);
-      }
-      if (s.source === "user") for (const n of directive(text)?.names || []) names.add(n);
+      for (const candidate of detectNameCandidates(text, protectedNames)) collect(candidate, s);
+      if (s.nameField) collect(nameFieldCandidate(text, s.nameField, protectedNames), s);
+      if (s.source === "user") for (const name of directive(text)?.names || []) addCandidate({ name, source: "turn_directive" });
       if (text.includes("\\u")) for (const q of text.matchAll(ESCAPED_STRING)) {
         let t;
         try {
@@ -1011,10 +1358,18 @@ function prepareRequest(body, ctx) {
         } catch {
           continue;
         }
-        for (const n of detectNames(t)) names.add(n);
+        for (const candidate of detectNameCandidates(t, protectedNames)) collect(candidate, s);
       }
     }
-    const candidates = [...names].filter((n) => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    addRequestCandidates([...detected.values()], configured, addCandidate);
+    const candidates = [...names.keys()].filter((n) => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    const recognition = ctx.state.guard.recognition = /* @__PURE__ */ Object.create(null), folded = /* @__PURE__ */ new Map();
+    for (const [name, info] of names) {
+      const key = name.toLowerCase(), prior = folded.get(key) || { sources: /* @__PURE__ */ new Set(), boundaries: /* @__PURE__ */ new Set() };
+      for (const source of info.sources) prior.sources.add(source);
+      for (const boundary of info.boundaries) prior.boundaries.add(boundary);
+      folded.set(key, prior);
+    }
     const pattern = candidates.length ? namePattern(candidates) : "";
     const matcher = candidates.length ? new RegExp("\\[\\[NERO_ORG_[a-f0-9]{24}\\]\\]|(?:" + pattern + ")", "gi") : null;
     const prefixMatcher = candidates.length ? new RegExp(namePattern([...new Set(candidates.map((n) => n.slice(0, 2)))]), "i") : null;
@@ -1034,7 +1389,7 @@ function prepareRequest(body, ctx) {
       reverse[token] = name;
       return token;
     };
-    const replaceName = (name, offset, original, allow) => {
+    const replaceName = (name, offset, original, allow, linked = false) => {
       if (/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/.test(name)) return name;
       if (/[A-Za-z0-9_]/.test(name[0]) && offset > 0 && /[A-Za-z0-9_]/.test(original[offset - 1])) return name;
       if (/[A-Za-z0-9_]/.test(name.at(-1)) && /[A-Za-z0-9_]/.test(original[offset + name.length] || "")) return name;
@@ -1045,6 +1400,9 @@ function prepareRequest(body, ctx) {
         return name;
       }
       const token = tokenFor(name);
+      const info = folded.get(name.toLowerCase());
+      if (info) recognition[token] = { sources: [...info.sources], boundaries: [...info.boundaries].filter((b) => b !== "uncertain" || !info.sources.has("configured")) };
+      else if (linked) recognition[token] = { sources: ["automatic"], boundaries: ["linked_subject"] };
       metrics.replacements++;
       metrics.scopes[currentScope].replacements++;
       return token;
@@ -1081,9 +1439,11 @@ function prepareRequest(body, ctx) {
       }
       return after ? pieces.join("") + text.slice(after) : text;
     };
+    let schemaIndex = -1;
     for (const s of view.slots) {
       budget();
       currentScope = scopeOf(s);
+      if (s.source === "schema") schemaIndex++;
       const allow = !!proof && (proof.mode === "original" || s.source === "user" && s.index === view.user?.index || ["tool", "call"].includes(s.source) && webTool(s.tool));
       let text = s.owner[s.key];
       if (!matcher && !approvedMatcher || !approvedMatcher && ctx.sign && !text.includes("\\u") && !prefixMatcher.test(text)) continue;
@@ -1098,8 +1458,23 @@ function prepareRequest(body, ctx) {
         return next === value ? raw : JSON.stringify(next);
       });
       text = sub(text, allow);
+      if ((s.source === "user" || s.source === "tool") && text !== s.owner[s.key] && text.includes(TOKEN_PREFIX)) {
+        let start = 0, result = "";
+        for (const m of text.matchAll(LINKED_COMPANY)) {
+          if (!/(?:有限公司|有限责任公司|股份公司|集团公司)$/.test(reverse[m[2]] || "")) continue;
+          const end = m.index + m[0].length;
+          const subject = linkedSubject(text.slice(Math.max(0, m.index - 32), m.index), m[1], text.slice(end, end + 24));
+          if (!subject) continue;
+          const at = m.index - subject.length;
+          result += text.slice(start, at) + replaceName(subject, at, text, allow, true);
+          start = m.index;
+        }
+        if (start) text = result + text.slice(start);
+      }
       if (s.sealed && text !== s.owner[s.key]) throw new Error("\u7B7E\u540D\u601D\u8003\u5185\u5BB9\u4E0D\u80FD\u5B89\u5168\u6539\u5199\uFF0C\u8BF7\u4F7F\u7528\u5E72\u51C0\u7684\u65B0\u4E0A\u4E0B\u6587");
-      s.owner[s.key] = text;
+      if (s.source === "schema" && ctx.schemaUpdates) {
+        if (text !== s.owner[s.key]) ctx.schemaUpdates.push([schemaIndex, text]);
+      } else s.owner[s.key] = text;
     }
     metrics.replacedNames = Object.keys(reverse).length;
     if (metrics.replacedNames) addNote(body, ctx.protocol);
@@ -1110,25 +1485,29 @@ function prepareRequest(body, ctx) {
   }
 }
 function restore(text, state, json = false) {
-  if (typeof text !== "string") return text;
+  if (typeof text !== "string" || !text.includes(TOKEN_PREFIX)) return text;
   return text.replace(TOKEN, (token) => {
     const name = state.reverse[token];
     if (name !== void 0 && state.restoredTokens) state.restoredTokens[token] = true;
     return name === void 0 ? token : json ? JSON.stringify(name).slice(1, -1) : name;
   });
 }
+var structuralKeys = /* @__PURE__ */ new Set(["id", "type", "role", "name", "model", "call_id", "tool_call_id", "tool_use_id", "signature", "encrypted_content"]);
 function whole(value, state, depth = 0, data = false) {
   if (!value || typeof value !== "object" || depth > 64) return;
   for (const key of Object.keys(value)) {
-    if (!data && /^(?:id|type|role|name|model|call_id|tool_call_id|tool_use_id|signature|encrypted_content)$/.test(key)) continue;
-    if (typeof value[key] === "string") value[key] = restore(value[key], state, key === "arguments");
-    else whole(value[key], state, depth + 1, data || key === "args" || key === "input" && value.type === "tool_use");
+    if (!data && structuralKeys.has(key)) continue;
+    const item = value[key];
+    if (typeof item === "string") {
+      if (item.includes(TOKEN_PREFIX)) value[key] = restore(item, state, key === "arguments");
+    } else if (item && typeof item === "object") whole(item, state, depth + 1, data || key === "args" || key === "input" && value.type === "tool_use");
   }
 }
 function chunk(text, state, key, json = false, final = false) {
   if (typeof text !== "string") return text;
+  if (!state.buffers[key] && !text.includes("[")) return text;
   let value = (state.buffers[key] || "") + text;
-  state.buffers[key] = "";
+  delete state.buffers[key];
   if (!final) {
     let cut = value.lastIndexOf(TOKEN_PREFIX);
     if (cut >= 0) {
@@ -1165,7 +1544,8 @@ function streamError(ctx, state) {
 function onEvent(ev, ctx) {
   const state = ctx.state.guard;
   if (!state?.ready) return;
-  if (!Object.keys(state.reverse).length) {
+  state.hasNames ?? (state.hasNames = Object.keys(state.reverse).length > 0);
+  if (!state.hasNames) {
     if (terminalEvent(ev, ctx.protocol)) receiptEvent(state, "reply_processed", terminalOK(ev), terminalOK(ev) ? "processed" : "upstream_incomplete", terminalLabel(ev, ctx.protocol));
     return;
   }
@@ -1173,11 +1553,14 @@ function onEvent(ev, ctx) {
   try {
     if (ctx.protocol === "responses") {
       const p = "r:" + (ev.output_index ?? 0) + ":";
-      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (ev.type || "").replace(/\.(delta|done)$/, "");
-      if (typeof ev.delta === "string" && /\.delta$/.test(ev.type)) ev.delta = chunk(ev.delta, state, key, ev.type === "response.function_call_arguments.delta");
-      else {
+      const type = ev.type || "", delta = type.endsWith(".delta"), done = type.endsWith(".done");
+      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (delta ? type.slice(0, -6) : done ? type.slice(0, -5) : type);
+      if (typeof ev.delta === "string" && delta) {
+        if (!state.buffers[key] && !ev.delta.includes("[")) return;
+        ev.delta = chunk(ev.delta, state, key, type === "response.function_call_arguments.delta");
+      } else {
         whole(ev, state);
-        if (/\.(done)$/.test(ev.type)) {
+        if (done) {
           if (ev.type === "response.output_item.done") clear(state, p);
           else delete state.buffers[key];
         }
@@ -1229,6 +1612,12 @@ function onResponse(body, ctx) {
   return body;
 }
 var PREPARED = "__nero_company_prepared";
+function diagnostic(code) {
+  try {
+    console.info("NERO_COMPANY_GUARD_DIAGNOSTIC " + code);
+  } catch {
+  }
+}
 function onRequest(body, ctx) {
   const envelope = body[PREPARED];
   delete body[PREPARED];
@@ -1259,14 +1648,33 @@ function onRequest(body, ctx) {
     if (!envelope || typeof envelope.payload !== "string") throw new Error("\u672C\u5730\u8131\u654F\u5904\u7406\u672A\u5B8C\u6210\uFF1A\u7F3A\u5C11\u5904\u7406\u7ED3\u679C");
     if (!same(sign(key, envelope.payload), envelope.mac)) throw new Error("\u672C\u5730\u8131\u654F\u5904\u7406\u7ED3\u679C\u7B7E\u540D\u4E0D\u5339\u914D");
     const p = JSON.parse(envelope.payload), now = Date.now();
-    if (p.v !== 1 || p.protocol !== ctx.protocol || p.expires < now || p.expires > now + 3e4 || p.thread !== (identity(body)?.thread || "")) throw new Error("\u672C\u5730\u8131\u654F\u7ED3\u679C\u5DF2\u5931\u6548");
+    const legacy = p.v === 1 && p.grant === void 0 && p.reviewOrigin === void 0;
+    if (p.v !== 1 || !legacy && (p.grant === void 0 || p.reviewOrigin === void 0)) throw new Error("\u63D2\u4EF6\u7EC4\u4EF6\u7248\u672C\u4E0D\u5339\u914D\uFF0C\u8BF7\u91CD\u65B0\u8F7D\u5165\u63D2\u4EF6");
+    if (p.protocol !== ctx.protocol || !Number.isFinite(p.expires) || p.expires > now + 3e4)
+      throw new Error("\u8BF7\u6C42\u534F\u8BAE\u6216\u65F6\u95F4\u5F02\u5E38\uFF0C\u8BF7\u91CD\u8BD5");
     if (p.error) throw new Error(p.error);
+    const origin = p.reviewOrigin;
+    const review = reviewOrigin(body.client_metadata, ctx, origin?.parent);
+    if (!legacy && (review || origin) && (!review || !origin || review.parent !== origin.parent || review.thread !== origin.thread || review.turn !== origin.turn)) throw new Error("\u540E\u53F0\u5BA1\u6279\u6765\u6E90\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5");
+    const id = identity(body);
+    if (p.thread !== (id?.thread || "")) throw new Error("\u4F1A\u8BDD\u6765\u6E90\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5");
+    const expired = p.expires < now;
+    if (expired && (now - p.expires > 5e3 || legacy || p.grant !== null || origin || review || !id || !p.turn || p.turn !== id.turn || p.session !== id.thread || sessionIdentity(body, ctx)?.session !== id.thread))
+      throw new Error("\u672C\u5730\u8131\u654F\u7ED3\u679C\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u53D1\u9001\u672C\u6B21\u8BF7\u6C42");
+    let suppressSuccess = false;
+    if (!legacy && p.grant !== null) {
+      const grant = p.grant;
+      const id2 = review ? { session: review.parent, turn: review.turn } : sessionIdentity(body, ctx);
+      const workspace = review ? ctx.cwd : sessionWorkspace(body, ctx);
+      const current = currentAuthorization(grant.session, ctx);
+      if (id2?.session !== grant.session || id2.turn !== grant.turn || !same(current.mac, grant.mac) || current.record?.workspace !== grant.workspace || workspace && workspace !== grant.workspace || review && current.record.allowApprovalReview !== true) throw new Error("\u4F1A\u8BDD\u6388\u6743\u5DF2\u53D8\u66F4\uFF0C\u9700\u6309\u5F53\u524D\u6388\u6743\u91CD\u65B0\u5904\u7406\u8BF7\u6C42");
+      suppressSuccess = !review && current.record.coverage === "all";
+    }
     const reverse = /* @__PURE__ */ Object.create(null);
     for (const [token, name] of Object.entries(p.reverse || {})) {
       if (!/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/.test(token) || !validName(name)) throw new Error("\u540D\u79F0\u8FD8\u539F\u8BB0\u5F55\u65E0\u6548");
       reverse[token] = name;
     }
-    ctx.state.guard = { reverse, buffers: /* @__PURE__ */ Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: /* @__PURE__ */ Object.create(null) };
     if (p.schema?.length) {
       const slots = inspectRequest({ tools: body.tools }, ctx.protocol).slots;
       for (const [i, text] of p.schema) {
@@ -1274,10 +1682,23 @@ function onRequest(body, ctx) {
         slots[i].owner[slots[i].key] = text;
       }
     }
-    receiptEvent(ctx.state.guard, "request_checked", true);
+    if (legacy || expired) {
+      const checked = prepareRequest(body, ctx, { managed: true, record: null, reason: expired ? "expired_handoff" : "legacy_handoff" });
+      if (!checked || !ctx.state.guard?.ready) return;
+      for (const [token, name] of Object.entries(ctx.state.guard.reverse)) {
+        if (reverse[token] && reverse[token] !== name) throw new Error("\u540D\u79F0\u4EE3\u53F7\u51B2\u7A81");
+        reverse[token] = name;
+      }
+      diagnostic(expired ? "expiry_remasked" : "legacy_remasked");
+    }
+    ctx.state.guard = { reverse, buffers: /* @__PURE__ */ Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: /* @__PURE__ */ Object.create(null) };
+    ctx.state.guard.requestChecked = true;
+    ctx.state.guard.suppressSuccess = suppressSuccess;
     return body;
   } catch (e) {
-    fail(ctx, e.message || "\u672C\u5730\u5904\u7406\u5931\u8D25");
+    const message = e.message || "\u672C\u5730\u5904\u7406\u5931\u8D25";
+    diagnostic(message.includes("\u7EC4\u4EF6\u7248\u672C") ? "version_mismatch" : message.includes("\u6388\u6743\u5DF2\u53D8\u66F4") ? "grant_changed" : message.includes("\u8FC7\u671F") ? "expired" : message.includes("\u6765\u6E90\u5DF2\u53D8\u66F4") ? "identity_changed" : message.includes("\u7B7E\u540D\u4E0D\u5339\u914D") ? "signature_invalid" : "check_failed");
+    fail(ctx, message);
   }
 }
 function terminalOK(ev) {
@@ -1298,6 +1719,7 @@ function receiptEvent(state, phase, ok, reason, eventType) {
   if (!state?.fallback && !/^[a-f0-9-]{36}$/.test(state?.receiptId || "")) return;
   if (phase === "reply_processed" && state.receiptDone) return;
   if (phase === "reply_processed") state.receiptDone = true;
+  if (state.suppressSuccess && ok) return;
   const replyReason = phase === "reply_processed" ? reason || (ok ? "processed" : "restoration_incomplete") : void 0;
   const terminalType = ["response.completed", "response.failed", "response.incomplete", "message_stop", "chat.completed", "gemini.completed", "error"].includes(eventType) ? eventType : void 0;
   if (state.fallback) {
@@ -1309,7 +1731,7 @@ function receiptEvent(state, phase, ok, reason, eventType) {
     return;
   }
   try {
-    console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({ id: state.receiptId, phase, ok, reason: replyReason, eventType: terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length }));
+    console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({ id: state.receiptId, phase, ok, requestChecked: state.requestChecked === true, reason: replyReason, eventType: terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length }));
   } catch {
   }
 }

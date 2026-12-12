@@ -1,10 +1,11 @@
 import { sign, scopedSigner, same, validKey } from "./crypto.js";
-import { PROOF, TOKEN_PREFIX, configuredNames, detectNames, directive, escapeRE, expandAllowed, identity, nameFieldValue, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
+import { PROOF, TOKEN_PREFIX, addRequestCandidates, configuredNames, detectNameCandidates, directive, escapeRE, expandAllowed, identity, linkedSubject, nameFieldCandidate, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
 import { inspectRequest, publicContextSafe, safeInput } from "./protocols.js";
-import {resolveAuthorization} from "./session-authorization.js";
+import {currentAuthorization,resolveAuthorization,reviewOrigin,sessionIdentity,sessionWorkspace} from "./session-authorization.js";
 
 const ESCAPED_STRING = /"[^"\\]*(?:\\.[^"\\]*)+"/g;
 const TOKEN = /\[\[NERO_ORG_[a-f0-9]{24}\]\]/g;
+const LINKED_COMPANY = new RegExp("(是隶属于|隶属于|旗下·|是指|是|由|（|\\()("+TOKEN.source+")","g");
 const NOTE = "Company identifiers of the form [[NERO_ORG_…]] are opaque local labels. Copy them exactly in text and tool arguments; do not infer or expand them.";
 const fail = (ctx, code) => { ctx.reject(400, "NERO 公司名保护：" + code); };
 
@@ -19,7 +20,7 @@ function addNote(body, protocol) {
   } else if (Array.isArray(body.messages)) body.messages.unshift({role: "system", content: NOTE});
 }
 
-export function prepareRequest(body, ctx) {
+export function prepareRequest(body, ctx, verifiedReview = null, resolved = null) {
   const budget = () => { if (ctx.signal?.aborted) throw new Error("本地处理已取消"); };
   ctx.state.guard = {reverse: Object.create(null), buffers: Object.create(null), ready: false, failed: false};
   try {
@@ -27,7 +28,12 @@ export function prepareRequest(body, ctx) {
     if (!validKey(o.authKey)) { fail(ctx, "尚未配置本地保护密钥"); return; }
     let proof = readProof(body[PROOF], body, o.authKey, ctx);
     delete body[PROOF];
-    const managed = resolveAuthorization(body,ctx);
+    const managed = resolved ?? verifiedReview ?? resolveAuthorization(body,ctx);
+    if (managed.record) {
+      const turn = verifiedReview ? reviewOrigin(body.client_metadata,ctx)?.turn : sessionIdentity(body,ctx)?.turn;
+      if (!turn) throw new Error("无法核验授权轮次");
+      ctx.state.guard.preparedGrant = {session:managed.record.session, turn, workspace:managed.record.workspace, mac:managed.mac};
+    }
     if (managed.managed) proof = managed.record ? {mode:"original",scope:"session_task",coverage:managed.record.coverage,names:managed.record.names,pattern:managed.record.pattern} : null;
     if (!["responses", "chat", "anthropic", "gemini"].includes(ctx.protocol)) throw new Error("不支持的请求协议");
     safeInput(body, ctx.protocol);
@@ -55,27 +61,55 @@ export function prepareRequest(body, ctx) {
     metrics.authorization = ctx.state.guard.authorization;
     metrics.authorizationReason = managed.managed ? managed.reason : proof ? (proof.scope === "session_task" ? "session_task_active" : "turn_grant_active") : (ctx.grantStatus || "no_matching_grant");
     metrics.authorizationCoverage=proof?"names":"none";
-    const names = new Set(configuredNames(o));
-    const aliases = taskAliases(view.slots);
-    for (const n of aliases.names) names.add(n);
+    const configured = configuredNames(o), protectedNames = new Set(configured.map(n=>n.toLowerCase()));
+    const names = new Map();
+    const addCandidate = candidate => {
+      if (!candidate) return;
+      const {name,source,boundaries=[]} = candidate;
+      const prior = names.get(name) || {sources:new Set(),boundaries:new Set()};
+      prior.sources.add(source); for (const boundary of boundaries) prior.boundaries.add(boundary);
+      names.set(name,prior);
+    };
+    for (const name of configured) addCandidate({name,source:"configured"});
+    const aliases = taskAliases(view.slots,protectedNames);
+    for (const name of aliases.names) addCandidate({name,source:"declared_alias"});
     metrics.taskAliases = aliases.names.length;
     metrics.aliasConflicts = aliases.conflicts;
     metrics.aliasLimitReached = aliases.limited;
-    if(!proof?.pattern)for (const n of allowed) names.add(n);
+    if(!proof?.pattern)for (const name of allowed) addCandidate({name,source:"turn_directive"});
+    const detected = new Map();
+    const collect = (c,slot) => {
+      if (!c) return;
+      // A field in model output or a tool schema is not independent evidence
+      // for cutting a short connector from another candidate.
+      const key=c.source+"\0"+(c.raw || "")+"\0"+c.name+"\0"+c.boundaries.join(",")+(c.anchor?"!":"");
+      if (c.anchor && c.source==="explicit_field") {
+        c.material = slot.source==="user" || slot.source==="tool" || !!detected.get(key)?.material;
+      }
+      detected.set(key,c);
+    };
     for (const s of view.slots) {
       budget();
       const text = s.owner[s.key];
-      for (const n of detectNames(text)) names.add(n);
-      if (s.nameField) { const name = nameFieldValue(text, s.nameField); if (name) names.add(name); }
+      for (const candidate of detectNameCandidates(text,protectedNames)) collect(candidate,s);
+      if (s.nameField) collect(nameFieldCandidate(text,s.nameField,protectedNames),s);
       // Historical control text is a recognition hint, never an authorization.
-      if (s.source === "user") for (const n of directive(text)?.names || []) names.add(n);
+      if (s.source === "user") for (const name of directive(text)?.names || []) addCandidate({name,source:"turn_directive"});
       if (text.includes("\\u")) for (const q of text.matchAll(ESCAPED_STRING)) {
         let t; try { t = JSON.parse(q[0]); } catch { continue; }
-        for (const n of detectNames(t)) names.add(n);
+        for (const candidate of detectNameCandidates(t,protectedNames)) collect(candidate,s);
       }
 
     }
-    const candidates = [...names].filter(n => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    addRequestCandidates([...detected.values()],configured,addCandidate);
+    const candidates = [...names.keys()].filter(n => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    const recognition = ctx.state.guard.recognition = Object.create(null), folded = new Map();
+    for (const [name,info] of names) {
+      const key = name.toLowerCase(), prior = folded.get(key) || {sources:new Set(),boundaries:new Set()};
+      for (const source of info.sources) prior.sources.add(source);
+      for (const boundary of info.boundaries) prior.boundaries.add(boundary);
+      folded.set(key,prior);
+    }
     const pattern = candidates.length ? namePattern(candidates) : "";
     const matcher = candidates.length ? new RegExp("\\[\\[NERO_ORG_[a-f0-9]{24}\\]\\]|(?:" + pattern + ")", "gi") : null;
     const prefixMatcher = candidates.length ? new RegExp(namePattern([...new Set(candidates.map(n=>n.slice(0,2)))]),"i") : null;
@@ -93,13 +127,16 @@ export function prepareRequest(body, ctx) {
       if (reverse[token] && reverse[token] !== name) throw new Error("名称代号冲突");
       forward[name] = token; reverse[token] = name; return token;
     };
-    const replaceName = (name, offset, original, allow) => {
+    const replaceName = (name, offset, original, allow, linked = false) => {
       if (/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/.test(name)) return name;
       if (/[A-Za-z0-9_]/.test(name[0]) && offset > 0 && /[A-Za-z0-9_]/.test(original[offset - 1])) return name;
       if (/[A-Za-z0-9_]/.test(name.at(-1)) && /[A-Za-z0-9_]/.test(original[offset + name.length] || "")) return name;
       matched.add(name); metrics.matchedNames = matched.size;
       if (allow && allowedFold.has(name.toLowerCase())) { metrics.allowedOccurrences++; return name; }
       const token = tokenFor(name);
+      const info = folded.get(name.toLowerCase());
+      if (info) recognition[token] = {sources:[...info.sources],boundaries:[...info.boundaries].filter(b=>b!=="uncertain" || !info.sources.has("configured"))};
+      else if (linked) recognition[token] = {sources:["automatic"],boundaries:["linked_subject"]};
       metrics.replacements++; metrics.scopes[currentScope].replacements++;
       return token;
     };
@@ -129,9 +166,11 @@ export function prepareRequest(body, ctx) {
       }
       return after ? pieces.join("")+text.slice(after) : text;
     };
+    let schemaIndex = -1;
     for (const s of view.slots) {
       budget();
       currentScope = scopeOf(s);
+      if (s.source === "schema") schemaIndex++;
       const allow = !!proof && (proof.mode === "original" || (s.source === "user" && s.index === view.user?.index) || (["tool", "call"].includes(s.source) && webTool(s.tool)));
       let text = s.owner[s.key];
       if ((!matcher&&!approvedMatcher) || (!approvedMatcher&&ctx.sign && !text.includes("\\u") && !prefixMatcher.test(text))) continue;
@@ -142,8 +181,27 @@ export function prepareRequest(body, ctx) {
         const next = sub(value, allow); return next === value ? raw : JSON.stringify(next);
       });
       text = sub(text, allow);
+      if ((s.source==="user" || s.source==="tool") && text!==s.owner[s.key] && text.includes(TOKEN_PREFIX)) {
+        // Only a full company actually masked in this request can supply
+        // evidence. An opaque token copied from a different request cannot.
+        let start=0, result="";
+        for (const m of text.matchAll(LINKED_COMPANY)) {
+          if (!/(?:有限公司|有限责任公司|股份公司|集团公司)$/.test(reverse[m[2]] || "")) continue;
+          const end=m.index+m[0].length;
+          const subject=linkedSubject(text.slice(Math.max(0,m.index-32),m.index),m[1],text.slice(end,end+24));
+          if (!subject) continue;
+          const at=m.index-subject.length;
+          result+=text.slice(start,at)+replaceName(subject,at,text,allow,true);
+          start=m.index;
+        }
+        if (start) text=result+text.slice(start);
+      }
       if (s.sealed && text !== s.owner[s.key]) throw new Error("签名思考内容不能安全改写，请使用干净的新上下文");
-      s.owner[s.key] = text;
+      // The async host does not transport modified tools. Save just their
+      // changed strings for the signed handoff, in inspectRequest order.
+      if (s.source === "schema" && ctx.schemaUpdates) {
+        if (text !== s.owner[s.key]) ctx.schemaUpdates.push([schemaIndex,text]);
+      } else s.owner[s.key] = text;
     }
     metrics.replacedNames = Object.keys(reverse).length;
     if (metrics.replacedNames) addNote(body, ctx.protocol);
@@ -153,7 +211,7 @@ export function prepareRequest(body, ctx) {
 }
 
 function restore(text, state, json = false) {
-  if (typeof text !== "string") return text;
+  if (typeof text !== "string" || !text.includes(TOKEN_PREFIX)) return text;
   return text.replace(TOKEN, token => {
     const name = state.reverse[token];
     if (name !== undefined && state.restoredTokens) state.restoredTokens[token] = true;
@@ -161,19 +219,25 @@ function restore(text, state, json = false) {
   });
 }
 
+const structuralKeys = new Set(["id","type","role","name","model","call_id","tool_call_id","tool_use_id","signature","encrypted_content"]);
 function whole(value, state, depth = 0, data = false) {
   if (!value || typeof value !== "object" || depth > 64) return;
   for (const key of Object.keys(value)) {
-    if (!data && /^(?:id|type|role|name|model|call_id|tool_call_id|tool_use_id|signature|encrypted_content)$/.test(key)) continue;
-    if (typeof value[key] === "string") value[key] = restore(value[key], state, key === "arguments");
-    else whole(value[key], state, depth + 1, data || key === "args" || (key === "input" && value.type === "tool_use"));
+    if (!data && structuralKeys.has(key)) continue;
+    const item = value[key];
+    if (typeof item === "string") {
+      if (item.includes(TOKEN_PREFIX)) value[key] = restore(item, state, key === "arguments");
+    } else if (item && typeof item === "object") whole(item, state, depth + 1, data || key === "args" || (key === "input" && value.type === "tool_use"));
   }
 }
 
 function chunk(text, state, key, json = false, final = false) {
   if (typeof text !== "string") return text;
+  // Most deltas carry ordinary text. A pending split label must still take
+  // the full path, even when this fragment has no opening bracket of its own.
+  if (!state.buffers[key] && !text.includes("[")) return text;
   let value = (state.buffers[key] || "") + text;
-  state.buffers[key] = "";
+  delete state.buffers[key];
   if (!final) {
     let cut = value.lastIndexOf(TOKEN_PREFIX);
     if (cut >= 0) {
@@ -203,16 +267,25 @@ function streamError(ctx, state) {
 export function onEvent(ev, ctx) {
   const state = ctx.state.guard;
   if (!state?.ready) return;
-  if (!Object.keys(state.reverse).length) { if (terminalEvent(ev, ctx.protocol)) receiptEvent(state, "reply_processed", terminalOK(ev), terminalOK(ev) ? "processed" : "upstream_incomplete", terminalLabel(ev, ctx.protocol)); return; }
+  // The restoration map is fixed after request preparation. Do not enumerate
+  // all names again for every delta in a long response.
+  state.hasNames ??= Object.keys(state.reverse).length > 0;
+  if (!state.hasNames) { if (terminalEvent(ev, ctx.protocol)) receiptEvent(state, "reply_processed", terminalOK(ev), terminalOK(ev) ? "processed" : "upstream_incomplete", terminalLabel(ev, ctx.protocol)); return; }
   if (state.failed) return null;
   try {
     if (ctx.protocol === "responses") {
+      // Undefined preserves the incoming event verbatim in Magpie. Never
+      // skip the continuation of a split token or a terminal confirmation.
       const p = "r:" + (ev.output_index ?? 0) + ":";
-      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (ev.type || "").replace(/\.(delta|done)$/, "");
-      if (typeof ev.delta === "string" && /\.delta$/.test(ev.type)) ev.delta = chunk(ev.delta, state, key, ev.type === "response.function_call_arguments.delta");
+      const type = ev.type || "", delta = type.endsWith(".delta"), done = type.endsWith(".done");
+      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (delta ? type.slice(0,-6) : done ? type.slice(0,-5) : type);
+      if (typeof ev.delta === "string" && delta) {
+        if (!state.buffers[key] && !ev.delta.includes("[")) return;
+        ev.delta = chunk(ev.delta, state, key, type === "response.function_call_arguments.delta");
+      }
       else {
         whole(ev, state);
-        if (/\.(done)$/.test(ev.type)) {
+        if (done) {
           if (ev.type === "response.output_item.done") clear(state, p); else delete state.buffers[key];
         }
         if (["response.completed", "response.incomplete", "response.failed"].includes(ev.type)) {
@@ -261,6 +334,10 @@ export function onResponse(body, ctx) {
 }
 
 export const PREPARED = "__nero_company_prepared";
+function diagnostic(code) {
+  // Fixed codes only. Never log an envelope, name, grant or error message.
+  try { console.info("NERO_COMPANY_GUARD_DIAGNOSTIC " + code); } catch {}
+}
 export function onRequest(body, ctx) {
   const envelope = body[PREPARED];
   delete body[PREPARED]; delete body[PROOF];
@@ -289,14 +366,42 @@ export function onRequest(body, ctx) {
     if (!envelope || typeof envelope.payload !== "string") throw new Error("本地脱敏处理未完成：缺少处理结果");
     if (!same(sign(key, envelope.payload), envelope.mac)) throw new Error("本地脱敏处理结果签名不匹配");
     const p = JSON.parse(envelope.payload), now = Date.now();
-    if (p.v !== 1 || p.protocol !== ctx.protocol || p.expires < now || p.expires > now + 30000 || p.thread !== (identity(body)?.thread || "")) throw new Error("本地脱敏结果已失效");
+    const legacy = p.v === 1 && p.grant === undefined && p.reviewOrigin === undefined;
+    if (p.v !== 1 || (!legacy && (p.grant === undefined || p.reviewOrigin === undefined))) throw new Error("插件组件版本不匹配，请重新载入插件");
+    if (p.protocol !== ctx.protocol || !Number.isFinite(p.expires) || p.expires > now + 30000)
+      throw new Error("请求协议或时间异常，请重试");
     if (p.error) throw new Error(p.error);
+    const origin = p.reviewOrigin;
+    const review = reviewOrigin(body.client_metadata,ctx,origin?.parent);
+    if (!legacy && (review || origin) && (!review || !origin || review.parent !== origin.parent ||
+        review.thread !== origin.thread || review.turn !== origin.turn)) throw new Error("后台审批来源已变更，请重试");
+    const id = identity(body);
+    if (p.thread !== (id?.thread || "")) throw new Error("会话来源已变更，请重试");
+    // An expired signature never authorizes disclosure. Only a recent,
+    // ungranted preparation bound to this user turn may be masked again.
+    const expired = p.expires < now;
+    if (expired && (now-p.expires > 5000 || legacy || p.grant !== null || origin || review ||
+        !id || !p.turn || p.turn !== id.turn || p.session !== id.thread ||
+        sessionIdentity(body,ctx)?.session !== id.thread))
+      throw new Error("本地脱敏结果已过期，请重新发送本次请求");
+    let suppressSuccess = false;
+    if (!legacy && p.grant !== null) {
+      const grant = p.grant;
+      const id = review ? {session:review.parent,turn:review.turn} : sessionIdentity(body,ctx);
+      // Incremental requests may omit cwd. Only reuse the authenticated
+      // workspace after checking the same turn and the current signed grant.
+      const workspace = review ? ctx.cwd : sessionWorkspace(body,ctx);
+      const current = currentAuthorization(grant.session,ctx);
+      if (id?.session !== grant.session || id.turn !== grant.turn || !same(current.mac,grant.mac) ||
+          current.record?.workspace !== grant.workspace || (workspace && workspace !== grant.workspace) ||
+          (review && current.record.allowApprovalReview !== true)) throw new Error("会话授权已变更，需按当前授权重新处理请求");
+      suppressSuccess = !review && current.record.coverage === "all";
+    }
     const reverse = Object.create(null);
     for (const [token, name] of Object.entries(p.reverse || {})) {
       if (!/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/.test(token) || !validName(name)) throw new Error("名称还原记录无效");
       reverse[token] = name;
     }
-    ctx.state.guard = {reverse, buffers: Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: Object.create(null)};
     if (p.schema?.length) {
       const slots = inspectRequest({tools: body.tools}, ctx.protocol).slots;
       for (const [i, text] of p.schema) {
@@ -304,9 +409,30 @@ export function onRequest(body, ctx) {
         slots[i].owner[slots[i].key] = text;
       }
     }
-    receiptEvent(ctx.state.guard, "request_checked", true);
+    if (legacy || expired) {
+      // Legacy preparations did not bind an active grant. Check the remaining
+      // text under default masking; preserve tokens already replaced upstream.
+      const checked = prepareRequest(body,ctx,{managed:true,record:null,reason:expired?"expired_handoff":"legacy_handoff"});
+      if (!checked || !ctx.state.guard?.ready) return;
+      for (const [token,name] of Object.entries(ctx.state.guard.reverse)) {
+        if (reverse[token] && reverse[token] !== name) throw new Error("名称代号冲突");
+        reverse[token]=name;
+      }
+      diagnostic(expired ? "expiry_remasked" : "legacy_remasked");
+    }
+    ctx.state.guard = {reverse, buffers: Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: Object.create(null)};
+    // Carry the actual input check in private per-request state. Share one
+    // line of the host's log budget with the independently observed reply.
+    ctx.state.guard.requestChecked = true;
+    ctx.state.guard.suppressSuccess = suppressSuccess;
     return body;
-  } catch (e) { fail(ctx, e.message || "本地处理失败"); }
+  } catch (e) {
+    const message = e.message || "本地处理失败";
+    diagnostic(message.includes("组件版本") ? "version_mismatch" : message.includes("授权已变更") ? "grant_changed" :
+      message.includes("过期") ? "expired" : message.includes("来源已变更") ? "identity_changed" :
+      message.includes("签名不匹配") ? "signature_invalid" : "check_failed");
+    fail(ctx, message);
+  }
 }
 
 function terminalOK(ev) { return !["error", "response.failed", "response.incomplete"].includes(ev.type); }
@@ -325,6 +451,7 @@ function receiptEvent(state, phase, ok, reason, eventType) {
   if (!state?.fallback && !/^[a-f0-9-]{36}$/.test(state?.receiptId || "")) return;
   if (phase === "reply_processed" && state.receiptDone) return;
   if (phase === "reply_processed") state.receiptDone = true;
+  if (state.suppressSuccess && ok) return;
   const replyReason = phase === "reply_processed" ? reason || (ok ? "processed" : "restoration_incomplete") : undefined;
   const terminalType = ["response.completed", "response.failed", "response.incomplete", "message_stop", "chat.completed", "gemini.completed", "error"].includes(eventType) ? eventType : undefined;
   if (state.fallback) {
@@ -332,5 +459,5 @@ function receiptEvent(state, phase, ok, reason, eventType) {
     try { console.info("NERO_COMPANY_GUARD_FALLBACK " + JSON.stringify({phase, ok, thread:state.fallbackIdentity?.thread || null, turn:state.fallbackIdentity?.turn || null, cause:"prepared_result_unavailable", authorization:metrics.authorization || "masked", authorizationCoverage:metrics.authorizationCoverage || "none", matchedNames:metrics.matchedNames || 0, replacements:metrics.replacements || 0, reason:replyReason, eventType:terminalType, restoredNames:Object.keys(state.restoredTokens).length})); } catch {}
     return;
   }
-  try { console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({id: state.receiptId, phase, ok, reason:replyReason, eventType:terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length})); } catch {}
+  try { console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({id: state.receiptId, phase, ok, requestChecked:state.requestChecked===true, reason:replyReason, eventType:terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length})); } catch {}
 }

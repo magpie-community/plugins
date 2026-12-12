@@ -3,11 +3,12 @@ import {constants} from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import {createHash, randomUUID} from "node:crypto";
+import {approvalReviewTurn} from "./session-authorization.js";
 import {retainDetails} from "./receipt-details.mjs";
 import {secureDir, stateRoot} from "./grant-store.mjs";
 import {companyRulesRevision} from "./local-options.mjs";
 
-export const RECEIPT_VERSION = "0.4.7";
+export const RECEIPT_VERSION = "0.4.13";
 const writes = new Map();
 export const RECEIPT_LIMIT = 25;
 
@@ -25,7 +26,21 @@ export async function readReceiptConfirmations(ids, appLog, text) {
   const log = text ?? await readTail(appLog || path.join(os.homedir(), "Library", "Logs", "magpie", "app.log"), 4*1024*1024);
   for (const line of log.split("\n")) {
     const i = line.indexOf(marker); if (i < 0) continue;
-    try { const row = receiptCheckpoint(JSON.parse(line.slice(i + marker.length))); if (row && selected.has(row.id)) rows.push(row); } catch {}
+    try {
+      // Current confirmations start with the id. Skip unrelated historical
+      // rows before parsing; older key orders still use the normal parser.
+      const start = i + marker.length;
+      if (line.startsWith('{"id":"',start) && line[start+43] === '"' &&
+          !selected.has(line.slice(start+7,start+43))) continue;
+      const event = JSON.parse(line.slice(start));
+      const row = receiptCheckpoint(event);
+      if (!row || !selected.has(row.id)) continue;
+      // A reply alone never proves an input check. Older separate lines
+      // continue to work. Persist each observed phase independently.
+      if (row.phase === "reply_processed" && event.requestChecked === true)
+        rows.push({id:row.id,phase:"request_checked",ok:true,restoredNames:0});
+      rows.push(row);
+    } catch {}
   }
   return rows;
 }
@@ -115,8 +130,21 @@ const opaqueId = value => {
   if (typeof value !== "string" || !value) return null;
   return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value) ? value : "id-" + createHash("sha256").update(value).digest("hex").slice(0,24);
 };
-export function newReceipt(ctx, identity) {
-  return {v: 1, id: randomUUID(), task: opaqueId(ctx.session || identity?.thread), thread: opaqueId(identity?.thread), turn: opaqueId(identity?.turn), agent:receiptAgent(ctx.agent), version: RECEIPT_VERSION, protocol: ["chat","responses","anthropic","gemini"].includes(ctx.protocol) ? ctx.protocol : "unknown", startedAt: new Date().toISOString()};
+// Approval review is recorded for the originating task, but runs in a separate
+// Codex thread. These identifiers are for receipt attribution only.
+function approvalReviewIdentity(ctx, metadata) {
+  if (ctx.agent !== "codex" || !["local", "magpie-key"].includes(ctx.origin) || !ctx.session) return null;
+  const turn = approvalReviewTurn(metadata);
+  if (!turn || turn.thread === ctx.session) return null;
+  const thread = opaqueId(turn.thread), id = opaqueId(turn.turn);
+  return thread && id ? {thread, turn:id} : null;
+}
+
+export function newReceipt(ctx, identity, clientMetadata) {
+  const review = !identity && approvalReviewIdentity(ctx, clientMetadata);
+  const receipt = {v: 1, id: randomUUID(), task: opaqueId(ctx.session || identity?.thread), thread: opaqueId(identity?.thread), turn: opaqueId(identity?.turn), agent:receiptAgent(ctx.agent), version: RECEIPT_VERSION, protocol: ["chat","responses","anthropic","gemini"].includes(ctx.protocol) ? ctx.protocol : "unknown", startedAt: new Date().toISOString()};
+  if (review) Object.assign(receipt, review, {requestSource:"guardian_review"});
+  return receipt;
 }
 
 export const receiptAgent = value => typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(value) ? value : null;
@@ -127,6 +155,7 @@ export async function appendReceipt(ctx, base, phase, details = {}) {
     const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
     const row = {...base, phase, at: new Date().toISOString(),rulesRevision:companyRulesRevision(ctx.options?.companies)};
     if (phase === "prepared") {
+      row.confirmationMode = "combined";
       row.status = ["replaced", "no_match", "authorized", "failed"].includes(details.status) ? details.status : "failed";
       row.errorCode = details.error ? "preparation_failed" : null;
       row.processingMs = count(details.processingMs);
@@ -138,6 +167,10 @@ export async function appendReceipt(ctx, base, phase, details = {}) {
       row.authorizationCoverage = ["all","names","none"].includes(details.metrics?.authorizationCoverage) ? details.metrics.authorizationCoverage : "none";
       const reason = details.metrics?.authorizationReason;
       row.authorizationReason = typeof reason === "string" && /^[a-z_]{1,64}$/.test(reason) ? reason : "unknown";
+      if (base.requestSource === "guardian_review" && row.authorization === "masked" &&
+          row.authorizationReason === "request_identity_unavailable") {
+        row.authorizationReason = "independent_approval_review";
+      }
       row.taskAliases = count(details.metrics?.taskAliases);
       row.aliasConflicts = count(details.metrics?.aliasConflicts);
       row.aliasLimitReached = details.metrics?.aliasLimitReached === true;
