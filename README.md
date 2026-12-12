@@ -21,6 +21,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [bailucode](packages/bailucode) | BAILU AI (白鹿) Open Platform (bailucode.com): an API key, or a browser sign-in that fetches the account's key — live models, the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card, and the portal's daily check-in | `bailucode` |
 | [catpaw](packages/catpaw) | Meituan's 妙手 CatPaw (ai.catpaw.meituan.com), with a browser web sign-in or the desktop client's saved credentials | `catpaw` |
 | [cline](packages/cline) | Cline (cline.bot): usage-billed models, ClinePass's and Cline's free ones, with Cline's device sign-in or an API key | `cline` |
+| [colab](packages/colab) | Open-weight models on your own Google Colab runtime via official google-colab-cli: isolated ADC profiles, a localhost-only OpenAI-compatible /v1 tunnel, llama-cpp-python from PyPI/abetlen CUDA wheels and preset GGUFs from Hugging Face | `colab` |
 | [codearts](packages/codearts) | Huawei Cloud CodeArts (码道) coding plans (Trial, personal and enterprise credits), with Huawei Cloud OAuth sign-in (unofficial) | `codearts` |
 | [comate](packages/comate) | Baidu Comate (文心快码, comate.baidu.com), with device sign-in, local Comate license reuse or pasted License/Cookie: live models with multipliers, session reuse, XML/MCP tool calls, images and points card (unofficial) | `comate` |
 | [commandcode](packages/commandcode) | Command Code plans (Pro, GOAT, Max, Ultra, Go, Teams Pro) | `commandcode-plan` |
