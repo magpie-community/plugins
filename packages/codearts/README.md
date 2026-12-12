@@ -195,7 +195,10 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   the sign-in (`NOT_IN_WHITELIST`), including the authorisation, free-time and
   no-project codes `TM.00001005`, `TM.00001021`, `TM.00020025` and
   `TM.00020007`. The WAF's `TM.00000001` (or any response whose text contains
-  `网络繁忙`) becomes a 503 and keeps the sign-in. The content-safety refusal
+  `网络繁忙`) becomes a 503 and keeps the sign-in. On the chat path a
+  stale-token 403 (`APIG.0301`, `APIG.0307`, `APIG.0602` or "security token has
+  expired") is renewed through STS first; only a 403 still stale after renewal
+  marks the sign-in expired. The content-safety refusal
   (`InferHub.ModelArts.81011.403`) is handled separately, as a
   `400 content_filter` (above).
 

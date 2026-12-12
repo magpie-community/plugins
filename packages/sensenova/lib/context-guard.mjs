@@ -352,7 +352,9 @@ function dropReasoningAliases(body) {
  * Standalone pre-send normalization for magpie#7668. It is independent of the
  * context guard: turning the guard off must not turn off this fix, and a
  * request whose body is not covered here goes out unchanged. Only flash-6.8
- * chat requests with a `reasoning` key on at least one message are rewritten.
+ * chat requests with an assistant turn carrying both `reasoning` and
+ * `reasoning_content` are rewritten; a request with only a lone `reasoning`
+ * key goes out unchanged.
  */
 export function reasoningAliasFetch(next) {
   return async function normalizeReasoning(input, init = {}) {
