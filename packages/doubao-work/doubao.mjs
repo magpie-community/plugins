@@ -912,9 +912,22 @@ export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) 
       body: JSON.stringify(body),
     })
     const t = await r.text()
+    const secrets = []
+    for (const pair of String(cookie ?? "").split(";")) {
+      const separator = pair.indexOf("=")
+      if (separator < 0) continue
+      const value = pair.slice(separator + 1).trim()
+      if (value.length >= 8) secrets.push(value)
+    }
+    const mask = (text) => {
+      for (const secret of secrets) text = text.split(secret).join("…")
+      return text
+    }
     let j = null
-    try { j = JSON.parse(t) } catch {}
-    return { status: r.status, body: j, text: t }
+    try {
+      j = JSON.parse(t, (_, value) => typeof value === "string" ? mask(value) : value)
+    } catch {}
+    return { status: r.status, body: j, text: mask(t) }
   } catch (e) { return { error: String(e && e.message || e) }; }
 }
 

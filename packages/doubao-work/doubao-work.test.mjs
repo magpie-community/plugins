@@ -1851,6 +1851,14 @@ test("a 5xx reply is a failure even when its JSON says code 0, and says the stat
   expect(r.message).toContain("系统繁忙")
 })
 
+test("replay masks short credentials in both HTML and JSON failures", async () => {
+  const session = { cookie: "sessionid=abcdefgh; csrf=abc123456==" }
+  const page = replayOf(session, async () => new Response("<p>bad abc123456==</p>", { status: 502 }))
+  expect((await checkinOf(page)).message).toBe("读取豆包签到的回复不是 JSON（HTTP 502）：bad …")
+  const json = replayOf(session, async () => Response.json({ code: 0, msg: "bad abcdefgh" }, { status: 500 }))
+  expect((await checkinOf(json)).message).toBe("读取豆包签到失败：HTTP 500：bad …")
+})
+
 test("a replayed non-JSON failure says the words of the page as well as the status", async () => {
   const page = "<html>\n<body><h1>502   Bad Gateway</h1></body>\n</html>"
   const call = replayOf({}, async () => new Response(page, { status: 502 }))
