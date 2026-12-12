@@ -3097,10 +3097,12 @@ function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now
     }
   }
 
-  // Keep the package total on top, then the per-bucket breakdown, then the
-  // separate free pool.
+  // The per-bucket breakdown first, then the package total, then the
+  // separate free pool: two buckets fill the card's first row and the total
+  // the next, as WorkBuddy's Credits, Extra credits and Total credits do
+  // (Dark_Modest on Discord).
   const totalLabel = CREDIT_METRIC_LABELS[TOTAL_CREDIT_METRIC]
-  windows.sort((a, b) => (a.name === totalLabel ? -1 : b.name === totalLabel ? 1 : 0))
+  windows.sort((a, b) => (a.name === totalLabel ? 1 : b.name === totalLabel ? -1 : 0))
 
   // A plan metered in tokens (`is_token_package`, the international
   // station's Free plan, #998): each metric's `usage_token_num` of its

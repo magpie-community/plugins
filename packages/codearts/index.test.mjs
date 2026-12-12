@@ -608,13 +608,28 @@ test("usageFromStatistics maps credit metrics to windows with real numbers", () 
   })
   assert.equal(usage.plan, "企业版")
   assert.equal(usage.signIn, "kept")
-  // The package total is listed first, then the buckets, all with display
+  // The buckets are listed first, then the package total, all with display
   // numbers; only the total may pause the account, the buckets are aside.
   assert.deepEqual(usage.windows, [
-    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
     { name: "基础积分包", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits", aside: true },
     { name: "按需积分包", used: 0, display: "0 / 2.0万", amount: 0, limit: 20000, unit: "credits", aside: true },
+    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
   ])
+})
+
+test("usageFromStatistics puts the total after the buckets and before the free pool, whatever order the vendor lists", () => {
+  const usage = x.usageFromStatistics(
+    {
+      metrics: [
+        { name: "usageTotalPackageCredit", package_credit_amount: 5000, package_credit_remain: 4100 },
+        { name: "usageBasicPackageCredit", package_credit_amount: 4000, package_credit_remain: 3100 },
+        { name: "usageBonusPackageCredit", package_credit_amount: 1000, package_credit_remain: 1000 },
+      ],
+    },
+    { result: { daily_token_limit: 10_000_000, daily_tokens_used: 0 } },
+  )
+  // two buckets on the card's first row, the total on the next
+  assert.deepEqual(usage.windows.map((w) => w.name), ["基础积分包", "赠送积分包", "总积分", "免费额度"])
 })
 
 test("usageFromStatistics adds the free daily pool as an aside window for the free models", () => {
@@ -640,7 +655,7 @@ test("usageFromStatistics: the monthly buckets reset at end_date, expiring credi
       { name: "usageBonusPackageCredit", package_credit_amount: 6000, package_credit_remain: 6000, package_credit_expiring_amount: 1000 },
     ],
   })
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   const reset = new Date(Date.parse("2026-10-31T16:00:00Z")).toISOString()
   assert.equal(total.resetsAt, reset)
   assert.equal(basic.resetsAt, reset)
@@ -833,7 +848,7 @@ test("usage with the vendor's batches: the plan's end is the reset, the grants' 
   }
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "unused.json") })
   const usage = await plugin.auth.usage(async () => makeAuth(cred))
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   // To the second, from the plan's batch, not end_date's day.
   assert.equal(total.resetsAt, iso(planEnd))
   assert.equal(basic.resetsAt, iso(planEnd))
