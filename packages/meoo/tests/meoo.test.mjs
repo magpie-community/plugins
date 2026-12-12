@@ -63,6 +63,44 @@ test("dailyLogin：Cookie 失效（401 / 登录页重定向）→ signIn expired
   await assert.rejects(() => meoo.dailyLogin({ cookie: "x" }, s302.fetch), (e) => e.signIn === "expired")
 })
 
+test("dailyLogin：失败时保留顶层 message", async () => {
+  const top = serve([
+    ["/api/mc/entitlement/init", () => Response.json({ success: false, message: "今日积分已领完" }, { status: 429 })],
+  ])
+  await assert.rejects(
+    () => meoo.dailyLogin({ cookie: "x" }, top.fetch),
+    (e) => e.message === "每日积分领取失败: 今日积分已领完",
+  )
+})
+
+test("dailyLogin masks short credentials from individual cookie pairs", async () => {
+  const cookie = "sessionid=abcdefgh; csrf=abc123456=="
+  for (const value of ["abcdefgh", "abc123456==", cookie]) {
+    const fetchImpl = async () => Response.json({ message: "bad " + value }, { status: 429 })
+    await assert.rejects(() => meoo.dailyLogin({ cookie }, fetchImpl), { message: "每日积分领取失败: bad …" })
+  }
+})
+
+test("dailyLogin caps long replies after masking", async () => {
+  const fetchImpl = async () => Response.json({ message: "x".repeat(600) }, { status: 500 })
+  await assert.rejects(() => meoo.dailyLogin({ cookie: "a=b" }, fetchImpl), {
+    message: "每日积分领取失败: " + "x".repeat(200) + "…",
+  })
+})
+
+test("dailyLogin：失败消息里回显的凭据和令牌都打码", async () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sigvalue"
+  const cookie = "cookie-value-123456"
+  const apiKey = "ak-1234567890abcdef"
+  const echoed = serve([
+    ["/api/mc/entitlement/init", () => Response.json({ success: false, message: `refused ${cookie} ${apiKey} ${jwt} Bearer plainvalue` }, { status: 429 })],
+  ])
+  await assert.rejects(
+    () => meoo.dailyLogin({ cookie, apiKey }, echoed.fetch),
+    (e) => e.message === "每日积分领取失败: refused … … … Bearer …",
+  )
+})
+
 test("设备授权：create → poll pending → approved 带个人 AK", async () => {
   let pollCount = 0
   const net = serve([
