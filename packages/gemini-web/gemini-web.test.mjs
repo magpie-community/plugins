@@ -650,7 +650,7 @@ test("a window closed on a page on the way still signs in when Gemini takes its 
     expect(none).toEqual({ state: "none", closed: true })
     expect(signInFailure(none)).toContain("关闭")
   }
-  expect(signInFailure({ state: "none", closed: false })).toContain("五分钟")
+  expect(signInFailure({ state: "none", closed: false })).toContain("5 分钟")
 })
 
 test("renew answers once the profile's 1PSIDTS changed", async () => {
@@ -957,6 +957,176 @@ test("renewed cookies are written back to the account", async () => {
   expect(last.path).toEqual({ id: "gemini-web" })
   expect(last.body).toMatchObject({ type: "oauth", refresh: "/profile", accountId: "someone@example.com" })
   expect(cookiesOf(last.body)["__Secure-1PSIDTS"]).toBe("ts7")
+})
+
+// Real local HTTP + WebSocket server speaking the Chromium DevTools Protocol subset used by connectCdp.
+function startCdpServer({ cookies = () => [], pages = () => [], versionWsHost = null } = {}) {
+  const created = [], closed = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, srv) {
+      const { pathname } = new URL(req.url)
+      if (pathname === "/devtools/browser/test") return srv.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 })
+      if (pathname === "/json/version") {
+        const host = versionWsHost ?? `127.0.0.1:${srv.port}`
+        return Response.json({ webSocketDebuggerUrl: `ws://${host}/devtools/browser/test` })
+      }
+      if (pathname === "/json/list") return Response.json(pages())
+      return new Response("not found", { status: 404 })
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw))
+        if (msg.method === "Target.createTarget") {
+          const targetId = `tab-${created.length + 1}`
+          created.push({ targetId, url: msg.params?.url })
+          ws.send(JSON.stringify({ id: msg.id, result: { targetId } }))
+        } else if (msg.method === "Target.closeTarget") {
+          closed.push(msg.params?.targetId)
+          ws.send(JSON.stringify({ id: msg.id, result: { success: true } }))
+        } else if (msg.method === "Storage.getCookies") {
+          ws.send(JSON.stringify({ id: msg.id, result: { cookies: cookies() } }))
+        } else {
+          ws.send(JSON.stringify({ id: msg.id, error: { message: "unknown method " + msg.method } }))
+        }
+      },
+    },
+  })
+  return { server, url: `http://127.0.0.1:${server.port}`, created, closed }
+}
+
+test("shared CDP browser signs in via Target.createTarget and closes only the login tab", async () => {
+  let step = 0
+  // Advertise a container-local 127.0.0.1:9222 WS URL to verify host/port rewriting against the configured endpoint.
+  const cdp = startCdpServer({
+    versionWsHost: "127.0.0.1:9222",
+    cookies: () => (++step >= 2 ? [{ domain: ".google.com", path: "/", name: "__Secure-1PSID", value: "psid" }, { domain: ".google.com", path: "/", name: "__Secure-1PSIDTS", value: "ts-shared" }] : []),
+    pages: () => [{ type: "page", url: step >= 2 ? "https://gemini.google.com/app" : "https://accounts.google.com/ServiceLogin" }],
+  })
+  const google = fakeGoogle()
+  try {
+    const p = I.createPlugin({
+      fetchImpl: google,
+      cdpURL: cdp.url,
+      browser: {
+        profileRoot: () => "/config/magpie/gemini-web-browser",
+        signIn: (profile, opts) => signIn(profile, { ...opts, poll: 5, settle: 5, recheck: 0 }),
+        renew: (profile, opts) => renew(profile, { ...opts, poll: 5 }),
+      },
+    })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+    const flow = await p.auth.methods[0].authorize()
+    expect(flow.method).toBe("auto")
+    const result = await flow.callback()
+    expect(result.type).toBe("success")
+    expect(result.accountId).toBe("someone@example.com")
+    expect(cookiesOf(result)["__Secure-1PSIDTS"]).toBe("ts-shared")
+    expect(cdp.created).toHaveLength(1)
+    expect(cdp.created[0].url).toContain("accounts.google.com")
+    expect(cdp.closed).toEqual([cdp.created[0].targetId])
+  } finally {
+    cdp.server.stop(true)
+  }
+})
+
+test("shared CDP browser renews expired cookies without spawning a local binary", async () => {
+  const cdp = startCdpServer({
+    cookies: () => [
+      { domain: ".google.com", path: "/", name: "__Secure-1PSID", value: "psid" },
+      { domain: ".google.com", path: "/", name: "__Secure-1PSIDTS", value: "ts-renewed" },
+    ],
+  })
+  try {
+    const fresh = await renew("", { before: { "__Secure-1PSIDTS": "ts-old" }, cdpURL: cdp.url, poll: 5, timeout: 1000 })
+    expect(fresh?.["__Secure-1PSIDTS"]).toBe("ts-renewed")
+    expect(cdp.created).toHaveLength(1)
+    expect(cdp.created[0].url).toBe("https://gemini.google.com/app")
+    expect(cdp.closed).toEqual([cdp.created[0].targetId])
+  } finally {
+    cdp.server.stop(true)
+  }
+})
+
+test("shared CDP endpoint validation rejects unsupported schemes and embedded credentials", async () => {
+  for (const bad of ["ftp://browser:9222", "http://user:pass@127.0.0.1:9222", "not-a-url"]) {
+    const p = I.createPlugin({ cdpURL: bad })
+    const flow = await p.auth.methods[0].authorize()
+    expect(await flow.callback()).toMatchObject({ type: "failed", error: expect.stringContaining("CDP") })
+  }
+})
+
+test("after shared CDP sign-in, a fresh plugin reads the account picker and gets a signed-in reply", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/app": new Response(PAGE()),
+      "/_/BardChatUi/data/batchexecute": { POST: () => new Response(OTAQ7B) },
+      "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": {
+        POST: async (req) => {
+          if (!req.headers.get("cookie")?.includes("__Secure-1PSID=psid")) return new Response(null, { status: 401 })
+          const form = await req.formData()
+          if (!form.get("at") || !form.get("f.req")?.includes("ping")) return new Response(null, { status: 400 })
+          return new Response(PONG)
+        },
+      },
+    },
+  })
+  try {
+    const p = I.createPlugin({
+      cdpURL: "http://127.0.0.1:9222",
+      fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname, server.url), init),
+    })
+    const models = await p.provider.models({}, { auth: SIGNED_IN })
+    expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+    expect(Object.keys(models)).toEqual(["gemini-auto"])
+    const client = await p.auth.loader(async () => SIGNED_IN)
+    const response = await client.fetch(client.baseURL + "/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-auto", messages: [{ role: "user", content: "ping" }] }),
+    })
+    expect(response.status).toBe(200)
+    expect((await response.json()).choices[0].message.content).toBe("pong")
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("a host without a browser directs operators to shared CDP or browser configuration", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-no-browser-"))
+  try {
+    await expect(signIn(dir, { browser: "" })).rejects.toThrow(/MAGPIE_BROWSER_CDP|GEMINI_WEB_BROWSER/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a shared CDP sign-in window stays open longer than a local one, and says which", async () => {
+  const opened = []
+  const browser = {
+    profileRoot: () => "/root",
+    renew: async () => null,
+    signIn: async (_profile, opts) => {
+      opened.push(opts.timeout)
+      return { state: "none", closed: false }
+    },
+  }
+  const remote = I.createPlugin({ browser, cdpURL: "http://browser:9222" })
+  const failed = await (await remote.auth.methods[0].authorize()).callback()
+  expect(opened.at(-1)).toBe(15 * 60_000)
+  expect(failed.error).toContain("15 分钟")
+  const local = I.createPlugin({ browser, browserList: () => ["/opt/chromium/chrome"] })
+  await (await local.auth.methods[0].authorize()).callback()
+  expect(opened.at(-1)).toBe(5 * 60_000)
+})
+
+test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window, within an hour", async () => {
+  expect(I.loginTimeout("http://browser:9222", "20")).toBe(20 * 60_000)
+  expect(I.loginTimeout("", "2")).toBe(2 * 60_000)
+  expect(I.loginTimeout("http://browser:9222", "0")).toBe(15 * 60_000)
+  expect(I.loginTimeout("", "61")).toBe(5 * 60_000)
+  expect(I.loginTimeout("", "soon")).toBe(5 * 60_000)
 })
 
 test("the sign-in opens the browser the user picked", async () => {
@@ -1290,4 +1460,58 @@ test("hosts without card actions retain the web-only provider", async () => {
   expect(auth.provider).toBe("gemini-web")
   expect(auth.usage).toBeUndefined()
   expect(auth.action).toBeUndefined()
+})
+
+test("streaming JSON tool_calls emits tool_calls delta and stops with tool_calls", async () => {
+  const raw = reply(PONG, 'Checking.\n{"tool_calls":[{"name":"lookup","arguments":{"q":"rivers"}}]}')
+  const p = I.createPlugin({ fetchImpl: fakeGoogle({ generate: () => [raw] }), newId: () => "call_json_1" })
+  const { fetch } = await p.auth.loader(async () => SIGNED_IN)
+  const res = await fetch(I.BASE + "/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "gemini-auto", stream: true, messages: [{ role: "user", content: "check" }], tools: [{ type: "function", function: { name: "lookup", parameters: {} } }] }),
+  })
+  expect(res.status).toBe(200)
+  const events = (await res.text()).split("\n\n").filter((x) => x.startsWith("data: ") && !x.includes("[DONE]")).map((x) => JSON.parse(x.slice(6)))
+  const content = events.map((e) => e.choices[0]?.delta?.content ?? "").join("")
+  const calls = events.flatMap((e) => e.choices[0]?.delta?.tool_calls ?? [])
+  expect(content).toBe("Checking.\n")
+  expect(calls).toEqual([{ index: 0, id: "call_json_1", type: "function", function: { name: "lookup", arguments: '{"q":"rivers"}' } }])
+  expect(events.some((e) => e.choices[0]?.finish_reason === "tool_calls")).toBe(true)
+})
+
+test("non-streaming completion flattens tool history, tool_choice and json_schema response_format", async () => {
+  const g = fakeGoogle({ generate: () => [reply(PONG, '{"ok":true}')] })
+  const p = I.createPlugin({ fetchImpl: g })
+  const { fetch } = await p.auth.loader(async () => SIGNED_IN)
+  const res = await fetch(I.BASE + "/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({
+      model: "gemini-auto",
+      tool_choice: { type: "function", function: { name: "ping" } },
+      response_format: { type: "json_schema", json_schema: { schema: { type: "object" } } },
+      tools: [{ type: "function", function: { name: "ping", description: "Ping", parameters: { type: "object" } } }],
+      messages: [
+        { role: "system", content: "Be concise." },
+        { role: "user", content: [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url: "https://x" } }] },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "ping", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: "pong" },
+      ],
+    }),
+  })
+  expect(res.status).toBe(200)
+  const data = await res.json()
+  expect(data.choices[0].message.content).toBe('{"ok":true}')
+  expect(data.choices[0].finish_reason).toBe("stop")
+  const sent = JSON.parse(JSON.parse(g.generates()[0].body["f.req"])[1])[0][0]
+  expect(sent).toContain("You must call the tool ping now.")
+  expect(sent).toContain("[image omitted: only text reaches this model]")
+  expect(sent).toContain("[tool result of ping]\npong")
+  expect(sent).toContain('It must match this JSON Schema: {"type":"object"}')
+})
+
+test("invalid route or malformed JSON body returns 404 or 400", async () => {
+  const p = I.createPlugin({ fetchImpl: fakeGoogle() })
+  const { fetch } = await p.auth.loader(async () => SIGNED_IN)
+  expect((await fetch(I.BASE + "/models", { method: "GET" })).status).toBe(404)
+  expect((await fetch(I.BASE + "/chat/completions", { method: "POST", body: "{not json" })).status).toBe(400)
 })
