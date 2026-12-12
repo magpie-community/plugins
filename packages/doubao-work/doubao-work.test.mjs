@@ -1843,6 +1843,46 @@ test("a check-in Doubao refuses fails with its words, and one nobody answered th
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test("a 5xx reply is a failure even when its JSON says code 0, and says the status and its words", async () => {
+  const call = async () => ({ status: 500, body: { code: 0, msg: "系统繁忙" }, text: JSON.stringify({ code: 0, msg: "系统繁忙" }) })
+  const r = await checkinOf(call)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("HTTP 500")
+  expect(r.message).toContain("系统繁忙")
+})
+
+test("a replayed non-JSON failure says the words of the page as well as the status", async () => {
+  const page = "<html>\n<body><h1>502   Bad Gateway</h1></body>\n</html>"
+  const call = replayOf({}, async () => new Response(page, { status: 502 }))
+  const r = await checkinOf(call)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toBe("读取豆包签到的回复不是 JSON（HTTP 502）：502 Bad Gateway")
+})
+
+test("a non-JSON failure in the open app retains the response text", async () => {
+  const { page } = fakeDoubao({ [LANDING]: { status: 502, body: "<h1>Gateway unavailable</h1>" } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    expect(await p.auth.checkin(async () => ({}), {})).toEqual({
+      outcome: "failed", message: "读取豆包签到的回复不是 JSON（HTTP 502）：Gateway unavailable",
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a non-JSON failure masks a Bearer value and a JWT in the page, and is cut at 200 characters", async () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sigvalue"
+  const call = async () => ({ status: 503, body: null, text: `refused Bearer plainvalue with ${jwt} ${"y".repeat(300)}` })
+  const r = await checkinOf(call)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("refused Bearer … with … ")
+  expect(r.message).not.toContain("plainvalue")
+  expect(r.message).not.toContain("eyJzdWIiOiJhYmMifQ")
+  const prefix = "refused Bearer … with … "
+  expect(r.message).toBe(`读取豆包签到的回复不是 JSON（HTTP 503）：${prefix}${"y".repeat(200 - prefix.length)}…`)
+})
+
 test("a closed window is not opened to check in", async () => {
   const { p, started, dir } = checkinPlugin(null)
   const r = await p.auth.checkin(async () => ({}), {})

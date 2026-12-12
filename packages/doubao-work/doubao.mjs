@@ -866,7 +866,7 @@ export const ALICE = (path, body) => js(`
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch {}
-    return { status: r.status, body: j };
+    return { status: r.status, body: j, text: t };
   } catch (e) { return { error: String(e && e.message || e) }; }
 `)
 
@@ -893,7 +893,7 @@ const clientHints = (d) => {
 // are the app's own, header for header (its /alice/ POSTs carry accept,
 // agw-js-conv, the launch referer and the Chromium hints, and send no origin),
 // so Doubao sees the client it saw before and not a new one with a copy of the
-// user agent. It answers {status, body} or, when nothing answered, {error}, as
+// user agent. It answers {status, body, text} or, when nothing answered, {error}, as
 // ALICE.
 export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) => {
   const { query = "", cookie = "", ua = "", uaData = null } = session ?? {}
@@ -914,7 +914,7 @@ export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) 
     const t = await r.text()
     let j = null
     try { j = JSON.parse(t) } catch {}
-    return { status: r.status, body: j }
+    return { status: r.status, body: j, text: t }
   } catch (e) { return { error: String(e && e.message || e) }; }
 }
 
@@ -965,13 +965,45 @@ const REWARD_FAILED = 4
 
 const words = (info) => [info?.title, info?.content].map((s) => String(s ?? "").trim()).filter(Boolean).join("，")
 
+// saidText keeps the first ~200 characters of a reply's words,
+// whitespace collapsed and an HTML page's tags dropped, with
+// token-like runs masked. It is the reply alone; no header, cookie or query
+// of the request goes in (plugins#2342).
+const SAID_MAX = 200
+function saidText(text) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+    .replace(/\s+/g, " ")
+    .trim()
+  said = said
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+function saidBody(b) {
+  const said = [b.msg, b.message, b.error_description, typeof b.error === "string" ? b.error : b.error?.message ?? b.error?.msg]
+    .find((v) => typeof v === "string" && v.trim())
+  return saidText(said)
+}
+
 // refusal is a reply that isn't Doubao's yes, as magpie's outcome: codes 0
-// and 200 (or none) are the page's yes.
+// and 200 (or none) are the page's yes, but only on a 2xx.
 function refusal(read, what) {
   if (read?.error) throw new DoubaoError(`${what}没有回复：${read.error}`, "doubao_network")
   if (read?.status === 401 || read?.status === 403) return { outcome: "failed", message: "豆包登录已过期，请重新登录豆包工作窗口。" }
   const b = read?.body
-  if (!b || typeof b !== "object") return { outcome: "failed", message: `${what}的回复不是 JSON（HTTP ${read?.status ?? "?"}）` }
+  if (!b || typeof b !== "object") {
+    const said = saidText(read?.text)
+    return { outcome: "failed", message: `${what}的回复不是 JSON（HTTP ${read?.status ?? "?"}）${said ? `：${said}` : ""}` }
+  }
+  // A failed HTTP reply can still carry Doubao's success code (plugins#2342).
+  if (read?.status < 200 || read?.status >= 300) {
+    const said = saidBody(b)
+    return { outcome: "failed", message: `${what}失败：HTTP ${read.status}${said ? `：${said}` : ""}` }
+  }
   if (b.code != null && !["0", "200"].includes(String(b.code))) {
     // the app's own query missing is Doubao's 系统错误: said as what it is,
     // not as the account having nothing
@@ -1043,7 +1075,7 @@ async function pressCheckIn(call, newId, { card, report = true } = {}) {
 }
 
 // checkinOf checks the account in the way the app's own 签到 button does,
-// through call(path, body) ({status, body} or {error}), and says it as
+// through call(path, body) ({status, body, text} or {error}), and says it as
 // magpie's check-in outcome. `complete` says the query the calls carried was
 // the app's own (commonQueryOwn): the campaign detail answers for this account
 // only to one that has runtime_version, so a detail read with a query built
