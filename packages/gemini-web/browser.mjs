@@ -165,17 +165,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // open starts the browser on profile and answers a handle that reads its
 // cookies and closes it
 export async function open(profile, url, { headless = false, browser = findBrowser() } = {}) {
-  if (!browser) throw Object.assign(new Error("没有找到 Chrome、Edge、Chromium 或 Brave。请先安装其中一个，或用 GEMINI_WEB_BROWSER 指定浏览器。"), { code: "browser_missing" })
+  if (!browser) throw Object.assign(new Error("没有找到 Chrome、Edge、Chromium 或 Brave。Docker 部署请按插件说明使用 docker/compose.yaml 启动带 Chromium 的镜像。本机可安装浏览器或用 GEMINI_WEB_BROWSER 指定路径。"), { code: "browser_missing" })
   mkdirSync(profile, { recursive: true, mode: 0o700 })
   try { chmodSync(profile, 0o700) } catch {}
   const port = await freePort()
-  const child = spawn(browser, browserArgs(profile, port, url, { headless }), { stdio: "ignore", detached: false })
+  const child = spawn(browser, browserArgs(profile, port, url, { headless }), { stdio: ["ignore", "ignore", "pipe"], detached: false })
   let exited = false
-  child.once("error", () => (exited = true))
+  let startupError = ""
+  child.stderr.on("data", (chunk) => {
+    if (/No usable sandbox|Failed to move to new namespace|Running as root without --no-sandbox/i.test(chunk))
+      startupError = "Chromium 无法启用沙箱。请使用非 root 用户运行，并检查宿主机和容器的用户命名空间设置。"
+    if (/Missing X server|cannot open display/i.test(chunk))
+      startupError = "Chromium 无法连接显示服务。请检查 DISPLAY 和容器内的虚拟桌面。"
+  })
+  child.once("error", () => {
+    startupError = "浏览器进程启动失败，请检查 GEMINI_WEB_BROWSER 路径和执行权限。"
+    exited = true
+  })
   child.once("exit", () => (exited = true))
   return {
     get exited() {
       return exited
+    },
+    get startupError() {
+      return startupError
     },
     async cookies() {
       const r = await cdp(port, "Storage.getCookies")
@@ -288,6 +301,7 @@ export async function signIn(
       }
       await sleep(poll)
     }
+    if (!session && b.startupError) throw new Error(b.startupError)
     if (!session) return { state: "none", closed: b.exited || (seenPage && empty >= 2) }
     const last = await b.cookies().catch(() => null)
     if (last && hasSession(last)) session = last

@@ -1,0 +1,19 @@
+services:
+  magpie:
+    build:
+      context: .
+    init: true
+    shm_size: 1gb
+    security_opt:
+      - seccomp=./chromium-seccomp.json
+    environment:
+      GEMINI_VNC_PASSWORD: ${GEMINI_VNC_PASSWORD:?Set an eight-character desktop password}
+    ports:
+      - "127.0.0.1:3425:3425"
+      - "127.0.0.1:3430:3430"
+      - "127.0.0.1:6080:6080"
+    volumes:
+      - config:/config
+volumes:
+  config:
+    name: ${MAGPIE_VOLUME:-magpie}

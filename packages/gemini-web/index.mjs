@@ -100,7 +100,7 @@ const hostOf = (u) => {
 
 // signInFailure says why a sign-in window ended without an account. None
 // of these is an expired sign-in: the account was never taken.
-export function signInFailure(r) {
+export function signInFailure(r, minutes = 5) {
   const why = r?.error ? `（${r.error}）` : ""
   switch (r?.state) {
     case "away": {
@@ -110,7 +110,7 @@ export function signInFailure(r) {
     case "refused":
       return `窗口里已打开 Gemini，但 magpie 用这次登录读 Gemini 时没有被认作已登录${why}。如果浏览器和 magpie 走的网络或代理不同，请让它们走同一个出口后再试。`
     default:
-      return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : "五分钟内没有在窗口里登录 Google 账号，请再试一次。"
+      return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : `${minutes} 分钟内没有在窗口里登录 Google 账号，请再试一次。`
   }
 }
 
@@ -162,13 +162,41 @@ function browserSelectEntries(paths) {
   return entries
 }
 
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList } = {}) {
+// A remote desktop adds the network and a slower first load to the
+// sign-in; GEMINI_WEB_LOGIN_TIMEOUT_MIN overrides both defaults.
+export function loginTimeout(desktopURL, value = process.env.GEMINI_WEB_LOGIN_TIMEOUT_MIN) {
+  const minutes = Number.parseInt(String(value ?? ""), 10)
+  if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60) return minutes * 60_000
+  return (desktopURL ? 15 : 5) * 60_000
+}
+
+function loginWindow(address) {
+  if (!address) return {
+    url: "",
+    instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。",
+  }
+  const url = URL.canParse(address) ? new URL(address) : null
+  const local = url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+  if (!url || url.username || url.password || !(local || url.protocol === "https:")) {
+    const error = "GEMINI_WEB_DESKTOP_URL 需要使用 HTTPS 或本机回环地址，且不能包含用户名或密码。"
+    return { url: "", instructions: error, error }
+  }
+  return {
+    url: url.href,
+    instructions: "打开登录窗口链接，输入远程桌面密码，在 Chromium 中登录 Google 账号。进入 Gemini 后请等待窗口自动关闭，再返回 Magpie。",
+  }
+}
+
+export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList, desktopURL = process.env.GEMINI_WEB_DESKTOP_URL?.trim() || "" } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
   const sessions = new Map()
   const tables = new Map()
   // why the account's list couldn't be read, while no read has worked
   const unread = new Map()
+
+  const login = loginWindow(desktopURL)
+  const timeout = loginTimeout(desktopURL)
 
   /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Chrome 优先）。 */
   const browserSelectOptions = (() => {
@@ -273,21 +301,22 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
       methods: [
         {
           type: "oauth",
-          label: "在单独的浏览器窗口登录 Google 账号",
+          label: desktopURL ? "在容器的 Chromium 窗口登录 Google 账号" : "在单独的浏览器窗口登录 Google 账号",
           prompts: browserPrompt,
           authorize: async (inputs) => ({
-            url: "",
+            url: login.url,
             method: "auto",
-            instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。",
+            instructions: login.instructions,
             callback: async () => {
+              if (login.error) return { type: "failed", error: login.error }
               const profile = join(browser.profileRoot(), randomBytes(6).toString("hex"))
               let r
               try {
-                r = await browser.signIn(profile, { ready: (cookies) => signedIn(cookies, fetchImpl), browser: typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined })
+                r = await browser.signIn(profile, { timeout, ready: (cookies) => signedIn(cookies, fetchImpl), browser: typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined })
               } catch (e) {
                 return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) }
               }
-              if (!r?.cookies) return { type: "failed", error: signInFailure(r) }
+              if (!r?.cookies) return { type: "failed", error: signInFailure(r, timeout / 60_000) }
               const { cookies, ready: t } = r
               const who = t.email || "Google 账号"
               const picked = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
@@ -382,4 +411,4 @@ export default async function GeminiWebProvider({ client, magpie } = {}) {
   return plugin
 }
 
-export const _internal = { createPlugin, models, BASE, ID, GeminiError, browserName, askOnce }
+export const _internal = { createPlugin, loginTimeout, models, BASE, ID, GeminiError, browserName, askOnce }

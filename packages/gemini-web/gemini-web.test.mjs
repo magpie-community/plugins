@@ -650,7 +650,7 @@ test("a window closed on a page on the way still signs in when Gemini takes its 
     expect(none).toEqual({ state: "none", closed: true })
     expect(signInFailure(none)).toContain("关闭")
   }
-  expect(signInFailure({ state: "none", closed: false })).toContain("五分钟")
+  expect(signInFailure({ state: "none", closed: false })).toContain("5 分钟")
 })
 
 test("renew answers once the profile's 1PSIDTS changed", async () => {
@@ -957,6 +957,97 @@ test("renewed cookies are written back to the account", async () => {
   expect(last.path).toEqual({ id: "gemini-web" })
   expect(last.body).toMatchObject({ type: "oauth", refresh: "/profile", accountId: "someone@example.com" })
   expect(cookiesOf(last.body)["__Secure-1PSIDTS"]).toBe("ts7")
+})
+
+test("Docker opens the interactive browser with automatic sign-in instead of asking for a code", async () => {
+  const desktop = "http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale"
+  const p = I.createPlugin({ desktopURL: desktop })
+  const flow = await p.auth.methods[0].authorize()
+  expect(flow).toMatchObject({ url: desktop, method: "auto" })
+  expect(flow.instructions).toContain("Chromium")
+  expect(p.auth.methods.some((method) => method.label.includes("Cookie"))).toBe(false)
+  const guest = await p.auth.methods[1].authorize()
+  expect((await guest.callback()).access).toBe("anonymous")
+})
+
+test("a Docker sign-in never directs credentials to a plaintext remote desktop", async () => {
+  const p = I.createPlugin({ desktopURL: "http://nas.example:6080/vnc.html" })
+  const flow = await p.auth.methods[0].authorize()
+  expect(flow.url).toBe("")
+  expect(await flow.callback()).toMatchObject({ type: "failed", error: expect.stringContaining("HTTPS") })
+})
+
+test("after the login window closes, a fresh Docker plugin reads the account picker and gets a signed-in reply", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/app": new Response(PAGE()),
+      "/_/BardChatUi/data/batchexecute": { POST: () => new Response(OTAQ7B) },
+      "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": {
+        POST: async (req) => {
+          if (!req.headers.get("cookie")?.includes("__Secure-1PSID=psid")) return new Response(null, { status: 401 })
+          const form = await req.formData()
+          if (!form.get("at") || !form.get("f.req")?.includes("ping")) return new Response(null, { status: 400 })
+          return new Response(PONG)
+        },
+      },
+    },
+  })
+  try {
+    const p = I.createPlugin({
+      desktopURL: "http://127.0.0.1:6080/vnc.html",
+      fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname, server.url), init),
+    })
+    const models = await p.provider.models({}, { auth: SIGNED_IN })
+    expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+    expect(Object.keys(models)).toEqual(["gemini-auto"])
+    const client = await p.auth.loader(async () => SIGNED_IN)
+    const response = await client.fetch(client.baseURL + "/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-auto", messages: [{ role: "user", content: "ping" }] }),
+    })
+    expect(response.status).toBe(200)
+    expect((await response.json()).choices[0].message.content).toBe("pong")
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("a host without a browser directs Docker operators to the deployment instructions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-no-browser-"))
+  try {
+    await expect(signIn(dir, { browser: "" })).rejects.toThrow(/Docker.*docker\/compose.yaml/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a Docker sign-in window stays open longer than a local one, and says which", async () => {
+  const opened = []
+  const browser = {
+    profileRoot: () => "/root",
+    renew: async () => null,
+    signIn: async (_profile, opts) => {
+      opened.push(opts.timeout)
+      return { state: "none", closed: false }
+    },
+  }
+  const remote = I.createPlugin({ browser, desktopURL: "http://127.0.0.1:6080/vnc.html" })
+  const failed = await (await remote.auth.methods[0].authorize()).callback()
+  expect(opened.at(-1)).toBe(15 * 60_000)
+  expect(failed.error).toContain("15 分钟")
+  const local = I.createPlugin({ browser, browserList: () => ["/opt/chromium/chrome"] })
+  await (await local.auth.methods[0].authorize()).callback()
+  expect(opened.at(-1)).toBe(5 * 60_000)
+})
+
+test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window, within an hour", async () => {
+  expect(I.loginTimeout("http://127.0.0.1:6080/vnc.html", "20")).toBe(20 * 60_000)
+  expect(I.loginTimeout("", "2")).toBe(2 * 60_000)
+  expect(I.loginTimeout("http://127.0.0.1:6080/vnc.html", "0")).toBe(15 * 60_000)
+  expect(I.loginTimeout("", "61")).toBe(5 * 60_000)
+  expect(I.loginTimeout("", "soon")).toBe(5 * 60_000)
 })
 
 test("the sign-in opens the browser the user picked", async () => {

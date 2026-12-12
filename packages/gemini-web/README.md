@@ -5,6 +5,56 @@ gemini.google.com, on your Google account (or on none), used the way the
 app's own page uses it. Text only; the client's tools are asked for as
 text. Unofficial: Google can change or stop it at any time.
 
+## Docker
+
+The stock Magpie image has no browser. The [Compose example](docker/compose.yaml)
+adds Chromium and a private noVNC desktop. It also applies
+[`docker/chromium-seccomp.json`](docker/chromium-seccomp.json): Docker's default
+seccomp profile blocks the namespace calls Chromium's sandbox makes. The profile
+is Docker's default plus those calls. Regenerate it from your Docker's default
+profile if a later Chromium fails to start. The desktop controls the container's browser, so restrict it to one
+trusted operator. Keep the ports on loopback. The desktop traffic is unencrypted.
+
+For an existing deployment, stop the old container and set `MAGPIE_VOLUME`
+to its named `/config` volume (default: `magpie`). For a bind mount, keep
+that mount in Compose instead. Retain your gateway settings.
+
+```sh
+cd packages/gemini-web
+export GEMINI_VNC_PASSWORD="$(openssl rand -base64 6)"
+docker compose -f docker/compose.yaml up -d --build
+docker compose -f docker/compose.yaml logs magpie
+```
+
+On a remote host, forward the two UI ports from your computer:
+
+```sh
+ssh -N -L 3430:127.0.0.1:3430 -L 6080:127.0.0.1:6080 user@server
+```
+
+1. Open the Magpie Web link from the logs using `127.0.0.1:3430`. Keep its access key private.
+2. Install or update Gemini Web to 0.2.2. Select **在容器的 Chromium 窗口登录 Google 账号**.
+3. Open the link. Use the value of `GEMINI_VNC_PASSWORD` to connect to the desktop, then sign in to Google in Chromium. The window stays open for 15 minutes; on a slow link, set `GEMINI_WEB_LOGIN_TIMEOUT_MIN` (1 to 60).
+4. When the window closes, return to Magpie and send a message. The browser profile persists under `/config/magpie/gemini-web-browser` for automatic renewal.
+
+**Live check (optional):** Before `up`, with the same environment and SSH
+tunnel, run this from `packages/gemini-web`. It needs port 6080 free. Open
+the printed link and sign in. The check uses a temporary profile, reads the
+account's model picker and spends one request to check for a `pong` reply.
+
+```sh
+docker compose -f docker/compose.yaml run --rm --build \
+  -p 127.0.0.1:6080:6080 -e NODE_OPTIONS=--max-http-header-size=65536 \
+  -v "$PWD:/plugin:ro" magpie node /plugin/docker/verify.mjs
+```
+
+The mount gives the check the plugin's own files. Without it the container
+reports `Cannot find module '/plugin/docker/verify.mjs'`.
+
+`NODE_OPTIONS` is needed because Gemini answers with about 26 KB of headers,
+above Node's 16 KB limit. Magpie itself runs plugins on Bun, which has no such
+limit.
+
 ## How it works
 
 1. **Sign in.** "在单独的浏览器窗口登录 Google 账号" opens Chrome (or Edge,
@@ -13,8 +63,7 @@ text. Unofficial: Google can change or stop it at any time.
    on Windows), at Google's sign-in page. The browsers are found in their
    standard install locations (on Windows: Chrome, Edge and Brave; on macOS
    and Linux: all four); when two or more are installed, the plugin asks
-   which to open first (one browser, or none, opens or fails straight away
-   as before). You sign in there yourself; the plugin never sees your
+   which to open. You sign in there yourself; the plugin never sees your
    password. The window stays open through the
    pages Google may show after the password (recovery options, passkeys,
    consent) until a tab is on gemini.google.com and the profile holds
@@ -131,12 +180,55 @@ incur charges. Requests to `gemini-web` still use the web app.
 
 - `GEMINI_WEB_BROWSER`: the browser to open, when it isn't found.
 - `GEMINI_WEB_PROFILE`: where the plugin keeps its browser profiles.
+- `GEMINI_WEB_DESKTOP_URL`: the private page displaying the same desktop
+  as Chromium. Use HTTPS or HTTP on loopback. The example image sets this.
+- `GEMINI_WEB_LOGIN_TIMEOUT_MIN`: minutes the sign-in window waits for the
+  account. 1 to 60; 15 with a remote desktop, 5 otherwise.
 
 ---
 
 ## 中文
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
+
+### Docker
+
+官方 Magpie 镜像没有浏览器。[Docker Compose 示例](docker/compose.yaml) 在官方镜像上安装 Chromium 和 noVNC，并应用 [`docker/chromium-seccomp.json`](docker/chromium-seccomp.json)：Docker 默认的 seccomp 配置会拦截 Chromium 沙箱创建命名空间的调用，该文件是在默认配置上补充这些调用。Chromium 升级后若无法启动，请以所用 Docker 的默认配置为基准重新生成。远程桌面能操作容器内的浏览器，仅供受信任的管理员单独使用。桌面流量未经加密，请保持端口仅绑定回环地址。
+
+迁移已有部署时，先停止旧容器。将 `MAGPIE_VOLUME` 设为原来挂载到 `/config` 的卷名（默认 `magpie`）。如果原来挂载的是宿主机目录，请在 Compose 中沿用原挂载和网关配置。
+
+```sh
+cd packages/gemini-web
+export GEMINI_VNC_PASSWORD="$(openssl rand -base64 6)"
+docker compose -f docker/compose.yaml up -d --build
+docker compose -f docker/compose.yaml logs magpie
+```
+
+远程部署时，在自己的电脑上建立 SSH 隧道：
+
+```sh
+ssh -N -L 3430:127.0.0.1:3430 -L 6080:127.0.0.1:6080 user@server
+```
+
+1. 打开日志中的 Magpie Web 链接，地址使用 `127.0.0.1:3430`。请妥善保管链接中的访问密钥。
+2. 将 Gemini 网页版插件安装或更新到 0.2.2，选择“在容器的 Chromium 窗口登录 Google 账号”。
+3. 打开登录链接，用 `GEMINI_VNC_PASSWORD` 的值连接远程桌面，在 Chromium 中登录 Google 账号。无需复制 Cookie。窗口默认等待 15 分钟；网络较慢时用 `GEMINI_WEB_LOGIN_TIMEOUT_MIN` 调整（1 到 60 分钟）。
+4. 窗口自动关闭后，返回 Magpie 发送消息。插件在 `/config/magpie/gemini-web-browser` 保留浏览器配置，供后台续期使用。
+
+**真实账号验收（可选）**：在 `up` 之前设置上述环境变量和 SSH 隧道，确认 6080 端口空闲。在 `packages/gemini-web` 目录执行以下命令，打开输出的链接并登录。验收使用临时浏览器配置，读取账号模型列表，再消耗一次请求检查是否收到 `pong` 回复。
+
+```sh
+docker compose -f docker/compose.yaml run --rm --build \
+  -p 127.0.0.1:6080:6080 -e NODE_OPTIONS=--max-http-header-size=65536 \
+  -v "$PWD:/plugin:ro" magpie node /plugin/docker/verify.mjs
+```
+
+
+Gemini 的响应头约 26 KB，超过 Node 默认的 16 KB 上限，所以需要 `NODE_OPTIONS`。Magpie 自己用 Bun 运行插件，没有这个限制。
+
+挂载把插件自身的文件提供给验收脚本，缺少挂载时容器会报 `Cannot find module '/plugin/docker/verify.mjs'`。
+
+### 登录与请求
 
 - **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器；装了两个及以上时先问用哪个）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌读一次后留着，不会每次请求都去取；过了 15 分钟仍照用（最多六小时），同时在后台重新读 `/app`，所以停了一阵后的请求不用等页面；Google 不认的令牌会换新的再发一次。同时需要页面的请求和模型列表共用一次读取。没有本地后端、没有文件上传、没有重试等待。
