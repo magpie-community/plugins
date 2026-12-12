@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 magpie-doubao-egg contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # magpie-doubao-egg
 
 <img src="./assets/icon.svg" width="96" align="right" alt="magpie-doubao-egg" />
@@ -6,7 +8,7 @@
 
 **自包含：无 sidecar、无外部服务、无 npm 运行依赖。** 装进 Magpie 就能用。
 
-> 独立第三方项目，非豆包官方产品。由 `doubao-work-gateway` v0.4.0 改造而来。
+> 独立第三方项目，非豆包官方产品，与豆包及其运营方无隶属、代理或合作关系。
 
 ## 安装
 
@@ -14,7 +16,9 @@
 magpie plugin add github:ksmord/magpie-doubao-egg
 ```
 
-然后在 Magpie 里添加 **Doubao Work Egg** 供应商。登录方式是 API Key：在插件面板「密钥」页签发一把 `sk-de-` 开头的 Key 填入即可。
+然后在 Magpie 里添加 **Doubao Work Egg** 供应商。供应商页只负责挂上这个 provider，**不提供账号添加**，也不需要填 Key：`auth.methods` 是 `keyless`，宿主直接读取面板里的账号。
+
+账号一律在插件面板 **`http://127.0.0.1:43862`** 的「账号」页添加（浏览器登录或粘贴 Cookie）。若用独立网关直接连 `http://127.0.0.1:43861/v1` 绕过 Magpie，才需要在面板「密钥」页签发一把 `sk-de-` 开头的 Key。
 
 ### 手机端签到前置（Termux）
 
@@ -59,6 +63,19 @@ pkg install -y chromium
 | 云端部署 | 面板默认只监听 `127.0.0.1`。远程访问需反代终止 TLS 并注入 `Host` / `Origin` / `X-Doubao-Egg-Token`，详见 [`docs/cloud-deploy.md`](docs/cloud-deploy.md) |
 | 零依赖 | 纯 Node ≥22 标准库，无 npm 运行依赖（**签到额外需要系统 chromium，见下**） |
 
+## 免客户端部署（无图形界面也可）
+
+不需要装豆包客户端，也不需要桌面环境：
+
+1. 装插件：`magpie plugin add github:ksmord/magpie-doubao-egg`，在 Magpie 添加 **Doubao Work Egg** 供应商（供应商页不填 Key、不加账号）。
+2. 开面板：浏览器打开 **`http://127.0.0.1:43862`**，账号全部在这里加。
+3. 补账号：有浏览器时在「账号」页登录；无图形界面时在别的机器导出 `doubao-accounts-*.json`，再 `POST /api/backup/preview` 取 `token` → `POST /api/backup/import` 提交。
+4. 直连网关（可选）：绕开 Magpie 直接调 `http://127.0.0.1:43861/v1` 时，才在「密钥」页签 `sk-de-` Key 放进 `Authorization`。
+5. 只转发模型：到此为止，Node ≥22 足够。
+6. 要自动签到：加装系统 chromium（`pkg install -y chromium` 或 `DW_CHROME_BIN`），并保持网关进程常驻（调度器 25 秒 tick，默认 `09:30` Asia/Shanghai）。
+
+完整运行手册见 [`agent.md`](agent.md)。
+
 ## 插件钩子
 
 | 钩子 | 实现 |
@@ -70,17 +87,6 @@ pkg install -y chromium
 | `auth.unload()` | 收掉内嵌网关；另补 `process.once('exit'/'SIGTERM'/'SIGINT')` 兜底防泄漏 |
 | `magpie.page` | `page/index.html`：沙箱入口卡（零网络请求 + `_magpie/bridge.js` 握手），显示面板地址 |
 
-## 命名变更（相对上游 doubao-work-gateway）
-
-| 项 | 旧 | 新 |
-|---|---|---|
-| 包名 | `doubao-work-gateway` | `magpie-doubao-egg` |
-| provider id | `doubaowork` | `doubaoegg` |
-| Key 前缀 | `sk-dw-` | `sk-de-` |
-| 反代请求头 | `x-doubao-proxy-token` | `x-doubao-egg-token` |
-
-**数据兼容**：`native/store.mjs` 的加密库格式常量 `doubao-work-vault/v1` **保持不变**（它是 AES-GCM 的 AAD 绑定值，改动会导致旧密文无法解密）；`native/migration.mjs` 读旧 OpenCode 库时仍按 `provider='doubaowork'` 匹配历史数据。旧 `sk-dw-` Key 用 `scripts/migrate-keys.mjs` 转换。
-
 ## 开发
 
 ```sh
@@ -91,4 +97,11 @@ node test/smoke-plugin.test.mjs   # 端到端冒烟：真起网关真发请求
 
 ## 许可
 
-MIT
+本仓库以 **AGPL-3.0-only**（GNU Affero General Public License v3.0，仅此版本）发布，SPDX 标识 `AGPL-3.0-only`。
+
+- 正文：`LICENSE`，同版副本 `LICENSES/AGPL-3.0-only.txt`，sha256 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0`。
+<!-- REUSE-IgnoreStart -->
+- 每个源文件带 `SPDX-FileCopyrightText` / `SPDX-License-Identifier: AGPL-3.0-only` 头；不可注释文件用同名 `.license` 伴生（REUSE 3.3 布局）。
+<!-- REUSE-IgnoreEnd -->
+- **§13 远程网络交互**：若你把修改版作为网络服务对外提供，须向所有远程使用者显著提供获取该版本 Corresponding Source 的途径。本仓库面板内置入口读环境变量 `DW_SOURCE_URL`，未设时回落到 `package.json.repository`。
+- 想要 `or-later` 语义请自行 fork 并把标识改为 `AGPL-3.0-or-later`；本仓库不授权后续版本。

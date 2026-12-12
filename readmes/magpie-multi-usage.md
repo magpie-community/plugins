@@ -19,6 +19,8 @@ Works out of the box with zero configuration for local usage across Claude Code,
 - **Optional diagnostic logging**: Disabled (`"off"`) by default so zero log directories or files are created until you enable it via Settings or CLI.
 - **Privacy-first isolation**: Never reads Magpie backup passphrases or credentials, never writes to `~/.config/magpie`, and stores tokens only in an env var or `0600` credentials file.
 
+Hover over a time point or focus it with the keyboard to see totals and per-model tokens below the chart. The line chart marks that time with a thin guide.
+
 ## Installation
 
 `magpie-multi-usage` is registered in the official [Magpie plugin registry](https://github.com/magpie-community/plugins) and published on npm.

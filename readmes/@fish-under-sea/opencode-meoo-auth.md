@@ -12,7 +12,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Status-On--Demand%20%7C%20%E6%8C%89%E9%9C%80%E7%BB%B4%E6%8A%A4-d29922?style=flat-square" alt="Status: On-Demand" />
-  <img src="https://img.shields.io/badge/Version-v1.6.0-1f6feb?style=flat-square" alt="Version v1.6.0" />
+  <img src="https://img.shields.io/badge/Version-v1.6.1-1f6feb?style=flat-square" alt="Version v1.6.1" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 20" />
   <img src="https://img.shields.io/badge/License-MIT-6e7681?style=flat-square" alt="License MIT" />
 </p>

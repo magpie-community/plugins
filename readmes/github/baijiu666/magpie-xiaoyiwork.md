@@ -6,7 +6,7 @@
 
 - 两种登录：华为账号浏览器登录，或从本机小艺Work 客户端导入（Windows / macOS / Linux）
 - 模型目录运行时从厂商接口拉取，每个账号 10 分钟缓存；目录条数与上游返回逐条对账
-- 显示点数：额度接口给了总量就画进度条，只有余额就给 `balance` + `balanceText`（不读点数明细）
+- 显示点数：额度接口给了总量就画一个汇总进度条，只有余额就给 `balance` + `balanceText`，两者都缺失时显示「未提供额度数据」（不读点数明细）
 - 凭据自动续期，并同步回客户端，避免把客户端顶下线
 - 不注入系统提示词，不改动你的消息
 - 卡片上有「导出账号」按钮，把该 provider 全部账号导出到 `~/Downloads/`
@@ -29,8 +29,9 @@ magpie plugin add github:baijiu666/magpie-xiaoyiwork
   2026-11-22 用同一免费档账号实测 `gray:true` 的 `GLM-5.3` 返回 HTTP 200。
 - 上下文与最大输出来自本机实测；`MiniMax M4` 与 `GLM-5.4` 是 2026-12-09 新出现的模型，未实测，
   取同族实测值（见 `docs/reverse/xiaoyiwork/protocol.md` §1.3）。
-- 点数：余额取 `aiPoints.totalPoints`；总量只取 `privilegeList[].total|quota`（旧套餐额度包）。
-  没有总量时给 `balance` + `unit: "点数"` + `balanceText`，不拿任何明细记录凑分母。
+- 点数：余额取 `aiPoints.totalPoints`（缺失时求五个分项）；总量只取 `privilegeList[].total|quota`（旧套餐额度包）。
+  多个额度包同单位，汇总成一个「点数」窗口，不并列多条；没有总量时给 `balance` + `unit: "点数"` + 纯数字 `balanceText`，
+  不拿任何明细记录凑分母；余额与分项都缺失时显示「未提供额度数据」，不写 0。
 - 计费以厂商账本为准；插件直连网关不写 `fulfillment` 回执，所以 magpie 的对话不消耗点数。
 
 ## 已知限制

@@ -21,7 +21,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-000000?style=flat-square" alt="Platforms: macOS, Linux, Windows" />
   <a href="https://github.com/yetone/magpie/releases/tag/v0.1.4738"><img src="https://img.shields.io/badge/Magpie-0.1.2242%2B-24292F?style=flat-square" alt="Magpie 0.1.2242+" /></a>
-  <a href="https://github.com/Oleafly/Oleafly"><img src="https://img.shields.io/badge/Oleafly-0.4.13-34B44A?style=flat-square" alt="Oleafly 0.4.13" /></a>
+  <a href="https://github.com/Oleafly/Oleafly"><img src="https://img.shields.io/badge/Oleafly-0.4.13%20%7C%200.4.14-34B44A?style=flat-square" alt="Oleafly 0.4.13 and 0.4.14" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D22-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22+" />
 </p>
 
@@ -34,8 +34,8 @@
 ## Compatibility
 
 - **Platforms:** macOS, Linux, Windows
-- **Oleafly:** `0.4.13`
-- **Magpie:** `0.1.2242` or newer, verified through [`0.1.4738`](https://github.com/yetone/magpie/releases/tag/v0.1.4738) (latest release as of 24 November 2026)
+- **Oleafly 0.4.13** was tested with Magpie versions from `0.1.2242` through `0.1.4738` across all three platforms.
+- **Oleafly 0.4.14** passed the [CLI and web integration suite](integration/README.md) with Magpie `0.1.6259` on Apple Silicon macOS.
 
 > [!NOTE]
 > The `0.1.2242` minimum comes from MCP Router behavior: earlier versions (such as `0.1.2241`) only expose **Direct** HTTP servers inside the hub when the Router is on. `0.1.2242` is the first release that keeps standalone **Direct** entries alongside the hub ([upstream commit](https://github.com/yetone/magpie/commit/b889ffe813143e4c4b50683db7409f5163b43870)).

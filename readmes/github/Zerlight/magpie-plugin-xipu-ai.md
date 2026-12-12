@@ -57,7 +57,7 @@ On **/v3/chat**, each login uses a dedicated school conversation named `XIPU AI 
 
 Plain text streams as it arrives. Function calls and structured output are validated against their schemas before the bridge emits the result. Each signed-in session handles one school operation at a time. Cancelling the client request stops the local stream and signals cancellation to the browser. If the connection fails after a message reaches XIPU, the provider never automatically resubmits that generation. A manual retry can incur another charge.
 
-A named SSE error, an incomplete SSE frame or a final snapshot that contradicts earlier deltas produces a stream error. Both school frontends also accept a clean connection close after a complete event. When the school omits its completion marker and final snapshot, a clean close at that boundary can leave a partial answer undetected.
+A named SSE error, invalid UTF-8, an incomplete SSE frame or a final snapshot that contradicts earlier deltas produces a stream error. Both school frontends also accept a clean connection close after a complete event. When the school omits its completion marker and final snapshot, a clean close at that boundary can leave a partial answer undetected.
 
 | Frontend | Attachments per request |
 | --- | --- |
@@ -66,7 +66,8 @@ A named SSE error, an incomplete SSE frame or a final snapshot that contradicts 
 
 Counts apply to all attachments retained in the submitted history. The bridge allows up to 10 MiB per item and 16 MiB of decoded attachment data per request, within a 24 MiB JSON body. Earlier images count unless omitted with `omit_historical_images`. Earlier documents count whenever the client resends them.
 
-- Images require an image-capable catalog entry. The bridge accepts PNG, JPEG, single-frame GIF and WebP, up to 16,384 pixels per side and 40 megapixels.
+- Images require an image-capable catalog entry. The bridge accepts PNG, JPEG, single-frame GIF and WebP, up to 16,384 pixels per side and 40 megapixels. Use unbroken base64 in data URLs.
+- After uploading attachments, the plugin checks the conversation ID, selected model and legacy context settings again. If they changed, generation stops. Uploaded files may remain in school storage.
 - On `/chat`, the bridge accepts PDF and UTF-8 TXT, Markdown and CSV documents with safe ASCII filenames. The school can reject an individual upload. A rejection identifies the attachment and stops generation. Any earlier files in that request may already have reached school storage.
 - The plugin uses the school's ordinary chat mode (`intent: "chat"`). The school UI also provides a separate document-parsing mode (`intent: "file"`) with its own options. The modern school composer takes its picker types, count and size from the selected configuration's `extra.upload_limit`. Its fallback accepts images and PDF, up to ten items and 50 MiB per file. The plugin's transport has its own lower byte limits. [School composer](https://tosai-xjtlu-edu-cn-s.xjtlu.edu.cn/jm2026/assets/assets/Chat-ChxTvehD.js) · [School upload component](https://tosai-xjtlu-edu-cn-s.xjtlu.edu.cn/jm2026/assets/assets/Upload-DD3NBScQ.js)
 
@@ -82,13 +83,13 @@ Configure the client with the base URL and API key from Magpie. Select the full 
 | Chat messages, function tools and tool results | `POST /v1/chat/completions` |
 | Stateless input items, function calls and function outputs | `POST /v1/responses` |
 
-Both generation endpoints support streaming. Send all prior messages or input items with each turn. Chat Completions preserves participant names in the transcript. For a tool follow-up, include the model's function call and the tool's output with the same call ID. The bridge accepts reasoning items in replayed history and sends only the visible conversation and tool exchange to the school. Responses clients should use `store: false`. The school does not report per-call token usage, and accepted output-token limit parameters do not impose a spending cap.
+Both generation endpoints support streaming. Send all prior messages or input items with each turn. Chat Completions preserves participant names in the transcript. The bridge accepts reasoning items in replayed history and sends only the visible conversation and tool exchange to the school. Responses clients should use `store: false`. The school does not report per-call token usage, and accepted output-token limit parameters do not impose a spending cap.
+
+For a tool follow-up, include the model's function call and the tool's output with the same call ID. Supply `content` on Chat Completions tool messages and `output` on Responses function results. Use `""` for an empty result. A missing or null result returns HTTP 400.
 
 Responses supports ordinary functions and one-level namespaces of functions. With automatic tool choice (the default), the bridge omits top-level custom grammar tools such as Codex’s `apply_patch` from the functions offered to the model. The bridge lists their names in the `X-XIPU-Unsupported-Tools` response header. With any other tool choice, a request containing a custom tool returns HTTP 400. Raw custom calls, custom outputs and client tool-search items also return HTTP 400.
 
 Responses `metadata` is returned in the JSON response and in streaming events that contain a response object. It stays local to the bridge. Supply up to 16 string pairs, with keys of up to 64 characters and values of up to 512 characters. The separate `client_metadata` field, prompt cache hints, optional reasoning summaries, text verbosity and supported optional output requests are accepted as preferences. The bridge lists unused preferences in `X-XIPU-Ignored-Parameters`. It returns visible text and validated function calls.
-
-Responses accepts ordinary function tools and namespaces of function tools. With automatic tool choice, the bridge leaves optional custom-grammar tools such as Codex's free-form `apply_patch` out of the model's tool list and names them in `X-XIPU-Unsupported-Tools`. Select a function-based tool for operations that require a tool call. The bridge accepts client cache and reasoning-summary hints and lists unused hints in `X-XIPU-Ignored-Parameters`.
 
 ## Bridge settings
 

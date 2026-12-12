@@ -21,7 +21,8 @@ Bring your Antigravity (`agy`) remaining quota (5-hour / weekly pools and reset 
 Google Gemini and Antigravity strictly prohibit reverse-proxying subscription models to third-party coding agents (such as Codex or Claude Code). Even if you only want to check remaining quota without proxying model inference, third-party tools that reuse Google OAuth tokens or repeatedly poll `agy /usage` (`agy -p /usage`) in the background can still trigger automated anti-abuse enforcement and risk false-positive account restrictions.
 
 ### 3. Key Highlights (Account Safety First)
-- **Local quota snapshots** come from the official CLI `statusLine` or a supported desktop extension.
+- **Local quota snapshots** come from the official CLI `statusLine` or a supported desktop extension. **The plugin helps protect your Antigravity account by avoiding model proxying, Google credentials, and background `agy /usage` polling.**
+- **Optional WebDAV sync** shares quota snapshots between devices. In Providers, choose **Enable WebDAV sync** and enter the same existing WebDAV folder on each device. Each device can upload new snapshots and reads WebDAV when its card refreshes. Desktop uploads run while the Magpie plugin host is active.
 - **Native Magpie Usage Integration**: Renders Antigravity quota rings directly inside Magpie's built-in **Usage** page and tray menu — no separate dashboard required.
 - **Zero Models Exposed**: Exposes `0` models to Magpie (`models: {}`) and blocks all inference `fetch` calls, so it never appears in Agent model pickers.
 - **HUD compatibility and privacy**. Setup saves the original `statusLine` value and can chain an existing enabled HUD. The cache keeps quota and selected usage metrics and omits email, conversation identifiers and titles, transcript paths, and workspace paths.

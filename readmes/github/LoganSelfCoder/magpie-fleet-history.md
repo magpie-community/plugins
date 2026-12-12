@@ -6,7 +6,7 @@ A [magpie](https://usemagpie.ai) plugin that keeps **every computer's per-call u
 
 [![npm](https://img.shields.io/npm/v/magpie-fleet-history?style=flat-square)](https://www.npmjs.com/package/magpie-fleet-history) ![license MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square) ![magpie plugin](https://img.shields.io/badge/magpie-plugin-555?style=flat-square) ![macOS](https://img.shields.io/badge/macOS-000?style=flat-square&logo=apple) ![Windows](https://img.shields.io/badge/Windows-0078D4?style=flat-square) ![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black) ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
 
-[Quick start](#quick-start) · [Credentials](#credentials) · [The dashboard](#the-dashboard) · [FAQ](#faq) · [简体中文](https://github.com/logan0001ai-glitch/magpie-fleet-history/blob/main/README.zh-CN.md)
+[Quick start](#quick-start) · [Credentials](#credentials) · [The dashboard](#the-dashboard) · [FAQ](#faq) · [简体中文](https://github.com/LoganSelfCoder/magpie-fleet-history/blob/main/README.zh-CN.md)
 
 ## What it does
 

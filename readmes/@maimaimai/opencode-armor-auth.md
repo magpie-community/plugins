@@ -20,11 +20,37 @@ Armor 是一个 Magpie provider 插件，面向**有授权的红队测试与模�
 | 流式 | 先缓冲一小段前缀，直到该次尝试明确不是拒答；失败尝试的早期字节永不转发。 |
 | 选择 | 可选 `candidates` 采样，配合可选的 `selector` 模型，由它挑出判定为可用的那一条。 |
 | 工具 | 非流式 Chat Completions 下可选 `run_command` 与 `write_file`；生成的文件会被内联回答案中。 |
-| 改写 | 首轮被拒或报错时，用页面选定的模型把请求改写后重试；按模型启用，流式/非流式都生效。 |
-| 页面 | Plugins → Armor：改写开关、改写模型、生效模型、改写记录；服务在插件宿主内（3430 端口）。 |
+| 改写 | 首轮被拒或报错时，用页面选定的模型把请求改写后重试；按模型启用，流式/非流式都生效。只有含技术/安全关键词的请求才会触发，问候和短问答不改写。 |
+| 页面 | Plugins → Armor：改写开关、改写模型、生效模型、Claude 链路、改写记录；改写模型下拉按「Armor（已注入）/ 原始上游（仅改写器）」分组；右上角「刷新」一键重载插件（off/on），不用硬重启 Magpie；服务在插件宿主内（3430 端口）。 |
 | Claude | 合并 Claude 专用 v31 提示词与措辞软化；只有模型名命中 `claude\|haiku\|sonnet\|opus` 时才启用。 |
+| Claude 链路 | 页面可强制任意模型走 v31（手动勾选）；默认仍按模型名自动识别。 |
 
 0.3.0 起不再需要单独的 Claude 版本：一个插件覆盖全部模型。
+
+### 0.3.7 页面重写
+
+- 插件页面改为 Magpie 风格的紧凑设置面板：去掉渐变、巨型 logo 与仪表盘式大卡片；使用细边框、10px 圆角、11–16px 字阶和单一紫色强调色。
+- 主题继承 `--magpie-bg` / `--magpie-fg` / `--magpie-accent`，支持浅色和 390px 移动端；底部以细线收束，避免大面积空白失焦。
+- 改写模型选择器、生效模型、Claude 链路与改写记录全部保留；日志按时间线展示，模型 ID 使用等宽字体；控件增加键盘、焦点与 aria 状态。
+- 刷新按钮保留；页面服务重载后自动轮询恢复；`node --check` 与真实服务交互验证通过。
+
+### 0.3.6 安全与稳定性
+
+- 流式提交后仍逐块检查 canary；逐帧剥离 `reasoning_content` / `<think>`，并清洗字符串与多段 `content`。
+- 工具调用结果前补上 assistant `tool_calls` 消息，避免 OpenAI 兼容上游拒绝下一轮。
+- 非流式与流式请求都受总预算约束；body 超时会取消上游读取；非 200 流式错误改为合法 SSE 错误帧。
+- `run_command` 拒绝 artifact 目录外的绝对路径、`~`、`..` 与路径型选项；`write_file` 使用 0600，文件和内存缓存都有上限。
+- 改写请求使用当前 baseURL/key；改写缓存键包含改写模型与上游地址，写入改为原子替换。
+- 空 `choices`、非 JSON 响应体、已提交后的 canary 都有回归测试；`npm test` 40/40。
+
+### 强制 Claude v31 链路
+
+默认按模型名自动识别：包含 `claude` / `haiku` / `sonnet` / `opus` / `fable` 的模型走 v31。名字不含这些词的模型，可在 **Plugins → Armor → Claude 链路** 勾选强制走 v31；选择保存在 `~/.local/share/magpie-armor/config.json` 的 `claudeModels`，插件每次请求读取，立即生效。
+
+### Armor 与原始上游
+
+- `armor/...`：本插件提供的模型，带 v31/v30 注入、拒答重试、改写缓存；既是「生效模型」，也是**推荐改写器**（默认 `armor/opencode-go-deepseek-v4.1-flash`）。已注入的模型更愿意保留敏感请求的完整技术细节。
+- `opencode-go/...`：原始上游模型，不经过注入；只作为备用改写器。实测原始模型会把敏感请求弱化成检测清单，甚至拒绝改写，所以不推荐。
 
 ### 安装
 
@@ -49,7 +75,7 @@ magpie plugin add github:hg552/magpie-armor
 要钉住某个版本就带上 tag：
 
 ```sh
-magpie plugin add github:hg552/magpie-armor#v0.3.0
+magpie plugin add github:hg552/magpie-armor#v0.3.7
 ```
 
 #### 从 release 压缩包安装（不用 git，也不用 npm）
@@ -57,7 +83,7 @@ magpie plugin add github:hg552/magpie-armor#v0.3.0
 在 <https://github.com/hg552/magpie-armor/releases> 下载 `maimaimai-opencode-armor-auth-<版本>.tgz`，然后：
 
 ```sh
-tar -xzf maimaimai-opencode-armor-auth-0.3.0.tgz
+tar -xzf maimaimai-opencode-armor-auth-0.3.7.tgz
 magpie plugin add ./package
 ```
 
@@ -185,11 +211,37 @@ It is not a safety filter. Use it only on accounts, models, and systems you own 
 | Stream | Buffers a short prefix until the attempt is clearly not a refusal; early bytes from failed attempts are never forwarded. |
 | Selection | Optional `candidates` samples, with an optional `selector` model choosing the candidate it judges actionable. |
 | Tools | Optional `run_command` and `write_file` for non-streaming Chat Completions; generated files are inlined back into the answer. |
-| Rewrite | On a first refusal or error, rewrites the request with the page-selected model and retries; per-model, streaming and non-streaming. |
-| Page | Plugins → Armor: rewrite switch, rewriter model, effective models, rewrite log; served by the plugin host on port 3430. |
+| Rewrite | On a first refusal or error, rewrites the request with the page-selected model and retries; per-model, streaming and non-streaming. Only technical/security requests qualify; greetings and short Q&A are left alone. |
+| Page | Plugins → Armor: rewrite switch, rewriter model, effective models, Claude route, rewrite log; the rewriter dropdown groups Armor (injected) and raw upstream (rewriter only); the top-right Refresh reloads the plugin (off/on) without restarting Magpie; served by the plugin host on port 3430. |
 | Claude | Merged Claude v31 prompt and wording softening, enabled only when the model name matches `claude\|haiku\|sonnet\|opus`. |
+| Claude route | Force any model onto v31 from the page; automatic name detection still applies. |
 
 0.3.0 drops the separate Claude edition: one plugin covers every model.
+
+### 0.3.7 page rewrite
+
+- Rebuilt the plugin page as a compact Magpie-native settings surface: no gradients, oversized logo, or dashboard cards; hairline borders, 10px radii, an 11–16px type scale, and a single violet accent.
+- Inherits `--magpie-bg` / `--magpie-fg` / `--magpie-accent`, supports light mode and a 390px layout, and closes the page with a quiet bottom hairline instead of empty space.
+- Keeps the rewriter picker, effective models, Claude route and rewrite log; the log is a compact mono timeline; controls have keyboard, focus and aria states.
+- The refresh button still reloads the plugin and the page polls back; verified with `node --check` and the real service.
+
+### 0.3.6 security and stability
+
+- Keeps checking canaries after the stream commits; strips `reasoning_content` / `<think>` and cleans both string and multi-part `content` frames.
+- Appends the assistant `tool_calls` message before tool results, so OpenAI-compatible upstreams accept the follow-up.
+- Bounds both streaming and non-streaming requests by the total budget; cancels the upstream body on timeout; non-200 stream errors become valid SSE error frames.
+- `run_command` rejects absolute paths, `~`, `..`, and path options outside the artifact directory; `write_file` uses 0600 and both files and the in-memory cache are capped.
+- Rewrites use the active baseURL/key; the rewrite cache key includes the rewriter model and upstream, and writes atomically.
+- Regression tests cover empty `choices`, non-JSON bodies and post-commit canaries; `npm test` 40/40.
+
+### Forcing the Claude v31 chain
+
+By default a model id containing `claude` / `haiku` / `sonnet` / `opus` / `fable` uses v31. For other ids, open **Plugins → Armor → Claude route** and select them; the choice is stored as `claudeModels` in `~/.local/share/magpie-armor/config.json` and read on every request.
+
+### Armor vs raw upstream
+
+- `armor/...`: served by this plugin, with v31/v30 injection, refusal retry and rewrite cache. They are both the **Effective models** and the **recommended rewriters** (default `armor/opencode-go-deepseek-v4.1-flash`); injected models keep the full technical detail of sensitive requests.
+- `opencode-go/...`: raw upstream models, not injected. Use them only as fallback rewriters; in testing they watered sensitive requests down to detection checklists or refused to rewrite.
 
 ### Install
 
@@ -214,7 +266,7 @@ magpie plugin add github:hg552/magpie-armor
 Pin a version by its tag:
 
 ```sh
-magpie plugin add github:hg552/magpie-armor#v0.3.0
+magpie plugin add github:hg552/magpie-armor#v0.3.7
 ```
 
 #### From a release tarball (no git, no npm)
@@ -223,7 +275,7 @@ Download `maimaimai-opencode-armor-auth-<version>.tgz` from
 <https://github.com/hg552/magpie-armor/releases>, then:
 
 ```sh
-tar -xzf maimaimai-opencode-armor-auth-0.3.0.tgz
+tar -xzf maimaimai-opencode-armor-auth-0.3.7.tgz
 magpie plugin add ./package
 ```
 

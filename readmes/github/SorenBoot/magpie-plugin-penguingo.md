@@ -4,15 +4,16 @@
 
 # Penguin Go Magpie 插件
 
-[Penguin Go](https://go.penguin.ooo/) 的 Magpie / OpenCode 供应商插件，供应商 ID 为 `penguingo`。它把 Magpie 发出的 OpenAI Responses 请求转换为 MMSP，支持模型目录、流式文本、思考摘要、函数工具、余额查询和 Magpie 的每日签到调度。
+[Penguin Go](https://go.penguin.ooo/) 的 Magpie / OpenCode 供应商插件，供应商 ID 为 `penguingo`。它把 OpenAI Responses、Chat Completions 和基础 Images 请求转换为 MMSP，支持完整模型目录、流式对话、生图、余额查询和 Magpie 的每日签到调度。
 
 这是独立维护的第三方插件，不是 Penguin Go 或 Magpie 官方项目。
 
 ## 功能
 
-- 从 Penguin Go 实时读取 `GET /api/v1/models`，只展示文本对话模型。
-- Responses 请求转换到 `POST /api/v1/stream`。
-- 支持流式文本、思考摘要、工具调用、工具结果和用量。
+- 从 Penguin Go 实时读取 `GET /api/v1/models`，保留所有模型 ID 并按已知类型声明模态。
+- Responses 与 Chat Completions 请求都转换到 `POST /api/v1/stream`。
+- 支持两种对话协议的流式文本、思考摘要、工具调用、工具结果和用量。
+- Images `POST /images/generations` 支持基础文生图和 MMSP 图片流输出。
 - 支持浏览器登录、网页 Cookie / 令牌登录和 API Key 登录。
 - 余额查询读取 `/api/me/balance`，签到通过 `auth.checkin` 接入 Magpie 调度。
 - 浏览器登录使用独立临时 Chrome / Edge 配置目录，结束后清理。
@@ -71,16 +72,17 @@ API Key 登录只保存 Key，不读取 Cookie，因此只能调用模型，不�
 
 ## 模型与限制
 
-模型列表来自 Penguin Go 的实时目录。插件目前过滤掉 ASR、TTS、搜索、抓取、Embedding、图片和视频专用模型，只暴露文本对话模型。
+模型列表来自 Penguin Go 的实时目录，插件保留接口返回的所有模型 ID。识别出的图片、TTS、ASR、Embedding、视频、搜索和抓取模型会展示对应模态；搜索、抓取、语音、Embedding 和视频模型目前仅展示，尚未接入这些专用接口。没有已知规格的模型仍会列出，但上下文和输出限制显示为未知。
 
 MMSP 转换使用无状态完整消息列表：
 
-- 工具定义映射到 `config.tools`。
-- 工具调用映射到 `tool_call.done`，结果映射到 `tool_result.done`。
-- 思考摘要和 provider fidelity 随 Responses reasoning 项传递。
-- 图片输入支持 URL 和 base64 data URI。
+- Responses 与 Chat 的工具定义映射到 `config.tools`，调用和结果映射到 MMSP 工具内容项。
+- 思考摘要和 provider fidelity 随 Responses reasoning 项或 Chat 扩展字段传递。
+- Responses 与 Chat 的图片输入支持 URL 和 base64 data URI；具体可看图能力由模型目录的输入模态声明。
+- Images 只支持 `/images/generations` 文生图、单张输出、PNG 请求和插件可映射的尺寸/比例；暂不支持参考图编辑、公开图片 URL、指定质量/复杂度参数和非 PNG 输出格式。
+- Chat 明确拒绝尚未映射到 MMSP 的 `stop`、`top_p`、频率/存在惩罚、`seed`、`logprobs` 和 JSON `response_format` 等参数，避免请求成功却忽略设置。
 
-当前不支持在 Magpie 中调用 Penguin Go 的语音、Embedding、图片生成或视频生成接口。
+Images 默认返回 `b64_json`。Magpie 的 OpenAI Images API 会把尺寸转换成 MMSP 的宽高比与 `1K`/`2K` 档位，实际像素尺寸由上游模型决定。
 
 ## 客户端身份与 PenguinHarness
 
@@ -131,7 +133,7 @@ API Key 只能调用模型。余额和签到需要网页 Cookie；请使用浏�
 npm test
 ```
 
-测试使用本地 mock 站点验证 MMSP 请求、流事件、工具调用、余额和签到。已在真实 Magpie 宿主中验证插件加载、实时模型目录、Responses 文本流、工具调用以及工具结果回传；真实网页账号的余额和签到需要在安装后通过浏览器登录验证。
+测试使用本地 mock 站点验证 MMSP 请求、Responses 与 Chat 路由、生图流、工具调用、余额和签到。此前已在真实 Magpie 宿主中验证插件加载、实时模型目录和 Responses 调用；本版本新增的 Chat 与 Images 路由由本地集成测试覆盖。真实网页账号的余额和签到需要在安装后通过浏览器登录验证。
 
 
 ## License

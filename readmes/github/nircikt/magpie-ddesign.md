@@ -1,6 +1,6 @@
 # 堆友 · magpie 插件
 
-把堆友（d.design）接进 magpie：浏览器登录、25 个文本模型里实测可用的 12 个、7 个图片模型、34 个视频模型，图片/视频生成，每日签到与任务奖励，用量卡片上一个按钮全领。
+把堆友（d.design）接进 magpie：浏览器登录、25 个文本模型里实测可用的 12 个、7 个图片模型、34 个视频模型，图片/视频生成，每日签到与任务奖励，用量卡片上一个按钮全领，另有 4 个只读工具供 agent 在对话里直接查账号。
 
 ## 功能
 
@@ -8,11 +8,12 @@
 |---|---|
 | 登录 | 浏览器登录（手机号 / 扫码），或直接粘贴 Cookie；多账号互不覆盖 |
 | 对话 | OpenAI 兼容的 `/api/agent/v1/chat/completions`，流式与非流式都支持，图片输入随模型能力 |
-| 图片生成 | `/images/generations`，支持 `n`、`size`，按模型自己的白名单纠偏清晰度/比例/张数；`image` / `images` 传参考图（自动上传成站内素材后走图生图） |
-| 视频生成 | 插件 loader 接 `/videos/generations`，支持 `duration`、`size`；`image` 传首帧、`last_frame_image` 传尾帧、`reference_images` 传参考图、`reference_videos` 传参考视频，自动按模型分组传 I2V / V2V。注意：宿主公开的 `/v1/videos/generations` 不存在，`/v1/videos` 当前只认内置视频供应商（见下方「已知限制」） |
+| 图片生成 | `/images/generations`，支持 `n`、`size`，按模型自己的白名单纠偏清晰度/比例/张数；`image` / `images` 传参考图（自动上传成站内素材后走图生图）。产物恒以 `data[].url` 返回（站点产物链接），不支持 `response_format:"b64_json"`；图片模型不接受视频参考素材（混入 mp4/mov 报 400）；请求张数与实回不符时附 `requested`/`returned`/`warning` 字段；AVIF 参考图按真实字节嗅探拒收（带 .png 名也拦）；逐字节相同的参考图自动去重 |
+| 视频生成 | 插件 loader 接 `/videos/generations`，支持 `duration`、`size`（size 按短边映射 480P/720P/1080P，显式 `clarity` 优先）；`image` 传首帧、`last_frame_image` 传尾帧、`reference_images` 传参考图、`reference_videos` 传参考视频，自动按模型分组传 I2V / V2V。注意：宿主公开的 `/v1/videos/generations` 不存在，`/v1/videos` 当前只认内置视频供应商（见下方「已知限制」） |
 | 每日签到 | 每天签到领 80 堆豆，签到结果写进 magpie 的签到记录 |
 | 任务 / 活动 | 读取站内任务列表，一键领取已达成任务的堆豆；活动页一键打开 |
-| 用量卡片 | 剩余堆豆、今日到期、可领任务数，四个按钮：每日签到 / 领取任务与签到奖励 / 打开活动页 / 刷新堆豆 |
+| 用量卡片 | 剩余堆豆、今日到期、待完成任务数，四个按钮：每日签到 / 领取任务与签到奖励 / 打开活动页 / 刷新堆豆 |
+| 只读工具 | `balance` / `tasks` / `records` / `generating` 四个工具：查堆豆余额与今日到期、任务列表、堆豆流水、在途生成任务；凭据复用本插件登录态，返回值不含 Cookie（见下方「只读工具」） |
 | 多账号 | 用站点 `userId` 作账号 id，同一个人重复登录不会多出一条账号 |
 | 登录失效 | 上游 401 直接标记账号失效，提示重新登录，不会一直重试 |
 
@@ -144,10 +145,23 @@ magpie plugin add github:nircikt/magpie-ddesign
 |---|---|
 | 堆豆 | 剩余堆豆 |
 | 今日到期 | 今天 23:59 到期的堆豆（有才显示） |
-| 任务 | 可领任务数 / 任务总数 |
+| 任务 | 待完成任务数 / 任务总数 |
 | 按钮 | 每日签到 · 领取任务与签到奖励 · 打开活动页 · 刷新堆豆 |
 
 > `checkin` / `quota` 作为 action id 别名也已接受（宿主若按固定 id 调用不会报「未知操作」）。
+
+## 只读工具
+
+安装后 agent 可在对话里直接调用（宿主自动加工具前缀，源码写短名）。全部只读，不领取、不下单、不写凭据；返回值绝不含 Cookie/csrf 明文。多账号时用 `account` 参数选账号（账号名即 `ddesign#` 后段，缺省用第一个）。
+
+| 工具 | 作用 | 参数 |
+|---|---|---|
+| `balance` | 堆豆余额 + 今日到期数量；站点没报余额时 `amount:null`（按未知，不是 0） | `account` |
+| `tasks` | 任务列表（名称/奖励/是否完成）+ 每日签到状态；只读不领取 | `account` |
+| `records` | 堆豆流水（收支明细含到期日）；建单超时后用它核对是否已扣豆 | `pageNo`（默认 1）、`pageSize`（1-50，默认 20）、`account` |
+| `generating` | 在途生成任务（站点原始列表）；建单超时后先查这里确认任务是否已提交，避免重复建单重复扣豆 | `account` |
+
+凭据从 magpie 配置目录的 `plugin-auth.json` 只读取出（与插件自己请求同一份记录）；`ctx.directory` 下有 `plugin-auth.json` 时优先用之。未登录返回 `signedIn:false` 与登录指引；登录失效如实报 `signedIn:false`，不吞成成功。
 
 ## 开发
 
@@ -158,7 +172,7 @@ node --test "tests/*.test.mjs"
 目录：
 
 ```
-index.mjs                装配：config / auth / provider
+index.mjs                装配：config / auth / provider / tool
 src/models.mjs           模型表（可用性、免费额度、站内单价）
 src/auth.mjs             登录、用量、请求转发、卡片按钮、签到
 src/browser-login.mjs    浏览器登录（CDP 读 Cookie）
@@ -170,8 +184,9 @@ src/sse.mjs              SSE 解析 / 过滤 / 聚合
 src/fetch-impl.mjs       宿主注入 fetch 的实例级出口
 src/credential.mjs       登录态解析、账号 id
 src/hooks.mjs            provider 与模型注册
-scripts/check.mjs        交付自检（契约 / 行为 / 卫生，70 项断言）
-tests/                   152 个用例：契约、任务、媒体、登录、行为层（含全角 NFKC、首帧去重、SSE 取消穿透）
+src/tools.mjs            只读工具（balance / tasks / records / generating）
+scripts/check.mjs        交付自检（契约 / 行为 / 卫生，73 项断言）
+tests/                   212 个用例：契约、任务、媒体、登录、工具、行为层（含全角 NFKC、首帧去重、O4 null 守卫、空串默认、流式空回复/错误优先、402 欠费、webm 识别、SSE 事件缓冲、视频参考拒收、AVIF 嗅探、建单超时防重扣）
 ```
 
 ## License
