@@ -1189,6 +1189,36 @@ test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839
   expect(await res.text()).toBe(body)
 })
 
+test("a 200109 restriction with a non-JSON or credential-echoing body strips HTML tags, masks tokens and caps length (#2400)", async () => {
+  const opaqueAccess = "rac_opaque_access_token_987654"
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": () =>
+      new Response(
+        `<html><body><h1>受限 [200109]</h1><p>token=${opaqueAccess} ${otherJwt} Bearer secretBearer888 ${"长".repeat(260)}</p></body></html>`,
+        { status: 429, headers: { "content-type": "text/html" } },
+      ),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: opaqueAccess, expires: Date.now() + 3600_000 }))
+  const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+  expect(res.status).toBe(429)
+  const { error } = await res.json()
+  expect(error.code).toBe(200109)
+  expect(error.message).toContain("受限 [200109]")
+  expect(error.message).toContain("Bearer …")
+  expect(error.message).not.toContain(opaqueAccess)
+  expect(error.message).not.toContain("eyJzdWIi")
+  expect(error.message).not.toContain("secretBearer888")
+  expect(error.message).not.toMatch(/<[a-z/]/i)
+  expect(error.message.length).toBeLessThanOrEqual(240)
+  server.stop(true)
+  server = null
+})
+
 test("a chat goes with the desktop client's headers, not the agent's (plugins#2290)", async () => {
   const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   let seen = null

@@ -162,6 +162,23 @@ test("auth.checkin says a reply's body couldn't be read, and why (#2342)", async
   }
 })
 
+test("a non-2xx HTML console failure strips tags and masks a bare session uaaToken (#2400)", async () => {
+  const bareToken = "opaqueSessionToken987654"
+  f = fakeInkStone()
+  f.route("POST /api/tokenplan/v1/users/free-grant", () =>
+    new Response(`<html><body><h1>502 Bad Gateway</h1><p>rejected ${bareToken}</p></body></html>`, {
+      status: 502,
+      headers: { "content-type": "text/html" },
+    }),
+  )
+  const p = await plugin()
+  const r = await p.auth.checkin(async () => ({ ...auth, uaaToken: bareToken }))
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("502 Bad Gateway")
+  expect(r.message).not.toContain(bareToken)
+  expect(r.message).not.toMatch(/<[a-z/]/i)
+})
+
 test("no console token: the card says how to get one, and models stay usable", async () => {
   f = fakeInkStone()
   const p = await plugin()

@@ -24,8 +24,23 @@ export const KEY_NAME_LIMIT = 20
 const SECRETISH =
   /(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,}[A-Za-z0-9._-]*|Bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:uaa[-_]?token|refresh[-_]?token|access[-_]?token|id[-_]?token)\s*[=:]\s*[A-Za-z0-9._~+/-]{12,}|sk-[A-Za-z0-9-]{8,})/gi
 
-export function cleanDetail(value) {
-  return String(value ?? "").replace(SECRETISH, "***")
+export function cleanDetail(value, ...secrets) {
+  let out = String(value ?? "").replace(SECRETISH, "***")
+  const ordered = [...new Set(secrets.map((s) => String(s ?? "").trim()).filter((s) => s.length >= 8))].sort(
+    (a, b) => b.length - a.length,
+  )
+  for (const s of ordered) out = out.split(s).join("***")
+  return out
+}
+
+function stripReplyBody(text, max = 200) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  const head = raw.slice(0, 16384)
+  const plain = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+    .replace(/\s+/g, " ")
+    .trim()
+  return plain.length > max ? plain.slice(0, max).trimEnd() + "…" : plain
 }
 
 export class ProtocolError extends Error {
@@ -90,7 +105,7 @@ export function cookieHeaders(token, extra = {}) {
   }
 }
 
-async function readJson(res, what) {
+async function readJson(res, what, ...secrets) {
   let why = ""
   const text = await res.text().catch((e) => {
     why = String(e?.message ?? e)
@@ -104,19 +119,22 @@ async function readJson(res, what) {
   }
   if (!res.ok) {
     const detail = cleanDetail(
-      why ? `the reply couldn't be read (${why})` : json?.msg || json?.message || json?.error?.message || text.slice(0, 200).trim() || `HTTP ${res.status}`,
+      why
+        ? `the reply couldn't be read (${why})`
+        : json?.msg || json?.message || json?.error?.message || stripReplyBody(text, 200) || `HTTP ${res.status}`,
+      ...secrets,
     )
     throw new ProtocolError(`${what}: ${detail}`, { status: res.status, code: json?.code })
   }
   if (!json || typeof json !== "object") {
     // A body that couldn't be read is unknown, never an empty one (plugins#2342).
-    throw new ProtocolError(`${what}: ${why ? `the reply couldn't be read (${why})` : "non-JSON reply"}`, { status: res.status })
+    throw new ProtocolError(`${what}: ${why ? cleanDetail(`the reply couldn't be read (${why})`, ...secrets) : "non-JSON reply"}`, { status: res.status })
   }
   // The console answers {code:0,...} on success and a non-zero code with
   // HTTP 200 when the account or the request is the problem: surface that
   // as an error the caller can tell from a network failure.
   if (typeof json.code === "number" && json.code !== 0) {
-    throw new ProtocolError(`${what}: ${cleanDetail(json.msg || `code ${json.code}`)}`, {
+    throw new ProtocolError(`${what}: ${cleanDetail(json.msg || `code ${json.code}`, ...secrets)}`, {
       status: res.status,
       code: json.code,
     })
@@ -133,9 +151,9 @@ async function consoleFetch(url, token, init, what, timeoutMs = TIMEOUT_MS, auth
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (e) {
-    throw new ProtocolError(`${what}: ${cleanDetail(e?.message ?? e)}`)
+    throw new ProtocolError(`${what}: ${cleanDetail(e?.message ?? e, token)}`)
   }
-  return readJson(res, what)
+  return readJson(res, what, token)
 }
 
 /** GET a console API. `query` is an object of search params. */
@@ -183,7 +201,7 @@ export async function apiModels(apiKey, { timeoutMs } = {}) {
       signal: AbortSignal.timeout(timeoutMs ?? TIMEOUT_MS),
     })
   } catch (e) {
-    throw new ProtocolError(`model catalogue: ${cleanDetail(e?.message ?? e)}`)
+    throw new ProtocolError(`model catalogue: ${cleanDetail(e?.message ?? e, apiKey)}`)
   }
   if (res.status === 401 || res.status === 403) {
     throw Object.assign(new ProtocolError(`TokenPlan refused the API key (HTTP ${res.status})`, { status: res.status }), {
@@ -192,7 +210,7 @@ export async function apiModels(apiKey, { timeoutMs } = {}) {
   }
   // The raw envelope: the caller normalizes (live rows carry more than the
   // doc example shows, and the caller wants the whole body).
-  return readJson(res, "model catalogue")
+  return readJson(res, "model catalogue", apiKey)
 }
 
 /** A best-effort key check: only 401/403 says the key is invalid. */
@@ -204,7 +222,7 @@ export async function probeApiKey(apiKey, { timeoutMs = 10_000 } = {}) {
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (e) {
-    throw new ProtocolError(`API key probe: ${cleanDetail(e?.message ?? e)}`)
+    throw new ProtocolError(`API key probe: ${cleanDetail(e?.message ?? e, apiKey)}`)
   }
   if (res.status === 401 || res.status === 403) {
     throw new ProtocolError(`API key refused (HTTP ${res.status})`, { status: res.status })
