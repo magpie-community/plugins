@@ -906,6 +906,18 @@ describe("usage", () => {
     expect(fake.state.balanceCalls).toBe(1)
   })
 
+  // the bug this guards: with `used: 0` a zero balance was drawn as 100%
+  // remaining — the card read "0.00 credit · 剩余 100%".
+  test("a zero balance is a balance, never 100% remaining", async () => {
+    fake.state.balance = "0.00"
+    const usage = await plugin.auth.usage(getAuth)
+    const w = usage.windows[0]
+    expect(w.balance).toBe(0)
+    expect(w.unit).toBe("credit")
+    expect(w.display).toBe("0.00 credit")
+    expect(w.used).toBeUndefined()
+  })
+
   // plugins#867 (orinsid): the same response carries userPlan.nextRefreshTime,
   // a ms epoch as a string, when the credits refresh. It is the window's
   // reset, so Smart routing can rank the account by it.
@@ -916,7 +928,11 @@ describe("usage", () => {
     expect(w.aside).toBeUndefined()
     expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
     expect(new Date(w.resetsAt).getTime()).toBe(1796054400000)
-    expect(w.used).toBe(0) // the vendor gives no total: nothing to count spent against
+    // the vendor gives no total: this is a balance window, not a percent.
+    // `used: 0` would be drawn as 100% remaining, a lie when the balance is 0.
+    expect(w.balance).toBe(1134.67)
+    expect(w.unit).toBe("credit")
+    expect(w.used).toBeUndefined()
     expect(w.limit).toBeUndefined()
     expect(w.display).toBe("1134.67 credit")
   })
