@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-mobook-auth",
-  "version": "0.9.1",
+  "version": "0.9.4",
   "description": "OpenCode & Magpie subscription provider for MoBook (书灵墨宝, mobook.me): sign in with SMS or the whole site Cookie, native OpenAI chat via the account API key, models with ink-drop multipliers, daily check-in, an ink-drop usage bar with the nearest expiry, image generation, TTS and realtime ASR",
   "type": "module",
   "main": "./opencode.mjs",
