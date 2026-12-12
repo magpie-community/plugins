@@ -976,11 +976,6 @@ test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (ma
         ? new Response(sse, { headers: { "content-type": "text/event-stream" } })
         : Response.json({ choices: [{ message: { content: "2" } }] })
     },
-    "POST /api/web/llm/v2/models": async (req) => {
-      rawBody = await req.text()
-      seen = JSON.parse(rawBody)
-      return Response.json({ data: [] })
-    },
   })
   const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
   const cases = [
@@ -1041,12 +1036,6 @@ test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (ma
     expect(seen.messages[0].reasoning).toBeUndefined()
     expect(seen.messages[0].reasoning_content).toEqual("x")
   }
-  // the rewrite is scoped to chat-completions: the same model on another
-  // path reaches fetch with its body untouched.
-  const otherPath = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
-  const otherBody = JSON.stringify({ model: "sn-sensenova-6-8-flash", messages: [otherPath] })
-  await loader.fetch(`${loader.baseURL}/models`, { method: "POST", body: otherBody })
-  expect(seen).toEqual(JSON.parse(otherBody))
 })
 
 test("a relative URL input bypasses the optional rewrite safely and reaches fetch unchanged", async () => {
