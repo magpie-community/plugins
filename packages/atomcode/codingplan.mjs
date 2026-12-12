@@ -216,10 +216,10 @@ export async function claimCodingPlan(
     // and the check-in card and magpie's log showed nothing (plugins#2342).
     let message =
       typeof response?.message === "string" && response.message
-        ? response.message
+        ? upstreamMessage(raw, token)
         : "";
     if (!message && !success && !duplicate) {
-      const detail = upstreamMessage(raw);
+      const detail = upstreamMessage(raw, token);
       message = detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`;
     }
     attempts.push({ tier, httpStatus: status, success, duplicate, message });

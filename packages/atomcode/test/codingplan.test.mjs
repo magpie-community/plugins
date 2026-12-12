@@ -85,6 +85,19 @@ test("claim：JSON 没有 message 时保留状态码与响应体的说明", asyn
   assert.equal(r.message, "HTTP 400: 没有可用计划");
 });
 
+test("claim masks short credentials in attempts and the final error", async () => {
+  const token = "atk_short1234567890";
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sig";
+  const error = `bad ${token} Bearer other-value ${jwt}`;
+  const { fetchImpl } = sequenceFetch(["message", "error_description", "error"].map((field) => ({
+    status: 400, body: JSON.stringify({ success: false, [field]: error }),
+  })));
+  const result = await claimCodingPlan("https://gitcode.example", token, { fetchImpl, clientVersion: "5.2.3" });
+  const masked = "bad [redacted] Bearer [redacted] [redacted]";
+  assert.deepEqual(result.attempts.map((a) => a.message), [masked, "HTTP 400: " + masked, "HTTP 400: " + masked]);
+  assert.equal(result.message, "HTTP 400: " + masked);
+});
+
 test("planNeedsClaim：缺失/空名 → 需要领取", () => {
   assert.equal(planNeedsClaim({}), true);
   assert.equal(planNeedsClaim(null), true);
