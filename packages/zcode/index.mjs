@@ -109,6 +109,25 @@ class ZError extends Error {
   }
 }
 
+// replySays is what a reply that failed says when it has no msg: another
+// message field of its JSON, else the first ~200 characters of a body that
+// isn't JSON (an HTML page's tags dropped, whitespace collapsed). Before, a
+// failed check-in's card and magpie's log had only the status (plugins#2342).
+const SAID_MAX = 200
+function replySays(env, text) {
+  let said = ""
+  if (env && typeof env === "object") {
+    const e = env.error
+    said = [env.message, env.error_msg, typeof e === "string" ? e : e?.message ?? e?.msg].find((v) => typeof v === "string" && v.trim()) ?? ""
+  } else {
+    const head = String(text ?? "").trim().slice(0, 16384)
+    if (/^\s*</.test(head)) said = head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+    else said = head
+  }
+  said = said.replace(/\s+/g, " ").trim()
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
 // call asks one of Z.ai's JSON endpoints, which wrap what they say in
 // {code, msg, data}: a code of 0 or 200 is a success. zcode.z.ai is told
 // the machine's id (X-Device-Mid), as ZCode tells it.
@@ -125,8 +144,9 @@ async function call(method, url, { auth, body, headers, device, signal } = {}) {
   } catch {}
   const code = env?.code == null ? "" : String(env.code)
   if (!res.ok) {
-    const said = env?.msg ? (code && code !== "0" ? `${env.msg} (${res.status}, code ${code})` : `${env.msg} (${res.status})`) : (STATUS_TEXT[res.status] ?? `${res.status} ${res.statusText}`.trim())
-    const err = new ZError(said, res.status)
+    const said = env?.msg ? (code && code !== "0" ? `${env.msg} (${res.status}, code ${code})` : `${env.msg} (${res.status})`)
+      : (replySays(env, text) ? `${replySays(env, text)} (${res.status})` : "")
+    const err = new ZError(said || (STATUS_TEXT[res.status] ?? `${res.status} ${res.statusText}`.trim()), res.status)
     err.code = Number(code) || 0 // 3002 and the like: so a caller can tell a rate limit from a failure
     err.retryAfterMs = retryAfterMs(res) // 0 unless the reply carried a Retry-After
     throw err

@@ -756,6 +756,32 @@ describe("checkin", () => {
       globalThis.fetch = realFetch
     }
   })
+
+  // a reply that fails says what its body said, not only the status
+  // (plugins#2342): a JSON body's message field, and the words of one that
+  // isn't JSON
+  test("a failed refresh says what the reply's body said", async () => {
+    const realFetch = globalThis.fetch
+    const answers = [
+      ['{"code":500,"message":"points gateway overloaded"}', "points gateway overloaded"],
+      ["<html><body><p>upstream timed out</p></body></html>", "upstream timed out"],
+    ]
+    try {
+      for (const [body, said] of answers) {
+        fake.state.reset()
+        globalThis.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : String(input?.url ?? input)
+          if (String(url).includes("/api/v1/points/first-login")) return new Response(body, { status: 502 })
+          return realFetch(input, init)
+        }
+        const result = await plugin.auth.checkin(getAuth)
+        expect(result.outcome).toBe("failed")
+        expect(result.message).toContain(`每日积分刷新失败：Loomy 接口返回 HTTP 502：${said}`)
+      }
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
 })
 
 describe("models", () => {
