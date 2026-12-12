@@ -1257,3 +1257,37 @@ test("Brave's wrapper and its own binary in one install directory count as one b
     rmSync(d, { recursive: true, force: true })
   }
 })
+
+test("the signed-in card opens Google's monthly credit instructions without a daily check-in", async () => {
+  const { auth } = await plugin({ magpie: { cardActions: true } })
+  const account = async () => SIGNED_IN
+  const card = await auth.usage(account)
+  expect(card.signIn).toBe("kept")
+  expect(card.user).toBe(SIGNED_IN.accountId)
+  expect(card.actions).toHaveLength(1)
+  const [credits] = card.actions
+  expect(credits.label).toContain("AI Studio")
+  expect(credits.confirms.zh).toContain("自动应用")
+  expect(await auth.action(account, {}, { id: credits.id })).toEqual({
+    message: "In AI Studio, select Claim monthly credits and keep Auto-apply checked.",
+    messages: { zh: "在 AI Studio 中选择「Claim monthly credits」，保留自动应用选项。" },
+    url: "https://aistudio.google.com/docs/google-ai-plans",
+  })
+  expect(auth.checkin).toBeUndefined()
+})
+
+test("a credit action cannot be reused after switching to the visitor account", async () => {
+  const { auth } = await plugin({ magpie: { cardActions: true } })
+  const { actions: [credits] } = await auth.usage(async () => SIGNED_IN)
+  const visitor = async () => VISITOR
+  expect((await auth.usage(visitor)).actions).toEqual([])
+  await expect(auth.action(visitor, {}, { id: credits.id })).rejects.toThrow()
+  await expect(auth.action(async () => SIGNED_IN, {}, { id: "unknown" })).rejects.toThrow()
+})
+
+test("hosts without card actions retain the web-only provider", async () => {
+  const { auth } = await plugin()
+  expect(auth.provider).toBe("gemini-web")
+  expect(auth.usage).toBeUndefined()
+  expect(auth.action).toBeUndefined()
+})
