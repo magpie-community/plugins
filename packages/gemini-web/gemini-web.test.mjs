@@ -8,7 +8,8 @@ import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session,
 import { browserArgs, browserCandidates, googleCookies, onGemini, renew, signIn } from "./browser.mjs"
 const B = { signIn, renew }
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
-import { TOOL_LIMIT_CORRECTION, claimsToolLimit, flatten } from "./prompt.mjs"
+import { TOOL_LIMIT_CORRECTION, flatten } from "./prompt.mjs"
+import { claimsToolLimit } from "./tool-calls.mjs"
 import plugin from "./opencode.mjs"
 
 const dir = path.join(import.meta.dir, "testdata")
