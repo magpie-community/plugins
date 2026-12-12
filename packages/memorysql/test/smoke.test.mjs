@@ -12,23 +12,26 @@ test('embedded store imports a session, searches it, and injects nothing by defa
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'msql-smoke-'))
   const fetchCalls = []
   const realFetch = globalThis.fetch
+  let backend
+  // fetch 的替换必须在 finally 里恢复：bun test 一个进程跑所有文件，
+  // 这个用例失败会把后面的 service.test 也带红。
   globalThis.fetch = async (url) => {
     fetchCalls.push(String(url))
     throw new Error(`network call in test: ${url}`)
   }
-  const llm = {
-    async models() {
-      return [{ id: 'test/model', name: 'Test Model' }]
-    },
-    async resolveModel() {
-      return 'test/model'
-    },
-    async chat() {
-      return { model: 'test/model', content: '{}' }
-    }
-  }
-  const backend = await createEmbeddedBackend({ memory: true, llm })
   try {
+    const llm = {
+      async models() {
+        return [{ id: 'test/model', name: 'Test Model' }]
+      },
+      async resolveModel() {
+        return 'test/model'
+      },
+      async chat() {
+        return { model: 'test/model', content: '{}' }
+      }
+    }
+    backend = await createEmbeddedBackend({ memory: true, llm })
     assert.deepEqual(backend.recallConfig(), { inject: false, all: true, agents: [] })
     const imported = JSON.parse(
       await backend.call('memory_import_session', {
@@ -53,7 +56,11 @@ test('embedded store imports a session, searches it, and injects nothing by defa
     assert.deepEqual(fetchCalls, [])
   } finally {
     globalThis.fetch = realFetch
-    backend.close()
+    try {
+      backend?.close()
+    } catch {
+      /* already closed */
+    }
     try {
       fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     } catch {
