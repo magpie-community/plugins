@@ -243,6 +243,39 @@ function vendorErrorText(payload, fallback) {
   return fallback
 }
 
+// replySaid is what a reply's body says when vendorErrorText finds no message
+// in its JSON: the first ~200 characters of a body that isn't JSON, an HTML
+// page's tags dropped and whitespace collapsed, a token-like run masked. A
+// failed check-in's card and magpie's log then say more than the status
+// (plugins#2342). "" for an empty body and for one that is JSON, which read
+// as before.
+const SAID_MAX = 200
+function replySaid(text, secret) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  try {
+    JSON.parse(raw)
+    return ""
+  } catch {}
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+    .replace(/\s+/g, " ")
+    .trim()
+  if (secret && String(secret).length >= 8) said = said.split(String(secret)).join("…")
+  said = said
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+// vendorSaid is vendorErrorText's words, and what the reply's body says when
+// it has none of them.
+function vendorSaid(payload, fallback, text, secret) {
+  const said = vendorErrorText(payload, fallback)
+  const more = replySaid(text, secret)
+  return more ? `${said}：${more}` : said
+}
+
 // ---- Desktop auth.json (read-only) ------------------------------------------
 //
 // The desktop app has moved this file between releases. Builds that keep a
@@ -329,7 +362,7 @@ async function callRefreshApi(refreshToken) {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (!res.ok) {
-    const msg = vendorErrorText(payload, `HTTP ${res.status}`)
+    const msg = vendorSaid(payload, `HTTP ${res.status}`, text, refreshToken)
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     if (res.status >= 400 && res.status < 500) err.signIn = "expired"
     throw err
@@ -979,12 +1012,12 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (res.status === 401) {
-    const err = new Error(vendorErrorText(payload, "登录态已过期"))
+    const err = new Error(vendorSaid(payload, "登录态已过期", text, stripBearer(token)))
     err.status = 401
     err.signIn = "expired"
     throw err
   }
-  if (!res.ok) throw new Error(vendorErrorText(payload, `HTTP ${res.status}`))
+  if (!res.ok) throw new Error(vendorSaid(payload, `HTTP ${res.status}`, text, stripBearer(token)))
   if (typeof payload?.code === "number" && payload.code !== 0) {
     const err = new Error(vendorErrorText(payload, `code=${payload.code}`))
     if (payload.code === 200001 || payload.code === 200003) {

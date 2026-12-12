@@ -870,6 +870,56 @@ test("checkin returns failed instead of throwing when upstream errors", async ()
   expect(r.outcome).toBe("failed")
 })
 
+// a failed check-in says the status and what the reply's body said
+// (plugins#2342): the words of a body that isn't JSON, an HTML page's tags
+// dropped, a token-like run masked. A JSON body's message, and an empty
+// body, read as before.
+test("a failed check-in says what the reply's body said, not only the status", async () => {
+  const validTok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const auth = { type: "oauth", access: validTok, refresh: "", expires: Date.now() + 3600_000, onboardingSettled: true }
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const failed = async (body, a = auth) => {
+    startServer({
+      "GET /api/web/office/v3/setting_info": () => new Response(body, { status: 502 }),
+      "GET /api/web/points/v2/bills": () => new Response(body, { status: 502 }),
+      "GET /api/web/points/v1/bills": () => new Response(body, { status: 502 }),
+    })
+    return await hooks.auth.checkin(async () => a)
+  }
+  // a JWT that isn't the account's access token
+  const otherJwt = fakeJwt({ iss: "other", exp: Math.floor(Date.now() / 1000) + 3600 })
+
+  const plain = await failed("upstream connect error or disconnect/reset before headers")
+  expect(plain.outcome).toBe("failed")
+  expect(plain.message).toBe("HTTP 502：upstream connect error or disconnect/reset before headers")
+
+  const page = await failed("<html><body><h1>502 Bad Gateway</h1>\n<p>积分网关超时</p></body></html>")
+  expect(page.message).toBe("HTTP 502：502 Bad Gateway 积分网关超时")
+
+  const said = await failed('{"code":500,"message":"积分服务繁忙"}')
+  expect(said.message).toBe("积分服务繁忙")
+
+  const empty = await failed("")
+  expect(empty.message).toBe("HTTP 502")
+
+  // a token-like run in the reply never goes into the message
+  const leaked = await failed(`refused Bearer s3cr3t-value and ${validTok}`)
+  expect(leaked.message).toBe("HTTP 502：refused Bearer … and …")
+  expect(leaked.message).not.toContain(validTok)
+  expect(leaked.message).not.toContain("s3cr3t-value")
+
+  // each mask on its own: the account's access token when it isn't a JWT, and
+  // a JWT that isn't the account's
+  const mine = await failed("token at-1234567890 refused", { ...auth, access: "at-1234567890" })
+  expect(mine.message).toBe("HTTP 502：token … refused")
+  const other = await failed(`refused ${otherJwt}`)
+  expect(other.message).toBe("HTTP 502：refused …")
+  expect(other.message).not.toContain(otherJwt)
+
+  const long = await failed("x".repeat(400))
+  expect(long.message).toBe("HTTP 502：" + "x".repeat(200) + "…")
+})
+
 test("60s renewed cache persists tokens via save without calling /refresh twice", async () => {
   const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
   const freshTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
