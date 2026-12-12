@@ -6,7 +6,7 @@
 // (read-only; desktopAuthCandidates lists where). Chats are OpenAI-compatible
 // chat completions at /api/web/llm/v2/chat/completions.
 
-import { createHash, randomUUID, randomBytes } from "node:crypto"
+import { createHash, createCipheriv, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir, release } from "node:os"
@@ -488,6 +488,50 @@ function sameAccount(seat, read) {
   return true
 }
 
+// ---- Phone + password sign-in ------------------------------------------------
+// The login page encrypts phone and password with AES-CFB using config.publicKey
+// (senseraccoon2023) and base64(IV + ciphertext), no padding.
+const PASSWORD_PUBLIC_KEY = "senseraccoon2023"
+
+function encryptCredential(value, key = PASSWORD_PUBLIC_KEY) {
+  const raw = Buffer.from(String(key), "utf8")
+  if (![16, 24, 32].includes(raw.length)) throw new Error("INVALID_ENCRYPTION_CONFIG")
+  const iv = randomBytes(16)
+  const cipher = createCipheriv(`aes-${raw.length * 8}-cfb`, raw, iv)
+  return Buffer.concat([iv, cipher.update(String(value), "utf8"), cipher.final()]).toString("base64")
+}
+
+function splitPhone(raw) {
+  const text = String(raw ?? "").trim().replace(/[\s-]/g, "")
+  const match = text.match(/^(\+86|\+852|\+853|\+81|\+\d{1,3}?)(\d{6,15})$/)
+  if (match) return { nation: match[1], phone: match[2] }
+  return { nation: "+86", phone: text }
+}
+
+async function passwordSignIn(rawPhone, password) {
+  const { nation, phone } = splitPhone(rawPhone)
+  if (!/^\d{6,15}$/.test(phone)) throw new Error("手机号格式不正确")
+  if (!password) throw new Error("密码不能为空")
+  const res = await fetch(`${mainOrigin()}/api/iam/v1/auth/login/password/phone`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", Origin: mainOrigin(), Referer: `${mainOrigin()}/login` },
+    body: JSON.stringify({ nation_code: nation, phone: encryptCredential(phone), password: encryptCredential(password) }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const payload = await res.json().catch(() => ({}))
+  const data = payload?.data ?? {}
+  const access = stripBearer(data?.access_token)
+  if (!res.ok || !access) throw new Error(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`))
+  return toSuccessAuth(access, stripBearer(data?.refresh_token), { loginPhone: nation + phone, password: String(password) })
+}
+
+async function tryPasswordAuth(a) {
+  const phone = String(a?.loginPhone ?? "").trim()
+  const password = String(a?.password ?? "").trim()
+  if (!phone || !password) return null
+  try { return await passwordSignIn(phone, password) } catch { return null }
+}
+
 // opts.getAuth reads the store again (the request path, usage, checkin): a
 // refresh token Raccoon turned away is then waited on for another process's
 // save. opts.host is magpie's auth.refresh, which saves what it gives itself.
@@ -554,6 +598,11 @@ async function currentAuth(client, auth, force = false, opts = {}) {
     return { a, didRenew: alreadyRenewed }
   }
   if (!a.refresh) {
+    const fallback = await tryPasswordAuth(a)
+    if (fallback) {
+      await save(fallback)
+      return { a: fallback, didRenew: true }
+    }
     if (!force && a.access && (!a.expires || Date.now() < a.expires)) return { a, didRenew: alreadyRenewed }
     const err = new Error("商汤小浣熊登录态已过期且无 refresh_token，请重新登录")
     err.signIn = "expired"
@@ -563,6 +612,11 @@ async function currentAuth(client, auth, force = false, opts = {}) {
   try {
     next = await renewToken(a, save)
   } catch (e) {
+    const fallback = await tryPasswordAuth(a)
+    if (fallback) {
+      await save(fallback)
+      return { a: fallback, didRenew: true }
+    }
     // spent by someone else (another process of magpie's), who saved the
     // new one, or is saving it: that one is used. Expired only when the
     // store still holds the one turned away (plugins#1909).
@@ -2034,7 +2088,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
       refreshLead: LEAD_MS,
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || auth.source === "desktop") return undefined
-        if (!auth.refresh) return undefined
+        if (!auth.refresh && !(auth.loginPhone && auth.password)) return undefined
         const { a, didRenew } = await currentAuth(client, auth, true, { host: true })
         // handed to magpie, which saves what this gives (plugins#1909)
         unsaved.delete(auth.refresh)
@@ -2149,7 +2203,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             }
 
             let res = await sendOnce(a)
-            if (res.status === 401 && a.refresh && a.source !== "desktop") {
+            if (res.status === 401 && (a.refresh || (a.loginPhone && a.password)) && a.source !== "desktop") {
               try {
                 const retryAuth = await currentAuth(client, a, true, { getAuth })
                 a = retryAuth.a
@@ -2175,7 +2229,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           try {
             result = await queryUsage(a.access, usageAccount(a))
           } catch (e) {
-            if (e?.status === 401 && a.refresh && a.source !== "desktop") {
+            if (e?.status === 401 && (a.refresh || (a.loginPhone && a.password)) && a.source !== "desktop") {
               const retryAuth = await currentAuth(client, a, true, { getAuth })
               a = retryAuth.a
               didRenew = true
@@ -2219,7 +2273,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           try {
             return await performCheckIn(a, saveAuth)
           } catch (e) {
-            if (e?.status === 401 && a.refresh && a.source !== "desktop") {
+            if (e?.status === 401 && (a.refresh || (a.loginPhone && a.password)) && a.source !== "desktop") {
               ;({ a } = await currentAuth(client, a, true, { getAuth }))
               return await performCheckIn(a, saveAuth)
             }
@@ -2242,6 +2296,31 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
         },
         {
           type: "oauth",
+          label: "商汤小浣熊手机号 + 密码（保存密码，掉线自动重登）",
+          prompts: [
+            { type: "text", key: "phone", message: "手机号（可带国家码，如 +86 138...）", placeholder: "+86 13800138000" },
+            { type: "password", key: "password", message: "密码" },
+          ],
+          authorize: async (inputs) => {
+            const phone = String(inputs?.phone ?? "").trim()
+            const password = String(inputs?.password ?? "")
+            return {
+              url: "",
+              instructions: "正在用手机号和密码登录商汤小浣熊…",
+              method: "auto",
+              opened: true,
+              callback: async () => {
+                try {
+                  return await passwordSignIn(phone, password)
+                } catch (e) {
+                  return { type: "failed", error: e?.message ?? String(e) }
+                }
+              },
+            }
+          },
+        },
+        {
+          type: "oauth",
           label: "手动粘贴回调链接或 Token（非短信验证码）",
           authorize: async () => manualSignIn(),
         },
@@ -2260,6 +2339,8 @@ export const _internal = {
   sameAccount,
   stripBearer,
   decodeJwtClaims,
+  passwordSignIn,
+  encryptCredential,
   jwtExpiryMs,
   hexIdToDecimal,
   extractUserId,
