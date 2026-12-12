@@ -33,7 +33,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "magpie": {
-    "name": "豆包工作 · 手机登录",
+    "name": "豆包工作室",
     "maxConcurrency": 1,
     "summary": {
       "en": "Unofficial Doubao Work through its private HTTPS /alice endpoints using your own account. Unlike desktop-driven doubao-work and magpie-doubao's desktop Chrome sign-in, adds native Android sign-in only on hosts implementing the documented private-file bridge; current stock hosts do not provide it. Account models, streaming and usage reuse magpie-doubao 0.2.5; the same account shares its original credit pool. Android host APK and real-account verification pending.",
