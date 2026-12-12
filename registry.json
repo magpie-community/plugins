@@ -437,6 +437,16 @@
     { "package": "magpie-provider-litellm", "name": "LiteLLM", "icon": "https://raw.githubusercontent.com/et84121/magpie-provider-litellm/75e700cb1197df0f0077737b0c142681fce51cc1/icon.svg", "providers": ["litellm"], "community": true,
       "summary": { "en": "Your own self-hosted LiteLLM proxy, with its URL and a virtual key: the models the key can use, each sent on its native protocol, and the key's, user's and team's budgets as usage.", "zh": "接入你自己部署的 LiteLLM 代理，填写地址和虚拟密钥：自动发现该密钥可用的模型，每个模型走各自的原生协议，并把密钥、用户和团队的预算显示为用量。" } },
     {
+      "package": "magpie-kettu-quotas",
+      "name": "Kettu Quotas",
+      "kind": "page",
+      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.3.3/page/icon.svg",
+      "summary": {
+        "en": "Shows per-account and pooled Magpie quotas inside Kettu Plan limits. Prefers matching native readings. Unofficial Windows Kettu 0.1.65 integration. Automatically backs up and modifies the matching app.asar after Kettu exits. Restore it from the plugin page before uninstalling.",
+        "zh": "在 Kettu 套餐限额中显示 Magpie 各账号额度与多账号汇总，重复时优先使用原生额度。非官方插件，仅支持 Windows Kettu 0.1.65。启用后在 Kettu 退出时自动备份并修改匹配的 app.asar，卸载前请在插件页还原。"
+      }
+    },
+    {
       "package": "magpie-quota-hud",
       "name": "Quota HUD",
       "kind": "page",
@@ -595,13 +605,13 @@
       }
     },
     {
-      "package": "magpie-kettu-quotas",
-      "name": "Kettu Quotas",
+      "package": "magpie-hud-plugin",
+      "name": "Magpie HUD",
       "kind": "page",
-      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.3.3/page/icon.svg",
+      "icon": "https://raw.githubusercontent.com/WMM321/magpie-hud/3e4501c882ec27a46d74994822bfe12d13a6b7ed/plugin/icon.png",
       "summary": {
-        "en": "Shows per-account and pooled Magpie quotas inside Kettu Plan limits. Prefers matching native readings. Unofficial Windows Kettu 0.1.65 integration. Automatically backs up and modifies the matching app.asar after Kettu exits. Restore it from the plugin page before uninstalling.",
-        "zh": "在 Kettu 套餐限额中显示 Magpie 各账号额度与多账号汇总，重复时优先使用原生额度。非官方插件，仅支持 Windows Kettu 0.1.65。启用后在 Kettu 退出时自动备份并修改匹配的 app.asar，卸载前请在插件页还原。"
+        "en": "Read-only Magpie gateway dashboard for Windows: a plugin page and the hud_status/hud_start/hud_stop/hud_restart/hud_config tools show live token rate, today's tokens and cost, cache hit rate and concurrency. The 340x150 always-on-top floating window is a separate Electron app you build yourself from the repository (no prebuilt exe ships in this package); without it the plugin still serves the page and tools, and the status reports that no HUD executable was found.",
+        "zh": "Magpie 网关的只读仪表盘（仅 Windows）：插件页面与 hud_status/hud_start/hud_stop/hud_restart/hud_config 五个工具显示实时速率、今日 Token 与费用、缓存命中率与并发。340x150 置顶悬浮窗是需自行从仓库构建的独立 Electron 应用（包内不含预编译 exe），没有窗口时插件仍提供页面与工具，状态里会提示未找到 HUD 可执行文件。"
       }
     }
   ]
