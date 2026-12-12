@@ -213,6 +213,25 @@ test("guard off still keeps the reasoning repair wrapper (independent switches)"
   expect(seen.messages[0].reasoning_content).toEqual("look up")
 })
 
+test("loader keeps a standalone reasoning field on an assistant tool-call turn", async () => {
+  f = fakeSenseNova()
+  const p = await plugin()
+  const loader = await p.auth.loader(async () => auth)
+  let seen
+  f.route("POST /chat/completions", (req) => { seen = req.json; return json({ choices: [] }) })
+  const turn = {
+    role: "assistant", content: "",
+    reasoning: "plan A: call get_number",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "get_number", arguments: "{}" } }],
+  }
+  await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", stream: true, messages: [turn] }),
+  })
+  expect(seen.messages[0]).toEqual(turn)
+})
+
 test("the guard judges against the live catalogue window, not the curated fallback", async () => {
   // The window comes from the live catalogue (10,000 here), not the curated
   // fallback (sensenova-6.8-flash-lite: 262,144, which would not classify).
@@ -235,6 +254,44 @@ test("the guard judges against the live catalogue window, not the curated fallba
   })
   expect(res.status).toBe(400)
   expect((await res.json()).error.type).toBe("context_length_exceeded")
+})
+
+test("the guard uses a catalogue changed after the loader was created", async () => {
+  // A cached loader stays alive across catalogue refreshes. The window must
+  // be read from the CURRENT catalogue on every request, not snapshotted when
+  // auth.loader() ran.
+  f = fakeSenseNova()
+  let window = 10_000
+  f.route("GET /models", () => json({
+    data: [{ id: "sensenova-6.8-flash-lite", name: "sensenova-6.8-flash-lite", context_length: window, max_output_length: 1000,
+      input_modalities: ["text"], output_modalities: ["text"] }],
+  }))
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["sensenova-6.8-flash-lite"])))
+  const p = await plugin()
+  await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth }) // initial catalogue: 10,000
+  const loader = await p.auth.loader(async () => auth)
+  f.route("POST /chat/completions", () =>
+    json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400),
+  )
+  const send = () => loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    // 800k chars at the run cap of 8 = 100,000 low-estimate tokens. Over a
+    // 10,000 window, under a 200,000 window.
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(800_000) }], max_tokens: 1000 }),
+  })
+  expect((await (await send()).json()).error.type).toBe("context_length_exceeded")
+  // Refresh the catalogue AFTER the loader exists; a once-at-loader-time read
+  // would still use 10,000 and keep classifying this request.
+  window = 200_000
+  const freshAuth = { ...auth, access: "tok-refreshed", apiKey: "sk-refreshed" }
+  await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth: freshAuth })
+  const later = await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(800_000) }], max_tokens: 1000 }),
+  })
+  expect((await later.json()).error.type).toBe("invalid_request_error")
 })
 
 test("the renewal lead is where the host reads it", async () => {

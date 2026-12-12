@@ -333,9 +333,11 @@ function dropReasoningAliases(body) {
   let changed = false;
   for (const message of body.messages) {
     if (!message || typeof message !== "object") continue;
-    // magpie#7668 / magpie core: only `reasoning` is replayed as an alias;
-    // keep `reasoning_content` so the reasoning text survives.
-    if (!Object.hasOwn(message, "reasoning")) continue;
+    // magpie#7668: a replayed `reasoning` alias is only a problem when
+    // `reasoning_content` is also present. A lone `reasoning` is real
+    // reasoning text (clients such as pi send thinking that way), so leave it
+    // intact. Keep `reasoning_content` in the both-present case.
+    if (!Object.hasOwn(message, "reasoning") || !Object.hasOwn(message, "reasoning_content")) continue;
     delete message.reasoning;
     changed = true;
   }
@@ -351,10 +353,11 @@ function dropReasoningAliases(body) {
 export function reasoningAliasFetch(next) {
   return async function normalizeReasoning(input, init = {}) {
     const text = await readBodyText(input, init);
+    // Cheap common-path guard: without a reasoning JSON key there is nothing
+    // to repair, so do not parse the body (and do not read it again).
+    if (!text || !text.includes('"reasoning"')) return next(input, init);
     let body = null;
-    if (text) {
-      try { body = JSON.parse(text); } catch { body = null; }
-    }
+    try { body = JSON.parse(text); } catch { body = null; }
     if (!body || !isFlash68(modelIdOf(body)) || !isChatCompletions(input) || !dropReasoningAliases(body)) {
       return next(input, init);
     }

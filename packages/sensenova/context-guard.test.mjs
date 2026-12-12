@@ -958,10 +958,16 @@ test("pre-send drops only reasoning and keeps reasoning_content (magpie#7668)", 
       }
     }
   }
-  // negative: one alias only, no aliases, non-flash model leave the body alone
+  // negative: a lone reasoning (real thinking text), a lone reasoning_content,
+  // no aliases, reasoning_details, a tool message, and a non-flash model all
+  // leave the body unchanged.
+  const toolCallTurn = { role: "assistant", content: "", reasoning: "plan A: call get_number",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "get_number", arguments: "{}" } }] };
   for (const [model, message] of [
+    ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning: "x" }],
     ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning_content: "x" }],
     ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }],
+    ["sensenova-6.8-flash-lite", toolCallTurn],
     ["deepseek-flash", { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }],
   ]) {
     let seen = null;
