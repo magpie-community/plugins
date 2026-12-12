@@ -364,19 +364,19 @@ export default async function GeminiWebProvider({ client, magpie } = {}) {
     id: "ai-studio-credits",
     label: "AI Studio API credits",
     labels: { zh: "AI Studio API 抵扣金" },
-    confirm: "Open AI Studio in your default browser? Check the primary subscriber account and keep Auto-apply checked for future monthly credits.",
-    confirms: { zh: "在默认浏览器中打开 AI Studio？请确认登录的是主订阅账号，首次领取时保留自动应用选项，后续抵扣金将按月入账。" },
+    confirm: "Open Google’s AI Studio credit instructions in your default browser? Check the primary subscriber account and keep Auto-apply checked for future monthly credits.",
+    confirms: { zh: "在默认浏览器中打开 AI Studio 抵扣金领取说明？请确认登录的是主订阅账号，首次领取时保留自动应用选项，后续抵扣金将按月入账。" },
   }
   plugin.auth.usage = async (getAuth) => {
     const account = await getAuth()
     return { user: account?.accountId, signIn: "kept", windows: [], actions: cookiesOf(account) ? [credits] : [] }
   }
   plugin.auth.action = async (getAuth, _provider, { id }) => {
-    if (id !== credits.id || !cookiesOf(await getAuth())) throw new Error("此账号无法打开 AI Studio 抵扣金设置。")
+    if (id !== credits.id || !cookiesOf(await getAuth())) throw new Error("此账号无法打开 AI Studio 抵扣金领取说明。")
     return {
-      url: "https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits",
-      message: "Complete setup in AI Studio. Google applies future credits when Auto-apply is enabled.",
-      messages: { zh: "请在 AI Studio 完成首次领取。启用自动应用后，Google 会按月入账。" },
+      url: "https://aistudio.google.com/docs/google-ai-plans",
+      message: "In AI Studio, select Claim monthly credits and keep Auto-apply checked.",
+      messages: { zh: "在 AI Studio 中选择「Claim monthly credits」，保留自动应用选项。" },
     }
   }
   return plugin

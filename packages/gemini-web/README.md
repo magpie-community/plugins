@@ -112,16 +112,16 @@ time to start answering.
 ## Monthly Gemini API credits
 
 In magpie versions with account card actions, select **AI Studio API credits**
-on a signed-in Gemini Web card. Confirm to open [Google's claim page](https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits)
+on a signed-in Gemini Web card. Confirm to open [Google's instructions](https://aistudio.google.com/docs/google-ai-plans)
 in your default browser. Check that the browser is signed in as the primary
 Google AI Pro or Ultra subscriber. It may use a different account from the
 plugin's separate browser profile. The button shows no eligibility or balance.
 
-For the first claim, choose the project and billing account, review the terms
-and redeem in AI Studio. New Prepay accounts require a minimum $5 deposit.
+In AI Studio, select **Claim monthly credits** or **Redeem**. For the first
+claim, choose the project and billing account, review the terms and redeem.
+New Prepay accounts require a minimum $5 deposit.
 Leave **Auto-apply future Google Developer Program credits to this billing account**
-checked so Google applies future monthly grants automatically. See
-[Google's instructions](https://aistudio.google.com/docs/google-ai-plans).
+checked so Google applies future monthly grants automatically.
 
 To use the credits for code generation, enter the project's paid AI Studio key
 in magpie's **Google Gemini** preset (`google`). Usage beyond the credits may
@@ -149,8 +149,8 @@ incur charges. Requests to `gemini-web` still use the web app.
 
 ### 每月 Gemini API 抵扣金
 
-在支持账号卡片操作的 magpie 中，点击已登录的 Gemini 网页版账号卡片上的 **AI Studio API 抵扣金**，确认后在默认浏览器打开 [Google 领取页](https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits)。默认浏览器与插件的独立浏览器可能登录了不同账号，请核对当前账号是否为 Google AI Pro 或 Ultra 主订阅账号。按钮不显示领取资格或余额。
+在支持账号卡片操作的 magpie 中，点击已登录的 Gemini 网页版账号卡片上的 **AI Studio API 抵扣金**，确认后在默认浏览器打开 [Google 领取说明](https://aistudio.google.com/docs/google-ai-plans)。默认浏览器与插件的独立浏览器可能登录了不同账号，请核对当前账号是否为 Google AI Pro 或 Ultra 主订阅账号。按钮不显示领取资格或余额。
 
-首次领取时，在 AI Studio 选择项目和结算账号，阅读条款并自行确认领取。新建 Prepay 结算账号至少需要预付 5 美元。保留 **Auto-apply future Google Developer Program credits to this billing account** 选项，Google 会自动将后续每月的抵扣金计入该结算账号。详见 [Google 套餐说明](https://aistudio.google.com/docs/google-ai-plans)。
+首次领取时，在 AI Studio 中选择 **Claim monthly credits** 或 **Redeem**，再选择项目和结算账号，阅读条款并自行确认领取。新建 Prepay 结算账号至少需要预付 5 美元。保留 **Auto-apply future Google Developer Program credits to this billing account** 选项，Google 会自动将后续每月的抵扣金计入该结算账号。
 
 要用抵扣金生成代码，请在 magpie 内置的 **Google Gemini**（`google`）中填入该项目的付费 API Key。超出抵扣金的用量可能产生费用。`gemini-web` 仍使用网页版额度。

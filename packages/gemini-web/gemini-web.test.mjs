@@ -1258,7 +1258,7 @@ test("Brave's wrapper and its own binary in one install directory count as one b
   }
 })
 
-test("the signed-in card opens Google's monthly credit setup without a daily check-in", async () => {
+test("the signed-in card opens Google's monthly credit instructions without a daily check-in", async () => {
   const { auth } = await plugin({ magpie: { cardActions: true } })
   const account = async () => SIGNED_IN
   const card = await auth.usage(account)
@@ -1269,9 +1269,9 @@ test("the signed-in card opens Google's monthly credit setup without a daily che
   expect(credits.label).toContain("AI Studio")
   expect(credits.confirms.zh).toContain("自动应用")
   expect(await auth.action(account, {}, { id: credits.id })).toEqual({
-    message: "Complete setup in AI Studio. Google applies future credits when Auto-apply is enabled.",
-    messages: { zh: "请在 AI Studio 完成首次领取。启用自动应用后，Google 会按月入账。" },
-    url: "https://aistudio.google.com/prompts/new_chat?dialog=gdp-claim-credits",
+    message: "In AI Studio, select Claim monthly credits and keep Auto-apply checked.",
+    messages: { zh: "在 AI Studio 中选择「Claim monthly credits」，保留自动应用选项。" },
+    url: "https://aistudio.google.com/docs/google-ai-plans",
   })
   expect(auth.checkin).toBeUndefined()
 })
