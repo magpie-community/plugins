@@ -440,6 +440,16 @@
     { "package": "magpie-provider-litellm", "name": "LiteLLM", "icon": "https://raw.githubusercontent.com/et84121/magpie-provider-litellm/75e700cb1197df0f0077737b0c142681fce51cc1/icon.svg", "providers": ["litellm"], "community": true,
       "summary": { "en": "Your own self-hosted LiteLLM proxy, with its URL and a virtual key: the models the key can use, each sent on its native protocol, and the key's, user's and team's budgets as usage.", "zh": "接入你自己部署的 LiteLLM 代理，填写地址和虚拟密钥：自动发现该密钥可用的模型，每个模型走各自的原生协议，并把密钥、用户和团队的预算显示为用量。" } },
     {
+      "package": "magpie-kettu-quotas",
+      "name": "Kettu Quotas",
+      "kind": "page",
+      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.4.1/page/icon.svg",
+      "summary": {
+        "en": "Shows Magpie quotas and totals in Kettu, preferring native readings. Unofficial, Windows Kettu 0.1.65 only. Backs up and modifies app.asar including device sessions after local confirmation. Restore before uninstalling. Sending quota cards with masked emails to paired Android devices is off by default.",
+        "zh": "在 Kettu 显示 Magpie 账号额度与汇总，原生额度优先。非官方，仅支持 Windows Kettu 0.1.65。本机确认后备份并修改 app.asar（含设备会话模块），卸载前请还原。向已配对 Android 设备发送邮箱已遮挡的额度卡片，默认关闭。"
+      }
+    },
+    {
       "package": "magpie-quota-hud",
       "name": "Quota HUD",
       "kind": "page",
