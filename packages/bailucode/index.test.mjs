@@ -637,6 +637,36 @@ test("a portal error page says what it said, not just the status", async () => {
   expectMatch(value.error, /上游网关不可用/)
 })
 
+// plugins#2342: JSON 正文取它的 message；会话自己的 cookie 值、回复里不是会话值
+// 的 JWT 都打码；不是 JSON 的长正文在 200 字处截断。
+test("a failed claim keeps a JSON message with the session's values and a JWT masked", async () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhYmMifQ", "c2lnbmF0dXJl"].join(".")
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response(JSON.stringify({ message: `限流 sid=abcdefgh12345 csrf=zzzzzzzz9999 ${jwt}` }), 429)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "sid=abcdefgh12345; csrf=zzzzzzzz9999" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 429/)
+  expectMatch(got.message, /sid=… csrf=… …/)
+  expectNotMatch(got.message, /abcdefgh12345/)
+  expectNotMatch(got.message, /zzzzzzzz9999/)
+  expectNotMatch(got.message, /eyJzdWIiOiJhYmMifQ/)
+})
+
+test("a long reply is cut at 200 characters", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response("y".repeat(500), 503)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "sid=abcdefgh12345" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 503：y{200}…/)
+  expectNotMatch(got.message, /y{201}/)
+})
+
 // #1828: LingYingNX's Chrome++ portable, unpacked at D:\普通软件\Chrome++_beta\Chrome
 // and registered as the default browser (the command below is their registry's,
 // from #1557), with no Chrome or Edge under Program Files.
