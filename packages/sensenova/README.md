@@ -69,6 +69,13 @@ Windows 上 DPAPI 不可用时（漫游配置、损坏的 profile、没有用户
 明文并记录原因，账号不会因此刷新失败。其他平台没有 DPAPI，按 0.1.x 的做法存明文
 （magpie 把它放在你自己的数据目录里）。
 
+另外，`repair_reasoning_alias`（默认开）修复 magpie#7668：只在支持的
+SenseNova 6.8 Flash 模型的 chat-completions 路径上，发送前从同时带 `reasoning`
+和 `reasoning_content` 的 assistant 消息里删掉 `reasoning`，保留
+`reasoning_content`（与 magpie core 一致）。单独的 `reasoning` 是真实思考文本，
+不会改动；user/tool 消息、其他模型和其他路径也原样通过。它有独立开关：关掉
+`context_guard` 不影响此项；`context_guard` 本身不修改请求体。
+
 ## 开发
 
     bun test packages/sensenova
@@ -108,10 +115,14 @@ re-label it as `400 context_length_exceeded`, keeping the vendor's message:
   a tokenizer or a mathematical upper bound; a false positive costs at most one
   extra context compaction/retry and never blocks a served request.
 
-Separately, `repair_reasoning_alias` (default on) drops only the replayed
-`reasoning` alias on flash-6.8 chat before sending, keeping `reasoning_content`
-as magpie core does. It has its own switch: turning `context_guard` off does not
-turn this repair off. The guard itself does not touch the request body.
+Separately, `repair_reasoning_alias` (default on) fixes magpie#7668 on the
+chat-completions path for the exact supported SenseNova 6.8 Flash ids. Before
+sending, it deletes `reasoning` only from an `assistant` message that also
+carries `reasoning_content`, and keeps `reasoning_content` as magpie core does.
+A lone `reasoning` is real thinking text and is left alone; user and tool
+messages, other models and other paths pass through untouched. It has its own
+switch: turning `context_guard` off does not turn this repair off. The guard
+itself does not touch the request body.
 
 The low estimator under-counts measured text families (English ~6 bytes/token with measured run caps of 8/128/16/8/64, CJK 0.4/char, digits 3.5/char, emoji 2, images skipped, reply budget not counted); on the 21 training families it never exceeds the real count (median 0.58x). The high estimator is entropy-band calibrated on 33 API-measured families; it favours recall over precision. The full 33-family corpus (21 training + 12 held-out; each row has the exact text and API prompt_tokens/content) is committed in `testdata/high-estimator-corpus.json`. Across all 38 measured families (those 33 plus five magpie-core repeated-word fixtures) the high estimate stays at or above the real count, min 1.005x, median ~1.9x, max 3.08x. Structural overhead is per wire: chat 100 (measured 127), Anthropic 4, Responses 4. The window comes from the live catalogue.
 
@@ -125,7 +136,11 @@ options control the guard, plus the separate repair switch:
 
 - `context_guard` (default on) — the guard itself; off disables it everywhere and keeps every vendor error.
 - `context_guard_generous_estimate` (default off) — classify with the high estimate instead of the default low one.
-- `repair_reasoning_alias` (default on) — drop the replayed `reasoning` alias before sending; independent of the guard.
+- `repair_reasoning_alias` (default on) — on the chat-completions path of the
+  exact supported SenseNova 6.8 Flash ids, drop `reasoning` only from assistant
+  messages that also carry `reasoning_content`; keep `reasoning_content`. A
+  lone `reasoning`, user/tool messages, other models and other paths pass
+  through untouched. Independent of the guard.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue

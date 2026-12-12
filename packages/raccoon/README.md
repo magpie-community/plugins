@@ -53,6 +53,15 @@ level and lets the model's own default stand — that turns thinking off for a m
 whose catalog default is `off` (`sn-qwen4-max`, `sn-sensenova-6-8-flash-lite`) and
 leaves a model that thinks anyway thinking.
 
+### Reasoning-alias compatibility
+
+Separate from thinking levels: on the chat-completions path (streaming or not),
+for the exact ids `sn-sensenova-6-8-flash-lite`, `sn-sensenova-6-8-flash` and
+`sn-sensenova-6-8-flash-p`, the plugin deletes `reasoning` only from an
+`assistant` message that also carries `reasoning_content`, keeping
+`reasoning_content` (magpie#7668). A lone `reasoning` is real thinking text and
+is kept; user/tool messages, other models and other paths pass through untouched.
+
 ## 中文
 
 商汤小浣熊（SenseTime Raccoon / `xiaohuanxiong.com`）OpenCode & Magpie 提供商插件。
@@ -92,6 +101,10 @@ leaves a model that thinks anyway thinking.
 在 `level_1/3/5` 的模型上实际发的是 `最低→1、低→3、中→3、高→5、最高→5`；在 `level_1/2/4/5` 上是 `1、2、4、4、5`。`reasoning_effort` 字段本身不会被转发——厂商把它当另一个开关，看到它反而会思考得更少。
 
 `off` 不是厂商认的取值：它关不掉本来就默认思考的模型（`sn-deepseek-v4-1-flash-1017` 实测，`raccoon_thinking_level: "off"` 得到 452 个思考 token，完全不传字段是 409）。所以 `off` 的做法是不发档位、交给模型自己的默认值——目录默认是 `off` 的模型（`sn-qwen4-max`、`sn-sensenova-6-8-flash-lite`）会因此不思考，而本来就会思考的模型仍然思考。
+
+### reasoning 别名兼容
+
+与思考强度无关的另一项修复（magpie#7668）：仅在 chat-completions 路径（流式或非流式）上，对三个精确模型 ID `sn-sensenova-6-8-flash-lite`、`sn-sensenova-6-8-flash`、`sn-sensenova-6-8-flash-p`，当 `assistant` 消息同时带有 `reasoning` 和 `reasoning_content` 时，只删除 `reasoning`、保留 `reasoning_content`。单独的 `reasoning` 是真实思考文本，不会改动；user/tool 消息、其他模型和其他路径都原样通过。
 
 
 ### Browser callback lifecycle

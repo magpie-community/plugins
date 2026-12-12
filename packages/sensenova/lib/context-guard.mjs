@@ -306,11 +306,15 @@ const GENERIC_INVALID = /inference request is invalid/i;
 
 /**
  * magpie#7668: streamed and non-streamed SenseNova 6.8 Flash chat rejects a
- * replayed `reasoning` alias. Direct probes showed 400 for equal strings,
+ * replayed `reasoning` alias. Direct probes saw 400 for equal strings,
  * different strings, object/number values, on user/tool messages and without
- * streaming. Magpie core keeps `reasoning_content` and drops only `reasoning`;
- * this follows the same rule so the reasoning text is not lost. `reasoning_details`
- * is left untouched. The id set is exact: a parts test also matches ids like
+ * streaming — but that is what the probes saw, not what this code does. Only
+ * an assistant turn that carries both `reasoning` and `reasoning_content` is
+ * rewritten (see `dropReasoningAliases`); a lone `reasoning` is real reasoning
+ * text and is left intact, and user/tool turns are never touched. Magpie core
+ * keeps `reasoning_content` and drops only `reasoning`; this follows the same
+ * rule so the reasoning text is not lost. `reasoning_details` is left
+ * untouched. The id set is exact: a parts test also matches ids like
  * `sensenova-6.5-flash-128k` that were never measured.
  */
 const FLASH68_IDS = new Set(["sensenova-6.8-flash-lite", "sensenova-6.8-flash"]);
@@ -347,8 +351,11 @@ function dropReasoningAliases(body) {
 /**
  * Standalone pre-send normalization for magpie#7668. It is independent of the
  * context guard: turning the guard off must not turn off this fix, and a
- * request whose body is not covered here goes out unchanged. Only flash-6.8
- * chat requests with a `reasoning` key on at least one message are rewritten.
+ * request whose body is not covered here goes out unchanged. Only supported
+ * SenseNova 6.8 Flash chat-completions requests are rewritten: an assistant
+ * turn carrying both `reasoning` and `reasoning_content` loses only
+ * `reasoning`, and `reasoning_content` is kept. A lone `reasoning`, user/tool
+ * messages and every other model or path pass through untouched.
  */
 export function reasoningAliasFetch(next) {
   return async function normalizeReasoning(input, init = {}) {
