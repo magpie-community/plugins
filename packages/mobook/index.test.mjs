@@ -15,6 +15,7 @@ import {
   fetchApiKeyConfig,
   fetchFlowPages,
   apiCall,
+  claimCheckin,
   ensureBot,
   loginBySms,
   parseSession,
@@ -1047,6 +1048,19 @@ test('签到：领取失败且复查失败时不虚报每日额度', async () =>
   } finally { globalThis.fetch = original }
 })
 
+
+test('签到：5xx 即使正文 code 0 也算失败，并说出状态和正文里的话（plugins#2342）', async () => {
+  const json500 = async () => new Response(JSON.stringify({ code: 0, success: true, message: '渠道暂时不可用' }), { status: 500, headers: { 'content-type': 'application/json' } })
+  await assert.rejects(
+    () => claimCheckin({ tk: 'pu', uid: '6810' }, 36, { fetchImpl: json500 }),
+    (error) => /HTTP 500/.test(error.message) && /渠道暂时不可用/.test(error.message),
+  )
+  const html500 = async () => new Response('<html><body><h1>Bad gateway</h1></body></html>', { status: 502, headers: { 'content-type': 'text/html' } })
+  await assert.rejects(
+    () => claimCheckin({ tk: 'pu', uid: '6810' }, 36, { fetchImpl: html500 }),
+    (error) => /HTTP 502/.test(error.message) && /Bad gateway/.test(error.message),
+  )
+})
 
 test('流水截断：触顶时 truncated=true', async () => {
   const { fetchImpl } = mockFetch({
