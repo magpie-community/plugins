@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Copy resume command copies.** In a magpie whose page bridge has `magpie.copy`, the click puts the command on the clipboard through magpie and the button says "Copied" for a moment. In an older magpie, or when the clipboard refuses it, the command is shown selected in the button's place and stays until the panel closes; before, the page's refresh each second took it away at once and nothing was copied. Reported by enocxzlw on X ([@cxzlw](https://github.com/cxzlw)).
 - The code scrolling on a busy worker's desk monitor stays on its screen in the ISO and 2D views; its longest line ran out past the monitor's edge. Reported by enocxzlw on X ([@cxzlw](https://github.com/cxzlw)).
 
 ## 0.3.11 · 2026-12-12
