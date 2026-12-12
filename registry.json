@@ -593,6 +593,7 @@
         "en": "Xiaohongshu's Dots AI as a Magpie web search source, plus tools for every agent to read a note's full text, images and all comments, and to collect a search's notes. Uses a dedicated Chrome profile; no local OCR. Unofficial: automated use may rate-limit or ban the account, and every web search is recorded as a Dots conversation.",
         "zh": "把小红书内置的「点点」AI 接入 Magpie：作为网页搜索源，也给每个 agent 提供读取笔记正文、全部图片和评论、批量采集工具。使用独立 Chrome 登录态，不做本地 OCR。非官方；自动化访问可能导致账号被限流或封禁，且每次网页搜索都会在点点留下一条对话记录。"
       }
-    }
+    },
+    {"package": "@magpie-community/opencode-doubao-mobile-auth", "name": "Doubao Work Mobile", "providers": ["doubao-mobile"], "community": true, "summary": {"en": "Unofficial Doubao Work through its private HTTPS /alice endpoints using your own account. Unlike desktop-driven doubao-work and magpie-doubao's desktop Chrome sign-in, adds native Android sign-in only on hosts implementing the documented private-file bridge; current stock hosts do not provide it. Account models, streaming and usage reuse magpie-doubao 0.2.5; the same account shares its original credit pool. Android host APK and real-account verification pending.", "zh": "非官方豆包工作插件，使用你自己的账号调用其私有 HTTPS /alice 接口。区别于驱动电脑客户端的 doubao-work 和依赖桌面 Chrome 登录的 magpie-doubao：新增实现文档所述私有文件通道的宿主内安卓登录，现有标准宿主尚不提供该通道。模型、流式对话与额度沿用 magpie-doubao 0.2.5；同一账号消耗同一积分池。安卓配套 APK 与真实账号验证仍待完成。"}}
   ]
 }

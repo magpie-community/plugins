@@ -1,0 +1,47 @@
+{
+  "name": "@magpie-community/opencode-doubao-mobile-auth",
+  "version": "0.1.0",
+  "description": "Unofficial Doubao Work provider with native Android sign-in and account model discovery. Requires an Android host implementing the documented private login bridge.",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "lib",
+    "README.md",
+    "CREDITS.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "author": "Xiaofoong",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins",
+    "directory": "packages/doubao-mobile"
+  },
+  "keywords": [
+    "magpie",
+    "opencode",
+    "opencode-plugin",
+    "doubao",
+    "doubao-work",
+    "android"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "magpie": {
+    "name": "豆包工作 · 手机登录",
+    "maxConcurrency": 1,
+    "summary": {
+      "en": "Unofficial Doubao Work through its private HTTPS /alice endpoints using your own account. Unlike desktop-driven doubao-work and magpie-doubao's desktop Chrome sign-in, adds native Android sign-in only on hosts implementing the documented private-file bridge; current stock hosts do not provide it. Account models, streaming and usage reuse magpie-doubao 0.2.5; the same account shares its original credit pool. Android host APK and real-account verification pending.",
+      "zh": "非官方豆包工作插件，使用你自己的账号调用其私有 HTTPS /alice 接口。区别于驱动电脑客户端的 doubao-work 和依赖桌面 Chrome 登录的 magpie-doubao：新增实现文档所述私有文件通道的宿主内安卓登录，现有标准宿主尚不提供该通道。模型、流式对话与额度沿用 magpie-doubao 0.2.5；同一账号消耗同一积分池。安卓配套 APK 与真实账号验证仍待完成。"
+    }
+  },
+  "exports": {
+    ".": "./opencode2.mjs",
+    "./server": "./opencode.mjs"
+  }
+}
