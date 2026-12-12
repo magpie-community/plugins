@@ -191,7 +191,7 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   magpie asks the next account or member.
 - **A 403 is not necessarily a signed-out account.** Only the codes CodeArts
   Agent itself treats as a missing or expired token mark the sign-in as expired:
-  `APIG.0613` and `DEV.00000001` through `DEV.00000003`. Every other 403 keeps
+  `APIG.0613` and `DEV.00000001` through `DEV.00000003`. Every other ordinary 403 keeps
   the sign-in (`NOT_IN_WHITELIST`), including the authorisation, free-time and
   no-project codes `TM.00001005`, `TM.00001021`, `TM.00020025` and
   `TM.00020007`. The WAF's `TM.00000001` (or any response whose text contains
