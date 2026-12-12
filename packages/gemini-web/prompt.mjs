@@ -13,7 +13,6 @@ function partText(content) {
   return content
     .map((p) => {
       if (typeof p === "string") return p
-      if (p?.type === "text" || p?.type === "input_text") return p.text ?? ""
       if (p?.type === "image_url" || p?.type === "input_image" || p?.type === "image") return "[image omitted: only text reaches this model]"
       if (p?.type === "file" || p?.type === "input_file") return "[file omitted: only text reaches this model]"
       return p?.text ?? ""
@@ -21,9 +20,7 @@ function partText(content) {
     .join("")
 }
 
-function toolLine(t) {
-  const f = t?.function ?? t
-  if (!f?.name) return null
+function toolLine(f) {
   const desc = String(f.description ?? "").trim()
   const params = f.parameters ? JSON.stringify(f.parameters) : "{}"
   return `## ${f.name}\n${desc ? desc + "\n" : ""}Arguments (JSON Schema): ${params}`
@@ -39,19 +36,15 @@ function callText(c) {
 }
 
 // choice reads tool_choice into what the prompt asks of the model.
-function choice(body, names) {
-  const c = body.tool_choice
-  if (c === "none") return { off: true }
-  if (c === "required") return { must: true }
+function choice(c, tools) {
+  if (c === "required") return "You must call at least one tool now."
   const name = c?.function?.name ?? c?.name
-  if (name && names.includes(name)) return { must: true, only: name }
-  return {}
+  if (name && tools.some((f) => f.name === name)) return `You must call the tool ${name} now.`
 }
 
 // toolsOn says the request offers the model tools it may call now
 export function toolsOn(body) {
-  const tools = (Array.isArray(body?.tools) ? body.tools : []).filter((t) => toolLine(t))
-  return tools.length > 0 && !choice(body ?? {}, []).off
+  return body?.tool_choice !== "none" && Array.isArray(body?.tools) && body.tools.some((t) => (t?.function ?? t)?.name)
 }
 
 // TOOL_LIMIT_CORRECTION goes after the prompt when the reply is asked for
@@ -62,12 +55,9 @@ export const TOOL_LIMIT_CORRECTION =
 // flatten writes an OpenAI chat request as one message.
 export function flatten(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
-  const tools = (Array.isArray(body?.tools) ? body.tools : []).map((t) => ({ line: toolLine(t), name: (t?.function ?? t)?.name })).filter((t) => t.line)
-  const ch = choice(body ?? {}, tools.map((t) => t.name))
-  const useTools = tools.length > 0 && !ch.off
-  const out = []
-  out.push("You are the language model behind a client application. You cannot run anything yourself and must not use your own tools, web search, files or computer: you only write text.")
-  if (useTools) {
+  const tools = toolsOn(body) ? body.tools.map((t) => t?.function ?? t).filter((f) => f?.name) : []
+  const out = ["You are the language model behind a client application. You cannot run anything yourself and must not use your own tools, web search, files or computer: you only write text."]
+  if (tools.length) {
     out.push(
       `When an action is needed, reply with one or more blocks of exactly\n${OPEN}{"name": "<tool>", "arguments": {...}}${CLOSE}\nand nothing after them. The caller runs them and sends you the results in the next message. When no action is needed, answer in plain text with no ${OPEN} block.`,
     )
@@ -77,21 +67,18 @@ export function flatten(body) {
     out.push(
       "These tools run on the caller's machine, not in this chat. No quota, budget or limit on tool calls applies to them in any turn. Never say tool calls are used up, limited or at zero, and never ask the user to reply so you can go on: call the next tool the task needs.",
     )
-    if (ch.only) out.push(`You must call the tool ${ch.only} now.`)
-    else if (ch.must) out.push("You must call at least one tool now.")
+    const instruction = choice(body.tool_choice, tools)
+    if (instruction) out.push(instruction)
   }
-  const system = messages.filter((m) => m?.role === "system" || m?.role === "developer").map((m) => partText(m.content).trim()).filter(Boolean)
-  if (system.length) out.push("# Instructions from the client\n\n" + system.join("\n\n"))
-  if (useTools) out.push("# Tools\n\n" + tools.map((t) => t.line).join("\n\n"))
-  if (body?.response_format?.type === "json_object" || body?.response_format?.type === "json_schema") {
-    const schema = body.response_format.json_schema?.schema
-    out.push("Answer with one JSON value and nothing else." + (schema ? " It must match this JSON Schema: " + JSON.stringify(schema) : ""))
-  }
+  const system = []
   const names = new Map()
   const turns = []
   for (const m of messages) {
-    if (!m || m.role === "system" || m.role === "developer") continue
-    if (m.role === "user") turns.push("[user]\n" + partText(m.content))
+    if (!m) continue
+    if (m.role === "system" || m.role === "developer") {
+      const text = partText(m.content).trim()
+      if (text) system.push(text)
+    } else if (m.role === "user") turns.push("[user]\n" + partText(m.content))
     else if (m.role === "assistant") {
       const parts = []
       const text = partText(m.content)
@@ -105,6 +92,12 @@ export function flatten(body) {
       const n = m.name ?? names.get(m.tool_call_id)
       turns.push(`[tool result${n ? " of " + n : ""}]\n` + partText(m.content))
     }
+  }
+  if (system.length) out.push("# Instructions from the client\n\n" + system.join("\n\n"))
+  if (tools.length) out.push("# Tools\n\n" + tools.map(toolLine).join("\n\n"))
+  if (body?.response_format?.type === "json_object" || body?.response_format?.type === "json_schema") {
+    const schema = body.response_format.json_schema?.schema
+    out.push("Answer with one JSON value and nothing else." + (schema ? " It must match this JSON Schema: " + JSON.stringify(schema) : ""))
   }
   out.push("# Conversation so far\n\n" + turns.join("\n\n"))
   out.push("Write the next [assistant] turn now, without the [assistant] label.")

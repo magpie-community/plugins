@@ -1,5 +1,6 @@
 export const OPEN = "<tool_call>"
 export const CLOSE = "</tool_call>"
+const BLOCK = new RegExp(`${OPEN}(.*?)(?:${CLOSE}|$)`, "gs")
 
 // toolLimitClaims are a reply saying its tool calls are used up, limited
 // or at zero, in the words 4 Neon used for it (Simplified and Traditional,
@@ -28,13 +29,11 @@ const JSON_AT = /(^|\n)[ \t]*\{\s*"tool_calls"\s*:/g
 const inCode = (text, at) => (text.slice(0, at).match(/```/g)?.length ?? 0) % 2 === 1
 
 // jsonStarts are where each such object's "{" is, outside code
-function jsonStarts(text) {
-  const out = []
+function* jsonStarts(text) {
   for (const m of text.matchAll(JSON_AT)) {
     const at = text.indexOf("{", m.index)
-    if (!inCode(text, at)) out.push(at)
+    if (!inCode(text, at)) yield at
   }
-  return out
 }
 
 // jsonEnd is where the JSON value at the start of v ends, -1 while it is
@@ -81,20 +80,19 @@ function jsonCalls(v) {
 // first <tool_call> or {"tool_calls" line, or a tail that could be the
 // start of one.
 export function heldFrom(text) {
-  let at = text.indexOf(OPEN)
-  const j = jsonStarts(text)[0]
-  if (j !== undefined && (at < 0 || j < at)) at = text.lastIndexOf("\n", j) + 1
+  const at = text.indexOf(OPEN)
+  const [j] = jsonStarts(at < 0 ? text : text.slice(0, at))
+  if (j !== undefined) return text.lastIndexOf("\n", j) + 1
   if (at >= 0) return at
-  const nl = text.lastIndexOf("\n")
-  const line = text.slice(nl + 1)
-  const bare = line.replace(/\s+/g, "")
-  if (bare && JSON_KEY.startsWith(bare) && !inCode(text, nl + 1)) return nl + 1
+  const lineStart = text.lastIndexOf("\n") + 1
+  const bare = text.slice(lineStart).replace(/\s+/g, "")
+  if (bare && JSON_KEY.startsWith(bare) && !inCode(text, lineStart)) return lineStart
   for (let n = Math.min(OPEN.length - 1, text.length); n > 0; n--) if (OPEN.startsWith(text.slice(-n))) return text.length - n
   return text.length
 }
 
 function parseCall(raw) {
-  let s = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()
+  const s = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
   let v
   try { v = JSON.parse(s) } catch { return null }
   if (Array.isArray(v)) v = v[0]
@@ -111,31 +109,24 @@ function parseCall(raw) {
 // isn't a call it can read stays in the text, so nothing the model wrote is
 // lost. An unclosed last block is read to the end.
 export function parse(text, newId = () => "call_" + Math.random().toString(36).slice(2, 14)) {
-  const calls = []
+  const found = []
   const lifted = []
-  let rest = ""
-  let i = 0
-  while (i < text.length) {
-    const at = text.indexOf(OPEN, i)
-    if (at < 0) { rest += text.slice(i); break }
-    rest += text.slice(i, at)
-    const end = text.indexOf(CLOSE, at + OPEN.length)
-    const raw = text.slice(at + OPEN.length, end < 0 ? text.length : end)
+  let rest = text.replace(BLOCK, (block, raw) => {
     const call = parseCall(raw)
-    if (call) calls.push({ id: newId(), type: "function", function: call })
-    else rest += text.slice(at, end < 0 ? text.length : end + CLOSE.length)
-    i = end < 0 ? text.length : end + CLOSE.length
-  }
+    if (!call) return block
+    found.push(call)
+    return ""
+  })
   // a whole {"tool_calls":[…]} object on a line of its own is its calls
-  for (const at of jsonStarts(rest).reverse()) {
-    const end = jsonEnd(rest.slice(at))
-    const got = end < 0 ? null : jsonCalls(rest.slice(at, at + end))
+  for (const at of [...jsonStarts(rest)].reverse()) {
+    const tail = rest.slice(at)
+    const end = jsonEnd(tail)
+    const got = end < 0 ? null : jsonCalls(tail.slice(0, end))
     if (!got) continue
     lifted.unshift(...got)
-    rest = rest.slice(0, at) + rest.slice(at + end)
+    rest = rest.slice(0, at) + tail.slice(end)
   }
-  for (const c of lifted) calls.push({ id: newId(), type: "function", function: c })
+  const calls = found.concat(lifted).map((fn) => ({ id: newId(), type: "function", function: fn }))
   // fences left empty around a call (```xml … ```) are not text
-  const cleaned = calls.length ? rest.replace(/```[a-z]*\s*```/gi, "") : rest
-  return { text: calls.length ? cleaned.trim() : rest, calls, raw: rest }
+  return { text: calls.length ? rest.replace(/```[a-z]*\s*```/gi, "").trim() : rest, calls, raw: rest }
 }
