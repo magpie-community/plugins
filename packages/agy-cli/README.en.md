@@ -8,6 +8,45 @@ an `agy` process.
 **[中文 → README.md](README.md)** · Provenance, licensing and migration notes:
 [NOTICE.md](NOTICE.md)
 
+## Clients that rewrite history
+
+A client that may replace its own earlier turns — folding them into a summary,
+compacting, or editing them — declares it with `x-client-history: rewrite`, and
+sends `x-magpie-session` with a stable id of its own for the conversation,
+distinct from every other independent conversation. Both headers go on every
+request of that conversation: a request without the declaration is keyed by its
+opening again, and gets a session of its own. Without a session id there is
+nothing that names the conversation across a rewrite, so the declaration
+changes nothing.
+
+Magpie hands a plugin only the client headers a provider lists in its
+`passHeaders`: `X-Magpie-*` is the prefix Magpie sets itself and, like auth and
+connection headers, can never be listed. The Web UI does not offer the field for
+plugin-backed providers yet, so add it by hand to the `agy-cli` provider in
+`~/.config/magpie/providers.json`:
+
+```json
+{ "passHeaders": ["X-Client-History"] }
+```
+
+(or through the UI once it offers the field). Without it the header arrives
+empty, and the plugin behaves as before, keyed by its opening.
+
+It comes with one obligation: rewrite history only between turns, never while a
+tool result is still on its way. Ordinary edits are fine, and rewriting a turn
+whose results were already delivered is what this is for.
+
+With the declaration, the session id replaces the opening message in the
+process key, so a rewritten opening keeps the conversation's agy. On an
+incompatible history between turns, a compatible idle agy opens a new ACP
+session in its existing workspace: the bridge logs `reason=history_replay` and
+sends the client's current transcript, subject to the usual replay limits, so
+the rewritten turns stay out of agy's context.
+
+The limits are agy's own. An evicted process, or one whose instructions, tools
+or model changed, cannot be reused, and the conversation starts on a new one. A
+reused workspace does not guarantee a cache hit.
+
 ## What it is
 
 The plugin runs as a Magpie provider. A client sends an Anthropic Messages
