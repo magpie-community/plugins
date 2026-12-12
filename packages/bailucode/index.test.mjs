@@ -552,6 +552,16 @@ test("a credit claim is reported in credits, not in the tokens the portal pays",
   expectMatch(got.message, /\+3,500 Credits/)
 })
 
+test("a claim quoting a shorthand unit is read the same way", async () => {
+  for (const [sub, credited] of [["+3.5k Credits · 签到额度", 3500], ["+1.2万 Credits", 12000], ["+2M Credits", 2000000]]) {
+    const claims = [{ id: "checkin", sub, reward: 10500000, claimed: false }]
+    const fetch = mockFetch((url, init) => (init?.method === "POST" ? response({ success: true }) : response(dashboardWith(claims), 200)))
+    const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+    const got = await plugin.auth.checkin(async () => fakeAuth())
+    expectEqual(got.credit, credited)
+  }
+})
+
 test("a token-only pack claim is quoted in tokens and adds no credits", async () => {
   const claims = [
     { id: "checkin", sub: "+3,500 Credits · 签到额度", reward: 10500000, claimed: false },
@@ -898,14 +908,6 @@ test("a send still pending when the DevTools socket closes is rejected", async (
     globalThis.fetch = realFetch
   }
 })
-
-// ---- 路由：配置了代理就只走代理 ------------------------------------------------
-
-
-
-
-
-
 
 test("a failed read keeps the last good wallet with an as-of note", async () => {
   let calls = 0

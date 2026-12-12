@@ -849,11 +849,15 @@ const CLAIMS = {
 // — a "+500 万 Tokens" pack, or a claim with no line at all — and then nothing
 // is added: a token count is not a credit count.
 function creditsInSub(sub) {
-  const match = /\+\s*([\d.,]+)\s*(万|亿)?\s*Credits/i.exec(String(sub || ""))
+  const match = /\+\s*([\d.,]+)\s*(k|K|M|万|亿)?\s*Credits/i.exec(String(sub || ""))
   if (!match) return null
   const n = Number(match[1].replace(/[,，]/g, ""))
   if (!Number.isFinite(n)) return null
-  return match[2] === "万" ? n * 10_000 : match[2] === "亿" ? n * 100_000_000 : n
+  if (match[2] === "万") return n * 10_000
+  if (match[2] === "亿") return n * 100_000_000
+  if (match[2] === "k" || match[2] === "K") return n * 1_000
+  if (match[2] === "M") return n * 1_000_000
+  return n
 }
 
 // 门户按北京时间的自然日发这份额度。
