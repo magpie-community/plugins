@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.13 · 2026-12-12
+
+### Fixed
+
+- **Antigravity CLI (`agy`)**: a completed turn with an empty final reply no longer leaves the desk stuck on thinking. Thinking-only steps, pending tools, and terminal errors still retain their state.
+
 ## 0.3.12 · 2026-12-12
 
 ### Fixed
