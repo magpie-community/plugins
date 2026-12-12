@@ -2,11 +2,10 @@ export const APP = "https://gemini.google.com"
 const GENERATE = APP + "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 const BATCH = APP + "/_/BardChatUi/data/batchexecute"
 const ROTATE = "https://accounts.google.com/RotateCookies"
-const CHROME = "146.0.0.0"
 
 export const userAgent = (platform = process.platform) => {
   const os = platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : platform === "win32" ? "Windows NT 10.0; Win64; x64" : "X11; Linux x86_64"
-  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME} Safari/537.36`
+  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36`
 }
 
 // Inline prompts past ~600K chars are ignored or refused with error [3] by Gemini web.
@@ -15,10 +14,7 @@ export const MAX_PROMPT = 600_000
 export class GeminiError extends Error {
   constructor(message, { code = "gemini_error", status = 502, signIn = false } = {}) {
     super(message)
-    this.name = "GeminiError"
-    this.code = code
-    this.status = status
-    this.signIn = signIn
+    Object.assign(this, { name: "GeminiError", code, status, signIn })
   }
 }
 
@@ -34,11 +30,7 @@ const CARBON_SLOTS = { 6: [1], 30: [], 49: 40, 68: 2, 83: 1, 91: 1, 96: 1, 98: 1
 const BASE_SLOTS = { 1: ["en"], 2: ["", "", "", null, null, null, null, null, null, ""], 6: [0], 7: 1, 10: 1, 11: 0, 17: [[0]], 18: 0, 27: 1, 30: [4], 41: [1], 45: 1, 53: 0, 61: [], 68: 1 }
 
 // Fallback catalog when otAQ7b cannot be read; lets Google decide eligibility (#1968).
-export const KNOWN = {
-  ...MODELS,
-  "gemini-neon": { name: "Neon", hex: "e6fa609c3fa255c0", mode: 3 },
-  "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 },
-}
+export const KNOWN = { ...MODELS, "gemini-neon": { name: "Neon", hex: "e6fa609c3fa255c0", mode: 3 }, "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 } }
 
 export const slug = (name) => "gemini-" + String(name).toLowerCase().replace(/^gemini\s*/, "").replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "")
 const uuid = () => crypto.randomUUID().toUpperCase()
@@ -81,24 +73,10 @@ export const FAILURE_TEXTS = [
   "我只是個語言模型，沒有必要的相關資訊或能力，所以幫不上忙。",
 ]
 const ERROR_CARD = "http://googleusercontent.com/card_content/"
-
-export const failureText = (t) => {
-  const s = String(t ?? "").trim()
-  return !!s && ((s.startsWith(ERROR_CARD) && /^\d+$/.test(s.slice(ERROR_CARD.length))) || FAILURE_TEXTS.includes(s))
-}
-
-export const mayBeFailure = (t) => {
-  const s = String(t ?? "").trim()
-  return !!s && (ERROR_CARD.startsWith(s) || (s.startsWith(ERROR_CARD) && /^\d*$/.test(s.slice(ERROR_CARD.length))) || FAILURE_TEXTS.some((x) => x.startsWith(s)))
-}
-
-export const errorCode = (e) => {
-  const c = Array.isArray(e?.[5]) ? e[5]?.[2]?.[0]?.[1]?.[0] : undefined
-  return Number.isInteger(c) ? c : null
-}
-
-const ARTIFACT = /```(?:python|javascript|text)\?code_(?:reference|stdout)&code_event_index=\d+\n[\s\S]*?```\n?/g
-export const clean = (t) => t.replace(ARTIFACT, "")
+export const failureText = (t) => { const s = String(t ?? "").trim(); return !!s && ((s.startsWith(ERROR_CARD) && /^\d+$/.test(s.slice(ERROR_CARD.length))) || FAILURE_TEXTS.includes(s)) }
+export const mayBeFailure = (t) => { const s = String(t ?? "").trim(); return !!s && (ERROR_CARD.startsWith(s) || (s.startsWith(ERROR_CARD) && /^\d*$/.test(s.slice(ERROR_CARD.length))) || FAILURE_TEXTS.some((x) => x.startsWith(s))) }
+export const errorCode = (e) => { const c = Array.isArray(e?.[5]) ? e[5]?.[2]?.[0]?.[1]?.[0] : undefined; return Number.isInteger(c) ? c : null }
+export const clean = (t) => t.replace(/```(?:python|javascript|text)\?code_(?:reference|stdout)&code_event_index=\d+\n[\s\S]*?```\n?/g, "")
 
 function* wrbEntries(raw, rpcId = null) {
   for (const rawLine of raw.split("\n")) {
@@ -113,27 +91,14 @@ function* wrbEntries(raw, rpcId = null) {
 }
 
 export class Frames {
-  constructor() {
-    this.buf = ""; this.text = ""; this.reasoning = ""; this.model = ""; this.cid = ""
-    this.frames = 0; this.content = false; this.refusal = null; this.error = null; this.done = false
-  }
-
+  constructor() { Object.assign(this, { buf: "", text: "", reasoning: "", model: "", cid: "", frames: 0, content: false, refusal: null, error: null, done: false }) }
   push(chunk) {
     this.buf += chunk
     let i, changed = false
-    while ((i = this.buf.indexOf("\n")) >= 0) {
-      changed = this.line(this.buf.slice(0, i)) || changed
-      this.buf = this.buf.slice(i + 1)
-    }
+    while ((i = this.buf.indexOf("\n")) >= 0) { changed = this.line(this.buf.slice(0, i)) || changed; this.buf = this.buf.slice(i + 1) }
     return changed
   }
-
-  end() {
-    const changed = this.buf ? this.line(this.buf) : false
-    this.buf = ""
-    return changed
-  }
-
+  end() { const changed = this.buf ? this.line(this.buf) : false; this.buf = ""; return changed }
   line(line) {
     let changed = false
     for (const e of wrbEntries(line)) {
@@ -149,10 +114,9 @@ export class Frames {
       if (b?.[2] && typeof b[2] === "object" && !Array.isArray(b[2]) && b[2]["46"]) this.done = true
       const c = b?.[4]?.[0]
       if (!Array.isArray(c)) continue
-      const t = c[1]?.[0]
-      if (typeof t === "string") {
+      if (typeof c[1]?.[0] === "string") {
         this.content = true
-        const ct = clean(t)
+        const ct = clean(c[1][0])
         if (ct.length >= this.text.length && ct !== this.text) { this.text = ct; changed = true }
       }
       const th = c[37]?.[0]?.[0]
@@ -162,11 +126,10 @@ export class Frames {
   }
 }
 
-export function pageTokens(html) {
+export const pageTokens = (html) => {
   const g = (k) => html.match(new RegExp(`"${k}":"([^"]*)"`))?.[1] ?? ""
   return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), email: g("oPEP7c") }
 }
-
 export const cookieHeader = (cookies) => Object.entries(cookies ?? {}).map(([k, v]) => `${k}=${v}`).join("; ")
 
 export function mergeSetCookie(cookies, setCookies = []) {
@@ -197,35 +160,36 @@ const waitFor = (p, signal) => {
 
 export class Session {
   constructor({ cookies = null, fetchImpl = globalThis.fetch, renew = null, onCookies = null, now = Date.now, platform = process.platform } = {}) {
-    this.cookies = cookies ? { ...cookies } : null
-    this.fetch = fetchImpl
-    this.renewProfile = renew
-    this.onCookies = onCookies
-    this.now = now
-    this.ua = userAgent(platform)
-    this.tok = null; this.tokAt = 0; this.reading = null; this.rotatedAt = now(); this.renewing = null; this.forgetting = new Set()
+    Object.assign(this, { cookies: cookies ? { ...cookies } : null, fetch: fetchImpl, renewProfile: renew, onCookies, now, ua: userAgent(platform), tok: null, tokAt: 0, reading: null, rotatedAt: now(), renewing: null, forgetting: new Set() })
   }
-
   get signedIn() { return !!this.cookies }
-
-  headers(extra = {}) {
-    const h = { "user-agent": this.ua, "accept-language": "en-US,en;q=0.9", accept: "*/*", ...extra }
-    if (this.cookies) h.cookie = cookieHeader(this.cookies)
-    return h
-  }
-
+  headers(extra = {}) { return { "user-agent": this.ua, "accept-language": "en-US,en;q=0.9", accept: "*/*", ...(this.cookies ? { cookie: cookieHeader(this.cookies) } : {}), ...extra } }
   took(res) {
     const list = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : []
     if (this.cookies && mergeSetCookie(this.cookies, list)) try { this.onCookies?.({ ...this.cookies }) } catch {}
   }
-
   rpc(url, t, query, fReq, extraHeaders, signal) {
     const q = new URLSearchParams({ ...query, bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: reqId(), rt: "c" })
     const form = { "f.req": fReq, ...(t.at ? { at: t.at } : {}) }
-    const h = this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/", ...extraHeaders })
-    return this.fetch(url + "?" + q, { method: "POST", headers: h, body: new URLSearchParams(form), signal })
+    return this.fetch(url + "?" + q, {
+      method: "POST",
+      headers: this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/", ...extraHeaders }),
+      body: new URLSearchParams(form),
+      signal,
+    })
   }
-
+  async retryWithTokens(call, { signal, renewOnAuth = false } = {}) {
+    let t = null
+    for (let attempt = 0; ; attempt++) {
+      t = await this.tokens({ signal, force: attempt > 0, refused: t })
+      const res = await call(t)
+      if (attempt === 0 && (res.status === 400 || res.status === 401 || res.status === 403)) {
+        if (renewOnAuth && this.cookies && res.status !== 400) await this.renew(signal)
+        continue
+      }
+      return { res, t }
+    }
+  }
   async page(signal) {
     const res = await this.fetch(APP + "/app", { headers: this.headers({ accept: "text/html" }), redirect: "manual", signal })
     this.took(res)
@@ -237,7 +201,6 @@ export class Session {
     if (!res.ok) throw new GeminiError(`gemini.google.com/app 回复 HTTP ${res.status}`, { status: 502 })
     return pageTokens(await res.text())
   }
-
   async tokens({ signal, force = false, refused = null } = {}) {
     if (force && this.reading) return waitFor(this.reading, signal)
     if (force && refused && this.tok && this.tok !== refused) return this.tok
@@ -246,11 +209,10 @@ export class Session {
     if (!force && this.tok && age < TOKENS_KEPT) { this.readTokens().catch(() => {}); return this.tok }
     return waitFor(this.readTokens(), signal)
   }
-
   readTokens() {
     if (this.reading) return this.reading
     const signal = AbortSignal.timeout(PAGE_WAIT)
-    this.reading = (async () => {
+    return (this.reading = (async () => {
       let t = await this.page(signal)
       if (this.cookies && !t.at) {
         await this.renew(signal)
@@ -258,13 +220,10 @@ export class Session {
         if (!t.at) throw new GeminiError("Google 账号的登录已失效，请在 magpie 里重新登录 Gemini 网页版。", { code: "gemini_signed_out", status: 401, signIn: true })
       }
       if (!t.bl) throw new GeminiError("gemini.google.com/app 的页面里没有 cfb2h，Gemini 网页版可能改版了。", { code: "gemini_page_changed" })
-      this.tok = t
-      this.tokAt = this.now()
+      this.tok = t; this.tokAt = this.now()
       return t
-    })().finally(() => (this.reading = null))
-    return this.reading
+    })().finally(() => (this.reading = null)))
   }
-
   async rotate(signal) {
     if (!this.cookies?.["__Secure-1PSID"]) return false
     const pair = { "__Secure-1PSID": this.cookies["__Secure-1PSID"], ...(this.cookies["__Secure-1PSIDTS"] ? { "__Secure-1PSIDTS": this.cookies["__Secure-1PSIDTS"] } : {}) }
@@ -276,52 +235,35 @@ export class Session {
         signal,
       })
       if (!res.ok) return false
-      this.rotatedAt = this.now()
-      this.took(res)
+      this.rotatedAt = this.now(); this.took(res)
       return true
     } catch { return false }
   }
-
   async renew(signal) {
     if (this.renewing) return this.renewing
-    this.renewing = (async () => {
+    return (this.renewing = (async () => {
       if (await this.rotate(signal)) { const t = await this.page(signal).catch(() => null); if (t?.at) return }
       const fresh = await this.renewProfile?.()
-      if (fresh && typeof fresh === "object") {
-        this.cookies = { ...this.cookies, ...fresh }
-        this.rotatedAt = this.now()
-        try { this.onCookies?.({ ...this.cookies }) } catch {}
-      }
-    })().finally(() => (this.renewing = null))
-    return this.renewing
+      if (fresh && typeof fresh === "object") { this.cookies = { ...this.cookies, ...fresh }; this.rotatedAt = this.now(); try { this.onCookies?.({ ...this.cookies }) } catch {} }
+    })().finally(() => (this.renewing = null)))
   }
-
   async ask(prompt, { model = {}, signal, onUpdate } = {}) {
     if (prompt.length > MAX_PROMPT)
       throw new GeminiError(`请求有 ${prompt.length} 个字符，超过 Gemini 网页版能可靠读完的 ${MAX_PROMPT}。请压缩上下文（如 /compact）后再试。`, { code: "context_length_exceeded", status: 413 })
     if (this.cookies && !this.renewing && this.now() - this.rotatedAt > ROTATE_AFTER) { this.rotatedAt = this.now(); this.rotate().catch(() => {}) }
-    let t = null
-    for (let attempt = 0; ; attempt++) {
-      t = await this.tokens({ signal, force: attempt > 0, refused: t })
-      const mh = modelHeader(model)
-      const res = await this.rpc(GENERATE, t, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model))]), {
-        "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]),
-        ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}),
-      }, signal)
-      if (res.ok) {
-        const f = new Frames()
-        try { return await this.read(res, onUpdate, f) } finally { this.forget(f.cid, t) }
-      }
-      const body = await res.text().catch(() => "")
-      if (attempt === 0 && (res.status === 400 || res.status === 401 || res.status === 403)) {
-        if (this.cookies && res.status !== 400) await this.renew(signal)
-        continue
-      }
-      if (res.status === 429) throw new GeminiError("Gemini 网页版说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429 })
-      throw new GeminiError(`StreamGenerate 回复 HTTP ${res.status}：${body.slice(0, 200)}`, { status: 502 })
+    const mh = modelHeader(model)
+    const { res, t } = await this.retryWithTokens(
+      (tok) => this.rpc(GENERATE, tok, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model))]), { "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]), ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}) }, signal),
+      { signal, renewOnAuth: true },
+    )
+    if (res.ok) {
+      const f = new Frames()
+      try { return await this.read(res, onUpdate, f) } finally { this.forget(f.cid, t) }
     }
+    const body = await res.text().catch(() => "")
+    if (res.status === 429) throw new GeminiError("Gemini 网页版说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429 })
+    throw new GeminiError(`StreamGenerate 回复 HTTP ${res.status}：${body.slice(0, 200)}`, { status: 502 })
   }
-
   async read(res, onUpdate, f = new Frames()) {
     this.took(res)
     const dec = new TextDecoder()
@@ -338,35 +280,22 @@ export class Session {
     if (f.end() || tail) update()
     return outcome(f)
   }
-
   // Delete temporary chats (notably Carbon with slot 49) that still appear in history; never fail the request.
   forget(cid, t) {
     if (!cid || !this.cookies || !t?.at) return
-    const p = (async () => {
-      try {
-        const res = await this.rpc(BATCH, t, { rpcids: "GzXR5e", "source-path": "/app" }, JSON.stringify([[["GzXR5e", JSON.stringify([cid]), null, "generic"]]]), {}, AbortSignal.timeout(20_000))
-        this.took(res)
-        await res.text().catch(() => {})
-      } catch {}
-    })()
+    const p = this.rpc(BATCH, t, { rpcids: "GzXR5e", "source-path": "/app" }, JSON.stringify([[["GzXR5e", JSON.stringify([cid]), null, "generic"]]]), {}, AbortSignal.timeout(20_000))
+      .then((res) => { this.took(res); return res.text().catch(() => {}) })
+      .catch(() => {})
     this.forgetting.add(p)
     p.finally(() => this.forgetting.delete(p))
   }
-
   forgotten() { return Promise.all([...this.forgetting]) }
-
   async models({ signal } = {}) {
-    let t = null
-    for (let attempt = 0; ; attempt++) {
-      t = await this.tokens({ signal, force: attempt > 0, refused: t })
-      const res = await this.rpc(BATCH, t, { rpcids: "otAQ7b", "source-path": "/app" }, JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]), {}, signal)
-      if (attempt === 0 && (res.status === 400 || res.status === 401 || res.status === 403)) continue
-      if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
-      const raw = await res.text()
-      const out = parseModels(raw)
-      if (Object.keys(out).length) return out
-      throw new GeminiError(`otAQ7b 的回复里没有模型列表（${noModels(raw)}）`)
-    }
+    const { res } = await this.retryWithTokens((tok) => this.rpc(BATCH, tok, { rpcids: "otAQ7b", "source-path": "/app" }, JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]), {}, signal), { signal })
+    if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
+    const raw = await res.text(), out = parseModels(raw)
+    if (Object.keys(out).length) return out
+    throw new GeminiError(`otAQ7b 的回复里没有模型列表（${noModels(raw)}）`)
   }
 }
 
@@ -418,10 +347,9 @@ export function parseModels(raw) {
     if (typeof e[2] !== "string") continue
     let b
     try { b = JSON.parse(e[2]) } catch { continue }
-    for (const m of Array.isArray(b?.[15]) ? b[15] : []) {
-      const [hex, name] = m ?? []
+    for (const [hex, name, ...rest] of Array.isArray(b?.[15]) ? b[15] : []) {
       if (typeof hex === "string" && /^[0-9a-f]{16}$/.test(hex) && typeof name === "string" && name)
-        out[slug(name)] = { name, hex, mode: Number.isInteger(m[17]) ? m[17] : 1 }
+        out[slug(name)] = { name, hex, mode: Number.isInteger(rest[15]) ? rest[15] : 1 }
     }
   }
   return out
