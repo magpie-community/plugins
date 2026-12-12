@@ -319,6 +319,38 @@ function buildCookieHeader(session) {
   return parts.join("; ")
 }
 
+// maskSaid 把应答里像令牌的一串打码（会话值、JWT、Bearer 值），只留应答自己的
+// 话：请求里的 Cookie、头、凭据一个都不该从失败消息里漏出去（plugins#2342）。
+function maskSaid(said, session) {
+  let out = String(said ?? "")
+  for (const v of [session?.token, session?.ssoSessionId, session?.accountId]) {
+    if (typeof v === "string" && v.length >= 8) out = out.split(v).join("…")
+  }
+  return out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+}
+
+// fieldSaid 是 JSON 应答里 desc 之外的话（message、msg）：空白折叠、打码、约 200
+// 字封顶。空串表示应答没有可说的一句话。
+const SAID_MAX = 200
+function fieldSaid(value, session) {
+  if (typeof value !== "string") return ""
+  const said = maskSaid(value.replace(/\s+/g, " ").trim(), session)
+  if (!said) return ""
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+// textSaid 是不是 JSON 的应答正文开头约 200 字：HTML 页面去掉标签、空白折叠、
+// 打码。空 body 一律返回空串——那种情况的消息和以前一字不差。
+function textSaid(raw, session) {
+  const head = String(raw ?? "").trim().slice(0, 16384) // 一页的开头足够取出它前几句话
+  if (!head) return ""
+  const said = maskSaid((/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim(), session)
+  if (!said) return ""
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
 // studioJson 调账号面接口；信封 flag:true&&code:0 视为成功并返回 data，
 // 401/403（含 code 80000 登录异常）抛带 signIn:"expired" 的错。
 async function studioJson(path, { session, fetchImpl, method = "GET", body, operation = path }) {
@@ -343,18 +375,41 @@ async function studioJson(path, { session, fetchImpl, method = "GET", body, oper
   if (res.status === 401 || res.status === 403) {
     throw Object.assign(new Error(`AStudio 会话已失效（HTTP ${res.status}），请重新登录 AStudio`), { signIn: "expired" })
   }
-  let payload
+  // body 只读一次：先取文本再自己解析——不是 JSON 的应答要留下正文开头的话
+  // （plugins#2342），而 json() 读完就没了。
+  let raw = null
   try {
-    payload = await res.json()
+    raw = typeof res.text === "function" ? await res.text() : null
   } catch {
-    throw new Error(`${operation} 返回的不是 JSON（HTTP ${res.status}）`)
+    raw = null
+  }
+  let payload
+  let parsed = false
+  if (raw === null) {
+    try {
+      payload = await res.json()
+      parsed = true
+    } catch {}
+  } else {
+    try {
+      payload = JSON.parse(raw)
+      parsed = true
+    } catch {}
+  }
+  if (!parsed) {
+    const said = textSaid(raw, session)
+    throw new Error(`${operation} 返回的不是 JSON（HTTP ${res.status}${said ? `：${said}` : ""}）`)
   }
   const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
   if (!res.ok || (envelope.flag === false || (envelope.code !== undefined && envelope.code !== 0))) {
     if (envelope.code === 80000 || /重新登录/.test(String(envelope.desc ?? ""))) {
       throw Object.assign(new Error(`AStudio 会话已失效，请重新登录 AStudio`), { signIn: "expired" })
     }
-    throw Object.assign(new Error(`${operation} 失败（HTTP ${res.status}${envelope.desc ? `：${envelope.desc}` : ""}）`), {
+    // desc 优先、照旧原样；它没有时才补 message / msg（以前这两个字段被丢掉，
+    // 失败的签到在卡片和 magpie 日志里只剩一个状态码）。登录失效的判定仍只看
+    // code 80000 与 desc，一个字都没改。
+    const said = envelope.desc ? String(envelope.desc) : fieldSaid(envelope.message ?? envelope.msg, session)
+    throw Object.assign(new Error(`${operation} 失败（HTTP ${res.status}${said ? `：${said}` : ""}）`), {
       transient: res.status >= 500,
     })
   }

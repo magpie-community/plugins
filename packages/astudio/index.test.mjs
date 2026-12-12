@@ -660,6 +660,71 @@ test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
   )
 })
 
+// plugins#2342：失败应答以前只留 desc，message/msg 与不是 JSON 的正文都被丢掉，
+// 卡片和 magpie 日志里只剩一个状态码。应答自己说的话要带上；desc 优先、空 body、
+// 登录失效判定一字不改。
+test("a failed reply says what its body said", async () => {
+  const session = { token: "T", ssoSessionId: "S", accountId: "A" }
+  const textRes = (text, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => text })
+  const call = (text, status) => studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => textRes(text, status) })
+
+  // 没有 desc 时补 message / msg。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, message: "参数无效" })),
+    (e) => e.message === "测试 失败（HTTP 200：参数无效）",
+  )
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, msg: "服务繁忙" }), 503),
+    (e) => e.message === "测试 失败（HTTP 503：服务繁忙）" && e.transient === true,
+  )
+  // desc 在就照旧用它，message 不抢。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 7, desc: "拒绝", message: "别的" })),
+    (e) => e.message === "测试 失败（HTTP 200：拒绝）",
+  )
+
+  // 不是 JSON：正文开头约 200 字，HTML 标签去掉、空白折叠。
+  await assert.rejects(
+    call("<html><body>\n  <p>网关超时，请稍后再试</p>\n</body></html>", 502),
+    (e) => e.message === "测试 返回的不是 JSON（HTTP 502：网关超时，请稍后再试）" && e.signIn === undefined,
+  )
+  await assert.rejects(call("x".repeat(500), 502), (e) => /x{200}…/.test(e.message))
+
+  // 空 body、没有可说的话：消息和以前完全一样。
+  await assert.rejects(call("", 502), (e) => e.message === "测试 返回的不是 JSON（HTTP 502）")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7 }), 500), (e) => e.message === "测试 失败（HTTP 500）")
+
+  // code 80000 / desc 里的「重新登录」仍是登录失效，不看 message。
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 80000, message: "别的" })), (e) => e.signIn === "expired")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7, desc: "登录异常，请重新登录" })), (e) => e.signIn === "expired")
+
+  // 应答里像令牌的一串要打码，请求里的会话值更不能回显。
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJl"].join(".")
+  const real = { token: "tok-1234567890", ssoSessionId: "sso-1234567890", accountId: "18800000000" }
+  await assert.rejects(
+    studioJson("points/balance", { session: real, operation: "测试", fetchImpl: async () => textRes(`拒绝：${jwt} / tok-1234567890`, 500) }),
+    (e) => /拒绝/.test(e.message) && !/eyJhbGci/.test(e.message) && !/tok-1234567890/.test(e.message),
+  )
+})
+
+// 签到走的是同一个 studioJson：失败消息里也要有应答说的话。
+test("a failed check-in says what the reply's body said", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes("membership/plan-config")) {
+        return { ok: false, status: 502, text: async () => JSON.stringify({ flag: false, code: 11001001, message: "签到配置服务不可用" }) }
+      }
+      throw new Error(`unexpected ${url}`)
+    },
+    sleepImpl: async () => {},
+  })
+  const out = await plugin.auth.checkin(async () => checkinAuth)
+  assert.equal(out.outcome, "failed")
+  assert.match(out.message, /HTTP 502/)
+  assert.match(out.message, /签到配置服务不可用/)
+})
+
 test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {
   const seen = []
   const plugin = createPlugin({
