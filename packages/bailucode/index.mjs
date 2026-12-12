@@ -40,12 +40,10 @@ const VERSION = (() => {
   }
 })()
 
-// Where a 白鹿通行证 cookie may be kept. First one found wins.
-const SESSION_CANDIDATES = [
-  process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "magpie-bailucode", "session.txt") : null,
-  path.join(os.homedir(), ".config", "magpie-bailucode", "session"),
-  path.join(os.homedir(), ".magpie-bailucode", "session"),
-].filter(Boolean)
+// A 白鹿通行证 cookie is kept in the account's metadata; a file is read only
+// when the user names one via the sessionFile option (and BAILUCODE_SESSION
+// works as an env override). There is no default file location: two accounts
+// must never read one wallet.
 
 // The SDK each protocol face is spoken with, as magpie names packages.
 const PROTOCOLS = {
@@ -54,14 +52,20 @@ const PROTOCOLS = {
 }
 
 // Models the platform advertises publicly. They keep the provider usable
-// before the key is added; GET /models replaces them once it answers.
+// before the key is added; GET /models replaces them once it answers. Numbers
+// and capabilities are the ones GET /models answered on 2026-12-12, when
+// bailu-apex-2.7 and yuyu-air had already been dropped from the platform.
 const SEED_MODELS = [
-  { id: "bailu-2.9-preview", name: "BAILU 2.9 Preview", context: 1048576, output: 131072 },
-  { id: "bailu-2.8", name: "BAILU 2.8", context: 262144, output: 65536, vision: true },
-  { id: "bailu-2.7", name: "BAILU 2.7", context: 262144, output: 65536 },
-  { id: "bailu-apex-2.7", name: "BAILU APEX 2.7", context: 1048576, output: 65536 },
-  { id: "yuyu-air", name: "Yuyu Air", context: 262144, output: 65536 },
+  { id: "bailu-auto", name: "BaiLu Auto", context: 256000, output: 128000, vision: true, reasoning: false },
+  { id: "bailu-2.9-preview", name: "BaiLu 2.9 Preview", context: 1048576, output: 65536, vision: true, reasoning: true },
+  { id: "bailu-2.8", name: "BaiLu 2.8", context: 1000000, output: 128000, vision: true, reasoning: true },
+  { id: "bailu-2.7", name: "BaiLu 2.7", context: 262144, output: 128000, vision: false, reasoning: true },
 ]
+
+// GET /models still lists these, but POST /embeddings answers 404
+// model_not_found for them (verified 2026-12-12; apex-embedding works). A
+// model that cannot answer only puts a broken row in the picker.
+const UNSERVED_MODELS = new Set(["bailu-embedding", "yuyu-embedding"])
 
 const TIMEOUT = 20_000
 const USAGE_TTL = 60_000
@@ -92,6 +96,49 @@ function normalizeBase(raw) {
   return value
 }
 
+// The platform says what a model is, one field at a time: `multimodal.vision`,
+// `architecture.input_modalities`, `input_modalities` and `reasoning`. Each is
+// read on its own, and a field the platform does not state falls back to the
+// family name — a model is never assumed to be silent about everything just
+// because it says nothing about one thing.
+function said(value) {
+  return typeof value === "boolean" ? value : undefined
+}
+
+function visionSaid(model) {
+  if (!model || typeof model !== "object") return undefined
+  const direct = said(model.multimodal?.vision) ?? said(model.vision)
+  if (direct !== undefined) return direct
+  const inputs = [
+    ...(Array.isArray(model.architecture?.input_modalities) ? model.architecture.input_modalities : []),
+    ...(Array.isArray(model.input_modalities) ? model.input_modalities : []),
+    ...(Array.isArray(model.modalities?.input) ? model.modalities.input : []),
+  ]
+  return inputs.length ? inputs.includes("image") : undefined
+}
+
+function reasoningSaid(model) {
+  if (!model || typeof model !== "object") return undefined
+  const direct = said(model.reasoning)
+  if (direct !== undefined) return direct
+  if (model.reasoning && typeof model.reasoning === "object") {
+    // `{supported_efforts: []}` is the platform saying this model does not
+    // think; any other reasoning object is a model that does.
+    if (Array.isArray(model.reasoning.supported_efforts)) return model.reasoning.supported_efforts.length > 0
+    return true
+  }
+  return undefined
+}
+
+// An embedding is not a chat model: magpie drops a model from the chat picker
+// when `capabilities.output.text` is false, and it must not claim tools or
+// reasoning on the way out.
+function isEmbedding(model, id) {
+  if (/embedding/i.test(id)) return true
+  const output = model?.architecture?.output_modalities
+  return Array.isArray(output) && output.includes("embedding")
+}
+
 function modelEntry(model, base, npm) {
   const id = typeof model === "string" ? model : String(model?.id ?? model?.name ?? "")
   const name = (typeof model === "object" && (model.name || model.display_name)) || id
@@ -99,22 +146,33 @@ function modelEntry(model, base, npm) {
     Number(typeof model === "object" && (model.context_length || model.context_window || model.context || model.max_context_tokens)) || 262144
   const output =
     Number(typeof model === "object" && (model.max_output_tokens || model.max_completion_tokens || model.max_tokens)) || 65536
-  const vision =
-    (typeof model === "object" &&
-      (model.vision === true || (Array.isArray(model.modalities?.input) && model.modalities.input.includes("image")))) ||
-    // BAILU 2.8 / 2.9 are natively multimodal; older families are text-only unless told.
+  const embedding = isEmbedding(model, id)
+  const vision = visionSaid(model) ?? // BAILU 2.8 / 2.9 are natively multimodal; older families are text-only unless told.
     /vision|vl\b|omni|2\.(?:8|9)/i.test(id)
+  const reasoning = embedding ? false : reasoningSaid(model) ?? /2\.(?:7|8|9)|apex|think/i.test(id)
+  const toolcall = typeof model?.toolcall === "boolean" ? model.toolcall : !embedding
+  const input = vision ? ["text", "image"] : ["text"]
   return [
     id,
     {
       id,
       name,
       provider: { npm, api: base },
-      limit: { context, output },
-      reasoning: true,
-      tool_call: true,
+      // magpie reads ai-sdk v5 entries (limit.input, capabilities.*) and still
+      // shims the v4 keys, which OpenCode reads. Emit both, in step.
+      limit: { context, input: context, output },
+      capabilities: {
+        reasoning,
+        toolcall,
+        // magpie's imageSaid() wants a boolean, not a missing key: saying
+        // "no image" out loud is what keeps a text model out of image chats.
+        input: { text: true, image: vision },
+        output: { text: !embedding },
+      },
+      reasoning,
+      tool_call: toolcall,
       attachment: vision,
-      modalities: { input: vision ? ["text", "image"] : ["text"], output: ["text"] },
+      modalities: { input, output: embedding ? [] : ["text"] },
     },
   ]
 }
@@ -130,8 +188,12 @@ function modelIds(body) {
 
 function authError(status, body) {
   const said = typeof body?.error?.message === "string" ? body.error.message : typeof body?.message === "string" ? body.message : ""
-  const error = new Error(said || (status === 403 ? CLOUDFLARE_HINT : `HTTP ${status}`))
+  // Cloudflare answers an HTML page (not JSON) on exits it mistrusts, and it
+  // does so with 400 as well as 403: a malformed key is enough to get one.
+  const html = typeof body === "string" && body.trimStart().startsWith("<")
+  const error = new Error(said || (html || status === 403 ? CLOUDFLARE_HINT : `HTTP ${status}`))
   error.status = status
+  if (html) error.cloudflare = true
   return error
 }
 
@@ -205,9 +267,16 @@ const numberOr = (value) => {
   return Number.isFinite(n) ? n : undefined
 }
 
-// windows, as magpie draws them: used is a percentage, display is the line.
+// windows, as magpie draws them: `amount / limit unit · 已用 used%` is what the
+// host composes for the card — `display` is never printed there, and the host's
+// convention is amount = USED (its own providers send used, not remaining; the
+// directed-pack row proves it: 0 used renders "0 / 20,000,000"). The host
+// rounds the percent to one decimal, so a tiny share prints "0.0%"; that is
+// the host's own rounding, and the NAME must stay fixed because magpie matches
+// windows by name for quota history and account caps. Names never carry numbers.
 // A row whose source fields are absent is left out: an unknown balance must
 // not read as an empty one.
+
 function quotaWindows(S, html, now = new Date()) {
   const windows = []
   const code = S?.code ?? {}
@@ -217,14 +286,16 @@ function quotaWindows(S, html, now = new Date()) {
   const planQuota = numberOr(code.planQuota)
   const addonTokens = numberOr(code.addonTokens)
   if (planRemain !== undefined && planQuota !== undefined) {
-    const addonCredits = (addonTokens ?? 0) / 1000 // 1,000 tokens = 1 credit
-    const creditsLeft = planRemain + addonCredits
+    // The add-on is a token bucket, not credits on top of the plan: adding it
+    // to `limit` would mix units and shrink the used share. The plan row stays
+    // planQuota; the add-on rides in the display text only.
+    const planUsed = Math.max(0, planQuota - planRemain)
     windows.push({
       name: "白鹿编码",
-      used: planQuota > 0 ? Math.max(0, Math.min(100, ((planQuota - planRemain) / planQuota) * 100)) : 0,
-      amount: creditsLeft,
-      limit: planQuota + addonCredits,
-      display: `${fmtNum(creditsLeft)} Credits`,
+      used: planQuota > 0 ? Math.max(0, Math.min(100, (planUsed / planQuota) * 100)) : 0,
+      amount: planUsed,
+      limit: planQuota,
+      display: `已用 ${fmtNum(planUsed)} / ${fmtNum(planQuota)} Credits（附加 ${fmtCN(addonTokens ?? 0)} Tokens）`,
       unit: "credits",
     })
   }
@@ -238,7 +309,7 @@ function quotaWindows(S, html, now = new Date()) {
       used: Math.max(0, Math.min(100, (usedEff / quotaEff) * 100)),
       amount: usedEff,
       limit: quotaEff,
-      display: `${fmtNum(usedEff)} / ${fmtCN(quotaEff)} Tokens`,
+      display: quotaEff > 0 ? `已用 ${fmtNum(usedEff)} / ${fmtCN(quotaEff)} Tokens` : `已用 ${fmtNum(usedEff)} Tokens（额度 0）`,
       unit: "tokens",
       ...(reset ? { resetsAt: reset } : {}),
     })
@@ -253,7 +324,7 @@ function quotaWindows(S, html, now = new Date()) {
       used: Math.max(0, Math.min(100, (used / total) * 100)),
       amount: used,
       limit: total,
-      display: `剩 ${fmtCN(Math.max(0, total - used))} / 共 ${fmtCN(total)} Tokens`,
+      display: `已用 ${fmtNum(used)} / 共 ${fmtCN(total)} Tokens`,
       unit: "tokens",
       aside: true,
     })
@@ -262,10 +333,17 @@ function quotaWindows(S, html, now = new Date()) {
 }
 // ---- signing in through a browser ----------------------------------------------
 
-// Only bailucode.com's own cookies; the string is what the portal expects.
+// Only bailucode.com's own cookies — exact domain matches. A plain suffix
+// check (endsWith) would take a hostile page on `notbailucode.com` or
+// `evil-bailucode.com`; matching the domain as a whole keeps them out while
+// the portal's own cookies, Cloudflare's included, all ride along.
 const cookieHeader = (cookies) =>
   (Array.isArray(cookies) ? cookies : [])
-    .filter((c) => c && c.name && c.value && String(c.domain || "").replace(/^\./, "").endsWith("bailucode.com"))
+    .filter((c) => {
+      if (!c || !c.name || !c.value) return false
+      const domain = String(c.domain || "").replace(/^\./, "").toLowerCase()
+      return domain === "bailucode.com" || domain.endsWith(".bailucode.com")
+    })
     .map((c) => `${c.name}=${c.value}`)
     .join("; ")
 
@@ -354,7 +432,7 @@ async function browserExecutables({ browser, platform = process.platform, env = 
 // second time with --portable and exits, so the browser the plugin started is
 // gone and the one left on screen is never closed. Given --portable itself it
 // runs in place.
-function browserArgs(executable, { dir, url, platform = process.platform, stat = statOf }) {
+function browserArgs(executable, { dir, url, platform = process.platform, stat = statOf } = {}) {
   const p = platform === "win32" ? path.win32 : path.posix
   const portable = ["chrome++.ini", "version.dll"].some((marker) => stat(p.join(p.dirname(executable), marker)) === "file")
   return [
@@ -392,26 +470,63 @@ async function cdpSession(port, timeoutMs = 20000) {
   const ws = new WebSocket(target.webSocketDebuggerUrl)
   let id = 0
   const pending = new Map()
+  // A call must never hang past the socket: when the browser quits (or the
+  // DevTools socket dies, or it sends a frame that is not JSON) every pending
+  // promise is rejected, or browserSignIn's while-loop would block on
+  // `await cdp.send(...)` forever — its own timeout never reached, the child
+  // browser and the throwaway profile left on the machine.
+  const failAll = (why) => {
+    for (const settle of pending.values()) settle({ error: { message: why } })
+    pending.clear()
+  }
   ws.addEventListener("message", (event) => {
-    const msg = JSON.parse(event.data)
+    let msg
+    try {
+      msg = JSON.parse(event.data)
+    } catch {
+      return
+    }
     if (msg.id && pending.has(msg.id)) {
       pending.get(msg.id)(msg)
       pending.delete(msg.id)
     }
   })
+  ws.addEventListener("close", () => failAll("浏览器的调试连接已断开"))
+  ws.addEventListener("error", () => failAll("浏览器的调试连接出错"))
   await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve)
-    ws.addEventListener("error", () => reject(new Error("连不上浏览器的调试端口")))
+    const timer = setTimeout(() => reject(new Error("连不上浏览器的调试端口（打开超时）")), timeoutMs)
+    ws.addEventListener("open", () => {
+      clearTimeout(timer)
+      resolve()
+    })
+    ws.addEventListener("error", () => {
+      clearTimeout(timer)
+      reject(new Error("连不上浏览器的调试端口"))
+    })
   })
-  const send = (method, params = {}) =>
+  const send = (method, params = {}, { timeoutMs: per = 15000 } = {}) =>
     new Promise((resolve, reject) => {
       const myId = ++id
-      pending.set(myId, (msg) => (msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)))
-      ws.send(JSON.stringify({ id: myId, method, params }))
+      const timer = setTimeout(() => {
+        pending.delete(myId)
+        reject(new Error(`浏览器没有回应 ${method}（${per / 1000}s 超时）`))
+      }, per)
+      pending.set(myId, (msg) => {
+        clearTimeout(timer)
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)
+      })
+      try {
+        ws.send(JSON.stringify({ id: myId, method, params }))
+      } catch (error) {
+        clearTimeout(timer)
+        pending.delete(myId)
+        reject(error)
+      }
     })
   return {
     send,
     close: () => {
+      failAll("浏览器的调试连接已关闭")
       try {
         ws.close()
       } catch {}
@@ -421,6 +536,120 @@ async function cdpSession(port, timeoutMs = 20000) {
 
 const fetchImplGlobal = (...args) => globalThis.fetch(...args)
 
+// The dashboard's own usage numbers come from check_session: credits_used,
+// api_tokens_used and the directed packs are live there, where the page's
+// embedded wallet lags (it showed api.used = 0 after a million tokens).
+async function portalSession(cookie, fetchImpl = fetchImplGlobal) {
+  const res = await fetchImpl("https://bailucode.com/api/auth", {
+    method: "POST",
+    headers: {
+      cookie,
+      "user-agent": `magpie-bailucode/${VERSION}`,
+      accept: "application/json",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ action: "check_session" }),
+    signal: AbortSignal.timeout(TIMEOUT),
+  })
+  const text = await res.text()
+  let body = null
+  try {
+    body = text ? JSON.parse(text) : null
+  } catch {
+    body = null
+  }
+  if (!res.ok || !body?.success || !body?.user) {
+    const error = new Error(body?.message || `check_session 失败（HTTP ${res.status}）`)
+    error.status = res.status
+    throw error
+  }
+  return body.user
+}
+
+// windows straight from the session: what the portal itself calls 已用.
+function sessionWindows(user) {
+  const n = (value) => {
+    if (value === null || value === undefined || value === "") return undefined
+    const x = Number(value)
+    return Number.isFinite(x) ? x : undefined
+  }
+  const pct = (used, limit) => (limit > 0 ? Math.max(0, Math.min(100, (used / limit) * 100)) : used > 0 ? 100 : 0)
+  const windows = []
+
+  const planUsed = n(user?.credits_used), planQuota = n(user?.credits_quota)
+  if (planUsed !== undefined && planQuota !== undefined) {
+    windows.push({
+      name: "白鹿编码",
+      used: pct(planUsed, planQuota),
+      amount: planUsed,
+      limit: planQuota,
+      display: `已用 ${fmtNum(planUsed)} / ${fmtNum(planQuota)} Credits`,
+      unit: "credits",
+    })
+  }
+  const addon = n(user?.credits_addon_remaining), addonUsed = n(user?.credits_addon_consumed)
+  if (addon !== undefined) {
+    windows.push({
+      name: "附加 Credits",
+      used: pct(addonUsed ?? 0, (addonUsed ?? 0) + addon),
+      amount: addonUsed ?? 0,
+      limit: (addonUsed ?? 0) + addon,
+      display: `已用 ${fmtNum(addonUsed ?? 0)} / 共 ${fmtNum((addonUsed ?? 0) + addon)} Credits`,
+      unit: "credits",
+      aside: true,
+    })
+  }
+
+  const apiUsed = n(user?.api_tokens_used), apiQuota = n(user?.api_tokens_quota)
+  if (apiUsed !== undefined && apiQuota !== undefined) {
+    windows.push({
+      name: "API 平台",
+      used: pct(apiUsed, apiQuota),
+      amount: apiUsed,
+      limit: apiQuota,
+      display: apiQuota > 0 ? `已用 ${fmtNum(apiUsed)} / ${fmtCN(apiQuota)} Tokens` : `已用 ${fmtNum(apiUsed)} Tokens（额度 0）`,
+      unit: "tokens",
+    })
+  }
+
+  let packs = user?.api_directed_packs
+  if (typeof packs === "string") {
+    try {
+      packs = JSON.parse(packs)
+    } catch {
+      packs = null
+    }
+  }
+  for (const [id, pack] of Object.entries(packs || {})) {
+    const total = n(pack?.q), used = n(pack?.u)
+    // q=0 with u>0 is the portal saying the pack is spent: that must show, so
+    // only a pack without numbers (or without usage at all) is skipped.
+    if (total === undefined || used === undefined) continue
+    if (total <= 0 && !(used > 0)) continue
+    if (total <= 0 && used > 0) {
+      windows.push({
+        name: PACK_LABELS[id] ?? `${id} 定向`,
+        used: 100,
+        amount: used,
+        limit: 0,
+        display: `已用 ${fmtNum(used)} Tokens（额度 0）`,
+        unit: "tokens",
+        aside: true,
+      })
+      continue
+    }
+    windows.push({
+      name: PACK_LABELS[id] ?? `${id} 定向`,
+      used: pct(used, total),
+      amount: used,
+      limit: total,
+      display: `已用 ${fmtNum(used)} / 共 ${fmtCN(total)} Tokens`,
+      unit: "tokens",
+      aside: true,
+    })
+  }
+  return windows
+}
 // The signed-in dashboard page, read-only. `var S = {...}` is its wallet.
 async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
   const res = await fetchImpl(PORTAL, {
@@ -491,11 +720,20 @@ fs.mkdirSync(dir, { recursive: true })
       detached: false,
     })
     child.on("error", (error) => log(`浏览器启动失败：${error.message}`))
+    // A Chrome++ without --portable (or a user-closed window) exits early:
+    // say so and stop the wait loop, which would otherwise sit out the full
+    // five minutes talking to a socket nobody answers.
+    let browserGone = false
+    child.on("exit", () => {
+      browserGone = true
+      cdp?.close()
+    })
 
     const portFile = path.join(dir, "DevToolsActivePort")
     const deadline = Date.now() + 30_000
     let port = null
     while (Date.now() < deadline && !port) {
+      if (browserGone) throw new Error("浏览器提前退出了（便携版没带 --portable？或窗口被手动关闭）；请重试登录")
       try {
         port = parseDevToolsPort(fs.readFileSync(portFile, "utf8"))
       } catch {}
@@ -508,13 +746,19 @@ fs.mkdirSync(dir, { recursive: true })
 
     const until = Date.now() + timeoutMs
     let lastNote = ""
+    let probed = 0
     while (Date.now() < until) {
+      if (browserGone) throw new Error("浏览器提前退出了（便携版没带 --portable？或窗口被手动关闭）；请重试登录")
       const { cookies } = await cdp.send("Network.getAllCookies")
       const header = cookieHeader(cookies)
+      // Poll the portal only once bailucode itself has set a cookie: the login
+      // page alone would otherwise mean a full GET of the portal every 2s for
+      // five minutes — ~150 hits, a Cloudflare challenge waiting to happen.
       if (header) {
+        probed++
         const reachable = await portalWallet(header).catch((error) => ({ error }))
         if (reachable && !reachable.error) {
-          log("浏览器登录完成，已拿到通行证会话")
+          log(`浏览器登录完成，已拿到通行证会话（探测 ${probed} 次）`)
           return { cookie: header, wallet: reachable.wallet, html: reachable.html }
         }
         const note = reachable?.error?.cloudflare ? "浏览器还在过 Cloudflare 验证" : reachable?.error?.message || ""
@@ -598,6 +842,24 @@ const CLAIMS = {
   openclaw: { url: "https://bailucode.com/api/api_keys", action: "claim_openclaw_promo", label: "白鹿 API 总额度补充" },
 }
 
+// tokens per credit, as the portal itself states it: a claim whose reward is
+// in tokens and whose line quotes credits ("+3,500 Credits"). 0 when unknown.
+// The credits a claim quotes in its own line (" +3,500 Credits · 签到额度 "),
+// read straight off the portal's words. `null` when the line quotes no credits
+// — a "+500 万 Tokens" pack, or a claim with no line at all — and then nothing
+// is added: a token count is not a credit count.
+function creditsInSub(sub) {
+  const match = /\+\s*([\d.,]+)\s*(k|K|M|万|亿)?\s*Credits/i.exec(String(sub || ""))
+  if (!match) return null
+  const n = Number(match[1].replace(/[,，]/g, ""))
+  if (!Number.isFinite(n)) return null
+  if (match[2] === "万") return n * 10_000
+  if (match[2] === "亿") return n * 100_000_000
+  if (match[2] === "k" || match[2] === "K") return n * 1_000
+  if (match[2] === "M") return n * 1_000_000
+  return n
+}
+
 // 门户按北京时间的自然日发这份额度。
 function nextPortalMidnight(now = new Date()) {
   const shifted = new Date(now.getTime() + 8 * 3600_000)
@@ -630,9 +892,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       client?.app?.log?.({ body: { service: "bailucode", level: "info", message } })
     } catch {}
   }
+  // The host's globalThis.fetch already applies magpie's routing: the global
+  // proxy, the provider's own proxy, a provider set to direct, LAN bypasses.
+  // node:https with agent:false would skip all of that, so it is gone.
   const fetchImpl = typeof options.fetch === "function" ? options.fetch : (...args) => globalThis.fetch(...args)
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
   const usageCache = new Map()
+  const lastGood = new Map()
 
   const metaOf = (auth) => auth?.metadata ?? {}
   const baseOf = (auth) => normalizeBase(metaOf(auth).baseURL || options.baseURL || auth?.baseURL || BASE)
@@ -774,13 +1040,29 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const session = readSession(auth)
       const scope = `${base}|${key.slice(-8)}|${session ? "session" : "key"}`
       const hit = usageCache.get(scope)
-      if (hit && Date.now() - hit.at < USAGE_TTL) return hit.value
+      if (hit && Date.now() - hit.at < Number(options.usageTtlMs ?? USAGE_TTL)) return hit.value
 
       let value
       if (session) {
         try {
           const { wallet, html, email } = await portalWallet(session, fetchImpl)
-          const windows = quotaWindows(wallet, html)
+          const pageWindows = quotaWindows(wallet, html)
+          // check_session is the live figure; the page wallet lags behind it
+          // (it read 0 used after a million tokens). A page that answers is
+          // therefore only a last resort for a session that never answered at
+          // all, and the card says so instead of quietly showing stale rows.
+          let windows = []
+          let note = ""
+          try {
+            windows = sessionWindows(await portalSession(session, fetchImpl))
+          } catch (error) {
+            note = `实时额度没读到（${error?.message || error}）`
+            log(`BAILU: check_session failed — ${error?.message || error}`)
+          }
+          if (!windows.length && !lastGood.has(scope) && pageWindows.length) {
+            windows = pageWindows
+            note = `${note ? note + "；" : ""}下面这组来自门户页面的钱包，会滞后`
+          }
           value = {
             plan: "白鹿通行证",
             windows,
@@ -789,9 +1071,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
             // 才说页面可能改版。
             ...(wallet?.api?.ok === false
               ? { error: "API 额度当前不可用（门户显示未开通或已停用）" }
-              : windows.length
-                ? {}
-                : { error: "门户的额度字段读不到（页面可能改版），不敢当成 0 显示" }),
+              : note && windows.length
+                ? { error: note }
+                : windows.length
+                  ? {}
+                  : {
+                      error: `${note ? note + "；" : ""}门户的额度字段读不到（页面可能改版），不敢当成 0 显示`,
+                    }),
           }
           log(`BAILU: quota read — ${windows.length} window(s)`)
         } catch (error) {
@@ -819,6 +1105,14 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
                 : { plan: "BAILU Open Platform", error: error?.message || "无法访问 BAILU 网关" }
         }
       }
+      if (value?.windows?.length) {
+        lastGood.set(scope, value)
+      } else if (value?.error && lastGood.has(scope)) {
+        // 读出错了：保留上次成功的三行，并在错误里写明那是旧读数
+        const prev = lastGood.get(scope)
+        const at = new Date().toLocaleTimeString("zh-CN", { hour12: false })
+        value = { ...prev, error: `${value.error}（显示的是 ${at} 之前那次成功的读数）` }
+      }
       usageCache.set(scope, { at: Date.now(), value })
       return value
     },
@@ -845,6 +1139,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const done = []
       const refused = [] // the portal would not take it from here; a person can
       const failed = [] // the request itself broke
+      // The portal quotes the unit in each claim's own line (`+3,500 Credits`,
+      // `+500 万 Tokens`) while `reward` is always tokens. `credit` is read
+      // from the line, so a token figure is never counted as credits and a
+      // claim that quotes no unit adds nothing.
       let credit = 0
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
@@ -862,8 +1160,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
           continue
         }
         if (data?.success || data?.already_claimed) {
-          done.push(target.label + (data?.already_claimed ? "已领" : "+" + (claim.reward || 0)))
-          credit += Number(claim.reward) || 0
+          const quote = String(claim.sub || "").split("·")[0].trim()
+          done.push(target.label + (data?.already_claimed ? "已领" : quote ? " " + quote : ""))
+          if (!data?.already_claimed) {
+            const quoted = creditsInSub(claim.sub)
+            if (quoted !== null) credit += quoted
+            // a "+N Tokens" pack, or a line with no unit: nothing to add
+          }
           continue
         }
         // 门户既可能要求人机验证，也可能直接回「不认这个 action」——两种都不该
@@ -893,11 +1196,17 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const was = cfg.provider[PROVIDER] ?? {}
       const npm = PROTOCOLS[protocolOf(options.protocol)]
       const base = normalizeBase(options.baseURL || was.api || BASE)
+      // `...was` last: what the user already configured (their npm, their api,
+      // their name) survives this refresh. The seeds and the fresh gateway are
+      // only the base a previous run built on, never a downgrade of it.
       cfg.provider[PROVIDER] = {
-        name: PROVIDER_NAME,
-        npm,
-        api: base,
         ...was,
+        ...(was.name === undefined ? { name: PROVIDER_NAME } : {}),
+        ...(was.npm === undefined ? { npm } : {}),
+        ...(was.api === undefined ? { api: base } : {}),
+        // magpie shows the provider's website next to its card and form; the
+        // key page is the only address worth linking here.
+        ...(was.website === undefined ? { website: KEY_PAGE } : {}),
         models: {
           ...Object.fromEntries(seedEntries(base, npm)),
           ...(was.models ?? {}),
@@ -912,14 +1221,18 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         const npm = npmOf(auth)
         if (auth?.type === "api" && auth.key) {
           try {
-            const found = await listModels(base, auth.key, headersOf(auth))
+            const found = (await listModels(base, auth.key, headersOf(auth))).filter(
+              (model) => !UNSERVED_MODELS.has(String(model?.id ?? model)),
+            )
             if (found.length) return Object.fromEntries(found.map((model) => modelEntry(model, base, npm)))
             log("BAILU: the key's model list came back empty; keeping the known list")
           } catch (error) {
             log(`BAILU: model list failed — ${error?.message || error}`)
           }
         }
-        const known = Array.isArray(metaOf(auth).models) ? metaOf(auth).models : []
+        const known = (Array.isArray(metaOf(auth).models) ? metaOf(auth).models : []).filter(
+          (model) => !UNSERVED_MODELS.has(String(model?.id ?? model)),
+        )
         if (known.length) return Object.fromEntries(known.map((model) => modelEntry(model, base, npm)))
         return provider?.models ?? Object.fromEntries(seedEntries(base, npm))
       },
@@ -965,11 +1278,13 @@ export const _internal = {
   resetsAtFrom,
   fmtCN,
   cookieHeader,
+  sessionWindows,
+  portalSession,
+  cdpSession,
   workingKey,
   parseDevToolsPort,
   browserExecutables,
   browserArgs,
   executableFromCommand,
   NO_BROWSER,
-  SESSION_CANDIDATES,
 }

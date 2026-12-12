@@ -37,20 +37,28 @@ Three ways, all from the provider's own sign-in:
   one it is, on Windows, the default browser when that is Chrome, Edge or
   Chromium (a portable Chrome++ registers itself there), then the usual install
   paths. Chrome++ (`chrome++.ini` or `version.dll` beside `chrome.exe`) is
-  started with `--portable`, so it runs in place instead of starting itself again.
+  started with `--portable`, so it runs in place instead of starting itself
+  again. If the browser exits before the portal sets a cookie (a Chrome++
+  without `--portable`, or the window closed), the sign-in stops with that
+  reason instead of hanging.
 
 ## What the card shows
 
-`GET /openapi/v1/models` gives the key's own model list (9 ids at the time of writing, all `bailu-*` / `yuyu-*`; the gateway's count is its own, and it served 27 earlier that day). The quota is
-account-scoped, so it comes from the signed-in dashboard
-(`https://bailucode.com/auth/`), whose wallet the page carries as
-`var S = {...}`:
+`GET /openapi/v1/models` gives the key's own model list (26 ids on 2026-12-12,
+all `bailu-*` / `yuyu-*` / `apex-*`; the gateway's count is its own). The quota
+is account-scoped: its live numbers come from the signed-in session
+(`POST /api/auth {"action":"check_session"}`), because the page's embedded wall
+`var S = {...}` lags (it read `api.used = 0` after a million tokens). A page
+wallet is used only when the session has never answered, and the card says the
+figures are old rather than passing them off as live. The card follows magpie's
+`amount = used` convention (not remaining):
 
-| Line | From | Example |
+| Line | From (check_session) | Example |
 | --- | --- | --- |
-| 白鹿编码 | `code.planRemain` + `code.addonTokens / 1000` | `21,500 Credits` |
-| API 平台 | `api.usedEff` / `api.quotaEff`, reset day from the page | `657 / 3.18 亿 Tokens` |
-| 定向额度 | `packs[]` (Anthropic and friends) | `剩 500 万 / 共 500 万 Tokens` |
+| 白鹿编码 | `credits_used` / `credits_quota` | `已用 2,150 / 8,000 Credits` |
+| 附加 Credits | `credits_addon_consumed` / `credits_addon_remaining` | `已用 0 / 共 18,500 Credits` |
+| API 平台 | `api_tokens_used` / `api_tokens_quota` | `已用 1,103,004 / 3.2 亿 Tokens` |
+| 定向额度 | `api_directed_packs[]` (Anthropic and friends) | `已用 0 / 共 2000 万 Tokens` |
 
 The browser sign-in stores the session on the account. To point an account at a
 session by hand, name it: the `session` option or `BAILUCODE_SESSION`; a file is
@@ -77,24 +85,36 @@ three daily items when it can, and reports what the portal said when it can't:
   it and magpie reads the result next round. A ticket can be handed in instead
   (`{"captchaTicket":"…"}`, `BAILUCODE_CAPTCHA`).
 - `claimed` — at least one item was taken and the credit is reported; anything
-  refused is named in the same message rather than replacing the result, and a
-  refusal on one item never stops the next from being sent.
-- `failed` — only when the request itself broke and nothing was taken or refused.
-
-`until` is the portal's next midnight (Asia/Shanghai), which is when the three
-open again.
+  the portal refused is listed in the message, and the next round reads the
+  updated wallet. The portal quotes the unit in each item's own line
+  (`+3,500 Credits`, `+500 万 Tokens`) while `reward` is always tokens; `credit`
+  is read off that line, so a token-only pack stays a token figure and an item
+  that quotes no unit adds nothing instead of passing a token count as credits.
 
 ## Notes
 
+- Model capabilities come from `GET /models` itself, one field at a time
+  (`multimodal.vision`, `architecture.input_modalities`, `reasoning`), not from
+  the name: `bailu-auto` sees images, `bailu-2.7` does not, and a model that
+  says nothing about reasoning still gets the family rule. Entries are written
+  both ways, ai-sdk v5 (`capabilities.*`, `limit.input`) for magpie and the v4
+  keys for OpenCode; `capabilities.input.image` is always a boolean, and an
+  embedding model carries `capabilities.output.text: false` so magpie keeps it
+  out of the chat picker.
+- `GET /models` still lists `bailu-embedding` and `yuyu-embedding`, but
+  `POST /embeddings` answers `404 model_not_found` for both (2026-12-12;
+  `apex-embedding` works), so they are filtered out of the list.
 - Cloudflare answers a browser-shaped user agent sent over a non-browser TLS
   stack with a challenge; this plugin keeps an honest client user agent on every
-  request, which the gateway accepts.
+  request, which the gateway accepts. A malformed key draws the same challenge
+  as `400` with an HTML body, which is reported as Cloudflare's, not the key's.
 - The gateway has no per-key quota route (probed over a hundred paths), so
   without a portal session the card shows only whether the key is accepted.
-
+- The pasted or browser-read cookie is filtered to `bailucode.com` (and its
+  subdomains) only — a lookalike domain's cookies never ride along — while
+  `cf_clearance` is kept for Cloudflare.
 
 ## Test
 
 ```sh
 bun test
-```
