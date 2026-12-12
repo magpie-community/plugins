@@ -106,3 +106,20 @@ test("the rewritten stream sets no content-length", async () => {
   expect(res.headers.get("content-length")).toBeNull()
   expect(res.headers.get("content-type")).toContain("event-stream")
 })
+
+test("createAnswerExtractor stays linear on a 200K-character reply in 7-character frames (#2414)", () => {
+  const unit = 'Prose with `code`, {"key": "ls {x}"}, {"action": "SAVE", "content": "ok"} and a < b.\n'
+  const reply = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000)
+  const ex = _internal.createAnswerExtractor()
+  let out = ""
+  const t0 = performance.now()
+  for (let i = 0; i < reply.length; i += 7) {
+    out += ex.push(reply.slice(i, i + 7))
+    if ((i & 511) === 0 && performance.now() - t0 > 1500) break
+  }
+  out += ex.finish()
+  const elapsed = performance.now() - t0
+  expect(elapsed).toBeLessThan(1500)
+  expect(out).toBe(reply)
+  expect(ex.textCall()).toBe("")
+})
