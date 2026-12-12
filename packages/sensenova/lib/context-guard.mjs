@@ -306,11 +306,15 @@ const GENERIC_INVALID = /inference request is invalid/i;
 
 /**
  * magpie#7668: streamed and non-streamed SenseNova 6.8 Flash chat rejects a
- * replayed `reasoning` alias. Direct probes showed 400 for equal strings,
+ * replayed `reasoning` alias. Direct probes saw 400 for equal strings,
  * different strings, object/number values, on user/tool messages and without
- * streaming. Magpie core keeps `reasoning_content` and drops only `reasoning`;
- * this follows the same rule so the reasoning text is not lost. `reasoning_details`
- * is left untouched. The id set is exact: a parts test also matches ids like
+ * streaming — but that is what the probes saw, not what this code does. Only
+ * an assistant turn that carries both `reasoning` and `reasoning_content` is
+ * rewritten (see `dropReasoningAliases`); a lone `reasoning` is real reasoning
+ * text and is left intact, and user/tool turns are never touched. Magpie core
+ * keeps `reasoning_content` and drops only `reasoning`; this follows the same
+ * rule so the reasoning text is not lost. `reasoning_details` is left
+ * untouched. The id set is exact: a parts test also matches ids like
  * `sensenova-6.5-flash-128k` that were never measured.
  */
 const FLASH68_IDS = new Set(["sensenova-6.8-flash-lite", "sensenova-6.8-flash"]);
