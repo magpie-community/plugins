@@ -33,6 +33,10 @@ const LABEL = "ZCode: Z.ai China (国内) GLM Coding Plan"
 const zcode = (data) => Response.json({ code: 0, msg: "", data })
 const biz = (data) => Response.json({ code: 200, success: true, data })
 const refused = () => Response.json({ code: 403, msg: "请求地址不允许访问", success: false }, { status: 403 })
+// BigModel's answer for a route it doesn't have, its path without /api/biz
+// (caowuli on Discord, 12-12: "BigModel API key: 接口不存在:
+// /v1/organization/org-…"), as an HTTP 404 or under an HTTP 200
+const noRoute = (status) => (p) => Response.json({ code: 404, msg: "接口不存在: " + p.replace(/^\/api\/biz/, ""), success: false }, { status })
 const jwt = (body) => ["{}", JSON.stringify(body)].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".sig"
 const ZJWT = jwt({ user_id: "zc-1", sub: "zc-1", token_version: 1 })
 const AUTHORIZE =
@@ -51,7 +55,7 @@ const TEAM = "/api/biz/v1/organization/t1/projects/tp1/api_keys"
 
 // zcode.z.ai, bigmodel.cn and the plan's endpoint, with BigModel refusing
 // every copy; each project token is pat-<n>, good for an hour
-function vendor({ keys = [{ name: "zcode-api-key", apiKey: "own" }], team = false } = {}) {
+function vendor({ keys = [{ name: "zcode-api-key", apiKey: "own" }], team = false, copy = refused } = {}) {
   const calls = []
   let n = 0
   globalThis.fetch = async (input, init = {}) => {
@@ -73,7 +77,7 @@ function vendor({ keys = [{ name: "zcode-api-key", apiKey: "own" }], team = fals
     if (u.host === "bigmodel.cn" && p === OWN && c.method === "GET") return biz(keys)
     if (u.host === "bigmodel.cn" && p === OWN && c.method === "POST") return biz({ apiKey: "own" })
     if (u.host === "bigmodel.cn" && p === TEAM && c.method === "GET") return biz([{ name: "zcode-team-api-key", apiKey: "tk", keyType: 2 }])
-    if (u.host === "bigmodel.cn" && p.includes("/api_keys/copy/")) return refused()
+    if (u.host === "bigmodel.cn" && p.includes("/api_keys/copy/")) return copy(p)
     if (u.host === "bigmodel.cn" && p.endsWith("/access_tokens") && c.method === "POST") {
       n++
       const now = Date.now()
@@ -129,6 +133,25 @@ test("a refused copy signs in with the key's project token, asked as ZCode 4.0 a
   expect(st.key).toBe("")
   expect((await _internal.located(st)).key).toMatch(/^pat-/)
 })
+
+for (const status of [404, 200])
+  test(`a copy BigModel no longer has (接口不存在, HTTP ${status}) signs in with the key's project token`, async () => {
+    const calls = vendor({ copy: noRoute(status) })
+    const r = await signIn(LABEL)
+    expect(r.error).toBeUndefined()
+    expect(r.type).toBe("success")
+    expect(JSON.parse(r.refresh)).toMatchObject({ site: "bigmodel", key: "", loc: { org: "own-org", project: "own-p", apiKeyId: "own", pat: true }, plan: "GLM Coding Pro" })
+    expect(tokenAsks(calls)[0]).toMatchObject({ path: OWN + "/own/access_tokens", auth: "Bearer bm-linked-jwt" })
+  })
+
+for (const status of [404, 200])
+  test(`a team seat whose copy is gone (接口不存在, HTTP ${status}) takes its key's project token`, async () => {
+    vendor({ team: true, copy: noRoute(status) })
+    const r = await signIn("ZCode: a team's GLM Coding Plan", { site: "zai_cn" })
+    expect(r.error).toBeUndefined()
+    expect(JSON.parse(r.refresh)).toMatchObject({ key: "", org: "t1", project: "tp1", loc: { apiKeyId: "tk", pat: true } })
+    expect((await _internal.located(_internal.stateOf({ ...r, type: "oauth" }))).key).toMatch(/^pat-/)
+  })
 
 test("a request carries the project token, and a new one two minutes before it ends", async () => {
   const calls = vendor()
@@ -204,7 +227,7 @@ function enc(text) {
 const loc = (account) =>
   "project-key-location:v1:" + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", "bigmodel", account, null, 1, "non-team"]))
 
-test("the ZCode app's key location, its copy refused, takes the key's project token", async () => {
+function appHas() {
   mkdirSync(dir(), { recursive: true })
   const store = {
     zcodejwttoken: "Bearer " + ZJWT,
@@ -216,13 +239,35 @@ test("the ZCode app's key location, its copy refused, takes the key's project to
   }
   writeFileSync(join(dir(), "credentials.json"), JSON.stringify(Object.fromEntries(Object.entries(store).map(([k, v]) => [k, enc(v)]))))
   writeFileSync(join(dir(), "setting.json"), JSON.stringify({ providerFamilyDomain: "bigmodel" }))
-  const calls = vendor()
+}
+
+for (const [why, copy] of [["refused", refused], ["gone (接口不存在, HTTP 404)", noRoute(404)], ["gone (接口不存在, HTTP 200)", noRoute(200)]])
+  test(`the ZCode app's key location, its copy ${why}, takes the key's project token`, async () => {
+    appHas()
+    const calls = vendor({ copy })
+    const hooks = await ZCodeAuthPlugin({ client: {} })
+    const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+    const got = await (await m.authorize()).callback()
+    expect(got.type).toBe("success")
+    const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
+    expect(s.key).toMatch(/^pat-/)
+    const ask = tokenAsks(calls)[0]
+    expect(ask).toMatchObject({ path: "/api/biz/v1/organization/org7/projects/proj7/api_keys/k7/access_tokens", auth: "Bearer bm-linked-jwt" })
+  })
+
+// the key itself gone: its project token answers 404 (in the envelope, as
+// ZCode reads it), and the sign-in is left keyless, as before
+test("the ZCode app's key location whose key is gone, its copy gone too, is left keyless", async () => {
+  appHas()
+  vendor({ copy: noRoute(200) })
+  const was = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/access_tokens")) return Response.json({ code: 404, msg: "API Key不存在", success: false })
+    return was(input, init)
+  }
   const hooks = await ZCodeAuthPlugin({ client: {} })
   const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
   const got = await (await m.authorize()).callback()
-  expect(got.type).toBe("success")
   const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
-  expect(s.key).toMatch(/^pat-/)
-  const ask = tokenAsks(calls)[0]
-  expect(ask).toMatchObject({ path: "/api/biz/v1/organization/org7/projects/proj7/api_keys/k7/access_tokens", auth: "Bearer bm-linked-jwt" })
+  expect(s.key).toBe("")
 })

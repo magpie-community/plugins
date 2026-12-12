@@ -17,7 +17,8 @@ over Anthropic's Messages API. Provider id: `zcode`.
   - A key it makes is made for the coding plan (`usageScene: 1`), as
     ZCode 4.0 makes it.
   - Since 0.1.77, when the site refuses to copy the key's secret (BigModel
-    answers 403 「请求地址不允许访问」), the plugin does what ZCode 4.0 does
+    answers 403 「请求地址不允许访问」, and since 0.1.83 also when the copy
+    route is gone: 404 「接口不存在」), the plugin does what ZCode 4.0 does
     for every key: it keeps where the key is and asks a short-lived project
     access token for it (`POST …/api_keys/<id>/access_tokens`, with
     `clientType: "zcode"`), and asks a new one two minutes before it ends.
