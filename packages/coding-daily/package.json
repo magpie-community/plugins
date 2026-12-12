@@ -1,0 +1,63 @@
+{
+  "name": "@magpie-community/page-coding-daily",
+  "version": "1.4.0",
+  "description": "Coding Daily · AI 公司经营日报. Local day, week and month coding posters with team activity heatmaps and achievement medals.",
+  "type": "module",
+  "files": [
+    "daily.hooks.mjs",
+    "lib",
+    "page/index.html",
+    "page/icon.svg",
+    "page/style.css",
+    "page/period.js",
+    "page/model.js",
+    "page/app.js",
+    "page/city.js",
+    "page/press.js",
+    "page/sample.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "magpie": {
+    "page": {
+      "title": "Coding 日报",
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "titles": {
+        "zh": "Coding 日报",
+        "zh-TW": "Coding 日報",
+        "en": "Coding Daily"
+      }
+    },
+    "hooks": "./daily.hooks.mjs",
+    "permissions": [
+      "usage:day"
+    ],
+    "options": {
+      "date": "",
+      "refresh": 0
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/coding-daily"
+  },
+  "license": "MIT",
+  "author": "DemoChen",
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "coding",
+    "activity",
+    "daily",
+    "heatmap"
+  ],
+  "engines": {
+    "magpie": ">=0.1.6322"
+  }
+}
