@@ -930,8 +930,8 @@ test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (ma
   const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
   const cases = [
     [{ reasoning: "x", reasoning_content: "x" }, "assistant", true],
-    [{ reasoning: "x", reasoning_content: "different" }, "user", false],
-    [{ reasoning: { text: "x" }, reasoning_content: { text: "x" } }, "tool", true],
+    [{ reasoning: "x", reasoning_content: "different" }, "assistant", false],
+    [{ reasoning: { text: "x" }, reasoning_content: { text: "x" } }, "assistant", true],
     [{ reasoning: 1, reasoning_content: 1 }, "assistant", false],
   ]
   for (const [extra, role, stream] of cases) {
@@ -956,6 +956,7 @@ test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (ma
     [{ role: "assistant", content: "c", reasoning: "x" }, "lone reasoning"],
     [{ role: "assistant", content: "c", reasoning_content: "x" }, "lone reasoning_content"],
     [{ role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }, "reasoning_details"],
+    [{ role: "tool", tool_call_id: "c1", content: "result", reasoning: "x", reasoning_content: "x" }, "tool message"],
     [toolTurn, "assistant tool-call turn"],
   ]) {
     await loader.fetch(`${loader.baseURL}/chat/completions`, {

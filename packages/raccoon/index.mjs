@@ -2051,7 +2051,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 // A lone `reasoning` carries real thinking (pi sends it that
                 // way); only drop the replayed alias when reasoning_content
                 // is present too, as magpie#7668 measured.
-                if (message && typeof message === "object" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
+                if (message && typeof message === "object" && message.role === "assistant" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
                   delete message.reasoning
                   changed = true
                 }

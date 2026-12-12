@@ -940,7 +940,7 @@ test("pre-send drops only reasoning and keeps reasoning_content (magpie#7668)", 
     { reasoning: 1, reasoning_content: 1 },
   ];
   for (const extra of aliasSets) {
-    for (const role of ["assistant", "user", "tool"]) {
+    for (const role of ["assistant"]) {
       for (const stream of [true, false]) {
         const message = { role, content: "c", ...extra };
         let seen = null;
@@ -967,6 +967,7 @@ test("pre-send drops only reasoning and keeps reasoning_content (magpie#7668)", 
     ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning: "x" }],
     ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning_content: "x" }],
     ["sensenova-6.8-flash-lite", { role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }],
+    ["sensenova-6.8-flash-lite", { role: "tool", tool_call_id: "c1", content: "result", reasoning: "x", reasoning_content: "x" }],
     ["sensenova-6.8-flash-lite", toolCallTurn],
     ["deepseek-flash", { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }],
   ]) {
@@ -1055,7 +1056,7 @@ test("reasoning rewrite with URL + init.body keeps init headers", async () => {
   const next = (input, init) => { got = init; return Promise.resolve(new Response("ok", { status: 200 })); };
   const g = reasoningAliasFetch(next);
   const body = { model: "sensenova-6.8-flash-lite", messages: [
-    { role: "user", content: "x", reasoning: "v", reasoning_content: "v" },
+    { role: "assistant", content: "x", reasoning: "v", reasoning_content: "v" },
   ] };
   await g("https://token.sensenova.cn/v1/chat/completions", {
     method: "POST",

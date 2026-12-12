@@ -332,7 +332,7 @@ function dropReasoningAliases(body) {
   if (!Array.isArray(body.messages)) return false;
   let changed = false;
   for (const message of body.messages) {
-    if (!message || typeof message !== "object") continue;
+    if (!message || typeof message !== "object" || message.role !== "assistant") continue;
     // magpie#7668: a replayed `reasoning` alias is only a problem when
     // `reasoning_content` is also present. A lone `reasoning` is real
     // reasoning text (clients such as pi send thinking that way), so leave it
