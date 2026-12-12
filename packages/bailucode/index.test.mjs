@@ -67,7 +67,7 @@ test("modelEntry carries the gateway, npm, limits and vision", () => {
   expectEqual(id, "bailu-2.9-preview")
   expectEqual(entry.id, "bailu-2.9-preview")
   expectSame(entry.provider, { npm: "@ai-sdk/openai-compatible", api: BASE })
-  expectSame(entry.limit, { context: 1048576, output: 131072 })
+  expectSame(entry.limit, { context: 1048576, input: 1048576, output: 131072 })
   expectEqual(entry.tool_call, true)
   const [, vision] = modelEntry("bailu-2.8", BASE, "@ai-sdk/openai-compatible")
   expectEqual(vision.attachment, true)
@@ -93,6 +93,62 @@ test("config keeps what the user already configured and merges their models", as
   expectEqual(cfg.provider.bailucode.api, "https://mirror.example.com/v1")
   expectTruthy(cfg.provider.bailucode.models.mine)
   expectTruthy(cfg.provider.bailucode.models["bailu-2.9-preview"])
+})
+
+test("modelEntry believes the platform's own capability fields, not the family name", () => {
+  const npm = "@ai-sdk/openai-compatible"
+  // bailu-auto sees images upstream although its name says nothing about it.
+  const [, auto] = modelEntry({ id: "bailu-auto", multimodal: { vision: true }, context_length: 256000, max_tokens: 128000 }, BASE, npm)
+  expectEqual(auto.attachment, true)
+  expectSame(auto.modalities.input, ["text", "image"])
+  // 2.7 carries a reasoning object and no vision at all.
+  const [, plain] = modelEntry({ id: "bailu-2.7", reasoning: { supported_efforts: ["low"] } }, BASE, npm)
+  expectEqual(plain.attachment, false)
+  expectEqual(plain.reasoning, true)
+  expectSame(plain.modalities.input, ["text"])
+  // An explicit text-only architecture outranks "2.9" in the id.
+  const [, textOnly] = modelEntry({ id: "bailu-2.9-preview", architecture: { input_modalities: ["text"] } }, BASE, npm)
+  expectEqual(textOnly.attachment, false)
+  // A model that says nothing about reasoning does not claim it.
+  const [, reasonless] = modelEntry({ id: "bailu-auto", multimodal: { vision: true } }, BASE, npm)
+  expectEqual(reasonless.reasoning, false)
+  // Embedding models cannot take tools.
+  const [, embedding] = modelEntry({ id: "apex-embedding", context_length: 8192 }, BASE, npm)
+  expectEqual(embedding.tool_call, false)
+})
+
+test("modelEntry carries both the v5 capabilities and the v4 keys the host still shims", () => {
+  const npm = "@ai-sdk/openai-compatible"
+  const [, seen] = modelEntry({ id: "bailu-2.8", multimodal: { vision: true }, reasoning: {} }, BASE, npm)
+  expectSame(seen.capabilities, {
+    reasoning: true,
+    toolcall: true,
+    input: { text: true, image: true },
+    output: { text: true },
+  })
+  // v4 aliases stay in step with v5, or OpenCode and magpie disagree about a model.
+  expectEqual(seen.reasoning, seen.capabilities.reasoning)
+  expectEqual(seen.tool_call, seen.capabilities.toolcall)
+  expectEqual(seen.attachment, seen.capabilities.input.image === true)
+  const [, blind] = modelEntry({ id: "bailu-2.7", reasoning: {} }, BASE, npm)
+  expectSame(blind.capabilities, { reasoning: true, toolcall: true, input: { text: true }, output: { text: true } })
+  expectEqual(blind.attachment, false)
+})
+
+test("modelEntry falls back to the family name for a bare id or a fieldless object", () => {
+  const npm = "@ai-sdk/openai-compatible"
+  expectEqual(modelEntry("bailu-2.8", BASE, npm)[1].attachment, true)
+  expectEqual(modelEntry({ id: "bailu-2.6", context_length: 131072 }, BASE, npm)[1].attachment, false)
+  expectEqual(modelEntry("bailu-2.7-free", BASE, npm)[1].reasoning, true)
+})
+
+test("models hides the embedding ids the gateway advertises but does not serve", async () => {
+  const fetch = mockFetch(() =>
+    response({ data: [{ id: "bailu-2.8" }, { id: "bailu-embedding" }, { id: "yuyu-embedding" }, { id: "apex-embedding" }] })
+  )
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: false })
+  const models = await plugin.provider.models({ api: BASE }, { auth: fakeAuth() })
+  expectSame(Object.keys(models).sort(), ["apex-embedding", "bailu-2.8"])
 })
 
 test("config follows the anthropic protocol option", async () => {
@@ -451,11 +507,35 @@ test("with a captcha ticket the claim goes through", async () => {
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", captchaTicket: "ticket-123" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.tokens, 10500000)
+  expectEqual(got.credit, 10500000)
   expectMatch(got.message, /白鹿编码签到/)
   expectMatch(got.until, /T\d{2}:00:00\.000Z$/) // 00:00 Asia/Shanghai
 })
 
+test("a credit claim is reported in credits, not in the tokens the portal pays", async () => {
+  const claims = [
+    { id: "checkin", title: "白鹿编码签到", sub: "+3,500 Credits · 签到额度", reward: 10500000, purpose: "checkin", claimed: false },
+  ]
+  const fetch = mockFetch((url, init) => (init?.method === "POST" ? response({ success: true }) : response(dashboardWith(claims), 200)))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "claimed")
+  // 10,500,000 tokens at the portal's own 3,000 tokens/credit = 3,500 credits
+  expectEqual(got.credit, 3500)
+  expectMatch(got.message, /\+3,500 Credits/)
+})
+
+test("a token-only pack claim is quoted in tokens and adds no credits", async () => {
+  const claims = [
+    { id: "checkin", sub: "+3,500 Credits · 签到额度", reward: 10500000, claimed: false },
+    { id: "anthropic", sub: "+500 万 Tokens · 定向额度", reward: 5000000, claimed: false },
+  ]
+  const fetch = mockFetch((url, init) => (init?.method === "POST" ? response({ success: true }) : response(dashboardWith(claims), 200)))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.credit, 3500)
+  expectMatch(got.message, /500 万 Tokens/)
+})
 // ---- 复核补充 -------------------------------------------------------------------
 
 test("the claim goes to the portal's own address, once", async () => {
@@ -550,7 +630,7 @@ test("a refusal on one claim keeps what was taken and still asks the rest", asyn
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.tokens, 10500000)
+  expectEqual(got.credit, 10500000)
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2) // the closed one did not stop the next
   expectMatch(got.message, /门户点一次/)
 })
@@ -621,7 +701,7 @@ test("a refusal on the first claim still asks the next", async () => {
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2)
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.tokens, 5000000) // the reward is in tokens; `credit` was the wrong unit name
+  expectEqual(got.credit, 5000000) // no `sub` to quote a unit: the reward passes through as before
 })
 
 test("a portal that is down fails the run instead of asking for a person", async () => {

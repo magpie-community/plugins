@@ -52,14 +52,20 @@ const PROTOCOLS = {
 }
 
 // Models the platform advertises publicly. They keep the provider usable
-// before the key is added; GET /models replaces them once it answers.
+// before the key is added; GET /models replaces them once it answers. Numbers
+// and capabilities are the ones GET /models answered on 2026-12-12, when
+// bailu-apex-2.7 and yuyu-air had already been dropped from the platform.
 const SEED_MODELS = [
-  { id: "bailu-2.9-preview", name: "BAILU 2.9 Preview", context: 1048576, output: 131072 },
-  { id: "bailu-2.8", name: "BAILU 2.8", context: 262144, output: 65536, vision: true },
-  { id: "bailu-2.7", name: "BAILU 2.7", context: 262144, output: 65536 },
-  { id: "bailu-apex-2.7", name: "BAILU APEX 2.7", context: 1048576, output: 65536 },
-  { id: "yuyu-air", name: "Yuyu Air", context: 262144, output: 65536 },
+  { id: "bailu-auto", name: "BaiLu Auto", context: 256000, output: 128000, vision: true, reasoning: false },
+  { id: "bailu-2.9-preview", name: "BaiLu 2.9 Preview", context: 1048576, output: 65536, vision: true, reasoning: true },
+  { id: "bailu-2.8", name: "BaiLu 2.8", context: 1000000, output: 128000, vision: true, reasoning: true },
+  { id: "bailu-2.7", name: "BaiLu 2.7", context: 262144, output: 128000, vision: false, reasoning: true },
 ]
+
+// GET /models still lists these, but POST /embeddings answers 404
+// model_not_found for them (verified 2026-12-12; apex-embedding works). A
+// model that cannot answer only puts a broken row in the picker.
+const UNSERVED_MODELS = new Set(["bailu-embedding", "yuyu-embedding"])
 
 const TIMEOUT = 20_000
 const USAGE_TTL = 60_000
@@ -90,6 +96,33 @@ function normalizeBase(raw) {
   return value
 }
 
+// The platform says what a model is: `multimodal.vision`,
+// `architecture.input_modalities`, `input_modalities`, and a `reasoning`
+// object. Trust those when they are there and fall back to the family name
+// only for a bare id or a seed that carries no capability fields.
+function capabilitySignal(model) {
+  return (
+    !!model &&
+    typeof model === "object" &&
+    (model.multimodal != null ||
+      model.architecture != null ||
+      Array.isArray(model.input_modalities) ||
+      Array.isArray(model.modalities?.input) ||
+      typeof model.vision === "boolean" ||
+      model.reasoning != null)
+  )
+}
+
+function seesImages(model) {
+  if (typeof model !== "object" || !model) return false
+  const inputs = [
+    ...(Array.isArray(model.architecture?.input_modalities) ? model.architecture.input_modalities : []),
+    ...(Array.isArray(model.input_modalities) ? model.input_modalities : []),
+    ...(Array.isArray(model.modalities?.input) ? model.modalities.input : []),
+  ]
+  return model.multimodal?.vision === true || model.vision === true || inputs.includes("image")
+}
+
 function modelEntry(model, base, npm) {
   const id = typeof model === "string" ? model : String(model?.id ?? model?.name ?? "")
   const name = (typeof model === "object" && (model.name || model.display_name)) || id
@@ -97,22 +130,34 @@ function modelEntry(model, base, npm) {
     Number(typeof model === "object" && (model.context_length || model.context_window || model.context || model.max_context_tokens)) || 262144
   const output =
     Number(typeof model === "object" && (model.max_output_tokens || model.max_completion_tokens || model.max_tokens)) || 65536
-  const vision =
-    (typeof model === "object" &&
-      (model.vision === true || (Array.isArray(model.modalities?.input) && model.modalities.input.includes("image")))) ||
-    // BAILU 2.8 / 2.9 are natively multimodal; older families are text-only unless told.
-    /vision|vl\b|omni|2\.(?:8|9)/i.test(id)
+  const known = capabilitySignal(model)
+  const vision = known
+    ? seesImages(model)
+    : // BAILU 2.8 / 2.9 are natively multimodal; older families are text-only unless told.
+      /vision|vl\b|omni|2\.(?:8|9)/i.test(id)
+  const reasoning =
+    typeof model?.reasoning === "boolean" ? model.reasoning : known ? model?.reasoning != null : /2\.(?:7|8|9)|apex|think/i.test(id)
+  const toolcall = typeof model?.toolcall === "boolean" ? model.toolcall : !/embedding/i.test(id)
+  const input = vision ? ["text", "image"] : ["text"]
   return [
     id,
     {
       id,
       name,
       provider: { npm, api: base },
-      limit: { context, output },
-      reasoning: true,
-      tool_call: true,
+      // magpie reads ai-sdk v5 entries (limit.input, capabilities.*) and still
+      // shims the v4 keys, which OpenCode reads. Emit both, in step.
+      limit: { context, input: context, output },
+      capabilities: {
+        reasoning,
+        toolcall,
+        input: Object.fromEntries(input.map((kind) => [kind, true])),
+        output: { text: true },
+      },
+      reasoning,
+      tool_call: toolcall,
       attachment: vision,
-      modalities: { input: vision ? ["text", "image"] : ["text"], output: ["text"] },
+      modalities: { input, output: ["text"] },
     },
   ]
 }
@@ -128,7 +173,10 @@ function modelIds(body) {
 
 function authError(status, body) {
   const said = typeof body?.error?.message === "string" ? body.error.message : typeof body?.message === "string" ? body.message : ""
-  const error = new Error(said || (status === 403 ? CLOUDFLARE_HINT : `HTTP ${status}`))
+  // Cloudflare answers an HTML page (not JSON) on exits it mistrusts, and it
+  // does so with 400 as well as 403: a malformed key is enough to get one.
+  const html = typeof body === "string" && body.trimStart().startsWith("<")
+  const error = new Error(said || (html || status === 403 ? CLOUDFLARE_HINT : `HTTP ${status}`))
   error.status = status
   return error
 }
@@ -778,6 +826,19 @@ const CLAIMS = {
   openclaw: { url: "https://bailucode.com/api/api_keys", action: "claim_openclaw_promo", label: "白鹿 API 总额度补充" },
 }
 
+// tokens per credit, as the portal itself states it: a claim whose reward is
+// in tokens and whose line quotes credits ("+3,500 Credits"). 0 when unknown.
+function tokensPerCredit(S) {
+  for (const claim of Array.isArray(S?.claims) ? S.claims : []) {
+    const credits = /\+\s*([\d,]+)\s*Credits/i.exec(String(claim?.sub || ""))
+    const reward = Number(claim?.reward) || 0
+    if (!credits || reward <= 0) continue
+    const n = Number(credits[1].replace(/,/g, ""))
+    if (n > 0) return reward / n
+  }
+  return 0
+}
+
 // 门户按北京时间的自然日发这份额度。
 function nextPortalMidnight(now = new Date()) {
   const shifted = new Date(now.getTime() + 8 * 3600_000)
@@ -888,6 +949,9 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
   }
   const authHook = {
     provider: PROVIDER,
+    // magpie shows this next to the credential form; the key page is where a
+    // user gets one.
+    website: "https://bailucode.com/api_platform/#api-keys",
     async loader(getAuth) {
       const auth = await getAuth()
       if (auth?.type !== "api" || !auth.key) return {}
@@ -1044,10 +1108,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const done = []
       const refused = [] // the portal would not take it from here; a person can
       const failed = [] // the request itself broke
-      // The claims' reward is in Tokens (the portal's own unit — "+3,500
-      // Credits" lines quote tokens as reward). The field says so; calling it
-      // `credit` would invite the host to print a token count as credits.
-      let tokens = 0
+      // The portal quotes one currency in `sub` and pays another in `reward`:
+      // the checkin line reads "+3,500 Credits" while `reward` is 10,500,000
+      // tokens, i.e. 3,000 tokens per credit. The host prints `credit` as
+      // credits, so convert with the portal's own rate and never add a
+      // token-only pack in.
+      let credit = 0
+      const rate = tokensPerCredit(wallet)
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
         let data
@@ -1064,8 +1131,14 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
           continue
         }
         if (data?.success || data?.already_claimed) {
-          done.push(target.label + (data?.already_claimed ? "已领" : "+" + (claim.reward || 0)))
-          tokens += Number(claim.reward) || 0
+          const quote = String(claim.sub || "").split("·")[0].trim()
+          const reward = Number(claim.reward) || 0
+          done.push(target.label + (data?.already_claimed ? "已领" : quote ? " " + quote : reward ? " +" + reward : ""))
+          if (!data?.already_claimed) {
+            if (/Credits/i.test(quote)) credit += rate > 0 ? Math.round(reward / rate) : reward
+            else if (!quote) credit += reward // units unknown: keep the old behaviour
+            // a "+N Tokens" claim is a pack, not credits — nothing to add here
+          }
           continue
         }
         // 门户既可能要求人机验证，也可能直接回「不认这个 action」——两种都不该
@@ -1080,7 +1153,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         .filter(Boolean)
         .join("；")
       if (done.length) {
-        return { outcome: "claimed", message: tail ? done.join(" · ") + "；" + tail : done.join(" · "), tokens, until: midnight }
+        return { outcome: "claimed", message: tail ? done.join(" · ") + "；" + tail : done.join(" · "), credit, until: midnight }
       }
       if (refused.length) {
         return { outcome: "captcha", message: "门户没有接受这次领取（" + refused.join("；") + "）。到 " + PORTAL + " 点一次对应项，magpie 随后会读到结果", until: midnight }
@@ -1117,14 +1190,18 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         const npm = npmOf(auth)
         if (auth?.type === "api" && auth.key) {
           try {
-            const found = await listModels(base, auth.key, headersOf(auth))
+            const found = (await listModels(base, auth.key, headersOf(auth))).filter(
+              (model) => !UNSERVED_MODELS.has(String(model?.id ?? model)),
+            )
             if (found.length) return Object.fromEntries(found.map((model) => modelEntry(model, base, npm)))
             log("BAILU: the key's model list came back empty; keeping the known list")
           } catch (error) {
             log(`BAILU: model list failed — ${error?.message || error}`)
           }
         }
-        const known = Array.isArray(metaOf(auth).models) ? metaOf(auth).models : []
+        const known = (Array.isArray(metaOf(auth).models) ? metaOf(auth).models : []).filter(
+          (model) => !UNSERVED_MODELS.has(String(model?.id ?? model)),
+        )
         if (known.length) return Object.fromEntries(known.map((model) => modelEntry(model, base, npm)))
         return provider?.models ?? Object.fromEntries(seedEntries(base, npm))
       },

@@ -85,13 +85,24 @@ three daily items when it can, and reports what the portal said when it can't:
   (`{"captchaTicket":"…"}`, `BAILUCODE_CAPTCHA`).
 - `claimed` — at least one item was taken and the credit is reported; anything
   the portal refused is listed in the message, and the next round reads the
-  updated wallet.
+  updated wallet. The portal quotes one currency per item (`+3,500 Credits`,
+  `+500 万 Tokens`) while its `reward` is always tokens; `credit` is reported in
+  credits at the portal's own 3,000 tokens/credit, and a token-only pack is
+  quoted in tokens instead of being added to it.
 
 ## Notes
 
+- Model capabilities come from `GET /models` itself (`multimodal.vision`,
+  `architecture.input_modalities`, `reasoning`), not from the name: `bailu-auto`
+  sees images, `bailu-2.7` does not. Entries are written both ways, ai-sdk v5
+  (`capabilities.*`, `limit.input`) for magpie and the v4 keys for OpenCode.
+- `GET /models` still lists `bailu-embedding` and `yuyu-embedding`, but
+  `POST /embeddings` answers `404 model_not_found` for both (2026-12-12;
+  `apex-embedding` works), so they are filtered out of the list.
 - Cloudflare answers a browser-shaped user agent sent over a non-browser TLS
   stack with a challenge; this plugin keeps an honest client user agent on every
-  request, which the gateway accepts.
+  request, which the gateway accepts. A malformed key draws the same challenge
+  as `400` with an HTML body, which is reported as Cloudflare's, not the key's.
 - The gateway has no per-key quota route (probed over a hundred paths), so
   without a portal session the card shows only whether the key is accepted.
 - The pasted or browser-read cookie is filtered to `bailucode.com` (and its
