@@ -25,10 +25,10 @@ const engines = (folders) => {
 test("the version asked as is the client installed, its highest engine, under any platform folder", () => {
   // windows-x86_64 is where ZCode unpacks on Windows, darwin-aarch64 on a Mac
   for (const platform of ["windows-x86_64", "darwin-aarch64"]) {
-    const root = engines([[platform, "3.17.2"], [platform, "4.0.0"], [platform, "4.1.2"], [platform, "cache"]])
+    const root = engines([[platform, "3.17.2"], [platform, "4.0.0"], [platform, "4.2.0"], [platform, "4.3.1"], [platform, "cache"]])
     try {
-      expect(_internal.installedAppVersion(root)).toBe("4.1.2")
-      expect(_internal.appVersion(root)).toBe("4.1.2")
+      expect(_internal.installedAppVersion(root)).toBe("4.3.1")
+      expect(_internal.appVersion(root)).toBe("4.3.1")
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -38,21 +38,25 @@ test("the version asked as is the client installed, its highest engine, under an
 // plugins#1639: zcode.z.ai answers 3.17.2 with an empty 200, so no machine
 // asks as that any more, whatever is installed on it
 test("no ZCode installed, or an old one, asks as the newest client ZCode serves", () => {
-  expect(_internal.FALLBACK_APP_VERSION).toBe("4.0.0")
-  expect(_internal.APP_VERSION).toBe("4.0.0")
+  expect(_internal.FALLBACK_APP_VERSION).toBe("4.2.0")
+  expect(_internal.APP_VERSION).toBe("4.2.0")
   const none = engines([["windows-x86_64", "cache"]])
   const old = engines([["darwin-aarch64", "3.14.3"]])
+  const older4 = engines([["darwin-aarch64", "4.0.0"]])
   try {
     expect(_internal.installedAppVersion(none)).toBe("")
-    expect(_internal.appVersion(none)).toBe("4.0.0")
+    expect(_internal.appVersion(none)).toBe("4.2.0")
     expect(_internal.installedAppVersion(old)).toBe("3.14.3")
-    expect(_internal.appVersion(old)).toBe("4.0.0")
+    expect(_internal.appVersion(old)).toBe("4.2.0")
+    expect(_internal.installedAppVersion(older4)).toBe("4.0.0")
+    expect(_internal.appVersion(older4)).toBe("4.2.0")
   } finally {
     rmSync(none, { recursive: true, force: true })
     rmSync(old, { recursive: true, force: true })
+    rmSync(older4, { recursive: true, force: true })
   }
   expect(_internal.installedAppVersion(join(tmpdir(), "no-zcode-at-all"))).toBe("")
-  expect(_internal.appVersion(join(tmpdir(), "no-zcode-at-all"))).toBe("4.0.0")
+  expect(_internal.appVersion(join(tmpdir(), "no-zcode-at-all"))).toBe("4.2.0")
 })
 
 test("ZCODE_APP_VERSION says what to ask as, an install there or not", () => {

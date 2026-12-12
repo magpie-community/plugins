@@ -695,6 +695,62 @@ function reasonOf(error) {
   return "本机没有读到 Agnes Code 桌面端登录态"
 }
 
+// replySaid 是一条失败应答自己说的话：body 是 JSON 时取它的报错字段（error、
+// message、msg、error_description、code，以及 base_resp / statusInfo 里的）；
+// 不是 JSON 时取正文开头约 200 字（HTML 页面去掉标签、空白折叠）。以前失败的
+// 签到在用量卡片和 magpie 日志里只剩一个状态码（plugins#2342）。
+// 空 body、或者没有报错字段的 JSON 一律返回空串：那些情况的消息和以前一字不差。
+// 只取应答自己的话：请求里的头、Cookie、令牌一个都不进；应答里像令牌的
+// 一串（JWT、Bearer 值）照旧打码。
+const SAID_MAX = 200
+async function replySaid(res, access) {
+  let text
+  try {
+    text = await res.text()
+  } catch {
+    return ""
+  }
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  let j
+  let isJson = false
+  try {
+    j = JSON.parse(raw)
+    isJson = true
+  } catch {}
+  let out = ""
+  if (isJson) {
+    if (!j || typeof j !== "object") return ""
+    const words = []
+    const add = (label, v) => {
+      if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+      if (typeof v !== "string" || (label === "code" && v.trim() === "0")) return
+      v = v.replace(/\s+/g, " ").trim()
+      if (v && !words.some((w) => w.endsWith(v))) words.push(label ? `${label} ${v}` : v)
+    }
+    const err = j.error
+    const errObj = err && typeof err === "object" ? err : null
+    add("error", typeof err === "string" ? err : errObj?.message ?? errObj?.msg)
+    if (errObj) add("code", errObj.code ?? errObj.type)
+    add("", j.message ?? j.msg ?? j.error_description ?? j.error_msg)
+    add("code", j.code ?? j.error_code ?? j.status_code)
+    const br = j.base_resp && typeof j.base_resp === "object" ? j.base_resp : null
+    if (br) add("", br.status_msg), add("code", br.status_code)
+    const si = j.statusInfo && typeof j.statusInfo === "object" ? j.statusInfo : null
+    if (si) add("", si.message ?? si.msg), add("code", si.code)
+    out = words.join("; ")
+  } else {
+    const head = raw.slice(0, 16384) // 一页的开头足够取出它前几句话
+    out = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim()
+  }
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…")
+  if (!out) return ""
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out
+}
+
 // --- 插件工厂 -----------------------------------------------------------------
 
 export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process.env, readFileImpl, dpapiImpl, homedir = osHomedir(), platform = process.platform, sleepImpl, nowMsImpl = () => Date.now(), listenImpl } = {}) {
@@ -728,7 +784,12 @@ export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process
         last = new Error(`积分余额端点不存在（HTTP 404）：${url}`)
         continue
       }
-      if (!res.ok) throw new Error(`积分余额读取失败（HTTP ${res.status}）`)
+      if (!res.ok) {
+        // 失败应答自己说的话要带上：只报状态码时，卡片和日志都看不出上游为什么拒。
+        // body 用 text() 读：走到这里说明应答已经失败，下面的 json() 不会再用到它。
+        const said = await replySaid(res, key)
+        throw new Error(`积分余额读取失败（HTTP ${res.status}${said ? `：${said}` : ""}）`)
+      }
       const body = await res.json()
       const data = body?.data
       if (!data || typeof data.total_balance !== "number") throw new Error("积分余额格式异常")

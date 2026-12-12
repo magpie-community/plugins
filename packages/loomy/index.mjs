@@ -217,6 +217,97 @@ function retryableRefusal(status, body) {
   })
 }
 
+/**
+ * Loomy's gateway refuses a request over its size limit with a 400 whose words
+ * say nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」
+ * ("the request is wrong, try again; if it keeps happening update the app").
+ *
+ * Measured against loomyad.xunfei.cn on 2026-12-11 and 12-12, four accounts,
+ * every rate-limited 429 retried rather than counted:
+ *
+ * - Everything given to the model is counted: the messages' contents (the
+ *   system message among them) and the tools' schemas. A request of 3,000,000
+ *   bytes of message content alone is answered; the same content with ~1.9 MB
+ *   of tool schemas beside it is refused. An agent that writes large files
+ *   puts most of its bytes in `tool_calls[].function.arguments`, and those
+ *   count too — a session refused at ~4.5 MB of body had 35K tokens of system
+ *   prompt and 17K of tool schemas in it.
+ * - It is not the characters: 1M CJK characters (three times the bytes of the
+ *   same ASCII ones) are refused where the ASCII are answered.
+ * - It is not the JSON that wraps it: the same request, pretty-printed so the
+ *   body is the same size but the content shorter, is answered.
+ * - One message of 3,145,476 bytes of content is answered and one of
+ *   3,145,477 is refused, every time; a body of that content is 3,145,623
+ *   bytes.
+ *
+ * magpie reads such a 400 as the request's own fault and ends the turn with
+ * it: the words match neither of the host's patterns — not `tooLongRe` (the
+ * conversation's length) nor `bodyCapWords` (the body's bytes) — so the agent
+ * is never told to compact and the group's other members are never asked,
+ * while a member that holds the request would have answered it. A session
+ * whose tool results, tool schemas and images carry it past the limit loses
+ * every turn that way (#2083).
+ *
+ * So a 400 that came with a request over the limit is said as what it is: the
+ * request's bytes over Loomy's ~3 MiB, in Loomy's own words beside them. The
+ * status is 413, the one the host reads as a body's bytes being over a cap
+ * (`byteCapRefusal`), so magpie does what it does for any provider's cap: it
+ * learns the cap, fits later requests under it (the oldest images of the
+ * history left out), and asks the group's other members for a request this
+ * one can't take.
+ *
+ * `sent` is the body this plugin sends — everything the gateway counts plus
+ * the JSON around it, a few hundred bytes more. The cap is 3 MiB less a
+ * little room, so a request the gateway refuses is counted and one it answers
+ * is not; the room costs nothing, a session over the limit being over it by
+ * megabytes.
+ *
+ * A 400 under that size is something else — a model that is gone, a tool
+ * schema the gateway can't read — and is left as it came, and a refusal that
+ * names its own cause is left as it came whatever the size.
+ */
+const BODY_CAP = 3 * 1024 * 1024 - 4096 // bytes of body Loomy still answers, with room
+// the refusal Loomy answers a request over its limit with, and the one it
+// answers a request it can't read with; the first is told as what it is, the
+// second only when the request was over the limit
+const CAP_SAID = /请求有误，请重试|若多次出现请更新应用版本/
+
+// vendorSaid is the message Loomy's own envelope carries: 「请求有误，请重试；
+// 若多次出现请更新应用版本」, so the agent is told what it said as well as the
+// size. The envelope is the one Loomy answers with: {"error":{"message":…}}.
+function vendorSaid(body) {
+  try {
+    const said = JSON.parse(body)?.error?.message
+    if (typeof said === "string" && said.trim()) return said.trim()
+  } catch {}
+  return "no reason given"
+}
+
+function bodyCapRefusal(status, body, sent) {
+  if (status !== 400 && status !== 413 && status !== 422) return null
+  if (sent <= BODY_CAP) return null
+  if (!CAP_SAID.test(body)) return null
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: `request body is too large: the request is ${(sent / 1048576).toFixed(1)} MB, over the 3 MB Loomy takes in one request (Loomy said: ${vendorSaid(body)})`,
+        type: "request_too_large",
+        param: null,
+        code: 413,
+        metadata: { provider_name: "iflytek-spark-loomy-2" },
+      },
+    }),
+    {
+      status: 413,
+      headers: {
+        "content-type": "application/json",
+        "x-loomy-vendor-status": String(status),
+        "x-loomy-body-bytes": String(sent),
+      },
+    },
+  )
+}
+
 // The gateway refuses a session with HTTP 200 and a business code, on the
 // model paths as on the others: a made-up or dropped session on
 // /api/v1/chat/completions, asked for a stream, got 200 application/json
@@ -374,8 +465,24 @@ async function tokenRequest(method, path, session, body) {
     if (AUTH_CODES.has(codeOf(payload))) throw expired(messageOf(payload) || `code=${codeOf(payload)}`)
     throw new Error(deniedText(res.status, messageOf(payload) || text))
   }
-  const payload = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(`Loomy 接口返回 HTTP ${res.status}`)
+  const text = await res.text().catch(() => "")
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!res.ok) {
+    // what the reply says, when it has no message field: the first ~200
+    // characters of a body that isn't JSON, so a failed check-in's card and
+    // magpie's log say more than the status (plugins#2342)
+    let said = messageOf(payload)
+    if (!said && !payload) {
+      const head = text.trim().slice(0, 16384)
+      said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+        .replace(/\s+/g, " ").trim()
+      if (said.length > 200) said = said.slice(0, 200).trimEnd() + "…"
+    }
+    throw new Error(`Loomy 接口返回 HTTP ${res.status}${said ? `：${said}` : ""}`)
+  }
   if (!payload) throw new Error("Loomy 接口返回了无法解析的内容")
   return payload
 }
@@ -963,6 +1070,10 @@ export async function LoomyAuthPlugin({ client } = {}) {
               foldReasoning(chat)
               if (prefersTagFormat(chat.model)) rewriteImagesToTags(chat)
             } catch {}
+            // the body as it goes on the wire: everything the gateway counts
+            // (messages, system, tools, tool calls) and the JSON around it
+            const body = JSON.stringify(chat)
+            const sent = Buffer.byteLength(body, "utf8")
             let res
             try {
               res = await fetch(`${modelBase()}/chat/completions`, {
@@ -976,7 +1087,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
                   Authorization: `Bearer ${session}`,
                   ...clientHeaders(now),
                 },
-                body: JSON.stringify(chat),
+                body,
                 signal: init.signal,
               })
             } catch (e) {
@@ -987,6 +1098,8 @@ export async function LoomyAuthPlugin({ client } = {}) {
               const raw = await res.text().catch(() => "")
               const refusal = retryableRefusal(res.status, raw)
               if (refusal) return refusal
+              const capped = bodyCapRefusal(res.status, raw, sent)
+              if (capped) return capped
               return errorResponse(res.status, `Loomy 上游返回 ${res.status}: ${raw.slice(0, 4096) || "无错误说明"}`)
             }
             // the answer streams through as it came (OpenAI-shaped); a 200
@@ -1159,6 +1272,9 @@ function fellBack(models) {
 // for tests
 export const _internal = {
   retryableRefusal,
+  bodyCapRefusal,
+  vendorSaid,
+  BODY_CAP,
   businessRefusal,
   ID,
   NAME,

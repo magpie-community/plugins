@@ -1,5 +1,5 @@
 import { withBrowser, sleep, profileDir } from "./browser.mjs";
-import { normalizeNote } from "./parse.mjs";
+import { normalizeNote, normalizeNoteId } from "./parse.mjs";
 
 export async function dotsNote({
   noteId,
@@ -9,8 +9,9 @@ export async function dotsNote({
   signal,
   options = {},
 } = {}) {
-  const id = String(noteId ?? "").trim();
-  if (!id) throw new Error("noteId 不能为空");
+  const rawId = String(noteId ?? "").trim();
+  if (!rawId) throw new Error("noteId 不能为空");
+  const id = normalizeNoteId(rawId);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error("笔记请求超时")), Math.max(1_000, timeoutMs));
   const onOuterAbort = () => controller.abort(new Error("笔记请求已取消"));

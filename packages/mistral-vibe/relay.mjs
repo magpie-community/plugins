@@ -195,12 +195,16 @@ class Turn {
     this.sink[kind](...args)
   }
 
+  // attach gives the turn a response, with what Vibe said while none was
+  // open. Calls yielded then end it at once: the turn waits on their
+  // results again, as it does after any response it ends with calls.
   attach(writer) {
     this.sink = writer
     clearTimeout(this.waitTimer)
     const pending = this.buffer
     this.buffer = []
     for (const [kind, args] of pending) writer[kind](...args)
+    if (writer.finished && !this.done) this.#wait()
   }
 
   onUpdate(u) {
@@ -301,7 +305,13 @@ class Turn {
     // the calls that led here: Vibe made them for this response, and a
     // response without them reads as a prompt of nothing (no cache)
     this.emit("end", "tool_use", this.conv.bill())
+    this.#wait()
+  }
+
+  // #wait leaves the turn with no response, for the client's results
+  #wait() {
     this.sink = null
+    clearTimeout(this.waitTimer)
     this.waitTimer = setTimeout(() => this.cancel("the client didn't send the tool results in time"), this.bridge.toolWaitMs)
     this.waitTimer.unref?.()
   }
@@ -312,11 +322,16 @@ class Turn {
 
   // resume takes the client's results for the calls it was given, and
   // goes on in a new response.
+  // A call yielded while the client ran the ones before it (a program's
+  // second call, started late) is in the buffer this response is given:
+  // the client hasn't seen it, so it has no result here yet, and waits
+  // for the next request's, not "wasn't run".
   resume(writer, messages, results) {
     this.messages = messages
+    const unsent = new Set(this.buffer.filter(([kind]) => kind === "toolUse").map(([, args]) => args[0]))
     this.attach(writer)
     for (const [id, call] of this.calls) {
-      if (call.state !== "yielded") continue
+      if (call.state !== "yielded" || unsent.has(call.toolUseId)) continue
       const block = results.get(call.toolUseId)
       this.bridge.byToolUse.delete(call.toolUseId)
       this.results.set(id, block ? mcpContent(block) : { content: [{ type: "text", text: "The tool call wasn't run." }], isError: true })

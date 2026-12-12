@@ -1553,6 +1553,26 @@ test("StepCalls: summary-chunk parsing rules, fallbacks, filtering, dedupe, and 
   expect(runChunk("Just some prose without Links or result tags.").hits).toEqual([])
   expect(runChunk("<result id=\"1\"><title>Unclosed</title><url>https://broken.example/x").hits).toEqual([])
   expect(runChunk("Links:\nnot a numbered link\n1. missing brackets").hits).toEqual([])
+  // An unclosed <result> block: a "Links:" list inside its <content> is the
+  // page's own, not the search's (#2343)
+  const unclosed = runChunk([
+    "Synthesis: x",
+    "<result id=\"1\"><title>t</title><url>https://a.example/</url><content>page text",
+    "Links:",
+    "1. [in-page](https://in-page.example/)",
+  ].join("\n"))
+  expect(unclosed.hits).toEqual([])
+  // With the block closed, the page is the search's source
+  expect(runChunk([
+    "Synthesis: x",
+    "<result id=\"1\"><title>t</title><url>https://a.example/</url><content>page text",
+    "Links:",
+    "1. [in-page](https://in-page.example/)",
+    "</content>",
+    "</result>",
+  ].join("\n")).hits).toEqual([
+    { title: "t", url: "https://a.example/", cited_text: "page text Links: 1. [in-page](https://in-page.example/)" },
+  ])
 
   // 5. Direct-URL reference keeps exact original trimCited behavior (newlines/multiple spaces NOT collapsed)
   const direct = runChunk("unrecognized summary", [

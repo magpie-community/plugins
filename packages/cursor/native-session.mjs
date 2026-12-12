@@ -733,7 +733,11 @@ function parseSearchChunk(chunk) {
     }
   }
   const links = []
-  const outside = text.replace(resultRe, "")
+  // The list sits before the first <result>, in every capture so far. A block
+  // that isn't closed yet stays in the text, so a "Links:" line found after
+  // <result would be one a page's own <content> quotes, not the search's list.
+  const firstResult = text.search(/<result\b/)
+  const outside = firstResult < 0 ? text : text.slice(0, firstResult)
   let inLinks = false
   let sawLink = false
   for (const line of outside.split(/\r?\n/)) {

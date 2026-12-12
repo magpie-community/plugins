@@ -201,6 +201,39 @@ test("WorkBuddy's own refusal is still the day's failed answer", async () => {
   expect(await checkinOf(WorkBuddyAuthPlugin, auth)).toEqual({ outcome: "failed", message: "活动太火爆" })
 })
 
+test("a failed check-in says what the reply's body said, not only the status", async () => {
+  // a reply with no msg: another message field of its JSON, else the first
+  // ~200 characters of a body that isn't JSON (plugins#2342). An empty
+  // body, or JSON with no message field, reads as before.
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  const failed = async (body) => {
+    serve({ "/v2/billing/meter/checkin-activity-status": () => new Response(body, { status: 502 }) })
+    return await checkinOf(WorkBuddyAuthPlugin, auth)
+  }
+  expect(await failed("upstream connect error or disconnect/reset before headers"))
+    .toEqual({ outcome: "failed", message: "upstream connect error or disconnect/reset before headers" })
+  expect(await failed('{"message":"积分服务繁忙"}')).toEqual({ outcome: "failed", message: "积分服务繁忙" })
+  expect(await failed('{"code":500,"error":{"message":"points gateway overloaded"}}'))
+    .toEqual({ outcome: "failed", message: "error 500: points gateway overloaded" })
+  expect(await failed("<html><body><h1>502 Bad Gateway</h1>\n<p>积分网关超时</p></body></html>"))
+    .toEqual({ outcome: "failed", message: "502 Bad Gateway 积分网关超时" })
+  expect(await failed("")).toEqual({ outcome: "failed", message: "Bad Gateway" })
+  expect(await failed("{}")).toEqual({ outcome: "failed", message: "Bad Gateway" })
+  // a token-like run in the reply never goes into the message, and a long
+  // body is cut
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig"
+  const leaked = await failed(`refused Bearer s3cr3t-value with ${jwt}`)
+  expect(leaked).toEqual({ outcome: "failed", message: "refused Bearer … with …" })
+  expect(leaked.message).not.toContain(jwt)
+  expect(leaked.message).not.toContain("s3cr3t-value")
+  expect((await failed("x".repeat(400))).message).toBe("x".repeat(200) + "…")
+
+  // the account's own access token, were a reply to echo it, is masked too
+  const mine = { ...auth, access: "at-1234567890" }
+  serve({ "/v2/billing/meter/checkin-activity-status": () => new Response("token at-1234567890 refused", { status: 403 }) })
+  expect(await checkinOf(WorkBuddyAuthPlugin, mine)).toEqual({ outcome: "failed", message: "token … refused" })
+})
+
 test("WorkBuddy AI's plugin has no check-in", async () => {
   // the meter is China's; the AI build has no claim endpoint (#47)
   const hooks = await WorkBuddyAIAuthPlugin({ client: {} })

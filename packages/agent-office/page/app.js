@@ -47,6 +47,7 @@
     preferredJumpHost: typeof opts.preferredJumpHost === "string" ? opts.preferredJumpHost : "",
   }
   let manualLang = opts.lang === "auto" || M.LANG_NAMES[opts.lang] ? opts.lang : "auto"
+  const activityMemo = new Map()
   const state = {
     snap: null, loaded: false, all: [], list: [], open: "", hover: "", showText: true,
     alerts: new Map(), alertsSeeded: false, scene3Failed: false,
@@ -379,7 +380,7 @@
     P.jumpWrap.hidden = true
     P.copy = el("button", "pc")
     P.copy.type = "button"
-    P.copy.addEventListener("click", (e) => { e.stopPropagation(); showCommand(P.copy.dataset.value, P.copy) })
+    P.copy.addEventListener("click", (e) => { e.stopPropagation(); copyCommand(P.copy) })
     P.clear = el("button", "pc")
     P.clear.type = "button"
     P.clear.addEventListener("click", (e) => { e.stopPropagation(); clearAgent(P.clear.dataset.key) })
@@ -410,6 +411,7 @@
   }
 
   const ICON = { done: "✓", error: "!", waiting: "?", thinking: "…", executing: "⟳", replying: "✎" }
+  let copiedTimer = 0 // the copy button's "Copied", for copyCommand
   function fillPanel(a) {
     const w = t()
     const setText = (node, s) => { if (node.textContent !== s) node.textContent = s }
@@ -473,10 +475,15 @@
       P.jumpWrap.dataset.sig = ""
     }
     const copy = a.resume || a.session
-    P.copy.hidden = !copy
-    const box = P.copy.nextElementSibling
-    if (box?.classList.contains("pcopy")) box.remove()
+    // a command shown to select stays through each second's refresh, until
+    // it is no longer this agent's (it vanished at once, enocxzlw on X)
+    let box = P.copy.nextElementSibling
+    if (!box?.classList.contains("pcopy")) box = null
+    else if (box.value !== copy) { box.remove(); box = null }
+    P.copy.hidden = !copy || !!box
     if (copy && P.copy.dataset.value !== copy) {
+      clearTimeout(copiedTimer)
+      P.copy.classList.remove("done")
       P.copy.dataset.value = copy
       P.copy.dataset.label = a.resume ? w.copyResume : w.copySession
       P.copy.textContent = P.copy.dataset.label
@@ -579,8 +586,25 @@
   }
 
   // magpie frames a page with allow="", so a page cannot reach the
-  // clipboard. Show the command selected instead: ⌘C / Ctrl+C copies it
-  // without a step that can only fail.
+  // clipboard: magpie copies it (magpie.copy), as its own copy buttons do,
+  // and the button says it's copied. A magpie without it, or a copy it
+  // refuses, shows the command selected instead, for ⌘C / Ctrl+C.
+  async function copyCommand(btn) {
+    const s = btn.dataset.value
+    if (!s) return
+    if (typeof magpie.copy === "function") {
+      try {
+        await magpie.copy(s)
+        if (btn.dataset.value !== s) return
+        btn.textContent = t().copied
+        btn.classList.add("done")
+        clearTimeout(copiedTimer)
+        copiedTimer = setTimeout(() => { btn.classList.remove("done"); btn.textContent = btn.dataset.label || "" }, 1500)
+        return
+      } catch {}
+    }
+    if (btn.dataset.value === s && !btn.hidden) showCommand(s, btn)
+  }
   function showCommand(s, btn) {
     const box = el("input", "pcopy")
     box.readOnly = true
@@ -1023,6 +1047,8 @@
       if (wasText) $("toasts").replaceChildren()
       if (!state.open) clearPanelText()
     }
+    // a worker walks to where its work settles, not to each tool for a second
+    state.list = M.settleActivity(activityMemo, state.list, now)
     const c = M.counts(state.list)
     const set = (id, v) => { const n = $(id); if (n.textContent !== String(v)) n.textContent = v }
     set("nNeed", c.needYou)

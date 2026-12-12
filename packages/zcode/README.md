@@ -17,7 +17,8 @@ over Anthropic's Messages API. Provider id: `zcode`.
   - A key it makes is made for the coding plan (`usageScene: 1`), as
     ZCode 4.0 makes it.
   - Since 0.1.77, when the site refuses to copy the key's secret (BigModel
-    answers 403 「请求地址不允许访问」), the plugin does what ZCode 4.0 does
+    answers 403 「请求地址不允许访问」, and since 0.1.83 also when the copy
+    route is gone: 404 「接口不存在」), the plugin does what ZCode 4.0 does
     for every key: it keeps where the key is and asks a short-lived project
     access token for it (`POST …/api_keys/<id>/access_tokens`, with
     `clientType: "zcode"`), and asks a new one two minutes before it ends.
@@ -97,7 +98,9 @@ over Anthropic's Messages API. Provider id: `zcode`.
   - Uses the account the ZCode app on this computer is signed in to, its
     China sign-in too: then the plan's key is read with the BigModel
     account ZCode linked to it, only while that link is the signed-in
-    account's. For
+    account's (its user id read as ZCode reads it: ZCode 4.0 and later keep
+    Z.ai's user as given, id under `user_id`; before 0.1.84 that link was
+    missed and the sign-in fell back to Z.ai). For
     every request it reads ZCode's own credentials (`~/.zcode/v2`), so it
     follows ZCode as it signs in again, renews its session or switches to a
     team's plan, but only while ZCode is signed in to that same account.

@@ -207,6 +207,21 @@ export async function pointGrants(cookie, fetchImpl = fetch) {
 
 // ── 每日登录积分（网页 Cookie）───────────────────────────────────────
 
+// maskSaid hides a token-like run a reply may echo: the account's own key or
+// cookie, a JWT or a Bearer value. Only the reply's own words are shown, never
+// a credential of the request (plugins#2342).
+function maskSaid(text, secrets = []) {
+  let said = String(text ?? "");
+  for (const secret of secrets) {
+    const s = String(secret ?? "");
+    if (s.length >= 8) said = said.split(s).join("…");
+  }
+  said = said
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …");
+  return said.length > 200 ? said.slice(0, 200).trimEnd() + "…" : said;
+}
+
 // 结果三种：{ granted: true, amount, balanceAfter } / { granted: false, already: true }
 // / { granted: false, unsupported: true }。Cookie 为空直接 unsupported，绝不请求。
 export async function dailyLogin(auth, fetchImpl = fetch) {
@@ -228,7 +243,14 @@ export async function dailyLogin(auth, fetchImpl = fetch) {
   if (res.status >= 300 && res.status < 400) throw expired("Meoo 网页 Cookie 已失效（被重定向到登录页），请补充新 Cookie");
   const body = await readJson(res);
   if (!res.ok || body?.success === false) {
-    const message = body?.error?.message || `HTTP ${res.status}`;
+    // The reply's own words: its error.message, else its top-level message
+    // (which used to be dropped), else only the status. plugins#2342
+    const secrets = [cookie, auth?.apiKey];
+    for (const pair of cookie.split(";")) {
+      const separator = pair.indexOf("=");
+      if (separator >= 0) secrets.push(pair.slice(separator + 1).trim());
+    }
+    const message = maskSaid(body?.error?.message || body?.message || `HTTP ${res.status}`, secrets);
     throw new MeooError(`每日积分领取失败: ${message}`, { status: res.status });
   }
   const data = body?.data ?? {};

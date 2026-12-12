@@ -886,8 +886,10 @@ function agyEvents(s, opts) {
         if (txt || thinking || calls.some((tc) => tc?.name)) s.error = ""
         if (txt) { s.reply = clip(txt, TEXT_MAX); message(s, "assistant", txt, t) }
         if (!calls.length) {
-          if (d.status === "DONE" && txt) { s.phase = "done"; s.pending = [] }
-          else if (d.thinking) s.phase = "thinking"
+          // A completed blank reply ends a thinking turn, but not one still
+          // waiting for tool results or already marked as failed.
+          if (d.status === "DONE" && (txt || (!thinking && s.phase === "thinking" && !s.pending.length))) { s.phase = "done"; s.pending = [] }
+          else if (thinking) s.phase = "thinking"
         }
         touch(s, t)
         break

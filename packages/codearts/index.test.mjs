@@ -608,13 +608,28 @@ test("usageFromStatistics maps credit metrics to windows with real numbers", () 
   })
   assert.equal(usage.plan, "企业版")
   assert.equal(usage.signIn, "kept")
-  // The package total is listed first, then the buckets, all with display
+  // The buckets are listed first, then the package total, all with display
   // numbers; only the total may pause the account, the buckets are aside.
   assert.deepEqual(usage.windows, [
-    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
     { name: "基础积分包", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits", aside: true },
     { name: "按需积分包", used: 0, display: "0 / 2.0万", amount: 0, limit: 20000, unit: "credits", aside: true },
+    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
   ])
+})
+
+test("usageFromStatistics puts the total after the buckets and before the free pool, whatever order the vendor lists", () => {
+  const usage = x.usageFromStatistics(
+    {
+      metrics: [
+        { name: "usageTotalPackageCredit", package_credit_amount: 5000, package_credit_remain: 4100 },
+        { name: "usageBasicPackageCredit", package_credit_amount: 4000, package_credit_remain: 3100 },
+        { name: "usageBonusPackageCredit", package_credit_amount: 1000, package_credit_remain: 1000 },
+      ],
+    },
+    { result: { daily_token_limit: 10_000_000, daily_tokens_used: 0 } },
+  )
+  // two buckets on the card's first row, the total on the next
+  assert.deepEqual(usage.windows.map((w) => w.name), ["基础积分包", "赠送积分包", "总积分", "免费额度"])
 })
 
 test("usageFromStatistics adds the free daily pool as an aside window for the free models", () => {
@@ -640,7 +655,7 @@ test("usageFromStatistics: the monthly buckets reset at end_date, expiring credi
       { name: "usageBonusPackageCredit", package_credit_amount: 6000, package_credit_remain: 6000, package_credit_expiring_amount: 1000 },
     ],
   })
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   const reset = new Date(Date.parse("2026-10-31T16:00:00Z")).toISOString()
   assert.equal(total.resetsAt, reset)
   assert.equal(basic.resetsAt, reset)
@@ -833,7 +848,7 @@ test("usage with the vendor's batches: the plan's end is the reset, the grants' 
   }
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "unused.json") })
   const usage = await plugin.auth.usage(async () => makeAuth(cred))
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   // To the second, from the plan's batch, not end_date's day.
   assert.equal(total.resetsAt, iso(planEnd))
   assert.equal(basic.resetsAt, iso(planEnd))
@@ -3006,6 +3021,19 @@ test("checkin claims and confirms the daily benefit the way the IDE does", async
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 1)
 })
 
+test("a check-in found in already says what the day's campaigns give", async () => {
+  const cred = await makeCred()
+  // claimed in the CodeArts IDE before magpie asked: nothing to claim, and
+  // the card still says what the day gave
+  const { fetcher, calls } = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: 100 }) })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  assert.deepEqual(await plugin.auth.checkin(async () => makeAuth(cred)), { outcome: "done", credit: 100, message: "今天已领取" })
+  assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 0)
+  // a list that names no amount says none
+  const bare = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: undefined }) })
+  assert.deepEqual(await x.dailyCheckin(cred, bare.fetcher), { outcome: "done", message: "今天已领取" })
+})
+
 test("checkin claims both daily check-ins, and leaves a contest's one-time sign-up gift alone", async () => {
   const cred = await makeCred()
   const items = [
@@ -3046,7 +3074,7 @@ test("checkin claims both daily check-ins, and leaves a contest's one-time sign-
   )
 
   // Later the same day: both are in, and neither is claimed again.
-  assert.equal((await x.dailyCheckin(cred, fetcher)).outcome, "done")
+  assert.deepEqual(await x.dailyCheckin(cred, fetcher), { outcome: "done", credit: 1100, message: "今天已领取" })
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 2)
 })
 
@@ -6008,4 +6036,20 @@ test("the Desktop's store is read again only when it changed", async () => {
   // a store that can't be read is unknown, never the last read
   fs.rmSync(path.join(dir, "secretStorage", "s.enc"))
   assert.equal((await read()).cred, undefined)
+})
+
+test("the Node branch's import is spelled at run time, so a Bun that loads this file as an entry point resolves it", async () => {
+  // Bun resolves every import() in a file it loads as an entry point — which
+  // is how magpie's plugin host runs plugins — and a Bun without node:sqlite
+  // (1.3.9 answers `No such built-in module`) then fails the whole load with
+  // `Could not resolve: "node:sqlite"`, before any of it runs: the IDE file
+  // is opened with bun:sqlite above and the branch is never reached. A name
+  // that is only a name at run time keeps Bun from resolving it, and Node,
+  // the only engine that reaches the branch, resolves it all the same.
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8")
+  assert.doesNotMatch(
+    source,
+    /import\s*\(\s*["'`]node:sqlite["'`]\s*\)/,
+    "a literal node:sqlite import fails the load on a Bun without it; build the name at run time",
+  )
 })

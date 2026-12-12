@@ -404,6 +404,19 @@ space around it no longer lets it through. It also puts `"tool_calls": []` on
 every delta; since 0.2.6 only a list with a call in it lets the reply
 through as it came.
 
+DeepSeek's models may write a tool call in DeepSeek's own text markup
+(`<｜｜DSML｜｜ invoke name="…">`, one or two U+FF5C bars), and lose all but
+its closing tags: `deepseek-v4.1-flash-sg` answered a chat that offered tools
+with only `</｜｜DSML｜｜ invoke>` and `</｜｜DSML｜｜ calls>`, `finish_reason:
+"stop"` and no `tool_calls` (#2381), which the agent took as the answer.
+Since 0.2.69, in a chat that offered tools, a line that is nothing but such
+closing tags is dropped (a tag split across deltas is held until its line is
+whole), and a reply left with no visible text and no tool call ends as
+"the model's tool call, written as text, was cut short" (status 502; a JSON
+answer is a 502): magpie asks again or the group's next member, and rests
+nobody. Text that quotes a tag among other words goes as it came, and a chat
+that offered no tools is left alone.
+
 ## Models
 
 When you are signed in, the models are the ones WorkBuddy's product config

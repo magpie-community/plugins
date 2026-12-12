@@ -232,6 +232,86 @@ describe("chat", () => {
     expect(await res.text()).toContain("上下文超出长度限制")
   })
 
+  test("a request over Loomy's 3 MiB limit is said as a byte cap, in Loomy's words", async () => {
+    // Loomy's gateway refuses a request over its limit with a 400 that says
+    // nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」. magpie's
+    // tooLongRe and bodyCapWords match neither, so it ends the turn with it
+    // instead of asking the group's other members (#2083).
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.BODY_CAP)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    // 413 is the status magpie reads as a body's bytes being over a cap
+    expect(res.status).toBe(413)
+    const body = JSON.parse(await res.text())
+    expect(body.error.type).toBe("request_too_large")
+    expect(body.error.message).toContain("request body is too large")
+    // Loomy's own words are kept beside the size, so the agent is told them
+    expect(body.error.message).toContain("请求有误，请重试")
+    expect(res.headers.get("x-loomy-vendor-status")).toBe("400")
+  })
+
+  test("a request under Loomy's limit keeps the vendor's own refusal", async () => {
+    // the same words, but a request the gateway could take: something else is
+    // wrong with it, and it is not a size, so it is left as it came
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("请求有误，请重试")
+  })
+
+  test("a refusal that names its cause is left as it came", async () => {
+    // a request over the limit, but a refusal that says what is wrong: not a size
+    fake.state.chatRefusal = "模型不存在"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.BODY_CAP)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("模型不存在")
+  })
+
+  test("the whole request counts: tool schemas and tool-call arguments too", async () => {
+    // an agent that writes large files puts its bytes in tool-call arguments,
+    // and the tools' schemas are sent whole every turn: both count, so the
+    // body this plugin measures has to reach them
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const bigTools = [{ type: "function", function: { name: "write", description: "d".repeat(_internal.BODY_CAP), parameters: { type: "object", properties: {} } } }]
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: "hi" }], tools: bigTools }),
+    })
+    expect(res.status).toBe(413)
+
+    const bigCall = [{ role: "user", content: "hi" }, {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", type: "function", function: { name: "write", arguments: JSON.stringify({ body: "x".repeat(_internal.BODY_CAP) }) } }],
+    }]
+    const res2 = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: bigCall }),
+    })
+    expect(res2.status).toBe(413)
+  })
+
+  test("vendorSaid reads Loomy's message out of its envelope", () => {
+    expect(_internal.vendorSaid('{"error":{"message":"请求有误，请重试"}}')).toBe("请求有误，请重试")
+    expect(_internal.vendorSaid('{"error":{"type":"invalid_request_error"}}')).toBe("no reason given")
+    expect(_internal.vendorSaid("not json")).toBe("no reason given")
+  })
+
+
   test("reasoning effort folds to low/medium/high", async () => {
     const loader = await plugin.auth.loader(getAuth)
     await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
@@ -672,6 +752,32 @@ describe("checkin", () => {
       expect(result.outcome).toBe("failed")
       expect(result.message).toContain("无法读取签到前余额")
       expect(fake.state.firstLoginCalls).toBe(0)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  // a reply that fails says what its body said, not only the status
+  // (plugins#2342): a JSON body's message field, and the words of one that
+  // isn't JSON
+  test("a failed refresh says what the reply's body said", async () => {
+    const realFetch = globalThis.fetch
+    const answers = [
+      ['{"code":500,"message":"points gateway overloaded"}', "points gateway overloaded"],
+      ["<html><body><p>upstream timed out</p></body></html>", "upstream timed out"],
+    ]
+    try {
+      for (const [body, said] of answers) {
+        fake.state.reset()
+        globalThis.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : String(input?.url ?? input)
+          if (String(url).includes("/api/v1/points/first-login")) return new Response(body, { status: 502 })
+          return realFetch(input, init)
+        }
+        const result = await plugin.auth.checkin(getAuth)
+        expect(result.outcome).toBe("failed")
+        expect(result.message).toContain(`每日积分刷新失败：Loomy 接口返回 HTTP 502：${said}`)
+      }
     } finally {
       globalThis.fetch = realFetch
     }

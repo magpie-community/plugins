@@ -214,7 +214,41 @@ const QUOTA_CORE = "⚠ Individual quota reached"
 const THIRD_PARTY_CORE = "⚠ Third-party quota reached"
 const QUOTA_CORES = [QUOTA_CORE, THIRD_PARTY_CORE]
 const QUOTA_MARKERS = QUOTA_CORES.map((core) => "\n" + core)
-const quotaReached = (detail) => /\b(?:individual|third-party) quota reached\b/i.test(detail || "")
+// agy's newer wording of the third-party ending (yowynn, plugins#2371): "⚠
+// 5-hour third-party usage limit reached. Switch to Gemini models or wait
+// for your limit to reset. Resets in 4h46m34s." It names its window, which
+// may change, so it is matched by its shape, "⚠ N-hour … usage limit
+// reached", as a line of its own that nothing follows, as the quota
+// endings are (limitEnding). Answered as text, it was the whole reply, a
+// 200, and the agent asked again and again. Model text that only mentions
+// a usage limit is no such line, and is the model's.
+const LIMIT_LINE = /^⚠ \d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit reached\b/i
+const LIMIT_UNITS = ["hour", "day", "week", "month"]
+const LIMIT_WORDS = "usage limit reached"
+// the longest start of one held while it streams: "⚠ ", a count, "-month ",
+// three words and "usage limit reache"
+const LIMIT_HOLD_MAX = 96
+// What of that ending's start a line has so far: "full" once it reads
+// "⚠ N-hour … usage limit reached", "partial" while the line is a start of
+// one, else null.
+function limitHead(line) {
+  if (LIMIT_LINE.test(line)) return "full"
+  if (line.includes("\n") || line.length > LIMIT_HOLD_MAX) return null
+  const m = /^⚠(?: (?:\d+(?:-([A-Za-z]*)(?: (.*))?)?)?)?$/.exec(line)
+  if (!m) return null
+  const unit = (m[1] ?? "").toLowerCase()
+  if (m[2] === undefined) return LIMIT_UNITS.some((known) => known.startsWith(unit)) ? "partial" : null
+  if (!LIMIT_UNITS.includes(unit)) return null
+  const rest = m[2].toLowerCase()
+  for (let at = 0, words = 0; ; words++) {
+    if (LIMIT_WORDS.startsWith(rest.slice(at))) return "partial"
+    const space = rest.indexOf(" ", at)
+    if (words === 3 || space < 0 || !/^[a-z-]+$/.test(rest.slice(at, space))) return null
+    at = space + 1
+  }
+}
+const quotaReached = (detail) =>
+  /\b(?:(?:individual|third-party) quota|\d+-(?:hour|day|week|month) (?:[a-z-]+ ){0,3}usage limit) reached\b/i.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
 // Google's content safety refusal of a model call, as agy logs it
@@ -351,6 +385,7 @@ const LINE_CORES = [...AGENT_ERROR_CORES, BUSY_CORE, ...AUTH_CORES, ATTEMPT_CORE
 const HOLD_MAX = Math.max(
   ...AGENT_ERROR_MARKERS.map((marker) => marker.length), CAP_MARKER.length, CAP_TAIL_CORE.length,
   ...QUOTA_MARKERS.map((marker) => marker.length), BUSY_MARKER.length, ...AUTH_MARKERS.map((marker) => marker.length),
+  LIMIT_HOLD_MAX + 1,
 ) - 1
 // AGY_BRIDGE_MINIMAL_AGENT=1 once ran a custom agent with
 // excludeDefaultComponents, which dropped agy's own prompt components. Every
@@ -2014,6 +2049,9 @@ function modelLimits(id) {
   if (/^(?:gemini-4-argon|gemini-3\.8-flash)$/i.test(family)) return { context: 1048576, output: 65536 }
   // Gemini 4 Carbon (Ultra plans): the numbers Antigravity's own model list gives it
   if (/^gemini-4-carbon$/i.test(family)) return { context: 1048576, output: 262144 }
+  // Gemini 4 Neon: Antigravity docs (antigravity.google/docs/models) list Up to 512K context;
+  // Google's Gemini API listing sets 65536 max output tokens.
+  if (/^gemini-4-neon$/i.test(family)) return { context: 524288, output: 65536 }
   if (/^claude-(?:opus|sonnet)-5-5$/i.test(family)) return { context: 1000000, output: 64000 }
   // Antigravity's own model list (internal/provider/testdata/antigravity-models-2026-10-20.json
   // in magpie): maxTokens/maxOutputTokens
@@ -3240,7 +3278,8 @@ class Turn {
       const tail = text.slice(at)
       const startsLine = this.startsLine(text, at)
       this.heldQuota = QUOTA_MARKERS.some((marker) => marker.startsWith(tail)) ||
-        (startsLine && QUOTA_CORES.some((core) => core.startsWith(tail)))
+        (startsLine && QUOTA_CORES.some((core) => core.startsWith(tail))) ||
+        (tail[0] === "\n" && limitHead(tail.slice(1)) === "partial") || (startsLine && limitHead(tail) === "partial")
       if (this.heldQuota || AGENT_ERROR_MARKERS.some((marker) => marker.startsWith(tail)) ||
         BUSY_MARKER.startsWith(tail) || AUTH_MARKERS.some((marker) => marker.startsWith(tail)) ||
         (keep > 1 && (RETRY_MARKER.startsWith(tail) || ATTEMPT_MARKER.startsWith(tail) ||
@@ -3274,15 +3313,28 @@ class Turn {
     return at > 0 && text[at - 1] === "\n" && !this.cuts.includes(at) ? at - 1 : at
   }
 
-  // Where agy's quota ending (either of QUOTA_CORES), or another ending
-  // matched by its start (BUSY_CORE), starts in text, with the newline
-  // before it: a line of its own that only whitespace follows, so far. -1
-  // when there is none; one more text follows was the model quoting it.
+  // Where agy's quota ending (either of QUOTA_CORES, or LIMIT_LINE's
+  // shape), or another ending matched by its start (BUSY_CORE), starts in
+  // text, with the newline before it: a line of its own that only
+  // whitespace follows, so far. -1 when there is none; one more text
+  // follows was the model quoting it.
   quotaEnding(text, core) {
-    if (!core) return Math.max(...QUOTA_CORES.map((quota) => this.quotaEnding(text, quota)))
+    if (!core) return Math.max(this.limitEnding(text), ...QUOTA_CORES.map((quota) => this.quotaEnding(text, quota)))
     const at = text.lastIndexOf(core)
     if (at < 0) return -1
     if (!this.startsLine(text, at) || text.slice(at).trimEnd().includes("\n")) return -1
+    return this.lineFrom(text, at)
+  }
+
+  // Where agy's usage limit ending (LIMIT_LINE) starts in text, with the
+  // newline before it: the start of a line that only whitespace follows,
+  // so far. -1 when there is none, as quotaEnding's.
+  limitEnding(text) {
+    const end = text.trimEnd().length
+    const at = end > 0 ? text.lastIndexOf("⚠", end - 1) : -1
+    if (at < 0) return -1
+    const line = text.slice(at, end)
+    if (line.includes("\n") || !this.startsLine(text, at) || !LIMIT_LINE.test(line)) return -1
     return this.lineFrom(text, at)
   }
 

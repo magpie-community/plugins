@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { AgyTuiPlugin, tokenFile } from "./index.mjs"
-import { USAGE_DIR_RENEW_MS } from "./usage.mjs"
+import { readUsage, settled, STILL_READING, USAGE_DIR_RENEW_MS } from "./usage.mjs"
 import { agyRefusal } from "./usage-report.mjs"
 
 // The account's quota, as agy's own `agy usage` tells it, read as the
@@ -73,6 +73,9 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
       `echo "$* | $HOME | $PWD" >> '${log}'`,
       `if [ "$1" = --gemini_dir ] && [ -f '${tmp}/ownfails' ]; then echo 'Error: unknown flag: --gemini_dir' >&2; exit 1; fi`,
       `[ -f '${tmp}/slow' ] && sleep 1`,
+      // an account whose read is held: agy waits for the test's go, then
+      // says it finished (Blues' second account, slower than magpie waits)
+      `if [ -f "$HOME/hold" ]; then while [ ! -f "$HOME/go" ]; do sleep 0.05; done; echo "done | $HOME" >> '${log}'; fi`,
       `cat '${out}'; cat '${err}' >&2`,
       `exit $(cat '${tmp}/code' 2>/dev/null || echo 0)`,
     ].join("\n") + "\n", { mode: 0o755 })
@@ -87,7 +90,32 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     fs.writeFileSync(path.join(tmp, "code"), String(code))
     fs.rmSync(log, { force: true })
   }
-  const usage = async (i = id) => (await AgyTuiPlugin()).auth.usage(async () => ({ type: "oauth", key: `agy-tui:${i}`, metadata: { agyHome: i } }), {})
+  const usage = async (i = id, opts) => (await AgyTuiPlugin()).auth.usage(async () => ({ type: "oauth", key: `agy-tui:${i}`, metadata: { agyHome: i } }), {}, opts)
+  // an account of its own, signed in, for a test that keeps a reading
+  const account = (i) => {
+    fs.mkdirSync(path.dirname(tokenFile(homeOf(i))), { recursive: true })
+    fs.writeFileSync(tokenFile(homeOf(i)), "")
+    return homeOf(i)
+  }
+  // waits for what the test is about, never a fixed time: ask() until it
+  // says ok, or fail after limitMs
+  const until = async (ask, ok, limitMs = 3000) => {
+    const began = Date.now()
+    for (;;) {
+      const got = await ask()
+      if (ok(got)) return got
+      if (Date.now() - began > limitMs) return got
+      await Bun.sleep(20)
+    }
+  }
+  const held = () => runs().filter((r) => r.startsWith("usage "))
+  // REPORT with its windows resetting days from now: a reading kept past a
+  // window's reset says too much, and isn't kept
+  const ahead = () => {
+    const r = structuredClone(REPORT)
+    for (const g of r.command.data.groups) for (const b of g.buckets) b.reset_time = new Date(Date.now() + 3 * 86400_000).toISOString()
+    return JSON.stringify(r)
+  }
 
   beforeAll(() => {
     for (const i of [id, other]) {
@@ -151,6 +179,71 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     }
   })
 
+  // Blues on Discord: with two accounts signed in, the second's quota was
+  // often missing. magpie reads both at once and stops a usage call after
+  // 20 seconds (its signal); the slower account's agy (one nothing chats
+  // through renews its sign-in first) was killed with it, every refresh.
+  // Now the call stops waiting and agy reads on, and its reading is that
+  // account's on the next refresh, which runs no second agy.
+  test("two accounts read at once: the one past magpie's wait still reads on, and shows on the next refresh", async () => {
+    const fast = account("aaaa1111bbbb2222")
+    const slow = account("cccc3333dddd4444")
+    fs.writeFileSync(path.join(slow, "hold"), "")
+    said({ stdout: ahead() })
+    const stop = new AbortController()
+    const both = Promise.all([usage("aaaa1111bbbb2222", { signal: new AbortController().signal }), usage("cccc3333dddd4444", { signal: stop.signal })])
+    // the slow account's agy has started; magpie's wait for it ends
+    await until(() => held(), (r) => r.some((x) => x.includes(slow)))
+    stop.abort()
+    const [a, b] = await both
+    expect(a.error).toBeUndefined()
+    expect(a.windows.filter((w) => !w.model)).toHaveLength(4)
+    expect(b).toMatchObject({ windows: [], signIn: "kept", error: STILL_READING })
+    // agy goes on to its end rather than being killed
+    fs.writeFileSync(path.join(slow, "go"), "")
+    await until(() => runs(), (r) => r.includes(`done | ${slow}`))
+    await settled(slow)
+    // the next refresh, even one magpie stops at once,
+    // has the reading
+    const gone = new AbortController()
+    gone.abort()
+    const next = await usage("cccc3333dddd4444", { signal: gone.signal })
+    expect(next.error).toBeUndefined()
+    expect(next.signIn).toBe("kept")
+    expect(next.windows.filter((w) => !w.model)).toHaveLength(4)
+    expect(held().filter((r) => r.includes(fast))).toHaveLength(1)
+    expect(held().filter((r) => r.includes(slow))).toHaveLength(1)
+  })
+
+  test("a read past waitMs says agy is still reading; a reading kept from before answers when agy is slow again", async () => {
+    const home = account("eeee5555ffff6666")
+    const env = { HOME: home, PATH: process.env.PATH }
+    fs.writeFileSync(path.join(home, "hold"), "")
+    said({ stdout: ahead() })
+    expect(await readUsage(current, home, { env, waitMs: 50 })).toMatchObject({ windows: [], signIn: "kept", error: STILL_READING })
+    fs.writeFileSync(path.join(home, "go"), "")
+    await settled(home)
+    const kept = await readUsage(current, home, { env, waitMs: 0 })
+    expect(kept.windows.filter((w) => !w.model)).toHaveLength(4)
+    expect(held()).toHaveLength(1)
+    // taken once: the next read runs agy again
+    fs.rmSync(path.join(home, "go"))
+    expect(await readUsage(current, home, { env, waitMs: 50 })).toMatchObject({ error: STILL_READING })
+    expect(await until(() => held(), (r) => r.length >= 2)).toHaveLength(2)
+    fs.writeFileSync(path.join(home, "go"), "")
+    await settled(home)
+    // minutes later (past LATE_FRESH_MS) agy is read again, and while it
+    // is slow the reading kept answers
+    fs.rmSync(path.join(home, "go"))
+    const later = () => Date.now() + 4 * 60 * 1000
+    const slowAgain = await readUsage(current, home, { env, waitMs: 50, now: later })
+    expect(slowAgain.error).toBeUndefined()
+    expect(slowAgain.windows.filter((w) => !w.model)).toHaveLength(4)
+    expect(await until(() => held(), (r) => r.length >= 3)).toHaveLength(3)
+    fs.writeFileSync(path.join(home, "go"), "")
+    await settled(home)
+  })
+
   test("agy before 1.5.22 has no `agy usage`: it is not read, never through print mode, and the user is told to update", async () => {
     set("AGY_PATH", old)
     try {
@@ -185,6 +278,18 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     // a report with nothing measured is no reading of 0% or 100%
     said({ stdout: JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [{ id: "g", window: "weekly" }] }] } } }) })
     expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/Limits not available/) })
+  })
+
+  test("char1es_lu: Google wanting the account verified is said on the card with the whole link, not as an account that isn't eligible", async () => {
+    // real agy 1.5.29's `agy usage` stderr, sandboxed against a fake Cloud
+    // Code answering VALIDATION_REQUIRED
+    const real = fs.readFileSync(path.join(import.meta.dir, "test", "agy-1.5.29-eligibility-usage.txt"), "utf8")
+    const link = /https:\/\/accounts\.google\.com\/\S+/.exec(real)[0]
+    said({ stderr: real, code: 1 })
+    const u = await usage()
+    expect(u).toMatchObject({ windows: [], signIn: "kept" })
+    expect(u.error).toContain(`this Google account needs to be verified: open ${link} in a browser`)
+    expect(u.error).not.toContain("not eligible")
   })
 
   // TODD257, plugins#2304 (agy-cli's test/usage.mjs lines, as agy writes

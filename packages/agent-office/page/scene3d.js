@@ -297,7 +297,7 @@
     ZONE_SPOTS.push([ZONE.x + 0.6 + i * 1.05 + (j % 2) * 0.3, ZONE.z + 0.6 + j * 1.05])
   }
   const ERROR_SPOTS = [[12.3, 9.6], [14.3, 8.6], [12.9, 10.45], [14.3, 10.3]]
-  const WANDER = [[7.0, 4.4], [8.6, 5.7], [6.0, 5.8], [9.0, 8.0], [10.2, 9.0], [2.8, 3.2], [5.0, 3.4], [9.6, 2.9], [2.4, 6.0]]
+  const WANDER = [[8.7, 4.6], [8.8, 5.9], [5.6, 6.1], [9.0, 8.0], [10.2, 9.0], [2.8, 3.2], [5.0, 3.4], [9.6, 2.9], [2.4, 6.0]]
   const DOOR = [0.6, 2.6]
 
   const FACE = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] }
@@ -306,6 +306,19 @@
     return Math.atan2(f[0], f[1])
   }
 
+  // Where a worker goes for what it is doing: a terminal bank for shell
+  // commands, the bookshelf for reading and searching, a globe for the web,
+  // a board for thinking and an outbox by the door for replying. Edits stay
+  // at the worker's own desk. Every theme builds all five.
+  const STATION_PROPS = {
+    shell: { box: [6.05, 3.4, 2.0, 0.42], slots: [[6.4, 4.4, "n"], [7.05, 4.4, "n"], [7.7, 4.4, "n"]] },
+    read: { box: [0.22, 9.0, 0.42, 2.3], slots: [[1.3, 9.4, "w"], [1.3, 10.0, "w"]] },
+    web: { box: [6.72, 5.27, 0.66, 0.66], slots: [[6.2, 5.6, "e"], [7.9, 5.6, "w"]] },
+    think: { box: [13.7, 0.12, 1.9, 0.22], slots: [[14.15, 1.1, "n"], [15.05, 1.1, "n"]] },
+    reply: { box: [0.22, 3.35, 0.5, 1.0], slots: [[1.45, 3.6, "w"], [1.45, 4.2, "w"]] },
+  }
+  const STATION_KINDS = Object.keys(STATION_PROPS)
+
   // Furniture that cannot be walked through. Doors/aisles are elsewhere.
   const BLOCKERS = [
     ...DESKS.map((d) => [d.x, d.z, d.w, d.d]),
@@ -313,8 +326,8 @@
     [2.55, 10.35, 2.5, 1.3],      // south sofa
     [0.55, 0.35, 2.3, 0.95],      // coffee bar
     [3.2, 3.9, 2.5, 1.5],         // ping-pong table
-    [14.85, 1.25, 0.8, 2.3],      // bookshelf
     [14.65, 9.05, 0.95, 1.25],    // arcade cabinet
+    ...Object.values(STATION_PROPS).map((p) => p.box),
   ]
 
   const WALL_PAD = 0.22
@@ -353,8 +366,10 @@
 
   const HUBS = {
     wn: [2.6, 2.9], cn: [9.4, 2.9], ws: [2.6, 6.5], cs: [9.4, 6.5], se: [9.4, 8.8],
+    // by the terminal bank and by the board
+    cm: [9.4, 4.4], ne: [14.6, 2.9],
   }
-  const HUB_EDGES = [["wn", "cn"], ["wn", "ws"], ["cn", "cs"], ["ws", "cs"], ["cs", "se"]]
+  const HUB_EDGES = [["wn", "cn"], ["wn", "ws"], ["cn", "cm"], ["cm", "cs"], ["ws", "cs"], ["cs", "se"], ["cn", "ne"]]
 
   function segmentClear(a, b, pad) {
     return sampleRoute([a, b], BLOCKERS, pad == null ? 0.16 : pad) === null
@@ -456,6 +471,11 @@
     }
     if (kind === "zone") return dedupeRoute([ENTRY, HUBS.wn, HUBS.ws, [x, 6.5], [x, z]])
     if (kind === "error") return dedupeRoute([ENTRY, HUBS.wn, HUBS.ws, HUBS.cs, HUBS.se, [x, 8.8], [x, z]])
+    if (kind === "shell") return dedupeRoute([ENTRY, HUBS.wn, HUBS.cn, HUBS.cm, [x, z]])
+    if (kind === "read") return dedupeRoute([ENTRY, HUBS.wn, [2.45, 2.9], [2.45, 10.0], [1.3, 10.0], [x, z]])
+    if (kind === "web") return dedupeRoute([ENTRY, HUBS.wn, HUBS.ws, [x, 6.5], [x, z]])
+    if (kind === "think") return dedupeRoute([ENTRY, HUBS.wn, HUBS.cn, HUBS.ne, [x, z]])
+    if (kind === "reply") return dedupeRoute([ENTRY, HUBS.wn, [x, z]])
     // wandering: take the first candidate aisle path that is really clear
     const candidates = [
       dedupeRoute([ENTRY, HUBS.wn, [x, 2.9], [x, z]]),
@@ -478,6 +498,9 @@
     error: ERROR_SPOTS.map((s, i) => makeSpot("error", "error-" + i, s[0], s[1], "s", 0, null)),
     wander: WANDER.map((s, i) => makeSpot("wander", "wander-" + i, s[0], s[1], "s", 0, null)),
   }
+  for (const kind of STATION_KINDS) {
+    SPOTS[kind] = STATION_PROPS[kind].slots.map((s, i) => makeSpot(kind, kind + "-" + i, s[0], s[1], s[2], 0, null))
+  }
   // spot routes generated before SPOTS existed are rebuilt here (no cycles)
   for (const kind of Object.keys(SPOTS)) {
     for (const spot of SPOTS[kind]) {
@@ -495,6 +518,7 @@
   const FALLBACKS = {
     desk: ["wander", "zone"], sofa: ["wander", "zone"], zone: ["wander"], error: ["zone", "wander"], wander: ["zone"],
   }
+  for (const kind of STATION_KINDS) { POOLS[kind] = SPOTS[kind]; FALLBACKS[kind] = ["desk", "wander", "zone"] }
 
   function spotKindForStatus(status) {
     switch (String(status || "").toLowerCase()) {
@@ -504,6 +528,12 @@
       case "thinking": case "executing": case "replying": case "working": return "desk"
       default: return "wander"
     }
+  }
+
+  // a working worker's activity picks a station; everything else as before
+  function spotKindFor(a) {
+    const kind = spotKindForStatus(a && a.status)
+    return kind === "desk" && a && STATION_PROPS[a.activity] ? a.activity : kind
   }
 
   function seatFor(key, kindOrStatus) {
@@ -518,7 +548,7 @@
     const valid = (Array.isArray(list) ? list : []).filter((a) => a && typeof a === "object" && a.key != null)
       .slice().sort((a, b) => String(a.key).localeCompare(String(b.key)))
     for (const a of valid) {
-      const kind = spotKindForStatus(a.status)
+      const kind = spotKindFor(a)
       const order = [kind, ...(FALLBACKS[kind] || [])]
       let found = null
       for (const k of [...new Set([...order, ...Object.keys(POOLS)])]) {
@@ -539,6 +569,7 @@
   const LAYOUT = {
     ROOM, DESKS, SOFA, SOFA_FACE, ZONE, ZONE_SPOTS, ERROR_SPOTS, WANDER, DOOR, ENTRY,
     HUBS, SPOTS, SPOT_BY_ID, POOLS, BLOCKERS, assignSeats, seatFor, spotKindForStatus,
+    STATION_PROPS, STATION_KINDS, spotKindFor,
     routeFor, connectRoute, exitRoute, laneRoute, blockedAt, routeBlocked, sampleRoute,
   }
 
@@ -598,6 +629,9 @@
     this._v = THREE ? new THREE.Vector3() : null
     this.onFrame = typeof o.onFrame === "function" ? o.onFrame : null
     this.dragged = false
+    // prefers-reduced-motion: workers appear at their new spot instead of walking
+    this._motionQuery = typeof global.matchMedia === "function" ? global.matchMedia("(prefers-reduced-motion: reduce)") : null
+    this.reducedMotion = o.reducedMotion != null ? !!o.reducedMotion : !!(this._motionQuery && this._motionQuery.matches)
     if (!this.canvas || !THREE || !THREE.WebGLRenderer) return
     try {
       this._init()
@@ -770,6 +804,7 @@
     this._screenMat = null
     this._windowMats = []
     this._lights = {}
+    this._globe = null
 
     this._buildRoom(env, theme)
     this._buildWindows(env, theme)
@@ -792,6 +827,7 @@
         }
       }
     }
+    this._buildStations(env, theme)
     this._buildLights(env, theme)
     this._applyTime()
   }
@@ -1211,6 +1247,187 @@
     this._box(env, "#1f2937", 7.56, 2.45, 0.2, 0.12, 0.025, 0.015, { cast: false })
   }
 
+  // ---- activity stations: terminal, bookshelf, globe, board, outbox --------
+
+  // per-theme looks for the stations a theme has no prop for
+  const STATION_LOOK = {
+    office: { ink: "#4ade80", ocean: "#3b82f6", land: "#22a35a" },
+    station: { ink: "#22d3ee", ocean: "#0b2a3f", land: "#22d3ee", glow: true },
+    cafe: { ink: "#fbbf24", ocean: "#7dd3fc", land: "#a16207", board: "chalk", surface: "#2f3b33", mark: "#f8fafc" },
+    castle: { ink: "#fbbf24", ocean: "#9db4c8", land: "#6b4d32", board: "parchment", surface: "#e9dcc0", mark: "#5d432c" },
+    pirate: { ink: "#fbbf24", ocean: "#c9a66b", land: "#7c4a2d", board: "map", surface: "#e8d3a2", mark: "#7c2d12" },
+    graveyard: { ink: "#a78bfa", ocean: "#4c3f63", land: "#8b5cf6", board: "chalk", surface: "#2f3437", mark: "#c4b5fd" },
+    library: { ink: "#fbbf24", ocean: "#6b8fa8", land: "#4f8a5b", board: "chalk", surface: "#2f4a3a", mark: "#f1f5f9" },
+    cyberlab: { ink: "#39ced6", ocean: "#0f2a35", land: "#39ced6", board: "glass", surface: "#0f2a35", mark: "#39ced6", glow: true },
+    greenhouse: { ink: "#86efac", ocean: "#72b8c7", land: "#4f8a5b", board: "cork", surface: "#c9a46b", mark: "#3f6212" },
+    arctic: { ink: "#7dd3fc", ocean: "#5b8fb9", land: "#eef4f7", board: "white", surface: "#eef4f7", mark: "#2563eb" },
+    rainynight: { ink: "#fbbf24", ocean: "#3b5b7a", land: "#e3a85c", board: "cork", surface: "#a57d55", mark: "#1f2937" },
+  }
+
+  AgentOfficeScene3D.prototype._buildStations = function (env, theme) {
+    const look = STATION_LOOK[theme.id] || STATION_LOOK.office
+    const g = new THREE.Group()
+    g.name = "stations"
+    env.add(g)
+    const part = (kind) => { const p = new THREE.Group(); p.name = "station:" + kind; g.add(p); return p }
+    const props = theme.props || []
+    this._buildTerminal(part("shell"), theme, look)
+    if (props.includes("bookshelf")) part("read").userData.prop = "bookshelf"
+    else this._propBuilders.bookshelf.call(this, part("read"), theme)
+    this._buildGlobe(part("web"), theme, look)
+    if (props.includes("whiteboard")) part("think").userData.prop = "whiteboard"
+    else this._buildBoard(part("think"), theme, look)
+    this._buildOutbox(part("reply"), theme, look)
+  }
+
+  AgentOfficeScene3D.prototype._buildTerminal = function (parent, theme, look) {
+    const b = STATION_PROPS.shell.box
+    const g = new THREE.Group()
+    g.position.set(b[0] + b[2] / 2, 0, b[1] + b[3] / 2)
+    parent.add(g)
+    const metal = theme.floorStyle === "metal"
+    const casing = metal ? theme.metal : theme.desk
+    this._box(g, darken(casing, 0.12), 0, 0.46, 0, b[2], 0.92, b[3])
+    this._box(g, lighten(casing, 0.08), 0, 0.94, 0.04, b[2] + 0.06, 0.05, b[3] + 0.12)
+    this._box(g, darken(casing, 0.3), 0, 0.5, b[3] / 2 + 0.005, b[2] - 0.2, 0.5, 0.01, { cast: false })
+    const tex = this._texture(256, 160, (ctx, w, h) => {
+      ctx.fillStyle = "#0b1224"
+      ctx.fillRect(0, 0, w, h)
+      ctx.fillStyle = look.ink
+      ctx.font = "bold 18px ui-monospace, Menlo, monospace"
+      ctx.fillText("$ _", 14, 30)
+      const rand = mulberry32(hashKey(theme.id + "term"))
+      for (let i = 0; i < 5; i++) {
+        ctx.globalAlpha = 0.5 + rand() * 0.5
+        ctx.fillRect(14, 48 + i * 20, 40 + rand() * 170, 8)
+      }
+      ctx.globalAlpha = 1
+    })
+    const screen = tex ? new THREE.MeshBasicMaterial({ map: tex }) : null
+    if (screen) this._envMat.add(screen)
+    for (const i of [-1, 0, 1]) {
+      const x = i * 0.66
+      this._box(g, darken(theme.metal, 0.45), x, 1.07, -0.08, 0.07, 0.24, 0.07, { cast: false })
+      this._box(g, "#111827", x, 1.42, -0.08, 0.58, 0.44, 0.05)
+      if (screen) this._mesh(g, this.gPlane, null, { mat: screen, x, y: 1.42, z: -0.05, sx: 0.5, sy: 0.36, cast: false })
+      else this._box(g, look.ink, x, 1.42, -0.05, 0.5, 0.36, 0.01, { emissive: look.ink, ei: 0.6, cast: false })
+      this._box(g, "#1f2937", x, 0.985, 0.13, 0.42, 0.03, 0.14, { cast: false })
+    }
+    this._box(g, look.ink, 0, 0.75, b[3] / 2 + 0.012, b[2] - 0.4, 0.03, 0.01, { emissive: look.ink, ei: 0.8, cast: false })
+  }
+
+  AgentOfficeScene3D.prototype._buildGlobe = function (parent, theme, look) {
+    const b = STATION_PROPS.web.box
+    const g = new THREE.Group()
+    g.position.set(b[0] + b[2] / 2, 0, b[1] + b[3] / 2)
+    parent.add(g)
+    const stand = theme.floorStyle === "metal" ? darken(theme.metal, 0.3) : theme.wood
+    this._cyl(g, darken(stand, 0.1), 0, 0.05, 0, 0.32, 0.1)
+    this._cyl(g, stand, 0, 0.55, 0, 0.045, 1.0)
+    const tex = this._texture(256, 128, (ctx, w, h) => {
+      ctx.fillStyle = look.ocean
+      ctx.fillRect(0, 0, w, h)
+      ctx.fillStyle = look.land
+      // a few blobby continents, the same for every theme
+      for (const [x, y, rx, ry] of [[40, 40, 26, 18], [58, 86, 16, 26], [128, 38, 30, 16], [140, 72, 18, 22], [200, 50, 34, 20], [214, 96, 16, 10]]) {
+        ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0.3, 0, TAU); ctx.fill()
+      }
+      ctx.strokeStyle = "rgba(255,255,255,.35)"
+      ctx.lineWidth = 1
+      for (let y = 16; y < h; y += 24) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke() }
+      for (let x = 0; x < w; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke() }
+    })
+    const mat = tex
+      ? this._envMaterial({ map: tex, roughness: 0.6, metalness: 0.05, color: "#ffffff", emissive: look.glow ? look.land : "#000000", emissiveIntensity: look.glow ? 0.25 : 0 })
+      : null
+    const globe = new THREE.Group()
+    globe.position.set(0, 1.32, 0)
+    globe.rotation.z = 0.41
+    g.add(globe)
+    if (mat) this._mesh(globe, this.gSphere, null, { mat, sx: 0.62, sy: 0.62, sz: 0.62 })
+    else this._sphere(globe, look.ocean, 0, 0, 0, 0.31)
+    this._mesh(g, this.gTorus, theme.metal, { y: 1.32, rz: 0.41, sx: 1.05, sy: 1.05, sz: 1.05, metal: 0.5, rough: 0.4, cast: false })
+    this._globe = globe
+  }
+
+  AgentOfficeScene3D.prototype._buildBoard = function (parent, theme, look) {
+    const g = new THREE.Group()
+    g.position.set(14.65, 0, 0.16)
+    parent.add(g)
+    const frame = ["chalk", "cork", "map", "parchment"].includes(look.board) ? darken(theme.wood, 0.1) : theme.trim
+    this._box(g, frame, 0, 1.75, 0, 1.9, 1.2, 0.09)
+    const tex = this._texture(512, 300, (ctx, w, h) => {
+      ctx.fillStyle = look.surface
+      ctx.fillRect(0, 0, w, h)
+      ctx.strokeStyle = look.mark
+      ctx.fillStyle = look.mark
+      ctx.lineWidth = 5
+      ctx.lineCap = "round"
+      if (look.board === "map") {
+        ctx.setLineDash([14, 12])
+        ctx.beginPath(); ctx.moveTo(50, 240); ctx.bezierCurveTo(160, 120, 300, 260, 400, 90); ctx.stroke()
+        ctx.setLineDash([])
+        ctx.strokeStyle = "#b91c1c"
+        ctx.lineWidth = 9
+        ctx.beginPath(); ctx.moveTo(380, 70); ctx.lineTo(420, 110); ctx.moveTo(420, 70); ctx.lineTo(380, 110); ctx.stroke()
+        return
+      }
+      if (look.board === "cork") {
+        const notes = ["#fde68a", "#bbf7d0", "#bfdbfe", "#fecaca", "#f5d0fe"]
+        for (let i = 0; i < 6; i++) {
+          const x = 40 + (i % 3) * 150, y = 40 + Math.floor(i / 3) * 130
+          ctx.fillStyle = notes[i % notes.length]
+          ctx.fillRect(x, y, 110, 95)
+          ctx.fillStyle = look.mark
+          for (let l = 0; l < 3; l++) ctx.fillRect(x + 14, y + 24 + l * 22, 60 + ((i + l) % 3) * 12, 5)
+          ctx.fillStyle = "#dc2626"
+          ctx.beginPath(); ctx.arc(x + 55, y + 8, 7, 0, TAU); ctx.fill()
+        }
+        return
+      }
+      // a diagram: boxes, arrows and a circled idea
+      for (const [x, y] of [[50, 50], [50, 190], [230, 120]]) ctx.strokeRect(x, y, 120, 64)
+      ctx.beginPath()
+      ctx.moveTo(170, 82); ctx.lineTo(230, 140)
+      ctx.moveTo(170, 222); ctx.lineTo(230, 165)
+      ctx.moveTo(350, 152); ctx.lineTo(395, 152)
+      ctx.stroke()
+      ctx.beginPath(); ctx.arc(440, 152, 40, 0, TAU); ctx.stroke()
+      ctx.font = "bold 44px ui-sans-serif, system-ui, sans-serif"
+      ctx.fillText("?", 428, 168)
+    })
+    if (tex) {
+      const m = new THREE.MeshBasicMaterial({ map: tex })
+      this._envMat.add(m)
+      this._mesh(g, this.gPlane, null, { mat: m, x: 0, y: 1.75, z: 0.06, sx: 1.7, sy: 1.0, cast: false })
+    } else {
+      this._box(g, look.surface, 0, 1.75, 0.05, 1.7, 1.0, 0.01, { cast: false })
+    }
+    this._box(g, darken(frame, 0.3), 0, 1.1, 0.08, 1.9, 0.06, 0.16)
+  }
+
+  AgentOfficeScene3D.prototype._buildOutbox = function (parent, theme, look) {
+    const b = STATION_PROPS.reply.box
+    const g = new THREE.Group()
+    g.position.set(b[0] + b[2] / 2, 0, b[1] + b[3] / 2)
+    parent.add(g)
+    const wood = theme.floorStyle === "metal" ? theme.metal : theme.wood
+    const front = b[2] / 2
+    this._box(g, wood, 0, 0.62, 0, b[2], 1.24, b[3])
+    // pigeonholes facing the room, some holding letters
+    const rand = mulberry32(hashKey(theme.id + "outbox"))
+    for (let row = 0; row < 3; row++) for (let col = 0; col < 3; col++) {
+      const y = 0.38 + row * 0.33, z = (col - 1) * 0.3
+      this._box(g, darken(wood, 0.45), front - 0.02, y, z, 0.05, 0.27, 0.25, { cast: false })
+      if (rand() < 0.7) this._box(g, rand() < 0.25 ? look.ink : "#f8fafc", front, y - 0.05, z, 0.03, 0.12 + rand() * 0.06, 0.19, { cast: false })
+    }
+    // a tray of outgoing letters and a little flag that says "out"
+    this._box(g, darken(theme.metal, 0.2), 0.02, 1.28, -0.18, 0.4, 0.06, 0.5)
+    for (let i = 0; i < 4; i++) this._box(g, "#f8fafc", 0.02, 1.33 + i * 0.025, -0.18 + (i % 2) * 0.02, 0.3, 0.02, 0.4, { cast: false })
+    this._cyl(g, darken(theme.metal, 0.4), 0.05, 1.55, 0.36, 0.02, 0.55, { cast: false })
+    this._box(g, theme.accent, 0.05, 1.72, 0.25, 0.03, 0.16, 0.22, { emissive: theme.accent, ei: 0.35, cast: false })
+  }
+
   AgentOfficeScene3D.prototype._buildPlant = function (parent, theme, x, z, scale) {
     const g = new THREE.Group()
     g.position.set(x, 0, z)
@@ -1267,9 +1484,10 @@
   AgentOfficeScene3D.prototype._propBuilders.bookshelf = function (env, theme) {
     const g = new THREE.Group()
     env.add(g)
-    const x = 15.22, z = 2.4
+    // on the west wall, by the lounge: the reading station
+    const x = 0.36, z = 10.15
     this._box(g, theme.wood, x, 1.15, z, 0.3, 2.3, 2.3)
-    // the open side faces the camera (east), so the books read at a glance
+    // the open side faces the room and the camera, so the books read at a glance
     for (const zz of [-1.08, 1.08]) this._box(g, darken(theme.wood, 0.15), x + 0.1, 1.15, z + zz, 0.24, 2.24, 0.08, { cast: false })
     for (let i = 0; i < 4; i++) this._box(g, lighten(theme.wood, 0.16), x + 0.12, 0.42 + i * 0.5, z, 0.26, 0.05, 2.15, { cast: false })
     this._box(g, darken(theme.wood, 0.25), x - 0.02, 1.15, z, 0.06, 2.18, 2.18, { cast: false })
@@ -1637,6 +1855,7 @@
         title: item.title == null ? "" : String(item.title),
         project: item.project == null ? "" : String(item.project),
         at: item.at, step: item.step == null ? "" : String(item.step),
+        activity: typeof item.activity === "string" && STATION_PROPS[item.activity] ? item.activity : (item.activity == null ? null : String(item.activity)),
         query: item.query, reply: item.reply, error: item.error,
         idle: !!item.idle,
       })
@@ -1716,11 +1935,16 @@
     return { group, parts, meshes }
   }
 
+  AgentOfficeScene3D.prototype._hiddenWorker = function (rt) {
+    return (rt.hideUntil != null && rt.hideUntil > this._anim) || (this.reducedMotion && rt.leaving)
+  }
+
   AgentOfficeScene3D.prototype._syncWorkerInstances = function () {
     const buckets = new Map()
     this.workerGroup.updateMatrixWorld(true)
     this._workerInverse.copy(this.workerGroup.matrixWorld).invert()
     for (const rt of this._map.values()) {
+      if (this._hiddenWorker(rt)) continue
       for (const mesh of rt.meshes) {
         const badge = mesh === rt.parts.badge
         // Status badges retain their exact emissive material. Body colors
@@ -1778,8 +2002,68 @@
     return null
   }
 
+  // A working worker keeps its own desk while it visits a station, so edits
+  // and the walk back always land at the same seat.
+  AgentOfficeScene3D.prototype._homeDesk = function (rt) {
+    if (rt.home && this._taken.get(rt.home.id) === rt.key) return rt.home
+    rt.home = null
+    if (rt.spot && rt.spot.kind === "desk" && this._taken.get(rt.spot.id) === rt.key) rt.home = rt.spot
+    else {
+      const pool = POOLS.desk
+      const start = hashKey(rt.key) % pool.length
+      for (let i = 0; i < pool.length; i++) {
+        const p = pool[(start + i) % pool.length]
+        if (!this._taken.has(p.id)) { rt.home = p; break }
+      }
+    }
+    if (rt.home) this._taken.set(rt.home.id, rt.key)
+    return rt.home
+  }
+
+  AgentOfficeScene3D.prototype._releaseHome = function (rt) {
+    if (rt.home && rt.home !== rt.spot && this._taken.get(rt.home.id) === rt.key) this._taken.delete(rt.home.id)
+    rt.home = null
+  }
+
+  // the spot a worker should be at now: a station for its activity, its own
+  // desk for other work, and the status areas otherwise
+  AgentOfficeScene3D.prototype._pickSpot = function (rt, a) {
+    const base = spotKindForStatus(a.status)
+    if (base !== "desk") {
+      this._releaseHome(rt)
+      if (rt.spot && rt.spot.kind === base && !rt.leaving) return rt.spot
+      return this._freeSpot(base, a.key, rt.spot)
+    }
+    const home = this._homeDesk(rt)
+    const station = STATION_PROPS[a.activity] ? a.activity : null
+    if (station) {
+      if (rt.spot && rt.spot.kind === station) return rt.spot
+      const pool = POOLS[station]
+      const start = hashKey(a.key) % pool.length
+      for (let i = 0; i < pool.length; i++) {
+        const p = pool[(start + i) % pool.length]
+        if (!this._taken.has(p.id)) return p
+      }
+    }
+    if (home) return home
+    // no desk free: stay put rather than hop between spare spots
+    if (rt.spot && !STATION_PROPS[rt.spot.kind] && !rt.leaving) return rt.spot
+    return this._freeSpot("desk", a.key, rt.spot)
+  }
+
+  // walk there, or under reduced motion vanish here and appear there
+  AgentOfficeScene3D.prototype._goTo = function (rt, spot, route) {
+    if (this.reducedMotion && spot) {
+      rt.hideUntil = this._anim + 0.15
+      rt.route = null
+      this._arrive(rt)
+      return
+    }
+    this._startRoute(rt, route)
+  }
+
   AgentOfficeScene3D.prototype._takeSpot = function (rt, spot) {
-    if (rt.spot && rt.spot !== spot && this._taken.get(rt.spot.id) === rt.key) this._taken.delete(rt.spot.id)
+    if (rt.spot && rt.spot !== spot && rt.spot !== rt.home && this._taken.get(rt.spot.id) === rt.key) this._taken.delete(rt.spot.id)
     rt.spot = spot
     rt.kind = spot ? spot.kind : "wander"
     if (spot) this._taken.set(spot.id, rt.key)
@@ -1949,12 +2233,10 @@
     if (!this.available || !this.scene) return this
     const present = new Set(arr.map((a) => a.key))
     // Departing workers release reservations before replacements are seated.
-    for (const [key, rt] of this._map) if (!present.has(key)) this._takeSpot(rt, null)
+    for (const [key, rt] of this._map) if (!present.has(key)) { this._releaseHome(rt); this._takeSpot(rt, null) }
     for (const a of arr) {
       let rt = this._map.get(a.key)
       if (!rt) {
-        const kind = spotKindForStatus(a.status)
-        const spot = this._freeSpot(kind, a.key, null)
         const made = this._makeWorker(a)
         rt = {
           key: a.key, data: a, group: made.group, parts: made.parts, meshes: made.meshes,
@@ -1965,8 +2247,9 @@
         this._map.set(a.key, rt)
         rt.lane = ((hashKey(a.key) % 7) - 3) * 0.07
         rt.speed = 2.1 + (hashKey(a.key) % 30) / 100
+        const spot = this._pickSpot(rt, a)
         this._takeSpot(rt, spot)
-        this._startRoute(rt, spot ? laneRoute(spot.route, rt.lane) : dedupeRoute([ENTRY, [ENTRY[0] + 0.25, ENTRY[1]]]))
+        this._goTo(rt, spot, spot ? laneRoute(spot.route, rt.lane) : dedupeRoute([ENTRY, [ENTRY[0] + 0.25, ENTRY[1]]]))
         if (rt.parts && rt.parts.badge) {
           rt.parts.badge.material = this._mat(STATUS_COLORS[a.status] || STATUS_COLORS.idle, { emissive: STATUS_COLORS[a.status] || STATUS_COLORS.idle, ei: 0.5 })
         }
@@ -1976,21 +2259,11 @@
         rt.leaving = false
         rt.group.scale.setScalar(1)
         rt.fade = 1
-        // status changes pick a new kind of seat, but keep the same seat otherwise
-        const kind = spotKindForStatus(a.status)
-        if (wasLeaving) {
-          const spot = this._freeSpot(kind, a.key, rt.spot)
-          if (spot) {
-            this._takeSpot(rt, spot)
-            this._startRoute(rt, laneRoute(connectRoute([rt.pos.x, rt.pos.z], spot.route), rt.lane || 0))
-          }
-        } else if (!rt.spot || rt.spot.kind !== kind) {
-          const spot = this._freeSpot(kind, a.key, rt.spot)
-          if (spot && spot !== rt.spot) {
-            this._takeSpot(rt, spot)
-            const route = laneRoute(connectRoute([rt.pos.x, rt.pos.z], spot.route), rt.lane || 0)
-            this._startRoute(rt, route)
-          }
+        // a status or activity change picks a new spot; otherwise it stays put
+        const spot = this._pickSpot(rt, a)
+        if (spot && (wasLeaving || spot !== rt.spot)) {
+          this._takeSpot(rt, spot)
+          this._goTo(rt, spot, laneRoute(connectRoute([rt.pos.x, rt.pos.z], spot.route), rt.lane || 0))
         }
         if (rt.parts && rt.parts.badge) {
           rt.parts.badge.material = this._mat(STATUS_COLORS[a.status] || STATUS_COLORS.idle, { emissive: STATUS_COLORS[a.status] || STATUS_COLORS.idle, ei: 0.5 })
@@ -2001,9 +2274,10 @@
       if (present.has(key) || rt.leaving) continue
       rt.leaving = true
       rt.data = Object.assign({}, rt.data, { status: "done", idle: false })
+      rt.exitAt = this._anim + 8
+      if (this.reducedMotion) { rt.route = null; rt.mode = "stand"; rt.fade = 0.3; continue }
       const route = exitRoute([rt.pos.x, rt.pos.z])
       this._startRoute(rt, route)
-      rt.exitAt = this._anim + 8
     }
     this._syncWorkerInstances()
     return this
@@ -2196,6 +2470,11 @@
       global.addEventListener("resize", this._onWinResize)
       this._listeners.push([global, "resize", this._onWinResize])
     }
+    if (this._motionQuery && typeof this._motionQuery.addEventListener === "function") {
+      this._onMotion = () => { this.reducedMotion = !!this._motionQuery.matches }
+      this._motionQuery.addEventListener("change", this._onMotion)
+      this._listeners.push([this._motionQuery, "change", this._onMotion])
+    }
     if (global.document && global.document.addEventListener) {
       this._onVisibility = () => {
         this._hidden = !!global.document.hidden
@@ -2224,6 +2503,7 @@
       this._timeAcc += dt
       if (this._timeAcc > 25) { this._timeAcc = 0; this.refreshTime() }
       this._updateWorkers(dt)
+      if (this._globe && !this.reducedMotion) this._globe.rotation.y += dt * 0.35
       if (this.renderer && this.scene && this.camera) {
         try { this.renderer.render(this.scene, this.camera) }
         catch (err) {
@@ -2319,11 +2599,12 @@
     const h = this.height || 1
     for (const rt of this._map.values()) {
       if (!rt.group || rt.leaving) continue
+      const hidden = this._hiddenWorker(rt)
       const y = (rt.mode === "sit" ? -0.14 : 0) + 1.74
       this._v.set(rt.pos.x, y, rt.pos.z).project(this.camera)
       const x = (this._v.x + 1) * 0.5 * w
       const sy = (1 - this._v.y) * 0.5 * h
-      const visible = this._v.z >= -1 && this._v.z <= 1 &&
+      const visible = !hidden && this._v.z >= -1 && this._v.z <= 1 &&
         x > -120 && x < w + 120 && sy > -120 && sy < h + 120
       out.push({ key: rt.key, x, y: sy, visible })
     }
@@ -2400,6 +2681,9 @@
   AgentOfficeScene3D.wrapAzimuth = wrapAzimuth
   AgentOfficeScene3D.hashKey = hashKey
   AgentOfficeScene3D.spotKindForStatus = spotKindForStatus
+  AgentOfficeScene3D.spotKindFor = spotKindFor
+  AgentOfficeScene3D.STATION_PROPS = STATION_PROPS
+  AgentOfficeScene3D.STATION_KINDS = STATION_KINDS
   AgentOfficeScene3D.seatFor = seatFor
   AgentOfficeScene3D.assignSeats = assignSeats
   AgentOfficeScene3D.routeFor = routeFor

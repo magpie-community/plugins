@@ -6,7 +6,7 @@ import path from "node:path"
 import { inAccount } from "./account.mjs"
 import { storeCatalogRows } from "./model-ids.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
-import { commandFailure, parseUsageReport, UsageError } from "./usage-report.mjs"
+import { agyRefusal, commandFailure, parseUsageReport, UsageError, VERIFY_ADVICE } from "./usage-report.mjs"
 
 // An account's quota, as agy says it: `agy usage --output-format json`
 // (agy 1.5.22 and later), run with the account's home (on a folder of its
@@ -18,32 +18,117 @@ import { commandFailure, parseUsageReport, UsageError } from "./usage-report.mjs
 // plugin never runs.
 //
 // magpie reads it only when the user refreshes the account's card or row
-// (it reads none of Antigravity's usage on its own), so nothing is kept
-// here: magpie keeps the reading. Two reads of one account at once share
-// one agy.
+// (it reads none of Antigravity's usage on its own), and keeps the
+// reading. Two reads of one account at once share one agy.
+//
+// magpie waits 20 seconds for a usage call and then stops it (its signal);
+// agy's own read can take longer (TIMEOUT_MS), more so for an account
+// nothing chats through, whose sign-in agy renews first, beside another
+// account's agy read at the same refresh (Blues on Discord: with two
+// accounts, the second's quota was often missing). Stopping agy there
+// made every refresh of that account end the same way. So, as agy-cli's
+// reader (packages/agy-cli/usage.mjs, #1877): a call waits waitMs at most,
+// or until its signal stops it, and then says agy is still reading
+// (STILL_READING); agy reads on to its own deadline, and what it reads
+// with nobody waiting is kept, for that account alone, for the next call:
+// - within LATE_FRESH_MS it is that call's answer, and agy isn't run;
+// - later agy reads again, and the kept reading answers in place of
+//   STILL_READING if agy is slow again, until LATE_KEPT_MS or one of its
+//   windows resets, or a read after it fails.
 
 const TIMEOUT_MS = 45_000
+// what a call waits for, under magpie's 20 seconds (agy-cli's CALL_WAIT_MS)
+const CALL_WAIT_MS = 17_000
+const LATE_FRESH_MS = 3 * 60 * 1000
+const LATE_KEPT_MS = 5 * 60 * 60 * 1000
+
+// what usage says while agy is still reading, past what the caller waits
+// (agy-cli's STILL_READING)
+export const STILL_READING = "agy is still reading this account's quota (its own read takes longer here: a slow network or proxy, or agy's first start). " +
+  "It shows on the next refresh."
 // agy renews an access token a few minutes before it ends; a read on the
 // usage folder (usageOnlyDir) leaves well before that to the account's
 // own folder, where agy keeps the sign-in (agy-cli's USAGE_DIR_RENEW_MS)
 export const USAGE_DIR_RENEW_MS = 15 * 60 * 1000
 const MAX_OUTPUT_BYTES = 1024 * 1024
 
+// each account's read under way, and its reading made with nobody waiting,
+// by the account's home
 const pending = new Map()
+const late = new Map()
+
+// until when a reading taken at `at` can be kept: LATE_KEPT_MS, or the
+// first of its windows to reset
+function keptUntil(reply, at) {
+  let until = at + LATE_KEPT_MS
+  for (const w of reply?.windows ?? []) {
+    const reset = Date.parse(w?.resetsAt ?? "")
+    if (Number.isFinite(reset)) until = Math.min(until, reset)
+  }
+  return until
+}
 
 // readUsage is the account at home's usage, as magpie's usage hook answers
 // it. env is what agy runs with (index.mjs's agyEnv); list, the models agy
-// listed for the account, names the windows' models.
-export function readUsage(agy, home, { env, list = [], signal, timeoutMs = TIMEOUT_MS } = {}) {
+// listed for the account, names the windows' models. signal and waitMs end
+// the wait, never agy's read (above).
+export async function readUsage(agy, home, { env, list = [], signal, timeoutMs = TIMEOUT_MS, waitMs = CALL_WAIT_MS, now = Date.now } = {}) {
+  const asked = Date.now()
+  const keptNow = () => {
+    const k = late.get(home)
+    if (k && now() >= k.until) late.delete(home)
+    return late.get(home) ?? null
+  }
+  // read while nobody waited, minutes ago: this call's answer, once
+  const kept = keptNow()
+  if (kept && now() - kept.at < LATE_FRESH_MS) {
+    late.delete(home)
+    return { ...structuredClone(kept.reply), signIn: "kept" }
+  }
   let read = pending.get(home)
   if (!read) {
-    read = fetchUsage(agy, home, { env, list, signal, timeoutMs }).finally(() => pending.delete(home))
-    pending.set(home, read)
+    const entry = { waiting: 0 }
+    const failed = (error) => ({ windows: [], error: `agy's usage couldn't be read: ${error?.message ?? error}`, signIn: "kept" })
+    entry.done = fetchUsage(agy, home, { env, list, timeoutMs }).catch(failed).then((reply) => {
+      pending.delete(home)
+      if (reply.error) late.delete(home)
+      else if (entry.waiting === 0) {
+        // nobody waits for it any more: the next call takes it
+        const at = now()
+        late.set(home, { reply, at, until: keptUntil(reply, at) })
+      }
+      return reply
+    })
+    pending.set(home, entry)
+    read = entry
   }
-  return read.then((r) => structuredClone(r))
+  read.waiting++
+  let timer
+  let onAbort
+  const gaveUp = new Promise((resolve) => {
+    timer = setTimeout(resolve, Math.max(0, waitMs - (Date.now() - asked)), null)
+    onAbort = () => resolve(null)
+    if (signal?.aborted) resolve(null)
+    else signal?.addEventListener("abort", onAbort, { once: true })
+  })
+  const reply = await Promise.race([read.done, gaveUp])
+  clearTimeout(timer)
+  signal?.removeEventListener("abort", onAbort)
+  read.waiting--
+  if (reply) return structuredClone(reply)
+  // agy is slow again: what was read before, while it reads on
+  const before = keptNow()
+  if (before) return { ...structuredClone(before.reply), signIn: "kept" }
+  return { windows: [], error: STILL_READING, signIn: "kept" }
 }
 
-async function fetchUsage(agy, home, { env, list, signal, timeoutMs }) {
+// settled is when the account at home's read under way, if any, has
+// ended and kept what it read (the tests wait on it)
+export function settled(home) {
+  return pending.get(home)?.done.then(() => {}) ?? Promise.resolve()
+}
+
+async function fetchUsage(agy, home, { env, list, timeoutMs }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-tui-usage-"))
   try {
     // agy is run where nothing opens a browser, as agy-cli runs it: a
@@ -61,28 +146,28 @@ async function fetchUsage(agy, home, { env, list, signal, timeoutMs }) {
     // the account's folder as before; a read out of time isn't run twice.
     const own = renewDue(home) ? null : usageOnlyDir(home)
     const args = ["usage", "--output-format", "json"]
-    let result = own ? await run(agy, ["--gemini_dir", own, ...args], { cwd: directory, env: childEnv, signal, timeoutMs }) : null
+    let result = own ? await run(agy, ["--gemini_dir", own, ...args], { cwd: directory, env: childEnv, timeoutMs }) : null
     const first = result
-    if (!result || !result.timedOut && !result.canceled && !answered(result)) {
-      result = await run(agy, args, { cwd: directory, env: childEnv, signal, timeoutMs })
+    if (!result || !result.timedOut && !answered(result)) {
+      result = await run(agy, args, { cwd: directory, env: childEnv, timeoutMs })
     }
     if (result.timedOut) {
       return { windows: [], error: `agy's own usage read didn't finish in ${Math.round(timeoutMs / 1000)}s. agy asks Google about twelve times before it has the quota, which takes longer behind a slow network or proxy.`, signIn: "kept" }
     }
-    if (result.canceled) return { windows: [], error: "the usage read was stopped", signIn: "kept" }
     let report
     try { report = JSON.parse(result.stdout) } catch {}
     const parsed = (value) => inAccount(home, () => {
       storeCatalogRows(list)
       return parseUsageReport(value)
     })
+    let said = ""
     try {
       // as agy-cli's fetchUsage: a report agy says it made, or output
       // that isn't one, read as a report; an empty stdout (agy 1.5.22
       // prints a failed request to stderr alone) is what stderr says
       if (result.code === 0 && report?.status === "SUCCESS") return { ...parsed(report), signIn: "kept" }
       if (result.code === 0 && !report?.status && result.stdout.trim()) return { ...parsed(result.stdout), signIn: "kept" }
-      const said = report?.status && report.status !== "SUCCESS"
+      said = report?.status && report.status !== "SUCCESS"
         ? String(report.error || report.response || "").trim()
         : result.stderr + "\n" + result.stdout
       throw commandFailure(said)
@@ -95,6 +180,11 @@ async function fetchUsage(agy, home, { env, list, signal, timeoutMs }) {
       const outputOf = (r) => r ? r.stderr + "\n" + r.stdout : ""
       if (error?.kind === "auth" && stalledRenewal(outputOf(result), home, first !== result ? outputOf(first) : "")) return { windows: [], error: RENEWAL_STALLED, signIn: "kept" }
       if (error?.kind === "auth") return { windows: [], error: "agy's sign-in for this account no longer works: sign in to it again", signIn: "expired" }
+      // Google wants the account verified (agy 1.5.29: "Eligibility check
+      // failed: Verify your account to continue." and its link): the card
+      // says so, with the whole link, not that the account isn't eligible
+      const verify = said ? agyRefusal(said) : ""
+      if (verify.includes(VERIFY_ADVICE)) return { windows: [], error: verify, signIn: "kept" }
       return { windows: [], error: message, signIn: "kept" }
     }
   } finally {
@@ -189,9 +279,8 @@ function sameTarget(at, target) {
   }
 }
 
-function run(file, args, { cwd, env, signal, timeoutMs }) {
+function run(file, args, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
-    if (signal?.aborted) return resolve({ code: -1, stdout: "", stderr: "", canceled: true })
     let child
     try {
       child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
@@ -202,11 +291,8 @@ function run(file, args, { cwd, env, signal, timeoutMs }) {
     let stdout = ""
     let stderr = ""
     let timedOut = false
-    let canceled = false
     const stop = () => { try { child.kill() } catch {} }
     const timer = setTimeout(() => { timedOut = true; stop() }, timeoutMs)
-    const onAbort = () => { canceled = true; stop() }
-    signal?.addEventListener("abort", onAbort, { once: true })
     const take = (add) => (d) => {
       add(d)
       if (stdout.length + stderr.length > MAX_OUTPUT_BYTES) stop()
@@ -215,8 +301,7 @@ function run(file, args, { cwd, env, signal, timeoutMs }) {
     child.stderr.setEncoding("utf8").on("data", take((d) => (stderr += d)))
     const done = (code, more = "") => {
       clearTimeout(timer)
-      signal?.removeEventListener("abort", onAbort)
-      resolve({ code, stdout, stderr: stderr + more, timedOut, canceled })
+      resolve({ code, stdout, stderr: stderr + more, timedOut })
     }
     child.on("error", (error) => done(-1, error.message))
     child.on("close", (code) => done(code))

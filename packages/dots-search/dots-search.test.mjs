@@ -39,6 +39,7 @@ test("exposes the Dots search source and three tools", async () => {
   expect(Object.keys(hooks.search)).toEqual(["dots"]);
   expect(hooks.search.dots.name).toBe("点点（小红书）");
   expect(Object.keys(hooks.tool)).toEqual(["xhs_dots_search", "xhs_dots_note", "xhs_dots_collect"]);
+  expect(hooks.tool.xhs_dots_note.args.properties.note_id.pattern).toBe("^[0-9a-fA-F]{24}$");
   for (const tool of Object.values(hooks.tool)) {
     expect(tool.args.type).toBe("object");
     expect(typeof tool.description).toBe("string");
@@ -64,6 +65,23 @@ test("parses note URLs with and without xsec_token", () => {
   expect(withoutToken.xsecToken).toBe("");
 });
 
+test("rejects note ids that are not 24 hex characters", () => {
+  for (const noteId of [
+    "abc123",
+    "../../user/profile",
+    "6b0a8a030000000024031a4",
+    "6b0a8a030000000024031a4z",
+  ]) {
+    expect(() => parseNoteArgs({ note_id: noteId })).toThrow(/24 位十六进制/);
+  }
+  expect(() => parseNoteArgs({ note_url: "https://www.xiaohongshu.com/explore/not-a-note" }))
+    .toThrow(/请提供|24 位十六进制/);
+});
+
+test("normalizes a valid uppercase note id", () => {
+  expect(parseNoteArgs({ note_id: "6B0A8A030000000024031A43" }).noteId).toBe("6b0a8a030000000024031a43");
+});
+
 test("compactSources deduplicates notes and builds URLs", () => {
   const got = compactSources([
     { type: "note", entity_id: "n1", title: "真题", xsec_token: "abc+1=" },
@@ -73,6 +91,7 @@ test("compactSources deduplicates notes and builds URLs", () => {
   expect(got.length).toBe(2);
   expect(got[0].url).toBe(noteUrl("n1", "abc+1="));
   expect(got[1].url).toBe("https://example.com/exam");
+  expect(noteUrl("../escape")).toBe("https://www.xiaohongshu.com/explore/..%2Fescape");
 });
 
 test("parseConversation reads the real conversation shape, including unfinished answers", () => {
@@ -192,6 +211,18 @@ test("search source returns an empty result when the search throws", async () =>
   expect(pages).toEqual([]);
 });
 
+test("search source uses a 28.5 second default budget", async () => {
+  let receivedTimeout = 0;
+  const hook = createDotsSearchHook({
+    searchFn: async ({ timeoutMs }) => {
+      receivedTimeout = timeoutMs;
+      return { pages: [] };
+    },
+  });
+  await hook.execute({ query: "示例", count: 1 }, {});
+  expect(receivedTimeout).toBe(28_500);
+});
+
 test("withBrowser skips launching when the request is already aborted", async () => {
   const controller = new AbortController();
   controller.abort();
@@ -224,7 +255,7 @@ test("dotsSearch and dotsNote skip Chrome launch when already aborted", async ()
   const messages = [];
   for (const call of [
     () => dotsSearch({ query: "示例", signal: controller.signal, options: { chromePath: "Z:\\missing\\chrome.exe" } }),
-    () => dotsNote({ noteId: "abc123", signal: controller.signal, options: { chromePath: "Z:\\missing\\chrome.exe" } }),
+    () => dotsNote({ noteId: "6b0a8a030000000024031a43", signal: controller.signal, options: { chromePath: "Z:\\missing\\chrome.exe" } }),
   ]) {
     try {
       await call();
@@ -234,6 +265,20 @@ test("dotsSearch and dotsNote skip Chrome launch when already aborted", async ()
   }
   expect(messages.length).toBe(2);
   expect(messages.every((message) => message.includes("已取消") && !message.includes("未找到 Chrome"))).toBe(true);
+});
+
+test("dotsNote rejects an invalid note id before launching Chrome", async () => {
+  let message = "";
+  try {
+    await dotsNote({
+      noteId: "../../user/profile",
+      options: { chromePath: "Z:\\missing\\chrome.exe" },
+    });
+  } catch (error) {
+    message = error.message;
+  }
+  expect(message).toContain("24 位十六进制");
+  expect(message).not.toContain("未找到 Chrome");
 });
 
 test("dotsCollect keeps output inside the data directory and rejects directory links", async () => {

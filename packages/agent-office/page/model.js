@@ -515,6 +515,19 @@
   const EXTRA_KEYS = ["sceneOffice", "sceneStation", "sceneCafe", "sceneCastle", "scenePirate", "sceneGraveyard", "sceneLibrary", "sceneCyberlab", "sceneGreenhouse", "sceneArctic", "sceneRainynight", "qLow", "qMedium", "qHigh", "webglFallback", "you", "venueReading", "venueArcade", "venueMeeting", "venuePingpong", "venueCoffee", "stationSign"]
   for (const [code, values] of Object.entries(EXTRA_TEXT)) EXTRA_KEYS.forEach((key, i) => { TEXT[code][key] = values[i] })
   for (const [code, map] of Object.entries(JUMP_TEXT)) Object.assign(TEXT[code], map)
+  // the stations a working worker walks to, signed in the ISO and 2D views
+  const STATION_TEXT = {
+    en: { venueTerminal: "TERMINAL", venueWeb: "WEB", venueOutbox: "OUTBOX" },
+    "zh-CN": { venueTerminal: "终端", venueWeb: "联网", venueOutbox: "发件" },
+    "zh-TW": { venueTerminal: "終端", venueWeb: "聯網", venueOutbox: "發件" },
+    ja: { venueTerminal: "ターミナル", venueWeb: "ウェブ", venueOutbox: "送信" },
+    ko: { venueTerminal: "터미널", venueWeb: "웹", venueOutbox: "발신" },
+    es: { venueTerminal: "TERMINAL", venueWeb: "WEB", venueOutbox: "ENVÍOS" },
+    fr: { venueTerminal: "TERMINAL", venueWeb: "WEB", venueOutbox: "ENVOIS" },
+    de: { venueTerminal: "TERMINAL", venueWeb: "WEB", venueOutbox: "AUSGANG" },
+    pt: { venueTerminal: "TERMINAL", venueWeb: "WEB", venueOutbox: "ENVIOS" },
+  }
+  for (const [code, map] of Object.entries(STATION_TEXT)) Object.assign(TEXT[code], map)
   const LANGS = ["en", "zh-CN", "zh-TW", "ja", "ko", "es", "fr", "de", "pt"]
   const LANG_NAMES = {
     en: "English", "zh-CN": "简体中文", "zh-TW": "繁體中文", ja: "日本語", ko: "한국어",
@@ -774,6 +787,7 @@
         private: s.private === true,
         noProgress: sub === "noprog" || sub === "stuck",
         resume: resume(s), target: s.target || null, seed: hash(s.key),
+        activity: activity(s.step || s.last?.step || "", st),
       })
     }
     return out
@@ -794,6 +808,97 @@
   const RANK = { waiting: 0, error: 1, thinking: 2, executing: 2, replying: 2, done: 3 }
   function sorted(list) {
     return list.slice().sort((a, b) => (RANK[a.status] - RANK[b.status]) || (b.at - a.at))
+  }
+
+  // ---- what a worker is doing, and where it goes for it ------------------
+  // Each tool name maps to one of a few kinds, and each kind has its own spot
+  // in every scene: a shell runs at the terminal, reading and searching at
+  // the bookshelf, the web at the globe, thinking at the board and replying
+  // at the outbox. Editing, and any tool we don't know, is done at the
+  // worker's own desk. Names are compared lowercased with _ - . : taken out,
+  // after an MCP server's or a namespace's prefix, so read_file, ReadFile and
+  // readFile are one name.
+  const ACTIVITY_KINDS = ["shell", "read", "edit", "web", "think", "reply", "desk"]
+  const TOOL_KINDS = {
+    shell: [
+      // Claude Code, Grok Build, Qoder, WorkBuddy, CodeBuddy, Copilot, Pi, omp
+      "bash", "bashoutput", "killshell", "killbash", "readbash", "writebash", "stopbash", "listbash",
+      // Codex
+      "shell", "shellcommand", "execcommand", "localshell", "writestdin", "unifiedexec", "exec", "containerexec",
+      // Gemini CLI, Qwen Code
+      "runshellcommand",
+      // agy
+      "runcommand", "commandstatus", "sendcommandinput", "readterminal",
+      // Cursor, DeepSeek, others
+      "runterminalcmd", "runterminalcommand", "terminal", "runcmd", "execute", "executecommand", "powershell", "cmd",
+    ],
+    read: [
+      "read", "grep", "glob", "ls", "notebookread", "find", "search", "view", "open", "cat",
+      "readfile", "readmanyfiles", "readfiles", "listdirectory", "listdir", "listfiles", "searchfilecontent",
+      "viewfile", "viewfileoutline", "viewcodeitem", "grepsearch", "findbyname", "codebasesearch", "filesearch",
+      "searchfiles", "readlints", "readdir", "globsearch", "lsp", "searchcode", "codesearch", "semanticsearch", "searchcodebase",
+    ],
+    edit: [
+      "edit", "multiedit", "write", "notebookedit", "applypatch", "patch", "create", "delete", "deletefile",
+      "writefile", "replace", "strreplace", "strreplacefile", "strreplaceeditor", "strreplacebasededittool",
+      "writetofile", "replacefilecontent", "multireplacefilecontent", "editfile", "searchreplace", "createfile",
+      "insert", "editnotebook",
+    ],
+    web: [
+      "webfetch", "websearch", "googlewebsearch", "searchweb", "fetchurl", "readurlcontent", "fetch", "browse",
+      "browser", "webbrowser", "readurl", "urlfetch", "httpget", "curl",
+    ],
+  }
+  const TOOL_KIND = {}
+  for (const [kind, names] of Object.entries(TOOL_KINDS)) for (const n of names) TOOL_KIND[n.replace(/[_\-.:]/g, "")] = kind
+  function toolKind(name) {
+    let raw = String(name || "").trim()
+    if (!raw) return ""
+    // a title a person reads, such as Grok Build's "Read file": its first word
+    const words = raw.split(/\s+/)
+    for (const w of words.length > 1 ? [raw, words[0]] : [raw]) {
+      // mcp__server__tool, functions.shell, server:tool
+      let n = w.replace(/^mcp__[^_]+(?:_[^_]+)*__/, "").split(/__|[.:/]/).filter(Boolean).pop() || w
+      n = n.toLowerCase().replace(/[_\-.:\s]/g, "")
+      if (TOOL_KIND[n]) return TOOL_KIND[n]
+      // agy's browser_* and other browser tools, and any web search or fetch
+      if (/^browser|web(search|fetch)|^(search|fetch)(web|url)/.test(n)) return "web"
+    }
+    return ""
+  }
+  // the kind for a worker: the tool of a step being run, thinking, replying;
+  // null while it waits for you, has finished or failed, as before
+  function activity(step, status) {
+    if (status === "thinking") return "think"
+    if (status === "replying") return "reply"
+    if (status !== "executing") return null
+    const name = String(step || "").split(" · ", 1)[0]
+    return toolKind(name) || "desk"
+  }
+  // A worker between two tool calls flips executing → thinking → executing in
+  // a second or two. Each change from one place to another waits until it has
+  // held for holdMs, so a worker walks to where it settles instead of turning
+  // back halfway. A change to or from no activity (it asked you, finished or
+  // failed) shows at once. memo is a Map the page keeps between refreshes.
+  function settleActivity(memo, list, now, holdMs = 1500) {
+    const seen = new Set()
+    const out = list.map((a) => {
+      seen.add(a.key)
+      const want = a.activity ?? null
+      let m = memo.get(a.key)
+      if (!m || want === null || m.shown === null) {
+        m = { shown: want, pending: want, since: now }
+        memo.set(a.key, m)
+      } else if (want === m.shown) {
+        m.pending = want; m.since = now
+      } else {
+        if (want !== m.pending) { m.pending = want; m.since = now }
+        if (now - m.since >= holdMs) m.shown = want
+      }
+      return m.shown === want ? a : { ...a, activity: m.shown }
+    })
+    for (const key of [...memo.keys()]) if (!seen.has(key)) memo.delete(key)
+    return out
   }
 
   // the workbench's three groups, in the order they matter
@@ -989,5 +1094,6 @@
     state, status, ago, duration, resume,
     context, fmtTokens, today, agents, counts, sorted, groups,
     demo, merge, redact, layoutTags,
+    ACTIVITY_KINDS, TOOL_KINDS, toolKind, activity, settleActivity,
   }
 })()

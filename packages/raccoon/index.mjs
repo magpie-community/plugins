@@ -13,6 +13,11 @@ import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 
 const PROVIDER_ID = "raccoon"
+// Exact short ids measured with magpie#7668's double-reasoning 400:
+// the raccoon flash and flash-lite ids plus the issue's own -p spelling.
+const FLASH68_RACCOON_IDS = new Set([
+  "sn-sensenova-6-8-flash-lite", "sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-p",
+])
 const PROVIDER_NAME = "商汤小浣熊"
 const NPM = "@ai-sdk/openai-compatible"
 
@@ -238,6 +243,39 @@ function vendorErrorText(payload, fallback) {
   return fallback
 }
 
+// replySaid is what a reply's body says when vendorErrorText finds no message
+// in its JSON: the first ~200 characters of a body that isn't JSON, an HTML
+// page's tags dropped and whitespace collapsed, a token-like run masked. A
+// failed check-in's card and magpie's log then say more than the status
+// (plugins#2342). "" for an empty body and for one that is JSON, which read
+// as before.
+const SAID_MAX = 200
+function replySaid(text, secret) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  try {
+    JSON.parse(raw)
+    return ""
+  } catch {}
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+    .replace(/\s+/g, " ")
+    .trim()
+  if (secret && String(secret).length >= 8) said = said.split(String(secret)).join("…")
+  said = said
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+// vendorSaid is vendorErrorText's words, and what the reply's body says when
+// it has none of them.
+function vendorSaid(payload, fallback, text, secret) {
+  const said = vendorErrorText(payload, fallback)
+  const more = replySaid(text, secret)
+  return more ? `${said}：${more}` : said
+}
+
 // ---- Desktop auth.json (read-only) ------------------------------------------
 //
 // The desktop app has moved this file between releases. Builds that keep a
@@ -324,7 +362,7 @@ async function callRefreshApi(refreshToken) {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (!res.ok) {
-    const msg = vendorErrorText(payload, `HTTP ${res.status}`)
+    const msg = vendorSaid(payload, `HTTP ${res.status}`, text, refreshToken)
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     if (res.status >= 400 && res.status < 500) err.signIn = "expired"
     throw err
@@ -974,12 +1012,12 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (res.status === 401) {
-    const err = new Error(vendorErrorText(payload, "登录态已过期"))
+    const err = new Error(vendorSaid(payload, "登录态已过期", text, stripBearer(token)))
     err.status = 401
     err.signIn = "expired"
     throw err
   }
-  if (!res.ok) throw new Error(vendorErrorText(payload, `HTTP ${res.status}`))
+  if (!res.ok) throw new Error(vendorSaid(payload, `HTTP ${res.status}`, text, stripBearer(token)))
   if (typeof payload?.code === "number" && payload.code !== 0) {
     const err = new Error(vendorErrorText(payload, `code=${payload.code}`))
     if (payload.code === 200001 || payload.code === 200003) {
@@ -2028,6 +2066,34 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
+            // magpie#7668: direct probes showed SenseNova 6.8 Flash rejects
+            // a replayed `reasoning` alias on stream and non-stream chat, with
+            // equal/different values, and on any message role. Magpie core
+            // keeps `reasoning_content` and drops only `reasoning`, so the
+            // reasoning text survives. Exact ids measured with that 400; an
+            // id-parts test would also match never-measured ids.
+            const modelName = String(requestedModel).split("/").pop() || ""
+            const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
+            let chatPath = false
+            try {
+              chatPath = new URL(req?.url ?? String(input), "http://localhost").pathname.endsWith("/chat/completions")
+            } catch {}
+            if (inScope && Array.isArray(parsedBody.messages) && chatPath) {
+              let changed = false
+              for (const message of parsedBody.messages) {
+                // A lone `reasoning` carries real thinking (pi sends it that
+                // way); only drop the replayed alias when reasoning_content
+                // is present too, as magpie#7668 measured.
+                if (message && typeof message === "object" && message.role === "assistant" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
+                  delete message.reasoning
+                  changed = true
+                }
+              }
+              if (changed) {
+                bodyText = JSON.stringify(parsedBody)
+                parsedBody = JSON.parse(bodyText)
+              }
+            }
 
             let a
             let didRenew = false

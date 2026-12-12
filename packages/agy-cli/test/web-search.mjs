@@ -129,6 +129,21 @@ test("a turn that ended on the account's quota notice is a 429, not \"didn't sea
   })
 })
 
+// plugins#2371 (yowynn): agy's newer wording of the third-party ending, as
+// the issue gives it, is the same 429 with its reset
+test("a turn that ended on agy's 5-hour third-party usage limit notice is a 429 with its reset", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h46m34s.\n")
+      return { stopReason: "end_turn" }
+    }
+    const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).then(() => null, (e) => e)
+    assert.equal(error?.status, 429)
+    assert.match(error.message, /5-hour third-party usage limit reached/)
+    assert.equal(error.retryAfter, String(4 * 3600 + 46 * 60 + 34))
+  })
+})
+
 // The model answering the query itself, about an error, is not agy's
 // notice: only a line of its own that starts with "⚠ " and ends the reply is
 test("a turn whose answer is about signing in or quota is still \"didn't search\"", async () => {

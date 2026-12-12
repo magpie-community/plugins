@@ -3,7 +3,7 @@
 // and the turn's folder as agy would find it (FAKE_TUI_RECORD), runs the
 // folder's PreToolUse hook on a run_command call as agy would, attaches a
 // paste of image and video paths as agy 1.5.19 does (FAKE_TUI_NO_MEDIA: takes it for
-// text), and answers a typed message in agy's transcript the way agy 1.5
+// text), sends nothing for an empty prompt as agy 1.5.29 does, and answers a typed message in agy's transcript the way agy 1.5
 // writes it, recording the message and what was attached
 // (FAKE_TUI_RECORD.turn). With FAKE_TUI_STREAM (the answer's pieces, a JSON
 // array), it commits the reply to the conversation's store piece by piece
@@ -222,6 +222,14 @@ rl.on("line", (line) => {
       out({ screen: dialog.draw(dialog) })
       return
     }
+    // FAKE_TUI_INELIGIBLE: Google's eligibility check refused the account
+    // as agy started, and agy 1.5.29 draws the variable's text (its
+    // "⚠ Eligibility Check" block) above its prompt; with
+    // FAKE_TUI_INELIGIBLE_LATE only once a message is typed
+    if (process.env.FAKE_TUI_INELIGIBLE && !process.env.FAKE_TUI_INELIGIBLE_LATE) {
+      out({ screen: `agy\n\n${process.env.FAKE_TUI_INELIGIBLE}\n\n────\n>\n────\n  ${READY}` })
+      return
+    }
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
   } else if (typeof m.write === "string" && dialog) {
     // agy's own prompt takes the keys: arrows move, enter picks; a
@@ -250,8 +258,14 @@ rl.on("line", (line) => {
       else if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
       return
     }
-    const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
+    // pastes in a row are one message, as agy types them
+    const prompt = typed.replace(/\x1b\[20[01]~/g, "")
     typed = ""
+    // agy 1.5.29 sends nothing for an empty prompt, files attached or not
+    if (!prompt.trim()) {
+      out({ screen: `agy\n${media.length ? `  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n` : ""}────\n>\n────\n  ${waiting ? BUSY : READY}` })
+      return
+    }
     if (waiting) {
       // a message while the call waits: into the turn, or held
       const attachments = media.splice(0)
@@ -260,6 +274,14 @@ rl.on("line", (line) => {
       if (into) steered.push({ prompt, attachments })
       const shown = into ? (process.env.FAKE_TUI_NO_SEND ? "" : "\n  ⎿  Sending to agent...") : ""
       out({ screen: `agy\n▸ ${prompt}${shown}\n  Press up to edit queued messages\n────\n>\n────\n  ${BUSY}` })
+      return
+    }
+    // FAKE_TUI_INELIGIBLE: the message is taken to no turn, as agy 1.5.29
+    // takes it: its block drawn again under the message, agy back at its
+    // prompt, nothing in its transcript (FAKE_TUI_RECORD.typed records it)
+    if (process.env.FAKE_TUI_INELIGIBLE) {
+      fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.typed`, JSON.stringify({ prompt, pid: process.pid }) + "\n")
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_INELIGIBLE}\n────\n>\n────\n  ${READY}` }), 300)
       return
     }
     const args = start?.args ?? []
@@ -294,6 +316,17 @@ rl.on("line", (line) => {
       db.run("CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
       db.run("INSERT OR REPLACE INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
       db.close()
+    }
+    // FAKE_TUI_CRASH: agy exits partway through a turn after writing its
+    // conversation store (with its workspace) and brain folder, before writing
+    // a transcript look() could match, to test forgetOwned cleanup.
+    if (process.env.FAKE_TUI_CRASH) {
+      fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.crashed`, JSON.stringify({ conversation, pid: process.pid }))
+      setTimeout(() => {
+        out({ exit: { code: 1 } })
+        process.exit(1)
+      }, 100)
+      return
     }
     if (carried && fs.existsSync(dbFile)) {
       const db = openStore(dbFile)

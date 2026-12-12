@@ -693,6 +693,12 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   Gemini's is not) ends the turn the same way, so magpie rests that model
   until then, asks the next account or model, and keeps asking this
   account's Gemini models.
+  agy's newer wording of that ending, "⚠ 5-hour third-party usage limit
+  reached. Switch to Gemini models or wait for your limit to reset. Resets
+  in 4h46m34s.", ends the turn the same way (0.1.253, plugins#2371,
+  reported by yowynn). Its window may change, so it is matched by its shape,
+  "⚠ N-hour … usage limit reached", as a line of its own that nothing
+  follows; the model's own words about a usage limit are not.
   The "⚠ Our servers are experiencing high traffic right now …" ending
   (Google has no capacity for the model now, and agy's own retries met the
   same 503) ends the turn as `overloaded_error` (HTTP 503 without

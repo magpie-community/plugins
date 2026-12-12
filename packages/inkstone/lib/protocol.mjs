@@ -91,7 +91,11 @@ export function cookieHeaders(token, extra = {}) {
 }
 
 async function readJson(res, what) {
-  const text = await res.text().catch(() => "")
+  let why = ""
+  const text = await res.text().catch((e) => {
+    why = String(e?.message ?? e)
+    return ""
+  })
   let json = null
   try {
     json = text ? JSON.parse(text) : null
@@ -100,12 +104,13 @@ async function readJson(res, what) {
   }
   if (!res.ok) {
     const detail = cleanDetail(
-      json?.msg || json?.message || json?.error?.message || text.slice(0, 200).trim() || `HTTP ${res.status}`,
+      why ? `the reply couldn't be read (${why})` : json?.msg || json?.message || json?.error?.message || text.slice(0, 200).trim() || `HTTP ${res.status}`,
     )
     throw new ProtocolError(`${what}: ${detail}`, { status: res.status, code: json?.code })
   }
   if (!json || typeof json !== "object") {
-    throw new ProtocolError(`${what}: non-JSON reply`, { status: res.status })
+    // A body that couldn't be read is unknown, never an empty one (plugins#2342).
+    throw new ProtocolError(`${what}: ${why ? `the reply couldn't be read (${why})` : "non-JSON reply"}`, { status: res.status })
   }
   // The console answers {code:0,...} on success and a non-zero code with
   // HTTP 200 when the account or the request is the problem: surface that
