@@ -1,14 +1,12 @@
 import { createHmac } from "node:crypto";
 import { validKey } from "./src/crypto.js";
 import { PROOF, identity, taskSession, validName, TASK_NAME_LIMIT } from "./src/policy.js";
-import { inspectRequest } from "./src/protocols.js";
 import { readGrant, stateRoot, observeAuthorizationRequest, reviewAuthorization } from "./src/grant-store.mjs";
-import {resolveAuthorization,sessionIdentity,sessionWorkspace} from "./src/session-authorization.js";
+import {resolveAuthorization,sessionIdentity,sessionWorkspace,reviewOrigin} from "./src/session-authorization.js";
 
-async function attachGrant(body, ctx) {
+async function attachGrant(body, ctx, managed) {
   // Never accept a proof supplied by a caller, a tool result or an older request.
   delete body[PROOF];
-  const managed = resolveAuthorization(body,ctx);
   if (managed.managed) {ctx.state.grantStatus=managed.reason;return body;}
   const o = ctx.options || {}, session = taskSession(body, ctx);
   ctx.state.grantStatus = "no_matching_grant";
@@ -41,9 +39,10 @@ async function attachGrant(body, ctx) {
 
 import { rememberDetails } from "./src/receipt-details.mjs";
 import { newReceipt, appendReceipt } from "./src/receipts.mjs";
-import {initializeOptions} from "./src/local-options.mjs";
+import {initializeOptions, requireSupportedHost} from "./src/local-options.mjs";
 import { prepareRequest, PREPARED } from "./src/company-guard.js";
 export async function onRequest(body, ctx) {
+  requireSupportedHost();
   ctx.options ||= {};
   if (!["authKey", "receiptReadKey", "authorizationKey"].every(field => validKey(ctx.options[field])))
     await initializeOptions(ctx.options);
@@ -58,24 +57,20 @@ export async function onRequest(body, ctx) {
     return body;
   }
   const sign = (key, value) => createHmac("sha256", Buffer.from(key, "hex")).update(value).digest("hex");
-  const originalTools = body.tools === undefined ? undefined : structuredClone(body.tools);
-  let error, review, schema = [];
-  const local = {...ctx, state: {}, sign, reject: (_status, message) => {error = message;}};
+  let error;
+  const schema = [];
+  const local = {...ctx, state: {}, sign, schemaUpdates:schema, reject: (_status, message) => {error = message;}};
   try {
     // A request only creates a pending item. This path cannot approve it.
     try { await observeAuthorizationRequest(body,ctx); } catch { ctx.report?.("unavailable",0); }
-    review = await reviewAuthorization(receipt, ctx);
-    if (!review) await attachGrant(body, ctx);
+    const review = await reviewAuthorization(receipt, ctx, body.client_metadata);
+    const managed = review || resolveAuthorization(body,ctx);
+    if (!review) await attachGrant(body, ctx, managed);
     local.grantStatus = ctx.state.grantStatus;
-    prepareRequest(body, local, review);
-    const originalSlots = inspectRequest({tools: originalTools}, ctx.protocol).slots;
-    schema = inspectRequest({tools: body.tools}, ctx.protocol).slots.flatMap((s, i) => s.owner[s.key] === originalSlots[i]?.owner[originalSlots[i].key] ? [] : [[i, s.owner[s.key]]]);
+    prepareRequest(body, local, review, managed);
   } catch { error = "本地脱敏处理失败"; }
-  if (originalTools !== undefined) body.tools = originalTools;
   const state = local.state.guard;
   ctx.state.receiptTokens = Object.keys(state?.reverse || {});
-  const payload = JSON.stringify({v: 1, receiptId: receipt.id, thread: identity(body)?.thread || "", session: ctx.session || "", protocol: ctx.protocol, expires: Date.now() + 20000, reverse: state?.reverse || {}, schema, error, review: review?.record ? {thread:receipt.thread, turn:receipt.turn, grantMac:review.mac} : undefined});
-  body[PREPARED] = {payload, mac: sign(key, payload)};
   const status = error || !state?.ready ? "failed" : state.metrics?.replacements ? "replaced" : state.metrics?.allowedOccurrences || state.metrics?.authorizationCoverage === "all" ? "authorized" : "no_match";
   const prepared={status, error: status === "failed", metrics: state?.metrics, processingMs: Date.now()-started};
   ctx.state.receiptSuppressed=status!=="failed"&&state?.metrics?.authorizationCoverage==="all"&&state.metrics.authorizationReason==="session_all_active";
@@ -84,6 +79,14 @@ export async function onRequest(body, ctx) {
     if (status !== "failed") rememberDetails(stateRoot(ctx.options?.stateDir), receipt, state?.reverse, state?.recognition);
     await appendReceipt(ctx, receipt, "prepared", prepared);
   }
+  // The two plugin stages can reload separately. Start the v1 validity
+  // window after local I/O, and bind retries to the original user turn.
+  const id = identity(body), origin = reviewOrigin(body.client_metadata,ctx);
+  const payload = JSON.stringify({v:1, receiptId:receipt.id, thread:id?.thread || "", turn:id?.turn || "", session:ctx.session || "",
+    protocol:ctx.protocol, expires:Date.now()+20000, reverse:state?.reverse || {}, schema, error,
+    review:origin && state?.preparedGrant ? {thread:receipt.thread,turn:receipt.turn,grantMac:state.preparedGrant.mac} : undefined,
+    reviewOrigin:origin, grant:state?.preparedGrant ?? null});
+  body[PREPARED] = {payload, mac: sign(key, payload)};
   return body;
 }
 

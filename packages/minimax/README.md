@@ -83,11 +83,11 @@ that server to your agent to use the tools with any of its chat models.
 | `get_asset_url` | Get a fresh download URL for a generated asset's `node_id` |
 | `list_tools`, `tool_schema`, `call_tool` | Discover and call the account's current Matrix tools and read their live schemas |
 
-## Native Magpie image, video, and web search
+## Native Magpie image, video, speech, and web search
 
 This plugin also registers MiniMax Code as a backend for Magpie's built-in
 media and search, so you can use them from Settings and drop the named tools
-from an agent's catalog if you only need those three capabilities. The named
+from an agent's catalog if you only need those capabilities. The named
 tools above stay available.
 
 Once you are signed in to MiniMax Code (China) or MiniMax Code (Global):
@@ -109,14 +109,33 @@ Once you are signed in to MiniMax Code (China) or MiniMax Code (Global):
   polled with `query_video_generation`, using those real model ids. Text-to-video
   works out of the box. A first or last frame given as a `data:` URL is
   uploaded the same way; an HTTPS URL is passed through.
+- **Text to speech** (Settings → Models → Speech → Text to speech, served at
+  Magpie's `/v1/audio/speech`): choose **MiniMax Speech**. The text goes to
+  Matrix `synthesize_speech`, then `get_asset_url`, and the audio's bytes are
+  answered. It answers mp3 only, so another `response_format` (pcm, wav,
+  opus…) is refused (HTTP 400). OpenAI's voice names map to MiniMax system
+  voices (nova → Lively_Girl or female-shaonv, onyx → Deep_Voice_Man…),
+  whichever the account's `get_voice_list` has; a MiniMax `voice_id`, a cloned
+  one included, is passed as it is. `speed` (0.5–2), `pitch` (−12–12),
+  `volume` (0–10) and `emotion` are passed on, checked first.
+- **Speech to text** (Settings → Models → Speech → Speech to text, served at
+  Magpie's `/v1/audio/transcriptions`): choose **MiniMax Transcribe**. The
+  audio file (64 MB at most) is uploaded through `upload_temp_url`, then
+  Matrix `listen_audio` transcribes it; an HTTPS `audio_url` is passed
+  through. mp3, wav, ogg, opus, flac, m4a/mp4, aac and webm are taken; a
+  browser recording's `video/webm` is sent as `audio/webm`.
+  `response_format` json, text and verbose_json are answered; srt and vtt
+  are refused (HTTP 400). A `prompt` or `language` is passed as a hint.
+  Neither audio model has been tried with a real account yet.
 - **Web search** (Settings → Models → Web search → Search APIs, served at
   `/mcp/magpie/web-search`): enable **MiniMax Code** or **MiniMax Code (Global)**
   in the search API list. Searches use `/mavis/api/v1/mcp/web_search` with the
   signed-in account, the same API as the `web_search` tool. No separate API key
   is needed.
 
-The image and video models also appear on the MiniMax Code provider's model
-list (they give images or video, not chat). Leave chat on M3 / M2.7.
+The image, video and audio models also appear on the MiniMax Code provider's
+model list (they give images, video or audio, not chat). Leave chat on M3 /
+M2.7.
 
 Magpie's Library can already give skills to the **MiniMax Code** desktop app
 when Magpie detects that app on the machine. That target lives in Magpie
@@ -209,7 +228,10 @@ the events as they come.
 
 A refusal that says the credits or quota ran out goes on as a 429. The 402,
 403 or 429 statuses count, when the body says so. That way magpie can move
-the conversation to another account.
+the conversation to another account. MiniMax's plan-limit refusal (2056)
+names no model, so the request's model is added to its message
+(`… (2056) (model: MiniMax-M4)`), and magpie rests that model alone, not
+the whole account.
 
 ## The international site from mainland China
 
@@ -255,6 +277,11 @@ every one of them, so those are the limits given here. An agent that
 believed the advertised ones would compact its history about half way too
 early.
 
+M4 is given 1,048,536 and 262,144: on MiniMax Code's endpoint an input of
+1,048,536 tokens is answered and one of 1,048,546 is refused, and
+max_tokens of 262,144 is accepted where 262,145 is refused. Its config
+declares 400,000/128,000 and offers 1,000,000 at higher usage.
+
 Variants map to what MiniMax Code sends:
 - a level is adaptive thinking at that effort, which becomes
   `output_config.effort`;
@@ -267,7 +294,10 @@ The usage card shows:
 - a Credits window: how much of the credits not yet expired is used, and
   when the soonest of them runs out, from the credit details MiniMax's own
   client lists (`/minimax-cloud/api/v1/credit/details`); beside an M Plan
-  it is aside, since the plan's windows come first;
+  it is aside, since the plan's windows come first. While a check-in batch
+  (credit_type 2) not yet expired has credits left, the window says `free`
+  (since 0.2.20), so a magpie group spending free quota first spends the
+  account first, whatever its plan;
 - the plan: Free, or the subscription's name as the console says it (else
   its tier) and when it ends; none when the
   site has no membership API (the international site answers both of its
@@ -276,9 +306,30 @@ The usage card shows:
   console's `token_plan/remains_percent`, so what MiniMax granted the account
   is what shows: `126 / 150 %` left for its `总额度 150% · 已用 24%`, and
   Unlimited for a window it doesn't limit. `coding_plan/remains` is the
-  fallback.
+  fallback. A plan window used up (98% or more, where magpie's Smart
+  routing counts an account spent) while credits are left goes on to the
+  credits (MiniMax spends them after the plan's limit), so the account
+  isn't held as used up; with no credits left it is.
 
 These are read the way MiniMax Code reads them, with its signed account API.
+
+## Reset cards
+
+An M Plan's reset cards (重置卡, MiniMax's 完全重置) are on the card: how
+many are left and when each runs out. One used starts the plan's limits
+again: the text allowance's 5 hours and week, and video's day. It doesn't
+lengthen the subscription or add credits, and it can't be undone.
+
+- They are listed as the console and MiniMax Code list them
+  (`/backend/account/reset_card/list`, with the plan's group). A list that
+  can't be read shows no count and leaves the rest of the card alone.
+- In magpie the card has a *Use a reset* button. After the user confirms,
+  it uses the reset that runs out first (`/backend/account/reset_card/use`,
+  with the card's own `source_type` and `out_biz_no`), and says what MiniMax
+  answered. Only `SUCCESS` and `REPLAYED` (used already, nothing reset
+  again) pass. magpie never uses one by itself.
+- OpenCode gets the count alone. There, use a reset on MiniMax's console
+  (Usage → 重置额度) or in MiniMax Code (Settings → Usage).
 
 ## Check-in
 
@@ -293,7 +344,10 @@ renewed and asked once more, with the user id read again, as MiniMax Code
 does. magpie can run it once a day per account, when its
 MiniMax check-in switch is on; Settings → Usage → Plugins has that switch
 and a *Check in now* button, and the outcome — claimed, done, inactive,
-ineligible, with the streak — lands on the account's Usage card.
+ineligible, with the streak — lands on the account's Usage card. A failed
+check-in says which call failed (`check-in status` or `check-in claim`) and
+what MiniMax answered: the reply's error and message fields, or the start of
+its text, never the request's token or headers.
 OpenCode doesn't call this hook: there, check in from MiniMax Code or
 MiniMax's site.
 

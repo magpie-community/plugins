@@ -135,6 +135,44 @@ function authError(status, body) {
   return error
 }
 
+// bodySaid is what a failed reply's body says, short and safe to show: its
+// JSON message/error fields when it has any, else the first ~200 characters
+// of its text, whitespace collapsed and an HTML page's tags dropped. Before,
+// a failed claim or a portal error showed only the status (plugins#2342). It
+// is the reply alone: the session's own values, a JWT and a Bearer value in
+// it are masked.
+const SAID_MAX = 200
+function bodySaid(text, ...secrets) {
+  const raw = typeof text === "string" ? text.trim() : ""
+  if (!raw) return ""
+  let parsed = false
+  let body = null
+  try {
+    body = JSON.parse(raw)
+    parsed = true
+  } catch {}
+  let said = ""
+  if (parsed) {
+    if (body && typeof body === "object" && !Array.isArray(body)) {
+      const err = body.error
+      said = [body.message, body.msg, body.error_description, typeof err === "string" ? err : err?.message ?? err?.msg]
+        .find((v) => typeof v === "string" && v.trim()) ?? ""
+    }
+  } else {
+    const head = raw.slice(0, 16384) // a page's start is enough for its first words
+    said = /^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head
+  }
+  said = said.replace(/\s+/g, " ").trim()
+  for (const secret of secrets) {
+    for (const part of String(secret ?? "").split(";")) {
+      const value = part.includes("=") ? part.slice(part.indexOf("=") + 1).trim() : part.trim()
+      if (value.length >= 8) said = said.split(value).join("…")
+    }
+  }
+  said = said.replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…").replace(/\b(bearer)\s+[^\s"',;）)]+/gi, "$1 …")
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
 // ---- 白鹿通行证 quota (portal) --------------------------------------------------
 
 // The portal embeds its wallet in the dashboard as `var S = {...}`. Find the
@@ -440,9 +478,17 @@ async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
     throw error
   }
   if (!res.ok) {
-    const error = new Error(res.status === 403 ? CLOUDFLARE_HINT : `门户返回 HTTP ${res.status}`)
-    if (res.status === 403) error.cloudflare = true
-    throw error
+    if (res.status === 403) {
+      const error = new Error(CLOUDFLARE_HINT)
+      error.cloudflare = true
+      throw error
+    }
+    let text = ""
+    try {
+      text = await res.text()
+    } catch {}
+    const said = bodySaid(text, cookie)
+    throw new Error(`门户返回 HTTP ${res.status}${said ? `：${said}` : ""}`)
   }
   const html = await res.text()
   const wallet = extractJson(html, "var S = ")
@@ -620,7 +666,7 @@ async function claimOne(cookie, target, ticket, fetchImpl = fetchImplGlobal) {
   } catch {
     data = null
   }
-  return { status: res.status, data }
+  return { status: res.status, text, data }
 }
 // ---- the plugin --------------------------------------------------------------
 
@@ -712,7 +758,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     methods: [
       {
         type: "api",
-        label: "BAILU API key（bailucode.com/openapi）",
+        label: "BAILU API key（https://bailucode.com/api_platform/#api-keys）",
         placeholder: "sk-…",
         // 只要 key：地址默认就是官网网关，不再多问一次。
         // 要换网关（镜像/自建）用插件选项：magpie plugin options magpie-bailucode '{"baseURL":"…"}'
@@ -721,13 +767,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       {
         // 贴 Cookie 的登录方式：额度与签到都靠它，key 仍然是必填的那一枚。
         type: "api",
-        label: "粘贴通行证 Cookie（显示额度、可签到；仍需上面的 API key）",
-        placeholder: "auth/ 请求里的 Cookie 整行",
+        label: "API key + 通行证 Cookie（显示额度、可签到）",
+        placeholder: "sk-…",
         prompts: [
           {
             type: "password",
             key: "session",
-            message: "浏览器 F12 → Network → 刷新 → 第一条 auth/ 请求 → Request Headers 的 Cookie 整行",
+            message: "粘贴通行证 Cookie: 打开 https://bailucode.com/auth/ → 浏览器 F12 → Network → 刷新 → 第一条 auth/ 请求 → Request Headers 的 Cookie 整行",
             placeholder: "session_token=…; PHPSESSID=…",
           },
         ],
@@ -849,16 +895,18 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
         let data
+        let text = ""
         let status = 0
         try {
-          ;({ status, data } = await claimOne(jar, target, ticket, fetchImpl))
+          ;({ status, text, data } = await claimOne(jar, target, ticket, fetchImpl))
         } catch (error) {
           failed.push(target.label + "（" + (error?.message || error) + "）")
           continue
         }
         // 门户挂了 / 限流 / 回了空 body：这是「下次再试」，不是「要人去点」
         if (status >= 500 || status === 429 || data == null) {
-          failed.push(target.label + "（HTTP " + status + "）")
+          const said = bodySaid(text, jar)
+          failed.push(target.label + "（HTTP " + status + (said ? "：" + said : "") + "）")
           continue
         }
         if (data?.success || data?.already_claimed) {

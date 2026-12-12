@@ -450,7 +450,8 @@ var sha256 = /* @__PURE__ */ createHasher(
 
 // src/crypto.js
 function utf8(text) {
-  const out = [];
+  const out = new Uint8Array(text.length * 3);
+  let at = 0;
   for (let i = 0; i < text.length; i++) {
     let cp = text.charCodeAt(i);
     if (cp >= 55296 && cp <= 56319) {
@@ -460,12 +461,22 @@ function utf8(text) {
         i++;
       } else cp = 65533;
     } else if (cp >= 56320 && cp <= 57343) cp = 65533;
-    if (cp < 128) out.push(cp);
-    else if (cp < 2048) out.push(192 | cp >> 6, 128 | cp & 63);
-    else if (cp < 65536) out.push(224 | cp >> 12, 128 | cp >> 6 & 63, 128 | cp & 63);
-    else out.push(240 | cp >> 18, 128 | cp >> 12 & 63, 128 | cp >> 6 & 63, 128 | cp & 63);
+    if (cp < 128) {
+      out[at++] = cp;
+      continue;
+    }
+    if (cp < 2048) out[at++] = 192 | cp >> 6;
+    else {
+      if (cp < 65536) out[at++] = 224 | cp >> 12;
+      else {
+        out[at++] = 240 | cp >> 18;
+        out[at++] = 128 | cp >> 12 & 63;
+      }
+      out[at++] = 128 | cp >> 6 & 63;
+    }
+    out[at++] = 128 | cp & 63;
   }
-  return new Uint8Array(out);
+  return out.subarray(0, at);
 }
 function hex(bytes) {
   let out = "";
@@ -657,7 +668,7 @@ function legalCandidate(raw, before = "", protectedNames = /* @__PURE__ */ new S
     const han = [...name.matchAll(/[\u3400-\u9fff]/g)];
     if (han.length > 20) {
       name = name.slice(han[han.length - 20].index);
-      boundaries.push("chinese_length_limit");
+      boundaries.push("chinese_length_limit", "uncertain");
     }
   }
   if (!validName(name) || genericName(name) || !LEGAL_NAME.test(name)) return null;
@@ -667,9 +678,12 @@ function legalCandidate(raw, before = "", protectedNames = /* @__PURE__ */ new S
 function nameFieldCandidate(text, field = "", protectedNames = /* @__PURE__ */ new Set()) {
   if (typeof text !== "string") return null;
   const name = text.trim();
+  if (protectedNames.has(name.toLowerCase())) return { name, source: "configured", boundaries: [] };
   if (!validName(name) || genericName(name)) return null;
   if (/^(?:unknown|none|null|n\/a|string|number|boolean|object|array)$/i.test(name)) return null;
-  if (protectedNames.has(name.toLowerCase())) return { name, source: "configured", boundaries: [] };
+  if (field && /^[\u3400-\u9fff][\u3400-\u9fff0-9０-９（）()·&\-‐‑‒–—－−]+(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司)$/.test(name) && !LEGAL_HINT.test(name.slice(0, -2)) && !FIELD_DESCRIPTION.test(name) && !SENTENCE_BOUNDARY.test(name) && cleanName(name) === name) {
+    return { name, source: "explicit_field", boundaries: ["whole_field"], anchor: true };
+  }
   const full = LEGAL_NAME.exec(name);
   if (full && full[0] === name) {
     const candidate = legalCandidate(name, "", protectedNames);
@@ -723,7 +737,13 @@ function detectNameCandidates(text, protectedNames = /* @__PURE__ */ new Set()) 
   if (!legalHint && !englishHint && !fieldHint) return out;
   text = recognitionText(text);
   if (legalHint) scanLegalNames(text, (m) => {
-    add(legalCandidate(m[0], text.slice(Math.max(0, m.index - 80), m.index), protectedNames));
+    const before = text.slice(Math.max(0, m.index - 80), m.index);
+    const candidate = legalCandidate(m[0], before, protectedNames);
+    if (candidate?.source === "automatic") {
+      candidate.raw = m[0];
+      candidate.anchor = !candidate.boundaries.length && /(?:^|[\n\r|：:"“《、，,;；])\s*$/.test(before);
+    }
+    add(candidate);
   });
   const en = new RegExp(/\b[A-Z][A-Za-z0-9&.'’-]*(?:[ \t]+[A-Za-z0-9&.'’-]+){0,7}[ ,]+/.source + ENGLISH_KIND + /\b\.?/.source, "g");
   for (const m of englishHint ? text.matchAll(en) : []) {
@@ -736,9 +756,36 @@ function detectNameCandidates(text, protectedNames = /* @__PURE__ */ new Set()) 
         add(nameFieldCandidate(JSON.parse('"' + m[2] + '"'), m[1], protectedNames));
       } catch {
       }
-    } else add(nameFieldCandidate(m[3], "", protectedNames));
+    } else add(nameFieldCandidate(m[3], "\u540D\u79F0", protectedNames));
   }
   return out;
+}
+var ANCHOR_PREFIX = /(?:关于|委托|来自|持有|支付给|采购自|销售给|供应商为|客户为|签约方为|实施方为|合作方为|收款方为|付款方为|交易对手为|以下简称|[0-9０-９]+[.．\-－]?)$/;
+function addRequestCandidates(candidates, configured, add) {
+  const declared = new Set(configured.filter((s) => LEGAL_HINT.test(s)));
+  for (const c of candidates) if (c.source === "explicit_field" && c.anchor) declared.add(c.name);
+  const anchors = new Set(declared);
+  for (const c of candidates) if (c.anchor) anchors.add(c.name);
+  const lengths = [...new Set([...anchors].map((s) => s.length))].sort((a, b) => b - a);
+  for (const candidate of candidates) {
+    const raw = candidate.raw;
+    let match;
+    if (raw && declared.has(raw)) match = raw;
+    else if (raw && !/[A-Za-z]/.test(raw)) {
+      for (const length of lengths) {
+        const start = raw.length - length;
+        if (start <= 0) continue;
+        const name = raw.slice(start);
+        if (anchors.has(name) && ANCHOR_PREFIX.test(raw.slice(0, start))) {
+          match = name;
+          break;
+        }
+      }
+    }
+    if (match && match !== candidate.name)
+      add({ name: match, source: "automatic", boundaries: ["request_anchor"] });
+    else add(candidate);
+  }
 }
 function detectNames(text, protectedNames) {
   return [...new Set(detectNameCandidates(text, protectedNames).map((c) => c.name))];
@@ -808,7 +855,12 @@ function namePattern(names) {
 
 // src/protocols.js
 var NAME_FIELD = /^(?:company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)$/i;
-var OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|data|image_url|file_data|file_id|mime_type|mimeType|media_type)$/;
+var OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|image_url|file_data|file_id|mime_type|mimeType|media_type|inlineData|inline_data|fileData|blob|bytes)$/;
+function binaryPayload(value) {
+  if (typeof value.data !== "string" && !Array.isArray(value.data)) return false;
+  const mime = value.mime_type || value.mimeType || value.media_type || "";
+  return /^(?:base64|image|audio|video|file|input_image|input_audio|input_file|binary|Buffer|encrypted)$/.test(value.type) || /^(?:base64|binary)$/i.test(value.encoding) || /^(?:image|audio|video)\/|^application\/(?:octet-stream|pdf|zip)/i.test(mime) || typeof value.data === "string" && /^data:[^,]{0,128};base64,/i.test(value.data);
+}
 function inspectRequest(body, protocol) {
   const slots = [], records = [], calls = /* @__PURE__ */ Object.create(null);
   let nodes = 0;
@@ -819,7 +871,7 @@ function inspectRequest(body, protocol) {
     if (++nodes > 5e4 || depth > 48) throw new Error("input_structure_limit");
     if (!value || typeof value !== "object") return;
     for (const k of Object.keys(value)) {
-      if (OPAQUE_FIELD.test(k)) continue;
+      if (OPAQUE_FIELD.test(k) || k === "data" && binaryPayload(value)) continue;
       if (typeof value[k] === "string") add(value, k, { ...meta, nameField: NAME_FIELD.test(k) ? k : null });
       else data(value[k], meta, depth + 1);
     }
@@ -830,8 +882,12 @@ function inspectRequest(body, protocol) {
       data(value, meta, depth + 1);
       return;
     }
-    for (const p of value) {
-      if (!p || typeof p !== "object") continue;
+    for (let index = 0; index < value.length; index++) {
+      const p = value[index];
+      if (!p || typeof p !== "object") {
+        if (meta.source === "tool" && typeof p === "string") add(value, index, meta);
+        continue;
+      }
       if (["text", "input_text", "output_text", "summary_text", "reasoning_text"].includes(p.type) || !p.type && typeof p.text === "string") add(p, "text", meta);
       else if (p.type === "thinking") add(p, "thinking", { ...meta, sealed: !!p.signature });
       else if (p.type === "tool_result") {
@@ -844,6 +900,14 @@ function inspectRequest(body, protocol) {
       } else if (p.functionCall) data(p.functionCall.args, { ...meta, source: "call", tool: p.functionCall.name || "" }, depth + 1);
       else if (p.functionResponse) data(p.functionResponse.response, { ...meta, source: "tool", tool: p.functionResponse.name || "" }, depth + 1);
       else if (p.type === "input_file" || p.type === "file") add(p, "filename", meta);
+      else if (meta.source === "tool") {
+        data(p, meta, depth + 1);
+        continue;
+      }
+      if (meta.source === "tool" && Object.prototype.hasOwnProperty.call(p, "data") && !binaryPayload(p)) {
+        if (typeof p.data === "string") add(p, "data", meta);
+        else data(p.data, meta, depth + 1);
+      }
     }
   };
   let list;
@@ -945,6 +1009,17 @@ function approvalReviewTurn(metadata) {
   if (turn?.thread_source !== "guardian_review" || !validId(turn.thread_id) || !validId(turn.turn_id)) return null;
   return { thread: turn.thread_id, turn: turn.turn_id };
 }
+function reviewOrigin(metadata, ctx, preparedParent) {
+  if (ctx.agent !== "codex" || ctx.origin && !["local", "magpie-key"].includes(ctx.origin)) return null;
+  const id = approvalReviewTurn(metadata);
+  if (!id) return null;
+  let inner = metadata["x-codex-turn-metadata"] ?? metadata;
+  if (typeof inner === "string") inner = JSON.parse(inner);
+  const parent = ctx.session || inner.parent_thread_id || metadata["x-codex-parent-thread-id"] || metadata.parent_thread_id || preparedParent;
+  const agrees = (value, expected) => value === void 0 || value === expected;
+  if (!validId(parent) || parent === id.thread || !agrees(inner.parent_thread_id, parent) || !agrees(metadata.parent_thread_id, parent) || !agrees(metadata["x-codex-parent-thread-id"], parent) || !agrees(metadata["x-openai-subagent"], "guardian") || !agrees(metadata.thread_id, id.thread) || !agrees(metadata.turn_id, id.turn) || !agrees(metadata.thread_source, "guardian_review")) return null;
+  return { ...id, parent };
+}
 function sessionIdentity(body, ctx) {
   if (ctx?.agent !== "codex" || ctx.origin && !["local", "magpie-key"].includes(ctx.origin)) return null;
   let meta = body?.client_metadata?.["x-codex-turn-metadata"] || body?.client_metadata;
@@ -990,19 +1065,24 @@ function readAuthorization(envelope, key, verifyContents = true) {
   if (verifyContents && digest(JSON.stringify({ names: record.names, pattern: record.pattern })) !== record.contentsHash) return null;
   return record;
 }
+function currentAuthorization(session, ctx) {
+  const entries = ctx.options?.sessionAuthorizations;
+  if (entries == null) return { record: null, managed: false };
+  if (!Array.isArray(entries) || entries.length > AUTHORIZATION_ENTRY_LIMIT) return { record: null, managed: true, reason: "authorization_invalid" };
+  const matching = entries.filter((e) => e?.session === session);
+  if (!matching.length) return { record: null, managed: false };
+  if (matching.length !== 1) return { record: null, managed: true, reason: "authorization_invalid" };
+  const record = readAuthorization(matching[0], ctx.options?.authKey);
+  if (!record) return { record: null, managed: true, reason: "authorization_invalid" };
+  if (record.state !== "active") return { record: null, managed: true, reason: "session_revoked" };
+  return { record, mac: matching[0].mac, managed: true, reason: record.coverage === "all" ? "session_all_active" : "session_names_active" };
+}
 function resolveAuthorization(body, ctx) {
   const id = sessionIdentity(body, ctx);
   if (!id) return { record: null, reason: "request_identity_unavailable", managed: false };
-  const entries = ctx.options?.sessionAuthorizations;
-  if (!Array.isArray(entries) || entries.length > AUTHORIZATION_ENTRY_LIMIT) return { record: null, managed: false };
-  const matching = entries.filter((e) => e?.session === id.session);
-  if (!matching.length) return { record: null, managed: false };
-  if (matching.length !== 1) return { record: null, managed: true, reason: "authorization_invalid" };
-  const record = readAuthorization(matching[0], ctx.options?.authKey, false);
-  if (!record) return { record: null, managed: true, reason: "authorization_invalid" };
-  if (record.state !== "active") return { record: null, managed: true, reason: "session_revoked" };
-  if (sessionWorkspace(body, ctx) !== record.workspace) return { record: null, managed: true, reason: "task_identity_mismatch" };
-  return { record, managed: true, reason: record.coverage === "all" ? "session_all_active" : "session_names_active" };
+  const grant = currentAuthorization(id.session, ctx);
+  if (grant.record && sessionWorkspace(body, ctx) !== grant.record.workspace) return { record: null, managed: true, reason: "task_identity_mismatch" };
+  return grant;
 }
 
 // src/company-guard.js
@@ -1024,7 +1104,7 @@ function addNote(body, protocol) {
     body.systemInstruction.parts.push({ text: NOTE });
   } else if (Array.isArray(body.messages)) body.messages.unshift({ role: "system", content: NOTE });
 }
-function prepareRequest(body, ctx, verifiedReview = null) {
+function prepareRequest(body, ctx, verifiedReview = null, resolved = null) {
   var _a;
   const budget = () => {
     if (ctx.signal?.aborted) throw new Error("\u672C\u5730\u5904\u7406\u5DF2\u53D6\u6D88");
@@ -1038,7 +1118,12 @@ function prepareRequest(body, ctx, verifiedReview = null) {
     }
     let proof = readProof(body[PROOF], body, o.authKey, ctx);
     delete body[PROOF];
-    const managed = verifiedReview ?? resolveAuthorization(body, ctx);
+    const managed = resolved ?? verifiedReview ?? resolveAuthorization(body, ctx);
+    if (managed.record) {
+      const turn = verifiedReview ? reviewOrigin(body.client_metadata, ctx)?.turn : sessionIdentity(body, ctx)?.turn;
+      if (!turn) throw new Error("\u65E0\u6CD5\u6838\u9A8C\u6388\u6743\u8F6E\u6B21");
+      ctx.state.guard.preparedGrant = { session: managed.record.session, turn, workspace: managed.record.workspace, mac: managed.mac };
+    }
     if (managed.managed) proof = managed.record ? { mode: "original", scope: "session_task", coverage: managed.record.coverage, names: managed.record.names, pattern: managed.record.pattern } : null;
     if (!["responses", "chat", "anthropic", "gemini"].includes(ctx.protocol)) throw new Error("\u4E0D\u652F\u6301\u7684\u8BF7\u6C42\u534F\u8BAE");
     safeInput(body, ctx.protocol);
@@ -1089,11 +1174,15 @@ function prepareRequest(body, ctx, verifiedReview = null) {
     metrics.aliasConflicts = aliases.conflicts;
     metrics.aliasLimitReached = aliases.limited;
     if (!proof?.pattern) for (const name of allowed) addCandidate({ name, source: "turn_directive" });
+    const detected = /* @__PURE__ */ new Map();
+    const collect = (c) => {
+      if (c) detected.set(c.source + "\0" + (c.raw || c.name) + "\0" + c.boundaries.join(",") + (c.anchor ? "!" : ""), c);
+    };
     for (const s of view.slots) {
       budget();
       const text = s.owner[s.key];
-      for (const candidate of detectNameCandidates(text, protectedNames)) addCandidate(candidate);
-      if (s.nameField) addCandidate(nameFieldCandidate(text, s.nameField, protectedNames));
+      for (const candidate of detectNameCandidates(text, protectedNames)) collect(candidate);
+      if (s.nameField) collect(nameFieldCandidate(text, s.nameField, protectedNames));
       if (s.source === "user") for (const name of directive(text)?.names || []) addCandidate({ name, source: "turn_directive" });
       if (text.includes("\\u")) for (const q of text.matchAll(ESCAPED_STRING)) {
         let t;
@@ -1102,9 +1191,10 @@ function prepareRequest(body, ctx, verifiedReview = null) {
         } catch {
           continue;
         }
-        for (const candidate of detectNameCandidates(t, protectedNames)) addCandidate(candidate);
+        for (const candidate of detectNameCandidates(t, protectedNames)) collect(candidate);
       }
     }
+    addRequestCandidates([...detected.values()], configured, addCandidate);
     const candidates = [...names.keys()].filter((n) => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
     const recognition = ctx.state.guard.recognition = /* @__PURE__ */ Object.create(null), folded = /* @__PURE__ */ new Map();
     for (const [name, info] of names) {
@@ -1181,9 +1271,11 @@ function prepareRequest(body, ctx, verifiedReview = null) {
       }
       return after ? pieces.join("") + text.slice(after) : text;
     };
+    let schemaIndex = -1;
     for (const s of view.slots) {
       budget();
       currentScope = scopeOf(s);
+      if (s.source === "schema") schemaIndex++;
       const allow = !!proof && (proof.mode === "original" || s.source === "user" && s.index === view.user?.index || ["tool", "call"].includes(s.source) && webTool(s.tool));
       let text = s.owner[s.key];
       if (!matcher && !approvedMatcher || !approvedMatcher && ctx.sign && !text.includes("\\u") && !prefixMatcher.test(text)) continue;
@@ -1199,7 +1291,9 @@ function prepareRequest(body, ctx, verifiedReview = null) {
       });
       text = sub(text, allow);
       if (s.sealed && text !== s.owner[s.key]) throw new Error("\u7B7E\u540D\u601D\u8003\u5185\u5BB9\u4E0D\u80FD\u5B89\u5168\u6539\u5199\uFF0C\u8BF7\u4F7F\u7528\u5E72\u51C0\u7684\u65B0\u4E0A\u4E0B\u6587");
-      s.owner[s.key] = text;
+      if (s.source === "schema" && ctx.schemaUpdates) {
+        if (text !== s.owner[s.key]) ctx.schemaUpdates.push([schemaIndex, text]);
+      } else s.owner[s.key] = text;
     }
     metrics.replacedNames = Object.keys(reverse).length;
     if (metrics.replacedNames) addNote(body, ctx.protocol);
@@ -1217,19 +1311,22 @@ function restore(text, state, json = false) {
     return name === void 0 ? token : json ? JSON.stringify(name).slice(1, -1) : name;
   });
 }
+var structuralKeys = /* @__PURE__ */ new Set(["id", "type", "role", "name", "model", "call_id", "tool_call_id", "tool_use_id", "signature", "encrypted_content"]);
 function whole(value, state, depth = 0, data = false) {
   if (!value || typeof value !== "object" || depth > 64) return;
   for (const key of Object.keys(value)) {
-    if (!data && /^(?:id|type|role|name|model|call_id|tool_call_id|tool_use_id|signature|encrypted_content)$/.test(key)) continue;
-    if (typeof value[key] === "string") value[key] = restore(value[key], state, key === "arguments");
-    else whole(value[key], state, depth + 1, data || key === "args" || key === "input" && value.type === "tool_use");
+    if (!data && structuralKeys.has(key)) continue;
+    const item = value[key];
+    if (typeof item === "string") {
+      if (item.includes(TOKEN_PREFIX)) value[key] = restore(item, state, key === "arguments");
+    } else if (item && typeof item === "object") whole(item, state, depth + 1, data || key === "args" || key === "input" && value.type === "tool_use");
   }
 }
 function chunk(text, state, key, json = false, final = false) {
   if (typeof text !== "string") return text;
   if (!state.buffers[key] && !text.includes("[")) return text;
   let value = (state.buffers[key] || "") + text;
-  state.buffers[key] = "";
+  delete state.buffers[key];
   if (!final) {
     let cut = value.lastIndexOf(TOKEN_PREFIX);
     if (cut >= 0) {
@@ -1275,11 +1372,14 @@ function onEvent(ev, ctx) {
   try {
     if (ctx.protocol === "responses") {
       const p = "r:" + (ev.output_index ?? 0) + ":";
-      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (ev.type || "").replace(/\.(delta|done)$/, "");
-      if (typeof ev.delta === "string" && /\.delta$/.test(ev.type)) ev.delta = chunk(ev.delta, state, key, ev.type === "response.function_call_arguments.delta");
-      else {
+      const type = ev.type || "", delta = type.endsWith(".delta"), done = type.endsWith(".done");
+      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (delta ? type.slice(0, -6) : done ? type.slice(0, -5) : type);
+      if (typeof ev.delta === "string" && delta) {
+        if (!state.buffers[key] && !ev.delta.includes("[")) return;
+        ev.delta = chunk(ev.delta, state, key, type === "response.function_call_arguments.delta");
+      } else {
         whole(ev, state);
-        if (/\.(done)$/.test(ev.type)) {
+        if (done) {
           if (ev.type === "response.output_item.done") clear(state, p);
           else delete state.buffers[key];
         }
@@ -1331,6 +1431,12 @@ function onResponse(body, ctx) {
   return body;
 }
 var PREPARED = "__nero_company_prepared";
+function diagnostic(code) {
+  try {
+    console.info("NERO_COMPANY_GUARD_DIAGNOSTIC " + code);
+  } catch {
+  }
+}
 function onRequest(body, ctx) {
   const envelope = body[PREPARED];
   delete body[PREPARED];
@@ -1361,20 +1467,33 @@ function onRequest(body, ctx) {
     if (!envelope || typeof envelope.payload !== "string") throw new Error("\u672C\u5730\u8131\u654F\u5904\u7406\u672A\u5B8C\u6210\uFF1A\u7F3A\u5C11\u5904\u7406\u7ED3\u679C");
     if (!same(sign(key, envelope.payload), envelope.mac)) throw new Error("\u672C\u5730\u8131\u654F\u5904\u7406\u7ED3\u679C\u7B7E\u540D\u4E0D\u5339\u914D");
     const p = JSON.parse(envelope.payload), now = Date.now();
-    if (p.v !== 1 || p.protocol !== ctx.protocol || p.expires < now || p.expires > now + 3e4 || p.thread !== (identity(body)?.thread || "")) throw new Error("\u672C\u5730\u8131\u654F\u7ED3\u679C\u5DF2\u5931\u6548");
-    if (p.review) {
-      const turn = approvalReviewTurn(body.client_metadata);
-      const matching = ctx.options?.sessionAuthorizations?.filter((e) => e.session === p.session);
-      if (!turn || turn.thread !== p.review.thread || turn.turn !== p.review.turn || ctx.session && ctx.session !== p.session || matching?.length !== 1 || matching[0].mac !== p.review.grantMac)
-        throw new Error("\u540E\u53F0\u5BA1\u6279\u6765\u6E90\u6216\u6388\u6743\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5");
-    }
+    const legacy = p.v === 1 && p.grant === void 0 && p.reviewOrigin === void 0;
+    if (p.v !== 1 || !legacy && (p.grant === void 0 || p.reviewOrigin === void 0)) throw new Error("\u63D2\u4EF6\u7EC4\u4EF6\u7248\u672C\u4E0D\u5339\u914D\uFF0C\u8BF7\u91CD\u65B0\u8F7D\u5165\u63D2\u4EF6");
+    if (p.protocol !== ctx.protocol || !Number.isFinite(p.expires) || p.expires > now + 3e4)
+      throw new Error("\u8BF7\u6C42\u534F\u8BAE\u6216\u65F6\u95F4\u5F02\u5E38\uFF0C\u8BF7\u91CD\u8BD5");
     if (p.error) throw new Error(p.error);
+    const origin = p.reviewOrigin;
+    const review = reviewOrigin(body.client_metadata, ctx, origin?.parent);
+    if (!legacy && (review || origin) && (!review || !origin || review.parent !== origin.parent || review.thread !== origin.thread || review.turn !== origin.turn)) throw new Error("\u540E\u53F0\u5BA1\u6279\u6765\u6E90\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5");
+    const id = identity(body);
+    if (p.thread !== (id?.thread || "")) throw new Error("\u4F1A\u8BDD\u6765\u6E90\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u8BD5");
+    const expired = p.expires < now;
+    if (expired && (now - p.expires > 5e3 || legacy || p.grant !== null || origin || review || !id || !p.turn || p.turn !== id.turn || p.session !== id.thread || sessionIdentity(body, ctx)?.session !== id.thread))
+      throw new Error("\u672C\u5730\u8131\u654F\u7ED3\u679C\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u53D1\u9001\u672C\u6B21\u8BF7\u6C42");
+    let suppressSuccess = false;
+    if (!legacy && p.grant !== null) {
+      const grant = p.grant;
+      const id2 = review ? { session: review.parent, turn: review.turn } : sessionIdentity(body, ctx);
+      const workspace = review ? ctx.cwd : sessionWorkspace(body, ctx);
+      const current = currentAuthorization(grant.session, ctx);
+      if (id2?.session !== grant.session || id2.turn !== grant.turn || !same(current.mac, grant.mac) || current.record?.workspace !== grant.workspace || workspace && workspace !== grant.workspace || review && current.record.allowApprovalReview !== true) throw new Error("\u4F1A\u8BDD\u6388\u6743\u5DF2\u53D8\u66F4\uFF0C\u9700\u6309\u5F53\u524D\u6388\u6743\u91CD\u65B0\u5904\u7406\u8BF7\u6C42");
+      suppressSuccess = !review && current.record.coverage === "all";
+    }
     const reverse = /* @__PURE__ */ Object.create(null);
     for (const [token, name] of Object.entries(p.reverse || {})) {
       if (!/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/.test(token) || !validName(name)) throw new Error("\u540D\u79F0\u8FD8\u539F\u8BB0\u5F55\u65E0\u6548");
       reverse[token] = name;
     }
-    ctx.state.guard = { reverse, buffers: /* @__PURE__ */ Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: /* @__PURE__ */ Object.create(null) };
     if (p.schema?.length) {
       const slots = inspectRequest({ tools: body.tools }, ctx.protocol).slots;
       for (const [i, text] of p.schema) {
@@ -1382,10 +1501,23 @@ function onRequest(body, ctx) {
         slots[i].owner[slots[i].key] = text;
       }
     }
-    receiptEvent(ctx.state.guard, "request_checked", true);
+    if (legacy || expired) {
+      const checked = prepareRequest(body, ctx, { managed: true, record: null, reason: expired ? "expired_handoff" : "legacy_handoff" });
+      if (!checked || !ctx.state.guard?.ready) return;
+      for (const [token, name] of Object.entries(ctx.state.guard.reverse)) {
+        if (reverse[token] && reverse[token] !== name) throw new Error("\u540D\u79F0\u4EE3\u53F7\u51B2\u7A81");
+        reverse[token] = name;
+      }
+      diagnostic(expired ? "expiry_remasked" : "legacy_remasked");
+    }
+    ctx.state.guard = { reverse, buffers: /* @__PURE__ */ Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: /* @__PURE__ */ Object.create(null) };
+    ctx.state.guard.requestChecked = true;
+    ctx.state.guard.suppressSuccess = suppressSuccess;
     return body;
   } catch (e) {
-    fail(ctx, e.message || "\u672C\u5730\u5904\u7406\u5931\u8D25");
+    const message = e.message || "\u672C\u5730\u5904\u7406\u5931\u8D25";
+    diagnostic(message.includes("\u7EC4\u4EF6\u7248\u672C") ? "version_mismatch" : message.includes("\u6388\u6743\u5DF2\u53D8\u66F4") ? "grant_changed" : message.includes("\u8FC7\u671F") ? "expired" : message.includes("\u6765\u6E90\u5DF2\u53D8\u66F4") ? "identity_changed" : message.includes("\u7B7E\u540D\u4E0D\u5339\u914D") ? "signature_invalid" : "check_failed");
+    fail(ctx, message);
   }
 }
 function terminalOK(ev) {
@@ -1406,6 +1538,7 @@ function receiptEvent(state, phase, ok, reason, eventType) {
   if (!state?.fallback && !/^[a-f0-9-]{36}$/.test(state?.receiptId || "")) return;
   if (phase === "reply_processed" && state.receiptDone) return;
   if (phase === "reply_processed") state.receiptDone = true;
+  if (state.suppressSuccess && ok) return;
   const replyReason = phase === "reply_processed" ? reason || (ok ? "processed" : "restoration_incomplete") : void 0;
   const terminalType = ["response.completed", "response.failed", "response.incomplete", "message_stop", "chat.completed", "gemini.completed", "error"].includes(eventType) ? eventType : void 0;
   if (state.fallback) {
@@ -1417,7 +1550,7 @@ function receiptEvent(state, phase, ok, reason, eventType) {
     return;
   }
   try {
-    console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({ id: state.receiptId, phase, ok, reason: replyReason, eventType: terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length }));
+    console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({ id: state.receiptId, phase, ok, requestChecked: state.requestChecked === true, reason: replyReason, eventType: terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length }));
   } catch {
   }
 }

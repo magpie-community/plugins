@@ -62,9 +62,9 @@ test("a refused device token is rotated, saved, and the usage read with it", asy
     windows: [
       { name: "Total credits", used: (100 * 45) / 170, display: "45 / 170 credits", amount: 45, limit: 170, unit: "credits" },
       { name: "Credits", used: 25, display: "25 / 100 credits", amount: 25, limit: 100, unit: "credits", aside: true },
-      { name: "Add-on credits", used: 20, display: "10 / 50 credits", amount: 10, limit: 50, unit: "credits", aside: true },
+      { name: "Add-on credits", used: 20, display: "10 / 50 credits", amount: 10, limit: 50, unit: "credits", aside: true, free: true },
       { name: "Shared credits", used: 50, display: "10 / 20 credits", amount: 10, limit: 20, unit: "credits", aside: true },
-      { name: "Team", used: 20, display: "2 / 10 credits", amount: 2, limit: 10, unit: "credits" },
+      { name: "Team", used: 20, display: "2 / 10 credits", amount: 2, limit: 10, unit: "credits", aside: true },
     ],
     signIn: "kept",
   })
@@ -116,7 +116,7 @@ test("snake_case fields, an expiry, units, and pools too thin to show", () => {
     until: "2026-10-01T00:00:00.000Z",
     windows: [
       { name: "Credits", used: 75, display: "1.5e+06 / 2e+06 tokens", amount: 1500000, limit: 2000000, unit: "tokens", resetsAt: "2026-10-01T00:00:00.000Z" },
-      { name: "Dedicated credits", used: 100, display: "9 / 5 credits", amount: 9, limit: 5, unit: "credits" },
+      { name: "Dedicated credits", used: 100, display: "9 / 5 credits", amount: 9, limit: 5, unit: "credits", aside: true },
     ],
   })
   expect(_internal.when("2026-10-01T08:00:00+08:00")).toBe("2026-10-01T00:00:00.000Z")
@@ -143,7 +143,7 @@ test("a spent plan beside add-on credits left is no account used up (#454)", () 
   expect(u.windows).toEqual([
     { name: "Total credits", used: (100 * 545) / 1400, display: "545 / 1400 credits", amount: 545, limit: 1400, unit: "credits" },
     { name: "Credits", used: 100, display: "300 / 300 credits", amount: 300, limit: 300, unit: "credits", aside: true },
-    { name: "Add-on credits", used: (100 * 245) / 1100, display: "245 / 1100 credits", amount: 245, limit: 1100, unit: "credits", aside: true },
+    { name: "Add-on credits", used: (100 * 245) / 1100, display: "245 / 1100 credits", amount: 245, limit: 1100, unit: "credits", aside: true, free: true },
   ])
   // what routing counts: the windows not set aside
   const counted = u.windows.filter((w) => !w.aside)
@@ -172,7 +172,7 @@ test("the plan and the resource pack read as Qoder's own panel does, with counts
   expect(u.windows).toEqual([
     { name: "Total credits", used: (100 * 4217) / 5400, display: "4217 / 5400 credits", amount: 4217, limit: 5400, unit: "credits", resetsAt: "2026-11-21T16:00:00.000Z" },
     { name: "Credits", used: (100 * 1817) / 2000, display: "1817 / 2000 credits", amount: 1817, limit: 2000, unit: "credits", aside: true, resetsAt: "2026-11-21T16:00:00.000Z" },
-    { name: "Add-on credits", used: (100 * 2400) / 3400, display: "2400 / 3400 credits", amount: 2400, limit: 3400, unit: "credits", aside: true },
+    { name: "Add-on credits", used: (100 * 2400) / 3400, display: "2400 / 3400 credits", amount: 2400, limit: 3400, unit: "credits", aside: true, free: true },
   ])
   // what Qoder's panel says is left, pool by pool, is what magpie's counts leave
   const left = (w) => w.limit - w.amount
@@ -193,7 +193,7 @@ test("one pool alone is shown as before, with nothing set aside", () => {
       addOnQuota: { total: 600, used: 7, remaining: 593, percentage: 0.02, unit: "credits" },
     },
   })
-  expect(u.windows).toEqual([{ name: "Add-on credits", used: (100 * 7) / 600, display: "7 / 600 credits", amount: 7, limit: 600, unit: "credits" }])
+  expect(u.windows).toEqual([{ name: "Add-on credits", used: (100 * 7) / 600, display: "7 / 600 credits", amount: 7, limit: 600, unit: "credits", free: true }])
   expect(u.plan).toBe("Free")
 })
 
@@ -204,7 +204,7 @@ test("pools in different units are not added up", () => {
   })
   expect(u.windows).toEqual([
     { name: "Credits", used: 100, display: "100 / 100 tokens", amount: 100, limit: 100, unit: "tokens" },
-    { name: "Add-on credits", used: 0, display: "0 / 50 credits", amount: 0, limit: 50, unit: "credits" },
+    { name: "Add-on credits", used: 0, display: "0 / 50 credits", amount: 0, limit: 50, unit: "credits", free: true },
   ])
 })
 
@@ -625,4 +625,16 @@ test("the total renews with the plan's credits, so routing sees the reset (@tnt1
   })
   const counted = u.windows.filter((w) => !w.aside)
   expect(counted.map((w) => [w.name, w.resetsAt])).toEqual([["Total credits", "2026-11-13T05:04:00.000Z"]])
+})
+
+// Jiabubu on Discord: a group spending free quota first passed over Qoder CN
+// accounts on a paid plan holding the daily check-in's credits, which Qoder
+// adds to the add-on pool. That pool says its credits were free while any
+// are left; the plan's own credits never do.
+test("add-on credits left are free, the plan's credits never", () => {
+  const env = (addOn) => ({ displayMode: "qoder", qoderUsage: { userType: "personal_professional", userQuota: { total: 2000, used: 300, unit: "credits" }, addOnQuota: addOn } })
+  const left = _internal.parseUsage(env({ total: 300, used: 20, remaining: 280, unit: "credits" })).windows
+  expect(left.map((w) => [w.name, !!w.free])).toEqual([["Total credits", false], ["Credits", false], ["Add-on credits", true]])
+  const spent = _internal.parseUsage(env({ total: 300, used: 300, remaining: 0, unit: "credits" })).windows
+  expect(spent.some((w) => w.free)).toBe(false)
 })

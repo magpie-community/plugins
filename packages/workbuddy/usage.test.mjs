@@ -57,7 +57,9 @@ test("a paid WorkBuddy account's credits", async () => {
   expect(c.init.body).toBe("{}")
   expect(Object.fromEntries(["authorization", "x-user-id", "x-domain", "x-product", "x-ide-type", "user-agent"].map((h) => [h, c.headers.get(h)])))
     .toEqual({ authorization: "Bearer two-access", "x-user-id": "u2", "x-domain": "copilot.tencent.com", "x-product": "SaaS",
-      "x-ide-type": "WorkBuddy", "user-agent": "WorkBuddy/5.9.3" })
+      "x-ide-type": "WorkBuddy", "user-agent": "WorkBuddy/5.12.3" })
+  // the client's usage call carries no X-Private-Data (plugins#2313)
+  expect(c.headers.get("x-private-data")).toBe(null)
 })
 
 test("a free WorkBuddy AI account, at its own site and domain", async () => {
@@ -255,9 +257,14 @@ test("each model's rate is its credits", async () => {
 // glm-5.3 and glm-5.2 came back as "[System reminder: the current model
 // does not support images. Content filtered. ...]" (Yirasumi on Discord).
 // Its other models read them, and WorkBuddy (China)'s GLM does too, so
-// only WorkBuddy AI's GLM models lose images.
-test("WorkBuddy AI's GLM models are text-only, its others and China's GLM keep images (Yirasumi on Discord)", async () => {
-  const ids = ["glm-5.3-flash", "glm-5.3", "glm-5.2", "glm-6", "deepseek-v4.1-flash", "kimi-k3", "gemini-3.5-flash", "gpt-5.5", "hy3"]
+// only those WorkBuddy AI GLM models lose images. glm-5.4, listed
+// supportsImages: true on 2026-12-06, read a red, a white and a blue PNG
+// (ruan-cat, plugins#2108): a GLM model not seen filtering follows its
+// config. glm-5.3-flash, sent a real image part on 2026-12-07, read the
+// digit in it without the reminder (plugins#2108), so it follows its config
+// too; glm-5.3 and glm-5.2 weren't retested and stay text-only.
+test("WorkBuddy AI's filtered GLM models are text-only, glm-5.3-flash, glm-5.4, its others and China's GLM keep images (Yirasumi on Discord, plugins#2108)", async () => {
+  const ids = ["glm-5.3-flash", "glm-5.3", "glm-5.2", "glm-5.4", "glm-6", "deepseek-v4.1-flash", "kimi-k3", "gemini-3.5-flash", "gpt-5.5", "hy3"]
   const cfg = () => ok({
     agents: [{ name: "cli", models: [...ids, "said-nothing"] }],
     models: [...ids.map((id) => ({ id, name: id, supportsImages: id !== "hy3" })), { id: "said-nothing" }],
@@ -270,19 +277,22 @@ test("WorkBuddy AI's GLM models are text-only, its others and China's GLM keep i
     return Object.fromEntries(Object.entries(ms).map(([k, m]) => [k, [m.capabilities.input.image, m.capabilities.attachment]]))
   }
   expect(await images(WorkBuddyAIAuthPlugin)).toEqual({
-    "glm-5.3-flash": [false, false], "glm-5.3": [false, false], "glm-5.2": [false, false], "glm-6": [false, false],
+    "glm-5.3-flash": [true, true], "glm-5.3": [false, false], "glm-5.2": [false, false], "glm-5.4": [true, true], "glm-6": [true, true],
     "deepseek-v4.1-flash": [true, true], "kimi-k3": [true, true], "gemini-3.5-flash": [true, true], "gpt-5.5": [true, true],
     hy3: [false, false], "said-nothing": [false, false], "workbuddy-tts": [false, false], "workbuddy-transcribe": [false, false],
   })
   expect(await images(WorkBuddyAuthPlugin)).toEqual({
-    "glm-5.3-flash": [true, true], "glm-5.3": [true, true], "glm-5.2": [true, true], "glm-6": [true, true],
+    "glm-5.3-flash": [true, true], "glm-5.3": [true, true], "glm-5.2": [true, true], "glm-5.4": [true, true], "glm-6": [true, true],
     "deepseek-v4.1-flash": [true, true], "kimi-k3": [true, true], "gemini-3.5-flash": [true, true], "gpt-5.5": [true, true],
     hy3: [false, false], "said-nothing": [false, false], "workbuddy-tts": [false, false], "workbuddy-transcribe": [false, false],
   })
   const { textOnly, SITES } = _internal
-  // the family, by its id's start: not a model whose id only has glm in it
-  expect(textOnly(SITES["workbuddy-ai"], "my-glm-5")).toBe(false)
+  // the ids by name: not a model whose id only has one of them in it
+  expect(textOnly(SITES["workbuddy-ai"], "my-glm-5.3")).toBe(false)
   expect(textOnly(SITES.workbuddy, "glm-5.3-flash")).toBe(false)
+  expect(textOnly(SITES["workbuddy-ai"], "glm-5.3-flash")).toBe(false)
+  expect(textOnly(SITES["workbuddy-ai"], "glm-5.3")).toBe(true)
+  expect(textOnly(SITES["workbuddy-ai"], "glm-5.2")).toBe(true)
 })
 
 // the detail lists as www.workbuddy.ai sent them for a Pro account on

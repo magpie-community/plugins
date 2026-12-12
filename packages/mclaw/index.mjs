@@ -68,7 +68,7 @@
  *   profile 目录的根，每个账号是它下面的一个子目录）
  *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import * as browserDefault from './browser.mjs'
 
 const PROVIDER = 'mclaw'
@@ -93,55 +93,64 @@ const DEVICE_INFO = `||36|13.2.5||iPhone|${DEVICE_ID}||ios 18.7|||||`
 const MODELS = {
   'blian_qwen38_flash': {
     name: 'Qwen3.8-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 0.18,
   },
   'blian_qwen38_max': {
     name: 'Qwen3.8-Max',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'huoshan_glm_5_3': {
     name: 'GLM-5.3',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 3.5,
   },
+  // GLM-5.2 不在 2026-11-04 的抓包快照里，但账号的 agent/list 里有它
+  // （magpie 调 models() 时动态拿到的；实测本机目录含 moma_glm_5_2），补进静态目录。
+  'moma_glm_5_2': {
+    name: 'GLM-5.2',
+    limit: { context: 1000000, output: 32000 },
+    reasoning: true,
+    tool_call: true,
+    rate: 8.9,
+  },
   'blian_qwen37_plus': {
     name: 'Qwen3.7-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'blian_qwen36_plus': {
     name: 'Qwen3.6-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     rate: 1.0,
   },
   'blian_qwen35_plus': {
     name: 'Qwen3.5-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     modalities: { input: ['text', 'image'] },
     rate: 0.6,
   },
   'blian_deepseek_v4_pro': {
     name: 'DeepSeek-V4-Pro',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 2.5,
   },
   'vlm_huoshan_2_0_lite_thinking_vision': {
     name: 'Seed-2.0-Lite',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },
@@ -149,7 +158,7 @@ const MODELS = {
   },
   'vlm_huoshan_2_0_mini_thinking_vision': {
     name: 'Seed-2.0-Mini',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },
@@ -157,7 +166,7 @@ const MODELS = {
   },
   'huoshan_deepseek_v4_1_flash': {
     name: 'DeepSeek-V4.1-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1048568, output: 32000 },
     reasoning: true,
     tool_call: true,
     // config/get 的计费表里没有它，倍率未知
@@ -199,7 +208,7 @@ async function readJson(response, label) {
 }
 
 /** MClaw 实例（openclawId）自动发现 + 账号实际模型清单。
- *  agent/list 免 userId：agentList 里 agentType=mclaw 的 agentId 即 openclawId。 */
+ *  agent/list 免 userId：优先使用 MClaw 实例，部分账号只有灵犀实例。 */
 async function fetchAgentList(appAuth) {
   let response
   try {
@@ -222,7 +231,10 @@ async function fetchAgentList(appAuth) {
     throw new Error(`MClaw agent 列表查询失败（code ${code}：${json?.message ?? '未知错误'}）`)
   }
   const agent = agents.find((a) => a?.agentType === 'mclaw') ??
-    agents.find((a) => /claw/i.test(`${a?.agentType ?? ''}${a?.applicationName ?? ''}`))
+    agents.find((a) => /claw/i.test(`${a?.agentType ?? ''}${a?.applicationName ?? ''}`)) ??
+    // 部分账号只返回灵犀 / 快速对话，其 modelList 仍可用于账号目录。
+    agents.find((a) => a?.agentId && a.agentType === 'lingxi') ??
+    agents.find((a) => a?.agentId && /灵犀|快速对话/.test(a.applicationName ?? ''))
   if (!agent?.agentId) throw new Error('agent 列表里没有 MClaw 实例')
   return {
     agentId: String(agent.agentId),
@@ -679,7 +691,7 @@ function visionByCode(code) {
   return code.startsWith('vlm_') || code.includes('vision') || code.includes('qwen35')
 }
 
-// MClaw 实例 id 的进程内缓存（agent/list 免 userId，可随时重发现）
+// 缓存上一次发现的实例 ID，仅供同一凭证的请求回退。
 let openclawIdCache
 // 插件装载时的 llm 基址（accountModels 在模块层，读不到插件闭包的 options）
 let activeBase = DEFAULT_BASE
@@ -703,14 +715,16 @@ async function llmKeyAndRates(appAuth) {
 async function accountModels(provider, { auth } = {}) {
   const appAuth = appAuthOf(auth)
   if (!appAuth) return provider.models
+  const authFingerprint = createHash('sha256').update(appAuth).digest('hex')
   let agentList
   try {
     agentList = await fetchAgentList(appAuth)
-    openclawIdCache = agentList.agentId
+    openclawIdCache = { authFingerprint, agentId: agentList.agentId }
   } catch (error) {
     if (error.signIn === 'expired') throw error
-    if (!openclawIdCache) return provider.models // 连实例 id 都拿不到时保留静态目录
-    agentList = { agentId: openclawIdCache, models: [] }
+    // apikey/get 不需要实例 ID。仅在 config/get 兜底时才使用同凭证的缓存。
+    const cachedId = openclawIdCache?.authFingerprint === authFingerprint ? openclawIdCache.agentId : undefined
+    agentList = { agentId: cachedId, models: [] }
   }
   let rates = new Map()
   let names = new Map()
@@ -723,6 +737,7 @@ async function accountModels(provider, { auth } = {}) {
     }
   } catch (error) {
     if (error.signIn === 'expired') throw error
+    if (!agentList.agentId) return provider.models
     // 兜底 config/get（App 渠道票专用）；再失败就只剩 agent 列表（无倍率）
     try {
       const catalogue = await fetchModelCatalogue(appAuth, agentList.agentId)
@@ -747,7 +762,8 @@ async function accountModels(provider, { auth } = {}) {
       id,
       name: names.get(id) || am.name || base.name || id,
       api: { id, url: `${activeBase}/v1`, npm: '@ai-sdk/openai-compatible' },
-      limit: { ...base.limit, context: 200000, output: 32000 },
+      // 宿主传进来的目录可能没有此模型或缺少 limit，先补插件静态值。
+      limit: { context: 200000, output: 32000, ...MODELS[id]?.limit, ...base.limit },
       tool_call: true,
       ...(id.includes('max') || id.includes('glm') || id.includes('deepseek') || id.includes('qwen37')
         ? { reasoning: true } : {}),

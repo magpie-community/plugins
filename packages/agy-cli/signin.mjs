@@ -136,6 +136,24 @@ export function heldByAnother(stored, saved) {
   return Boolean(now && was && now !== was)
 }
 
+// anotherAccount says sign-in b is another Google account than sign-in a
+// (both storedSignIn reads), false when either can't name its account: a
+// renewed token is the same account, and an agy started on a stays on it.
+export function anotherAccount(a, b) {
+  const was = a?.state === "present" && typeof a.who === "string" ? a.who : ""
+  const now = b?.state === "present" && typeof b.who === "string" ? b.who : ""
+  return Boolean(was && now && was !== now)
+}
+
+// anotherSignIn is anotherAccount, or, where either doesn't name its
+// account, another sign-in (its fp): what was learned of a's account is
+// not b's.
+export function anotherSignIn(a, b) {
+  if (a?.state !== "present" || b?.state !== "present") return false
+  if (a.who && b.who) return a.who !== b.who
+  return Boolean(a.fp && b.fp && a.fp !== b.fp)
+}
+
 // ownerUnknown says agy's own sign-in (stored, a storedSignIn read, null
 // before the first) can't say which Google account it is: not read yet,
 // unreadable, or stored without id_token_email. agy 1.5.18 writes that
@@ -423,6 +441,30 @@ export function cannotSignIn(s) {
   if (s?.state === "unreachable") return OUT_OF_REACH
   if (s?.state === "present" && !s.canRenew && s.expired) return "agy's sign-in has expired"
   return ""
+}
+
+// renewalStalled is whether agy's output, its diagnostic log lines
+// included, says agy's renewal of its stored sign-in never got Google's
+// answer: a line about the renewal (its token refresh, keyringAuth, the
+// token endpoint) that names a failure on the way (a 5xx from a proxy or
+// gateway, a timeout, DNS, a refused or reset connection), and nothing in
+// it that is Google's own refusal of the sign-in (invalid_grant, a revoked
+// token). agy then says it needs a sign-in, or waits on one, while the
+// refresh token still holds (TODD257, plugins#2304):
+//   token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway
+//   keyringAuth: timed out after 10s, skipping keyring auth
+const GLOG_PREFIX = /^\s*[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]]+\]\s*/
+const RENEWING = /\btoken refresh|\brefresh(?:ing)? (?:the )?(?:access |oauth )?token|keyringAuth|\bsaved token\b|oauth2\.googleapis\.com|\btoken source\b/i
+const IN_TRANSIT = /\bbad gateway\b|\bservice unavailable\b|\bgateway time-?out\b|\binternal server error\b|\b50[0-4]\b|\btimed out\b|\btimeout\b|\bdeadline exceeded\b|\bno such host\b|\bconnection (?:refused|reset)\b|\bnetwork is unreachable\b|\bEOF\b|\bproxyconnect\b|\btls handshake\b|\bskipping keyring auth\b/i
+const GOOGLE_ENDED = /\binvalid_grant\b|\b(?:invalid|unauthorized)_client\b|\brevoked\b/i
+
+export function renewalStalled(output) {
+  const text = String(output ?? "")
+  if (!text || GOOGLE_ENDED.test(text)) return false
+  return text.split(/\r?\n/).some((raw) => {
+    const line = raw.replace(GLOG_PREFIX, "")
+    return RENEWING.test(line) && IN_TRANSIT.test(line)
+  })
 }
 
 // Sign-ins agy was found unable to use (a run it failed in a way only a

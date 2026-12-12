@@ -286,14 +286,27 @@ export function installedVersion(bin = ownPath()) {
   }
 }
 
+// canStandIn says the plugin's copy is one pickAgy would fall back to
+// where the agy it found is too old: pickAgy's own test before it takes
+// the copy's version as the newer one.
+function canStandIn(bin) {
+  return !isOutdated(installedVersion(bin))
+}
+
 // updateOwnAgy brings the plugin's copy to the manifest's version. It
 // leaves alone an agy the plugin didn't install (the user's own updates
-// itself), a machine where the plugin's copy isn't the one used, and a
-// user who turned agy's updates off (AGY_CLI_DISABLE_AUTO_UPDATE).
+// itself), a user who turned agy's updates off
+// (AGY_CLI_DISABLE_AUTO_UPDATE), and the copy on a machine whose agy it
+// doesn't run, as long as that copy can stand in for one too old for this
+// plugin. A copy that can't stand in is one pickAgy won't take either, so
+// "not the one in use" isn't a reason to leave it old. Were it left old, a
+// machine whose own agy never updates itself (a shadowing `agy` on PATH,
+// or one only an installer wrote) would keep an agy this plugin turns
+// down, and nothing would say why.
 export async function updateOwnAgy({ signal, bin = ownPath(), used, platform = agyPlatform(), env = process.env } = {}) {
   if (updatesOff(env)) return "off"
   if (!fs.existsSync(bin)) return "none"
-  if (used && path.resolve(used) !== path.resolve(bin)) return "not used"
+  if (used && path.resolve(used) !== path.resolve(bin) && canStandIn(bin)) return "not used"
   const m = await readManifest(platform, { signal })
   if (m.version && m.version === installedVersion(bin)) return "current"
   await installAgy({ signal, bin, platform, manifest: m })

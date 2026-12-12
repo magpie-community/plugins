@@ -1,0 +1,206 @@
+Links:
+1. [All releases - The Go Programming Language](https://go.dev/dl/)
+2. [[security] Go 1.27.5 and Go 1.26.12 are released](https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI/m/aUSQXs10AQAJ)
+3. [Release History - The Go Programming Language](https://go.dev/doc/devel/release)
+4. [Tags · golang/go · GitHub](https://github.com/golang/go/tags)
+5. [](https://endoflife.date/api/v1/products/go/)
+
+Synthesis:
+The latest stable Go version is go1.27.5, released December 8, 2026. [1][2][3]
+
+Highlights:
+<result id="1">
+<title>All releases - The Go Programming Language</title>
+<url>https://go.dev/dl/</url>
+<content># All releases
+
+...
+
+## Featured downloads
+
+Microsoft WindowsWindows 10 or later, Intel 64-bit processor go1.27.5.windows-amd64.msi
+
+Apple macOS (ARM64)macOS 13 or later, Apple 64-bit processor go1.27.5.darwin-arm64.pkg
+
+Apple macOS (x86-64)macOS 13 or later, Intel 64-bit processor go1.27.5.darwin-amd64.pkg
+
+LinuxLinux 3.2 or later, Intel 64-bit processor go1.27.5.linux-amd64.tar.gz
+
+## Stable versions
+
+### go1.27.5
+
+### go1.27.5
+
+| File name | Kind | OS | Arch | Size | SHA256 Checksum |
+| --- | --- | --- | --- | --- | --- |
+| go1.27.5.src.tar.gz | Source | | | 34MB | 72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779 |
+
+...
+
+### go1.26.12
+
+### go1.26.12
+
+| File name | Kind | OS | Arch | Size | SHA256 Checksum |
+| --- | --- | --- | --- | --- | --- |
+
+...
+
+### go1.27rc3
+
+### go1.27rc3
+
+This is an unstable version of Go. Use with caution.
+
+If you already have Go installed, you can install this version by running:
+
+...
+
+go install golang.org/dl/go1.27rc3@latest
+
+```
+
+Then, use the`go1.27rc3` command instead of the`go` command to use go1.27rc3.</content>
+</result>
+
+<result id="2">
+<title>[security] Go 1.27.5 and Go 1.26.12 are released</title>
+<url>https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI/m/aUSQXs10AQAJ</url>
+<published_date>2026-12-08</published_date>
+<content>[security] Go 1.27.5 and Go 1.26.12 are released
+
+[security] Go 1.27.5 and Go 1.26.12 are released
+
+### anno...@golang.org
+
+Dec 8, 2026, 12:26:05 PM (2 days ago) Dec 8
+
+to golan...@googlegroups.com
+
+Hello gophers,
+
+We have just released Go versions 1.27.5 and 1.26.12, minor point releases.
+
+...
+
+View the release notes for more information: https://go.dev/doc/devel/release#go1.27.5
+
+You can download binary and source distributions from the Go website: https://go.dev/dl/
+
+To compile from source using a Git clone, update to the release with `git checkout go1.27.5` and build as usual.</content>
+</result>
+
+<result id="3">
+<title>Release History - The Go Programming Language</title>
+<url>https://go.dev/doc/devel/release</url>
+<content>Release History - The Go Programming Language
+
+# Release History
+
+This page summarizes the changes between official stable releases of Go. The change log has the full details.
+
+To update to a specific release, use:
+
+```
+git fetch --tags
+git checkout goX.Y.Z
+
+```
+
+## Release Policy
+
+ Each major Go release is supported until there are two newer major releases. For example, Go 1.5 was supported until the Go 1.7 release, and Go 1.6 was supported until the Go 1.8 release. We fix critical problems, including critical security problems, in supported releases as needed by issuing minor revisions (for example, Go 1.6.1, Go 1.6.2, and so on). 
+
+## go1.27.0 (released 2026-08-19)
+
+ Go 1.27.0 is a major release of Go. Read the Go 1.27 Release Notes for more information. 
+
+### Minor revisions
+
+ go1.27.1 (released 2026-09-01) includes fixes to cgo, the compiler, the runtime, the `go fix` command, and the `database/sql`, `debug/elf`, `encoding/json`, `net/http`, `os`, `simd`, and `simd/archsimd` packages. See the Go 1.27.1 milestone on our issue tracker for details. 
+
+ go1.27.2 (released 2026-10-08) includes security fixes to the `go` command, and the `crypto/tls`, `html/template`, `net/http`, `net/textproto`, and `os` packages, as well as bug fixes to the compiler, the linker, the runtime, the `cover` tool, the `go fix` command, vet, and the `compress/flate`, `crypto/mlkem`, `encoding/json`, `encoding/json/v2`, `net/http`, and `os` packages. See the Go 1.27.2 milestone on our issue tracker for details. 
+
+ go1.27.3 (released 2026-10-19) includes security fixes to the `crypto/x509` package. See the Go 1.27.3 milestone on our issue tracker for details. 
+
+ go1.27.4 (released 2026-11-10) includes security fixes to cgo, the `go` command, the compiler, the linker, and the `net/http` package, as well as bug fixes to the assembler, the compiler, the runtime, toolchain bootstrapping, and the `crypto/fips140`, `crypto/hkdf`, `crypto/rsa`, `crypto/tls`, and `net` packages. See the Go 1.27.4 milestone on our issue tracker for details. 
+
+ go1.27.5 (released 2026-12-08) includes security fixes to the `encoding/json`, `encoding/json/v2`, `mime`, `mime/multipart`, and `net/http` packages, as well as bug fixes to cgo, the `go` command, the compiler, the runtime, and the `crypto/fips140`, `crypto/tls`, `encoding/json`, `net`, `net/http`, and `time` packages. See the Go 1.27.5 milestone on our issue tracker for details. 
+
+## go1.26.0 (released 2026-02-10)
+
+ Go 1.26.0 is a major release of Go. Read the Go 1.26 Release Notes for more information.
+
+...
+
+go1.26.12 (released 2026-12-08) includes security fixes to the `mime`, `mime/multipart`, and `net/http` packages, as well as bug fixes to cgo, the `go` command, the compiler, the runtime, and the `crypto/aes`, `crypto/fips140`, `crypto/tls`, `net`, `net/http`, `testing`, and `time` packages. See the Go 1.26.12 milestone on our issue tracker for details.</content>
+</result>
+
+<result id="4">
+<title>Tags · golang/go · GitHub</title>
+<url>https://github.com/golang/go/tags</url>
+<content># Tags
+
+## go1.27.5
+
+```
+[release-branch.go1.27] go1.27.5
+
+Change-Id: Ieabcbbfe761c68968dbd5470fdc45dc8f5b109be
+Reviewed-on: https://go-review.googlesource.com/c/go/+/870431
+Reviewed-by: Michael Pratt <mpratt@google.com>
+Auto-Submit: Gopher Robot <gobot@golang.org>
+TryBot-Bypass: Gopher Robot <gobot@golang.org>
+Reviewed-by: David Chase <drchase@google.com>
+```
+
+## go1.26.12
+
+```
+[release-branch.go1.26] go1.26.12</content>
+</result>
+
+<result id="5">
+<title></title>
+<url>https://endoflife.date/api/v1/products/go/</url>
+<content>schema_version: 1.2.1
+generated_at: 2026-12-10T15:17:33+00:00
+last_modified: 2026-12-09T00:07:15+00:00
+result.name: go
+result.aliases[0]: golang
+result.label: Go
+result.category: lang
+
+...
+
+result.versionCommand: go version
+
+...
+
+result.releases[0].name: 1.27
+result.releases[0].codename: null
+result.releases[0].label: 1.27
+result.releases[0].releaseDate: 2026-08-19
+result.releases[0].isLts: false
+result.releases[0].ltsFrom: null
+result.releases[0].isEol: false
+result.releases[0].eolFrom: null
+result.releases[0].isMaintained: true
+result.releases[0].latest.name: 1.27.5
+result.releases[0].latest.date: 2026-12-08
+result.releases[0].latest.link: https://go.dev/doc/go1.27
+result.releases[0].custom: null
+result.releases[1].name: 1.26
+result.releases[1].codename: null
+result.releases[1].label: 1.26
+result.releases[1].releaseDate: 2026-02-10
+result.releases[1].isLts: false
+result.releases[1].ltsFrom: null
+result.releases[1].isEol: false
+result.releases[1].eolFrom: null
+result.releases[1].isMaintained: true
+result.releases[1].latest.name: 1.26.12
+result.releases[1].latest.date: 2026-12-08
+result.releases[1].latest.link: https://go.dev/doc/go1.26</content>
+</result>

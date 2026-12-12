@@ -1046,10 +1046,9 @@ function state() {
   }
 }
 
-const UI_HTML_PATH = path.join(
-  import.meta.dir || path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
-  "ui.html"
-)
+// fileURLToPath, not URL.pathname: a pathname keeps a space as %20 and a
+// Windows path as /C:/..., so under Node in such a folder ui.html was never found (#2046).
+const UI_HTML_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "ui.html")
 let uiHtmlCache = { mtime: -1, html: "" }
 let uiCapability = randomBytes(24).toString("hex")
 
@@ -1491,6 +1490,7 @@ export const _internal = {
   persistedPagePort,
   isSameOriginRequest,
   embeddedFrameAncestors,
+  page,
 }
 
 export default { id: "ua-switcher", server: UASwitcherPlugin }

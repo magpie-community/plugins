@@ -10,7 +10,7 @@ function remove(key) {
 export function rememberDetails(root, receipt, reverse, recognition) {
   try {
     const sources = new Set(["configured","explicit_field","automatic","declared_alias","turn_directive"]);
-    const boundaries = new Set(["sentence_prefix","numbering","leading_digits","chinese_length_limit","uncertain"]);
+    const boundaries = new Set(["sentence_prefix","numbering","leading_digits","chinese_length_limit","whole_field","request_anchor","uncertain"]);
     const pairs = Object.entries(reverse || {}).map(([token, original]) => ({original, token,
       sources:(recognition?.[token]?.sources || []).filter(s=>sources.has(s)),
       boundaries:(recognition?.[token]?.boundaries || []).filter(s=>boundaries.has(s))}));

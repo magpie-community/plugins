@@ -101,7 +101,7 @@ describe("Qwen Token Plan Cookie provider", () => {
     expect(Object.keys(models)).toEqual([
       "auto", "qwen4-max", "qwen4-max-preview", "qwen3.8-max", "qwen3.8-flash",
       "qwen3.7-max", "qwen3.7-plus", "qwen3.6-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
-      "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "glm-5.3", "glm-5.2",
+      "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "glm-5.4", "glm-5.3", "glm-5.2",
     ])
     expect(models["qwen4-max"].also).toEqual(["@ai-sdk/anthropic"])
     expect(models.auto.also).toEqual(["@ai-sdk/anthropic"])
@@ -389,6 +389,26 @@ describe("Qwen Token Plan Cookie provider", () => {
     expect(card.plan).toBe("Token Plan · API Key")
     expect(card.windows).toEqual([])
     expect(seen).toHaveLength(2)
+  })
+
+  test("offers GLM-5.4 and a chat model the catalog doesn't know yet, never a media model (#2085)", async () => {
+    const plugin = await hooks(async () => json({ data: [
+      { id: "glm-5.5" }, { id: "glm-5.4" }, { id: "qwen4-max" }, { id: "kimi-k2.6" },
+      { id: "qwen-image-2.0" }, { id: "wan2.7-image-pro" }, { id: "happyhorse-1.1-t2v" },
+      { id: "qwen-audio-3.0-tts-plus" }, { id: "qwen3.9-omni-realtime" }, { id: "qwen4-vl" }, { id: "text-embedding-v5" },
+    ] }))
+    const models = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "sk-sp-live" } })
+    expect(Object.keys(models)).toEqual(["qwen4-max", "glm-5.4", "glm-5.5", "kimi-k2.6"])
+    expect(models["glm-5.4"].name).toBe("GLM-5.4")
+    expect(models["glm-5.4"].limit).toEqual({ context: 1048576, output: 131072 })
+    expect(models["glm-5.4"].capabilities.input.image).toBe(true)
+    expect(Object.keys(models["glm-5.4"].variants)).toEqual(["low", "high", "max"])
+    // a model only /models names is offered as plain text until the catalog knows it
+    expect(models["glm-5.5"].name).toBe("glm-5.5")
+    expect(models["glm-5.5"].capabilities.input.image).toBe(false)
+    expect(models["glm-5.5"].attachment).toBe(false)
+    expect(models["glm-5.5"].variants).toBeUndefined()
+    expect(models["glm-5.5"].api.url).toBe("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1")
   })
 
   test("keeps the documented catalog on a list network error and expires a refused key", async () => {

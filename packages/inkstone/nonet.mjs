@@ -3,8 +3,9 @@
 // so a test left without its fake can't send a console token or API key to
 // discovery.intern-ai.org.cn.
 import http2 from "node:http2"
+import { loopbackURL } from "../../scripts/loopback.mjs"
 
-const local = (u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(u)
+const local = loopbackURL
 const realFetch = globalThis.fetch
 globalThis.fetch = async (input, init) => {
   const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url

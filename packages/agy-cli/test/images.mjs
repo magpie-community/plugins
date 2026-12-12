@@ -423,6 +423,45 @@ test("参数校验与上游错误码映射：缺图、超 3 张、mask、坏图�
     assert.equal(res.status, 401)
     assert.equal(res.headers.get("X-Magpie-Sign-In"), "expired")
   })
+
+  // 9c. agy 的续期没到 Google（502 / keyring 超时，TODD257 plugins#2304 的原样日志）：
+  // 不是登录失效 -> 503 + X-Magpie-Sign-In: kept，可重试
+  for (const log of [
+    [
+      "keyringAuth: loaded token, expiry=... expired=true",
+      'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+      'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+      "Silent sign-in failed; session requests fail with auth_required until the client signs in.",
+    ],
+    ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"],
+  ]) {
+    const sessionNewLog = log.map((line, i) => `W1209 10:41:0${i}.123456     502 auth.go:9${i}] ${line}\n`).join("")
+    await withKit({ sessionNewError: { code: -32000, message: "Authentication required" }, sessionNewLog }, async (kit) => {
+      const res = await kit.fetch(EDITS_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "edit", image: PNG_BYTES.toString("base64") }),
+      })
+      assert.equal(res.status, 503, log.join("\n"))
+      assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.match(await res.text(), /didn't reach Google/)
+    })
+  }
+
+  // 9d. 同样的日志里有 Google 自己的拒绝（invalid_grant）-> 仍是 401 + expired
+  await withKit({
+    sessionNewError: { code: -32000, message: "Authentication required" },
+    sessionNewLog: 'W1209 10:41:00.123456     502 auth.go:90] keyringAuth: timed out after 10s, skipping keyring auth\n' +
+      'W1209 10:41:01.123456     502 auth.go:91] token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."\n',
+  }, async (kit) => {
+    const res = await kit.fetch(EDITS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "edit", image: PNG_BYTES.toString("base64") }),
+    })
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("X-Magpie-Sign-In"), "expired")
+  })
 })
 
 test("isAllowedImagePermission 细粒度路径边界检查", () => {

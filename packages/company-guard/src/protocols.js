@@ -1,7 +1,15 @@
 import { environmentText, webTool } from "./policy.js";
 
 const NAME_FIELD = /^(?:company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)$/i;
-const OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|data|image_url|file_data|file_id|mime_type|mimeType|media_type)$/;
+const OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|image_url|file_data|file_id|mime_type|mimeType|media_type|inlineData|inline_data|fileData|blob|bytes)$/;
+
+function binaryPayload(value) {
+  if (typeof value.data !== "string" && !Array.isArray(value.data)) return false;
+  const mime = value.mime_type || value.mimeType || value.media_type || "";
+  return /^(?:base64|image|audio|video|file|input_image|input_audio|input_file|binary|Buffer|encrypted)$/.test(value.type) ||
+    /^(?:base64|binary)$/i.test(value.encoding) || /^(?:image|audio|video)\/|^application\/(?:octet-stream|pdf|zip)/i.test(mime) ||
+    (typeof value.data === "string" && /^data:[^,]{0,128};base64,/i.test(value.data));
+}
 
 export function inspectRequest(body, protocol) {
   const slots = [], records = [], calls = Object.create(null);
@@ -11,7 +19,7 @@ export function inspectRequest(body, protocol) {
     if (++nodes > 50000 || depth > 48) throw new Error("input_structure_limit");
     if (!value || typeof value !== "object") return;
     for (const k of Object.keys(value)) {
-      if (OPAQUE_FIELD.test(k)) continue;
+      if (OPAQUE_FIELD.test(k) || (k === "data" && binaryPayload(value))) continue;
       if (typeof value[k] === "string") add(value, k, {...meta, nameField: NAME_FIELD.test(k) ? k : null});
       else data(value[k], meta, depth + 1);
     }
@@ -19,8 +27,12 @@ export function inspectRequest(body, protocol) {
   const blocks = (value, meta, depth = 0) => {
     if (++nodes > 50000 || depth > 48) throw new Error("input_structure_limit");
     if (!Array.isArray(value)) { data(value, meta, depth + 1); return; }
-    for (const p of value) {
-      if (!p || typeof p !== "object") continue;
+    for (let index = 0; index < value.length; index++) {
+      const p = value[index];
+      if (!p || typeof p !== "object") {
+        if (meta.source === "tool" && typeof p === "string") add(value, index, meta);
+        continue;
+      }
       if (["text", "input_text", "output_text", "summary_text", "reasoning_text"].includes(p.type) || (!p.type && typeof p.text === "string")) add(p, "text", meta);
       else if (p.type === "thinking") add(p, "thinking", {...meta, sealed: !!p.signature});
       else if (p.type === "tool_result") {
@@ -31,6 +43,11 @@ export function inspectRequest(body, protocol) {
       else if (p.functionCall) data(p.functionCall.args, {...meta, source: "call", tool: p.functionCall.name || ""}, depth + 1);
       else if (p.functionResponse) data(p.functionResponse.response, {...meta, source: "tool", tool: p.functionResponse.name || ""}, depth + 1);
       else if (p.type === "input_file" || p.type === "file") add(p, "filename", meta);
+      else if (meta.source === "tool") { data(p, meta, depth + 1); continue; }
+      if (meta.source === "tool" && Object.prototype.hasOwnProperty.call(p,"data") && !binaryPayload(p)) {
+        if (typeof p.data === "string") add(p,"data",meta);
+        else data(p.data,meta,depth + 1);
+      }
     }
   };
 

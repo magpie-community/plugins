@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="magpie-page-token" content="__MAGPIE_PAGE_TOKEN__">
+  <title>Fleet</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="title-group">
+        <h1 id="page-title">Fleet</h1>
+        <span id="hub-badge" class="pill mono"></span>
+      </div>
+      <div class="metrics" id="summary-metrics"></div>
+      <div class="controls">
+        <span id="updated-at" class="muted mono"></span>
+        <button id="refresh-btn" type="button" class="btn">Refresh</button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="banner error" hidden></div>
+
+    <section class="section">
+      <div class="section-head">
+        <h2 id="board-title">Devices × Agents</h2>
+        <div class="legend">
+          <span class="dot ok"></span><span data-i18n="inSync">In sync</span>
+          <span class="dot warn"></span><span data-i18n="drift">Pending</span>
+          <span class="dot err"></span><span data-i18n="failed">Error</span>
+        </div>
+      </div>
+      <div id="board" class="board"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab active" data-tab="reports" id="tab-reports">Sync History</button>
+          <button type="button" class="tab" data-tab="requests" id="tab-requests">Requests</button>
+        </div>
+        <div class="filters">
+          <select id="filter-device" aria-label="Device"></select>
+          <select id="filter-kind" aria-label="Kind" hidden>
+            <option value="">All</option>
+            <option value="mcp">MCP</option>
+            <option value="model">Model</option>
+          </select>
+        </div>
+      </div>
+      <div id="panel-reports" class="table-wrap"></div>
+      <div id="panel-requests" class="table-wrap" hidden></div>
+    </section>
+  </div>
+</body>
+</html>

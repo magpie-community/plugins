@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/middleware-company-guard",
-  "version": "0.4.9",
+  "version": "0.4.11",
   "type": "module",
   "license": "MIT",
   "description": "Local company-name masking, reversible replies and session approvals for Magpie",
@@ -57,7 +57,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check:dist": "node scripts/build.mjs --check",
-    "test": "npm run check:dist && node --test test/*.test.mjs"
+    "test": "npm run check:dist && node --test test/*.test.mjs",
+    "check:upgrade": "COMPANY_GUARD_REQUIRE_PREVIOUS=1 npm test"
   },
   "devDependencies": {
     "esbuild": "0.25.12"

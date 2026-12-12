@@ -1,0 +1,62 @@
+{
+  "name": "@magpie-community/page-model-pricing",
+  "version": "1.1.1",
+  "description": "Browse Magpie model rates, capabilities, exposure status and route groups. Detect newly added or removed models and hide models locally within this page.",
+  "type": "module",
+  "main": "./index.js",
+  "files": [
+    "index.js",
+    "src/",
+    "page/",
+    "scripts/",
+    "README.md",
+    "NOTICE",
+    "LICENSE",
+    "test/"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "model",
+    "pricing",
+    "catalog"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-model-pricing"
+  },
+  "scripts": {
+    "check:version": "node scripts/check-version.mjs",
+    "verify": "npm run check:version && npm test",
+    "test": "node --test"
+  },
+  "magpie": {
+    "name": "模型费率",
+    "summary": {
+      "en": "Browse Magpie model rates, capabilities, exposure status and route groups, with local-only model hiding.",
+      "zh": "查看 Magpie 模型费率、能力、暴露状态与路由组，检测新增和下架模型，并仅在本页隐藏模型。"
+    },
+    "page": {
+      "title": "模型费率",
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 8793,
+        "option": "port"
+      },
+      "titles": {
+        "en": "Model Pricing",
+        "zh": "模型费率"
+      }
+    },
+    "options": {
+      "port": 8793,
+      "refreshMs": 60000
+    }
+  }
+}

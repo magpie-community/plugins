@@ -71,7 +71,9 @@ export const slug = (name) =>
 const uuid = () => crypto.randomUUID().toUpperCase()
 
 // innerRequest is the StreamGenerate request as the app builds it for a
-// temporary chat (slot 45): it is not kept in the account's history.
+// temporary chat (slot 45). Google still lists some of them in the
+// account's history, so the chat is also deleted once its reply ends
+// (Session.forget).
 export function innerRequest(prompt, model = {}) {
   const inner = new Array(99).fill(null)
   inner[0] = [prompt, 0, null, null, null, null, 0]
@@ -177,6 +179,7 @@ export class Frames {
     this.text = ""
     this.reasoning = ""
     this.model = ""
+    this.cid = ""
     this.frames = 0
     this.content = false
     this.refusal = null
@@ -228,6 +231,9 @@ export class Frames {
         continue
       }
       if (typeof b?.[42] === "string" && b[42]) this.model = b[42]
+      // the chat this request made: [cid, rid] in slot 1 of every entry
+      const cid = b?.[1]?.[0]
+      if (!this.cid && typeof cid === "string" && /^c_[0-9A-Za-z_-]+$/.test(cid)) this.cid = cid
       const r = b?.[2]
       if (r && typeof r === "object" && !Array.isArray(r) && r["46"]) this.done = true
       const c = b?.[4]?.[0]
@@ -287,8 +293,30 @@ export function mergeSetCookie(cookies, setCookies = []) {
 
 const setCookiesOf = (res) => (typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [])
 
+// the page's tokens are fresh for 15 minutes. Older ones are still sent,
+// up to TOKENS_KEPT, while the page is read again in the background: a
+// request after a pause no longer waits for /app (several seconds on its
+// own), and a token Google has stopped taking gets its 400 and one more
+// try with the page read again, as before.
 const TOKENS_FOR = 15 * 60_000
+const TOKENS_KEPT = 6 * 60 * 60_000
+const PAGE_WAIT = 120_000
 const ROTATE_AFTER = 10 * 60_000
+
+// waitFor is p, given up on when signal aborts: a read several requests
+// share isn't cancelled by one of them going away
+const waitFor = (p, signal) => {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const off = () => reject(signal.reason)
+    signal.addEventListener("abort", off, { once: true })
+    p.then(
+      (v) => (signal.removeEventListener("abort", off), resolve(v)),
+      (e) => (signal.removeEventListener("abort", off), reject(e)),
+    )
+  })
+}
 
 // Session is one account (or no account: cookies null). It keeps the page
 // tokens for a while instead of fetching /app before every request, keeps
@@ -305,8 +333,10 @@ export class Session {
     this.ua = userAgent(platform)
     this.tok = null
     this.tokAt = 0
+    this.reading = null
     this.rotatedAt = now()
     this.renewing = null
+    this.forgetting = new Set()
   }
 
   get signedIn() {
@@ -341,20 +371,43 @@ export class Session {
     return pageTokens(await res.text())
   }
 
-  // tokens answers the page's tokens; signed in, a page with no SNlM0e
-  // means the cookies were taken as signed out, so they are renewed once
-  async tokens({ signal, force = false } = {}) {
-    if (!force && this.tok && this.now() - this.tokAt < TOKENS_FOR) return this.tok
-    let t = await this.page(signal)
-    if (this.cookies && !t.at) {
-      await this.renew(signal)
-      t = await this.page(signal)
-      if (!t.at) throw new GeminiError("Google 账号的登录已失效，请在 magpie 里重新登录 Gemini 网页版。", { code: "gemini_signed_out", status: 401, signIn: true })
+  // tokens answers the page's tokens: fresh ones at once, older ones
+  // (up to TOKENS_KEPT) at once too while the page is read again in the
+  // background, and else after reading the page. force (Google refused
+  // refused, the ones sent) waits for a read: the one under way, or a new
+  // one unless a read since has replaced them already.
+  async tokens({ signal, force = false, refused = null } = {}) {
+    if (force && this.reading) return waitFor(this.reading, signal)
+    if (force && refused && this.tok && this.tok !== refused) return this.tok
+    const age = this.now() - this.tokAt
+    if (!force && this.tok && age < TOKENS_FOR) return this.tok
+    if (!force && this.tok && age < TOKENS_KEPT) {
+      this.readTokens().catch(() => {})
+      return this.tok
     }
-    if (!t.bl) throw new GeminiError("gemini.google.com/app 的页面里没有 cfb2h，Gemini 网页版可能改版了。", { code: "gemini_page_changed" })
-    this.tok = t
-    this.tokAt = this.now()
-    return t
+    return waitFor(this.readTokens(), signal)
+  }
+
+  // readTokens reads the page once for everyone asking: a request, the
+  // model list and a background refresh that come while it is out wait on
+  // the same read. Signed in, a page with no SNlM0e means the cookies were
+  // taken as signed out, so they are renewed once.
+  readTokens() {
+    if (this.reading) return this.reading
+    const signal = AbortSignal.timeout(PAGE_WAIT)
+    this.reading = (async () => {
+      let t = await this.page(signal)
+      if (this.cookies && !t.at) {
+        await this.renew(signal)
+        t = await this.page(signal)
+        if (!t.at) throw new GeminiError("Google 账号的登录已失效，请在 magpie 里重新登录 Gemini 网页版。", { code: "gemini_signed_out", status: 401, signIn: true })
+      }
+      if (!t.bl) throw new GeminiError("gemini.google.com/app 的页面里没有 cfb2h，Gemini 网页版可能改版了。", { code: "gemini_page_changed" })
+      this.tok = t
+      this.tokAt = this.now()
+      return t
+    })().finally(() => (this.reading = null))
+    return this.reading
   }
 
   // rotate is the page's own keep-alive: a POST that renews
@@ -416,10 +469,19 @@ export class Session {
         { code: "context_length_exceeded", status: 413 },
       )
     this.keepAlive()
+    let t = null
     for (let attempt = 0; ; attempt++) {
-      const t = await this.tokens({ signal, force: attempt > 0 })
+      t = await this.tokens({ signal, force: attempt > 0, refused: t })
       const res = await this.post(prompt, model, t, signal)
-      if (res.ok) return await this.read(res, onUpdate)
+      if (res.ok) {
+        const f = new Frames()
+        try {
+          return await this.read(res, onUpdate, f)
+        } finally {
+          // a reply that failed or was cut off may still have made the chat
+          this.forget(f.cid, t)
+        }
+      }
       const body = await res.text().catch(() => "")
       // a stale XSRF token or session: fetch the page again, once
       if (attempt === 0 && (res.status === 400 || res.status === 401 || res.status === 403)) {
@@ -448,9 +510,8 @@ export class Session {
     return this.fetch(GENERATE + "?" + q, { method: "POST", headers: h, body: new URLSearchParams(form), signal })
   }
 
-  async read(res, onUpdate) {
+  async read(res, onUpdate, f = new Frames()) {
     this.took(res)
-    const f = new Frames()
     const dec = new TextDecoder()
     // text that may still be Gemini's failure text is held, so it is never
     // streamed as the model's answer; thinking goes on as it comes
@@ -467,11 +528,45 @@ export class Session {
     return outcome(f)
   }
 
+  // forget deletes the chat a request made, with the app's own delete
+  // (GzXR5e, as its list's Delete sends it). The request is a temporary
+  // chat, but Google still lists some: one with slot 49 set (4 Carbon's
+  // slots) shows up in the account's list, as a chat that won't open
+  // (gemini-web2api-go measured 16 of 16 on 2026-11-30). Only the chat this
+  // request's reply named is deleted, after the reply has ended, in the
+  // background: a delete that fails never fails the request. A visitor's
+  // chat isn't kept in any account, and there is no token to delete it with.
+  forget(cid, t) {
+    if (!cid || !this.cookies || !t?.at) return
+    const q = new URLSearchParams({ rpcids: "GzXR5e", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })
+    const form = { "f.req": JSON.stringify([[["GzXR5e", JSON.stringify([cid]), null, "generic"]]]), at: t.at }
+    const p = (async () => {
+      try {
+        const res = await this.fetch(BATCH + "?" + q, {
+          method: "POST",
+          headers: this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/" }),
+          body: new URLSearchParams(form),
+          signal: AbortSignal.timeout(20_000),
+        })
+        this.took(res)
+        await res.text().catch(() => {})
+      } catch {}
+    })()
+    this.forgetting.add(p)
+    p.finally(() => this.forgetting.delete(p))
+  }
+
+  // forgotten waits for the deletes still out
+  forgotten() {
+    return Promise.all([...this.forgetting])
+  }
+
   // models lists what the account's model picker shows (otAQ7b). A reply
   // with no list is an error that says what came back, never an empty list.
   async models({ signal } = {}) {
+    let t = null
     for (let attempt = 0; ; attempt++) {
-      const t = await this.tokens({ signal, force: attempt > 0 })
+      t = await this.tokens({ signal, force: attempt > 0, refused: t })
       const form = { "f.req": JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]) }
       if (t.at) form.at = t.at
       const q = new URLSearchParams({ rpcids: "otAQ7b", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })
@@ -493,13 +588,20 @@ export class Session {
 }
 
 // errors names what Gemini's error codes (BardErrorInfo) mean, as the
-// app and Gemini-API read them
+// app and Gemini-API read them. Only 1037 says a usage limit; the others
+// are worded so magpie doesn't read them as one (no 额度, 用量, 上限,
+// quota): 1061 as the model not served to this account, so only the
+// model rests, and 1030 as Google busy for everyone just now.
 const ERRORS = {
   1013: { status: 502, code: "gemini_temporary", say: "Gemini 网页版出了临时错误（1013），重试一般就好。" },
+  1030: { status: 503, code: "gemini_overloaded", say: "Gemini 服务器繁忙（1030），过一会儿再试。" },
+  1031: { status: 400, code: "gemini_storage_full", say: "这个 Google 账号的存储空间已满（1031），Gemini 存不下新对话。清理 Google 账号的存储后再试。" },
+  1033: { status: 503, code: "gemini_verify", say: "Google 要先确认这个账号或网络（1033）。在浏览器里打开 gemini.google.com，照提示完成验证后再试。" },
   1037: { status: 429, code: "rate_limited", say: "这个账号在所选模型上的用量已到上限（1037），等额度恢复或换个模型。" },
   1050: { status: 400, code: "gemini_model_inconsistent", say: "Gemini 网页版说所选模型和会话历史不一致（1050）。" },
   1052: { status: 502, code: "gemini_model_unavailable", say: "Gemini 网页版说所选模型暂不可用，或请求的模型参数已过时（1052）。请先换个模型，并在插件仓库提 issue。" },
   1060: { status: 503, code: "gemini_blocked", say: "Google 暂时限制了这个网络出口（1060）。换个网络或代理，或过一阵再试。" },
+  1061: { status: 403, code: "gemini_model_unsupported", say: "所选模型不支持这个账号（1061），换个模型再试。" },
   1095: { status: 429, code: "rate_limited", say: "这个账号的请求太频繁（1095），过一两分钟再试。" },
   1100: { status: 400, code: "gemini_bad_attachment", say: "Gemini 网页版读不了请求里的附件（1100）。" },
 }

@@ -20,12 +20,13 @@
 // 原生崩溃：收尾时不调用 ws.close()，profile 目录交给系统 rmdir 删。
 
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join, posix, win32 } from "node:path"
 import { profileHasNewCookie, cookieBaseline } from "./cookieProbe.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
 const LOGIN_URL = "https://discovery.intern-ai.org.cn/token-plan/home"
 
 /**
@@ -59,41 +60,64 @@ const exclusive = async (fn, cancelled = () => false) => {
   }
 }
 
+/**
+ * Chromium 系浏览器的标准安装位置，按平台列出（Edge 优先，与本插件的习惯一致）。
+ * 只构造路径；存在性由调用方查——测试可以在 Linux 上注入各平台的 env。
+ */
+export function browserCandidatePaths(platform = process.platform, env = process.env) {
+  const path = platform === "win32" ? win32 : posix
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || ""
+  const app = (name) => path.join("/Applications", `${name}.app/Contents/MacOS/${name}`)
+  if (platform === "win32") {
+    const pf = env.ProgramFiles || ""
+    const pf86 = env["ProgramFiles(x86)"] || ""
+    const local = env.LOCALAPPDATA || ""
+    return [
+      pf86 && path.join(pf86, "Microsoft/Edge/Application/msedge.exe"),
+      pf && path.join(pf, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "Google/Chrome/Application/chrome.exe"),
+      pf && path.join(pf, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      pf && path.join(pf, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      local && path.join(local, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ]
+  }
+  if (platform === "darwin") {
+    return [
+      app("Microsoft Edge"),
+      app("Google Chrome"),
+      app("Chromium"),
+      home && path.join(home, "Applications/Chromium.app/Contents/MacOS/Chromium"),
+      app("Brave Browser"),
+      home && path.join(home, "Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+    ]
+  }
+  return [
+    "/usr/bin/microsoft-edge",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/brave-browser",
+    "/usr/bin/brave",
+    "/opt/brave.com/brave/brave",
+  ]
+}
+
 /** 本机可用的 Chromium 系浏览器；`MAGPIE_INKSTONE_BROWSER` 可覆盖。 */
-export function browserCandidates(explicit) {
+export function browserCandidates(explicit, { platform = process.platform, env = process.env, exists = existsSync } = {}) {
   if (explicit && typeof explicit === "string") {
-    if (!existsSync(explicit)) throw new Error(`指定的浏览器不存在: ${explicit}`)
+    if (!exists(explicit)) throw new Error(`指定的浏览器不存在: ${explicit}`)
     return [explicit]
   }
-  const env = process.env
   const out = []
   const push = (p) => {
-    if (p && existsSync(p) && !out.includes(p)) out.push(p)
+    if (p && exists(p) && !out.includes(p)) out.push(p)
   }
   if (env.MAGPIE_INKSTONE_BROWSER) push(env.MAGPIE_INKSTONE_BROWSER)
-  const pf = env.ProgramFiles
-  const pf86 = env["ProgramFiles(x86)"]
-  const local = env.LOCALAPPDATA
-  const home = env.HOME
-  if (process.platform === "win32") {
-    push(pf86 && join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"))
-    push(pf && join(pf, "Microsoft", "Edge", "Application", "msedge.exe"))
-    push(pf86 && join(pf86, "Google", "Chrome", "Application", "chrome.exe"))
-    push(pf && join(pf, "Google", "Chrome", "Application", "chrome.exe"))
-    push(local && join(local, "Google", "Chrome", "Application", "chrome.exe"))
-    push(local && join(local, "Microsoft", "Edge", "Application", "msedge.exe"))
-  } else if (process.platform === "darwin") {
-    push("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
-    push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    push("/Applications/Chromium.app/Contents/MacOS/Chromium")
-    push(home && join(home, "Applications", "Chromium.app", "Contents", "MacOS", "Chromium"))
-  } else {
-    push("/usr/bin/microsoft-edge")
-    push("/usr/bin/google-chrome")
-    push("/usr/bin/google-chrome-stable")
-    push("/usr/bin/chromium")
-    push("/usr/bin/chromium-browser")
-  }
+  for (const p of browserCandidatePaths(platform, env)) push(p)
   return out
 }
 
@@ -106,7 +130,7 @@ export function requireBrowser(explicit, { candidates = browserCandidates, platf
   const list = candidates(explicit)
   if (list.length) return list[0]
   let msg =
-    "The browser sign-in needs Microsoft Edge, Google Chrome or Chromium, and none is installed. " +
+    "The browser sign-in needs Microsoft Edge, Google Chrome, Chromium or Brave, and none is installed. " +
     'Sign in with "API key only", or with "API key + console token" to also get the ink-credit card. ' +
     "Or install one of those browsers, or set MAGPIE_INKSTONE_BROWSER to its path."
   if (platform === "darwin") msg += " Safari can't be used: the sign-in runs in its own browser profile, which Safari doesn't support."
@@ -120,9 +144,21 @@ export function profileDir(env = process.env, platform = process.platform) {
   return join(env.XDG_CONFIG_HOME || join(env.HOME || tmpdir(), ".config"), "magpie", "inkstone-browser")
 }
 
-/** 一次性 profile：登录完就删，不把登录态留在磁盘上。 */
-export function oneOffProfileDir() {
-  return mkdtempSync(join(tmpdir(), "magpie-inkstone-login-"))
+/**
+ * 一次性 profile：登录完就删，不把登录态留在磁盘上。
+ * 建在续期 profile 的同一父目录下（不是 /tmp）：登录成功后要把这份目录
+ * rename 成续期 profile，rename 跨文件系统会报 EXDEV（Linux 的 /tmp 常是
+ * tmpfs，XDG_CONFIG_HOME 也可能另挂盘）——同父目录保证 rename 恒可行。
+ * mkdtempSync 不建父目录，全新机器第一次登录时 .config/magpie 还不存在，
+ * 先补出来。注意补的是续期 profile 的**父目录**（dirname），不是续期
+ * profile 本身——那样会让 renewSession 把一个空 profile 当成「有 profile
+ * 但会话没了」，把粘贴账号误 hold 成 gone，还多开一次 headless。
+ */
+export function oneOffProfileDir(env = process.env, platform = process.platform) {
+  const keep = profileDir(env, platform)
+  const parent = dirname(keep)
+  if (!existsSync(parent)) mkdirSync(parent, { recursive: true, mode: 0o700 })
+  return mkdtempSync(`${keep}-login-`)
 }
 
 function browserEnv() {
@@ -617,12 +653,20 @@ export async function waitForConsoleWindow(
 export async function signInWithBrowser({ browserPath, keepSignIn = true, timeoutMs = 8 * 60_000, waitForLogin, loginWait, signal, log = () => {} } = {}) {
   // before the one-off profile is made, so a missing browser leaves no folder
   const exe = requireBrowser(browserPath)
-  const dir = keepSignIn ? profileDir() : oneOffProfileDir()
+  // 登录窗口永远从一次性干净 profile 开始：共享续期 profile 里留着上一个账号
+  // 的 SSO 会话，登录页会被它直接放行，"新登录"读回来的是旧账号的 token
+  // （186 串到 153 的根因）。干净 profile 下加任意新账号都不用先登出。
+  // 登录成功后这份新会话的 profile 被认领为续期 profile（installSessionProfile），
+  // 续期由此继续服务最后登录的账号；上一个账号的会话随之消失——共享 SSO 的
+  // 固有限制，续期串号核对会如实点名。
+  const dir = oneOffProfileDir()
   const cancelled = () => Boolean(signal?.aborted)
   return await exclusive(async () => {
-    log("opening the sign-in window")
+    log("opening the sign-in window (a fresh profile, no earlier account's session)")
     killProfileProcesses(dir, log)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    // #847: 一次性 profile 从零开始，不会有旧 uaa-token 行，基线恒为空；
+    // 仍按原逻辑取基线，keepSignIn=false 路径复用同一段代码。
     // #847: the profile keeps the previous sign-in's uaa-token row
     // (keep_sign_in defaults on), so "a row exists" is not "this sign-in
     // finished" — remember the rows there now, and accept only one newer
@@ -668,31 +712,111 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
         await sleep(1500)
       }
       // 用 profile 里刚写下的会话读 token；遇到残留进程造成的"立刻退出"重试一次。
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      let token = ""
+      let installed = false
+      for (let attempt = 1; attempt <= 2 && !token; attempt++) {
         if (cancelled()) throw Object.assign(new Error("the sign-in was cancelled"), { cancelled: true })
         log(`reading the session from the profile (attempt ${attempt}/2)`)
         let s
         try {
           s = await openSession({ browserPath: exe, profile: dir, headless: true, log })
           log("profile session open; waiting for the uaa-token cookie")
-          const token = await waitForToken(s, { timeoutMs: 20_000, signal, log })
+          token = await waitForToken(s, { timeoutMs: 20_000, signal, log })
           if (!token) throw new Error("could not read the console session after the sign-in")
           log("session read; validating the account and creating the key")
-          return token
         } catch (e) {
           if (cancelled()) throw Object.assign(new Error("the sign-in was cancelled"), { cancelled: true })
           if (attempt === 2) throw e
+          token = ""
           log(`headless read failed (${e?.message ?? e}); cleaning the profile and retrying`)
           killProfileProcesses(dir, log)
           await sleep(1200)
         } finally {
+          // 先把 headless 会话完整关掉（Browser.close 把 cookie 刷盘），再做
+          // profile 换装——socket 开着就杀进程/搬目录正是文件头警告的 Bun
+          // Windows 崩溃路径。
           await s?.close().catch(() => {})
         }
+        // keepSignIn：把刚登录的一次性 profile 认领为续期 profile（旧账号
+        // 的会话随删除消失）。失败不挡登录（token 已到手），只损失静默续期。
+        if (token && keepSignIn && !installed) {
+          installed = true
+          try {
+            await installSessionProfile({ dir, log })
+          } catch (e) {
+            log(`installing the fresh profile as the renewal profile failed: ${e?.message ?? e}`)
+          }
+        }
       }
+      return token
     } finally {
-      if (!keepSignIn) await removeProfile(dir)
+      // 一次性 profile 用完即删（未被认领时）；认领后目录已搬走，remove 对
+      // 不存在的路径是 no-op。里面躺着刚登录账号的会话，不删就是明文凭据面。
+      if (existsSync(dir)) await removeProfile(dir)
     }
   })
+}
+
+/**
+ * 把刚登录的一次性 profile 认领为续期 profile：
+ *   · 先杀两个 profile 上的浏览器进程；
+ *   · 旧续期 profile 整体挪到旁边（不先删——新目录换入失败时还原它）；
+ *   · rename 一次性 profile 到续期位置（oneOffProfileDir 与续期 profile
+ *     同父目录，rename 不跨文件系统）；
+ *   · 都成功后才删掉挪走的旧 profile（里面是上一个账号的 SSO 会话——
+ *     共享 SSO 的固有代价）。
+ * 任何一步失败都把旧 profile 原样还原，续期不断档。
+ * 之后 renewSession 照常从这里 headless 续「最后登录账号」的 token。
+ * 步骤都包在 exclusive 里：登录流程此刻已在 exclusive 内，这个函数由它
+ * 直接调用（同一线性段），不需要再加锁。
+ * `rename` 可注入（测试用它模拟 EXDEV/文件锁失败）；`env` 同样可注入，
+ * 不传时读 process.env——测试必须把 MAGPIE_INKSTONE_PROFILE 指到临时
+ * 目录，否则换装会动到真实的续期 profile。
+ */
+export async function installSessionProfile({ dir, log = () => {}, rename = renameSync, env = process.env } = {}) {
+  const keep = profileDir(env)
+  if (!dir || !existsSync(dir)) return
+  killProfileProcesses(dir, log)
+  killProfileProcesses(keep, log)
+  await sleep(600)
+  if (!existsSync(dir)) return
+  // 旧的先挪走（rename 到同父目录的 -old- 名字）；挪不动就放弃，新 profile
+  // 留给 finally 删，旧续期原样保留。撞名时（上次换装清残留失败又没退出）
+  // 先把上次的残迹删掉再挪。
+  const old = `${keep}-old-${process.pid}`
+  if (existsSync(old)) await removeProfile(old)
+  let movedOld = false
+  if (existsSync(keep)) {
+    try {
+      rename(keep, old)
+      movedOld = true
+    } catch (e) {
+      log(`moving the old renewal profile aside failed: ${e?.message ?? e}`)
+      return
+    }
+  }
+  try {
+    rename(dir, keep)
+  } catch (e) {
+    log(`moving the fresh profile into place failed: ${e?.message ?? e}`)
+    if (movedOld) {
+      try {
+        rename(old, keep)
+        log("the previous renewal profile was restored in place")
+      } catch (e2) {
+        log(`restoring the old renewal profile failed: ${e2?.message ?? e2} (it is parked at ${old})`)
+      }
+    }
+    return
+  }
+  movedOld = false
+  log("the fresh sign-in's profile is now the renewal profile (the previous account's session is gone with it)")
+  if (existsSync(old)) {
+    // 删旧的用 removeProfile（Windows 走 cmd rmdir，处理 Bun/文件锁）；
+    // 失败只留一个 -old- 目录，不影响续期。
+    const gone = await removeProfile(old)
+    if (!gone) log(`removing the replaced renewal profile failed; it is parked at ${old}`)
+  }
 }
 
 /**

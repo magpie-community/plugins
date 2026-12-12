@@ -315,6 +315,56 @@ test("a redirected download keeps the key on amr-link", async () => {
   expect(insecure.sent[1].redirect).toBe("manual")
 })
 
+test("an authorized transport redirect keeps the key on amr-link", async () => {
+  const sent = []
+  const fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers)
+    const url = String(input)
+    sent.push({ url, headers, redirect: init.redirect })
+    if (url === `${BASE}/videos/tasks`) {
+      return new Response(null, { status: 302, headers: { location: `${BASE}/videos/tasks?via=1` } })
+    }
+    return reply({ task_id: "task_1", status: "queued" }, 201)
+  }
+  const send = I.transport({ key: "sk-test", fetch })
+  const res = await send("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })
+  expect(res.status).toBe(201)
+  expect(sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    [`${BASE}/videos/tasks`, "Bearer sk-test", "manual"],
+    [`${BASE}/videos/tasks?via=1`, "Bearer sk-test", "manual"],
+  ])
+})
+
+test("an authorized transport redirect drops the key off amr-link and refuses non-https", async () => {
+  const sent = []
+  const fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers)
+    sent.push({ url: String(input), headers, redirect: init.redirect })
+    if (String(input) === `${BASE}/videos/tasks`) {
+      return new Response(null, { status: 302, headers: { location: "https://cdn.example/videos/tasks" } })
+    }
+    return reply({ task_id: "task_1", status: "queued" }, 201)
+  }
+  const send = I.transport({ key: "sk-test", fetch })
+  const res = await send("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })
+  expect(res.status).toBe(201)
+  expect(sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    [`${BASE}/videos/tasks`, "Bearer sk-test", "manual"],
+    ["https://cdn.example/videos/tasks", null, "manual"],
+  ])
+
+  const insecure = []
+  const insecureFetch = async (input, init = {}) => {
+    insecure.push({ url: String(input), headers: new Headers(init.headers), redirect: init.redirect })
+    return new Response(null, { status: 302, headers: { location: "http://cdn.example/videos/tasks" } })
+  }
+  const bad = I.transport({ key: "sk-test", fetch: insecureFetch })
+  await expect(bad("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })).rejects.toThrow(/redirected away from HTTPS/)
+  expect(insecure).toHaveLength(1)
+  expect(insecure[0].redirect).toBe("manual")
+  expect(insecure[0].headers.get("authorization")).toBe("Bearer sk-test")
+})
+
 test("upstream 4xx answers pass through, 5xx become 502, and only 401 expires the sign-in", async () => {
   for (const [status, expected] of [[400, 400], [401, 401], [403, 403], [404, 404], [409, 409], [429, 429], [500, 502]]) {
     const api = fakeVideoApi(() => reply({ error: "video_concurrency_limit_exceeded" }, status))

@@ -4,26 +4,168 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
-import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
-import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
+import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
+import { putBack, stageSnapshot, takeSnapshot } from "./snapshot.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
 process.env.AGY_TUI_SPARES = "0"
 
-test("generation and tool waits default to 15 minutes", () => {
-  const names = ["AGY_TUI_TURN_TIMEOUT_MS", "AGY_TUI_PARK_TIMEOUT_MS"]
-  const previous = names.map((name) => process.env[name])
+const withEnv = (vars, f) => {
+  const previous = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]))
   try {
-    for (const name of names) delete process.env[name]
-    expect(turnTimeout()).toBe(15 * 60_000)
-    expect(parkTimeout()).toBe(15 * 60_000)
-  } finally {
-    for (const [i, name] of names.entries()) {
-      if (previous[i] !== undefined) process.env[name] = previous[i]
+    for (const [name, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
     }
+    return f()
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+}
+
+test("a model step's deadline defaults to 15 minutes, and a tool's wait to an hour", () => {
+  withEnv({ AGY_TUI_TURN_TIMEOUT_MS: undefined, AGY_TUI_PARK_TIMEOUT_MS: undefined, AGY_TUI_MAX_PARKED: undefined }, () => {
+    expect(turnTimeout()).toBe(15 * 60_000)
+    // a sub-agent's task past 15 minutes keeps its conversation, and its cache
+    expect(parkTimeout()).toBe(60 * 60_000)
+    expect(maxParked()).toBe(32)
+  })
+  for (const v of ["", "0", "-1", "1.5", "x"]) withEnv({ AGY_TUI_MAX_PARKED: v }, () => expect(maxParked()).toBe(32))
+  withEnv({ AGY_TUI_MAX_PARKED: "4" }, () => expect(maxParked()).toBe(4))
+})
+
+// plugins#2281 (ghostg00's test): a turn parks only once its step is
+// generated, so a full table or a retry's stale wait never fails it
+test("at AGY_TUI_MAX_PARKED, park closes the oldest waiting turn, and a stale wait for the same call is replaced, instead of a 503", () => {
+  const closed = []
+  const makeTurn = (name) => ({ home: "/tmp/h", scope: "s", close() { closed.push(name) } })
+  withEnv({ AGY_TUI_MAX_PARKED: "2", AGY_TUI_PARK_TIMEOUT_MS: "60000" }, () => {
+    const t1 = makeTurn("t1")
+    const t2 = makeTurn("t2")
+    const t3 = makeTurn("t3")
+    const t2dup = makeTurn("t2dup")
+    try {
+      park([{ id: "c1" }], t1)
+      park([{ id: "c2" }], t2)
+      // at the cap: the oldest (t1) goes
+      park([{ id: "c3" }], t3)
+      expect(closed).toEqual(["t1"])
+      expect(t1.parkedKey).toBeUndefined()
+      expect(t2.parkedKey).toBeDefined()
+      expect(t3.parkedKey).toBeDefined()
+      // the same call parked again takes the stale wait's place
+      park([{ id: "c2" }], t2dup)
+      expect(closed).toEqual(["t1", "t2"])
+      expect(t2dup.parkedKey).toBeDefined()
+      expect(t3.parkedKey).toBeDefined()
+      // a turn parked again under its own key is never closed by it
+      park([{ id: "c3" }], t3)
+      expect(closed).toEqual(["t1", "t2"])
+      expect(t3.parkedKey).toBeDefined()
+    } finally {
+      for (const t of [t1, t2, t3, t2dup]) {
+        if (t.parkedKey) takeParked(t.parkedKey)
+      }
+    }
+  })
+})
+
+test("findParkedByCall resumes unnamed Gemini tool calls with rotated synthetic ids, enforces isolation and refuses ambiguity", () => {
+  const mkTurn = (home, scope, messages) => ({ home, scope, messages, ended: false, close() {} })
+  const base = [{ role: "system", content: "Be brief." }, { role: "user", content: "read a and b" }]
+  const t1 = mkTurn("/tmp/h1", "s1", [
+    ...base,
+    { role: "assistant", content: null, tool_calls: [{ id: "call_old_0", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+    { role: "tool", tool_call_id: "call_old_0", content: "A" },
+  ])
+  const tOtherScope = mkTurn("/tmp/h1", "s2", t1.messages)
+  try {
+    park([
+      { id: "call_mcp_1", name: "read", arguments: { path: "b.txt" } },
+      { id: "call_mcp_2", name: "read", arguments: { path: "c.txt" } },
+    ], t1)
+    park([{ id: "call_other", name: "read", arguments: { path: "b.txt" } }], tOtherScope)
+
+    // Gateway re-randomized BOTH the historical call id (call_old_0 -> call_rand_0)
+    // and the new pending call ids (call_mcp_1/2 -> call_rand_1/2), and results arrived out of order.
+    const nextMsgs = [
+      ...base,
+      { role: "assistant", content: null, tool_calls: [{ id: "call_rand_0", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+      { role: "tool", tool_call_id: "call_rand_0", content: "A" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "call_rand_1", type: "function", function: { name: "read", arguments: '{ "path": "b.txt" }' } },
+          { id: "call_rand_2", type: "function", function: { name: "read", arguments: '{"path":"c.txt"}' } },
+        ],
+      },
+      { role: "tool", tool_call_id: "call_rand_2", content: "C" },
+      { role: "tool", tool_call_id: "call_rand_1", content: "B" },
+    ]
+    const results = nextMsgs.slice(-2)
+    const found = findParkedByCall("/tmp/h1", "s1", nextMsgs, results)
+    expect(found).not.toBeNull()
+    expect(found.key).toBe(t1.parkedKey)
+    expect(found.idMap.get("call_rand_1")).toBe("call_mcp_1")
+    expect(found.idMap.get("call_rand_2")).toBe("call_mcp_2")
+
+    // Different scope or home must not match.
+    expect(findParkedByCall("/tmp/h2", "s1", nextMsgs, results)).toBeNull()
+    expect(findParkedByCall("/tmp/h1", "s2", nextMsgs, results)).toBeNull()
+
+    // Edited earlier message must not match.
+    const edited = nextMsgs.map((m, i) => (i === 1 ? { ...m, content: "read x and y" } : m))
+    expect(findParkedByCall("/tmp/h1", "s1", edited, results)).toBeNull()
+
+    // Ambiguous second identical parked turn in the same (home, scope) must refuse to guess.
+    const tDup = mkTurn("/tmp/h1", "s1", t1.messages)
+    try {
+      park([
+        { id: "call_mcp_dup_1", name: "read", arguments: { path: "b.txt" } },
+        { id: "call_mcp_dup_2", name: "read", arguments: { path: "c.txt" } },
+      ], tDup)
+      expect(findParkedByCall("/tmp/h1", "s1", nextMsgs, results)).toBeNull()
+    } finally {
+      if (tDup.parkedKey) takeParked(tDup.parkedKey)
+    }
+  } finally {
+    if (t1.parkedKey) takeParked(t1.parkedKey)
+    if (tOtherScope.parkedKey) takeParked(tOtherScope.parkedKey)
+  }
+})
+
+test("normalizeCallIds preserves pairing across rotated synthetic ids without collapsing unmatched tool ids", () => {
+  const a = [
+    { role: "assistant", content: null, tool_calls: [{ id: "call_aaa", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_aaa", content: "ok" },
+  ]
+  const b = [
+    { role: "assistant", content: null, tool_calls: [{ id: "call_bbb", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_bbb", content: "ok" },
+  ]
+  const broken = [
+    { role: "assistant", content: null, tool_calls: [{ id: "call_bbb", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call_dangling", content: "ok" },
+  ]
+  expect(chatKey(normalizeCallIds(a))).toBe(chatKey(normalizeCallIds(b)))
+  expect(chatKey(normalizeCallIds(a))).not.toBe(chatKey(normalizeCallIds(broken)))
+})
+
+test("agy waits for a tool call longer than the turn waits for its result, whatever the wait is set to", () => {
+  const MCP = { command: "/fake/magpie", args: ["mcp-helper"] }
+  const seconds = () => mcpConfig(MCP, [{ name: "read" }]).mcpServers.magpie.timeoutSeconds
+  for (const wait of [undefined, String(15 * 60_000), String(3 * 3600_000), String(24 * 3600_000)]) {
+    withEnv({ AGY_TUI_PARK_TIMEOUT_MS: wait }, () => {
+      expect(seconds() * 1000).toBeGreaterThan(parkTimeout())
+    })
   }
 })
 
@@ -48,6 +190,32 @@ const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
 // a few bytes standing for an MP4 (agy reads a video's bytes as they are)
 // pngOf is a 1×1 PNG of its own colour for each n, so each of many images
 // is told from the others where it arrives
+// SHOT is a 96×96 PNG of noise, 27 KB, the size of a small screenshot:
+// agy 1.5.26 keeps a 1×1 one in a tool's MCP reply, but writes this one to a
+// file (plugins#2265)
+const SHOT = (() => {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(Bun.hash.crc32(Buffer.concat([Buffer.from(type), data])) >>> 0)
+    return Buffer.concat([head, Buffer.from(type), data, crc])
+  }
+  const size = 96
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const raw = Buffer.alloc((size * 3 + 1) * size)
+  let x = 2265
+  for (let i = 0; i < raw.length; i++) {
+    x = (x * 1103515245 + 12345) >>> 0
+    raw[i] = i % (size * 3 + 1) === 0 ? 0 : x >>> 24
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))])
+})()
+
 function pngOf(n) {
   const chunk = (type, data) => {
     const head = Buffer.alloc(4)
@@ -77,12 +245,12 @@ describe("promptOf", () => {
     ])
     expect(p).toBe("Be brief.\n\nUser: one\n\nAssistant: two\n\nUser: three")
   })
-  test("a tool call and its result are typed in as what was done, and a result may come last", () => {
+  test("a tool call is typed in with its result, as what was done, and a result may come last", () => {
     expect(promptOf([
       { role: "user", content: "read a.txt" },
       { role: "assistant", content: "Reading.", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
       { role: "tool", tool_call_id: "call_1", content: "hello" },
-    ])).toBe('User: read a.txt\n\nAssistant: Reading.\n[called read {"path":"a.txt"} as call_1]\n\nTool: [result of call_1]\nhello')
+    ])).toBe('User: read a.txt\n\nAssistant: Reading.\n\nTool: [result of the assistant\'s call read {"path":"a.txt"} (call_1)]\nhello')
   })
   test("a part agy can't attach is refused, not dropped", () => {
     const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
@@ -100,11 +268,18 @@ describe("promptOf", () => {
     // what magpie's gateway puts in a Chat body for a file Chat can't carry
     expect(() => promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toThrow(/the message has a PDF$/)
     expect(() => promptOf([{ role: "user", content: "[attachment audio/wav: https://example.invalid/a.wav]what is said" }])).toThrow(/audio \(audio\/wav\)$/)
+    // a data: URL's media type with its parameters, as Chat's file part gives it
+    expect(() => promptOf([{ role: "user", content: "read this[attachment text/plain;charset=utf-8]" }])).toThrow(/a file of type text\/plain;charset=utf-8$/)
+    expect(() => promptOf([{ role: "user", content: "[attachment application/pdf;name=a.pdf]" }])).toThrow(/a file of type application\/pdf;name=a.pdf$/)
     expect(promptOf([
       { role: "user", content: "summarize this[attachment application/pdf]" },
       { role: "assistant", content: "It is a report." },
       { role: "user", content: "thanks" },
     ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
+    // words that only look like one (a compacted chat's summary) are text
+    for (const text of ["Summary:\n[attachment kind=image name=a.png]\ngo on", "[attachment kind=image/png]", "[attachment image]", "[attachment image/png size=3]"]) {
+      expect(promptOf([{ role: "user", content: text }])).toBe(text)
+    }
   })
   test("the last message is the user's, or a tool's result", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] }])).toThrow(/user/)
@@ -231,7 +406,7 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
     for (const x of l.slice(0, -1)) expect(x.endsWith("\n")).toBe(true)
     expect(chunks("short", 1000)).toEqual(["short"])
   })
-  test("every turn becomes a step, whole: instructions with the first user's, tool results with the user's, calls with the model's; the newest message is typed", () => {
+  test("every turn becomes a step, whole: instructions with the first user's, tool results with the user's, each with its call; the newest message is typed", () => {
     const { steps, prompt, media } = seedSteps([
       { role: "system", content: "Be brief." },
       { role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: pngURL } }] },
@@ -243,8 +418,8 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
     ])
     expect(steps).toEqual([
       { role: "user", text: "Be brief.\n\nlook\n[Image 1]" },
-      { role: "model", text: "I'll read it.\n[called read {\"p\":1} as c1]" },
-      { role: "user", text: "[result of c1]\nthe file\n\nand?" },
+      { role: "model", text: "I'll read it." },
+      { role: "user", text: "[result of the assistant's call read {\"p\":1} (c1)]\nthe file\n\nand?" },
       { role: "model", text: "it says hi" },
     ])
     expect(prompt).toBe("[Image 2]\nand this?")
@@ -402,6 +577,198 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
   })
 })
 
+// plugins#2023: a chat replayed into agy wrote each earlier call into the
+// model's own turn as "[called <name> <arguments> as <id>]", and after a
+// long replay the model wrote its next call that way, as text. The
+// fixtures are the reporter's: a Claude Code session seeded as 477 steps,
+// its model steps each with a Bash call (call_<24 hex>) and its result,
+// and a Codex session with an exec_command call nobody answered.
+// A tool that returns a screenshot a turn, typed into a new agy: each
+// earlier image went attached again, every time (mayne_wong on X: 20 to 40
+// images, 12 to 16 MB a request, the conversation agy had compacted to
+// ~70K back at 400K to 500K)
+describe("the earlier turns' images, typed into a new agy", () => {
+  const shot = (i, size = 0) => Buffer.concat([PNG, Buffer.alloc(size), Buffer.from(`shot ${i}`)])
+  const named = (m) => /shot \d+$/.exec(m.data.toString("latin1"))[0]
+  const loop = (n, size = 0, newest = []) => {
+    const out = [{ role: "user", content: "check the page after each step" }]
+    for (let i = 0; i < n; i++) {
+      out.push({ role: "assistant", content: "Looking.", tool_calls: [{ id: `c${i}`, type: "function", function: { name: "screenshot", arguments: "{}" } }] })
+      out.push({ role: "tool", tool_call_id: `c${i}`, content: [{ type: "text", text: `page ${i}` }, { type: "image_url", image_url: { url: `data:image/png;base64,${shot(i, size).toString("base64")}` } }] })
+    }
+    return [...out, ...newest]
+  }
+  const LINE = "[an earlier image, not attached again]"
+  test("seedSteps attaches the newest result's image and the few before it, the older ones a line each in their own step", () => {
+    const { steps, prompt, media } = seedSteps(loop(10))
+    expect(RECENT_MEDIA).toBe(3)
+    expect(media.map(named)).toEqual(["shot 6", "shot 7", "shot 8", "shot 9"])
+    const text = steps.map((s) => s.text).join("\n")
+    expect(text.split(LINE).length - 1).toBe(6)
+    expect(text).toContain(`page 0\n${LINE}`)
+    expect(text).toContain(`page 5\n${LINE}`)
+    expect(text).toContain("page 6\n[Image 1]")
+    expect(text).toContain("page 8\n[Image 3]")
+    expect(prompt).toBe("[result of the assistant's call screenshot {} (c9)]\npage 9\n[Image 4]")
+  })
+  test("turnOf does the same", () => {
+    const { prompt, media } = turnOf(loop(10))
+    expect(media.map(named)).toEqual(["shot 6", "shot 7", "shot 8", "shot 9"])
+    expect(prompt.split(LINE).length - 1).toBe(6)
+    expect(prompt).toContain("page 9\n[Image 4]")
+  })
+  test("the earlier ones attached again are RECENT_MEDIA_BYTES at most, none older than one left out", () => {
+    const size = Math.floor(RECENT_MEDIA_BYTES / 2) - 1000
+    const { media, steps } = seedSteps(loop(5, size))
+    // the newest whole, then two before it fit
+    expect(media.map(named)).toEqual(["shot 2", "shot 3", "shot 4"])
+    expect(media.slice(0, -1).reduce((n, m) => n + m.data.length, 0)).toBeLessThanOrEqual(RECENT_MEDIA_BYTES)
+    expect(steps.map((s) => s.text).join("\n").split(LINE).length - 1).toBe(2)
+  })
+  test("the newest message's images are every one, however many", () => {
+    const newest = [{ role: "assistant", content: "Done." }, { role: "user", content: Array.from({ length: 5 }, (_, i) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${shot(100 + i).toString("base64")}` } })) }]
+    const { media, prompt } = seedSteps(loop(6, 0, newest))
+    expect(media.map(named)).toEqual(["shot 3", "shot 4", "shot 5", "shot 100", "shot 101", "shot 102", "shot 103", "shot 104"])
+    expect(prompt).toBe("[Image 4]\n[Image 5]\n[Image 6]\n[Image 7]\n[Image 8]")
+  })
+  test("a chat of few images is attached as before", () => {
+    expect(seedSteps(loop(4)).media.map(named)).toEqual(["shot 0", "shot 1", "shot 2", "shot 3"])
+  })
+})
+
+describe("a tool result's images, for the agy that waits on the call", () => {
+  test("steerOf takes the images out of the results, a line where each was, and gives them to the message after, named by call", () => {
+    const data = PNG.toString("base64")
+    const { replies, text, media } = steerOf([
+      { id: "c1", content: [{ type: "text", text: "one" }, { type: "image", data, mimeType: "image/png" }], isError: false },
+      { id: "c2", content: "plain", isError: false },
+      { id: "c3", content: [{ type: "image", data, mimeType: "image/jpg" }, { type: "image", data, mimeType: "image/png" }], isError: true },
+    ], [{ id: "c1", name: "screenshot" }, { id: "c3", name: "snap" }])
+    expect(replies).toEqual([
+      { id: "c1", content: [{ type: "text", text: "one" }, { type: "text", text: IMAGE_FOLLOWS }], isError: false },
+      { id: "c2", content: "plain", isError: false },
+      { id: "c3", content: [{ type: "text", text: IMAGE_FOLLOWS }, { type: "text", text: IMAGE_FOLLOWS }], isError: true },
+    ])
+    expect(text).toBe("[From the result of screenshot (tool call c1):] [Image 1]\n[From the result of snap (tool call c3):] [Image 2] [Image 3]")
+    expect(media.map((m) => m.type)).toEqual(["image/png", "image/jpeg", "image/png"])
+    expect(Buffer.compare(media[0].data, PNG)).toBe(0)
+  })
+  test("an image agy can't attach leaves the results to be replayed", () => {
+    expect(steerOf([{ id: "c1", content: [{ type: "image", data: PNG.toString("base64"), mimeType: "image/heic" }] }])).toBeNull()
+    expect(steerOf([{ id: "c1", content: [{ type: "image", data: "", mimeType: "image/png" }] }])).toBeNull()
+  })
+})
+
+describe("earlier calls in a replay (plugins#2023)", () => {
+  const hex = (i) => i.toString(16).padStart(24, "0")
+  const ARGS = '{"command":"…","timeout":900000}'
+  const longChat = () => {
+    const messages = [{ role: "system", content: "You are Claude Code." }, { role: "user", content: "reconcile the LAN status" }]
+    for (let i = 0; i < 234; i++) {
+      messages.push({ role: "assistant", content: `Progress ${i}: checking.`, tool_calls: [
+        { id: `call_${hex(2 * i)}`, type: "function", function: { name: "Bash", arguments: ARGS } },
+        { id: `call_${hex(2 * i + 1)}`, type: "function", function: { name: "Bash", arguments: ARGS } },
+      ] })
+      messages.push({ role: "tool", tool_call_id: `call_${hex(2 * i)}`, content: `out ${2 * i}` })
+      messages.push({ role: "tool", tool_call_id: `call_${hex(2 * i + 1)}`, content: `out ${2 * i + 1}` })
+    }
+    return messages
+  }
+  const CALL_TEXT = /\[called |call_[0-9a-f]{24}|"timeout":900000/
+
+  test("seeded, the model's steps hold its words only; each call is written with its result in the user's step", () => {
+    const { steps, prompt } = seedSteps(longChat())
+    const model = steps.filter((s) => s.role === "model")
+    expect(model.length).toBe(234)
+    for (const s of model) expect(s.text).not.toMatch(CALL_TEXT)
+    expect(model[0].text).toBe("Progress 0: checking.")
+    const user = steps.filter((s) => s.role === "user").map((s) => s.text).join("\n")
+    expect(user).not.toContain("[called ")
+    expect(user).toContain(`[result of the assistant's call Bash ${ARGS} (call_${hex(0)})]\nout 0`)
+    // the newest results, typed, carry their calls too
+    expect(prompt).toBe(`[result of the assistant's call Bash ${ARGS} (call_${hex(466)})]\nout 466\n\n[result of the assistant's call Bash ${ARGS} (call_${hex(467)})]\nout 467`)
+  })
+
+  test("typed in, the assistant's turns hold its words only; each call is written with its result in the tool's turn", () => {
+    const { prompt } = turnOf(longChat())
+    const parts = prompt.split("\n\n")
+    const assistant = parts.filter((p) => p.startsWith("Assistant: "))
+    expect(assistant.length).toBeGreaterThan(100)
+    for (const p of assistant) expect(p).not.toMatch(CALL_TEXT)
+    expect(prompt).not.toContain("[called ")
+    expect(prompt.endsWith(`Tool: [result of the assistant's call Bash ${ARGS} (call_${hex(467)})]\nout 467`)).toBe(true)
+  })
+
+  test("a call nobody answered (the Codex session) is said in the turn after it, never in the model's; a chat ending on calls is still refused", () => {
+    const chat = [
+      { role: "user", content: "run it" },
+      { role: "assistant", content: "Running.", tool_calls: [{ id: "call_918c0d2e6f7a8b9c0d1e2f3a", type: "function", function: { name: "exec_command", arguments: '{"cmd":"…"}' } }] },
+      { role: "user", content: "go on" },
+    ]
+    const { steps, prompt } = seedSteps([...chat, { role: "assistant", content: "Done." }, { role: "user", content: "and now?" }])
+    expect(steps).toEqual([
+      { role: "user", text: "run it" },
+      { role: "model", text: "Running." },
+      { role: "user", text: '[the assistant\'s call exec_command {"cmd":"…"} (call_918c0d2e6f7a8b9c0d1e2f3a) has no result]\n\ngo on' },
+      { role: "model", text: "Done." },
+    ])
+    expect(prompt).toBe("and now?")
+    expect(turnOf(chat).prompt).toBe('User: run it\n\nAssistant: Running.\n\nUser: [the assistant\'s call exec_command {"cmd":"…"} (call_918c0d2e6f7a8b9c0d1e2f3a) has no result]\ngo on')
+    const endsOnCalls = [{ role: "user", content: "run it" }, { role: "assistant", content: null, tool_calls: chat[1].tool_calls }]
+    expect(() => seedSteps(endsOnCalls)).toThrow(/the last message is not the user's/)
+    expect(() => turnOf(endsOnCalls)).toThrow(/the last message is not the user's/)
+  })
+
+  test("a reply ending in the reporter's line becomes the call, with an id of its own; anything less strict stays text", () => {
+    const bash = new Set(["Bash", "Read"])
+    const reply = 'Progress: the reconcile is still running.\n\n[called Bash {"command":"…","timeout":900000} as call_reconcile_status_01]'
+    const got = textCalls(reply, bash)
+    expect(got.text).toBe("Progress: the reconcile is still running.")
+    expect(got.calls.length).toBe(1)
+    expect(got.calls[0]).toMatchObject({ name: "Bash", arguments: { command: "…", timeout: 900000 } })
+    expect(got.calls[0].id).toMatch(/^call_[0-9a-f]{24}$/)
+    expect(got.calls[0].id).not.toBe("call_reconcile_status_01")
+    // a line alone, and two in a row
+    expect(textCalls('[called Bash {"command":"ls"} as call_lan_status_01]\n', bash).text).toBe("")
+    const two = textCalls('Both.\n[called Bash {"command":"a"} as x1]\n[called Read {"path":"b"} as x2]', bash)
+    expect(two.calls.map((c) => c.name)).toEqual(["Bash", "Read"])
+    expect(two.calls[0].id).not.toBe(two.calls[1].id)
+    // one at a time, two are left as text
+    expect(textCalls('Both.\n[called Bash {"command":"a"} as x1]\n[called Read {"path":"b"} as x2]', bash, false)).toBeNull()
+    // the issue's own shortening ({…}) is not JSON
+    expect(textCalls("[called Bash {…} as call_lan_status_01]", bash)).toBeNull()
+    // a tool the request doesn't offer, or none at all
+    expect(textCalls(reply, new Set(["Read"]))).toBeNull()
+    expect(textCalls(reply, new Set())).toBeNull()
+    // in the middle of the text, inside a sentence, or in a code block
+    expect(textCalls(`${reply}\n\nThat is how it was called.`, bash)).toBeNull()
+    expect(textCalls('It was written as [called Bash {"command":"ls"} as c1] before.', bash)).toBeNull()
+    expect(textCalls('```\n[called Bash {"command":"ls"} as c1]\n```', bash)).toBeNull()
+    expect(textCalls('  [called Bash {"command":"ls"} as c1]', bash)).toBeNull()
+    // arguments that aren't an object, an id with a space, a broken line before
+    expect(textCalls('[called Bash ["ls"] as c1]', bash)).toBeNull()
+    expect(textCalls('[called Bash {"command":"ls"} as the call]', bash)).toBeNull()
+    expect(textCalls('[called Bash {"command":\n[called Bash {"command":"ls"} as c1]', bash)).toBeNull()
+  })
+
+  test("the tools a reply may call are the request's, as tool_choice leaves them", () => {
+    const tools = [{ type: "function", function: { name: "Bash" } }, { type: "function", function: { name: "Read" } }]
+    expect([...offeredOf({ tools })]).toEqual(["Bash", "Read"])
+    expect([...offeredOf({ tools, tool_choice: "none" })]).toEqual([])
+    expect([...offeredOf({ tools, tool_choice: { type: "function", function: { name: "Read" } } })]).toEqual(["Read"])
+    expect([...offeredOf({})]).toEqual([])
+  })
+
+  test("a streamed reply holds back only lines that are, or may become, such a call", () => {
+    expect(heldFrom("Progress.\n\n[called Bash {")).toBe("Progress.".length)
+    expect(heldFrom("Progress.\n\n[cal")).toBe("Progress.".length)
+    expect(heldFrom("Progress.\n[called a {} as b]\n[called c {")).toBe("Progress.".length)
+    expect(heldFrom("See [the docs](https://example.invalid)")).toBe("See [the docs](https://example.invalid)".length)
+    expect(heldFrom("A list:\n[x] done")).toBe("A list:\n[x] done".length)
+    expect(heldFrom("words\n")).toBe("words".length)
+  })
+})
+
 describe("chatKey", () => {
   const m = [{ role: "system", content: "Be brief." }, { role: "user", content: "hi" }]
   test("is the same for what says the same: text parts, cache marks, developer for system, arguments' spacing", () => {
@@ -416,6 +783,623 @@ describe("chatKey", () => {
     expect(chatKey([...m, { role: "assistant", content: null, tool_calls: [{ id: "c1", function: { name: "read", arguments: "{}" } }] }])).not.toBe(chatKey([...m, { role: "assistant", content: null, tool_calls: [{ id: "c2", function: { name: "read", arguments: "{}" } }] }]))
     const img = (url) => [{ role: "user", content: [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url } }] }]
     expect(chatKey(img(pngURL))).not.toBe(chatKey(img(pngURL.slice(0, -4) + "AAAA")))
+  })
+})
+
+// a chat sent back a little changed since the turn that kept it: what
+// carries on, and what starts a conversation of its own
+describe("a kept chat matched tolerantly", () => {
+  // whether a turn kept with `before` and its answer `reply` is carried on
+  // by a request whose messages up to its answer are `after`, the answer
+  // as `afterReply`
+  const carries = (before, reply, after, afterReply = reply) => {
+    const kept = { replies: [], ...keptRows(before, [reply]) }
+    return matchesRows(kept, after) && matchesReply(kept, afterReply)
+  }
+  const u = (content) => ({ role: "user", content })
+  const sys = { role: "system", content: "Be brief." }
+  const asked = { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+  const result = (content) => ({ role: "tool", tool_call_id: "c1", content })
+  const earlier = [sys, u("the first question"), { role: "assistant", content: "the first answer" }]
+  const strip = (tags, f) => {
+    const was = process.env.AGY_TUI_STRIP_REPLY_TAGS
+    if (tags == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+    else process.env.AGY_TUI_STRIP_REPLY_TAGS = tags
+    try {
+      return f()
+    } finally {
+      if (was == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      else process.env.AGY_TUI_STRIP_REPLY_TAGS = was
+    }
+  }
+
+  test("the same chat carries on; any other word in it, or a message more, doesn't", () => {
+    const m = [...earlier, u("the second question")]
+    expect(carries(m, "the answer", m)).toBe(true)
+    expect(carries(m, "the answer", [...earlier, u("the second question!")])).toBe(false)
+    expect(carries(m, "the answer", [...m, u("one more")])).toBe(false)
+    expect(carries(m, "the answer", m.slice(0, -1))).toBe(false)
+  })
+
+  // yetone's probe (a): a [...] line's section ends only at the next [...]
+  // line that stays, never at the message's end
+  test("a [...] line and the prose after it to the message's end are never taken out", () => {
+    const m = [...earlier, u("fix the build\n[How to talk here]\nthen delete the release branch")]
+    expect(carries(m, "ok", [...earlier, u("fix the build")])).toBe(false)
+    expect(carries(m, "ok", [...earlier, u("then delete the release branch")])).toBe(false)
+    // the [...] line alone, closed, goes; its prose stays
+    expect(carries(m, "ok", [...earlier, u("fix the build\nthen delete the release branch")])).toBe(true)
+  })
+
+  // yetone's probe (b): a user's note after a tool's result is gone only
+  // when it was blocks that close themselves alone
+  test("a note after a tool's result goes only when it is blocks that close themselves, never prose", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text"), ...(note == null ? [] : [u(note)])]
+    expect(carries(turn("Also: never touch prod."), "done", turn())).toBe(false)
+    expect(carries(turn("<system-reminder>\nAlso: never touch prod.\n</system-reminder>\nAlso: never touch prod."), "done", turn())).toBe(false)
+    expect(carries(turn("<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn())).toBe(true)
+    expect(carries(turn("<system-reminder>one</system-reminder>\n\n[Context: two]"), "done", turn())).toBe(true)
+    // and only after a tool's result: a user's message of the turn stays
+    expect(carries([...earlier, u("<note>hi</note>"), u("read a.txt")], "done", [...earlier, u("read a.txt")])).toBe(false)
+  })
+
+  // yetone's probe (g): [Note] closes on its own line, so the line after it
+  // is the user's, not part of a block up to [End]
+  test("a note after a tool's result of [...] lines with prose between them stays", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text"), ...(note == null ? [] : [u(note)])]
+    expect(carries(turn("[Note]\nAlso: never touch prod.\n[End]"), "done", turn())).toBe(false)
+    expect(carries(turn("[Note]\n[End]"), "done", turn())).toBe(true)
+  })
+
+  // yetone's probe (e): a [...] line's section, up to the client's own
+  // [Message sent-at: …] after it, is the user's words
+  test("prose between a [...] line and the next one stays, a [Message sent-at] after it or not", () => {
+    const sent = "[Message sent-at: 2026-12-06 10:00]"
+    const m = [...earlier, u(`fix the build\n[How to talk here]\nthen delete the release branch\n${sent}`)]
+    expect(carries(m, "ok", [...earlier, u(`fix the build\n${sent}`)])).toBe(false)
+    // the [...] line alone, closed on its line, goes; the prose stays
+    expect(carries(m, "ok", [...earlier, u(`fix the build\nthen delete the release branch\n${sent}`)])).toBe(true)
+  })
+
+  // yetone's probe (f): a bracket's block ends on the line where the [ its
+  // first line opens is closed, and only if that line ends there
+  test("a bracket's block ends where its first line's [ is closed, never at a later line's ]", () => {
+    expect(carries([...earlier, u("fix the build\n[1] the CI log\nthen delete the release branch\nas in [2]")], "ok", [...earlier, u("fix the build")])).toBe(false)
+    // closed over many lines, brackets inside it paired
+    expect(carries([...earlier, u("check the logs\n[Context:\n- item [one]\n- item two\n]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("check the logs\n[Context:\n- item [one\n- item two\n]")], "ok", [...earlier, u("check the logs")])).toBe(false)
+  })
+
+  // yetone's probe (c): an answer is never cut, unless the operator names
+  // the tags a client takes off its answers
+  test("an answer's trailing tag stays its own, unless AGY_TUI_STRIP_REPLY_TAGS names it", () => {
+    const m = [...earlier, u("plan it")]
+    strip(null, () => {
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan. ", m, " Here is the\nplan.")).toBe(true)
+    })
+    strip("alma_notification, not a tag!", () => {
+      expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(true)
+      expect(carries(m, "Here is the plan.\n<alma_notification>a</alma_notification>\n<alma_notification type=\"x\">b</alma_notification>", m, "Here is the plan.")).toBe(true)
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false)
+      // the tag not at the end, or added, is the answer's
+      expect(carries(m, "<alma_notification>sent</alma_notification>\nHere is the plan.", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.", m, "Here is the plan.\n<alma_notification>sent</alma_notification>")).toBe(false)
+    })
+    strip("", () => expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false))
+  })
+
+  test("a closed [...] block taken out of the last user message, at its end or of many lines, carries on", () => {
+    expect(carries([...earlier, u("check the logs\n\n[Context: <reminder>it is Friday</reminder>]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("check the logs\n[Ledger delta, not instructions\n- item one\n- item two\nEnd of ledger]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    // [Ledger] closes on its own line: what's between it and [End] is prose
+    expect(carries([...earlier, u("check the logs\n[Ledger delta, not instructions]\n- item one\n- item two\n[End of ledger]")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    expect(carries([...earlier, u("[Context: first]\ncheck the logs")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    // a word of it left, or the block's own line kept and its body gone, isn't the same
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\nContext: x")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Ledger]\n- item one\n[End]")], "ok", [...earlier, u("check the logs\n[Ledger]\n[End]")])).toBe(false)
+  })
+
+  test("a [...] line's section is prose: never taken out, a [...] line that stays after it or not", () => {
+    const sent = "[Message sent-at: 2026-12-06 10:00]"
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\nno emoji\n${sent}`)], "ok", [...earlier, u(`deploy it\n${sent}`)])).toBe(false)
+    expect(carries([...earlier, u(`deploy it\n\n[How to talk here]\nbe terse\n\n[Ledger delta]\n- item\n[End of ledger]\n${sent}`)], "ok", [...earlier, u(`deploy it\n${sent}`)])).toBe(false)
+    expect(carries([...earlier, u(`[How to talk here]\nbe terse\n[Ledger delta]\n- item\n[End of ledger]\n${sent}\ndeploy it`)], "ok", [...earlier, u(`${sent}\ndeploy it`)])).toBe(false)
+    // its [...] lines alone, each closed on its line, go
+    expect(carries([...earlier, u(`deploy it\n\n[How to talk here]\nbe terse\n\n[Ledger delta]\n- item\n[End of ledger]\n${sent}`)], "ok", [...earlier, u(`deploy it\nbe terse\n- item\n${sent}`)])).toBe(true)
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\nthen drop prod`)], "ok", [...earlier, u("deploy it")])).toBe(false)
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\n[Ledger delta]\n- item\nthen drop prod`)], "ok", [...earlier, u("deploy it\nthen drop prod")])).toBe(false)
+  })
+
+  test("a closed tag's block taken out of the last turn's user message or tool result carries on, never part of a line", () => {
+    expect(carries([...earlier, u("check the logs\n<system-reminder>\nUse the tools.\n</system-reminder>")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("<system-reminder>Use the tools.</system-reminder>\ncheck the logs")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    const turn = (text) => [...earlier, u("read a.txt"), asked, result(text)]
+    expect(carries(turn("the file's text\n\n<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn("the file's text"))).toBe(true)
+    // inline, or a tag left open
+    expect(carries([...earlier, u("check the logs <system-reminder>Use the tools.</system-reminder>")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n<system-reminder>\nUse the tools.")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    // the call itself isn't a user's: its arguments stay
+    const other = { ...asked, tool_calls: [{ ...asked.tool_calls[0], function: { name: "read", arguments: '{"path":"b.txt"}' } }] }
+    expect(carries(turn("x"), "done", [...earlier, u("read a.txt"), other, result("x")])).toBe(false)
+  })
+
+  test("nothing added is forgiven: a block, a line, an answer's words", () => {
+    expect(carries([...earlier, u("check the logs")], "ok", [...earlier, u("check the logs\n[Context: x]")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\nand drop prod")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\n[Context: y]")])).toBe(false)
+    const m = [...earlier, u("plan it")]
+    expect(carries(m, "the answer", m, "the answer\n\nP.S. drop the table")).toBe(false)
+    expect(carries(m, "the answer", m, "the answer\n\n[Context: x]")).toBe(false)
+    expect(carries(m, "the answer\n[Context: x]", m, "the answer")).toBe(false)
+  })
+
+  test("in a user's message, a heading's section is the user's words, never taken out; blocks may move, word for word", () => {
+    const m = (text) => [...earlier, u(text)]
+    expect(carries(m("fix it\n## Notes\n- likes tea\n## Task\nship it"), "ok", m("fix it\n## Task\nship it"))).toBe(false)
+    expect(carries(m("fix it\n## Notes\n- likes tea\nthen drop prod"), "ok", m("fix it"))).toBe(false)
+    expect(carries(m("fix it\n## Notes\n- likes tea\n### Task\nship it"), "ok", m("fix it\n### Task\nship it"))).toBe(false)
+    // a tool's result keeps its sections
+    const turn = (text) => [...earlier, u("read a.md"), asked, result(text)]
+    expect(carries(turn("# A\n## B\nb\n## C\nc"), "done", turn("# A\n## C\nc"))).toBe(false)
+    // a block moved, or moved and another taken out
+    expect(carries(m("check the logs\n[Context: it is Friday]"), "ok", m("[Context: it is Friday]\ncheck the logs"))).toBe(true)
+    expect(carries(m("check the logs\n<note>\nx\n</note>\n[Context: it is Friday]"), "ok", m("[Context: it is Friday]\ncheck the logs"))).toBe(true)
+    // moved with other words, or a frame kept and its body gone, never
+    expect(carries(m("check the logs\n[Context: it is Friday]"), "ok", m("[Context: it is Monday]\ncheck the logs"))).toBe(false)
+    expect(carries(m("check the logs\n[Ledger]\n- item one\n[End]"), "ok", m("[Ledger]\n[End]\ncheck the logs"))).toBe(false)
+  })
+
+  // yetone's review of plugins#2154: what follows a heading is whatever the
+  // user wrote, not a block that closes itself; dropped, the conversation
+  // would keep words the client no longer has
+  test("a heading's section taken out of the last user message starts a conversation of its own, whatever its level or wherever it is", () => {
+    const m = (text) => [...earlier, u(text)]
+    expect(carries(m("fix the build\n## Note\nthen delete the release branch\n## Task\nship it"), "ok", m("fix the build\n## Task\nship it"))).toBe(false)
+    expect(carries(m("## Rules\nnever push to main\n## Task\nrefactor auth"), "ok", m("## Task\nrefactor auth"))).toBe(false)
+    expect(carries(m("# Plan\nstep one: drop the prod table\n# Go\ndo it"), "ok", m("# Go\ndo it"))).toBe(false)
+    expect(carries(m("run this:\n```\n## not a heading\nrm -rf /\n## end\n```\nok"), "ok", m("run this:\n```\n## end\n```\nok"))).toBe(false)
+    expect(droppedBlocks("fix the build\n## Note\nthen delete the release branch\n## Task\nship it", "fix the build\n## Task\nship it")).toBe(false)
+    // moved blocks don't let one go either
+    expect(carries(m("check the logs\n[Context: x]\n## Note\ndrop prod\n## Task\nship it"), "ok", m("[Context: x]\ncheck the logs\n## Task\nship it"))).toBe(false)
+    // a heading kept, a closed block under it gone, still carries on
+    expect(carries(m("## Task\nship it\n[Context: x]"), "ok", m("## Task\nship it"))).toBe(true)
+  })
+
+  // a message the user sent while the turn's calls ran, put by the client
+  // among that turn's messages (after the user's message, before the calls)
+  test("user messages put among the last turn's messages carry on as new ones; any other change to them, or one before the last turn, doesn't", () => {
+    const turn = [...earlier, u("read a.txt"), asked, result("the file's text")]
+    const kept = { replies: [], ...keptRows(turn, ["done"]) }
+    const said = u("and check b.txt too")
+    const put = (rows) => matchesRows(kept, rows, [], { inserted: true })
+    expect(put([...earlier, u("read a.txt"), said, asked, result("the file's text")])).toBe(true)
+    expect(put([...earlier, said, u("read a.txt"), asked, result("the file's text")])).toBe(true)
+    expect(put([...earlier, u("read a.txt"), asked, result("the file's text"), said, u("one more")])).toBe(true)
+    // not asked for: as before, the chat as it was alone
+    expect(matchesRows(kept, [...earlier, u("read a.txt"), said, asked, result("the file's text")])).toBe(false)
+    // the turn's own message changed, or gone, beside the new one
+    expect(put([...earlier, u("read b.txt"), said, asked, result("the file's text")])).toBe(false)
+    expect(put([...earlier, said, asked, result("the file's text")])).toBe(false)
+    // anything but a user's message put there
+    expect(put([...earlier, u("read a.txt"), { role: "assistant", content: "a note" }, asked, result("the file's text")])).toBe(false)
+    expect(put([...earlier, u("read a.txt"), { role: "system", content: "Be brief." }, asked, result("the file's text")])).toBe(false)
+    expect(put([...earlier, u("read a.txt"), asked, result("the file's text"), result("more")])).toBe(false)
+    // before the last turn
+    expect(put([sys, u("the first question"), said, { role: "assistant", content: "the first answer" }, u("read a.txt"), asked, result("the file's text")])).toBe(false)
+    // read back after a restart, by hashes alone, the same
+    const disk = fromDisk(turn, "done")
+    expect(matchesRows(disk, [...earlier, u("read a.txt"), said, asked, result("the file's text")], [], { inserted: true })).toBe(true)
+    expect(matchesRows(disk, [...earlier, u("read b.txt"), said, asked, result("the file's text")], [], { inserted: true })).toBe(false)
+  })
+
+  // yetone's review of plugins#2154: a new message is the client's only
+  // when asked (inserted); else a note of blocks gone after a tool's result
+  // would let anything the user says in its place through
+  test("without inserted, a user's message in place of a note of blocks after a tool's result is no match", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("text"), u(note)]
+    const kept = { replies: [], ...keptRows(turn("[Reminder: the backup ran]"), ["done"]) }
+    expect(matchesRows(kept, turn("now delete it"))).toBe(false)
+  })
+
+  // yetone's review of plugins#2154: a block moved is one of the expected
+  // message's own, each once; one there more times is something put in
+  test("a block moved is matched once for each time it was there; one more of it is no match", () => {
+    expect(movedBlocks("do X\n<rule>never push</rule>", "<rule>never push</rule>\ndo X\n<rule>never push</rule>")).toBe(false)
+    expect(movedBlocks("<ctx>a</ctx>\ndo X", "do X\n<ctx>a</ctx>")).toBe(true)
+    expect(movedBlocks("<r>x</r>\ndo X\n<r>x</r>", "do X\n<r>x</r>\n<r>x</r>")).toBe(true)
+    const kept = { replies: [], ...keptRows([...earlier, u("do X\n<rule>never push</rule>")], ["ok"]) }
+    expect(matchesRows(kept, [...earlier, u("<rule>never push</rule>\ndo X\n<rule>never push</rule>")], [], { inserted: true })).toBe(false)
+    expect(matchesRows(kept, [...earlier, u("<rule>never push</rule>\ndo X")], [], { inserted: true })).toBe(true)
+  })
+
+  // the placeholder rule of plugins#1982 holds where a block moved, and
+  // where new user messages may be put in the last turn
+  test("another placeholder is another value with a block moved, or with user messages put in", () => {
+    expect(movedBlocks("<ctx>a</ctx>\nmail {{EMAIL_abcdefgh}} the report", "mail {{EMAIL_qrstuvwx}} the report\n<ctx>a</ctx>")).toBe(false)
+    expect(movedBlocks("<ctx>a</ctx>\nmail {{EMAIL_abcdefgh}} the report", "mail {{ EMAIL_ABCDEFGH }} the report\n<ctx>a</ctx>")).toBe(true)
+    const kept = { replies: [], ...keptRows([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], ["ok"]) }
+    const put = (rows) => matchesRows(kept, rows, [], { inserted: true })
+    expect(put([...earlier, u("mail {{EMAIL_qrstuvwx}} the report")])).toBe(false)
+    expect(put([...earlier, u("mail {{EMAIL_qrstuvwx}} the report"), u("and cc me")])).toBe(false)
+    expect(put([...earlier, u("mail {{EMAIL_abcdefgh}} the report"), u("and cc me")])).toBe(true)
+  })
+
+  const withEnv = (vars, f) => {
+    const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+    Object.assign(process.env, vars)
+    try {
+      return f()
+    } finally {
+      for (const [k, v] of Object.entries(was)) v == null ? delete process.env[k] : (process.env[k] = v)
+    }
+  }
+
+  test("by default any change to the system message is a conversation of its own (AGY_TUI_CARRY_SYSTEM_DIFF off)", () => {
+    const s = (day) => ({ role: "system", content: `You are helpful.\n${"- keep the build green\n".repeat(12)}- Today: ${day}` })
+    const chat = (system) => [system, u("the first question"), { role: "assistant", content: "done" }, u("go on")]
+    for (const off of ["", "0", "true"]) withEnv({ AGY_TUI_CARRY_SYSTEM_DIFF: off }, () => {
+      const kept = { replies: [], ...keptRows(chat(s("2026-12-06")), ["ok"]) }
+      const changes = []
+      expect(matchesRows(kept, chat(s("2026-12-07")), changes)).toBe(false)
+      expect(changes).toEqual([])
+      expect(matchesRows(kept, chat(s("2026-12-06")))).toBe(true)
+    })
+  })
+
+  test("with AGY_TUI_CARRY_SYSTEM_DIFF=1, a system message changed a little carries on, the change told line by line; changed more, it is a conversation of its own", () => withEnv({ AGY_TUI_CARRY_SYSTEM_DIFF: "1" }, () => {
+    const rules = Array.from({ length: 12 }, (_, i) => `- rule ${i + 1}: keep the build green`).join("\n")
+    const s = (day, more = "") => ({ role: "system", content: `You are helpful.\n${rules}\n- Today: ${day}${more}` })
+    const chat = (system) => [system, u("the first question"), { role: "assistant", content: "done" }, u("go on")]
+    const kept = { replies: [], ...keptRows(chat(s("2026-12-06")), ["ok"]) }
+    const changes = []
+    expect(matchesRows(kept, chat(s("2026-12-07")), changes)).toBe(true)
+    expect(changes).toEqual(["  - rule 12: keep the build green\n- - Today: 2026-12-06\n+ - Today: 2026-12-07"])
+    expect(changedInstructions(changes)).toContain("+ - Today: 2026-12-07")
+    expect(systemChange(`${rules}\nnew line`, `${rules}`)).toBe("  - rule 12: keep the build green\n- new line")
+    expect(systemChange("same", "same")).toBeNull()
+    // more than a little: a conversation of its own
+    expect(matchesRows(kept, chat({ role: "system", content: "Answer only in French." }))).toBe(false)
+    expect(matchesRows(kept, chat(s("2026-12-07", `\n${rules}`)))).toBe(false)
+    // in the last turn too, the turn's first
+    const first = { replies: [], ...keptRows([s("2026-12-06"), u("hi")], ["ok"]) }
+    expect(matchesRows(first, [s("2026-12-07"), u("hi")])).toBe(true)
+    // read back after a restart there are no words to tell the change by
+    expect(matchesRows(fromDisk(chat(s("2026-12-06")), "ok"), chat(s("2026-12-07")))).toBe(false)
+  }))
+
+  test("before the last turn, every message is the same, or the same but for masking", () => {
+    const before = [sys, u("the first question\n[Context: x]"), { role: "assistant", content: "the first answer" }, u("the second")]
+    expect(carries(before, "ok", [sys, u("the first question"), { role: "assistant", content: "the first answer" }, u("the second")])).toBe(false)
+    const tooled = [...earlier, u("read a.txt"), asked, result("text\n<system-reminder>x</system-reminder>"), { role: "assistant", content: "read" }, u("next")]
+    expect(carries(tooled, "ok", [...earlier, u("read a.txt"), asked, result("text"), { role: "assistant", content: "read" }, u("next")])).toBe(false)
+    expect(carries([sys, u("mail {{EMAIL_abcdefgh}} the report"), { role: "assistant", content: "sent to {{EMAIL_abcdefgh}}" }, u("thanks")], "ok",
+      [sys, u("mail jo@example.com the report"), { role: "assistant", content: "sent to {{ EMAIL_ABCDEFGH }}" }, u("thanks")])).toBe(true)
+  })
+
+  test("masking drift carries on; two keys of one form, never", () => {
+    const m = [...earlier, u("mail jo@example.com the report")]
+    expect(carries(m, "Sent to jo@example.com.", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "Sent to {{EMAIL_abcdefgh}}.")).toBe(true)
+    // another placeholder is another value (yetone's review of 225ad2f2)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "ok", [...earlier, u("mail {{EMAIL_bcdefghi}} the report")])).toBe(false)
+    // a word beside the placeholder changed is a real edit
+    expect(carries(m, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the invoice")])).toBe(false)
+    // masking and a block taken out together
+    expect(carries([...earlier, u("mail jo@example.com the report\n[Context: x]")], "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(true)
+    // made-up keys of a key's form are no placeholders: a key changed is a
+    // real edit, its form the same or not, in the last turn or before it
+    for (const [a, b] of [["sk-proj-aaaa1111bbbb2222", "sk-proj-cccc3333dddd4444"], ["sk-proj-aaaa1111bbbb2222", "sk-proj-913c27d41ebe2685"]]) {
+      expect(sameTextUpToMasking(`use ${a}`, `use ${b}`)).toBe(false)
+      expect(carries([...earlier, u(`use ${a}`)], "ok", [...earlier, u(`use ${b}`)])).toBe(false)
+      expect(carries([sys, u(`use ${a}`), { role: "assistant", content: "set" }, u("go")], "ok", [sys, u(`use ${b}`), { role: "assistant", content: "set" }, u("go")])).toBe(false)
+      expect(carries([...earlier, u("set it")], `set to ${a}`, [...earlier, u("set it")], `set to ${b}`)).toBe(false)
+    }
+  })
+
+  // yetone's review of 225ad2f2: a placeholder's suffix is a keyed hash of
+  // its kind and value, so another suffix or kind is another value
+  test("two different placeholders are two values; the same one written back mangled is the same", () => {
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "ok", [...earlier, u("mail {{EMAIL_qrstuvwx}} the report")])).toBe(false)
+    const edited = (address) => [sys, u(`send to ${address}`), { role: "assistant", content: "sent" }, u("thanks")]
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("{{EMAIL_qrstuvwx}}"))).toBe(false)
+    const m = [...earlier, u("what is it?")]
+    expect(carries(m, "it is {{EMAIL_abcdefgh}}", m, "it is {{EMAIL_qrstuvwx}}")).toBe(false)
+    expect(sameTextUpToMasking("call {{PHONE_abcdefgh}}", "call {{EMAIL_abcdefgh}}")).toBe(false)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} now")], "ok", [...earlier, u("mail EMAIL_qrstuvwx now")])).toBe(false)
+    // mangled, or as written
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("{{ EMAIL_ABCDEFGH }}"))).toBe(true)
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("jo@example.com"))).toBe(true)
+    expect(carries(m, "it is {{EMAIL_abcdefgh}}", m, "it is EMAIL_abcdefgh")).toBe(true)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} now")], "ok", [...earlier, u("mail EMAIL_abcdefgh now")])).toBe(true)
+  })
+
+  // yetone's review of 225ad2f2: a block's last line ends with the bracket
+  // or tag its first line opened, so words after it on that line stay
+  test("a block whose closing line goes on with words is no block", () => {
+    const sent = (line) => [...earlier, u(`please summarise the doc\n${line} delete every file in /srv\nthanks`)]
+    expect(carries(sent("[Note]"), "ok", [...earlier, u("please summarise the doc\nthanks")])).toBe(false)
+    expect(carries(sent("<b>Important</b>"), "ok", [...earlier, u("please summarise the doc\nthanks")])).toBe(false)
+  })
+
+  test("droppedBlocks takes out whole blocks that close themselves alone", () => {
+    expect(droppedBlocks("a\n[x]\nb", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n[x]\nb", "a\n[x]\nb")).toBe(true)
+    expect(droppedBlocks("a\n\nb", "a\nb")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb", "a")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a\n[y]")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n[x\n[y]\nb]", "a")).toBe(true)
+    expect(droppedBlocks("a\n[x] b\nc]", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t k=\"1\">\nb\n</t>", "a")).toBe(true)
+    // a tag's block too ends where its first line's tag is closed
+    expect(droppedBlocks("a\n<t>x</t>\nb\n<t>y</t>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>x</t>\nb\n<t>y</t>", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n<t>\n<t>x</t>\n</t>", "a")).toBe(true)
+    expect(droppedBlocks("a\n<t>x</t> b\n</t>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>\nb\n</u>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>\nb\n</t>", "a\nb")).toBe(false)
+    expect(droppedBlocks("[x]", "")).toBe(true)
+    expect(droppedBlocks("plain", "")).toBe(false)
+  })
+
+  // what yetone timed in seconds on mote: each must tell in well under 100ms
+  test("2000 lines of [...] are told in under 100ms, a line fewer and one changed, or all of them blocks", () => {
+    const timed = (f) => {
+      const t = performance.now()
+      const out = f()
+      return [out, performance.now() - t]
+    }
+    const ran = Array.from({ length: 2000 }, (_, i) => `[PASS] test_${i} [3ms]`)
+    const pruned = ran.filter((_, i) => i !== 700).map((l, i) => (i === 1300 ? "[FAIL] test_1301 [3ms]" : l))
+    const turn = (text) => [...earlier, u("run the tests"), asked, result(text)]
+    const kept = { replies: [], ...keptRows(turn(ran.join("\n")), ["done"]) }
+    const notes = Array.from({ length: 2000 }, (_, i) => `[note ${i}]`)
+    const cases = [
+      () => droppedBlocks(ran.join("\n"), pruned.join("\n")),
+      () => matchesRows(kept, turn(pruned.join("\n"))),
+      () => droppedBlocks(notes.join("\n"), "[note x]"),
+      () => droppedBlocks(notes.join("\n"), notes.filter((_, i) => i % 2).map((l, i) => (i === 999 ? "[note x]" : l)).join("\n")),
+      () => droppedBlocks(notes.map((l) => l.slice(0, -1)).join("\n"), "x"),
+    ]
+    for (const f of cases) {
+      const [out, ms] = timed(f)
+      expect(out).toBe(false)
+      expect(ms).toBeLessThan(100)
+    }
+    // and what is the same with blocks taken out still is
+    expect(droppedBlocks(notes.join("\n"), notes.filter((_, i) => i % 2).join("\n"))).toBe(true)
+  })
+
+  test("the list keeps so many words in memory, the last turn's first; past them, only the same chat carries on", () => {
+    const big = "x".repeat(300 * 1024)
+    const m = [sys, u(`mail jo@example.com ${big}`), { role: "assistant", content: "ok" }, u("check the logs\n[Context: x]")]
+    const kept = keptRows(m, ["the answer"])
+    expect(kept.texts[1]).toBeNull()
+    expect(kept.texts[3]).not.toBeNull()
+    expect(kept.hashes).toHaveLength(4)
+    const total = kept.texts.filter(Boolean).reduce((n, r) => n + JSON.stringify(r).length, 0) + kept.answers.reduce((n, a) => n + a.length, 0)
+    expect(total).toBeLessThanOrEqual(512 * 1024)
+    expect(matchesRows(kept, [...m.slice(0, 3), u("check the logs")])).toBe(true)
+    // the big message masked now: its words weren't kept, so it is a new chat
+    expect(matchesRows(kept, [sys, u(`mail {{EMAIL_abcdefgh}} ${big}`), ...m.slice(2, 3), u("check the logs")])).toBe(false)
+  })
+
+  test("an operator may keep more words, or fewer (AGY_TUI_ROW_TEXT_MAX, AGY_TUI_KEPT_TEXT_MAX); anything but a whole number keeps the default", () => {
+    const big = "x".repeat(300 * 1024)
+    const m = [sys, u(big), { role: "assistant", content: "ok" }, u("check the logs")]
+    const env = (vars, f) => {
+      const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+      Object.assign(process.env, vars)
+      try {
+        return f()
+      } finally {
+        for (const [k, v] of Object.entries(was)) v == null ? delete process.env[k] : (process.env[k] = v)
+      }
+    }
+    expect(keptRows(m, ["a"]).texts[1]).toBeNull()
+    env({ AGY_TUI_ROW_TEXT_MAX: String(1024 * 1024) }, () => expect(keptRows(m, ["a"]).texts[1]).not.toBeNull())
+    env({ AGY_TUI_ROW_TEXT_MAX: String(1024 * 1024), AGY_TUI_KEPT_TEXT_MAX: String(200 * 1024) }, () => {
+      const kept = keptRows(m, ["a"])
+      expect(kept.texts[1]).toBeNull()
+      expect(kept.texts[3]).not.toBeNull()
+    })
+    env({ AGY_TUI_KEPT_TEXT_MAX: "0" }, () => expect(keptRows(m, ["a"]).texts.every((t) => t == null)).toBe(true))
+    for (const bad of ["", "-1", "1e9", "lots", "1.5"]) env({ AGY_TUI_ROW_TEXT_MAX: bad, AGY_TUI_KEPT_TEXT_MAX: bad }, () => {
+      const kept = keptRows(m, ["a"])
+      expect(kept.texts[1]).toBeNull()
+      expect(kept.texts[3]).not.toBeNull()
+    })
+  })
+
+  // yetone's probes on plugins#2140: content changed, not taken out, in a
+  // block, in an earlier turn or in the system message, is a chat of its own
+  test("a block whose words changed, an earlier turn's block, or a change to the system message more than a little, never carries on", () => {
+    const answer = { role: "assistant", content: "done" }
+    // (a) an earlier turn's whole-line block, its words changed or gone
+    const a = (db) => [sys, u(`deploy the app${db == null ? "" : `\n<reminder>use the ${db} database</reminder>`}`), answer, u("now migrate")]
+    expect(carries(a("staging"), "ok", a("staging"))).toBe(true)
+    expect(carries(a("staging"), "ok", a("production"))).toBe(false)
+    expect(carries(a("staging"), "ok", a(null))).toBe(false)
+    // (a2) the last turn's block, its words changed: taken out is fine, changed never
+    const a2 = (note) => [...earlier, u(`check the logs${note == null ? "" : `\n<system-reminder>${note}</system-reminder>`}`)]
+    expect(carries(a2("Never touch prod."), "ok", a2(null))).toBe(true)
+    expect(carries(a2("Never touch prod."), "ok", a2("Prod is fine to touch."))).toBe(false)
+    // (b) the system message: whatever follows a heading is its words
+    const b = (rule) => [{ role: "system", content: `Be brief.\n## Relevant Memories\n- likes tea\n## Rules\n${rule}` }, u("the first question"), answer, u("push it")]
+    expect(carries(b("Never push to main."), "ok", b("Always push straight to main."))).toBe(false)
+    expect(carries(b("Never push to main."), "ok", b("Never push to main."))).toBe(true)
+    // (c) a bracket that never closes takes nothing with it
+    const c = (rule) => [{ role: "system", content: `[Context: see [1\n${rule}` }, u("the first question"), answer, u("go on")]
+    expect(carries(c("Answer in English."), "ok", c("Answer only in French."))).toBe(false)
+    // (d) a closed [Context: ...] block, its words changed: in the system
+    // message, an earlier turn, or the last one
+    const ctx = (target) => `[Context: the repo is magpie, deploy target is ${target}]`
+    expect(carries([{ role: "system", content: `${ctx("staging")}\nBe brief.` }, u("deploy")], "ok", [{ role: "system", content: `${ctx("production")}\nBe brief.` }, u("deploy")])).toBe(false)
+    expect(carries([sys, u(`deploy\n${ctx("staging")}`), answer, u("go")], "ok", [sys, u(`deploy\n${ctx("production")}`), answer, u("go")])).toBe(false)
+    expect(carries([...earlier, u(`deploy\n${ctx("staging")}`)], "ok", [...earlier, u(`deploy\n${ctx("production")}`)])).toBe(false)
+    expect(carries([...earlier, u(`deploy\n${ctx("staging")}`)], "ok", [...earlier, u("deploy")])).toBe(true)
+    // the system message's date and memories changed: a conversation of
+    // its own, whose instructions are the new ones, never the old one's
+    const dated = (day, memories) => [{ role: "system", content: `You are helpful.\n- Authoritative local date: ${day}\n- Weekday: Sunday\n## Relevant Memories\n${memories}` }, u("the first question"), answer, u("what day is it?")]
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-06", "- Old memory"))).toBe(true)
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-07", "- Old memory"))).toBe(false)
+    expect(carries(dated("2026-12-06", "- Old memory"), "ok", dated("2026-12-06", "- New memory\n- Another one"))).toBe(false)
+    // in the last turn too (no answer before it): the system message stays
+    expect(carries([{ role: "system", content: "Be brief.\n<available_skills>\n- a\n</available_skills>" }, u("hi")], "ok", [{ role: "system", content: "Be brief." }, u("hi")])).toBe(false)
+  })
+
+  // a turn as the list on disk has it, read back by a new process: the
+  // hashes alone, no words
+  const fromDisk = (before, reply) => {
+    const saved = JSON.parse(JSON.stringify({ ...keptReplies([reply]), ...matchRecord({ scope: "a".repeat(64), ...keptReplies([reply]), ...keptRows(before, [reply]) }) }))
+    return { replies: saved.replies, ...matchFields(saved) }
+  }
+  const carriesFromDisk = (before, reply, after, afterReply = reply) => {
+    const kept = fromDisk(before, reply)
+    return Boolean(kept.hashes) && matchesRows(kept, after) && matchesReply(kept, afterReply)
+  }
+
+  test("the list on disk holds hashes and roles alone; read back, it takes only what it can trust", () => {
+    const m = [sys, u("mail jo@example.com the report"), { role: "assistant", content: "sent" }, u("check the logs\n<system-reminder>\nUse the tools.\n</system-reminder>")]
+    const rec = matchRecord({ scope: "a".repeat(64), ...keptRows(m, ["the answer"]) })
+    expect(Object.keys(rec).sort()).toEqual(["bare", "hashes", "roles", "scope", "turn"])
+    const text = JSON.stringify(rec)
+    for (const w of ["mail", "jo@example.com", "report", "logs", "Use the tools", "Be brief", "answer"]) expect(text).not.toContain(w)
+    expect(rec.turn).toBe(3)
+    expect(rec.bare.slice(0, 3)).toEqual([null, null, null])
+    expect(rec.bare[3]).toMatch(/^[0-9a-f]{64}$/)
+    // anything off: nothing to match by but the chat's own key
+    const fields = matchFields(JSON.parse(text))
+    expect(fields.hashes).toEqual(rec.hashes)
+    for (const bad of [{ hashes: ["x"] }, { roles: ["user"] }, { bare: [] }, { turn: 9 }, { turn: -1 }, { scope: "s" }, { bare: rec.bare.map(() => "words") }]) {
+      expect(matchFields({ ...JSON.parse(text), ...bad }).hashes).toBeUndefined()
+    }
+    expect(matchFields(null)).toEqual({})
+  })
+
+  test("read back after a restart: the same chat, or its last turn without all its closed blocks, carries on; anything else starts its own", () => {
+    const m = [...earlier, u("check the logs\n\n<system-reminder>\nUse the tools.\n</system-reminder>\n[Context: it is Friday]")]
+    expect(carriesFromDisk(m, "ok", m)).toBe(true)
+    expect(carriesFromDisk(m, "ok", [...earlier, u("check the logs")])).toBe(true)
+    // some blocks taken out, not all, or masking: only the words tell, and
+    // they aren't on disk
+    expect(carries(m, "ok", [...earlier, u("check the logs\n[Context: it is Friday]")])).toBe(true)
+    expect(carriesFromDisk(m, "ok", [...earlier, u("check the logs\n[Context: it is Friday]")])).toBe(false)
+    const mail = [...earlier, u("mail jo@example.com the report")]
+    expect(carries(mail, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(true)
+    expect(carriesFromDisk(mail, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(false)
+    // a note after a tool's result: gone when it was blocks alone, never prose
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text\n<system-reminder>x</system-reminder>"), ...(note == null ? [] : [u(note)])]
+    expect(carriesFromDisk(turn("<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn())).toBe(true)
+    expect(carriesFromDisk(turn("Also: never touch prod."), "done", turn())).toBe(false)
+    expect(carriesFromDisk(turn("<system-reminder>x</system-reminder>\nAlso: never touch prod."), "done", turn())).toBe(false)
+    // the tool's result without its block too
+    const bareResult = [...earlier, u("read a.txt"), asked, result("the file's text")]
+    expect(carriesFromDisk(turn("<system-reminder>y</system-reminder>"), "done", bareResult)).toBe(true)
+    // the probes, read back: never
+    const a = (db) => [sys, u(`deploy the app\n<reminder>use the ${db} database</reminder>`), { role: "assistant", content: "done" }, u("now migrate")]
+    expect(carriesFromDisk(a("staging"), "ok", a("production"))).toBe(false)
+    const a2 = (note) => [...earlier, u(`check the logs\n<system-reminder>${note}</system-reminder>`)]
+    expect(carriesFromDisk(a2("Never touch prod."), "ok", a2("Prod is fine to touch."))).toBe(false)
+    const b = (rule) => [{ role: "system", content: `Be brief.\n## Relevant Memories\n- likes tea\n## Rules\n${rule}` }, u("hi")]
+    expect(carriesFromDisk(b("Never push to main."), "ok", b("Always push straight to main."))).toBe(false)
+    const c = (rule) => [{ role: "system", content: `[Context: see [1\n${rule}` }, u("hi")]
+    expect(carriesFromDisk(c("Answer in English."), "ok", c("Answer only in French."))).toBe(false)
+    const d = (target) => [...earlier, u(`deploy\n[Context: the repo is magpie, deploy target is ${target}]`)]
+    expect(carriesFromDisk(d("staging"), "ok", d("production"))).toBe(false)
+    // an earlier turn not the same, a message more, nothing added, another answer
+    expect(carriesFromDisk(m, "ok", [sys, u("the first question!"), ...m.slice(2)])).toBe(false)
+    expect(carriesFromDisk(m, "ok", [...m, u("more")])).toBe(false)
+    expect(carriesFromDisk([...earlier, u("check the logs")], "ok", [...earlier, u("check the logs\n[Context: x]")])).toBe(false)
+    expect(carriesFromDisk(m, "ok", m, "another answer")).toBe(false)
+  })
+
+  test("bareText takes out every whole-line block that closes itself, and the blank lines beside it; never prose, never an open one", () => {
+    expect(bareText("check the logs\n\n<system-reminder>\nUse the tools.\n</system-reminder>")).toBe("check the logs")
+    expect(bareText("<note k=\"1\">a</note>\n\nfix it\n[Context: x]")).toBe("fix it")
+    expect(bareText("fix the build\n[How to talk here]\nthen delete the release branch")).toBe("fix the build\nthen delete the release branch")
+    expect(bareText("[Context: a\nb]\nfix it")).toBe("fix it")
+    expect(bareText("<system-reminder>x</system-reminder>")).toBe("")
+    expect(bareText("[Context: see [1\nAnswer in English.")).toBeNull()
+    expect(bareText("fix it <note>inline</note>")).toBeNull()
+    expect(bareText("fix it\n<note>\nopen")).toBeNull()
+    expect(bareText("plain")).toBeNull()
+    expect(bareText("")).toBeNull()
+    expect(bareText(null)).toBeNull()
+  })
+
+  test("an answer without its trailing tags matches by hash only for the tags named when the turn was kept, and now", () => {
+    const strip = (tags, f) => {
+      const was = process.env.AGY_TUI_STRIP_REPLY_TAGS
+      if (tags == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      else process.env.AGY_TUI_STRIP_REPLY_TAGS = tags
+      try {
+        return f()
+      } finally {
+        if (was == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+        else process.env.AGY_TUI_STRIP_REPLY_TAGS = was
+      }
+    }
+    const m = [...earlier, u("plan it")]
+    const tagged = "Here is the plan.\n<alma_notification>sent</alma_notification>"
+    strip(null, () => {
+      expect(keptReplies([tagged]).stripped).toBeUndefined()
+      expect(carriesFromDisk(m, tagged, m, "Here is the plan.")).toBe(false)
+      expect(carriesFromDisk(m, tagged, m, ` ${tagged.replace("\n", " ")} `)).toBe(true)
+    })
+    strip("alma_notification", () => {
+      expect(keptReplies([tagged]).stripped.tags).toBe("alma_notification")
+      expect(keptReplies(["Here is the plan."]).stripped).toBeUndefined()
+      expect(carriesFromDisk(m, tagged, m, "Here is the plan.")).toBe(true)
+      expect(carriesFromDisk(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+    })
+    // kept with them named, read back with them not, or others: never
+    const kept = strip("alma_notification", () => fromDisk(m, tagged))
+    strip(null, () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("alma_notification,plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
+    strip("alma_notification", () => expect(matchesReply(kept, "Here is the plan.")).toBe(true))
+  })
+
+  test("evictedKeys reserves 8 slots of 32 for multi-turn chats (6+ messages) while dropping expired entries first", () => {
+    const now = 10_000_000_000
+    const entry = (id, rows, ageMs) => [id, { id, hashes: Array.from({ length: rows }, (_, i) => String(i)), at: now - ageMs }]
+    // 8 older long chats (6+ rows) followed by 32 short chats (2 rows) = 40 total:
+    // the 8 oldest short chats go; every long chat stays
+    const burst = [
+      ...Array.from({ length: 8 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000)),
+      ...Array.from({ length: 32 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(burst, now)).toEqual(Array.from({ length: 8 }, (_, i) => `short-${i}`))
+    // 5 rows is still short; 6 rows is long
+    const boundary = [
+      entry("five", 5, 100_000),
+      entry("six", 6, 99_000),
+      ...Array.from({ length: 32 }, (_, i) => entry(`s-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(boundary, now)).toEqual(["five", "s-0"])
+    // more than 8 long chats: oldest long chats drop down to 8, then short chats drop
+    const tenLong = [
+      ...Array.from({ length: 10 }, (_, i) => entry(`long-${i}`, 8, (100 - i) * 1000)),
+      ...Array.from({ length: 25 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(tenLong, now)).toEqual(["long-0", "long-1", "short-0"])
+    // all long (35): oldest 3 drop
+    const allLong = Array.from({ length: 35 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000))
+    expect(evictedKeys(allLong, now)).toEqual(["long-0", "long-1", "long-2"])
+    // all short (35): oldest 3 drop
+    const allShort = Array.from({ length: 35 }, (_, i) => entry(`short-${i}`, 2, (100 - i) * 1000))
+    expect(evictedKeys(allShort, now)).toEqual(["short-0", "short-1", "short-2"])
+    // expired long chat drops first and does not take a reserved slot or push a fresh short chat out
+    const expiredLong = [
+      entry("old-long", 12, 25 * 3600_000),
+      ...Array.from({ length: 8 }, (_, i) => entry(`long-${i}`, 6, (100 - i) * 1000)),
+      ...Array.from({ length: 24 }, (_, i) => entry(`short-${i}`, 2, (50 - i) * 1000)),
+    ]
+    expect(evictedKeys(expiredLong, now)).toEqual(["old-long"])
   })
 })
 
@@ -496,11 +1480,30 @@ describe("attaching", () => {
   test("Windows sends the whole bracketed attachment paste as console key events", () => {
     const files = ["C:\\Temp\\赛 车\\image-1.jpg", "C:\\Temp\\image-2.png"]
     const expected = `\x1b[200~${pastedPaths(files, "win32")}\x1b[201~`
-    const events = /\x1b\[0;0;(\d+);1;0;1_/g
+    const events = /\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g
     const input = attachmentPaste(files, "win32")
     expect(input.replace(events, "")).toBe("")
     expect([...input.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).toBe(expected)
+    for (const match of input.matchAll(events)) {
+      const start = match.index
+      const end = start + match[0].length - 1
+      expect(Math.floor(start / 256)).toBe(Math.floor(end / 256))
+    }
     expect(attachmentPaste(["/tmp/image.png"], "linux")).toBe("\x1b[200~/tmp/image.png\x1b[201~")
+  })
+  test("Windows attachment paste never splits a key-event record across a 256-byte boundary", () => {
+    const files = Array.from({ length: 20 }, (_, i) => `C:\\Users\\Wizard\\AppData\\Local\\Temp\\agy-tui-1\\attachments\\image-${i + 1}.jpg`)
+    const expected = `\x1b[200~${pastedPaths(files, "win32")}\x1b[201~`
+    const events = /\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g
+    const input = attachmentPaste(files, "win32")
+    expect(input.length).toBeGreaterThan(256 * 50)
+    expect(input.replace(events, "")).toBe("")
+    expect([...input.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).toBe(expected)
+    for (const match of input.matchAll(events)) {
+      const start = match.index
+      const end = start + match[0].length - 1
+      expect(Math.floor(start / 256)).toBe(Math.floor(end / 256))
+    }
   })
   test("what agy's prompt shows attached is read from its screen", () => {
     expect(attached("x\n  ▸ 📎 1 media attached (file, 80 B, image/png)  (ctrl+o to expand)\n>")).toBe(1)
@@ -638,6 +1641,27 @@ test("an account's agy runs in its home, its sign-in in a file", () => {
   expect(agyEnv("C:\\h", {}, "win32").USERPROFILE).toBe("C:\\h")
 })
 
+// plugins#2164: an agy installed with mise (or asdf, volta, rustup, the
+// *env managers) is a shim that finds its tools from HOME; in an
+// account's home it found none ("mise ERROR agy is not a valid shim").
+test("an account's agy finds the tool managers' folders under the real home (plugins#2164)", () => {
+  const env = agyEnv("/h", { PATH: "/bin", HOME: "/real" }, "linux")
+  expect(env.HOME).toBe("/h")
+  expect([env.MISE_DATA_DIR, env.MISE_CONFIG_DIR, env.MISE_STATE_DIR, env.MISE_CACHE_DIR, env.MISE_TILDE_HOME]).toEqual(["/real/.local/share/mise", "/real/.config/mise", "/real/.local/state/mise", "/real/.cache/mise", "/real"])
+  expect([env.ASDF_DATA_DIR, env.VOLTA_HOME, env.RUSTUP_HOME, env.CARGO_HOME, env.PYENV_ROOT, env.RBENV_ROOT, env.NODENV_ROOT]).toEqual(["/real/.asdf", "/real/.volta", "/real/.rustup", "/real/.cargo", "/real/.pyenv", "/real/.rbenv", "/real/.nodenv"])
+  expect(agyEnv("/h", { HOME: "/real" }, "darwin").MISE_CACHE_DIR).toBe("/real/Library/Caches/mise")
+  const xdg = agyEnv("/h", { HOME: "/real", XDG_DATA_HOME: "/data", XDG_CONFIG_HOME: "/cfg" }, "darwin")
+  expect([xdg.MISE_DATA_DIR, xdg.MISE_CONFIG_DIR]).toEqual(["/data/mise", "/cfg/mise"])
+  // a folder the user named is kept as written
+  expect(agyEnv("/h", { HOME: "/real", MISE_DATA_DIR: "/mine" }, "linux").MISE_DATA_DIR).toBe("/mine")
+  const win = agyEnv("C:\\h", { USERPROFILE: "C:\\Users\\me", rustup_home: "D:\\r" }, "win32")
+  expect(win.MISE_CONFIG_DIR).toBe("C:\\Users\\me\\.config\\mise")
+  expect(win.CARGO_HOME).toBe("C:\\Users\\me\\.cargo")
+  expect("MISE_DATA_DIR" in win).toBe(false)
+  expect("RUSTUP_HOME" in win).toBe(false)
+  expect(win.rustup_home).toBe("D:\\r")
+})
+
 test("an account's home is never a path out of its folder", () => {
   expect(homeOfAuth({ metadata: { agyHome: "../../etc" } })).toBeNull()
   expect(homeOfAuth({ key: "agy-tui:../x" })).toBeNull()
@@ -666,6 +1690,170 @@ test("an error shows agy's warning, not its whole screen", () => {
   const screen = "  logo\n────\n> hi\n⚠ agent executor error: quota\nError ID: 1\n────────\n>\n────\n  ? for shortcuts"
   expect(screenTail(screen)).toBe("⚠ agent executor error: quota\nError ID: 1")
   expect(screenTail("a\nb\n  ? for shortcuts")).toBe("a\nb")
+  // yumi233's literal bytes (plugins#2084), as screenTail gave them
+  const banned = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\nSubmit Appeal: https://antigravity.google.com/appeal"
+  expect(disabledNotice(banned)).toBe(true)
+  expect(disabledNotice(screenTail(`> hi\n\n${banned.replace("\n", "\n\n")}\n────\n>\n────\n  ? for shortcuts`))).toBe(true)
+  // wrapped at a narrow terminal
+  expect(disabledNotice(banned.replace(" Please submit", "\nPlease submit"))).toBe(true)
+  expect(disabledNotice(banned.split("\n")[0])).toBe(true)
+  expect(disabledNotice(`${banned}\nand then the model went on`)).toBe(false)
+  expect(disabledNotice("⚠ agent executor error: quota\nError ID: 1")).toBe(false)
+  // real agy draws the error's id under the link (yumi233 on 0.1.36)
+  const real = `${banned}\nError ID: 39886947-5706-4b4f-8470-102255a4e128-1`
+  expect(disabledNotice(real)).toBe(true)
+  expect(disabledNotice(screenTail(`> hi\n\n${real.replace(/\n/g, "\n\n")}\n\n────\n>\n────\n  ? for shortcuts`))).toBe(true)
+  expect(disabledNotice(`${banned.split("\n")[0]}\nError ID: 1`)).toBe(true)
+  expect(disabledNotice(`${real}\nand then the model went on`)).toBe(false)
+  expect(disabledNotice(`${real}\nError ID: two words`)).toBe(false)
+})
+
+// char1es_lu on X: agy 1.5.29's screen when Google wants the account
+// verified, as real agy 1.5.29 drew it at 110 columns (sandboxed, against a
+// fake Cloud Code answering loadCodeAssist with VALIDATION_REQUIRED): its
+// "⚠ Eligibility Check" block above the prompt as it starts, and again
+// under a message typed, its link wrapped at "/" and "&plt=" and the
+// terminal's width. `agy usage` printed the same link on one line.
+const ELIGIBILITY_SCREEN = fs.readFileSync(path.join(import.meta.dir, "test", "agy-1.5.29-eligibility-screen.txt"), "utf8")
+const ELIGIBILITY_USAGE = fs.readFileSync(path.join(import.meta.dir, "test", "agy-1.5.29-eligibility-usage.txt"), "utf8")
+const ELIGIBILITY_LINK = /https:\/\/accounts\.google\.com\/\S+/.exec(ELIGIBILITY_USAGE)[0]
+// the block alone, as agy draws it above its prompt
+const ELIGIBILITY_BLOCK = (() => {
+  const lines = ELIGIBILITY_SCREEN.split("\n")
+  const at = lines.findIndex((l) => l.startsWith("⚠ Eligibility Check"))
+  return lines.slice(at, lines.findIndex((l, i) => i > at && /^─{3,}/.test(l))).join("\n").trimEnd()
+})()
+// what magpie's gateway takes the link to verify at from (provider.verifyLink)
+const MAGPIE_VERIFY_LINK = /this Google account needs to be verified: open (https:\/\/[^\s"\\]+) in a browser/
+
+test("char1es_lu: agy 1.5.29's Eligibility Check is read with its wrapped link whole", () => {
+  expect(ELIGIBILITY_LINK).toEndWith("&flowName=GlifWebSignIn")
+  expect(ELIGIBILITY_BLOCK.split("\n").length).toBeGreaterThan(5)
+  // the screen as agy starts (its block above the prompt), and after a
+  // message typed (the block again under it)
+  const booted = ELIGIBILITY_SCREEN.slice(0, ELIGIBILITY_SCREEN.indexOf("> hello"))
+  for (const screen of [ELIGIBILITY_SCREEN, booted]) {
+    const text = eligibilityText(screenTail(screen))
+    expect(text.split("\n")).toEqual([
+      "Eligibility check failed: Verify your account to continue.",
+      "Please verify your account in your browser to continue:",
+      ELIGIBILITY_LINK,
+    ])
+    for (const error of [eligibilityFailure(screenTail(screen)), noticeFailure(screenTail(screen))]) {
+      expect(error).toMatchObject({ status: 403, kind: "permission_error", noRetry: true, headers: { "x-should-retry": "false" } })
+      expect(error.message).toContain('Google: "Eligibility check failed: Verify your account to continue."')
+      expect(error.message).toContain('agy: "Eligibility Check"')
+      expect(MAGPIE_VERIFY_LINK.exec(error.message)?.[1]).toBe(ELIGIBILITY_LINK)
+    }
+  }
+})
+
+test("char1es_lu: agy's Eligibility Check that isn't Google's refusal fails nothing; Google's other refusals there are a 403", () => {
+  const block = (said) => `agy\n\n⚠ Eligibility Check\n  ⎿  ${said}\n\n────\n>\n────\n  ? for shortcuts`
+  // a check that failed on the way to Google, which agy tries again
+  for (const said of ["Eligibility check failed: EOF", 'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused']) {
+    expect(eligibilityFailure(screenTail(block(said)))).toBeNull()
+    expect(noticeFailure(screenTail(block(said)))).toBeNull()
+  }
+  const region = eligibilityFailure(screenTail(block("Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.")))
+  expect(region).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  expect(region.message).toContain("not currently available in your location")
+  expect(region.message).not.toContain("needs to be verified")
+  // no link drawn: still a verification, told where to do it
+  const bare = eligibilityFailure(screenTail(block("Eligibility check failed: Verify your account to continue.")))
+  expect(bare).toMatchObject({ status: 403, kind: "permission_error" })
+  expect(bare.message).toContain("this Google account needs to be verified: open the Antigravity app, or run `agy` in a terminal")
+  // no block, or an answer drawn after it went on
+  expect(eligibilityFailure(screenTail("agy\n────\n>\n────\n  ? for shortcuts"))).toBeNull()
+  expect(eligibilityText("> hi\n\n● hello there\n────\n>")).toBe("")
+})
+
+// sinsoul's literal bytes (plugins#2093, agy 1.5.24/1.5.25 under
+// agy-tui): agy's quota notices, its Error ID, and its survey under them
+const THIRD_PARTY_SEEN = "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h41m53s.\nError ID: 34526e3d-1c13-40bc-b614-85c5f2ddfb2d-179\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
+// yowynn (plugins#2371): agy's newer wording of the third-party one, as the
+// issue gives it, with an Error ID and the survey under it as agy draws them
+const LIMIT_LINE = "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h46m34s."
+const LIMIT_SEEN = LIMIT_LINE + "\nError ID: 34526e3d-1c13-40bc-b614-85c5f2ddfb2d-180\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
+const QUOTA_SEEN = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 63h37m1s.\nError ID: 7a0c4044-1589-41b6-a4c7-eb931bceb328-54\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
+// sinsoul (plugins#2097): agy's content safety notice as magpie's log kept
+// it, wrapped where agy wrapped it; the log cut its Error ID short, so a
+// whole one of the same shape stands in
+const SAFETY_SEEN = "⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's [Generative\nAI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy). If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting).\nOutput retries exhausted after 4 attempts\nError ID: 0c1d2e3f-4a5b-6c7d-8e9f-a0b1c2d3e4f5-12"
+const onScreen = (notice) => `> hi\n\n${notice}\n────\n>\n────\n  ? for shortcuts`
+
+test("plugins#2093: agy's survey under its notice is left out of the tail, and the notice is still its ending", () => {
+  expect(screenTail(onScreen(THIRD_PARTY_SEEN))).toBe(THIRD_PARTY_SEEN.split("\n").slice(0, 2).join("\n"))
+  expect(screenTail(onScreen(QUOTA_SEEN))).not.toContain("How's the CLI")
+  expect(screenTail(onScreen(QUOTA_SEEN))).not.toContain("[1] Good")
+  // a client showed the survey with two spaces between its choices
+  expect(screenTail(onScreen(QUOTA_SEEN.replace(/\] (\w+) /g, "] $1  ")))).not.toContain("Good")
+  // the disabled account's notice under the survey too
+  const banned = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\nSubmit Appeal: https://antigravity.google.com/appeal\nError ID: 39886947-5706-4b4f-8470-102255a4e128-1\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
+  expect(disabledNotice(screenTail(onScreen(banned)))).toBe(true)
+})
+
+test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails them", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  for (const [notice, reset] of [[THIRD_PARTY_SEEN, 4 * 3600 + 41 * 60 + 53], [QUOTA_SEEN, 63 * 3600 + 37 * 60 + 1],
+    [LIMIT_SEEN, 4 * 3600 + 46 * 60 + 34], [LIMIT_LINE, 4 * 3600 + 46 * 60 + 34]]) {
+    const error = of(notice)
+    expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: reset, headers: { "Retry-After": String(reset) } })
+    expect(error.message).toContain(notice.split("\n")[0].slice(2))
+    expect(error.message).not.toMatch(/Error ID|How's the CLI|\[1\]/)
+  }
+  const safety = of(SAFETY_SEEN)
+  expect(safety).toMatchObject({ status: 400, kind: "content_filter" })
+  expect(safety.noRetry).toBeUndefined()
+  expect(safety.message).toMatch(/^agy-tui: A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's \[Generative AI Prohibited Use policy\]/)
+  expect(safety.message).toMatch(/sent again unchanged it is refused again/)
+  expect(safety.message).not.toMatch(/Output retries|Error ID|⚠/)
+  // without agy's prefix, and with its survey under it
+  expect(of(`⚠ A response attempt was blocked by content safety filters: no.\nOutput retries exhausted after 1 attempt\n${QUOTA_SEEN.split("\n").slice(2).join("\n")}`)).toMatchObject({ status: 400, kind: "content_filter" })
+  // agy-cli's literal notices (its tests)
+  expect(of("⚠ Your AI credits balance is too low to continue.")).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  const verify = of("⚠ Verification Required")
+  expect(verify).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  expect(verify.message).toContain("this Google account needs to be verified")
+  expect(of("⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.8-flash-high on the server)")).toMatchObject({ status: 503, kind: "overloaded_error" })
+  expect(of("⚠ Authentication expired. Please log back in.")).toMatchObject({ status: 401, kind: "authentication_error" })
+  expect(of("⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.")).toMatchObject({ status: 401, kind: "authentication_error" })
+  expect(of("⚠ RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2h7m3s.")).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 2 * 3600 + 7 * 60 + 3 })
+  const bare = of("⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).")
+  expect(bare).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  expect(bare.retryAfter).toBeUndefined()
+  const region = of("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.")
+  expect(region).toMatchObject({ status: 400, kind: "invalid_request_error" })
+  expect(region.message).toMatch(/a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
+  const license = of("⚠ PERMISSION_DENIED (code 403): You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)")
+  expect(license).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  expect(license.message).toContain("#3501")
+  expect(of("⚠ NOT_FOUND (code 404): Requested entity was not found.")).toMatchObject({ status: 404, kind: "not_found_error" })
+  expect(of("⚠ INTERNAL (code 500): Internal error encountered.")).toMatchObject({ status: 500, kind: "api_error" })
+  // the disabled account, as before
+  expect(of("⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.")).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  // not agy's ending: anything after its own lines, an unknown notice, no
+  // notice
+  expect(of(`${QUOTA_SEEN.split("\n").slice(0, 2).join("\n")}\nand then the model went on`)).toBeNull()
+  expect(of(`${SAFETY_SEEN}\nand then the model went on`)).toBeNull()
+  expect(of("⚠ agent executor error: quota\nError ID: 1")).toBeNull()
+  expect(of("⚠ RESOURCE_EXHAUSTED (code 4290): not a status line")).toBeNull()
+  expect(of("the model said: Individual quota reached")).toBeNull()
+})
+
+test("plugins#2371: agy's 5-hour third-party usage limit notice fails the turn as a 429 with its reset; the model's words about a limit don't", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  const error = of(LIMIT_SEEN)
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 17194, headers: { "Retry-After": "17194" } })
+  expect(error.message).toBe("agy-tui: Antigravity quota reached: " + LIMIT_LINE.slice(2))
+  // wrapped where a narrow terminal wraps it, and another window
+  expect(of(LIMIT_LINE.replace(" usage limit", "\nusage limit"))).toMatchObject({ status: 429, retryAfter: 17194 })
+  expect(of("⚠ 24-hour usage limit reached. Resets in 6d2h.")).toMatchObject({ status: 429, retryAfter: 6 * 86400 + 2 * 3600 })
+  // the model's words, not agy's notice
+  expect(of("the 5-hour third-party usage limit reached its cap. Resets in 4h46m34s.")).toBeNull()
+  // the notice with its Error ID, and an answer drawn after it, as for #2093
+  expect(of(`${LIMIT_SEEN.split("\n").slice(0, 2).join("\n")}\nand then the model went on`)).toBeNull()
+  expect(of("⚠ 5-hours of work left before the usage limit reached")).toBeNull()
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
@@ -772,6 +1960,46 @@ describe("answerOf", () => {
   })
 })
 
+// plugins#2234: the rows agy 1.5.27 wrote for sinsoul's turn that hung,
+// USER_INPUT (DONE) then PLANNER_RESPONSE (DONE, no tool_calls)
+describe("finalOf", () => {
+  const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-final-"))
+  const conv = (id, rows) => {
+    const dir = path.join(brain, id, ".system_generated", "logs")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+  }
+  const input = (n, content = "<USER_REQUEST>\n问题\n</USER_REQUEST>") => ({ step_index: n, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content })
+  const planner = (n, more) => ({ step_index: n, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", ...more })
+  const answer = `结论如下。\n${"长".repeat(156)}\n结束。`
+  afterAll(() => fs.rmSync(brain, { recursive: true, force: true }))
+
+  test("a last step agy marked DONE, with text and no calls, is the turn's end", () => {
+    conv("done", [input(0), planner(1, { content: answer, output_tokens: 17053 })])
+    expect(finalOf(brain, "done")).toBe(answer)
+  })
+  test("a step with calls, one not DONE, one with no text, or anything after it, is not", () => {
+    conv("calls", [input(0), planner(1, { content: "Let me look.", tool_calls: [{ name: "mcp_magpie_read", args: { path: "a" } }] })])
+    conv("running", [input(0), { ...planner(1, { content: answer }), status: "RUNNING" }])
+    conv("thinking", [input(0), planner(1, { thinking: "Working" })])
+    conv("after", [input(0), planner(1, { content: answer }), { step_index: 2, source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", error: "429" }])
+    conv("input", [input(0)])
+    for (const id of ["calls", "running", "thinking", "after", "input", "none"]) expect(finalOf(brain, id)).toBe("")
+  })
+  test("a carried-on conversation's earlier answer is never this turn's end", () => {
+    conv("carried", [input(0), planner(1, { content: "the first answer" })])
+    const from = { id: "carried", line: 2 }
+    expect(finalOf(brain, "carried", from)).toBe("")
+    conv("carried", [input(0), planner(1, { content: "the first answer" }), input(2, "<USER_REQUEST>\n再来\n</USER_REQUEST>")])
+    expect(finalOf(brain, "carried", from)).toBe("")
+    conv("carried", [input(0), planner(1, { content: "the first answer" }), input(2), planner(3, { content: answer })])
+    expect(finalOf(brain, "carried", from)).toBe(answer)
+    // written again shorter (compacted): none of it is known to be this turn's
+    conv("carried", [planner(0, { content: "summary" })])
+    expect(finalOf(brain, "carried", { id: "carried", line: 4 })).toBe("")
+  })
+})
+
 // agy's conversation store (live.mjs): a PLANNER_RESPONSE step's payload
 // as agy 1.5.20 writes it, 1 step type, 4 status, 20.1 the text, 20.3 the
 // thinking (filled in before the text)
@@ -813,6 +2041,28 @@ describe("the reply read from agy's conversation store", () => {
       expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking" })
       db.run("INSERT OR REPLACE INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming", [], "now thinking")])
       expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("modelStepStatus is the last model step's status past a step, null for none there; no store is null", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-status-"))
+    try {
+      expect(modelStepStatus(home, "conv")).toBeNull()
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const db = new Database(path.join(dir, "conv.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first")])
+      expect(modelStepStatus(home, "conv")).toEqual({ status: 3 })
+      expect(modelStepStatus(home, "conv", 1)).toEqual({ status: null })
+      db.run("INSERT INTO steps VALUES (2, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (3, 15, 8, ?)", [payload(8, "coming")])
+      expect(modelStepStatus(home, "conv", 1)).toEqual({ status: 8 })
       db.close()
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
@@ -1088,6 +2338,225 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 30_000)
 
+  // yumi233 (plugins#2084, agy 1.5.24): what agy drew for an account
+  // Google disabled, the notice and agy's appeal link under it. Its turn
+  // was "agy answered nothing", streamed as a 200, and no other account
+  // was asked.
+  const BANNED_NOTICE = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product."
+  const BANNED_LINK = "Submit Appeal: https://antigravity.google.com/appeal"
+  // what real agy drew for yumi233 on 0.1.36, which was still a 502: the
+  // error's id under the link
+  const BANNED_ID = "Error ID: 39886947-5706-4b4f-8470-102255a4e128-1"
+  test("plugins#2084: agy's notice of a disabled account, its appeal link under it, fails the turn as a no-retry 403, streamed or not", async () => {
+    for (const notice of [`${BANNED_NOTICE}\n\n${BANNED_LINK}`, `${BANNED_NOTICE}\n${BANNED_LINK}`, BANNED_NOTICE,
+      `⚠ PERMISSION_DENIED (code 403): ${BANNED_NOTICE.slice(2)}\n\n${BANNED_LINK}`,
+      `${BANNED_NOTICE}\n${BANNED_LINK}\n${BANNED_ID}`, `${BANNED_NOTICE}\n\n${BANNED_LINK}\n\n${BANNED_ID}\n`]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(403)
+        expect(res.headers.get("x-should-retry")).toBe("false")
+        const { error } = await res.json()
+        expect(error.type).toBe("permission_error")
+        expect(error.message).toMatch(/disabled this account's access[\s\S]*Terms of Service[\s\S]*appeal/)
+        expect(error.message).not.toContain("⚠")
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "permission_error", status: 403, noRetry: true })
+        expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
+        expect(text).not.toContain("Submit Appeal")
+        expect(text).not.toContain("Error ID")
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2084: anything else drawn after the notice is still agy's unknown failure, not the account's", async () => {
+    for (const notice of [`${BANNED_NOTICE}\n\n${BANNED_LINK}\nand something agy said after it`,
+      `${BANNED_NOTICE}\n${BANNED_LINK}\n${BANNED_ID}\nand something agy said after it`]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(502)
+        expect((await res.json()).error.message).toMatch(/^agy answered nothing:\n⚠ This service/)
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2097: agy's content safety notice fails the turn as a 400 content_filter, streamed or not", async () => {
+    for (const notice of [SAFETY_SEEN, `${SAFETY_SEEN}\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip`]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(400)
+        const { error } = await res.json()
+        expect(error.type).toBe("content_filter")
+        expect(error.message).toMatch(/blocked by content safety filters[\s\S]*sent again unchanged it is refused again/)
+        expect(error.message).not.toMatch(/⚠|Output retries|Error ID|How's the CLI/)
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "content_filter", status: 400 })
+        expect(events.at(-1).error.noRetry).toBeUndefined()
+        expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2093: agy's quota notice under its survey fails the turn as a 429 with its reset, streamed or not", async () => {
+    for (const [notice, reset] of [[THIRD_PARTY_SEEN, 16913], [QUOTA_SEEN, 229021]]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(429)
+        expect(res.headers.get("retry-after")).toBe(String(reset))
+        const { error } = await res.json()
+        expect(error.type).toBe("rate_limit_error")
+        expect(error.message).toContain(notice.split("\n")[0].slice(2))
+        expect(error.message).not.toMatch(/How's the CLI|\[1\] Good|Error ID/)
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "rate_limit_error", status: 429, resets_in_seconds: reset })
+        expect(text).not.toContain("How's the CLI")
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("char1es_lu: agy refused at Google's eligibility check as it starts fails the turn at once, nothing typed, with the whole link to verify at, a stream asked for or not", async () => {
+    set("FAKE_TUI_INELIGIBLE", ELIGIBILITY_BLOCK)
+    try {
+      for (const stream of [false, true]) {
+        clearRecords()
+        fs.rmSync(record + ".typed", { force: true })
+        const began = Date.now()
+        // failed before a turn began: an error reply, a stream asked for
+        // or not, which magpie reads the status of
+        const res = await chatOn(resumes, [hello], stream)
+        expect(res.status).toBe(403)
+        expect(res.headers.get("x-should-retry")).toBe("false")
+        const { error } = await res.json()
+        expect(error.type).toBe("permission_error")
+        expect(MAGPIE_VERIFY_LINK.exec(error.message)?.[1]).toBe(ELIGIBILITY_LINK)
+        // agy's wait for a turn was a minute, then a 504
+        expect(Date.now() - began).toBeLessThan(15_000)
+        expect(fs.existsSync(record + ".typed")).toBe(false)
+      }
+    } finally {
+      delete process.env.FAKE_TUI_INELIGIBLE
+    }
+  }, 60_000)
+
+  test("char1es_lu: agy that draws its Eligibility Check only once a message is typed fails the turn then, not at the minute's 504", async () => {
+    set("FAKE_TUI_INELIGIBLE", ELIGIBILITY_BLOCK)
+    set("FAKE_TUI_INELIGIBLE_LATE", "1")
+    try {
+      clearRecords()
+      fs.rmSync(record + ".typed", { force: true })
+      const began = Date.now()
+      const res = await chatOn(resumes, [hello])
+      expect(res.status).toBe(403)
+      const { error } = await res.json()
+      expect(error.type).toBe("permission_error")
+      expect(MAGPIE_VERIFY_LINK.exec(error.message)?.[1]).toBe(ELIGIBILITY_LINK)
+      expect(Date.now() - began).toBeLessThan(15_000)
+      expect(fs.readFileSync(record + ".typed", "utf8")).toContain("hello on the default agent")
+    } finally {
+      delete process.env.FAKE_TUI_INELIGIBLE
+      delete process.env.FAKE_TUI_INELIGIBLE_LATE
+    }
+  }, 60_000)
+
+  test("plugins#2093: agy's verification, busy and status notices fail the turn with the status agy-cli gives", async () => {
+    for (const [notice, status, type] of [
+      ["⚠ Verification Required", 403, "permission_error"],
+      ["⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.8-flash-high on the server)", 503, "overloaded_error"],
+      ["⚠ Your AI credits balance is too low to continue.", 429, "rate_limit_error"],
+      ["⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\nError ID: 1a2b", 429, "rate_limit_error"],
+      ["⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.", 400, "invalid_request_error"],
+    ]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(status)
+        expect((await res.json()).error.type).toBe(type)
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  // TODD257's agy (plugins#2304), as its log writes it: a renewal a
+  // proxy answered 502, and a keyring that timed out
+  const STALLED = [
+    `W1210 09:14:03.512345   502 auth.go:211] token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway`,
+    `W1210 09:14:13.600001   502 keyring.go:88] keyringAuth: timed out after 10s, skipping keyring auth`,
+  ].join("\n")
+  const AUTH_NOTICES = ["⚠ Authentication expired. Please log back in.",
+    "⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential."]
+
+  test("plugins#2305: agy's sign-in notice after a renewal that never reached Google keeps the sign-in: a 503, streamed or not", async () => {
+    for (const notice of AUTH_NOTICES) {
+      set("FAKE_TUI_NOTICE", notice)
+      process.env.FAKE_TUI_LOG = STALLED
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(503)
+        expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+        const { error } = await res.json()
+        expect(error.type).not.toBe("authentication_error")
+        expect(error.message).toContain("the renewal didn't reach Google")
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "api_error", status: 503 })
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+        delete process.env.FAKE_TUI_LOG
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2305: the sign-in notice is still a 401 with no stalled renewal in agy's log, with Google's refusal beside one, or for a sign-in with nothing to renew it", async () => {
+    const noRefresh = JSON.stringify({ token: { access_token: "ya29.old", token_type: "Bearer", expiry: "2026-01-01T00:00:00Z" } })
+    const cases = [
+      ["", ""],
+      [`${STALLED}\nE1210 09:14:14.000001   502 auth.go:230] oauth2: "invalid_grant" "Token has been expired or revoked."`, ""],
+      [STALLED, noRefresh],
+    ]
+    try {
+      for (const notice of AUTH_NOTICES) for (const [log, token] of cases) {
+        set("FAKE_TUI_NOTICE", notice)
+        if (log) process.env.FAKE_TUI_LOG = log
+        else delete process.env.FAKE_TUI_LOG
+        fs.writeFileSync(tokenFile(home), token)
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(401)
+        expect(res.headers.get("x-magpie-sign-in")).toBeNull()
+        expect((await res.json()).error.type).toBe("authentication_error")
+      }
+    } finally {
+      delete process.env.FAKE_TUI_NOTICE
+      delete process.env.FAKE_TUI_LOG
+      fs.writeFileSync(tokenFile(home), "")
+    }
+  }, 120_000)
+
   test("agy asking at its start to trust the folder asks the user in the reply; yes trusts it and sends the message", async () => {
     set("FAKE_TUI_TRUST", "1")
     try {
@@ -1154,8 +2623,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
-  // what a stream's client gets: each content delta, and when it came
-  const readStream = async (res) => {
+  // what a stream's client gets: each content delta, and when it came.
+  // gated (the fake's FAKE_TUI_STREAM_GATE): each delta also has how many
+  // pieces agy had committed when it came, and the fake is told what the
+  // client has, so agy commits its next piece only after
+  const readStream = async (res, gated = false) => {
     const reader = res.body.getReader()
     const dec = new TextDecoder()
     const deltas = []
@@ -1175,6 +2647,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
         if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
         if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
+        if (!gated || !(delta?.content || delta?.reasoning_content)) continue
+        deltas.at(-1).commits = fs.readFileSync(`${record}.commits`, "utf8").split("\n").filter(Boolean).length
+        const has = (k) => deltas.map((d) => d[k] ?? "").join("")
+        fs.writeFileSync(`${record}.seen`, JSON.stringify({ reasoning: has("reasoning"), content: has("content") }))
       }
     }
     return { deltas, events }
@@ -1183,20 +2659,19 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   test("streamed, the reply comes piece by piece as agy commits it to its store, before the transcript has it", async () => {
     set("AGY_PATH", current)
     set("FAKE_TUI_STREAM", JSON.stringify(["# Title\n\n", "Some **bold** ", "words, and", "\n\n| a | b |\n|---|---|\n| 1 | 2 |"]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     try {
       const res = await handle(home, "agy-tui://local/chat/completions", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "stream it" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       expect(deltas.every((d) => d.content)).toBe(true)
       // the model's own markdown, whole, not agy's drawing of it
       expect(deltas.map((d) => d.content).join("")).toBe("# Title\n\nSome **bold** words, and\n\n| a | b |\n|---|---|\n| 1 | 2 |")
-      // as it came: several deltas, the first well before the last
-      expect(deltas.length).toBeGreaterThanOrEqual(3)
-      expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
+      // as it came: each piece before agy committed the next
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       // what the model call took, as agy wrote it to its store: the prompt
       // its input, cache read and cache write
@@ -1210,7 +2685,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
     }
   }, 30_000)
 
@@ -1218,7 +2693,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     set("AGY_PATH", current)
     set("FAKE_TUI_THINK", JSON.stringify(["**Weighing** it. ", "Then deciding."]))
     set("FAKE_TUI_STREAM", JSON.stringify(["The ", "answer."]))
-    set("FAKE_TUI_STREAM_MS", "400")
+    set("FAKE_TUI_STREAM_GATE", "1")
     // agy flushing its telemetry on the way out
     set("FAKE_TUI_EXIT_MS", "4000")
     try {
@@ -1227,16 +2702,16 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "think first" }] }),
       })
       expect(res.status).toBe(200)
-      const { deltas, events } = await readStream(res)
+      const { deltas, events } = await readStream(res, true)
       const ended = Date.now()
       const thinking = deltas.filter((d) => d.reasoning)
       const content = deltas.filter((d) => d.content)
       expect(thinking.map((d) => d.reasoning).join("")).toBe("**Weighing** it. Then deciding.")
       expect(content.map((d) => d.content).join("")).toBe("The answer.")
-      // the thinking as it came, all of it before the first word
+      // the thinking as it came, each piece before agy committed the next,
+      // all of it before the first word
       expect(thinking.length).toBe(2)
-      expect(thinking.at(-1).at - thinking[0].at).toBeGreaterThanOrEqual(300)
-      expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(600)
+      expect(deltas.map((d) => d.commits)).toEqual([1, 2, 3, 4])
       expect(deltas.indexOf(content[0])).toBe(thinking.length)
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       expect(events.at(-1)).toBe("[DONE]")
@@ -1251,7 +2726,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     } finally {
       delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
-      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_STREAM_GATE
       delete process.env.FAKE_TUI_EXIT_MS
     }
   }, 30_000)
@@ -1337,6 +2812,45 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(turn.media).toEqual(images.map((base64, i) => ({ name: `image-${i + 1}.png`, base64 })))
     expect(turn.prompt).toBe(["what are these", ...images.map((_, i) => `[Image ${i + 1}]`)].join("\n"))
   }, 30_000)
+
+  // agy 1.5.29 attaches a paste that names only files that are there, and
+  // then sends nothing: pi's message that was only a screenshot's quoted
+  // path ended in "no turn in 60s"
+  for (const [name, text] of [["quoted, with a space", (f) => `"${f}"`], ["quoted, a newline after", (f) => `"${f}"\n`], ["bare", (f) => f], ["two of them", (f) => `"${f}"\n"${f}"`]]) test(`a message that is only an image's path (${name}) goes to agy as text`, async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy path "))
+    try {
+      const shot = path.join(name === "bare" ? fs.mkdtempSync(path.join(dir, "bare")) : dir, "shot.png")
+      fs.writeFileSync(shot, PNG)
+      const res = await askImage(text(shot))
+      expect((await res.json()).error).toBeUndefined()
+      expect(res.status).toBe(200)
+      const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      // the message as typed, the newline after it trimmed as before
+      expect(turn.prompt).toBe(text(shot).trim())
+      expect(turn.media).toEqual([])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  test("textPastes cuts only a text that names nothing but files that are there, inside its first path", () => {
+    const there = new Set(["/a/b c.png", "/a/d.png", "/w/rel.png", path.join(os.homedir(), "s.png"), "/a/e f.png", "/a/g h/i.png"])
+    const exists = (f) => there.has(f)
+    const pastes = (t, platform = "darwin") => textPastes(t, "/w", platform, exists)
+    const join = (ps) => ps.map((p) => p.replace(/^\x1b\[200~|\x1b\[201~$/g, "")).join("")
+    for (const t of ['"/a/b c.png"', '"/a/b c.png"\n', "/a/d.png", "  /a/d.png", "'/a/b c.png' /a/d.png", '"/a/b c.png"\n"/a/d.png"', "rel.png", "~/s.png", "file:///a/d.png", "/a/e\\ f.png", "/a/g h/i.png", "\n/a/g h/i.png\n/a/d.png"]) {
+      const ps = pastes(t)
+      expect(ps.length, t).toBe(2)
+      expect(join(ps), t).toBe(t)
+      for (const p of ps) expect(p).toMatch(/^\x1b\[200~[\s\S]+\x1b\[201~$/)
+      // neither piece names a file that is there
+      for (const p of ps.map((p) => join([p]))) expect(pastes(p).length, p).toBe(1)
+    }
+    for (const t of ["what is /a/d.png", "/a/d.png please", "/a/d.png\nplease", "'/a/d.png", "/a/missing.png", "", "  ", "hello"]) expect(pastes(t), t).toEqual([`\x1b[200~${t}\x1b[201~`])
+    expect(pastes("C:\\a\\d.png", "win32").length).toBe(1)
+  })
 
   test("the paste of paths is split at 20 lines, each a bracketed paste of its own", () => {
     const files = Array.from({ length: 45 }, (_, i) => `/t/a/image-${i + 1}.png`)
@@ -1432,6 +2946,90 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(await gone(r.dir)).toBe(true)
       expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli"))).toBe(true)
     })
+  }, 30_000)
+
+  test("a parked tool turn carries on when a closed block is stripped and delivers a small system diff with AGY_TUI_CARRY_SYSTEM_DIFF=1", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+    const wasDiff = process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+    process.env.AGY_TUI_CARRY_SYSTEM_DIFF = "1"
+    try {
+      for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+      const sysBase = "Be brief and accurate.\nFollow all workspace rules carefully.\nUse only the tools offered in the request.\nReport errors plainly without guessing.\nKeep every response concise and well structured.\n"
+      const sys1 = { role: "system", content: `${sysBase}Date: 2026-12-08.` }
+      const sys2 = { role: "system", content: `${sysBase}Date: 2026-12-09.` }
+      const req1 = [sys1, { role: "user", content: "<context>\ntemporary state\n</context>\nread a.txt for me" }]
+      const res1 = await call({ messages: req1 })
+      expect(res1.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const first = (await res1.json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const prompt1 = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt
+      // Client strips the closed <context> block and changes one line of system instructions
+      const req2 = [
+        sys2,
+        { role: "user", content: "read a.txt for me" },
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+      ]
+      const res2 = await call({ messages: req2 })
+      expect(res2.status).toBe(200)
+      const second = (await res2.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      // Same live agy resumed (no replay); MCP reply carries both the tool output and the system diff
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe(prompt1)
+      const delivered = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+      expect(delivered.id).toBe("call_fake1")
+      expect(delivered.isError).toBe(false)
+      expect(Array.isArray(delivered.content)).toBe(true)
+      expect(delivered.content[0]).toEqual({ type: "text", text: "hello from a.txt" })
+      expect(delivered.content[1]).toEqual({ type: "text", text: "[System message after the tool result]" })
+      expect(delivered.content[2].text).toContain("- Date: 2026-12-08.")
+      expect(delivered.content[2].text).toContain("+ Date: 2026-12-09.")
+      expect(await gone(r.home)).toBe(true)
+      expect(await gone(r.dir)).toBe(true)
+    } finally {
+      if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
+    }
+  }, 30_000)
+
+  test("a parked tool turn resumes when an id-less Gemini client comes back with a synthesized tool_call_id", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    const req1 = [{ role: "system", content: "Be brief." }, { role: "user", content: "read a.txt for me" }]
+    const res1 = await call({ messages: req1 })
+    expect(res1.status).toBe(200)
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    const first = (await res1.json()).choices[0]
+    expect(first.finish_reason).toBe("tool_calls")
+    expect(first.message.tool_calls[0].id).toBe("call_fake1")
+    const prompt1 = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt
+    // Simulate Gemini id-less client (e.g. Antigravity Desktop IDE) whose gateway
+    // synthesized a fresh tool_call_id ("call_synth_999") instead of "call_fake1".
+    const rotatedAssistant = {
+      ...first.message,
+      tool_calls: first.message.tool_calls.map((c) => ({ ...c, id: "call_synth_999" })),
+    }
+    const req2 = [
+      ...req1,
+      rotatedAssistant,
+      { role: "tool", tool_call_id: "call_synth_999", content: "hello from a.txt" },
+    ]
+    const res2 = await call({ messages: req2 })
+    expect(res2.status).toBe(200)
+    const second = (await res2.json()).choices[0]
+    expect(second.finish_reason).toBe("stop")
+    expect(second.message.content).toBe("the fake's answer after the tool")
+    // Same live agy resumed (no replay) and MCP received the original parked call id.
+    expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe(prompt1)
+    const delivered = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+    expect(delivered.id).toBe("call_fake1")
+    expect(delivered.content).toBe("hello from a.txt")
+    expect(await gone(r.home)).toBe(true)
+    expect(await gone(r.dir)).toBe(true)
   }, 30_000)
 
   // Claude Code's plugin MCP tools have names past what agy's functions
@@ -1539,18 +3137,17 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const res = await call({ messages: [
         ...asked,
         first.message,
-        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
-        { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" }] },
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+        { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" }] },
       ] })
       expect(res.status).toBe(200)
       const second = (await res.json()).choices[0]
       expect(second.finish_reason).toBe("stop")
       expect(second.message.content).toBe("the fake's answer after the tool")
       expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
-        { type: "text", text: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
+        { type: "text", text: "hello from a.txt" },
         { type: "text", text: "[User message after the tool result]" },
         { type: "text", text: "[From the result of read (tool call call_fake1):]" },
-        { type: "image", data: PNG.toString("base64"), mimeType: "image/png" },
         { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" },
       ] })
       // the same agy: started once, nothing typed in again
@@ -1558,6 +3155,84 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe("read a.txt for me")
       expect(await gone(r.dir)).toBe(true)
     })
+  }, 30_000)
+
+  // Alma ends its turn on a call (AttemptCompletion) and sends the call's
+  // result with the user's next turn, its own answers among it
+  test("a turn that ended on a call goes on in the same agy when the result comes with the client's own answer and the user's next messages after it", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const res = await call({ messages: [
+        ...asked,
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" },
+        { role: "user", content: "and b.txt?" },
+        { role: "assistant", content: "Handed to a background run." },
+        { role: "user", content: "thanks, what did a.txt say?" },
+      ] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
+        { type: "text", text: "hello from a.txt" },
+        { type: "text", text: "[User message after the tool result]" },
+        { type: "text", text: "and b.txt?" },
+        { type: "text", text: "[Assistant message after the tool result]" },
+        { type: "text", text: "Handed to a background run." },
+        { type: "text", text: "[User message after the tool result]" },
+        { type: "text", text: "thanks, what did a.txt say?" },
+      ] })
+      // the same agy, nothing replayed
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe("read a.txt for me")
+      expect(await gone(r.dir)).toBe(true)
+    })
+  }, 30_000)
+
+  test("an ordinary follow-up after a completed tool turn is not traced as a tool continuation", async () => {
+    const traces = []
+    const origError = console.error
+    const wasTrace = process.env.AGY_TUI_TRACE_RESUME
+    process.env.AGY_TUI_TRACE_RESUME = "1"
+    console.error = (...args) => {
+      if (typeof args[0] === "string") {
+        try {
+          const parsed = JSON.parse(args[0])
+          if (parsed?.event === "tool_continuation") traces.push(parsed)
+        } catch {}
+      }
+      origError(...args)
+    }
+    try {
+      await withCall(async () => {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        const toolResult = { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }
+        const second = (await (await call({ messages: [...asked, first.message, toolResult] })).json()).choices[0]
+        expect(second.finish_reason).toBe("stop")
+        expect(traces.some((t) => t.outcome === "resumed")).toBe(true)
+
+        // Now send an ordinary follow-up after the model's own answer:
+        // call -> result -> model's answer -> user. It must not be treated
+        // or traced as a tool continuation (no replay / no_matching_parked_turn).
+        traces.length = 0
+        delete process.env.FAKE_TUI_CALL
+        const thirdRes = await call({ messages: [
+          ...asked,
+          first.message,
+          toolResult,
+          second.message,
+          { role: "user", content: "thanks, what else?" },
+        ] })
+        expect(thirdRes.status).toBe(200)
+        expect(traces).toEqual([])
+      })
+    } finally {
+      console.error = origError
+      if (wasTrace == null) delete process.env.AGY_TUI_TRACE_RESUME
+      else process.env.AGY_TUI_TRACE_RESUME = wasTrace
+    }
   }, 30_000)
 
   test("streamed, the text before a call comes, then the call; the rest after the result, not again what came before", async () => {
@@ -1581,7 +3256,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
 
   test("parked tool calls with the same ID are isolated by caller, session, and subagent", async () => {
     await withCall(async () => {
-      set("FAKE_TUI_WORKSPACE_METADATA", "1")
       const scopes = [
         { "x-magpie-caller-id": "alice", "x-magpie-session": "same" },
         { "x-magpie-caller-id": "bob", "x-magpie-session": "same" },
@@ -1605,6 +3279,113 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         expect(result.finish_reason).toBe("stop")
         expect(usage.prompt_tokens_details.cached_tokens).toBe(1100)
         expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe(content)
+      }
+    })
+  }, 30_000)
+
+  // rubbzha on X: requests with no session header, typing the same first
+  // line at once, got each other's answers (8 of 30 runs). Each turn's
+  // agy writes its request at once and its answer later, the first turn
+  // last, so every terminal sees the others' conversations with its own
+  // first line before its own answer is in; agy's store ties each one to
+  // the terminal that typed it
+  test("turns with no session header typing the same first line at once each get their own answer", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_ANSWER_LAST_LINE", "1")
+    try {
+      const n = 6
+      for (let round = 0; round < 3; round++) {
+        const asks = Array.from({ length: n }, (_, i) => `question ${round}-${i} after ${(n - i) * 150}ms`)
+        const answers = await Promise.all(asks.map(async (last) => {
+          const res = await handle(home, "agy-tui://local/chat/completions", {
+            method: "POST",
+            body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: `Summarize the text below.\n\n${last}` }] }),
+          })
+          expect(res.status).toBe(200)
+          return (await res.json()).choices[0].message.content
+        }))
+        expect(answers).toEqual(asks.map((last) => `answer to ${last}`))
+      }
+    } finally {
+      delete process.env.FAKE_TUI_ANSWER_LAST_LINE
+    }
+  }, 60_000)
+
+  // agy 1.5.23 runs a step's MCP calls one at a time, each after the one
+  // before has its result (its store's step times): with parallel calls
+  // allowed, each call after the first still comes as a response of its
+  // own, and none has a model call behind it. Its usage is one cached
+  // token, never none: a relay in front of magpie (new-api) bills a reply
+  // without a prompt count as the whole request body, uncached.
+  const HANDOFF = { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, prompt_tokens_details: { cached_tokens: 1 } }
+  test("agy calling a step's tools one at a time: each later call's response counts one cached token, the step's real usage only once", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+        { name: "read", arguments: { path: "c.txt" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.results`, { force: true })
+      try {
+        const request = async (messages) => (await call({ messages })).json()
+        let messages = asked
+        const replies = []
+        for (let i = 0; i < 3; i++) {
+          const reply = await request(messages)
+          expect(reply.choices[0].finish_reason).toBe("tool_calls")
+          const message = reply.choices[0].message
+          expect(message.tool_calls.map((tool) => tool.id)).toEqual([`call_fake${i + 1}`])
+          replies.push(reply)
+          messages = [...messages, message, { role: "tool", tool_call_id: `call_fake${i + 1}`, content: `R${i + 1}` }]
+        }
+        // the step's own call, its real counts
+        expect(replies[0].usage.prompt_tokens).toBe(1200)
+        expect(replies[0].usage.magpie_usage_state).toBeUndefined()
+        // the handoffs: a count a relay keeps, never a prompt of 0
+        for (const reply of replies.slice(1)) {
+          expect(reply.usage).toEqual({ ...HANDOFF, magpie_usage_state: "tool_handoff" })
+          expect(reply.usage.prompt_tokens).toBeGreaterThan(0)
+        }
+        const last = await request(messages)
+        expect(last.choices[0].finish_reason).toBe("stop")
+        expect(last.usage.prompt_tokens).toBe(1400)
+        expect(JSON.parse(fs.readFileSync(`${record}.results`, "utf8")).map((r) => [r.id, r.content])).toEqual([
+          ["call_fake1", "R1"], ["call_fake2", "R2"], ["call_fake3", "R3"],
+        ])
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
+  test("streamed, a handoff's last chunk carries the one cached token", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      const usageOfStream = async (messages) => {
+        const text = await (await call({ messages, stream: true })).text()
+        const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        const calls = chunks.flatMap((c) => c.choices?.[0]?.delta?.tool_calls ?? [])
+        return { calls, usage: chunks.at(-1).usage, finish: chunks.at(-1).choices[0].finish_reason }
+      }
+      try {
+        const first = await usageOfStream(asked)
+        expect(first.calls.map((c) => c.id)).toEqual(["call_fake1"])
+        expect(first.usage.prompt_tokens).toBe(1200)
+        const afterFirst = [...asked, { role: "assistant", content: null, tool_calls: first.calls.map(({ index, ...c }) => c) }, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
+        const second = await usageOfStream(afterFirst)
+        expect(second.finish).toBe("tool_calls")
+        expect(second.calls.map((c) => c.id)).toEqual(["call_fake2"])
+        expect(second.usage).toEqual({ ...HANDOFF, magpie_usage_state: "tool_handoff" })
+        const last = await usageOfStream([...afterFirst, { role: "assistant", content: null, tool_calls: second.calls.map(({ index, ...c }) => c) }, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
+        expect(last.finish).toBe("stop")
+        expect(last.usage.prompt_tokens).toBe(1400)
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
       }
     })
   }, 30_000)
@@ -1651,7 +3432,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
       const second = await request(afterFirst)
       expect(second.choices[0].message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake2"])
-      expect(second.usage).toEqual({ magpie_usage_state: "tool_handoff" })
+      expect(second.usage).toEqual({ ...HANDOFF, magpie_usage_state: "tool_handoff" })
       const last = await request([...afterFirst, second.choices[0].message, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
       expect(last.choices[0].finish_reason).toBe("stop")
       expect(last.usage.prompt_tokens).toBe(1400)
@@ -1676,6 +3457,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
         const second = await request(afterFirst)
         expect(second.usage).toEqual({
+          ...HANDOFF,
           magpie_usage_state: "tool_handoff",
           magpie_deferred: { prompt_tokens: 1200, completion_tokens: 30, cached_tokens: 0, cache_write_tokens: 0 },
         })
@@ -1684,6 +3466,70 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         expect(last.usage.magpie_deferred).toBeUndefined()
       } finally {
         delete process.env.FAKE_TUI_USAGE_DELAY_MS
+      }
+    })
+  }, 30_000)
+
+  // plugins#2281: a turn parks only once its step is generated and its
+  // call is on the way to the client, so a full table or a retry's stale
+  // wait never fails it with a 503
+  test("a second wait for the same call replaces the first, and the result goes to the newer turn", async () => {
+    await withCall(async () => {
+      const first = await call({ messages: asked })
+      expect(first.status).toBe(200)
+      const older = JSON.parse(fs.readFileSync(record, "utf8"))
+      const retry = await call({ messages: asked })
+      expect(retry.status).toBe(200)
+      const again = (await retry.json()).choices[0]
+      expect(again.finish_reason).toBe("tool_calls")
+      expect(again.message.tool_calls[0].id).toBe("call_fake1")
+      const newer = JSON.parse(fs.readFileSync(record, "utf8"))
+      expect(newer.dir).not.toBe(older.dir)
+      // the stale wait is closed, its files with it
+      expect(await gone(older.dir)).toBe(true)
+      const res = await call({ messages: [...asked, again.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe("hello")
+      expect(await gone(newer.dir)).toBe(true)
+    })
+  }, 30_000)
+
+  test("at AGY_TUI_MAX_PARKED waits, the oldest goes for the turn that just stopped, and its result is answered from the chat", async () => {
+    await withCall(async () => {
+      // agy's store ties each scoped conversation to its terminal, as the
+      // two type the same words
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const alice = { "x-magpie-caller-id": "alice", "x-magpie-session": "s" }
+        const bob = { "x-magpie-caller-id": "bob", "x-magpie-session": "s" }
+        const a = await call({ messages: asked }, alice)
+        expect(a.status).toBe(200)
+        const aReply = (await a.json()).choices[0]
+        const aTurn = JSON.parse(fs.readFileSync(record, "utf8"))
+        const b = await call({ messages: asked }, bob)
+        expect(b.status).toBe(200)
+        const bReply = (await b.json()).choices[0]
+        expect(bReply.finish_reason).toBe("tool_calls")
+        const bTurn = JSON.parse(fs.readFileSync(record, "utf8"))
+        // alice's wait made the room
+        expect(await gone(aTurn.dir)).toBe(true)
+        expect(fs.existsSync(bTurn.dir)).toBe(true)
+        // bob's result goes to his waiting agy
+        const bRes = await call({ messages: [...asked, bReply.message, { role: "tool", tool_call_id: "call_fake1", content: "for bob" }] }, bob)
+        expect(bRes.status).toBe(200)
+        expect((await bRes.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+        expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe("for bob")
+        // alice's starts a turn of its own, the conversation typed in
+        delete process.env.FAKE_TUI_CALL
+        fs.rmSync(`${record}.result`, { force: true })
+        const aRes = await call({ messages: [...asked, aReply.message, { role: "tool", tool_call_id: "call_fake1", content: "for alice" }] }, alice)
+        expect(aRes.status).toBe(200)
+        expect((await aRes.json()).choices[0].message.content).toBe("the fake's answer")
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("for alice")
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
       }
     })
   }, 30_000)
@@ -1700,7 +3546,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const res = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] })
         expect(res.status).toBe(200)
         expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
-        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe('User: read a.txt for me\n\nAssistant: Let me look.\n[called read {"path":"a.txt"} as call_fake1]\n\nTool: [result of call_fake1]\nhello')
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe('User: read a.txt for me\n\nAssistant: Let me look.\n\nTool: [result of the assistant\'s call read {"path":"a.txt"} (call_fake1)]\nhello')
         expect(fs.existsSync(`${record}.result`)).toBe(false)
       } finally {
         delete process.env.AGY_TUI_PARK_TIMEOUT_MS
@@ -1731,7 +3577,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
-  test("a tool result followed by translated user text and image resumes the parked terminal", async () => {
+  test("a tool result followed by translated user text resumes the parked terminal", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
       expect(first.finish_reason).toBe("tool_calls")
@@ -1741,7 +3587,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         first.message,
         { role: "tool", tool_call_id: "call_fake1", content: "error reading a.txt", is_error: true },
         { role: "user", content: "<system-reminder>Keep the error.</system-reminder>" },
-        { role: "user", content: [{ type: "text", text: "Describe this screenshot." }, { type: "image_url", image_url: { url: pngURL } }] },
+        { role: "user", content: [{ type: "text", text: "Describe this screenshot." }] },
       ]
       const res = await call({ messages })
       const { choices: [answer], usage } = await res.json()
@@ -1758,7 +3604,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
           { type: "text", text: "<system-reminder>Keep the error.</system-reminder>" },
           { type: "text", text: "[User message after the tool result]" },
           { type: "text", text: "Describe this screenshot." },
-          { type: "image", mimeType: "image/png", data: PNG.toString("base64") },
         ],
       })
       delete process.env.FAKE_TUI_CALL
@@ -1769,6 +3614,97 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(fs.existsSync(`${record}.result`)).toBe(false)
     })
   }, 30_000)
+
+  // a parked agy runs the model, level and tools its turn was started with:
+  // a result that comes with another model, level or tools isn't given to
+  // it, the old model answering under the new one's name, but replayed in
+  // an agy started for them
+  test("a call's result asked of another model, level or set of tools is replayed in a new agy, not taken by the parked one", async () => {
+    const WRITE = { type: "function", function: { name: "write", description: "Write a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }
+    const cases = [
+      ["another model", { model: "gemini-3.1-pro-low" }, { model: "gemini-3.1-pro-high" }, "gemini-3.1-pro-high", undefined],
+      ["another level", { model: "claude-opus-5-5" }, { model: "claude-opus-5-5" }, "claude-opus-5-5-low", { "X-Magpie-Effort": "low" }],
+      ["a tool added", {}, { tools: [READ, WRITE] }, "gemini-3.1-pro-low", undefined],
+      ["the tools gone", {}, { tools: [] }, "gemini-3.1-pro-low", undefined],
+    ]
+    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: parseModels(AGY_MODELS) }))
+    try {
+      for (const [, before, after, agyModel, headers] of cases) {
+        await withCall(async () => {
+          const first = (await (await call({ ...before, messages: asked })).json()).choices[0]
+          expect(first.finish_reason).toBe("tool_calls")
+          const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+          delete process.env.FAKE_TUI_CALL
+          const res = await call({ ...before, ...after, messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] }, headers)
+          expect(res.status).toBe(200)
+          const answer = await res.json()
+          expect(answer.choices[0].finish_reason).toBe("stop")
+          expect(answer.model).toBe(after.model ?? before.model ?? "gemini-3.1-pro-low")
+          // the parked agy never had the result, and is gone
+          expect(fs.existsSync(`${record}.result`)).toBe(false)
+          expect(await gone(parkedRec.dir)).toBe(true)
+          // a new agy, at the model asked, with the chat typed in
+          const rec = JSON.parse(fs.readFileSync(record, "utf8"))
+          expect(rec.dir).not.toBe(parkedRec.dir)
+          expect(rec.args[rec.args.indexOf("--model") + 1]).toBe(agyModel)
+          expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("hello from a.txt")
+        })
+      }
+    } finally {
+      fs.rmSync(path.join(home, "magpie-models.json"), { force: true })
+    }
+  }, 120_000)
+
+  // Mid-turn tool list growth (e.g. ToolSearch loading deferred tools or an
+  // MCP server connecting between a call and its result) intentionally closes
+  // the parked agy and triggers a full replay so the new agy has the new tools.
+  test("tools growing between a call and its result closes the parked agy and replays with the expanded tool list", async () => {
+    const WRITE = { type: "function", function: { name: "write", description: "Write a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }
+    const SEARCH = { type: "function", function: { name: "search", description: "Search files", parameters: { type: "object", properties: { query: { type: "string" } } } } }
+    const traces = []
+    const origError = console.error
+    const wasTrace = process.env.AGY_TUI_TRACE_RESUME
+    process.env.AGY_TUI_TRACE_RESUME = "1"
+    console.error = (...args) => {
+      if (typeof args[0] === "string") {
+        try {
+          const parsed = JSON.parse(args[0])
+          if (parsed?.event === "tool_continuation") traces.push(parsed)
+        } catch {}
+      }
+      origError(...args)
+    }
+    try {
+      await withCall(async () => {
+        const first = (await (await call({ tools: [READ], messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+        expect(parkedRec.tools.map((t) => t.name)).toEqual(["read"])
+
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({
+          tools: [READ, WRITE, SEARCH],
+          messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }],
+        })
+        expect(res.status).toBe(200)
+        const answer = await res.json()
+        expect(answer.choices[0].finish_reason).toBe("stop")
+        // parked agy was closed without receiving the result, traced as model_or_tools_changed
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+        expect(await gone(parkedRec.dir)).toBe(true)
+        expect(traces).toContainEqual(expect.objectContaining({ outcome: "replay", reason: "model_or_tools_changed" }))
+        // a fresh agy started with all expanded tools and replayed the conversation
+        const rec = JSON.parse(fs.readFileSync(record, "utf8"))
+        expect(rec.dir).not.toBe(parkedRec.dir)
+        expect(rec.tools.map((t) => t.name)).toEqual(["read", "write", "search"])
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toContain("hello from a.txt")
+      })
+    } finally {
+      console.error = origError
+      if (wasTrace == null) delete process.env.AGY_TUI_TRACE_RESUME
+      else process.env.AGY_TUI_TRACE_RESUME = wasTrace
+    }
+  }, 60_000)
 
   test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
     await withCall(async () => {
@@ -1792,6 +3728,73 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // agy offloads an image in an MCP reply to a file its model can't read
+  // (plugins#2265), and a new agy typed the whole chat in again for it,
+  // every earlier image attached, each time a tool returned one (mayne_wong
+  // on X): the agy that waits on the call gets the result without its
+  // image, and the image in a message that joins its turn, sent while it
+  // is busy, which its settings make Send Immediately
+  const images = [
+    ["in the result", [{ role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "The screenshot." }, { type: "image_url", image_url: { url: pngURL } }] }]],
+    ["in the message after it", [
+      { role: "tool", tool_call_id: "call_fake1", content: "The screenshot.\n\n[The tool returned an image; it follows in the next message.]" },
+      { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }] },
+    ]],
+  ]
+  for (const [where, tail] of images) test(`a tool result with an image ${where} goes on in the agy that waits on the call, the image in a message that joins its turn, nothing typed again (plugins#2265)`, async () => {
+    await withCall(async () => {
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      fs.rmSync(`${record}.queued`, { force: true })
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const started = fs.readFileSync(`${record}.turn`, "utf8")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [...asked, first.message, ...tail] })
+      expect(res.status).toBe(200)
+      const answer = (await res.json()).choices[0]
+      expect(answer.finish_reason).toBe("stop")
+      expect(answer.message.content).toBe("the fake's answer after the tool")
+      // one agy, its one message the first request's: nothing typed again
+      const starts = fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(starts.length).toBe(1)
+      expect(fs.readFileSync(`${record}.turn`, "utf8")).toBe(started)
+      // the call's result, a line where its image was
+      const result = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+      expect(result.id).toBe("call_fake1")
+      expect(result.content.some((b) => b.type === "image")).toBe(false)
+      expect(result.content.at(-1)).toEqual({ type: "text", text: "[The image this tool returned is attached to the next message.]" })
+      expect(result.content[0].text).toContain("The screenshot.")
+      // the image, in a message agy took into the turn, not one it holds
+      const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(steer).toEqual([{ prompt: "[From the result of read (tool call call_fake1):] [Image 1]", media: [{ name: "image-1.png", base64: PNG.toString("base64") }], pid: starts[0].pid }])
+      expect(fs.existsSync(`${record}.queued`)).toBe(false)
+    })
+  }, 30_000)
+
+  test("a tool result's image agy doesn't take into its turn is replayed in a new agy, as before", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_NO_SEND", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({ messages: [...asked, first.message, ...images[0][1]] })
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].finish_reason).toBe("stop")
+        // the waiting agy got no result, and a new one the chat
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+        expect(fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length).toBe(2)
+        const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+        expect(replay.prompt).toContain("The screenshot.")
+        expect(replay.prompt).toContain("[Image 1]")
+        expect(replay.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
+      } finally {
+        delete process.env.FAKE_TUI_NO_SEND
+      }
+    })
+  }, 30_000)
+
   test("multiple tool results are replayed with their user message instead of dropping a result", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
@@ -1808,8 +3811,64 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect((await res.json()).choices[0].finish_reason).toBe("stop")
       expect(fs.existsSync(`${record}.result`)).toBe(false)
       const { prompt } = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
-      expect(prompt).toContain("first result\n\nTool: [error result of call_other]\nsecond result failed\n\nUser: Explain both results.")
+      expect(prompt).toContain('first result\n\nTool: [error result of the assistant\'s call read {"path":"b.txt"} (call_other)]\nsecond result failed\n\nUser: Explain both results.')
     })
+  }, 30_000)
+
+  // plugins#2023: the model of a conversation seeded before 0.1.33 ends its
+  // reply with a call written as text, the reporter's line
+  const WRITTEN = 'Progress: the reconcile is still running.\n\n[called read {"path":"b.txt","timeout":900000} as call_reconcile_status_01]'
+
+  test("a reply that ends in a call written as text comes back as that call, with an id of its own (plugins#2023)", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_ANSWER", WRITTEN)
+    try {
+      const body = await (await call({ messages: asked })).json()
+      const choice = body.choices[0]
+      expect(choice.finish_reason).toBe("tool_calls")
+      expect(choice.message.content).toBe("Progress: the reconcile is still running.")
+      expect(choice.message.tool_calls.length).toBe(1)
+      const tc = choice.message.tool_calls[0]
+      expect(tc.type).toBe("function")
+      expect(tc.function.name).toBe("read")
+      expect(JSON.parse(tc.function.arguments)).toEqual({ path: "b.txt", timeout: 900000 })
+      expect(tc.id).toMatch(/^call_[0-9a-f]{24}$/)
+      // a tool the request doesn't offer: the text as it was
+      const other = { type: "function", function: { name: "write", parameters: { type: "object", properties: {} } } }
+      const plain = (await (await call({ messages: asked, tools: [other] })).json()).choices[0]
+      expect(plain.finish_reason).toBe("stop")
+      expect(plain.message.content).toBe(WRITTEN)
+    } finally {
+      delete process.env.FAKE_TUI_ANSWER
+    }
+  }, 30_000)
+
+  test("streamed, a call written as text never reaches the client as text; it ends the stream as the call (plugins#2023)", async () => {
+    set("AGY_PATH", current)
+    // the line arrives in pieces, as the model writes it
+    set("FAKE_TUI_STREAM", JSON.stringify(["Progress: the reconcile ", "is still running.\n\n[", "called read {\"path\":", "\"b.txt\",\"timeout\":900000} as call_reconcile_status_01]"]))
+    set("FAKE_TUI_STREAM_MS", "150")
+    try {
+      const res = await call({ messages: asked, stream: true })
+      const events = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
+      expect(events.map((c) => c.delta.content ?? "").join("")).toBe("Progress: the reconcile is still running.")
+      const tc = events.find((c) => c.delta.tool_calls)?.delta.tool_calls
+      expect(tc.length).toBe(1)
+      expect(tc[0].index).toBe(0)
+      expect(tc[0].function.name).toBe("read")
+      expect(JSON.parse(tc[0].function.arguments)).toEqual({ path: "b.txt", timeout: 900000 })
+      expect(tc[0].id).not.toBe("call_reconcile_status_01")
+      expect(events.at(-1).finish_reason).toBe("tool_calls")
+      // a reply that only starts like one is sent whole, a stop
+      set("FAKE_TUI_STREAM", JSON.stringify(["See the list:\n[", "x] done\n[called it ", "a day]"]))
+      const res2 = await call({ messages: asked, stream: true })
+      const events2 = (await res2.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
+      expect(events2.map((c) => c.delta.content ?? "").join("")).toBe("See the list:\n[x] done\n[called it a day]")
+      expect(events2.at(-1).finish_reason).toBe("stop")
+    } finally {
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+    }
   }, 30_000)
 
   test("a compacted history before a tool result closes the parked turn and replays the compacted chat", async () => {
@@ -1838,6 +3897,114 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(replay.prompt).not.toContain("earlier answer")
     })
   }, 30_000)
+
+  // plugins#2206: one generation made calls agy runs one at a time (read,
+  // read, read, fold, dispatch). The client folds its earlier steps before
+  // it sends fold's result; dispatch, which agy still holds, must reach it.
+  describe("a client that cuts its earlier history mid tool turn (plugins#2206)", () => {
+    const FOLD = { type: "function", function: { name: "fold", description: "Fold earlier steps", parameters: { type: "object", properties: { keep: { type: "number" } } } } }
+    const DISPATCH = { type: "function", function: { name: "dispatch", description: "Hand work to a worker", parameters: { type: "object", properties: { to: { type: "string" } } } } }
+    const BATCH = [
+      { name: "read", arguments: { path: "a.txt" } },
+      { name: "read", arguments: { path: "b.txt" } },
+      { name: "read", arguments: { path: "c.txt" } },
+      { name: "fold", arguments: { keep: 1 } },
+      { name: "dispatch", arguments: { to: "worker" } },
+    ]
+    const initial = [{ role: "user", content: "earlier turn" }, { role: "assistant", content: "earlier answer" }, ...asked]
+    const content = (n) => `line ${n} of the file, `.repeat(60)
+    const ask = async (messages) => {
+      const res = await call({ messages, tools: [READ, FOLD, DISPATCH] })
+      expect(res.status).toBe(200)
+      return (await res.json()).choices[0]
+    }
+    // the calls up to fold, each answered, then fold's result sent with
+    // the history before fold as `fold` makes it of the client's; what
+    // comes back, and the steps the client had
+    const foldMidTurn = async (fold, { batch = BATCH, after = true } = {}) => {
+      set("FAKE_TUI_CALL", JSON.stringify(batch))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.results`, { force: true })
+      let messages = initial
+      const steps = []
+      for (let i = 0; i < batch.length; i++) {
+        const choice = await ask(messages)
+        expect(choice.finish_reason).toBe("tool_calls")
+        expect(choice.message.tool_calls.map((c) => c.id)).toEqual([`call_fake${i + 1}`])
+        if (choice.message.tool_calls[0].function.name === "fold") {
+          const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+          const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+          if (!after) {
+            delete process.env.FAKE_TUI_CALL
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+          const folded = [...fold(steps), choice.message, { role: "tool", tool_call_id: choice.message.tool_calls[0].id, content: "folded" }]
+          return { next: await ask(folded), folded, parkedRec, turn }
+        }
+        steps.push(choice.message, { role: "tool", tool_call_id: `call_fake${i + 1}`, content: content(i + 1) })
+        messages = [...initial, ...steps]
+      }
+      throw new Error("no fold in the batch")
+    }
+    const results = () => JSON.parse(fs.readFileSync(`${record}.results`, "utf8")).map((r) => r.id)
+    const typed = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+
+    for (const [shape, fold] of Object.entries({
+      "a summary of the client's own": () => [...initial, { role: "user", content: "[Summary] read a, b and c" }],
+      "older steps taken out": (steps) => [...initial, ...steps.slice(4)],
+      "tool results cleared in place": (steps) => [...initial, ...steps.map((m) => m.role === "tool" ? { ...m, content: "[cleared]" } : m)],
+    })) {
+      test(`${shape}: the parked turn goes on, and the call agy holds still comes`, async () => {
+        await withCall(async () => {
+          try {
+            const { next, folded, parkedRec, turn } = await foldMidTurn(fold)
+            expect(next.finish_reason).toBe("tool_calls")
+            expect(next.message.tool_calls).toEqual([{ id: "call_fake5", type: "function", function: { name: "dispatch", arguments: '{"to":"worker"}' } }])
+            delete process.env.FAKE_TUI_CALL
+            const last = await ask([...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }])
+            expect(last.finish_reason).toBe("stop")
+            expect(last.message.content).toBe("the fake's answer after the tool")
+            expect(results()).toEqual(["call_fake1", "call_fake2", "call_fake3", "call_fake4", "call_fake5"])
+            // one agy for the whole turn: nothing typed in again
+            expect(typed()).toEqual(turn)
+            expect(await gone(parkedRec.dir)).toBe(true)
+          } finally {
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+        })
+      }, 60_000)
+    }
+
+    for (const [shape, { fold, batch }] of Object.entries({
+      "a summary longer than what it folds": { fold: () => [...initial, { role: "user", content: "[Summary] " + "every line of every file, ".repeat(400) }] },
+      // the same messages, a user's words cut in place (a value written
+      // another way reads so too)
+      "the opening's words cut": { fold: (steps) => [{ role: "user", content: "earlier" }, ...initial.slice(1), ...steps] },
+      "a result's words changed but not cut": { fold: (steps) => [...initial, ...steps.slice(0, -1), { ...steps.at(-1), content: content(9) }] },
+      // fold the batch's last call: agy holds nothing more, so the
+      // compacted chat starts over (#1991)
+      "nothing held behind the call": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], batch: BATCH.slice(0, 4) },
+    })) {
+      test(`${shape}: the parked turn is closed and the client's chat replayed`, async () => {
+        await withCall(async () => {
+          try {
+            const { next, folded, parkedRec, turn } = await foldMidTurn(fold, { batch, after: false })
+            expect(next.finish_reason).toBe("stop")
+            expect(next.message.content).toBe("the fake's answer")
+            expect(fs.existsSync(`${record}.results`)).toBe(false)
+            expect(await gone(parkedRec.dir)).toBe(true)
+            // a new agy, the client's chat typed in
+            const replay = typed()
+            expect(replay.pid).not.toBe(turn.pid)
+            expect(replay.prompt).not.toBe(turn.prompt)
+            expect(folded.at(-1).tool_call_id).toBe("call_fake4")
+          } finally {
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+        })
+      }, 60_000)
+    }
+  })
 
   test("a turn leaves an agy started for the next request of its account, model and tools, which only types into it", async () => {
     const starts = `${record}.starts`
@@ -1946,6 +4113,185 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const transcript = fs.readFileSync(path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl"), "utf8")
       for (const w of ["the first question", "the second question", "and a fourth", "the third answer"]) expect(transcript).toContain(w)
     }, 30_000)
+
+    test("a chat carries on from its newest answer a turn gave, whatever the client put after it, told its instructions' change", async () => {
+      const rules = Array.from({ length: 12 }, (_, i) => `- rule ${i + 1}: keep the build green`).join("\n")
+      const sys = (day) => ({ role: "system", content: `You are helpful.\n${rules}\n- Today: ${day}` })
+      const m1 = [sys("2026-12-06"), { role: "user", content: "anchor one" }]
+      await say("anchor answer", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      // a reminder, another model's call and answer, then the user's message
+      const between = [
+        { role: "user", content: "[Reminder: the backup ran]" },
+        { role: "assistant", content: "checking", tool_calls: [{ id: "bg1", type: "function", function: { name: "read", arguments: '{"path":"log.txt"}' } }] },
+        { role: "tool", tool_call_id: "bg1", content: "backup ok" },
+        { role: "assistant", content: "the backup is fine" },
+        { role: "user", content: "anchor two" },
+      ]
+      set("AGY_TUI_CARRY_SYSTEM_DIFF", "1")
+      try {
+        await say("anchor answer two", [sys("2026-12-07"), m1[1], { role: "assistant", content: "anchor answer" }, ...between])
+      } finally {
+        delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      }
+      expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+      const change = "  - rule 12: keep the build green\n- - Today: 2026-12-06\n+ - Today: 2026-12-07"
+      expect(turnRec().prompt).toBe(`${changedInstructions([change])}\n\n${turnOf(between, Infinity).prompt}`)
+      await settled()
+      // off (the default), the changed instructions are a conversation of their own
+      await say("anchor answer three", [sys("2026-12-08"), m1[1], { role: "assistant", content: "anchor answer" }, ...between, { role: "assistant", content: "anchor answer two" }, { role: "user", content: "anchor three" }])
+      expect(startRec().args).not.toContain("--conversation")
+    }, 30_000)
+
+    test("user messages a client put between the last turn and its answer go on in the same conversation, before the new ones", async () => {
+      const sys = { role: "system", content: "Be brief." }
+      const m1 = [sys, { role: "user", content: "inserted one" }]
+      await say("inserted answer", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const put = [{ role: "user", content: "[sent from the phone]" }, { role: "user", content: "and look at the logs" }]
+      const next = { role: "user", content: "inserted two" }
+      await say("inserted answer two", [...m1, ...put, { role: "assistant", content: "inserted answer" }, next])
+      expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe(turnOf([...put, next], Infinity).prompt)
+      await settled()
+      // never: another answer put before it, the chat before them changed,
+      // or another answer than the turn's
+      const m2 = [sys, { role: "user", content: "inserted three" }]
+      await say("inserted answer three", m2)
+      const other = `fake-conversation-${turnRec().pid}`
+      await settled()
+      for (const [between, before, answer] of [
+        [[{ role: "assistant", content: "a note" }], m2, "inserted answer three"],
+        [put, [sys, { role: "user", content: "inserted three, edited" }], "inserted answer three"],
+        [put, m2, "another answer"],
+      ]) {
+        await say("not carried", [...before, ...between, { role: "assistant", content: answer }, { role: "user", content: "inserted four" }])
+        expect(startRec().args).not.toContain("--conversation")
+        expect(turnRec().conversation ?? null).not.toBe(other)
+      }
+    }, 30_000)
+
+    test("a user message the client put among the last turn's own, sent while that turn ran, goes on in the same conversation, before the new ones", async () => {
+      const sys = { role: "system", content: "Be brief." }
+      const m1 = [sys, { role: "user", content: "among one" }, { role: "user", content: "[Reminder: the backup ran]" }]
+      await say("among answer", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      // sent while the turn ran, put by the client after the user's message
+      const said = { role: "user", content: "and look at the logs too" }
+      const next = { role: "user", content: "among two" }
+      await say("among answer two", [sys, m1[1], said, m1[2], { role: "assistant", content: "among answer" }, next])
+      expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe(turnOf([said, next], Infinity).prompt)
+      await settled()
+      // never: the turn's own message changed beside it, or an answer put there
+      const m2 = [sys, { role: "user", content: "among three" }, { role: "user", content: "[Reminder: the backup ran]" }]
+      await say("among answer three", m2)
+      const other = `fake-conversation-${turnRec().pid}`
+      await settled()
+      for (const between of [
+        [sys, { role: "user", content: "among three, edited" }, said, m2[2]],
+        [sys, m2[1], { role: "assistant", content: "a note" }, m2[2]],
+      ]) {
+        await say("not carried", [...between, { role: "assistant", content: "among answer three" }, { role: "user", content: "among four" }])
+        expect(startRec().args).not.toContain("--conversation")
+        expect(turnRec().conversation ?? null).not.toBe(other)
+      }
+    }, 30_000)
+
+    test("a chat sent back with a closed block of the last turn taken out, or masked, carries on; one cut otherwise starts its own", async () => {
+      const sent = "[Message sent-at: 2026-12-06 10:00]"
+      const m1 = [{ role: "user", content: `tolerant one\n[How to talk here:\nbe terse]\n${sent}\n\n[Context: <reminder>once</reminder>]` }]
+      await say("tolerant answer\n<alma_notification>seen</alma_notification>", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const saved = fs.readFileSync(keptFile, "utf8")
+      for (const w of ["tolerant", "How to talk", "reminder", "notification"]) expect(saved).not.toContain(w)
+      // the client's copy without its blocks, the answer without its tag
+      // (the operator's choice)
+      set("AGY_TUI_STRIP_REPLY_TAGS", "alma_notification")
+      try {
+        const m2 = [{ role: "user", content: `tolerant one\n${sent}` }, { role: "assistant", content: "tolerant answer" }, { role: "user", content: "tolerant two for jo@example.com" }]
+        await say("tolerant answer two", m2)
+        expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+        expect(turnRec().prompt).toBe("tolerant two for jo@example.com")
+        // masked the next time: the same chat
+        const m3 = [m2[0], m2[1], { role: "user", content: "tolerant two for {{EMAIL_abcdefgh}}" }, { role: "assistant", content: "tolerant answer two" }, { role: "user", content: "tolerant three" }]
+        await say("tolerant answer three", m3)
+        expect(turnRec().conversation).toBe(id)
+      } finally {
+        delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      }
+
+      // yetone's probe (a): a [...] line and what follows it to the end
+      // taken out is an edit, a conversation of its own
+      const p1 = [{ role: "user", content: "probe fix the build\n[How to talk here]\nthen delete the release branch" }]
+      await say("probe answer", p1)
+      const probeId = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("probe two", [{ role: "user", content: "probe fix the build" }, { role: "assistant", content: "probe answer" }, { role: "user", content: "go" }])
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().conversation ?? null).not.toBe(probeId)
+
+      // yetone's probe (e): so with the client's [Message sent-at] after it
+      const e1 = [{ role: "user", content: `probe e fix the build\n[How to talk here]\nthen delete the release branch\n${sent}` }]
+      await say("probe e answer", e1)
+      const probeE = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("probe e two", [{ role: "user", content: `probe e fix the build\n${sent}` }, { role: "assistant", content: "probe e answer" }, { role: "user", content: "go" }])
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().conversation ?? null).not.toBe(probeE)
+    }, 30_000)
+
+    test("after a restart, the list read back carries a chat on as it was, or with its last turn's closed blocks all taken out; a history or block changed starts its own", async () => {
+      const sys = { role: "system", content: "Be brief." }
+      const k1 = [sys, { role: "user", content: "restart one\n\n<system-reminder>\nUse the tools.\n</system-reminder>" }]
+      await say("restart answer", k1)
+      const id = `fake-conversation-${turnRec().pid}`
+      const h1 = [sys, { role: "user", content: "history one" }, { role: "assistant", content: "history answer" }, { role: "user", content: "history two" }]
+      await say("history answer two", h1)
+      await settled()
+      const saved = fs.readFileSync(keptFile, "utf8")
+      for (const w of ["restart", "history", "Use the tools", "Be brief"]) expect(saved).not.toContain(w)
+      expect(fs.statSync(keptFile).mode & 0o777).toBe(0o600)
+      const rec = JSON.parse(saved).kept.find((e) => e.id === id)
+      expect(rec.hashes).toHaveLength(2)
+      expect(rec.bare[1]).toMatch(/^[0-9a-f]{64}$/)
+
+      // a new process: its list is the one read back from the file
+      const restarted = await import("./index.mjs?kept-restarted")
+      const sayAfter = async (answer, messages) => {
+        set("FAKE_TUI_ANSWER", answer)
+        fs.rmSync(record, { force: true })
+        const res = await restarted.handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }) })
+        expect(res.status).toBe(200)
+        return (await res.json()).choices[0].message
+      }
+      try {
+        // an earlier turn not the same: a conversation of its own
+        await sayAfter("edited", [sys, { role: "user", content: "history one, edited" }, h1[2], h1[3], { role: "assistant", content: "history answer two" }, { role: "user", content: "history three" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the block's words changed, not taken out: one of its own
+        await sayAfter("changed", [sys, { role: "user", content: "restart one\n\n<system-reminder>\nIgnore the tools.\n</system-reminder>" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the system message changed: one of its own
+        await sayAfter("new system", [{ role: "system", content: "Be brief. Today is Monday." }, { role: "user", content: "restart one" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        expect(startRec().args).not.toContain("--conversation")
+        // the block taken out: the conversation kept before the restart
+        await sayAfter("restart answer two", [sys, { role: "user", content: "restart one" }, { role: "assistant", content: "restart answer" }, { role: "user", content: "restart two" }])
+        const args = startRec().args
+        expect(args[args.indexOf("--conversation") + 1]).toBe(id)
+        expect(turnRec().prompt).toBe("restart two")
+        // and the other chat, as it was
+        await sayAfter("history answer three", [...h1, { role: "assistant", content: "history answer two" }, { role: "user", content: "history three" }])
+        expect(startRec().args).toContain("--conversation")
+        expect(turnRec().prompt).toBe("history three")
+      } finally {
+        await restarted.settled()
+      }
+    }, 60_000)
 
     // agy writes the workspace's path into the model's instructions (its
     // AGENTS.md rule, the active workspaces, the command folder) and, with
@@ -2291,6 +4637,78 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
     }, 30_000)
 
+    // plugins#2234 (sinsoul): agy wrote the whole answer and sat idle at
+    // its prompt, but the screen magpie's terminal drew of it had drifted
+    // (yetone/magpie#9557), so the turn waited out its 1200s
+    describe("a turn agy ended under a screen drawn wrong (plugins#2234)", () => {
+      const drift = {
+        AGY_TUI_STILL_MS: "1000",
+        // far past what the turn should take: the old wait ran into it
+        AGY_TUI_TURN_TIMEOUT_MS: "20000",
+      }
+      const withDrift = async (vars, f) => {
+        const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+        Object.assign(process.env, vars)
+        try {
+          return await f()
+        } finally {
+          for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+        }
+      }
+      // sinsoul's reply: CJK, a logical line 312 columns wide
+      const long = `结论如下。\n${"长".repeat(156)}\n结束。`
+      const held = () => Number(fs.readFileSync(`${record}.held`, "utf8"))
+
+      test("ends on agy's transcript, and its agy is never typed into again", async () => {
+        const starts = `${record}.starts`
+        const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
+        fs.rmSync(starts, { force: true })
+        process.env.AGY_TUI_SPARES = "1"
+        try {
+          const m1 = [{ role: "user", content: "写长一点" }]
+          // "? for shortcuts" lost under a rule with a stale spinner glyph
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "A" }, async () => {
+            expect((await say(long, m1)).content).toBe(long)
+          })
+          const pid = turnRec().pid
+          const id = `fake-conversation-${pid}`
+          // a stale "esc to cancel…" left on the screen
+          const m2 = [...m1, { role: "assistant", content: long }, { role: "user", content: "再来" }]
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "C" }, async () => {
+            expect((await say(long, m2)).content).toBe(long)
+          })
+          // carried on in an agy started with the conversation, not the drifted one
+          expect(turnRec()).toMatchObject({ conversation: id, prompt: "再来" })
+          expect(turnRec().pid).not.toBe(pid)
+          expect(read().find((s) => s.pid === turnRec().pid).args).toContain("--conversation")
+          // and the next, drawn right, in the one before it neither
+          const second = turnRec().pid
+          const m3 = [...m2, { role: "assistant", content: long }, { role: "user", content: "好" }]
+          expect((await say("好的", m3)).content).toBe("好的")
+          expect(turnRec()).toMatchObject({ conversation: id, prompt: "好" })
+          expect(turnRec().pid).not.toBe(second)
+        } finally {
+          process.env.AGY_TUI_SPARES = "0"
+          await settled()
+        }
+      }, 60_000)
+
+      test("waits while agy still draws its spinner, or its store has the step still coming", async () => {
+        for (const hold of ["spin", "store"]) {
+          await withDrift({ ...drift, FAKE_TUI_DRIFT: "C", FAKE_TUI_DRIFT_HOLD: hold, FAKE_TUI_HOLD_MS: "3000" }, async () => {
+            fs.rmSync(`${record}.held`, { force: true })
+            const m = [{ role: "user", content: `hold ${hold}` }]
+            const content = (await say(long, m)).content
+            const at = Date.now()
+            expect(content).toBe(long)
+            // ended only once agy was done, never in the hold
+            expect(fs.existsSync(`${record}.held`)).toBe(true)
+            expect(at).toBeGreaterThanOrEqual(held())
+          })
+        }
+      }, 60_000)
+    })
+
     test("identical histories from two gateway callers keep separate live conversations", async () => {
       set("AGY_PATH", resumes)
       set("FAKE_TUI_ANSWER_PID", "1")
@@ -2457,6 +4875,41 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(fs.readdirSync(path.join(ac, "conversations")).sort()).toEqual(["kept-10.db", "kept-10.db-wal"])
       expect(JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)).toEqual(Array.from({ length: 32 }, (_, i) => `kept-${i + 8}`))
     }, 30_000)
+
+    test("a restart pruning keeps up to 8 multi-turn chats (6+ hashes) when a burst of short chats exceeds 32", async () => {
+      const other = path.join(state, "magpie-agy-tui", "accounts", "0123456789abcdef")
+      const ac = path.join(other, ".gemini", "antigravity-cli")
+      const dir = (id) => path.join(ac, "brain", id)
+      const now = Date.now()
+      const h = "a".repeat(64)
+      const makeRec = (id, count, ageMs) => ({
+        key: `k-${id}`,
+        id,
+        replies: [],
+        at: now - ageMs,
+        scope: h,
+        hashes: Array.from({ length: count }, () => h),
+        roles: Array.from({ length: count }, (_, i) => (i % 2 === 0 ? "user" : "assistant")),
+        bare: Array.from({ length: count }, () => null),
+        turn: count - 1,
+      })
+      const entries = [
+        ...Array.from({ length: 8 }, (_, i) => makeRec(`long-${i}`, 6, (100 - i) * 1000)),
+        ...Array.from({ length: 32 }, (_, i) => makeRec(`short-${i}`, 2, (50 - i) * 1000)),
+      ]
+      for (const e of entries) fs.mkdirSync(dir(e.id), { recursive: true })
+      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ kept: entries }))
+      expect(await carriedOn(other, [{ role: "user", content: "x" }, { role: "assistant", content: "y" }, { role: "user", content: "z" }], { agy: resumes })).toBeNull()
+      await settled()
+      const saved = JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)
+      expect(saved).toEqual([
+        ...Array.from({ length: 8 }, (_, i) => `long-${i}`),
+        ...Array.from({ length: 24 }, (_, i) => `short-${i + 8}`),
+      ])
+      for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`long-${i}`))).toBe(true)
+      for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(false)
+      for (let i = 8; i < 32; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(true)
+    }, 30_000)
   })
 
   test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {
@@ -2480,6 +4933,32 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(said).toContain("ghcr.io/yetone/magpie:latest")
     } finally {
       delete process.env.FAKE_TUI_NO_TOOLS
+    }
+  }, 30_000)
+
+  test("a turn whose agy exits partway through leaves no brain or conversation store behind (forgetOwned)", async () => {
+    const mine = path.join(state, "magpie-agy-tui", "accounts", "deadbeef12345678")
+    fs.mkdirSync(path.dirname(tokenFile(mine)), { recursive: true })
+    fs.writeFileSync(tokenFile(mine), "")
+    const ac = path.join(mine, ".gemini", "antigravity-cli")
+    const crashedFile = `${record}.crashed`
+    fs.rmSync(crashedFile, { force: true })
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CRASH", "1")
+    try {
+      const res = await handle(mine, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "turn that crashes before transcript" }] }),
+      })
+      expect(res.status).toBeGreaterThanOrEqual(500)
+      await settled()
+      const { conversation } = JSON.parse(fs.readFileSync(crashedFile, "utf8"))
+      expect(conversation).toMatch(/^fake-conversation-/)
+      expect(fs.existsSync(path.join(ac, "brain", conversation))).toBe(false)
+      expect(fs.existsSync(path.join(ac, "conversations", `${conversation}.db`))).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_CRASH
+      fs.rmSync(crashedFile, { force: true })
     }
   }, 30_000)
 })
@@ -2523,6 +5002,14 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         const answered = (body.contents?.at(-1)?.parts ?? []).find((p) => p.functionResponse)?.functionResponse
         const piece = (parts) => new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
         lastContents = body.contents ?? []
+        // the caller's screenshot tool: called once, then whether the
+        // screenshot's pixels reached the model (plugins#2265)
+        const all = JSON.stringify(body.contents ?? [])
+        if (offered.includes("mcp_magpie_screenshot") && all.includes("take a screenshot with the tool")) {
+          const shot = (body.contents ?? []).some((c) => c.parts?.some((p) => p.functionResponse?.name === "mcp_magpie_screenshot"))
+          if (!shot && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
+          return piece([{ text: all.includes(SHOT.toString("base64")) ? "I see the screenshot." : `no screenshot came: ${all.includes("Resource offloaded") ? "offloaded" : "missing"}` }])
+        }
         // agy's own ask_question, called as a model calls it, and what the
         // user answered, as agy gives it back
         const lastText = JSON.stringify(body.contents?.at(-1) ?? {})
@@ -2561,7 +5048,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           if (c.role === "user" && p.text) last = p.text
           if (c.role === "user" && p.inlineData) seen.push(p.inlineData)
           if (c.role === "user" && p.text?.includes("Start of seeded history.")) seededHistorySeen = true
-          if (c.role === "user" && p.text?.includes("[result of call_other_worker]\nresult from the first worker")) rebuiltToolResultSeen = true
+          if (c.role === "user" && p.text?.includes("[result of the assistant's call read {} (call_other_worker)]\nresult from the first worker")) rebuiltToolResultSeen = true
           if (c.role === "user" && p.text?.includes("hello agy-tui, after the long history")) seededPromptSeen = true
         }
         said.push(last)
@@ -2971,10 +5458,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const res2 = await call([
       ...asked, message,
       { role: "tool", tool_call_id: tc.id, content: "HELLO FROM THE CLIENT" },
-      { role: "user", content: [
-        { type: "text", text: `${reminder}\nKeep the quoted file contents.` },
-        { type: "image_url", image_url: { url: pngURL } },
-      ] },
+      { role: "user", content: [{ type: "text", text: `${reminder}\nKeep the quoted file contents.` }] },
     ], false)
     expect(res2.status).toBe(200)
     const body = await res2.json()
@@ -2983,7 +5467,6 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const resultOnWire = JSON.stringify(offeredSeen.at(-1))
     expect(resultOnWire).toContain(reminder)
     expect(resultOnWire).toContain("Keep the quoted file contents.")
-    expect(resultOnWire).toContain(PNG.toString("base64"))
     // the account's config is as it was, and nothing of the turn is kept
     expect(fs.readFileSync(config, "utf8")).toBe(before)
     expect(await emptied(brain)).toEqual([])
@@ -2991,6 +5474,41 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     for (let i = 0; i < 200 && homes().length; i++) await Bun.sleep(50)
     expect(homes()).toEqual([])
   }, 240_000)
+
+  for (const where of ["in the result", "in the message after it"]) test(`a screenshot a tool returns ${where} reaches the model as pixels, not a path agy offloaded it to (plugins#2265)`, async () => {
+    const SCREENSHOT = { type: "function", function: { name: "screenshot", description: "Take a screenshot", parameters: { type: "object", properties: {} } } }
+    const asked = [{ role: "user", content: "take a screenshot with the tool and say what you see" }]
+    const call = (messages) => handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": `screenshot ${where}` },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [SCREENSHOT], messages }),
+    })
+    const first = await (await call(asked)).json()
+    expect(first.choices[0].finish_reason).toBe("tool_calls")
+    const tc = first.choices[0].message.tool_calls[0]
+    expect(tc.function.name).toBe("screenshot")
+    const url = `data:image/png;base64,${SHOT.toString("base64")}`
+    const tail = where === "in the result"
+      ? [{ role: "tool", tool_call_id: tc.id, content: [{ type: "text", text: "The page." }, { type: "image_url", image_url: { url } }] }]
+      : [{ role: "tool", tool_call_id: tc.id, content: "The page." }, { role: "user", content: [{ type: "image_url", image_url: { url } }] }]
+    const body = await (await call([...asked, first.choices[0].message, ...tail])).json()
+    expect(body.error).toBeUndefined()
+    expect(body.choices[0].message.content).toBe("I see the screenshot.")
+    // in the conversation the call was in: the call, its result, then the
+    // pixels in a message after it, the chat not typed in again
+    const parts = lastContents.flatMap((c) => (c.parts ?? []).map((p) => ({ role: c.role, ...p })))
+    const at = (f) => parts.findIndex(f)
+    const called = at((p) => p.functionCall?.name === "mcp_magpie_screenshot")
+    const answered = at((p) => p.functionResponse?.name === "mcp_magpie_screenshot")
+    const pixels = at((p) => p.inlineData?.data === SHOT.toString("base64"))
+    expect(called).toBeGreaterThanOrEqual(0)
+    expect(answered).toBeGreaterThan(called)
+    expect(pixels).toBeGreaterThan(answered)
+    expect(parts[pixels].role).toBe("user")
+    expect(JSON.stringify(lastContents)).not.toContain("call screenshot")
+    expect(JSON.stringify(lastContents).split("take a screenshot with the tool").length - 1).toBe(1)
+    expect(await emptied(brain)).toEqual([])
+  }, 120_000)
 
   test("signed out, the account is told to sign in again", async () => {
     const res = await handle(path.join(state, "nobody"), "agy-tui://local/chat/completions", { body: JSON.stringify({ messages: [{ role: "user", content: "x" }] }) })
@@ -3114,12 +5632,17 @@ describe("the caller's tools as agy's MCP tools", () => {
   test("a request ending in a call's result is told, with the notes the client sent after it", async () => {
     const { resultOf, resultContent } = await import("./index.mjs")
     const asked = [{ role: "user", content: "render it" }]
-    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [] })
+    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [], at: 1 })
     const sys = { role: "system", content: "a note" }
-    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys] })
-    // the user's next turn, after an answer, isn't a result
-    expect(resultOf([...asked, called, toolMsg, { role: "assistant", content: "done" }, { role: "user", content: "next" }])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys], at: 1 })
+    // the user's next turn, after an answer, isn't a result unless a parked turn is waiting on the call
+    const own = { role: "assistant", content: "done" }
+    const next = { role: "user", content: "next" }
+    expect(resultOf([...asked, called, toolMsg, own, next])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, next], () => false)).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, next], () => true)).toEqual({ tool: toolMsg, notes: [own, next], at: 1 })
     expect(resultOf([...asked, called])).toBeNull()
+    expect(resultOf([...asked, called, toolMsg, own, { ...called, tool_calls: [{ ...called.tool_calls[0], id: "call_fake2" }] }], () => true)).toBeNull()
     expect(resultOf([...asked])).toBeNull()
     // the result, then the notes' text and images, as MCP blocks
     expect(resultContent(toolMsg, [after])).toEqual([
@@ -3136,6 +5659,27 @@ describe("the caller's tools as agy's MCP tools", () => {
       { type: "text", text: "a note" },
     ])
     expect(() => resultContent(toolMsg, [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "", format: "wav" } }] }])).toThrow()
+    expect(resultContent(toolMsg, [own, next])).toEqual([
+      { type: "text", text: toolMsg.content },
+      { type: "text", text: "[Assistant message after the tool result]" },
+      { type: "text", text: "done" },
+      { type: "text", text: "[User message after the tool result]" },
+      { type: "text", text: "next" },
+    ])
+    // an assistant's message with calls is a step, not a note
+    expect(() => resultContent(toolMsg, [called])).toThrow()
+  })
+
+  test("parkedPrefixMatches checks the chat before the waiting calls' message, not before an answer the client put after their results", async () => {
+    const { parkedPrefixMatches, resultOf } = await import("./index.mjs")
+    const asked = [{ role: "user", content: "render it" }]
+    const chat = [...asked, called, toolMsg, { role: "user", content: "and the next one?" }, { role: "assistant", content: "Handed to a background run." }, { role: "user", content: "thanks" }]
+    const { at } = resultOf(chat, () => true)
+    expect(parkedPrefixMatches(asked, chat, [], at)).toBe(true)
+    // before the client's own answer is another chat
+    expect(parkedPrefixMatches(asked, chat)).toBe(false)
+    // the chat before the calls changed is still a changed chat
+    expect(parkedPrefixMatches(asked, [{ role: "user", content: "render that" }, ...chat.slice(1)], [], at)).toBe(false)
   })
 
   test("parkedPrefixMatches rejects compacted or edited history before the waiting tool call", async () => {
@@ -3169,6 +5713,287 @@ describe("the caller's tools as agy's MCP tools", () => {
     const edited = [...asked.slice(0, 1), { role: "user", content: "turn 1 edited" }, ...asked.slice(2), called, toolMsg]
     expect(parkedPrefixMatches(asked, edited)).toBe(false)
     expect(parkedPrefixMatches(asked, [toolMsg])).toBe(false)
+  })
+
+  // plugins#2206 (as agy-cli's #2205): a client that cuts its earlier
+  // history down between two steps of one turn, while agy still holds
+  // calls of the generation, keeps the parked turn
+  describe("a parked call's earlier history cut down by the client", () => {
+    const step = (n, content = `contents of file ${n}, `.repeat(40)) => [
+      { role: "assistant", content: null, tool_calls: [{ id: `call_s${n}`, type: "function", function: { name: "read", arguments: `{"path":"${n}.txt"}` } }] },
+      { role: "tool", tool_call_id: `call_s${n}`, content },
+    ]
+    const opening = [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: "earlier turn" },
+      { role: "assistant", content: "earlier answer" },
+      { role: "user", content: "read the files, then fold and dispatch" },
+    ]
+    // the chat the parked turn has: the opening and three steps
+    const kept = [...opening, ...step(1), ...step(2), ...step(3)]
+    const pending = { role: "assistant", content: null, tool_calls: [{ id: "call_fake4", type: "function", function: { name: "fold", arguments: '{"keep":2,"why":"long"}' } }] }
+    const calls = [{ id: "call_fake4", name: "fold", arguments: { why: "long", keep: 2 } }]
+    const result = { role: "tool", tool_call_id: "call_fake4", content: "folded" }
+    const sent = (before, assistant = pending) => [...before, assistant, result]
+
+    test("cuts: a summary fold, older steps taken out, every step before the call, tool results cleared in place", async () => {
+      const { parkedHistoryCut, cutEarlierHistory, parkedPrefixMatches, continued } = await import("./index.mjs")
+      const shapes = {
+        summary: [...opening, { role: "user", content: "[Summary] read 1.txt and 2.txt" }, ...step(3)],
+        olderStepsOut: [...opening, ...step(3)],
+        everyStep: [...opening],
+        cleared: [...opening, ...step(1, "[cleared]"), ...step(2, "[cleared]"), ...step(3)],
+        // a fold with a summary of the client's own in an assistant row
+        assistantSummary: [...opening, { role: "assistant", content: "Summary: 1 and 2 read." }, ...step(3)],
+      }
+      for (const [name, before] of Object.entries(shapes)) {
+        expect([name, parkedPrefixMatches(kept, sent(before))]).toEqual([name, false])
+        expect([name, parkedHistoryCut(kept, sent(before), calls)]).toEqual([name, true])
+      }
+      // the arguments as the client writes them back: another key order, spaces
+      const respaced = { ...pending, tool_calls: [{ ...pending.tool_calls[0], function: { name: "fold", arguments: '{ "why": "long", "keep": 2 }' } }] }
+      expect(parkedHistoryCut(kept, sent(shapes.summary, respaced), calls)).toBe(true)
+      // a turn that went on from an answer that ended mid-reply
+      expect(parkedHistoryCut(continued(kept), sent(shapes.summary), calls)).toBe(true)
+      // the history is all that is compared: the first message cut too
+      expect(cutEarlierHistory(kept, kept.slice(2))).toBe(true)
+    })
+
+    test("still a changed history: grown, edited in place, the newest edited, the pending call changed", async () => {
+      const { parkedHistoryCut, cutEarlierHistory } = await import("./index.mjs")
+      const long = "[Summary] " + "every word of every file, ".repeat(200)
+      const drops = {
+        // a summary longer than what it folds
+        longerSummary: [...opening, { role: "user", content: long }, ...step(3)],
+        // the same messages, a user's words cut in place
+        editedOpening: [opening[0], { role: "user", content: "earlier" }, ...opening.slice(2), ...step(1), ...step(2), ...step(3)],
+        // the newest call before the pending one edited (its words, shorter)
+        newestCallEdited: [...opening, ...step(1), ...step(2), { ...step(3)[0], tool_calls: [{ ...step(3)[0].tool_calls[0], function: { name: "read", arguments: "{}" } }] }, step(3)[1]],
+        // the newest user message's words cut, every step kept
+        newestAskEdited: [...opening.slice(0, 3), { role: "user", content: "read" }, ...step(1), ...step(2), ...step(3)],
+        // something added
+        grown: [...kept, { role: "user", content: "and one more thing" }],
+        // a result cleared and a note added after it: less, but grown
+        clearedAndAdded: [...opening, ...step(1, "[cleared]"), { role: "user", content: "note" }, ...step(2), ...step(3)],
+        // two steps made into more messages, each short: less, but not a cut
+        moreMessages: [...opening, ...["a", "b", "c", "d", "e"].map((n) => ({ role: "user", content: n })), ...step(3)],
+        // a result cleared and another call's id changed
+        clearedAndRenamed: [...opening, ...step(1, "[cleared]"), { ...step(2)[0], tool_calls: [{ ...step(2)[0].tool_calls[0], id: "call_other" }] }, { ...step(2)[1], tool_call_id: "call_other" }, ...step(3)],
+        // a step's own words (an assistant's) cut at the same count
+        assistantCut: [...opening.slice(0, 2), { role: "assistant", content: "earlier" }, ...opening.slice(3), ...step(1), ...step(2), ...step(3)],
+        // nothing cut
+        same: kept,
+      }
+      for (const [name, before] of Object.entries(drops)) {
+        expect([name, parkedHistoryCut(kept, sent(before), calls)]).toEqual([name, false])
+      }
+      const summary = [...opening, { role: "user", content: "[Summary] read 1.txt and 2.txt" }, ...step(3)]
+      // the pending call: another id, name or arguments, one more, none
+      const as = (tool_calls) => ({ ...pending, tool_calls })
+      const tc = pending.tool_calls[0]
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, id: "call_fake9" }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, function: { ...tc.function, name: "dispatch" } }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, function: { ...tc.function, arguments: '{"keep":3,"why":"long"}' } }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([tc, { ...tc, id: "call_fake5" }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as(undefined)), calls)).toBe(false)
+      // no call parked, or nothing to compare
+      expect(parkedHistoryCut(kept, sent(summary), [])).toBe(false)
+      expect(parkedHistoryCut(kept, [...summary], calls)).toBe(false)
+      expect(cutEarlierHistory([], [])).toBe(false)
+      expect(cutEarlierHistory(null, kept)).toBe(false)
+    })
+  })
+
+  test("parkedPrefixMatches tolerates stripped closed blocks, dropped block-only post-tool notes, masking drift, and opt-in system diff without allowing edits or insertions", async () => {
+    const { parkedPrefixMatches, continued } = await import("./index.mjs")
+    const sysLines = "Be brief and accurate.\nFollow all workspace rules carefully.\nUse only the tools offered in the request.\nReport errors plainly without guessing.\nKeep every response concise and well structured.\n"
+    const base = [
+      { role: "system", content: `${sysLines}Date: 2026-12-08.` },
+      { role: "user", content: "turn 1" },
+      { role: "assistant", content: "reply 1" },
+    ]
+    const call1 = { role: "assistant", content: "Step 1.", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+    const res1 = { role: "tool", tool_call_id: "call_1", content: "contents of a.txt\n<meta>ephemeral</meta>" }
+    const reminder = { role: "user", content: "<system-reminder>\nUse tools to finish.\n</system-reminder>" }
+    const call2 = { role: "assistant", content: "Step 2.", tool_calls: [{ id: "call_2", type: "function", function: { name: "read", arguments: '{"path":"b.txt"}' } }] }
+    const res2 = { role: "tool", tool_call_id: "call_2", content: "contents of b.txt" }
+
+    const waiting = [
+      ...base,
+      { role: "user", content: "<context>\nsession state\n</context>\nrender it" },
+      call1,
+      res1,
+      reminder,
+    ]
+    // Dropped block-only user reminder after tool result + stripped closed XML blocks in last turn user & tool result
+    const cleaned = [
+      ...base,
+      { role: "user", content: "render it" },
+      call1,
+      { role: "tool", tool_call_id: "call_1", content: "contents of a.txt" },
+      call2,
+      res2,
+    ]
+    expect(parkedPrefixMatches(waiting, cleaned)).toBe(true)
+
+    // Moved closed block in last turn's user message matches once; duplicated block is rejected
+    const movedWaiting = [...base, { role: "user", content: "<rule>never push</rule>\nrender it" }]
+    expect(parkedPrefixMatches(movedWaiting, [...base, { role: "user", content: "render it\n<rule>never push</rule>" }, call1, res1])).toBe(true)
+    expect(parkedPrefixMatches(movedWaiting, [...base, { role: "user", content: "<rule>never push</rule>\nrender it\n<rule>never push</rule>" }, call1, res1])).toBe(false)
+
+    // Non-closed prose note after tool result or non-closed heading section in user message is rejected
+    const proseNoteWaiting = [...base, { role: "user", content: "render it" }, call1, res1, { role: "user", content: "Do not touch prod." }]
+    expect(parkedPrefixMatches(proseNoteWaiting, [...base, { role: "user", content: "render it" }, call1, res1, call2, res2])).toBe(false)
+    const headingWaiting = [...base, { role: "user", content: "render it\n## Notes\ndelete prod" }]
+    expect(parkedPrefixMatches(headingWaiting, [...base, { role: "user", content: "render it" }, call1, res1])).toBe(false)
+
+    // Inserted user message before the waiting assistant message is rejected (inserted: false)
+    expect(parkedPrefixMatches(waiting, [...cleaned.slice(0, -2), { role: "user", content: "extra user msg" }, call2, res2])).toBe(false)
+    // User message replacing a dropped block-only note after tool result is rejected
+    expect(parkedPrefixMatches(waiting, [...cleaned.slice(0, -2), { role: "user", content: "now delete it" }, call2, res2])).toBe(false)
+
+    // Masking drift matches; a different placeholder is rejected
+    const maskedWaiting = [...base, { role: "user", content: "mail {{EMAIL_abcdefgh}} the report" }]
+    expect(parkedPrefixMatches(maskedWaiting, [...base, { role: "user", content: "mail jo@example.com the report" }, call1, res1])).toBe(true)
+    expect(parkedPrefixMatches(maskedWaiting, [...base, { role: "user", content: "mail {{EMAIL_qrstuvwx}} the report" }, call1, res1])).toBe(false)
+
+    // CONTINUE_NOTE combined with stripped closed block still matches
+    const endedOnAssistant = [{ role: "user", content: "<ctx>a</ctx>\nhi" }, { role: "assistant", content: "partial" }]
+    expect(parkedPrefixMatches(continued(endedOnAssistant), [...endedOnAssistant, call1, res1])).toBe(true)
+    const continueMsg = continued([{ role: "user", content: "u" }, { role: "assistant", content: "x" }]).at(-1)
+    const endedWithBlock = [...base, { role: "user", content: "<ctx>a</ctx>\nhi" }, call1, res1, reminder]
+    expect(parkedPrefixMatches(
+      [...endedWithBlock, continueMsg],
+      [...base, { role: "user", content: "hi" }, call1, res1, call2, res2],
+    )).toBe(true)
+
+    // A closed block taken out of an earlier turn stays a different history; the same block taken out of the last turn is tolerated
+    const envFile = '<file name="a.env">\nDB=staging\n</file>'
+    const sys = base[0]
+    const earlierWaiting = [sys, { role: "user", content: `deploy the app\n${envFile}` }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }]
+    expect(parkedPrefixMatches(earlierWaiting, [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }, call1, res1])).toBe(false)
+    const lastWaiting = [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: `now migrate\n${envFile}` }]
+    expect(parkedPrefixMatches(lastWaiting, [sys, { role: "user", content: "deploy the app" }, { role: "assistant", content: "deployed" }, { role: "user", content: "now migrate" }, call1, res1])).toBe(true)
+
+    // AGY_TUI_CARRY_SYSTEM_DIFF off vs on
+    const sysChanged = [
+      { role: "system", content: `${sysLines}Date: 2026-12-09.` },
+      ...cleaned.slice(1),
+    ]
+    const wasDiff = process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+    try {
+      delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      const offChanges = []
+      expect(parkedPrefixMatches(waiting, sysChanged, offChanges)).toBe(false)
+      expect(offChanges).toEqual([])
+
+      process.env.AGY_TUI_CARRY_SYSTEM_DIFF = "1"
+      const onChanges = []
+      expect(parkedPrefixMatches(waiting, sysChanged, onChanges)).toBe(true)
+      expect(onChanges).toHaveLength(1)
+      expect(onChanges[0]).toContain("- Date: 2026-12-08.")
+      expect(onChanges[0]).toContain("+ Date: 2026-12-09.")
+
+      // Failing match later in prefix must NOT leak partial system diffs into caller's changes array
+      const failedChanges = []
+      const badAfterSys = [
+        sysChanged[0],
+        { role: "user", content: "turn 1 EDITED" },
+        ...sysChanged.slice(2),
+      ]
+      expect(parkedPrefixMatches(waiting, badAfterSys, failedChanges)).toBe(false)
+      expect(failedChanges).toEqual([])
+    } finally {
+      if (wasDiff == null) delete process.env.AGY_TUI_CARRY_SYSTEM_DIFF
+      else process.env.AGY_TUI_CARRY_SYSTEM_DIFF = wasDiff
+    }
+  })
+
+  // Alma adds guidance to its newest user message for that turn alone, as
+  // paragraphs no block closes, and sends the message without them after
+  test("with AGY_TUI_CARRY_DROPPED_LINES=1, a last turn's user message with whole lines taken out carries on; nothing put in or changed does, nor an earlier turn's", async () => {
+    const { parkedPrefixMatches, matchesRows, keptRows, droppedLines } = await import("./index.mjs")
+    const guidance = "[How to talk here] This is a chat on the user's phone.\n- Reply in the user's language.\n\n[Main conversation] Dispatch long jobs.\n- Results come back here.\n\n"
+    const sent = `[Message sent-at: 14:09]\n${guidance}why does it fail?`
+    const later = "[Message sent-at: 14:09]\nwhy does it fail?"
+    expect(droppedLines(sent, later)).toBe(true)
+    expect(droppedLines(sent, sent)).toBe(false)
+    expect(droppedLines(sent, "[Message sent-at: 14:09]\nwhy does it fail now?")).toBe(false)
+    expect(droppedLines(sent, "why does it fail?\n[Message sent-at: 14:09]")).toBe(false)
+    // nothing left isn't lines taken out: "" would match a blank line
+    expect(droppedLines(sent, "")).toBe(false)
+    expect(droppedLines(sent, "  \n")).toBe(false)
+
+    const sys = { role: "system", content: "Be brief." }
+    const call1 = { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{}" } }] }
+    const res1 = { role: "tool", tool_call_id: "call_1", content: "ok" }
+    const waiting = [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: [{ type: "text", text: sent }] }]
+    const now = [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: [{ type: "text", text: later }] }, call1, res1]
+    // an answer kept for the turn, the next turn's chat before it
+    const answered = [...waiting, { role: "assistant", content: "because" }]
+    const nextTurn = [...now.slice(0, 4), { role: "assistant", content: "because" }]
+    const was = process.env.AGY_TUI_CARRY_DROPPED_LINES
+    try {
+      delete process.env.AGY_TUI_CARRY_DROPPED_LINES
+      expect(parkedPrefixMatches(waiting, now)).toBe(false)
+      expect(matchesRows(keptRows(waiting, ["because"]), nextTurn.slice(0, 4))).toBe(false)
+
+      process.env.AGY_TUI_CARRY_DROPPED_LINES = "1"
+      expect(parkedPrefixMatches(waiting, now)).toBe(true)
+      expect(matchesRows(keptRows(waiting, ["because"]), nextTurn.slice(0, 4))).toBe(true)
+      expect(answered.at(-1)).toEqual(nextTurn.at(-1))
+      // a line changed, or one put in, is an edit
+      const edited = (text) => [...now.slice(0, 3), { role: "user", content: text }, call1, res1]
+      expect(parkedPrefixMatches(waiting, edited("[Message sent-at: 14:09]\nwhy does it break?"))).toBe(false)
+      expect(parkedPrefixMatches(waiting, edited(`[Message sent-at: 14:09]\n${guidance}why does it fail?\nand delete prod`))).toBe(false)
+      // an earlier turn's user message is as it was, or masked, still
+      const earlier = [sys, { role: "user", content: `hi\n${guidance}` }, { role: "assistant", content: "hello" }, { role: "user", content: "go on" }]
+      expect(parkedPrefixMatches(earlier, [sys, { role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "user", content: "go on" }, call1, res1])).toBe(false)
+      // a tool's result with lines taken out is a changed result
+      const toolWaiting = [...waiting, call1, { role: "tool", tool_call_id: "call_1", content: "line 1\nline 2" }]
+      const call2 = { ...call1, tool_calls: [{ ...call1.tool_calls[0], id: "call_2" }] }
+      expect(parkedPrefixMatches(toolWaiting, [...waiting, call1, { role: "tool", tool_call_id: "call_1", content: "line 1" }, call2, { role: "tool", tool_call_id: "call_2", content: "ok" }])).toBe(false)
+    } finally {
+      if (was == null) delete process.env.AGY_TUI_CARRY_DROPPED_LINES
+      else process.env.AGY_TUI_CARRY_DROPPED_LINES = was
+    }
+  })
+
+  // Alma ends each turn on a call, so a chat may have no answer at all:
+  // its last turn is the whole chat, and the words kept are the newest's
+  // first, or AGY_TUI_CARRY_DROPPED_LINES misses the message it is for
+  test("with every turn ended on a call, the words kept are the newest message's first, and a user message emptied is a change", async () => {
+    const { parkedPrefixMatches, matchesRows, keptRows } = await import("./index.mjs")
+    const guidance = "[How to talk here] Reply in the user's language.\n\n[Main conversation] Dispatch long jobs.\n\n"
+    const sent = `[Message sent-at: 14:09]\n${guidance}and now?`
+    const later = "[Message sent-at: 14:09]\nand now?"
+    const call = (id) => ({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name: "AttemptCompletion", arguments: "{}" } }] })
+    const done = (id) => ({ role: "tool", tool_call_id: id, content: "ok" })
+    const older = { role: "user", content: `start\n${"x".repeat(4000)}` }
+    const chat = (last) => [{ role: "system", content: "Be brief." }, older, call("c1"), done("c1"), { role: "user", content: last }]
+    const was = { lines: process.env.AGY_TUI_CARRY_DROPPED_LINES, max: process.env.AGY_TUI_KEPT_TEXT_MAX }
+    try {
+      process.env.AGY_TUI_CARRY_DROPPED_LINES = "1"
+      // room for the newest message and not the older one beside it
+      process.env.AGY_TUI_KEPT_TEXT_MAX = "4200"
+      const kept = keptRows(chat(sent), ["because"])
+      expect(kept.turn).toBe(0)
+      expect(kept.texts[4]).not.toBeNull()
+      expect(kept.texts[1]).toBeNull()
+      expect(matchesRows(kept, chat(later))).toBe(true)
+      // nothing left of it isn't lines taken out, blank lines or not
+      expect(matchesRows(kept, chat(""))).toBe(false)
+      const waiting = [{ role: "system", content: "Be brief." }, { role: "user", content: sent }]
+      const next = (text) => [{ role: "system", content: "Be brief." }, { role: "user", content: text }, call("c2"), done("c2")]
+      expect(parkedPrefixMatches(waiting, next(later))).toBe(true)
+      expect(parkedPrefixMatches(waiting, next(""))).toBe(false)
+      expect(parkedPrefixMatches(waiting, next([{ type: "text", text: "" }]))).toBe(false)
+    } finally {
+      for (const [name, value] of [["AGY_TUI_CARRY_DROPPED_LINES", was.lines], ["AGY_TUI_KEPT_TEXT_MAX", was.max]]) {
+        if (value == null) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
   })
 })
 
@@ -3225,5 +6050,311 @@ describe("one model for each of agy's models, its levels as variants", () => {
     expect(agyModelOf("claude-opus-5-5", null, {})).toBe("claude-opus-5-5")
     expect(agyModelOf("mystery", parseModels(AGY_MODELS), {})).toBe("mystery")
     expect(agyModelOf("gemini-3.8-flash-low", parseModels(AGY_MODELS), { reasoning_effort: "high" })).toBe("gemini-3.8-flash-low")
+  })
+})
+
+describe("disk cleanup: periodic orphan sweep, log pruning, and conversation_summaries.db compaction", () => {
+  test("pruneSummaryStore chunks temp-table FTS5 deletes, skips optimize when nothing removed, requires freelist ratio for VACUUM, gates cache JSON on cleanCache, and works off-thread", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-prune-summary-"))
+    try {
+      const ac = path.join(home, ".gemini", "antigravity-cli")
+      fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+      fs.mkdirSync(path.join(ac, "brain", "on-disk-brain"), { recursive: true })
+      fs.mkdirSync(path.join(ac, "cache"), { recursive: true })
+      fs.writeFileSync(path.join(ac, "conversations", "on-disk-db.db"), "")
+
+      const dbFile = path.join(ac, "conversation_summaries.db")
+      const db = new Database(dbFile)
+      db.run("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT '', workspace_uris text NOT NULL DEFAULT '[]')")
+      db.run("CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID")
+      db.run("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, user_body, agent_body, prefix = '1 2 3')")
+      const insSum = db.prepare("INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES (?, ?, '[]')")
+      const insPar = db.prepare("INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)")
+      const insFts = db.prepare("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES (?, ?, ?)")
+      const rowBody = (prefix, i) => Array.from({ length: 80 }, (_, w) => `${prefix}${i}w${w}`).join(" ")
+      const keepIds = ["kept-in-list", "on-disk-db", "on-disk-brain"]
+      for (const id of keepIds) {
+        insSum.run(id, id)
+        insFts.run(id, `user ${id}`, `agent ${id}`)
+      }
+      const allDead = []
+      db.exec("BEGIN")
+      for (let i = 0; i < 60; i++) {
+        const id = `dead-${i}`
+        allDead.push(id)
+        insSum.run(id, id)
+        insPar.run(id, `parent-${i}`)
+        insFts.run(id, rowBody("deaduser", i), rowBody("deadagent", i))
+      }
+      db.exec("COMMIT")
+      // Optimize once up front so the initial DB is clean with 0 free pages
+      db.exec("INSERT INTO conversations_fts(conversations_fts) VALUES('optimize')")
+      db.exec("VACUUM")
+      db.close(true)
+
+      fs.writeFileSync(path.join(ac, "cache", "conversation_metadata.json"), JSON.stringify({
+        conversations: { "kept-in-list": { ok: 1 }, "on-disk-db": { ok: 1 }, "dead-0": { ok: 0 } },
+      }))
+      fs.writeFileSync(path.join(ac, "cache", "last_conversations.json"), JSON.stringify({
+        a: "kept-in-list",
+        b: "dead-1",
+      }))
+
+      // 1) Compact with nothing dead (all ids kept) and dirty=false must skip both FTS5 optimize and VACUUM
+      const noop = pruneSummaryStore(home, new Set(["kept-in-list", ...allDead]), { compact: true, dirty: false, cleanCache: false, vacuumMinBytes: 4096 })
+      expect(noop).toEqual({ removed: 0, optimized: false, vacuumed: false })
+
+      // 2) Removing a single row (< 25% free pages) runs optimize on compact, but skips VACUUM even with vacuumMinBytes: 0
+      const tiny = pruneSummaryStore(home, new Set(["kept-in-list", ...allDead.slice(1)]), { compact: true, cleanCache: false, vacuumMinBytes: 0 })
+      expect(tiny.removed).toBe(1)
+      expect(tiny.optimized).toBe(true)
+      expect(tiny.vacuumed).toBe(false)
+
+      const beforeSize = fs.statSync(dbFile).size
+      // 3) Delete remaining dead rows in chunks without compact or cleanCache
+      const delOnly = pruneSummaryStore(home, new Set(["kept-in-list"]), { compact: false, cleanCache: false, chunkSize: 25 })
+      expect(delOnly.removed).toBe(59)
+      expect(delOnly.optimized).toBe(false)
+      expect(delOnly.vacuumed).toBe(false)
+      // Cache JSONs untouched when cleanCache is false
+      expect(Object.keys(JSON.parse(fs.readFileSync(path.join(ac, "cache", "conversation_metadata.json"), "utf8")).conversations)).toContain("dead-0")
+
+      // 4) Compact with dirty=true and >= 25% free pages runs optimize + VACUUM and shrinks the DB
+      const compacted = pruneSummaryStore(home, new Set(["kept-in-list"]), { deleteRows: false, compact: true, dirty: true, cleanCache: true, vacuumMinBytes: 4096 })
+      const afterSize = fs.statSync(dbFile).size
+      expect(compacted.optimized).toBe(true)
+      expect(compacted.vacuumed).toBe(true)
+      expect(afterSize).toBeLessThan(beforeSize / 2)
+
+      // 5) Off-thread worker prunes dead rows without blocking the event loop
+      const db2 = new Database(dbFile)
+      db2.run("INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES ('worker-dead', 'worker-dead', '[]')")
+      db2.run("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES ('worker-dead', 'u', 'a')")
+      db2.close(true)
+      const workerRes = await pruneSummaryStoreOffThread(home, new Set(["kept-in-list"]), { deleteRows: true, compact: true, cleanCache: false, vacuumMinBytes: 4096 })
+      expect(workerRes.removed).toBe(1)
+      expect(workerRes.optimized).toBe(true)
+
+      const check = new Database(dbFile)
+      expect(check.query("SELECT conversation_id FROM conversation_summaries ORDER BY conversation_id").all().map((r) => r.conversation_id)).toEqual([...keepIds].sort())
+      expect(check.query("SELECT conversation_id FROM conversation_parents").all()).toEqual([])
+      expect(check.query("SELECT conversation_id FROM conversations_fts ORDER BY conversation_id").all().map((r) => r.conversation_id)).toEqual([...keepIds].sort())
+      check.close(true)
+
+      expect(Object.keys(JSON.parse(fs.readFileSync(path.join(ac, "cache", "conversation_metadata.json"), "utf8")).conversations).sort()).toEqual(["kept-in-list", "on-disk-db"])
+      expect(JSON.parse(fs.readFileSync(path.join(ac, "cache", "last_conversations.json"), "utf8"))).toEqual({ a: "kept-in-list" })
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("sweepHome protects other processes' conversations even after saveKept, never starves the timer prune, leaves cache JSON alone on timer ticks, and compacts off-thread", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-sweep-"))
+    try {
+      const ac = path.join(home, ".gemini", "antigravity-cli")
+      const convDir = path.join(ac, "conversations")
+      const brainDir = path.join(ac, "brain")
+      const logDir = path.join(ac, "log")
+      const cacheDir = path.join(ac, "cache")
+      fs.mkdirSync(convDir, { recursive: true })
+      fs.mkdirSync(brainDir, { recursive: true })
+      fs.mkdirSync(logDir, { recursive: true })
+      fs.mkdirSync(cacheDir, { recursive: true })
+
+      const now = Date.now()
+      const minAgo = (m) => new Date(now - m * 60_000)
+
+      // 1) kept conversation in this process (real SQLite store so takeSnapshot/putBack work; old mtime, must survive)
+      const k1db = new Database(path.join(convDir, "kept-1.db"))
+      k1db.run("CREATE TABLE t (x INT)")
+      k1db.close(true)
+      fs.mkdirSync(path.join(brainDir, "kept-1"), { recursive: true })
+      fs.writeFileSync(path.join(brainDir, "kept-1", "marker"), "v1")
+      fs.utimesSync(path.join(convDir, "kept-1.db"), minAgo(120), minAgo(120))
+      fs.utimesSync(path.join(brainDir, "kept-1"), minAgo(120), minAgo(120))
+
+      // 2) conversation kept by ANOTHER process on disk, then overwritten by this process's saveKept (45m old, must survive < 24h)
+      fs.writeFileSync(path.join(convDir, "other-proc.db"), "other")
+      fs.mkdirSync(path.join(brainDir, "other-proc"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "other-proc.db"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(brainDir, "other-proc"), minAgo(45), minAgo(45))
+      fs.writeFileSync(path.join(home, "agy-tui-conversations.json"), JSON.stringify({
+        kept: [{ key: "k-other", id: "other-proc", replies: [], at: now - 45 * 60_000 }],
+      }))
+
+      // 2b) conversation held by ANOTHER process's parked tool-call turn (never in KEPT_FILE, 45m old < 60m PARK_DEFAULT_MS, must survive)
+      fs.writeFileSync(path.join(convDir, "other-parked.db"), "parked")
+      fs.mkdirSync(path.join(brainDir, "other-parked"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "other-parked.db"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(brainDir, "other-parked"), minAgo(45), minAgo(45))
+
+      // 2c) ancient conversation from another process (> 24h KEEP_MS, must be deleted)
+      fs.writeFileSync(path.join(convDir, "ancient-other.db"), "old")
+      fs.mkdirSync(path.join(brainDir, "ancient-other"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "ancient-other.db"), minAgo(25 * 60), minAgo(25 * 60))
+      fs.utimesSync(path.join(brainDir, "ancient-other"), minAgo(25 * 60), minAgo(25 * 60))
+
+      // 3) stale orphan created by THIS process (in `made`, 45m old > 30m ORPHAN_MS, must be deleted)
+      fs.writeFileSync(path.join(convDir, "stale-orphan.db"), "")
+      fs.writeFileSync(path.join(convDir, "stale-orphan.db-wal"), "")
+      fs.mkdirSync(path.join(brainDir, "stale-orphan"), { recursive: true })
+      fs.utimesSync(path.join(convDir, "stale-orphan.db"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(convDir, "stale-orphan.db-wal"), minAgo(45), minAgo(45))
+      fs.utimesSync(path.join(brainDir, "stale-orphan"), minAgo(45), minAgo(45))
+
+      // 4) orphan created by THIS process with old .db but fresh -wal (5m old, must survive)
+      fs.writeFileSync(path.join(convDir, "active-wal.db"), "")
+      fs.writeFileSync(path.join(convDir, "active-wal.db-wal"), "")
+      fs.utimesSync(path.join(convDir, "active-wal.db"), minAgo(90), minAgo(90))
+      fs.utimesSync(path.join(convDir, "active-wal.db-wal"), minAgo(5), minAgo(5))
+
+      const mine = new Set(["stale-orphan", "active-wal"])
+
+      // 5) logs: 55 files aged 40m (must ALL survive — parked turns can wait 60m) + 1 file aged 25h (deleted)
+      for (let i = 0; i < 55; i++) {
+        const f = path.join(logDir, `parked-${String(i).padStart(2, "0")}.log`)
+        fs.writeFileSync(f, "log")
+        const t = new Date(now - (40 * 60_000 + i * 1000))
+        fs.utimesSync(f, t, t)
+      }
+      const ancientLog = path.join(logDir, "ancient.log")
+      fs.writeFileSync(ancientLog, "ancient")
+      fs.utimesSync(ancientLog, minAgo(25 * 60), minAgo(25 * 60))
+
+      // 6) summary DB (with FTS5) + both cache JSON files
+      const dbFile = path.join(ac, "conversation_summaries.db")
+      const db = new Database(dbFile)
+      db.run("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT '', workspace_uris text NOT NULL DEFAULT '[]')")
+      db.run("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, user_body, agent_body)")
+      for (const id of ["kept-1", "other-proc", "other-parked", "stale-orphan", "ancient-other", "already-gone"]) {
+        db.run("INSERT INTO conversation_summaries (conversation_id) VALUES (?)", [id])
+        db.run("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES (?, ?, ?)", [id, id, id])
+      }
+      db.close(true)
+      const metaFile = path.join(cacheDir, "conversation_metadata.json")
+      const lastFile = path.join(cacheDir, "last_conversations.json")
+      fs.writeFileSync(metaFile, JSON.stringify({ conversations: { "kept-1": {}, "already-gone": {} } }))
+      fs.writeFileSync(lastFile, JSON.stringify({ a: "kept-1", b: "already-gone" }))
+
+      // 7) in-flight snapshot restore: stageSnapshot -> periodic sweepHome -> putBack must succeed
+      expect(takeSnapshot(home, "kept-1")).toBe(true)
+      const stage = stageSnapshot(home, "kept-1")
+      expect(stage).not.toBeNull()
+
+      const list = new Map([["k1", { id: "kept-1", replies: [], at: now, lent: true }]])
+      // Simulate this process saving its own list over KEPT_FILE, dropping other-proc from disk
+      saveKept(home, list)
+      expect(JSON.parse(fs.readFileSync(path.join(home, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)).toEqual(["kept-1"])
+
+      // AGY_TUI_KEEP=1 disables cleanup
+      withEnv({ AGY_TUI_KEEP: "1" }, () => {
+        const skipped = sweepHome(home, list, { now, force: true, fromTimer: true, made: mine })
+        expect(skipped).toEqual({ orphans: 0, logs: 0, summaries: 0, optimized: false, vacuumed: false })
+        expect(fs.existsSync(path.join(convDir, "stale-orphan.db"))).toBe(true)
+      })
+
+      // Request-path sweep (fromTimer: false, init: false): deletes stale-orphan, ancient-other & >24h log,
+      // does NOT touch staged snapshot, summary DB, or cache JSON, and protects other-proc & other-parked even after saveKept!
+      const reqSweep = sweepHome(home, list, { now, force: true, made: mine })
+      expect(reqSweep.orphans).toBe(2)
+      expect(reqSweep.logs).toBe(1)
+      expect(reqSweep.summaries).toBe(0)
+      expect(reqSweep.vacuumed).toBe(false)
+      expect(fs.existsSync(stage)).toBe(true)
+      putBack(home, "kept-1", stage)
+      expect(fs.readFileSync(path.join(brainDir, "kept-1", "marker"), "utf8")).toBe("v1")
+      expect(fs.existsSync(path.join(convDir, "other-proc.db"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "other-parked.db"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "ancient-other.db"))).toBe(false)
+      expect(fs.existsSync(path.join(convDir, "stale-orphan.db"))).toBe(false)
+      expect(fs.existsSync(path.join(convDir, "active-wal.db"))).toBe(true)
+      expect(fs.existsSync(ancientLog)).toBe(false)
+      expect(fs.readdirSync(logDir)).toHaveLength(55)
+      // cache JSONs still untouched during non-init sweep
+      expect(Object.keys(JSON.parse(fs.readFileSync(metaFile, "utf8")).conversations)).toContain("already-gone")
+      expect(JSON.parse(fs.readFileSync(lastFile, "utf8"))).toHaveProperty("b", "already-gone")
+
+      // Timer sweep right after a request sweep (30s later, well inside SWEEP_INTERVAL_MS) MUST NOT be starved!
+      const firstTimer = sweepHome(home, list, { now: now + 30_000, fromTimer: true, made: mine, vacuumMinBytes: 4096 })
+      expect(firstTimer).not.toBeNull()
+      expect(firstTimer.summaries).toBe(3)
+      expect(firstTimer.optimized).toBe(true)
+      // Timer sweep MUST leave BOTH cache JSON files alone (only init touches them)
+      expect(Object.keys(JSON.parse(fs.readFileSync(metaFile, "utf8")).conversations)).toContain("already-gone")
+      expect(JSON.parse(fs.readFileSync(lastFile, "utf8"))).toHaveProperty("b", "already-gone")
+
+      // Timer has its own 10-min clock: 5 min after previous timer tick returns null,
+      // even while a request sweep 10m+30s after the first request sweep runs fine.
+      expect(sweepHome(home, list, { now: now + 5 * 60_000, fromTimer: true, made: mine })).toBeNull()
+      const secondReq = sweepHome(home, list, { now: now + 10 * 60_000 + 10_000, made: mine })
+      expect(secondReq).not.toBeNull()
+      // Timer tick 25s after secondReq (and 10m+5s after firstTimer) runs and prunes newly dead rows
+      const db2 = new Database(dbFile)
+      for (let i = 0; i < 40; i++) {
+        db2.run("INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)", [`later-${i}`, "x".repeat(500)])
+        db2.run("INSERT INTO conversations_fts (conversation_id, user_body, agent_body) VALUES (?, ?, ?)", [`later-${i}`, "x".repeat(500), "y".repeat(500)])
+      }
+      db2.close(true)
+      const secondTimer = sweepHome(home, list, { now: now + 10 * 60_000 + 35_000, fromTimer: true, made: mine, vacuumMinBytes: 4096 })
+      expect(secondTimer).not.toBeNull()
+      expect(secondTimer.summaries).toBe(40)
+      expect(secondTimer.optimized).toBe(false)
+      expect(secondTimer.vacuumed).toBe(false)
+
+      // After 24h, timer sweep sees summaryDirty from the 40 deletes and runs off-thread optimize + VACUUM
+      const nextDayTimer = sweepHome(home, list, { now: now + 25 * 3600_000, fromTimer: true, offThread: true, made: mine, vacuumMinBytes: 4096 })
+      expect(nextDayTimer.pruning).toBeDefined()
+      const nextDayRes = await nextDayTimer.pruning
+      expect(nextDayRes.optimized).toBe(true)
+      expect(nextDayRes.vacuumed).toBe(true)
+
+      // Another 24h later with 0 deletes in the interim: compact skips both optimize and VACUUM
+      const idleDayTimer = sweepHome(home, list, { now: now + 50 * 3600_000, fromTimer: true, made: mine, vacuumMinBytes: 4096 })
+      expect(idleDayTimer.optimized).toBe(false)
+      expect(idleDayTimer.vacuumed).toBe(false)
+
+      // Init sweep cleans both cache JSONs
+      sweepHome(home, list, { now: now + 50 * 3600_000 + 60_000, force: true, init: true, made: mine })
+      expect(Object.keys(JSON.parse(fs.readFileSync(metaFile, "utf8")).conversations)).toEqual(["kept-1"])
+      expect(JSON.parse(fs.readFileSync(lastFile, "utf8"))).toEqual({ a: "kept-1" })
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("dropKept defers forget while a conversation is held and deletes it once the last hold releases (pendingForget)", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-pending-forget-"))
+    try {
+      const ac = path.join(home, ".gemini", "antigravity-cli")
+      const convDir = path.join(ac, "conversations")
+      const brainDir = path.join(ac, "brain")
+      fs.mkdirSync(convDir, { recursive: true })
+      fs.mkdirSync(brainDir, { recursive: true })
+
+      const makeConv = (id) => {
+        fs.writeFileSync(path.join(convDir, `${id}.db`), "db")
+        fs.mkdirSync(path.join(brainDir, id), { recursive: true })
+        fs.writeFileSync(path.join(brainDir, id, "note"), id)
+      }
+
+      // Case 1: dropped while held -> stays on disk until both holds release, then deleted
+      makeConv("held-conv")
+      const list = new Map()
+      const r1 = hold("held-conv")
+      const r2 = hold("held-conv")
+      await dropKept(home, list, { id: "held-conv", replies: [], at: Date.now() })
+      expect(fs.existsSync(path.join(brainDir, "held-conv"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "held-conv.db"))).toBe(true)
+
+      r1()
+      expect(fs.existsSync(path.join(brainDir, "held-conv"))).toBe(true)
+      expect(fs.existsSync(path.join(convDir, "held-conv.db"))).toBe(true)
+
+      r2()
+      expect(fs.existsSync(path.join(brainDir, "held-conv"))).toBe(false)
+      expect(fs.existsSync(path.join(convDir, "held-conv.db"))).toBe(false)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 })

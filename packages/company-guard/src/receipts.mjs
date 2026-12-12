@@ -8,7 +8,7 @@ import {retainDetails} from "./receipt-details.mjs";
 import {secureDir, stateRoot} from "./grant-store.mjs";
 import {companyRulesRevision} from "./local-options.mjs";
 
-export const RECEIPT_VERSION = "0.4.9";
+export const RECEIPT_VERSION = "0.4.11";
 const writes = new Map();
 export const RECEIPT_LIMIT = 25;
 
@@ -26,7 +26,21 @@ export async function readReceiptConfirmations(ids, appLog, text) {
   const log = text ?? await readTail(appLog || path.join(os.homedir(), "Library", "Logs", "magpie", "app.log"), 4*1024*1024);
   for (const line of log.split("\n")) {
     const i = line.indexOf(marker); if (i < 0) continue;
-    try { const row = receiptCheckpoint(JSON.parse(line.slice(i + marker.length))); if (row && selected.has(row.id)) rows.push(row); } catch {}
+    try {
+      // Current confirmations start with the id. Skip unrelated historical
+      // rows before parsing; older key orders still use the normal parser.
+      const start = i + marker.length;
+      if (line.startsWith('{"id":"',start) && line[start+43] === '"' &&
+          !selected.has(line.slice(start+7,start+43))) continue;
+      const event = JSON.parse(line.slice(start));
+      const row = receiptCheckpoint(event);
+      if (!row || !selected.has(row.id)) continue;
+      // A reply alone never proves an input check. Older separate lines
+      // continue to work. Persist each observed phase independently.
+      if (row.phase === "reply_processed" && event.requestChecked === true)
+        rows.push({id:row.id,phase:"request_checked",ok:true,restoredNames:0});
+      rows.push(row);
+    } catch {}
   }
   return rows;
 }
@@ -141,6 +155,7 @@ export async function appendReceipt(ctx, base, phase, details = {}) {
     const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
     const row = {...base, phase, at: new Date().toISOString(),rulesRevision:companyRulesRevision(ctx.options?.companies)};
     if (phase === "prepared") {
+      row.confirmationMode = "combined";
       row.status = ["replaced", "no_match", "authorized", "failed"].includes(details.status) ? details.status : "failed";
       row.errorCode = details.error ? "preparation_failed" : null;
       row.processingMs = count(details.processingMs);

@@ -138,3 +138,23 @@ test("VALIDATED, which Zed has no mode for, is asked as auto", async () => {
   expect(res.status).toBe(200)
   expect(req.toolConfig.functionCallingConfig).toEqual({ mode: "auto", allowedFunctionNames: ["Bash"] })
 })
+
+// plugins#2183 (viowai, on gcp-ai): Google answers 400 "ref loops are only
+// supported if they include optional or nullable property values … a ref
+// loop of required fields was found at
+// $defs.__schema0.anyOf.5.additionalProperties" for Codex's
+// request_environment_input, a JSON value as zod 4.6.7 writes z.json(). The
+// loop is broken (ref-loops.mjs); a schema with no loop goes as it came.
+const ZOD_JSON_TOOL = '{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"},"value":{"$ref":"#/$defs/__schema0"},"extra":{"$ref":"#/$defs/__schema1"}},"required":["request","value"],"additionalProperties":false,"$defs":{"__schema0":{"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"},{"type":"array","items":{"$ref":"#/$defs/__schema0"}},{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"$ref":"#/$defs/__schema0"}}]},"__schema1":{"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"},{"type":"array","items":{"$ref":"#/$defs/__schema1"}},{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"$ref":"#/$defs/__schema1"}}]}}}'
+
+test("a tool schema whose $refs loop through required fields reaches Zed with the loop broken, any other as it came (plugins#2183)", async () => {
+  const looped = [{ functionDeclarations: [{ name: "request_environment_input", description: "ask", parametersJsonSchema: JSON.parse(ZOD_JSON_TOOL) }] }]
+  let { req, res } = await sent({ ...ask(), tools: looped })
+  expect(res.status).toBe(200)
+  const want = JSON.parse(ZOD_JSON_TOOL)
+  delete want.$defs.__schema0.anyOf[5].additionalProperties
+  delete want.$defs.__schema1.anyOf[5].additionalProperties
+  expect(req.tools[0].functionDeclarations[0].parametersJsonSchema).toEqual(want)
+  ;({ req, res } = await sent({ ...ask(), tools }))
+  expect(req.tools).toEqual(tools)
+})

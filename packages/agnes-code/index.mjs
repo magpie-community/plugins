@@ -18,6 +18,8 @@
 //
 // 桌面端会话（Windows DPAPI）保留，但会把会话里的 bffPublicBaseUrl 读出来并钉死域名：
 // 原版丢掉了这个字段，于是国内站桌面端的 token 被拿去打 .com，必然失败。
+// 两代桌面端都支持：1.x 的 code-auth-session*.v1，与 2.x（爱思办公）的
+// electron/Local State + agh/account/*.enc（base64 的 v10 帧，可多账号）。
 //
 // 云端（与桌面端同源同凭据）：
 //   模型调用  POST {bffBase}/v1/chat/completions（OpenAI chat 协议，Bearer accessToken）
@@ -78,6 +80,9 @@ const EXCHANGE_TIMEOUT_MS = 30 * 1000
 const DESKTOP_POLL_MS = 2000
 const DESKTOP_WAIT_MS = 5 * 60 * 1000
 const DPAPI_TIMEOUT_MS = 15000
+// 签到观测发放：按状态轮询余额（出现即收工），次数有界，不按墙钟等。
+const CHECKIN_POLL_MS = 800
+const CHECKIN_POLLS = 3
 const BALANCE_PATH = "/api/v2/subscription/credits-balance"
 // 桌面端会话文件名按端区分：code-auth-session.v1（国际站）/ code-auth-session.cn.v1（国内站，
 // 实测 657 字节，2026-10-31 写）。只认这一族，别的文件不碰。
@@ -133,6 +138,16 @@ function siteOfBase(value, sites = SITES) {
   for (const site of Object.values(sites)) {
     if (trustBase(value, site) !== null) return site
   }
+  return null
+}
+
+// 2.x 账号记录里的 environment 是它实际连的后端（…agnes-ai.cn / …agnes-ai.com）；
+// 认不出来返回 null，由调用方按要登录的那一端算。
+function siteFromEnvironment(environment) {
+  const text = String(environment ?? "")
+  if (!text) return null
+  if (/agnes-ai\.cn\b/.test(text)) return SITES.cn
+  if (/agnes-ai\.com\b/.test(text)) return SITES.intl
   return null
 }
 
@@ -266,7 +281,16 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
 
   const problems = []
   let sawOtherSite = null
-  for (const dir of dataDirs) {
+  let sawExpired = null
+  let sawUntrusted = null
+  // 一条记录解不开只算这一条坏：跳过它接着读。主密钥只在整个目录一条都解不开时才扔，
+  // 那才说明是键错了（重装、退出后重登换了主密钥），下一次 read() 重新解一次；
+  // 有一条解得开，键就是对的，坏的是那几条记录自己（例如旧主密钥留下的残档）。
+  const evictIfWrongKey = (statePath, opened, failed) => {
+    if (failed > 0 && opened === 0) keyCache?.delete(statePath)
+  }
+  // 1.x：Local State + code-auth-session*.v1。
+  const readLegacy = async (dir) => {
     const statePath = join(dir, "Local State")
     let keyBlob
     try {
@@ -274,7 +298,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       keyBlob = parseEncryptedKey(state?.os_crypt?.encrypted_key ?? "")
     } catch (error) {
       if (error?.code !== "ENOENT") problems.push(`${dir}（${error?.message ?? "读取失败"}）`)
-      continue
+      return undefined
     }
 
     let sessionNames
@@ -285,7 +309,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       // “某个文件读不到”和“这台机器上没有会话”是两件事，不能因为列不了目录就当成后者。
       sessionNames = [site ? `code-auth-session.${site.domain}.v1` : null, "code-auth-session.v1"].filter(Boolean)
     }
-    if (!sessionNames.length) continue
+    if (!sessionNames.length) return undefined
     // 站点专属文件优先，其次无后缀的（国际站），最后是别的端的。
     const rank = (name) => (site && name === `code-auth-session.${site.domain}.v1` ? 0 : name === "code-auth-session.v1" ? 1 : 2)
     sessionNames.sort((left, right) => rank(left) - rank(right) || left.localeCompare(right))
@@ -298,10 +322,12 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         keyCache?.set(statePath, key)
       } catch (error) {
         problems.push(`${dir}（解密失败：${error?.message ?? "未知"}）`)
-        continue
+        return undefined
       }
     }
 
+    let opened = 0
+    let failed = 0
     for (const name of sessionNames) {
       const sessionPath = join(dir, name)
       let raw
@@ -315,29 +341,33 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       try {
         session = decryptSessionWithKey(key, raw)
       } catch (error) {
-        keyCache?.delete(statePath)
+        failed += 1
         problems.push(`${dir}\\${name}（解密失败：${error?.message ?? "未知"}）`)
-        key = null
-        break
+        continue
       }
+      opened += 1
       if (typeof session?.accessToken !== "string" || !session.accessToken.trim()) {
         problems.push(`${dir}\\${name}（会话里没有 accessToken）`)
         continue
       }
-      if (isExpiredJwt(session.accessToken, nowMs)) {
-        throw Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
-      }
-
       // 会话自带 BFF 源站：判断账号属于哪一端最可靠的信号；老会话没写这个字段时，
       // 退回文件名里的端标记：带 .cn 的是国内站，其余（含无后缀的 code-auth-session.v1）按国际站算，
       // 这样国内站 provider 读到无后缀文件会明确报 domain_mismatch，而不是拿国际站 token 去打 .cn 得 401。
       const rawBase = typeof session.bffPublicBaseUrl === "string" ? session.bffPublicBaseUrl : ""
       const sessionSite = rawBase ? siteOfBase(rawBase) : name === "code-auth-session.cn.v1" ? SITES.cn : SITES.intl
       if (rawBase && !sessionSite) {
-        throw Object.assign(new Error(`桌面端会话里的 bffPublicBaseUrl 不在信任范围（${rawBase}），已拒绝使用这份凭据`), { code: "untrusted" })
+        // 拒绝的是这一条：不拿它的 token 去请求，但同目录别的活会话照读。
+        sawUntrusted ??= Object.assign(new Error(`桌面端会话里的 bffPublicBaseUrl 不在信任范围（${rawBase}），已拒绝使用这份凭据`), { code: "untrusted" })
+        continue
       }
+      // 先比端再比过期：别端的过期会话不该把本端的活账号盖掉。
       if (site && sessionSite && sessionSite.domain !== site.domain) {
         sawOtherSite = sessionSite
+        continue
+      }
+      if (isExpiredJwt(session.accessToken, nowMs)) {
+        // 不在这里抛：1.x 残留的过期会话不能挡住同机上新装的 2.x 活账号。
+        sawExpired = Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
         continue
       }
 
@@ -348,14 +378,117 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         : undefined
       return { key: session.accessToken.trim(), accountId: username, username, source: sessionPath, bffBase, domain: sessionSite?.domain }
     }
+    evictIfWrongKey(statePath, opened, failed)
+    return undefined
   }
 
+  // 2.x（爱思办公）：主密钥在 electron/Local State，账号记录是 agh/account/*.enc
+  // （base64 包着的同一套 v10 帧）。同一台机器可能存多个账号，逐个试。
+  const readModern = async (dir) => {
+    const statePath = join(dir, "electron", "Local State")
+    let keyBlob
+    try {
+      const state = JSON.parse(readFile(statePath).toString("utf8"))
+      keyBlob = parseEncryptedKey(state?.os_crypt?.encrypted_key ?? "")
+    } catch (error) {
+      if (error?.code !== "ENOENT") problems.push(`${statePath}（${error?.message ?? "读取失败"}）`)
+      return undefined
+    }
+
+    const accountDir = join(dir, "agh", "account")
+    let names
+    try {
+      names = readDir(accountDir).filter((name) => name.endsWith(".enc"))
+    } catch (error) {
+      if (error?.code !== "ENOENT") problems.push(`${accountDir}（${error?.message ?? "读取失败"}）`)
+      return undefined
+    }
+
+    if (!names.length) return undefined
+
+    // 主密钥每个目录只解一次：失败就放弃这个目录，别让每条记录各等一次 15s 的 DPAPI 超时。
+    let key = keyCache?.get(statePath)
+    if (!key) {
+      try {
+        const dpapi = dpapiImpl ?? ((blob) => dpapiUnprotect(blob))
+        key = await dpapi(keyBlob)
+        keyCache?.set(statePath, key)
+      } catch (error) {
+        problems.push(`${statePath}（主密钥解不开：${error?.message ?? "未知"}）`)
+        return undefined
+      }
+    }
+
+    let opened = 0
+    let failed = 0
+    for (const name of names) {
+      const sessionPath = join(accountDir, name)
+      let raw
+      try {
+        raw = readFile(sessionPath)
+      } catch (error) {
+        if (error?.code !== "ENOENT") problems.push(`${sessionPath}（${error?.message ?? "读取失败"}）`)
+        continue
+      }
+      let session
+      try {
+        session = decryptSessionWithKey(key, Buffer.from(raw.toString("utf8").trim(), "base64"))
+      } catch (error) {
+        failed += 1
+        problems.push(`${sessionPath}（解密失败：${error?.message ?? "未知"}）`)
+        continue
+      }
+      opened += 1
+      const token = typeof session?.token === "string" ? session.token
+        : typeof session?.accessToken === "string" ? session.accessToken : ""
+      if (!token.trim()) {
+        problems.push(`${sessionPath}（会话里没有 token）`)
+        continue
+      }
+      // environment 是记录实际连的后端（实测形如 `cn\0https://api-agnes-code.agnes-ai.cn|…`）。
+      // 认不出来就按 1.x 对 bffPublicBaseUrl 的口径拒绝：拿错域名去请求只会得 401，看起来像“登录过期”；
+      // 缺这个字段时按 1.x 对无后缀会话文件的口径算国际站。
+      const rawEnvironment = typeof session?.environment === "string" ? session.environment : ""
+      const sessionSite = rawEnvironment ? siteFromEnvironment(rawEnvironment) : SITES.intl
+      if (rawEnvironment && !sessionSite) {
+        sawUntrusted ??= Object.assign(new Error(`桌面端账号记录里的 environment 不在信任范围（${rawEnvironment}），已拒绝使用这份凭据`), { code: "untrusted" })
+        continue
+      }
+      // 先比端再比过期：别端的过期记录不该把本端的活账号盖掉，也不该误报“登录过期”。
+      if (site && sessionSite.domain !== site.domain) {
+        sawOtherSite = sessionSite
+        continue
+      }
+      if (isExpiredJwt(token, nowMs)) {
+        sawExpired = Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
+        continue
+      }
+      const username = typeof session?.user?.username === "string" && session.user.username.trim()
+        ? session.user.username.trim()
+        : undefined
+      return { key: token.trim(), accountId: username, username, source: sessionPath, bffBase: sessionSite.bffBase, domain: sessionSite.domain }
+    }
+    evictIfWrongKey(statePath, opened, failed)
+    return undefined
+  }
+
+  for (const dir of dataDirs) {
+    const legacy = await readLegacy(dir)
+    if (legacy) return legacy
+    const modern = await readModern(dir)
+    if (modern) return modern
+  }
+
+  // 没有可用凭据时才报：不在信任范围的记录最要紧，其次别端、过期，最后读不出。
+  if (sawUntrusted) throw sawUntrusted
   if (sawOtherSite) {
     throw Object.assign(
       new Error(`本机 Agnes Code 登录的是${sawOtherSite.label}，请改用「${sawOtherSite.label}」的登录入口（两站账号不互通）`),
       { code: "domain_mismatch" },
     )
   }
+  // 没有可用凭据、但有本端的过期记录时才报过期；别端的、读不出的记录不算。
+  if (sawExpired) throw sawExpired
 
   const detail = problems.length ? `：${problems.join("；")}` : ""
   const message = problems.length
@@ -562,6 +695,62 @@ function reasonOf(error) {
   return "本机没有读到 Agnes Code 桌面端登录态"
 }
 
+// replySaid 是一条失败应答自己说的话：body 是 JSON 时取它的报错字段（error、
+// message、msg、error_description、code，以及 base_resp / statusInfo 里的）；
+// 不是 JSON 时取正文开头约 200 字（HTML 页面去掉标签、空白折叠）。以前失败的
+// 签到在用量卡片和 magpie 日志里只剩一个状态码（plugins#2342）。
+// 空 body、或者没有报错字段的 JSON 一律返回空串：那些情况的消息和以前一字不差。
+// 只取应答自己的话：请求里的头、Cookie、令牌一个都不进；应答里像令牌的
+// 一串（JWT、Bearer 值）照旧打码。
+const SAID_MAX = 200
+async function replySaid(res, access) {
+  let text
+  try {
+    text = await res.text()
+  } catch {
+    return ""
+  }
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  let j
+  let isJson = false
+  try {
+    j = JSON.parse(raw)
+    isJson = true
+  } catch {}
+  let out = ""
+  if (isJson) {
+    if (!j || typeof j !== "object") return ""
+    const words = []
+    const add = (label, v) => {
+      if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+      if (typeof v !== "string" || (label === "code" && v.trim() === "0")) return
+      v = v.replace(/\s+/g, " ").trim()
+      if (v && !words.some((w) => w.endsWith(v))) words.push(label ? `${label} ${v}` : v)
+    }
+    const err = j.error
+    const errObj = err && typeof err === "object" ? err : null
+    add("error", typeof err === "string" ? err : errObj?.message ?? errObj?.msg)
+    if (errObj) add("code", errObj.code ?? errObj.type)
+    add("", j.message ?? j.msg ?? j.error_description ?? j.error_msg)
+    add("code", j.code ?? j.error_code ?? j.status_code)
+    const br = j.base_resp && typeof j.base_resp === "object" ? j.base_resp : null
+    if (br) add("", br.status_msg), add("code", br.status_code)
+    const si = j.statusInfo && typeof j.statusInfo === "object" ? j.statusInfo : null
+    if (si) add("", si.message ?? si.msg), add("code", si.code)
+    out = words.join("; ")
+  } else {
+    const head = raw.slice(0, 16384) // 一页的开头足够取出它前几句话
+    out = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim()
+  }
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…")
+  if (!out) return ""
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out
+}
+
 // --- 插件工厂 -----------------------------------------------------------------
 
 export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process.env, readFileImpl, dpapiImpl, homedir = osHomedir(), platform = process.platform, sleepImpl, nowMsImpl = () => Date.now(), listenImpl } = {}) {
@@ -595,7 +784,12 @@ export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process
         last = new Error(`积分余额端点不存在（HTTP 404）：${url}`)
         continue
       }
-      if (!res.ok) throw new Error(`积分余额读取失败（HTTP ${res.status}）`)
+      if (!res.ok) {
+        // 失败应答自己说的话要带上：只报状态码时，卡片和日志都看不出上游为什么拒。
+        // body 用 text() 读：走到这里说明应答已经失败，下面的 json() 不会再用到它。
+        const said = await replySaid(res, key)
+        throw new Error(`积分余额读取失败（HTTP ${res.status}${said ? `：${said}` : ""}）`)
+      }
       const body = await res.json()
       const data = body?.data
       if (!data || typeof data.total_balance !== "number") throw new Error("积分余额格式异常")
@@ -603,6 +797,17 @@ export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process
       return data
     }
     throw last ?? new Error("积分余额读取失败")
+  }
+
+  // 签到观测发放：按状态轮询，余额一涨就收工；读失败直接抛给调用方分类。
+  async function pollBalance(key, before) {
+    let after = before
+    for (let attempt = 0; attempt < CHECKIN_POLLS; attempt += 1) {
+      await sleep(CHECKIN_POLL_MS)
+      after = await readBalance(key)
+      if (after.total_balance > before.total_balance) break
+    }
+    return after
   }
 
   return {
@@ -739,10 +944,10 @@ export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process
           return { outcome: "failed", message: error?.message ?? "积分余额读取失败" }
         }
         await fetchModels(auth.key).catch(() => null)
-        await sleep(2500)
+        // 按状态等：余额一涨就收工；等不到才用完轮询次数（次数有界，测试数次数不数墙钟）。
         let after
         try {
-          after = await readBalance(auth.key)
+          after = await pollBalance(auth.key, before)
         } catch (error) {
           if (error?.signIn === "expired") throw error
           return { outcome: "failed", message: error?.message ?? "积分余额读取失败" }

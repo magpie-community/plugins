@@ -3,7 +3,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
-import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
+import { asIDE, fakeTrae, json, signedIn, sse } from "./fake.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -89,9 +89,10 @@ test("the lists are asked in one batch, as TRAE SOLO CN asks them, and DeepSeek 
   const p = await given(hooks)
   const live = await hooks.provider.models(p, { auth: signedIn() })
   // one ask for the lists, the client SOLO CN is, beside the credits page
-  // the account's plan is read from (0.2.61)
-  expect(f.seen.map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
-  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param")
+  // the account's plan is read from (0.2.61); the ask as the IDE is
+  // ideclient.test.mjs's
+  expect(f.seen.filter((r) => !asIDE(r)).map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
+  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(r))
   expect(r.json).toEqual({
     functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder", "builder_v3", "builder"], agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
     mode_type: 0, access_type: 0, ab_force_vids: "", ab_autotest_advanced_mode: 0, show_custom_model: true,
@@ -164,7 +165,7 @@ test("a refresh that joins a request's failing read still hears the expiry", asy
   const outcome = await refreshOutcome
   expect(outcome.ok).toBe(false)
   expect(outcome.error.message).toContain("sign in again")
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(1)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(1)
 })
 
 test("a re-sign-in is not held to the cached expiry: the host's refresh reads again", async () => {
@@ -184,7 +185,7 @@ test("a re-sign-in is not held to the cached expiry: the host's refresh reads ag
   lapsed = false
   const ms = await hooks.provider.models(p, { auth: signedIn({ access: "jwt-2", refresh: "r-2" }) })
   expect(Object.keys(ms)).toContain("glm-5.3")
-  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param").length).toBe(2)
+  expect(f.seen.filter((x) => x.path === "/api/ide/v1/batch_get_detail_param" && !asIDE(x)).length).toBe(2)
 })
 
 test("SOLO's and the TRAE agent's models are listed too, and asked through the function that lists them (yetone/magpie#681)", async () => {
@@ -414,4 +415,44 @@ test("a sign-in reward pack's credits run out at its end", async () => {
   const later = _internal.credits({ user_entitlement_pack_list: packs }, Date.parse("2026-11-20T00:00:00Z"))
   expect(later.until).toBe(1796054399 * 1000)
   expect(later.lapsing).toBe(500)
+})
+
+// Jiabubu on Discord: a group spending free quota first passed over Trae CN
+// accounts holding the monthly grant and check-in rewards. Those packs are
+// charged 0 (#718's bytes), so the window says its credits were free.
+test("credits given for nothing mark the window free, a paid plan's never", async () => {
+  const site = _internal.SITES["trae-cn"].plans
+  const reward = (end, used, extra = {}) => ({ display_desc: "签到奖励", entitlement_base_info: { charge_amount: 0, currency: 1, end_time: end, ent_status: 0, product_extra: { package_extra: { duration: 31, package_duration_type: 0, package_name: "签到奖励", package_source_type: 9, quota: { credits_limit: 100 } } }, product_id: 208, product_type: 2, quota: { credits_limit: 100 }, start_time: end - 31 * 86400, ...extra }, expire_time: end, group_name: "每日签到", group_type: 1, is_hide: false, status: 1, usage: { credits_amount: used } })
+  const now = Date.parse("2026-11-14T16:31:21Z")
+  // #718 account B: a reward with 95.85 left
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794758624, 100), reward(1794931244, 4.1456)] }, now, site).free).toBe(true)
+  // spent, or past its end: nothing free is left
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 100)] }, now, site).free).toBe(false)
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4)] }, Date.parse("2026-11-20T00:00:00Z"), site).free).toBe(false)
+  // a pack Trae charged for, or one that names no charge
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4, { charge_amount: 3900 })] }, now, site).free).toBe(false)
+  const { charge_amount, ...unnamed } = reward(1794931244, 4).entitlement_base_info
+  expect(_internal.credits({ user_entitlement_pack_list: [{ ...reward(1794931244, 4), entitlement_base_info: unnamed }] }, now, site).free).toBe(false)
+  // a Pro plan's own pack (product_type 1) is paid even at charge 0
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4, { product_type: 1 })] }, now, site).free).toBe(false)
+  // through usage: a Pro account holding a live reward
+  const end = Math.floor(Date.now() / 1000) + 10 * 86400
+  f = fakeTrae()
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { display_desc: "Pro", entitlement_base_info: { charge_amount: 3900, currency: 1, end_time: end + 20 * 86400, product_type: 1, quota: { credits_limit: 2000 } }, is_hide: false, usage: { credits_amount: 10 } },
+    reward(end, 4),
+  ] }))
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn())
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0].free).toBe(true)
+  // the same account once its reward is spent
+  f.close()
+  f = fakeTrae()
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { display_desc: "Pro", entitlement_base_info: { charge_amount: 3900, currency: 1, end_time: end + 20 * 86400, product_type: 1, quota: { credits_limit: 2000 } }, is_hide: false, usage: { credits_amount: 10 } },
+    reward(end, 100),
+  ] }))
+  const again = await (await TraeCNAuthPlugin({ client: {} })).auth.usage(async () => signedIn())
+  expect(again.windows[0].free).toBeUndefined()
 })

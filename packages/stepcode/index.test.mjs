@@ -645,6 +645,34 @@ describe("用量与模型读取", () => {
     expect(usage.windows[0].runsOut).toBe(199999000)
   })
 
+  test("the campaign card's lapse moves on once the soonest grant is spent", async () => {
+    // the soonest grant's credits spent between two reads: the server's
+    // own credit_residual says so, and the card names the next grant
+    let spent = false
+    const grant = (code, residual, expireAt) => ({
+      series_code: code, status: 2, credit_total: "1000", credit_used: String(1000 - residual),
+      credit_residual: String(residual), expire_at: expireAt, usable_now: true, usage_rule_desc: "全天可用",
+    })
+    const body = () => ({
+      status: 1,
+      desc: "ok",
+      total: { credit_total: "2000", credit_used: spent ? "1000" : "0", credit_residual: spent ? "1000" : "2000" },
+      grants: [grant("2026-1204", spent ? 0 : 1000, "1796176800"), grant("2026-1205", 1000, "1796263200")],
+    })
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => (url.includes("ListMyCreditGrants") ? reply(200, body()) : reply(200, NO_PLAN_USAGE)),
+    })
+    const before = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(before.windows[0].runsOutAt).toBe(new Date(1796176800 * 1000).toISOString())
+    expect(before.windows[0].runsOut).toBe(1000)
+    spent = true
+    const after = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(after.windows[0].runsOutAt).toBe(new Date(1796263200 * 1000).toISOString())
+    expect(after.windows[0].runsOut).toBe(1000)
+  })
+
   test("a subscription keeps its card and gains the campaign card beside it", async () => {
     const plugin = await createPlugin({
       homedir: "home",
@@ -885,6 +913,30 @@ describe("活动额度的边界", () => {
     })
     expect(usage.windows[0].runsOutAt).toBe(new Date(1796176800 * 1000).toISOString())
     expect(usage.windows[0].runsOut).toBe(100)
+  })
+
+  test("a grant spent to 0 is passed over: the next grant with credits left runs out first", () => {
+    const usage = parseCampaignGrants({
+      status: 1,
+      total: { credit_total: "300", credit_used: "100", credit_residual: "200" },
+      grants: [
+        { credit_residual: "0", credit_used: "100", expire_at: "1796176800", usable_now: true },
+        { credit_residual: "200", expire_at: "1797000000", usable_now: true },
+      ],
+    })
+    expect(usage.windows[0].runsOutAt).toBe(new Date(1797000000 * 1000).toISOString())
+    expect(usage.windows[0].runsOut).toBe(200)
+  })
+
+  test("every grant spent gives no runs-out time", () => {
+    const usage = parseCampaignGrants({
+      status: 1,
+      total: { credit_total: "100", credit_used: "100", credit_residual: "0" },
+      grants: [{ credit_residual: "0", credit_used: "100", expire_at: "1796176800", usable_now: true }],
+    })
+    expect(usage.windows[0].used).toBe(100)
+    expect(usage.windows[0].runsOutAt).toBeUndefined()
+    expect(usage.windows[0].runsOut).toBeUndefined()
   })
 
   test("a grant not usable now gives no runs-out time", () => {

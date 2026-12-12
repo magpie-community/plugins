@@ -142,10 +142,21 @@ async function siteFetch(site, url, init = {}, what = site.name) {
 // 524288". The advertised numbers are the same for a signed-in account and
 // for nobody, so they are not a plan's limit, and an agent that believes
 // them compacts its history about half way too early.
+//
+// M4 is measured the same way, on MiniMax Code's endpoint: an input of
+// 1,048,536 tokens with max_tokens 16 is answered, and one of 1,048,546 is
+// refused with "context window exceeds limit (2013)" (the probe steps ten
+// tokens at a time, so the cap is in [1,048,536, 1,048,545]); max_tokens of
+// 262,144 is accepted where 262,145 is refused with "does not support max
+// tokens > 262144". Its model config declares 400,000/128,000 and offers
+// 1,000,000 at higher usage, so an agent that believes it compacts a
+// quarter of the way in. Every boundary probe used max_tokens 16, so
+// whether max_tokens counts against the input cap is not established.
 const VERIFIED_LIMITS = {
   "MiniMax-M3.1-Flash": { context: 1048576, output: 524288 },
   "MiniMax-M3.1-Flash-Preview": { context: 1048576, output: 524288 },
   "MiniMax-M3": { context: 1048576, output: 524288 },
+  "MiniMax-M4": { context: 1048536, output: 262144 },
 }
 
 // limits is a model's context and output: the verified ones where they are
@@ -555,13 +566,72 @@ async function accountCall(site, path, opts, what) {
     }
   }
   if (res.status === 401 || res.status === 403) throw new AccountRefused(`${what}: the sign-in was refused (HTTP ${res.status})`, res.status)
-  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}`), { status: res.status })
+  const read = await replyText(res)
+  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}: ${saidIn(read, opts?.access)}`), { status: res.status })
+  if (read.text === undefined) throw new Error(`${what}: ${saidIn(read, opts?.access)}`)
   let env
   try {
-    env = obj(JSON.parse(await res.text()))
+    env = obj(JSON.parse(read.text))
   } catch {}
-  if (!env) throw new Error(`${what}: not JSON`)
+  if (!env) throw new Error(`${what}: not JSON: ${saidIn(read, opts?.access)}`)
   return checked(env, what)
+}
+
+// replyText reads a reply's body: { text } when it could be read, else
+// { why } (a reset connection, the call's timeout); a body that couldn't
+// be read is unknown, never taken for an empty one.
+async function replyText(res) {
+  try {
+    return { text: await res.text() }
+  } catch (e) {
+    return { why: whyUnreached(e) }
+  }
+}
+
+// saidIn is what a reply's body says, short and safe to show and log: the
+// JSON error and message fields when the body is JSON with any (error,
+// message, msg, error_description, code, base_resp's and statusInfo's),
+// else its first ~200 characters, whitespace collapsed and an HTML page's
+// tags dropped. MiniMax's 500 to a check-in (plugins#2326) had only the
+// status to show, so neither the Usage card nor magpie's log said what
+// MiniMax answered. It is the reply alone: no header, cookie or token of
+// the request goes in, and a token-like run in the reply (the access token
+// itself, a JWT, a Bearer value) is masked.
+const SAID_MAX = 200
+function saidIn(read, access) {
+  if (read.text === undefined) return `the reply couldn't be read (${read.why})`
+  const raw = read.text.trim()
+  if (!raw) return "an empty reply"
+  let j
+  try {
+    j = obj(JSON.parse(raw))
+  } catch {}
+  const words = []
+  const add = (label, v) => {
+    if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+    if (typeof v !== "string" || (label === "code" && v.trim() === "0")) return
+    v = v.replace(/\s+/g, " ").trim()
+    if (v && !words.some((w) => w.endsWith(v))) words.push(label ? `${label} ${v}` : v)
+  }
+  if (j) {
+    const err = j.error
+    add("error", typeof err === "string" ? err : obj(err)?.message ?? obj(err)?.msg)
+    if (obj(err)) add("code", err.code ?? err.type)
+    add("", j.message ?? j.msg ?? j.error_description ?? j.error_msg)
+    add("code", j.code ?? j.error_code ?? j.status_code)
+    const br = obj(j.base_resp)
+    if (br) add("", br.status_msg), add("code", br.status_code)
+    const si = obj(j.statusInfo)
+    if (si) add("", si.message ?? si.msg), add("code", si.code)
+  }
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let out = words.length ? words.join("; ") : (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim()
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…")
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  if (!out) return "an empty reply"
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out
 }
 
 // identity is who the account is: its MiniMax user id, email and name.
@@ -746,6 +816,107 @@ async function planTitle(site, access, group) {
   }
 }
 
+// ---- reset cards ----------------------------------------------------------------
+
+// An M Plan's reset cards (重置卡, MiniMax's 完全重置). One used starts the
+// plan's limits again: the text allowance's 5 hours and week, and video's
+// day. It doesn't lengthen the subscription or add credits, and it can't
+// be undone. MiniMax grants them now and then, each with its own end, and
+// they need an M Plan to be used.
+//
+// MiniMax's own clients list and use them on the console's account API,
+// with the same client and headers as remains_percent: MiniMax Code's SDK
+// (resetCard: list, use, queryFlows) and the console's usage page.
+//   GET  /backend/account/reset_card/list?page=1&size=20
+//     → { cards: [{ card_id, expire_time (ms), source_type, out_biz_no }], total, base_resp }
+//   POST /backend/account/reset_card/use { source_type, out_biz_no }
+//     → { outcome, base_resp }
+// A base_resp other than 0 failed. MiniMax Code reads the outcome as:
+// SUCCESS reset; REPLAYED the card was used already and nothing was reset
+// again; EXPIRED and NOT_FOUND the card can't be used; LOCK_BUSY another
+// reset is running; RETRYABLE_FAIL try again; anything else unknown.
+const RESET_PAGE = 20
+const RESET_PAGES = 5
+
+// resetCards is the account's cards that can still be used, the one that
+// runs out first first.
+async function resetCards(site, access, group, now = Date.now()) {
+  const headers = { Accept: "application/json", Authorization: "Bearer " + access, ...(group ? { "X-Group-Id": group } : {}) }
+  const out = []
+  // every page within the console's 5 seconds, beside the plan's windows
+  const signal = AbortSignal.timeout(CONSOLE_MS)
+  for (let page = 1; page <= RESET_PAGES; page++) {
+    const res = await siteFetch(site, `${site.platform}/backend/account/reset_card/list?page=${page}&size=${RESET_PAGE}`, { headers, signal }, "reset cards")
+    if (!res.ok) throw new Error(`reset cards: HTTP ${res.status}`)
+    const body = await res.json()
+    baseOk(body, "reset cards")
+    const cards = Array.isArray(body?.cards) ? body.cards : []
+    out.push(...cards)
+    if (!cards.length || out.length >= (num(body?.total) ?? 0)) break
+  }
+  return out
+    .filter((c) => obj(c) && c.source_type != null && c.out_biz_no != null && num(c.expire_time) > now)
+    .sort((a, b) => num(a.expire_time) - num(b.expire_time))
+}
+
+// baseOk throws when a console reply's base_resp says it failed.
+function baseOk(body, what) {
+  const br = obj(body?.base_resp)
+  if (!br || br.status_code !== 0) throw new Error(`${what}: ${str(br, "status_msg") ?? (br ? `MiniMax said ${br.status_code}` : "no answer")}`)
+}
+
+// resetsOf is the card's count of resets and when each runs out.
+function resetsOf(cards) {
+  if (!cards.length) return undefined
+  const at = (c) => new Date(num(c.expire_time)).toISOString()
+  return { count: cards.length, until: at(cards[0]), each: cards.map((c) => ({ until: at(c) })) }
+}
+
+// The card's button, in the window's language as magpie shows it.
+const RESET_ACTION = {
+  id: "reset",
+  label: "Use a reset",
+  labels: { zh: "用一张重置卡", "zh-TW": "用一張重置卡", ja: "リセットを使う", de: "Reset einlösen" },
+  confirm: "Use the reset that runs out first? The plan's 5-hour and weekly limits, and video's daily one, start again. The subscription isn't lengthened and no credits are added. It can't be undone.",
+  confirms: {
+    zh: "使用最早到期的一张重置卡？套餐的 5 小时限额、周限额和视频的当日限额会重新开始。不延长订阅有效期，不增加积分余额。使用后无法撤销。",
+    "zh-TW": "使用最早到期的一張重置卡？方案的 5 小時限額、週限額和影片的當日限額會重新開始。不延長訂閱有效期，不增加積分餘額。使用後無法撤銷。",
+    ja: "期限が最も早いリセットを使いますか？プランの5時間・週の上限と動画の1日の上限がリセットされます。サブスクリプションは延長されず、クレジットも増えません。元に戻せません。",
+    de: "Den Reset einlösen, der zuerst abläuft? Die 5-Stunden- und Wochenlimits des Plans und das Tageslimit für Videos beginnen neu. Das Abo wird nicht verlängert, und es kommen keine Credits dazu. Das lässt sich nicht rückgängig machen.",
+  },
+}
+
+// useReset uses the account's reset that runs out first, and says what
+// came of it; what didn't reset is thrown.
+async function useReset(site, access, group) {
+  const [card] = await resetCards(site, access, group)
+  if (!card) throw new Error("No reset is left to use")
+  const res = await siteFetch(site, `${site.platform}/backend/account/reset_card/use`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer " + access, ...(group ? { "X-Group-Id": group } : {}) },
+    body: JSON.stringify({ source_type: card.source_type, out_biz_no: card.out_biz_no }),
+    signal: AbortSignal.timeout(FALLBACK_MS),
+  }, "reset")
+  if (!res.ok) throw new Error(`reset: HTTP ${res.status}; read the card again before trying another`)
+  const body = await res.json()
+  baseOk(body, "reset")
+  switch (body?.outcome) {
+    case "SUCCESS":
+      return { message: "The plan's limits are reset", messages: { zh: "额度已重置", "zh-TW": "額度已重置", ja: "上限をリセットしました", de: "Die Limits sind zurückgesetzt" } }
+    case "REPLAYED":
+      return { message: "That reset was used already; nothing was reset again", messages: { zh: "该次重置已使用，本次未再次重置", "zh-TW": "該次重置已使用，本次未再次重置", ja: "このリセットは使用済みのため、再度のリセットはしていません", de: "Dieser Reset war schon eingelöst; es wurde nichts erneut zurückgesetzt" } }
+    case "EXPIRED":
+    case "NOT_FOUND":
+      throw new Error("That reset has run out or is gone; nothing was reset")
+    case "LOCK_BUSY":
+      throw new Error("Another reset is running for this account; try again in a moment")
+    case "RETRYABLE_FAIL":
+      throw new Error("MiniMax couldn't reset now; nothing was reset, try again")
+    default:
+      throw new Error(`MiniMax's answer (${JSON.stringify(body?.outcome ?? null)}) doesn't say whether the reset was used; read the card again before trying another`)
+  }
+}
+
 // credits says a balance as a count of credits: "1234.50" is "1234.5 credits".
 function credits(b) {
   const n = Number(b)
@@ -795,9 +966,12 @@ async function ledgerBatches(site, access, userID) {
 
 // creditsWindow is the batches not yet expired as one window: what they
 // granted, what of it is used, and when the soonest of them runs out. None
-// when no batch is live or a batch can't be read.
+// when no batch is live or a batch can't be read. free when a live check-in
+// batch (credit_type 2) has credits left: they were given for nothing, so a
+// group spending free quota first spends this account first, whatever its
+// plan (Jiabubu on Discord).
 function creditsWindow(batches, now = Date.now()) {
-  let total = 0, left = 0, soonest
+  let total = 0, left = 0, soonest, free = false
   for (const b of batches) {
     const granted = amountOf(b?.granted_amount), rest = amountOf(b?.remaining_amount, true), exp = Number(b?.expire_at_ms)
     if (b?.credit_type !== 1 && b?.credit_type !== 2) continue
@@ -805,6 +979,7 @@ function creditsWindow(batches, now = Date.now()) {
     if (exp <= now) continue
     total += granted
     left += Math.min(rest, granted)
+    if (b.credit_type === 2 && Math.min(rest, granted) > 0) free = true
     if (rest > 0 && (!soonest || exp < soonest.at)) soonest = { at: exp, n: rest }
   }
   if (!(total > 0)) return undefined
@@ -818,7 +993,32 @@ function creditsWindow(batches, now = Date.now()) {
     limit: round(total),
     unit: "credits",
     ...(soonest ? { runsOutAt: new Date(soonest.at).toISOString(), runsOut: round(soonest.n) } : {}),
+    ...(free ? { free: true } : {}),
   }
+}
+
+// onCredits is the plan's windows with the Credits window cw after them.
+// Beside an M Plan the credits are aside: the plan is spent first. A plan
+// window used up while credits are left doesn't stop the account: MiniMax
+// spends the credits after the plan's limit, for its language, image,
+// video and speech models alike ("达到上限后，超出的用量默认从积分包中扣除积分",
+// platform.minimax.cn's Token Plan FAQ; "当 Token Plan 额度耗尽…扣除
+// Credits", code.minimax.cn's billing page). So it is sent credits, with
+// aside for a magpie that doesn't know the flag (plugins#2214, iSaddam).
+// Only the plan's own windows, which routing counts: a model's window
+// ("Video · 7 days") and Unlimited are aside already. With no credits
+// left a window used up stops the account, as before.
+// "Used up" is magpie's: Smart routing counts an account spent from
+// SPENT_SHARE (provider.SpentShare), so a window at 98–99.9% goes on to
+// the credits too; routings that wait for 100 are unchanged by it.
+const SPENT_SHARE = 98
+function onCredits(windows, cw, hasPlan) {
+  if (!hasPlan) return [...windows, cw]
+  const left = cw.used < 100
+  return [
+    ...windows.map((w) => (left && !w.aside && w.used >= SPENT_SHARE ? { ...w, credits: true, aside: true } : w)),
+    { ...cw, aside: true },
+  ]
 }
 
 // usageOf is the card: the plan (the console's title, else its tier, else
@@ -860,10 +1060,12 @@ function usageOf(m, windows = []) {
 // token minimax-cloud turned away still chatted (Magic_zero on Discord).
 const CHECKIN_QUERY = { device_platform: "web", is_desktop: "1", desktop_version: "0.6.12" }
 
-async function checkinCall(site, access, userID, path, body) {
+// Each call names itself in its errors (check-in status, check-in claim),
+// so a failed check-in says which of the two MiniMax answered so.
+async function checkinCall(site, access, userID, path, body, what) {
   const opts = { access, userID, origin: site.agent, query: CHECKIN_QUERY }
   if (body !== undefined) opts.body = body
-  return accountCall(site, path, opts, "check-in")
+  return accountCall(site, path, opts, what)
 }
 
 // checkinOf reads the panel and claims today: claimed (checked in now,
@@ -873,14 +1075,14 @@ async function checkinCall(site, access, userID, path, body) {
 // including today.
 async function checkinOf(site, access, userID) {
   if (!String(userID ?? "").trim()) userID = (await identity(site, access)).realUserID
-  const panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status")
+  const panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
   const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
-  if (!days?.length) throw new Error("check-in: no panel in the reply")
+  if (!days?.length) throw new Error("check-in status: no panel in the reply")
   const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))
-  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error("check-in: malformed panel")
+  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error("check-in status: malformed panel")
   const todays = sorted.filter((d) => d?.is_today)
   const claimable = sorted.filter((d) => d?.status === 2)
-  if (todays.length > 1 || claimable.length > 1) throw new Error("check-in: malformed panel")
+  if (todays.length > 1 || claimable.length > 1) throw new Error("check-in status: malformed panel")
   const today = todays[0]
   if (!today) return { outcome: "inactive" }
   const streakFrom = (i) => {
@@ -893,13 +1095,13 @@ async function checkinOf(site, access, userID) {
     return { outcome: "done", ...(points ? { credit: points } : {}), streak: streakFrom(sorted.indexOf(today)) }
   }
   if (today.status === 2) {
-    const claim = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/claim", {})
+    const claim = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/claim", {}, "check-in claim")
     const r = pos(claim?.data, "claim_result")
     const credit = pos(claim?.data, "points")
     const got = { ...(credit ? { credit } : {}), streak: streakFrom(sorted.indexOf(today) - 1) + 1 }
     if (r === 1) return { outcome: "claimed", ...got }
     if (r === 2) return { outcome: "done", ...got }
-    throw new Error(`check-in: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
+    throw new Error(`check-in claim: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
   }
   if (today.status === 4) return { outcome: "ineligible" }
   return { outcome: "inactive" } // 1: the day hasn't started
@@ -910,14 +1112,57 @@ async function checkinOf(site, access, userID) {
 // QUOTA says a refusal is about the account's credits or plan running out.
 const QUOTA = /insufficient|balance|credit|quota|exhaust|limit|余额|积分|额度|不足|用完|上限/i
 
+// PLAN_LIMIT is MiniMax's 2056, the plan's usage limit reached with no
+// credits spent on the request: "已达到 Token Plan 用量上限：请升级 Token
+// Plan 套餐或购买积分补充用量。 (2056)" (plugins#2214). Its code is in the
+// message, or in the body's own code fields.
+const PLAN_LIMIT = /\(2056\)|"(?:status_)?code"\s*:\s*2056\b/
+
+// requestModel is the model a request body names, or undefined.
+function requestModel(body) {
+  try {
+    const text = typeof body === "string" ? body
+      : body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new TextDecoder().decode(body)
+      : undefined
+    if (!text || !text.includes('"model"')) return undefined
+    const m = JSON.parse(text)?.model
+    return typeof m === "string" && m.trim() && m.length <= 128 && !/[\x00-\x1f]/.test(m) ? m.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// namingModel is a 2056 refusal's body with the request's model named in
+// its message, "… (2056) (model: MiniMax-M4)". The refusal names none, and
+// it may be one model's: MiniMax-M3.1-Flash went on to the account's
+// credits while MiniMax-M4 was refused on the same account (plugins#2214).
+// magpie rests a quota refusal that names the request's model for that
+// model alone, so the account's other models are still asked. Any other
+// refusal, or one that names the model already, is left as it came.
+function namingModel(text, model) {
+  if (!model || !PLAN_LIMIT.test(text) || text.includes(model)) return text
+  const tag = ` (model: ${model})`
+  try {
+    const v = JSON.parse(text)
+    if (typeof v?.error?.message === "string") v.error.message += tag
+    else if (typeof v?.message === "string") v.message += tag
+    else if (typeof v?.base_resp?.status_msg === "string") v.base_resp.status_msg += tag
+    else return text + tag
+    return JSON.stringify(v)
+  } catch {
+    return text.trimEnd() + tag
+  }
+}
+
 // answer is the upstream's answer as magpie reads it: a refusal for running
 // out of credits a 429 (so another account can take over), the sign-in
-// noted as kept, or renewed when this request refreshed it.
-async function answer(res, renewed) {
+// noted as kept, or renewed when this request refreshed it. A plan-limit
+// refusal names the request's model (namingModel).
+async function answer(res, renewed, model) {
   const headers = new Headers(res.headers)
   headers.set("X-Magpie-Sign-In", renewed && res.ok ? "renewed" : "kept")
   if (res.status !== 402 && res.status !== 403 && res.status !== 429) return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
-  const text = await res.text()
+  const text = namingModel(await res.text(), model)
   headers.delete("content-length")
   headers.delete("content-encoding")
   if (res.status === 429 || !QUOTA.test(text)) return new Response(text, { status: res.status, statusText: res.statusText, headers })
@@ -968,9 +1213,36 @@ function forgetOld() {
 
 // renew spends a's refresh token, once: those who come while it runs wait
 // for it. save keeps what it gave; one it says failed is marked unsaved,
-// and saved again at the next use (unsavedSince).
-function renew(site, a, save) {
+// and saved again at the next use (unsavedSince). Given magpie's client, a
+// renewal in a request is made under the account's renewal lock (inLock):
+// another host of magpie's (one restarted while the old one finishes its
+// calls, a CLI's) renews the same sign-in under it, and both spending it
+// had MiniMax answer invalid_grant, signing the account out (plugins#332).
+// Under the lock the sign-in as stored is read again, and one another host
+// renewed and saved meanwhile is taken rather than spent again. magpie's
+// auth.refresh holds the lock already and passes no client.
+function renew(site, a, save, client, accountID = site.id) {
   const key = site.id + "\n" + a.refresh
+  const r = renewing.get(key)
+  if (r) return r
+  if (!client) return spend(site, a, save, key)
+  // the spend is shared (renewing) only once the lock is held: magpie's
+  // own renewal, holding it, then never waits on one waiting for it
+  return inLock(client, accountID, async (stored) => {
+    if (stored?.type === "oauth" && stored.access && stored.refresh) {
+      // through what this process renewed it to, a save of which may not
+      // have reached the store yet
+      const now = latest(site, stored)
+      if (now.refresh !== a.refresh) return { access: now.access, refresh: now.refresh, expires: now.expires }
+    }
+    const done = renewed.get(key)
+    if (done) return done.got
+    return spend(site, a, save, key)
+  })
+}
+
+// spend is renew's refresh of a, one at a time per refresh token.
+function spend(site, a, save, key) {
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -985,6 +1257,27 @@ function renew(site, a, save) {
     renewing.set(key, r)
   }
   return r
+}
+
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. Without one
+// (OpenCode, a magpie before it, whose client answers a method it lacks
+// with a stub that never calls fn, or a lock that failed before fn ran)
+// fn runs as before, with nothing stored.
+async function inLock(client, id, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
 }
 
 // unsavedSince says a refresh this process made from the stored sign-in a
@@ -1015,6 +1308,14 @@ async function storedNewer(getAuth, ...spent) {
     const now = await getAuth().catch(() => undefined)
     if (now?.type === "oauth" && now.refresh && !spent.includes(now.refresh)) return now
   }
+}
+
+// voiceAccount names the account a speech's voice list is kept by: its
+// MiniMax user id, else a hash of its sign-in (never the token itself).
+function voiceAccount(a) {
+  if (a?.realUserID) return "user:" + a.realUserID
+  const key = a?.refresh || a?.access
+  return key ? "sign-in:" + createHash("sha256").update(key).digest("hex").slice(0, 16) : ""
 }
 
 function accountSession(site, client, accountID = site.id) {
@@ -1067,7 +1368,7 @@ function accountSession(site, client, accountID = site.id) {
       throw new SignInExpired(site)
     }
     try {
-      return { a: { ...a, ...(await renew(site, a, save)) }, renewed: true }
+      return { a: { ...a, ...(await renew(site, a, save, client, accountID)) }, renewed: true }
     } catch (e) {
       if (signedOut(e)) {
         // spent by someone else (magpie's renewal, another process of
@@ -1196,8 +1497,8 @@ function makePlugin(site) {
                   body,
                   headers: init?.headers ?? req?.headers,
                   signal: init?.signal ?? req?.signal,
-                }, { request: mediaRequest, siteId: site.id })
-                if (res) return answer(res, did)
+                }, { request: mediaRequest, siteId: site.id, account: voiceAccount(a) })
+                if (res) return answer(res, did, requestModel(body))
                 res = await send(a)
                 if (res.status === 401) {
                   // the token was turned away before its end: a newer one
@@ -1216,7 +1517,7 @@ function makePlugin(site) {
                   headers: { "content-type": "application/json", "X-Magpie-Sign-In": did ? "renewed" : "kept" },
                 })
               }
-              return answer(res, did)
+              return answer(res, did, requestModel(body))
             },
           }
         },
@@ -1236,26 +1537,34 @@ function makePlugin(site) {
             let windows = []
             let error
             let title
+            let cards = []
             if (m.hasTokenPlan && m.opGroupId) {
               // asked together: a stalled title costs its 5 seconds at most, not 5 more after the windows
-              ;[windows, title] = await Promise.all([
+              ;[windows, title, cards] = await Promise.all([
                 planQuota(site, a.access, m.opGroupId).catch((e) => {
                   error = e?.message ?? String(e)
                   return []
                 }),
                 planTitle(site, a.access, m.opGroupId),
+                // the reset cards; none shown when they can't be read
+                resetCards(site, a.access, m.opGroupId).catch(() => []),
               ])
             }
+            const resets = resetsOf(cards)
             // the credits as a share of what the live batches granted
-            // (#393); beside an M Plan they are its fallback, aside. A
+            // (#393); beside an M Plan they are its fallback, aside, and
+            // the plan's windows used up go on to them (onCredits). A
             // ledger that can't be read leaves the balance alone.
             try {
               const b = await ledgerBatches(site, a.access, who.realUserID)
               const cw = b && creditsWindow(b)
-              if (cw) windows = [...windows, m.hasTokenPlan ? { ...cw, aside: true } : cw]
+              if (cw) windows = onCredits(windows, cw, m.hasTokenPlan)
             } catch {}
             return {
               ...usageOf(title ? { ...m, title } : m, windows),
+              ...(resets ? { resets } : {}),
+              // magpie shows the button and runs it on the user's click (action)
+              ...(resets && magpie?.cardActions ? { actions: [RESET_ACTION] } : {}),
               ...(error ? { error } : {}),
               user: who.email || who.name || who.realUserID,
               signIn: did ? "renewed" : "kept",
@@ -1263,6 +1572,18 @@ function makePlugin(site) {
           } catch (e) {
             return { error: e?.message ?? String(e), signIn: "kept" }
           }
+        },
+        // the card's button: the reset that runs out first used, on the
+        // user's click in magpie alone
+        async action(getAuth, provider, { id } = {}) {
+          if (id !== RESET_ACTION.id) throw new Error(`${site.name}'s card has no action ${JSON.stringify(String(id))}`)
+          const auth = await getAuth()
+          if (auth?.type !== "oauth" || !auth.access) throw new Error("not signed in")
+          const { a } = await fresh(getAuth)
+          const who = a.realUserID ? { realUserID: a.realUserID } : await identity(site, a.access)
+          const m = await membership(site, a.access, who.realUserID)
+          if (!m.hasTokenPlan || !m.opGroupId) throw new Error("A reset needs an M Plan")
+          return useReset(site, a.access, m.opGroupId)
         },
         // the daily check-in (每日签到): magpie runs it once a day per
         // account, and its Check in now button asks right away; the
@@ -1536,4 +1857,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { settleMs: SETTLE_MS, saidIn, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }

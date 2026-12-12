@@ -14,6 +14,23 @@ export function approvalReviewTurn(metadata) {
   return {thread:turn.thread_id, turn:turn.turn_id};
 }
 
+// Metadata can disqualify a review. Only the local session header can prove it.
+export function reviewOrigin(metadata, ctx, preparedParent) {
+  if (ctx.agent !== "codex" || (ctx.origin && !["local","magpie-key"].includes(ctx.origin))) return null;
+  const id = approvalReviewTurn(metadata);
+  if (!id) return null;
+  let inner = metadata["x-codex-turn-metadata"] ?? metadata;
+  if (typeof inner === "string") inner = JSON.parse(inner);
+  const parent = ctx.session || inner.parent_thread_id || metadata["x-codex-parent-thread-id"] || metadata.parent_thread_id || preparedParent;
+  const agrees = (value, expected) => value === undefined || value === expected;
+  if (!validId(parent) || parent === id.thread ||
+      !agrees(inner.parent_thread_id,parent) || !agrees(metadata.parent_thread_id,parent) ||
+      !agrees(metadata["x-codex-parent-thread-id"],parent) || !agrees(metadata["x-openai-subagent"],"guardian") ||
+      !agrees(metadata.thread_id,id.thread) || !agrees(metadata.turn_id,id.turn) ||
+      !agrees(metadata.thread_source,"guardian_review")) return null;
+  return {...id,parent};
+}
+
 export function sessionIdentity(body, ctx) {
   if (ctx?.agent !== "codex" || (ctx.origin && !["local", "magpie-key"].includes(ctx.origin))) return null;
   let meta = body?.client_metadata?.["x-codex-turn-metadata"] || body?.client_metadata;
@@ -74,19 +91,25 @@ export function planAuthorizationEntries(entries, record, key, legacySessions = 
   return {entry, entries:next};
 }
 
+export function currentAuthorization(session, ctx) {
+  const entries = ctx.options?.sessionAuthorizations;
+  if (entries == null) return {record:null, managed:false};
+  if (!Array.isArray(entries) || entries.length > AUTHORIZATION_ENTRY_LIMIT) return {record:null, managed:true, reason:"authorization_invalid"};
+  const matching = entries.filter(e => e?.session === session);
+  if (!matching.length) return {record:null, managed:false};
+  if (matching.length !== 1) return {record:null, managed:true, reason:"authorization_invalid"};
+  const record = readAuthorization(matching[0],ctx.options?.authKey);
+  if (!record) return {record:null, managed:true, reason:"authorization_invalid"};
+  if (record.state !== "active") return {record:null, managed:true, reason:"session_revoked"};
+  return {record, mac:matching[0].mac, managed:true, reason:record.coverage === "all" ? "session_all_active" : "session_names_active"};
+}
+
 export function resolveAuthorization(body, ctx) {
   const id = sessionIdentity(body,ctx);
   if (!id) return {record:null, reason:"request_identity_unavailable", managed:false};
-  const entries = ctx.options?.sessionAuthorizations;
-  if (!Array.isArray(entries) || entries.length > AUTHORIZATION_ENTRY_LIMIT) return {record:null, managed:false};
-  const matching = entries.filter(e => e?.session === id.session);
-  if (!matching.length) return {record:null, managed:false};
-  if (matching.length !== 1) return {record:null, managed:true, reason:"authorization_invalid"};
-  const record = readAuthorization(matching[0],ctx.options?.authKey,false);
-  if (!record) return {record:null, managed:true, reason:"authorization_invalid"};
-  if (record.state !== "active") return {record:null, managed:true, reason:"session_revoked"};
-  if (sessionWorkspace(body,ctx) !== record.workspace) return {record:null, managed:true, reason:"task_identity_mismatch"};
-  return {record, managed:true, reason:record.coverage === "all" ? "session_all_active" : "session_names_active"};
+  const grant = currentAuthorization(id.session, ctx);
+  if (grant.record && sessionWorkspace(body,ctx) !== grant.record.workspace) return {record:null, managed:true, reason:"task_identity_mismatch"};
+  return grant;
 }
 
 export function receiptAuthorizationTarget(row) {

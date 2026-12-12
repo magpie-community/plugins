@@ -60,7 +60,13 @@ async function publishKeys(keys, root) {
   throw new Error("company_guard_configuration_changed");
 }
 
+export function requireSupportedHost(platform = process.platform, getuid = process.getuid) {
+  if (platform !== "darwin" || typeof getuid !== "function")
+    throw new Error("Company Guard 仅支持 macOS，当前系统无法启动公司名称脱敏。Company Guard requires macOS. Masking is unavailable.");
+}
+
 export async function initializeOptions(options = {}) {
+  requireSupportedHost();
   for (const field of fields) if (options[field] !== undefined && !validKey(options[field]))
     throw new Error("company_guard_invalid_existing_key");
   const root = stateRoot(options.stateDir);

@@ -1,0 +1,74 @@
+{
+  "name": "@magpie-community/page-fleet",
+  "version": "0.1.0",
+  "description": "Multi-device agent configuration sync board and dual-source (MCP + model) request ledger plugin for Magpie.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "page",
+    "static",
+    "cli",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "bun run index.mjs",
+    "test": "bun test ./test/fleet.test.ts"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "fleet",
+    "sync",
+    "mcp",
+    "usage"
+  ],
+  "author": "ClickPM",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-fleet"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-fleet",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "magpie": {
+    "name": "Fleet",
+    "summary": {
+      "en": "Multi-device agent sync board and dual-source (local MCP Hub + optional remote model gateway) request ledger inside Magpie. Runs a zero-dependency Bun + SQLite service on 127.0.0.1 (port 3431 by default); LAN listening is opt-in and requires TLS plus explicit reachable Fleet and Magpie URLs. UI routes use a per-start page token and Host checks; device management is available only over an owner-only 0600 Unix socket. Provisioned keys block all models (models: [\"-\"]) and reach every Library MCP server by default (or only the Library servers/tools listed in mcpServers). Includes the magpie-fleet CLI for atomic multi-client sync and rollback.",
+      "zh": "内置于 Magpie 的多设备配置同步看板与双源调用统计（本地 MCP Hub + 可选远端模型网关）：零依赖 Bun + SQLite 本地服务默认仅监听 127.0.0.1（默认端口 3431；局域网模式需显式开启 TLS 并配置可访问的 Fleet 与 Magpie 地址）。页面路由由每次启动随机生成的页面口令与 Host 校验保护，设备管理仅经 0600 Unix Socket 执行；下发的设备密钥默认禁用模型（models: [\"-\"]）并可访问所有库 MCP 服务（亦可通过 mcpServers 限定特定库服务/工具）。内置 magpie-fleet CLI，支持多客户端原子同步与回滚。"
+    },
+    "page": {
+      "title": "Fleet",
+      "titles": {
+        "zh": "设备同步",
+        "zh-TW": "設備同步"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3431,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3431,
+      "listenLan": false,
+      "magpieLocalUrl": "http://127.0.0.1:3425",
+      "magpiePublicUrl": "http://127.0.0.1:3425",
+      "fleetPublicUrl": "",
+      "mcpServers": "",
+      "tlsCertFile": "",
+      "tlsKeyFile": ""
+    }
+  }
+}

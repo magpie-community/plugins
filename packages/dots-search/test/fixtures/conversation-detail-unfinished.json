@@ -1,0 +1,359 @@
+{
+  "success": true,
+  "msg": "ok",
+  "data": {
+    "has_more": false,
+    "biz": "xhs_dots_pc",
+    "messages": [
+      {
+        "max_version": 1,
+        "session_id": "fixture-session",
+        "timestamp": 1796892513830,
+        "sender_id": "diandian-agent",
+        "status": 1,
+        "current_version": 1,
+        "reply_to": "msg-user-4",
+        "msg_id": "msg-ai-1",
+        "msg_info": {
+          "payloads": [
+            {
+              "element": {
+                "element_type": "spark",
+                "spark": {
+                  "id": "dots_continue_ask_card",
+                  "template_name": "dots_continue_ask_card",
+                  "data": {
+                    "type": "recommend",
+                    "entities": [
+                      {
+                        "word": "2026年海珠卫健B卷医基部分完整版回忆真题有吗？"
+                      },
+                      {
+                        "word": "海珠卫健面试一般考什么题目？"
+                      }
+                    ]
+                  }
+                }
+              },
+              "content_type": 7,
+              "message_type": "ai_suggest"
+            }
+          ]
+        }
+      },
+      {
+        "timestamp": 1796892513829,
+        "sender_id": "diandian-agent",
+        "status": 1,
+        "max_version": 1,
+        "session_id": "fixture-session",
+        "msg_id": "msg-ai-3",
+        "msg_info": {
+          "payloads": [
+            {
+              "content_type": 9,
+              "message_type": "ai_thinking",
+              "thinking": {
+                "action": "",
+                "content": "示例检索过程",
+                "response": [
+                  {
+                    "title": "示例来源 1",
+                    "time": "2026-11-16T11:59:42+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-1",
+                    "image_url": "",
+                    "image_width": 716,
+                    "image_height": 1273,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 2",
+                    "time": "2026-10-02T10:19:37+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-2",
+                    "image_url": "",
+                    "image_width": 1440,
+                    "image_height": 2400,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 3",
+                    "time": "2026-11-13T09:00:26+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-3",
+                    "image_url": "",
+                    "image_width": 1159,
+                    "image_height": 867,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 4",
+                    "time": "2026-11-15T19:53:40+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-4",
+                    "image_url": "",
+                    "image_width": 1240,
+                    "image_height": 2772,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 5",
+                    "time": "2026-10-08T11:34:19+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-5",
+                    "image_url": "",
+                    "image_width": 1242,
+                    "image_height": 1656,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 6",
+                    "time": "2026-11-23T18:41:26+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-6",
+                    "image_url": "",
+                    "image_width": 1274,
+                    "image_height": 714,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 7",
+                    "time": "2026-11-15T17:52:09+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-7",
+                    "image_url": "",
+                    "image_width": 1200,
+                    "image_height": 1600,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 8",
+                    "time": "2026-10-02T23:33:03+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-8",
+                    "image_url": "",
+                    "image_width": 1200,
+                    "image_height": 1600,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 9",
+                    "time": "2026-11-10T16:17:43+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-9",
+                    "image_url": "",
+                    "image_width": 1729,
+                    "image_height": 2311,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 10",
+                    "time": "2026-11-15T14:21:33+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-10",
+                    "image_url": "",
+                    "image_width": 3124,
+                    "image_height": 4655,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 11",
+                    "time": "2026-10-13T13:05:04+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-11",
+                    "image_url": "",
+                    "image_width": 1200,
+                    "image_height": 1600,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 12",
+                    "time": "2026-11-28T10:16:54+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-12",
+                    "image_url": "",
+                    "image_width": 1440,
+                    "image_height": 2400,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 13",
+                    "time": "2026-11-12T16:24:01+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-13",
+                    "image_url": "",
+                    "image_width": 1080,
+                    "image_height": 2400,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 14",
+                    "time": "2026-10-10T07:32:53+08:00",
+                    "icon": "",
+                    "type": "note",
+                    "entity_id": "src-14",
+                    "image_url": "",
+                    "image_width": 1344,
+                    "image_height": 1792,
+                    "xsec_token": ""
+                  },
+                  {
+                    "title": "示例来源 15",
+                    "time": "",
+                    "icon": "",
+                    "type": "web",
+                    "entity_id": "src-15",
+                    "image_url": "",
+                    "image_width": null,
+                    "image_height": null,
+                    "xsec_token": ""
+                  }
+                ]
+              }
+            }
+          ],
+          "extra": {
+            "agent_id": "diandian"
+          }
+        },
+        "current_version": 1,
+        "reply_to": "msg-user-4"
+      },
+      {
+        "timestamp": 1796892513829,
+        "status": 1,
+        "reply_to": "msg-user-4",
+        "session_id": "fixture-session",
+        "msg_id": "msg-ai-3",
+        "sender_id": "diandian-agent",
+        "msg_info": {
+          "extra": {
+            "env": "prod",
+            "source": "home",
+            "user_id": "user-fixture",
+            "request_id": "fixture-request-id",
+            "message_role": "main",
+            "message_type": "agent.message.send",
+            "xray_trace_id": "fixture-xray-trace-id",
+            "persist_policy": "on_complete",
+            "message_ordinal": "0",
+            "assistant_turn_id": "ai-msg-1",
+            "client_session_id": "fixture-client-session-id",
+            "message_role_ordinal": "0",
+            "input_extra": {
+              "client_session_id": "fixture-client-session-id"
+            }
+          },
+          "payloads": [
+            {
+              "content_type": 6,
+              "base_deeplink": "",
+              "message_type": "ai_answer"
+            },
+            {
+              "content_type": 8,
+              "elements": [
+                {
+                  "element_type": "spark",
+                  "spark": {}
+                },
+                {
+                  "element_type": "markdown",
+                  "markdown": {
+                    "text": "\n\n示例回答段落。\n\n::dqa:quote:{\"text_length\":31,\"params\":{\"text_source_param\":\"%7B%22id%22%3A%22src-4%2Csrc-5%22%2C%22itemType%22%3A%22note%22%2C%22entity_id%22%3A%22src-4%2Csrc-5%22%2C%22entity_type%22%3A%22note%22%7D\"},\"avatar_url\":\"\",\"source_count\":2,\"entity_id\":\"src-4,src-5\",\"entity_type\":\"note\",\"items\":[{\"entity_type\":\"note\",\"title\":\"示例来源 1\",\"author_nickname\":\"示例用户\",\"author_avatar\":\"\",\"content_summary\":\"示例摘要\",\"publish_time\":1794743620000},{\"entity_type\":\"note\",\"title\":\"示例来源 2\",\"author_nickname\":\"示例用户\",\"author_avatar\":\"\",\"content_summary\":\"示例摘要\",\"publish_time\":1791430459000}]}::\n\n示例回答段落。\n\n"
+                  }
+                },
+                {
+                  "element_type": "image",
+                  "image": {
+                    "image_list": [
+                      {
+                        "note_id": "id-1",
+                        "link": "",
+                        "index": 0,
+                        "source_nickname": "示例用户",
+                        "userid": "id-2",
+                        "url": "",
+                        "source_avatar": "",
+                        "user_id": "user-fixture",
+                        "file_id": "fixture-file-id",
+                        "width": 1240,
+                        "url_size_large": "",
+                        "fileid": "fixture-file-id",
+                        "height": 2772,
+                        "xsec_token_user": "fixture-xsec-token-user",
+                        "xsec_token_note": "fixture-xsec-token-note"
+                      }
+                    ],
+                    "type": 0
+                  },
+                  "component_id": "fixture-component-id"
+                },
+                {
+                  "element_type": "markdown",
+                  "markdown": {
+                    "text": "\n\n示例回答段落。\n\n::dqa:quote:{\"text_length\":17,\"params\":{\"text_source_param\":\"%7B%22id%22%3A%22src-9%2Csrc-14%22%2C%22itemType%22%3A%22note%22%2C%22entity_id%22%3A%22src-9%2Csrc-14%22%2C%22entity_type%22%3A%22note%22%2C%22source_content_type%22%3A%22image_ocr%22%2C%22source_content_label%22%3A%22%E5%9B%BE%E7%89%87%22%7D\"},\"avatar_url\":\"\",\"source_count\":2,\"entity_id\":\"src-9,src-14\",\"entity_type\":\"note\",\"source_content_type\":\"image_ocr\",\"source_content_label\":\"图片\",\"items\":[{\"entity_type\":\"note\",\"title\":\"示例来源 1\",\"author_nickname\":\"示例用户\",\"author_avatar\":\"\",\"content_summary\":\"示例摘要\",\"publish_time\":1794298663000},{\"entity_type\":\"note\",\"title\":\"示例来源 2\",\"author_nickname\":\"示例用户\",\"author_avatar\":\"\",\"content_summary\":\"示例摘要\",\"publish_time\":1791588773000}]}::\n\n示例回答段落。\n\n"
+                  }
+                }
+              ],
+              "message_type": "ai_answer"
+            }
+          ]
+        },
+        "current_version": 1,
+        "max_version": 1
+      },
+      {
+        "session_id": "fixture-session",
+        "sender_id": "user-fixture",
+        "msg_info": {
+          "payloads": [
+            {
+              "content_type": 4,
+              "inputs": [
+                {
+                  "info": {
+                    "text": "示例关键词 真题"
+                  }
+                }
+              ],
+              "message_type": "user_input"
+            }
+          ],
+          "extra": {
+            "env": "prod",
+            "request_id": "fixture-request-id",
+            "xray_trace_id": "fixture-xray-trace-id",
+            "input_extra": {
+              "sync_app": "enable",
+              "client_session_id": "fixture-client-session-id",
+              "use_deepseek_model": "true",
+              "is_first_message_in_page": "true"
+            }
+          }
+        },
+        "status": 1,
+        "msg_id": "msg-user-4",
+        "timestamp": 1796892513762,
+        "current_version": 1,
+        "max_version": 1,
+        "reply_to": "msg-user-4"
+      }
+    ]
+  },
+  "code": 0
+}

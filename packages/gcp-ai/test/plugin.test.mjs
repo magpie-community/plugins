@@ -1,6 +1,7 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
-import test from "node:test"
+import test from "./serial.mjs"
 import plugin from "../index.mjs"
 import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
@@ -15,6 +16,8 @@ import { billingCurrenciesOf, consoleAccountFor, parseCreditTables, usageOf } fr
 import { availableModels, toProviderModels } from "../lib/models.mjs"
 import { assertConsoleSession } from "../lib/browser.mjs"
 import { main } from "../lib/fetch_credits.mjs"
+
+restoreFetchAfterEach()
 
 // Promise.withResolvers is Node 22. The suite still runs on Node 20.
 function deferred() {

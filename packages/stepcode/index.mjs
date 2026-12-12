@@ -166,7 +166,10 @@ function knownRows() {
 }
 
 // parseCampaignGrants 读活动额度的回复（ListMyCreditGrants）。没有额度时返回
-// undefined；有就给出已用、总量与最早到期的可用批次。
+// undefined；有就给出已用、总量与最早到期、还有剩余的可用批次。用光的批次
+// （credit_residual 为 0）到期时什么也不丢，跳过它：否则 runsOutAt 一直停在
+// 它的到期时间上，额度优先就一直按这个早已花完的批次把账号排在前面
+// （AutoClaw 0.2.38 修过的同一类毛病）。
 function parseCampaignGrants(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return undefined
   const total = numberOf(body?.total?.credit_total)
@@ -180,6 +183,7 @@ function parseCampaignGrants(body) {
     const at = timeOf(grant?.expire_at)
     if (!at) continue
     const grantLeft = clamp(numberOf(grant?.credit_residual) ?? 0, 0, left)
+    if (grantLeft <= 0) continue
     if (!runsOutAt || at < runsOutAt) {
       runsOutAt = at
       runsOut = grantLeft

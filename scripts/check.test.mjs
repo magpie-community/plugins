@@ -2,7 +2,10 @@ import { expect, test } from "bun:test"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { agentKindProblems, codePorts, declaredPorts, portProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
+
+const spawnTimeout = 30_000
 
 // Exercise the checker in a tiny independent repository, without loading any
 // real plugin, credential file or network client.
@@ -37,7 +40,7 @@ test("check accepts tools with sign-in and no chat models or loader", () => {
   })`)
   expect(result.code).toBe(0)
   expect(result.output).toContain("✓ fixture")
-})
+}, spawnTimeout)
 
 test("check still checks tool definitions and auth methods together", () => {
   const result = check(`export const Plugin = async () => ({
@@ -48,18 +51,19 @@ test("check still checks tool definitions and auth methods together", () => {
   expect(result.output).toContain("search has no execute")
   expect(result.output).toContain("search has no description")
   expect(result.output).toContain("method type unknown")
-})
+}, spawnTimeout)
 
-test("check still requires loaders for providers, including providers with tools", () => {
-  for (const tools of ["", `tool: ${tool},`]) {
-    const result = check(`export const Plugin = async () => ({
-      auth: ${auth}, ${tools}
-      config: async (cfg) => { cfg.provider.fixture = {npm: "@ai-sdk/openai", models: {example: {}}} }
-    })`)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain("auth.loader")
-  }
-})
+test.each([
+  ["without tools", ""],
+  ["with tools", `tool: ${tool},`],
+])("check still requires a loader for a provider %s", (_name, tools) => {
+  const result = check(`export const Plugin = async () => ({
+    auth: ${auth}, ${tools}
+    config: async (cfg) => { cfg.provider.fixture = {npm: "@ai-sdk/openai", models: {example: {}}} }
+  })`)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("auth.loader")
+}, spawnTimeout)
 
 test("check accepts account-scoped models without signing in or fetching them", () => {
   const result = check(`export const Plugin = async () => ({
@@ -71,31 +75,35 @@ test("check accepts account-scoped models without signing in or fetching them", 
   { "opencode.mjs": 'export { Plugin } from "./index.mjs"\n', "opencode2.mjs": adapter })
   expect(result.code).toBe(0)
   expect(result.output).toContain("✓ fixture")
-})
+}, spawnTimeout)
 
-test("check rejects missing, mismatched or non-callable account catalogs and still requires npm and a loader", () => {
-  for (const provider of ["undefined", '{id: "wrong", models() {}}', '{id: "fixture", models: {}}']) {
-    const result = check(`export const Plugin = async () => ({
-      auth: {...${auth}, loader: async () => ({})},
-      config: async (cfg) => { cfg.provider.fixture = {npm: "@ai-sdk/openai", models: {}} },
-      provider: ${provider}
-    })`)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain("no npm or models")
-  }
-  for (const [npm, loader, problem] of [
-    ['"@ai-sdk/openai"', "undefined", "auth.loader"],
-    ["undefined", "async () => ({})", "no npm or models"],
-  ]) {
-    const result = check(`export const Plugin = async () => ({
-      auth: {...${auth}, loader: ${loader}},
-      config: async (cfg) => { cfg.provider.fixture = {npm: ${npm}, models: {}} },
-      provider: {id: "fixture", models() {}}
-    })`)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain(problem)
-  }
-})
+// Each fixture starts a checker process and gets its own test timeout (#2185).
+test.each([
+  ["missing", "undefined"],
+  ["mismatched", '{id: "wrong", models() {}}'],
+  ["non-callable", '{id: "fixture", models: {}}'],
+])("check rejects a %s account catalog", (_name, provider) => {
+  const result = check(`export const Plugin = async () => ({
+    auth: {...${auth}, loader: async () => ({})},
+    config: async (cfg) => { cfg.provider.fixture = {npm: "@ai-sdk/openai", models: {}} },
+    provider: ${provider}
+  })`)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("no npm or models")
+}, spawnTimeout)
+
+test.each([
+  ["an auth loader", '"@ai-sdk/openai"', "undefined", "auth.loader"],
+  ["an npm adapter", "undefined", "async () => ({})", "no npm or models"],
+])("check still requires %s with an account catalog", (_name, npm, loader, problem) => {
+  const result = check(`export const Plugin = async () => ({
+    auth: {...${auth}, loader: ${loader}},
+    config: async (cfg) => { cfg.provider.fixture = {npm: ${npm}, models: {}} },
+    provider: {id: "fixture", models() {}}
+  })`)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain(problem)
+}, spawnTimeout)
 
 
 const fine = `export const Plugin = async () => ({ tool: ${tool} })`
@@ -107,28 +115,29 @@ test("check accepts quota-only providers with a loader and no model transport", 
   })`)
   expect(result.code).toBe(0)
   expect(result.output).toContain("✓ fixture")
-})
+}, spawnTimeout)
 
-test("quota hooks do not exempt incomplete model providers or missing loaders", () => {
-  for (const config of [
-    `{models: {}, api: "https://example.invalid/v1"}`,
-    `{models: {}, npm: "@ai-sdk/openai"}`,
-    `{models: {example: {}}}`,
-  ]) {
-    const result = check(`export const Plugin = async () => ({
-      auth: {...${auth}, usage: async () => ({windows: []}), loader: async () => ({})},
-      config: async (cfg) => { cfg.provider.fixture = ${config} }
-    })`)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain("no npm or models")
-  }
+test.each([
+  ["an API URL", `{models: {}, api: "https://example.invalid/v1"}`],
+  ["an npm adapter", `{models: {}, npm: "@ai-sdk/openai"}`],
+  ["static models", `{models: {example: {}}}`],
+])("check rejects an incomplete quota provider with only %s", (_name, config) => {
+  const result = check(`export const Plugin = async () => ({
+    auth: {...${auth}, usage: async () => ({windows: []}), loader: async () => ({})},
+    config: async (cfg) => { cfg.provider.fixture = ${config} }
+  })`)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("no npm or models")
+}, spawnTimeout)
+
+test("check requires a loader for a quota-only provider", () => {
   const result = check(`export const Plugin = async () => ({
     auth: {...${auth}, usage: async () => ({windows: []})},
     config: async (cfg) => { cfg.provider.fixture = {models: {}} }
   })`)
   expect(result.code).toBe(1)
   expect(result.output).toContain("auth.loader")
-})
+}, spawnTimeout)
 
 test("check passes this repository's own registry.json", () => {
   expect(registryProblems(readFileSync(new URL("../registry.json", import.meta.url), "utf8"))).toEqual([])
@@ -197,15 +206,18 @@ test("a port a package's shipped code sets but its package.json doesn't declare 
   expect(ships("page/boot.js", ["page/*.js", "!page/data.js"])).toBe(true)
   expect(ships("page/data.js", ["page/*.js", "!page/data.js"])).toBe(false)
   expect(ships("anything.mjs", undefined)).toBe(true)
-  // every package here
+  // every package here. sourceFiles takes a path: a URL's pathname keeps a
+  // space as %20 and on Windows starts "/C:/" (plugins#2016).
   const own = new URL("../packages/", import.meta.url)
   const dirs = readdirSync(own).filter((n) => existsSync(new URL(n + "/package.json", own)))
-  const problems = dirs.flatMap((n) => undeclaredPortProblems(JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")), sourceFiles(new URL(n, own).pathname)))
+  const problems = dirs.flatMap((n) => undeclaredPortProblems(JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")), sourceFiles(fileURLToPath(new URL(n, own)))))
   expect(problems).toEqual([])
-  const agentConsole = sourceFiles(new URL("agent-console", own).pathname)
+  const agentConsole = sourceFiles(fileURLToPath(new URL("agent-console", own)))
   expect(agentConsole.some((f) => f.path === "daemon/dist/main.js")).toBe(true)
   expect(agentConsole.some((f) => f.path.startsWith("test/") || f.path.startsWith("scripts/"))).toBe(false)
-})
+  // It reads every package's source, over 3,000 files: about 0.1s when they
+  // are cached, but 9.3s on Windows in a fresh copy, past bun's default 5s.
+}, 60_000)
 
 test("check fails a registry.json that is not JSON (#612)", () => {
   const result = check(fine, okRegistry.slice(0, -2))
@@ -213,7 +225,7 @@ test("check fails a registry.json that is not JSON (#612)", () => {
   expect(result.output).toContain("✗ registry.json")
   expect(result.output).toContain("not JSON")
   expect(result.output).toContain("✓ fixture")
-})
+}, spawnTimeout)
 
 test("check fails an entry with a kind magpie doesn't know (#612)", () => {
   const r = JSON.parse(okRegistry)
@@ -221,19 +233,19 @@ test("check fails an entry with a kind magpie doesn't know (#612)", () => {
   const result = check(fine, JSON.stringify(r))
   expect(result.code).toBe(1)
   expect(result.output).toContain('kind "bogus"')
-})
+}, spawnTimeout)
 
 test("check fails a missing registry.json", () => {
   const result = check(fine, null)
   expect(result.code).toBe(1)
   expect(result.output).toContain("registry.json is missing")
-})
+}, spawnTimeout)
 
 test("check passes a good registry.json and plugin", () => {
   const result = check(fine)
   expect(result.code).toBe(0)
   expect(result.output).toContain("✓ registry.json")
-})
+}, spawnTimeout)
 
 // each of these loses the entry, or every entry, in magpie's reader
 test("registry entries are held to what magpie's market reads", () => {
@@ -275,29 +287,35 @@ const provider = `export const Plugin = async () => ({
 })`
 const adapter = readFileSync(new URL("./opencode2.mjs", import.meta.url), "utf8")
 
-test("check fails a model provider OpenCode 2.x can't load (plugins#657)", () => {
-  for (const pkg of [{ main: "index.mjs" }, { main: "index.mjs", exports: "./index.mjs" }]) {
-    const result = check(provider, okRegistry, pkg)
-    expect(result.code).toBe(1)
-    expect(result.output).toContain("has no default {id, setup} (plugins#657)")
-  }
-})
+test.each([
+  ["only a 1.x main", { main: "index.mjs" }],
+  ["a 1.x entry in exports", { main: "index.mjs", exports: "./index.mjs" }],
+])("check fails an OpenCode 2.x provider with %s (plugins#657)", (_name, pkg) => {
+  const result = check(provider, okRegistry, pkg)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("has no default {id, setup} (plugins#657)")
+}, spawnTimeout)
+
+const adapterFiles = { "opencode.mjs": 'export { Plugin } from "./index.mjs"\n', "opencode2.mjs": adapter }
+const adapterPackage = { main: "./opencode.mjs", exports: { ".": "./opencode2.mjs" }, files: ["index.mjs", "opencode.mjs", "opencode2.mjs"] }
 
 test("check passes a model provider with the 2.x adapter and a 1.x main", () => {
-  const files = { "opencode.mjs": 'export { Plugin } from "./index.mjs"\n', "opencode2.mjs": adapter }
-  const pkg = { main: "./opencode.mjs", exports: { ".": "./opencode2.mjs" }, files: ["index.mjs", "opencode.mjs", "opencode2.mjs"] }
-  const ok = check(provider, okRegistry, pkg, files)
-  expect(ok.output).toContain("✓ fixture")
-  expect(ok.code).toBe(0)
-  // a copy that drifted from scripts/opencode2.mjs, and a file npm won't ship
-  const drift = check(provider, okRegistry, { ...pkg, files: ["index.mjs", "opencode.mjs"] }, { ...files, "opencode2.mjs": adapter + "\n// edited\n" })
-  expect(drift.code).toBe(1)
-  expect(drift.output).toContain("differs from scripts/opencode2.mjs")
-  expect(drift.output).toContain("opencode2.mjs is not in files")
-})
+  const result = check(provider, okRegistry, adapterPackage, adapterFiles)
+  expect(result.output).toContain("✓ fixture")
+  expect(result.code).toBe(0)
+}, spawnTimeout)
+
+test("check rejects a drifted adapter omitted from the package files", () => {
+  const pkg = { ...adapterPackage, files: ["index.mjs", "opencode.mjs"] }
+  const files = { ...adapterFiles, "opencode2.mjs": adapter + "\n// edited\n" }
+  const result = check(provider, okRegistry, pkg, files)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("differs from scripts/opencode2.mjs")
+  expect(result.output).toContain("opencode2.mjs is not in files")
+}, spawnTimeout)
 
 test("check fails a main OpenCode 1.x refuses: an export that isn't a plugin", () => {
   const result = check(provider + "\nexport const _internal = {}\n", okRegistry, {}, {})
   expect(result.code).toBe(1)
   expect(result.output).toContain("main exports _internal")
-})
+}, spawnTimeout)

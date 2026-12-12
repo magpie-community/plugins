@@ -123,6 +123,14 @@ over Anthropic's Messages API. Provider id: `zcode`.
     instead. For an account with a GLM Coding Plan, the card says the
     gift plans' `-Trial` models need ZCode's sign-in, since a key lists
     none of them.
+  - Since 0.1.80 a key the coding plan refused 1113 is not asked again for
+    ten minutes: the refusal is the account's, not one request's (one
+    machine: five models asked of one such account, 1113 each, twice in
+    ten minutes). The requests behind it are answered with the same 429
+    and words, `Retry-After` saying when ZCode is asked again, and none is
+    sent. A card that reads a plan lets it go at once, as a plan bought is
+    served when the card shows it; one that reads none keeps it. The hold
+    lives in this process's memory, keyed by the key.
 
 ## Where the sign-in is kept
 
@@ -134,6 +142,23 @@ In OpenCode's `auth.json` (magpie: `plugin-auth.json`), under `zcode`:
     token, the team project, the plan and a device id of this plugin's own.
     A key whose secret the site won't copy is kept as its location (`loc`)
     and the sign-in's token instead, with `key` empty.
+  - `refresh` may also hold `computer`: `{platform, arch, osVersion,
+    language, timezone}`, the computer the sign-in's requests are sent as
+    (platform `darwin`, `win32` or `linux`; arch `arm64` or `x64`). When it
+    is there and whole, a Start Plan request's platform, OS, language and
+    timezone headers, the prompt's platform and OS lines, the day in its
+    first turn and the marketing touch go as that computer's; without it,
+    or with a field missing or not valid, they are the plugin's own
+    computer's. The ZCode app's sign-in keeps a `computer` it was signed in
+    with (nothing here writes one; an import or the registrar may add it to
+    `refresh` by hand).
+    The trade-off: the prompt's Platform and OS Version lines then name a
+    computer the agent's tools don't run on, so a model told `win32` while
+    the tools run on macOS may answer in PowerShell. The headers and the
+    marketing touch are the parts that must match the sign-in's computer;
+    leave `computer` out when the prompt should describe this machine.
+    ZCode's environment also has a Shell line, which is left out here: the
+    agent's shell isn't known to the plugin.
 - **A pasted key** is kept as an `api` entry, with the site in `metadata`.
 
 The plugin never writes ZCode's own credential store. It reads it only for
@@ -370,6 +395,17 @@ allowances can't be read as one. The model comes first because magpie's
 ring and account row cut a long name short: "ZCODE GLOBAL BUI…" (the
 Start Plan claimed on 10-29) said neither (#504).
 
+**A read the vendor refuses for want of a coding plan.** Z.ai answers the
+usage read of a key whose account has none with `当前用户不存在coding plan`,
+in a 200 that carries a code of its own or by HTTP's own refusal. Such a
+card's error says NO_PLAN_KEY, as a card that reads no plan does. For a
+sign-in with no ZCode session it says too how the gift plans are to be had
+again: for the app's own sign-in, added before ZCode 3.18 locked its
+credentials and left with the key it saved, to add ZCode app's sign-in
+again to follow ZCode. The set-aside line a card that read carries
+(GIFT_SIGN_IN) could not say it here: magpie hides a card's windows behind
+an error, and the card showed the vendor's words alone (since 0.1.80).
+
 **Gift plans that start later.** A plan on the balance whose `starts_at`
 is still to come (a Start Plan taking effect at 23:00 today) serves
 nothing yet: no request goes to it and its buckets don't count. The card
@@ -523,7 +559,12 @@ model leaves the config's list standing.
 A gift plan's models appear again as `<model>-Trial` entries, so a
 request can spend the gift's quota on purpose. A trial entry is listed
 while any live bucket serves its model, spent buckets included (a spent
-entry answers 429 rather than vanishing mid-session).
+entry answers 429 rather than vanishing mid-session). Since 0.1.80 a trial
+entry is spelled as ZCode's config spells the model, not only as this
+plugin's own table does: a model ZCode added since the table was written
+(GLM-5.4) goes by the catalog's spelling (GLM-5.4-Trial), where a bucket's
+lowercased name went as it came (glm-5.4-Trial). With ZCode's config out of
+reach the bucket's spelling is still all there is.
 
 Two plans can give one model (ZCode Trust Build and the Start Plan both
 give GLM-5.3-Flash). The server picks the bucket, so the usage card

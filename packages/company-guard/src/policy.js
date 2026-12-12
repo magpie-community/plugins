@@ -153,7 +153,7 @@ function legalCandidate(raw, before = "", protectedNames = new Set()) {
     const han = [...name.matchAll(/[\u3400-\u9fff]/g)];
     if (han.length > 20) {
       name = name.slice(han[han.length - 20].index);
-      boundaries.push("chinese_length_limit");
+      boundaries.push("chinese_length_limit","uncertain");
     }
   }
   if (!validName(name) || genericName(name) || !LEGAL_NAME.test(name)) return null;
@@ -166,9 +166,16 @@ function legalCandidate(raw, before = "", protectedNames = new Set()) {
 export function nameFieldCandidate(text, field = "", protectedNames = new Set()) {
   if (typeof text !== "string") return null;
   const name = text.trim();
+  if (protectedNames.has(name.toLowerCase())) return {name,source:"configured",boundaries:[]};
   if (!validName(name) || genericName(name)) return null;
   if (/^(?:unknown|none|null|n\/a|string|number|boolean|object|array)$/i.test(name)) return null;
-  if (protectedNames.has(name.toLowerCase())) return {name,source:"configured",boundaries:[]};
+  // Only a whole, single Chinese legal name in a named field can override
+  // the prose limits. A list marker, instruction or second name is not one.
+  if (field && /^[\u3400-\u9fff][\u3400-\u9fff0-9０-９（）()·&\-‐‑‒–—－−]+(?:股份有限公司|有限责任公司|有限公司|股份公司|集团公司)$/.test(name)
+      && !LEGAL_HINT.test(name.slice(0,-2)) && !FIELD_DESCRIPTION.test(name)
+      && !SENTENCE_BOUNDARY.test(name) && cleanName(name) === name) {
+    return {name,source:"explicit_field",boundaries:["whole_field"],anchor:true};
+  }
   const full = LEGAL_NAME.exec(name);
   if (full && full[0] === name) {
     const candidate = legalCandidate(name,"",protectedNames);
@@ -231,7 +238,14 @@ export function detectNameCandidates(text, protectedNames = new Set()) {
   // Ordinary prose needs a legal company suffix. Bare 公司/集团 endings no
   // longer declare names; explicit fields and configured aliases still do.
   if (legalHint) scanLegalNames(text,m => {
-    add(legalCandidate(m[0],text.slice(Math.max(0,m.index-80),m.index),protectedNames));
+    const before = text.slice(Math.max(0,m.index-80),m.index);
+    const candidate = legalCandidate(m[0],before,protectedNames);
+    if (candidate?.source === "automatic") {
+      candidate.raw = m[0];
+      candidate.anchor = !candidate.boundaries.length &&
+        /(?:^|[\n\r|：:"“《、，,;；])\s*$/.test(before);
+    }
+    add(candidate);
   });
   const en = new RegExp(/\b[A-Z][A-Za-z0-9&.'’-]*(?:[ \t]+[A-Za-z0-9&.'’-]+){0,7}[ ,]+/.source + ENGLISH_KIND + /\b\.?/.source, "g");
   for (const m of englishHint ? text.matchAll(en) : []) {
@@ -241,9 +255,35 @@ export function detectNameCandidates(text, protectedNames = new Set()) {
   const fields = /(?:"(company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)"\s*:\s*"((?:[^"\\]|\\.)*)"|(?:公司名称|客户名称|供应商名称|交易对手名称)[：:]\s*([^\n,，;；|\t]{2,120}))/gi;
   for (const m of fieldHint ? text.matchAll(fields) : []) {
     if (m[2] !== undefined) { try { add(nameFieldCandidate(JSON.parse('"' + m[2] + '"'),m[1],protectedNames)); } catch { /* Malformed data cannot declare a name. */ } }
-    else add(nameFieldCandidate(m[3],"",protectedNames));
+    else add(nameFieldCandidate(m[3],"名称",protectedNames));
   }
   return out;
+}
+// A matching suffix alone is insufficient: a longer legal name may end
+// with another company's name. Require a separate grammatical boundary.
+const ANCHOR_PREFIX = /(?:关于|委托|来自|持有|支付给|采购自|销售给|供应商为|客户为|签约方为|实施方为|合作方为|收款方为|付款方为|交易对手为|以下简称|[0-9０-９]+[.．\-－]?)$/;
+export function addRequestCandidates(candidates, configured, add) {
+  const declared = new Set(configured.filter(s=>LEGAL_HINT.test(s)));
+  for (const c of candidates) if (c.source==="explicit_field" && c.anchor) declared.add(c.name);
+  const anchors = new Set(declared);
+  for (const c of candidates) if (c.anchor) anchors.add(c.name);
+  const lengths = [...new Set([...anchors].map(s=>s.length))].sort((a,b)=>b-a);
+  for (const candidate of candidates) {
+    const raw = candidate.raw;
+    let match;
+    if (raw && declared.has(raw)) match = raw;
+    else if (raw && !/[A-Za-z]/.test(raw)) {
+      for (const length of lengths) {
+        const start = raw.length-length;
+        if (start <= 0) continue;
+        const name = raw.slice(start);
+        if (anchors.has(name) && ANCHOR_PREFIX.test(raw.slice(0,start))) {match = name; break;}
+      }
+    }
+    if (match && match !== candidate.name)
+      add({name:match, source:"automatic", boundaries:["request_anchor"]});
+    else add(candidate);
+  }
 }
 export function detectNames(text, protectedNames) { return [...new Set(detectNameCandidates(text,protectedNames).map(c=>c.name))]; }
 

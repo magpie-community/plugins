@@ -41,6 +41,7 @@ for (const [name, mocks] of [
   ["account-scope.mjs", false],
   ["stateless-reuse.mjs", false],
   ["tools-listed.mjs", false],
+  ["long-tool-names.mjs", false],
   ["bridge-heal.mjs", false],
   ["slash-commands.mjs", false],
   ["concurrent-convs.mjs", false],
@@ -52,10 +53,12 @@ for (const [name, mocks] of [
   ["tool-result-prefill.mjs", false],
   ["tool-step-retry.mjs", false],
   ["image-bytes.mjs", false],
+  ["invalid-prompt.mjs", false],
   ["dsh-replay-state.mjs", false],
   ["duplicate-result-notice.mjs", false],
   ["image-slim.mjs", false],
   ["transient-history.mjs", false],
+  ["collapsed-tool-output.mjs", false],
   ["prompt-suggestion.mjs", false],
   ["agent-summary.mjs", false],
   ["seed-replay.mjs", false],
@@ -69,6 +72,12 @@ for (const [name, mocks] of [
   ["late-after-reply.mjs", false],
   ["restart-resume.mjs", false],
   ["idle-reuse.mjs", false],
+  ["session-mcp.mjs", false],
+  ["status-ending.mjs", false],
+  ["estimate-booked.mjs", false],
+  ["history-gc.mjs", false],
+  ["shim-noexec.mjs", false],
+  ["owed-usage.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests

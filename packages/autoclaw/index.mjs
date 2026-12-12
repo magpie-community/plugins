@@ -215,8 +215,8 @@ const REFUSED_HINT =
 // The shape of a refused request, without a word of its content: the
 // system and developer text's length, the counts of messages, tools and
 // images, the body's size and the start of its SHA-256 (to match a dump to
-// its refusal). Read only on a 406, so the hash of a large body is paid
-// once per refusal. A body that isn't JSON gives its size and hash only.
+// its refusal). Read only on a 406 or a kept 401/403, so the hash of a
+// large body is paid once per refusal. A body that isn't JSON gives its size and hash only.
 function requestShape(sentBody) {
   const raw = typeof sentBody === "string" ? sentBody : JSON.stringify(sentBody ?? null);
   const shape = { bytes: Buffer.byteLength(raw), sha256: createHash("sha256").update(raw).digest("hex").slice(0, 12) };
@@ -708,29 +708,39 @@ function modelQuotaWindows(providerId, auth, now = Date.now(), extraIds = []) {
   return out;
 }
 
-// A 401 is not always the sign-in either: the CN managed gateway answers a
-// request of ~200k tokens 401 {"message":"AutoClaw 登录状态失效"}, while the
-// same token is answered 200 seconds before and after (plugins#891,
-// hj01857655: 401 at 207k and 218k tokens, every 200 that day at most
-// 129k). Read as expired, magpie marked the account signed out and stopped
-// there. The gateway's limit isn't known, so no threshold is guessed: a
-// refusal of a body larger than the largest one this provider's gateway
-// has answered has its sign-in checked on the wallets route, and a sign-in
-// that holds there makes it a 413, the request too large, with the
-// sign-in kept. magpie then asks another route, or tells the agent to
-// compact. A body no larger than one answered, a sign-in refused there,
-// or a check that fails is the sign-in as before.
-const largestServed = new Map(); // providerId → bytes of the largest chat body the gateway answered
+// A 401 or 403 is not always the sign-in either. The CN managed gateway
+// answers 401 {"message":"AutoClaw 登录状态失效"} now and then while the same
+// token is answered 200 seconds before and after, for bodies of the same
+// size within a KB (plugins#891, hj01857655, whose own correction rules
+// size out). A 401/403 that is neither a spent quota nor a ban has its
+// sign-in checked on the wallets route. A sign-in that holds there keeps
+// the account and passes on AutoClaw's own status and words: why it
+// refused isn't known, so nothing else is said of it. A sign-in refused
+// there too, or a check that fails, is the sign-in as before.
+//
+// From 0.2.20 to 0.2.39 such a refusal of a body larger than the largest
+// this process had seen answered was said as a 413, "the request is too
+// large for AutoClaw". AutoClaw states no cap and #891 itself showed none;
+// the largest answered after a restart is a title request, so every long
+// conversation's refusal, whatever AutoClaw said, read as too large, its
+// words were thrown away, and magpie learned a cap of three quarters of it
+// (煮酒 on Discord, 12-06: both AutoClaw providers at a 274 KB request).
+const REFUSAL_WORDS_MAX = 400;
 
-function bodyBytes(body) {
-  if (body == null) return 0;
-  if (typeof body === "string") return Buffer.byteLength(body);
-  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return body.byteLength;
-  return 0;
-}
-
-function noteServed(providerId, bytes) {
-  if (bytes > (largestServed.get(providerId) ?? 0)) largestServed.set(providerId, bytes);
+/** refusalWords is a refusal body's code and message: its code/message fields when JSON, else its text without tags, cut to REFUSAL_WORDS_MAX. */
+function refusalWords(text) {
+  let code = null;
+  let message = "";
+  try {
+    const fields = said(JSON.parse(text));
+    code = fields.code;
+    message = fields.message;
+  } catch {
+    message = String(text ?? "").replace(/<[^>]*>/g, " ");
+  }
+  message = message.replace(/\s+/g, " ").trim();
+  if (message.length > REFUSAL_WORDS_MAX) message = message.slice(0, REFUSAL_WORDS_MAX) + "…";
+  return { code, message };
 }
 
 /** signInHolds is true when a host's wallets route takes the token, false when every answer refused it, null when unknown. */
@@ -761,24 +771,18 @@ async function signInHolds(accessToken, hosts) {
   return refused === uniqueHosts.length ? false : null;
 }
 
-// The 413 names the refused request's size and not the largest one
-// answered. magpie reads the smallest size a 413 names below the request
-// as the provider's cap (internal/gateway/body_cap.go statedCap), keeps
-// it while it runs and leaves out the oldest images of every later
-// request over it. The largest answered is only what this process has
-// seen, a 2 KB title request when nothing larger came first, and AutoClaw
-// states no cap (#1867: "over the 1.0 MB it takes in one request" while
-// the same account took a 6 MB body). With no cap named, magpie takes
-// three quarters of the refused request, its rule for a refusal that
-// names none.
-/** sizeRefusal is a 401/403 for a body larger than any answered, its sign-in holding, as a 413; or null. */
-async function sizeRefusal(providerId, bytes, status, accessToken, hosts) {
-  const most = largestServed.get(providerId) ?? 0;
-  if (!(most > 0) || bytes <= most) return null;
+/**
+ * keptRefusal is a 401/403 whose sign-in holds on the wallets route, said
+ * with AutoClaw's own status and words, the request's shape (requestShape:
+ * sizes and counts, no content) for the next report, and the sign-in kept;
+ * or null.
+ */
+async function keptRefusal(status, text, accessToken, hosts, sentBody) {
   if ((await signInHolds(accessToken, hosts)) !== true) return null;
-  const message = `AutoClaw: the gateway answered a ${bytes}-byte request ${status}, but the sign-in holds, and the request is larger than any it has answered since magpie started. The request is too large for AutoClaw, not signed out.`;
-  return new Response(JSON.stringify({ error: { message, type: "request_too_large", code: null } }), {
-    status: 413,
+  const { code, message: words } = refusalWords(text);
+  const message = `AutoClaw: the chat gateway answered ${status} ${words ? `"${words}"` : "with no message"}, while the credits route takes the same sign-in, so the account is not signed out.${sentBody ? ` ${shapeSaid(requestShape(sentBody))}` : ""}`;
+  return new Response(JSON.stringify({ error: { message, type: status === 401 ? "authentication_error" : "permission_error", code } }), {
+    status,
     headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" },
   });
 }
@@ -1601,16 +1605,21 @@ const CAMPAIGN_TTL_MS = 10 * 60 * 1000;
 const CAMPAIGN_CACHE_MAX = 100;
 const campaignCache = new Map(); // accountKey → { at, value, promise }
 function campaignCached(key, loader) {
-  const held = campaignCache.get(key);
+  return heldRead(campaignCache, CAMPAIGN_TTL_MS, key, loader);
+}
+
+/** 按账号键缓存一次读：在途共享，成功缓存 ttl，失败不缓存（返回 null）。 */
+function heldRead(cache, ttl, key, loader) {
+  const held = cache.get(key);
   if (held?.promise) return held.promise;
-  if (held && Date.now() - held.at < CAMPAIGN_TTL_MS) return Promise.resolve(held.value);
+  if (held && Date.now() - held.at < ttl) return Promise.resolve(held.value);
   // 淘汰最旧的「已定」条目（跳过在途读——撕掉在途 gate 会让该次读的结果无处
   // 写回，白打一次网络）；全在途时宁可暂时超上限。长驻进程里账号数量不定，
   // 不设上限会无限堆积。
-  while (campaignCache.size >= CAMPAIGN_CACHE_MAX) {
+  while (cache.size >= CAMPAIGN_CACHE_MAX) {
     let evicted = false;
-    for (const [k, g] of campaignCache) {
-      if (!g.promise) { campaignCache.delete(k); evicted = true; break; }
+    for (const [k, g] of cache) {
+      if (!g.promise) { cache.delete(k); evicted = true; break; }
     }
     if (!evicted) break;
   }
@@ -1621,22 +1630,174 @@ function campaignCached(key, loader) {
       gate.at = Date.now();
       gate.value = v;
       // 只在仍是持有者时写回：失效可能发生在读取途中。
-      if (campaignCache.get(key) === gate) campaignCache.set(key, gate);
+      if (cache.get(key) === gate) cache.set(key, gate);
       return v;
     },
     () => {
-      if (campaignCache.get(key) === gate) campaignCache.delete(key);
+      if (cache.get(key) === gate) cache.delete(key);
       return null;
     },
   );
-  campaignCache.set(key, gate);
+  cache.set(key, gate);
   return gate.promise;
+}
+
+// ---------------------------------------------------------------------------
+// 即将到期的积分（官方客户端「积分即将过期」提示读的那一个接口）
+// ---------------------------------------------------------------------------
+//
+// GET /agent-assetmgr/api/v1/points/expiring-instances —— 官方 2.6.0（国内）/
+// 2.6.1（海外）dist/main.cjs 的 bVe.readExpiringBatches/readExpiringBatchesPage
+// 与解析器 wVc/mfn：经 identity_gateway，query 为 biz_app_id、window_seconds
+// （60…366 天）、page_size=100、page_token；回包 data =
+// { server_time, summary: { expire_to, expiring_points, instance_count,
+//   nearest_expires_at }, instances: [{ wallet_id, balance, effective_at,
+//   expires_at }], next_page_token }，时间都是 epoch 秒，最多读 5 页、按
+// wallet_id 去重。任何一条缺字段，官方就把整次读当作读不到。
+//
+// 它是服务端按实例算好的「还剩多少、何时作废」，不分 wallet_scope：签到、
+// 连签卡片、活动、年度积分都在里面。活动流水（上面的 ledgers_std）只看
+// campaign，而服务端先扣的积分可能在别的实例里：煮酒（12-05 Discord）三个
+// 账号里 A 花掉 1,177 积分，流水算出的「47 积分 12-08 作废」一分没动，
+// 路由便一直停在 A 上。所以到期时间先读这个接口，读不到才退回流水。
+const EXPIRING_PATH = "/agent-assetmgr/api/v1/points/expiring-instances";
+// 看 31 天：路由只用最早一批，更远的不改变排序；窗口小，实例少，5 页够用。
+const EXPIRING_WINDOW_S = 31 * 86400;
+const EXPIRING_PAGE_SIZE = 100;
+const EXPIRING_PAGES = 5;
+// 1 分钟：magpie 每分钟至多读一次额度，账号花掉最早一批后，下一次读就换人。
+const EXPIRING_TTL_MS = 60 * 1000;
+const expiringCache = new Map(); // accountKey → { at, value, promise }
+
+/** 非负整数（epoch 秒、积分）；不是就 null。 */
+function wholeOrNull(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+/**
+ * 读到期批次的各页 data → { lapseAt（毫秒，0 = 窗口内没有）, lapsing }，
+ * 读不准时 null（调用方退回流水）。与官方解析同口径：任何实例缺 wallet_id /
+ * balance / effective_at / expires_at 就整次作废；按 wallet_id 去重。
+ * 没读完（还有下一页）且服务端说的最早到期早于读到的，也按读不准。
+ */
+function expiringSoonest(pages, now = Date.now()) {
+  if (!Array.isArray(pages) || pages.length === 0) return null;
+  const seen = new Map();
+  for (const d of pages) {
+    if (!d || typeof d !== "object" || !Array.isArray(d.instances)) return null;
+    for (const i of d.instances) {
+      const id = typeof i?.wallet_id === "string" ? i.wallet_id.trim() : "";
+      const balance = wholeOrNull(i?.balance);
+      const effective = wholeOrNull(i?.effective_at);
+      const expires = wholeOrNull(i?.expires_at);
+      if (!id || balance === null || effective === null || expires === null) return null;
+      if (!seen.has(id)) seen.set(id, { balance, expires: expires * 1000 });
+    }
+  }
+  let lapseAt = 0;
+  let lapsing = 0;
+  for (const { balance, expires } of seen.values()) {
+    if (!(balance > 0) || !(expires > now)) continue;
+    if (!lapseAt || expires < lapseAt) (lapseAt = expires), (lapsing = balance);
+    else if (expires === lapseAt) lapsing += balance;
+  }
+  const last = pages[pages.length - 1];
+  const more = typeof last.next_page_token === "string" && last.next_page_token.trim() !== "";
+  if (more) {
+    const nearest = wholeOrNull(pages[0].summary?.nearest_expires_at);
+    if (nearest === null || (nearest > 0 && nearest * 1000 > now && (!lapseAt || nearest * 1000 < lapseAt))) return null;
+  }
+  return { lapseAt, lapsing };
+}
+
+/**
+ * 读到期批次的各页（官方请求形态：identity_gateway 的 host 与 2.6 请求头）。
+ * 成功返回 data 数组；任何一页失败/非 0 code/形态不对就 throw（不缓存，下次重试，
+ * usage 这次退回流水）。
+ */
+async function fetchExpiring(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const pages = [];
+  let token = "";
+  for (let n = 0; n < EXPIRING_PAGES; n++) {
+    const q = new URLSearchParams({ biz_app_id: PRODUCT, window_seconds: String(EXPIRING_WINDOW_S), page_size: String(EXPIRING_PAGE_SIZE) });
+    if (token) q.set("page_token", token);
+    const got = await checkinCall(hosts, `${EXPIRING_PATH}?${q}`, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+    const env = got?.env;
+    if (!env || env.code !== 0 || !env.data || typeof env.data !== "object" || !Array.isArray(env.data.instances)) {
+      throw new Error(`AutoClaw expiring points: ${env ? `code ${env.code}` : "no reply"}`);
+    }
+    pages.push(env.data);
+    token = typeof env.data.next_page_token === "string" ? env.data.next_page_token.trim() : "";
+    if (!token) break;
+  }
+  return pages;
+}
+
+// replyText 读一份回复的正文：读得到是 { text }，读不出来是 { why }（正文
+// 未知，不能当成空的）。
+async function replyText(res) {
+  try {
+    return { text: await res.text() };
+  } catch (e) {
+    return { why: e?.cause?.message ?? e?.message ?? String(e) };
+  }
+}
+
+const SAID_MAX = 200
+
+// replySaid 是回复正文的原话，短且能安全上卡、进日志：JSON 里有 message/msg/
+// error 字段就用它（没有 message 但有非 0 code 就用 code），否则取正文前
+// ~200 字，压掉空白、去掉 HTML 页面的标签。以前失败的签到只有状态可看
+// （plugins#2342）。只读回复自己的话：请求里的 token 不进消息，回复里回显的
+// accessToken、JWT 和 Bearer 值都打码。
+function replySaid(read, access) {
+  if (!read) return "";
+  if (read.text === undefined) return `回复读不出来（${read.why ?? "未知原因"}）`;
+  const raw = read.text.trim();
+  if (!raw) return "";
+  let parsed = false;
+  let d = null;
+  try { d = JSON.parse(raw); parsed = true; } catch {}
+  let out = "";
+  if (parsed) {
+    if (d && typeof d === "object" && !Array.isArray(d)) {
+      const { code, message } = said(d);
+      const err = d.error;
+      out = message
+        || (typeof err === "string" ? err : "")
+        || (typeof d.error_description === "string" ? d.error_description : "");
+      if (!out && code !== null && String(code) !== "0") out = `code ${code}`;
+    }
+  } else {
+    const head = raw.slice(0, 16384); // 页面开头就够读到它说的第一句
+    out = /^\s*</.test(head)
+      ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+      : head;
+  }
+  out = out.replace(/\s+/g, " ").trim();
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…");
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;）)]+/gi, "$1 …");
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out;
+}
+
+// saidTail 是失败行后面补上的「状态 + 最后一份回复的原话」；正文没话说
+// （空正文、没有 message 的 JSON）时为空，保持原来的文案。
+function saidTail(last, access) {
+  const said = replySaid(last?.read, access);
+  if (!said) return "";
+  const status = Number(last?.status) > 0 ? `HTTP ${last.status}：` : "";
+  return `（${status}${said}）`;
 }
 
 /** 每日签到（幂等）。失败（含封禁/登录失效/额度用尽）一律返回 null——
  * 补签只是尽力而为，封禁/失效由 taskList 的检查先行暴露（checkin 里任务列表
- * 先于 task-complete 调用），这里无需再抛。 */
-async function dailySignin(accessToken, host) {
+ * 先于 task-complete 调用），这里无需再抛。onFail 拿到最后一次失败回复的状态
+ * 与正文，供 checkinOutcome 把回复的原话补进失败文案（plugins#2342）。 */
+async function dailySignin(accessToken, host, onFail) {
   try {
     const res = await fetch(`${host}/autoclaw-proxy/proxy/autoclaw-task-complete`, {
       method: "POST",
@@ -1644,9 +1805,18 @@ async function dailySignin(accessToken, host) {
       body: JSON.stringify({ task_id: "daily_signin", source_id: PRODUCT }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) return null;
-    const env = await res.json().catch(() => null);
-    return env?.data ?? null; // { success, already_completed, reward_points, continuous_days }
+    const read = await replyText(res);
+    if (!res.ok) {
+      onFail?.({ status: res.status, read });
+      return null;
+    }
+    let env = null;
+    if (read.text !== undefined) {
+      try { env = JSON.parse(read.text); } catch {}
+    }
+    const data = env?.data ?? null;
+    if (!data) onFail?.({ status: res.status, read });
+    return data; // { success, already_completed, reward_points, continuous_days }
   } catch {
     return null;
   }
@@ -1698,9 +1868,10 @@ function optNumber(v) {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-/** dailySignin 结果 → magpie 原生 checkin outcome（{outcome, credit?, streak?, message?}）。 */
-function checkinOutcome(r) {
-  if (!r) return { outcome: "failed", message: "签到接口无响应" };
+/** dailySignin 结果 → magpie 原生 checkin outcome（{outcome, credit?, streak?, message?}）。
+ * fail 是最后一次失败回复（{status, read}）：有原话就补在「签到接口无响应」后面。 */
+function checkinOutcome(r, fail, access) {
+  if (!r) return { outcome: "failed", message: `签到接口无响应${saidTail(fail, access)}` };
   if (r.success) {
     return {
       outcome: "claimed",
@@ -1774,21 +1945,32 @@ function checkinHeaders(accessToken, cn) {
   return h;
 }
 
-/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑返回 null。 */
+/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑
+ * 返回 {unreachable: true, status, read}（最后一个 HTTP 回复的状态与正文，好让
+ * 失败文案带上它说了什么；plugins#2342）。 */
 async function checkinCall(hosts, path, init) {
+  let last = null;
   for (const h of hosts) {
     try {
       const res = await fetch(`${h}${path}`, { ...init, headers: init.headers(), signal: AbortSignal.timeout(15_000) });
-      if (res.status >= 500) continue;
-      const env = await res.json().catch(() => null);
+      const read = await replyText(res);
+      if (res.status >= 500) {
+        last = { status: res.status, read };
+        continue;
+      }
+      let env = null;
+      if (read.text !== undefined) {
+        try { env = JSON.parse(read.text); } catch {}
+      }
       if (!env || typeof env !== "object" || typeof env.code !== "number") {
-        if (res.ok) return { env: null, status: res.status };
+        if (res.ok) return { env: null, status: res.status, read };
+        last = { status: res.status, read };
         continue;
       }
       return { env, status: res.status };
     } catch { /* 换下一个 host */ }
   }
-  return null;
+  return { unreachable: true, ...(last ?? {}) };
 }
 
 /** 卡片/领取 envelope 的 data 里的数字字段（非负有限数，否则 undefined）。 */
@@ -1821,8 +2003,8 @@ async function checkinCard(accessToken, providerId) {
   const hosts = checkinCardHosts(providerId);
   const cn = providerId === "autoclaw-cn";
   const read = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
-  if (!read) return { outcome: "failed", message: "连续签到卡片无响应" };
-  if (!read.env) return { outcome: "failed", message: "连续签到卡片无法解析" };
+  if (read.unreachable) return { outcome: "failed", message: `连续签到卡片无响应${saidTail(read, accessToken)}` };
+  if (!read.env) return { outcome: "failed", message: `连续签到卡片无法解析${saidTail(read, accessToken)}` };
   if (read.env.code !== 0) return cardRefusal(read.env, "卡片读取");
   const card = read.env.data && typeof read.env.data === "object" ? read.env.data : null;
   if (!card || typeof card.biz_date !== "string" || !card.biz_date) {
@@ -1841,8 +2023,8 @@ async function checkinCard(accessToken, providerId) {
     headers: () => ({ ...checkinHeaders(accessToken, cn), "Content-Type": "application/json" }),
     body: JSON.stringify({ client_request_id: key }),
   });
-  if (!claimed) return { outcome: "failed", message: "连续签到领取无响应" };
-  if (!claimed.env) return { outcome: "failed", message: "连续签到领取结果无法解析" };
+  if (claimed.unreachable) return { outcome: "failed", message: `连续签到领取无响应${saidTail(claimed, accessToken)}` };
+  if (!claimed.env) return { outcome: "failed", message: `连续签到领取结果无法解析${saidTail(claimed, accessToken)}` };
   if (claimed.env.code !== 0) {
     const r = cardRefusal(claimed.env, "领取");
     if (r.outcome !== "done") return r;
@@ -2030,13 +2212,18 @@ async function fetchUserProfile(accessToken, base, deviceId, refreshToken) {
     });
     if (!res.ok) return null;
     const env = await res.json().catch(() => null);
+    // 上游对无效 token 回的是 HTTP 200 + {"code":410000,…}，data 仍可能是个 {}：
+    // 只看 res.ok 与 data 是对象，会把「没有身份」当成「取到了身份」。
+    if (env?.code !== 0) return null;
     const d = env?.data;
     if (!d || typeof d !== "object") return null;
-    return {
+    const profile = {
       userId: nonEmptyString(d.user_id),
       name: nonEmptyString(d.user_name),
       phone: nonEmptyString(d.user_phone),
     };
+    // 没有一个字段能认出是谁：这不是一份身份
+    return profile.userId || profile.name || profile.phone ? profile : null;
   } catch {
     return null;
   }
@@ -2269,6 +2456,98 @@ function rewriteManagedBody(body) {
   return { payload, model };
 }
 
+/**
+ * 粘贴的 token 要正向证明有效：上游对无效 token 回的是 HTTP 200 +
+ * {"code":410000,"msg":"Please log in to continue."}，不是 401/403，
+ * 所以只看状态码会把垃圾 token 放进来。
+ */
+async function probePastedToken(accessToken, hosts) {
+  let refused = 0;
+  const unique = dedupe(hosts);
+  for (const host of unique) {
+    try {
+      const res = await fetch(host + WALLETS_PATH, {
+        method: "GET",
+        headers: bizHeaders(accessToken),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        refused++;
+        try { res.body?.cancel?.(); } catch {}
+        continue;
+      }
+      const payload = await res.json().catch(() => null);
+      if (payload && payload.code === 0) return { ok: true, refused: false };
+      if (payload && payload.code === 410000) refused++;
+    } catch {}
+  }
+  return { ok: false, refused: refused === unique.length };
+}
+
+/**
+ * bareToken 先 trim 再剥前缀：粘贴内容只剩 "Bearer " 时 trim 成 "Bearer"，
+ * 前缀循环不再命中，会留下一个名为 "Bearer" 的假 token。粘贴框里这很常见。
+ */
+function pastedToken(v) {
+  const t = bareToken(v);
+  return /^bearer$/i.test(t) ? "" : t;
+}
+
+/**
+ * 粘贴 accessToken 登录：手上有可用 AT（网页/桌面端抓的）就能直接进，
+ * 不走验证码也不走本地 OAuth。refreshToken 可选——没有它 AT 到期即失效。
+ */
+function pasteTokenMethod(homeHost, providerId) {
+  const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
+  return {
+    type: "oauth",
+    label: "AutoClaw 粘贴 accessToken 登录",
+    async authorize(inputs) {
+      const access = pastedToken(inputs?.accessToken ?? "");
+      if (!access) throw new Error("请粘贴 accessToken（eyJ… 开头，可带 Bearer 前缀）");
+      const refresh = bareToken(inputs?.refreshToken ?? "");
+      const exp = jwtExpiresAtMs(access);
+      if (exp !== undefined && exp <= Date.now()) {
+        throw new Error(`AutoClaw: 粘贴的 accessToken 已过期（exp=${new Date(exp).toISOString()}），请重新获取`);
+      }
+      return {
+        url: "",
+        instructions: "已读取粘贴的 accessToken，正在校验账号…",
+        method: "auto",
+        async callback() {
+          const probe = await probePastedToken(access, hosts);
+          const profile = await fetchUserProfile(access, homeHost, undefined, refresh || undefined);
+          // 明确拒绝优先：每个积分 host 都说 410000 / 401 / 403 时，
+          // profile 就算给出了身份也不算数
+          if (probe.refused || (!probe.ok && !profile)) {
+            throw new Error(probe.refused
+              ? "AutoClaw: 粘贴的 accessToken 已被上游拒绝（未登录 410000 / 401），请重新获取"
+              : "AutoClaw: 粘贴的 accessToken 无法通过校验（上游未确认身份），请重新获取");
+          }
+          const name = accountDisplayName(profile, "");
+          const expiresAt = exp ?? Date.now() + FALLBACK_EXPIRES_IN_S * 1000;
+          return {
+            type: "success",
+            access,
+            refresh,
+            expires: expiresAt - OAUTH_EXPIRY_SKEW_MS,
+            accountId: name || "已登录",
+            email: name || "已登录",
+            uid: profile?.userId ?? nonEmptyString(jwtClaim(access, "user_id")),
+          };
+        },
+      };
+    },
+    prompts: [
+      { type: "password", key: "accessToken", message: "accessToken（eyJ…，可带 Bearer 前缀）",
+        placeholder: "eyJhbGciOi...",
+        validate: (v) => (pastedToken(v) ? undefined : "必填") },
+      { type: "password", key: "refreshToken", message: "refreshToken（可选，有则自动续期）", required: false },
+    ],
+  };
+}
+
 function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod }) {
   return async ({ client }, options) => ({
     config: async (cfg) => {
@@ -2283,10 +2562,15 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
 
     auth: {
       provider: providerId,
-      methods: [loginMethod],
+      methods: [loginMethod, pasteTokenMethod(homeHost, providerId)],
 
       async refresh(auth) {
-        const t = await refreshShared(bareToken(auth.refresh), [homeHost]);
+        const spent = bareToken(auth.refresh);
+        // 粘贴登录的账号没有 RT：AT 到期就是登录失效，让宿主直接回到登录
+        if (!spent) {
+          throw Object.assign(new Error("AutoClaw: 粘贴的 accessToken 已过期，请重新粘贴登录"), { signIn: "expired" });
+        }
+        const t = await refreshShared(spent, [homeHost]);
         // 写回失败的续期已由内存兜底交给宿主，宿主会保存它：不必再在下次使用时写
         unsavedRenewals.delete(bareToken(auth.refresh));
         // 旧链路自动补签（signinOnUsage，默认关）：task-complete 只完成每日签到，
@@ -2352,17 +2636,17 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               const tryFetch = (host) =>
                 fetch(`${host}${CHAT_PATH}`, { ...init, headers, body: nextBody, signal: init?.signal });
 
-              const sentBytes = bodyBytes(nextBody);
               const res1 = await tryFetch(hosts[0]);
               if (res1.status !== 401 && res1.status !== 403) {
-                if (res1.ok) { noteServed(providerId, sentBytes); modelQuotaNote(accountKey, routeModel, "ok"); }
+                if (res1.ok) modelQuotaNote(accountKey, routeModel, "ok");
                 return explained(res1, nextBody, providerId, options);
               }
               // a spent quota or a ban is the account's on every host: not asked again
               const spent1 = await refusedNotSignIn(res1, ctx);
               if (spent1) return spent1;
               const fingerprint1 = await fingerprintRefusal(res1);
-              try { res1.body?.cancel?.(); } catch {}
+              // the account's home host's words: the other host may only be refusing a token it never issued
+              const said1 = await res1.text().catch(() => "");
               const res2 = await tryFetch(hosts[1]);
               const spent2 = await refusedNotSignIn(res2, ctx);
               if (spent2) return spent2;
@@ -2395,15 +2679,17 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
                 });
               }
               if (res2.status === 401 || res2.status === 403) {
-                try { res2.body?.cancel?.(); } catch {}
-                const tooBig = await sizeRefusal(providerId, sentBytes, res2.status, accessToken, hosts);
-                if (tooBig) return tooBig;
+                const said2 = await res2.text().catch(() => "");
+                const kept = refusalWords(said1).message
+                  ? await keptRefusal(res1.status, said1, accessToken, hosts, nextBody)
+                  : await keptRefusal(res2.status, said2, accessToken, hosts, nextBody);
+                if (kept) return kept;
                 return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效（两个 host 均拒绝该 token）", type: "invalid_request_error" } }), {
                   status: 401,
                   headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" },
                 });
               }
-              if (res2.ok) { noteServed(providerId, sentBytes); modelQuotaNote(accountKey, routeModel, "ok"); }
+              if (res2.ok) modelQuotaNote(accountKey, routeModel, "ok");
               return explained(res2, nextBody, providerId, options);
             }
 
@@ -2418,16 +2704,14 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               headers,
               body: sentBody,
             });
-            const sentBytes = bodyBytes(sentBody);
             if (res.status !== 401 && res.status !== 403) {
-              if (res.ok) { noteServed(providerId, sentBytes); modelQuotaNote(accountKey, model, "ok"); }
+              if (res.ok) modelQuotaNote(accountKey, model, "ok");
               return explained(res, sentBody, providerId, options);
             }
             const spent = await refusedNotSignIn(res, { accountKey, model, providerId });
             if (spent) return spent;
-            try { res.body?.cancel?.(); } catch {}
-            const tooBig = await sizeRefusal(providerId, sentBytes, res.status, accessToken, hosts);
-            if (tooBig) return tooBig;
+            const kept = await keptRefusal(res.status, await res.text().catch(() => ""), accessToken, hosts, sentBody);
+            if (kept) return kept;
             return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效", type: "invalid_request_error" } }), {
               status: 401,
               headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" },
@@ -2515,14 +2799,20 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // 缓存按账号键；checkin 里 user-info 成功时会清掉（活动可能刚到账）。
           let campaignRow = null;
           try {
-            const entries = await campaignCached(signinAccountKey(providerId, auth), () => fetchCampaignLedger(token, hosts));
+            const key = signinAccountKey(providerId, auth);
+            const [pages, entries] = await Promise.all([
+              heldRead(expiringCache, EXPIRING_TTL_MS, key, () => fetchExpiring(token, providerId)),
+              campaignCached(key, () => fetchCampaignLedger(token, hosts)),
+            ]);
             const camp = campaignBreakdown(entries);
-            // 活动积分到期作废：在余额窗口上标出何时丢多少（runsOutAt / runsOut），
+            // 积分到期作废：在余额窗口上标出何时丢多少（runsOutAt / runsOut），
             // 路由会在那之前先花这个账号。不另开带 balance 的窗口——那会被
-            // 当成第二个资金池。丢的不会多于账户总余额。
-            if (camp?.lapseAt && camp.lapsing > 0 && total > 0) {
+            // 当成第二个资金池。丢的不会多于账户总余额。服务端的到期批次
+            // （每个实例此刻还剩多少）为准；读不到才用活动流水算的。
+            const lapse = expiringSoonest(pages) ?? camp;
+            if (lapse?.lapseAt && lapse.lapsing > 0 && total > 0) {
               const bal = windows.find((w) => w.name === "积分余额");
-              if (bal) Object.assign(bal, { runsOutAt: new Date(camp.lapseAt).toISOString(), runsOut: Math.min(total, camp.lapsing) });
+              if (bal) Object.assign(bal, { runsOutAt: new Date(lapse.lapseAt).toISOString(), runsOut: Math.min(total, lapse.lapsing) });
             }
             if (camp && (camp.claimed > 0 || camp.expired > 0)) {
               const label = camp.labels.length === 1 ? `（${camp.labels[0].slice(0, 40)}）`
@@ -2634,7 +2924,10 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // 放在 attempt 内而不是收尾处——签到随后抛错（401/网络）也不能让
           // 刚领的奖励在缓存里 stale 10 分钟。两次 attempt 的账号键可能不同
           // （无 uid 账号键含 RT 哈希，renewOnce 换 RT），各删各的，覆盖新旧。
-          if (uiReached) campaignCache.delete(signinAccountKey(providerId, auth));
+          if (uiReached) {
+            campaignCache.delete(signinAccountKey(providerId, auth));
+            expiringCache.delete(signinAccountKey(providerId, auth));
+          }
 
           // ② 连续签到卡片（2.6 的第二套签到，与 daily_signin 分账）。先于
           //    每日签到：每日签到的 401 会抛出去续期重试整轮，卡片已拿到的结果
@@ -2678,9 +2971,11 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             // 补签（主 host 优先，null/网络错误换备用 host；服务端幂等）。dailySignin
             // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
             // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
-            const r = await dailySignin(token, hosts[0]).catch(() => null)
-              ?? await dailySignin(token, hosts[1] ?? hosts[0]).catch(() => null);
-            return checkinOutcome(r);
+            // fail 收下最后一次失败回复，失败文案才能带上状态与它的原话。
+            const fail = {};
+            const r = await dailySignin(token, hosts[0], (f) => { fail.last = f; }).catch(() => null)
+              ?? await dailySignin(token, hosts[1] ?? hosts[0], (f) => { fail.last = f; }).catch(() => null);
+            return checkinOutcome(r, fail.last, token);
           };
 
           // 每日签到的封禁/额度用尽/登录失效照旧抛出（账号问题、续期重试）；
@@ -3217,7 +3512,7 @@ export const AutoclawCnAuthPlugin = makeAutoclawPlugin({
 export const _internal = {
   settleMs: SETTLE_MS, unsavedRenewals,
   quotaRefusal, accountRefusal, fingerprintRefusal, bannedSaid,
-  signInHolds, clearLargestServed: () => largestServed.clear(),
+  signInHolds, refusalWords,
   makePluginForTest: makeAutoclawPlugin,
   catalogModels, catalogEntry, catalogHeaders, catalogUrl, gatedOut, autoclawModels,
   catalogQuotaFacts, catalogFactsOf, noticeResetSeconds, beijingClock,
@@ -3229,7 +3524,8 @@ export const _internal = {
   refreshShared, rememberRotated, magpieCfgDir,
   clearRefreshGates: () => refreshGates.clear(),
   clearRotatedMemo: () => rotatedMemo.clear(),
-  clearCampaignLedger: () => campaignCache.clear(),
+  clearCampaignLedger: () => { campaignCache.clear(); expiringCache.clear(); },
+  expiringSoonest, EXPIRING_PATH,
   campaignBreakdown, fetchCampaignLedger, fmtPoints, campaignCached,
   balanceObserve, usageStatePath: () => usageStatePath ?? usageStatePathDefault(), setUsageStatePath, beijingDayOf,
   fetchUserProfile, accountDeviceId, accountDisplayName, startLocalOAuth,

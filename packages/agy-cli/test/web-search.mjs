@@ -129,6 +129,21 @@ test("a turn that ended on the account's quota notice is a 429, not \"didn't sea
   })
 })
 
+// plugins#2371 (yowynn): agy's newer wording of the third-party ending, as
+// the issue gives it, is the same 429 with its reset
+test("a turn that ended on agy's 5-hour third-party usage limit notice is a 429 with its reset", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h46m34s.\n")
+      return { stopReason: "end_turn" }
+    }
+    const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).then(() => null, (e) => e)
+    assert.equal(error?.status, 429)
+    assert.match(error.message, /5-hour third-party usage limit reached/)
+    assert.equal(error.retryAfter, String(4 * 3600 + 46 * 60 + 34))
+  })
+})
+
 // The model answering the query itself, about an error, is not agy's
 // notice: only a line of its own that starts with "⚠ " and ends the reply is
 test("a turn whose answer is about signing in or quota is still \"didn't search\"", async () => {
@@ -184,6 +199,54 @@ test("agy not signed in is the account refused, for magpie to rest", async () =>
     const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).catch((e) => e)
     assert.equal(error.status, 401)
   }, { sessionNewError: { code: -32000, message: "Authentication required" } })
+})
+
+// plugins#2306, the same rule as plugins#2304: agy's renewal of a sign-in
+// it can renew that never reached Google (TODD257's 502 from
+// oauth2.googleapis.com, the keyring timing out) is no refusal. A 401 rests
+// the account for search; a 503 is no refusal, so magpie keeps it.
+const BAD_GATEWAY = [
+  "keyringAuth: loaded token, expiry=... expired=true",
+  'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  "Silent sign-in failed; session requests fail with auth_required until the client signs in.",
+]
+const KEYRING_STALL = ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"]
+const glog = (lines) => lines.map((line, i) => `W1209 10:41:0${i}.123456     502 auth.go:9${i}] ${line}\n`).join("")
+
+test("a renewal that didn't reach Google is no refusal of the search's account (plugins#2306)", async () => {
+  for (const lines of [BAD_GATEWAY, KEYRING_STALL]) {
+    await withKit(async (kit) => {
+      const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).catch((e) => e)
+      assert.equal(error.status, 503, lines.join("\n"))
+      assert.match(error.message, /didn't reach Google/)
+    }, { sessionNewError: { code: -32000, message: "Authentication required" }, sessionNewLog: glog(lines) })
+  }
+})
+
+test("Google's own refusal beside a stalled renewal still refuses the search's account", async () => {
+  await withKit(async (kit) => {
+    const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).catch((e) => e)
+    assert.equal(error.status, 401)
+  }, {
+    sessionNewError: { code: -32000, message: "Authentication required" },
+    sessionNewLog: glog([...KEYRING_STALL, 'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."']),
+  })
+})
+
+test("a turn that ended on agy's sign-in notice after a stalled renewal is no refusal either", async () => {
+  for (const [lines, status] of [[BAD_GATEWAY, 503], [["keyringAuth: loaded token, expiry=... expired=true"], 401]]) {
+    await withKit(async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        const spawn = kit.acpSpawns.at(-1)
+        fs.appendFileSync(spawn.args[spawn.args.indexOf("--log-file") + 1], glog(lines))
+        await agent.text("\n⚠ Authentication required. Please sign in again.\n")
+        return { stopReason: "end_turn" }
+      }
+      const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).catch((e) => e)
+      assert.equal(error.status, status, lines.join("\n"))
+    })
+  }
 })
 
 test("anything agy asks to run besides the search is refused", async () => {

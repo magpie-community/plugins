@@ -152,7 +152,7 @@ test("nothing to claim: inactive, and no claim is asked", async () => {
   expect(Number(t.url.searchParams.get("seq"))).toBeGreaterThanOrEqual(0)
   expect(t.headers.Authorization).toBe("Bearer " + TOKEN)
   expect(t.headers["X-Device-Mid"]).toBe(DEVICE)
-  expect(t.headers["X-ZCode-App-Version"]).toBe("4.0.0")
+  expect(t.headers["X-ZCode-App-Version"]).toBe("4.2.0")
   expect(t.headers["X-Client-Language"]).toBeTruthy()
 })
 
@@ -187,7 +187,7 @@ test("one plan to claim, claimed with code 0", async () => {
   expect(JSON.parse(c.body)).toEqual({ plan_id: TRUST })
   expect(c.headers.Authorization).toBe("Bearer " + TOKEN)
   expect(c.headers["X-Device-Mid"]).toBe(DEVICE)
-  expect(c.headers["X-ZCode-App-Version"]).toBe("4.0.0")
+  expect(c.headers["X-ZCode-App-Version"]).toBe("4.2.0")
   expect(c.headers["X-Platform"]).toBe(`${process.platform}-${process.arch}`)
   expect(c.headers["Content-Type"]).toBe("application/json")
   // the route is read again, so the next request uses the plan
@@ -389,7 +389,7 @@ test("a banner plan is claimed from the app's marketing feed", async () => {
   expect(Number(t.url.searchParams.get("seq"))).toBeGreaterThanOrEqual(0)
   expect(t.headers.Authorization).toBe("Bearer " + TOKEN)
   expect(t.headers["X-Device-Mid"]).toBe(DEVICE)
-  expect(t.headers["X-ZCode-App-Version"]).toBe("4.0.0")
+  expect(t.headers["X-ZCode-App-Version"]).toBe("4.2.0")
   expect(t.headers["X-Client-Language"]).toBeTruthy()
   // asked again the same day while it is still listed, it is not posted
   // again: done, the day's claim
@@ -650,5 +650,18 @@ test("the day's answers end with the Beijing day: a plan still listed tomorrow i
     expect(claims(calls)).toHaveLength(1)
   } finally {
     setSystemTime()
+  }
+})
+
+// the sign-in's computer, when its state carries one: the marketing touch
+// asks as it
+test("the marketing touch names the sign-in's computer", async () => {
+  for (const [language, asked] of [["en-GB", "en-US"], ["zh-CN", "zh-CN"]]) {
+    const calls = serve(() => json(PREVIEW_NONE))
+    const computer = { platform: "darwin", arch: "arm64", osVersion: "24.6.0", language, timezone: "Asia/Shanghai" }
+    await checkin(oauth({ site: "zai", jwt: TOKEN, device: DEVICE, computer }))
+    const t = calls.find((c) => c.url.pathname === TOUCH)
+    expect(t.headers["X-Platform"]).toBe("darwin-arm64")
+    expect(t.headers["X-Client-Language"]).toBe(asked)
   }
 })

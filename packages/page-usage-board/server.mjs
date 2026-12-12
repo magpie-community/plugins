@@ -59,8 +59,9 @@ function gatewayCandidates(optionsGateway) {
   if (addr) {
     // $1=地址 $2=冒号：换掉地址、保住端口分隔
     const text = String(addr).trim().replace(/^(0\.0\.0\.0|\[::\])(:|$)/, '127.0.0.1$2');
-    // host:port 或 [v6]:port；URL 里的 IPv6 字面量必须带方括号
-    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/.test(text)) push('http://' + text);
+    // host:port 或 [v6]:port；URL 里的 IPv6 字面量必须带方括号，十六进制大小写都行
+    // （[FE80::1]，#2057；与 page-usage-tree 0.1.7 一致）
+    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/i.test(text)) push('http://' + text);
   }
   push('http://127.0.0.1:3425');
   return out;
@@ -892,7 +893,9 @@ async function handleRequest(req, res, url) {
       // 空白（#1500）。脚本、样式、图片、字体与 connect 都列，显式地址实测可行。
       // frame-ancestors：看板本来就是被 magpie 的框架嵌入的（桌面/webview/web 的宿主
       // origin 不固定，收不了紧）——显式写 * 表明「被宿主嵌入是设计意图」，而不是遗漏。
-      'Content-Security-Policy': `default-src 'self' data:; script-src 'self' 'unsafe-inline' ${loop}; style-src 'self' 'unsafe-inline' ${loop}; img-src 'self' data: ${loop}; font-src 'self' data: ${loop}; connect-src 'self' ${loop}; object-src 'none'; base-uri 'none'; frame-ancestors *`,
+      // 但 * 只匹配 http(s) 等网络 scheme：macOS/Linux 桌面窗口是 wails://localhost，系统 WebKit
+      // 拿 * 比它对不上，整个框架被拦、侧边栏里一片空白（服务只收到对 / 的请求），所以再写上 wails:。
+      'Content-Security-Policy': `default-src 'self' data:; script-src 'self' 'unsafe-inline' ${loop}; style-src 'self' 'unsafe-inline' ${loop}; img-src 'self' data: ${loop}; font-src 'self' data: ${loop}; connect-src 'self' ${loop}; object-src 'none'; base-uri 'none'; frame-ancestors * wails:`,
     });
     return res.end(html);
   }

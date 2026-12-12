@@ -1,7 +1,7 @@
 import { sign, scopedSigner, same, validKey } from "./crypto.js";
-import { PROOF, TOKEN_PREFIX, configuredNames, detectNameCandidates, directive, escapeRE, expandAllowed, identity, nameFieldCandidate, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
+import { PROOF, TOKEN_PREFIX, addRequestCandidates, configuredNames, detectNameCandidates, directive, escapeRE, expandAllowed, identity, nameFieldCandidate, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
 import { inspectRequest, publicContextSafe, safeInput } from "./protocols.js";
-import {approvalReviewTurn,resolveAuthorization} from "./session-authorization.js";
+import {currentAuthorization,resolveAuthorization,reviewOrigin,sessionIdentity,sessionWorkspace} from "./session-authorization.js";
 
 const ESCAPED_STRING = /"[^"\\]*(?:\\.[^"\\]*)+"/g;
 const TOKEN = /\[\[NERO_ORG_[a-f0-9]{24}\]\]/g;
@@ -19,7 +19,7 @@ function addNote(body, protocol) {
   } else if (Array.isArray(body.messages)) body.messages.unshift({role: "system", content: NOTE});
 }
 
-export function prepareRequest(body, ctx, verifiedReview = null) {
+export function prepareRequest(body, ctx, verifiedReview = null, resolved = null) {
   const budget = () => { if (ctx.signal?.aborted) throw new Error("本地处理已取消"); };
   ctx.state.guard = {reverse: Object.create(null), buffers: Object.create(null), ready: false, failed: false};
   try {
@@ -27,7 +27,12 @@ export function prepareRequest(body, ctx, verifiedReview = null) {
     if (!validKey(o.authKey)) { fail(ctx, "尚未配置本地保护密钥"); return; }
     let proof = readProof(body[PROOF], body, o.authKey, ctx);
     delete body[PROOF];
-    const managed = verifiedReview ?? resolveAuthorization(body,ctx);
+    const managed = resolved ?? verifiedReview ?? resolveAuthorization(body,ctx);
+    if (managed.record) {
+      const turn = verifiedReview ? reviewOrigin(body.client_metadata,ctx)?.turn : sessionIdentity(body,ctx)?.turn;
+      if (!turn) throw new Error("无法核验授权轮次");
+      ctx.state.guard.preparedGrant = {session:managed.record.session, turn, workspace:managed.record.workspace, mac:managed.mac};
+    }
     if (managed.managed) proof = managed.record ? {mode:"original",scope:"session_task",coverage:managed.record.coverage,names:managed.record.names,pattern:managed.record.pattern} : null;
     if (!["responses", "chat", "anthropic", "gemini"].includes(ctx.protocol)) throw new Error("不支持的请求协议");
     safeInput(body, ctx.protocol);
@@ -71,19 +76,24 @@ export function prepareRequest(body, ctx, verifiedReview = null) {
     metrics.aliasConflicts = aliases.conflicts;
     metrics.aliasLimitReached = aliases.limited;
     if(!proof?.pattern)for (const name of allowed) addCandidate({name,source:"turn_directive"});
+    const detected = new Map();
+    const collect = c => {
+      if (c) detected.set(c.source+"\0"+(c.raw || c.name)+"\0"+c.boundaries.join(",")+(c.anchor?"!":""),c);
+    };
     for (const s of view.slots) {
       budget();
       const text = s.owner[s.key];
-      for (const candidate of detectNameCandidates(text,protectedNames)) addCandidate(candidate);
-      if (s.nameField) addCandidate(nameFieldCandidate(text,s.nameField,protectedNames));
+      for (const candidate of detectNameCandidates(text,protectedNames)) collect(candidate);
+      if (s.nameField) collect(nameFieldCandidate(text,s.nameField,protectedNames));
       // Historical control text is a recognition hint, never an authorization.
       if (s.source === "user") for (const name of directive(text)?.names || []) addCandidate({name,source:"turn_directive"});
       if (text.includes("\\u")) for (const q of text.matchAll(ESCAPED_STRING)) {
         let t; try { t = JSON.parse(q[0]); } catch { continue; }
-        for (const candidate of detectNameCandidates(t,protectedNames)) addCandidate(candidate);
+        for (const candidate of detectNameCandidates(t,protectedNames)) collect(candidate);
       }
 
     }
+    addRequestCandidates([...detected.values()],configured,addCandidate);
     const candidates = [...names.keys()].filter(n => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
     const recognition = ctx.state.guard.recognition = Object.create(null), folded = new Map();
     for (const [name,info] of names) {
@@ -147,9 +157,11 @@ export function prepareRequest(body, ctx, verifiedReview = null) {
       }
       return after ? pieces.join("")+text.slice(after) : text;
     };
+    let schemaIndex = -1;
     for (const s of view.slots) {
       budget();
       currentScope = scopeOf(s);
+      if (s.source === "schema") schemaIndex++;
       const allow = !!proof && (proof.mode === "original" || (s.source === "user" && s.index === view.user?.index) || (["tool", "call"].includes(s.source) && webTool(s.tool)));
       let text = s.owner[s.key];
       if ((!matcher&&!approvedMatcher) || (!approvedMatcher&&ctx.sign && !text.includes("\\u") && !prefixMatcher.test(text))) continue;
@@ -161,7 +173,11 @@ export function prepareRequest(body, ctx, verifiedReview = null) {
       });
       text = sub(text, allow);
       if (s.sealed && text !== s.owner[s.key]) throw new Error("签名思考内容不能安全改写，请使用干净的新上下文");
-      s.owner[s.key] = text;
+      // The async host does not transport modified tools. Save just their
+      // changed strings for the signed handoff, in inspectRequest order.
+      if (s.source === "schema" && ctx.schemaUpdates) {
+        if (text !== s.owner[s.key]) ctx.schemaUpdates.push([schemaIndex,text]);
+      } else s.owner[s.key] = text;
     }
     metrics.replacedNames = Object.keys(reverse).length;
     if (metrics.replacedNames) addNote(body, ctx.protocol);
@@ -179,12 +195,15 @@ function restore(text, state, json = false) {
   });
 }
 
+const structuralKeys = new Set(["id","type","role","name","model","call_id","tool_call_id","tool_use_id","signature","encrypted_content"]);
 function whole(value, state, depth = 0, data = false) {
   if (!value || typeof value !== "object" || depth > 64) return;
   for (const key of Object.keys(value)) {
-    if (!data && /^(?:id|type|role|name|model|call_id|tool_call_id|tool_use_id|signature|encrypted_content)$/.test(key)) continue;
-    if (typeof value[key] === "string") value[key] = restore(value[key], state, key === "arguments");
-    else whole(value[key], state, depth + 1, data || key === "args" || (key === "input" && value.type === "tool_use"));
+    if (!data && structuralKeys.has(key)) continue;
+    const item = value[key];
+    if (typeof item === "string") {
+      if (item.includes(TOKEN_PREFIX)) value[key] = restore(item, state, key === "arguments");
+    } else if (item && typeof item === "object") whole(item, state, depth + 1, data || key === "args" || (key === "input" && value.type === "tool_use"));
   }
 }
 
@@ -194,7 +213,7 @@ function chunk(text, state, key, json = false, final = false) {
   // the full path, even when this fragment has no opening bracket of its own.
   if (!state.buffers[key] && !text.includes("[")) return text;
   let value = (state.buffers[key] || "") + text;
-  state.buffers[key] = "";
+  delete state.buffers[key];
   if (!final) {
     let cut = value.lastIndexOf(TOKEN_PREFIX);
     if (cut >= 0) {
@@ -231,12 +250,18 @@ export function onEvent(ev, ctx) {
   if (state.failed) return null;
   try {
     if (ctx.protocol === "responses") {
+      // Undefined preserves the incoming event verbatim in Magpie. Never
+      // skip the continuation of a split token or a terminal confirmation.
       const p = "r:" + (ev.output_index ?? 0) + ":";
-      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (ev.type || "").replace(/\.(delta|done)$/, "");
-      if (typeof ev.delta === "string" && /\.delta$/.test(ev.type)) ev.delta = chunk(ev.delta, state, key, ev.type === "response.function_call_arguments.delta");
+      const type = ev.type || "", delta = type.endsWith(".delta"), done = type.endsWith(".done");
+      const key = p + (ev.content_index ?? ev.summary_index ?? 0) + ":" + (delta ? type.slice(0,-6) : done ? type.slice(0,-5) : type);
+      if (typeof ev.delta === "string" && delta) {
+        if (!state.buffers[key] && !ev.delta.includes("[")) return;
+        ev.delta = chunk(ev.delta, state, key, type === "response.function_call_arguments.delta");
+      }
       else {
         whole(ev, state);
-        if (/\.(done)$/.test(ev.type)) {
+        if (done) {
           if (ev.type === "response.output_item.done") clear(state, p); else delete state.buffers[key];
         }
         if (["response.completed", "response.incomplete", "response.failed"].includes(ev.type)) {
@@ -285,6 +310,10 @@ export function onResponse(body, ctx) {
 }
 
 export const PREPARED = "__nero_company_prepared";
+function diagnostic(code) {
+  // Fixed codes only. Never log an envelope, name, grant or error message.
+  try { console.info("NERO_COMPANY_GUARD_DIAGNOSTIC " + code); } catch {}
+}
 export function onRequest(body, ctx) {
   const envelope = body[PREPARED];
   delete body[PREPARED]; delete body[PROOF];
@@ -313,21 +342,42 @@ export function onRequest(body, ctx) {
     if (!envelope || typeof envelope.payload !== "string") throw new Error("本地脱敏处理未完成：缺少处理结果");
     if (!same(sign(key, envelope.payload), envelope.mac)) throw new Error("本地脱敏处理结果签名不匹配");
     const p = JSON.parse(envelope.payload), now = Date.now();
-    if (p.v !== 1 || p.protocol !== ctx.protocol || p.expires < now || p.expires > now + 30000 || p.thread !== (identity(body)?.thread || "")) throw new Error("本地脱敏结果已失效");
-    if (p.review) {
-      const turn = approvalReviewTurn(body.client_metadata);
-      const matching = ctx.options?.sessionAuthorizations?.filter(e => e.session === p.session);
-      if (!turn || turn.thread !== p.review.thread || turn.turn !== p.review.turn ||
-          (ctx.session && ctx.session !== p.session) || matching?.length !== 1 || matching[0].mac !== p.review.grantMac)
-        throw new Error("后台审批来源或授权已变化，请重试");
-    }
+    const legacy = p.v === 1 && p.grant === undefined && p.reviewOrigin === undefined;
+    if (p.v !== 1 || (!legacy && (p.grant === undefined || p.reviewOrigin === undefined))) throw new Error("插件组件版本不匹配，请重新载入插件");
+    if (p.protocol !== ctx.protocol || !Number.isFinite(p.expires) || p.expires > now + 30000)
+      throw new Error("请求协议或时间异常，请重试");
     if (p.error) throw new Error(p.error);
+    const origin = p.reviewOrigin;
+    const review = reviewOrigin(body.client_metadata,ctx,origin?.parent);
+    if (!legacy && (review || origin) && (!review || !origin || review.parent !== origin.parent ||
+        review.thread !== origin.thread || review.turn !== origin.turn)) throw new Error("后台审批来源已变更，请重试");
+    const id = identity(body);
+    if (p.thread !== (id?.thread || "")) throw new Error("会话来源已变更，请重试");
+    // An expired signature never authorizes disclosure. Only a recent,
+    // ungranted preparation bound to this user turn may be masked again.
+    const expired = p.expires < now;
+    if (expired && (now-p.expires > 5000 || legacy || p.grant !== null || origin || review ||
+        !id || !p.turn || p.turn !== id.turn || p.session !== id.thread ||
+        sessionIdentity(body,ctx)?.session !== id.thread))
+      throw new Error("本地脱敏结果已过期，请重新发送本次请求");
+    let suppressSuccess = false;
+    if (!legacy && p.grant !== null) {
+      const grant = p.grant;
+      const id = review ? {session:review.parent,turn:review.turn} : sessionIdentity(body,ctx);
+      // Incremental requests may omit cwd. Only reuse the authenticated
+      // workspace after checking the same turn and the current signed grant.
+      const workspace = review ? ctx.cwd : sessionWorkspace(body,ctx);
+      const current = currentAuthorization(grant.session,ctx);
+      if (id?.session !== grant.session || id.turn !== grant.turn || !same(current.mac,grant.mac) ||
+          current.record?.workspace !== grant.workspace || (workspace && workspace !== grant.workspace) ||
+          (review && current.record.allowApprovalReview !== true)) throw new Error("会话授权已变更，需按当前授权重新处理请求");
+      suppressSuccess = !review && current.record.coverage === "all";
+    }
     const reverse = Object.create(null);
     for (const [token, name] of Object.entries(p.reverse || {})) {
       if (!/^\[\[NERO_ORG_[a-f0-9]{24}\]\]$/.test(token) || !validName(name)) throw new Error("名称还原记录无效");
       reverse[token] = name;
     }
-    ctx.state.guard = {reverse, buffers: Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: Object.create(null)};
     if (p.schema?.length) {
       const slots = inspectRequest({tools: body.tools}, ctx.protocol).slots;
       for (const [i, text] of p.schema) {
@@ -335,9 +385,30 @@ export function onRequest(body, ctx) {
         slots[i].owner[slots[i].key] = text;
       }
     }
-    receiptEvent(ctx.state.guard, "request_checked", true);
+    if (legacy || expired) {
+      // Legacy preparations did not bind an active grant. Check the remaining
+      // text under default masking; preserve tokens already replaced upstream.
+      const checked = prepareRequest(body,ctx,{managed:true,record:null,reason:expired?"expired_handoff":"legacy_handoff"});
+      if (!checked || !ctx.state.guard?.ready) return;
+      for (const [token,name] of Object.entries(ctx.state.guard.reverse)) {
+        if (reverse[token] && reverse[token] !== name) throw new Error("名称代号冲突");
+        reverse[token]=name;
+      }
+      diagnostic(expired ? "expiry_remasked" : "legacy_remasked");
+    }
+    ctx.state.guard = {reverse, buffers: Object.create(null), ready: true, failed: false, receiptId: p.receiptId, restoredTokens: Object.create(null)};
+    // Carry the actual input check in private per-request state. Share one
+    // line of the host's log budget with the independently observed reply.
+    ctx.state.guard.requestChecked = true;
+    ctx.state.guard.suppressSuccess = suppressSuccess;
     return body;
-  } catch (e) { fail(ctx, e.message || "本地处理失败"); }
+  } catch (e) {
+    const message = e.message || "本地处理失败";
+    diagnostic(message.includes("组件版本") ? "version_mismatch" : message.includes("授权已变更") ? "grant_changed" :
+      message.includes("过期") ? "expired" : message.includes("来源已变更") ? "identity_changed" :
+      message.includes("签名不匹配") ? "signature_invalid" : "check_failed");
+    fail(ctx, message);
+  }
 }
 
 function terminalOK(ev) { return !["error", "response.failed", "response.incomplete"].includes(ev.type); }
@@ -356,6 +427,7 @@ function receiptEvent(state, phase, ok, reason, eventType) {
   if (!state?.fallback && !/^[a-f0-9-]{36}$/.test(state?.receiptId || "")) return;
   if (phase === "reply_processed" && state.receiptDone) return;
   if (phase === "reply_processed") state.receiptDone = true;
+  if (state.suppressSuccess && ok) return;
   const replyReason = phase === "reply_processed" ? reason || (ok ? "processed" : "restoration_incomplete") : undefined;
   const terminalType = ["response.completed", "response.failed", "response.incomplete", "message_stop", "chat.completed", "gemini.completed", "error"].includes(eventType) ? eventType : undefined;
   if (state.fallback) {
@@ -363,5 +435,5 @@ function receiptEvent(state, phase, ok, reason, eventType) {
     try { console.info("NERO_COMPANY_GUARD_FALLBACK " + JSON.stringify({phase, ok, thread:state.fallbackIdentity?.thread || null, turn:state.fallbackIdentity?.turn || null, cause:"prepared_result_unavailable", authorization:metrics.authorization || "masked", authorizationCoverage:metrics.authorizationCoverage || "none", matchedNames:metrics.matchedNames || 0, replacements:metrics.replacements || 0, reason:replyReason, eventType:terminalType, restoredNames:Object.keys(state.restoredTokens).length})); } catch {}
     return;
   }
-  try { console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({id: state.receiptId, phase, ok, reason:replyReason, eventType:terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length})); } catch {}
+  try { console.info("NERO_COMPANY_GUARD_RECEIPT " + JSON.stringify({id: state.receiptId, phase, ok, requestChecked:state.requestChecked===true, reason:replyReason, eventType:terminalType, restoredNames: Object.keys(state.restoredTokens || {}).length})); } catch {}
 }

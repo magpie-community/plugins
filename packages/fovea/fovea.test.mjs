@@ -98,6 +98,22 @@ test("a PDF document is preserved in both modes", async () => {
   }
 })
 
+test("saccade honours drop_old_images: false and keeps the old image", async () => {
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64," + "A".repeat(2000) } }
+  const request = { messages: [
+    { role: "user", content: "task" },
+    { role: "user", content: [{ type: "text", text: "Look at this diagram. ".repeat(40) }, image] },
+    { role: "assistant", content: "An explanation of what was found. ".repeat(40) },
+    { role: "user", content: "new topic" },
+  ] }
+  const kept = (await run(mod, { options: { ...options, keep_recent: 1, cut_step: 1, saccade: "always", drop_old_images: false }, request })).request
+  expect(kept.messages[1].content[1]).toEqual(image)
+  // the rest of the saccade still applies: the sibling text collapses
+  expect(kept.messages[1].content[0]).toEqual({ type: "text", text: "[fovea: prior topic not carried]" })
+  const dropped = (await run(mod, { options: { ...options, keep_recent: 1, cut_step: 1, saccade: "always" }, request })).request
+  expect(dropped.messages[1].content[1]).toEqual({ type: "text", text: "[fovea: prior topic not carried]" })
+})
+
 test("cuts never split a UTF-16 surrogate pair at head or tail", async () => {
   const text = "x".repeat(599) + "😀" + "y".repeat(2000) + "😀" + "z".repeat(100)
   const request = { messages: [
