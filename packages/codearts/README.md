@@ -189,6 +189,15 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   `TM.00000001` ("网络繁忙，请稍后重试"), so from 2026-12-03 every chat through magpie failed. That `403`
   turns the request away, not the account: it comes back as a `503` that keeps the sign-in, and
   magpie asks the next account or member.
+- **A 403 is not necessarily a signed-out account.** Only the codes CodeArts
+  Agent itself treats as a missing or expired token mark the sign-in as expired:
+  `APIG.0613` and `DEV.00000001` through `DEV.00000003`. Every other 403 keeps
+  the sign-in (`NOT_IN_WHITELIST`), including the authorisation, free-time and
+  no-project codes `TM.00001005`, `TM.00001021`, `TM.00020025` and
+  `TM.00020007`. The WAF's `TM.00000001` (or any response whose text contains
+  `网络繁忙`) becomes a 503 and keeps the sign-in. The content-safety refusal
+  (`InferHub.ModelArts.81011.403`) is handled separately, as a
+  `400 content_filter` (above).
 
 ## Usage and check-in
 
