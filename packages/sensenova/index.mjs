@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs"
 /**
  * SenseNova (SenseTime 日日新) Token Plan for OpenCode and magpie.
  *
@@ -12,6 +13,7 @@
  */
 
 import { browserCandidates, startLoginCapture } from "./lib/browser.mjs";
+import { guardFetch, reasoningAliasFetch } from "./lib/context-guard.mjs";
 import { seal, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
 import { createPkce } from "./lib/pkce.mjs";
@@ -100,6 +102,24 @@ export function optionEnabled(magpie, options, key, fallback = false) {
   return typeof options?.[key] === "boolean" ? options[key] : fallback;
 }
 
+/**
+ * Whether the context guard covers a model.
+ *
+ * The guard exists because SenseNova answers an over-window request with one
+ * generic 400 (`inference request is invalid`) that it also uses for
+ * tool-shape, schema and reasoning-field failures, so an agent cannot tell an
+ * over-window request from a malformed one. DeepSeek answers with the
+ * precise Go error (`json: cannot unmarshal ...`), so there the guard adds no
+ * disambiguation and only risks mislabelling an error — it stays off for
+ * those models.
+ */
+export function guardCovers(modelId, enabled) {
+  if (!enabled || !modelId) return false;
+  // only the vendor whose 400 is ambiguous
+  const id = String(modelId).split("/").pop() || String(modelId);
+  return /^sensenova-/i.test(id);
+}
+
 /** The browser method needs a Chromium and, on Linux, a display. */
 function browserAvailable() {
   if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
@@ -110,12 +130,81 @@ function browserAvailable() {
   }
 }
 
+/** The browser's display name for a select prompt: Chrome/Edge/Chromium/Brave. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  // macOS names the executable after the app ("Microsoft Edge"), Windows uses
+  // msedge.exe: match both, and keep "knowledge" from reading as Edge.
+  const lower = stem.toLowerCase()
+  if (lower === "msedge" || /(^|[^a-z])edge([^a-z]|$)/.test(lower)) return "Edge"
+  if (lower.includes("chromium")) return "Chromium"
+  if (lower.includes("brave")) return "Brave"
+  if (lower.includes("chrome")) return "Chrome"
+  return stem
+}
+
+/** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
+function browserSelectEntries(paths) {
+  const seen = new Set()
+  const installs = new Set()
+  const entries = []
+  for (const p of paths) {
+    let real = p
+    try { real = realpathSync(p) } catch {}
+    const key = real || p
+    if (seen.has(key)) continue
+    seen.add(key)
+    const label = browserName(p)
+    // One install can have more than one entry point (Brave's /usr/bin
+    // wrapper and its own binary in /opt/brave.com/brave): the same browser
+    // in the same directory is one choice, not two same-named ones.
+    const cut = Math.max(real.lastIndexOf("/"), real.lastIndexOf("\\"))
+    const install = `${label}\u0000${cut >= 0 ? real.slice(0, cut) : real}`
+    if (installs.has(install)) continue
+    installs.add(install)
+    entries.push({ value: p, hint: p, label })
+  }
+  const counts = new Map()
+  for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
+  const used = new Map()
+  for (const e of entries) {
+    if ((counts.get(e.label) ?? 0) > 1) {
+      const n = (used.get(e.label) ?? 0) + 1
+      used.set(e.label, n)
+      e.label = e.label + " " + n
+    }
+  }
+  return entries
+}
+
 export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {}) {
   const baseURL =
     typeof options.baseURL === "string" && options.baseURL.trim()
       ? options.baseURL.trim().replace(/\/+$/, "")
       : ENDPOINTS.api;
   const browserPath = typeof options.browser === "string" && options.browser.trim() ? options.browser.trim() : undefined;
+  const browserList = typeof options.browserCandidates === "function" ? options.browserCandidates : undefined;
+  /** 用户通过 select prompt 选的浏览器优先；没选就用 options.browser / 机器默认。 */
+  const browserPathOf = (chosen) =>
+    typeof chosen === "string" && chosen.trim() ? chosen.trim() : browserPath;
+  /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Edge 优先）。 */
+  const browserSelectOptions = (() => {
+    try {
+      const list = browserList ? browserList() : browserCandidates();
+      if (Array.isArray(list) && list.length) return browserSelectEntries(list);
+    } catch {
+      /* no candidate list -> no options; the authorize() error is the real message */
+    }
+    return undefined;
+  })();
+  // One browser -> no prompt: the host draws a button per option and would
+  // only offer the single choice again. Two or more -> the user picks which
+  // one; none -> the host maps a select prompt's options list, and authorize's
+  // "No Chromium browser" error is the message worth showing.
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : [];
   const quotaTtlMs =
     Number.isFinite(Number(options.quotaTtlMs)) && Number(options.quotaTtlMs) > 0
       ? Number(options.quotaTtlMs)
@@ -492,6 +581,63 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             de: "Ältere magpie-* Keys dieses Kontos werden gelöscht; manuell erstellte Keys und Keys anderer Konten bleiben erhalten.",
           },
         },
+        {
+          key: "context_guard",
+          label: "Re-label SenseNova's generic over-window 400",
+          labels: {
+            zh: "改写 SenseNova 的通用超窗 400",
+            "zh-TW": "改寫 SenseNova 的通用超窗 400",
+            ja: "SenseNova の汎用オーバーウィンドウ 400 を書き換える",
+            de: "Generische Über-Kontext-400 von SenseNova umetikettieren",
+          },
+          description:
+            "Default on. The request is always sent first: HTTP 200 and every non-400 response pass through untouched, so a request the vendor serves is never blocked locally. After an upstream generic 400 (`inference request is invalid`), an estimate of the prompt that reaches the model's declared window re-labels the error as 400 context_length_exceeded, keeping the vendor's message. Off keeps the vendor's original error for every model.",
+          descriptions: {
+            zh: "默认开启。请求总是先发送：HTTP 200 与所有非 400 响应原样透传，厂商会服务的请求绝不会被本地拦下。收到上游通用 400（`inference request is invalid`）后，如果对提示词的估算达到模型声明窗口，就改写成 400 context_length_exceeded 并保留厂商原文。关闭后所有模型都保留厂商原始错误。",
+            "zh-TW": "預設開啟。請求總是先傳送：HTTP 200 與所有非 400 回應原樣透傳，廠商會服務的請求絕不會被本機攔下。收到上游通用 400（`inference request is invalid`）後，如果對提示詞的估算達到模型宣告視窗，就改寫成 400 context_length_exceeded 並保留廠商原文。關閉後所有模型都保留廠商原始錯誤。",
+            ja: "既定はオン。リクエストは常に先に送信されます。HTTP 200 とすべての非 400 応答はそのまま通るため、ベンダーが処理するリクエストをローカルで止めることはありません。上流の汎用 400（`inference request is invalid`）の後、プロンプトの推定値がモデルの宣言ウィンドウに達していれば、ベンダーの文言を保持したまま 400 context_length_exceeded に書き換えます。オフにすると全モデルでベンダーの元のエラーを保持します。",
+            de: "Standard an. Die Anfrage wird immer zuerst gesendet: HTTP 200 und jede Nicht-400-Antwort gehen unverändert durch, eine vom Anbieter bediente Anfrage wird also nie lokal blockiert. Nach einem generischen Upstream-400 (`inference request is invalid`) wird der Fehler als 400 context_length_exceeded umetikettiert, wenn eine Schätzung des Prompts das deklarierte Fenster erreicht; die Anbietermeldung bleibt erhalten. Aus bewahrt für alle Modelle den ursprünglichen Anbieterfehler.",
+          },
+          default: true,
+        },
+        {
+          key: "context_guard_generous_estimate",
+          label: "Classify with the generous estimate instead of the low one",
+          labels: {
+            zh: "改用高估判断（而不是低估）",
+            "zh-TW": "改用高估判斷（而不是低估）",
+            ja: "低めの推定ではなく高めの推定で判定する",
+            de: "Mit der großzügigen statt der niedrigen Schätzung klassifizieren",
+          },
+          description:
+            "Default off: the generic 400 is classified with the deliberately low under-count estimate, so a request is re-labelled only when that estimate already reaches the model's declared window. On: the generous, recall-oriented estimate is used instead, re-labelling more generic 400s; it is not a tokenizer or a mathematical upper bound, so a false positive may cause an extra context compaction/retry but never blocks a request the vendor served. Neither estimate proves anything for arbitrary input. Has no effect while context_guard is off.",
+          descriptions: {
+            zh: "默认关闭：用刻意偏低的低估估算判断通用 400，只有低估本身达到模型声明窗口才改写。打开：改用刻意偏高、偏向召回率的估算，会改写更多通用 400；它不是精确分词也不是数学上界，误判最多多一次上下文压缩与重试，不会阻断厂商已服务的请求。两种估算都不能对任意输入作保证。上面的总开关关闭时此项无效。",
+            "zh-TW": "預設關閉：用刻意偏低的低估估算判斷通用 400，只有低估本身達到模型宣告視窗才改寫。開啟：改用刻意偏高、偏向召回率的估算，會改寫更多通用 400；它不是精確分詞也不是數學上界，誤判最多多一次上下文壓縮與重試，不會阻斷廠商已服務的請求。兩種估算都不能對任意輸入作保證。上面的總開關關閉時此項無效。",
+            ja: "既定はオフ：意図的に低めの過小推定で汎用 400 を判定し、その推定がモデルの宣言ウィンドウに達したときだけ書き換えます。オン：意図的に高めで再現率重視の推定を使い、より多くの汎用 400 を書き換えます。正確なトークナイザーでも数学的上界でもないため、誤判定でも高々追加のコンテキスト圧縮と再試行が起き、処理済みリクエストを止めることはありません。どちらの推定も任意入力を保証するものではありません。上のスイッチがオフの間は効果がありません。",
+            de: "Standard aus: Der generische 400 wird mit der bewusst niedrigen Unterzählung klassifiziert; umetikettiert wird nur, wenn diese Schätzung das deklarierte Fenster erreicht. An: Es wird die großzügige, recall-orientierte Schätzung verwendet, was mehr generische 400er umetikettiert. Sie ist kein genauer Tokenizer und keine mathematische obere Schranke; ein Fehlalarm kostet höchstens eine zusätzliche Komprimierung/Wiederholung und blockiert keine bereits bediente Anfrage. Keine der beiden Schätzungen garantiert etwas für beliebige Eingaben. Ohne Wirkung, solange context_guard aus ist.",
+          },
+          default: false,
+        },
+        {
+          key: "repair_reasoning_alias",
+          label: "Drop the replayed reasoning alias on 6.8 Flash chat",
+          labels: {
+            zh: "6.8 Flash 聊天时删掉重复 reasoning 字段",
+            "zh-TW": "6.8 Flash 聊天時刪掉重複 reasoning 欄位",
+            ja: "6.8 Flash のチャットで重複 reasoning フィールドを削除",
+            de: "Wiederholten reasoning-Alias bei 6.8-Flash-Chat entfernen",
+          },
+          description:
+            "Default on. magpie#7668: SenseNova 6.8 Flash answers 400 when a chat turn replays both `reasoning` and `reasoning_content`. Before sending, drop only `reasoning` and keep `reasoning_content`, as magpie core does, for the exact measured 6.8 Flash ids on the chat-completions path. Other messages and models pass unchanged. Independent of context_guard: turning that off does not turn this off.",
+          descriptions: {
+            zh: "默认开启。magpie#7668：SenseNova 6.8 Flash 在聊天轮次同时回放 `reasoning` 和 `reasoning_content` 时返回 400。发送前只删 `reasoning`、保留 `reasoning_content`（与 magpie core 一致），只针对实测的 6.8 Flash id 和 chat-completions 路径。其他消息和模型原样通过。与 context_guard 独立：关掉后者不影响此项。",
+            "zh-TW": "預設開啟。magpie#7668：SenseNova 6.8 Flash 在聊天回合同時回放 `reasoning` 和 `reasoning_content` 時回傳 400。傳送前只刪 `reasoning`、保留 `reasoning_content`（與 magpie core 一致），只針對實測的 6.8 Flash id 和 chat-completions 路徑。其他訊息和模型原樣通過。與 context_guard 獨立：關閉後者不影響此項。",
+            ja: "既定はオン。magpie#7668：SenseNova 6.8 Flash はチャットターンで `reasoning` と `reasoning_content` の両方を再送すると 400 を返します。送信前に `reasoning` だけを削除し `reasoning_content` は保持します（magpie core と同じ）。対象は実測済みの 6.8 Flash id と chat-completions パスのみ。他のメッセージとモデルは変更しません。context_guard から独立しており、そちらをオフにしても影響しません。",
+            de: "Standard an. magpie#7668: SenseNova 6.8 Flash antwortet mit 400, wenn eine Chat-Nachricht `reasoning` und `reasoning_content` zugleich wiederholt. Vor dem Senden wird nur `reasoning` entfernt, `reasoning_content` bleibt erhalten (wie in magpie core). Betroffen sind nur die gemessenen 6.8-Flash-IDs auf dem chat-completions-Pfad; andere Nachrichten und Modelle bleiben unverändert. Unabhängig von context_guard: dessen Ausschalten wirkt sich nicht darauf aus.",
+          },
+          default: true,
+        },
       ],
 
       methods: [
@@ -503,7 +649,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
            * redirect before the console SPA consumes the code, and returns
            * opened:true with url:"" so magpie does not open a second page.
            */
-          async authorize() {
+          prompts: browserPrompt,
+          async authorize(inputs) {
             // through _internal so a test can stand in for the browser
             if (!_internal.browserAvailable()) {
               throw new Error(
@@ -516,7 +663,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               authorizeUrl,
               expectedState: pkce.state,
               timeoutMs: loginTimeoutMs,
-              browserPath,
+              browserPath: browserPathOf(inputs?.browser),
               log: (message) => log("info", `sensenova: ${message}`),
             });
             return {
@@ -665,7 +812,29 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        return { baseURL, apiKey };
+        // Two independent fetch wrappers:
+        // (1) magpie#7668 reasoning-alias repair before sending, with its own
+        //     switch (default on); (2) the context guard re-labels a generic
+        //     400 after the vendor replied, using the low estimate by default
+        //     or the generous one when explicitly opted in.
+        const repairOn = optionEnabled(magpie, options, "repair_reasoning_alias", true);
+        const guardOn = optionEnabled(magpie, options, "context_guard", true);
+        const guardGenerous = optionEnabled(magpie, options, "context_guard_generous_estimate", false);
+        // Same table the provider declares: read it per request so a catalog
+        // that loads/changes after the loader is cached is still seen.
+        const liveModels = () => chatModels(catalog.peek() ?? FALLBACK_MODELS);
+        let fetch = globalThis.fetch;
+        fetch = guardOn
+          ? guardFetch(fetch, liveModels,
+            (modelId) => guardCovers(modelId, guardOn), protocol,
+            { generousEstimate: guardGenerous })
+          : fetch;
+        fetch = repairOn ? reasoningAliasFetch(fetch) : fetch;
+        return {
+          baseURL,
+          apiKey,
+          fetch,
+        };
       },
 
       async usage(getAuth) {
@@ -729,6 +898,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
 export const _internal = {
   settleMs: SETTLE_MS,
   ENDPOINTS,
+  browserName,
   startLoginCapture,
   passwordLogin,
   refreshToken: refreshPasswordTokens,

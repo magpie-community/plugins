@@ -75,9 +75,44 @@ export class MoBookCaptchaError extends MoBookError {
   }
 }
 
+// failedSaid 把失败回复的正文说成一行：JSON 的 message / msg / error 等字段，
+// 否则正文开头约 200 个字符（HTML 去标签、空白合并）。令牌样的串和本账号的
+// _tk 掩掉；只给签到请求用，别处已经能用的错误文案保持原样（plugins#2342）。
+const SAID_MAX = 200
+function failedSaid(text, access) {
+  let said = ''
+  let j
+  try {
+    j = JSON.parse(text)
+  } catch {}
+  const add = (v) => {
+    if (typeof v !== 'string' || !v.trim() || said) return
+    said = v
+  }
+  if (j && typeof j === 'object') {
+    add(j.message)
+    add(j.msg)
+    add(j.error_description)
+    add(j.error_msg)
+    const err = j.error
+    add(typeof err === 'string' ? err : err?.message ?? err?.msg)
+    add(j.base_resp?.status_msg)
+    add(j.statusInfo?.message ?? j.statusInfo?.msg)
+  }
+  if (!said) {
+    const head = String(text ?? '').trim().slice(0, 16384)
+    said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ') : head).replace(/\s+/g, ' ').trim()
+  } else {
+    said = said.replace(/\s+/g, ' ').trim()
+  }
+  if (access && String(access).length >= 8) said = said.split(String(access)).join('…')
+  said = said.replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, '…').replace(/\b(bearer)\s+[^\s"',;]+/gi, '$1 …')
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + '…' : said
+}
+
 // apiCall 发一个带签名的网页接口请求，返回 data。
 // code !== 0 一律抛 MoBookError；401/未登录映射成 signIn: 'expired'。
-export async function apiCall(cred, path, data = {}, { method = 'POST', fetchImpl = fetch, timeoutMs = 20000, signal } = {}) {
+export async function apiCall(cred, path, data = {}, { method = 'POST', fetchImpl = fetch, timeoutMs = 20000, signal, strictStatus = false } = {}) {
   const meta = metaOf(cred)
   const body = { ...meta, ...data }
   const timestamp = Date.now()
@@ -126,7 +161,8 @@ export async function apiCall(cred, path, data = {}, { method = 'POST', fetchImp
   try {
     payload = JSON.parse(text)
   } catch {
-    throw new MoBookError('墨宝接口返回的不是 JSON（' + path + '，HTTP ' + res.status + '）', { path })
+    const said = strictStatus ? failedSaid(text, cred?.tk) : ''
+    throw new MoBookError('墨宝接口返回的不是 JSON（' + path + '，HTTP ' + res.status + '）' + (said ? '：' + said : ''), { path })
   }
   const code = payload?.code
   const message = payload?.message || payload?.error?.message || ''
@@ -135,6 +171,12 @@ export async function apiCall(cred, path, data = {}, { method = 'POST', fetchImp
   }
   if (code !== 0 && payload?.success !== true) {
     throw new MoBookError(message || '墨宝接口失败（' + path + '）', { path, code, body: payload })
+  }
+  // 签到接口碰到 5xx 时，正文里的 code 可能是 0：状态码说明这次没成功，
+  // 不能只按正文判成已签到（plugins#2342）。
+  if (strictStatus && !res.ok) {
+    const said = failedSaid(text, cred?.tk)
+    throw new MoBookError('墨宝接口失败（' + path + '，HTTP ' + res.status + '）' + (said ? '：' + said : ''), { path, code, body: payload })
   }
   return payload?.data
 }
@@ -210,7 +252,7 @@ export async function checkinActivity(cred, deps = {}) {
 }
 
 export async function claimCheckin(cred, activityId, deps = {}) {
-  return await apiCall(cred, '/activity/dailyCheckin', { userId: Number(cred.uid), activityId: Number(activityId) }, deps)
+  return await apiCall(cred, '/activity/dailyCheckin', { userId: Number(cred.uid), activityId: Number(activityId) }, { ...deps, strictStatus: true })
 }
 
 // fetchActiveRecords 读活跃地图的活跃记录。

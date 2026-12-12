@@ -92,6 +92,7 @@
             </div>
             <button class="change-dismiss" type="button" data-action="dismiss-changes" data-kind="added">知道了</button>
           </header>
+          <label class="change-search"><span class="search-icon" aria-hidden="true"><svg><use href="#i-search"/></svg></span><input id="addedSearch" type="search" placeholder="筛选新增模型或渠道…" autocomplete="off" aria-label="筛选新增模型或渠道"></label>
           <div class="change-list" id="addedList"></div>
         </article>
         <article class="change-panel removed" id="removedPanel">
@@ -102,6 +103,7 @@
             </div>
             <button class="change-dismiss" type="button" data-action="dismiss-changes" data-kind="removed">知道了</button>
           </header>
+          <label class="change-search"><span class="search-icon" aria-hidden="true"><svg><use href="#i-search"/></svg></span><input id="removedSearch" type="search" placeholder="筛选下架模型或渠道…" autocomplete="off" aria-label="筛选下架模型或渠道"></label>
           <div class="change-list" id="removedList"></div>
         </article>
       </section>
@@ -147,11 +149,11 @@
         <label class="select-box">
           <span>排序</span>
           <select id="sortBy">
-            <option value="recommended">默认推荐</option>
+            <option value="recommended">渠道名称 A–Z</option>
             <option value="rate-asc">费率从低到高</option>
             <option value="rate-desc">费率从高到低</option>
             <option value="models">模型数量</option>
-            <option value="name">渠道名称</option>
+            <option value="name">渠道名称 Z–A</option>
           </select>
         </label>
         <details class="capability-filter" id="capabilityFilter">
@@ -197,6 +199,7 @@
       <div id="poolModalBody"></div>
     </section>
   </div>
+  <script src="channel-logos.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

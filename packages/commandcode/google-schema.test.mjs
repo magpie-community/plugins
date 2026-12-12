@@ -117,3 +117,27 @@ for (const plan of ["GOAT", "Go"])
     expect(refsIn(await sent(plan, "google/gemini-3.8-flash", DSH))).toEqual([])
     for (const m of ["anthropic/claude-sonnet-4-6", "deepseek/deepseek-v4-pro", "moonshotai/Kimi-K3"]) expect(await sent(plan, m, DSH)).toEqual(DSH)
   })
+
+// plugins#2183 (viowai, on gcp-ai): Vertex answers 400 "ref loops are only
+// supported if they include optional or nullable property values … a ref
+// loop of required fields was found at
+// $defs.__schema0.anyOf.5.additionalProperties" for Codex's
+// request_environment_input, a JSON value as zod 4.6.7 writes z.json(). Its
+// refs name direct children of $defs, so they go as they came, and the loop
+// is broken (ref-loops.mjs) for a Google model only.
+const ZOD_JSON_TOOL = '{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"},"value":{"$ref":"#/$defs/__schema0"},"extra":{"$ref":"#/$defs/__schema1"}},"required":["request","value"],"additionalProperties":false,"$defs":{"__schema0":{"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"},{"type":"array","items":{"$ref":"#/$defs/__schema0"}},{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"$ref":"#/$defs/__schema0"}}]},"__schema1":{"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"},{"type":"array","items":{"$ref":"#/$defs/__schema1"}},{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"$ref":"#/$defs/__schema1"}}]}}}'
+
+test("a loop of $defs refs through required fields is broken for a Google model, other models get the schema as it came (plugins#2183)", async () => {
+  const want = JSON.parse(ZOD_JSON_TOOL)
+  delete want.$defs.__schema0.anyOf[5].additionalProperties
+  delete want.$defs.__schema1.anyOf[5].additionalProperties
+  const given = JSON.parse(ZOD_JSON_TOOL)
+  expect(_internal.googleSchema(given)).toEqual(want)
+  expect(given).toEqual(JSON.parse(ZOD_JSON_TOOL)) // not changed in place
+  for (const plan of ["GOAT", "Go"]) {
+    expect(await sent(plan, "google/gemini-3.8-flash", JSON.parse(ZOD_JSON_TOOL))).toEqual(want)
+    expect(await sent(plan, "anthropic/claude-sonnet-4-6", JSON.parse(ZOD_JSON_TOOL))).toEqual(JSON.parse(ZOD_JSON_TOOL))
+  }
+  const required = { type: "object", properties: { head: { $ref: "#/$defs/item" } }, $defs: { item: { type: "object", properties: { next: { $ref: "#/$defs/item" } }, required: ["next"] } } }
+  expect(_internal.googleSchema(required).$defs.item).toEqual({ type: "object", properties: { next: { $ref: "#/$defs/item" } } })
+})

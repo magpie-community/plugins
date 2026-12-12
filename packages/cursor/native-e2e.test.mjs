@@ -7,7 +7,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getEventListeners } from "node:events"
 import { CursorAuthPlugin, _internal } from "./index.mjs"
-import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace, StepScale, stepScale } from "./native-session.mjs"
+import { CursorAuthPlugin as OpenCodeCursorAuthPlugin } from "./opencode.mjs"
+import { NATIVE_LIMITS, nativeSessions, setWireTrace, StepScale, stepScale } from "./native-session.mjs"
 import { message, bin, text, uint, readWire, nest, number, string, envelope, update, end, tool, setBlob, getBlob, checkpoint, abortExec, readResult } from "./native-test-wire.mjs"
 
 const savedFetch = globalThis.fetch
@@ -213,6 +214,66 @@ async function agent(options = {}) {
         // as AgentServerMessage.interaction_query (7); the search is run
         // once the client answers (AgentClientMessage.interaction_response, 6)
         const q = options.search
+        if (Array.isArray(q.calls)) {
+          let at = 0, stepCount = 0
+          const sendNext = () => {
+            if (at >= q.calls.length) {
+              if (q.thenTool) {
+                send(update(27, uint(1, 1 + stepCount)))
+                send(tool(firstID, "call_a\nfc_b", "seed", options))
+                state(true)
+                if (options.ownCounts?.[0]) delay(() => send(update(31, options.ownCounts[0])), 10)
+                return
+              }
+              send(update(1, text(1, "searched answer")))
+              send(update(14, message(uint(1, 5), uint(2, 3))))
+              stream.end(end())
+              return
+            }
+            const cur = q.calls[at]
+            const id = cur.id ?? "ws" + (at + 1)
+            const kind = cur.toolKind ?? 18
+            const args = message(text(1, cur.term ?? "term-" + id), text(2, id))
+            const call = (n, result, omitArgs = cur.noArgs) => update(n, message(text(1, id), bin(2, bin(kind, message(...(omitArgs ? [] : [bin(1, args)]), ...(result ? [bin(2, result)] : []))))))
+            send(call(7, null, cur.noArgs || cur.omitPartialArgs))
+            if (cur.started) send(call(2, null, cur.noArgs || cur.omitPartialArgs))
+            const complete = () => {
+              let result = null
+              if (cur.resultError != null) result = bin(2, text(1, cur.resultError))
+              else if (cur.resultRejected != null) result = bin(3, text(1, cur.resultRejected))
+              else if (!cur.noArgs && !cur.omitResult) {
+                const refs = cur.refs ?? [{ title: cur.ref ?? "ref-" + id, url: "https://" + (cur.ref ?? "ref-" + id) + ".invalid" }]
+                result = bin(1, message(...refs.map((r) => bin(1, message(
+                  ...(r.title ? [text(1, r.title)] : []),
+                  ...(r.url ? [text(2, r.url)] : []),
+                  ...(r.chunk ? [text(3, r.chunk)] : []),
+                )))))
+              }
+              if (cur.rawCompleted) {
+                send(update(3, cur.rawCompleted))
+              } else if (cur.badCompletedToolCall) {
+                send(update(3, message(text(1, id), bin(2, Buffer.from([0x0b])))))
+              } else {
+                send(call(3, result, cur.noArgs || cur.omitCompletedArgs))
+              }
+              stepCount++
+              if (cur.endStep) {
+                send(update(27, uint(1, stepCount)))
+                stepCount = 0
+              }
+              at++
+              sendNext()
+            }
+            if (cur.noQuery) {
+              complete()
+              return
+            }
+            send(envelope(bin(7, message(uint(1, 3 + at), bin(cur.query ?? (kind === 37 ? 9 : 2), cur.noArgs ? Buffer.alloc(0) : bin(1, args))))))
+            a.searched = complete
+          }
+          sendNext()
+          return
+        }
         const args = message(text(1, q.term), text(2, "ws1"))
         const kind = q.toolKind ?? 18
         const call = (n, result) => update(n, message(text(1, "ws1"), bin(2, bin(kind, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
@@ -291,14 +352,33 @@ async function agent(options = {}) {
       if (options.stallFinal) return
       // the answer begun and still going when the Run's deadline lands
       if (options.halfFinal) { send(update(1, text(1, "half said"))); return }
-      send(update(4, text(1, "native final thinking")))
-      send(update(1, text(1, marker)))
-      if (options.stepUsages?.[2]) send(update(31, options.stepUsages[2]))
-      if (options.ownCounts?.[2]) send(update(31, options.ownCounts[2]))
-      const usage = options.turnUsage ?? (options.zeroUsage ? message(uint(1, 0), uint(2, 0), uint(5, 0)) : message(uint(1, 23), uint(2, 7), uint(3, 10), uint(4, 0), uint(5, 4)))
-      send(update(14, usage))
-      state(false, true) // late state after TurnEnded must still be retained
-      if (!options.noEnd) delay(() => stream.end(end()), 55)
+      const finishFinal = () => {
+        send(update(4, text(1, "native final thinking")))
+        send(update(1, text(1, marker)))
+        if (options.stepUsages?.[2]) send(update(31, options.stepUsages[2]))
+        if (options.ownCounts?.[2]) send(update(31, options.ownCounts[2]))
+        const usage = options.turnUsage ?? (options.zeroUsage ? message(uint(1, 0), uint(2, 0), uint(5, 0)) : message(uint(1, 23), uint(2, 7), uint(3, 10), uint(4, 0), uint(5, 4)))
+        send(update(14, usage))
+        state(false, true) // late state after TurnEnded must still be retained
+        if (!options.noEnd) delay(() => stream.end(end()), 55)
+      }
+      if (options.searchAfterTool) {
+        const s = options.searchAfterTool
+        const id = s.id ?? "ws_after"
+        const args = message(text(1, s.term), text(2, id))
+        const call = (n, result) => update(n, message(text(1, id), bin(2, bin(18, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
+        send(call(7))
+        send(call(2))
+        send(envelope(bin(7, message(uint(1, 9), bin(2, bin(1, args))))))
+        a.searched = () => {
+          const refs = s.refs ?? []
+          const res = bin(1, message(...refs.map((r) => bin(1, message(...(r.title ? [text(1, r.title)] : []), ...(r.url ? [text(2, r.url)] : []), ...(r.chunk ? [text(3, r.chunk)] : []))))))
+          send(call(3, res))
+          finishFinal()
+        }
+        return
+      }
+      finishFinal()
     }
     // A Run begun on a checkpoint with a UserMessageAction, as Cursor's
     // server really treats it (jjaychen1e's capture on plugins#1402): a
@@ -441,8 +521,8 @@ async function agent(options = {}) {
     throw new Error("unexpected fake API request: " + u)
   }
   a.firstID = firstID
-  a.ask = async (account, chat, { signal, session = "fixture-session", input } = {}) => {
-    const plugin = await CursorAuthPlugin(input)
+  a.ask = async (account, chat, { signal, session = "fixture-session", input, pluginFn = CursorAuthPlugin } = {}) => {
+    const plugin = await pluginFn(input)
     const loader = await plugin.auth.loader(async () => account)
     const res = await loader.fetch(a.base + "/v1/chat/completions", { method: "POST", headers: { "x-magpie-cursor-session": session }, body: JSON.stringify(chat), signal })
     if (chat.stream) return res
@@ -2544,6 +2624,132 @@ test("native retention: exact single-result image suffix preserves images on one
   expect(a.results).toHaveLength(2)
 })
 
+// plugins#2200 (jjaychen1e): the images a tool returned, as magpie sends
+// them, from a probe of magpie 9aff4f13b6's buildChat (parseAnthropic of a
+// Claude Code body, then buildChat to "cursor"). A result with images ends
+// with a note of how many follow, and they go in one user message after
+// the results, each result's under a header naming its call, before the
+// user message's own blocks (Claude Code's reminders, or a user's words):
+//   {"role":"tool","tool_call_id":"call_cursor_ab12_1_2","content":"two pages\n\n[The tool returned 2 images; they follow in the next message.]"}
+//   {"role":"user","content":[{"type":"text","text":"[From the result of Read (tool call call_cursor_ab12_1_0):]"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},
+//     {"type":"text","text":"[From the result of Read (tool call call_cursor_ab12_1_2):]"},{"type":"image_url",…},{"type":"image_url",…},{"type":"text","text":"<system-reminder>\nA reminder.\n</system-reminder>"}]}
+// A result without images (Bash beside them) is as it was, and an image
+// result with no text is the note alone.
+const PNG = Buffer.from("89504e470d0a1a0a", "hex")
+const imagesNote = (n) => n === 1 ? "[The tool returned an image; it follows in the next message.]" : `[The tool returned ${n} images; they follow in the next message.]`
+const imageURL = (b) => ({ type: "image_url", image_url: { url: "data:image/png;base64," + b.toString("base64") } })
+const withToolImages = (chat, reply, outputs, after = []) => {
+  const calls = reply.choices[0].message.tool_calls
+  const seen = []
+  const results = calls.map((c, i) => {
+    const { text = "", images = [] } = outputs[i]
+    if (!images.length) return { role: "tool", tool_call_id: c.id, content: text }
+    seen.push({ type: "text", text: `[From the result of ${c.function.name} (tool call ${c.id}):]` }, ...images.map(imageURL))
+    return { role: "tool", tool_call_id: c.id, content: (text.trim() ? text + "\n\n" : text) + imagesNote(images.length) }
+  })
+  return { ...chat, messages: [...chat.messages, reply.choices[0].message, ...results, { role: "user", content: [...seen, ...after] }] }
+}
+const asImage = (b) => ({ type: "image", data: b, mimeType: "image/png" })
+
+test("native retention: an image a tool returned, as magpie sends it, goes in its result on the same Run (plugins#2200)", async () => {
+  const a = await agent(), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const next = withToolImages(chat, first.body, [{ text: "synthetic screenshot", images: [PNG] }])
+  const before = JSON.stringify(next)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(JSON.stringify(next)).toBe(before)
+  expect(a.results[0].content).toEqual([{ type: "text", text: "synthetic screenshot" }, asImage(PNG)])
+  const final = await a.ask(account, continueWith(next, second.body, ["image checked"]))
+  expect(final.status).toBe(200)
+  expect(choice(final).message.content).toBe("image checked")
+  expect(a.runs).toHaveLength(1)
+  expect(a.results).toHaveLength(2)
+  expect(a.errors).toEqual([])
+})
+
+test("native retention: Read's image alone, with a reminder after it, goes in its result on the same Run (plugins#2200)", async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const next = withToolImages(chat, first.body, [{ images: [PNG] }], [{ type: "text", text: TASK_REMINDER }])
+  // the fake answers with the result's text, none here: what is checked
+  // is the result the Run was given, and that it was this Run
+  await a.ask(account, next)
+  expect(a.results[0].content).toEqual([{ type: "text", text: "" }, asImage(PNG), { type: "text", text: TASK_REMINDER }])
+  expect(a.runs).toHaveLength(1)
+  expect(a.errors).toEqual([])
+})
+
+test("native retention: images of parallel results each go in their own result, the reminder in the last, on the same Run (plugins#2200)", async () => {
+  const a = await agent({ parallel: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const other = Buffer.from("89504e470d0a1a0b", "hex")
+  const next = withToolImages(chat, first.body, [{ text: "left", images: [PNG] }, { text: "right", images: [PNG, other] }], [{ type: "text", text: TASK_REMINDER }])
+  const before = JSON.stringify(next)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(JSON.stringify(next)).toBe(before)
+  expect(choice(second).message.content).toBe("left|right")
+  const byText = Object.fromEntries(a.results.map((r) => [r.content[0].text, r.content.slice(1)]))
+  expect(byText.left).toEqual([asImage(PNG)])
+  expect(byText.right).toEqual([asImage(PNG), asImage(other), { type: "text", text: TASK_REMINDER }])
+  expect(a.runs).toHaveLength(1)
+})
+
+test("native retention: an image in one of parallel results, beside a result without, goes in its own on the same Run (plugins#2200)", async () => {
+  const a = await agent({ parallel: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const second = await a.ask(account, withToolImages(chat, first.body, [{ text: "left" }, { text: "right", images: [PNG] }]))
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  const byText = Object.fromEntries(a.results.map((r) => [r.content[0].text, r.content.slice(1)]))
+  expect(byText).toEqual({ left: [], right: [asImage(PNG)] })
+  expect(a.runs).toHaveLength(1)
+})
+
+// Anything of the user's in that message is new input, a Run of its own as
+// before: their words or an image of their own after the results' images,
+// images no result said follow, one fewer than said, or a header naming a
+// call that isn't this batch's.
+const NOT_TOOL_IMAGES = {
+  "the user's words after the images": (m) => m.content.push({ type: "text", text: "and check the logs" }),
+  "a reminder and the user's words after the images": (m) => m.content.push({ type: "text", text: TASK_REMINDER + "\nand check the logs" }),
+  "an image of the user's after the results' images": (m) => m.content.push(imageURL(PNG)),
+  "an image no header claims": (m) => m.content.splice(0, 1),
+  "one image fewer than the result said": (m) => m.content.pop(),
+  "a header naming another call": (m) => { m.content[0].text = "[From the result of audit_echo (tool call call_cursor_0_1_2):]" },
+  "an image with Pi's header beside magpie's": (m) => m.content.unshift({ type: "text", text: "Attached image(s) from tool result:" }),
+}
+for (const [kind, change] of Object.entries(NOT_TOOL_IMAGES)) test(`native retention: ${kind} is new input, a Run of its own (plugins#2200)`, async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const parent = [...nativeSessions.entries][0]
+  const next = withToolImages(chat, first.body, [{ text: "already-provided", images: [PNG] }])
+  change(next.messages.at(-1))
+  const res = await a.ask(account, next)
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toContain("rebuilt:already-provided")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+  expect(parent.state).toBe("awaiting-results")
+})
+
+// Images whose results' owner can't take them go as they did before: a Run
+// of the conversation with them in its history.
+test("native retention: an image after results whose owner is gone starts a Run with it in its history (plugins#2200)", async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  await nativeSessions.clear()
+  const res = await a.ask(account, withToolImages(chat, first.body, [{ text: "late result", images: [PNG] }]))
+  expect(res.status).toBe(200)
+  expect(res.diagnostic).toMatch(/^same-run;/)
+  expect(choice(res).message.content).toContain("rebuilt:late result")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+})
+
 test("native retention: actual capacity eviction of terminal handles permits later history rebuild", async () => {
   NATIVE_LIMITS.perAccount = 1
   const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
@@ -3098,11 +3304,13 @@ test("native: Wire trace is off unless the option is on (plugins#550)", async ()
   }
 })
 
-// plugins#635: the web-search test switch. Off, Cursor's own search is
-// turned away as before: not allowed in the header, and its query fails a
-// native Run or goes unanswered on a stateless one. On, the search alone is
-// let through and approved, and the Run's trace is saved, in shape only.
+// plugins#635 & yetone/magpie#9027: Cursor's own web search and fetch are
+// allowed only when magpie says chatSearches and the request asks for search
+// (non-null web_search_options or a web_search* tool type). Otherwise they
+// are refused like Cursor's other tools. Only wire_trace writes traces, and
+// only on failure.
 const NO_SEARCH = "mcp_tool_call,get_mcp_tools_tool_call"
+const WITH_SEARCH = NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call"
 const searchFixture = (secret, extra = {}) => ({ search: { term: "term " + secret, ref: "ref-" + secret, ...extra } })
 const traces = (dir) => {
   try {
@@ -3112,7 +3320,7 @@ const traces = (dir) => {
   }
 }
 for (const path of ["native", "stateless"]) {
-  test(`${path}: with the web-search switch off, Cursor's search is refused as before (plugins#635)`, async () => {
+  test(`${path}: without chatSearches, Cursor's search is refused as before (plugins#635)`, async () => {
     Object.assign(NATIVE_LIMITS, { idle: 150 })
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const a = await agent(searchFixture("off"))
@@ -3127,27 +3335,25 @@ for (const path of ["native", "stateless"]) {
       expect(a.answers).toEqual([])
       expect(readdirSync(dir)).toEqual([])
     } finally {
-      setWebSearch("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  for (const outcome of ["succeeds", "fails"]) test(`${path}: with the web-search switch on, the search is approved, other tools refused, and a Run that ${outcome} saves its trace with no text (plugins#635)`, async () => {
+  for (const outcome of ["succeeds", "fails"]) test(`${path}: with chatSearches and web_search_options, the search is approved, other tools refused, and ${outcome === "succeeds" ? "a Run that succeeds saves no trace" : "a Run that fails saves a scrubbed trace"} (plugins#635)`, async () => {
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const secret = "SECRET-" + randomUUID()
     const a = await agent(searchFixture(secret, { shell: true, fail: outcome === "fails" }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
       const account = auth()
-      // Wire trace stays off: the switch alone saves the trace
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const chat = initial({ messages: [{ role: "user", content: "prompt " + secret }] })
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "wire_trace" } }
+      const chat = initial({ messages: [{ role: "user", content: "prompt " + secret }], web_search_options: {} })
       const result = await a.ask(account, chat, { input })
       if (outcome === "succeeds") {
         expect(result.status).toBe(200)
         expect(choice(result).message.content).toBe("searched answer")
       } else expect(result.status).toBeGreaterThanOrEqual(400)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
       // InteractionResponse {id 3, web_search_request_response 2 {approved 1 {}}}
       expect(a.answers).toHaveLength(1)
       expect(number(a.answers[0], 1)).toBe(3)
@@ -3157,82 +3363,259 @@ for (const path of ["native", "stateless"]) {
       // Cursor's shell is still turned away
       expect(a.unavailable).toHaveLength(1)
       expect(a.closes).toContain(78)
-      await until(() => traces(dir).length > 0)
-      const files = traces(dir)
-      expect(files).toHaveLength(1)
-      const raw = readFileSync(join(dir, "cursor-traces", files[0]), "utf8")
-      for (const word of [secret, "searched answer", "synthetic shell", "invalid", account.access, account.accountId, "synthetic-", "Bearer", "fixture-session"]) expect(raw).not.toContain(word)
-      const t = JSON.parse(raw)
-      expect(t).toMatchObject({ trace: 1, path, model: "fixture-model" })
-      if (outcome === "succeeds") expect(t.error).toBeUndefined()
-      else expect(t.error.status).toBeGreaterThanOrEqual(400)
-      expect(t.frames.some((f) => f.dir === "in" && f.kind === "message #7")).toBe(true)
-      expect(t.frames.some((f) => f.event === "web search")).toBe(true)
-      expect(t.frames.some((f) => f.dir === "out" && f.fields?.[0]?.[0] === 6)).toBe(true)
+      if (outcome === "succeeds") {
+        expect(traces(dir)).toEqual([])
+      } else {
+        await until(() => traces(dir).length > 0)
+        const files = traces(dir)
+        expect(files).toHaveLength(1)
+        const raw = readFileSync(join(dir, "cursor-traces", files[0]), "utf8")
+        for (const word of [secret, "searched answer", "synthetic shell", "invalid", account.access, account.accountId, "synthetic-", "Bearer", "fixture-session"]) expect(raw).not.toContain(word)
+        const t = JSON.parse(raw)
+        expect(t).toMatchObject({ trace: 1, path, model: "fixture-model" })
+        expect(t.error.status).toBeGreaterThanOrEqual(400)
+        expect(t.frames.some((f) => f.dir === "in" && f.kind === "message #7")).toBe(true)
+        expect(t.frames.some((f) => f.event === "web search")).toBe(true)
+        expect(t.frames.some((f) => f.dir === "out" && f.fields?.[0]?.[0] === 6)).toBe(true)
+      }
     } finally {
-      setWebSearch("")
+      setWireTrace("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test(`${path}: with the web-search switch on, a Run in which Cursor never searched saves nothing (plugins#635)`, async () => {
+  test(`${path}: with chatSearches and web_search_options, a Run in which Cursor never searched succeeds and saves nothing (plugins#635)`, async () => {
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const a = await agent({ finalOnly: true })
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const result = await a.ask(auth(), initial(), { input })
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "wire_trace" } }
+      const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
       expect(result.status).toBe(200)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
       expect(traces(dir)).toEqual([])
     } finally {
-      setWebSearch("")
+      setWireTrace("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test(`${path}: with the web-search switch on, web_fetch_tool_call (37) and web_fetch_request_query (9) are approved (plugins#635)`, async () => {
+  test(`${path}: with chatSearches and web_search_options, web_fetch_tool_call (37) and web_fetch_request_query (9) are approved (plugins#635)`, async () => {
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const secret = "FETCH-" + randomUUID()
     const a = await agent(searchFixture(secret, { toolKind: 37, query: 9 }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-fetch-"))
     try {
       const account = auth()
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const result = await a.ask(account, initial({ messages: [{ role: "user", content: "fetch " + secret }] }), { input })
+      const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+      const result = await a.ask(account, initial({ messages: [{ role: "user", content: "fetch " + secret }], web_search_options: {} }), { input })
       expect(result.status).toBe(200)
       expect(choice(result).message.content).toBe("searched answer")
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
       // InteractionResponse {id 3, web_fetch_request_response 9 {approved 1 {}}}
       expect(a.answers).toHaveLength(1)
       expect(number(a.answers[0], 1)).toBe(3)
       expect(readWire(a.answers[0]).map((f) => f.no)).toEqual([1, 9])
       expect(readWire(nest(a.answers[0], 9)).map((f) => f.no)).toEqual([1])
       expect(nest(nest(a.answers[0], 9), 1)).toHaveLength(0)
-      await until(() => traces(dir).length > 0)
-      const raw = readFileSync(join(dir, "cursor-traces", traces(dir)[0]), "utf8")
-      expect(raw).not.toContain(secret)
+      expect(traces(dir)).toEqual([])
     } finally {
-      setWebSearch("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test(`${path}: with the web-search switch on, another interaction query is refused as before and saves nothing (plugins#635)`, async () => {
+  test(`${path}: with chatSearches and web_search_options, another interaction query is refused as before and saves nothing (plugins#635)`, async () => {
     Object.assign(NATIVE_LIMITS, { idle: 150 })
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     // InteractionQuery.ask_question_interaction_query (3)
     const a = await agent(searchFixture("ask", { query: 3 }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const result = await a.ask(auth(), initial(), { input })
+      const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+      const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
       expect(result.status).toBe(502)
       expect(result.body.error.message).toContain(path === "native" ? "unsupported native interaction query" : "Cursor went quiet")
       expect(a.answers).toEqual([])
       expect(traces(dir)).toEqual([])
     } finally {
-      setWebSearch("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+// yetone/magpie#9027: when magpie says chatSearches, Cursor declares
+// searches: true in its config hook and gates Cursor's own web search/fetch
+// on each request's web_search_options (non-null) or web_search* tool type.
+
+test("chatSearches: config hook declares searches: true only when magpie.chatSearches is true (#9027)", async () => {
+  for (const [input, want] of [
+    [{ magpie: { chatSearches: true } }, true],
+    [{ magpie: { chatSearches: false } }, undefined],
+    [{ magpie: {} }, undefined],
+    [{}, undefined],
+    [undefined, undefined],
+  ]) {
+    const plugin = await CursorAuthPlugin(input)
+    const cfg = { provider: {} }
+    await plugin.config(cfg)
+    expect(cfg.provider.cursor.searches).toBe(want)
+  }
+})
+
+for (const path of ["native", "stateless"]) {
+  test(`${path}: chatSearches with web_search_options approves search and fetch and writes no trace (#9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const [label, extra] of [["search", {}], ["fetch", { toolKind: 37, query: 9 }]]) {
+      const a = await agent(searchFixture(label, extra))
+      const dir = mkdtempSync(join(tmpdir(), `cursor-chatsearches-${label}-`))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+        const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
+        expect(result.status).toBe(200)
+        expect(choice(result).message.content).toBe("searched answer")
+        expect(a.allowed[0]).toBe(WITH_SEARCH)
+        expect(a.answers).toHaveLength(1)
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches with a web_search* tool type approves search and writes no trace (#9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const toolType of ["web_search", "web_search_preview"]) {
+      const a = await agent(searchFixture(toolType))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-tool-"))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+        const result = await a.ask(auth(), initial({ tools: [...tools, { type: toolType }] }), { input })
+        expect(result.status).toBe(200)
+        expect(choice(result).message.content).toBe("searched answer")
+        expect(a.allowed[0]).toBe(WITH_SEARCH)
+        expect(a.answers).toHaveLength(1)
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches refuses Cursor search when the request did not ask for it (#9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const standIn = (name) => [{ type: "function", function: { name, description: "magpie stand-in", parameters: { type: "object", properties: { query: { type: "string" } } } } }]
+    for (const [label, chat] of [
+      ["plain", initial()],
+      ["null web_search_options", initial({ web_search_options: null })],
+      ["function web_search", initial({ tools: standIn("web_search") })],
+      ["function magpie_web_search", initial({ tools: standIn("magpie_web_search") })],
+    ]) {
+      const a = await agent(searchFixture(label))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-refuse-"))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "web_search_test" } }
+        const result = await a.ask(auth(), chat, { input })
+        expect(result.status).toBe(502)
+        expect(result.body.error.message).toContain(path === "native" ? "unsupported native interaction query" : "Cursor went quiet")
+        expect(a.allowed.length).toBeGreaterThan(0)
+        expect(a.allowed.every((h) => h === NO_SEARCH)).toBe(true)
+        expect(a.answers).toEqual([])
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches with wire_trace on writes a trace only on failure, not on a succeeding search (#9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-wiretrace-"))
+    try {
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "wire_trace" } }
+      // Succeeding search with wire_trace on: no trace
+      const aOk = await agent(searchFixture("ok"))
+      const rOk = await aOk.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(rOk.status).toBe(200)
+      expect(aOk.allowed[0]).toBe(WITH_SEARCH)
+      expect(traces(dir)).toEqual([])
+      // Failing search with wire_trace on: failure trace saved with web search event
+      const aFail = await agent(searchFixture("fail", { fail: true }))
+      const rFail = await aFail.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(rFail.status).toBeGreaterThanOrEqual(400)
+      await until(() => traces(dir).length === 1)
+      const saved = JSON.parse(readFileSync(join(dir, "cursor-traces", traces(dir)[0]), "utf8"))
+      expect(saved.error.status).toBeGreaterThanOrEqual(400)
+      expect(saved.frames.some((f) => f.event === "web search")).toBe(true)
+    } finally {
+      setWireTrace("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+test("chatSearches: checkpoint refusal retry and stateless rebuild keep the request's search setting (#9027)", async () => {
+  const chatOpt = { input: { magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "checkpoint_resume" } } }
+  // 1. Checkpoint refused -> falls back to full-history Run in the same request
+  const a1 = await agent({ real: true, refuseResume: "invalid_argument" }), account1 = auth()
+  const { final, finalChat } = await twoRounds(a1, account1, initial({ web_search_options: {} }), chatOpt)
+  const r1 = await a1.ask(account1, nextOf(finalChat, final.body), chatOpt)
+  expect(r1.status).toBe(200)
+  expect(r1.diagnostic).toMatch(/checkpoint=refused$/)
+  expect(a1.allowed).toEqual([WITH_SEARCH, WITH_SEARCH, WITH_SEARCH])
+
+  // 2. Missing native batch count -> rebuild() retries stateless once via runOnce
+  const a2 = await agent({ cleanNoCount: true }), account2 = auth()
+  const r2 = await a2.ask(account2, initial({ web_search_options: {} }), chatOpt)
+  expect(r2.status).toBe(200)
+  expect(r2.diagnostic).toContain("reason=missing-batch-count")
+  expect(a2.allowed).toEqual([WITH_SEARCH, WITH_SEARCH])
+})
+
+test("options: web_search_test is removed from plugin options (#635, #9027)", async () => {
+  const hooks = await CursorAuthPlugin()
+  expect(hooks.auth.options.some((o) => o.key === "web_search_test")).toBe(false)
+})
+
+for (const path of ["native", "stateless"]) {
+  test(`${path}: without chatSearches, Cursor's search is refused even when legacy web_search_test is set (#635, #9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const [label, chat] of [
+      ["plain", initial()],
+      ["web_search_options", initial({ web_search_options: {} })],
+    ]) {
+      const a = await agent(searchFixture(label))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-legacy-nosearch-"))
+      try {
+        const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
+        const result = await a.ask(auth(), chat, { input })
+        expect(result.status).toBe(502)
+        expect(result.body.error.message).toContain(path === "native" ? "unsupported native interaction query" : "Cursor went quiet")
+        expect(a.allowed.length).toBeGreaterThan(0)
+        expect(a.allowed.every((h) => h === NO_SEARCH)).toBe(true)
+        expect(a.answers).toEqual([])
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: with chatSearches, a lingering web_search_test setting saves no trace on a succeeding search (#635, #9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const a = await agent(searchFixture("lingering"))
+    const dir = mkdtempSync(join(tmpdir(), "cursor-lingering-notrace-"))
+    try {
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "web_search_test" } }
+      const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(result.status).toBe(200)
+      expect(choice(result).message.content).toBe("searched answer")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
+      expect(a.answers).toHaveLength(1)
+      expect(traces(dir)).toEqual([])
+    } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -3272,4 +3655,463 @@ test("native: a continued Run that goes quiet after the caller's results ends wi
   expect(second.status).toBe(502)
   expect(second.body.error.message).toContain("Cursor went quiet: no message for")
   expect(a.runs).toHaveLength(1)
+})
+
+// yetone/magpie#9584: each reply's usage tells magpie how many of Cursor's own
+// web_search_tool_call (18) calls completed in that reply, as magpie_searches,
+// omitting web_fetch_tool_call (37) and omitting the field when zero.
+const streamUsageOf = async (response) => {
+  const sse = await sseOf(response)
+  const chunks = sse.split("\n\n").filter((s) => s.startsWith("data: {")).map((s) => JSON.parse(s.slice(6)))
+  return chunks.findLast((c) => c.usage)?.usage
+}
+
+for (const path of ["native", "stateless"]) {
+  for (const stream of [false, true]) {
+    const mode = stream ? "stream" : "whole"
+    test(`${path} (${mode}): magpie_searches counts completed web_search_tool_call (18), excludes web_fetch_tool_call (37), and omits zero (#9584)`, async () => {
+      if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+      const input = { magpie: { chatSearches: true, option: () => false } }
+
+      // 1 search -> magpie_searches: 1
+      const a1 = await agent(searchFixture("one"))
+      const r1 = await a1.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const u1 = stream ? await streamUsageOf(r1) : r1.body.usage
+      expect(u1.magpie_searches).toBe(1)
+
+      // 2 searches (one with started (2) and step boundary) + 1 fetch (37) -> magpie_searches: 2
+      const a2 = await agent({
+        search: {
+          calls: [
+            { id: "ws1", toolKind: 18, started: true, endStep: true },
+            { id: "wf1", toolKind: 37, query: 9, started: true },
+            { id: "ws2", toolKind: 18 },
+          ],
+        },
+      })
+      const r2 = await a2.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const u2 = stream ? await streamUsageOf(r2) : r2.body.usage
+      expect(u2.magpie_searches).toBe(2)
+
+      // 1 fetch (37) only -> magpie_searches omitted
+      const af = await agent(searchFixture("fetch-only", { toolKind: 37, query: 9 }))
+      const rf = await af.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const uf = stream ? await streamUsageOf(rf) : rf.body.usage
+      expect("magpie_searches" in uf).toBe(false)
+
+      // 0 searches -> magpie_searches omitted
+      const a0 = await agent({ finalOnly: true })
+      const r0 = await a0.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const u0 = stream ? await streamUsageOf(r0) : r0.body.usage
+      expect("magpie_searches" in u0).toBe(false)
+    })
+  }
+}
+
+for (const accounting of ["counted", "pending", "estimated"]) {
+  test(`native (${accounting}): a search in a tool handoff is reported once on that segment, omitted on continuation and replay (#9584)`, async () => {
+    NATIVE_LIMITS.usageWait = 30
+    const estimate = accounting === "estimated"
+    const input = { magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "estimate_tool_steps" && estimate } }
+    const a = await agent({
+      finalAfterFirst: true,
+      ownCounts: accounting === "counted" ? [ownCounts[0], ownCounts[2]] : [null, ownCounts[2]],
+      search: {
+        thenTool: true,
+        calls: [
+          { id: "ws1", toolKind: 18, started: true },
+          { id: "wf1", toolKind: 37, query: 9 },
+        ],
+      },
+    })
+    const account = auth(), chat = initial({ web_search_options: {} })
+    const first = await a.ask(account, chat, { input })
+    expect(first.status).toBe(200)
+    expect(choice(first).finish_reason).toBe("tool_calls")
+    expect(first.body.usage.magpie_searches).toBe(1)
+
+    const next = continueWith(chat, first.body, ["tool-done"])
+    const second = await a.ask(account, next, { input })
+    expect(second.status).toBe(200)
+    expect("magpie_searches" in second.body.usage).toBe(false)
+
+    // identical replay of the completed continuation omits magpie_searches too
+    const replay = await a.ask(account, next, { input })
+    expect(replay.status).toBe(200)
+    expect(replay.body.usage.magpie_native).toEqual({ accounting: "replayed" })
+    expect("magpie_searches" in replay.body.usage).toBe(false)
+  })
+}
+
+for (const estimate of [false, true]) {
+  test(`stateless (estimate=${estimate}): a search before a client tool call is reported on that step's usage (#9584)`, async () => {
+    Object.assign(NATIVE_LIMITS, { perProcess: 0, usageWait: 20 })
+    const input = { magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "estimate_tool_steps" && estimate } }
+    const a = await agent({
+      search: {
+        thenTool: true,
+        calls: [
+          { id: "ws1", toolKind: 18, started: true, endStep: true },
+          { id: "wf1", toolKind: 37, query: 9 },
+        ],
+      },
+    })
+    const first = await a.ask(auth(), initial({ web_search_options: {} }), { input })
+    expect(first.status).toBe(200)
+    expect(choice(first).finish_reason).toBe("tool_calls")
+    expect(first.body.usage.magpie_searches).toBe(1)
+  })
+}
+
+for (const path of ["native", "stateless"]) {
+  for (const stream of [false, true]) {
+    const mode = stream ? "stream" : "whole"
+    test(`${path} (${mode}): a search query rejected for missing arguments is not counted in magpie_searches (#9584)`, async () => {
+      if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+      const input = { magpie: { chatSearches: true, option: () => false } }
+
+      // 1 search rejected for missing arguments -> answered rejected, completed by Cursor, magpie_searches omitted
+      const aRej = await agent({
+        search: {
+          calls: [{ id: "ws_empty", toolKind: 18, started: true, noArgs: true }],
+        },
+      })
+      const rRej = await aRej.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const uRej = stream ? await streamUsageOf(rRej) : rRej.body.usage
+      expect(aRej.answers).toHaveLength(1)
+      expect(readWire(nest(aRej.answers[0], 2)).map((f) => f.no)).toEqual([2])
+      expect(nest(nest(nest(aRej.answers[0], 2), 2), 1).toString()).toBe("Missing web search arguments")
+      expect("magpie_searches" in uRej).toBe(false)
+
+      // 1 rejected search + 1 rejected fetch + 1 approved search in the same step -> magpie_searches: 1
+      const aMix = await agent({
+        search: {
+          calls: [
+            { id: "ws_bad", toolKind: 18, started: true, noArgs: true },
+            { id: "wf_bad", toolKind: 37, query: 9, started: true, noArgs: true },
+            { id: "ws_good", toolKind: 18, started: true },
+          ],
+        },
+      })
+      const rMix = await aMix.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      const uMix = stream ? await streamUsageOf(rMix) : rMix.body.usage
+      expect(aMix.answers).toHaveLength(3)
+      expect(readWire(nest(aMix.answers[0], 2)).map((f) => f.no)).toEqual([2])
+      expect(readWire(nest(aMix.answers[1], 9)).map((f) => f.no)).toEqual([2])
+      expect(readWire(nest(aMix.answers[2], 2)).map((f) => f.no)).toEqual([1])
+      expect(uMix.magpie_searches).toBe(1)
+    })
+  }
+}
+
+// Cursor search cards (magpie_search): emitted only when the host advertises
+// input.magpie.searchCards === true, as choices: [] SSE chunks before text.
+const streamChunksOf = async (response) => {
+  const sse = await sseOf(response)
+  return {
+    raw: sse,
+    chunks: sse.split("\n\n").filter((s) => s.startsWith("data: {")).map((s) => JSON.parse(s.slice(6))),
+  }
+}
+
+for (const path of ["native", "stateless"]) {
+  test(`${path}: searchCards emits magpie_search chunks before text with query, filtered hits, and 150-char cited_text`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const input = { magpie: { chatSearches: true, searchCards: true, option: () => false } }
+    const longSnippet = "S".repeat(180)
+    const a = await agent({
+      search: {
+        calls: [
+          {
+            id: "ws1",
+            term: "go 1.25",
+            started: true,
+            endStep: true,
+            refs: [
+              { title: "Go 1.25", url: "https://go.dev/doc/go1.25", chunk: "  " + longSnippet + "  " },
+              { title: "Missing URL", url: "", chunk: "ignored" },
+              { title: "No Chunk", url: "https://go.dev/dl/" },
+            ],
+          },
+          { id: "wf1", toolKind: 37, query: 9, started: true },
+          { id: "ws2", term: "no hits query", omitPartialArgs: true, omitCompletedArgs: true, refs: [] },
+        ],
+      },
+    })
+    const res = await a.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+    const { chunks } = await streamChunksOf(res)
+    const searchIdx = chunks.map((c, i) => (c.magpie_search ? i : -1)).filter((i) => i >= 0)
+    const textIdx = chunks.findIndex((c) => c.choices?.[0]?.delta?.content)
+    expect(searchIdx).toHaveLength(2)
+    expect(textIdx).toBeGreaterThan(searchIdx[1])
+    expect(searchIdx[0]).toBeGreaterThan(0) // after initial assistant role chunk
+    expect(chunks[searchIdx[0]].choices).toEqual([])
+    expect(chunks[searchIdx[0]].magpie_search).toEqual({
+      query: "go 1.25",
+      hits: [
+        { title: "Go 1.25", url: "https://go.dev/doc/go1.25", cited_text: "S".repeat(150) },
+        { title: "No Chunk", url: "https://go.dev/dl/" },
+      ],
+    })
+    expect("cited_text" in chunks[searchIdx[0]].magpie_search.hits[1]).toBe(false)
+    expect(chunks[searchIdx[1]].choices).toEqual([])
+    expect(chunks[searchIdx[1]].magpie_search).toEqual({ query: "no hits query", hits: [] })
+    expect(chunks.findLast((c) => c.usage)?.usage.magpie_searches).toBe(2)
+
+    // Non-streaming omits magpie_search even when searchCards is true
+    const aWhole = await agent({
+      search: { calls: [{ id: "ws1", term: "whole", refs: [{ title: "W", url: "https://w.invalid", chunk: "snip" }] }] },
+    })
+    const rWhole = await aWhole.ask(auth(), initial({ stream: false, web_search_options: {} }), { input })
+    expect("magpie_search" in rWhole.body).toBe(false)
+    expect(rWhole.body.usage.magpie_searches).toBe(1)
+
+    // No searches and fetch-only emit no magpie_search
+    const aNone = await agent({ finalOnly: true })
+    const rNone = await aNone.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+    expect((await streamChunksOf(rNone)).chunks.some((c) => "magpie_search" in c)).toBe(false)
+
+    const aFetch = await agent(searchFixture("fetch-only", { toolKind: 37, query: 9 }))
+    const rFetch = await aFetch.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+    expect((await streamChunksOf(rFetch)).chunks.some((c) => "magpie_search" in c)).toBe(false)
+  })
+
+  test(`${path}: WebSearchResult.error and rejected emit no magpie_search and do not count in magpie_searches`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const input = { magpie: { chatSearches: true, searchCards: true, option: () => false } }
+    const a = await agent({
+      search: {
+        calls: [
+          { id: "ws_err", term: "err query", started: true, resultError: "search backend failed" },
+          { id: "ws_rej", term: "rej query", started: true, resultRejected: "blocked" },
+        ],
+      },
+    })
+    for (const stream of [true, false]) {
+      const aCase = stream ? a : await agent({
+        search: {
+          calls: [
+            { id: "ws_err", term: "err query", started: true, resultError: "search backend failed" },
+            { id: "ws_rej", term: "rej query", started: true, resultRejected: "blocked" },
+          ],
+        },
+      })
+      const res = await aCase.ask(auth(), initial({ stream, web_search_options: {} }), { input })
+      if (stream) {
+        const { chunks } = await streamChunksOf(res)
+        expect(chunks.some((c) => "magpie_search" in c)).toBe(false)
+        expect("magpie_searches" in chunks.findLast((c) => c.usage).usage).toBe(false)
+      } else {
+        expect("magpie_searches" in res.body.usage).toBe(false)
+      }
+    }
+
+    // Omitted result (resultKind === 0) still counts and emits card with query + empty hits
+    const aOmit = await agent({
+      search: { calls: [{ id: "ws_omit", term: "legacy shape", started: true, omitResult: true }] },
+    })
+    const rOmit = await aOmit.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+    const omitOut = await streamChunksOf(rOmit)
+    expect(omitOut.chunks.filter((c) => c.magpie_search).map((c) => c.magpie_search)).toEqual([{ query: "legacy shape", hits: [] }])
+    expect(omitOut.chunks.findLast((c) => c.usage).usage.magpie_searches).toBe(1)
+  })
+
+  test(`${path}: without searchCards capability (old magpie) and via opencode.mjs, output emits no magpie_search and matches 0.2.80 byte-for-byte`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const oldInput = { magpie: { chatSearches: true, option: () => false } }
+    const fixture = {
+      search: {
+        calls: [
+          {
+            id: "ws1",
+            term: "go 1.25",
+            started: true,
+            refs: [{ title: "Go 1.25", url: "https://go.dev/doc/go1.25", chunk: "snippet" }],
+          },
+        ],
+      },
+    }
+    const aOld = await agent(fixture)
+    const rOld = await aOld.ask(auth(), initial({ stream: true, web_search_options: {} }), { input: oldInput })
+    const { raw, chunks } = await streamChunksOf(rOld)
+    expect(chunks.some((c) => "magpie_search" in c)).toBe(false)
+    expect(chunks.some((c) => Array.isArray(c.choices) && c.choices.length === 0)).toBe(false)
+    // Exact 0.2.80 SSE shape: role chunk, text chunk, final stop+usage chunk, [DONE]
+    const norm = raw.replace(/"id":"chatcmpl-[0-9a-f]{24}","object":"chat\.completion\.chunk","created":\d+/g, '"id":"CID","object":"chat.completion.chunk","created":0')
+    expect(norm).toBe(
+      `data: {"id":"CID","object":"chat.completion.chunk","created":0,"model":"fixture-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}\n\n` +
+      `data: {"id":"CID","object":"chat.completion.chunk","created":0,"model":"fixture-model","choices":[{"index":0,"delta":{"reasoning_content":"native planning one"},"finish_reason":null}]}\n\n` +
+      `data: {"id":"CID","object":"chat.completion.chunk","created":0,"model":"fixture-model","choices":[{"index":0,"delta":{"content":"searched answer"},"finish_reason":null}]}\n\n` +
+      `data: {"id":"CID","object":"chat.completion.chunk","created":0,"model":"fixture-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_searches":1}}\n\n` +
+      `data: [DONE]\n\n`,
+    )
+
+    // Via opencode.mjs entrypoint (no input.magpie): never emits magpie_search even if Cursor completes a search without querying
+    const aOpenCode = await agent({
+      search: {
+        calls: [
+          {
+            id: "ws1",
+            term: "opencode search",
+            noQuery: true,
+            refs: [{ title: "OC", url: "https://oc.invalid", chunk: "snip" }],
+          },
+        ],
+      },
+    })
+    const rOpenCode = await aOpenCode.ask(auth(), initial({ stream: true }), { input: undefined, pluginFn: OpenCodeCursorAuthPlugin })
+    const ocOut = await streamChunksOf(rOpenCode)
+    expect(ocOut.chunks.some((c) => "magpie_search" in c)).toBe(false)
+    expect(ocOut.chunks.some((c) => Array.isArray(c.choices) && c.choices.length === 0)).toBe(false)
+  })
+
+  test(`${path}: searchCards extracts sources from real captured completed-*.b64 frames (#9732)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const fixtureDir = join(import.meta.dir, "fixtures", "web-search")
+    const loadCompleted = (n) => {
+      const rawCompleted = Buffer.from(readFileSync(join(fixtureDir, `completed-${n}.b64`), "utf8").trim(), "base64")
+      const id = string(rawCompleted, 1)
+      return { id, rawCompleted }
+    }
+    const c1 = loadCompleted(1)
+    const c2 = loadCompleted(2)
+    const input = { magpie: { chatSearches: true, searchCards: true, option: () => false } }
+    const a = await agent({
+      search: {
+        calls: [
+          { id: c1.id, term: "Go programming language latest stable version", started: true, endStep: true, rawCompleted: c1.rawCompleted },
+          { id: c2.id, term: "Go language latest stable version", started: true, rawCompleted: c2.rawCompleted },
+        ],
+      },
+    })
+    const res = await a.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+    expect(res.status).toBe(200)
+    const { chunks } = await streamChunksOf(res)
+    const cards = chunks.filter((c) => c.magpie_search).map((c) => c.magpie_search)
+    const searchIdx = chunks.map((c, i) => (c.magpie_search ? i : -1)).filter((i) => i >= 0)
+    const textIdx = chunks.findIndex((c) => c.choices?.[0]?.delta?.content)
+    expect(cards).toHaveLength(2)
+    expect(textIdx).toBeGreaterThan(searchIdx[1])
+
+    // Card 1 (completed-1.b64)
+    expect(cards[0].query).toBe("Go programming language latest stable version")
+    expect(cards[0].hits.map((h) => [h.title, h.url])).toEqual([
+      ["All releases - The Go Programming Language", "https://go.dev/dl/"],
+      ["Release History - The Go Programming Language", "https://go.dev/doc/devel/release"],
+      ["Tags · golang/go · GitHub", "https://github.com/golang/go/tags"],
+      ["Go | endoflife.date", "https://endoflife.date/go"],
+      ["What is the latest Go version? (as of 2026-12-10) | LatestN", "https://latestn.com/version/go"],
+    ])
+    expect(cards[0].hits[0].cited_text.startsWith("# All releases ... ## Featured downloads Microsoft WindowsWindows 10 o")).toBe(true)
+    expect(cards[0].hits[3].cited_text.startsWith("# Go 📅 Last updated on 09 December 2026 🤖 | Release | Released | Sup")).toBe(true)
+    for (const h of cards[0].hits) expect(Array.from(h.cited_text).length).toBe(150)
+
+    // Card 2 (completed-2.b64): bracketed title and empty title -> hostname
+    expect(cards[1].query).toBe("Go language latest stable version")
+    expect(cards[1].hits.map((h) => [h.title, h.url])).toEqual([
+      ["All releases - The Go Programming Language", "https://go.dev/dl/"],
+      ["[security] Go 1.27.5 and Go 1.26.12 are released", "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI/m/aUSQXs10AQAJ"],
+      ["Release History - The Go Programming Language", "https://go.dev/doc/devel/release"],
+      ["Tags · golang/go · GitHub", "https://github.com/golang/go/tags"],
+      ["endoflife.date", "https://endoflife.date/api/v1/products/go/"],
+    ])
+    expect(cards[1].hits[1].cited_text.startsWith("[security] Go 1.27.5 and Go 1.26.12 are released [security] Go 1.27.5 ")).toBe(true)
+    expect(cards[1].hits[4].cited_text.startsWith("schema_version: 1.2.1 generated_at: 2026-12-10T15:17:33+00:00 last_mod")).toBe(true)
+    for (const h of cards[1].hits) expect(Array.from(h.cited_text).length).toBe(150)
+
+    // Search billing count stays 1 per completed search (2 searches, 10 hits total -> magpie_searches: 2)
+    expect(chunks.findLast((c) => c.usage)?.usage.magpie_searches).toBe(2)
+  })
+}
+
+test("native: replay of a cached search segment skips magpie_search and magpie_searches", async () => {
+  const input = { magpie: { chatSearches: true, searchCards: true, option: () => false } }
+  const a = await agent({
+    finalAfterFirst: true,
+    searchAfterTool: {
+      id: "ws_cached",
+      term: "cached query",
+      refs: [{ title: "Cached", url: "https://cached.invalid", chunk: "snip" }],
+    },
+  })
+  const account = auth(), chat = initial({ web_search_options: {} })
+  const first = await a.ask(account, chat, { input })
+  expect(first.status).toBe(200)
+  expect(choice(first).finish_reason).toBe("tool_calls")
+
+  // Continuation segment runs a search and emits magpie_search + magpie_searches
+  const next = { ...continueWith(chat, first.body, ["tool-done"]), stream: true }
+  const second = await a.ask(account, next, { input })
+  const secondOut = await streamChunksOf(second)
+  expect(secondOut.chunks.filter((c) => c.magpie_search).map((c) => c.magpie_search)).toEqual([
+    { query: "cached query", hits: [{ title: "Cached", url: "https://cached.invalid", cited_text: "snip" }] },
+  ])
+  expect(secondOut.chunks.findLast((c) => c.usage)?.usage.magpie_searches).toBe(1)
+
+  // Replaying the exact same continuation streams the cached segment without magpie_search or magpie_searches
+  const replay = await a.ask(account, next, { input })
+  const replayOut = await streamChunksOf(replay)
+  expect(replayOut.chunks.some((c) => "magpie_search" in c)).toBe(false)
+  const replayUsage = replayOut.chunks.findLast((c) => c.usage)?.usage
+  expect(replayUsage?.magpie_native).toEqual({ accounting: "replayed" })
+  expect("magpie_searches" in replayUsage).toBe(false)
+})
+
+test("native: a non-search tool's malformed tool_call_completed (3) ToolCall is never parsed and does not 502", async () => {
+  const badToolCall = Buffer.from([0x0b]) // field 1, wire type 3 (invalid protobuf)
+  const input = { magpie: { chatSearches: true, searchCards: true, option: () => false } }
+  const aBase = await agent({ finalOnly: true })
+  const rBase = await aBase.ask(auth(), initial({ stream: true }), { input })
+  const baseNorm = (await streamChunksOf(rBase)).raw.replace(/"id":"chatcmpl-[0-9a-f]{24}","object":"chat\.completion\.chunk","created":\d+/g, '"id":"CID","object":"chat.completion.chunk","created":0')
+
+  const aBad = await agent({
+    finalOnly: true,
+    afterThinking: [
+      update(7, message(text(1, "read1"), bin(2, bin(1, text(1, "a.txt"))))),
+      update(2, message(text(1, "read1"), bin(2, bin(1, text(1, "a.txt"))))),
+      update(3, message(text(1, "read1"), bin(2, badToolCall))),
+    ],
+  })
+  const rBad = await aBad.ask(auth(), initial({ stream: true }), { input })
+  expect(rBad.status).toBe(200)
+  const badOut = await streamChunksOf(rBad)
+  expect(badOut.chunks.some((c) => c.error || "magpie_search" in c)).toBe(false)
+  const badNorm = badOut.raw.replace(/"id":"chatcmpl-[0-9a-f]{24}","object":"chat\.completion\.chunk","created":\d+/g, '"id":"CID","object":"chat.completion.chunk","created":0')
+  expect(badNorm).toBe(baseNorm)
+})
+
+test("native: a search's malformed tool_call_completed (3) ToolCall still counts 1 without 502 and falls back to searchTerms", async () => {
+  const input = { magpie: { chatSearches: true, searchCards: true, option: () => false } }
+
+  // With searchTerms known from partial/InteractionQuery -> counts 1, emits {query, hits: []}, no 502
+  const aWithTerm = await agent({
+    search: {
+      calls: [
+        { id: "ws_bad1", term: "known query", started: true, badCompletedToolCall: true },
+      ],
+    },
+  })
+  const rWithTerm = await aWithTerm.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+  expect(rWithTerm.status).toBe(200)
+  const outWithTerm = await streamChunksOf(rWithTerm)
+  expect(outWithTerm.chunks.some((c) => c.error)).toBe(false)
+  expect(outWithTerm.chunks.filter((c) => c.magpie_search).map((c) => c.magpie_search)).toEqual([
+    { query: "known query", hits: [] },
+  ])
+  expect(outWithTerm.chunks.findLast((c) => c.usage)?.usage.magpie_searches).toBe(1)
+
+  // Without searchTerms (no args on partial/started/query) -> counts 1, emits no card, no 502
+  const aNoTerm = await agent({
+    search: {
+      calls: [
+        { id: "ws_bad2", started: true, omitPartialArgs: true, noQuery: true, badCompletedToolCall: true },
+      ],
+    },
+  })
+  const rNoTerm = await aNoTerm.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+  expect(rNoTerm.status).toBe(200)
+  const outNoTerm = await streamChunksOf(rNoTerm)
+  expect(outNoTerm.chunks.some((c) => c.error)).toBe(false)
+  expect(outNoTerm.chunks.some((c) => "magpie_search" in c)).toBe(false)
+  expect(outNoTerm.chunks.findLast((c) => c.usage)?.usage.magpie_searches).toBe(1)
 })

@@ -329,3 +329,37 @@ test('2D and isometric remain distinct projections', () => {
   expect(flat.P(4, 6)).not.toEqual(iso.P(4, 6))
   expect(flat.cam).toEqual(iso.cam)
 })
+
+// ---- the desks' screens ---------------------------------------------
+
+test('the code on a desk monitor stays inside its screen, in every frame and view', () => {
+  for (const dim of ['iso', '2d']) {
+    const s = newScene(dim)
+    s.atSeat = DESKS.map(() => ({ color: '#3b82f6' }))
+    const drawn = []
+    for (const side of ['onFront', 'onBack']) {
+      const orig = s[side].bind(s)
+      s[side] = (x, y, z, w, d, h, u0, v0, u1, v1, color) => {
+        drawn.push({ x, y, z, w, u0, v0, u1, v1, color })
+        return orig(x, y, z, w, d, h, u0, v0, u1, v1, color)
+      }
+    }
+    // the lines scroll three times a second: a few seconds sees each length
+    for (let k = 0; k < 12; k++) {
+      s.t = k / 3 + 0.01
+      drawn.length = 0
+      for (const p of s.props()) p.fn()
+      const lines = drawn.filter((c) => c.color === 'rgba(255,255,255,.55)')
+      expect(lines.length).toBe(DESKS.length * 3)
+      for (const l of lines) {
+        // its screen: the glass drawn on the same monitor face
+        const glass = drawn.find((c) => c !== l && c.x === l.x && c.y === l.y && c.z === l.z && c.w === l.w && c.u0 === 0.06)
+        expect(glass).toBeDefined()
+        expect(l.u0).toBeGreaterThanOrEqual(glass.u0)
+        expect(l.u1).toBeLessThanOrEqual(glass.u1)
+        expect(l.v0).toBeGreaterThanOrEqual(glass.v0)
+        expect(l.v1).toBeLessThanOrEqual(glass.v1)
+      }
+    }
+  }
+})

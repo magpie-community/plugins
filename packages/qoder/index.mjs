@@ -61,14 +61,17 @@ const MODELS_PATH = "/algo/api/v2/model/list?Encode=1"
 // talks through — the worker runtime bundled in the app — because the
 // envelope also says Cosy-ClientType: 10 (desktop) and carries that app's
 // machine identity; the CLI's channel publishes a different, later number
-// that no desktop build runs. Taken from app 0.5.20 (both feeds, Qoder
-// and Qoder CN, 2026-11-27), whose bundled worker runtime's
-// runtime-info.json names 1.1.96-hotfix.8, the number its envelope and its
-// chat's business.version say. 0.4.8 named 1.1.69: sending that, every
-// request of one Qoder CN account was queued again after each wait, while
-// the app answered the same account at once (plugins#1560). Raise it when
-// the app moves, not when the CLI does.
-const COSY_VERSION = "1.1.96-hotfix.8"
+// that no desktop build runs. Taken from app 0.6.8 (both feeds, Qoder
+// and Qoder CN, released 2026-12-10), whose bundled worker runtime's
+// runtime-info.json names 1.1.107-hotfix.5, the number its envelope
+// (Cosy-Version) says; its chat body is 0.5.20's field for field. 0.6.6
+// named 1.1.102-hotfix.6 (plugins#2186: a Qoder CN account was queued
+// in a frozen p4 again on 12-11, after 0.6.8 shipped), 0.5.20
+// 1.1.96-hotfix.8, and 0.4.8 1.1.69: sending that, every request of
+// one Qoder CN account was queued again after each wait, while the app
+// answered the same account at once (plugins#1560). Raise it when the app
+// moves, not when the CLI does.
+const COSY_VERSION = "1.1.107-hotfix.5"
 const SIGN_IN_TIMEOUT = 15 * 60 * 1000
 const REFRESH_LEAD = 5 * 60 * 1000 // a chat token this close to its end is refreshed before a request
 const RENEW_LEAD = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
@@ -231,9 +234,10 @@ function cosyHeaders(url, u, body, site, ts = Math.floor(Date.now() / 1000)) {
 
 // chatHeaders are the headers of a chat (agent_chat_generation) call, as
 // Qoder's client builds them (its prepareInferRequest, then Vai): no
-// Cosy-ClientIp; Cosy-MachineToken and Cosy-MachineType are its device
-// identity's (the runtime-info the check-in reads), or left off when it has
-// none, rather than the machine id cosyHeaders puts there; and the
+// Cosy-ClientIp; Cosy-MachineCode, Cosy-MachineToken and Cosy-MachineType
+// are its device identity's (the runtime-info the check-in reads), or left
+// off when it has none, rather than the machine id cosyHeaders puts there;
+// and the
 // machine's hostname. Every other call keeps cosyHeaders' set, which is
 // its prepareRequest's: there ClientIp, MachineId and MachineToken are all
 // the machine id (#443).
@@ -242,7 +246,7 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
   delete h["Cosy-ClientIp"]
   delete h["Cosy-MachineToken"]
   delete h["Cosy-MachineType"]
-  for (const key of ["Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
+  for (const key of ["Cosy-MachineCode", "Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
   const host = machineHostname()
   if (host) h["Cosy-MachineHostname"] = host
   return { ...h, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
@@ -1622,7 +1626,7 @@ function modelConfig(m, thinking) {
 // 0.4.3 and QwenWork 1.0.46 build their record without it, so a site that
 // ships such a client says businessModelKey: false.
 //
-// APP_CHAT is what Qoder's desktop app (0.5.20, its worker runtime's
+// APP_CHAT is what Qoder's desktop app (0.5.20 and 0.6.6, its worker runtime's
 // remote chat body) says of every chat request it sends, whatever the
 // prompt: a streamed free-input turn, version "3". It goes with
 // COSY_VERSION, so only to the sites that speak as that app; QwenWork and
@@ -1845,6 +1849,38 @@ const BUSY_WAIT = 30
 // model fails the same way, and magpie tells that one apart by its size
 // (tooLongUnsaid), at 502 as at 400.
 const UPSTREAM_FAILED = /\berror in upstream response\b/i
+// ALLOWANCE_USED is Qoder saying, with a 401/403, that a plan's allowance
+// is used up, in words and with no code of its own. "Daily allowance
+// exhausted. Confirm to continue at 0.8 times the normal model price using
+// credits." came as a 403 on an international personal_ultra account with
+// credits left (plugins#2332); its body and any code weren't recorded, and
+// no Qoder client we have (Qoder.app 0.4.3, qodercli 1.1.110) holds the
+// words or a code for them, so it is matched on its words. The other two
+// are the words Qoder's own client reads as a used-up allowance with no
+// code (todayUsageLimitExceeded and usageLimitExceeded in qodercli's
+// error-text reader). The sign-in is fine, so it is a quota: a 429 with
+// Qoder's words, the sign-in kept and no renewal tried. Continuing on
+// credits is the user's own choice, which Qoder's client asks for each
+// request: the plugin never confirms it for them.
+const ALLOWANCE_USED = /\b(?:daily allowance exhausted|billing daily count exceeded|user quota exhausted)\b/i
+// PAID_CONFIRM_CODES are the codes with which Qoder says a model's free
+// use for the day is spent and it would go on with the account's Credits
+// once the user says so: 145 "Free usage limit reached for this model" and
+// 146 "Daily free usage limit reached for this model", whose card in Qoder
+// Desktop 0.6.8 has a Continue button (continueWithCredits). The 403
+// "Daily allowance exhausted. Confirm to continue at 0.8 times the normal
+// model price using credits." came with 146 (KKRainbow, plugins#2332).
+// Continue sends the next request with Cosy-Paid-Confirmed: true, for that
+// request alone (Qoder Desktop 0.6.8's app.asar: resolveErrorAction answers
+// {paidConfirmed: true}, which goes out as extra_headers
+// {"Cosy-Paid-Confirmed": "true"}; qodercli 1.1.110's remote-chat stream
+// sets the same header). Each is a quota here, and the loader sends the
+// request once more with that header only when the user turned on the
+// provider's PAID_OPTION switch. Qoder's 147 (an exclusive pack running
+// low) has the button too and is left out: it isn't a used-up allowance.
+const PAID_CONFIRM_CODES = new Set(["145", "146"])
+const PAID_HEADER = "Cosy-Paid-Confirmed"
+const PAID_OPTION = "continue_with_credits"
 
 function failure(status, text) {
   if (status < 400 || status > 599) status = 502
@@ -1890,6 +1926,7 @@ function failure(status, text) {
     return { status: 503, message: `Qoder ${what}${model}${tier}; try again in ${wait}s`, retryAfter: wait, signIn: "", queue: queue ?? {} }
   }
   if (QUOTA_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "" }
+  if (PAID_CONFIRM_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "", paidConfirm: code }
   if (code === SENSITIVE || (status === 406 && !/^\d+$/.test(code)))
     return {
       status: 400,
@@ -1912,6 +1949,8 @@ function failure(status, text) {
   // lapsed: the job token the call carried was refused, which the loader
   // renews once and asks again with (plugins#474) before it says so.
   if (status === 401 || status === 403) {
+    if (code !== "105" && ALLOWANCE_USED.test(msg))
+      return { status: 429, message: `usage limit reached: ${msg} (Qoder said ${status}; the plugin never confirms paying with credits for you)`, signIn: "" }
     const said = msg && msg !== STATUS_CODES[status] ? ` (Qoder said ${status}: ${msg.slice(0, 300)})` : ""
     return { status: 401, message: "the sign-in lapsed — sign in again" + said, lapsed: true }
   }
@@ -2832,14 +2871,20 @@ async function* events(body, tools = []) {
     // choices, as the built-in read it (qoder.go): every request was
     // counted as 0 tokens when the finish ended the reading
     const u = chunk?.usage
-    if (u)
+    if (u) {
+      // the credits Qoder charged the request (creditOf): a usage that
+      // doesn't say them keeps what an earlier one said, as Qoder's
+      // client keeps them
+      const credit = creditOf(u.credits) ?? usage?.credit
       usage = {
         prompt_tokens: u.prompt_tokens ?? 0,
         completion_tokens: u.completion_tokens ?? 0,
         total_tokens: (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
         ...(u.prompt_tokens_details?.cached_tokens ? { prompt_tokens_details: { cached_tokens: u.prompt_tokens_details.cached_tokens } } : {}),
         ...(u.completion_tokens_details?.reasoning_tokens ? { completion_tokens_details: { reasoning_tokens: u.completion_tokens_details.reasoning_tokens } } : {}),
+        ...(credit !== undefined ? { credit } : {}),
       }
+    }
   }
   for (const f of a.flush()) {
     const e = piece(f)
@@ -2864,6 +2909,19 @@ async function* events(body, tools = []) {
   }
   if (nameless) console.warn(`qoder: dropped ${nameless} native tool call${nameless > 1 ? "s" : ""} the model never named (plugins#579)`)
   yield { stop: a.sawTool ? "tool_calls" : fr === "length" ? "length" : "stop", usage }
+}
+
+// creditOf is the credits a Qoder usage says the request was charged, as
+// magpie's usage.credit takes them (the figure its Usage page shows on the
+// request's row beside the estimate, WorkBuddy's since yetone/magpie#2512):
+// Qoder's and Qoder CN's usage chunk has `credits` (what was charged),
+// `original_credits` (before a discount) and `billable`, and Qoder's own
+// client (qoder-worker-runtime 1.1.64 global, 1.1.59 cn: its usage reader
+// and the billing summary that sums `credits`) counts `credits` as what
+// the request cost. A finite number of 0 or more, else undefined: a 0 is a
+// request Qoder charged nothing, never a usage that said none.
+function creditOf(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined
 }
 
 // NAMELESS is the error of a reply whose only answer was a native tool
@@ -3286,6 +3344,13 @@ async function campaignMachine(uid, runtime = RUNTIMES.qoder) {
       if (!value || value.length > 4096 || !/^[\x20-\x7e]+$/.test(value)) throw new Error("invalid identity")
       headers[key] = value
     }
+    // The helper names a machine code beside them, and Qoder's app (its
+    // worker runtime 1.1.96 and 1.1.102 alike) sends it as Cosy-MachineCode
+    // wherever it sends the token and type: on a chat and on the campaigns
+    // pages (plugins#2186). One the helper leaves out, or that isn't a
+    // header-safe value, is left off rather than failing the identity.
+    const code = typeof identity?.machineCode === "string" ? identity.machineCode.trim() : ""
+    if (code && code.length <= 4096 && /^[\x20-\x7e]+$/.test(code)) headers["Cosy-MachineCode"] = code
     return headers
   } catch {
     throw new Error(`${runtime.name} check-in: invalid device identity from ${runtime.name}; restart or update ${runtime.name}`)
@@ -3489,6 +3554,14 @@ function parseUsage(env) {
     // credits refresh when the plan says, as the panel's "refreshes on" does
     const w = { name: b.name || name, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${unit}`, amount: used, limit: total, unit }
     if (name === "Credits" && until) w.resetsAt = until
+    // The daily check-in's credits (100 a day, each lasting 30 days) are
+    // added to the account's add-on credits, the 资源包 pool (Qoder CN's
+    // campaign page: 计入 Add-on Credits). What is left there was given for
+    // nothing, so a group spending free quota first spends this account
+    // first, whatever its plan (Jiabubu on Discord). Qoder answers one
+    // add-on pool with no split, so add-on credits bought in a pack count
+    // too: there is nothing to tell them apart by.
+    if (name === "Add-on credits" && used < total) w.free = true
     out.windows.push(w)
     if (SPENT_IN_TURN.has(name)) turn.push({ w, used: Math.min(used, total), total, unit })
   }
@@ -3762,6 +3835,7 @@ const SITES = {
     redirect: "",
     models: MODELS,
     freeCredits: { who: "Pro trials and paid personal plans", page: "https://docs.qoder.com/events/100credits" },
+    paidContinue: true, // the Continue with Credits switch (PAID_OPTION)
   },
   "qoder-cn": {
     id: "qoder-cn",
@@ -3778,6 +3852,7 @@ const SITES = {
     vpcDomain: "vpc.qoder.com.cn",
     models: CN_MODELS,
     freeCredits: { who: "trials, paid personal plans and membership cards (会员卡)", page: "https://docs.qoder.cn/events/100credits" },
+    paidContinue: true,
   },
   // Qoder CN's Teams (团队版) households. qoder.com.cn is where an
   // organization is managed and where its invitations and SSO point; it
@@ -3826,8 +3901,13 @@ const SITES = {
   },
 }
 
-const makePlugin = (site) => async ({ client }) => {
+const makePlugin = (site) => async (input) => {
+  const { client } = input ?? {}
   const ID = site.id
+  // the user's own Continue with Credits switch (PAID_OPTION), read at
+  // each refusal so a change reaches the next request; off wherever
+  // magpie's option isn't there (OpenCode) or the site doesn't offer it
+  const paidContinue = () => site.paidContinue === true && input?.magpie?.option?.(ID, PAID_OPTION) === true
   // The SDK identity is account-specific. Share an in-flight read, refresh
   // after an hour, and leave a failed read available for the next attempt.
   const runtime = RUNTIMES[ID]
@@ -4448,6 +4528,10 @@ const makePlugin = (site) => async ({ client }) => {
     let relogged = false
     let renamed = false
     let reclamped = false
+    // paid: Qoder asked to confirm paying with Credits (145/146) and the
+    // user's switch says yes, so the request goes once more with
+    // Cosy-Paid-Confirmed, and its queue resends with it too
+    let paid = false
     const listed = (ms) => ms.find((x) => x.key === chat.model)
     try {
       m = listed(await models(cred)) ?? listed(await models(cred, true))
@@ -4525,6 +4609,7 @@ const makePlugin = (site) => async ({ client }) => {
         }
         const wire = encodeBody(JSON.stringify(body))
         const headers = chatHeaders(CHAT_URL, cred, wire, siteOf(site, cred), m, chatIdentity(cred.uid))
+        if (paid) headers[PAID_HEADER] = "true"
         // a refused call's stream is closed: Qoder keeps a 10605 stream open
         // after its one event, and a connection held open while the call is
         // waited out and sent again is one more the account holds
@@ -4587,6 +4672,16 @@ const makePlugin = (site) => async ({ client }) => {
             continue
           }
         }
+        // Qoder asking whether to go on with the account's Credits (145,
+        // 146): sent once more with Cosy-Paid-Confirmed, as Qoder's
+        // Continue does, only when the user turned Continue with Credits
+        // on; a second ask is the 429. Off, it is the 429 with the way on.
+        if (f?.paidConfirm && !paid && paidContinue()) {
+          paid = true
+          continue
+        }
+        if (f?.paidConfirm && !paid && site.paidContinue)
+          f.message += ` (Qoder ${f.paidConfirm}: going on would spend the account's Credits, which magpie does only with this provider's "Continue with Credits" switch on)`
         // a reply whose only answer was a native tool call the model never
         // named (plugins#579): nothing of it was given, so it is asked once
         // more, under a new request_id; a second one is the gateway's 502 to
@@ -4734,6 +4829,34 @@ const makePlugin = (site) => async ({ client }) => {
     },
     auth: {
       provider: ID,
+      // magpie's switches for the provider (#2038), read with
+      // input.magpie.option at each refusal: Continue with Credits, off
+      // unless the user turns it on (plugins#2332)
+      options: site.paidContinue
+        ? [
+            {
+              key: PAID_OPTION,
+              label: "Continue with Credits",
+              labels: { zh: "额度用完后使用 Credits 继续", "zh-TW": "額度用完後使用 Credits 繼續", ja: "上限後は Credits で続行", de: "Mit Credits fortfahren" },
+              description:
+                "When a model's free use for the day is spent and Qoder offers to go on with Credits (145, 146), the request is sent once more with that confirmation, as Qoder's Continue does. Later requests can spend Credits.",
+              descriptions: {
+                zh: "模型当日免费次数用完、Qoder 提示可消耗 Credits 继续时（145、146），带上确认再发一次这个请求，和 Qoder 的“继续”一样。之后的请求可能扣 Credits。",
+                "zh-TW": "模型當日免費次數用完、Qoder 提示可消耗 Credits 繼續時（145、146），帶上確認再送一次這個請求，和 Qoder 的「繼續」一樣。之後的請求可能扣 Credits。",
+                ja: "モデルの当日の無料枠を使い切り、Qoder が Credits での続行を求めたとき（145、146）、Qoder の「続行」と同じく確認を付けてリクエストをもう一度送ります。以降のリクエストで Credits を消費することがあります。",
+                de: "Ist die freie Nutzung eines Modells für heute aufgebraucht und bietet Qoder an, mit Credits weiterzumachen (145, 146), wird die Anfrage wie mit Qoders „Fortfahren“ mit dieser Bestätigung noch einmal gesendet. Spätere Anfragen können Credits verbrauchen.",
+              },
+              confirm: "Requests past a model's free daily use will spend the account's Credits, at the price Qoder states, without asking each time.",
+              confirms: {
+                zh: "模型当日免费次数用完后，请求会按 Qoder 说明的价格扣这个账号的 Credits，不再逐次询问。",
+                "zh-TW": "模型當日免費次數用完後，請求會按 Qoder 說明的價格扣這個帳號的 Credits，不再逐次詢問。",
+                ja: "モデルの当日の無料枠を超えたリクエストは、毎回確認せずに Qoder が示す価格でこのアカウントの Credits を消費します。",
+                de: "Anfragen über die freie Tagesnutzung eines Modells hinaus verbrauchen ohne Rückfrage die Credits des Kontos, zu dem Preis, den Qoder nennt.",
+              },
+              default: false,
+            },
+          ]
+        : undefined,
       // magpie renews the chat token RENEW_LEAD before its end, once for
       // the account, before its requests, models and usage ask for it; the
       // check before each request (REFRESH_LEAD) stays for OpenCode, which

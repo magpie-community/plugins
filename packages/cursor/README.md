@@ -246,7 +246,12 @@ The existing request builder and model selection remain in use, including the
 legacy `thinking=false` mapping for explicit `none`/`off`. Retention adds no
 request-field whitelist or strict generation-option validation. Native tool
 results preserve ordered text and data-URL images and explicit error flags;
-unsupported native result shapes use the legacy history path.
+unsupported native result shapes use the legacy history path. Images a tool
+returned, which magpie sends in a user message after the results (each
+result's under a header naming its call, the result saying how many follow),
+go to the model inside their own results on the same Run, in a parallel batch
+too, with Claude Code's reminders after them in the last result. A user's
+words or image of their own in that message is new input (plugins#2200).
 
 ## Models
 
@@ -473,20 +478,49 @@ an email, id or token taken out. Look the file over before you attach it.
 
 Turn it off again when you're done.
 
-### Cursor web search (test, #635)
+### Cursor web search (#635, yetone/magpie#9027)
 
-**Cursor web search (test)** under **Plugin options** (`"web_search_test":
-true`) is off by default. It is a test for
-[#635](https://github.com/magpie-community/plugins/issues/635). When on,
-Cursor may search the web and fetch web pages itself (`web_search_tool_call`
-and `web_fetch_tool_call`): magpie approves each search or fetch Cursor asks
-for, as cursor-agent does when it auto-approves, and declines writes carrying
-a search's or fetch's call id with `WriteResult.rejected` so Cursor returns
-the inline results without writing files or referencing local spill paths.
-Cursor's other tools stay refused. Every request in which Cursor asked to
-search or fetch saves its trace in `cursor-traces`, whether it worked or
-failed. The trace is the same shape as a Wire trace's, with no search terms,
-URLs, or results in it.
+On magpie v0.1.5888 or later (`magpie.chatSearches`), the `config` hook
+declares `searches: true` so magpie stops adding its own stand-in `web_search`
+tool beside Cursor's and passes a client's web search on as
+`web_search_options` or a `web_search*` tool. Each Run then allows Cursor's
+own web search and web fetch (`web_search_tool_call` and
+`web_fetch_tool_call`) only when the request carries a non-null
+`web_search_options` or a `web_search*` tool type (function tools named
+`web_search` or `magpie_web_search` do not enable it, so magpie's "Search
+for every model" can still take over). Cursor's other tools stay refused, and
+writes carrying a search's or fetch's call id are declined with
+`WriteResult.rejected` so Cursor returns the inline results without writing
+files or referencing local spill paths. Cursor runs these searches and
+fetches inside its own Run without exposing tool calls to the client; each
+reply whose Run completed one or more `web_search_tool_call` searches reports
+their count in `usage.magpie_searches` (`web_fetch_tool_call`, searches
+rejected for missing arguments, and `web_search_tool_call` completions whose
+`WebSearchResult` reports `error` or `rejected` are excluded — starting in
+0.2.81, failed or rejected searches are no longer counted for billing,
+matching Anthropic; completions with an omitted result still count, zero is
+omitted, and older magpie ignores the field, yetone/magpie#9584).
+
+When magpie also advertises `magpie.searchCards`, each completed
+`web_search_tool_call` on a streaming reply emits a standalone `choices: []`
+SSE chunk carrying a top-level `magpie_search: { query, hits }` object before
+the answer text (`hits` carries `{ title, url }` and, when non-empty,
+`cited_text` trimmed and capped at 150 characters from `WebSearchReference.chunk`;
+when Cursor bundles a search into one summary reference with an empty `url`,
+the plugin parses its `Links:` list and `<result>` blocks into individual
+`hits`, while unrecognized empty-`url` references stay skipped;
+`web_fetch_tool_call` is excluded, and cached replays and non-streaming
+replies omit it). Magpie decodes these into search cards for Responses and
+Anthropic clients and strips them on Chat passthrough. On OpenCode or older
+magpie without `magpie.searchCards`, no `magpie_search` chunks are emitted
+and stream output is unchanged.
+
+On OpenCode or older magpie without `chatSearches`, Cursor's own web search
+and fetch are refused like its other tools (the temporary `web_search_test`
+option from [#635](https://github.com/magpie-community/plugins/issues/635)
+has been removed; users who previously turned it on with older magpie need
+magpie v0.1.5888 or later to keep Cursor's built-in search). To inspect a
+failed search Run, use **Wire trace** above.
 
 Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
@@ -574,8 +608,9 @@ without magpie, there are no plugin options, so it stays off.
 
 ## Not included
 
-- Web search and web fetch: Cursor's own web search and fetch are refused
-  like its other tools, except under the Cursor web search test switch above.
+- Web search and web fetch on OpenCode or older magpie without `chatSearches`:
+  Cursor's own web search and fetch are refused like its other tools. On
+  magpie v0.1.5888+, they follow each request's web search request.
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.
 - The Responses and Messages APIs: only chat completions are answered.

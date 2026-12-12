@@ -9,6 +9,9 @@
 //   TOOL <name> <json>    call tools.mcp_host.<name>(json) through the MCP
 //                         server in VIBE_MCP_SERVERS, asking first, and
 //                         answer "RESULT: <the tool's text>"
+//   ON_REPLAY TOOL <name> <json>
+//                         in an earlier message, call this tool when a
+//                         new prompt replays that message with a tool result
 //   ASKBASH               ask to run bash, and answer what was chosen
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW                  wait for session/cancel
@@ -223,11 +226,48 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `bash: ${answer.outcome?.optionId ?? answer.outcome?.outcome}` } })
     return done()
   }
-  const m = /^TOOL (\S+) (.*)$/.exec(last)
+  // TWO name {a} {b} ms: one program that runs two calls at once, the
+  // second's notice coming ms after the first's (Promise.all over a
+  // runtime slower to reach its second call than the bridge's batch)
+  const two = /^TWO (\S+) (\{[^}]*\}) (\{[^}]*\}) (\d+)$/.exec(last)
+  if (two) {
+    const server = startMcp()
+    await server.ready
+    const safe = two[1].replace(/[^A-Za-z0-9_$]/g, "_")
+    const runId = "effect-" + randomUUID()
+    update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: "two" }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })
+    step(1000, 20, 600)
+    meter()
+    const one = async (args, wait) => {
+      if (wait) await new Promise((r) => setTimeout(r, wait))
+      const callId = "effect-" + randomUUID()
+      update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: callId, title: `mcp_host.${safe}`, kind: "other", status: "in_progress", rawInput: JSON.parse(args), _meta: { tool_name: `mcp_host.${safe}`, effect_kind: "tool" } })
+      const answer = await ask("session/request_permission", { sessionId: p.sessionId, toolCall: { toolCallId: callId }, options: OPTIONS })
+      log({ kind: "permission", tool: safe, answer })
+      if (answer.outcome?.optionId !== "allow_once") return "DENIED"
+      const r = await server.call("tools/call", { name: safe, arguments: JSON.parse(args) })
+      const out = (r.result?.content || []).map((c) => c.type === "text" ? c.text : `[${c.type}]`).join("")
+      log({ kind: "tool-result", tool: safe, result: r.result })
+      return out + (r.result?.isError ? " (error)" : "")
+    }
+    const outs = await Promise.all([one(two[2], 0), one(two[3], Number(two[4]))])
+    update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `RESULTS: ${outs.join(" | ")}` } })
+    return done([1100, 4, 1000])
+  }
+  // A replay includes the client's result. Follow the earlier instruction
+  // instead of repeating the tool call that produced that result.
+  const tool = /^\[tool result \(/m.test(text)
+    ? /^ON_REPLAY (TOOL .+)$/m.exec(text)?.[1] ?? last
+    : last
+  const m = /^TOOL (\S+) (.*)$/.exec(tool)
   if (m) {
     const server = startMcp()
     await server.ready
     const safe = m[1].replace(/[^A-Za-z0-9_$]/g, "_")
+    if (!server.tools.some((t) => t.name === safe)) {
+      update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `TOOL NOT LISTED: ${safe}` } })
+      return done()
+    }
     const args = JSON.parse(m[2])
     const runId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: `return await tools.mcp_host.${safe}(${m[2]})` }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })

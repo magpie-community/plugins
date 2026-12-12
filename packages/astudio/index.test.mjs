@@ -14,6 +14,9 @@ const {
   buildCookieHeader,
   studioJson,
   exchangeModelToken,
+  migrateModelCredential,
+  uidFromModelToken,
+  BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
   STUDIO_API_BASE,
@@ -215,6 +218,105 @@ test("loader hands the key to the OpenAI provider; no auth yields empty", async 
   assert.deepEqual(await plugin.auth.loader(async () => undefined), {})
   const out = await plugin.auth.loader(async () => ({ type: "api", key: "k" }))
   assert.deepEqual(out, { baseURL: MODEL_GATEWAY_BASE, apiKey: "k" })
+})
+
+// 模型凭据的形状：HS256 JWT，载荷 { uid, iat, exp }（签名部分测试里无所谓）。
+const modelJwt = (claims) =>
+  ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".")
+
+test("uidFromModelToken reads the JWT's uid and gives empty for anything else", () => {
+  assert.equal(uidFromModelToken(modelJwt({ uid: "30812345", iat: 1, exp: 2 })), "30812345")
+  assert.equal(uidFromModelToken(modelJwt({ uid: 30812345 })), "30812345")
+  assert.equal(uidFromModelToken("k"), "")
+  assert.equal(uidFromModelToken("a.!!!.c"), "")
+  assert.equal(uidFromModelToken(modelJwt({ iat: 1 })), "")
+})
+
+test("migrateModelCredential sends the desktop's request: POST, Bearer key, Idempotency-Key, {user_id}", async () => {
+  const calls = []
+  const ok = await migrateModelCredential("tok", "30812345", {
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return { ok: true, status: 200, text: async () => "{}" }
+    },
+  })
+  assert.equal(ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, BILLING_MIGRATION_URL)
+  assert.equal(BILLING_MIGRATION_URL, "https://astronstudio-api-volces-prod.xf-yun.com/billing-migration/api/migration/start")
+  const { init } = calls[0]
+  assert.equal(init.method, "POST")
+  assert.equal(init.headers.Authorization, "Bearer tok")
+  assert.equal(init.headers["Content-Type"], "application/json")
+  assert.match(init.headers["Idempotency-Key"], /^[0-9a-f-]{36}$/)
+  assert.deepEqual(JSON.parse(init.body), { user_id: "30812345" })
+})
+
+test("migrateModelCredential retries 408/425/429/5xx and network errors on one key, stops on other 4xx, never throws", async () => {
+  const statuses = [503, 429, "net", 408, 425]
+  const keys = []
+  let n = 0
+  assert.equal(
+    await migrateModelCredential("tok", "u", {
+      fetchImpl: async (_url, init) => {
+        keys.push(init.headers["Idempotency-Key"])
+        const s = statuses[n++]
+        if (s === "net") throw new Error("ECONNRESET")
+        return { ok: false, status: s, text: async () => "" }
+      },
+    }),
+    false,
+  )
+  assert.equal(n, 5, "five tries at most")
+  assert.equal(new Set(keys).size, 1, "one Idempotency-Key across the retries")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++, { ok: false, status: 400, text: async () => "" }) })
+  assert.equal(n, 1, "a 400 isn't retried")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++ ? { ok: true, status: 200, text: async () => "" } : { ok: false, status: 502, text: async () => "" }) })
+  assert.equal(n, 2, "stops at the first success")
+
+  // 5 秒的总时限按时钟算：过了时限不再发。
+  let clock = 0
+  n = 0
+  await migrateModelCredential("tok", "u", {
+    nowMs: () => clock,
+    fetchImpl: async () => {
+      n++
+      clock += 3000
+      return { ok: false, status: 503, text: async () => "" }
+    },
+  })
+  assert.equal(n, 2)
+
+  n = 0
+  assert.equal(await migrateModelCredential("tok", "", { fetchImpl: async () => (n++, null) }), false)
+  assert.equal(n, 0, "no uid, no call")
+})
+
+test("loader migrates each key once before handing it over, and a failed migration doesn't hold the key back", async () => {
+  const key = modelJwt({ uid: "30812345", iat: 1, exp: 2 })
+  const bodies = []
+  const plugin = createPlugin({
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), BILLING_MIGRATION_URL)
+      bodies.push(JSON.parse(init.body))
+      return { ok: false, status: 404, text: async () => "" }
+    },
+  })
+  // uid 以凭据里的为准，粘贴时手填的（这里是手机号）不用。
+  const auth = { type: "api", key, metadata: { uid: "18800000000" } }
+  const [a, b] = await Promise.all([plugin.auth.loader(async () => auth), plugin.auth.loader(async () => auth)])
+  assert.deepEqual(a, { baseURL: MODEL_GATEWAY_BASE, apiKey: key })
+  assert.deepEqual(b, a)
+  assert.deepEqual(await plugin.auth.loader(async () => auth), a)
+  assert.deepEqual(bodies, [{ user_id: "30812345" }], "one migration for the key, however many loads")
+
+  // 不是 JWT 的凭据退回账号 metadata 里的 uid。
+  await plugin.auth.loader(async () => ({ type: "api", key: "opaque", metadata: { uid: "u-meta" } }))
+  assert.deepEqual(bodies.at(-1), { user_id: "u-meta" })
 })
 
 const okRes = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
@@ -556,6 +658,71 @@ test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
     studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }) }),
     (e) => e.transient === true && e.signIn === undefined,
   )
+})
+
+// plugins#2342：失败应答以前只留 desc，message/msg 与不是 JSON 的正文都被丢掉，
+// 卡片和 magpie 日志里只剩一个状态码。应答自己说的话要带上；desc 优先、空 body、
+// 登录失效判定一字不改。
+test("a failed reply says what its body said", async () => {
+  const session = { token: "T", ssoSessionId: "S", accountId: "A" }
+  const textRes = (text, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => text })
+  const call = (text, status) => studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => textRes(text, status) })
+
+  // 没有 desc 时补 message / msg。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, message: "参数无效" })),
+    (e) => e.message === "测试 失败（HTTP 200：参数无效）",
+  )
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, msg: "服务繁忙" }), 503),
+    (e) => e.message === "测试 失败（HTTP 503：服务繁忙）" && e.transient === true,
+  )
+  // desc 在就照旧用它，message 不抢。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 7, desc: "拒绝", message: "别的" })),
+    (e) => e.message === "测试 失败（HTTP 200：拒绝）",
+  )
+
+  // 不是 JSON：正文开头约 200 字，HTML 标签去掉、空白折叠。
+  await assert.rejects(
+    call("<html><body>\n  <p>网关超时，请稍后再试</p>\n</body></html>", 502),
+    (e) => e.message === "测试 返回的不是 JSON（HTTP 502：网关超时，请稍后再试）" && e.signIn === undefined,
+  )
+  await assert.rejects(call("x".repeat(500), 502), (e) => /x{200}…/.test(e.message))
+
+  // 空 body、没有可说的话：消息和以前完全一样。
+  await assert.rejects(call("", 502), (e) => e.message === "测试 返回的不是 JSON（HTTP 502）")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7 }), 500), (e) => e.message === "测试 失败（HTTP 500）")
+
+  // code 80000 / desc 里的「重新登录」仍是登录失效，不看 message。
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 80000, message: "别的" })), (e) => e.signIn === "expired")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7, desc: "登录异常，请重新登录" })), (e) => e.signIn === "expired")
+
+  // 应答里像令牌的一串要打码，请求里的会话值更不能回显。
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJl"].join(".")
+  const real = { token: "tok-1234567890", ssoSessionId: "sso-1234567890", accountId: "18800000000" }
+  await assert.rejects(
+    studioJson("points/balance", { session: real, operation: "测试", fetchImpl: async () => textRes(`拒绝：${jwt} / tok-1234567890`, 500) }),
+    (e) => /拒绝/.test(e.message) && !/eyJhbGci/.test(e.message) && !/tok-1234567890/.test(e.message),
+  )
+})
+
+// 签到走的是同一个 studioJson：失败消息里也要有应答说的话。
+test("a failed check-in says what the reply's body said", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes("membership/plan-config")) {
+        return { ok: false, status: 502, text: async () => JSON.stringify({ flag: false, code: 11001001, message: "签到配置服务不可用" }) }
+      }
+      throw new Error(`unexpected ${url}`)
+    },
+    sleepImpl: async () => {},
+  })
+  const out = await plugin.auth.checkin(async () => checkinAuth)
+  assert.equal(out.outcome, "failed")
+  assert.match(out.message, /HTTP 502/)
+  assert.match(out.message, /签到配置服务不可用/)
 })
 
 test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {

@@ -185,14 +185,19 @@ itself.
   - an MD5 signature;
   - the machine id and the client's headers.
   - `Cosy-Version`: the worker runtime version that Qoder's desktop app
-    ships (1.1.96-hotfix.8 in app 0.5.20, since 0.2.75, #1560; before
-    that 1.1.69 in app 0.4.8, from 0.2.23, #281), because
+    ships (1.1.107-hotfix.5 in app 0.6.8, since 0.2.100, #2186; before
+    that 1.1.102-hotfix.6 in app 0.6.6, from 0.2.93, #2186,
+    1.1.96-hotfix.8 in app 0.5.20, from 0.2.75, #1560, and 1.1.69 in
+    app 0.4.8, from 0.2.23, #281), because
     `Cosy-ClientType` says the desktop app.
 
 **Reading the reply**
 
 - Qoder's SSE comes back as a chat completion, streamed or not, with
   reasoning and usage.
+- The credits Qoder charged the request (its usage's `credits`, after any
+  discount) go to magpie as `usage.credit`, which the Usage page shows on
+  the request's row (since 0.2.97). A usage that names none says none.
 - Tool calls Qoder writes as XML or JSON in its text become tool calls.
   Tool calls it sends the OpenAI way keep Qoder's id.
 - Two calls sent the OpenAI way at one index, each with its own id, are
@@ -225,6 +230,8 @@ itself.
 |---|---|
 | A refused sign-in (no code, or code 105) | 401 |
 | A quota (codes 110, 112–119, 122) | 429 |
+| A used-up allowance in words with a 401 or 403 ("Daily allowance exhausted…", since 0.2.95, #2332) | 429 with Qoder's words; the sign-in kept and not renewed |
+| A model's free use for the day spent, Qoder offering to go on with Credits (codes 145, 146; since 0.2.96, #2332) | 429 with Qoder's words. With the provider's **Continue with Credits** switch on (off unless you turn it on), the request is sent once more with `Cosy-Paid-Confirmed: true`, as Qoder's Continue does, and that request can spend Credits; asked again, 429. Qoder and Qoder CN |
 | A model the account's listing has off while its usage says no credits are left (since 0.2.64, #880) | 429 usage limit reached, with the credits used and the model; a model off with credits left, or whose usage can't be read, stays 400 `unknown or disabled model`, and an id Qoder never served is that 400 at once |
 | Busy or queued for the model (code 10605) | Since 0.2.28 the request waits in Qoder's queue as Qoder's client does (below), then is sent again; since 0.2.62 a streamed request is answered 200 at once and kept alive with SSE comments for up to an hour (since 0.2.71, 5 minutes when the queue hasn't moved with nothing ahead), its outcome in the stream; past the wait, 503 with `Retry-After` from Qoder's `retryAfterSeconds` (30s when it gives none). Since 0.2.40, when magpie has another candidate after this request (`x-magpie-fallback: 1`), the 503 comes at once, saying the queue and how many are ahead, and magpie asks the next. The sign-in is untouched |
 | Qoder's content safety check refusing the conversation (an HTTP 406 such as "Session blocked, Please clear context try again", or code 406) | Since 0.2.82, 400 with error type `content_filter` and code 406, Qoder's words first: magpie reads it as a refusal of the content, asks the next candidate as its refusal setting allows, and rests no account. The plugin asks Qoder once, and the sign-in is untouched |
@@ -503,6 +510,14 @@ A sign-in reads the user info, and a renewal reads it again (outside the token l
 so an account stored by an earlier version shows the phone on the card at its next
 renewal. A failed read changes nothing and never costs a sign-in.
 
+## Free credits (since 0.2.99)
+
+The daily check-in's credits are added to the account's add-on credits.
+While that pool has credits left, its window says `free`, so a magpie
+group spending free quota first spends the account first, whatever its
+plan. Qoder answers one add-on pool with no split, so add-on credits
+bought in a pack count as free too. The plan's own credits never do.
+
 ## Dedicated credit packages (since 0.2.91)
 
 A package in the usage's `dedicatedResourcePackages` (SOTA Exclusive
@@ -567,8 +582,9 @@ which sends them as the account, on the device token (`Bearer`,
 rotated once and the page asked again.
 
 International campaigns also need Qoder's native device identity:
-`Cosy-MachineToken` and `Cosy-MachineType`. Without them, the server can
-return HTTP 200 but omit the daily claim. The plugin reads them from
+`Cosy-MachineToken` and `Cosy-MachineType`, with `Cosy-MachineCode` when
+the helper names one (since 0.2.94, as Qoder's app sends it). Without them,
+the server can return HTTP 200 but omit the daily claim. The plugin reads them from
 Qoder's own `runtime-info` helper for the signed-in uid, sharing an
 in-flight read and caching it in memory for an hour. The same identity
 goes on the list, the claim and a device-token retry; it is not saved in

@@ -247,6 +247,7 @@ test("splitPromptParts keeps every byte, in order, within the limit, and never s
 test("the replay budget follows the model's window", () => {
   assert.ok(seedHelpers, "index.mjs has the seed helpers")
   assert.equal(maxReplayBytes("gemini-3.8-flash-low"), Math.min(4 * 1024 * KIB, (1048576 - 65536 - 32768) * 2))
+  assert.equal(maxReplayBytes("gemini-4-neon-high"), (524288 - 65536 - 32768) * 2)
   assert.equal(maxReplayBytes("claude-sonnet-4-6-thinking"), (250000 - 64000 - 32768) * 2)
   assert.equal(maxReplayBytes("some-new-model"), 384 * KIB)
   assert.equal(seedsHistory("1.5.17"), true)

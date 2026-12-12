@@ -32,7 +32,10 @@ export async function refresh(input, opts = {}) {
     console.error("[free-tokens] fetch failed:", e.message);
     const prev = readLast(last);
     if (!prev) {
-      writeAtomic(path, "window.__FREE_TOKENS__ = { error: true, meta: { generatedAt: " + JSON.stringify(new Date().toISOString()) + " } };\n");
+      const marker = { error: true, meta: { generatedAt: new Date().toISOString() } };
+      if (typeof e.status === "number") marker.status = e.status;
+      if (typeof e.requestId === "string") marker.requestId = e.requestId;
+      writeAtomic(path, "window.__FREE_TOKENS__ = " + JSON.stringify(marker) + ";\n");
       return null;
     }
     // 读不到 AIHOT 时用上次读到的，档位按本机现状重新算

@@ -2,7 +2,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/QingJ01/magpie-agent-office)](https://github.com/QingJ01/magpie-agent-office/releases)
 [![magpie ≥ 0.1.1318](https://img.shields.io/badge/magpie-%E2%89%A5%200.1.1318-4f46e5)](https://usemagpie.ai)
-[![Tests](https://img.shields.io/badge/tests-167%20passing-22a35a)](#test)
+[![Tests](https://img.shields.io/badge/tests-237%20passing-22a35a)](#test)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **一个住在 magpie 窗口里的实时 Agent 办公室。** 直接读取各 Agent 自己的会话记录，把正在思考、执行工具、等待批准或已经完成的工作，变成真 3D 办公室里的小人；也可以切到等距画布、俯视 2D 或分组列表。
@@ -62,23 +62,26 @@ bun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天�
 | Kimi Code | `~/.kimi-code/sessions/*/*/agents/*/wire.jsonl` |
 | DeepSeek Harness | `~/.dsh/sessions/*/*/session.v4.jsonl[.zstd]` |
 | Gemini CLI · Qwen Code | `~/.gemini/tmp/*/chats/session-*`, `~/.qwen/tmp/*/chats/session-*` |
-| Pi · omp | `~/.pi/agent/sessions/*/*.jsonl`, `~/.omp/agent/sessions/*/*.jsonl`，以及 `~/.omp/profiles/*/agent/sessions` |
+| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（+ `conversation_summaries.db`） |
+| Pi · omp | `~/.pi/agent/sessions/*/*.jsonl`, `~/.omp/agent/sessions/*/*.jsonl`（含子 Agent `*/*/*.jsonl`），以及 `~/.omp/profiles/*/agent/sessions` |
 | Grok Build | `~/.grok/sessions/*/*/updates.jsonl` + `summary.json` |
 | Qoder · WorkBuddy · CodeBuddy | 各自的 `projects/*/*.jsonl`（Claude Code 格式） |
 | Cursor（编辑器 · CLI） | `~/.cursor/projects/*/agent-transcripts/*/*.jsonl`；有 `chats/*/*/meta.json` 的是 Cursor CLI，其余是编辑器 |
 
-`*_HOME` / `*_CONFIG_DIR` 覆盖变量都支持。Claude 子 Agent、Kimi 子 Agent、Grok 子 Agent 会标为子 Agent，并带父会话；OMP profiles 带 profile 名。其他 Agent（OpenCode 等）在通过 magpie 的模型工作时，仍会由异步网关钩子看到。
+`*_HOME` / `*_CONFIG_DIR` 覆盖变量都支持（`agy` 支持 `AGY_APP_DATA_DIR` / `AGY_HOME`）。Claude 子 Agent、omp 子 Agent、Kimi 子 Agent、Grok 子 Agent、agy 子 Agent 会标为子 Agent，并带父会话；OMP profiles 带 profile 名。其他 Agent（OpenCode 等）在通过 magpie 的模型工作时，仍会由异步网关钩子看到。
 
 ## 状态与办公室
 
 | 状态 | 在哪里 | 标记 |
 |---|---|---|
-| Thinking · 思考中 | 工位 | … |
-| Running tools · 执行中 | 工位，屏幕亮着 | 工具名、已运行时间 |
-| Replying · 回复中 | 工位 | 正在写入的回复 |
+| Thinking · 思考中 | 白板前 | … |
+| Running tools · 执行中 | 看在跑什么工具：命令去终端，读文件和搜索去书架，联网去地球仪，改文件和其他工具回自己的工位 | 工具名、已运行时间 |
+| Replying · 回复中 | 发件柜 | 正在写入的回复 |
 | Waiting for you · 等你回应 | 紫色区域，挥手 | **!** |
 | Done · 已完成 | 沙发、书架、咖啡台、乒乓球、街机、白板或电话亭 | ✓ / 摸鱼 |
 | Error · 错误 | 故障终端 | × |
+
+工具名按各 Agent 自己的叫法归类（Claude Code 的 Bash / Read / Edit / WebFetch，Codex 的 shell / apply_patch，Gemini 的 run_shell_command / read_file，agy 的 run_command / view_file / read_url_content 等，`mcp__` 前缀也认）。干活的人在工位之外的地方时，工位留给他回来；同一处站满了就在自己工位上做。两次工具调用之间的短暂思考不会让人来回跑：换地方要先稳定 1.5 秒。开了「减少动态效果」时人不走路，直接淡出、在新位置淡入（3D 中是一次短暂的切换）。
 
 工作 8 分钟没有新动静标 **No progress**，工具运行 10 分钟标 **No progress · 10m**，仍留在「工作中」；20 分钟后的完成会话进入摸鱼状态。办公室有五个活动点、可撸的猫、随本地时间变化的窗光，以及可拖拽缩放的相机。
 
@@ -174,7 +177,7 @@ bun bin/agent-office.mjs [--port 4545] [--hours 48] [--private] [--json] [--no-o
 bun test
 ```
 
-167 项测试覆盖会话解析（含新客户端）、隐私、路径与朝向、沙发合成、2D 活动点、相机、昼夜、3D API、CLI 与独立服务。3D 回归测试执行随包 THREE 的真实场景、几何、动画和矩阵路径，仅替换 GPU 边界；另有真实 magpie 页面宿主的浏览器回归脚本 `test/browser.mjs`，覆盖 Retina 窄视口、菜单边界、标签碰撞、切换与关闭文本后的 DOM。
+237 项测试覆盖会话解析（含新客户端）、隐私、路径与朝向、沙发合成、2D 活动点、按工具走去的工作区、相机、昼夜、3D API、CLI 与独立服务。3D 回归测试执行随包 THREE 的真实场景、几何、动画和矩阵路径，仅替换 GPU 边界；另有真实 magpie 页面宿主的浏览器回归脚本 `test/browser.mjs`，覆盖 Retina 窄视口、菜单边界、标签碰撞、切换与关闭文本后的 DOM。
 
 ```sh
 # 可选浏览器测试（另行安装 Playwright 与浏览器，先启动 magpie web）

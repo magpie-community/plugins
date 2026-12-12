@@ -2,7 +2,8 @@
 // for OpenCode and magpie.
 //
 // Signs in with a Loomy account (SMS code or a pasted session), forwards
-// chat completions to its OpenAI-compatible model gateway, lists its models,
+// chat completions, image generations and videos to its OpenAI-compatible
+// model gateway, lists its models,
 // reads its two point wallets, and presses its daily first-login grant (the
 // 每日赠送积分 refresh). Request shapes are ported from aimod-cc/agent2api
 // (MIT), providers/loomy, rewritten for magpie's plugin API.
@@ -216,6 +217,97 @@ function retryableRefusal(status, body) {
   })
 }
 
+/**
+ * Loomy's gateway refuses a request over its size limit with a 400 whose words
+ * say nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」
+ * ("the request is wrong, try again; if it keeps happening update the app").
+ *
+ * Measured against loomyad.xunfei.cn on 2026-12-11 and 12-12, four accounts,
+ * every rate-limited 429 retried rather than counted:
+ *
+ * - Everything given to the model is counted: the messages' contents (the
+ *   system message among them) and the tools' schemas. A request of 3,000,000
+ *   bytes of message content alone is answered; the same content with ~1.9 MB
+ *   of tool schemas beside it is refused. An agent that writes large files
+ *   puts most of its bytes in `tool_calls[].function.arguments`, and those
+ *   count too — a session refused at ~4.5 MB of body had 35K tokens of system
+ *   prompt and 17K of tool schemas in it.
+ * - It is not the characters: 1M CJK characters (three times the bytes of the
+ *   same ASCII ones) are refused where the ASCII are answered.
+ * - It is not the JSON that wraps it: the same request, pretty-printed so the
+ *   body is the same size but the content shorter, is answered.
+ * - One message of 3,145,476 bytes of content is answered and one of
+ *   3,145,477 is refused, every time; a body of that content is 3,145,623
+ *   bytes.
+ *
+ * magpie reads such a 400 as the request's own fault and ends the turn with
+ * it: the words match neither of the host's patterns — not `tooLongRe` (the
+ * conversation's length) nor `bodyCapWords` (the body's bytes) — so the agent
+ * is never told to compact and the group's other members are never asked,
+ * while a member that holds the request would have answered it. A session
+ * whose tool results, tool schemas and images carry it past the limit loses
+ * every turn that way (#2083).
+ *
+ * So a 400 that came with a request over the limit is said as what it is: the
+ * request's bytes over Loomy's ~3 MiB, in Loomy's own words beside them. The
+ * status is 413, the one the host reads as a body's bytes being over a cap
+ * (`byteCapRefusal`), so magpie does what it does for any provider's cap: it
+ * learns the cap, fits later requests under it (the oldest images of the
+ * history left out), and asks the group's other members for a request this
+ * one can't take.
+ *
+ * `sent` is the body this plugin sends — everything the gateway counts plus
+ * the JSON around it, a few hundred bytes more. The cap is 3 MiB less a
+ * little room, so a request the gateway refuses is counted and one it answers
+ * is not; the room costs nothing, a session over the limit being over it by
+ * megabytes.
+ *
+ * A 400 under that size is something else — a model that is gone, a tool
+ * schema the gateway can't read — and is left as it came, and a refusal that
+ * names its own cause is left as it came whatever the size.
+ */
+const BODY_CAP = 3 * 1024 * 1024 - 4096 // bytes of body Loomy still answers, with room
+// the refusal Loomy answers a request over its limit with, and the one it
+// answers a request it can't read with; the first is told as what it is, the
+// second only when the request was over the limit
+const CAP_SAID = /请求有误，请重试|若多次出现请更新应用版本/
+
+// vendorSaid is the message Loomy's own envelope carries: 「请求有误，请重试；
+// 若多次出现请更新应用版本」, so the agent is told what it said as well as the
+// size. The envelope is the one Loomy answers with: {"error":{"message":…}}.
+function vendorSaid(body) {
+  try {
+    const said = JSON.parse(body)?.error?.message
+    if (typeof said === "string" && said.trim()) return said.trim()
+  } catch {}
+  return "no reason given"
+}
+
+function bodyCapRefusal(status, body, sent) {
+  if (status !== 400 && status !== 413 && status !== 422) return null
+  if (sent <= BODY_CAP) return null
+  if (!CAP_SAID.test(body)) return null
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: `request body is too large: the request is ${(sent / 1048576).toFixed(1)} MB, over the 3 MB Loomy takes in one request (Loomy said: ${vendorSaid(body)})`,
+        type: "request_too_large",
+        param: null,
+        code: 413,
+        metadata: { provider_name: "iflytek-spark-loomy-2" },
+      },
+    }),
+    {
+      status: 413,
+      headers: {
+        "content-type": "application/json",
+        "x-loomy-vendor-status": String(status),
+        "x-loomy-body-bytes": String(sent),
+      },
+    },
+  )
+}
+
 // The gateway refuses a session with HTTP 200 and a business code, on the
 // model paths as on the others: a made-up or dropped session on
 // /api/v1/chat/completions, asked for a stream, got 200 application/json
@@ -373,8 +465,24 @@ async function tokenRequest(method, path, session, body) {
     if (AUTH_CODES.has(codeOf(payload))) throw expired(messageOf(payload) || `code=${codeOf(payload)}`)
     throw new Error(deniedText(res.status, messageOf(payload) || text))
   }
-  const payload = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(`Loomy 接口返回 HTTP ${res.status}`)
+  const text = await res.text().catch(() => "")
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!res.ok) {
+    // what the reply says, when it has no message field: the first ~200
+    // characters of a body that isn't JSON, so a failed check-in's card and
+    // magpie's log say more than the status (plugins#2342)
+    let said = messageOf(payload)
+    if (!said && !payload) {
+      const head = text.trim().slice(0, 16384)
+      said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+        .replace(/\s+/g, " ").trim()
+      if (said.length > 200) said = said.slice(0, 200).trimEnd() + "…"
+    }
+    throw new Error(`Loomy 接口返回 HTTP ${res.status}${said ? `：${said}` : ""}`)
+  }
   if (!payload) throw new Error("Loomy 接口返回了无法解析的内容")
   return payload
 }
@@ -492,13 +600,23 @@ function catalogModel(entry) {
   const config = { name: name || id }
   const limit = {}
   const context = toNum(entry?.context_window ?? entry?.context_length ?? entry?.limit?.context)
-  const output = toNum(entry?.max_tokens ?? entry?.limit?.output)
+  const output = toNum(entry?.max_tokens ?? entry?.max_output_tokens ?? entry?.limit?.output)
   if (context != null) limit.context = context
   if (output != null) limit.output = output
   if (Object.keys(limit).length) config.limit = limit
   if (caps.reasoning) config.reasoning = true
   if (caps.function_calling) config.tool_call = true
   if (caps.vision) config.modalities = { input: ["text", "image"], output: ["text"] }
+  // the kinds the vendor lists, in OpenCode's config shape too
+  const { inputs, outputs, added } = modalitiesOf(entry)
+  if (inputs || outputs || added) {
+    const known = inputs ?? config.modalities?.input ?? ["text"]
+    const input = [...new Set([...known, ...(added ?? [])])]
+    config.modalities = {
+      input: caps.vision === true && !input.includes("image") ? [...input, "image"] : input,
+      output: outputs ?? config.modalities?.output ?? ["text"],
+    }
+  }
   if (rate) config.rate = rate
   return { id, config }
 }
@@ -514,6 +632,21 @@ function listedModel(was, m, entry) {
   const caps = entry?.capabilities ?? {}
   const had = was?.capabilities ?? { temperature: true, toolcall: true, input: { text: true }, output: { text: true } }
   const capabilities = { ...had, input: { ...(had.input ?? { text: true }) } }
+  // what the model takes and makes, as the vendor lists it: Seedance's
+  // output ["video"], the image models' ["image"]. Read without it, every
+  // model went as one that answers in text, so magpie's video picker had
+  // none of Loomy's video models (Sun QAQ on Discord)
+  const { inputs, outputs, added } = modalitiesOf(entry)
+  if (outputs) capabilities.output = Object.fromEntries(KINDS.map((k) => [k, outputs.includes(k)]))
+  if (inputs) {
+    capabilities.input = Object.fromEntries(KINDS.map((k) => [k, inputs.includes(k)]))
+    capabilities.attachment = inputs.some((k) => k !== "text")
+  }
+  for (const k of added ?? []) {
+    if (!KINDS.includes(k)) continue
+    capabilities.input[k] = true
+    if (k !== "text") capabilities.attachment = true
+  }
   if (typeof caps.reasoning === "boolean") capabilities.reasoning = caps.reasoning
   if (typeof caps.function_calling === "boolean") capabilities.toolcall = caps.function_calling
   if (typeof caps.vision === "boolean") {
@@ -527,6 +660,158 @@ function listedModel(was, m, entry) {
     limit: { ...(was?.limit ?? {}), ...(m.config.limit ?? {}) },
     capabilities,
   }
+}
+
+// KINDS are the kinds of input and output OpenCode's capabilities name
+const KINDS = ["text", "image", "audio", "video", "pdf"]
+
+// modalitiesOf is what a /api/v1/models row says the model takes and makes,
+// read as Loomy 2.0's own client reads its catalog (official-models.js
+// normalizeOfficialModels): capabilities.{input,output}_modalities, else
+// modalities.{input,output}, else architecture.{input,output}_modalities,
+// and a row of type "image" or "video" makes that. Undefined where the row
+// says nothing, so what was known of the model stays.
+function modalitiesOf(entry) {
+  const list = (...values) => {
+    const v = values.find(Array.isArray)
+    if (!v) return undefined
+    return [...new Set(v.filter((k) => typeof k === "string").map((k) => k.trim().toLowerCase()).filter(Boolean))]
+  }
+  // Loomy 2.0's own reader (core/models/official-models.js) first; then the
+  // flat row /models has answered since 2026-11, {id, type: "chat" | "image"
+  // | "video", input_modalities, context_length, max_output_tokens}, where
+  // the type says what the model makes, ahead of any flat output list. The
+  // flat input list is known to leave image out for a model that reads
+  // images (qwen-3.8-max), so it only adds kinds (added), never takes one
+  // away.
+  const inputs = list(entry?.capabilities?.input_modalities, entry?.modalities?.input, entry?.architecture?.input_modalities)
+  const added = inputs ? undefined : list(entry?.input_modalities)
+  const type = typeof entry?.type === "string" ? entry.type.trim().toLowerCase() : ""
+  const outputs =
+    list(entry?.capabilities?.output_modalities, entry?.modalities?.output, entry?.architecture?.output_modalities) ??
+    (["image", "video"].includes(type) ? [type] : undefined) ??
+    list(entry?.output_modalities)
+  return { inputs, outputs, added }
+}
+
+// ── videos ─────────────────────────────────────────────────────────────────
+//
+// Loomy makes videos (Seedance) at the same gateway's OpenAI-shaped videos
+// API, as Loomy 2.0's own video tool asks it (src/adapters/videos/
+// video-service.js, src/core/tools/video-tools.js):
+//   POST {base}/videos {model, prompt?, size, seconds?, generate_audio,
+//     frame_images?: [{type: "image_url", image_url: {url}, frame_type:
+//     "first_frame"}]}, with an Idempotency-Key, answers a task
+//     {id: "video-…", status, …};
+//   GET {base}/videos/{id} is the task again: queued, in_progress,
+//     acceptance_unknown, then completed, failed, cancelled or expired;
+//   GET {base}/videos/{id}/content is the mp4, or a redirect to it that the
+//     client follows without the session.
+// A body over 3 MiB is refused, sizes are 720p (1280x720, the default) and
+// 1080p (1920x1080), Fast/Mini/Flash models make 720p only, seconds are 4 to
+// 15 or -1 (the model's), audio is asked for unless turned off, and one
+// first frame is the only image a video takes.
+const VIDEO_MAX_BYTES = 3 * 1024 * 1024
+const VIDEO_SIZES = { "720p": "720p", "1280x720": "1280x720", "16:9": "720p", "1080p": "1080p", "1920x1080": "1920x1080" }
+const videoLimitedTo720p = (model) => /(?:^|[^a-z])(?:fast|mini|flash)(?:[^a-z]|$)/i.test(model)
+const VIDEO_ID = /^video-[A-Za-z0-9_-]{1,180}$/
+
+// loomyVideoBody is magpie's request for a video (internal/gateway/video.go
+// remoteVideoBody: model, prompt, seconds and size as strings, the first
+// frame a data URL in input_reference) as Loomy's videos API takes it, or
+// {status, message} saying what Loomy doesn't make
+function loomyVideoBody(text) {
+  let req
+  try {
+    req = JSON.parse(text)
+  } catch {
+    return { status: 400, message: "a request that isn't JSON" }
+  }
+  if (!req || typeof req !== "object" || Array.isArray(req)) return { status: 400, message: "a request that isn't a JSON object" }
+  const model = typeof req.model === "string" ? req.model.trim() : ""
+  if (!model) return { status: 400, message: "视频请求缺少 model" }
+  const refs = Array.isArray(req.reference_images) ? req.reference_images.length : req.reference_images ? 1 : 0
+  if (req.last_frame || refs)
+    return { status: 400, message: "Loomy 的视频只收一张首帧图（image / input_reference），不收尾帧和参考图" }
+  const asked = req.size == null ? "" : String(req.size).trim()
+  const size = asked ? VIDEO_SIZES[asked.toLowerCase()] : "720p"
+  if (!size) return { status: 400, message: `Loomy 的视频只有 720p（1280x720）和 1080p（1920x1080）两种尺寸，不支持 ${asked}` }
+  if (videoLimitedTo720p(model) && (size === "1080p" || size === "1920x1080"))
+    return { status: 400, message: `模型 ${model} 最高支持 720p，请改用 720p，或换支持 1080p 的模型` }
+  const body = { model }
+  const prompt = typeof req.prompt === "string" ? req.prompt.trim() : ""
+  if (prompt) body.prompt = prompt
+  body.size = size
+  if (req.seconds != null && req.seconds !== "") {
+    const n = Number(req.seconds)
+    if (!Number.isInteger(n) || (n !== -1 && (n < 4 || n > 15)))
+      return { status: 400, message: `Loomy 的视频时长是 4 到 15 秒的整数，或 -1（由模型决定），不支持 ${req.seconds}` }
+    body.seconds = n
+  }
+  body.generate_audio = typeof req.generate_audio === "boolean" ? req.generate_audio : true
+  const first = req.input_reference
+  const url = typeof first === "string" ? first : first?.image_url?.url ?? first?.image_url ?? first?.url
+  if (first != null && first !== "") {
+    if (typeof url !== "string" || !/^(data:image\/|https:\/\/)/i.test(url))
+      return { status: 400, message: "首帧图要是图片的 data URL 或 https 地址" }
+    body.frame_images = [{ type: "image_url", image_url: { url }, frame_type: "first_frame" }]
+  }
+  if (!body.prompt && !body.frame_images) return { status: 400, message: "视频需要提示词或首帧图" }
+  const json = JSON.stringify(body)
+  if (Buffer.byteLength(json) > VIDEO_MAX_BYTES)
+    return { status: 413, message: "视频请求超过 Loomy 的 3 MiB 上限，请缩小首帧图后再试" }
+  return { json }
+}
+
+// asOpenAIVideo is a Loomy task as magpie reads an OpenAI video object: a
+// status of queued, in_progress, completed or failed, the error's message.
+// acceptance_unknown (Loomy doesn't know yet whether the task was taken) is
+// still going; cancelled and expired are ended, so failed, with why.
+function asOpenAIVideo(task) {
+  const out = { ...task }
+  if (out.object == null) out.object = "video"
+  const err = task.error && typeof task.error === "object" ? task.error : null
+  const errorOf = (code, message) => ({ code: String(err?.code ?? err?.type ?? code), message: String(err?.message || message) })
+  switch (task.status) {
+    case "acceptance_unknown":
+      out.status = "in_progress"
+      break
+    case "cancelled":
+      out.status = "failed"
+      out.error = errorOf("cancelled", "Loomy 的视频任务已取消")
+      break
+    case "expired":
+      out.status = "failed"
+      out.error = errorOf("expired", "Loomy 的视频任务已过期，视频不再保留")
+      break
+    case "failed":
+      out.error = errorOf("failed", "Loomy 没有说明视频为什么失败")
+      break
+  }
+  if (typeof out.seconds === "number") out.seconds = String(out.seconds)
+  return out
+}
+
+// publicHttps is whether a download address Loomy redirects to is a public
+// https one, which is fetched without the session, as the client does
+// (video-service.js safeUrl)
+function publicHttps(href) {
+  let u
+  try {
+    u = new URL(href)
+  } catch {
+    return false
+  }
+  if (u.protocol !== "https:" || u.username || u.password) return false
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return false
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h)
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])]
+    return !(a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127))
+  }
+  if (h.includes(":")) return !(h === "::1" || h === "::" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:"))
+  return true
 }
 
 // ── the plugin ─────────────────────────────────────────────────────────────
@@ -656,6 +941,94 @@ export async function LoomyAuthPlugin({ client } = {}) {
           }
           return businessRefusal(res, now)
         }
+        // videos at the same gateway, as Loomy 2.0's video tool asks for
+        // them (see loomyVideoBody): the session in token and Authorization
+        // as on every path here, the client's name, and on a start a fresh
+        // Idempotency-Key and a TurnId. A start that failed after it was sent
+        // isn't sent again: magpie tries the next account or member only on
+        // an answer, and Loomy may have taken it
+        const video = async (method, path, body, signal) => {
+          const now = (await getAuth()) ?? a
+          const session = now?.access ?? a.access
+          if (!session) return errorResponse(401, "Loomy 登录态缺失，请重新登录")
+          const headers = {
+            Accept: "application/json",
+            token: session,
+            Authorization: `Bearer ${session}`,
+            "X-Loomy-Client": `loomy-desktop/${CLIENT_VERSION}`,
+          }
+          if (method === "POST")
+            Object.assign(headers, { "Content-Type": "application/json;charset=utf-8", "Idempotency-Key": randomUUID(), TurnId: randomUUID() })
+          let res
+          try {
+            res = await fetch(`${modelBase()}${path}`, { method, headers, body, signal, redirect: "manual" })
+          } catch (e) {
+            return errorResponse(502, e?.message ?? String(e))
+          }
+          return { res, now }
+        }
+        const videoTask = async (method, path, body, signal, wantId) => {
+          const got = await video(method, path, body, signal)
+          if (got instanceof Response) return got
+          const { res, now } = got
+          if (res.status === 401 || res.status === 403) return deniedStatus(res, now)
+          if (!res.ok) {
+            const raw = await res.text().catch(() => "")
+            return errorResponse(res.status, `Loomy 视频服务返回 ${res.status}: ${raw.slice(0, 4096) || "无错误说明"}`)
+          }
+          const checked = await businessRefusal(res, now)
+          if (checked.status !== 200) return checked
+          let task
+          try {
+            task = JSON.parse(await checked.text())
+          } catch {
+            return errorResponse(502, "Loomy 视频服务的回答不是 JSON")
+          }
+          if (!task || typeof task.id !== "string" || !VIDEO_ID.test(task.id) || (wantId && task.id !== wantId))
+            return errorResponse(502, "Loomy 视频服务回答的不是视频任务")
+          return new Response(JSON.stringify(asOpenAIVideo(task)), { status: 200, headers: { "content-type": "application/json" } })
+        }
+        const videoContent = async (id, signal) => {
+          const got = await video("GET", `/videos/${encodeURIComponent(id)}/content`, undefined, signal)
+          if (got instanceof Response) return got
+          const { res, now } = got
+          let download = res
+          if ([301, 302, 303, 307, 308].includes(res.status)) {
+            const at = res.headers.get("location")
+            let target
+            try {
+              target = new URL(at ?? "", `${modelBase()}/`).href
+            } catch {}
+            // fetched without the session, never sent anywhere but a public
+            // https address or the gateway itself
+            if (!target || (!publicHttps(target) && new URL(target).origin !== new URL(modelBase()).origin))
+              return errorResponse(502, `Loomy 视频服务给的下载地址不可用：${String(at ?? "").slice(0, 200) || "空"}`)
+            try {
+              download = await fetch(target, { signal, redirect: "error" })
+            } catch (e) {
+              return errorResponse(502, `视频下载失败：${e?.message ?? e}`)
+            }
+            if (!download.ok) return errorResponse(502, `视频下载失败：HTTP ${download.status}`)
+          } else {
+            if (res.status === 401 || res.status === 403) return deniedStatus(res, now)
+            if (!res.ok) {
+              const raw = await res.text().catch(() => "")
+              return errorResponse(res.status, `Loomy 视频服务返回 ${res.status}: ${raw.slice(0, 4096) || "无错误说明"}`)
+            }
+            // JSON where the video should be: a sign-in refusal (100002) or
+            // a task not made yet, never the video
+            if (/json/i.test(res.headers.get("content-type") ?? "")) {
+              const checked = await businessRefusal(res, now)
+              if (checked.status !== 200) return checked
+              const raw = await checked.text().catch(() => "")
+              return errorResponse(502, `Loomy 没有给出视频文件：${raw.slice(0, 600) || "空"}`)
+            }
+          }
+          const headers = { "content-type": download.headers.get("content-type")?.startsWith("video/") ? download.headers.get("content-type") : "video/mp4" }
+          const length = download.headers.get("content-length")
+          if (length) headers["content-length"] = length
+          return new Response(download.body, { status: 200, headers })
+        }
         return {
           baseURL: modelBase(),
           apiKey: "loomy",
@@ -663,11 +1036,24 @@ export async function LoomyAuthPlugin({ client } = {}) {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
             const pathname = new URL(url).pathname
             if (/\/images\/generations$/.test(pathname)) return draw(await bodyText(input, init), init.signal)
+            const method = String(init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+            if (/\/videos$/.test(pathname) && method === "POST") {
+              const made = loomyVideoBody(await bodyText(input, init))
+              if (!made.json) return errorResponse(made.status, made.message)
+              return videoTask("POST", "/videos", made.json, init.signal)
+            }
+            const asked = /\/videos\/([^/]+)(\/content)?$/.exec(pathname)
+            if (asked && method === "GET") {
+              const id = decodeURIComponent(asked[1])
+              if (!VIDEO_ID.test(id)) return errorResponse(404, `不是 Loomy 的视频任务：${id.slice(0, 200)}`)
+              if (asked[2]) return videoContent(id, init.signal)
+              return videoTask("GET", `/videos/${encodeURIComponent(id)}`, undefined, init.signal, id)
+            }
             // /images/edits is not served: magpie sends an edit to a plugin
             // as multipart (internal/gateway/draw.go drawImages), and no one
             // has measured what Loomy's gateway takes for one (#609)
             if (!/\/chat\/completions$/.test(pathname))
-              return errorResponse(404, "only chat completions and image generations are served")
+              return errorResponse(404, "only chat completions, image generations and videos are served")
             let chat
             try {
               chat = JSON.parse(await bodyText(input, init))
@@ -684,6 +1070,10 @@ export async function LoomyAuthPlugin({ client } = {}) {
               foldReasoning(chat)
               if (prefersTagFormat(chat.model)) rewriteImagesToTags(chat)
             } catch {}
+            // the body as it goes on the wire: everything the gateway counts
+            // (messages, system, tools, tool calls) and the JSON around it
+            const body = JSON.stringify(chat)
+            const sent = Buffer.byteLength(body, "utf8")
             let res
             try {
               res = await fetch(`${modelBase()}/chat/completions`, {
@@ -697,7 +1087,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
                   Authorization: `Bearer ${session}`,
                   ...clientHeaders(now),
                 },
-                body: JSON.stringify(chat),
+                body,
                 signal: init.signal,
               })
             } catch (e) {
@@ -708,6 +1098,8 @@ export async function LoomyAuthPlugin({ client } = {}) {
               const raw = await res.text().catch(() => "")
               const refusal = retryableRefusal(res.status, raw)
               if (refusal) return refusal
+              const capped = bodyCapRefusal(res.status, raw, sent)
+              if (capped) return capped
               return errorResponse(res.status, `Loomy 上游返回 ${res.status}: ${raw.slice(0, 4096) || "无错误说明"}`)
             }
             // the answer streams through as it came (OpenAI-shaped); a 200
@@ -826,8 +1218,8 @@ export async function LoomyAuthPlugin({ client } = {}) {
       config.provider ??= {}
       const was = config.provider[ID] ?? {}
       // the static table (captured from the live endpoint) keeps the picker
-      // usable before the first sign-in; the models hook extends it from
-      // /api/v1/models once signed in
+      // usable before the first sign-in; once signed in the models hook
+      // lists /api/v1/models and drops the static ids it doesn't name
       config.provider[ID] = {
         name: NAME,
         npm: "@ai-sdk/openai-compatible",
@@ -847,11 +1239,21 @@ export async function LoomyAuthPlugin({ client } = {}) {
           // one it had and the models picked from it
           if (codeOf(payload) && codeOf(payload) !== OK) return fellBack(p.models)
           const entries = Array.isArray(payload?.data) ? payload.data : []
+          const listed = new Set()
           for (const entry of entries) {
             const m = catalogModel(entry)
             if (!m) continue
             p.models[m.id] = listedModel(p.models[m.id], m, entry)
+            listed.add(m.id)
           }
+          // an empty list says nothing about the account: what was given stays
+          if (!listed.size) return fellBack(p.models)
+          // the static table is the catalog of 2026-10, there for before a
+          // sign-in. Loomy answers an id it no longer lists with Spark
+          // (spark-x2.6-low), with a 200, so a static id the account's list
+          // doesn't name would go out as a model it isn't (plugins#2273).
+          // auto is Loomy's own router, never a listed model, and stays
+          for (const id of Object.keys(STATIC_MODELS)) if (id !== "auto" && !listed.has(id)) delete p.models[id]
           return p.models
         } catch {
           return fellBack(p.models)
@@ -870,6 +1272,9 @@ function fellBack(models) {
 // for tests
 export const _internal = {
   retryableRefusal,
+  bodyCapRefusal,
+  vendorSaid,
+  BODY_CAP,
   businessRefusal,
   ID,
   NAME,
@@ -889,4 +1294,9 @@ export const _internal = {
   totalOf,
   deviceId,
   clientHeaders,
+  modalitiesOf,
+  listedModel,
+  loomyVideoBody,
+  asOpenAIVideo,
+  publicHttps,
 }

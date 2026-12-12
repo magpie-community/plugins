@@ -611,6 +611,62 @@ test("a portal that is down fails the run instead of asking for a person", async
   }
 })
 
+// plugins#2342: 失败时正文说了什么要上卡，不是只剩 HTTP 状态；页面标签不进
+// 消息，Bearer 值打码。
+test("a failed claim says the portal's own words, not just the status", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response("<html><body><h1>502 Bad Gateway</h1><p>上游网关不可用 Bearer plainvalue</p></body></html>", 502)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 502/)
+  expectMatch(got.message, /上游网关不可用/)
+  expectMatch(got.message, /Bearer …/)
+  expectNotMatch(got.message, /plainvalue/)
+  expectNotMatch(got.message, /<[a-z\/]/)
+})
+
+test("a portal error page says what it said, not just the status", async () => {
+  const fetch = mockFetch(() => response("<html><head><title>502 Bad Gateway</title></head><body><h1>上游网关不可用</h1></body></html>", 502))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const value = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(value.plan, "白鹿通行证")
+  expectMatch(value.error, /门户返回 HTTP 502/)
+  expectMatch(value.error, /上游网关不可用/)
+})
+
+// plugins#2342: JSON 正文取它的 message；会话自己的 cookie 值、回复里不是会话值
+// 的 JWT 都打码；不是 JSON 的长正文在 200 字处截断。
+test("a failed claim keeps a JSON message with the session's values and a JWT masked", async () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhYmMifQ", "c2lnbmF0dXJl"].join(".")
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response(JSON.stringify({ message: `限流 sid=abcdefgh12345 csrf=zzzzzzzz9999 ${jwt}` }), 429)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "sid=abcdefgh12345; csrf=zzzzzzzz9999" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 429/)
+  expectMatch(got.message, /sid=… csrf=… …/)
+  expectNotMatch(got.message, /abcdefgh12345/)
+  expectNotMatch(got.message, /zzzzzzzz9999/)
+  expectNotMatch(got.message, /eyJzdWIiOiJhYmMifQ/)
+})
+
+test("a long reply is cut at 200 characters", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response("y".repeat(500), 503)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "sid=abcdefgh12345" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 503：y{200}…/)
+  expectNotMatch(got.message, /y{201}/)
+})
+
 // #1828: LingYingNX's Chrome++ portable, unpacked at D:\普通软件\Chrome++_beta\Chrome
 // and registered as the default browser (the command below is their registry's,
 // from #1557), with no Chrome or Edge under Program Files.

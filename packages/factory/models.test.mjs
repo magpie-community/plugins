@@ -335,3 +335,91 @@ test("every model in droid 1.21.1's picker is offered, or left out for a reason"
   expect(entry1211("gpt-6.2-sol-ultrafast")).toContain("apiRequest:it,")
   expect(DROID_1211).toContain('it=D({parallelToolCalls:!0,extendedCache:!0,safetyId:!0,verbosity:"low",serviceTier:"ultrafast"})')
 })
+
+// A user on X (magpie 0.1.6200, plugin 0.1.67): Factory offers GPT-6.3
+// Astra, and refreshing the plugin's models never brought it in. A refresh
+// reads the plugin's own table again (droid has no endpoint that lists
+// models), so the list moves only with a plugin release brought up to
+// droid's. The cases are droid 1.32.4's entries, factory-cli/LATEST on
+// 2026-12-12.
+const DROID_1324 = readFileSync(new URL("./testdata/droid-1.32.4-models.txt", import.meta.url), "utf8")
+
+function entry1324(id) {
+  const line = DROID_1324.split("\n").find((l) => l.startsWith(`"${id}":{id:"${id}",`))
+  if (!line) throw new Error(`${id} is not in the fixture`)
+  return line
+}
+
+const NEW_1324 = ["gpt-6.3-astra", "gpt-6.3-astra-fast"]
+
+test("droid 1.32.4's GPT-6.3 Astra and its Fast Mode are offered as droid has them", async () => {
+  const got = await models()
+  const hooks = await FactoryAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const listed = await hooks.provider.models({ id: "factory" }, {})
+  // L, the GPT-6 family's limits: 1,050,000 in all, 128,000 of it output
+  expect(DROID_1324).toContain("function O(t,o){return j({maxInputTokens:t-o,maxOutputTokens:o})}")
+  const [, total, output] = DROID_1324.match(/^L=O\((\d+),(\d+)\)$/m)
+  for (const id of NEW_1324) {
+    const text = entry1324(id)
+    const row = _internal.MODELS.find((r) => r.id === id)
+    expect(text).toContain("contextLimits:L,")
+    for (const m of [got[id], listed[id]]) {
+      expect(m).toBeDefined()
+      expect(m.name).toBe(text.match(/,name:"([^"]+)"/)[1])
+      expect(m.limit).toEqual({ context: Number(total), output: Number(output) })
+      expect(m.rate).toBe(Number(text.match(/cost:\{tokenMultiplier:([\d.]+)/)[1]))
+      expect(m.provider?.npm ?? m.api?.npm).toBe("@ai-sdk/openai")
+      expect(Object.keys(m.variants)).toEqual(JSON.parse(text.match(/reasoningEffort:\{supported:(\[[^\]]*\])/)[1]))
+    }
+    expect(row.upstream).toBe(JSON.parse(text.match(/apiProviders:(\[[^\]]*\])/)[1])[0])
+    expect(got[id].attachment).toBe(!text.includes("images:!1"))
+    // behind a feature flag of Factory's, and not served in its EU region,
+    // as GPT-6.2 Astra
+    expect(text).toMatch(/featureFlag:V\.Gpt63Astra(Fast)?,/)
+    expect(text).toContain("regionOverrides:{eu:{apiProviders:[]}}")
+    // the same as GPT-6.2 Astra's, field for field
+    const sibling = _internal.MODELS.find((r) => r.id === id.replace("6.3", "6.2"))
+    expect({ ...row, id: 0, name: 0 }).toEqual({ ...sibling, id: 0, name: 0 })
+    expect(_internal.CORE.includes(id)).toBe(false)
+  }
+  // the Fast Mode is GPT-6.3 Astra at the priority tier (fastBody)
+  expect(DROID_1324).toContain('ae=w({parallelToolCalls:!0,extendedCache:!0,safetyId:!0,verbosity:"low",serviceTier:"priority"})')
+  const fast = entry1324("gpt-6.3-astra-fast")
+  expect(fast).toContain('baseVariant:"gpt-6.3-astra"')
+  expect(fast).toContain("apiRequest:ae,")
+  expect(entry1324("gpt-6.3-astra")).toContain("apiRequest:k,")
+  const { body } = _internal.fastBody("/api/llm/o/v1/responses", JSON.stringify({ model: "gpt-6.3-astra", service_tier: "priority", input: "hi" }))
+  expect(JSON.parse(body)).toEqual({ model: "gpt-6.3-astra-fast", service_tier: "priority", input: "hi" })
+  // GPT-6.3 Astra goes on the non-Fast models' tail, so magpie's first 24
+  // stay as they were (#119)
+  const ids = Object.keys(got)
+  expect(ids.indexOf("gpt-6.3-astra")).toBe(ids.indexOf("muse-spark-open") + 1)
+  expect(ids.at(-1)).toBe("gpt-6.3-astra-fast")
+})
+
+test("every model in droid 1.32.4's picker is offered, or left out for a reason", async () => {
+  const got = await models()
+  const picker = [...DROID_1324.match(/^Ke=(\[.*\])$/m)[1].matchAll(/id:"([^"]+)"|variants:\[([^\]]*)\]/g)]
+    .flatMap((m) => m[1] ? [m[1]] : JSON.parse(`[${m[2]}]`))
+  expect(picker).toContain("gpt-6.3-astra")
+  expect(picker).toContain("gpt-6.3-astra-fast")
+  const reason = {
+    auto: "router", "auto-fast": "router",
+    "garnet-07-15": "unreleased", "atlas-07-21": "unreleased", "aster-07-15": "unreleased",
+    "gpt-6-astra-ultrafast": "opt-in", "gpt-6.1-sol-ultrafast": "opt-in", "gpt-6.2-astra-ultrafast": "opt-in",
+    "gpt-6.2-sol-ultrafast": "tier",
+    "muse-spark-1.3": "wire",
+    // Responses on Amazon Bedrock (x-api-provider bedrock_openai), an
+    // upstream the plugin has never sent a request to
+    "ergo-1.0": "wire",
+    "claude-opus-4-7": "older", "claude-opus-4-6": "older", "claude-opus-4-5-20251101": "older",
+    "claude-sonnet-4-5-20250929": "older", "gpt-5.5-pro": "older", "gpt-5.4-mini": "older", "gpt-5.2": "older",
+    "gpt-5.2-codex": "older", "gpt-5.1-codex-max": "older", "grok-4.5": "older", "kimi-k2.5": "older",
+    "glm-5.1": "older", "glm-5": "older", "glm-4.7": "older",
+    "deepseek-v4-flash-0731": "older", "deepseek-v4-pro": "older",
+    "claude-opus-4-7-fast": "older", "claude-opus-4-6-fast": "older", "gpt-5.4-mini-fast": "older",
+  }
+  expect(picker.filter((id) => !got[id] && !reason[id])).toEqual([])
+  expect(Object.keys(reason).filter((id) => got[id])).toEqual([])
+  expect(entry1324("ergo-1.0")).toContain('apiEndpoint:"responses",apiProviders:["bedrock_openai"]')
+})

@@ -31,8 +31,8 @@
 //      `fetch`, and the account's live model list + quota are read from
 //      signed GETs.
 //   6. The gateway caps an account at 3 concurrent sessions (`TM.00001041`).
-//      Each account keeps one stable session id (`x-ot-session-id`), at most
-//      3 of its chats are in flight, and a cap answer is retried until a
+//      Each conversation keeps an OpenCode session ID (`x-ot-session-id`), while
+//      an account has at most 3 in-flight chats; a cap answer is retried until a
 //      session frees, then handed to magpie as a 429 so it can fail over.
 //   7. Chats always go upstream as SSE streams: CodeArts meters only streamed
 //      answers, so a caller that asked for JSON gets the stream folded back.
@@ -48,6 +48,7 @@ import { createServer } from "node:http"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { clientOptions, createTurnState, inferenceHeaders } from "./client-profile.mjs"
 
 const PROVIDER = "codearts"
 const NPM = "@ai-sdk/openai-compatible" // chat completions
@@ -211,12 +212,18 @@ const SESSION_HEADER = "x-ot-session-id"
 // which adds `ai-sdk/provider-utils/4.0.21` and `runtime/<navigator.userAgent,
 // lowercased>`; Bun's navigator.userAgent is `Bun/1.4.4`. What the plugin's
 // fetch sends never carries the caller's: Huawei's WAF answers
-// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`. The
-// user-agent is not signed, so this is set after signing.
+// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`.
+// The SDK adds this value after signing, for chat and non-chat requests.
 const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
 // What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
 // as a 403: the request was turned away, not the sign-in.
 const GATEWAY_REFUSED = "TM.00000001"
+// The codes the vendor's own agent (CodeArts Agent, huaweicloud.codearts-snap's
+// handleErrorCode) logs the user out on: the token missing (DEV.00000001 to 3)
+// or expired (APIG.0613). It names every other 403 NOT_IN_WHITELIST and keeps
+// the sign-in, as it does the authorisation codes TM.00001005 (not authorised),
+// TM.00001021 (free time over), TM.00020025 and TM.00020007 (no project).
+const SIGN_IN_GONE = /^(APIG\.0613|DEV\.0000000[123])$/
 // A gateway that queues the request answers 429 with `queue-status: queued`
 // and a `trace-id`; the agent polls this until the trace is `promoted`, then
 // sends the request again, and DELETEs it when it gives up.
@@ -224,9 +231,7 @@ const TRACE_QUEUE_URL = (traceId) => `${SNAP_HOST}/api/v1/concurrency/trace-queu
 const QUEUE_BUDGET_MS = 300_000
 /** magpie's: "1" when another candidate follows this request. */
 const FALLBACK_HEADER = "x-magpie-fallback"
-// Every chat of an account goes out under its one session id, so this gate is
-// what keeps the account within the vendor's 3 sessions: an option may only
-// lower it.
+// Per-account in-flight cap; options may lower, but not raise, the gateway limit.
 const ACCOUNT_MAX_INFLIGHT = 3
 const SESSION_RETRY_DELAYS_MS = [2_000, 4_000, 6_000, 8_000, 10_000] // the last repeats
 const SESSION_RETRY_BUDGET_MS = 150_000
@@ -603,8 +608,8 @@ function credentialFromTokenResponse(token, codeVerifier, keyPair) {
     refresh_token: token?.refresh_token,
     code_verifier: codeVerifier,
     dpop_private_key_jwk: keyPair.privateKeyJwk,
-    // Minted once per sign-in and kept across refreshes: the account's one
-    // upstream session, whichever process sends the request.
+    // Stable account key for the concurrency gate and legacy transport headers.
+    // Chat session and turn IDs are resolved from conversation history.
     session_id: randomHex(16),
   }
 }
@@ -1768,6 +1773,35 @@ function signInExpiredResponse(text) {
 }
 
 /**
+ * A request turned away again right after its credential was renewed. STS
+ * has just honoured the sign-in's refresh token, so the sign-in is alive:
+ * the request (or the account's access to it) is what was refused. A 503 that
+ * keeps the sign-in, for magpie to fail over; a refresh token that is gone
+ * shows at the next renewal, which marks it (unrenewedResponse).
+ */
+function refusedAfterRenewalResponse(status, text) {
+  return errorResponse(503, errorCodeOf(text), `CodeArts 续期后仍拒绝了这次请求（HTTP ${status}），登录仍有效，请稍后再试`, { "X-Magpie-Sign-In": "kept" })
+}
+
+/**
+ * A 403 is the account's sign-in gone only for the codes the vendor's agent
+ * logs out on (SIGN_IN_GONE). Any other 403 (an account, plan or permission
+ * refusal) is passed on as it came, with the sign-in kept; the WAF's
+ * `TM.00000001` is a 503 (gatewayRefusedResponse).
+ */
+function forbiddenResponse(res, text) {
+  const code = errorCodeOf(text)
+  if (SIGN_IN_GONE.test(code)) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+  if (isGatewayBusy(code, text)) return gatewayRefusedResponse(text)
+  return rebuildResponse(res, text, { "X-Magpie-Sign-In": "kept" })
+}
+
+/** The WAF's refusal, by its code or by its words (网络繁忙) under another code or none. */
+function isGatewayBusy(code, text) {
+  return code === GATEWAY_REFUSED || /网络繁忙/.test(String(text ?? ""))
+}
+
+/**
  * A stale credential that couldn't be renewed: turned away for good, a 401
  * that marks the sign-in; or only for now (STS unreachable, a DPoP proof
  * refused), a 503 that keeps it, for magpie to try again or fail over.
@@ -2000,17 +2034,16 @@ async function signFor(cred, method, url, body, extraSigned) {
 }
 
 /**
- * Mark a 401/403 the way magpie reads a sign-in that is gone; a 403 the
- * gateway's WAF gave (`TM.00000001`) is the request turned away, not the
- * sign-in (#1900).
+ * Mark a 401 the way magpie reads a sign-in that is gone, unless the
+ * credential was just renewed (`renewed`): then the sign-in is alive and the
+ * refusal a 503 that keeps it (refusedAfterRenewalResponse). A 403 marks it
+ * only for a code that means it (forbiddenResponse); the WAF's `TM.00000001`
+ * is the request turned away (#1900).
  */
-async function withSignInMark(res) {
+async function withSignInMark(res, renewed = false) {
   if (res.status !== 401 && res.status !== 403) return res
-  if (res.status === 403) {
-    const text = await res.text().catch(() => "")
-    if (errorCodeOf(text) === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
-    return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
-  }
+  if (res.status === 403) return forbiddenResponse(res, await res.text().catch(() => ""))
+  if (renewed) return refusedAfterRenewalResponse(res.status, await res.text().catch(() => ""))
   const h = new Headers(res.headers)
   h.set("X-Magpie-Sign-In", "expired")
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h })
@@ -2021,13 +2054,13 @@ async function withSignInMark(res) {
  * The sign-in is kept, and magpie tries the next account or member.
  */
 function gatewayRefusedResponse(text) {
-  return errorResponse(503, GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
+  return errorResponse(503, errorCodeOf(text) || GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
 }
 
 /**
  * The plugin's per-request fetch. A chat is reshaped (see prepareChatBody),
- * signed with the account's temporary credentials and sent under the account's
- * one Chat-Id/Session-Id, after taking one of its in-flight permits. Then:
+ * signed with the account's temporary credentials and conversation/turn
+ * headers, after taking an account in-flight permit. Then:
  * - `TM.00001041` (a 400, or a 200's first event) is retried, re-signed, until
  *   a session frees or the budget runs out — then a 429, which magpie fails
  *   over on;
@@ -2062,6 +2095,9 @@ async function signedFetch(cred, input, init, context) {
   else body = new Uint8Array()
   // The body is part of the signature, so it is reshaped before signing.
   const parsed = body.length > 0 ? safeJson(new TextDecoder().decode(body)) : null
+  // Hash the original history before shortening tool names or shaping thinking.
+  const isChat = typeof parsed?.model === "string" && Array.isArray(parsed.messages)
+  const turn = isChat ? (context.turns ??= createTurnState(context.sessionId)).resolve(parsed.messages, baseHeaders) : null
   const chat = prepareChatBody(parsed, { ...context, station: stationOf(cred).id })
   if (chat) body = utf8(JSON.stringify(chat.body))
   const model = upstreamModelId(parsed?.model)
@@ -2070,22 +2106,27 @@ async function signedFetch(cred, input, init, context) {
 
   let active = cred
   const send = async () => {
-    const signed = await signFor(active, method, url, body, extra)
+    const identity = turn ? inferenceHeaders(turn, chat.body, CATALOG, { ...context, identityHeaders: baseHeaders }) : {}
+    const signed = await signFor(active, method, url, body, { ...extra, ...identity })
     const headers = new Headers(baseHeaders)
     // The body may have been reshaped: the transport counts it again.
     headers.delete("content-length")
+    if (turn) {
+      for (const name of ["ide-name", "ide-version", "plugin-name", "plugin-version"]) headers.delete(name)
+    }
     signed.forEach((value, key) => headers.set(key, value))
     headers.set("Chat-Id", context.chatId)
     headers.set("Session-Id", context.sessionId)
-    // The session headers the CodeArts agent sends: one session per account,
-    // a fresh trace per request.
-    headers.set(SESSION_HEADER, context.sessionId)
-    headers.set("user-session-id", context.sessionId)
-    headers.set("x-ot-parent-session-id", "")
-    headers.set("x-ot-trace-id", randomHex(16))
-    headers.set("x-ot-span-id", randomHex(8))
-    headers.set("x-snap-traceid", randomHex(16))
-    headers.set("lang", "en")
+    if (!turn) {
+      headers.set(SESSION_HEADER, context.sessionId)
+      headers.set("user-session-id", context.sessionId)
+      headers.set("x-ot-trace-id", randomHex(16))
+      headers.set("x-ot-span-id", randomHex(8))
+      headers.set("x-snap-traceid", randomHex(16))
+      headers.set("x-ot-parent-session-id", "")
+      headers.set("lang", "en")
+    }
+    if (turn) headers.delete("lang")
     headers.set("user-agent", CHAT_USER_AGENT)
     return context.fetcher(url, {
       ...init,
@@ -2110,7 +2151,7 @@ async function signedFetch(cred, input, init, context) {
     const next = await context.renewCredential(active)
     if (!next) return unrenewedResponse(context, text)
     active = next
-    return withSignInMark(await send())
+    return withSignInMark(await send(), true)
   }
 
   const release = await context.gate.acquire(signal)
@@ -2170,10 +2211,9 @@ async function signedFetch(cred, input, init, context) {
           }
           return unrenewedResponse(context, text)
         }
-        return signInExpiredResponse(text)
+        return renewed ? refusedAfterRenewalResponse(res.status, text) : signInExpiredResponse(text)
       }
-      if (res.status === 403 && code === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
-      if (res.status === 403) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+      if (res.status === 403) return forbiddenResponse(res, text)
       // The thinking parameter is the plugin's own: a model that refuses it
       // gets the request again as the caller wrote it.
       if (res.status === 400 && chat.injected && /thinking/i.test(text)) {
@@ -3125,7 +3165,16 @@ async function openSqlite(file) {
   } catch (e) {
     if (typeof Bun !== "undefined") throw e
   }
-  const { DatabaseSync } = await import("node:sqlite")
+  // The name is joined at run time so that nothing resolves it while this
+  // file is loaded. Bun resolves every import() in a file it loads as an
+  // entry point — magpie's plugin host runs plugins that way — and a Bun
+  // without node:sqlite (1.3.9 answers `No such built-in module`) fails the
+  // whole load with `Could not resolve: "node:sqlite"` before any of it runs,
+  // on a Bun that opens the IDE's file with bun:sqlite above and never
+  // reaches this line. A joined name is not a constant Bun can fold, so only
+  // Node, which does reach it, resolves it.
+  const nodeSqlite = ["node", "sqlite"].join(":")
+  const { DatabaseSync } = await import(nodeSqlite)
   return new DatabaseSync(file)
 }
 
@@ -3650,6 +3699,7 @@ async function checkDesktopCredential(cred, fetcher) {
 
 export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const fetcher = typeof options?.fetch === "function" ? options.fetch : fetch
+  const profile = clientOptions(options)
   // Tunables (magpie: `magpie plugin options <name> '{…}'`). `maxInflight` can
   // only lower the gate: above 3 the account would pass the vendor's cap.
   const maxInflight = Number.isInteger(options?.maxInflight) && options.maxInflight > 0
@@ -3675,6 +3725,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const accountState = (key) => {
     if (!accounts.has(key)) {
       accounts.set(key, {
+        turns: createTurnState(key),
         gate: createConcurrencyGate(maxInflight), benefit: null, regular: null, noBenefit: new Set(),
         claim: null, claiming: null, agentId: "", batches: undefined, batchesAt: 0,
         renewing: null, renewed: null, unconfirmed: null,
@@ -4027,7 +4078,8 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
       },
 
       // Every request the account makes is signed here.
-      async loader(getAuth) {
+      async loader(getAuth, provider = {}) {
+        const clientProfile = clientOptions({ ...profile, ...provider?.options })
         let account = await getAuth()
         let cred = credentialOf(account)
         if (!cred?.access_key_id || !cred?.secret_access_key) return {}
@@ -4100,13 +4152,15 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
           return (await renewCredential(cred)) ?? cred
         }
 
-        // One account = one upstream session and one in-flight budget.
+        // Stable account IDs still key the budget; wire sessions belong to turns.
         const ids = await accountSessionIds(cred)
         const state = accountState(ids.sessionId)
         // A station without opengw has no free models: none is sent as one.
         if (!stationOf(cred).opengw && state.benefit === null) state.benefit = new Set()
         const context = {
           ...ids,
+          turns: state.turns,
+          ...clientProfile,
           gate: state.gate,
           // The account's own model lists, read at each request (the models
           // hook keeps them current).

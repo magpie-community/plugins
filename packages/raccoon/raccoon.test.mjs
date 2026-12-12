@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { RaccoonAuthPlugin, _internal } from "./index.mjs"
@@ -38,6 +38,7 @@ afterEach(() => {
   if (topDir) rmSync(topDir, { recursive: true, force: true })
   topDir = null
   _internal.topBalance.clear()
+  _internal.claimWaiting.clear()
   _internal.renewed.clear()
   _internal.renewing.clear()
   _internal.unsaved.clear()
@@ -869,6 +870,56 @@ test("checkin returns failed instead of throwing when upstream errors", async ()
   expect(r.outcome).toBe("failed")
 })
 
+// a failed check-in says the status and what the reply's body said
+// (plugins#2342): the words of a body that isn't JSON, an HTML page's tags
+// dropped, a token-like run masked. A JSON body's message, and an empty
+// body, read as before.
+test("a failed check-in says what the reply's body said, not only the status", async () => {
+  const validTok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const auth = { type: "oauth", access: validTok, refresh: "", expires: Date.now() + 3600_000, onboardingSettled: true }
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const failed = async (body, a = auth) => {
+    startServer({
+      "GET /api/web/office/v3/setting_info": () => new Response(body, { status: 502 }),
+      "GET /api/web/points/v2/bills": () => new Response(body, { status: 502 }),
+      "GET /api/web/points/v1/bills": () => new Response(body, { status: 502 }),
+    })
+    return await hooks.auth.checkin(async () => a)
+  }
+  // a JWT that isn't the account's access token
+  const otherJwt = fakeJwt({ iss: "other", exp: Math.floor(Date.now() / 1000) + 3600 })
+
+  const plain = await failed("upstream connect error or disconnect/reset before headers")
+  expect(plain.outcome).toBe("failed")
+  expect(plain.message).toBe("HTTP 502：upstream connect error or disconnect/reset before headers")
+
+  const page = await failed("<html><body><h1>502 Bad Gateway</h1>\n<p>积分网关超时</p></body></html>")
+  expect(page.message).toBe("HTTP 502：502 Bad Gateway 积分网关超时")
+
+  const said = await failed('{"code":500,"message":"积分服务繁忙"}')
+  expect(said.message).toBe("积分服务繁忙")
+
+  const empty = await failed("")
+  expect(empty.message).toBe("HTTP 502")
+
+  // a token-like run in the reply never goes into the message
+  const leaked = await failed(`refused Bearer s3cr3t-value and ${validTok}`)
+  expect(leaked.message).toBe("HTTP 502：refused Bearer … and …")
+  expect(leaked.message).not.toContain(validTok)
+  expect(leaked.message).not.toContain("s3cr3t-value")
+
+  // each mask on its own: the account's access token when it isn't a JWT, and
+  // a JWT that isn't the account's
+  const mine = await failed("token at-1234567890 refused", { ...auth, access: "at-1234567890" })
+  expect(mine.message).toBe("HTTP 502：token … refused")
+  const other = await failed(`refused ${otherJwt}`)
+  expect(other.message).toBe("HTTP 502：refused …")
+  expect(other.message).not.toContain(otherJwt)
+
+  const long = await failed("x".repeat(400))
+  expect(long.message).toBe("HTTP 502：" + "x".repeat(200) + "…")
+})
+
 test("60s renewed cache persists tokens via save without calling /refresh twice", async () => {
   const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
   const freshTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
@@ -907,6 +958,118 @@ test("60s renewed cache persists tokens via save without calling /refresh twice"
   expect(refreshed?.access).toBe(freshTok)
   expect(refreshed?.refresh).toBe("RT-1")
   expect(savesB.at(-1)?.refresh).toBe("RT-1")
+})
+
+test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (magpie#7668)", async () => {
+  const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const model = "sn-sensenova-6-8-flash-p"
+  const sse = "data: " + JSON.stringify({ model: "upstream", choices: [{ delta: { content: "2" } }] }) + String.fromCharCode(10,10) + "data: [DONE]" + String.fromCharCode(10,10)
+  let seen
+  let seenHeaders
+  let rawBody
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": async (req) => {
+      rawBody = await req.text()
+      seen = JSON.parse(rawBody)
+      seenHeaders = req.headers
+      return seen.stream
+        ? new Response(sse, { headers: { "content-type": "text/event-stream" } })
+        : Response.json({ choices: [{ message: { content: "2" } }] })
+    },
+  })
+  const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const cases = [
+    [{ reasoning: "x", reasoning_content: "x" }, "assistant", true],
+    [{ reasoning: "x", reasoning_content: "different" }, "assistant", false],
+    [{ reasoning: { text: "x" }, reasoning_content: { text: "x" } }, "assistant", true],
+    [{ reasoning: 1, reasoning_content: 1 }, "assistant", false],
+  ]
+  for (const [extra, role, stream] of cases) {
+    const message = { role, content: "c", ...extra }
+    const result = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model, stream, messages: [message] }),
+    })
+    expect(result.status).toBe(200)
+    expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false)
+    expect(seen.messages[0].reasoning_content).toEqual(extra.reasoning_content)
+    expect(seenHeaders.get("authorization")).toBe(`Bearer ${token}`)
+    expect(seenHeaders.get("content-type")).toContain("application/json")
+    const cl = seenHeaders.get("content-length")
+    if (cl !== null) expect(Number(cl)).toBe(Buffer.byteLength(rawBody, "utf8"))
+  }
+  // standalone reasoning is real thinking text: keep it, including on an
+  // assistant tool-call turn, and keep reasoning_details untouched.
+  const toolTurn = { role: "assistant", content: "", reasoning: "plan A: call get_number",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "get_number", arguments: "{}" } }] }
+  for (const [msg, label] of [
+    [{ role: "assistant", content: "c", reasoning: "x" }, "lone reasoning"],
+    [{ role: "assistant", content: "c", reasoning_content: "x" }, "lone reasoning_content"],
+    [{ role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }, "reasoning_details"],
+    [{ role: "tool", tool_call_id: "c1", content: "result", reasoning: "x", reasoning_content: "x" }, "tool message"],
+    [toolTurn, "assistant tool-call turn"],
+  ]) {
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model, stream: false, messages: [msg] }),
+    })
+    expect(seen.messages[0]).toEqual(msg)
+  }
+
+  // negative: ids that merely contain the parts, and a non-flash id, are
+  // untouched - the match is exact (yetone's review).
+  const untouched = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+  for (const other of ["sn-sensenova-6-8-flash-lite-p", "sn-sensenova-6-5-flash", "sn-glm-5-3-flash", "sn-kimi-k3"]) {
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: other, stream: true, messages: [untouched] }),
+    })
+    expect(seen.messages[0]).toEqual(untouched)
+  }
+  // positive: both measured ids get the rewrite
+  for (const exact of ["sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-lite"]) {
+    const msg = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: exact, stream: true, messages: [msg] }),
+    })
+    expect(seen.messages[0].reasoning).toBeUndefined()
+    expect(seen.messages[0].reasoning_content).toEqual("x")
+  }
+})
+
+test("a relative URL input bypasses the optional rewrite safely and reaches fetch unchanged", async () => {
+  // The reasoning hook calls new URL() on the request path. A relative/odd
+  // input must not throw there: the request continues on the normal path
+  // with its original input and init untouched.
+  const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    calls.push({ input, init })
+    return Response.json({ choices: [] })
+  }
+  try {
+    const input = "http://[not-a-valid-url"
+    const body = JSON.stringify({ model: "sn-sensenova-6-8-flash-lite", messages: [
+      { role: "assistant", content: "x", reasoning: "a", reasoning_content: "b" },
+    ] })
+    const init = { method: "POST", body, headers: { "content-type": "application/json" } }
+    const res = await loader.fetch(input, init)
+    expect(res.status).toBe(200)
+    const chat = calls.find((c) => c.input === input)
+    expect(chat).toBeDefined()
+    // The malformed URL cannot be parsed, so the hook leaves the body alone
+    // rather than throwing or rewriting it.
+    expect(chat.init.body).toBe(body)
+    // The normal fetch path builds the desktop headers; only require that
+    // the caller's Content-Type survived and the request was not corrupted.
+    expect(new Headers(chat.init.headers).get("content-type")).toBe("application/json")
+    expect(chat.init.method).toBe("POST")
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 test("loader refreshes on 401, strips x-api-key, rewrites split SSE stream, and passes 402 through", async () => {
@@ -1024,6 +1187,74 @@ test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839
   expect(res.status).toBe(429)
   expect(res.headers.get("retry-after")).toBeNull()
   expect(await res.text()).toBe(body)
+})
+
+test("a chat goes with the desktop client's headers, not the agent's (plugins#2290)", async () => {
+  const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let seen = null
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": (req) => {
+      seen = Object.fromEntries(req.headers.entries())
+      return Response.json({ id: "1", choices: [{ message: { content: "ok" } }] })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({
+    type: "oauth",
+    access: tok,
+    refresh: "",
+    expires: Date.now() + 3600_000,
+    accountId: "Mason",
+  }))
+  // what an agent's request reaches the plugin with: its own User-Agent and
+  // SDK headers, and the AI SDK's placeholder key
+  await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "user-agent": "claude-cli/2.1.0 (external, cli)",
+      "x-stainless-lang": "js",
+      "x-stainless-package-version": "0.60.0",
+      "anthropic-beta": "fine-grained-tool-streaming-2025-05-14",
+      authorization: "Bearer raccoon",
+      "x-api-key": "raccoon",
+      "content-type": "application/json",
+      accept: "*/*",
+    },
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }] }),
+  })
+  expect(seen).not.toBeNull()
+  const want = _internal.clientChatHeaders()
+  for (const [k, v] of Object.entries(want)) expect(seen[k.toLowerCase()], k).toBe(v)
+  expect(seen["user-agent"]).toBe("AsyncOpenAI/Python 2.8.0")
+  expect(seen["x-stainless-lang"]).toBe("python")
+  expect(seen["x-client-name"]).toBe("@raccoon/office-desktop")
+  expect(seen["x-client-version"]).toBe("v1.3.0")
+  expect(seen["x-client-channel"]).toBe("official")
+  expect(seen.accept).toBe("application/json")
+  expect(seen.authorization).toBe(`Bearer ${tok}`)
+  expect(seen["x-api-key"]).toBeUndefined()
+  expect(seen["anthropic-beta"]).toBeUndefined()
+  expect(seen["x-raccoon-call-kind"]).toBe("session_turn")
+  expect(seen["x-raccoon-session-id"]).toMatch(/^[0-9a-f-]{36}$/)
+})
+
+test("the client's platform and system names are the desktop app's", () => {
+  expect(_internal.clientPlatform("darwin", "arm64")).toBe("desktop-macos-arm64")
+  expect(_internal.clientPlatform("win32", "x64")).toBe("desktop-windows-x64")
+  expect(_internal.clientPlatform("linux", "ia32")).toBe("desktop-linux-x86")
+  const win = _internal.clientChatHeaders("win32", "x64")
+  expect(win["X-Stainless-OS"]).toBe("Windows")
+  expect(win["X-Stainless-Arch"]).toBe("x64")
+  expect(win["x-client-platform"]).toBe("desktop-windows-x64")
+  if (process.platform === "darwin") {
+    // macOS's own version (sw_vers'), as major.minor.patch, never the Darwin
+    // kernel's (25.x on macOS 26)
+    const plist = readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8")
+    const product = /<key>ProductVersion<\/key>\s*<string>([0-9.]+)<\/string>/.exec(plist)[1]
+    const v = _internal.clientChatHeaders()["x-client-os-version"]
+    expect(v).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(`${v}.`.startsWith(`${product}.`)).toBe(true)
+  }
 })
 
 test("loader names the conversation and turn as the desktop client does", async () => {
@@ -2455,4 +2686,182 @@ test("auth.refresh handed the spent token of a renewal whose save failed gives t
   expect((await ask()).status).toBe(200)
   expect(tries).toBe(3)
   expect(asked).toEqual(["R0"])
+})
+
+// plugins #2211 (bitssly): from 2026-12-09 Raccoon's daily credits are
+// claimed by hand, behind an Aliyun captcha. setting_info says how the day
+// stands in daily_point_claim, the field client 1.3.0 reads to open its
+// claim popup; the claim itself (/points/v2/daily-claim/prepare, then
+// /points/v2/daily-claim with captcha_param) is never asked.
+function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted = false }) {
+  let opened = false
+  const calls = { settingInfo: 0, claimAsked: [], all: [] }
+  const refuseClaim = (req) => {
+    calls.claimAsked.push(new URL(req.url).pathname)
+    return Response.json({ code: 0, data: { claim_token: "T", points: 300, status: "claimed", granted_points: 300, available_points: 1 } })
+  }
+  // every request the plugin sends is in calls.all, for what a click sends (none)
+  const counted = (routes) =>
+    Object.fromEntries(Object.entries(routes).map(([k, h]) => [k, (req, u) => (calls.all.push(k), h(req, u))]))
+  startServer(counted({
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      calls.settingInfo += 1
+      return Response.json({ code: 0, message: "success", data: { point_grant_popups: [], daily_point_claim: claim } })
+    },
+    "POST /api/web/desktop/v1/login/points/grant": () =>
+      Response.json({ code: 0, data: granted ? { granted: true, popup: { points: 3000 } } : { granted: false } }),
+    "POST /api/web/points/v2/daily-claim/prepare": refuseClaim,
+    "POST /api/web/points/v2/daily-claim": refuseClaim,
+    "GET /api/web/points/v2/bills": () => {
+      if (opened && failBillsAfterOpen) return new Response("gateway timeout", { status: 504 })
+      return Response.json({ code: 0, data: { items: bills() } })
+    },
+    // the usage read's
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 0, data: { available_points: 600, daily_points: 0, reward_points: 600, monthly_points: 0, topup_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+  }))
+  return calls
+}
+
+const claimable = () => ({ enabled: true, status: "claimable", business_date_timestamp: Date.now() })
+
+test("credits waiting to be claimed read captcha, with where to claim them, and are never claimed (plugins #2211)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [dailyGrant("d-y", yesterday)] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(calls.settingInfo).toBe(1)
+  expect(r.outcome).toBe("captcha")
+  expect(r.message).toContain("待领取")
+  expect(r.message).toContain("24:00")
+  expect(r.message).toContain("资源用量 › 积分明细")
+  expect(r.message).toContain("https://xiaohuanxiong.com/work")
+  expect(r.message).not.toContain("已签到")
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("credits claimed in Raccoon read done (plugins #2211)", async () => {
+  const today = _internal.beijingTodayKey()
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  // claimed, and the grant is in the bills
+  let calls = raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [dailyGrant("d-t", today)] })
+  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done" })
+  expect(calls.claimAsked).toEqual([])
+  server.stop(true)
+  // claimed, the bills not showing it yet: Raccoon's word decides
+  calls = raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [] })
+  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", message: "今日每日积分已领取" })
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("claimable decides the day when the bills can't be read (plugins #2211)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], failBillsAfterOpen: true })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r.outcome).toBe("captcha")
+  expect(r.message).toContain("待领取")
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("the onboarding grant on a day whose credits wait still says where to claim them (plugins #2211)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  expect(r).toMatchObject({ outcome: "claimed", credit: 3000 })
+  expect(r.message).toContain("待领取")
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("an account whose credits aren't claimed by hand reads the bills as before (plugins #2211)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  for (const claim of [undefined, { enabled: false, status: "claimable" }, { enabled: true, status: "something-new" }]) {
+    raccoon2211Server({ claim, bills: () => [dailyGrant("d-y", yesterday)] })
+    const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+    expect(r.outcome).toBe("inactive")
+    expect(r.message).toContain("未入账")
+    server.stop(true)
+    raccoon2211Server({ claim, bills: () => [dailyGrant("d-t", today)] })
+    expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", message: "今日已签到" })
+    server.stop(true)
+  }
+})
+
+test("dailyClaimOf reads only enabled claims it knows (plugins #2211)", () => {
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: true, status: "claimable" } })).toBe("claimable")
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: true, status: "claimed" } })).toBe("claimed")
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: false, status: "claimable" } })).toBe("")
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: "true", status: "claimable" } })).toBe("")
+  expect(_internal.dailyClaimOf({ daily_point_claim: null })).toBe("")
+  expect(_internal.dailyClaimOf({})).toBe("")
+  expect(_internal.dailyClaimOf(null)).toBe("")
+})
+
+// plugins #2290 (ospfx): the captcha is the user's to answer, in Raccoon's
+// own page. While the day's credits wait, the card has a button that opens
+// that page in the user's browser; the plugin sends nothing for it.
+const raccoonAuth2290 = () => ({ ...raccoonAuth1809(), accountId: "Raccoon-2290" })
+
+test("credits waiting to be claimed put a button on the card that opens Raccoon's page and sends nothing (plugins #2290)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const items = [dailyGrant("d-y", yesterday)]
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => items })
+  const hooks = await RaccoonAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  // not before the check-in has seen them wait
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+  expect((await hooks.auth.checkin(async () => raccoonAuth2290())).outcome).toBe("captcha")
+  const u = await hooks.auth.usage(async () => raccoonAuth2290())
+  expect(u.error).toBeUndefined()
+  expect(u.actions).toEqual([_internal.CLAIM_ACTION])
+  expect(u.actions[0]).toMatchObject({ id: "daily-claim", labels: { zh: "领取每日积分" } })
+
+  // the click: Raccoon's own page, opened in the browser, and no request
+  const sent = calls.all.length
+  const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
+  expect(r.url).toBe("https://xiaohuanxiong.com/work")
+  expect(r.messages.zh).toContain("领取积分")
+  expect(r.message).toContain("browser")
+  expect(calls.all.length).toBe(sent)
+  expect(calls.claimAsked).toEqual([])
+  await expect(hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "claim-it" })).rejects.toThrow("no action")
+
+  // a restarted host still shows it: magpie asks a captcha's check-in no more that day
+  _internal.claimWaiting.clear()
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toEqual([_internal.CLAIM_ACTION])
+
+  // claimed in Raccoon: the day's grant is in the bills, and the button goes
+  items.unshift(dailyGrant("d-t", today))
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+  _internal.claimWaiting.clear()
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("no claim button for a magpie without card buttons, credits claimed, or a day gone by (plugins #2290)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  // OpenCode and an older magpie: no magpie input
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  let hooks = await RaccoonAuthPlugin({ client: {} })
+  expect((await hooks.auth.checkin(async () => raccoonAuth2290())).outcome).toBe("captcha")
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+  server.stop(true)
+
+  // claimed in Raccoon, the bills not showing it yet
+  hooks = await RaccoonAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [] })
+  expect((await hooks.auth.checkin(async () => raccoonAuth2290())).outcome).toBe("done")
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+  server.stop(true)
+
+  // yesterday's wait, read back by a restarted host
+  writeFileSync(join(topDir, "raccoon-daily-claim.json"), JSON.stringify({ "Raccoon-2290": yesterday }))
+  _internal.claimWaiting.clear()
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
 })

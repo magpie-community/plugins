@@ -15,7 +15,7 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 
 | 方式 | 做什么 | 需要 |
 |---|---|---|
-| **浏览器登录（会创建 API Key），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`，随后复用或创建本账号的 Token Plan API Key | 有 Edge 或 Chrome 的桌面环境 |
+| **浏览器登录（会创建 API Key），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`，随后复用或创建本账号的 Token Plan API Key | 有 Edge、Chrome、Chromium 或 Brave 的桌面环境（标准安装位置：Windows 上是 Edge、Chrome、Brave；macOS / Linux 上是 Edge、Chrome、Chromium、Brave；装了两个及以上时先问用哪个） |
 | **账号密码** | 控制台自己的 OIDC 授权码流，密码在本机封成 JWE 后才离开，明文不上网、不落盘。可同时粘贴一个已有的 API Key | 无（无头可用） |
 | **仅 API Key** | 只用粘贴的 key 服务模型；额度不可见 | 一个 API Key |
 
@@ -80,7 +80,10 @@ Windows 上 DPAPI 不可用时（漫游配置、损坏的 profile、没有用户
 ## English
 
 Unofficial. Three sign-in methods produce the same `sensenova-token-plan` account:
-browser sign-in (one-off Chromium, CDP capture of the OAuth redirect, then reuse or
+browser sign-in (one-off Chromium — Edge, Chrome, Chromium or Brave from its
+standard install location; on Windows that means Edge, Chrome and Brave, on
+macOS and Linux all four; when two or more are installed it asks which — CDP
+capture of the OAuth redirect, then reuse or
 create a Token Plan API key), the console password walk (headless fallback; the
 password is sealed to a JWE before it leaves the machine), and API key only
 (models, no credit pools).
@@ -90,6 +93,39 @@ or another SenseNova account's keys are never reused or pruned; two saved sign-i
 the same account share the prefix. Two provider options:
 create a key on browser sign-in (default on), prune old magpie keys (default off,
 keeps this account's newest two).
+
+A third option adds the context guard. It never judges a request before it is
+sent — HTTP 200 and every non-400 response pass through untouched, so a request
+the vendor serves is never blocked locally. After an upstream generic 400
+(`inference request is invalid`) an estimate of the prompt decides whether to
+re-label it as `400 context_length_exceeded`, keeping the vendor's message:
+
+- **Low estimate (default)** — the deliberately LOW under-count. A generic 400
+  is re-labelled only when that estimate already reaches the declared window.
+  It is not a mathematical lower bound, so a false positive is still possible.
+- **Generous estimate (`context_guard_generous_estimate`, off by default)** —
+  the entropy-fitted HIGH estimate, which re-labels more generic 400s. It is not
+  a tokenizer or a mathematical upper bound; a false positive costs at most one
+  extra context compaction/retry and never blocks a served request.
+
+Separately, `repair_reasoning_alias` (default on) drops only the replayed
+`reasoning` alias on flash-6.8 chat before sending, keeping `reasoning_content`
+as magpie core does. It has its own switch: turning `context_guard` off does not
+turn this repair off. The guard itself does not touch the request body.
+
+The low estimator under-counts measured text families (English ~6 bytes/token with measured run caps of 8/128/16/8/64, CJK 0.4/char, digits 3.5/char, emoji 2, images skipped, reply budget not counted); on the 21 training families it never exceeds the real count (median 0.58x). The high estimator is entropy-band calibrated on 33 API-measured families; it favours recall over precision. The full 33-family corpus (21 training + 12 held-out; each row has the exact text and API prompt_tokens/content) is committed in `testdata/high-estimator-corpus.json`. Across all 38 measured families (those 33 plus five magpie-core repeated-word fixtures) the high estimate stays at or above the real count, min 1.005x, median ~1.9x, max 3.08x. Structural overhead is per wire: chat 100 (measured 127), Anthropic 4, Responses 4. The window comes from the live catalogue.
+
+
+The guard covers **sensenova-\* models only**: SenseNova's 400 is the
+ambiguous one, so re-labelling it is the only way to tell an over-window request
+from a malformed one. DeepSeek answers with a precise Go error
+(`json: cannot unmarshal ...`), so its 400 already says what went wrong — guarding
+it there would add false-classification risk without adding disambiguation. Two
+options control the guard, plus the separate repair switch:
+
+- `context_guard` (default on) — the guard itself; off disables it everywhere and keeps every vendor error.
+- `context_guard_generous_estimate` (default off) — classify with the high estimate instead of the default low one.
+- `repair_reasoning_alias` (default on) — drop the replayed `reasoning` alias before sending; independent of the guard.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue

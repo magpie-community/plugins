@@ -3,6 +3,7 @@
 // sent to Factory's API with the headers droid sends. Ported from magpie's
 // built-in Factory account (internal/provider/factory*.go).
 
+import { breakToolRefLoops } from "./ref-loops.mjs"
 import { STATUS_CODES } from "node:http"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -74,7 +75,13 @@ const E4 = ["low", "medium", "high", "xhigh"]
 // feature flag of Factory's as Argon, Carbon and Hydrogen are: an account
 // it isn't on for may be refused it (will930128 on X, #1297). Left out:
 // GPT-6.2 Astra Ultra Fast (high-cost terms) and GPT-6.2 Sol Ultra Fast
-// (the ultrafast service tier, which the plugin doesn't send).
+// (the ultrafast service tier, which the plugin doesn't send). droid 1.32.4
+// (testdata/droid-1.32.4-models.txt, whose picker models.test.mjs holds the
+// list to now) adds GPT-6.3 Astra and its Fast Mode, at GPT-6.2 Astra's
+// limits, efforts and multipliers, behind Factory's Gpt63Astra and
+// Gpt63AstraFast flags and not in its EU region, as 6.2 Astra. Left out:
+// Amazon Ergo 1.0, Responses on Amazon Bedrock (x-api-provider
+// bedrock_openai), an upstream the plugin has never sent a request to.
 const MODELS = [
   ["claude-fable-5.1", "Fable 5.1", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],
   ["claude-fable-5", "Fable 5", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],
@@ -140,6 +147,8 @@ const MODELS = [
   ["gpt-6.1-terra", "GPT-6.1 Terra", RESPONSES, "openai", 1050000, 128000, E6, true, 0.4],
   ["gemini-4-neon", "Gemini 4 Neon", GEMINI, "google", 1048576, 65536, E4, true, 1.2],
   ["muse-spark-open", "Muse Spark Open", CHAT, "baseten", 1040000, 131072, E5, true, 0.5],
+  // droid 1.32.4's, after the rest for the same reason
+  ["gpt-6.3-astra", "GPT-6.3 Astra", RESPONSES, "openai", 1050000, 128000, E5, true, 3.2],
   // The Fast Mode models come last: magpie shows a provider with no models
   // picked only the first 24 of its list, and placed beside their base
   // models in 0.1.27 they pushed GPT-5.3-Codex, Grok 4.7, Grok 4.6, GLM-5.3
@@ -158,6 +167,7 @@ const MODELS = [
   ["glm-5.2-fast", "GLM-5.2 Fast", CHAT, "baseten", 524288, 131072, ["none", "high", "max"], false, 0.84],
   ["gpt-6.2-astra-fast", "GPT-6.2 Astra Fast Mode", RESPONSES, "openai", 1050000, 128000, E5, true, 6.4],
   ["gpt-6.2-sol-fast", "GPT-6.2 Sol Fast Mode", RESPONSES, "openai", 1050000, 128000, E5, true, 1.6],
+  ["gpt-6.3-astra-fast", "GPT-6.3 Astra Fast Mode", RESPONSES, "openai", 1050000, 128000, E5, true, 6.4],
 ].map(([id, name, wire, upstream, context, output, efforts, images, rate]) => ({ id, name, wire, upstream, context, output, efforts, images, rate }))
 
 // Model makers, not API hosts: e.g. GLM and Kimi both use Fireworks.
@@ -936,6 +946,12 @@ function geminiBody(model, body) {
   m.systemInstruction = si
   geminiTurns(m.contents)
   if (Array.isArray(m.tools)) for (const t of m.tools) if (t && typeof t === "object") toolDescriptions(t.functionDeclarations)
+  // a tool schema whose $refs loop through required fields (Codex's
+  // request_environment_input) is answered 400 "ref loops are only
+  // supported if they include optional or nullable property values" by
+  // Google for the whole request: such loops are broken (ref-loops.mjs,
+  // plugins#2183)
+  m = breakToolRefLoops(m).body
   // Gemini's route has no tool-output adaptation: escape every refused
   // phrase in its parts (functionResponse, systemInstruction) here.
   escapeDeep(m, REFUSED_PHRASES)

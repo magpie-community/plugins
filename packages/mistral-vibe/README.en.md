@@ -2,7 +2,7 @@
 
 Mistral's models in any agent, on a Le Chat plan's (Pro, Team, Student) Vibe allowance.
 
-Requests are made by Mistral's own Vibe over ACP (`vibe-acp`); the plugin never sends Mistral a model request itself (the card's read of the plan's billing, as Vibe's CLI reads it, is the one call it makes). Mistral accepts the use of its harnesses via ACP with third-party tools, so from 12-01 the use still counts against the plan's Vibe allowance, not the API allowance.
+Requests are made by Mistral's own Vibe over ACP (`vibe-acp`); the plugin never sends Mistral a model request itself (the calls it makes are the card's read of the plan's billing and the read of the account's model catalog, each as Vibe's CLI makes it). Mistral accepts the use of its harnesses via ACP with third-party tools, so from 12-01 the use still counts against the plan's Vibe allowance, not the API allowance.
 
 ## Use
 
@@ -19,4 +19,4 @@ The account's card shows the plan's Vibe month.
 - The agent's tools reach Vibe as an MCP server. Vibe asks before it runs each one; the plugin hands that question back to the agent as a `tool_use` and goes on with the same turn once the result comes.
 - Vibe makes no conversation titles, keeps no session log, and sends Mistral none of its usage and tool events (Vibe's own telemetry opt-out).
 - Vibe adds no "Co-Authored-By: Mistral Vibe" to commits (its `include_commit_signature` is off): the agent's own settings decide how its commits are signed.
-- Models: the ones your account's Vibe model catalog offers (DeepSeek V4.1 Flash and GLM 5.3 among them, as the plan allows); Mistral Medium 3.5 and Mistral Large 4 until Vibe has downloaded the catalog, a few seconds after its first conversation.
+- Models: the ones your account's Vibe model catalog offers (DeepSeek V4.1 Flash and GLM 5.3 among them, as the plan allows); read when the account is listed, so they are there right after signing in. Mistral Medium 3.5 and Mistral Large 4 when the catalog can't be read, or has nothing this plugin can run.

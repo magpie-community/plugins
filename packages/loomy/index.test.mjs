@@ -232,6 +232,86 @@ describe("chat", () => {
     expect(await res.text()).toContain("上下文超出长度限制")
   })
 
+  test("a request over Loomy's 3 MiB limit is said as a byte cap, in Loomy's words", async () => {
+    // Loomy's gateway refuses a request over its limit with a 400 that says
+    // nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」. magpie's
+    // tooLongRe and bodyCapWords match neither, so it ends the turn with it
+    // instead of asking the group's other members (#2083).
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.BODY_CAP)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    // 413 is the status magpie reads as a body's bytes being over a cap
+    expect(res.status).toBe(413)
+    const body = JSON.parse(await res.text())
+    expect(body.error.type).toBe("request_too_large")
+    expect(body.error.message).toContain("request body is too large")
+    // Loomy's own words are kept beside the size, so the agent is told them
+    expect(body.error.message).toContain("请求有误，请重试")
+    expect(res.headers.get("x-loomy-vendor-status")).toBe("400")
+  })
+
+  test("a request under Loomy's limit keeps the vendor's own refusal", async () => {
+    // the same words, but a request the gateway could take: something else is
+    // wrong with it, and it is not a size, so it is left as it came
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("请求有误，请重试")
+  })
+
+  test("a refusal that names its cause is left as it came", async () => {
+    // a request over the limit, but a refusal that says what is wrong: not a size
+    fake.state.chatRefusal = "模型不存在"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.BODY_CAP)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("模型不存在")
+  })
+
+  test("the whole request counts: tool schemas and tool-call arguments too", async () => {
+    // an agent that writes large files puts its bytes in tool-call arguments,
+    // and the tools' schemas are sent whole every turn: both count, so the
+    // body this plugin measures has to reach them
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const bigTools = [{ type: "function", function: { name: "write", description: "d".repeat(_internal.BODY_CAP), parameters: { type: "object", properties: {} } } }]
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: "hi" }], tools: bigTools }),
+    })
+    expect(res.status).toBe(413)
+
+    const bigCall = [{ role: "user", content: "hi" }, {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", type: "function", function: { name: "write", arguments: JSON.stringify({ body: "x".repeat(_internal.BODY_CAP) }) } }],
+    }]
+    const res2 = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: bigCall }),
+    })
+    expect(res2.status).toBe(413)
+  })
+
+  test("vendorSaid reads Loomy's message out of its envelope", () => {
+    expect(_internal.vendorSaid('{"error":{"message":"请求有误，请重试"}}')).toBe("请求有误，请重试")
+    expect(_internal.vendorSaid('{"error":{"type":"invalid_request_error"}}')).toBe("no reason given")
+    expect(_internal.vendorSaid("not json")).toBe("no reason given")
+  })
+
+
   test("reasoning effort folds to low/medium/high", async () => {
     const loader = await plugin.auth.loader(getAuth)
     await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
@@ -357,13 +437,14 @@ describe("chat", () => {
     expect(await res.json()).toEqual({ id: "c1", model: "spark-x", choices: [{ index: 0, message: { role: "assistant", content: "你好" }, finish_reason: "stop" }] })
   })
 
-  test("only chat completions and image generations are served", async () => {
+  test("only chat completions, image generations and videos are served", async () => {
     const loader = await plugin.auth.loader(getAuth)
-    for (const path of ["/api/v1/embeddings", "/api/v1/images/edits"]) {
+    for (const path of ["/api/v1/embeddings", "/api/v1/images/edits", "/api/v1/videos/video-1abc_DEF/remix"]) {
       const res = await loader.fetch(`${fake.gatewayUrl}${path}`, { method: "POST", body: "{}" })
       expect(res.status).toBe(404)
     }
     expect(fake.state.imageCalls).toHaveLength(0)
+    expect(fake.state.videoCalls).toHaveLength(0)
   })
 })
 
@@ -441,6 +522,202 @@ describe("images (#609)", () => {
   })
 })
 
+describe("videos (Sun QAQ on Discord)", () => {
+  // the request magpie's gateway writes for a video (internal/gateway/
+  // video.go remoteVideoBody): seconds as a string, the size as MCP's
+  // generate_video gives it, a first frame as a data URL
+  const frame = "data:image/png;base64,iVBORw0KGgo="
+  const start = (body) => loaderFetch("/api/v1/videos", { method: "POST", body: JSON.stringify(body) })
+  const loaderFetch = async (path, init) => (await plugin.auth.loader(getAuth)).fetch(`${fake.gatewayUrl}${path}`, init ?? {})
+
+  test("the vendor's video models say they make video, its image models images, its chat models text", async () => {
+    const list = await plugin.provider.models({ models: {} }, { auth: saved })
+    for (const id of ["seedance-2-0", "seedance-2-0-fast", "seedance-2-5"]) {
+      expect(list[id].capabilities.output).toEqual({ text: false, image: false, audio: false, video: true, pdf: false })
+      expect(list[id].capabilities.input.image).toBe(true)
+      expect(list[id].modalities).toEqual({ input: ["text", "image"], output: ["video"] })
+    }
+    expect(list["doubao-seedream-5-lite"].capabilities.output.image).toBe(true)
+    expect(list["doubao-seedream-5-lite"].capabilities.output.video).toBe(false)
+    // a row that lists no kinds stays a chat model
+    expect(list["spark-x"].capabilities.output).toEqual({ text: true })
+    expect(list["glm-5.3-flash"].capabilities.output).toEqual({ text: true })
+  })
+
+  test("the kinds are read where Loomy 2.0's client reads them", () => {
+    const m = _internal.modalitiesOf
+    expect(m({ capabilities: { output_modalities: ["Video"] } }).outputs).toEqual(["video"])
+    expect(m({ modalities: { input: ["text", "image"], output: ["video"] } })).toEqual({ inputs: ["text", "image"], outputs: ["video"] })
+    expect(m({ architecture: { output_modalities: ["image"] } }).outputs).toEqual(["image"])
+    expect(m({ type: "video" }).outputs).toEqual(["video"])
+    expect(m({ type: "chat" })).toEqual({ inputs: undefined, outputs: undefined, added: undefined })
+    expect(m({ capabilities: { output_modalities: ["video"] }, modalities: { output: ["text"] } }).outputs).toEqual(["video"])
+  })
+
+  test("the flat row /models answers since 2026-11 is read too: type, input_modalities, context_length, max_output_tokens", () => {
+    const m = _internal.modalitiesOf
+    // the type says what it makes, ahead of a flat output list
+    expect(m({ type: "Video", input_modalities: ["text", "image"] })).toEqual({ inputs: undefined, outputs: ["video"], added: ["text", "image"] })
+    expect(m({ type: "video", output_modalities: ["text"] }).outputs).toEqual(["video"])
+    expect(m({ type: "chat", output_modalities: ["text"] }).outputs).toEqual(["text"])
+    // the client's own lists come first
+    expect(m({ capabilities: { input_modalities: ["text"] }, input_modalities: ["text", "image"] })).toEqual({ inputs: ["text"], outputs: undefined, added: undefined })
+    const row = { id: "flat-chat", type: "chat", name: "Flat Chat · x2.0", context_length: 262144, max_output_tokens: 4096, input_modalities: ["text"] }
+    expect(_internal.catalogModel(row).config.limit).toEqual({ context: 262144, output: 4096 })
+    // a flat input list that leaves image out (qwen-3.8-max reads images
+    // but is listed as text) doesn't take image away from what was known
+    const was = { capabilities: { temperature: true, toolcall: true, input: { text: true, image: true }, output: { text: true }, attachment: true } }
+    const listed = _internal.listedModel(was, _internal.catalogModel(row), row)
+    expect(listed.capabilities.input).toEqual({ text: true, image: true })
+    expect(listed.capabilities.attachment).toBe(true)
+    expect(listed.capabilities.output).toEqual({ text: true })
+    expect(listed.limit).toEqual({ context: 262144, output: 4096 })
+  })
+
+  test("a start goes to /videos as Loomy's client asks: 720p, audio, the first frame", async () => {
+    const res = await start({ model: "seedance-2-0", prompt: "  a cat on a skateboard ", seconds: "5", size: "16:9", input_reference: frame })
+    expect(res.status).toBe(200)
+    const task = await res.json()
+    expect(task.id).toBe("video-1abc_DEF")
+    expect(task.status).toBe("queued")
+    expect(fake.state.videoCalls).toHaveLength(1)
+    const call = fake.state.videoCalls[0]
+    expect(call.method).toBe("POST")
+    expect(call.body).toEqual({
+      model: "seedance-2-0",
+      prompt: "a cat on a skateboard",
+      size: "720p",
+      seconds: 5,
+      generate_audio: true,
+      frame_images: [{ type: "image_url", image_url: { url: frame }, frame_type: "first_frame" }],
+    })
+    expect(call.headers.token).toBe(fake.state.session)
+    expect(call.headers.authorization).toBe(`Bearer ${fake.state.session}`)
+    expect(call.headers["content-type"]).toBe("application/json;charset=utf-8")
+    expect(call.headers["x-loomy-client"]).toBe("loomy-desktop/2.0.0")
+    expect(call.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/)
+    expect(call.headers["x-loomy-kernel"]).toBeUndefined()
+  })
+
+  test("a start with no size or seconds asks for 720p and the model's length", async () => {
+    await start({ model: "seedance-2-5", prompt: "rain", generate_audio: false })
+    expect(fake.state.videoCalls[0].body).toEqual({ model: "seedance-2-5", prompt: "rain", size: "720p", generate_audio: false })
+  })
+
+  test("what Loomy doesn't make is refused here, before anything is sent", async () => {
+    for (const [body, status, says] of [
+      [{ model: "seedance-2-0", prompt: "x", size: "9:16" }, 400, "720p"],
+      [{ model: "seedance-2-0-fast", prompt: "x", size: "1080p" }, 400, "最高支持 720p"],
+      [{ model: "seedance-2-0", prompt: "x", seconds: "3" }, 400, "4 到 15"],
+      [{ model: "seedance-2-0", prompt: "x", seconds: "16" }, 400, "4 到 15"],
+      [{ model: "seedance-2-0", prompt: "x", last_frame: frame }, 400, "首帧"],
+      [{ model: "seedance-2-0", prompt: "x", reference_images: [frame] }, 400, "首帧"],
+      [{ model: "seedance-2-0" }, 400, "提示词"],
+      [{ prompt: "x" }, 400, "model"],
+      [{ model: "seedance-2-0", prompt: "x", input_reference: `data:image/png;base64,${"A".repeat(3 * 1024 * 1024)}` }, 413, "3 MiB"],
+    ]) {
+      const res = await start(body)
+      expect(res.status).toBe(status)
+      expect((await res.json()).error.message).toContain(says)
+    }
+    expect(fake.state.videoCalls).toHaveLength(0)
+    // 1080p is there for a model that isn't Fast
+    expect((await start({ model: "seedance-2-0", prompt: "x", size: "1920x1080" })).status).toBe(200)
+    expect(fake.state.videoCalls[0].body.size).toBe("1920x1080")
+  })
+
+  test("a status read is the task, with Loomy's states as magpie reads them", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    for (const [next, status, message] of [
+      [{ status: "acceptance_unknown" }, "in_progress"],
+      [{ status: "in_progress", progress: 40 }, "in_progress"],
+      [{ status: "failed", error: { code: "content_policy", message: "内容不合规" } }, "failed", "内容不合规"],
+      [{ status: "cancelled", error: null }, "failed", "已取消"],
+      [{ status: "expired", error: null }, "failed", "已过期"],
+      [{ status: "completed", error: null, seconds: 5 }, "completed"],
+    ]) {
+      fake.state.videoNext = next
+      const res = await loaderFetch(`/api/v1/videos/${id}`)
+      expect(res.status).toBe(200)
+      const task = await res.json()
+      expect(task.id).toBe(id)
+      expect(task.status).toBe(status)
+      if (message) expect(task.error.message).toContain(message)
+      else expect(task.error ?? null).toBeNull()
+    }
+    const last = fake.state.videoCalls.at(-1)
+    expect(last.method).toBe("GET")
+    expect(last.headers.authorization).toBe(`Bearer ${fake.state.session}`)
+  })
+
+  test("the content is the mp4, read through the redirect without the session", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    for (const how of ["mp4", "redirect"]) {
+      fake.state.videoContent = how
+      fake.state.videoCalls = []
+      const res = await loaderFetch(`/api/v1/videos/${id}/content`)
+      expect(res.status).toBe(200)
+      expect(res.headers.get("content-type")).toBe("video/mp4")
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      expect(new TextDecoder().decode(bytes.slice(4, 8))).toBe("ftyp")
+      if (how === "redirect") {
+        expect(fake.state.videoCalls.map((c) => c.path)).toEqual([`/api/v1/videos/${id}/content`, `/cdn/${id}.mp4`])
+        expect(fake.state.videoCalls[1].headers.authorization).toBeUndefined()
+        expect(fake.state.videoCalls[1].headers.token).toBeUndefined()
+      }
+    }
+  })
+
+  test("a redirect to a private address is not followed", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    fake.state.videoContent = "redirect-private"
+    const res = await loaderFetch(`/api/v1/videos/${id}/content`)
+    expect(res.status).toBe(502)
+    expect((await res.json()).error.message).toContain("下载地址不可用")
+    expect(_internal.publicHttps("https://cdn.example.com/a.mp4")).toBe(true)
+    for (const bad of ["http://cdn.example.com/a.mp4", "https://10.0.0.2/a", "https://192.168.1.2/a", "https://[::1]/a", "https://foo.localhost/a"])
+      expect(_internal.publicHttps(bad)).toBe(false)
+  })
+
+  test("JSON where the video should be is no video: a lapsed session says so", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    fake.state.videoContent = { code: "100002", desc: "登录已失效，请重新登录" }
+    let res = await loaderFetch(`/api/v1/videos/${id}/content`)
+    expect(res.status).toBe(401)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+    fake.state.videoContent = { code: "000000", desc: "ok" }
+    res = await loaderFetch(`/api/v1/videos/${id}/content`)
+    expect(res.status).toBe(502)
+    expect((await res.json()).error.message).toContain("没有给出视频文件")
+  })
+
+  test("a dropped session's 100002 is a 401 that says the sign-in expired", async () => {
+    saved = { type: "oauth", access: "dropped", expires: 0 }
+    const res = await start({ model: "seedance-2-0", prompt: "x" })
+    expect(res.status).toBe(401)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+  })
+
+  test("a refusal keeps its status and says what came back; a bare 403 is no sign-in verdict", async () => {
+    fake.state.videoStatus = 400
+    let res = await start({ model: "seedance-2-0", prompt: "x" })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("refused 400")
+    fake.state.videoStatus = 403
+    res = await start({ model: "seedance-2-0", prompt: "x" })
+    expect(res.status).toBe(502)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  })
+
+  test("an id that isn't Loomy's never goes upstream", async () => {
+    for (const path of ["/api/v1/videos/..%2Fmodels", "/api/v1/videos/task-1/content"]) {
+      const res = await loaderFetch(path)
+      expect(res.status).toBe(404)
+    }
+    expect(fake.state.videoCalls).toHaveLength(0)
+  })
+})
+
 describe("checkin", () => {
   test("the day's first call claims the grant, a repeat is done", async () => {
     // the daily wallet moves 3000 → 5000 on the day's first call: claimed
@@ -479,13 +756,39 @@ describe("checkin", () => {
       globalThis.fetch = realFetch
     }
   })
+
+  // a reply that fails says what its body said, not only the status
+  // (plugins#2342): a JSON body's message field, and the words of one that
+  // isn't JSON
+  test("a failed refresh says what the reply's body said", async () => {
+    const realFetch = globalThis.fetch
+    const answers = [
+      ['{"code":500,"message":"points gateway overloaded"}', "points gateway overloaded"],
+      ["<html><body><p>upstream timed out</p></body></html>", "upstream timed out"],
+    ]
+    try {
+      for (const [body, said] of answers) {
+        fake.state.reset()
+        globalThis.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : String(input?.url ?? input)
+          if (String(url).includes("/api/v1/points/first-login")) return new Response(body, { status: 502 })
+          return realFetch(input, init)
+        }
+        const result = await plugin.auth.checkin(getAuth)
+        expect(result.outcome).toBe("failed")
+        expect(result.message).toContain(`每日积分刷新失败：Loomy 接口返回 HTTP 502：${said}`)
+      }
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
 })
 
 describe("models", () => {
   test("the catalog, with rates split out of the names", async () => {
     const p = { models: {} }
     const list = await plugin.provider.models(p, { auth: saved })
-    expect(Object.keys(list)).toEqual(["spark-x", "deepseek-v4-flash", "glm-5.3-flash", "plain"])
+    expect(Object.keys(list)).toEqual(["spark-x", "deepseek-v4-flash", "glm-5.3-flash", "plain", "doubao-seedream-5-lite", "seedance-2-0", "seedance-2-0-fast", "seedance-2-5"])
     expect(list["spark-x"].rate).toBe("x0.1")
     expect(list["spark-x"].name).toBe("Spark X2.5")
     expect(list["spark-x"].reasoning).toBe(true)
@@ -505,6 +808,36 @@ describe("models", () => {
     const list = await plugin.provider.models(p, { auth: saved })
     expect(Object.keys(list)).toEqual(Object.keys(_internal.STATIC_MODELS))
     expect(list[Symbol.for("magpie.fellBack")]).toBe(true)
+  })
+
+  // plugins#2273: Loomy answers an id it no longer lists with spark-x2.6-low
+  // and a 200, so the static ids of 2026-10 went out as DeepSeek, MiniMax,
+  // Kimi… and were answered by Spark. Once the account's list is read, a
+  // static id it doesn't name is gone; auto (Loomy's router) and the
+  // user's own models stay.
+  test("a static id the account's list doesn't name isn't offered (plugins#2273)", async () => {
+    const p = { models: { ..._internal.STATIC_MODELS, "my-own": { name: "Mine" } } }
+    const list = await plugin.provider.models(p, { auth: saved })
+    expect(Object.keys(list).sort()).toEqual(["auto", "deepseek-v4-flash", "doubao-seedream-5-lite", "glm-5.3-flash", "my-own", "plain", "seedance-2-0", "seedance-2-0-fast", "seedance-2-5", "spark-x"])
+    for (const gone of ["DeepSeek-V4.1-Flash", "deepseek-v4-flash-0731", "MiniMax-M3", "Kimi-k2.6", "qwen-3.8-max", "GLM-5.3-Flash", "qwen3.8-flash", "mimo-v2.5"])
+      expect(list[gone]).toBeUndefined()
+    expect(list[Symbol.for("magpie.fellBack")]).toBeUndefined()
+  })
+
+  test("an empty list keeps what was given, marked as not the account's", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = (input, init) =>
+      String(input?.url ?? input).endsWith("/api/v1/models")
+        ? Promise.resolve(new Response(JSON.stringify({ object: "list", data: [] }), { headers: { "content-type": "application/json" } }))
+        : real(input, init)
+    try {
+      const p = { models: { ..._internal.STATIC_MODELS } }
+      const list = await plugin.provider.models(p, { auth: saved })
+      expect(Object.keys(list)).toEqual(Object.keys(_internal.STATIC_MODELS))
+      expect(list[Symbol.for("magpie.fellBack")]).toBe(true)
+    } finally {
+      globalThis.fetch = real
+    }
   })
 
   // plugins#1141: the host reads a listed model by OpenCode's shape

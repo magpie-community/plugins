@@ -51,7 +51,7 @@ test("manifest declares the local page service and assets exist", () => {
   assert.equal(manifest.magpie.page.service.port, 8793);
   assert.equal(manifest.magpie.page.service.option, "port");
   assert.equal(manifest.magpie.options.port, 8793);
-  for (const relative of [manifest.magpie.page.icon, "page/app.html", "page/app.js", "page/style.css", "src/service.js"]) {
+  for (const relative of [manifest.magpie.page.icon, "page/app.html", "page/app.js", "page/channel-logos.js", "page/style.css", "src/service.js"]) {
     assert.ok(fs.existsSync(new URL(relative, root)), relative);
   }
 });
@@ -66,6 +66,38 @@ test("page service runs in-process and binds the host-assigned port", () => {
   assert.doesNotMatch(entry, /node:child_process|detached|schtasks|setInterval|process\.kill/);
   for (const obsolete of ["src/service-child.js", "scripts/task-launch.mjs", "test/service-lifetime.test.mjs"]) {
     assert.equal(fs.existsSync(new URL(obsolete, root)), false, obsolete);
+  }
+});
+
+test("channel marks are bundled locally with a graceful initials fallback", () => {
+  const html = read("page/app.html");
+  const app = read("page/app.js");
+  const logos = read("page/channel-logos.js");
+  const css = read("page/style.css");
+  assert.match(html, /<script src="channel-logos\.js"><\/script>/);
+  assert.match(app, /globalThis\.CHANNEL_LOGOS/);
+  assert.match(app, /channel\.icon \|\| globalThis\.CHANNEL_LOGOS/);
+  assert.doesNotMatch(app, /https?:\/\/[^"']+\.(?:png|svg|webp)/i);
+  assert.match(app, /channel-avatar-fallback/);
+  assert.match(app, /addEventListener\("error", handleLogoError, true\)/);
+  assert.match(css, /\.channel-avatar > img/);
+  assert.match(css, /\.channel-avatar\.has-logo\.plate-light/);
+  assert.match(css, /\.channel-avatar\.has-logo\.plate-dark/);
+  assert.match(css, /\.change-search\[hidden\] \{ display: none; \}/);
+  let depth = 0;
+  for (const char of css) {
+    if (char === "{") depth += 1;
+    if (char === "}") depth -= 1;
+    assert.ok(depth >= 0, "CSS must not contain unmatched closing braces");
+  }
+  assert.equal(depth, 0, "CSS braces must be balanced");
+  const context = { window: {} };
+  vm.runInNewContext(logos, context);
+  const entries = context.window.CHANNEL_LOGOS;
+  for (const channel of ["zcode", "doubao-work", "workbuddy", "workbuddy-ai", "qoder", "qoder-cn", "qoder-team", "qwenwork", "qwenwork-enterprise", "wps-lingxi", "codearts", "officeace", "loomy", "trae-cn", "trae-global", "autoclaw", "autoclaw-cn", "dumate", "kuku", "minimax-code", "minimax-code-global", "baizhi", "monkeycode", "monkeycodeintl", "raccoon", "cline", "opencode-zen", "opencode-zen-free", "stepcode", "stepfun", "pkulaw", "siliconflow", "tokenrhythm", "deepseek"]) {
+    assert.match(entries[channel]?.src || "", /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, channel);
+    assert.ok(Buffer.from(entries[channel].src.split(",", 2)[1], "base64").length > 100, channel);
+    assert.ok(["light", "dark"].includes(entries[channel].plate), channel);
   }
 });
 
@@ -117,6 +149,10 @@ test("model catalog changes are rendered above the pricing metrics", () => {
   assert.match(html, /id="removedPanel"/);
   assert.match(html, /渠道新增模型/);
   assert.match(html, /渠道下架模型/);
+  assert.match(html, /id="addedSearch"/);
+  assert.match(html, /id="removedSearch"/);
+  assert.match(app, /const rows = channel\.models;/);
+  assert.doesNotMatch(app, /channel\.models\.slice\(0, COLLAPSED_ROWS\)/);
   assert.match(app, /function renderChanges\(\)/);
   assert.match(app, /dismiss-changes/);
   assert.ok(html.indexOf('id="changeFeed"') < html.indexOf('class="metrics"'));
@@ -172,8 +208,63 @@ test("large catalogs debounce search and coalesce renders while keeping channel 
   assert.match(app, /function scheduleRender\(/);
   assert.match(html, /id="channelSearch"/);
   assert.match(app, /\$\("channelSearch"\)\.addEventListener\("input"/);
-  assert.match(app, /COLLAPSED_ROWS = 8/);
-  assert.match(app, /data-action="expand"/);
+  assert.match(app, /CHANGE_PREVIEW_ROWS = 5/);
+  assert.match(app, /data-action="toggle-changes"/);
+});
+
+test("change panels group channels and keep model previews bounded", () => {
+  const app = read("page/app.js");
+  const start = app.indexOf("  function renderChangePanel(");
+  const end = app.indexOf("  function renderChanges(", start);
+  assert.ok(start >= 0 && end > start, "change panel source range exists");
+  const nodes = new Map();
+  const node = (id) => {
+    if (nodes.has(id)) return nodes.get(id);
+    const value = { id, hidden: false, innerHTML: "", textContent: "", value: "", classList: { toggle() {} }, querySelector: () => ({ hidden: false }) };
+    nodes.set(id, value);
+    return value;
+  };
+  const state = { data: { meta: {} }, dismissedChanges: new Set(), expandedChanges: new Set(), closedChangeChannels: new Set(), changeViewClosures: { added: new Set(), removed: new Set() }, changeViewKeys: { added: "", removed: "" }, expandedChangeModels: new Set(), changeQueries: { added: "", removed: "" } };
+  const rows = Array.from({ length: 5 }, (_, channel) => ({
+    channelId: `c${channel}`,
+    channelName: `Channel ${channel}`,
+    models: Array.from({ length: 30 + channel }, (_, model) => ({ id: `model-${channel}-${model}` })),
+  }));
+  const context = { state, $: node, CHANGE_PREVIEW_ROWS: 5, CHANGE_SEARCH_ROWS: 20, esc: String, channelAvatar: () => "", changeKey: (kind, value) => kind + JSON.stringify(value) };
+  vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.render = renderChangePanel;`, context);
+  const changes = { added: rows, addedCount: 160, addedChannels: 5, baselineReady: true };
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details/g) || []).length, 3);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 15);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 3, "preview channels are open");
+  assert.match(node("addedList").innerHTML, /展开全部 2 个渠道/);
+  state.changeQueries.added = "Channel 0";
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 20);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 1, "search opens its matching channel");
+  assert.match(node("addedList").innerHTML, /展开其余 10 个/);
+  state.changeQueries.added = "";
+  state.expandedChangeModels.add("added:c0:all");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 40);
+  assert.match(node("addedList").innerHTML, /收起模型/, "expanded models can be collapsed again");
+  state.expandedChangeModels.clear();
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 15);
+  state.closedChangeChannels.add("added:c0");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 2, "a manually closed preview stays closed");
+  state.expandedChanges.add("added");
+  context.render("added", changes);
+  state.changeViewClosures.added.add("c1");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 4, "expanded-view closures survive a same-view render");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 4, "expanded-view closures survive refresh");
+  state.expandedChanges.clear();
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 2, "leaving the expanded view clears its local closures");
+  assert.doesNotMatch(app, /state\.expanded\.clear|focusExpandButton/);
 });
 
 test("hidden shortcut opens a URL-addressable recovery view with an honest zero-hidden state", () => {
@@ -182,7 +273,7 @@ test("hidden shortcut opens a URL-addressable recovery view with an honest zero-
   assert.match(html, /id="hiddenShortcut"[^>]*aria-controls="results"[^>]*aria-pressed="false"/);
   assert.match(app, /state\.hiddenOnly = true;/);
   assert.match(app, /\$\("hiddenShortcut"\)\.addEventListener\("click", \(\) => \{\n\s*clearTimeout\(searchTimer\);\n\s*searchTimer = 0;\n\s*pendingSearchAnnouncement = false;/);
-  assert.match(app, /state\.expanded\.clear\(\);\n\s*syncControls\(\);/);
+  assert.match(app, /state\.channel = "\*";\n\s*state\.query = "";\n\s*state\.rate = "all";\n\s*state\.sort = "recommended";\n\s*state\.capabilities = \{ images: "any", reasoning: "any", tools: "any" \};\n\s*state\.channelQuery = "";\n\s*syncControls\(\);/);
   assert.match(app, /state\.hiddenOnly \? "已隐藏模型"/);
   assert.match(app, /暂无隐藏模型/);
   assert.match(app, /返回全部模型/);
@@ -314,7 +405,7 @@ test("empty catalogs and explicit empty channels have distinct honest states", (
 
 function loadFilterHelpers(data) {
   const app = read("page/app.js");
-  const start = app.indexOf("  function channelStats(");
+  const start = app.indexOf("  function compareChannelNames(");
   const end = app.indexOf("  function readCapability(");
   assert.ok(start >= 0 && end > start, "filter helper source range exists");
   const context = {
@@ -355,6 +446,36 @@ function loadPoolFocusHelpers() {
   vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.helpers = { poolReturnFocusRef, resolvePoolTrigger };`, context);
   return context.helpers;
 }
+
+test("default and name sorts order channels alphabetically in both directions", () => {
+  const data = {
+    channels: [
+      { id: "z", label: "ZCode", models: [{ model: "z" }] },
+      { id: "a", label: "Alpha", models: [{ model: "a" }] },
+      { id: "b", label: "Beta", models: [{ model: "b" }] },
+    ],
+  };
+  const helpers = loadFilterHelpers(data);
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["a", "b", "z"]);
+  helpers.state.sort = "name";
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["z", "b", "a"]);
+});
+
+test("name sorting keeps Latin names first and orders Chinese ties deterministically", () => {
+  const data = {
+    channels: [
+      { id: "z", label: "ZCode", models: [{ model: "z" }] },
+      { id: "chinese-b", label: "百度", models: [{ model: "b" }] },
+      { id: "a", label: "Alpha", models: [{ model: "a" }] },
+      { id: "chinese-a", label: "阿里", models: [{ model: "c" }] },
+      { id: "b", label: "Beta", models: [{ model: "d" }] },
+    ],
+  };
+  const helpers = loadFilterHelpers(data);
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["a", "b", "z", "chinese-a", "chinese-b"]);
+  helpers.state.sort = "name";
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["chinese-b", "chinese-a", "z", "b", "a"]);
+});
 
 test("rate sorting orders both channels and rows while unknown rates stay last", () => {
   const data = {
