@@ -1,0 +1,21 @@
+{
+  "name": "@magpie-community/middleware-responses-content-parts",
+  "version": "0.1.0",
+  "description": "Gateway middleware that wraps plain-string Responses `input` content into input_text content parts, for providers whose Responses API requires parts (e.g. MOSS moss-vl-1.0). Opt-in per provider and model.",
+  "type": "module",
+  "files": ["responses-content-parts.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware", "responses", "content-parts", "input_text", "llm-gateway"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/responses-content-parts"
+  },
+  "magpie": {
+    "middleware": "./responses-content-parts.middleware.js",
+    "options": {
+      "providers": ["moss"],
+      "partType": "input_text"
+    }
+  }
+}

@@ -1,0 +1,124 @@
+[
+  { "name": "responses: a user string content becomes input_text parts",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "moss/moss-vl-1.0", "input": [{ "role": "user", "content": "1+1=?" }], "stream": false },
+    "expect_request": { "model": "moss/moss-vl-1.0", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "1+1=?" }] }], "stream": false } },
+
+  { "name": "responses: every message role is wrapped",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [
+      { "role": "system", "content": "sys" },
+      { "role": "user", "content": "hi" },
+      { "role": "assistant", "content": "prev" },
+      { "role": "developer", "content": "dev" }
+    ] },
+    "expect_request": { "model": "m", "input": [
+      { "role": "system", "content": [{ "type": "input_text", "text": "sys" }] },
+      { "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
+      { "role": "assistant", "content": [{ "type": "input_text", "text": "prev" }] },
+      { "role": "developer", "content": [{ "type": "input_text", "text": "dev" }] }
+    ] } },
+
+  { "name": "responses: content already in parts is left alone (idempotent)",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] },
+    "expect_request": { "model": "m", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] } },
+
+  { "name": "responses: an image part in a mixed content array is left alone",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "what is this" }, { "type": "input_image", "image_url": "https://x/y.png" }] }] },
+    "expect_request": { "model": "m", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "what is this" }, { "type": "input_image", "image_url": "https://x/y.png" }] }] } },
+
+  { "name": "responses: non-message items with a string field other than content are untouched",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [
+      { "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}" },
+      { "type": "function_call_output", "call_id": "c1", "output": "done" },
+      { "role": "user", "content": "hi" }
+    ] },
+    "expect_request": { "model": "m", "input": [
+      { "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}" },
+      { "type": "function_call_output", "call_id": "c1", "output": "done" },
+      { "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }
+    ] } },
+
+  { "name": "responses: a group try is wrapped by its member provider",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "group/never-stuck", "input": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "group/never-stuck", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] } },
+
+  { "name": "responses: magpie: prefixed provider id matches",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["magpie:moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "m", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] } },
+
+  { "name": "responses: custom partType is used",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"], "partType": "text" },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "m", "input": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }] } },
+
+  { "name": "responses: role filter limits which items are wrapped",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"], "roles": ["user"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [{ "role": "system", "content": "sys" }, { "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "m", "input": [{ "role": "system", "content": "sys" }, { "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] } },
+
+  { "name": "responses: model filter matches the tried model's own name",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"], "models": ["moss-vl-1.0"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "m", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] } },
+
+  { "name": "responses: a different model under the provider is skipped",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"], "models": ["moss-vl-1.0"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "nex-n2.6" },
+    "request": { "model": "m", "input": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "m", "input": [{ "role": "user", "content": "hi" }] } },
+
+  { "name": "a provider not named is left alone",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "openai", "name": "OpenAI", "model": "gpt-5" },
+    "request": { "model": "openai/gpt-5", "input": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "openai/gpt-5", "input": [{ "role": "user", "content": "hi" }] } },
+
+  { "name": "no providers configured is a no-op (opt-in)",
+    "ctx": { "protocol": "responses" },
+    "options": {},
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "m", "input": [{ "role": "user", "content": "hi" }] } },
+
+  { "name": "chat protocol is not touched (only Responses reaches onProvider in that shape)",
+    "ctx": { "protocol": "chat" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "moss/moss-vl-1.0", "messages": [{ "role": "user", "content": "hi" }] },
+    "expect_request": { "model": "moss/moss-vl-1.0", "messages": [{ "role": "user", "content": "hi" }] } },
+
+  { "name": "input as a plain string is left alone",
+    "ctx": { "protocol": "responses" },
+    "options": { "providers": ["moss"] },
+    "provider": { "id": "moss", "name": "MOSS", "model": "moss-vl-1.0" },
+    "request": { "model": "m", "input": "hi" },
+    "expect_request": { "model": "m", "input": "hi" } }
+]

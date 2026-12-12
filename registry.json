@@ -591,6 +591,8 @@
         "en": "Xiaohongshu's Dots AI as a Magpie web search source, plus tools for every agent to read a note's full text, images and all comments, and to collect a search's notes. Uses a dedicated Chrome profile; no local OCR. Unofficial: automated use may rate-limit or ban the account, and every web search is recorded as a Dots conversation.",
         "zh": "把小红书内置的「点点」AI 接入 Magpie：作为网页搜索源，也给每个 agent 提供读取笔记正文、全部图片和评论、批量采集工具。使用独立 Chrome 登录态，不做本地 OCR。非官方；自动化访问可能导致账号被限流或封禁，且每次网页搜索都会在点点留下一条对话记录。"
       }
-    }
+    },
+    { "package": "@magpie-community/middleware-responses-content-parts", "name": "Responses Content Parts", "kind": "middleware", "community": true,
+      "summary": { "en": "Opt-in gateway middleware for providers whose Responses API requires message content as parts: wraps plain-string `input` content into `input_text` parts before send (e.g. MOSS moss-vl-1.0, which otherwise returns 400 invalid_field_value). Per-provider and per-model scoping, idempotent, other providers and protocols untouched. Fixes agents already on the Responses protocol; Chat/Anthropic/Gemini agents translated by magpie are not affected.", "zh": "按供应商开启的网关中间件：面向 Responses API 严格要求 content 为 parts 的供应商，发送前把纯字符串 `input` content 包装成 `input_text` parts（如 MOSS moss-vl-1.0，否则返回 400 invalid_field_value）。支持按供应商/模型限定，幂等，不影响其他供应商与协议。修复本就走 Responses 协议的 Agent；由 magpie 转换的 Chat/Anthropic/Gemini Agent 不受影响。" } }
   ]
 }
