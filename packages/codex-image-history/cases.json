@@ -1,0 +1,82 @@
+[
+  {
+    "name": "observe mode preserves the complete request",
+    "ctx": {"agent": "codex", "protocol": "responses"},
+    "request": {
+      "client_metadata": {"turn_id": "current"},
+      "input": [
+        {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,OLD"}], "internal_chat_message_metadata_passthrough": {"turn_id": "past"}},
+        {"role": "user", "content": [{"type": "input_text", "text": "Continue"}]}
+      ]
+    }
+  },
+  {
+    "name": "a current upload stays throughout the turn",
+    "ctx": {"agent": "codex", "protocol": "responses"},
+    "options": {"mode": "enforce"},
+    "request": {
+      "client_metadata": {"turn_id": "current"},
+      "input": [
+        {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,CURRENT"}], "internal_chat_message_metadata_passthrough": {"turn_id": "current"}},
+        {"type": "function_call_output", "call_id": "call-1", "output": "Tool result"}
+      ]
+    }
+  },
+  {
+    "name": "a current tool read stays",
+    "ctx": {"agent": "codex", "protocol": "responses"},
+    "options": {"mode": "enforce"},
+    "request": {
+      "client_metadata": {"turn_id": "current"},
+      "input": [
+        {"role": "user", "content": [{"type": "input_text", "text": "Read the image"}]},
+        {"type": "function_call_output", "call_id": "read-1", "output": [{"type": "input_image", "image_url": "data:image/png;base64,CURRENT"}], "internal_chat_message_metadata_passthrough": {"turn_id": "current"}}
+      ]
+    }
+  },
+  {
+    "name": "unknown image ownership stays by default",
+    "ctx": {"agent": "codex", "protocol": "responses"},
+    "options": {"mode": "enforce"},
+    "request": {
+      "client_metadata": {"turn_id": "01a26400-0000-7000-8000-000000000001"},
+      "input": [
+        {"id": "msg_01a26300-0000-7000-8000-000000000001", "role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,UNKNOWN"}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "Continue"}]}
+      ]
+    }
+  },
+  {
+    "name": "compaction trigger retains historical image input",
+    "ctx": {"agent": "codex", "protocol": "responses"},
+    "options": {"mode": "enforce"},
+    "request": {
+      "client_metadata": {"turn_id": "current"},
+      "input": [
+        {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,OLD"}], "internal_chat_message_metadata_passthrough": {"turn_id": "past"}},
+        {"type": "compaction_trigger"}
+      ]
+    }
+  },
+  {
+    "name": "historical image becomes a readable reference",
+    "ctx": {"agent": "codex", "protocol": "responses"},
+    "options": {"mode": "enforce"},
+    "request": {
+      "model": "example-model",
+      "client_metadata": {"turn_id": "current"},
+      "input": [
+        {"id": "historical-message", "role": "user", "content": [{"type": "input_text", "text": "/tmp/diagram.png"}, {"type": "input_image", "image_url": "data:image/png;base64,OLD"}], "internal_chat_message_metadata_passthrough": {"turn_id": "past", "content_item_kinds": ["user.text", "user.image"]}},
+        {"role": "user", "content": [{"type": "input_text", "text": "Continue"}]}
+      ]
+    },
+    "expect_request": {
+      "model": "example-model",
+      "client_metadata": {"turn_id": "current"},
+      "input": [
+        {"id": "historical-message", "role": "user", "content": [{"type": "input_text", "text": "/tmp/diagram.png"}, {"type": "input_text", "text": "[Historical image omitted. To inspect visual details, read the original file: /tmp/diagram.png]"}], "internal_chat_message_metadata_passthrough": {"turn_id": "past", "content_item_kinds": ["user.text", "user.text"]}},
+        {"role": "user", "content": [{"type": "input_text", "text": "Continue"}]}
+      ]
+    }
+  }
+]
