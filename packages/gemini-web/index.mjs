@@ -55,32 +55,40 @@ export function signInFailure(r, minutes = 5) {
   return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : `${minutes} 分钟内没有在窗口里登录 Google 账号，请再试一次。`
 }
 
-export function loginTimeout(desktopURL, value = process.env.GEMINI_WEB_LOGIN_TIMEOUT_MIN) {
+export function loginTimeout(cdpURL, value = process.env.GEMINI_WEB_LOGIN_TIMEOUT_MIN) {
   const minutes = Number.parseInt(String(value ?? ""), 10)
-  return (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60 ? minutes : desktopURL ? 15 : 5) * 60_000
+  return (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60 ? minutes : cdpURL ? 15 : 5) * 60_000
 }
 
-function loginWindow(address) {
+function cdpConfig(address) {
   if (!address) return { url: "", instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。" }
   const url = URL.canParse(address) ? new URL(address) : null
-  const local = url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
-  if (!url || url.username || url.password || !(local || url.protocol === "https:")) {
-    const error = "GEMINI_WEB_DESKTOP_URL 需要使用 HTTPS 或本机回环地址，且不能包含用户名或密码。"
+  if (!url || url.username || url.password || !["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
+    const error = "共享浏览器 CDP 地址（GEMINI_WEB_BROWSER_CDP / MAGPIE_BROWSER_CDP）需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。"
     return { url: "", instructions: error, error }
   }
-  return { url: url.href, instructions: "打开登录窗口链接，输入远程桌面密码，在 Chromium 中登录 Google 账号。进入 Gemini 后请等待窗口自动关闭，再返回 Magpie。" }
+  return { url: url.href, instructions: "将在共享浏览器内核中打开 Google 登录页。请在共享浏览器中完成 Google 账号登录，进入 Gemini 后登录标签页会自动关闭。" }
 }
 
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList, desktopURL = process.env.GEMINI_WEB_DESKTOP_URL?.trim() || "" } = {}) {
+export function createPlugin({
+  client,
+  fetchImpl = globalThis.fetch,
+  newId,
+  browser = { signIn, renew, profileRoot },
+  browserList,
+  cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || process.env.MAGPIE_BROWSER_CDP || "").trim(),
+} = {}) {
   const sessions = new Map(), tables = new Map(), unread = new Map(), listing = new Map()
-  const login = loginWindow(desktopURL), timeout = loginTimeout(desktopURL)
+  const cdp = cdpConfig(cdpURL), timeout = loginTimeout(cdpURL)
 
   let browserOptions
-  try {
-    const list = browserList ? browserList() : browserCandidates()
-    if (Array.isArray(list) && list.length) browserOptions = browserSelectEntries(list)
-  } catch {}
-  // Prompt only when 2+ distinct browsers exist; 0 or 1 lets the sign-in flow proceed or report missing browser.
+  if (!cdpURL) {
+    try {
+      const list = browserList ? browserList() : browserCandidates()
+      if (Array.isArray(list) && list.length) browserOptions = browserSelectEntries(list)
+    } catch {}
+  }
+  // Prompt only when 2+ distinct local browsers exist; 0 or 1 lets the sign-in flow proceed or report missing browser.
   const browserPrompt = browserOptions?.length >= 2 ? [{ type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options: browserOptions }] : []
 
   const sessionFor = (auth) => {
@@ -92,7 +100,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
       s = new Session({
         cookies,
         fetchImpl,
-        renew: cookies && auth?.refresh ? () => browser.renew(auth.refresh, { before: s.cookies ?? {}, browser: auth?.metadata?.browser }) : null,
+        renew: cookies && (auth?.refresh || cdp.url) ? () => browser.renew(auth?.refresh ?? "", { before: s.cookies ?? {}, browser: auth?.metadata?.browser, cdpURL: cdp.url }) : null,
         onCookies: (c) => {
           const access = JSON.stringify({ cookies: c })
           s.writtenAccess = access
@@ -149,18 +157,18 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
       methods: [
         {
           type: "oauth",
-          label: desktopURL ? "在容器的 Chromium 窗口登录 Google 账号" : "在单独的浏览器窗口登录 Google 账号",
+          label: cdpURL ? "在共享浏览器中登录 Google 账号" : "在单独的浏览器窗口登录 Google 账号",
           prompts: browserPrompt,
           authorize: async (inputs) => ({
-            url: login.url,
+            url: "",
             method: "auto",
-            instructions: login.instructions,
+            instructions: cdp.instructions,
             callback: async () => {
-              if (login.error) return { type: "failed", error: login.error }
+              if (cdp.error) return { type: "failed", error: cdp.error }
               const picked = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
               const profile = join(browser.profileRoot(), randomBytes(6).toString("hex"))
               let r
-              try { r = await browser.signIn(profile, { timeout, ready: (cookies) => signedIn(cookies, fetchImpl), browser: picked }) }
+              try { r = await browser.signIn(profile, { timeout, ready: (cookies) => signedIn(cookies, fetchImpl), browser: picked, cdpURL: cdp.url }) }
               catch (e) { return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) } }
               if (!r?.cookies) return { type: "failed", error: signInFailure(r, timeout / 60_000) }
               const who = r.ready.email || "Google 账号"

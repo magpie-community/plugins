@@ -959,25 +959,104 @@ test("renewed cookies are written back to the account", async () => {
   expect(cookiesOf(last.body)["__Secure-1PSIDTS"]).toBe("ts7")
 })
 
-test("Docker opens the interactive browser with automatic sign-in instead of asking for a code", async () => {
-  const desktop = "http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale"
-  const p = I.createPlugin({ desktopURL: desktop })
-  const flow = await p.auth.methods[0].authorize()
-  expect(flow).toMatchObject({ url: desktop, method: "auto" })
-  expect(flow.instructions).toContain("Chromium")
-  expect(p.auth.methods.some((method) => method.label.includes("Cookie"))).toBe(false)
-  const guest = await p.auth.methods[1].authorize()
-  expect((await guest.callback()).access).toBe("anonymous")
+// Real local HTTP + WebSocket server speaking the Chromium DevTools Protocol subset used by connectCdp.
+function startCdpServer({ cookies = () => [], pages = () => [], versionWsHost = null } = {}) {
+  const created = [], closed = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, srv) {
+      const { pathname } = new URL(req.url)
+      if (pathname === "/devtools/browser/test") return srv.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 })
+      if (pathname === "/json/version") {
+        const host = versionWsHost ?? `127.0.0.1:${srv.port}`
+        return Response.json({ webSocketDebuggerUrl: `ws://${host}/devtools/browser/test` })
+      }
+      if (pathname === "/json/list") return Response.json(pages())
+      return new Response("not found", { status: 404 })
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw))
+        if (msg.method === "Target.createTarget") {
+          const targetId = `tab-${created.length + 1}`
+          created.push({ targetId, url: msg.params?.url })
+          ws.send(JSON.stringify({ id: msg.id, result: { targetId } }))
+        } else if (msg.method === "Target.closeTarget") {
+          closed.push(msg.params?.targetId)
+          ws.send(JSON.stringify({ id: msg.id, result: { success: true } }))
+        } else if (msg.method === "Storage.getCookies") {
+          ws.send(JSON.stringify({ id: msg.id, result: { cookies: cookies() } }))
+        } else {
+          ws.send(JSON.stringify({ id: msg.id, error: { message: "unknown method " + msg.method } }))
+        }
+      },
+    },
+  })
+  return { server, url: `http://127.0.0.1:${server.port}`, created, closed }
+}
+
+test("shared CDP browser signs in via Target.createTarget and closes only the login tab", async () => {
+  let step = 0
+  // Advertise a container-local 127.0.0.1:9222 WS URL to verify host/port rewriting against the configured endpoint.
+  const cdp = startCdpServer({
+    versionWsHost: "127.0.0.1:9222",
+    cookies: () => (++step >= 2 ? [{ domain: ".google.com", path: "/", name: "__Secure-1PSID", value: "psid" }, { domain: ".google.com", path: "/", name: "__Secure-1PSIDTS", value: "ts-shared" }] : []),
+    pages: () => [{ type: "page", url: step >= 2 ? "https://gemini.google.com/app" : "https://accounts.google.com/ServiceLogin" }],
+  })
+  const google = fakeGoogle()
+  try {
+    const p = I.createPlugin({
+      fetchImpl: google,
+      cdpURL: cdp.url,
+      browser: {
+        profileRoot: () => "/config/magpie/gemini-web-browser",
+        signIn: (profile, opts) => signIn(profile, { ...opts, poll: 5, settle: 5, recheck: 0 }),
+        renew: (profile, opts) => renew(profile, { ...opts, poll: 5 }),
+      },
+    })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+    const flow = await p.auth.methods[0].authorize()
+    expect(flow.method).toBe("auto")
+    const result = await flow.callback()
+    expect(result.type).toBe("success")
+    expect(result.accountId).toBe("someone@example.com")
+    expect(cookiesOf(result)["__Secure-1PSIDTS"]).toBe("ts-shared")
+    expect(cdp.created).toHaveLength(1)
+    expect(cdp.created[0].url).toContain("accounts.google.com")
+    expect(cdp.closed).toEqual([cdp.created[0].targetId])
+  } finally {
+    cdp.server.stop(true)
+  }
 })
 
-test("a Docker sign-in never directs credentials to a plaintext remote desktop", async () => {
-  const p = I.createPlugin({ desktopURL: "http://nas.example:6080/vnc.html" })
-  const flow = await p.auth.methods[0].authorize()
-  expect(flow.url).toBe("")
-  expect(await flow.callback()).toMatchObject({ type: "failed", error: expect.stringContaining("HTTPS") })
+test("shared CDP browser renews expired cookies without spawning a local binary", async () => {
+  const cdp = startCdpServer({
+    cookies: () => [
+      { domain: ".google.com", path: "/", name: "__Secure-1PSID", value: "psid" },
+      { domain: ".google.com", path: "/", name: "__Secure-1PSIDTS", value: "ts-renewed" },
+    ],
+  })
+  try {
+    const fresh = await renew("", { before: { "__Secure-1PSIDTS": "ts-old" }, cdpURL: cdp.url, poll: 5, timeout: 1000 })
+    expect(fresh?.["__Secure-1PSIDTS"]).toBe("ts-renewed")
+    expect(cdp.created).toHaveLength(1)
+    expect(cdp.created[0].url).toBe("https://gemini.google.com/app")
+    expect(cdp.closed).toEqual([cdp.created[0].targetId])
+  } finally {
+    cdp.server.stop(true)
+  }
 })
 
-test("after the login window closes, a fresh Docker plugin reads the account picker and gets a signed-in reply", async () => {
+test("shared CDP endpoint validation rejects unsupported schemes and embedded credentials", async () => {
+  for (const bad of ["ftp://browser:9222", "http://user:pass@127.0.0.1:9222", "not-a-url"]) {
+    const p = I.createPlugin({ cdpURL: bad })
+    const flow = await p.auth.methods[0].authorize()
+    expect(await flow.callback()).toMatchObject({ type: "failed", error: expect.stringContaining("CDP") })
+  }
+})
+
+test("after shared CDP sign-in, a fresh plugin reads the account picker and gets a signed-in reply", async () => {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -996,7 +1075,7 @@ test("after the login window closes, a fresh Docker plugin reads the account pic
   })
   try {
     const p = I.createPlugin({
-      desktopURL: "http://127.0.0.1:6080/vnc.html",
+      cdpURL: "http://127.0.0.1:9222",
       fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname, server.url), init),
     })
     const models = await p.provider.models({}, { auth: SIGNED_IN })
@@ -1014,16 +1093,16 @@ test("after the login window closes, a fresh Docker plugin reads the account pic
   }
 })
 
-test("a host without a browser directs Docker operators to the deployment instructions", async () => {
+test("a host without a browser directs operators to shared CDP or browser configuration", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gemini-no-browser-"))
   try {
-    await expect(signIn(dir, { browser: "" })).rejects.toThrow(/Docker.*docker\/compose.yaml/)
+    await expect(signIn(dir, { browser: "" })).rejects.toThrow(/MAGPIE_BROWSER_CDP|GEMINI_WEB_BROWSER/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("a Docker sign-in window stays open longer than a local one, and says which", async () => {
+test("a shared CDP sign-in window stays open longer than a local one, and says which", async () => {
   const opened = []
   const browser = {
     profileRoot: () => "/root",
@@ -1033,7 +1112,7 @@ test("a Docker sign-in window stays open longer than a local one, and says which
       return { state: "none", closed: false }
     },
   }
-  const remote = I.createPlugin({ browser, desktopURL: "http://127.0.0.1:6080/vnc.html" })
+  const remote = I.createPlugin({ browser, cdpURL: "http://browser:9222" })
   const failed = await (await remote.auth.methods[0].authorize()).callback()
   expect(opened.at(-1)).toBe(15 * 60_000)
   expect(failed.error).toContain("15 分钟")
@@ -1043,9 +1122,9 @@ test("a Docker sign-in window stays open longer than a local one, and says which
 })
 
 test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window, within an hour", async () => {
-  expect(I.loginTimeout("http://127.0.0.1:6080/vnc.html", "20")).toBe(20 * 60_000)
+  expect(I.loginTimeout("http://browser:9222", "20")).toBe(20 * 60_000)
   expect(I.loginTimeout("", "2")).toBe(2 * 60_000)
-  expect(I.loginTimeout("http://127.0.0.1:6080/vnc.html", "0")).toBe(15 * 60_000)
+  expect(I.loginTimeout("http://browser:9222", "0")).toBe(15 * 60_000)
   expect(I.loginTimeout("", "61")).toBe(5 * 60_000)
   expect(I.loginTimeout("", "soon")).toBe(5 * 60_000)
 })
