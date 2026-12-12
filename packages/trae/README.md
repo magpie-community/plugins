@@ -54,8 +54,13 @@ the same account worked in the official app. A controlled pair on
 2026-12-11 — same account, same hour, no client — made a fresh 15/64
 sign-in answer `llm_utils_chat` 200 and a fresh 16/32 one answer 4011 on
 both hosts, plain and encrypted, so **no Trae client installation is
-needed**. An auth stored with the old 16/32 shape cannot be rebound in
-place: sign in again to use the current shape. It is left as stored, not
+needed**. The shape is not all that decides, though: on another account
+(plugins#2409) a fresh 15/64 sign-in was answered 4011 too, as was every
+device tried, while the official app answered in the same minute; and on
+one machine some 16/32 auths kept working beside others refused (#2358).
+See Errors for what the plugin says then. An auth stored with the old
+16/32 shape cannot be rebound in place: sign in again to use the current
+shape. It is left as stored, not
 signed out automatically, so an old auth that still works is not
 interrupted. The daily check-in uses a 15-digit id (the device itself when
 already 15 digits, else one made from it; see Daily check-in).
@@ -577,6 +582,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
 | code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
+| Trae CN's 4011, on every request of an account for 30 minutes with nothing answered between, or on its first request after 30 minutes with none asked (0.2.72) | 429 saying how long, that it isn't a short rate limit, and what others found (the app works, a new sign-in doesn't help; plugins#2409), with `Retry-After: 1800`; before that, Trae's words and `(code 4011)` |
 | code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status |
 
