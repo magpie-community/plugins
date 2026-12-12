@@ -8,7 +8,9 @@ import { realpathSync } from "node:fs"
 // and given back as OpenAI tool_calls. See README.md.
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
+import { BASE as AS_BASE, ID as AS_ID, KNOWN as AS_KNOWN, createAistudio, models as asModels } from "./aistudio.mjs"
 import { browserCandidates, renew, profileRoot, signIn } from "./browser.mjs"
+import { creditHooks } from "./credits.mjs"
 import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
 import { completion, sse } from "./openai.mjs"
 import { TOOL_LIMIT_CORRECTION, claimsToolLimit, flatten, parse, toolsOn } from "./prompt.mjs"
@@ -162,7 +164,7 @@ function browserSelectEntries(paths) {
   return entries
 }
 
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList } = {}) {
+export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList, credits } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
   const sessions = new Map()
@@ -270,6 +272,15 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
     auth: {
       provider: ID,
       maxConcurrency: 2,
+      // A Google AI plan's monthly API credits belong to the account signed
+      // in here: magpie's daily check-in claims them through AI Studio's own
+      // dialog, with a random 0-6 hours before the day's first look.
+      checkin: async (getAuth) => {
+        const auth = await getAuth()
+        if (!cookiesOf(auth) || !auth?.refresh)
+          return { outcome: "inactive", message: "领取抵扣金需要先用 Google 账号登录；访客没有可领取的订阅抵扣金。" }
+        return await creditHooks(credits).checkin(auth)
+      },
       methods: [
         {
           type: "oauth",
@@ -360,4 +371,63 @@ export default async function GeminiWebProvider({ client } = {}) {
   return createPlugin({ client })
 }
 
-export const _internal = { createPlugin, models, BASE, ID, GeminiError, browserName, askOnce }
+export const _internal = { createPlugin, createAistudioPlugin, models, BASE, ID, GeminiError, browserName, askOnce }
+
+// Google AI Studio: the Gemini API with the account's own API key, so the
+// subscription's monthly credits can be spent from any client. Model listing
+// and chat go straight to Google's OpenAI-compatible endpoint; the key is
+// the account's, handed over by the host on every request.
+export function createAistudioPlugin({ client, fetchImpl = globalThis.fetch, api } = {}) {
+  const studio = createAistudio({ fetchImpl, api })
+  return {
+    config: async (cfg) => {
+      cfg.provider ??= {}
+      cfg.provider[AS_ID] ??= { name: "Google AI Studio（API Key）", npm: "@ai-sdk/openai-compatible", api: AS_BASE }
+      cfg.provider[AS_ID].models = { ...asModels(AS_KNOWN), ...(cfg.provider[AS_ID].models ?? {}) }
+    },
+    provider: {
+      id: AS_ID,
+      async models(_given, { auth } = {}) {
+        const r = await studio.models(auth)
+        const out = asModels(r.table)
+        if (!r.read) out[Symbol.for("magpie.fellBack")] = true
+        if (!r.read && r.why) out[Symbol.for("magpie.fellBackWhy")] = r.why
+        return out
+      },
+    },
+    auth: {
+      provider: AS_ID,
+      methods: [{ type: "api", label: "粘贴 Google AI Studio API Key", placeholder: "AIza..." }],
+      loader: async (getAuth) => ({
+        baseURL: AS_BASE,
+        apiKey: "ai-studio",
+        async fetch(input, init = {}) {
+          const request = input instanceof Request ? new Request(input, init) : null
+          const url = new URL(request ? request.url : String(input))
+          const method = request ? request.method : init.method ?? "GET"
+          if (url.origin !== new URL(AS_BASE).origin || !url.pathname.endsWith("/chat/completions") || method !== "POST")
+            return json(404, "Google AI Studio 只提供 chat/completions。", "not_found")
+          const signal = request ? request.signal : init.signal
+          let parsed
+          try {
+            parsed = JSON.parse(request ? await request.text() : typeof init.body === "string" ? init.body : await new Response(init.body).text())
+          } catch {
+            return json(400, "请求不是 JSON。", "invalid_request_error")
+          }
+          parsed.model = String(parsed.model ?? "").replace(/^ai-studio\//, "")
+          if (!parsed.model) return json(400, "请求没有指定模型。", "invalid_request_error")
+          try {
+            return await studio.chat(await getAuth(), JSON.stringify(parsed), signal)
+          } catch (e) {
+            if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
+            return json(502, String(e?.message ?? e), "upstream_error")
+          }
+        },
+      }),
+    },
+  }
+}
+
+export async function AistudioProvider(args) {
+  return createAistudioPlugin(args)
+}

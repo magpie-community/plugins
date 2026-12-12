@@ -112,6 +112,13 @@ async function cdp(port, method, params = {}, timeout = 3000) {
   const v = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
   const url = v?.webSocketDebuggerUrl
   if (!url) throw new Error("no DevTools endpoint")
+  return await cdpTo(url, method, params, timeout)
+}
+
+// cdpTo sends one command to a target's own DevTools socket. The page is
+// attached to for an evaluate only: reads of cookies and tab addresses stay
+// on the browser target, as before.
+async function cdpTo(url, method, params = {}, timeout = 3000) {
   return await new Promise((resolve, reject) => {
     const ws = new WebSocket(url)
     const timer = setTimeout(() => {
@@ -186,6 +193,17 @@ export async function open(profile, url, { headless = false, browser = findBrows
     async pages() {
       const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
       return (Array.isArray(list) ? list : []).filter((t) => t?.type === "page" && typeof t.url === "string").map((t) => t.url)
+    },
+    // evaluate runs an expression in the first http(s) page of the window,
+    // by value: the credit claim reads the page it opened and presses its
+    // own redeem button there.
+    async evaluate(expression) {
+      const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
+      const page = (Array.isArray(list) ? list : []).find((t) => t?.type === "page" && /^https?:/.test(String(t.url)) && t.webSocketDebuggerUrl)
+      if (!page) return null
+      const r = await cdpTo(page.webSocketDebuggerUrl, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, 10000)
+      if (r?.exceptionDetails) throw new Error(r.exceptionDetails.text || "evaluate failed")
+      return r?.result?.value ?? null
     },
     async close() {
       if (!exited) {

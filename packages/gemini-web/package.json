@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-gemini-web-auth",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [
@@ -9,12 +9,14 @@
     "browser.mjs",
     "openai.mjs",
     "prompt.mjs",
+    "aistudio.mjs",
+    "credits.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",
     "LICENSE"
   ],
-  "description": "The Gemini web app (gemini.google.com) as a model provider: your Google account signed in through a browser window of its own, each request one streamed call to the app's own endpoint",
+  "description": "The Gemini web app (gemini.google.com) as a model provider, plus Google AI Studio through an API key: the web app signed in through a browser window of its own, each request one streamed call to the app's own endpoint, and the plan's monthly API credits claimed through AI Studio's daily check-in",
   "magpie": {
     "icon": "gemini-color",
     "maxConcurrency": 2
@@ -24,7 +26,14 @@
     "url": "git+https://github.com/magpie-community/plugins.git",
     "directory": "packages/gemini-web"
   },
-  "keywords": ["magpie", "magpie-plugin", "opencode-plugin", "gemini", "gemini-web"],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode-plugin",
+    "gemini",
+    "gemini-web",
+    "ai-studio"
+  ],
   "license": "MIT",
   "exports": {
     ".": "./opencode2.mjs"
