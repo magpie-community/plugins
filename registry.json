@@ -593,6 +593,17 @@
         "en": "Xiaohongshu's Dots AI as a Magpie web search source, plus tools for every agent to read a note's full text, images and all comments, and to collect a search's notes. Uses a dedicated Chrome profile; no local OCR. Unofficial: automated use may rate-limit or ban the account, and every web search is recorded as a Dots conversation.",
         "zh": "把小红书内置的「点点」AI 接入 Magpie：作为网页搜索源，也给每个 agent 提供读取笔记正文、全部图片和评论、批量采集工具。使用独立 Chrome 登录态，不做本地 OCR。非官方；自动化访问可能导致账号被限流或封禁，且每次网页搜索都会在点点留下一条对话记录。"
       }
+    },
+    {
+      "package": "magpie-hud-plugin",
+      "name": "Magpie HUD",
+      "kind": "page",
+      "community": true,
+      "icon": "https://raw.githubusercontent.com/WMM321/magpie-hud/1cde7e38ea908dbc93690a120b8809d2d80a6002/plugin/icon.png",
+      "summary": {
+        "en": "Read-only Magpie gateway dashboard for Windows: a plugin page and the hud_status/hud_start/hud_stop/hud_restart/hud_config tools show live token rate, today's tokens and cost, cache hit rate and concurrency. The 340x150 always-on-top floating window is a separate Electron app you build yourself from the repository (no prebuilt exe ships in this package); without it the plugin still serves the page and tools, and the status reports that no HUD executable was found.",
+        "zh": "Magpie 网关的只读仪表盘（仅 Windows）：插件页面与 hud_status/hud_start/hud_stop/hud_restart/hud_config 五个工具显示实时速率、今日 Token 与费用、缓存命中率与并发。340x150 置顶悬浮窗是需自行从仓库构建的独立 Electron 应用（包内不含预编译 exe），没有窗口时插件仍提供页面与工具，状态里会提示未找到 HUD 可执行文件。"
+      }
     }
   ]
 }
