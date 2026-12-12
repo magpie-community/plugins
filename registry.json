@@ -593,6 +593,18 @@
         "en": "Xiaohongshu's Dots AI as a Magpie web search source, plus tools for every agent to read a note's full text, images and all comments, and to collect a search's notes. Uses a dedicated Chrome profile; no local OCR. Unofficial: automated use may rate-limit or ban the account, and every web search is recorded as a Dots conversation.",
         "zh": "把小红书内置的「点点」AI 接入 Magpie：作为网页搜索源，也给每个 agent 提供读取笔记正文、全部图片和评论、批量采集工具。使用独立 Chrome 登录态，不做本地 OCR。非官方；自动化访问可能导致账号被限流或封禁，且每次网页搜索都会在点点留下一条对话记录。"
       }
+    },
+    {
+      "package": "magpie-hud-plugin",
+      "name": "Magpie HUD",
+      "kind": "page",
+      "community": true,
+      "icon": "https://raw.githubusercontent.com/WMM321/magpie-hud/main/plugin/icon.png",
+      "summary": {
+        "en": "A floating desktop dashboard for the Magpie gateway: a 340x150 always-on-top window with live token rate, today's tokens and cost, cache hit rate and concurrency, plus a plugin page and hud_status/hud_start/hud_stop/hud_restart/hud_config tools. Read-only: it never changes providers, routing groups or keys. Runs a local service on 127.0.0.1:3500 and is maintained in its own repository.",
+        "zh": "Magpie 网关的桌面悬浮窗仪表盘：340x150 置顶小窗显示实时速率、今日 Token 与费用、缓存命中率与并发，并带插件页面和 hud_status/hud_start/hud_stop/hud_restart/hud_config 五个工具。只读网关，不改 providers、路由组与 keys。本机服务监听 127.0.0.1:3500，由独立仓库维护。"
+      }
     }
   ]
 }
+
