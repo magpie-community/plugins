@@ -7,6 +7,8 @@
       "summary": { "en": "ElevenLabs text-to-speech with your API key: the account's TTS models on OpenAI's /v1/audio/speech.", "zh": "用你的 API key 接入 ElevenLabs 语音合成：按账号列出 TTS 模型，经 OpenAI 的 /v1/audio/speech 朗读。" } },
     { "package": "magpie-compress-core", "name": "Compress Core", "kind": "middleware", "community": true,
       "summary": { "en": "Context compression with composable strategies, a settings page and local per-request statistics. Safe preset includes deduplication, text cleanup, tabular compaction and CCR references backed by a local original-text store; lossy strategies are opt-in.", "zh": "可组合的上下文压缩策略，带设置页和本机逐请求统计。Safe 预设包含去重、文本清理、表格压缩及依赖本地原文存储的 CCR 引用；有损策略需主动开启。" } },
+    { "package": "@magpie-community/opencode-dumate-auth", "name": "DuMate-bridge", "icon": "https://raw.githubusercontent.com/DaBinBinah/DuMate-bridge/da8df63e405393ac902285d372fa326bdde3a075/icon.jpg", "providers": ["dumate-bridge"], "community": true,
+      "summary": { "en": "Official DuMate Agent API key: account models, streamed chat and custom tool calls through a Magpie provider bridge.", "zh": "使用百度搭子 DuMate Agent API Key 接入账号模型，支持流式对话与自定义工具调用。" } },
     { "package": "@magpie-community/opencode-v0-auth", "name": "Vercel v0", "providers": ["v0"], "community": true,
       "summary": { "en": "Vercel v0 Mini, Pro, Max and Max Fast through the official v0 Platform API.", "zh": "通过 v0 官方 Platform API 接入 Mini、Pro、Max 和 Max Fast。" } },
     { "package": "@magpie-community/opencode-gumloop-auth", "name": "Gumloop", "icon": "https://www.gumloop.com/favicon.ico", "providers": ["gumloop"], "community": true,

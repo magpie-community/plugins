@@ -1,0 +1,23 @@
+{
+  "name": "@magpie-community/opencode-dumate-auth",
+  "version": "0.1.4",
+  "description": "DuMate Agent API provider plugin for Magpie",
+  "repository": { "type": "git", "url": "https://github.com/magpie-community/plugins.git", "directory": "packages/dumate-bridge" },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/dumate-bridge#readme",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": ["index.mjs", "opencode.mjs", "opencode2.mjs", "lib", "scripts", "README.md", "LICENSE", "NOTICE.md"],
+  "scripts": { "test": "node --test" },
+  "keywords": ["magpie-plugin", "opencode-plugin", "opencode", "magpie", "dumate"],
+  "license": "MIT",
+  "magpie": {
+    "icon": "https://raw.githubusercontent.com/DaBinBinah/DuMate-bridge/da8df63e405393ac902285d372fa326bdde3a075/icon.jpg",
+    "name": "DuMate-bridge",
+    "summary": {
+      "zh": "把百度搭子 DuMate API 模型接入 Magpie，支持流式回复和工具调用。",
+      "en": "Connect DuMate API models to Magpie with streaming and tool calls."
+    },
+    "maxConcurrency": 4
+  }
+}
