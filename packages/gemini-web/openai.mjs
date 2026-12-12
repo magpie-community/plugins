@@ -1,6 +1,6 @@
 // What the plugin answers: an OpenAI chat completion, streamed as SSE or
 // whole, built from the reads of Gemini's reply.
-import { heldFrom, parse } from "./tool-calls.mjs"
+import { heldFrom, parse } from "./prompt.mjs"
 
 const enc = new TextEncoder()
 
