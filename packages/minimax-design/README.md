@@ -77,13 +77,54 @@ Source plugins can publish reference limits in Magpie's shared provider
 configuration; the bridge reads these without requiring a model-name match.
 Optional `imageRoutes`, `mediaParameters` and `mediaRequests` settings provide
 explicit route replacements, parameter schemas and request mappings.
-MiniMax, Grok, Qwen and verified RightAPI routes have presets; unidentified
-routes retain optional manual size/duration controls.
+Version 0.5 adds route profiles for Ark, Bailian, WorkBuddy, Codex, Gemini,
+12AI, and selected OpenRouter models. Unidentified routes keep provider defaults.
+The status tool reports `remainingMediaSlots`, including space used by other providers.
+
+### SD 2.5 previews and upgrades
+
+Choose `豆包视频 SD 2.5 Draft · 小云雀` for a 480p preview. Leave the saved
+preview selector on `自动`, the manual ID blank and confirmation off. After
+viewing the output, reopen the same model on the same machine or relay.
+`选择原样片（本地时间）` appears after the first successful save and sync.
+The companion reads tagged completion receipts from the two newest local
+Design gateway logs and checks them with the source account. Missing logs
+can prevent registration. Video download proceeds independently.
+Select the timestamp of a preview with confirmation off to view it again.
+Only after reviewing it, enable `已预览，确认升级 1080p（另计费）` and submit
+once. Clear references and leave the mode on automatic. If Design requires a
+prompt, enter `升级样片`. The upgrade inherits the original creation settings.
+Selecting the same saved preview again with confirmation on retrieves its
+existing final task. Manually entered IDs go through gateway routing and can
+incur a charge on every submission. The standard SD 2.5 model creates a new video.
+
+### Image provider updates
+
+Nano Banana 3 requires a matching Image Models catalog entry for each provider.
+Right Code and 12AI accept up to 14 references in the plugin, following
+[Google’s recommendation](https://docs.cloud.google.com/gemini/platform/models/gemini/nano-banana-3).
+[Right Code](https://docs.rightapi.io/docs/rc_draw/gemini.html) documents multi-image
+input without publishing a numeric limit for this model. Its profile offers 1K
+through 4K and one output per request. 12AI adds 8K.
+
+Xiaoyunque Seedream 5.5 offers six fixed
+ratios and three resolution tiers. On the updated local provider, select
+`原始比例` at 1.5K or 2K to request the original ratio. `自动` uses the default.
+
+### Other video and image controls
+
+Select `happywan · Bailian Token Plan` for text or image input with a prompt.
+Leave duration on `自动` or choose 2–45 seconds. One image sets the first frame.
+For a single end frame choose `last-frame`. For two ordered frames choose
+`first-last-frame`. Select `reference` for 1–10 subject images. Multiple
+images default to subjects. This Magpie route accepts image references only.
 
 Video references automatically select a first frame, subject collection, or
-ordered first/last frames according to the model and image count. Hailuo has
-one resolution/duration dropdown containing only legal pairs. Other invalid
-reference/parameter combinations are rejected before HTTP submission.
+ordered first/last frames according to the model and image count. Xiaoyunque
+models can expose reference clips, audio, seeds, edits and extensions according
+to the enabled modes. Ark accepts reference video URLs or asset IDs. For image
+models that offer `edit_layer`, put the mask or markup last, after the source
+images. Invalid combinations are rejected before HTTP submission.
 Design also reads existing source parameter conditions and allowed
 combinations inside this plugin, with no modified Magpie build required.
 Design's custom specifications do not support dynamic cross-field rules;

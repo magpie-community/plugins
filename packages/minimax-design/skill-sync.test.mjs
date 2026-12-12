@@ -22,12 +22,14 @@ function fixture(run) {
 }
 
 test("local metadata and linked resources leave Library files unchanged", () => fixture((paths) => {
+  fs.writeFileSync(path.join(paths.source, "__proto__"), "resource")
   const original = fs.readFileSync(path.join(paths.source, "SKILL.md"), "utf8")
   syncSkills(paths, JSON.parse)
   const directory = path.join(paths.target, "example")
   const meta = JSON.parse(fs.readFileSync(path.join(directory, "meta.yaml")))
   assert.equal(meta["summary-en"], "Read assets")
   assert.equal(meta.version, "2.3.0")
+  assert.equal(fs.readFileSync(path.join(directory, "__proto__"), "utf8"), "resource")
   assert.equal(fs.existsSync(path.join(paths.source, "meta.yaml")), false)
   assert.equal(fs.readFileSync(path.join(paths.source, "SKILL.md"), "utf8"), original)
   assert.equal(fs.readFileSync(path.join(directory, "scripts/run.txt"), "utf8"), "original\n")

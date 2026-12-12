@@ -64,7 +64,7 @@ export function syncSkills({ staging, target }, parseYaml = globalThis.Bun?.YAML
   }
   for (const [name, source] of selected) {
     const directory = path.join(target, name)
-    const files = { "meta.yaml": skillMetadata(source, parseYaml) }
+    const files = { __proto__: null, "meta.yaml": skillMetadata(source, parseYaml) }
     for (const child of fs.readdirSync(source)) {
       if (child === "meta.yaml" || child === marker || child === ".magpie-library") continue
       files[child] = path.join(source, child)

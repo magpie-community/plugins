@@ -32,7 +32,7 @@ const native = vm.runInNewContext(`
   ({ CustomMcpMainService, decryptToken })
 `, {
   fs, path, Buffer, URL, structuredClone, createDecipheriv, ENCRYPTED_V2_PREFIX: "v2enc:", ALGORITHM: "aes-256-gcm",
-  createDecorator: () => ({}), isBuiltinMcpNamespace: (name) => name === "design",
+  createDecorator: () => ({}), isBuiltinMcpNamespace: (name) => /^(?:hub|design)(?:[._]|$)/i.test(name),
   isBuiltinConnectorId: () => false,
   runtimeIdentity: (name) => name.replaceAll(".", "_").toLowerCase(),
   mcpNameIdentity: (name) => name.replaceAll(".", "_").toLowerCase(),

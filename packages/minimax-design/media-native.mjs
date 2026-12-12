@@ -15,6 +15,7 @@ const gateway = { baseURL: "http://127.0.0.1:3425/v1", key: "magpie-minimax-desi
 const catalogue = [
   { ref: "minimax-code/MiniMax-Image", name: "Fixture image", type: "image", images: true },
   { ref: "minimax-code/MiniMax-Hailuo-2.3", name: "Fixture video", type: "video", images: true },
+  { ref: "xiaoyunque/Seedance_2.5", name: "Seedance 2.5 · 小云雀", type: "video", images: true },
   { ref: "mlx-audio-tools/mlx-community/Ming-3.0-tts-0.5B-8bit", name: "Fixture speech", type: "speech" },
   { ref: "rightimage/gemini-nano-banana-2.1", requestModel: "image-models/rightimage/gemini-nano-banana-2.1", name: "Fixture Gemini", type: "image", images: false, parameters: { input_references: { type: "range", min: 0, max: 4 } } },
   { ref: "rightimage/gpt-image-2.6-flare", requestModel: "image-models/rightimage/gpt-image-2.6-flare", name: "Fixture GPT", type: "image", images: false, parameters: { input_references: { type: "range", min: 0, max: 4 } } },
@@ -60,10 +61,34 @@ const referenceCapability = mediaCapability({ ref: "unrelated/reference-video", 
     input_references: { type: "range", min: 0, max: 12 } } })
 const referenceAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
   .replace("const capability = null", () => `const capability = ${JSON.stringify(referenceCapability)}`)
+const rightModel = "image-models/rightimage/gemini-nano-banana-3"
+const rightCapability = mediaCapability({ ref: rightModel, type: "image" })
+const rightAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
+  .replace("const capability = null", () => `const capability = ${JSON.stringify(rightCapability)}`)
 const largeReferenceCapability = mediaCapability({ ref: "unrelated/large-image-budget", type: "image",
   parameters: { input_references: { type: "range", min: 0, max: 30 } } })
 const largeReferenceAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
   .replace("const capability = null", () => `const capability = ${JSON.stringify(largeReferenceCapability)}`)
+const mixedCapability = mediaCapability({ ref: "xiaoyunque/Seedance_2.5", type: "video", images: true,
+  parameters: { seconds: { type: "range", min: 4, max: 30, default: 10 }, input_references: { type: "range", min: 0, max: 30 } },
+  mediaRequest: { reference_modes: ["reference", "first-last-frame"] }, sourceCapabilities: {
+    supports_seed: true, video_total_limit: 10, audio_total_limit: 10, total_limit: 50,
+    creation_mode_config: { modes: [{ key: "reference_generation" }, { key: "video_edit", duration_policy: "smart_disabled" }] },
+  } })
+const mixedAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
+  .replace("const capability = null", () => `const capability = ${JSON.stringify(mixedCapability)}`)
+const layerCapability = mediaCapability({ ref: "codex/gpt-image-2", type: "image",
+  parameters: { input_references: { type: "range", min: 0, max: 1 } } })
+const layerAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
+  .replace("const capability = null", () => `const capability = ${JSON.stringify(layerCapability)}`)
+const draftRoute = "xiaoyunque/Seedance_2.5_draft"
+const draftFixture = mediaCapability({ ref: draftRoute, type: "video" })
+draftFixture.draft = { scope: "fixture", route: draftRoute, tool: "minimax-design_sd_draft", url: "http://127.0.0.1:3425/mcp/magpie/tools",
+  choices: { "2026-12-12 09:15:10 · abcdef": "fixture-handle" } }
+draftFixture.params.push({ key: "saved_draft", type: "string", title: "选择原样片", enum: ["自动", ...Object.keys(draftFixture.draft.choices)], default: "自动" },
+  { key: "confirm_upgrade", title: "确认升级", type: "boolean", default: false })
+const draftAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
+  .replace("const capability = null", () => `const capability = ${JSON.stringify(draftFixture)}`)
 const bootstrap = source.lastIndexOf("bootstrap().catch(")
 assert.ok(bootstrap > 0)
 const driver = `
@@ -87,8 +112,18 @@ const pixelSpec = parseMediaSpec(${JSON.stringify(mediaSpec(pixelCapability))});
 assert.deepEqual(pixelSpec.params.find(param => param.key === "resolution").enum,
   ["自动", "0.5K", "1.5K (1536x1024)", "1.5K (1584x1056)", "3K"]);
 const models = await service.models();
-assert.equal(models.length, 5);
-assert.deepEqual(models.map(model => model.type).sort(), ["image", "image", "image", "speech", "video"]);
+assert.deepEqual(models.map(model => model.type).sort(), ["image", "image", "image", "speech", "video", "video"]);
+const sd = models.find(model => model.name === "豆包视频 SD 2.5 · 小云雀");
+assert.ok(sd);
+assert.equal(sd.upstreamModel, "magpie-video/" + sd.id);
+const sdResult = await submitOnce({ bundle: await service.bundle(sd.adapter.hash),
+  endpoint: { baseUrl: "http://127.0.0.1:3425/v1", headers: {} },
+  fetch: async (url, init) => {
+    assert.equal(JSON.parse(init.body).model, "xiaoyunque/Seedance_2.5");
+    return Response.json({ id: "sd-fixture" });
+  }, job: { type: "video", model: sd.upstreamModel, prompt: "test", params: {}, references: {} } });
+assert.equal(sdResult.kind, "task");
+console.log("PASS: Design loads the SD label and the adapter submits the original Magpie route");
 console.log("PASS: installed Design loads image, speech and video models and adapters");
 const imageSpec = parseMediaSpec(JSON.parse(fs.readFileSync(${JSON.stringify(path.join(imageFolder, "spec.json"))})));
 const videoSpec = parseMediaSpec(JSON.parse(fs.readFileSync(${JSON.stringify(path.join(videoFolder, "spec.json"))})));
@@ -235,6 +270,40 @@ console.log("PASS: Design's actual executor resolves image fixture output");
 const referencePath = ${JSON.stringify(path.join(root, "reference.png"))};
 fs.writeFileSync(referencePath, png);
 const reference = { path: referencePath, mime: "image/png", name: "reference.png", size: png.length, blob: async () => new Blob([png], { type: "image/png" }) };
+const layerSpec = parseMediaSpec(${JSON.stringify(mediaSpec(layerCapability))});
+assert.equal(layerSpec.references.image.max, 2);
+for (const edit_layer of ["mask", "markup"]) {
+  const result = await submitOnce({ bundle: { source: ${JSON.stringify(layerAdapter)} }, endpoint,
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(body.images.length, 1);
+      assert.equal(body[edit_layer].image_url, "data:image/png;base64," + png.toString("base64"));
+      return Response.json({ data: [{ b64_json: png.toString("base64") }] });
+    }, job: { type: "image", model: "codex/gpt-image-2", prompt: "edit fixture", params: { edit_layer },
+      references: { image: [reference, reference] } } });
+  assert.equal(result.kind, "done");
+}
+console.log("PASS: native single-reference edits send the mask or markup separately");
+const mixedSpec = parseMediaSpec(${JSON.stringify(mediaSpec(mixedCapability))});
+assert.equal(mixedSpec.references.video.max, 10);
+assert.equal(mixedSpec.references.audio.max, 10);
+assert.throws(() => parseMediaSpec({ references: { image: { max: 17 } } }));
+const clip = { ...reference, name: "video.mp4", mime: "video/mp4" };
+const sound = { ...reference, name: "sound.wav", mime: "audio/wav" };
+const mixed = await submitOnce({ bundle: { source: ${JSON.stringify(mixedAdapter)} }, endpoint,
+  fetch: async (url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.seed, 0);
+    assert.equal(body.reference_images.length, 16);
+    assert.equal(body.reference_videos.length, 10);
+    assert.equal(body.reference_audios.length, 10);
+    assert.ok(body.reference_videos[0].startsWith("data:video/mp4;base64,"));
+    assert.ok(body.reference_audios[0].startsWith("data:audio/wav;base64,"));
+    return Response.json({ id: "mixed-fixture" });
+  }, job: { type: "video", model: "xiaoyunque/Seedance_2.5", prompt: "mixed", params: { seed: 0 },
+    references: { image: Array(16).fill(reference), video: Array(10).fill(clip), audio: Array(10).fill(sound) } } });
+assert.equal(mixed.kind, "task");
+console.log("PASS: native mixed reference tokens resolve for 16 images, 10 videos and 10 audios");
 const largeReferenceSpec = parseMediaSpec(${JSON.stringify(mediaSpec(largeReferenceCapability))});
 assert.equal(largeReferenceSpec.references.image.max, 16);
 const largeReferenceResult = await submitOnce({ bundle: { source: ${JSON.stringify(largeReferenceAdapter)} }, endpoint,
@@ -247,8 +316,30 @@ const largeReferenceResult = await submitOnce({ bundle: { source: ${JSON.stringi
     references: { image: Array(16).fill(reference) } } });
 assert.equal(largeReferenceResult.kind, "done");
 console.log("PASS: a 30-image source budget projects to Design's 16-image bridge limit and submits all sixteen");
+const rightModel = ${JSON.stringify(rightModel)};
+const rightSpec = parseMediaSpec(${JSON.stringify(mediaSpec(rightCapability))});
+assert.equal(rightSpec.references.image.max, 14);
+const rightResult = await submitOnce({ endpoint, bundle: { source: ${JSON.stringify(rightAdapter)} },
+  fetch: async (url, init) => {
+    assert.equal(new URL(url).pathname, "/v1/images/edits");
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, rightModel);
+    assert.equal(body.images.length, 14);
+    assert.equal(body.n, 1);
+    return Response.json({ data: [{ b64_json: png.toString("base64") }] });
+  },
+  job: { type: "image", model: rightModel, prompt: "native fixture", params: {}, references: { image: Array(14).fill(reference) } } });
+assert.equal(rightResult.kind, "done");
+assert.equal(rightResult.outputs.length, 1);
+console.log("PASS: Right Code Nano Banana 3 submits fourteen references for one output");
 const referenceSpec = parseMediaSpec(${JSON.stringify(mediaSpec(referenceCapability))});
 assert.ok(referenceSpec.params.find(param => param.key === "image_mode").enum.includes("reference"));
+let emptyFrameSent = false;
+await assert.rejects(submitOnce({ bundle: { source: ${JSON.stringify(referenceAdapter)} }, endpoint,
+  fetch: async () => { emptyFrameSent = true; return Response.json({ id: "unexpected" }); },
+  job: { type: "video", model: "unrelated/reference-video", prompt: "frame fixture",
+    params: { image_mode: "first-last-frame" }, references: {} } }));
+assert.equal(emptyFrameSent, false);
 for (const [image_mode, count] of [["reference", 12], ["first-last-frame", 2]]) {
   let sent = false;
   const result = await submitOnce({ bundle: { source: ${JSON.stringify(referenceAdapter)} }, endpoint,
@@ -291,6 +382,47 @@ assert.equal(done.kind, "done");
 assert.equal(done.outputs.length, 1);
 assert.ok(requests.includes("/v1/videos/video_fixture/content"));
 console.log("PASS: Design's actual executor edits an image, submits/polls video and fetches authenticated content");
+const draftSpec = parseMediaSpec(${JSON.stringify(mediaSpec(draftFixture))});
+const selectDraft = draftSpec.params.find(p => p.key === "saved_draft");
+assert.equal(ownParam(selectDraft)[1].widget, "select");
+assert.equal(ownParam(draftSpec.params.find(p => p.key === "confirm_upgrade"))[1].presentation.widget, "switch");
+const draftActions = [];
+const draftOptions = { endpoint, bundle: { source: ${JSON.stringify(draftAdapter)} },
+  lookup: async () => ["93.184.216.34"],
+  fetch: async (url, init) => {
+    const address = new URL(url);
+    if (address.hostname === "example.invalid") {
+      assert.equal(new Headers(init.headers).has("authorization"), false);
+      return new Response(new Uint8Array([0,0,0,20,102,116,121,112,105,115,111,109]), { headers: { "content-type": "video/mp4" } });
+    }
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer magpie-minimax-design");
+    if (address.pathname === "/v1/videos/video_fixture") return Response.json({ status: "completed", draft_task_id: "original" });
+    if (address.pathname === "/v1/videos/video_fixture/content") return fakeFetch(url, init);
+    assert.equal(address.pathname, "/mcp/magpie/tools");
+    const { action, handle, confirm } = JSON.parse(init.body).params.arguments;
+    draftActions.push(action);
+    if (action !== "save") assert.equal(handle, "fixture-handle");
+    if (action === "upgrade") assert.equal(confirm, true);
+    const response = { save: { saved: true }, preview: { url: "https://example.invalid/preview.mp4" },
+      upgrade: { submitted: true }, result: { status: "done", url: "https://example.invalid/final.mp4" } }[action];
+    return Response.json({ result: { content: [{ text: JSON.stringify(response) }] } });
+  } };
+const saving = await pollOnce({ ...draftOptions, task });
+assert.equal(saving.taskId, "sd-save:fixture:video_fixture");
+assert.equal((await pollOnce({ ...draftOptions, task: { id: saving.taskId } })).kind, "done");
+const draftJob = { type: "video", model: "magpie-video/fixture", prompt: "test", params: { saved_draft: selectDraft.enum[1] }, references: {} };
+assert.equal((await submitOnce({ ...draftOptions, job: draftJob })).kind, "done");
+const upgrade = await submitOnce({ ...draftOptions, job: { ...draftJob, params: { ...draftJob.params, confirm_upgrade: true } } });
+assert.equal(upgrade.taskId, "sd-final:fixture-handle");
+const finalVideo = await pollOnce({ ...draftOptions, task: { id: upgrade.taskId } });
+assert.equal(finalVideo.kind, "done");
+assert.equal(finalVideo.outputs[0].kind, "url");
+assert.equal(finalVideo.outputs[0].url, "https://example.invalid/final.mp4");
+const finalDownload = await fetchAdapterOutput(finalVideo.outputs[0].url, endpoint, draftOptions);
+assert.equal(finalDownload.headers.get("content-type"), "video/mp4");
+assert.equal((await finalDownload.arrayBuffer()).byteLength, 12);
+assert.deepEqual(draftActions, ["preview", "upgrade", "result"]);
+console.log("PASS: Design draft selection, preview, confirmation and final download without gateway headers on the CDN");
 const speechJob = { type: "speech", model: "mlx-audio-tools/mlx-community/Ming-3.0-tts-0.5B-8bit",
   prompt: "native speech fixture", params: { speed: 1.25 }, references: {} };
 const speech = await submitOnce({ bundle: speechBundle, endpoint, fetch: fakeFetch, job: speechJob });

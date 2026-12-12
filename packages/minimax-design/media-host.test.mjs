@@ -55,7 +55,7 @@ test("companion plugin starts, follows disconnect and leaves other plugins runni
     const config = ${JSON.stringify(path.join(paths.store, "config.json"))};
     assert.equal(JSON.parse(fs.readFileSync(config)).models.length, 2);
     assert.deepEqual(hooks.tool.status.execute(), {
-      path: "synced", skills: "error", mcp: "error", media: "synced", mediaModels: 2
+      path: "synced", skills: "error", mcp: "error", previews: "synced", media: "synced", mediaModels: 2, remainingMediaSlots: 198
     });
     await new Promise(resolve => setTimeout(resolve, 5500));
     const entry = JSON.parse(fs.readFileSync(config)).models.find(model => model.type === "image");

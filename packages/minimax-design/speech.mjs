@@ -65,7 +65,7 @@ export function speechCapability(model) {
       control.default = rule.default
       defaults[key] = rule.default
     }
-    if (rule.required === true || profile?.[key] === "required") control.required = true
+    if (rule.required === true || profile?.[key] === "required" || (!profile && key === "voice" && control.default === undefined)) control.required = true
     if (typeof rule.description === "string") control.description = rule.description
     params.push(control)
   }

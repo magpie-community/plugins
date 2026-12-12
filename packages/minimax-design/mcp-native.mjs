@@ -66,7 +66,7 @@ await assert.rejects(capabilities.callConnectorTool("fixture-session", { capabil
 const file = ${JSON.stringify(path.join(root, "opencode.json"))};
 const server = { type: "remote", url: "http://127.0.0.1:" + fixture.address().port + "/mcp" };
 fs.writeFileSync(file, JSON.stringify({ mcp: { probe: server } }));
-const bridge = createMcpBridge({ file, serverUrl: "http://127.0.0.1:4321", env: {
+const bridge = createMcpBridge({ file, directory: ${JSON.stringify(root)}, serverUrl: "http://127.0.0.1:4321", env: {
   GATEWAY_URL: "http://127.0.0.1:8002", HILO_WORKSPACE_CLAIM: "fixture",
   HILO_WORKSPACE_INSTANCE_ID: "fixture", HILO_WORKSPACE_GENERATION: "1",
 }, request: async (url, options) => {
@@ -74,6 +74,7 @@ const bridge = createMcpBridge({ file, serverUrl: "http://127.0.0.1:4321", env: 
   const body = JSON.parse(options.body);
   return Response.json({ status: await proxy.apply(body.name, body.config) });
 }});
+fs.copyFileSync(file, ${JSON.stringify(path.join(root, "library-mcp.json"))});
 await bridge.sync();
 assert.equal((await capabilities.catalog()).connectors.find(item => item.connectorId === "custom.probe").state, "connected");
 assert.equal((await capabilities.connectorTools("fixture-session")).tools[0].capabilityId, "connector:custom.probe/probe");
@@ -83,13 +84,16 @@ assert.equal(result.content[0].text, "design-v3-mcp-ok");
 assert.equal(calls, 1);
 console.log("PASS: installed Design V3 discovers and calls a Library tool through its native connector capability layer");
 fs.writeFileSync(file, JSON.stringify({ mcp: { probe: { ...server, enabled: false } } }));
+fs.copyFileSync(file, ${JSON.stringify(path.join(root, "library-mcp.json"))});
 await bridge.sync();
 assert.equal((await capabilities.connectorTools("fixture-session")).tools.length, 0);
 await assert.rejects(capabilities.callConnectorTool("fixture-session", { capabilityId: "connector:custom.probe/probe", arguments: {} }), /not connected/);
 console.log("PASS: disabled Library MCP is no longer callable");
 fs.writeFileSync(file, JSON.stringify({ mcp: { probe: server } }));
+fs.copyFileSync(file, ${JSON.stringify(path.join(root, "library-mcp.json"))});
 await bridge.sync();
 fs.writeFileSync(file, JSON.stringify({ mcp: {} }));
+fs.copyFileSync(file, ${JSON.stringify(path.join(root, "library-mcp.json"))});
 await bridge.sync();
 assert.equal((await capabilities.connectorTools("fixture-session")).tools.length, 0);
 const control = ${JSON.stringify(path.join(root, "hub-config.json"))};

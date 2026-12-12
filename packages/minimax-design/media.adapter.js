@@ -10,14 +10,23 @@ export function buildSubmit(request) {
   }
   let mode = "首帧"
   if (capability) {
-    if (request.images.length < capability.references.min || request.images.length > capability.references.max) {
-      throw new Error(`参考图数量应为 ${capability.references.min}–${capability.references.max} 张。`)
+    const layer = request.type === "image" && params.edit_layer
+    if (layer && request.images.length < 2) throw new Error("编辑需要原图，末张图用作蒙版或标注。")
+    const originals = request.images.length - (layer ? 1 : 0)
+    const max = layer ? capability.references.max - 1 : (capability.originalsMax ?? capability.references.max)
+    if (originals < capability.references.min || originals > max) {
+      throw new Error(`参考图数量应为 ${capability.references.min}–${max} 张${layer ? "（不含图层）" : ""}。`)
     }
     const audio = capability.audioReferences ?? { min: 0, max: 0 }
     const audioCount = request.audios?.length ?? 0
-    if (request.videos?.length || audioCount < audio.min || audioCount > audio.max) {
-      throw new Error(request.videos?.length || !audio.max ? "该模型不接受参考媒体。" : `参考音频数量应为 ${audio.min}–${audio.max}。`)
+    const videoCount = request.videos?.length ?? 0
+    if (videoCount > (capability.videoReferences?.max ?? 0)) {
+      throw new Error(capability.videoReferences ? `参考视频最多 ${capability.videoReferences.max} 条。` : "该模型不接受参考媒体。")
     }
+    if (audioCount < audio.min || audioCount > audio.max) {
+      throw new Error(!audio.max ? "该模型不接受参考媒体。" : `参考音频数量应为 ${audio.min}–${audio.max}。`)
+    }
+    if (capability.happywan && !request.prompt?.trim()) throw new Error("Magpie 调用 HappyWan 需要填写提示词。")
     if (capability.promptMax && request.prompt.length > capability.promptMax) throw new Error("提示词超过模型长度限制。")
     for (const [key, value] of Object.entries(params)) {
       const rule = capability.params.find((parameter) => parameter.key === key)
@@ -50,16 +59,83 @@ export function buildSubmit(request) {
     }
     const explicit = new Set(Object.keys(params))
     Object.assign(params, { ...capability.defaults, ...params })
-    if (request.images.length && (request.images.length > 1 || !capability.modes.includes("首帧"))) {
+    const total = request.images.length + videoCount + audioCount + (capability.ark && params.reference_video_url ? 1 : 0)
+    if (total > capability.totalLimit) throw new Error(`参考素材总数不能超过 ${capability.totalLimit}。`)
+    if (capability.originalRatio && params.aspect_ratio === "原始比例") params.aspect_ratio = capability.originalRatio
+    if (!explicit.has("resolution")) {
+      const changedSize = capability.pixelSizes && explicit.has("aspect_ratio") && params.aspect_ratio !== capability.defaults?.aspect_ratio
+      if (changedSize || (capability.pixelRatios && !capability.pixelRatios.includes(params.aspect_ratio))) delete params.resolution
+    }
+    if (request.images.length && request.type === "image") {
+      for (const [key, values] of Object.entries(capability.editChoices ?? {})) {
+        if (!explicit.has(key) && values && !values.includes(params[key])) delete params[key]
+      }
+      if (layer === "mask" && capability.maskAutoRatio && !explicit.has("aspect_ratio")) delete params.aspect_ratio
+    }
+    const multimodal = videoCount || audioCount || params.reference_video_url
+    if (capability.audioNeedsVisual && audioCount && !request.images.length && !params.reference_video_url) {
+      throw new Error("该模型的音频需要搭配参考图或参考视频。")
+    }
+    if (request.images.length && (request.images.length > 1 || !capability.modes.includes("首帧") || multimodal)) {
       mode = capability.defaultMode
     }
     if (params.image_mode === "reference") mode = "主体参考"
-    if (params.image_mode === "first-last-frame") mode = request.images.length > 1 ? "首尾帧" : "首帧"
+    if (params.image_mode === "first-last-frame") {
+      if (!request.images.length) throw new Error("首尾帧模式需要提供首帧图片，可再添加一张尾帧图片。")
+      mode = request.images.length > 1 ? "首尾帧" : "首帧"
+    }
     if (params.image_mode === "last-frame") mode = "尾帧"
+    if (request.type === "video" && multimodal && (params.image_mode === "first-last-frame" || (request.images.length && mode !== "主体参考"))) {
+      throw new Error("首尾帧不能与参考视频或音频混用，请选择主体参考。")
+    }
+    if (capability.draft && (params.saved_draft || params.confirm_upgrade || params.draft_task_id !== undefined)) {
+      if (request.images.length || multimodal || params.task_type || params.image_mode) throw new Error("样片升级请移除参考素材，创作模式保持自动。")
+      if (params.saved_draft && params.draft_task_id !== undefined) throw new Error("请选择样片或填写原始 ID，两者只能选一项。")
+      if (params.saved_draft) {
+        const handle = capability.draft.choices[params.saved_draft]
+        if (!handle) throw new Error("请选择当前来源的原样片。")
+        if (!params.confirm_upgrade) return draftCall("preview", { handle })
+        return draftCall("upgrade", { handle, confirm: true })
+      }
+      if (!params.draft_task_id?.trim()) throw new Error("确认升级前请选择原样片。")
+    }
+    if (params.draft_task_id !== undefined) {
+      if (request.params.confirm_upgrade !== true) throw new Error("请预览并确认另行计费后升级。")
+      const id = params.draft_task_id.trim()
+      if (!id || request.images.length || multimodal || params.task_type) throw new Error("样片升级只需要原始样片任务 ID，请移除参考素材和创作模式。")
+      return { method: "POST", path: "/videos", body: { ...body, draft_task_id: id } }
+    }
+    if (capability.creationModes) {
+      const modes = capability.creationModes
+      const task = params.task_type
+      let key = "reference_generation"
+      if (task === "edit" || task === "extend") {
+        if (videoCount !== 1 || request.images.length || audioCount) throw new Error("编辑或延长需要单独提供一条视频。")
+        key = `video_${task}`
+        body.task_type = task
+      } else if (request.images.length && mode !== "主体参考") key = "first_last_frame"
+      else if (!request.images.length && !multimodal && modes.text_to_video) key = "text_to_video"
+      const policy = modes[key]
+      if (!policy) throw new Error("当前模型未开放所选创作模式。")
+      if (policy.videos && videoCount !== policy.videos) throw new Error(`该模式需要 ${policy.videos} 条视频。`)
+      if ((videoCount && policy.forbidden.includes("video")) || (audioCount && policy.forbidden.includes("audio")) ||
+          (request.images.length && policy.forbidden.includes("image"))) throw new Error("该模式不支持所选参考素材。")
+      if (policy.smartRatio) {
+        if (explicit.has("aspect_ratio")) throw new Error("该模式沿用素材比例，请将比例设为自动。")
+        delete params.aspect_ratio
+      }
+      if (policy.smartDuration) {
+        if (explicit.has("duration") && params.duration !== capability.defaults?.duration) throw new Error("该模式沿用视频时长，请保留默认时长。")
+        delete params.duration
+      }
+    }
+    if (videoCount) body.reference_videos = request.videos.map((video) => video.dataUrl)
+    if (audioCount && !capability.ark) body.reference_audios = request.audios.map((audio) => audio.dataUrl)
     if (request.images.length && mode !== "主体参考" &&
         (capability.transport === "minimax-video" || capability.frameRatio === "auto") && !explicit.has("aspect_ratio")) {
       delete params.aspect_ratio
     }
+    if (capability.requireVideoRatio && (!request.images.length || mode === "主体参考")) params.aspect_ratio ??= "adaptive"
     if (capability.constraints) {
       const rules = capability.constraints
       const values = Object.fromEntries(Object.entries(params).map(([key, value]) => [key, String(value).toLowerCase()]))
@@ -86,18 +162,50 @@ export function buildSubmit(request) {
         if (!size) throw new Error("模型不支持所选比例和清晰度组合。请重新选择。")
         body.size = size
       }
+      if (capability.sizeRequired && !body.size) throw new Error("请选择图片尺寸。")
     }
-    if (params.ratio && capability.transport === "generic" && !capability.pixelSizes) body.size = params.ratio
-    if (capability.transport === "generic" && request.type === "video" && params.resolution) body.resolution = params.resolution
+    if (params.ratio && capability.transport === "generic" && !capability.pixelSizes) {
+      body[capability.videoFields?.ratio ?? "size"] = params.ratio
+    }
+    if (!capability.pixelSizes && capability.transport === "generic" && (request.type === "video" || capability.tier) && params.resolution) {
+      if (capability.halfTier && params.resolution === "1.5K") {
+        body.size = params.ratio ? capability.halfTier[params.ratio] : "1.5K"
+        if (!body.size) throw new Error("当前比例没有对应的 1.5K 尺寸。")
+      } else body.resolution = params.resolution
+    }
+    if (params.negative_prompt) {
+      if (params.negative_prompt.length > 2500) throw new Error("反向提示词最多 2500 字。")
+      body.negative_prompt = params.negative_prompt
+    }
+    if (params.watermark !== undefined) body.watermark = params.watermark
+    if (params.seed !== undefined) body.seed = params.seed
     if (params.quality) body.quality = params.quality
     if (params.background) body.background = params.background
     if (params.output_format) body.output_format = params.output_format
     if (params.complexity) body.complexity = params.complexity
-    if (params.generate_audio !== undefined) body.generate_audio = params.generate_audio
-    if (capability.transport === "image-size" && (params.ratio || params.resolution)) {
-      body.size = `${params.ratio ?? "auto"}@${params.resolution ?? "auto"}`
+    if (params.generate_audio !== undefined) body[capability.videoFields?.audio ?? "generate_audio"] = params.generate_audio
+    if (request.type === "image") {
+      if (params.output_format === "gif" && request.images.length) throw new Error("GIF 不支持参考图，请改用静态格式。")
+      if (params.background === "transparent" && params.output_format && params.output_format !== "png" &&
+          (capability.imageModels || params.output_format !== "webp")) throw new Error("透明背景请选择 PNG 格式。")
+      if (request.images.length && capability.editChoices) {
+        for (const [key, values] of Object.entries(capability.editChoices)) {
+          if (values && params[key] && !values.includes(params[key])) throw new Error(`编辑模式不支持 ${params[key]}，请改为自动。`)
+        }
+      }
+      if (params.edit_layer) {
+        if (params.edit_layer === "mask") {
+          if (originals > capability.maskReferencesMax) throw new Error(`使用蒙版时最多提供 ${capability.maskReferencesMax} 张原图。`)
+          if (capability.maskAutoRatio && params.ratio) throw new Error("使用蒙版时请将比例设为自动。")
+        }
+        body[params.edit_layer] = { image_url: request.images.at(-1).dataUrl }
+      }
     }
-    if (capability.transport === "openrouter-image") {
+    if (!capability.pixelSizes && capability.transport === "image-size" && (params.ratio || params.resolution)) {
+      const ratio = capability.originalRatio && params.ratio === "auto" ? "adaptive" : params.ratio
+      body.size = `${ratio ?? "auto"}@${params.resolution ?? "auto"}`
+    }
+    if (!capability.pixelSizes && capability.transport === "openrouter-image") {
       if (params.resolution && params.ratio) {
         if (capability.pixelRatios && !capability.pixelRatios.includes(params.ratio)) {
           throw new Error("当前网关无法同时传递该比例和清晰度。请将清晰度设为自动。")
@@ -124,12 +232,11 @@ export function buildSubmit(request) {
         request.images.length && mode !== "主体参考" && params.ratio) {
       throw new Error("首帧/首尾帧自动沿用图片比例，请将比例设为自动。")
     }
-    if (capability.presets && params.preset) Object.assign(body, capability.presets[params.preset])
-    if (capability.transport === "minimax-image") {
+    if (!capability.pixelSizes && capability.transport === "minimax-image") {
       if (params.ratio) body.size = params.ratio
       if (params.resolution) body.quality = { "1K": "low", "2K": "medium", "4K": "high" }[params.resolution]
     }
-    if (capability.transport === "minimax-h3-image") {
+    if (!capability.pixelSizes && capability.transport === "minimax-h3-image") {
       if (params.ratio && params.resolution) {
         const [width, height] = params.ratio.split(":").map(Number)
         const scale = Math.round(Number.parseInt(params.resolution, 10) * 1024 / Math.sqrt(width * height))
@@ -137,8 +244,8 @@ export function buildSubmit(request) {
       } else if (params.ratio || params.resolution) body.size = params.ratio ?? params.resolution
     }
     if (capability.transport === "minimax-legacy-image") {
-      if (params.ratio) body.size = params.ratio
-      for (const key of ["seed", "prompt_optimizer", "aigc_watermark"]) {
+      if (!capability.pixelSizes && params.ratio) body.size = params.ratio
+      for (const key of ["prompt_optimizer", "aigc_watermark"]) {
         if (params[key] !== undefined) body[key] = params[key]
       }
     }
@@ -161,7 +268,8 @@ export function buildSubmit(request) {
   if (request.type === "image") {
     body.n = capability?.outputsPerTask ?? 1
     body.response_format = "b64_json"
-    if (request.images.length) body.images = request.images.map((image) => ({ image_url: image.dataUrl }))
+    const images = params.edit_layer ? request.images.slice(0, -1) : request.images
+    if (images.length) body.images = images.map((image) => ({ image_url: image.dataUrl }))
     return { method: "POST", path: request.images.length ? "/images/edits" : "/images/generations", body }
   }
   if (request.type !== "video") throw new Error("Magpie supports image and video generation here.")
@@ -183,11 +291,12 @@ export function buildSubmit(request) {
       throw new Error("请填写提示词或提供参考媒体。")
     }
     if (content.length) body.content = content
-    for (const key of ["watermark", "seed"]) if (params[key] !== undefined) body[key] = params[key]
   }
   if (request.images.length) {
-    if (mode === "主体参考") body.reference_images = request.images.map((image) => image.dataUrl)
-    else if (mode === "尾帧") body.last_frame = request.images[0].dataUrl
+    if (mode === "主体参考") {
+      body.reference_images = request.images.map((image) => image.dataUrl)
+      if (capability?.happywan) body.reference_task_type = "reference"
+    } else if (mode === "尾帧") body.last_frame = request.images[0].dataUrl
     else {
       body.input_reference = request.images[0].dataUrl
       if (mode === "首尾帧") body.last_frame = request.images[1].dataUrl
@@ -196,13 +305,33 @@ export function buildSubmit(request) {
   return { method: "POST", path: "/videos", body }
 }
 
+function draftCall(action, args) {
+  const { url, tool, route } = capability.draft
+  return { method: "POST", path: url, body: { jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: tool, arguments: { action, route, ...args } } } }
+}
+
+function draftReply(body) {
+  if (!body?.result || body.result.isError) return {}
+  return JSON.parse(body.result.content[0].text)
+}
+
 export function parseSubmit(response, request) {
-  if (response.body?.error) {
+  if (capability?.draft && request.params?.saved_draft && request.params.saved_draft !== "自动") {
+    const reply = draftReply(response.body)
+    if (reply.url && !request.params.confirm_upgrade) return { outputs: [{ url: reply.url }] }
+    if (reply.submitted) return { taskId: "sd-final:" + capability.draft.choices[request.params.saved_draft] }
+    return { error: "未取得样片或正片任务。请检查原小云雀账号、团队和任务记录，勿重复提交。" }
+  }
+  if (isRefusal(response.body)) {
     const { message, ...refusal } = parseError(response)
     return { error: message, ...refusal }
   }
   if (request.type === "speech") {
     const mime = response.headers?.["content-type"]?.split(";")[0]?.trim()
+    if (mime === "application/json" && response.body?.$binary === true) {
+      return { error: "语音服务返回了 JSON，未返回可播放的音频。请在 Magpie 查看原始错误，核对音色和额度。" }
+    }
     if (response.body?.$binary !== true || response.body.size <= 0 ||
         !["audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/flac", "audio/x-flac",
           "audio/aac", "audio/ogg", "audio/opus", "application/ogg"].includes(mime)) {
@@ -218,10 +347,10 @@ export function parseSubmit(response, request) {
   if (!Array.isArray(images) || !images.length) return { error: "Magpie returned no image." }
   const outputs = []
   for (const image of images) {
-    const base64 = image.b64_json
+    const base64 = image?.b64_json
     if (typeof base64 === "string" && base64) outputs.push({ base64,
       ...(typeof image.mime_type === "string" && image.mime_type.startsWith("image/") ? { mime: image.mime_type } : {}) })
-    else if (typeof image.url === "string" && image.url) outputs.push({ url: image.url })
+    else if (typeof image?.url === "string" && image.url) outputs.push({ url: image.url })
     else return { error: "Magpie returned an unreadable image." }
   }
   if (capability?.outputsPerTask > 1 && outputs.length !== capability.outputsPerTask) {
@@ -231,12 +360,26 @@ export function parseSubmit(response, request) {
 }
 
 export function buildPoll(task) {
+  if (capability?.draft && task.id.startsWith("sd-save:")) {
+    const id = task.id.slice(task.id.lastIndexOf(":") + 1)
+    return { method: "GET", path: `/videos/${encodeURIComponent(id)}/content`, response: "binary" }
+  }
+  if (capability?.draft && task.id.startsWith("sd-final:")) return draftCall("result", { handle: task.id.slice(9) })
   return { method: "GET", path: `/videos/${encodeURIComponent(task.id)}` }
 }
 
 export function parsePoll(response, task) {
   const body = response.body
-  if (body?.error) {
+  if (capability?.draft && task.id.startsWith("sd-save:")) {
+    return { status: "done", outputs: [{ responseBody: true }] }
+  }
+  if (capability?.draft && task.id.startsWith("sd-final:")) {
+    const result = draftReply(body)
+    if (result.status === "running") return { status: "running" }
+    if (result.status === "done" && result.url) return { status: "done", outputs: [{ url: result.url }] }
+    return { status: "failed", message: "正片查询失败，请查询原小云雀任务，勿重复提交。" }
+  }
+  if (isRefusal(body)) {
     const { message, code } = parseError(response)
     return { status: "failed", message, ...(code ? { code } : {}) }
   }
@@ -244,9 +387,16 @@ export function parsePoll(response, task) {
     return { status: "running", ...(typeof body.progress === "number" ? { progress: body.progress / 100 } : {}) }
   }
   if (body?.status === "completed") {
+    if (capability?.draft && body.draft !== false && (body.draft_task_id || body.videos?.[0]?.draftTaskId) && task.id.length <= 1975) {
+      return { status: "running", progress: 0.99, taskId: `sd-save:${capability.draft.scope}:${task.id}` }
+    }
     return { status: "done", outputs: [{ fetch: { method: "GET", path: `/videos/${encodeURIComponent(task.id)}/content` } }] }
   }
   return { status: "failed", message: `Magpie video task status: ${String(body?.status)}.` }
+}
+
+function isRefusal(body) {
+  return body?.error || (body?.detail?.code != null && typeof body.detail.message === "string")
 }
 
 export function parseError(response) {

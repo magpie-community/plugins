@@ -17,7 +17,7 @@ test("runtime bridge stays available until local save and cleanup complete", asy
   fs.writeFileSync(path.join(configHome, "opencode/opencode.json"), JSON.stringify({
     mcp: { probe: { type: "remote", url: "https://example.invalid/mcp" } },
   }))
-  fs.writeFileSync(path.join(root, "library-mcp.json"), '{"mcp":{}}')
+  fs.copyFileSync(path.join(configHome, "opencode/opencode.json"), path.join(root, "library-mcp.json"))
   Object.assign(process.env, {
     XDG_CONFIG_HOME: configHome, HILO_AGENT_PROFILE_VERSION: "3",
     GATEWAY_URL: "http://127.0.0.1:8002", HILO_WORKSPACE_CLAIM: "fixture",

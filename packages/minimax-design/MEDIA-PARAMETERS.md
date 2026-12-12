@@ -1,6 +1,113 @@
 # Automatic media parameters
 
-Verified November 14, 2026, with Magpie 0.1.4040 and Design 4.0.10.
+## Version 0.5.3, December 13, 2026
+
+The new profiles use the Magpie 0.1.6297 gateway. The automatic sync still
+contacts only the configured gateway. Provider declarations and explicit
+options override bundled fields. Model IDs keep their full relay prefixes.
+`remainingMediaSlots` counts unused slots in the entire Design store. A sync
+above 200 models or 50 providers reports the requested totals before writing.
+
+| Model | Canvas and request behavior |
+| --- | --- |
+| Codex GPT Image 2, 12AI GPT Image, RightAPI async | Pixel presets, quality and format. Codex and 12AI accept an optional final mask. Markup is available on Codex and supported 12AI variants. |
+| RightImage and 12AI Gemini | Combined `size` values such as `16:9@2K`. Lite omits high resolution tiers. Nano Banana 3 accepts 1K, 2K and 4K. Both profiles allow up to 14 input references. Right Code returns one image per request. 12AI also offers 8K. |
+| AI Studio, Grok and selected OpenRouter images | Send ratio in `size` and a separate `resolution` for supported tiers. OpenRouter routes with explicit image schemas keep their declared options and legacy pixel mapping. The panorama model takes a prompt of up to 600 characters. |
+| Ark Seedream | Version-specific tiers, references, local watermark and supported output formats. 5.x uses exact pixels for a ratio at 1.5K. |
+| Ark Seedance | Per-version duration, ratio, resolution, seed and watermark. 2.x offers audio generation, ordered frames, subjects, reference audio and a video URL or asset ID. 2.0 audio requires visual input. |
+| Bailian | HappyHorse T2V takes no image, I2V takes one first frame and R2V takes 1–9 subjects. Wan 3.0 and HappyWan use `audio` and support ordered frames or subjects. |
+| WorkBuddy | Hunyuan image sizes, Kling V3 and H3 duration, resolution, negative prompts and ordered frames. Only Kling has `enable_audio`. |
+| Xiaoyunque | Reads enabled creation modes, seed support, per-kind counts and combined limit. A model reporting only media counts can accept those reference types without offering edit or extend. `edit` and `extend` take one clip. Smart framing follows the clip. Smart duration omits the native default and rejects a different duration. A Draft upgrade uses the original `draft_task_id`, inherits source settings and incurs a separate charge. Leave it blank for a preview. |
+
+Design displays Xiaoyunque and Ark Seedance routes as `豆包视频 SD` followed
+by the version, variant and provider. The custom model ID remains tied to the
+original Magpie route, so saved selections survive refresh. Design stores a
+`magpie-video/<custom ID>` alias. The adapter sends the original route,
+including any relay prefix. Use the original route in plugin options.
+
+### Xiaoyunque image dimensions
+
+Seedream 5.5 offers 16:9, 21:9, 9:16, 4:3, 3:4 and 1:1 at 1.5K, 2K and 3K.
+The updated direct provider also accepts `原始比例` at 1.5K or 2K. The adapter
+sends `adaptive` for that explicit choice. `自动` uses the model default.
+The relay exposes fixed ratios only for this model because older source plugins
+cannot encode the original-ratio selection. Models without published ratios
+retain their source defaults. Image byte limits apply before submission.
+
+### SD Draft history in 0.5.2
+
+The two Xiaoyunque Draft routes use Magpie plugin tools for saved previews.
+On completion the adapter fetches the video directly from the gateway.
+Separately, the companion reads the two newest local Design gateway logs
+incrementally. It only indexes tagged SD completion receipts for the current
+connection. It checks the first video through the original provider's read-only
+result tool. Missing diagnostics or a failed lookup can prevent indexing while
+leaving the download intact. Only read-only lookups are retried.
+The selector shows the latest 20 saved previews per connection and source,
+ordered by local creation time. Reopen the model after the next catalogue sync.
+No existing account history is imported. Missing registration leaves the
+selector unchanged. Each machine needs the Xiaoyunque plugin tools enabled.
+The relay uses the configured `remote-magpie` address and credentials.
+
+Select `saved_draft` to replay a preview. Only
+`confirm_upgrade=true` together with the selected preview requests an upgrade.
+The companion checks the original task, team and Draft ID, then passes
+`source_task_id` and video index zero to Xiaoyunque. The original account
+must be enabled. The first upgrade incurs a separate charge. A previously
+submitted upgrade reuses its final task. If submission has an unknown outcome,
+check the original account before taking further action. The local reservation
+blocks repeat submission. A JSON-RPC method-not-found rejection releases the
+reservation and requires new confirmation. Manual `draft_task_id` also requires
+confirmation. It uses the gateway directly and
+does not provide account recovery or duplicate protection.
+
+Private records in `.magpie-media/sd-drafts` retain task identifiers and
+account fingerprints for recovery. They exclude prompts, signed links, media
+and credentials. Changing gateway credentials or relay hides earlier selections.
+
+HappyWan on `bailian-token-plan/happywan` requires a prompt (up to 25,000
+characters) through Magpie. Automatic duration omits `seconds` so Bailian can
+pick the length. The gateway rejects an explicit `-1`. Choose 2–45 seconds,
+480P/720P/1080P, automatic or six explicit ratios, audio, watermark and MP4/MOV.
+One image defaults to first frame. `last-frame` takes one end frame and
+`first-last-frame` takes a first frame or an ordered pair. `reference` sends
+1–10 images with `reference_task_type=reference`. The Magpie gateway caps
+this route at ten images even when a provider or manual setting lists more.
+Multiple images default to this mode. Use 图1, 图2 and so on to refer to
+subjects in the prompt. For text alone leave the mode on `自动`. Explicit
+frame modes require an image before a request can be sent.
+Magpie 0.1.6297 forwards reference video and audio fields under `parameters`,
+while Bailian expects `input.media`. Clip and audio references, edit, extend
+and a separate output frame are unavailable here. HappyWan has no documented
+seed control.
+
+For Image Models choose PNG with a transparent background. GIF takes no
+references. Place a mask or markup after the original images and choose
+`edit_layer`. The final layer uses a separate upload slot. The adapter checks
+original images against the source's reference count and counts the layer
+toward Design's 16 uploads and any combined limit. WaveSpeed checks the edit
+endpoint's allowed ratios and tiers.
+The standard Magpie image gateway discarded `frame_count`, `frame_duration_ms`,
+`enable_prompt_expansion` and `edit_precision` in a loopback test. Those controls
+remain hidden. A fixed `n` range of 1–4 can establish `outputsPerTask`.
+Variable counts use Design's existing task count. No batch is enabled solely
+because a model supports multiple outputs.
+
+Design's installed parser allows 16 references per kind. Inline assets use
+20 MiB per file. The executor test uses small fixture bytes to check token
+resolution, without measuring codec validity or large upload throughput.
+The gateway lists Seed Audio 1.5 as video. Its native synchronous audio
+endpoint differs from the video task protocol. The bridge excludes this route from video discovery.
+
+Profile references include [Ark video](https://www.volcengine.com/docs/ark/create-video-generation-task-api),
+[Seedream](https://www.volcengine.com/docs/82379/1541523),
+[Seed Audio](https://ark.volcengine.com/region:cn-beijing/docs/generate-audio-api),
+[Alibaba Token Plan](https://help.aliyun.com/zh/model-studio/token-plan-video-generation),
+[HappyWan](https://help.aliyun.com/en/model-studio/happywan-video-generation-api-reference),
+[OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/image-generation) and
+[xAI](https://docs.x.ai/developers/model-capabilities/images/multi-image-editing).
+
+## Discovery and defaults
 
 The bridge discovers models and refreshes their specifications automatically.
 Selecting a model loads its options; users do not edit configuration files.
@@ -15,6 +122,12 @@ remain unset. No inference is performed during sync.
    This reader accepts the enum/range shape used by OpenRouter: `type: enum`
    with `values`, or `type: range` with `min`/`max`. It is a bridge-supported
    extension, not a claim that Magpie has standardized a capability API.
+   Gateway capability arrays fill missing fields before local plugin metadata.
+   Within one declaration, an explicit image input ban or zero limit disables
+   image references. A lower capability maximum caps the advertised range.
+   Explicit ratio and resolution controls replace
+   lower-priority pixel presets. An explicit pixel list likewise replaces
+   lower-priority dimensions.
 2. Source plugin declarations from Magpie's shared `config.provider` object:
    per-model `supported_parameters`, or `capabilities.maxReferences` and
    explicit input modalities. These fill catalogue gaps without introducing
@@ -40,17 +153,22 @@ Source reference limits are distinct from this bridge's verified 16-image
 budget. A valid source declaration such as 0–30 remains unchanged in model
 metadata and is retained as `sourceReferences` in the generated adapter.
 Design's spec and request validation use the smaller bridge/mode limit.
-A minimum above the usable limit is rejected explicitly. The budget is a
-bridge constraint, not a claim about the vendor's maximum or Design's
-ultimate capacity.
+A minimum above the usable limit is rejected explicitly. The installed
+Design parser rejects 17 references of any one kind.
 
 Capability discovery contacts only the configured Magpie gateway. It does not
 query OpenRouter or other vendor hosts. Missing schemas remain unknown unless
 provided by source declarations, verified bundled profiles or explicit options.
 
 The current host may omit extended model metadata from `/v1/models`.
-Startup `config.provider` fills that gap only for declarations it contains;
-it does not guarantee live discovery of new models' complete controls.
+When the gateway omits metadata, `config.provider` supplies the declarations.
+If that provider's catalogue is empty during startup or a failed refresh,
+the bridge reuses its last validated controls for routes still listed by the
+same authenticated gateway. `.magpie-media/plugin-capabilities.json` stores
+only those projections under hashed keys. Route, input, credential or option
+changes invalidate the match. A populated catalogue or an explicit gateway
+declaration (including a zero limit) supersedes cached controls. Removing a
+route or disconnecting clears the corresponding entries.
 `media_request` and combined `size` encodings remain opt-in plugin
 extensions. Design interprets the existing native `parameter_config` shape
 described below inside this plugin; no Magpie core change or new shared
@@ -121,7 +239,7 @@ routes accept at most one first frame. A minimum above the mapped maximum
 fails synchronization rather than installing an unusable specification.
 
 Generic video sources may explicitly declare `media_request.reference_modes`
-using `first-frame`, `first-last-frame`, and/or `reference`. These correspond to
+using `first-frame`, `last-frame`, `first-last-frame`, and/or `reference`. These correspond to
 the existing gateway `input_reference`, `last_frame`, and `reference_images`
 fields; they do not enable video editing or reference audio/video. Reference
 budgets still come from `input_references` and are capped at 16 by the bridge,
@@ -208,10 +326,9 @@ HTTP. An unknown condition value is left to the source, rather than guessed.
 These checks do not make Design's dropdowns dynamically dependent: the
 installed native spec parser does not preserve that feature.
 
-An explicit `total_limit` further caps the usable image reference budget
-without rewriting `sourceReferences`. Only reference images are exposed by
-this bridge. Source-only video/audio inputs, editing modes, and fields the
-gateway cannot faithfully carry remain outside the native controls.
+An explicit `total_limit` caps the combined image, audio and video count
+without rewriting `sourceReferences`. The bridge exposes video and audio
+only when the selected transport can carry them.
 
 This is a consumer adaptation of existing source declarations, not a new
 Magpie standard. Sources without this schema keep their own submit-time

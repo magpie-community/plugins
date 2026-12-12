@@ -268,6 +268,89 @@ test("incremental sync preserves user models, enabled state and timestamps", () 
   } finally { cleanup() }
 })
 
+test("SD video labels preserve provider, relay, picker ID and the exact Magpie request route", async (t) => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const data = [
+    { id: "xiaoyunque/Seedance_2.5", magpie_label: "Seedance 2.5 · 小云雀" },
+    { id: "remote-magpie/xiaoyunque/Seedance_2.5_draft", magpie_label: "Seedance 2.5 Draft · 小云雀 · Mac mini" },
+    { id: "volcengine-ark/doubao-seedance-2-5-flash-261115", magpie_label: "doubao-seedance-2-5-flash · 火山方舟 Ark" },
+    { id: "xiaoyunque/wan3.0", magpie_label: "Wan 3.0 · 小云雀" },
+  ].map(row => ({ ...row, kind: "video" }))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const config = path.join(paths.store, "config.json")
+  await syncMedia(paths)
+  const saved = JSON.parse(fs.readFileSync(config))
+  assert.deepEqual(saved.models.map(m => m.name), ["豆包视频 SD 2.5 · 小云雀", "豆包视频 SD 2.5 Draft · 小云雀 · Mac mini",
+    "豆包视频 SD 2.5 Flash · 火山方舟 Ark", "Wan 3.0 · 小云雀"])
+  assert.equal(saved.models[3].upstreamModel, data[3].id)
+  for (const [index, entry] of saved.models.slice(0, 3).entries()) {
+    assert.equal(entry.upstreamModel, `magpie-video/${entry.id}`)
+    const source = fs.readFileSync(path.join(paths.store, "models", entry.id, "adapter.js"))
+    const generated = await import(`data:text/javascript;base64,${source.toString("base64")}`)
+    const req = generated.buildSubmit({ type: "video", model: entry.upstreamModel, prompt: "test", params: {}, images: [] })
+    assert.equal(req.body.model, data[index].id)
+  }
+  saved.models[0].enabled = false
+  fs.writeFileSync(config, JSON.stringify(saved))
+  await syncMedia(paths)
+  assert.deepEqual(JSON.parse(fs.readFileSync(config)).models, saved.models)
+})
+
+test("an empty plugin catalogue keeps the last controls only for the same gateway and listed route", async (t) => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const id = "xiaoyunque/Seedance_2.5"
+  const row = { id, kind: "video" }
+  const data = [row]
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const providers = { xiaoyunque: { models: { "Seedance_2.5": {
+    supported_parameters: { input_references: { type: "range", min: 0, max: 30 } },
+    media_request: { reference_modes: ["reference"] }, capabilities: { video_total_limit: 10, supports_seed: true },
+  } } } }
+  const sync = async (source, endpoint = gateway, options = {}) => applyMedia(paths, endpoint, await discoverMedia(endpoint, options, source))
+  await sync(providers)
+  const [model] = JSON.parse(fs.readFileSync(path.join(paths.store, "config.json"))).models
+  const file = path.join(paths.store, "models", model.id, "spec.json")
+  const spec = () => JSON.parse(fs.readFileSync(file))
+  const before = spec()
+  assert.equal(before.references.video.max, 10)
+  await sync({})
+  assert.deepEqual(spec(), before)
+  await sync({ xiaoyunque: { models: {} } })
+  assert.deepEqual(spec(), before)
+  const cache = path.join(path.dirname(paths.state), "plugin-capabilities.json")
+  assert.ok(!fs.readFileSync(cache, "utf8").includes(gateway.key))
+  providers.xiaoyunque.models["Seedance_2.5"].capabilities.video_total_limit = 2
+  await sync(providers)
+  await sync({})
+  assert.equal(spec().references.video.max, 2)
+  row.capabilities = { maxReferences: 0 }
+  await sync({})
+  assert.deepEqual(spec().references, {})
+  delete row.capabilities
+  for (const args of [
+    [{}, { ...gateway, baseURL: "http://localhost:9000/v1" }],
+    [{}, { ...gateway, key: "other-account" }],
+    [{ xiaoyunque: { models: { other: {} } } }],
+    [{}, gateway, { mediaRequests: { [id]: { reference_modes: [] } } }],
+  ]) {
+    await sync(providers)
+    await sync(...args)
+    assert.equal(spec().references.video, undefined)
+  }
+  await sync(providers)
+  applyMedia(paths, null, [])
+  assert.equal(fs.existsSync(cache), false)
+  await sync(providers)
+  data.length = 0
+  await sync({})
+  assert.equal(fs.existsSync(file), false)
+  data.push(row)
+  await sync({})
+  assert.equal(spec().references.video, undefined)
+})
+
 test("busy store fails without changing files; discovery failure preserves the catalogue", async () => {
   const { paths, cleanup } = sandbox()
   try {
@@ -303,7 +386,9 @@ test("unsupported stores and provider limits fail without truncation", () => {
     assert.throws(() => applyMedia(paths, gateway, catalogue), /Unsupported/)
     fs.writeFileSync(path.join(paths.store, "config.json"), JSON.stringify({ version: 1, providers: [], models: [] }))
     assert.throws(() => applyMedia(paths, gateway, Array.from({ length: 201 }, (_, index) =>
-      ({ ref: `vendor/${index}`, type: "image", name: `Image ${index}` }))), /limit would be exceeded/)
+      ({ ref: `vendor/${index}`, type: "image", name: `Image ${index}` }))), /limit would be exceeded.*201\/200.*Free 1 model/)
+    const full = Array.from({ length: 200 }, (_, index) => ({ ref: `vendor/${index}`, type: "image", name: `Image ${index}` }))
+    assert.equal(applyMedia(paths, gateway, full).remainingSlots, 0)
     fs.writeFileSync(path.join(paths.store, "config.json"), JSON.stringify({ version: 1, providers: [], models: [] }))
     assert.doesNotThrow(() => applyMedia(paths, gateway, catalogue))
   } finally { cleanup() }
@@ -414,6 +499,88 @@ test("shared provider capabilities fill catalogue gaps without overriding explic
   } finally { globalThis.fetch = original }
 })
 
+test("gateway reference restrictions remain in effect alongside a broader parameter schema", async t => {
+  const id = "image-models/rightimage/gemini-nano-banana-3"
+  const supported_parameters = { input_references: { type: "range", min: 0, max: 14 } }
+  const data = [{ maxReferences: 0 }, { edit: false }, { input: { image: false } }, { maxReferences: 14, image_total_limit: 2 }]
+    .map((capabilities, index) => ({ kind: "image", id: "remote-magpie/".repeat(index) + id, capabilities, supported_parameters }))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const models = await discoverMedia(gateway)
+  assert.deepEqual(models.map(m => m.parameters.input_references.max), [0, 0, 0, 2])
+})
+
+test("a populated nested provider expires cached parameters for withdrawn models", async t => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const provider = "image-models/rightimage"
+  const name = "gemini-nano-banana-3"
+  const data = ["", "remote-magpie/"].map(prefix => ({ id: `${prefix}${provider}/${name}`, kind: "image" }))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const sync = async models => {
+    await syncMedia(paths, {}, { "image-models": { models: { unrelated: {} } }, [provider]: { models } })
+    const store = JSON.parse(fs.readFileSync(path.join(paths.store, "config.json")))
+    return store.models.map(m => JSON.parse(fs.readFileSync(path.join(paths.store, "models", m.id, "spec.json"))).references.image.max)
+  }
+  assert.deepEqual(await sync({ [name]: { capabilities: { maxReferences: 2 } } }), [2, 2])
+  assert.deepEqual(await sync({}), [2, 2])
+  assert.deepEqual(await sync({ other: {} }), [14, 14])
+  assert.deepEqual(await sync({}), [14, 14])
+})
+
+test("gateway capability arrays and zero limits override local parameter declarations", async (t) => {
+  const supported_parameters = { input_references: { type: "range", min: 0, max: 5 },
+    aspect_ratio: { type: "enum", values: ["4:3"] }, quality: { type: "enum", values: ["high"] } }
+  const providers = { studio: { models: { draw: { supported_parameters }, video: { supported_parameters } } } }
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+    { id: "studio/draw", kind: "image", capabilities: { maxReferences: 0, aspectRatios: ["1:1"], outputFormats: ["jpeg"] },
+      supported_parameters: { output_format: { type: "enum", values: ["png"] } } },
+    { id: "studio/video", kind: "video", capabilities: { image_total_limit: 0 } },
+  ] }))
+  const [draw, video] = await discoverMedia(gateway, {}, providers)
+  assert.equal(draw.parameters.input_references.max, 0)
+  assert.equal(video.parameters.input_references.max, 0)
+  assert.deepEqual(draw.parameters.aspect_ratio.values, ["1:1"])
+  assert.deepEqual(draw.parameters.output_format.values, ["png"])
+  assert.deepEqual(draw.parameters.quality.values, ["high"])
+  assert.equal(supported_parameters.input_references.max, 5)
+})
+
+test("explicit ratio and resolution survive bundled pixels and sync the full catalogue", async (t) => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const ratio = { type: "enum", values: ["4:3"], default: "4:3" }
+  const resolution = { type: "enum", values: ["1K"], default: "1K" }
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+    { id: "codex/gpt-image-2", kind: "image", media_request: { size: "aspect-resolution" },
+      supported_parameters: { aspect_ratio: ratio, resolution } },
+    { id: "bailian-token-plan/happywan", kind: "video" },
+  ] }))
+  const models = await discoverMedia(gateway)
+  assert.equal(applyMedia(paths, gateway, models).models, 2)
+  const [entry] = JSON.parse(fs.readFileSync(path.join(paths.store, "config.json"))).models
+  const folder = path.join(paths.store, "models", entry.id)
+  const spec = JSON.parse(fs.readFileSync(path.join(folder, "spec.json")))
+  assert.deepEqual(spec.params.find(p => p.key === "aspect_ratio").enum, ["自动", "4:3"])
+  assert.deepEqual(spec.params.find(p => p.key === "resolution").enum, ["自动", "1K"])
+  const generated = await import(`data:text/javascript;base64,${fs.readFileSync(path.join(folder, "adapter.js")).toString("base64")}`)
+  const job = { model: entry.upstreamModel, type: "image", prompt: "test", params: {}, images: [] }
+  assert.equal(generated.buildSubmit(job).body.size, "4:3@1K")
+  assert.throws(() => generated.buildSubmit({ ...job, params: { aspect_ratio: "16:9" } }), /不支持参数/)
+})
+
+test("gateway capability arrays work without a local plugin and explicit parameters win", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ id: "portable/standalone", kind: "image",
+    capabilities: { aspectRatios: ["1:1"], resolutions: ["2K"], qualities: ["high"], backgrounds: ["auto"],
+      outputFormats: ["png"], input: { image: true }, maxReferences: 7 },
+    media_request: { size: "aspect-resolution" }, supported_parameters: { quality: { type: "enum", values: ["low"] } } }] }))
+  const [model] = await discoverMedia(gateway)
+  const { mediaCapability } = await import("./media-capabilities.mjs")
+  const capability = mediaCapability(model)
+  assert.equal(capability.references.max, 7)
+  assert.deepEqual(capability.params.map((p) => p.key), ["aspect_ratio", "resolution", "quality", "output_format"])
+  assert.deepEqual(capability.params[2].enum, ["自动", "low"])
+})
+
 test("discovery retains native constraints while gateway declarations take precedence", async () => {
   const original = globalThis.fetch
   const parameter_config = { dimensions: [{ key: "resolution", default_value: "2K" }] }
@@ -427,4 +594,59 @@ test("discovery retains native constraints while gateway declarations take prece
     assert.equal(model.sourceCapabilities.total_limit, 4)
     assert.deepEqual(model.sourceCapabilities.parameter_config, parameter_config)
   } finally { globalThis.fetch = original }
+})
+
+test("unchanged catalogues skip ownership writes and withdrawn routes still commit cleanup", t => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  applyMedia(paths, gateway, catalogue)
+  const original = fs.renameSync
+  const writes = []
+  t.mock.method(fs, "renameSync", (from, to) => {
+    writes.push(to)
+    return original(from, to)
+  })
+  applyMedia(paths, gateway, catalogue)
+  assert.deepEqual(writes, [])
+  applyMedia(paths, gateway, catalogue.slice(1))
+  assert.equal(JSON.parse(fs.readFileSync(paths.state)).ids.length, 1)
+  assert.equal(writes.at(-1), paths.state)
+})
+
+test("disabled switches survive empty catalogues only on the same connection", t => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const file = path.join(paths.store, "config.json")
+  const read = () => JSON.parse(fs.readFileSync(file))
+  applyMedia(paths, gateway, catalogue)
+  const config = read()
+  config.models[0].enabled = false
+  fs.writeFileSync(file, JSON.stringify(config))
+  applyMedia(paths, gateway, [])
+  assert.deepEqual(read().models, [])
+  applyMedia(paths, gateway, catalogue)
+  assert.equal(read().models[0].enabled, false)
+  applyMedia(paths, gateway, [])
+  applyMedia(paths, { ...gateway, key: "other" }, catalogue)
+  assert.equal(read().models[0].enabled, true)
+  applyMedia(paths, null, [])
+  assert.equal(fs.existsSync(paths.state), false)
+})
+
+test("max-only declarations retain required HappyHorse images and exclude misclassified Seed Audio", async t => {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  const data = ["i2v", "r2v"].map((id, i) => ({ kind: "video", id: `bailian-token-plan/happyhorse-1.1-${id}`,
+    capabilities: { maxReferences: i ? 9 : 1 } }))
+  for (const prefix of ["", "remote-magpie/"]) data.push({ kind: "video", id: `${prefix}volcengine-ark/doubao-seed-audio-1-5-261128` })
+  globalThis.fetch = async () => Response.json({ data })
+  assert.deepEqual((await discoverMedia(gateway)).map(m => m.parameters.input_references.min), [1, 1])
+  data[0].supported_parameters = { input_references: { type: "range", min: 0, max: 1 } }
+  assert.equal((await discoverMedia(gateway))[0].parameters.input_references.min, 0)
+  delete data[0].supported_parameters
+  data[0].capabilities = { maxReferences: 0 }
+  data[1].capabilities = { image_total_limit: 0 }
+  const models = await discoverMedia(gateway)
+  const { mediaCapability } = await import("./media-capabilities.mjs")
+  for (const row of models) assert.deepEqual(mediaCapability(row).references, { min: 0, max: 0 })
 })

@@ -2,8 +2,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
-import { bundledMediaProfile, mediaCapability, mediaSpec } from "./media-capabilities.mjs"
+import { bundledMediaProfile, mediaCapability, mediaSpec, mergeMediaParameters } from "./media-capabilities.mjs"
+import { mediaProfile } from "./media-profiles.mjs"
 import { speechModel } from "./speech.mjs"
+import { draftControls } from "./sd-drafts.mjs"
 
 const providerID = "provider-magpiedesign"
 const adapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
@@ -83,7 +85,7 @@ function sourceRoute(model, sourceModels, parameters, requests) {
   if (typeof model.id !== "string") return model.id
   const id = model.id.replace(/^(?:remote-magpie\/)+/, "")
   const matches = (route) => sourceModels.has(route) || speechModel({ id: route }) ||
-    bundledMediaProfile({ type: model.kind }, route).source !== "unknown"
+    bundledMediaProfile({ type: model.kind }, route).source !== "unknown" || !!mediaProfile(model.kind, route)
   const configured = (route) => Object.hasOwn(parameters, route) || Object.hasOwn(requests, route)
   if (!Array.isArray(model.magpie_via) || !model.magpie_via.length) {
     if (matches(id)) return id
@@ -112,6 +114,32 @@ function sourceRoute(model, sourceModels, parameters, requests) {
   return withOrigin
 }
 
+function capabilityParameters(type, capabilities, supported, minimum) {
+  const declared = {}
+  if (type === "image") {
+    for (const [field, key] of Object.entries({ aspectRatios: "aspect_ratio", resolutions: "resolution", sizes: "size",
+      qualities: "quality", backgrounds: "background", outputFormats: "output_format" })) {
+      const values = capabilities[field]
+      if (Array.isArray(values) && values.length) declared[key] = { type: "enum", values }
+    }
+  }
+  if (supported !== undefined && (!supported || typeof supported !== "object" || Array.isArray(supported))) {
+    throw new Error("Invalid media supported_parameters.")
+  }
+  const parameters = mergeMediaParameters(type, declared, supported)
+  const limits = [capabilities.maxReferences, capabilities.image_total_limit].filter(value => value != null)
+  if (limits.some(value => !Number.isSafeInteger(value) || value < 0)) throw new Error("Invalid media reference limit.")
+  const limit = limits.length ? Math.min(...limits) : undefined
+  if (limit === 0 || capabilities.edit === false || capabilities.input?.image === false) {
+    parameters.input_references = { type: "range", min: 0, max: 0 }
+  } else if (limit != null) {
+    const range = parameters.input_references
+    if (!range) parameters.input_references = { type: "range", min: capabilities.generate === false ? 1 : (minimum ?? 0), max: limit }
+    else if (range.max > limit) parameters.input_references = { ...range, max: limit }
+  }
+  return parameters
+}
+
 export async function discoverMedia(gateway, options = {}, providers = {}) {
   const routes = options.imageRoutes ?? {}
   const parameters = options.mediaParameters ?? {}
@@ -138,10 +166,15 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
   if (!Array.isArray(body.data)) throw new Error("Media discovery returned no model catalogue.")
   const sourceModels = new Map(Object.entries(providers).flatMap(([id, provider]) =>
     Object.entries(provider.models ?? {}).map(([modelID, model]) => [`${id}/${modelID}`, model])))
+  // Provider IDs can contain slashes, e.g. image-models/rightimage.
+  const providerIDs = Object.keys(providers).sort((a, b) => b.length - a.length)
+  const populated = new Set(providerIDs.filter(id => Object.keys(providers[id].models ?? {}).length))
   const models = new Map()
   for (const model of body.data) {
     const route = sourceRoute(model, sourceModels, parameters, requests)
     let type = model.kind
+    // Seed Audio responds synchronously and does not implement video polling.
+    if (type === "video" && route === "volcengine-ark/doubao-seed-audio-1-5-261128") continue
     if (!["image", "video"].includes(type)) {
       if (!speechModel({ ...model, id: route }) &&
           !speechModel(sourceModels.get(model.id) ?? sourceModels.get(route) ?? {})) continue
@@ -171,28 +204,35 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
   for (const model of models.values()) {
     const ref = model.requestModel ?? model.ref
     const source = sourceModels.get(ref) ?? sourceModels.get(model.route)
-    if (!source) continue
-    model.sourceCapabilities = { ...source.capabilities, ...model.sourceCapabilities }
-    if (source.media_request !== undefined && model.mediaRequest !== undefined) {
+    // During startup or a failed vendor refresh the host can list routes before
+    // the source plugin has published its models. A populated list is authoritative.
+    if (model.type !== "speech" && model.parameters === undefined && model.mediaRequest === undefined &&
+        model.sourceCapabilities === undefined && (source || !populated.has(providerIDs.find(id => model.route.startsWith(`${id}/`))))) {
+      model.pluginCacheKey = digest(JSON.stringify([gateway.baseURL, gateway.key, model.type, model.ref, ref,
+        model.route, model.owner, model.images, model.imageOnly, parameters[ref] ?? parameters[model.route],
+        requests[ref] ?? requests[model.route]]))
+    }
+    if (!source && !model.sourceCapabilities) continue
+    const minimum = mediaProfile(model.type, model.route)?.parameters?.input_references?.min
+    const gatewayParameters = capabilityParameters(model.type, model.sourceCapabilities ?? {}, model.parameters,
+      source?.supported_parameters?.input_references?.min ?? minimum)
+    const capabilities = { ...source?.capabilities, ...model.sourceCapabilities }
+    model.sourceCapabilities = capabilities
+    if (source?.media_request !== undefined && model.mediaRequest !== undefined) {
       for (const mapping of [source.media_request, model.mediaRequest]) {
         if (!mapping || typeof mapping !== "object" || Array.isArray(mapping)) throw new Error("Invalid media_request mapping.")
       }
       model.mediaRequest = { ...source.media_request, ...model.mediaRequest }
-    } else model.mediaRequest ??= source.media_request
-    if (source.modalities?.input?.includes("image")) model.images = true
-    const declared = { ...source.supported_parameters }
-    const formats = source.capabilities?.outputFormats
-    if (model.type === "image" && declared.output_format === undefined && formats?.length) {
-      declared.output_format = { type: "enum", values: formats }
+    } else model.mediaRequest ??= source?.media_request
+    if (source?.modalities?.input?.includes("image") || capabilities.input?.image === true) model.images = true
+    if (model.type === "image" && capabilities.editModel && model.route.startsWith("image-models/wavespeed/")) {
+      model.editCapabilities = sourceModels.get(`image-models/wavespeed/${capabilities.editModel}`)?.capabilities
     }
-    const limit = source.capabilities?.maxReferences
-    if (declared.input_references === undefined && limit !== undefined && limit !== null) {
-      declared.input_references = { type: "range", min: source.capabilities?.generate === false ? 1 : 0, max: limit }
-    }
-    if (source.capabilities?.edit === false) declared.input_references = { type: "range", min: 0, max: 0 }
-    if (Object.keys(declared).length) {
-      if (model.parameters === undefined) model.parameterSource = "plugin-config"
-      model.parameters = { ...declared, ...model.parameters }
+    const local = capabilityParameters(model.type, source?.capabilities ?? {}, source?.supported_parameters, minimum)
+    const combined = mergeMediaParameters(model.type, local, gatewayParameters)
+    if (Object.keys(combined).length) {
+      if (model.parameters === undefined && !Object.keys(gatewayParameters).length) model.parameterSource = "plugin-config"
+      model.parameters = combined
     }
   }
   const catalogue = [...models.values()]
@@ -203,9 +243,21 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
     const manual = Object.hasOwn(parameters, ref) ? parameters[ref] : Object.hasOwn(parameters, model.route) ? parameters[model.route] : undefined
     if (!manual) continue
     if (model.parameters === undefined) model.parameterSource = "plugin-options"
-    model.parameters = { ...manual, ...model.parameters }
+    model.parameters = mergeMediaParameters(model.type, manual, model.parameters)
   }
   return catalogue
+}
+
+function sdVideoName(model) {
+  if (model.type !== "video") return
+  const route = model.route ?? model.ref.replace(/^(?:remote-magpie\/)+/, "")
+  if (!/^(?:xiaoyunque|volcengine-ark)\//.test(route)) return
+  const label = /(?:doubao-)?seedance[ _-]?(\d+)[.-](\d+)((?:-[a-z]+)*)/i
+  if (!label.test(model.name)) return
+  return model.name.replace(label, (_, major, minor, variant) => {
+    const suffix = variant.replace(/-([a-z])/gi, (_, letter) => ` ${letter.toUpperCase()}`)
+    return `豆包视频 SD ${major}.${minor}${suffix}`
+  }).slice(0, 60)
 }
 
 export function applyMedia(paths, gateway, catalogue) {
@@ -234,21 +286,51 @@ export function applyMedia(paths, gateway, catalogue) {
     const ownModels = new Map(current.models.filter((model) => owned.has(model.id)).map((model) => [model.id, model]))
     const others = current.models.filter((model) => !owned.has(model.id))
     const providers = current.providers.filter((provider) => provider.id !== providerID)
+    // Keep only validated projections, separate from credentials and ownership.
+    const cacheFile = path.join(path.dirname(paths.state), "plugin-capabilities.json")
+    const cached = gateway && state ? readJSON(cacheFile) : null
+    // Keep switches across transient withdrawals, without retaining withdrawn capabilities.
+    const scope = gateway && digest(JSON.stringify([gateway.baseURL, gateway.key]))
+    const disabled = new Set(scope && state?.scope === scope ? state.disabled : [])
+    const oldProvider = current.providers.find((provider) => provider.id === providerID)
+    if (gateway && oldProvider?.baseUrl === gateway.baseURL && oldProvider.headers?.[0]?.value === gateway.key) {
+      for (const [id, model] of ownModels) {
+        if (model.enabled === false) disabled.add(id)
+        else disabled.delete(id)
+      }
+    }
+    const projections = {}
     const now = Date.now()
     const entries = gateway ? catalogue.map((model, index) => {
       const id = `custom-${digest(`${model.type}:${model.ref}`)}`
       if (others.some((existing) => existing.id === id)) throw new Error("A media model ID is already in use.")
       if (!owned.has(id) && fs.existsSync(path.join(paths.store, "models", id))) throw new Error("An unmanaged media model directory is already in use.")
       const previous = ownModels.get(id)
+      const alias = sdVideoName(model)
+      const name = alias ?? model.name
+      const upstreamModel = alias ? `magpie-video/${id}` : model.ref
+      const key = model.pluginCacheKey
+      if (key && model.sourceCapabilities !== undefined) projections[key] = capabilities[index]
+      else if (key && cached?.[key] && previous?.provider === providerID && previous.type === model.type &&
+          (previous.upstreamModel === model.ref || previous.upstreamModel === upstreamModel)) {
+        capabilities[index] = cached[key]
+        projections[key] = cached[key]
+      }
+      // Keep the gateway route out of the display alias and the cached source projection.
+      if (alias) capabilities[index] = { ...capabilities[index], requestModel: model.ref }
+      if (model.type === "video") capabilities[index] = draftControls(paths, gateway, model.ref, capabilities[index])
       return {
-        id, name: model.name, type: model.type, provider: providerID, upstreamModel: model.ref,
-        spec: { kind: "own" }, adapter: { kind: "own" }, enabled: previous?.enabled ?? true,
-        createdAt: previous?.createdAt ?? now, updatedAt: previous?.name === model.name ? previous.updatedAt : now,
+        id, name, type: model.type, provider: providerID, upstreamModel,
+        spec: { kind: "own" }, adapter: { kind: "own" }, enabled: previous?.enabled ?? !disabled.has(id),
+        createdAt: previous?.createdAt ?? now, updatedAt: previous?.name === name ? previous.updatedAt : now,
         pollIntervalSec: 5, timeoutMin: 30, outputsPerTask: capabilities[index].outputsPerTask ?? 1,
       }
     }) : []
-    if (others.length + entries.length > 200 || providers.length + (gateway ? 1 : 0) > 50) {
-      throw new Error("Design's media model/provider limit would be exceeded; no models were truncated.")
+    const modelCount = others.length + entries.length
+    const providerCount = providers.length + (gateway ? 1 : 0)
+    if (modelCount > 200 || providerCount > 50) {
+      throw new Error(`Design's media limit would be exceeded (${modelCount}/200 models, ${providerCount}/50 providers). ` +
+        `Free ${Math.max(0, modelCount - 200)} model and ${Math.max(0, providerCount - 50)} provider slots. No models were truncated.`)
     }
     if (gateway) providers.push({
       id: providerID, name: "Magpie", template: "custom", baseUrl: gateway.baseURL,
@@ -256,8 +338,9 @@ export function applyMedia(paths, gateway, catalogue) {
       createdAt: current.providers.find((provider) => provider.id === providerID)?.createdAt ?? now,
     })
     const next = { ...current, providers, models: [...others, ...entries] }
-    const pending = { version: 1, ids: [...new Set([...owned, ...entries.map((entry) => entry.id)])] }
-    atomic(paths.state, JSON.stringify(pending))
+    const pending = { version: 1, scope, disabled: [...disabled], ids: [...new Set([...owned, ...entries.map((entry) => entry.id)])] }
+    const pendingText = JSON.stringify(pending)
+    if (pendingText !== JSON.stringify(state)) atomic(paths.state, pendingText)
     for (const [index, entry] of entries.entries()) {
       const folder = path.join(paths.store, "models", entry.id)
       const capability = capabilities[index]
@@ -273,9 +356,13 @@ export function applyMedia(paths, gateway, catalogue) {
     if (JSON.stringify(next) !== JSON.stringify(current)) atomic(config, JSON.stringify(next, null, 2) + "\n")
     const kept = new Set(entries.map((entry) => entry.id))
     for (const id of owned) if (!kept.has(id)) fs.rmSync(path.join(paths.store, "models", id), { recursive: true, force: true })
-    if (gateway) atomic(paths.state, JSON.stringify({ version: 1, ids: [...kept] }))
-    else fs.rmSync(paths.state)
-    return { models: entries.length, connected: !!gateway }
+    if (Object.keys(projections).length) {
+      const text = JSON.stringify(projections)
+      if (text !== JSON.stringify(cached)) atomic(cacheFile, text)
+    } else fs.rmSync(cacheFile, { force: true })
+    if (!gateway) fs.rmSync(paths.state)
+    else if (pending.ids.length !== kept.size) atomic(paths.state, JSON.stringify({ ...pending, ids: [...kept] }))
+    return { models: entries.length, connected: !!gateway, remainingSlots: 200 - modelCount }
   } finally { fs.rmdirSync(lock) }
 }
 

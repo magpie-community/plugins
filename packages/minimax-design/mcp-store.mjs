@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto"
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -7,7 +7,7 @@ import { hasMcpBridge, removeMcpBridge } from "./mcp-sync.mjs"
 
 function designRunning() {
   if (process.platform === "darwin") {
-    return execFileSync("/bin/ps", ["-axo", "args="], { encoding: "utf8" }).split("\n")
+    return execFileSync("/bin/ps", ["-axo", "comm="], { encoding: "utf8" }).split("\n")
       .some((line) => /\/MiniMax Design\.app\/Contents\/MacOS\/MiniMax Design$/.test(line.trim()))
   }
   if (process.platform === "win32") {
@@ -17,8 +17,7 @@ function designRunning() {
   throw new Error("Native MCP persistence requires macOS or Windows.")
 }
 
-export function readMcpVault(control) {
-  const stored = JSON.parse(fs.readFileSync(control, "utf8")).customMcpVault
+export function readMcpVault(control, stored = JSON.parse(fs.readFileSync(control, "utf8")).customMcpVault) {
   if (!stored) return { version: 1, servers: {}, records: {} }
   let text = stored
   if (stored.startsWith("v2enc:")) {
@@ -56,7 +55,7 @@ function normalizeConfig(config) {
 export function nativeMcpServer(name, entry) {
   const identity = serverIdentity(name)
   if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(name) || ["__proto__", "constructor", "prototype"].includes(identity) ||
-      identity === "design" || identity.startsWith("design_")) {
+      /^(?:design|hub)(?:_|$)/.test(identity)) {
     throw new Error(`Invalid Design MCP server name: ${name}`)
   }
   if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
@@ -124,7 +123,11 @@ export function syncMcpStore({ control }, { isRunning, legacyManaged = {} } = {}
   const input = path.join(directory, "library-mcp.json")
   if (!fs.existsSync(input)) return { changed: false }
   const ownership = path.join(directory, ".magpie-mcp", "ownership.json")
-  const previous = fs.existsSync(ownership) ? JSON.parse(fs.readFileSync(ownership, "utf8")) : { servers: {} }
+  const snapshot = JSON.parse(fs.readFileSync(control, "utf8")).customMcpVault ?? ""
+  const fingerprint = value => createHash("sha256").update(value).digest("hex")
+  let previous = fs.existsSync(ownership) ? JSON.parse(fs.readFileSync(ownership, "utf8")) : { servers: {} }
+  // Only an exact match to our randomized ciphertext proves the interrupted write committed.
+  if (previous.pending?.digest === fingerprint(snapshot)) previous = previous.pending.state
   const managed = JSON.parse(fs.readFileSync(input, "utf8")).mcp
   if (!managed || typeof managed !== "object" || Array.isArray(managed)) {
     throw new Error("Library MCP staging must contain an mcp object.")
@@ -134,16 +137,24 @@ export function syncMcpStore({ control }, { isRunning, legacyManaged = {} } = {}
   for (const [name, entry] of Object.entries(legacyManaged)) nativeMcpServer(name, entry)
   const desired = Object.fromEntries(Object.entries(managed)
     .map(([name, entry]) => [name, nativeMcpServer(name, entry)]))
-  const vault = readMcpVault(control)
+  const vault = readMcpVault(control, snapshot)
   const servers = { ...vault.servers }
   const records = { ...vault.records }
-  const priorRuntime = {}
+  const priorRuntime = Object.create(null)
   for (const [name, old] of Object.entries(previous.servers)) {
     priorRuntime[name] = [runtimeMcpServer(old)]
-    const existing = servers[name]
+    const existing = Object.hasOwn(servers, name) ? servers[name] : undefined
     if (existing && isDeepStrictEqual(normalizeConfig(existing.config), normalizeConfig(old.config))) {
       priorRuntime[name].push(runtimeMcpServer(existing))
     }
+  }
+  for (const [name, old] of Object.entries(previous.servers)) {
+    if (Object.hasOwn(desired, name)) continue
+    if (Object.hasOwn(servers, name) && !isDeepStrictEqual(normalizeConfig(servers[name].config), normalizeConfig(old.config))) {
+      throw new Error(`Withdrawn Design MCP has local edits; retained: ${name}`)
+    }
+    delete servers[name]
+    delete records[name]
   }
   const next = {}
   for (const [name, server] of Object.entries(desired)) {
@@ -151,8 +162,8 @@ export function syncMcpStore({ control }, { isRunning, legacyManaged = {} } = {}
     if (Object.keys(servers).some((existingName) => existingName !== name && serverIdentity(existingName) === identity)) {
       throw new Error(`Design MCP runtime identity is already in use: ${name}`)
     }
-    const existing = servers[name]
-    const old = previous.servers[name]
+    const existing = Object.hasOwn(servers, name) ? servers[name] : undefined
+    const old = Object.hasOwn(previous.servers, name) ? previous.servers[name] : undefined
     if (existing && !old) {
       throw new Error(`Design MCP already exists outside Magpie management: ${name}`)
     }
@@ -165,22 +176,14 @@ export function syncMcpStore({ control }, { isRunning, legacyManaged = {} } = {}
     }
     const enabled = existing && old && server.enabled === old.enabled ? existing.enabled : server.enabled
     servers[name] = { ...server, enabled }
-    records[name] ??= { source: "custom" }
+    if (!Object.hasOwn(records, name)) records[name] = { source: "custom" }
     next[name] = server
-  }
-  for (const [name, old] of Object.entries(previous.servers)) {
-    if (Object.hasOwn(desired, name)) continue
-    if (servers[name] && !isDeepStrictEqual(normalizeConfig(servers[name].config), normalizeConfig(old.config))) {
-      throw new Error(`Withdrawn Design MCP has local edits; retained: ${name}`)
-    }
-    delete servers[name]
-    delete records[name]
   }
   const changed = !isDeepStrictEqual(vault.servers, servers) || !isDeepStrictEqual(vault.records ?? {}, records)
   const currentRuntime = Object.fromEntries(Object.keys(desired).map((name) => [
     name, [managed[name], runtimeMcpServer(servers[name])],
   ]))
-  const cleanup = {}
+  const cleanup = Object.create(null)
   for (const entries of [previous.runtime, legacyManaged, priorRuntime, currentRuntime]) {
     for (const [name, entry] of Object.entries(entries ?? {})) {
       cleanup[name] ??= []
@@ -189,11 +192,17 @@ export function syncMcpStore({ control }, { isRunning, legacyManaged = {} } = {}
       }
     }
   }
-  if (!changed && isDeepStrictEqual(previous.servers, next) && previous.nativeReady === true &&
+  if (!changed && !previous.pending && isDeepStrictEqual(previous.runtime, currentRuntime) &&
+      isDeepStrictEqual(previous.servers, next) && previous.nativeReady === true &&
       !hasMcpBridge(control, cleanup)) return { changed: false }
   if (isRunning === undefined) isRunning = designRunning()
   if (isRunning) return { changed: false, pending: true }
   fs.mkdirSync(path.dirname(ownership), { recursive: true, mode: 0o700 })
+  function saveOwnership(state) {
+    fs.writeFileSync(`${ownership}.tmp`, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 })
+    fs.renameSync(`${ownership}.tmp`, ownership)
+  }
+  const staged = { servers: next, runtime: cleanup, nativeReady: false }
   if (changed) {
     const key = fs.readFileSync(path.join(directory, ".token-key"))
     if (key.length !== 32) throw new Error("Design encryption key is invalid; no configuration written.")
@@ -206,21 +215,18 @@ export function syncMcpStore({ control }, { isRunning, legacyManaged = {} } = {}
     if (retained.pausedForUpdate) retained.pausedForUpdate = retained.pausedForUpdate.filter((name) => Object.hasOwn(servers, name))
     const encrypted = Buffer.concat([cipher.update(JSON.stringify(retained), "utf8"), cipher.final()])
     const config = JSON.parse(fs.readFileSync(control, "utf8"))
+    if ((config.customMcpVault ?? "") !== snapshot) throw new Error("Design MCP changed during sync. Retrying with the latest configuration.")
     const backup = path.join(path.dirname(ownership), "hub-config.before-native-mcp.json")
     if (!fs.existsSync(backup)) fs.copyFileSync(control, backup)
     fs.chmodSync(backup, 0o600)
     config.customMcpVault = `v2enc:${iv.toString("base64")}:${cipher.getAuthTag().toString("base64")}:${encrypted.toString("base64")}`
+    const { pending, ...prior } = previous
+    saveOwnership({ ...prior, pending: { digest: fingerprint(config.customMcpVault), state: staged } })
     fs.writeFileSync(`${control}.magpie-mcp.tmp`, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 })
     fs.renameSync(`${control}.magpie-mcp.tmp`, control)
   }
-  function saveOwnership(nativeReady) {
-    fs.writeFileSync(`${ownership}.tmp`, JSON.stringify({
-      servers: next, runtime: nativeReady ? currentRuntime : cleanup, nativeReady,
-    }, null, 2) + "\n", { mode: 0o600 })
-    fs.renameSync(`${ownership}.tmp`, ownership)
-  }
-  saveOwnership(false)
+  saveOwnership(staged)
   removeMcpBridge(control, cleanup)
-  saveOwnership(true)
+  saveOwnership({ servers: next, runtime: currentRuntime, nativeReady: true })
   return { changed }
 }

@@ -349,3 +349,55 @@ test("pre-normalization ownership remains manageable after Design trims fields",
   syncMcpStore(fixture, { isRunning: false })
   assert.deepEqual(readMcpVault(fixture.control).servers, {})
 })
+
+test("vault changes at shutdown abort sync, and interrupted ownership recovers after restart", t => {
+  const fixture = sandbox(t)
+  fixture.write({ router: { type: "remote", url: "https://example.invalid/mcp" } })
+  const original = fs.readFileSync
+  const desktop = { version: 1, servers: { mine: { enabled: true, config: { transport: "stdio", command: "mine" } } } }
+  let first = true
+  fs.readFileSync = (name, ...args) => {
+    const value = original(name, ...args)
+    if (name === fixture.control && first) {
+      first = false
+      fs.writeFileSync(name, JSON.stringify({ customMcpVault: JSON.stringify(desktop) }))
+    }
+    return value
+  }
+  try { assert.throws(() => syncMcpStore(fixture, { isRunning: false }), /changed during sync/) }
+  finally { fs.readFileSync = original }
+  assert.deepEqual(readMcpVault(fixture.control), desktop)
+  const rename = fs.renameSync
+  let writes = 0
+  fs.renameSync = (from, to) => {
+    if (to.endsWith("ownership.json") && ++writes === 2) throw new Error("interrupted")
+    rename(from, to)
+  }
+  try { assert.throws(() => syncMcpStore(fixture, { isRunning: false }), /interrupted/) }
+  finally { fs.renameSync = rename }
+  assert.ok(readMcpVault(fixture.control).servers.router)
+  fixture.write({})
+  syncMcpStore(fixture, { isRunning: false })
+  assert.deepEqual(readMcpVault(fixture.control).servers, desktop.servers)
+})
+
+test("MCP names, identity-preserving renames and raw timeout changes", t => {
+  const fixture = sandbox(t)
+  const service = { type: "remote", url: "https://example.invalid/mcp" }
+  for (const name of ["hub", "HUB.docs", "hub_docs"]) assert.throws(() => nativeMcpServer(name, service), /Invalid/)
+  const sync = () => syncMcpStore(fixture, { isRunning: false })
+  fixture.write({ toString: service, "probe.tool": service })
+  sync()
+  fixture.write({ toString: service, probe_tool: service })
+  sync()
+  assert.deepEqual(Object.keys(readMcpVault(fixture.control).servers), ["toString", "probe_tool"])
+  const updated = { ...service, timeout: 60000 }
+  fixture.write({ toString: updated, probe_tool: service })
+  assert.equal(sync().changed, false)
+  const runtime = path.join(fixture.root, "ai-runtime/config-home/opencode/opencode.json")
+  fs.mkdirSync(path.dirname(runtime), { recursive: true })
+  fs.writeFileSync(runtime, JSON.stringify({ mcp: { toString: updated } }))
+  fixture.write({})
+  sync()
+  assert.deepEqual(JSON.parse(fs.readFileSync(runtime)).mcp, {})
+})

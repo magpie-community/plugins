@@ -8,7 +8,7 @@ import { spawn } from "node:child_process"
 const app = process.env.MINIMAX_APP
 if (!app) throw new Error("Set MINIMAX_APP for bundled plugin-loader validation.")
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "minimax-mcp-loader-"))
-const configDir = path.join(root, "config/opencode")
+const configDir = path.join(root, "ai-runtime/config-home/opencode")
 fs.mkdirSync(configDir, { recursive: true })
 const pluginDir = path.join(root, "bridge")
 fs.mkdirSync(pluginDir)
@@ -25,6 +25,7 @@ fs.writeFileSync(path.join(configDir, "opencode.json"), JSON.stringify({
   plugin: [runtimePlugin],
   mcp: { probe: { type: "remote", url: "http://127.0.0.1:1/mcp" } },
 }))
+fs.copyFileSync(path.join(configDir, "opencode.json"), path.join(root, "library-mcp.json"))
 const registrations = []
 const gateway = http.createServer(async (request, response) => {
   if (request.url === "/v1/chat/completions") {
@@ -67,7 +68,7 @@ fs.writeFileSync(configFile, JSON.stringify(config))
 let logs = ""
 const child = spawn(path.join(app, "Contents/Resources/opencode/opencode"), ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
   cwd: root, env: {
-    ...process.env, HOME: root, OPENCODE_TEST_HOME: root, XDG_CONFIG_HOME: path.join(root, "config"),
+    ...process.env, HOME: root, OPENCODE_TEST_HOME: root, XDG_CONFIG_HOME: path.dirname(configDir),
     XDG_DATA_HOME: path.join(root, "data"), XDG_CACHE_HOME: path.join(root, "cache"),
     BUN_CONFIG_REGISTRY: gatewayURL, HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "",
     HILO_AGENT_PROFILE_VERSION: "3", GATEWAY_URL: gatewayURL, HILO_WORKSPACE_CLAIM: "fixture",

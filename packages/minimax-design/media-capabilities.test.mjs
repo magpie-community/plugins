@@ -21,6 +21,281 @@ async function configured(ref, type, extra = {}) {
     })), images, ...request }) }
 }
 
+test("Codex and 12AI presets preserve edit layers and reject invalid image formats", async () => {
+  for (const route of ["codex/gpt-image-2", "remote-magpie/image-models/twelveai/gpt-image-2.6-flare"]) {
+    const { submit } = await configured(route, "image", { images: false })
+    const layer = { dataUrl: "data:image/png;base64,AQ==" }
+    const edit = submit({ aspect_ratio: "16:9", resolution: "2K", quality: "high", edit_layer: "mask" }, [image, layer])
+    assert.equal(edit.path, "/images/edits")
+    assert.equal(edit.body.size, "2048x1152")
+    assert.deepEqual(edit.body.images, [{ image_url: image.dataUrl }])
+    assert.deepEqual(edit.body.mask, { image_url: layer.dataUrl })
+    assert.throws(() => submit({ edit_layer: "markup" }, [image]), /原图/)
+  }
+  const { submit } = await configured("image-models/twelveai/gpt-image-2.6-sunburst", "image")
+  assert.throws(() => submit({ output_format: "gif" }, [image]), /GIF/)
+  for (const format of ["gif", "jpeg", "webp"]) assert.throws(() => submit({ output_format: format, background: "transparent" }), /PNG/)
+  assert.equal(submit({ output_format: "png", background: "transparent" }).body.background, "transparent")
+  assert.equal(submit({ output_format: "gif" }).body.output_format, "gif")
+  const right = await configured("image-models/rightimage/gpt-image-2", "image", { parameters: { background: { type: "enum", values: ["auto"] } } })
+  assert.ok(!right.capability.params.some((parameter) => parameter.key === "background"))
+})
+
+test("a mask or markup uses its own slot while original counts and total limits still apply", async () => {
+  const ref = "image-models/twelveai/gpt-image-2.6-flare"
+  const layer = { dataUrl: "data:image/png;base64,AQ==" }
+  const options = { parameters: { input_references: { type: "range", min: 0, max: 1 } } }
+  const { capability, submit } = await configured(ref, "image", options)
+  assert.deepEqual(mediaSpec(capability).references.image, { min: 0, max: 2 })
+  assert.equal(submit({}, [image]).body.images.length, 1)
+  assert.throws(() => submit({}, [image, image]), /数量/)
+  for (const edit_layer of ["mask", "markup"]) {
+    const { body } = submit({ edit_layer }, [image, layer])
+    assert.deepEqual(body.images, [{ image_url: image.dataUrl }])
+    assert.deepEqual(body[edit_layer], { image_url: layer.dataUrl })
+    assert.throws(() => submit({ edit_layer }, [layer]), /原图/)
+    assert.throws(() => submit({ edit_layer }, [image, image, layer]), /数量/)
+  }
+  const required = await configured(ref, "image", { parameters: { input_references: { type: "range", min: 2, max: 2 } } })
+  assert.throws(() => required.submit({ edit_layer: "mask" }, [image, layer]), /数量/)
+  assert.equal(required.submit({ edit_layer: "mask" }, [image, image, layer]).body.images.length, 2)
+  const limited = await configured(ref, "image", { ...options, sourceCapabilities: { total_limit: 1 } })
+  assert.equal(mediaSpec(limited.capability).references.image.max, 1)
+  assert.ok(!limited.capability.params.some(p => p.key === "edit_layer"))
+  const full = await configured(ref, "image")
+  assert.equal(mediaSpec(full.capability).references.image.max, 16)
+  assert.equal(full.submit({ edit_layer: "mask" }, Array(16).fill(image)).body.images.length, 15)
+  assert.throws(() => full.submit({ edit_layer: "mask" }, Array(17).fill(image)), /数量/)
+})
+
+test("WaveSpeed validates the edit endpoint selected by reference input", async (t) => {
+  const ref = "remote-magpie/image-models/wavespeed/vendor/draw"
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ id: ref, kind: "image" }] }))
+  const [model] = await discoverMedia({ baseURL: "http://localhost" }, {}, { "image-models/wavespeed": { models: {
+    "vendor/draw": { media_request: { size: "aspect-resolution" }, capabilities: { editModel: "vendor/edit",
+      maxReferences: 5, resolutions: ["2K"], aspectRatios: ["1:1", "3:2"] } },
+    "vendor/edit": { capabilities: { resolutions: [], aspectRatios: ["1:1"], mask: true, omitAspectRatioWithMask: true } },
+  } } })
+  const { submit } = await configured(ref, "image", model)
+  assert.equal(submit({ resolution: "2K", aspect_ratio: "3:2" }).body.size, "3:2@2K")
+  assert.throws(() => submit({ resolution: "2K" }, [image]), /编辑模式/)
+  assert.throws(() => submit({ aspect_ratio: "3:2" }, [image]), /编辑模式/)
+  assert.throws(() => submit({ aspect_ratio: "1:1", edit_layer: "mask" }, [image, image]), /蒙版/)
+})
+
+test("explicit dimensions replace legacy pixel presets and explicit pixels replace combined tiers", async () => {
+  for (const ref of ["rightimage/gpt-image-2", "qwen-cn/qwen-image-3.0-pro"]) {
+    const { submit, capability } = await configured(ref, "image", {
+      mediaRequest: { size: "aspect-resolution" }, parameters: {
+        aspect_ratio: { type: "enum", values: ["4:3"], default: "4:3" },
+        resolution: { type: "enum", values: ["1K"], default: "1K" },
+      },
+    })
+    assert.equal(capability.pixelSizes, undefined)
+    assert.equal(submit().body.size, "4:3@1K")
+  }
+  const pixels = await configured("image-models/twelveai/gemini-3.1-flash-image", "image", {
+    parameters: { size: { type: "enum", values: ["1024x1024"], default: "1024x1024" } },
+  })
+  assert.equal(pixels.submit().body.size, "1024x1024")
+})
+
+test("image routes distinguish plugin sizes from Magpie tiers and explicit counts", async () => {
+  for (const ref of ["image-models/rightimage/gemini-3-pro-image-preview", "remote-magpie/image-models/twelveai/gemini-3.1-flash-image"]) {
+    const { submit } = await configured(ref, "image")
+    assert.equal(submit({ aspect_ratio: "16:9", resolution: "4K" }, Array(14).fill(image)).body.size, "16:9@4K")
+  }
+  for (const ref of ["remote-magpie/ai-studio/gemini-3-pro-image", "volcengine-ark/doubao-seedream-5-5-261028", "remote-magpie/openrouter/bytedance-seed/seedream-5-5"]) {
+    const { submit } = await configured(ref, "image", { imageOnly: true })
+    const { body } = submit({ aspect_ratio: "16:9", resolution: "2K" }, [image])
+    assert.equal(body.size, "16:9")
+    assert.equal(body.resolution, "2K")
+    assert.equal(body.model, ref)
+  }
+  const seedream = await configured("volcengine-ark/doubao-seedream-5-5-261028", "image")
+  const half = seedream.submit({ resolution: "1.5K", aspect_ratio: "16:9", watermark: false }).body
+  assert.equal(half.size, "2048x1152")
+  assert.equal(half.resolution, undefined)
+  assert.equal(half.watermark, false)
+  const lite = await configured("ai-studio/gemini-3.1-flash-lite-image", "image")
+  assert.throws(() => lite.submit({ resolution: "4K" }), /不支持参数/)
+  const batch = await configured("example/image", "image", { parameters: { n: { type: "range", min: 3, max: 3 } } })
+  assert.equal(batch.submit().body.n, 3)
+  const zero = await configured("codex/gpt-image-2", "image", { parameters: { input_references: { type: "range", min: 0, max: 0 } } })
+  assert.throws(() => zero.submit({}, [image]), /数量/)
+})
+
+test("Ark generations respect per-model duration, resolution and media limits", async () => {
+  const ark = await configured("volcengine-ark/doubao-seedance-2-5-260628", "video")
+  const audio = { dataUrl: "data:audio/wav;base64,AA==" }
+  const { body } = ark.submit({ duration: "10", seed: 0, watermark: false, generate_audio: false, resolution: "4k",
+    reference_video_url: "asset://clip" }, [image], { audios: Array(10).fill(audio) })
+  assert.equal(body.seconds, "10")
+  assert.equal(body.seed, 0)
+  assert.equal(body.watermark, false)
+  assert.equal(body.generate_audio, false)
+  assert.equal(body.content.length, 11)
+  assert.deepEqual(body.reference_images, [image.dataUrl])
+  assert.throws(() => ark.submit({ image_mode: "first-last-frame" }, [image], { audios: [audio] }), /混用/)
+  assert.equal(ark.submit({ duration: "30" }, Array(16).fill(image)).body.seconds, "30")
+  const flash = await configured("volcengine-ark/doubao-seedance-2-5-flash-261115", "video")
+  assert.throws(() => flash.submit({ resolution: "1080p" }), /不支持参数/)
+  assert.throws(() => flash.submit({}, Array(11).fill(image)), /数量/)
+  const mini = await configured("volcengine-ark/doubao-seedance-2-0-mini-260615", "video")
+  assert.throws(() => mini.submit({ duration: "16" }), /不支持参数/)
+  assert.throws(() => mini.submit({}, [], { audios: [audio] }), /搭配/)
+  assert.equal(mini.submit({ duration: "-1" }).body.seconds, "-1")
+  const sound = await configured("volcengine-ark/doubao-seed-audio-1-5-261128", "video")
+  assert.equal(sound.capability.ark, undefined)
+})
+
+test("HappyWan sends supported Token Plan fields and leaves smart duration to Bailian", async () => {
+  const model = "bailian-token-plan/happywan"
+  const { capability, submit } = await configured(model, "video", { images: false })
+  const spec = mediaSpec(capability)
+  assert.deepEqual(spec.prompt, { use: "required", maxLength: 25000 })
+  assert.equal(spec.references.image.max, 10)
+  const defaults = Object.fromEntries(spec.params.filter(p => p.default !== undefined).map(p => [p.key, p.default]))
+  assert.equal(defaults.duration, "自动")
+  assert.deepEqual(submit(defaults).body, { model, prompt: "test", audio: true })
+  for (let i = 2; i <= 45; i++) assert.equal(submit({ duration: String(i) }).body.seconds, String(i))
+  for (const duration of ["-1", "1", "46", "2.5"]) assert.throws(() => submit({ duration }), /不支持参数/)
+  for (const output_format of ["mp4", "mov"]) {
+    const { body } = submit({ duration: "45", aspect_ratio: "21:9", resolution: "1080P", output_format, generate_audio: false, watermark: false })
+    assert.deepEqual(body, { model, prompt: "test", ratio: "21:9", resolution: "1080P", output_format, seconds: "45", audio: false, watermark: false })
+  }
+  assert.throws(() => submit({ seed: 0 }), /不支持参数/)
+  assert.throws(() => submit({ output_format: "gif" }), /不支持参数/)
+  assert.throws(() => submit({}, [image], { prompt: " " }), /提示词/)
+  assert.equal(submit({}, [], { prompt: "图".repeat(25000) }).body.prompt.length, 25000)
+  assert.throws(() => submit({}, [], { prompt: "图".repeat(25001) }), /长度/)
+  for (const kind of ["audios", "videos"]) assert.throws(() => submit({}, [], { [kind]: [{}] }), /参考媒体/)
+})
+
+test("explicit frame mode requires an image while automatic text-to-video stays available", async () => {
+  for (const ref of ["bailian-token-plan/happywan", "xiaoyunque/Seedance_2.5"]) {
+    const { submit } = await configured(ref, "video", { mediaRequest: { reference_modes: ["first-last-frame", "reference"] } })
+    assert.throws(() => submit({ image_mode: "first-last-frame" }), /首帧|首尾帧/)
+    assert.equal(submit({ image_mode: "自动" }).body.prompt, "test")
+    assert.equal(submit({ image_mode: "first-last-frame" }, [image]).body.input_reference, image.dataUrl)
+  }
+})
+
+test("HappyWan caps vendor and manual reference limits at the DashScope gateway limit", async (t) => {
+  const ref = "bailian-token-plan/happywan"
+  const remote = `remote-magpie/${ref}`
+  const full = { input_references: { type: "range", min: 0, max: 50 } }
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [
+    { id: ref, kind: "video", supported_parameters: full }, { id: remote, kind: "video" },
+  ] }))
+  const rows = await discoverMedia({ baseURL: "http://localhost" }, { mediaParameters: { [remote]: full } })
+  for (const row of rows) {
+    const { capability, submit } = await configured(row.ref, "video", row)
+    assert.equal(capability.sourceReferences.max, 50)
+    assert.equal(mediaSpec(capability).references.image.max, 10)
+    assert.equal(submit({}, Array(10).fill(image)).body.reference_images.length, 10)
+    assert.throws(() => submit({}, Array(11).fill(image)), /数量/)
+  }
+  const narrow = await configured(ref, "video", { parameters: { input_references: { type: "range", min: 0, max: 3 } } })
+  assert.equal(narrow.capability.references.max, 3)
+  assert.throws(() => mediaCapability({ type: "video", ref, parameters: { input_references: { type: "range", min: 11, max: 50 } } }), /exceed/)
+})
+
+test("HappyWan keeps first, last, ordered frames and subject references distinct", async () => {
+  const { submit } = await configured("bailian-token-plan/happywan", "video")
+  const last = { dataUrl: "data:image/png;base64,AQ==" }
+  assert.equal(submit({}, [image]).body.input_reference, image.dataUrl)
+  const tail = submit({ image_mode: "last-frame" }, [last]).body
+  assert.equal(tail.input_reference, undefined)
+  assert.equal(tail.last_frame, last.dataUrl)
+  assert.equal(tail.reference_task_type, undefined)
+  const frames = submit({ image_mode: "first-last-frame" }, [image, last]).body
+  assert.equal(frames.input_reference, image.dataUrl)
+  assert.equal(frames.last_frame, last.dataUrl)
+  assert.equal(frames.reference_images, undefined)
+  const subject = submit({ image_mode: "reference" }, [image]).body
+  assert.equal(subject.reference_task_type, "reference")
+  assert.deepEqual(subject.reference_images, [image.dataUrl])
+  assert.equal(submit({}, Array(10).fill(image)).body.reference_images.length, 10)
+  assert.throws(() => submit({}, Array(11).fill(image)), /数量/)
+  assert.throws(() => submit({ image_mode: "last-frame" }, [image, last]), /尾帧模式/)
+  assert.throws(() => submit({ image_mode: "first-last-frame" }, Array(3).fill(image)), /首尾帧/)
+  assert.throws(() => submit({ image_mode: "reference" }), /主体参考/)
+})
+
+test("Bailian and WorkBuddy choose their own reference and audio fields", async () => {
+  const horse = "bailian-token-plan/happyhorse-1.1-"
+  const t2v = await configured(horse + "t2v", "video")
+  assert.throws(() => t2v.submit({}, [image]), /数量/)
+  assert.equal(t2v.submit({ aspect_ratio: "4:5" }).body.ratio, "4:5")
+  const i2v = await configured(horse + "i2v", "video")
+  assert.throws(() => i2v.submit(), /数量/)
+  assert.throws(() => i2v.submit({ aspect_ratio: "16:9" }, [image]), /不支持参数/)
+  assert.equal(i2v.submit({}, [image]).body.input_reference, image.dataUrl)
+  const r2v = await configured(horse + "r2v", "video")
+  assert.throws(() => r2v.submit(), /数量/)
+  assert.deepEqual(r2v.submit({}, [image]).body.reference_images, [image.dataUrl])
+  assert.throws(() => r2v.submit({}, Array(10).fill(image)), /数量/)
+  const wan = await configured("bailian-token-plan/wan3.0-video", "video")
+  assert.equal(wan.submit({ duration: "30", generate_audio: false, seed: 0 }).body.audio, false)
+  const kling = await configured("remote-magpie/workbuddy/kling-video-v3", "video")
+  const { body } = kling.submit({ aspect_ratio: "9:16", duration: "3", generate_audio: false, negative_prompt: "blur" })
+  assert.equal(body.aspect_ratio, "9:16")
+  assert.equal(body.enable_audio, false)
+  assert.equal(body.negative_prompt, "blur")
+  assert.throws(() => kling.submit({ aspect_ratio: "9:16" }, [image]), /自动/)
+  const h3 = await configured("remote-magpie/workbuddy/minimax-video-h3", "video")
+  assert.throws(() => h3.submit({ generate_audio: false }), /不支持参数/)
+})
+
+test("Xiaoyunque counts alone enable mixed references without enabling edit or extend", async () => {
+  const { submit, capability } = await configured("xiaoyunque/seedance2.0_vision", "video", {
+    sourceCapabilities: { video_total_limit: 3, audio_total_limit: 3, creation_mode_config: { modes: [] } },
+    mediaRequest: { reference_modes: ["first-last-frame", "reference"] },
+  })
+  const videos = Array(3).fill({ dataUrl: "data:video/mp4;base64,AA==" })
+  const audios = Array(3).fill({ dataUrl: "data:audio/wav;base64,AQ==" })
+  assert.equal(mediaSpec(capability).references.audio.max, 3)
+  const { body } = submit({}, [image], { videos, audios })
+  assert.equal(body.reference_videos.length, 3)
+  assert.equal(body.reference_audios.length, 3)
+  assert.deepEqual(body.reference_images, [image.dataUrl])
+  assert.throws(() => submit({}, [], { videos: [...videos, videos[0]] }), /最多/)
+  assert.throws(() => submit({ task_type: "edit" }, [], { videos: [videos[0]] }), /不支持参数/)
+})
+
+test("Xiaoyunque applies enabled creation policies and counts mixed references", async () => {
+  const video = { dataUrl: "data:video/mp4;base64,AQ==" }
+  const audio = { dataUrl: "data:audio/wav;base64,Ag==" }
+  const options = { mediaRequest: { reference_modes: ["first-last-frame", "reference"] },
+    parameters: { seconds: { type: "range", min: 4, max: 30, default: 10 }, aspect_ratio: { type: "enum", values: ["adaptive", "16:9"], default: "adaptive" } },
+    sourceCapabilities: { video_total_limit: 2, audio_total_limit: 1, total_limit: 3,
+      parameter_config: { dimensions: [{ key: "seed", option_list: [{ value: "fixed" }] }] },
+      creation_mode_config: { modes: [{ key: "reference_generation" }, { key: "first_last_frame" },
+        { key: "video_edit", ratio_policy: { value_mode: "smart" }, duration_policy: "smart_disabled" },
+        { key: "video_extend", ratio_policy: { value_mode: "smart" } }] } } }
+  const { submit } = await configured("xiaoyunque/Seedance_2.5", "video", options)
+  const mixed = submit({ seed: 0 }, [image], { videos: [video], audios: [audio] }).body
+  assert.deepEqual(mixed.reference_images, [image.dataUrl])
+  assert.deepEqual(mixed.reference_videos, [video.dataUrl])
+  assert.deepEqual(mixed.reference_audios, [audio.dataUrl])
+  assert.equal(mixed.seed, 0)
+  assert.throws(() => submit({}, [image], { videos: [video, video], audios: [audio] }), /总数/)
+  assert.throws(() => submit({ task_type: "edit" }), /一条/)
+  const edit = submit({ task_type: "edit", duration: "10" }, [], { videos: [video] }).body
+  assert.equal(edit.seconds, undefined)
+  assert.equal(edit.size, undefined)
+  assert.equal(edit.task_type, "edit")
+  assert.throws(() => submit({ task_type: "edit", duration: "15" }, [], { videos: [video] }), /时长/)
+  assert.equal(submit({ task_type: "extend", duration: "15" }, [], { videos: [video] }).body.seconds, "15")
+  options.sourceCapabilities.supports_seed = false
+  options.sourceCapabilities.creation_mode_config.modes[2].enabled = false
+  const draft = await configured("xiaoyunque/Seedance_2.5_draft", "video", options)
+  assert.throws(() => draft.submit({ seed: 1 }), /不支持参数/)
+  assert.throws(() => draft.submit({ task_type: "edit" }, [], { videos: [video] }), /不支持参数/)
+  assert.throws(() => draft.submit({ draft_task_id: " example " }), /确认/)
+})
+
 test("API-key H3 media uses the native gateway mappings", async () => {
   const highspeed = await configured("minimax/MiniMax-H3-Highspeed", "video")
   assert.equal(highspeed.submit({ resolution: "768P" }).body.resolution, "768P")

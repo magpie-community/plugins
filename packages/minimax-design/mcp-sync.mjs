@@ -6,17 +6,6 @@ import { isDeepStrictEqual } from "node:util"
 const runtimePlugin = pathToFileURL(fileURLToPath(new URL("./runtime/mcp-runtime.mjs", import.meta.url))).href
 const inherited = new Set("PATH HOME USER LOGNAME USERNAME USERPROFILE APPDATA LOCALAPPDATA TEMP TMP TMPDIR SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT LANG LC_ALL LC_CTYPE TERM COLORTERM HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR".split(" "))
 
-export function installMcpBridge(control) {
-  const file = path.join(path.dirname(control), "ai-runtime/config-home/opencode/opencode.json")
-  const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
-  if (config.plugin?.includes(runtimePlugin)) return
-  config.plugin = [...config.plugin ?? [], runtimePlugin]
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  const temporary = `${file}.magpie-bridge.tmp`
-  fs.writeFileSync(temporary, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 })
-  fs.renameSync(temporary, file)
-}
-
 export function hasMcpBridge(control, managed) {
   const file = path.join(path.dirname(control), "ai-runtime/config-home/opencode/opencode.json")
   if (!fs.existsSync(file)) return false
@@ -49,7 +38,7 @@ export function removeMcpBridge(control, managed) {
   fs.renameSync(`${file}.magpie-bridge.tmp`, file)
 }
 
-export function createMcpBridge({ file, serverUrl, env = process.env, request = fetch }) {
+export function createMcpBridge({ file, directory, serverUrl, env = process.env, request = fetch }) {
   const gateway = new URL(env.GATEWAY_URL)
   if (gateway.protocol !== "http:" || gateway.hostname !== "127.0.0.1") throw new Error("Design MCP bridge requires a loopback gateway.")
   const headers = {
@@ -60,7 +49,19 @@ export function createMcpBridge({ file, serverUrl, env = process.env, request = 
   }
   if (Object.values(headers).some((value) => typeof value !== "string" || !value)) throw new Error("Design MCP workspace identity is missing.")
   const applied = new Map()
-  const read = () => JSON.parse(fs.readFileSync(file, "utf8")).mcp ?? {}
+  const disabled = new Set()
+  const overridden = new Set()
+  const load = file => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
+  const read = () => {
+    const saved = load(path.join(directory, ".magpie-mcp/ownership.json"))
+    if (saved.nativeReady) return {}
+    const staged = load(path.join(directory, "library-mcp.json")).mcp ?? {}
+    return Object.fromEntries(Object.entries(load(file).mcp ?? {}).filter(([name, entry]) => {
+      if (/^(?:hub|design)(?:[._]|$)/i.test(name) || ["__proto__", "prototype", "constructor"].includes(name)) return false
+      if (Object.hasOwn(staged, name) && isDeepStrictEqual(staged[name], entry)) return true
+      return Object.hasOwn(saved.runtime ?? {}, name) && saved.runtime[name].some(candidate => isDeepStrictEqual(candidate, entry))
+    }))
+  }
   const call = async (route, body) => {
     const response = await request(new URL(route, gateway), {
       method: body ? "POST" : "GET", headers, redirect: "error",
@@ -71,12 +72,25 @@ export function createMcpBridge({ file, serverUrl, env = process.env, request = 
   }
   return {
     config(config) {
-      for (const name of Object.keys(read())) {
-        if (config.mcp?.[name]) config.mcp[name] = { ...config.mcp[name], enabled: false }
+      disabled.clear()
+      overridden.clear()
+      for (const [name, original] of Object.entries(read())) {
+        if (!Object.hasOwn(config.mcp ?? {}, name)) continue
+        const merged = config.mcp[name]
+        const direct = { ...merged, enabled: false }
+        // OpenCode can also supply just a switch for a server defined elsewhere.
+        if (Object.keys(direct).length > 1 && !isDeepStrictEqual(direct, { ...original, enabled: false })) {
+          overridden.add(name)
+          continue
+        }
+        if (merged.enabled === false) disabled.add(name)
+        config.mcp[name] = direct
       }
     },
     async sync() {
       const servers = read()
+      for (const name of overridden) delete servers[name]
+      for (const name of disabled) if (Object.hasOwn(servers, name)) servers[name] = { ...servers[name], enabled: false }
       const status = await call("/api/connectors/proxy-status")
       const results = await Promise.allSettled(Object.entries(servers).map(async ([name, original]) => {
         if (name === "design" || !/^[a-zA-Z0-9_.-]{1,80}$/.test(name)) throw new Error("Invalid Library MCP server name.")
@@ -91,19 +105,23 @@ export function createMcpBridge({ file, serverUrl, env = process.env, request = 
             ...original.environment,
           },
         } : original
+        // Keep uncertain registrations withdrawable, but only cache acknowledged updates.
+        const registration = { config }
+        applied.set(name, registration)
         const result = await call("/api/connectors/mcp", { name, config, expectedRuntimeUrl: String(serverUrl).replace(/\/$/, ""), timeoutMs: 15000 })
         if (result.status !== (original.enabled === false ? "disabled" : "connected")) throw new Error(`Design MCP registration failed: ${name} (${result.status})`)
-        applied.set(name, { fingerprint, config })
+        registration.fingerprint = fingerprint
       }))
-      for (const name of applied.keys()) {
-        if (Object.hasOwn(servers, name)) continue
+      results.push(...await Promise.allSettled([...applied.keys()].map(async name => {
+        if (Object.hasOwn(servers, name)) return
+        if (status.servers[name]?.status === "disabled") { applied.delete(name); return }
         const result = await call("/api/connectors/mcp", {
           name, config: { ...applied.get(name).config, enabled: false },
           expectedRuntimeUrl: String(serverUrl).replace(/\/$/, ""), timeoutMs: 15000,
         })
         if (result.status !== "disabled") throw new Error(`Design MCP removal failed: ${name}`)
         applied.delete(name)
-      }
+      })))
       const failures = results.filter((result) => result.status === "rejected")
       if (failures.length) throw new AggregateError(failures.map((result) => result.reason), failures.map((result) => result.reason.message).join("; "))
     },

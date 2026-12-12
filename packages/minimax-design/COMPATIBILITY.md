@@ -125,11 +125,9 @@ paths follow the observed Design 4.x layout.
   test and development profiles have separate storage and are not targeted.
 - New user skills may initially be disabled by Design. Library manages
   placement/removal; Design retains its own permission toggle.
-- V3 requires a separate native connector proxy registration. The companion
-  installs a workspace runtime bridge; plain OpenCode configuration alone
-  does not make tools callable by Design. The encrypted vault is not edited.
-  Restart once after bridge installation; subsequent Library changes sync
-  every five seconds. Disabled/withdrawn entries lose their callable grants.
+- The companion saves Library MCP services to the encrypted native vault
+  after Design quits. Restart Design to load them. Existing legacy bridges
+  only handle verified Library entries until native migration and cleanup finish.
 - Global instructions are not advertised: Design disables ordinary
   project/Claude config discovery and has its own optional memory system.
 - Models without positive integer context/output limits are omitted.
