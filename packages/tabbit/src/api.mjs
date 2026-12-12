@@ -178,6 +178,29 @@ function safeJSON(text) {
   }
 }
 
+// replySaid keeps only the reply's own words for an error message: HTML tags
+// stripped, whitespace collapsed, and the account's cookies, JWTs and Bearer
+// values masked (plugins#2396).
+export function replySaid(text, creds, max = 200) {
+  const raw = clean(text)
+  if (!raw) return ""
+  const head = raw.slice(0, 16384)
+  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+    .replace(/\s+/g, " ")
+    .trim()
+  said = said
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;）)]+/gi, "$1 …")
+  const secrets = [creds?.header, creds?.token]
+  for (const part of String(creds?.header ?? "").split(";")) {
+    const eq = part.indexOf("=")
+    if (eq >= 0) secrets.push(part.slice(eq + 1).trim())
+  }
+  const ordered = [...new Set(secrets.map(clean).filter((s) => s.length >= 8))].sort((a, b) => b.length - a.length)
+  for (const s of ordered) said = said.split(s).join("…")
+  return said.length > max ? said.slice(0, max).trimEnd() + "…" : said
+}
+
 // refusalOf reads a 401/403 once: Tabbit's code, and whether it is the
 // paywall (the account is fine) or the sign-in being refused.
 async function refusalOf(res) {
@@ -276,9 +299,11 @@ async function call(creds, path, init = {}, signal, { totalTimeout = true, settl
   }
 
   if (refusal?.page) {
-    const title = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(refusal.body)?.[1]?.trim()
+    const rawTitle = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(refusal.body)?.[1]?.trim()
+    const title = rawTitle ? replySaid(rawTitle, creds, 120) : ""
+    const said = title ? "" : replySaid(refusal.body, creds, 200)
     const error = new TabbitError(
-      `Tabbit's service answered HTTP ${res.status} with an error page${title ? ` (${title})` : `: ${refusal.body.slice(0, 200)}`}; the sign-in was not refused`,
+      `Tabbit's service answered HTTP ${res.status} with an error page${title ? ` (${title})` : said ? `: ${said}` : ""}; the sign-in was not refused`,
       { status: res.status },
     )
     const retryAfter = res.headers.get("retry-after")
@@ -287,10 +312,12 @@ async function call(creds, path, init = {}, signal, { totalTimeout = true, settl
   }
   if (refusal) {
     const { body, parsed, detail, code, action, paywalled } = refusal
+    const paywallText = detail?.details?.message || detail?.message || parsed?.message
+    const said = paywalled ? "" : replySaid(body, creds, 200)
     const error = new TabbitError(
       paywalled
-        ? detail?.details?.message || detail?.message || parsed?.message || "This model needs a paid Tabbit plan."
-        : `Tabbit refused the sign-in (HTTP ${res.status})${body ? `: ${body.slice(0, 200)}` : ""}`,
+        ? (paywallText ? replySaid(paywallText, creds, 200) : "This model needs a paid Tabbit plan.")
+        : `Tabbit refused the sign-in (HTTP ${res.status})${said ? `: ${said}` : ""}`,
       { status: res.status, code: Number.isFinite(code) ? code : undefined, action },
     )
     if (!paywalled) error.signIn = "expired"
@@ -305,7 +332,8 @@ async function call(creds, path, init = {}, signal, { totalTimeout = true, settl
     } catch {
       /* nothing to add */
     }
-    const error = new TabbitError(`Tabbit answered HTTP ${res.status}${body ? `: ${body.slice(0, 300)}` : ""}`, { status: res.status })
+    const said = replySaid(body, creds, 300)
+    const error = new TabbitError(`Tabbit answered HTTP ${res.status}${said ? `: ${said}` : ""}`, { status: res.status })
     const retryAfter = res.headers.get("retry-after")
     if (retryAfter) error.retryAfter = retryAfter
     throw error

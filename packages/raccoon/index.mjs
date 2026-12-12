@@ -250,6 +250,16 @@ function vendorErrorText(payload, fallback) {
 // (plugins#2342). "" for an empty body and for one that is JSON, which read
 // as before.
 const SAID_MAX = 200
+function maskSaid(text, secret, max = SAID_MAX) {
+  let said = String(text ?? "").replace(/\s+/g, " ").trim()
+  if (!said) return ""
+  said = said
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  if (secret && String(secret).length >= 8) said = said.split(String(secret)).join("…")
+  return said.length > max ? said.slice(0, max).trimEnd() + "…" : said
+}
+
 function replySaid(text, secret) {
   const raw = String(text ?? "").trim()
   if (!raw) return ""
@@ -258,14 +268,8 @@ function replySaid(text, secret) {
     return ""
   } catch {}
   const head = raw.slice(0, 16384) // a page's start is enough for its first words
-  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
-    .replace(/\s+/g, " ")
-    .trim()
-  if (secret && String(secret).length >= 8) said = said.split(String(secret)).join("…")
-  said = said
-    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
-    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
-  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+  const plain = /^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head
+  return maskSaid(plain, secret)
 }
 
 // vendorSaid is vendorErrorText's words, and what the reply's body says when
@@ -902,7 +906,7 @@ function restrictedSaid(payload, text) {
 // 200109, and null for any other answer, which goes on as it came. Only a
 // 429's body is read here: it is the status the restriction comes with,
 // and any other answer, a stream above all, is left unread.
-async function restrictedAnswer(res, signInState) {
+async function restrictedAnswer(res, signInState, secret) {
   if (res.status !== 429) return null
   let text = ""
   try {
@@ -916,7 +920,8 @@ async function restrictedAnswer(res, signInState) {
   } catch {}
   if (!restrictedSaid(payload, text)) return null
   res.body?.cancel().catch(() => {})
-  const said = vendorErrorText(payload, "") || text.trim().slice(0, 500) || "商汤小浣熊已临时限制这个账号"
+  const fromJson = vendorErrorText(payload, "")
+  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "商汤小浣熊已临时限制这个账号"
   const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
   const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
   return new Response(
@@ -2158,7 +2163,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
-            const restricted = await restrictedAnswer(res, signInState)
+            const restricted = await restrictedAnswer(res, signInState, a?.access)
             if (restricted) return restricted
             return rewriteSseModel(res, requestedModel, signInState)
           },

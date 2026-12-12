@@ -172,3 +172,59 @@ test("a reward's number is read out of whatever shape it arrives in", () => {
   assert.equal(_internal.rewardOf({ usage_reward_result: null }), undefined)
   assert.equal(_internal.rewardOf({}), undefined)
 })
+
+test("call() masks cookie values, JWTs and Bearer tokens and strips HTML tags in failure bodies (#2396)", async () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ1LTEyMyJ9", "c2lnbmF0dXJl"].join(".")
+  const secretCookie = "sess_secret_987654"
+  const richCreds = {
+    header: `token=${jwt}; sid=${secretCookie}; user_id=u-123`,
+    token: jwt,
+    uid: "u-123",
+    site: "https://web.tabbit.com",
+  }
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJvdGhlciJ9", "b3RoZXJzaWc"].join(".")
+  const original = globalThis.fetch
+  try {
+    // 1) !res.ok (502 HTML echoing cookies, another JWT and Bearer)
+    globalThis.fetch = async () =>
+      new Response(`<html><body><h1>502 Bad Gateway</h1><p>echo ${jwt} ${secretCookie} ${otherJwt} Bearer liveBearer999</p></body></html>`, { status: 502 })
+    await assert.rejects(
+      () => checkinOf(richCreds),
+      (e) =>
+        /502 Bad Gateway/.test(e.message) &&
+        /Bearer …/.test(e.message) &&
+        !e.message.includes(jwt) &&
+        !e.message.includes("eyJzdWIi") &&
+        !e.message.includes(secretCookie) &&
+        !e.message.includes("liveBearer999") &&
+        !/<[a-z/]/i.test(e.message),
+    )
+
+    // 2) 401 sign-in refusal echoing token
+    globalThis.fetch = async () =>
+      Response.json({ detail: { message: `bad token ${jwt} sid=${secretCookie}` } }, { status: 401 })
+    await assert.rejects(
+      () => checkinOf(richCreds),
+      (e) =>
+        e.signIn === "expired" &&
+        /Tabbit refused the sign-in \(HTTP 401\)/.test(e.message) &&
+        !e.message.includes(jwt) &&
+        !e.message.includes(secretCookie),
+    )
+
+    // 3) 403 HTML error page with no <title> echoing cookie and tags
+    globalThis.fetch = async () =>
+      new Response(`<html><body><div>Upstream WAF blocked ${secretCookie} Bearer wafSecret123</div></body></html>`, { status: 403 })
+    await assert.rejects(
+      () => checkinOf(richCreds),
+      (e) =>
+        e.signIn === undefined &&
+        /with an error page: Upstream WAF blocked … Bearer …/.test(e.message) &&
+        !e.message.includes(secretCookie) &&
+        !e.message.includes("wafSecret123") &&
+        !/<[a-z/]/i.test(e.message),
+    )
+  } finally {
+    globalThis.fetch = original
+  }
+})

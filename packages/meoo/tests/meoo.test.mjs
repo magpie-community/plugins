@@ -101,6 +101,29 @@ test("dailyLogin：失败消息里回显的凭据和令牌都打码", async () =
   )
 })
 
+test("dailyLogin：非 JSON 回复同样剥离 HTML 标签并对回显的 Cookie 单项值、JWT 与 Bearer 打码 (#2403)", async () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sigvalue"
+  const cookie = "sessionid=abcdefgh12; csrf=zyxw987654"
+  const apiKey = "ak-1234567890abcdef"
+  const html = `<html><body><h1>502 Bad Gateway</h1><p>session=abcdefgh12 ${apiKey} ${jwt} Bearer plainBearer</p></body></html>`
+  const echoed = serve([
+    ["/api/mc/entitlement/init", () => new Response(html, { status: 502, headers: { "content-type": "text/html" } })],
+  ])
+  await assert.rejects(
+    () => meoo.dailyLogin({ cookie, apiKey }, echoed.fetch),
+    (e) =>
+      /上游返回的不是 JSON（HTTP 502）/.test(e.message) &&
+      /502 Bad Gateway/.test(e.message) &&
+      /Bearer …/.test(e.message) &&
+      !e.message.includes("abcdefgh12") &&
+      !e.message.includes("zyxw987654") &&
+      !e.message.includes(apiKey) &&
+      !e.message.includes("eyJzdWIi") &&
+      !e.message.includes("plainBearer") &&
+      !/<[a-z/]/i.test(e.message),
+  )
+})
+
 test("设备授权：create → poll pending → approved 带个人 AK", async () => {
   let pollCount = 0
   const net = serve([
