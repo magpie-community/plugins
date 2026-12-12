@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>鹈鹕骑车 · 模型试验场</title>
+  <style>
+    :root{color-scheme:light dark}*{box-sizing:border-box}html,body{margin:0;min-height:100%;height:100%}body{display:grid;place-items:center;background:var(--magpie-bg,Canvas);color:var(--magpie-fg,CanvasText);font:13px/1.7 var(--magpie-font,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif)}.boot-card{max-width:490px;text-align:center;padding:30px 24px}.boot-card img{width:72px;height:72px;border-radius:20px;margin-bottom:18px}.boot-card h1{font-size:18px;margin:0 0 10px;font-weight:600}.boot-card p{color:var(--magpie-muted,GrayText);margin:8px 0}.boot-card button{font:inherit;padding:7px 20px;margin-top:16px;border:1px solid #e4835e;border-radius:8px;background:#df653d;color:white;cursor:pointer}.boot-note{font-size:11px}.boot-card[hidden],[hidden]{display:none!important}
+  </style>
+</head>
+<body>
+  <main class="boot-card">
+    <img src="icon.svg" alt="" width="72" height="72">
+    <h1>鹈鹕骑车 · 模型试验场</h1>
+    <p id="boot-message" role="status">正在连接 Magpie 插件服务…</p>
+    <p id="boot-detail" class="boot-note"></p>
+    <button id="boot-retry" type="button" hidden>重新打开</button>
+  </main>
+  <script src="_magpie/bridge.js"></script>
+  <script src="boot.js"></script>
+</body>
+</html>

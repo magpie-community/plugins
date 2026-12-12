@@ -1,0 +1,38 @@
+{
+  "name": "@magpie-community/page-pelican-bench",
+  "version": "0.2.2",
+  "description": "A Magpie page for comparing pelican animations, retrying failures, and retaining each monitored model's latest complete pelican artwork.",
+  "type": "module",
+  "main": "./index.mjs",
+  "license": "MIT",
+  "engines": { "node": ">=20", "magpie": ">=0.1.6059" },
+  "keywords": ["magpie", "magpie-plugin", "magpie-page", "svg", "benchmark"],
+  "files": ["index.mjs", "lib", "ui", "page", "assets", "test", "README.md", "LICENSE"],
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-pelican-bench"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-pelican-bench",
+  "bugs": { "url": "https://github.com/magpie-community/plugins/issues" },
+  "magpie": {
+    "name": "鹈鹕骑车试验场",
+    "summary": {
+      "zh": "多选模型并发生成动画，失败可重试；定时巡检并保留每模型最近一次完整鹈鹕作品与健康记录。",
+      "en": "Compare animated pelicans, retry failures, and monitor selected Magpie models with each model's latest complete pelican artwork retained."
+    },
+    "page": {
+      "title": "Pelican Lab",
+      "titles": { "en": "Pelican Lab", "zh": "鹈鹕骑车", "zh-TW": "鵜鶘騎車" },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "keepAlive": true,
+      "service": { "port": 3490, "option": "port" }
+    },
+    "permissions": [],
+    "options": { "port": 3490 },
+    "icon": "https://raw.githubusercontent.com/cbb2625274797/magpie-pelican-bench/main/assets/icon.svg"
+  },
+  "icon": "https://raw.githubusercontent.com/cbb2625274797/magpie-pelican-bench/main/assets/icon.svg"
+}

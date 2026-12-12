@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>骑自行车的鹈鹕</title>
+  <rect width="128" height="128" rx="30" fill="#FBE7D5"/>
+  <circle cx="102" cy="24" r="9" fill="#EFBB80"/>
+  <path d="M17 104H110" stroke="#DFC5A6" stroke-width="3" stroke-linecap="round"/>
+  <g stroke="#51463A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="34" cy="87" r="17" fill="#FFFAEF"/>
+    <circle cx="94" cy="87" r="17" fill="#FFFAEF"/>
+    <path d="M34 87L48 61L64 87H34L76 62L94 87M48 61H76M76 62L72 51H80"/>
+    <path d="M43 58H56"/>
+    <circle cx="64" cy="87" r="4" fill="#DF653D"/>
+    <path d="M64 87L72 94H78"/>
+  </g>
+  <path d="M44 34C39 42 37 54 44 63C51 72 69 70 72 62L63 45L44 34Z" fill="#FFFEF5" stroke="#51463A" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M45 45C45 53 52 60 61 59" stroke="#D5C7AD" stroke-width="3" stroke-linecap="round"/>
+  <path d="M60 42C56 37 56 30 59 24C62 18 71 17 77 22C82 26 83 34 77 39L69 46" fill="#FFFEF5" stroke="#51463A" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M77 29L108 35L77 41C72 39 72 33 77 29Z" fill="#E58B47" stroke="#51463A" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M78 39C80 49 91 49 99 37L78 39Z" fill="#E9B569" stroke="#51463A" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="72" cy="27" r="2" fill="#51463A"/>
+  <path d="M60 65L58 75L68 82M66 52L77 56L80 52" stroke="#51463A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M15 66H23M11 74H20" stroke="#D3AF89" stroke-width="2.5" stroke-linecap="round"/>
+</svg>
