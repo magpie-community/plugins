@@ -22,7 +22,7 @@ const NOT_CHAT = /embedding|tts|image|live|transcribe|robotics|decision|deep-res
 
 // keyOf is the account's key: AI Studio keys are pasted, so the host hands
 // the account's `key` back on every request.
-export const keyOf = (auth) => (typeof auth?.key === "string" ? auth.key.trim() : "")
+const keyOf = (auth) => (typeof auth?.key === "string" ? auth.key.trim() : "")
 
 // tableOf turns the API's model list into the table the host shows. Only
 // models that generate text are kept: the list also names embedding, TTS,
@@ -58,19 +58,32 @@ export function models(table) {
 const json = (status, message, type = "invalid_request_error") =>
   new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
 
-// upstream is one call to the account's own API: the key goes in the
-// Authorization header Google's OpenAI-compatible endpoint documents. The
-// account's list is read with x-goog-api-key, as that API's native models
-// endpoint takes it.
-export function upstream(fetchImpl, api) {
+export function createAistudio({ fetchImpl = globalThis.fetch, api = API } = {}) {
+  // the last list read for a key, reused for ten minutes: a listing and a
+  // request for an unknown model can both ask
+  const listed = new Map()
+  const TTL = 10 * 60 * 1000
+
   return {
-    async models(key, signal) {
-      const r = await fetchImpl(`${api}/models?pageSize=1000`, { headers: { "x-goog-api-key": key }, signal })
-      if (!r.ok) throw new Error(`HTTP ${r.status}：${(await r.text()).slice(0, 300)}`)
-      const body = await r.json()
-      return tableOf(body?.models)
+    async models(auth) {
+      const key = keyOf(auth)
+      if (!key) return { table: KNOWN, read: false, why: "这个账号没有 API Key，无法读取模型列表。" }
+      const hit = listed.get(key)
+      if (hit && Date.now() - hit.at < TTL) return { table: hit.table, read: true }
+      try {
+        const r = await fetchImpl(`${api}/models?pageSize=1000`, { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(20000) })
+        if (!r.ok) throw new Error(`HTTP ${r.status}：${(await r.text()).slice(0, 300)}`)
+        const table = tableOf((await r.json())?.models)
+        if (!Object.keys(table).length) return { table: hit?.table ?? KNOWN, read: false, why: "接口没有返回能生成文本的模型。" }
+        listed.set(key, { table, at: Date.now() })
+        return { table, read: true }
+      } catch (e) {
+        return { table: hit?.table ?? KNOWN, read: !!hit, why: `读取模型列表失败：${String(e?.message ?? e)}` }
+      }
     },
-    async chat(key, body, signal) {
+    async chat(auth, body, signal) {
+      const key = keyOf(auth)
+      if (!key) return json(401, "这个 AI Studio 账号没有 API Key，请重新登录并粘贴。", "authentication_error")
       return await fetchImpl(`${api}/openai/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
@@ -80,50 +93,3 @@ export function upstream(fetchImpl, api) {
     },
   }
 }
-
-export function createAistudio({ fetchImpl = globalThis.fetch, api = API } = {}) {
-  const up = upstream(fetchImpl, api)
-  const listed = new Map()
-  const lists = new Map()
-  // a list read once is reused for ten minutes: the dialog and a request
-  // for an unknown model can both ask, and neither should hit Google twice
-  const TTL = 10 * 60 * 1000
-  const tableAt = new Map()
-
-  const listFor = async (key) => {
-    let p = lists.get(key)
-    if (!p) {
-      p = up.models(key, AbortSignal.timeout(20000))
-        .then((table) => {
-          if (Object.keys(table).length) listed.set(key, table)
-          return table
-        })
-        .finally(() => lists.delete(key))
-      lists.set(key, p)
-    }
-    return p
-  }
-
-  return {
-    async models(auth) {
-      const key = keyOf(auth)
-      if (!key) return { table: KNOWN, read: false, why: "这个账号没有 API Key，无法读取模型列表。" }
-      const hit = listed.get(key)
-      if (hit && Date.now() - (tableAt.get(key) ?? 0) < TTL) return { table: hit, read: true }
-      try {
-        const table = await listFor(key)
-        if (Object.keys(table).length) tableAt.set(key, Date.now())
-        return { table: Object.keys(table).length ? table : listed.get(key) ?? KNOWN, read: Object.keys(table).length > 0 }
-      } catch (e) {
-        return { table: listed.get(key) ?? KNOWN, read: listed.has(key), why: `读取模型列表失败：${String(e?.message ?? e)}` }
-      }
-    },
-    async chat(auth, body, signal) {
-      const key = keyOf(auth)
-      if (!key) return json(401, "这个 AI Studio 账号没有 API Key，请重新登录并粘贴。", "authentication_error")
-      return await up.chat(key, body, signal)
-    },
-  }
-}
-
-export { json }

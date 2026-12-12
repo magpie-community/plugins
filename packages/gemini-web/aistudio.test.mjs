@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { _internal as I } from "./index.mjs"
 import { BASE, KNOWN, tableOf } from "./aistudio.mjs"
-import { creditHooks, nextAttempt, retryAt } from "./credits.mjs"
+import { nextAttempt, retryAt } from "./credits.mjs"
 
 const servers = []
 const dirs = []
@@ -19,7 +19,7 @@ afterEach(async () => {
 // chat endpoint are served over HTTP, so the plugin's own client,
 // serialization and error mapping run against the wire format Google
 // documents, not against a mock of the plugin's functions.
-function google({ key = "test-key", models, chat } = {}) {
+function google({ key = "test-key", models } = {}) {
   const seen = []
   const server = http.createServer((req, res) => {
     let body = ""
@@ -42,7 +42,6 @@ function google({ key = "test-key", models, chat } = {}) {
           res.end(JSON.stringify({ error: { message: "API key not valid", type: "invalid_request_error" } }))
           return
         }
-        if (chat) return chat(res, JSON.parse(body))
         res.writeHead(200, { "content-type": "text/event-stream" })
         res.end(
           'data: {"id":"c1","object":"chat.completion.chunk","model":"gemini-4-carbon","choices":[{"index":0,"delta":{"role":"assistant","content":"package main"},"finish_reason":null}]}\n\n' +
@@ -59,7 +58,6 @@ function google({ key = "test-key", models, chat } = {}) {
   return listening.then(() => ({
     seen,
     api: `http://127.0.0.1:${server.address().port}/v1beta`,
-    close: () => new Promise((r) => server.close(r)),
   }))
 }
 

@@ -35,7 +35,7 @@ export function ledgerPath(env = process.env, platform = process.platform) {
   return join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "magpie", "gemini-web-credits.json")
 }
 
-export function readLedger(path) {
+function readLedger(path) {
   try {
     const v = JSON.parse(readFileSync(path, "utf8"))
     return v && typeof v === "object" && !Array.isArray(v) ? v : {}
@@ -46,13 +46,13 @@ export function readLedger(path) {
 
 // saveLedger re-reads before writing so another account's entry, written
 // since this check-in read the file, is kept.
-export function saveLedger(path, key, entry) {
+function saveLedger(path, key, entry) {
   const ledger = readLedger(path)
   ledger[key] = entry
   writeLedger(path, ledger)
 }
 
-export function writeLedger(path, ledger) {
+function writeLedger(path, ledger) {
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     writeFileSync(path, JSON.stringify(ledger, null, 2), { mode: 0o600 })
@@ -148,7 +148,7 @@ export async function claim(profile, { opener = open, browser = findBrowser(), t
 // creditHooks is the checkin hook's state: a claim at most once a day plus
 // a random 0-6 hours, so a monthly grant is taken within the day it
 // appears without every account pressing Google at once.
-export function creditHooks({ claimImpl = claim, path = ledgerPath(), now = Date.now, random = Math.random, opener, browser } = {}) {
+export function creditHooks({ claimImpl = claim, path = ledgerPath(), now = Date.now, random = Math.random } = {}) {
   return {
     async checkin(auth) {
       const key = String(auth?.accountId || auth?.refresh || "")
@@ -159,7 +159,7 @@ export function creditHooks({ claimImpl = claim, path = ledgerPath(), now = Date
         return { outcome: "inactive", message: `下次自动领取安排在 ${new Date(due).toLocaleString()}。` }
       let r
       try {
-        r = await claimImpl(auth?.refresh, { opener, browser: browser ?? auth?.metadata?.browser })
+        r = await claimImpl(auth?.refresh, { browser: auth?.metadata?.browser })
       } catch (e) {
         r = { outcome: "failed", message: `领取抵扣金失败：${String(e?.message ?? e)}` }
       }

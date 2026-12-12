@@ -377,7 +377,7 @@ export const _internal = { createPlugin, createAistudioPlugin, models, BASE, ID,
 // subscription's monthly credits can be spent from any client. Model listing
 // and chat go straight to Google's OpenAI-compatible endpoint; the key is
 // the account's, handed over by the host on every request.
-export function createAistudioPlugin({ client, fetchImpl = globalThis.fetch, api } = {}) {
+export function createAistudioPlugin({ fetchImpl = globalThis.fetch, api } = {}) {
   const studio = createAistudio({ fetchImpl, api })
   return {
     config: async (cfg) => {
