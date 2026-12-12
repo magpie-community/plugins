@@ -411,10 +411,9 @@ export function createPlugin({
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Session-Id": session,
-        "x-deveco-session": session,
-        "x-deveco-task": task,
+        ...(session ? { "Session-Id": session, "x-deveco-session": session } : {}),
         "Chat-Id": chatId,
+        "x-deveco-request": task,
         authorization: `Bearer ${access}`,
       },
       signal: AbortSignal.timeout(5000),
@@ -435,20 +434,37 @@ export function createPlugin({
 
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     const headers = headersOf(init)
-    const session = headers.get("x-deveco-session") || headers.get("x-session-affinity") || `ses_${hex()}`
+    // DevEco Code's client takes the session from the caller and only sets
+    // Session-Id when there is one; it never invents one. The service caps the
+    // header at 32 characters (32 passes, 33 fails with "SSE request header
+    // Session-Id is too long"), so a longer value is clamped.
+    const affinity = headers.get("x-deveco-session") || headers.get("x-session-affinity")
+    const session = affinity ? affinity.slice(0, 32) : null
     let chatId = chatIds.get(session)
     if (!chatId) {
       chatId = hex()
       if (chatIds.size > 500) chatIds.delete(chatIds.keys().next().value)
       chatIds.set(session, chatId)
     }
-    const task = `msg_${hex()}`
+    // DevEco Code's per-request id: a message id, `msg_` + 26 characters there.
+    const task = `msg_${hex().slice(0, 26)}`
     headers.set("authorization", `Bearer ${access}`)
-    headers.set("lang", "cn")
+    // DevEco Code's client sends lang: en.
+    headers.set("lang", "en")
     headers.set("Chat-Id", chatId)
-    headers.set("Session-Id", session)
-    headers.set("x-deveco-session", session)
-    headers.set("x-deveco-task", task)
+    if (session) {
+      headers.set("Session-Id", session)
+      headers.set("x-deveco-session", session)
+    } else {
+      headers.delete("Session-Id")
+      headers.delete("x-deveco-session")
+    }
+    // The per-request id is x-deveco-request in DevEco Code's client (the
+    // current user message id). x-deveco-task is not a header that client has
+    // at all, and the service rejects it once it passes 32 characters with
+    // "SSE request header X-DevEco-Task is too long".
+    headers.delete("x-deveco-task")
+    headers.set("x-deveco-request", task)
     headers.set("x-deveco-agent", "build")
     headers.set("x-deveco-client", `deveco-code@${CLIENT_VERSION}`)
     headers.set("User-Agent", `deveco/${CLIENT_VERSION}`)
@@ -466,7 +482,17 @@ export function createPlugin({
           json.thinking ??= { type: "enabled" }
           if (json.reasoning_effort === undefined && row.options?.reasoningEffort) json.reasoning_effort = row.options.reasoningEffort
         }
-        if (json.stream !== true) url.pathname = url.pathname.replace(/\/$/, "").replace(/\/chat\/completions$/, "/no-stream/chat/completions")
+        if (json.stream !== true) {
+          url.pathname = url.pathname.replace(/\/$/, "").replace(/\/chat\/completions$/, "/no-stream/chat/completions")
+          // The no-stream endpoint answers JSON only: an `Accept:
+          // text/event-stream` inherited from the caller makes it fail with
+          // HTTP 406 "Accept text/event-stream is not supported".
+          headers.set("accept", "application/json")
+        } else {
+          // The streaming endpoint is SSE, so ask for that explicitly rather
+          // than forwarding whatever the caller used.
+          headers.set("accept", "text/event-stream")
+        }
         body = JSON.stringify(json)
         headers.delete("content-length")
       } catch {}

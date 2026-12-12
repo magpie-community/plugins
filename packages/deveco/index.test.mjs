@@ -262,7 +262,14 @@ describe("chat", () => {
     expect(sent.headers.get("Session-Id")).toBe("ses_1")
     expect(sent.headers.get("x-deveco-session")).toBe("ses_1")
     expect(sent.headers.get("Chat-Id")).toMatch(/^[0-9a-f]{32}$/)
-    expect(sent.headers.get("lang")).toBe("cn")
+    expect(sent.headers.get("lang")).toBe("en")
+    // x-deveco-task is not a header DevEco Code's client has, and the service
+    // rejects it past 32 characters; the per-request id goes in x-deveco-request
+    expect(sent.headers.get("x-deveco-task")).toBeNull()
+    expect(sent.headers.get("x-deveco-request")).toMatch(/^msg_[0-9a-f]{26}$/)
+    expect((sent.headers.get("Session-Id") ?? "").length).toBeLessThanOrEqual(32)
+    expect((sent.headers.get("x-deveco-session") ?? "").length).toBeLessThanOrEqual(32)
+    expect(sent.headers.get("accept")).toBe("text/event-stream")
     expect(sent.headers.get("User-Agent")).toBe(`deveco/${CLIENT_VERSION}`)
     expect(sent.headers.get("x-deveco-client")).toBe(`deveco-code@${CLIENT_VERSION}`)
     expect(sent.headers.get("X-DevEco-Improvement-Enabled")).toBe("false")
@@ -274,7 +281,8 @@ describe("chat", () => {
     const exit = studio.calls.find((c) => c.url.pathname.endsWith("/exitSessionQueue"))
     expect(exit.url.searchParams.get("modelId")).toBe("deepseek-v4")
     expect(exit.headers.get("Chat-Id")).toBe(sent.headers.get("Chat-Id"))
-    expect(exit.headers.get("x-deveco-task")).toBe(sent.headers.get("x-deveco-task"))
+    expect(exit.headers.get("x-deveco-task")).toBeNull()
+    expect(exit.headers.get("x-deveco-request")).toBe(sent.headers.get("x-deveco-request"))
     expect(exit.headers.get("authorization")).toBe("Bearer at-1")
 
     // the same session keeps its Chat-Id; a non-streamed call goes to no-stream
@@ -286,7 +294,33 @@ describe("chat", () => {
     const second = studio.calls.filter((c) => c.url.pathname.includes("chat/completions")).at(-1)
     expect(second.url.pathname).toBe("/sse/codeGenie/maas/v2/no-stream/chat/completions")
     expect(second.headers.get("Chat-Id")).toBe(sent.headers.get("Chat-Id"))
+    // no-stream answers JSON only; text/event-stream here is an HTTP 406
+    expect(second.headers.get("accept")).toBe("application/json")
     expect(JSON.parse(second.init.body).thinking).toBeUndefined()
+  })
+
+  test("a session comes from the caller, and only it is clamped", async () => {
+    // DevEco Code's client sets Session-Id only when the caller has a session
+    // and never invents one; the service rejects the header past 32 characters.
+    const studio = fakeStudio()
+    const p = plugin(studio, { now: () => 0 })
+    await p.provider.models({ models: {} }, { auth })
+    const loaded = await p.auth.loader(async () => auth)
+
+    await loaded.fetch(`${MAAS}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "m", stream: true }) })
+    const none = studio.calls.filter((c) => c.url.pathname.endsWith("/chat/completions")).at(-1)
+    expect(none.headers.get("Session-Id")).toBeNull()
+    expect(none.headers.get("x-deveco-session")).toBeNull()
+
+    const long = "s".repeat(40)
+    await loaded.fetch(`${MAAS}/chat/completions`, {
+      method: "POST",
+      headers: { "x-session-affinity": long },
+      body: JSON.stringify({ model: "m", stream: true }),
+    })
+    const clamped = studio.calls.filter((c) => c.url.pathname.endsWith("/chat/completions")).at(-1)
+    expect(clamped.headers.get("Session-Id")).toBe(long.slice(0, 32))
+    expect(clamped.headers.get("Session-Id").length).toBe(32)
   })
 
   test("renews a due token before the call", async () => {
