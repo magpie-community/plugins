@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createGateway } from "./gateway.mjs";
 import { runBenchmark } from "./core.mjs";
 import { createMonitor } from "./monitor.mjs";
+import { abortable, identityOf, newerThan, publishOwner, requestHandover, stoppedError, validCandidate, waitForRetry } from "./lifecycle.mjs";
 
 const MAX_MODELS = 64;
 const UI_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
@@ -18,20 +19,21 @@ const resources = new Map([
 
 function statusError(status, message) { return Object.assign(new Error(message), { status }); }
 
-async function requestJSON(req) {
+async function requestJSON(req, maxSize = 160_000) {
   if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) throw statusError(415, "请求必须是 JSON。");
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 160_000) throw statusError(413, "请求体超过安全上限。");
+    if (size > maxSize) throw statusError(413, "请求体超过安全上限。");
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { throw statusError(400, "请求 JSON 格式不正确。"); }
 }
 
-export async function startServer({ port = 3490, gateway = createGateway(), bindTries = 0, dataDir, monitorClock } = {}) {
+export async function startServer({ port = 3490, gateway = createGateway(), bindTries = 0, dataDir, monitorClock,
+  signal, identity = identityOf() } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error("插件端口必须为 1–65535 的整数。");
   const token = randomBytes(32).toString("hex");
   const tokenBuffer = Buffer.from(token);
@@ -40,6 +42,14 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
   let job;
   let runOptions;
   let closing = false;
+  let ready = false;
+  let monitor;
+  let monitorInit;
+  let initializing;
+  let closingPromise;
+  let highestCandidate = identity;
+  const lifetime = new AbortController();
+  const listModels = () => abortable(() => gateway.listModels(), lifetime.signal);
   const previews = new Map();
   const previewIds = new Map();
   let state = { id: null, source: "manual", running: false, startedAt: null, endedAt: null, records: [] };
@@ -69,7 +79,7 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
     if (typeof options.prompt !== "string" || !options.prompt.trim() || options.prompt.length > 32_000) throw statusError(400, "题目不能为空且不能超过 32,000 字符。");
     if (!Number.isInteger(options.concurrency) || options.concurrency < 1 || options.concurrency > 8) throw statusError(400, "并发数应为 1–8。");
     if (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 60_000 || options.timeoutMs > 3_600_000) throw statusError(400, "等待上限应为 1–60 分钟。");
-    const catalog = new Map((await gateway.listModels()).map((model) => [model.id, model]));
+    const catalog = new Map((await listModels()).map((model) => [model.id, model]));
     const models = [...new Set(options.models)].map((id) => catalog.get(id));
     if (models.some((model) => !model)) throw statusError(400, "所选模型不在当前 Magpie 目录中，请刷新模型列表。");
     return models;
@@ -124,8 +134,8 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
     });
     return job;
   }
-  const monitor = await createMonitor({ dataDir, clock: monitorClock, deferStart: true,
-    listModels: () => gateway.listModels(), isBusy: () => closing || state.running,
+  const monitorOptions = { dataDir, clock: monitorClock, deferStart: true,
+    listModels, isBusy: () => closing || state.running,
     run: async (options) => {
       checkAvailable();
       const models = await validatedModels(options);
@@ -137,7 +147,7 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
       return { id: scheduledState.id, startedAt: scheduledState.startedAt, endedAt: scheduledState.endedAt,
         error: scheduledState.error, records: scheduledState.records };
     },
-  });
+  };
   const cors = (req) => req.headers.origin ? {
     "access-control-allow-origin": req.headers.origin,
     "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -153,7 +163,29 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
     const ownHosts = [`127.0.0.1:${actualPort}`, `localhost:${actualPort}`];
     if (!ownHosts.includes(String(req.headers.host || "").toLowerCase())) return reply(req, res, 403, { error: "插件仅允许本机 Magpie 页面访问。" }, false);
     const ownOrigin = `http://${req.headers.host}`;
+    // This protocol is only for cooperating plugin hosts. Page capabilities,
+    // browser Origins and Magpie's native proxy cannot authorize retirement.
+    if (req.url === "/internal/handover") {
+      const supplied = Buffer.from(String(req.headers["x-pelican-control"] || ""));
+      const expected = Buffer.from(identity.controlToken);
+      if (req.method !== "POST" || req.headers.origin || supplied.length !== expected.length
+        || !timingSafeEqual(supplied, expected)) return reply(req, res, 403, { error: "接管请求未获授权。" }, false);
+      try {
+        const candidate = await requestJSON(req, 2048);
+        if (!validCandidate(candidate) || candidate.receiver !== identity.instanceId
+          || candidate.parentPid !== identity.parentPid) throw statusError(400, "接管请求格式不正确。");
+        if (candidate.instanceId !== highestCandidate.instanceId && !newerThan(candidate, highestCandidate)) {
+          return reply(req, res, 409, { error: "已有更新的鹈鹕实例。" }, false);
+        }
+        if (!newerThan(candidate, identity)) return reply(req, res, 409, { error: "不能由旧实例接管。" }, false);
+        highestCandidate = candidate;
+        reply(req, res, 202, { retiring: true }, false);
+        void close().catch(() => {});
+      } catch (error) { reply(req, res, error.status || 400, { error: "接管请求格式不正确。" }, false); }
+      return;
+    }
     if (req.headers.origin && !["null", ownOrigin].includes(req.headers.origin)) return reply(req, res, 403, { error: "请求来源不被允许。" }, false);
+    if (closing || !ready) return reply(req, res, 503, { error: "鹈鹕服务正在接管，请稍后重新打开页面。" });
     try {
       const url = new URL(req.url, ownOrigin);
       const path = url.pathname;
@@ -167,7 +199,7 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
           return reply(req, res, 403, { error: "插件页面凭证已失效，请重新打开“鹈鹕骑车”页。" });
         }
         if (req.method === "GET" && path === "/api/models") {
-          return reply(req, res, 200, { models: await gateway.listModels() });
+          return reply(req, res, 200, { models: await listModels() });
         }
         if (req.method === "GET" && path === "/api/state") return reply(req, res, 200, publicState());
         if (req.method === "GET" && path === "/api/monitor") return reply(req, res, 200, monitor.snapshot());
@@ -251,41 +283,83 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
   server.maxConnections = 64;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await new Promise((resolve, reject) => {
-        const failed = (error) => { server.removeListener("listening", listening); reject(error); };
-        const listening = () => { server.removeListener("error", failed); resolve(); };
-        server.once("error", failed);
-        server.once("listening", listening);
-        server.listen(port, "127.0.0.1");
-      });
-      break;
-    } catch (error) {
-      if (error.code === "EADDRINUSE" && attempt < bindTries) {
-        // During Magpie's built-in plugin-host replacement, the retiring host
-        // may keep the previous page service open while its last call drains.
-        // Keep this new host alive until that port is released instead of
-        // failing once after a short fixed window. Log at most every 30s.
-        if (attempt === 0 || attempt % 30 === 0) {
-          console.warn(`[pelican-lab] port ${port} is still held by the previous service; retrying until it is released`);
-        }
-        await new Promise((resolve) => { const timer = setTimeout(resolve, 1000); timer.unref(); });
-        continue;
-      }
-      await monitor.close();
-      throw new Error(`插件服务无法监听端口 ${port}；可在插件选项中更换 port。`);
-    }
-  }
-  actualPort = server.address().port;
-  monitor.start();
-  return { port: actualPort, server, async close() {
+  // Quiesce first, settle all old monitor mutations, then release the port.
+  // New owners restore monitor.json only after binding, never a pre-bind stale
+  // snapshot. Unrelated pending host RPCs are neither awaited nor terminated.
+  function close() {
+    if (closingPromise) return closingPromise;
     closing = true;
+    lifetime.abort(stoppedError());
     controller?.abort();
-    await monitor.close();
-    await job;
-    const closed = new Promise((resolve) => server.close(resolve));
-    server.closeAllConnections();
-    await closed;
-  } };
+    const monitorAtClose = monitor;
+    const monitorClosed = monitor?.close({ flush: true });
+    closingPromise = (async () => {
+      try {
+        await monitorClosed;
+        // An EOF during owner-file I/O must not release the port while that
+        // stale write can still race a successor's new ownership record.
+        await initializing?.catch(() => {});
+        if (monitor !== monitorAtClose) await monitor?.close({ flush: true });
+        await job;
+      } catch (error) {
+        console.error("[pelican-lab] 巡检记录未能完整保存；已停止旧调度，接管仅能恢复最近成功保存的记录。请检查插件数据目录权限。");
+      }
+      signal?.removeEventListener("abort", stop);
+      if (server.listening) {
+        const closed = new Promise((resolve) => server.close(resolve));
+        server.closeAllConnections();
+        await closed;
+      }
+    })();
+    return closingPromise;
+  }
+  const stop = () => { void close().catch(() => {}); };
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  try {
+    for (let attempt = 0; ; attempt++) {
+      lifetime.signal.throwIfAborted();
+      try {
+        await new Promise((resolve, reject) => {
+          const failed = (error) => { server.removeListener("listening", listening); reject(error); };
+          const listening = () => {
+            server.removeListener("error", failed);
+            if (closing) { server.close(); reject(stoppedError()); }
+            else resolve();
+          };
+          server.once("error", failed);
+          server.once("listening", listening);
+          server.listen(port, "127.0.0.1");
+        });
+        break;
+      } catch (error) {
+        if (error.code === "EADDRINUSE" && attempt < bindTries) {
+          await requestHandover({ dataDir, port, identity, signal: lifetime.signal });
+          if (attempt === 0 || attempt % 30 === 0) {
+            console.warn(`[pelican-lab] port ${port} is occupied; requesting cooperative handover (legacy/foreign services are never stopped)`);
+          }
+          await waitForRetry(lifetime.signal);
+          continue;
+        }
+        if (error.code !== "EADDRINUSE") throw error;
+        throw new Error(`插件服务无法监听端口 ${port}；未能完成安全接管，旧版本或其他程序仍占用端口。请检查 Magpie 宿主状态或更换 port。`);
+      }
+    }
+    actualPort = server.address().port;
+    lifetime.signal.throwIfAborted();
+    initializing = (async () => {
+      await publishOwner(dataDir, identity, actualPort);
+      lifetime.signal.throwIfAborted();
+      monitorInit = createMonitor(monitorOptions);
+      monitor = await monitorInit;
+      lifetime.signal.throwIfAborted();
+    })();
+    await initializing;
+    ready = true;
+    monitor.start();
+    return { port: actualPort, server, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }

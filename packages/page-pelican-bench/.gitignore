@@ -9,6 +9,7 @@ verification/
 .env.*
 monitor.json
 **/monitor.json
+**/service-owner.json
 *.log
 *.log.*
 

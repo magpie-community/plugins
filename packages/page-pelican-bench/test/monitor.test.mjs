@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { promises as filesystem } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
-import { createMonitor, DEFAULT_MONITOR_CONFIG } from "../lib/monitor.mjs";
+import { createMonitor, DEFAULT_MONITOR_CONFIG, MIN_MONITOR_INTERVAL_MS } from "../lib/monitor.mjs";
 import { startServer } from "../lib/server.mjs";
 
 const models = [{ id: "mock/a", name: "A", provider: "Mock" }, { id: "mock/b", name: "B", provider: "Mock" }];
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
-const config = (patch = {}) => ({ ...DEFAULT_MONITOR_CONFIG, models: [models[1].id], intervalMs: 300_000, ...patch });
+const config = (patch = {}) => ({ ...DEFAULT_MONITOR_CONFIG, models: [models[1].id], intervalMs: MIN_MONITOR_INTERVAL_MS, ...patch });
 const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
 const flush = async () => { for (let n = 0; n < 16; n++) await Promise.resolve(); };
 
@@ -81,7 +83,7 @@ test("enabling waits one interval, selected models only; disabling cancels futur
   await monitor.save(config());
   const enabled = await monitor.toggle(true);
   assert.equal(calls(), 0);
-  assert.equal(enabled.nextRunAt, clock.now() + 300_000);
+  assert.equal(enabled.nextRunAt, clock.now() + MIN_MONITOR_INTERVAL_MS);
   assert.equal([...clock.timers.keys()][0].unrefCalled, true);
   await clock.fire();
   const snapshot = monitor.snapshot();
@@ -110,7 +112,7 @@ test("deferred monitor never arms until host startup, and elapsed bind deadlines
   clock.time = due + 1;
   restored.monitor.start();
   assert.equal(restored.calls(), 0);
-  assert.equal(restored.monitor.snapshot().nextRunAt, clock.time + 300_000);
+  assert.equal(restored.monitor.snapshot().nextRunAt, clock.time + MIN_MONITOR_INTERVAL_MS);
   await clock.fire();
   assert.equal(restored.calls(), 1);
 });
@@ -134,8 +136,9 @@ test("failed listener binding cannot arm a restored enabled monitor", async (t) 
 test("validation rejects limits and unknown models, with disabled empty config supported", async (t) => {
   const { monitor, clock } = await fixture(t);
   for (const patch of [{ enabled: "true" }, { enabled: true, models: [] }, { models: ["unknown"] },
-    { models: Array(65).fill(models[0].id) }, { intervalMs: 299_999 }, { intervalMs: 604_800_001 },
-    { intervalMs: 300_000.5 }, { concurrency: 0 }, { concurrency: 9 }, { prompt: " " },
+    { models: Array(65).fill(models[0].id) }, { intervalMs: 299_999 }, { intervalMs: 300_000 },
+    { intervalMs: MIN_MONITOR_INTERVAL_MS - 1 }, { intervalMs: 604_800_001 },
+    { intervalMs: MIN_MONITOR_INTERVAL_MS + 0.5 }, { concurrency: 0 }, { concurrency: 9 }, { prompt: " " },
     { prompt: "x".repeat(32_001) }, { timeoutMs: 59_999 }, { timeoutMs: 3_600_001 }]) {
     await assert.rejects(monitor.save(config(patch)), { status: 400 });
   }
@@ -273,7 +276,7 @@ test("bounds retained artwork to 8 MiB without dropping health summaries", async
   const monitor = await createMonitor({ clock, dataDir, listModels: async () => manyModels, isBusy: () => false,
     run: async () => ({ records: manyModels.map((model) => ({ model, status: "completed", artwork: { kind: "svg", code: artwork } })) }) });
   t.after(() => monitor.close());
-  await monitor.save({ ...DEFAULT_MONITOR_CONFIG, enabled: true, models: manyModels.map((model) => model.id), intervalMs: 300_000 });
+  await monitor.save({ ...DEFAULT_MONITOR_CONFIG, enabled: true, models: manyModels.map((model) => model.id), intervalMs: MIN_MONITOR_INTERVAL_MS });
   await clock.fire();
   const saved = JSON.parse(await readFile(join(dataDir, "monitor.json"), "utf8"));
   assert.equal(saved.health.length, 9);
@@ -310,9 +313,191 @@ test("private atomic storage restores future deadlines and overdue restarts neve
   overdueClock.time = clock.time + 9_000_000;
   const overdue = await fixture(t, { clock: overdueClock, dataDir });
   assert.equal(overdue.calls(), 0);
-  assert.equal(overdue.monitor.snapshot().nextRunAt, overdueClock.time + 300_000);
+  assert.equal(overdue.monitor.snapshot().nextRunAt, overdueClock.time + MIN_MONITOR_INTERVAL_MS);
   await overdueClock.fire();
   assert.equal(overdue.calls(), 1);
+});
+
+test("legacy intervals migrate to one hour without losing enabled state, records or artwork", async (t) => {
+  for (const options of [
+    { enabled: true, intervalMs: 300_000, remaining: 1 },
+    { enabled: true, intervalMs: 1_800_000, remaining: -1 },
+    { enabled: true, intervalMs: MIN_MONITOR_INTERVAL_MS - 1, remaining: 10_800_000 },
+    { enabled: false, intervalMs: 300_000, remaining: null },
+  ]) await t.test(JSON.stringify(options), async (t) => {
+    const dataDir = await temporaryDirectory(t);
+    const clock = new FakeClock();
+    const checkedAt = clock.now() - 60_000;
+    const saved = {
+      config: config({ enabled: options.enabled, intervalMs: options.intervalMs, prompt: "保留原题目", concurrency: 2, timeoutMs: 120_000 }),
+      nextRunAt: options.remaining === null ? null : clock.now() + options.remaining,
+      lastError: "保留此前状态提示", skipped: 7,
+      history: [{ id: "preserved-round", source: "scheduled", startedAt: checkedAt - 1000, endedAt: checkedAt,
+        success: 1, failed: 0, results: [{ model: models[1], status: "completed", error: null,
+          startedAt: checkedAt - 1000, endedAt: checkedAt }] }],
+      health: [{ model: models[1], status: "completed", error: null, checkedAt,
+        lastArtwork: { kind: "svg", code: svg, savedAt: checkedAt } }],
+    };
+    await writeFile(join(dataDir, "monitor.json"), JSON.stringify(saved));
+    const restored = await fixture(t, { dataDir, clock,
+      listModels: async () => { throw new Error("restoration must not call the model catalog"); } });
+    const snapshot = restored.monitor.snapshot();
+    const expectedConfig = { ...saved.config, intervalMs: MIN_MONITOR_INTERVAL_MS };
+    const due = options.enabled ? clock.now() + MIN_MONITOR_INTERVAL_MS : null;
+    assert.deepEqual(snapshot.config, expectedConfig);
+    assert.equal(snapshot.nextRunAt, due);
+    assert.deepEqual(snapshot.history, saved.history);
+    assert.deepEqual(snapshot.health, [{ ...saved.health[0], lastArtwork: { kind: "svg", savedAt: checkedAt } }]);
+    assert.deepEqual(restored.monitor.artwork(models[1].id), saved.health[0].lastArtwork);
+    assert.equal(snapshot.lastError, saved.lastError);
+    assert.equal(snapshot.skipped, saved.skipped);
+    assert.equal(restored.calls(), 0, "migration itself must not run models");
+    assert.equal(clock.timers.size, options.enabled ? 1 : 0);
+    if (options.enabled) assert.equal([...clock.timers.values()][0].due, due);
+    const disk = JSON.parse(await readFile(join(dataDir, "monitor.json"), "utf8"));
+    assert.deepEqual(disk, { ...saved, config: expectedConfig, nextRunAt: due });
+    assert.equal((await stat(join(dataDir, "monitor.json"))).mode & 0o777, 0o600);
+    await restored.monitor.close();
+    clock.time += 60_000;
+    const restarted = await fixture(t, { dataDir, clock });
+    assert.deepEqual(restarted.monitor.snapshot().config, expectedConfig);
+    assert.equal(restarted.monitor.snapshot().nextRunAt, due, "persisted migration must not slide on the next restart");
+    assert.equal(restarted.calls(), 0);
+    if (options.enabled) {
+      await clock.fire();
+      assert.equal(restarted.calls(), 1);
+      assert.deepEqual(restarted.monitor.snapshot().history[0].results.map((row) => row.model.id), saved.config.models);
+    }
+  });
+});
+
+test("a migrated deferred monitor cannot execute before host startup or catch up after a delayed bind", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const clock = new FakeClock();
+  await writeFile(join(dataDir, "monitor.json"), JSON.stringify({
+    config: config({ enabled: true, intervalMs: 300_000 }), nextRunAt: clock.now() - 1,
+  }));
+  const restored = await fixture(t, { dataDir, clock, deferStart: true });
+  assert.equal(restored.monitor.snapshot().config.enabled, true);
+  assert.equal(restored.monitor.snapshot().nextRunAt, clock.now() + MIN_MONITOR_INTERVAL_MS);
+  assert.equal(clock.timers.size, 0);
+  assert.equal(restored.calls(), 0);
+  clock.time += MIN_MONITOR_INTERVAL_MS + 1;
+  restored.monitor.start();
+  assert.equal(restored.calls(), 0);
+  assert.equal(restored.monitor.snapshot().nextRunAt, clock.now() + MIN_MONITOR_INTERVAL_MS);
+  await clock.fire();
+  assert.equal(restored.calls(), 1);
+});
+
+test("failed migration writes preserve restored records and disk state but safely pause scheduling", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const clock = new FakeClock();
+  const saved = { config: config({ enabled: true, intervalMs: 300_000 }), nextRunAt: clock.now() + 1,
+    history: [{ id: "preserved", startedAt: clock.now() - 2000, endedAt: clock.now() - 1000, success: 1, failed: 0,
+      source: "scheduled", results: [{ model: models[1], status: "completed", error: null,
+        startedAt: clock.now() - 2000, endedAt: clock.now() - 1000 }] }],
+    health: [{ model: models[1], status: "completed", error: null, checkedAt: clock.now() - 1000,
+      lastArtwork: { kind: "svg", code: svg, savedAt: clock.now() - 1000 } }] };
+  const original = JSON.stringify(saved);
+  await writeFile(join(dataDir, "monitor.json"), original);
+  const realOpen = filesystem.open;
+  // Inject a filesystem fault only for this test's private temporary directory.
+  // No permission changes, model calls or production persistence are involved.
+  const mocked = t.mock.method(filesystem, "open", async (path, ...args) => {
+    if (dirname(String(path)) === dataDir) throw Object.assign(new Error("simulated migration write denied"), { code: "EACCES" });
+    return realOpen(path, ...args);
+  });
+  syncBuiltinESMExports();
+  let restored;
+  try { restored = await fixture(t, { dataDir, clock }); }
+  finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+  const snapshot = restored.monitor.snapshot();
+  assert.equal(snapshot.config.intervalMs, MIN_MONITOR_INTERVAL_MS);
+  assert.equal(snapshot.config.enabled, false);
+  assert.equal(snapshot.nextRunAt, null);
+  assert.deepEqual(snapshot.config.models, saved.config.models);
+  assert.deepEqual(snapshot.history, saved.history);
+  assert.equal(snapshot.health[0].status, saved.health[0].status);
+  assert.deepEqual(restored.monitor.artwork(models[1].id), saved.health[0].lastArtwork);
+  assert.match(snapshot.lastError, /迁移保存失败.*安全暂停/);
+  assert.equal(clock.timers.size, 0);
+  assert.equal(restored.calls(), 0);
+  assert.equal(await readFile(join(dataDir, "monitor.json"), "utf8"), original);
+});
+
+test("previously invalid stored intervals are not silently migrated or overwritten", async (t) => {
+  for (const intervalMs of [299_999, 300_000.5]) {
+    const dataDir = await temporaryDirectory(t);
+    const original = JSON.stringify({ config: config({ enabled: true, intervalMs }) });
+    await writeFile(join(dataDir, "monitor.json"), original);
+    const restored = await fixture(t, { dataDir });
+    assert.equal(restored.monitor.snapshot().config.enabled, false);
+    assert.match(restored.monitor.snapshot().lastError, /恢复.*安全暂停/);
+    assert.equal(restored.clock.timers.size, 0);
+    assert.equal(restored.calls(), 0);
+    assert.equal(await readFile(join(dataDir, "monitor.json"), "utf8"), original);
+  }
+});
+
+test("existing three-hour configs keep their interval and future deadline unchanged", async (t) => {
+  const dataDir = await temporaryDirectory(t);
+  const clock = new FakeClock();
+  const intervalMs = 10_800_000;
+  const saved = { config: config({ enabled: true, intervalMs }), nextRunAt: clock.now() + intervalMs - 10_000 };
+  const original = JSON.stringify(saved);
+  await writeFile(join(dataDir, "monitor.json"), original);
+  const restored = await fixture(t, { dataDir, clock });
+  assert.deepEqual(restored.monitor.snapshot().config, saved.config);
+  assert.equal(restored.monitor.snapshot().nextRunAt, saved.nextRunAt);
+  assert.equal([...clock.timers.values()][0].due, saved.nextRunAt);
+  assert.equal(restored.calls(), 0);
+  assert.equal(await readFile(join(dataDir, "monitor.json"), "utf8"), original, "non-migrated state is not rewritten on restoration");
+  await restored.monitor.close();
+  clock.time = saved.nextRunAt + 1;
+  const overdue = await fixture(t, { dataDir, clock });
+  assert.equal(overdue.monitor.snapshot().config.intervalMs, intervalMs);
+  assert.equal(overdue.monitor.snapshot().nextRunAt, clock.now() + intervalMs);
+  assert.equal(overdue.calls(), 0);
+});
+
+test("monitor API enforces the one-hour lower bound without scheduling rejected requests", async (t) => {
+  const { api, clock } = await serverFixture(t);
+  for (const intervalMs of [300_000, MIN_MONITOR_INTERVAL_MS - 1]) {
+    const response = await api("monitor", config({ enabled: true, intervalMs }));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /1 小时至 7 天/);
+    assert.equal(clock.timers.size, 0);
+  }
+  for (const intervalMs of [MIN_MONITOR_INTERVAL_MS, 604_800_000]) {
+    assert.equal((await api("monitor", config({ enabled: true, intervalMs }))).status, 200);
+    const snapshot = await (await api("monitor")).json();
+    assert.equal(snapshot.config.intervalMs, intervalMs);
+    assert.equal(snapshot.nextRunAt, clock.now() + intervalMs);
+  }
+});
+
+test("close is idempotent, and saves queued before closing cannot restart timers", async (t) => {
+  const catalogEntered = deferred();
+  const catalogGate = deferred();
+  const { monitor, clock, calls } = await fixture(t, { listModels: async () => {
+    catalogEntered.resolve();
+    await catalogGate.promise;
+    return models;
+  } });
+  const saving = monitor.save(config());
+  await catalogEntered.promise;
+  const queued = assert.rejects(monitor.save(config({ enabled: true })), { status: 503 });
+  const firstClose = monitor.close();
+  const secondClose = monitor.close();
+  catalogGate.resolve();
+  await Promise.all([saving, queued, firstClose, secondClose]);
+  monitor.start();
+  await assert.rejects(monitor.save(config({ enabled: true })), { status: 503 });
+  await assert.rejects(monitor.toggle(true), { status: 503 });
+  assert.equal(monitor.snapshot().config.enabled, false);
+  assert.equal(clock.timers.size, 0);
+  assert.equal(calls(), 0);
 });
 
 test("corrupt storage is safely disabled and write failures cannot report successful enabling", async (t) => {
@@ -398,10 +583,11 @@ test("server close clears future timers and aborts/drains the current scheduled 
 });
 
 test("monitor API write errors return 500 without an enabled config", async (t) => {
-  const temporary = await temporaryDirectory(t);
-  const dataDir = join(temporary, "blocked");
-  await writeFile(dataDir, "file, not a plugin data directory");
+  const dataDir = await temporaryDirectory(t);
   const { api, clock } = await serverFixture(t, { dataDir });
+  // The private owner record must be writable at startup. Fail only the
+  // monitor's later atomic rename, not the service-ownership initialization.
+  await filesystem.mkdir(join(dataDir, "monitor.json"));
   assert.equal((await api("monitor", config({ enabled: true }))).status, 500);
   const snapshot = await (await api("monitor")).json();
   assert.equal(snapshot.config.enabled, false);

@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { promises as filesystem } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_PROMPT, MAX_OUTPUT_CHARS } from "./core.mjs";
 
-export const DEFAULT_MONITOR_CONFIG = Object.freeze({ enabled: false, models: [], intervalMs: 3_600_000,
+export const MIN_MONITOR_INTERVAL_MS = 3_600_000;
+const LEGACY_MIN_MONITOR_INTERVAL_MS = 300_000;
+export const DEFAULT_MONITOR_CONFIG = Object.freeze({ enabled: false, models: [], intervalMs: MIN_MONITOR_INTERVAL_MS,
   prompt: DEFAULT_PROMPT, concurrency: 3, timeoutMs: 600_000 });
 const HISTORY_LIMIT = 50;
 const ARTWORK_STORAGE_LIMIT_BYTES = 8 * 1024 * 1024;
@@ -13,11 +15,11 @@ const errorText = (error) => String(error?.message || error || "巡检执行失�
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const modelInfo = (model) => ({ id: String(model.id), name: String(model.name || model.id), provider: String(model.provider || "Magpie") });
 
-function configOf(input) {
+function configOf(input, minimumIntervalMs = MIN_MONITOR_INTERVAL_MS) {
   if (!input || typeof input !== "object" || Array.isArray(input) || typeof input.enabled !== "boolean") throw badRequest("巡检 enabled 必须是布尔值。");
   if (!Array.isArray(input.models) || input.models.length > 64 || input.models.some((id) => typeof id !== "string" || !id)
     || (input.enabled && !input.models.length)) throw badRequest("启用巡检时请选择 1–64 个实际模型。");
-  if (!Number.isInteger(input.intervalMs) || input.intervalMs < 300_000 || input.intervalMs > 604_800_000) throw badRequest("巡检间隔应为 5 分钟至 7 天的整数毫秒。");
+  if (!Number.isInteger(input.intervalMs) || input.intervalMs < minimumIntervalMs || input.intervalMs > 604_800_000) throw badRequest("巡检间隔应为 1 小时至 7 天的整数毫秒。");
   if (typeof input.prompt !== "string" || !input.prompt.trim() || input.prompt.length > 32_000) throw badRequest("题目不能为空且不能超过 32,000 字符。");
   if (!Number.isInteger(input.concurrency) || input.concurrency < 1 || input.concurrency > 8) throw badRequest("并发数应为 1–8。");
   if (!Number.isFinite(input.timeoutMs) || input.timeoutMs < 60_000 || input.timeoutMs > 3_600_000) throw badRequest("等待上限应为 1–60 分钟。");
@@ -29,20 +31,20 @@ function configOf(input) {
 // have private modes; rename makes a failed save leave the previous config intact.
 async function atomicSave(dataDir, value) {
   if (!dataDir) return;
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  await chmod(dataDir, 0o700);
+  await filesystem.mkdir(dataDir, { recursive: true, mode: 0o700 });
+  await filesystem.chmod(dataDir, 0o700);
   const temporary = join(dataDir, `monitor.json.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
   let file;
   try {
-    file = await open(temporary, "wx", 0o600);
+    file = await filesystem.open(temporary, "wx", 0o600);
     await file.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
     await file.sync();
     await file.close();
     file = null;
-    await rename(temporary, join(dataDir, "monitor.json"));
+    await filesystem.rename(temporary, join(dataDir, "monitor.json"));
   } catch (error) {
     await file?.close().catch(() => {});
-    await unlink(temporary).catch(() => {});
+    await filesystem.unlink(temporary).catch(() => {});
     throw error;
   }
 }
@@ -117,6 +119,7 @@ export async function createMonitor({ dataDir, listModels, isBusy, run, clock, d
   let closed = false;
   let started = !deferStart;
   let mutations = Promise.resolve();
+  let persistenceFailed = false;
   const pending = new Set();
   const snapshot = () => clone({ config, nextRunAt, running, lastError, skipped, history, health: publicHealth(health) });
   const diskValue = (overrides = {}) => ({ config, nextRunAt, lastError, skipped, history, health, ...overrides });
@@ -126,8 +129,8 @@ export async function createMonitor({ dataDir, listModels, isBusy, run, clock, d
     return work;
   };
   async function persistProgress() {
-    try { await atomicSave(dataDir, diskValue()); }
-    catch (error) { lastError = `巡检状态保存失败：${errorText(error)}`; }
+    try { await atomicSave(dataDir, diskValue()); persistenceFailed = false; }
+    catch (error) { persistenceFailed = true; lastError = `巡检状态保存失败：${errorText(error)}`; }
   }
   function arm() {
     if (timer !== null) clear(timer);
@@ -209,6 +212,7 @@ export async function createMonitor({ dataDir, listModels, isBusy, run, clock, d
       throw Object.assign(new Error("巡检配置未保存，请检查插件数据目录权限。"), { status: 500 });
     }
     config = candidate;
+    persistenceFailed = false;
     nextRunAt = next;
     lastError = null;
     arm();
@@ -216,8 +220,13 @@ export async function createMonitor({ dataDir, listModels, isBusy, run, clock, d
   }
   if (dataDir) {
     try {
-      const saved = JSON.parse(await readFile(join(dataDir, "monitor.json"), "utf8"));
-      const restored = configOf(saved.config);
+      const saved = JSON.parse(await filesystem.readFile(join(dataDir, "monitor.json"), "utf8"));
+      // Only persisted configurations may use the old, previously valid limit.
+      // Validate the entire config before raising its interval; API saves never
+      // take this compatibility path and must already meet the one-hour limit.
+      const restored = configOf(saved.config, LEGACY_MIN_MONITOR_INTERVAL_MS);
+      const migrated = restored.intervalMs < MIN_MONITOR_INTERVAL_MS;
+      if (migrated) restored.intervalMs = MIN_MONITOR_INTERVAL_MS;
       const summaries = Array.isArray(saved.history) ? saved.history.slice(0, HISTORY_LIMIT).map(restoredSummary) : [];
       const latest = new Map();
       for (const row of (Array.isArray(saved.health) ? saved.health : []).slice(0, 4096)) {
@@ -232,10 +241,22 @@ export async function createMonitor({ dataDir, listModels, isBusy, run, clock, d
       health = boundArtworkStorage([...latest.values()].sort((a, b) => b.checkedAt - a.checkedAt));
       skipped = Number.isSafeInteger(saved.skipped) && saved.skipped >= 0 ? saved.skipped : 0;
       lastError = saved.lastError ? errorText(saved.lastError) : null;
-      // Future deadlines survive a restart. An overdue deadline is replaced
-      // with one future interval: no startup call and no historical catch-up.
-      nextRunAt = config.enabled ? Number.isFinite(saved.nextRunAt) && saved.nextRunAt > now()
-        ? Math.min(saved.nextRunAt, now() + config.intervalMs) : now() + config.intervalMs : null;
+      const restoredAt = now();
+      // Non-migrated future deadlines survive a restart. Migrated configurations
+      // always wait a full hour from restoration, even if the old timer was due
+      // in seconds. Overdue deadlines never cause startup calls or catch-up.
+      nextRunAt = config.enabled ? !migrated && Number.isFinite(saved.nextRunAt) && saved.nextRunAt > restoredAt
+        ? Math.min(saved.nextRunAt, restoredAt + config.intervalMs) : restoredAt + config.intervalMs : null;
+      if (migrated) {
+        try { await atomicSave(dataDir, diskValue()); }
+        catch (error) {
+          // Keep restored history/health/artworks available even if migration
+          // cannot be saved, but never run with a failed persistent transition.
+          config = { ...config, enabled: false };
+          nextRunAt = null;
+          lastError = `巡检间隔已提升至 1 小时，但迁移保存失败，已安全暂停：${errorText(error)}`;
+        }
+      }
     } catch (error) {
       if (error.code !== "ENOENT") lastError = `无法恢复巡检配置，已安全暂停：${errorText(error)}`;
     }
@@ -261,12 +282,19 @@ export async function createMonitor({ dataDir, listModels, isBusy, run, clock, d
       // Pausing must remain possible even if the gateway/catalog is offline.
       return saveInside({ ...config, enabled }, enabled);
     }),
-    async close() {
+    async close({ flush = false } = {}) {
       closed = true;
       if (timer !== null) clear(timer);
       timer = null;
       await Promise.all([...pending]);
       await mutations;
+      // A cooperating successor may not restore a stale disk snapshot after
+      // an old round's save failed. Retest the pending write before handover;
+      // the server reports a failure and releases its listener either way.
+      if (flush && persistenceFailed) {
+        await atomicSave(dataDir, diskValue());
+        persistenceFailed = false;
+      }
     },
   };
 }

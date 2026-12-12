@@ -1,56 +1,94 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import { createBootstrap } from "../lib/lifecycle.mjs";
 
-const code = (await readFile(new URL("../index.mjs", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "")
-  .replace("export default {", "globalThis.plugin = {");
-const flush = async () => { for (let index = 0; index < 8; index++) await Promise.resolve(); };
+const flush = async () => { for (let index = 0; index < 16; index++) await Promise.resolve(); };
+function fixture(startServer, input = new EventEmitter()) {
+  const timers = [];
+  const runtime = { pid: 10, ppid: 5, stdin: input };
+  const bootstrap = createBootstrap({ startServer, options: { port: 3490, dataDir: "/mock-magpie/pelican-bench" }, runtime,
+    logger: { log() {}, error() {} }, timers: {
+      setTimeout(fn, delay) { const timer = { fn, delay, unref() {} }; timers.push(timer); return timer; },
+      clearTimeout(timer) { timer.cleared = true; },
+    } });
+  return { ...bootstrap, input, timers };
+}
 
-test("native bootstrap keeps waiting for port handover and deduplicates host hooks", async () => {
+test("native bootstrap uses bounded cooperative handover and closes once on stdin EOF", async () => {
   const calls = [];
-  let ready;
-  const context = vm.createContext({
-    startServer: (options) => { calls.push(options); return new Promise((resolve) => { ready = resolve; }); },
-    homedir: () => "/mock-home", join: (...parts) => parts.join("/"), process: { env: {} },
-    console: { log() {}, error() {} },
-    setTimeout() { throw new Error("No restart timer is needed while waiting for the occupied port"); },
-  });
-  vm.runInContext(code, context);
-  await context.plugin.server({}, { port: 3490 });
-  await context.plugin.server({}, { port: 3490 });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].bindTries, Infinity);
-  assert.equal(calls[0].dataDir, "/mock-home/.config/magpie/pelican-bench");
-  ready({ port: 3490 });
+  let closes = 0;
+  const bootstrap = fixture(async (options) => { calls.push(options); return { port: 3490, close: async () => { closes++; } }; });
   await flush();
-  await context.plugin.server({}, { port: 3490 });
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].bindTries, 30);
+  assert.equal(calls[0].dataDir, "/mock-magpie/pelican-bench");
+  assert.equal(calls[0].signal.aborted, false);
+  bootstrap.input.emit("end");
+  bootstrap.input.emit("close");
+  await bootstrap.stop();
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(closes, 1);
+  assert.equal(bootstrap.input.listenerCount("end"), 0);
+  assert.equal(bootstrap.input.listenerCount("close"), 0);
+  assert.equal(bootstrap.timers.length, 0);
 });
 
-test("a failed bootstrap automatically retries without another Magpie hook or manual restart", async () => {
-  const timers = [];
+test("failed bootstrap retries with the same generation and cancels retries at retirement", async () => {
   const calls = [];
-  const context = vm.createContext({
-    startServer: (options) => {
-      calls.push(options);
-      return calls.length === 1 ? Promise.reject(new Error("transient startup failure")) : Promise.resolve({ port: options.port });
-    },
-    homedir: () => "/mock-home", join: (...parts) => parts.join("/"), process: { env: { MAGPIE_CONFIG_DIR: "/mock-magpie" } },
-    console: { log() {}, error() {} },
-    setTimeout(callback, delay) { const timer = { callback, delay, unref() {} }; timers.push(timer); return timer; },
+  const bootstrap = fixture(async (options) => {
+    calls.push(options);
+    if (calls.length === 1) throw new Error("transient startup failure");
+    return { port: 3490, close: async () => {} };
   });
-  vm.runInContext(code, context);
-  await context.plugin.server({}, { port: 3499 });
   await flush();
-  assert.equal(calls.length, 1);
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].delay, 5000);
-  timers[0].callback();
+  assert.equal(bootstrap.timers[0].delay, 5000);
+  bootstrap.timers[0].fn();
   await flush();
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].port, 3499);
-  assert.equal(calls[1].dataDir, "/mock-magpie/pelican-bench");
-  assert.equal(timers.length, 1);
+  assert.equal(calls[0].identity, calls[1].identity);
+  await bootstrap.stop();
+  assert.equal(bootstrap.timers.length, 1);
+  const waiting = fixture(async () => { throw new Error("still occupied"); });
+  await flush();
+  await waiting.stop();
+  assert.equal(waiting.timers[0].cleared, true);
+  waiting.timers[0].fn();
+  await flush();
+  assert.equal(waiting.timers.length, 1, "a stale retry callback cannot resurrect a retiree");
+});
+
+test("EOF during bind aborts startup without restarting and already-ended input never starts", async () => {
+  let options;
+  const bootstrap = fixture((value) => {
+    options = value;
+    return new Promise((_resolve, reject) => value.signal.addEventListener("abort", () => reject(value.signal.reason), { once: true }));
+  });
+  await flush();
+  bootstrap.input.emit("close");
+  await bootstrap.stop();
+  assert.equal(options.signal.aborted, true);
+  assert.equal(bootstrap.timers.length, 0);
+  const input = Object.assign(new EventEmitter(), { readableEnded: true });
+  let calls = 0;
+  const ended = fixture(async () => { calls++; }, input);
+  await ended.stop();
+  assert.equal(calls, 0);
+});
+
+test("module activation is side-effect free on import and deduplicates same-revision hooks", async () => {
+  const code = (await readFile(new URL("../index.mjs", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "").replace("export default {", "globalThis.plugin = {");
+  const calls = [];
+  const context = vm.createContext({ activate: (value) => calls.push(value), startServer() {},
+    homedir: () => "/mock-home", join: (...parts) => parts.join("/"), process: { env: {} } });
+  vm.runInContext(code, context);
+  assert.equal(calls.length, 0);
+  await context.plugin.server({}, { port: 3490 });
+  await context.plugin.server({}, { port: 3490 });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].revision, calls[1].revision);
+  assert.equal(calls[0].options.dataDir, "/mock-home/.config/magpie/pelican-bench");
 });

@@ -66,7 +66,7 @@
           <p id="concurrency-help" class="micro-note">最多 8 个并发，其他模型排队等待；单个失败不会中断其余模型。</p>
           <button id="start-button" class="primary-button" type="button" disabled><span aria-hidden="true">▶</span><span id="start-label">先选择模型</span></button>
           <button id="cancel-button" class="stop-button" type="button" hidden>停止本轮测试</button>
-          <p class="billing-note">手动测试仅在点击「开始测试」或重试后调用；定时巡检须另行确认开启。调用可能产生费用。</p>
+          <p class="billing-note">手动测试仅在点击「开始测试」或重试后调用；定时巡检须另行确认开启。调用可能产生费用；自动化还可能违反服务商条款并触发封禁。</p>
         </form>
       </aside>
 
@@ -84,7 +84,8 @@
             <h3 id="monitor-confirm-title">确认开启定时巡检？</h3>
             <p id="monitor-confirm-text"></p>
             <p>每轮会真实调用模型，可能持续产生用量与费用。首次执行在一个完整间隔之后，不会立即生成。关闭页面后仍会继续，直到暂停或 Magpie 服务停止。</p>
-            <div class="monitor-confirm-actions"><button id="monitor-confirm-enable" class="secondary-button accent-button" type="button">确认开启，接受可能产生的费用</button><button id="monitor-confirm-cancel" class="text-button muted-button" type="button">暂不开启</button></div>
+            <p id="monitor-risk-warning">服务商的订阅或服务条款可能不允许自动化调用；定时巡检可能触发风控，导致限流、暂停服务或封禁账号。请先核对条款并确认有权使用；1 小时间隔不代表平台许可或安全保证。</p>
+            <div class="monitor-confirm-actions"><button id="monitor-confirm-enable" class="secondary-button accent-button" type="button">确认开启，知悉费用与封禁风险</button><button id="monitor-confirm-cancel" class="text-button muted-button" type="button">暂不开启</button></div>
           </div>
           <details id="monitor-config-details" class="monitor-details">
             <summary>巡检名单与参数 <span id="monitor-selection-summary">尚未配置</span></summary>
@@ -100,8 +101,8 @@
                 </div>
                 <div class="monitor-parameters">
                   <label class="monitor-interval-label" for="monitor-interval">巡检间隔</label>
-                  <div class="number-field"><input id="monitor-interval" type="number" min="5" max="10080" step="1" value="60" required aria-describedby="monitor-interval-help"><span>分钟</span></div>
-                  <p id="monitor-interval-help" class="micro-note">5–10080 分钟（最多 7 天）。首轮将在开启后的一个间隔后运行；忙碌时不叠加调用。</p>
+                  <div class="number-field"><input id="monitor-interval" type="number" min="60" max="10080" step="1" value="60" required aria-describedby="monitor-interval-help"><span>分钟</span></div>
+                  <p id="monitor-interval-help" class="micro-note">60–10080 分钟（1 小时至 7 天）。首轮将在开启后的一个间隔后运行；忙碌时不叠加调用。最短间隔不保证自动化符合条款或免于风控。</p>
                   <div class="monitor-parameter-heading"><h3>待保存的题目与参数</h3><button id="monitor-use-parameters" class="text-button" type="button" disabled>用当前测试参数</button></div>
                   <p id="monitor-draft-parameters" class="monitor-parameter-summary"></p>
                   <p id="monitor-draft-prompt" class="monitor-prompt-summary"></p>

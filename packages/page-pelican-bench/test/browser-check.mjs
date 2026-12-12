@@ -4,14 +4,17 @@ import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { MIN_MONITOR_INTERVAL_MS } from "../lib/monitor.mjs";
 import { startServer } from "../lib/server.mjs";
 
 const chrome = process.env.PELICAN_TEST_CHROME;
 if (!chrome) throw new Error("Set PELICAN_TEST_CHROME to an existing Chromium executable.");
 const profile = await mkdtemp(join(tmpdir(), "pelican-chrome-test-"));
-const out = new URL("../verification/", import.meta.url);
+const out = process.env.PELICAN_TEST_OUTPUT_DIR
+  ? pathToFileURL(`${resolve(process.env.PELICAN_TEST_OUTPUT_DIR)}${sep}`) : new URL("../verification/", import.meta.url);
 await mkdir(out, { recursive: true });
 let browser;
 let socket;
@@ -186,18 +189,28 @@ try {
   assert.equal(await evaluate(`window.savedSuccessFrame===document.querySelector('.result-card[data-status="completed"] iframe')`, ready), true);
   // Save a distinct one-model roster and prove neither save nor the confirmation
   // prompt starts a generation. All timer advances below use the fake clock.
-  await evaluate(`document.getElementById('monitor-config-details').open=true;document.querySelector('#monitor-model-list .model-row input').click();document.getElementById('monitor-interval').value='5';document.getElementById('monitor-interval').dispatchEvent(new Event('input'));document.getElementById('monitor-save').click();`, ready);
+  await evaluate(`document.getElementById('monitor-config-details').open=true;document.querySelector('#monitor-model-list .model-row input').click();`, ready);
+  assert.equal(await evaluate(`document.getElementById('monitor-interval').min`, ready), "60");
+  for (const minutes of [5, 59, 60.5, 10081]) {
+    await evaluate(`document.getElementById('monitor-interval').value='${minutes}';document.getElementById('monitor-interval').dispatchEvent(new Event('input'));`, ready);
+    assert.equal(await evaluate(`document.getElementById('monitor-interval').checkValidity()`, ready), false);
+    assert.equal(await evaluate(`document.getElementById('monitor-save').disabled`, ready), true);
+  }
+  await evaluate(`document.getElementById('monitor-interval').value='60';document.getElementById('monitor-interval').dispatchEvent(new Event('input'));document.getElementById('monitor-save').click();`, ready);
   await evaluate(waitExpression(`!document.getElementById('monitor-toggle').disabled && document.getElementById('monitor-saved-summary').textContent.includes('1 个模型')`), ready);
   assert.equal(await evaluate(`document.querySelectorAll('#model-list .model-row input:checked').length`, ready), 3);
   assert.equal([...generations.values()].reduce((a, b) => a + b, 0), 5);
   await evaluate(`document.getElementById('monitor-toggle').click()`, ready);
   assert.equal(await evaluate(`document.getElementById('monitor-confirm').hidden`, ready), false);
+  assert.equal(await evaluate(`document.getElementById('monitor-risk-warning').textContent.includes('订阅或服务条款可能不允许自动化调用') && document.getElementById('monitor-risk-warning').textContent.includes('封禁账号') && document.getElementById('monitor-confirm-enable').textContent.includes('费用与封禁风险')`, ready), true);
   assert.equal(monitorTimers.size, 0);
   await evaluate(`document.getElementById('monitor-confirm-enable').click()`, ready);
   await evaluate(waitExpression(`document.getElementById('monitor-status').textContent==='已开启'`), ready);
   assert.equal(monitorTimers.size, 1);
   assert.equal([...generations.values()].reduce((a, b) => a + b, 0), 5);
-  await advanceMonitor(300_000);
+  await advanceMonitor(MIN_MONITOR_INTERVAL_MS - 1);
+  assert.equal([...generations.values()].reduce((a, b) => a + b, 0), 5);
+  await advanceMonitor(1);
   await evaluate(waitExpression(`document.querySelectorAll('#monitor-history .monitor-round').length===1 && document.getElementById('monitor-health-count').textContent==='1 个' && document.getElementById('round-status').textContent.includes('巡检')`), ready);
   await evaluate(waitExpression(`document.querySelector('#monitor-health .monitor-record-artwork')`), ready);
   await evaluate(`document.querySelector('#monitor-health .monitor-record-artwork').click()`, ready);
@@ -208,7 +221,7 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('#model-list .model-row input:checked').length`, ready), 3);
   await evaluate(`document.getElementById('monitor-toggle').click()`, ready);
   await evaluate(waitExpression(`document.getElementById('monitor-status').textContent==='已暂停'`), ready);
-  await advanceMonitor(600_000);
+  await advanceMonitor(2 * MIN_MONITOR_INTERVAL_MS);
   assert.equal([...generations.values()].reduce((a, b) => a + b, 0), 6);
   const monitorScreenshot = await command("Page.captureScreenshot", { format: "png" });
   await writeFile(new URL("desktop-monitor.png", out), Buffer.from(monitorScreenshot.data, "base64"));
@@ -220,7 +233,7 @@ try {
   await writeFile(new URL("mobile.png", out), Buffer.from(mobile.data, "base64"));
   assert.equal(exceptions.length, 0, `Unhandled browser errors: ${JSON.stringify(exceptions)}`);
   const report = { sampleOnly: true, noRealModelCalls: true, nativeProxyPrefixAndSandbox: "passed", round, preview: checks,
-    singleAndBatchRetry: "passed", successFramePreserved: true, monitorConfirmationAndPause: "passed", scheduledRoundAndHealth: "passed", independentRosters: true,
+    singleAndBatchRetry: "passed", successFramePreserved: true, monitorConfirmationAndPause: "passed", monitorMinimumOneHour: "passed", automationTermsAndBanRiskWarning: "passed", scheduledRoundAndHealth: "passed", independentRosters: true,
     mobileHorizontalOverflow: overflow, unhandledBrowserErrors: exceptions.length };
   await writeFile(new URL("browser-report.json", out), JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report, null, 2));

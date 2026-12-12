@@ -1,13 +1,13 @@
 {
   "name": "@magpie-community/page-pelican-bench",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "A Magpie page for comparing pelican animations, retrying failures, and retaining each monitored model's latest complete pelican artwork.",
   "type": "module",
   "main": "./index.mjs",
   "license": "MIT",
   "engines": { "node": ">=20", "magpie": ">=0.1.6059" },
   "keywords": ["magpie", "magpie-plugin", "magpie-page", "svg", "benchmark"],
-  "files": ["index.mjs", "lib", "ui", "page", "assets", "test", "README.md", "LICENSE"],
+  "files": ["index.mjs", "lib", "ui", "page", "assets", "README.md", "LICENSE"],
   "scripts": { "test": "node --test test/*.test.mjs" },
   "repository": {
     "type": "git",
