@@ -9,6 +9,7 @@
     "browser.mjs",
     "openai.mjs",
     "prompt.mjs",
+    "tool-calls.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",
