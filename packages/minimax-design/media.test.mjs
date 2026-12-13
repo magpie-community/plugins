@@ -394,6 +394,26 @@ test("unsupported stores and provider limits fail without truncation", () => {
   } finally { cleanup() }
 })
 
+test("provider allowlists keep dynamic discovery within capacity without hiding other providers", async t => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const prefix = "image-models/wavespeed"
+  const ids = Array.from({ length: 48 }, (_, i) => `vendor/${i}`)
+  const data = [...ids.map(id => `${prefix}/${id}`), `remote-magpie/${prefix}/vendor/9`,
+    ...Array.from({ length: 158 }, (_, i) => `other/${i}`)].map(id => ({ id, kind: "image" }))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const all = await discoverMedia(gateway)
+  assert.equal(all.length, 207)
+  assert.throws(() => applyMedia(paths, gateway, all), /207\/200/)
+  const options = { mediaModelAllowlist: { [prefix]: ids.slice(0, 8) } }
+  const selected = await discoverMedia(gateway, options)
+  assert.deepEqual(selected.map(m => m.ref), [...data.slice(0, 8), ...data.slice(48)].map(m => m.id))
+  assert.equal(applyMedia(paths, gateway, selected).remainingSlots, 33)
+  for (const invalid of [[], { [prefix]: [] }, { [prefix]: "all" }, { [prefix]: [false] }]) {
+    await assert.rejects(discoverMedia(gateway, { mediaModelAllowlist: invalid }), /mediaModelAllowlist/)
+  }
+})
+
 test("invalid catalogue IDs are rejected at discovery", async () => {
   const original = globalThis.fetch
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ data: [{ id: "bad\u0000id", kind: "image" }] }) })

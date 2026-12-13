@@ -137,6 +137,13 @@ other providers/models and each managed model's enabled setting, and removes
 its entries when the Agent disconnects. A failed catalogue request keeps
 the previous list. Store version conflicts, ID collisions and Design's
 200-model/50-provider limits stop synchronization with a logged error.
+To reserve space when a provider adds models, set `mediaModelAllowlist` in the
+Design plugin options. For example, `{"mediaModelAllowlist":{"image-models/wavespeed":["minimax/h3-image/edit","minimax/h3-image/text-to-image"]}}`
+syncs only these two direct WaveSpeed models. Each key is a provider prefix
+and its value is a nonempty list of relative IDs. The longest prefix wins.
+The filter applies to displayed routes after `imageRoutes` replacements.
+Other prefixes, relay routes and Magpie's own catalog are unchanged unless
+explicitly listed. Remove a prefix to resume full discovery for that provider.
 Do not edit the generated adapters/specifications by hand.
 
 Image outputs and authenticated video downloads go through Design's media

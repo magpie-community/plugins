@@ -1,6 +1,6 @@
 # Automatic media parameters
 
-## Version 0.5.3, December 13, 2026
+## Version 0.5.4, December 13, 2026
 
 The new profiles use the Magpie 0.1.6297 gateway. The automatic sync still
 contacts only the configured gateway. Provider declarations and explicit

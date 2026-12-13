@@ -144,6 +144,13 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
   const routes = options.imageRoutes ?? {}
   const parameters = options.mediaParameters ?? {}
   const requests = options.mediaRequests ?? {}
+  const allowlist = options.mediaModelAllowlist ?? {}
+  if (typeof allowlist !== "object" || Array.isArray(allowlist) ||
+      Object.entries(allowlist).some(([prefix, ids]) => !validModelID(prefix) || prefix.endsWith("/") ||
+        !Array.isArray(ids) || !ids.length || !ids.every(validModelID))) {
+    throw new Error("mediaModelAllowlist must map provider prefixes to nonempty arrays of relative model IDs.")
+  }
+  const prefixes = Object.keys(allowlist).sort((a, b) => b.length - a.length)
   for (const [name, entries] of [["mediaParameters", parameters], ["mediaRequests", requests]]) {
     if (typeof entries !== "object" || Array.isArray(entries) ||
         Object.entries(entries).some(([ref, value]) => !validModelID(ref) || !value ||
@@ -235,7 +242,10 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
       model.parameters = combined
     }
   }
-  const catalogue = [...models.values()]
+  const catalogue = [...models.values()].filter(({ ref }) => {
+    const prefix = prefixes.find(id => ref.startsWith(`${id}/`))
+    return !prefix || allowlist[prefix].includes(ref.slice(prefix.length + 1))
+  })
   for (const model of catalogue) {
     const ref = model.requestModel ?? model.ref
     const manualRequest = Object.hasOwn(requests, ref) ? requests[ref] : Object.hasOwn(requests, model.route) ? requests[model.route] : undefined
