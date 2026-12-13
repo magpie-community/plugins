@@ -142,6 +142,9 @@ export function sources() {
   const qoder = home(".qoder")
   const qodercn = home(".qoder-cn")
   const workbuddy = home(".workbuddy")
+  // WorkBuddy AI, the overseas build, runs the same agent with its data in
+  // ~/.workbuddy-ai (its cli/product.json's dataFolderName) (#2452)
+  const workbuddyAi = home(".workbuddy-ai")
   const codebuddy = home(".codebuddy")
   const cursorData = agentHome("CURSOR_DATA_DIR", ".cursor")
   const cursorMeta = cursorMetas(cursorConfig())
@@ -165,6 +168,7 @@ export function sources() {
     { agent: "qoder", kind: "claude", root: join(qoder, "projects"), depth: 1, match: jsonl, live: join(qoder, "sessions") },
     { agent: "qoder-cn", kind: "claude", root: join(qodercn, "projects"), depth: 1, match: jsonl, live: join(qodercn, "sessions") },
     { agent: "workbuddy", kind: "claude", root: join(workbuddy, "projects"), depth: 1, match: jsonl, live: join(workbuddy, "sessions") },
+    { agent: "workbuddy", kind: "claude", root: join(workbuddyAi, "projects"), depth: 1, match: jsonl, live: join(workbuddyAi, "sessions") },
     { agent: "codebuddy", kind: "claude", root: join(codebuddy, "projects"), depth: 1, match: jsonl, live: join(codebuddy, "sessions") },
     // Cursor: the editor's chats ("cursor-app") and cursor-agent's ("cursor",
     // told by its meta.json) both write projects/<slug>/agent-transcripts/

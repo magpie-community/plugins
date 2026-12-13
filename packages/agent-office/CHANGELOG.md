@@ -5,6 +5,7 @@
 ### Fixed
 
 - **The list keeps finished tasks.** "Leave the office after" (6 hours unless set) took a finished agent out of the list as well as the office, so a task finished this morning or yesterday was gone from both, although the plugin reads the last two days. The list now shows every session the plugin read, finished ones included; the office still lets them leave after the set time. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+- **WorkBuddy AI's tasks show.** The overseas build keeps its sessions in `~/.workbuddy-ai`, which was not read; its tasks now show beside WorkBuddy's ([#2452](https://github.com/magpie-community/plugins/issues/2452)).
 
 ## 0.3.14 · 2026-12-13
 

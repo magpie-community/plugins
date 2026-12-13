@@ -10,7 +10,7 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createScanner } from "./lib/scan.mjs"
+import { createScanner, sources } from "./lib/scan.mjs"
 import { readClaude } from "./lib/readers.mjs"
 
 // the page's model, as the page loads it
@@ -181,3 +181,25 @@ test("the list keeps every WorkBuddy task of the last two days; the office lets 
   expect(titles(M.agents(snap, NOW, { mode: "list", showDone: false }))).toEqual(["将 Mailcraft 移植到鸿蒙系统"])
 })
 
+// WorkBuddy AI, the overseas build, keeps the same files in ~/.workbuddy-ai
+// (#2452): its tasks show as WorkBuddy's do, from the agent's own sources()
+test("a WorkBuddy AI task in ~/.workbuddy-ai shows, beside WorkBuddy's", () => {
+  const h = tmp()
+  for (const [dir, id, q] of [[".workbuddy", SID, "将 Mailcraft 移植到鸿蒙系统"], [".workbuddy-ai", "5b0f6c9e-2d1a-4f7e-9c3b-8a1d2e3f4a5b", "Port Pixelforge to HarmonyOS"]]) {
+    const p = join(h, dir, "projects", "Users-me-WorkBuddy-2026-12-13-16-00-00", id + ".jsonl")
+    mkdirSync(join(p, ".."), { recursive: true })
+    writeFileSync(p, jl([user(0, q), snapshot(1), title(2, q), reasoning(3, "m1")].map((r) => ({ ...r, sessionId: id }))))
+    const t = new Date(NOW - 5000)
+    utimesSync(p, t, t)
+  }
+  const keep = {}
+  for (const k of ["HOME", "WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR", "CLAUDE_CONFIG_DIR"]) { keep[k] = process.env[k]; delete process.env[k] }
+  process.env.HOME = h
+  let srcs
+  try { srcs = sources().filter((s) => s.agent === "workbuddy") } finally {
+    for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  }
+  const got = createScanner({ sources: srcs }).scan(NOW)
+  expect(got.map((s) => s.title).sort()).toEqual(["Port Pixelforge to HarmonyOS", "将 Mailcraft 移植到鸿蒙系统"])
+  expect(got.every((s) => s.agent === "workbuddy" && s.phase === "thinking")).toBe(true)
+})
