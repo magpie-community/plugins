@@ -285,6 +285,22 @@ test("#1560 a request queued again after every wait the queue said was over says
   expect(pauses).toEqual(Array(10).fill(30_000))
 })
 
+test("a content refusal after the queue wait keeps its type and code in the stream", async () => {
+  const { fetch, sent } = await loader({
+    chats: (n) => (n === 1 ? refused() : new Response("Session blocked", { status: 406 })),
+    statuses: () => status({ isQueued: false, serviceAvailable: true }),
+  })
+  const res = await fetch(API_CHAT, streamed())
+  expect(res.status).toBe(200)
+  const { lines } = await read(res)
+  const data = lines.filter((l) => l.line.startsWith("data:"))
+  expect(data.length).toBe(1)
+  const err = JSON.parse(data[0].line.slice(5)).error
+  expect(err).toMatchObject({ type: "content_filter", code: 406 })
+  expect(err.message).toStartWith("Session blocked")
+  expect(sent.chats.length).toBe(2) // the queue's resend, no retry after the refusal
+})
+
 test("#1560 each step of a queued request's wait goes to magpie's log with what the queue said", async () => {
   const logged = []
   QUEUE.log = (l) => logged.push(l)

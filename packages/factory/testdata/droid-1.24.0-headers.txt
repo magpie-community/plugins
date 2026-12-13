@@ -1,0 +1,12 @@
+// Excerpts, byte for byte, of droid 1.24.0 (downloads.factory.ai/
+// factory-cli/releases/1.24.0/linux/x64/droid, SHA-256
+// 0a11fd5ca78c0d828c3da870d0d5fd8f39ca67804c8b58a56c0f376ed9042219, the
+// release factory-cli/LATEST named on 2026-12-02; read with strings, never
+// run): its package.json, the User-Agent it sends, the header name, the
+// model request's headers, and the version every call to Factory's API
+// carries.
+var Do={name:"@factory/cli",version:"1.24.0"
+function ux(){return`factory-cli/${Do.version}`}
+Gp="X-Client-Version"
+"User-Agent":ux(),[Gp]:Do.version
+let n="1.24.0";if(n)e[Gp]=n;return e}

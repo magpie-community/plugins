@@ -468,8 +468,35 @@ export function buildJumpPlan(req, state, bins = {}) {
 }
 
 // ---- Host-side asynchronous collector & jumper -----------------------------
+// The collector runs ps over every process, and herdr and otty. BSD ps reads
+// every process whatever it is asked for: 0.1 to 0.35 s of CPU a run on a
+// Mac with 1,500 processes. A session's target hangs on its key and the pid
+// that runs it (whose ancestors don't change while it lives), not on what
+// the session is doing. So it runs again within `ttl` when a session comes,
+// goes or gets another pid, and otherwise every `idleTtl`. A jump always
+// collects afresh, so a stale target never sends one astray.
+export function due(at, now, ttl, idleTtl, changed) {
+  const age = now - at
+  return age < 0 || age >= (changed ? ttl : idleTtl)
+}
+
+// which sessions the office shows, and the pid each runs in
+export function sessionsSig(sessions, liveFiles = new Map()) {
+  if (!Array.isArray(sessions)) return ""
+  return sessions
+    .map((s) => {
+      const sid = String(s?.session || s?.id || "").replace(/^[^|]+\|/, "")
+      const lf = sid ? liveFiles.get(sid) : null
+      return `${s?.key}\u0000${lf?.alive ? lf.pid : 0}`
+    })
+    .sort()
+    .join("\n")
+}
+
 export function createJumper(opts = {}) {
   const ttl = opts.ttl ?? 10_000
+  const idleTtl = opts.idleTtl ?? 60_000
+  let shownAt = null // sessionsSig at the last collection
   const onUpdate = typeof opts.onUpdate === "function" ? opts.onUpdate : null
   let snap = { at: 0, state: opts.state || null, inflight: null }
   let desktopCache = { at: 0, map: new Map() }
@@ -617,11 +644,18 @@ export function createJumper(opts = {}) {
   }
 
   function decorate(sessions, now = Date.now(), preferredHost = "herdr-app") {
-    if (!opts.state && (!snap.state || now - snap.at >= ttl)) void refreshState(now, preferredHost)
+    const liveFiles = opts.state || !Array.isArray(sessions) || !sessions.length ? new Map() : readLiveFiles()
+    if (!opts.state) {
+      const sig = sessionsSig(sessions, liveFiles)
+      if (!snap.state || due(snap.at, now, ttl, idleTtl, sig !== shownAt)) {
+        shownAt = sig
+        void refreshState(now, preferredHost)
+      }
+    }
     if (!Array.isArray(sessions) || !sessions.length) return sessions
     const baseState = opts.state || snap.state
     if (!baseState) return sessions
-    const st = opts.state ? baseState : { ...baseState, liveFiles: readLiveFiles(), desktopIdx: readDesktopIndex(now) }
+    const st = opts.state ? baseState : { ...baseState, liveFiles, desktopIdx: readDesktopIndex(now) }
     for (const s of sessions) {
       const t = resolveTarget(s, st)
       if (t) s.target = t

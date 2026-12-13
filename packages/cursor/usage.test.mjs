@@ -59,7 +59,13 @@ test("the period's three windows, reset at the cycle's end", async () => {
   expect(seen.find((r) => r.url === PERIOD)).toEqual({
     url: PERIOD,
     method: "POST",
-    headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
+    headers: {
+      Authorization: `Bearer ${tok}`,
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
+      "user-agent": "connect-es/1.6.1",
+      ...(Intl.DateTimeFormat().resolvedOptions().timeZone ? { "x-cursor-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
+    },
     body: "{}",
   })
   const at = new Date(1792833042000).toISOString()

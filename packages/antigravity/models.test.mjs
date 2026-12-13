@@ -109,3 +109,34 @@ test("the list as fetchAvailableModels gives it", () => {
   // nothing listed: the fallback
   expect(catalogOf([]).length).toBeGreaterThan(3)
 })
+
+// An idle account sends Google nothing of its own (Discord, 12-03): a
+// listing serves the list read last, however old, and Code Assist is asked
+// (loadCodeAssist, fetchAvailableModels) only on the user's refresh.
+test("a listing serves the list read last; only a refresh asks Code Assist", async () => {
+  const { AntigravityAuthPlugin } = await import("./index.mjs")
+  const { auth, fake, real, reset } = await import("./fake.mjs")
+  reset()
+  try {
+    const seen = fake({ fetchAvailableModels: { models: { "gemini-3.7-flash-high": { displayName: "Gemini 3.7 Flash (High)" } } } })
+    const p = await AntigravityAuthPlugin({})
+    const a = auth()
+    const count = (name) => seen.filter((x) => x.name === name).length
+    expect(Object.keys(await p.provider.models({ models: {} }, { auth: a }))).toContain("gemini-3.7-flash-high")
+    expect(count("fetchAvailableModels")).toBe(1)
+    expect(count("loadCodeAssist")).toBe(1)
+    // a day later, as far as either list knows
+    for (const m of [_internal.lists, _internal.projects]) for (const v of m.values()) v.at -= 24 * 60 * 60 * 1000
+    await p.provider.models({ models: {} }, { auth: a })
+    await p.provider.models({ models: {} }, { auth: a })
+    expect(count("fetchAvailableModels")).toBe(1)
+    expect(count("loadCodeAssist")).toBe(1)
+    // the user refreshes: the tiers and the models are read again
+    await p.provider.models({ models: {} }, { auth: a, refresh: true })
+    expect(count("fetchAvailableModels")).toBe(2)
+    expect(count("loadCodeAssist")).toBe(2)
+  } finally {
+    globalThis.fetch = real
+    reset()
+  }
+})

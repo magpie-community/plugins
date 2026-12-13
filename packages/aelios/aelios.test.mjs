@@ -77,7 +77,7 @@ test("the shipped hook and settings service use separate host entry points", asy
   expect(pkg.name).toBe("@magpie-community/gateway-aelios")
   expect(pkg.main).toBe("./service.mjs")
   expect(pkg.magpie.page.file).toBe("page/settings.html")
-  expect(pkg.magpie.page.service).toEqual({ port: 3481, option: "port" })
+  expect(pkg.magpie.page.service).toEqual({ port: 3485, option: "port" })
   expect(pkg.exports).toBeUndefined()
   expect(pkg.magpie.middleware).toBeUndefined()
   expect(pkg.magpie.gateway).toBeUndefined()

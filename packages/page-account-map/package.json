@@ -1,0 +1,70 @@
+{
+  "name": "@magpie-community/page-account-map",
+  "version": "0.3.2",
+  "description": "Local-first AI subscription & billing tracker for Magpie: track direct payment cards or App Store / Google Play billing accounts, live Magpie quota windows, multi-currency spend timeline, renewal calendar, and local JSON backup.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "server.mjs",
+    "lib",
+    "page",
+    "static",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20",
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "billing",
+    "subscriptions",
+    "accounts",
+    "timeline",
+    "quota"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-account-map"
+  },
+  "homepage": "https://github.com/huangguang1999/magpie-account-map",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "magpie": {
+    "name": "Billing",
+    "summary": {
+      "en": "Local-first AI subscription & billing manager inside Magpie: track direct card or App Store / Google Play subscriptions across Claude, OpenAI, Gemini, Cursor, Copilot, Antigravity and custom providers, with live Magpie quota bars, interactive spend timeline, multi-currency FX, renewal calendar, and JSON backup.",
+      "zh": "本地优先的 Magpie 订阅与账单插件：同时支持官网直付绑卡与 App Store / Google Play 付款主体，覆盖 Claude、OpenAI、Gemini、Cursor、Copilot、AGY 及自定义产品，内置 Magpie 实时额度联动、订阅消费时间线、多币种汇率换算、续费日历与 JSON 备份。"
+    },
+    "page": {
+      "title": "Billing",
+      "titles": {
+        "en": "Billing",
+        "zh": "账单",
+        "zh-TW": "帳單"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.png",
+      "service": {
+        "port": 3507,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3507
+    }
+  },
+  "author": "huangguang1999"
+}

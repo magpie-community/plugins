@@ -28,8 +28,14 @@ async function withKit(fn, options) {
 const prompts = (kit) => kit.acpLog.filter((entry) => entry.method === "session/prompt")
 const promptText = (entry) => entry.params.prompt.map((part) => part.text ?? "").join("")
 const workspaceOf = (kit, entry) => kit.acpSpawns[entry.spawn].cwd
-const agentTools = (kit, entry) => /^tools: .*$/m.exec(fs.readFileSync(
-  path.join(workspaceOf(kit, entry), ".agents", "agents", "magpie-bridge", "agent.md"), "utf8"))[0]
+// the tools the session's tool gate lets through (agy's default agent:
+// default-agent.mjs), as its hook command names them
+const agentTools = (kit, entry) => {
+  const command = JSON.parse(fs.readFileSync(path.join(workspaceOf(kit, entry), ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  return command.slice(command.indexOf("tool-gate.mjs'") + "tool-gate.mjs'".length).trim().replace(/'/g, "")
+}
+const NO_MEDIA = "mcp_ide-tools_*"
+const WITH_MEDIA = "mcp_ide-tools_* read_file view_file"
 const reply = async (response) => ({ role: "assistant", content: (await readSse(response)).content.map((block) => ({ type: "text", text: block.text })) })
 
 test("a video and an audio go to agy as files in the session's folder, named by their sha256", async () => {
@@ -75,7 +81,7 @@ test("view_file is agy's tool only in a conversation that carries a video or aud
   await withKit(async (kit) => {
     const opening = baseBody({ messages: [{ role: "user", content: "hello" }] })
     const answer = await reply(await kit.request(opening))
-    assert.equal(agentTools(kit, prompts(kit).at(-1)), "tools: []")
+    assert.equal(agentTools(kit, prompts(kit).at(-1)), NO_MEDIA)
 
     // the conversation's first video: an agy whose agent has view_file, in
     // a new session; a resumed one keeps the tools it was opened with
@@ -83,30 +89,28 @@ test("view_file is agy's tool only in a conversation that carries a video or aud
       { role: "user", content: [media("video", MP4, "video/mp4"), { type: "text", text: "what is in it?" }] }] }
     await readSse(await kit.request(withVideo))
     assert.equal(kit.acpSpawns.length, 2)
-    assert.equal(agentTools(kit, prompts(kit).at(-1)), "tools: [view_file]")
+    assert.equal(agentTools(kit, prompts(kit).at(-1)), WITH_MEDIA)
     assert.match(promptText(prompts(kit).at(-1)), /hello[\s\S]*The user attached a video/)
 
     // a request with no video never runs in an agy that has view_file
     const stateless = (content) => baseBody({ stream: false, tools: [], messages: [{ role: "user", content }] })
     const described = await kit.request(stateless([media("audio", MP3, "audio/mpeg"), { type: "text", text: "transcribe" }]))
     assert.equal(described.status, 200, await described.clone().text())
-    assert.equal(agentTools(kit, prompts(kit).at(-1)), "tools: [view_file]")
+    assert.equal(agentTools(kit, prompts(kit).at(-1)), WITH_MEDIA)
     const describedIn = prompts(kit).at(-1).spawn
     const plain = await kit.request(stateless("write a title"))
     assert.equal(plain.status, 200, await plain.clone().text())
-    assert.equal(agentTools(kit, prompts(kit).at(-1)), "tools: []")
+    assert.equal(agentTools(kit, prompts(kit).at(-1)), NO_MEDIA)
     const again = await kit.request(stateless([media("video", MP4, "video/mp4"), { type: "text", text: "describe it" }]))
     assert.equal(again.status, 200, await again.clone().text())
-    assert.equal(agentTools(kit, prompts(kit).at(-1)), "tools: [view_file]")
+    assert.equal(agentTools(kit, prompts(kit).at(-1)), WITH_MEDIA)
     // nor in one whose folder holds another conversation's clip
     assert.notEqual(prompts(kit).at(-1).spawn, describedIn)
   }, { sessionResume: true })
 })
 
-// view_file reads unasked what is under an --add-dir folder and in agy's
-// temp folder: a video must not open the caller's named folder, or /tmp
-// with every other session's workspace in it, to the model
-test("an agy for a video gets no --add-dir, and its temp folder is its workspace", async () => {
+// view_file reads unasked from agy's temp folder, so isolate it for video.
+test("plain and video sessions omit --add-dir, and video isolates agy’s temp folder", async () => {
   await withKit(async (kit) => {
     const dir = path.join(kit.tmp, "project")
     fs.mkdirSync(dir)
@@ -117,7 +121,7 @@ test("an agy for a video gets no --add-dir, and its temp folder is its workspace
     const plain = await ask("hello")
     const video = await ask([media("video", MP4, "video/mp4"), { type: "text", text: "what is in it?" }])
     assert.notEqual(plain, video)
-    assert.equal(plain.args[plain.args.indexOf("--add-dir") + 1], dir)
+    assert.equal(plain.args.includes("--add-dir"), false)
     assert.equal(video.args.includes("--add-dir"), false)
     assert.deepEqual([video.env.TMPDIR, video.env.TMP, video.env.TEMP], [video.cwd, video.cwd, video.cwd])
     assert.notEqual(plain.env.TMPDIR, plain.cwd)
@@ -151,7 +155,7 @@ test("a video conversation's files go with its agy, and its parked session resum
 
     await readSse(await kit.request({ ...opening, messages: [...opening.messages, answer, { role: "user", content: "and the colour?" }] }))
     assert.deepEqual(kit.acpLog.filter((entry) => entry.method === "session/resume").map((entry) => entry.params.sessionId), [first.sessionId])
-    assert.equal(agentTools(kit, prompts(kit).at(-1)), "tools: [view_file]")
+    assert.equal(agentTools(kit, prompts(kit).at(-1)), WITH_MEDIA)
     assert.deepEqual(fs.readFileSync(video), MP4)
   }, { sessionResume: true })
 })
@@ -182,7 +186,7 @@ test("a spare agy, warmed without view_file, waits for a conversation with no vi
 
     await readSse(await kit.request(baseBody({ system: "two", messages: [{ role: "user", content: [media("video", MP4, "video/mp4"), { type: "text", text: "what is in it?" }] }] })))
     assert.equal(prompts(kit).at(-1).spawn, 2)
-    assert.equal(agentTools(kit, prompts(kit).at(-1)), "tools: [view_file]")
+    assert.equal(agentTools(kit, prompts(kit).at(-1)), WITH_MEDIA)
     await readSse(await kit.request(baseBody({ system: "three", messages: [{ role: "user", content: "hi" }] })))
     assert.equal(prompts(kit).at(-1).spawn, 1)
   }, { env: { AGY_BRIDGE_SPARE: "1" } })
@@ -215,7 +219,7 @@ test("a video to a model other than Gemini is refused before agy", async () => {
       assert.equal(response.headers.get("x-should-retry"), "false")
       const body = await response.json()
       assert.equal(body.error.type, "invalid_request_error")
-      assert.equal(body.error.message, `agy bridge: video or audio input to ${model} is not supported. Choose a Gemini model`)
+      assert.equal(body.error.message, `agy bridge: video, audio or PDF input to ${model} is not supported. Choose a Gemini model`)
     }
     assert.equal(kit.acpSpawns.length, 0)
   })
@@ -223,14 +227,57 @@ test("a video to a model other than Gemini is refused before agy", async () => {
 
 test("Gemini models take video and audio; Claude and GPT-OSS don't", async () => {
   await withKit(async (kit) => {
-    await kit.models()
-    // the probe session says what agy offers
+    // the refresh's session says what agy offers
+    await kit.refresh()
     for (let i = 0; i < 20 && kit.children.size; i++) await sleep(10)
     await tick()
     const models = await kit.models()
-    assert.deepEqual(models["gemini-4-argon"].capabilities.input, { text: true, image: true, video: true, audio: true })
-    assert.deepEqual(models["gemini-3.8-flash"].capabilities.input, { text: true, image: true, video: true, audio: true })
+    assert.deepEqual(models["gemini-4-argon"].capabilities.input, { text: true, image: true, video: true, audio: true, pdf: true })
+    assert.deepEqual(models["gemini-3.8-flash"].capabilities.input, { text: true, image: true, video: true, audio: true, pdf: true })
     assert.deepEqual(models["claude-opus-5-5"].capabilities.input, { text: true, image: true })
     assert.equal(models["gpt-oss-120b"].capabilities.input, undefined)
   }, { offeredModels: BASE_MODEL_ROWS })
+})
+
+// #1862: a PDF the user attached went back as HTTP 400. agy's read_file and
+// view_file hand a PDF to the model as they do an image, so it goes the
+// way a video does.
+const PDF = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n")
+const pdf = (bytes, title) => ({ type: "document", ...(title ? { title } : {}), source: { type: "base64", media_type: "application/pdf", data: bytes.toString("base64") } })
+
+test("a PDF the user attached goes to agy as a file in the session's folder, read with view_file", async () => {
+  await withKit(async (kit) => {
+    const first = baseBody({ messages: [{ role: "user", content: [pdf(PDF, "paper.pdf"), pdf(Buffer.from("%PDF-1.7 untitled")), { type: "text", text: "summarise it" }] }] })
+    const response = await kit.request(first)
+    assert.equal(response.status, 200, await response.clone().text())
+    const answer = await reply(response)
+    const sent = prompts(kit).at(-1)
+    const attachments = path.join(workspaceOf(kit, sent), "attachments")
+    const file = path.join(attachments, `${sha256(PDF)}.pdf`)
+    const untitled = path.join(attachments, `${sha256(Buffer.from("%PDF-1.7 untitled"))}.pdf`)
+    const text = promptText(sent)
+    assert.ok(text.includes(`[The user attached a PDF (paper.pdf): ${file}. Read it with your file reading tool before answering.]`), text)
+    assert.ok(text.includes(`[The user attached a PDF: ${untitled}. Read it with your file reading tool before answering.]`), text)
+    assert.ok(text.indexOf(file) < text.indexOf("summarise it"))
+    assert.ok(!text.includes(PDF.toString("base64")))
+    assert.deepEqual(fs.readFileSync(file), PDF)
+    assert.equal(agentTools(kit, sent), WITH_MEDIA)
+
+    // the history sends it again: the same file, nothing new in the turn
+    const next = { ...first, messages: [...first.messages, answer, { role: "user", content: "and the title?" }] }
+    await readSse(await kit.request(next))
+    assert.equal(kit.acpSpawns.length, 1)
+    assert.equal(promptText(prompts(kit).at(-1)).includes("attached"), false)
+    assert.equal(fs.readdirSync(attachments).length, 2)
+  })
+})
+
+test("a PDF to a model other than Gemini is refused before agy", async () => {
+  await withKit(async (kit) => {
+    const response = await kit.request(baseBody({ model: "agy-cli/claude-opus-5-5", stream: false, messages: [{ role: "user", content: [
+      pdf(PDF, "paper.pdf"), { type: "text", text: "summarise it" }] }] }))
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error.message, "agy bridge: video, audio or PDF input to claude-opus-5-5 is not supported. Choose a Gemini model")
+    assert.equal(kit.acpSpawns.length, 0)
+  })
 })

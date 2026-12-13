@@ -1,0 +1,37 @@
+{
+  "name": "@magpie-community/opencode-deveco-auth",
+  "version": "0.1.0",
+  "description": "DevEco Code's built-in models with your HUAWEI ID in OpenCode and magpie: sign-in, the account's model list, chat completions and credits, as DevEco Code sends them. Unofficial.",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "deveco",
+    "huawei"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins",
+    "directory": "packages/deveco"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHZpZXdCb3g9IjAgMCA0MCA0MCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICAgIDxwYXRoIGQ9Ik0zMi4wODQ1IDcuOTQwMjVWNEgyNC4wMjAzVjcuOTg5NkgxNi4wMjlWNEg3LjkxNTUzVjcuOTQwMjVINFYzNkgxNi4wMDQ0VjMyLjAwNDVDMTYuMDA1OCAzMC45NDU3IDE2LjQyNzQgMjkuOTMwOCAxNy4xNzY2IDI5LjE4MjZDMTcuOTI1OCAyOC40MzQ1IDE4Ljk0MTIgMjguMDE0MyAyMCAyOC4wMTQzQzIxLjA1ODggMjguMDE0MyAyMi4wNzQzIDI4LjQzNDUgMjIuODIzNCAyOS4xODI2QzIzLjU3MjYgMjkuOTMwOCAyMy45OTQyIDMwLjk0NTcgMjMuOTk1NiAzMi4wMDQ1VjM2SDM2VjcuOTQwMjVIMzIuMDg0NVoiCiAgICAgICAgICBmaWxsPSJ1cmwoI3BhaW50MF9saW5lYXIpIi8+CiAgICA8ZGVmcz4KICAgICAgICA8bGluZWFyR3JhZGllbnQgaWQ9InBhaW50MF9saW5lYXIiIHgxPSIyLjk0MTkyIiB5MT0iNC44OTk1NSIgeDI9IjM3Ljc3NzIiIHkyPSIzOS43MzQ1IgogICAgICAgICAgICAgICAgICAgICAgICBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgICAgICAgIDxzdG9wIG9mZnNldD0iMC4xNTkzNyIgc3RvcC1jb2xvcj0iIzNCRUE2MiIvPgogICAgICAgICAgICA8c3RvcCBvZmZzZXQ9IjAuNTQwNCIgc3RvcC1jb2xvcj0iIzNDOTlDQyIvPgogICAgICAgICAgICA8c3RvcCBvZmZzZXQ9IjAuOTM3MzkiIHN0b3AtY29sb3I9IiM2QjU3RkYiLz4KICAgICAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPC9kZWZzPgo8L3N2Zz4=",
+    "maxConcurrency": 4
+  }
+}

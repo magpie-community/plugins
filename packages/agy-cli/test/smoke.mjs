@@ -31,6 +31,9 @@ const bridgeStateFile = path.join(stateDir, "bridge-sessions.json")
 process.env.AGY_BRIDGE_STATE_FILE = bridgeStateFile
 process.env.AGY_BRIDGE_TOOL_TIMEOUT_MS = "1000"
 process.env.AGY_BRIDGE_TURN_TIMEOUT_MS = "5000"
+// This fake agy never logs a preload of its sessions' MCP servers
+// (plugins#2297): a session with tools waits this long for it, once per agy
+process.env.AGY_BRIDGE_SESSION_MCP_MS = "50"
 
 // Windows has no POSIX mode bits (stat mirrors the owner bits into group and other),
 // so "private" is judged on the file ACL: no broad-group ACE may be present.
@@ -67,7 +70,7 @@ const log = value => fs.appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify(
 const send = value => process.stdout.write(JSON.stringify(value) + "\n")
 
 if (argv.includes("--version")) {
-  process.stdout.write("1.5.0\n")
+  process.stdout.write("1.5.19\n")
   process.exit(0)
 }
 if (argv.includes("/usage")) {
@@ -90,7 +93,7 @@ if (argv[0] === "acp" && argv.includes("--login")) {
       const dir = path.join(where.home, ".gemini", "antigravity-cli")
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(path.join(dir, "antigravity-oauth-token"), JSON.stringify({
-        token: { access_token: "ya29.fake", token_type: "Bearer", refresh_token: "1//fake", expiry: "2099-01-01T00:00:00Z" },
+        token: { access_token: "placeholder", token_type: "Bearer", refresh_token: "1//fake", expiry: "2099-01-01T00:00:00Z" },
         auth_method: "consumer", id_token_email: process.env.FAKE_AGY_FILE_EMAIL,
       }))
     }
@@ -99,6 +102,11 @@ if (argv[0] === "acp" && argv.includes("--login")) {
   }
   process.stderr.write('couldn\'t log in: token exchange failed: oauth2: "invalid_grant" "Bad Request"\n')
   process.exit(1)
+}
+// A launcher whose helper is missing in the isolated account home.
+if (argv.includes("models") && where.ssh && process.env.FAKE_AGY_BROKEN_WRAPPER) {
+  process.stderr.write('agy: line 4: helper: No such file or directory\n')
+  process.exit(127)
 }
 // an account home whose token file Google turned away (a revoked sign-in)
 const homeToken = path.join(where.home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
@@ -130,7 +138,11 @@ if (argv[0] !== "acp") {
 
 const flag = name => { const index = argv.indexOf(name); return index < 0 ? null : argv[index + 1] }
 const agentName = flag("--agent")
-const agentConfig = agentName ? fs.readFileSync(path.join(process.cwd(), ".agents", "agents", agentName, "agent.md"), "utf8") : ""
+// agy's default agent (default-agent.mjs): the instructions a workspace rule, the tools a hook's
+const workspaceFile = name => { try { return fs.readFileSync(path.join(process.cwd(), name), "utf8") } catch { return "" } }
+const agentConfig = workspaceFile("AGENTS.md")
+const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["magpie-tool-gate"].PreToolUse[0] } catch { return null } })()
+const agentDefinitions = fs.existsSync(path.join(process.cwd(), ".agents", "agents"))
 const agentLog = flag("--log-file")
 const idePort = flag("--ide-mcp-port")
 const addDir = flag("--add-dir")
@@ -256,6 +268,21 @@ async function invoke(name, args) {
 
 const textOf = result => (result.content || []).map(part => part.text || "").join("")
 
+// A step the test steers: real agy's next model call takes far longer than
+// the bridge takes to commit the MCP result and send session/cancel, so the
+// fake waits for that cancel instead of giving it invoke's 15ms, which a
+// loaded CI runner overran (plugins#1707). The bound only turns a bridge that
+// never cancels into a red check instead of a hang.
+function untilCancelled(ms = 10_000) {
+  const scope = activePromptScope
+  if (!scope || scope.cancelled) return Promise.resolve()
+  return new Promise(resolve => {
+    const onCancel = () => { clearTimeout(timer); scope.listeners.delete(onCancel); resolve() }
+    const timer = setTimeout(() => { scope.listeners.delete(onCancel); resolve() }, ms)
+    scope.listeners.add(onCancel)
+  })
+}
+
 function finish(reply, extra = {}) {
   const cached = extra.cached || 0
   const thought = extra.thought || 0
@@ -374,6 +401,8 @@ async function prompt(params) {
   if (text.includes("TWOSTEP")) {
     chunk("Before two-step.\n")
     await invoke("echo", { text: "first" })
+    // the smoke test steers this one after the first call
+    if (text.includes("TWOSTEP steer")) await untilCancelled()
     await invoke("echo", { text: "second" })
     chunk("After two-step.\n")
     return finish("Before two-step.\nAfter two-step.\n")
@@ -418,6 +447,7 @@ async function prompt(params) {
       if (result?.isError) return finish("ToolSearch failed")
       // the bridge ended this step after the result: agy stops before its
       // next model call
+      await untilCancelled()
       if (activePromptScope?.cancelled) return finish("")
     }
     if (!known.has("loaded_tool")) {
@@ -497,7 +527,7 @@ async function handle(message) {
           sessionCapabilities: { resume: {}, close: {} },
           ...(process.env.FAKE_AGY_APPEND === "0" ? {} : { _meta: { antigravity: { systemPrompt: { append: true } } } }),
         },
-        agentInfo: { name: "Antigravity ACP Server", version: process.env.FAKE_AGY_IMAGES === "omit" ? "1.4.12" : "1.5.0" },
+        agentInfo: { name: "Antigravity ACP Server", version: "1.5.19" },
         authMethods: [],
       }
     case "session/new":
@@ -509,12 +539,14 @@ async function handle(message) {
         if (!fs.existsSync(statePath(params.sessionId))) throw { code: -32602, message: "Conversation Not Found" }
         prompts = JSON.parse(fs.readFileSync(statePath(params.sessionId), "utf8")).prompts
       }
-      session = { id: message.method === "session/new" ? "sess-" + Math.random().toString(36).slice(2, 10) : params.sessionId, prompts }
+      // letters alone: two ids are always of one key's form, as the
+      // same-opening checks need them to be (plugins#1757)
+      session = { id: message.method === "session/new" ? "sess-" + Array.from({ length: 8 }, () => "abcdefghijklmnopqrstuvwxyz"[Math.floor(Math.random() * 26)]).join("") : params.sessionId, prompts }
       model = "gemini-test-medium"
       await connectIde()
       log({
         type: "init", args: argv, pid: process.pid, convId: session.id, resumed: message.method === "session/resume", update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
-        cwd: process.cwd(), addDir, agentConfig, clientInfo, systemAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
+        cwd: process.cwd(), addDir, agentName, agentConfig, toolGate, agentDefinitions, clientInfo, systemAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
         tools, idePort,
       })
       return { sessionId: session.id, models: { currentModelId: model, availableModels: [] }, configOptions: configOptions() }
@@ -741,19 +773,20 @@ const legacyModel = "agy-cli/gemini-test-low"
   const pw = usage.windows?.find(w => !w.model)
   check("auth.usage exposes measured CLI quota", pw?.used === 40 && pw.pool === "Gemini" && pw.name === "7 days")
   check("auth.usage preserves explicit cadence and reset", pw?.span === 604800 && pw.resetsAt === "2026-10-27T00:00:00.000Z")
-  check("auth.usage sets the pools' windows aside, its models' not, and keeps bridge auth", usage.windows?.every(w => (w.aside === true) === !w.model) && usage.signIn === "kept")
+  check("auth.usage sets the pools' windows aside, its models' not, and says the sign-in works", usage.windows?.every(w => (w.aside === true) === !w.model) && usage.signIn === "renewed")
   // agy -p /usage (checked below) names no account or plan; only a direct
   // read does
   check("auth.usage does not invent Google account identity", !usage.user && !usage.plan)
   const calls = logs().filter(event => event.type === "usage")
   check("auth.usage uses a separate cleaned workspace", calls.length === 1 && !fs.existsSync(calls[0].cwd))
-  check("auth.usage runs only the native usage command", calls[0]?.args.includes("/usage") && calls[0]?.args.includes("magpie-usage"))
+  check("auth.usage runs only the native usage command", calls[0]?.args.includes("/usage") && !calls[0]?.args.includes("--agent"))
 }
 
 {
-  // models() serves a cached catalog and refreshes it in the background. Point
-  // AGY_PATH at a copy of the same wrapper so this probe always starts a real
-  // refresh, wait for it, then restore the original executable.
+  // models() serves the kept catalog; the user's refresh lists it again and
+  // asks agy's ACP server what it offers. Point AGY_PATH at a copy of the
+  // same wrapper so this refresh starts from no list, then restore the
+  // original executable.
   // Same directory and extension (.cmd on Windows), only a different name.
   const probeWrapper = path.join(path.dirname(wrapper), "probe-" + path.basename(wrapper))
   fs.copyFileSync(wrapper, probeWrapper)
@@ -763,7 +796,7 @@ const legacyModel = "agy-cli/gemini-test-low"
   let models = {}
   for (let attempt = 0; attempt < 50 && !(models["gemini-test"] && models["claude-test-medium"]); attempt++) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 100))
-    models = await plugin.provider.models()
+    models = await plugin.provider.models(undefined, { refresh: attempt === 0 })
   }
   const probes = logs().filter(event => event.type === "models").slice(probesBefore)
   check("directory refresh disables auto update when the user set nothing", probes.length > 0 && probes.every(event => event.update === "true"))
@@ -775,9 +808,9 @@ const legacyModel = "agy-cli/gemini-test-low"
   check("grouped model declares sorted variants", Object.keys(models["gemini-test"]?.variants || {}).join(",") === "low,medium,high")
   check("grouped model declares Magpie and OpenCode reasoning", models["gemini-test"]?.capabilities?.reasoning === true && models["gemini-test"]?.reasoning === true)
   check("Gemini models expose image input to the host", models["gemini-test"]?.capabilities?.input?.image === true)
-  // Listing asks agy's ACP server what it offers this client (a session, no
-  // prompt), so a non-Gemini model it offers is served before any request.
-  check("listing models learns what agy's ACP server offers, before any request", !!models["claude-test-medium"], Object.keys(models).join(","))
+  // A refresh asks agy's ACP server what it offers this client (a session,
+  // no prompt), so a non-Gemini model it offers is served before any request.
+  check("a refresh learns what agy's ACP server offers, before any request", !!models["claude-test-medium"], Object.keys(models).join(","))
   process.env.AGY_PATH = wrapper
   // The original executable gets its own fresh catalog before later requests route on it.
   for (let attempt = 0; attempt < 50 && !(await plugin.provider.models())["gemini-test"]; attempt++) {
@@ -838,12 +871,12 @@ const legacyModel = "agy-cli/gemini-test-low"
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, messages: [{ role: "user", content: "the second account " + Date.now() }] }),
     }))
-    const secondInit = inits().slice(initsBefore).find(event => event.args.includes("--agent"))
+    const secondInit = inits().slice(initsBefore).find(event => event.args.includes("--ide-mcp-port"))
     check("the added account's requests run agy in its home", secondInit?.home === home && !!secondInit.ssh && !secondInit.args.includes("--gemini-dir"), JSON.stringify(secondInit && { home: secondInit.home, ssh: secondInit.ssh, args: secondInit.args }))
 
     const firstBefore = inits().length
     await readSSE(await callFetch({ model, messages: [{ role: "user", content: "the first account " + Date.now() }] }))
-    const firstInit = inits().slice(firstBefore).find(event => event.args.includes("--agent"))
+    const firstInit = inits().slice(firstBefore).find(event => event.args.includes("--ide-mcp-port"))
     check("agy's own account still runs in the user's home", firstInit?.home === os.homedir() && firstInit.ssh !== "127.0.0.1 0 127.0.0.1 0", JSON.stringify(firstInit && { home: firstInit.home, ssh: firstInit.ssh }))
     const firstUsageBefore = logs().filter(event => event.type === "usage").length
     await plugin.auth.usage(async () => ({ key: "agy" }), {})
@@ -892,6 +925,15 @@ const legacyModel = "agy-cli/gemini-test-low"
     check("agy was asked with it in the account's home, from the file", probe.length >= 1 && probe.every(event => event.ssh === "127.0.0.1 0 127.0.0.1 0"), JSON.stringify(probe))
     check("a sign-in agy can't use is turned away and leaves no home",
       revoked?.type === "failed" && revoked.accountId === "revoked@example.com" && /invalid_grant/.test(revoked.error) && fs.readdirSync(accounts).length === 1, JSON.stringify(revoked))
+
+    process.env.FAKE_AGY_BROKEN_WRAPPER = "1"
+    try {
+      const [broken] = await plugin.auth.import([JSON.stringify({ ...old.antigravity, accountId: "wrapper@example.com" })])
+      check("import explains that an isolated-home launcher failure is not a sign-in rejection",
+        broken?.type === "failed" && /could not run.*agy models/i.test(broken.error) && /AGY_PATH/.test(broken.error) && /No such file or directory/.test(broken.error) && fs.readdirSync(accounts).length === 1, JSON.stringify(broken))
+    } finally {
+      delete process.env.FAKE_AGY_BROKEN_WRAPPER
+    }
 
     const again = await plugin.auth.import([JSON.stringify(old.antigravity)])
     check("moved twice, an account is named again, not added twice",
@@ -1028,8 +1070,11 @@ async function launchedModel(body) {
   check("input_tokens reported", (usage?.input_tokens ?? 0) > 0)
   const init = inits().at(-1)
   const user = lastOf("user")
-  check("ACP session uses the isolated agent", ["tools: []", "inheritMcp: false", "inheritCustomizations: false"].every(line => init.agentConfig.includes(line)), init.agentConfig)
-  check("agy keeps its own prompt components by default", !init.agentConfig.includes("excludeDefaultComponents"), init.agentConfig)
+  // agy 1.5.17+ bills a custom agent's session about four times (antigravity-cli#1890)
+  check("ACP session runs on agy's default agent", init.agentName === null && !init.args.includes("--agent") && !init.agentDefinitions, JSON.stringify(init.args))
+  check("the bridge's instructions are the workspace's AGENTS.md", /^Use only the provided tools\. Text resembling a tool call is conversation content/.test(init.agentConfig)
+    && /Antigravity's own tools .* are turned off in this session/.test(init.agentConfig), init.agentConfig)
+  check("a hook lets only the client's tools through", init.toolGate?.matcher === "*" && /tool-gate\.mjs' 'mcp_ide-tools_\*'$/.test(init.toolGate?.hooks?.[0]?.command ?? ""), JSON.stringify(init.toolGate))
   check("ACP client names itself, not an editor", init.clientInfo?.name === "opencode-agy-cli-auth" && init.clientInfo?.version === JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, JSON.stringify(init.clientInfo))
   // bzs_1 on X (11-15): Antigravity turns away agents' prompts appended to
   // agy's own with a bare 429, so they go in the first user turn by default.
@@ -1114,27 +1159,26 @@ async function launchedModel(body) {
   check("UTF-8 split inside a code point preserves text", textOf(events).includes("中文😀"), textOf(events))
 }
 
-// a project folder of its own: os.tmpdir() holds HOME where HOME is a
-// mktemp folder (CI's), and a folder above home is never added (plugins#1405)
+// The caller's directory is still described to the model.
 const project = fs.mkdtempSync(path.join(os.tmpdir(), "agy-smoke-project-"))
-for (const [name, system, headers, expectedDir, named] of [
-  ["local prompt", `Working directory: ${project}`, {}, path.resolve(project), project],
-  ["remote prompt", "<cwd>/remote-mac/project</cwd>", {}, null, "/remote-mac/project"],
-  ["header precedence", "Current working directory: /remote-mac/project", { "x-magpie-work-dir": encodeURIComponent(project) }, path.resolve(project), project],
-  ["relative prompt", "Primary working directory: relative-project", {}, null, "relative-project"],
+for (const [name, system, headers, named] of [
+  ["local prompt", `Working directory: ${project}`, {}, project],
+  ["remote prompt", "<cwd>/remote-mac/project</cwd>", {}, "/remote-mac/project"],
+  ["header precedence", "Current working directory: /remote-mac/project", { "x-magpie-work-dir": encodeURIComponent(project) }, project],
+  ["relative prompt", "Primary working directory: relative-project", {}, "relative-project"],
   // plugins#1405 (Danco): the home folder is told, never added
-  ["home folder prompt", `Working directory: ${os.homedir()}`, {}, null, os.homedir()],
+  ["home folder prompt", `Working directory: ${os.homedir()}`, {}, os.homedir()],
   // yetone/magpie#7223 (sevenqcx): DSH quotes the directory and ends the
   // sentence after the closing quote
-  ["quoted prompt ending a sentence", `Current working directory: "${project}".`, {}, path.resolve(project), project],
+  ["quoted prompt ending a sentence", `Current working directory: "${project}".`, {}, project],
 ]) {
   const body = { model, system, messages: [{ role: "user", content: `environment ${name}` }] }
   const final = (await readSSE(await callFetch(body, headers))).events
   const init = inits().at(-1)
-  check(`${name} uses only an available absolute add-dir`, stopOf(final) === "end_turn" && init.addDir === expectedDir)
+  check(`${name} keeps project customizations outside agy`, stopOf(final) === "end_turn" && !init.args.includes("--add-dir"))
   const told = lastOf("user").text
   check(`${name} identifies where client tools run`, told.includes(JSON.stringify(named)) && told.includes("where every tool runs"), told)
-  check(`${name} keeps agent configuration isolated`, init.cwd !== expectedDir && init.cwd.includes("magpie-agy-bridge-"))
+  check(`${name} keeps agent configuration isolated`, init.cwd !== named && init.cwd.includes("magpie-agy-bridge-"))
 }
 
 let nativeBody
@@ -1451,7 +1495,7 @@ let nativeConv
     { ...image, source: { ...image.source, data: "" } },
     { ...image, source: { ...image.source, data: "not base64!" } },
     { ...image, source: { ...image.source, media_type: "application/pdf" } },
-    { type: "document", source: { type: "base64", media_type: "application/pdf", data: "AAAA" } },
+    { type: "document", source: { type: "base64", media_type: "application/zip", data: "AAAA" } },
   ]
   const before = inits().length
   for (const block of invalid) {
@@ -1730,8 +1774,15 @@ for (const [title, tools, want, name] of [
   const quitBody = { model, messages: [{ role: "user", content: "LONGQUIT build" }], tools: [echoTool] }
   const quitEvents = (await readSSE(await callFetch(quitBody))).events
   await new Promise(resolve => setTimeout(resolve, 400))
-  const quitFinal = (await readSSE(await callFetch(continuation(quitBody, quitEvents, "late-output")))).events
-  check("a result agy stopped waiting for is delivered in a follow-up prompt", stopOf(quitFinal) === "end_turn" && textOf(quitFinal).includes("Late result seen: late-output"), textOf(quitFinal))
+  const quitCont = continuation(quitBody, quitEvents, "late-output")
+  const quitFinal = (await readSSE(await callFetch(quitCont))).events
+  // agy replied after it stopped waiting: the turn ends on that reply, never
+  // a second reply glued onto it (plugins#1961), and the result opens the
+  // next prompt
+  check("a result agy stopped waiting for after it replied leaves the reply alone", stopOf(quitFinal) === "end_turn" && textOf(quitFinal) === "I will not wait. deferred", textOf(quitFinal))
+  const quitNext = { ...quitCont, messages: [...quitCont.messages, { role: "assistant", content: textOf(quitFinal) }, { role: "user", content: "what did it print?" }] }
+  const quitNextEvents = (await readSSE(await callFetch(quitNext))).events
+  check("a result agy stopped waiting for is delivered in the next prompt", stopOf(quitNextEvents) === "end_turn" && textOf(quitNextEvents).includes("Late result seen: late-output"), textOf(quitNextEvents))
 
   const renamedLongBody = { model, messages: [{ role: "user", content: "LONGTOOL renamed id" }], tools: [echoTool] }
   const renamedLongEvents = (await readSSE(await callFetch(renamedLongBody))).events
@@ -2530,12 +2581,12 @@ for (const location of ["inline", "system", "developer", "user"]) {
     model,
     messages: [{
       role: "user",
-      content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }],
+      content: [{ type: "document", source: { type: "base64", media_type: "application/zip", data: "UEsDBA==" } }],
     }],
   })
   const pdfError = await pdfRes.json()
-  check("binary PDF document block returns HTTP 400 that says what to do",
-    pdfRes.status === 400 && /PDF attached as a document is not supported/.test(pdfError.error?.message) &&
+  check("a binary document other than a PDF returns HTTP 400 that says what to do",
+    pdfRes.status === 400 && /application\/zip file attached as a document is not supported/.test(pdfError.error?.message) &&
     /Paste the document's text/.test(pdfError.error?.message), JSON.stringify(pdfError))
 
   // A client's URL document (daoche_wuzui on X) and a base64 text file go
@@ -3146,8 +3197,8 @@ for (const location of ["inline", "system", "developer", "user"]) {
 }
 
 {
-  // AGY_BRIDGE_MINIMAL_AGENT=1 drops agy's own prompt components, for a session started after it is set.
-  check("no ban-risk warning while AGY_BRIDGE_MINIMAL_AGENT is off", minimalWarnings.length === 0, minimalWarnings.join(""))
+  // AGY_BRIDGE_MINIMAL_AGENT=1 once dropped agy's own prompt components; agy's default agent has no such switch.
+  check("no warning while AGY_BRIDGE_MINIMAL_AGENT is off", minimalWarnings.length === 0, minimalWarnings.join(""))
   const before = inits().length
   process.env.AGY_BRIDGE_MINIMAL_AGENT = "1"
   try {
@@ -3159,17 +3210,15 @@ for (const location of ["inline", "system", "developer", "user"]) {
   } finally {
     delete process.env.AGY_BRIDGE_MINIMAL_AGENT
   }
-  const minimal = inits().slice(before).filter(event => event.agentConfig?.includes("excludeDefaultComponents: true"))
-  const init = inits().slice(before).at(-1)
-  check("AGY_BRIDGE_MINIMAL_AGENT=1 turns on the minimal agent", !!init && init.agentConfig.includes("excludeDefaultComponents: true"), init?.agentConfig)
-  check("AGY_BRIDGE_MINIMAL_AGENT=1 prints its ban-risk warning once for two sessions", minimal.length >= 2 && minimalWarnings.length === 1
-    && /no longer look like the official agy client's/.test(minimalWarnings[0]) && /banned/.test(minimalWarnings[0]) && /Not recommended/.test(minimalWarnings[0]),
-    `${minimal.length} minimal sessions; ${minimalWarnings.join("")}`)
+  const opened = inits().slice(before).filter(event => event.args.includes("--ide-mcp-port"))
+  check("AGY_BRIDGE_MINIMAL_AGENT=1 still runs agy's default agent", opened.length >= 2 && opened.every(event => !event.args.includes("--agent") && !event.agentDefinitions), JSON.stringify(opened.map(event => event.args)))
+  check("AGY_BRIDGE_MINIMAL_AGENT=1 says once, for two sessions, that it has no effect", minimalWarnings.length === 1 && /no longer has an effect/.test(minimalWarnings[0]),
+    `${opened.length} sessions; ${minimalWarnings.join("")}`)
 }
 
 {
   // the bridge's sessions; the bare `agy acp` model probe only lists models
-  const sessions = inits().filter(event => event.args.includes("--agent"))
+  const sessions = inits().filter(event => event.args.includes("--ide-mcp-port"))
   const without = sessions.filter(event => !event.args.includes("--include-default-customizations=false"))
   check("an agy whose acp --help lists it starts without the machine's own customizations (#1166)", sessions.length > 0 && without.length === 0, JSON.stringify(without.map(event => event.args)))
   const talkative = sessions.filter(event => !event.args.includes("--disable-telemetry"))

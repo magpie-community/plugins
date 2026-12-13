@@ -1,0 +1,413 @@
+{
+  "currentTime": 1790000000000,
+  "note": {
+    "interactInfo": {
+      "likedCount": "1",
+      "collectedCount": "4",
+      "commentCount": "14",
+      "shareCount": "4"
+    },
+    "tagList": [
+      {
+        "id": "fixture-tag-1",
+        "name": "示例标签 1",
+        "type": "topic"
+      },
+      {
+        "id": "fixture-tag-2",
+        "name": "示例标签 2",
+        "type": "topic"
+      },
+      {
+        "type": "topic",
+        "id": "fixture-tag-3",
+        "name": "示例标签 3"
+      }
+    ],
+    "atUserList": [],
+    "ipLocation": "示例地区",
+    "noteId": "note-fixture-1",
+    "imageList": [
+      {
+        "infoList": [],
+        "stream": {},
+        "fileId": "fixture-file-id-1",
+        "height": 1273,
+        "traceId": "",
+        "urlPre": "",
+        "urlDefault": "https://example.com/note-fixture-1.jpg",
+        "livePhoto": false,
+        "width": 716,
+        "url": ""
+      },
+      {
+        "fileId": "fixture-file-id-2",
+        "url": "",
+        "urlPre": "",
+        "urlDefault": "https://example.com/note-fixture-2.jpg",
+        "height": 4095,
+        "width": 2303,
+        "traceId": "",
+        "infoList": [],
+        "stream": {},
+        "livePhoto": false
+      }
+    ],
+    "time": 1794801582000,
+    "lastUpdateTime": 1794801582000,
+    "shareInfo": {},
+    "type": "normal",
+    "title": "示例笔记标题",
+    "desc": "示例正文第一行\n示例正文第二行",
+    "user": {
+      "userId": "user-fixture",
+      "nickname": "示例作者",
+      "avatar": "",
+      "xsecToken": ""
+    },
+    "xsecToken": ""
+  },
+  "comments": {
+    "list": [
+      {
+        "id": "c-1",
+        "atUsers": [],
+        "liked": false,
+        "showTags": [
+          "is_author"
+        ],
+        "subCommentCount": 0,
+        "subComments": [],
+        "subCommentCursor": "",
+        "likeCount": "0",
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 1",
+          "image": ""
+        },
+        "subCommentHasMore": false,
+        "status": 0,
+        "createTime": 1795424752000,
+        "invalid": false,
+        "noteId": "id-5",
+        "content": "示例评论 1",
+        "ipLocation": "示例地区",
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "showTags": [],
+        "id": "c-2",
+        "noteId": "id-5",
+        "status": 0,
+        "createTime": 1795425295000,
+        "ipLocation": "示例地区",
+        "subCommentCount": 0,
+        "subComments": [],
+        "subCommentCursor": "",
+        "content": "示例评论 2",
+        "atUsers": [],
+        "liked": false,
+        "invalid": false,
+        "likeCount": "0",
+        "subCommentHasMore": false,
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 2",
+          "image": ""
+        },
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "subComments": [],
+        "subCommentCursor": "",
+        "status": -2,
+        "atUsers": [],
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 3",
+          "image": ""
+        },
+        "noteId": "id-5",
+        "content": "示例评论 3",
+        "liked": false,
+        "showTags": [],
+        "ipLocation": "示例地区",
+        "invalid": false,
+        "id": "c-3",
+        "likeCount": "0",
+        "subCommentCount": 0,
+        "subCommentHasMore": false,
+        "createTime": 1795621047000,
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "subCommentCount": 0,
+        "status": -2,
+        "liked": false,
+        "likeCount": "0",
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 4",
+          "image": ""
+        },
+        "ipLocation": "示例地区",
+        "showTags": [],
+        "subCommentHasMore": false,
+        "subCommentCursor": "",
+        "id": "c-4",
+        "atUsers": [],
+        "createTime": 1795423352000,
+        "invalid": false,
+        "noteId": "id-5",
+        "content": "示例评论 4",
+        "subComments": [],
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "subComments": [],
+        "id": "c-5",
+        "subCommentCount": 0,
+        "subCommentHasMore": false,
+        "invalid": false,
+        "noteId": "id-5",
+        "status": -2,
+        "content": "示例评论 5",
+        "likeCount": "0",
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 5",
+          "image": ""
+        },
+        "ipLocation": "示例地区",
+        "subCommentCursor": "",
+        "showTags": [],
+        "atUsers": [],
+        "liked": false,
+        "createTime": 1795418991000,
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "ipLocation": "示例地区",
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 6",
+          "image": ""
+        },
+        "subCommentCount": 0,
+        "subComments": [],
+        "subCommentCursor": "",
+        "status": -2,
+        "atUsers": [],
+        "likeCount": "0",
+        "invalid": false,
+        "content": "示例评论 6",
+        "showTags": [],
+        "subCommentHasMore": false,
+        "id": "c-6",
+        "noteId": "id-5",
+        "liked": false,
+        "createTime": 1794977302000,
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "ipLocation": "示例地区",
+        "id": "c-7",
+        "content": "示例评论 7",
+        "atUsers": [],
+        "subCommentCount": 0,
+        "subComments": [],
+        "subCommentCursor": "",
+        "likeCount": "0",
+        "showTags": [],
+        "status": -2,
+        "liked": false,
+        "subCommentHasMore": false,
+        "invalid": false,
+        "noteId": "id-5",
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 7",
+          "image": ""
+        },
+        "createTime": 1794884758000,
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "subComments": [],
+        "invalid": false,
+        "noteId": "id-5",
+        "liked": false,
+        "showTags": [],
+        "subCommentCursor": "",
+        "subCommentHasMore": false,
+        "id": "c-8",
+        "atUsers": [],
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 8",
+          "image": ""
+        },
+        "createTime": 1794836876000,
+        "ipLocation": "示例地区",
+        "status": -2,
+        "likeCount": "0",
+        "content": "示例评论 8",
+        "subCommentCount": 0,
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "id": "c-9",
+        "noteId": "id-5",
+        "content": "示例评论 9",
+        "atUsers": [],
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 9",
+          "image": ""
+        },
+        "ipLocation": "示例地区",
+        "likeCount": "1",
+        "showTags": [],
+        "createTime": 1794827162000,
+        "subComments": [],
+        "subCommentCursor": "",
+        "subCommentHasMore": false,
+        "invalid": false,
+        "status": -2,
+        "liked": false,
+        "subCommentCount": 0,
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "subCommentCount": 0,
+        "noteId": "id-5",
+        "liked": false,
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 10",
+          "image": ""
+        },
+        "ipLocation": "示例地区",
+        "subCommentCursor": "",
+        "invalid": false,
+        "status": -2,
+        "content": "示例评论 10",
+        "subComments": [],
+        "showTags": [],
+        "createTime": 1794817578000,
+        "subCommentHasMore": false,
+        "id": "c-10",
+        "atUsers": [],
+        "likeCount": "0",
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "subComments": [],
+        "liked": false,
+        "createTime": 1794802004000,
+        "subCommentCount": 0,
+        "noteId": "id-5",
+        "likeCount": "0",
+        "ipLocation": "示例地区",
+        "status": -2,
+        "content": "示例评论 11",
+        "showTags": [],
+        "subCommentCursor": "",
+        "subCommentHasMore": false,
+        "invalid": false,
+        "id": "c-11",
+        "atUsers": [],
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 11",
+          "image": ""
+        },
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      },
+      {
+        "status": -2,
+        "content": "示例评论 12",
+        "showTags": [],
+        "ipLocation": "示例地区",
+        "subComments": [
+          {
+            "id": "c-12-r1",
+            "userInfo": {
+              "userId": "user-fixture",
+              "nickname": "示例子回复者 1",
+              "image": ""
+            },
+            "content": "示例子回复 1",
+            "createTime": 1790000000000,
+            "ipLocation": "示例地区",
+            "likeCount": "0",
+            "showTags": [],
+            "pictures": [],
+            "subComments": []
+          },
+          {
+            "id": "c-12-r2",
+            "userInfo": {
+              "userId": "user-fixture",
+              "nickname": "示例子回复者 2",
+              "image": ""
+            },
+            "content": "示例子回复 2",
+            "createTime": 1790000060000,
+            "ipLocation": "示例地区",
+            "likeCount": "1",
+            "showTags": [],
+            "pictures": [],
+            "subComments": []
+          }
+        ],
+        "noteId": "id-5",
+        "invalid": false,
+        "subCommentCursor": "",
+        "liked": false,
+        "userInfo": {
+          "userId": "user-fixture",
+          "nickname": "示例评论者 12",
+          "image": ""
+        },
+        "subCommentCount": 2,
+        "subCommentHasMore": false,
+        "id": "c-12",
+        "atUsers": [],
+        "likeCount": "0",
+        "createTime": 1794801945000,
+        "expended": false,
+        "hasMore": false,
+        "pictures": []
+      }
+    ],
+    "cursor": "cursor-fixture",
+    "hasMore": false,
+    "loading": false,
+    "firstRequestFinish": true
+  },
+  "seoRobots": "",
+  "widgets": []
+}

@@ -336,6 +336,7 @@ test("CN campaigns carry Qoder CN's own device identity, environment 0", async (
   const p = await loader(QoderCNAuthPlugin, (u, init) => {
     expect(init.headers["Cosy-MachineToken"]).toBe("sdk-token-u1")
     expect(init.headers["Cosy-MachineType"]).toBe(MACHINE_TYPE)
+    expect(init.headers["Cosy-MachineCode"]).toBe("fixture-code")
     return json(u.pathname.endsWith("/claim") ? { status: "CLAIMED" } : LIST)
   })
   const url = "https://openapi.qoder.com.cn/sash/api/v1/me/campaigns"
@@ -470,6 +471,21 @@ test("a chat carries the device identity a check-in read, and runs no helper of 
   expect(reads).toHaveLength(1)
   expect(chats[1]["Cosy-MachineToken"]).toBe("sdk-token-u1")
   expect(chats[1]["Cosy-MachineType"]).toBe(MACHINE_TYPE)
+  expect(chats[1]["Cosy-MachineCode"]).toBe("fixture-code")
   expect(chats[1]["Cosy-MachineId"]).toBe("m1")
   expect(chats[1]["Cosy-ClientIp"]).toBeUndefined()
 })
+
+// plugins#2186: a helper that names no machine code, or one that isn't
+// header-safe, still gives the token and type; the code is only left off.
+for (const machineCode of [undefined, "", "code\ninvalid"]) {
+  test(`a native identity without a usable machine code goes without Cosy-MachineCode: ${JSON.stringify(machineCode)}`, async () => {
+    nativeOutput = (uid) => JSON.stringify({ machineToken: "sdk-token-" + uid, machineType: MACHINE_TYPE, ...(machineCode === undefined ? {} : { machineCode }) })
+    const p = await loader(QoderCNAuthPlugin, (u, init) => {
+      expect(init.headers["Cosy-MachineToken"]).toBe("sdk-token-u1")
+      expect("Cosy-MachineCode" in init.headers).toBe(false)
+      return json(LIST)
+    })
+    expect((await p.fetch("https://openapi.qoder.com.cn/sash/api/v1/me/campaigns")).status).toBe(200)
+  })
+}

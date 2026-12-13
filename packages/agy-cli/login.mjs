@@ -1,4 +1,5 @@
 import os from "node:os"
+import { oldAgyError } from "./agy-version.mjs"
 import { spawnAgy } from "./platform.mjs"
 
 // The Google sign-in, run by agy itself: `agy acp --login` (agy 1.5 and
@@ -17,6 +18,9 @@ export const LOGIN_START_MS = 30_000
 export const LOGIN_FINISH_MS = 60_000
 
 const SIGN_IN_LINK = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/
+// An agy with no `agy acp --login` (before 1.5.0): one older still has no
+// acp and takes "acp" for a prompt, a later one prints acp's usage.
+const NO_LOGIN = /Prompts are read only from|unexpected argument "acp|Usage:/
 
 let pending = null
 
@@ -83,10 +87,9 @@ export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_
       if (pending === child) pending = null
       exited = exited ?? { code }
       for (const w of waiters.splice(0)) w()
-      // agy before 1.5 has no --login: it prints acp's usage and exits
-      if (/Usage:/.test(out) && !SIGN_IN_LINK.test(out)) {
-        settle({ error: "this agy can't sign in from magpie (it has no `agy acp --login`). Update it with `agy update`, or run `agy` in a terminal once to sign in, then try again." })
-      }
+      // an agy too old to sign in says so, with what to run, not its own
+      // complaint about the arguments
+      if (NO_LOGIN.test(out) && !SIGN_IN_LINK.test(out)) settle({ error: oldAgyError("", agy) })
       settle({ error: `agy exited before printing a sign-in link${lastLine(out) ? `: ${lastLine(out)}` : ""}` })
     })
 

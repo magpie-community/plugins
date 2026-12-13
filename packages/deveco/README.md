@@ -1,0 +1,97 @@
+# @magpie-community/opencode-deveco-auth
+
+The built-in models of **DevEco Code** (Huawei's OpenCode fork for HarmonyOS, npm
+`@deveco/deveco-code`) in OpenCode and magpie, signed in with your **HUAWEI ID** the way DevEco
+Code signs in. Provider id `deveco`.
+
+These are DevEco Studio's CodeGenie models behind a HUAWEI ID, served from
+`cn.devecostudio.huawei.com`. They are not Huawei Cloud MaaS: for CodeArts and OfficeAce (Huawei
+Cloud IAM) use `@magpie-community/opencode-codearts-auth`.
+
+> **Unofficial.** This package is not affiliated with, authorized or endorsed by Huawei or DevEco
+> Code; their names and marks belong to their owners. It talks to the endpoints DevEco Code uses
+> and identifies itself the way DevEco Code does, which may not be allowed by Huawei's terms, and
+> those endpoints may change at any time. Use it at your own risk, including the risk of
+> restrictions on your account.
+>
+> **Not tried with a real HUAWEI ID yet.** Every request is read from DevEco Code 0.2.6's own MIT
+> source and tested against a fake server, not against Huawei. If something doesn't work, please
+> open an issue with the error.
+
+## Who can use it
+
+What DevEco Code asks of an account, this asks too:
+
+- a **mainland China** HUAWEI ID (DevEco Code serves no other region);
+- **real-name verification** done for that HUAWEI ID;
+- DevEco Code's **product agreements accepted** on this computer: install DevEco Code, sign in
+  once and accept them (or run `deveco auth consent`). The plugin reads DevEco Code's own record,
+  `$XDG_STATE_HOME/deveco/product-agreement.json` (else `~/.local/state/deveco/…`, on every
+  system), and starts no sign-in without it;
+- no use from a European time zone, which DevEco Code refuses (`451`).
+
+## Install
+
+```sh
+magpie plugin add @magpie-community/opencode-deveco-auth
+magpie plugin login deveco
+```
+
+or install it from magpie's Plugins page and sign in there.
+
+## Sign-in
+
+**Sign in with HUAWEI ID** listens on `127.0.0.1` at DevEco Code's own ports (10101, then
+34567 to 34570; the login page sends the browser back to one of them), and opens
+`/console/DevEcoIDE/apply`. The callback's tempToken is traded at
+`authrouter/auth/api/temptoken/check` for a JWT, and the JWT is checked at
+`authrouter/auth/api/jwToken/check` for a 30-minute access token and the account. The JWT is the
+lasting credential, kept as the account's refresh token; a renewal is the same check with
+`refresh: true` and keeps the JWT. magpie renews it 5 minutes before it is due. A JWT Huawei no
+longer takes ends the sign-in; a renewal that fails for now keeps it. Since DevEco Code uses the
+same ports, don't sign in to both at the same moment.
+
+## Models
+
+The account's own list from `codeGenie/modelConfig`, with the ids its exclusion list names left
+out, mapped as DevEco Code maps them: `thinking_mode: on` is a reasoning model,
+`tool_call_mode: tool_calls` calls tools, `reasoning_effort`'s levels are the model's variants
+and its default is sent when the caller names none. There is no list before signing in.
+
+## Requests
+
+OpenAI chat completions at `/sse/codeGenie/maas/v2`, with DevEco Code's headers: the access
+token, `lang`, a `Chat-Id` kept per session, `Session-Id` and the `x-deveco-*` headers,
+`User-Agent: deveco/0.2.6`, and `X-DevEco-Improvement-Enabled: false`. A reasoning model gets
+`thinking: { type: "enabled" }`. A call that isn't streamed goes to `/no-stream/chat/completions`.
+When a reply has been read, or the caller stops reading it, the plugin leaves the model's queue
+(`exitSessionQueue`), as DevEco Code does. Queue and rate errors come back as Huawei sends them.
+
+## Usage
+
+The account's credits from `codeGenie/credit/query`. Where credits aren't on for the account,
+the hourly, weekly and monthly windows of `queryUsageQuota`.
+
+---
+
+## 中文
+
+**DevEco Code**（华为面向鸿蒙的 OpenCode 分支）的内置模型，用**华为账号**按 DevEco Code 的方式登录，
+供 OpenCode 和 magpie 使用。provider id 为 `deveco`。这些是 DevEco Studio CodeGenie 的模型，不是华为云
+MaaS（华为云 CodeArts / OfficeAce 请用 `@magpie-community/opencode-codearts-auth`）。
+
+> **非官方**，与华为及 DevEco Code 无关，按 DevEco Code 的方式调用其接口，可能不符合华为的条款，接口也可能随时变化，
+> 风险自负。**尚未用真实华为账号试过**：所有请求读自 DevEco Code 0.2.6 的 MIT 源码，只在模拟服务器上测试过。
+> 遇到问题请带上报错开 issue。
+
+使用条件与 DevEco Code 相同：中国大陆华为账号、已完成实名认证、已在本机的 DevEco Code 里同意产品协议（或运行
+`deveco auth consent`），且不在欧洲时区使用。
+
+```sh
+magpie plugin add @magpie-community/opencode-deveco-auth
+magpie plugin login deveco
+```
+
+登录时插件在 `127.0.0.1` 的 10101、34567–34570 端口等待回调（与 DevEco Code 相同，请不要同时登录两者），
+用 tempToken 换取 JWT，再换取 30 分钟有效的 access token；JWT 作为长期凭据，magpie 会在到期前 5 分钟续期。
+模型列表来自账号自己的 `codeGenie/modelConfig`；用量显示积分，未开通积分的账号显示小时、周、月额度。

@@ -54,11 +54,27 @@ function saidOf(row, status) {
   return parts.join(" · ")
 }
 
+// naming puts which of the two calls failed in front of what it answered;
+// the body's words it already carries stay as they are (plugins#2342).
+function naming(call, error) {
+  const message = `${call}: ${error?.message ?? error}`
+  if (error instanceof Error) {
+    error.message = message
+    return error
+  }
+  return new Error(message)
+}
+
 // checkinOf runs one day's sign-in. The status is read first: it costs
 // nothing, it says whether the activity is even open, and it is what tells
 // an already-signed day apart from a fresh claim.
 export async function checkinOf(creds, { signal } = {}) {
-  const status = await signInStatus(creds, { signal })
+  let status
+  try {
+    status = await signInStatus(creds, { signal })
+  } catch (error) {
+    throw naming("sign-in status call", error)
+  }
   const row = (status?.results ?? [])[0]
   if (!row) return { outcome: "ineligible", message: `Tabbit knows no sign-in for ${SIGN_IN_SCENES.join(", ")}` }
   if (row.activity_open === false) {
@@ -68,7 +84,12 @@ export async function checkinOf(creds, { signal } = {}) {
     return { outcome: "done", streak: Number(row.signed_days) || undefined, message: saidOf(row, status) || "already signed in today" }
   }
 
-  const result = await signIn(creds, { signal })
+  let result
+  try {
+    result = await signIn(creds, { signal })
+  } catch (error) {
+    throw naming("sign-in call", error)
+  }
   const answered = (result?.results ?? [])[0]
   const word = String(answered?.sign_in_result ?? "").toLowerCase()
   const reward = rewardOf(answered) ?? rewardOf(row)

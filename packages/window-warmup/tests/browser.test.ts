@@ -2,7 +2,8 @@
 // Playwright 是可选依赖：仓库不安装它，评审机通过 NODE_PATH 提供（1.62.0，Chromium + WebKit）。
 // 导入失败或浏览器启动失败时整组跳过，仓库根目录的 bun test 不受影响。
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startService, type ServiceHandle } from "../src/server";
@@ -14,6 +15,7 @@ const restoreMagpieDirs = pinMagpieDirsForTest();
 // Playwright 的最小类型面：不依赖它的类型声明，没装也能通过 tsc
 interface Locator {
   click(): Promise<void>;
+  textContent(): Promise<string | null>;
   fill(v: string): Promise<void>;
   first(): Locator;
   waitFor(o?: { timeout?: number }): Promise<void>;
@@ -242,6 +244,95 @@ for (const [name, engine] of ENGINES) {
         for (const id of ids) {
           await fetch(`${base}/api/tasks/${id}`, { method: "DELETE", headers: { "x-window-warmup-token": token } });
         }
+      }
+    },
+    90_000,
+  );
+}
+
+/** 服务的端口：测试自己一直握着（port 0），先让连接落空（收下就断，像换宿主的空档里没人应答），
+ * 再换成应答 HTTP（服务起来了） */
+function servicePort(): Promise<{ port: number; up: () => void; stop: () => Promise<void> }> {
+  let serving = false;
+  const sockets = new Set<Socket>();
+  const srv = createServer((sock) => {
+    sockets.add(sock);
+    sock.on("close", () => sockets.delete(sock));
+    sock.on("error", () => {});
+    if (!serving) {
+      sock.destroy();
+      return;
+    }
+    sock.once("data", () => {
+      const body = "<!doctype html><title>up</title><p>warmup service up</p>";
+      sock.end(`HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`);
+    });
+  });
+  return new Promise((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () =>
+      resolve({
+        port: (srv.address() as AddressInfo).port,
+        up: () => {
+          serving = true;
+        },
+        stop: () =>
+          new Promise<void>((done) => {
+            for (const s of sockets) s.destroy();
+            srv.close(() => done());
+          }),
+      }),
+    );
+  });
+}
+
+// 只在 WebKit 里跑：macOS（WKWebView）与 Linux（WebKitGTK）的 magpie 窗口都是 WebKit，框架跳到
+// 没人应答的地址会原地留在带路页、不报错，这正是「一直停在正在连接」。Chromium（Windows 的
+// WebView2）会把框架换成它自己的错误页，带路页的脚本随之没了，这里帮不上，也不会一直停在带路页。
+for (const [name, engine] of ENGINES.filter(([n]) => n === "webkit")) {
+  testBrowser(
+    `${name}：带路页跳到还没起来的服务 → 不一直停在「正在连接」，服务起来后自己接上（#2127）`,
+    async () => {
+      const svcPort = await servicePort();
+      const pageDir = join(import.meta.dir, "..", "page");
+      // magpie 的样子：沙箱框架（allow-scripts）+ connect-src 'none'；bridge 换成桩，给出端口
+      const bridge = `window.magpie = { ready: Promise.resolve({ dark: false, lang: "en" }), service: "", options: { get: async () => ({ port: ${svcPort.port} }) } };`;
+      const host: ReturnType<typeof Bun.serve> = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req: Request): Promise<Response> {
+          const path = new URL(req.url).pathname;
+          const own = `http://127.0.0.1:${host.port}/p/`;
+          const csp = `sandbox allow-scripts; default-src 'none'; script-src ${own}; style-src ${own} 'unsafe-inline'; img-src ${own} data:; connect-src 'none'; frame-src 'none'; frame-ancestors 'self'`;
+          if (path === "/") {
+            return new Response(`<!doctype html><iframe id="f" sandbox="allow-scripts" allow="" src="/p/index.html"></iframe>`, {
+              headers: { "content-type": "text/html" },
+            });
+          }
+          if (path === "/p/index.html") {
+            return new Response(await readFile(join(pageDir, "index.html"), "utf8"), {
+              headers: { "content-type": "text/html", "content-security-policy": csp },
+            });
+          }
+          if (path === "/p/_magpie/bridge.js") return new Response(bridge, { headers: { "content-type": "text/javascript" } });
+          if (path === "/p/boot.js") {
+            return new Response(await readFile(join(pageDir, "boot.js"), "utf8"), { headers: { "content-type": "text/javascript" } });
+          }
+          return new Response("no", { status: 404 });
+        },
+      });
+      const browser = await engine.launch();
+      try {
+        const page = await browser.newPage();
+        await page.goto(`http://127.0.0.1:${host.port}/`);
+        const f = page.frameLocator("#f");
+        await f.getByText("isn't answering yet").waitFor({ timeout: 15_000 });
+        svcPort.up();
+        await f.getByText("warmup service up").waitFor({ timeout: 30_000 });
+      } finally {
+        await browser.close();
+        host.stop(true);
+        await svcPort.stop();
       }
     },
     90_000,

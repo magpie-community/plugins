@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-model-quota",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "把所有账号、所有供应商的额度窗口换算成 token，按模型合并估算还剩多少。A page in Magpie's window that estimates how many tokens each model has left, merged across every account and provider, from the local usage history.",
   "type": "module",
   "main": "./index.mjs",
@@ -56,12 +56,12 @@
       "file": "page/index.html",
       "icon": "page/icon.svg",
       "service": {
-        "port": 3496,
+        "port": 3495,
         "option": "port"
       }
     },
     "options": {
-      "port": 3496
+      "port": 3495
     },
     "permissions": [],
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMwZjE3MmEiLz48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIj48cGF0aCBkPSJNMTQgMjJoMzZNMTQgMzJoMzZNMTQgNDJoMjIiLz48L2c+PC9zdmc+"

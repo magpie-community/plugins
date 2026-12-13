@@ -102,6 +102,8 @@ test('chat adds authenticated account metadata while preserving tools and messag
     assert.deepEqual(sent.messages, payload.messages)
     assert.deepEqual(sent.tools, payload.tools)
     assert.equal(init.headers.get('tenant'), 'test-tenant')
+    assert.equal(init.headers.get('x-joycode-caller'), 'IDE')
+    assert.ok(init.headers.get('x-joycode-ide-version'))
     return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
   })
   const hooks = await plugin.server({})

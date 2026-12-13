@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import http from "node:http";
 
 import { canonModel, cleanModelName, classifyWindow, periodHours, tokensOf } from "../lib/report.mjs";
 import { startServer } from "../lib/server.mjs";
+import { openPage } from "../../../scripts/fake-page.mjs";
 
 // 测试不去问真实的网关：指向一个没人监听的端口，额度就取自 quotas.json。
 process.env.MAGPIE_ADDR = "127.0.0.1:1";
@@ -152,6 +153,69 @@ test("another host name or origin is refused", async () => {
       origin: "http://localhost:9999",
     });
     assert.equal(otherOrigin.status, 403);
+  } finally {
+    await info.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// plugins#1813: a host swap brings up a copy of the service with a key of its
+// own. The page's own script, run against real copies of the service, loads
+// the page again once for the new key, and doesn't loop on a key that stays
+// refused (sessionStorage throws in magpie's sandboxed frame, as it does here).
+test("after a host swap the page loads itself again once for the new key", async () => {
+  const dir = fixture();
+  const app = readFileSync(new URL("../ui/app.js", import.meta.url), "utf8");
+  let info = await startServer({ port: 0, configDir: dir });
+  const port = info.port;
+  const answers = [];
+  const pageFetch = async (url, init) => {
+    const res = await fetch(url, init);
+    if (new URL(url).pathname === "/api/report") answers.push(res.status);
+    return res;
+  };
+  const open = async (url, key) => {
+    if (key === undefined) {
+      const u = new URL(url);
+      const doc = await get(port, u.pathname + u.search, { host: `127.0.0.1:${port}`, "sec-fetch-mode": "navigate" });
+      assert.equal(doc.status, 200);
+      key = /name="magpie-quota-key" content="([^"]+)"/.exec(doc.body)?.[1];
+    }
+    const page = openPage({ url, scripts: [app], meta: { "magpie-quota-key": key }, fetch: pageFetch });
+    await page.settle();
+    assert.deepEqual(page.errors, []);
+    return page;
+  };
+  try {
+    const url = `http://127.0.0.1:${port}/?theme=dark&lang=en`;
+    const page = await open(url);
+    assert.deepEqual(answers, [200]);
+
+    await info.close();
+    info = await startServer({ port, configDir: dir });
+    await page.fire("refresh");
+    assert.deepEqual(answers, [200, 401]);
+    assert.equal(page.replaced.length, 1, "the page loads itself again");
+    const next = new URL(page.replaced[0]);
+    assert.equal(next.searchParams.get("theme"), "dark");
+
+    const again = await open(next.href);
+    assert.deepEqual(answers, [200, 401, 200], "the new document carries the new key");
+    assert.deepEqual(again.replaced, []);
+
+    // A later swap recovers too: this document's key was let in.
+    await info.close();
+    info = await startServer({ port, configDir: dir });
+    await again.fire("refresh");
+    assert.equal(again.replaced.length, 1);
+
+    // A document from such a reload whose key is refused anyway stays put.
+    answers.length = 0;
+    const stuck = await open(`${url}&reauth=1`, "not-the-key");
+    await stuck.fire("refresh");
+    assert.deepEqual(answers, [401, 401]);
+    assert.deepEqual(stuck.replaced, [], "no reload loop");
+    assert.equal(stuck.reloads, 0);
   } finally {
     await info.close();
     rmSync(dir, { recursive: true, force: true });

@@ -178,6 +178,108 @@ function safeJSON(text) {
   }
 }
 
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  bsol: "\\",
+  percnt: "%",
+  colon: ":",
+  semi: ";",
+  comma: ",",
+  period: ".",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+  tilde: "~",
+  quest: "?",
+  num: "#",
+}
+
+function decodeHtmlOnce(text) {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (full, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    return HTML_ENTITIES[named.toLowerCase()] ?? full
+  })
+}
+
+function decodeHtmlEntities(text) {
+  const s = String(text ?? "")
+  if (!s.includes("&")) return s
+  const once = decodeHtmlOnce(s)
+  return once.includes("&") ? decodeHtmlOnce(once) : once
+}
+
+function secretForms(secrets) {
+  const bases = new Set()
+  for (const raw of secrets) {
+    const s = clean(raw)
+    if (s.length >= 8) bases.add(s)
+    if (/%[0-9a-f]{2}/i.test(s)) {
+      try {
+        const dec = clean(decodeURIComponent(s))
+        if (dec.length >= 8) bases.add(dec)
+      } catch {}
+    }
+  }
+  const forms = new Set()
+  for (const s of bases) {
+    const jsonEsc = JSON.stringify(s).slice(1, -1)
+    const uriComp = encodeURIComponent(s)
+    const uri = encodeURI(s)
+    for (const f of [
+      s,
+      s.replaceAll("/", "\\/"),
+      jsonEsc,
+      jsonEsc.replaceAll("/", "\\/"),
+      uriComp,
+      uriComp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+      uriComp.replaceAll("%20", "+"),
+      uri,
+      uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+    ]) {
+      if (f.length >= 8) forms.add(f)
+    }
+  }
+  return [...forms].sort((a, b) => b.length - a.length)
+}
+
+// replySaid keeps only the reply's own words for an error message: HTML tags
+// stripped, whitespace collapsed, and the account's cookies, JWTs and Bearer
+// values masked (plugins#2396).
+export function replySaid(text, creds, max = 200) {
+  const raw = clean(text)
+  if (!raw) return ""
+  const head = raw.slice(0, 16384)
+  let said = /^\s*</.test(head)
+    ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+    : head
+  said = decodeHtmlEntities(said).replace(/\s+/g, " ").trim()
+  const secrets = [creds?.header, creds?.token]
+  for (const part of String(creds?.header ?? "").split(";")) {
+    const eq = part.indexOf("=")
+    if (eq >= 0) secrets.push(part.slice(eq + 1).trim())
+  }
+  for (const form of secretForms(secrets)) said = said.replaceAll(form, "…")
+  said = said
+    .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
+    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+  return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
+}
+
 // refusalOf reads a 401/403 once: Tabbit's code, and whether it is the
 // paywall (the account is fine) or the sign-in being refused.
 async function refusalOf(res) {
@@ -276,9 +378,16 @@ async function call(creds, path, init = {}, signal, { totalTimeout = true, settl
   }
 
   if (refusal?.page) {
-    const title = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(refusal.body)?.[1]?.trim()
+    const rawTitle = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(refusal.body)?.[1]?.trim()
+    const title = rawTitle ? replySaid(rawTitle, creds, 120) : ""
+    let detail = ""
+    if (title) detail = ` (${title})`
+    else {
+      const said = replySaid(refusal.body, creds, 200)
+      if (said) detail = `: ${said}`
+    }
     const error = new TabbitError(
-      `Tabbit's service answered HTTP ${res.status} with an error page${title ? ` (${title})` : `: ${refusal.body.slice(0, 200)}`}; the sign-in was not refused`,
+      `Tabbit's service answered HTTP ${res.status} with an error page${detail}; the sign-in was not refused`,
       { status: res.status },
     )
     const retryAfter = res.headers.get("retry-after")
@@ -287,12 +396,19 @@ async function call(creds, path, init = {}, signal, { totalTimeout = true, settl
   }
   if (refusal) {
     const { body, parsed, detail, code, action, paywalled } = refusal
-    const error = new TabbitError(
-      paywalled
-        ? detail?.details?.message || detail?.message || parsed?.message || "This model needs a paid Tabbit plan."
-        : `Tabbit refused the sign-in (HTTP ${res.status})${body ? `: ${body.slice(0, 200)}` : ""}`,
-      { status: res.status, code: Number.isFinite(code) ? code : undefined, action },
-    )
+    let message = ""
+    if (paywalled) {
+      const paywallText = detail?.details?.message || detail?.message || parsed?.message
+      message = paywallText ? replySaid(paywallText, creds, 200) : "This model needs a paid Tabbit plan."
+    } else {
+      const said = replySaid(body, creds, 200)
+      message = `Tabbit refused the sign-in (HTTP ${res.status})${said ? `: ${said}` : ""}`
+    }
+    const error = new TabbitError(message, {
+      status: res.status,
+      code: Number.isFinite(code) ? code : undefined,
+      action,
+    })
     if (!paywalled) error.signIn = "expired"
     const retryAfter = res.headers.get("retry-after")
     if (retryAfter) error.retryAfter = retryAfter
@@ -305,7 +421,8 @@ async function call(creds, path, init = {}, signal, { totalTimeout = true, settl
     } catch {
       /* nothing to add */
     }
-    const error = new TabbitError(`Tabbit answered HTTP ${res.status}${body ? `: ${body.slice(0, 300)}` : ""}`, { status: res.status })
+    const said = replySaid(body, creds, 300)
+    const error = new TabbitError(`Tabbit answered HTTP ${res.status}${said ? `: ${said}` : ""}`, { status: res.status })
     const retryAfter = res.headers.get("retry-after")
     if (retryAfter) error.retryAfter = retryAfter
     throw error

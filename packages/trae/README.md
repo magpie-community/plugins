@@ -43,12 +43,27 @@ An account of one realm does not sign in to the other: trae.cn's accounts are
 not trae.ai's.
 
 At sign-in the plugin creates the account's device and names it to the
-authorization page: `device_id` and `machine_id` (32 hex). Every
-request then sends that same device. The relays saw requests dropped when the
-device was new each time. A Trae CN `device_id` is 16 digits since 0.2.16, the
-shape of the ids Trae's device service gives its clients (15 or 16 digits);
-Trae Global's stays 19. The daily check-in goes on a 15-digit id made from it
-(see Daily check-in).
+authorization page: `device_id` and `machine_id` (64-hex for Trae CN, 32-hex
+for Trae Global). Every request then sends that same device. The relays saw
+requests dropped when the device was new each time. A Trae CN `device_id` is
+15 digits since 0.2.71, the shape the client's device service registers,
+with a 64-hex machine id; Trae Global's stays 19 digits and 32 hex. Before
+0.2.71 the plugin made a 16-digit id and a 32-hex machine id (19/32 before
+0.2.16), and Trae CN's model host answered those 4011 (shown as 429) while
+the same account worked in the official app. A controlled pair on
+2026-12-11 — same account, same hour, no client — made a fresh 15/64
+sign-in answer `llm_utils_chat` 200 and a fresh 16/32 one answer 4011 on
+both hosts, plain and encrypted, so **no Trae client installation is
+needed**. The shape is not all that decides, though: on another account
+(plugins#2409) a fresh 15/64 sign-in was answered 4011 too, as was every
+device tried, while the official app answered in the same minute; and on
+one machine some 16/32 auths kept working beside others refused (#2358).
+See Errors for what the plugin says then. An auth stored with the old
+16/32 shape cannot be rebound in place: sign in again to use the current
+shape. It is left as stored, not
+signed out automatically, so an old auth that still works is not
+interrupted. The daily check-in uses a 15-digit id (the device itself when
+already 15 digits, else one made from it; see Daily check-in).
 
 ### Enterprise (SaaS) accounts
 
@@ -117,7 +132,8 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
   - The function is the one whose model list has the model, the first that
     names a `__dev` model for it (in the order `chat_v3`, the classic IDE's;
     `solo_work_lite`, SOLO's Work mode; `solo_agent`, the TRAE agent's;
-    `solo_agent_lite`; `solo_coder`, SOLO's coder roster). If Trae answers
+    `solo_agent_lite`; `solo_coder`, SOLO's coder roster; `builder_v3`,
+    the Trae IDE's Builder; `builder`, its default agent). If Trae answers
     4001, 4023 or 1005, the plugin tries the others once and remembers which
     one worked.
   - `session_id` is the conversation's, as the IDE keeps one per conversation:
@@ -140,7 +156,8 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
 - **Headers:** TRAE SOLO CN 0.1.69's (`x-ide-version`/`x-app-version`
   0.1.69, version code 20260917; Trae offers a model only to clients new
   enough for it): `Authorization: Cloud-IDE-JWT …`, `X-Cloudide-Token`,
-  `x-app-id`, the device headers and `x-uid`.
+  `x-app-id`, the device headers and `x-uid`. A model only the Trae CN
+  IDE's list has is asked as that IDE (3.4.30, 20261201; see below).
 - **Answer:** Trae always answers in its own SSE events:
   - `output` gives `response`/`content` and `reasoning_content`/`reasoning`.
     Text under `message`, `delta` or an event with no name is the answer's
@@ -285,11 +302,30 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
 The model list is the account's own, from
 `/api/ide/v1/batch_get_detail_param`, every function's list in one ask, as
 TRAE SOLO CN asks it (`/api/ide/v1/get_detail_param`, one function at a
-time, when the batch gives none). The lists are put together: SOLO and the
+time, when the batch gives none, or only empty lists). Since 2026-12-03
+Trae Global's `get_detail_param` answers an empty list for every function,
+so a read where neither gives a model is a read that failed, not an
+account with none (0.2.64, plugins#1928): the last list that answered
+stands, and magpie is told the list wasn't read now, so it keeps its own.
+The lists are put together: SOLO and the
 TRAE agent list models `chat_v3` doesn't (deepseek-v4.1-flash is the TRAE
 agent's, `solo_agent`), and SOLO's coder roster lists models no other chat
 function does (`glm-5v-turbo`, `kimi-k2.5`, `minimax-m2.7`,
-`qwen-3.6-plus`, each answering through `solo_coder`). Left out are the
+`qwen-3.6-plus`, each answering through `solo_coder`). The Trae IDE's
+own lists are asked too (0.2.63): `builder_v3`, the one its model picker
+shows outside SOLO, and `builder`, its default agent's, as Trae CN 3.4.24
+asks them beside `chat_v3` and `solo_agent`. Before, a model the IDE
+offers only there (a free model in its picker, Kuka in a Discord report) wasn't
+listed. They are asked last, so a model SOLO lists too keeps its
+function. Trae CN also lists some models only to a 3.4.x IDE (0.2.67,
+plugins#2241: `Kuka-T`, `deepseek-v4.1-flash-350K` to `-500K`,
+`glm-5.3_advisor`, `search_agent_dpsk_v4.1_flash`, all in `solo_agent`),
+so a personal Trae CN account's batch is asked a second time, at once, as
+the IDE 3.4.30 (only the four version headers differ). The models only
+that answer has are added and are asked as the IDE too, since Trae answers
+them 4001 as SOLO; every model SOLO lists keeps SOLO's entry and identity.
+That ask failing costs only its models. A model the fallback list doesn't
+name, asked before the list was read, is read for first. Left out are the
 IDE's helpers (`usage` other than
 `chat_completion`: summary, fast_apply…), configs switched off and the
 custom-model slots. An enterprise's own built-in models
@@ -314,7 +350,29 @@ couldn't be asked (#1605). An enterprise model no preset shares a name with
 keeps its `config_name` as its id, and answers to `<provider>//<config_name>`
 too. A refused chat's error names
 the model, the functions tried and the host, says when the account's
-list doesn't have the model, and names a preset's enterprise twin. Context is the list's
+list doesn't have the model, and names a preset's enterprise twin.
+
+On Trae CN an account is listed only the models its plan has (0.2.61).
+Trae's list names every model to every account, each entry's
+`display_contact_config` naming the plans that may use it
+(`access.data.identity_list`: Free 0, Pro 1, Pro+ 2, Ultra 3, Trial 4,
+Lite 5, Express 100), and Trae's IDE greys out the rest; asked anyway,
+Trae answers 1005 with `extra` `{"plan":N}` (a Lite account asking
+Kimi-K3.1-Pro, plan 5). The account's plan is read as trae.cn's own site
+reads it, from the credits page's packs (`ide_user_ent_usage`): each pack
+not hidden whose `product_type` is a plan's (Express 100, Ultra 6, Pro+ 4,
+Pro 1, Lite 8, Free 0), the highest first, then the latest to start; none
+is Free, and a pack bought on top (2, 3, 5, 7, 9) doesn't count. A model
+whose identities leave the plan out is left out of that account's list,
+its Max with it. When the page can't be read, or an entry names no
+identities, nothing is left out; an enterprise seat's plan isn't read, and
+an enterprise model is never left out. A model Trae turns away with a plan
+anyway is left out of that account's list for 6 hours, or until its plan
+reads otherwise (#1501's glm-5.4). Trae Global's billing is another page
+and its plans another table, so its lists are served whole as before.
+**Not tried on a real account of each plan.**
+
+Context is the list's
 `context_window_tokens.max` for a model measured to serve a prompt past its
 `dev` budget on the base entry (yetone/magpie#5809 and the measurements in
 its follow-up, all on Trae CN; the models are listed in `WIDENED`, and
@@ -482,6 +540,33 @@ magpie renews the JWT ten minutes before it ends (`refreshLead`) through
 `auth.refresh`. Each request also checks it, two minutes before the end, for
 OpenCode.
 
+**The refresh token's own end (0.2.68).** A lapse exactly at the JWT's
+14-day end fits a refresh token that ends sooner, and it fits just as well a
+refresh token another client's renewal ended — which only shows when magpie
+first renews at the JWT's end. So the sign-in's refresh-token end is now
+read from the callback (`refreshExpireAt`) and from a renewal's answer
+(`RefreshExpireAt`), kept with the sign-in (`refreshExpiresAt`), and a
+request renews before it when it falls first, though the access token still
+has days left. The lead is a day (`REFRESH_LEAD_MS`), but never more than
+half the life the last renewal gave, so a refresh token that lives under a
+day renews at its halfway point rather than on every request. That lead is
+kept with the sign-in (`refreshLead`) too, so a second magpie process, or a
+restart, renews at the same point instead of once more on its first request.
+A renewal gives a fresh pair, so its end moves ahead and nothing renews
+again at once. A device-bound renewal (Trae CN's own) keeps the refresh
+token, so its end can't move: once it was renewed for that end, the end
+isn't due again for that token (`refreshEndSettled`, kept with the sign-in
+like `refreshLead`), or every request would renew until it passed. A new
+token, or an end that moved later, clears it — including through magpie's
+own renewal, since `auth.refresh` always sends the flag. An answered end
+that isn't in the future is read as unknown (`0`), like a missing one, so a
+past end can't renew on every request. A renewal that was due only for the
+refresh token's end, refused while the JWT still has life, serves the
+request with that JWT and doesn't spend the refused token again: the
+sign-in prompt is left to the JWT's own end, as before. Once this ships, a
+reporter's stored `refreshExpiresAt` against the JWT's `exp` settles which
+of the two it was (plugins#2247).
+
 The account is marked for a new sign-in in these cases:
 
 - the refresh token is turned away;
@@ -496,8 +581,9 @@ IDE may therefore ask you to sign in again after magpie renews.
 | Trae's answer | What the agent gets |
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
-| code 4008 / 1005 (quota, plan; both), 4011 (Global) | 429 |
-| code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model is not available to this account's plan", naming the plan, the model and the functions tried |
+| code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
+| Trae CN's 4011, on every request of an account for 30 minutes with nothing answered between, or on its first request after 30 minutes with none asked (0.2.72) | 429 saying how long, that it isn't a short rate limit, and what others found (the app works, a new sign-in doesn't help; plugins#2409), with `Retry-After: 1800`; before that, Trae's words and `(code 4011)` |
+| code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status |
 
 ### Seeing what is sent
@@ -535,6 +621,11 @@ page the realm bills on:
 - **What it shows:** one Credits window: the credits used of the packs'
   total, with the share, which magpie shows as used or left like
   WorkBuddy's.
+- **Free credits (since 0.2.70):** the window says `free` while a live pack
+  with credits left was given for nothing: Trae charged nothing for it
+  (`charge_amount` 0, as the monthly 每月登录赠送 pack and each 签到奖励
+  reward are) and it is no paid plan's own pack. A magpie group spending
+  free quota first then spends the account first, whatever its plan.
 
 **Trae CN, an enterprise (SaaS) account** — Trae's enterprise console, which
 bills in yuan rather than in the credits the consumer page counts. The
@@ -694,9 +785,9 @@ answered it 9074 even with the client's headers.
   0.2.30 every account checks in on a 15-digit id made from its own device
   id and uid (one already 15 digits goes as it is): the same id every day,
   never rotated, never starting with 0, and no other account's. Its chat
-  requests and renewals keep the device it signed in with (16 digits, or
-  19 before 0.2.16): nothing measured asks for another there, and the
-  device is bound into the renewed sign-in.
+  requests and renewals keep the device it signed in with (15 digits and
+  64 hex since 0.2.71; 16/32 since 0.2.16; 19/32 before): nothing measured
+  asks for another there, and the device is bound into the renewed sign-in.
 - **What comes back:** Trae's answer as it is. A 401 or code 1001 marks
   the account for a new sign-in. Code 9095 means this device has checked
   in today, and that holds for the day. Code 9074 means Trae did not take

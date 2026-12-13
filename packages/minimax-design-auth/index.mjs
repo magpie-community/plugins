@@ -1774,8 +1774,17 @@ function createPlugin(
         const cached = modelCache.get(cacheKey)
         const buildCombined = (chatSpecs, mediaSpecs) => {
           const scope = accountScopeKey(cred)
-          if (scope && mediaSpecs) setBounded(mediaSpecsByAccount, scope, mediaSpecs)
-          const effectiveMedia = mediaSpecs ?? bootstrapMediaSpecs(site)
+          const effectiveMedia = mediaSpecs
+            ? [
+                ...mediaSpecs,
+                ...(chatSpecs.length > 0 || mediaSpecs.length > 0
+                  ? bootstrapMediaSpecs(site).filter(
+                      (b) => b.kind === "transcription" && !mediaSpecs.some((m) => m.id === b.id),
+                    )
+                  : []),
+              ]
+            : bootstrapMediaSpecs(site)
+          if (scope && mediaSpecs) setBounded(mediaSpecsByAccount, scope, effectiveMedia)
           return {
             ...Object.fromEntries(chatSpecs.map((m) => [m.id, internalModelFromSpec(site, provider.id, m)])),
             ...Object.fromEntries(effectiveMedia.map((m) => [m.id, mediaInternalModel(site, provider.id, m)])),

@@ -4,7 +4,9 @@ import {
   OpenDesignAuthPlugin,
 } from "./index.mjs"
 import { MODELS } from "./models.mjs"
+import { IMAGE_MODELS } from "./image.mjs"
 import { RATES } from "./rates.mjs"
+import { VIDEO_MODELS } from "./video.mjs"
 
 // bun test runs every package's files in one process: a fetch left
 // stubbed here answers every test file after this one
@@ -79,9 +81,39 @@ const PREFLIGHT = {
 
 test("the plan's windows become magpie's, shortest first", () => {
   expect(I.allowances(PREFLIGHT.codingPlan)).toEqual([
-    { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits" },
-    { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits" },
+    { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits", amount: 16251, limit: 50000, unit: "credits" },
+    { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits", amount: 16251, limit: 150000, unit: "credits" },
   ])
+})
+
+test("a window tells its exact count in credits, a zero and a decimal kept (plugins#2221)", () => {
+  const ws = (w) => I.allowances({ windows: [{ durationSeconds: 18000, resetsAt: "2026-10-11T11:36:14.000Z", ...w }] })
+  // the card's "16.3k" is rounded; the count is the vendor's own figure
+  expect(ws({ usedCredits: "16251", limitCredits: "50000" })[0]).toMatchObject({ amount: 16251, limit: 50000, unit: "credits", used: 32.5 })
+  // nothing used yet is a count of 0, not a count left out
+  expect(ws({ usedCredits: "0", limitCredits: "50000" })[0]).toMatchObject({ amount: 0, limit: 50000, unit: "credits", used: 0 })
+  expect(ws({ usedCredits: "12.5", limitCredits: "50000.25" })[0]).toMatchObject({ amount: 12.5, limit: 50000.25, unit: "credits" })
+  expect(ws({ usedCredits: 7, limitCredits: 100 })[0]).toMatchObject({ amount: 7, limit: 100, unit: "credits" })
+})
+
+test("a figure that isn't a count leaves the window its share and display alone (plugins#2221)", () => {
+  const ws = (w) => I.allowances({ windows: [{ durationSeconds: 18000, ...w }] })
+  // Number("") and Number(null) are 0: neither may read as nothing used
+  for (const usedCredits of ["", null, "lots", "-5", -5, "1e3", "0x10"]) {
+    for (const w of ws({ usedCredits, limitCredits: "50000" })) {
+      expect(w).not.toHaveProperty("amount")
+      expect(w).not.toHaveProperty("limit")
+      expect(w).not.toHaveProperty("unit")
+      expect(w.display).toEndWith(" / 50k credits")
+    }
+  }
+  // a limit of nothing, or not a number, has no share either: left out as before
+  expect(ws({ usedCredits: "3", limitCredits: "0" })).toEqual([])
+  expect(ws({ usedCredits: "3", limitCredits: "many" })).toEqual([])
+  expect(I.creditCount("16251")).toBe(16251)
+  expect(I.creditCount(" 0 ")).toBe(0)
+  expect(I.creditCount(Number.NaN)).toBe(null)
+  expect(I.creditCount(Infinity)).toBe(null)
 })
 
 test("a window with nothing to divide is left out", () => {
@@ -206,7 +238,7 @@ test("the seed's models carry the measured levels as the config's variants", asy
   const cfg = {}
   await hooks.config(cfg)
   const models = cfg.provider.opendesign.models
-  const levels = Object.fromEntries(Object.entries(models).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
+  const levels = Object.fromEntries(Object.entries(models).filter(([id]) => !VIDEO_MODELS[id] && !IMAGE_MODELS[id]).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
   expect(levels).toEqual({
     "claude-haiku-5.5": ["low", "high", "max"],
     "deepseek-v4-flash": ["low", "high", "max"],
@@ -391,7 +423,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     api: "https://amr-link.open-design.ai/v1",
   })
   // the seed models.mjs carries, which a signed-in account's list replaces
-  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(12)
+  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(26)
   expect(cfg.provider.opendesign.models["deepseek-v4.1-flash"]).toEqual({
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -414,7 +446,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     rate: "x0.27",
   })
   expect(hooks.auth.provider).toBe("opendesign")
-  expect(hooks.auth.methods.map((m) => m.type)).toEqual(["oauth", "api"])
+  expect(hooks.auth.methods.map((m) => m.type)).toEqual(["oauth", "api", "oauth"])
   expect(hooks.provider.id).toBe("opendesign")
 })
 
@@ -467,21 +499,67 @@ test("the account's models are read at its own key", async () => {
   const seen = []
   globalThis.fetch = async (url, init) => {
     seen.push([String(url), new Headers(init.headers).get("authorization")])
+    if (String(url).endsWith("/api/v1/media/models")) return new Response(JSON.stringify({ data: [
+      { model: "magi-2", kind: "video", capabilities: { max_input_images: 5 } },
+      { model: "seedream-5.0-flash", kind: "image", capabilities: {} },
+      { model: "elevenlabs-v3", kind: "audio", capabilities: {} },
+    ] }), { status: 200, headers: { "content-type": "application/json" } })
     return new Response(JSON.stringify(CATALOG), { status: 200, headers: { "content-type": "application/json" } })
   }
   const given = { models: {} }
   const models = await hooks.provider.models(given, { auth: { access: "sk-amr-b", control: "vela_ctrl_a" } })
-  expect(seen).toEqual([["https://amr-link.open-design.ai/v1/models", "Bearer sk-amr-b"]])
-  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9"])
+  expect(seen).toEqual([
+    ["https://amr-link.open-design.ai/v1/models", "Bearer sk-amr-b"],
+    ["https://amr-link.open-design.ai/api/v1/media/models", "Bearer sk-amr-b"],
+  ])
+  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", "magi-2"])
+  expect(models["magi-2"].capabilities).toMatchObject({ toolcall: false, output: { text: false, video: true } })
 
   // a vendor that refuses the key marks the account
   globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "invalid_api_key" } }), { status: 401 })
   await expect(hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).rejects.toThrow(/invalid_api_key/)
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })
+    : new Response(JSON.stringify(CATALOG), { status: 200 })
+  expect(Object.keys(await hooks.provider.models(given, { auth: { access: "sk-amr-b" } }))).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9"])
   // a vendor hiccup keeps the list magpie had
-  globalThis.fetch = async () => new Response("{}", { status: 500 })
-  expect(await hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).toBe(given.models)
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify({ data: [{ id: "magi-2", kind: "video" }] }), { status: 200 })
+    : new Response("{}", { status: 500 })
+  const kept = { models: { "deepseek-v4-pro": { id: "deepseek-v4-pro", capabilities: { output: { text: true } } }, "old-video": { id: "old-video", capabilities: { output: { video: true } } } } }
+  expect(Object.keys(await hooks.provider.models(kept, { auth: { access: "sk-amr-b" } }))).toEqual(["deepseek-v4-pro", "magi-2"])
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response("{}", { status: 500 })
+    : new Response(JSON.stringify(CATALOG), { status: 200 })
+  // a fresh account has no successful catalog yet, so a first media failure
+  // still falls back to the seed image rows
+  const fallback = await hooks.provider.models(given, { auth: { access: "sk-amr-c" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), ...Object.keys(IMAGE_MODELS)])
   // nothing signed in: the list it was given
   expect(await hooks.provider.models(given, { auth: null })).toBe(given.models)
+})
+
+test("a video model amr-link also lists among its chat models is served as a video model only", async () => {
+  const hooks = await OpenDesignAuthPlugin({})
+  const withVideo = { data: [
+    ...CATALOG.data,
+    { id: "wan-2.7", architecture: { input_modalities: ["text", "image"], output_modalities: ["video"] }, metadata: { capability: "advanced" } },
+    { id: "new-video-9", architecture: { input_modalities: ["text"], output_modalities: ["video"] }, metadata: {} },
+  ] }
+  const media = { ok: { models: [{ model: "wan-2.7", kind: "video", capabilities: { max_input_images: 1 } }] } }
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify(media.ok), { status: 200 })
+    : new Response(JSON.stringify(withVideo), { status: 200 })
+  const models = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-b" } })
+  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", "wan-2.7"])
+  expect(models["wan-2.7"].capabilities).toMatchObject({ toolcall: false, reasoning: false, output: { text: false, video: true } })
+
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response("{}", { status: 502 })
+    : new Response(JSON.stringify(withVideo), { status: 200 })
+  const fallback = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-c" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), "new-video-9", ...Object.keys(IMAGE_MODELS)])
+  expect(fallback["new-video-9"].capabilities.output).toMatchObject({ text: false, video: true })
 })
 
 test("usage reads the plan, the wallet and the windows at the control key", async () => {
@@ -511,8 +589,8 @@ test("usage reads the plan, the wallet and the windows at the control key", asyn
     until: "2026-11-11T06:36:14.000Z",
     renew: "auto",
     windows: [
-      { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits" },
-      { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits" },
+      { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits", amount: 16251, limit: 50000, unit: "credits" },
+      { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits", amount: 16251, limit: 150000, unit: "credits" },
     ],
     signIn: "kept",
   })
@@ -732,4 +810,14 @@ test("a CRLF stream keeps its line endings", async () => {
       "event: content_block_delta\r\ndata: " + JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } }) + "\r\n\r\n" +
       "event: content_block_stop\r\ndata: " + JSON.stringify({ type: "content_block_stop", index: 0 }) + "\r\n\r\n",
   )
+})
+
+test("a key the vendor reflects back is cut, and cut before the body is shortened", () => {
+  expect(I.scrub("bad key vela_ctrl_abc123 here")).toBe("bad key vela_ctrl_… here")
+  expect(I.scrub("sk-amr-XYZ-99")).toBe("sk-amr-…")
+  // the cut runs before the 300-character shortening, or half a key would
+  // survive as a string that no longer matches the pattern
+  const long = "x".repeat(400) + " vela_ctrl_secret"
+  expect(I.said({ error: { message: long } }, "fallback")).not.toContain("secret")
+  expect(I.said({ error: { message: "vela_ctrl_leaked" } }, "fallback")).toBe("vela_ctrl_…")
 })

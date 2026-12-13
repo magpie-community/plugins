@@ -315,8 +315,18 @@ export function syncMcp({
   }
 }
 
+// A file changed this close to when its signature is taken may change
+// again within the same tick of the file clock (a jiffy on Linux, 2s on
+// FAT) and keep its size, times and inode: a same-size edit then matched
+// the signature of the sync before it and never reached UEBox
+// (plugins#1764). Such a signature isn't trusted: statSignature gives null,
+// and the sync compares contents (hashDirectory) until the files are older.
+const SETTLED_NS = 2_000_000_000n
+
 function statSignature(dir) {
   const parts = []
+  const settledBefore = BigInt(Date.now()) * 1_000_000n - SETTLED_NS
+  let unsettled = false
   const walk = (rel) => {
     const full = rel ? join(dir, rel) : dir
     let entries
@@ -338,11 +348,13 @@ function statSignature(dir) {
         parts.push(`D:${childRel}`)
         walk(childRel)
       } else if (st.isFile()) {
+        if (st.mtimeNs >= settledBefore || st.ctimeNs >= settledBefore) unsettled = true
         parts.push(`F:${childRel}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`)
       }
     }
   }
   walk("")
+  if (unsettled) return null
   return createHash("sha256").update(parts.join("\n")).digest("hex")
 }
 

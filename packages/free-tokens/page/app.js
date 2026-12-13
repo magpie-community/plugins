@@ -25,7 +25,7 @@
   let DATA_REF = null, wired = false;
   const state = { tab: "ready", q: "" };
   function applyData(d) { meta = d.meta || {}; deals = Array.isArray(d.deals) ? d.deals : []; mapping = d.mapping || {}; demoState = d.demoState || { installed: {}, configKnown: true, checkinKnown: true }; icons = d.icons || {}; DATA_REF = d; }
-  function showUnavailable() { applyData({ meta: {}, deals: [], mapping: {}, demoState: { installed: {}, configKnown: true, checkinKnown: true } }); showMessage("数据源暂不可用（AIHOT 无法访问）。稍后重试。"); }
+  function showUnavailable(d) { applyData({ meta: {}, deals: [], mapping: {}, demoState: { installed: {}, configKnown: true, checkinKnown: true } }); showMessage(V.unavailableText(d)); }
 
   function applyTheme(dark) { document.documentElement.dataset.theme = dark ? "dark" : "light"; }
   function renderSummary(c) { $("#summary").innerHTML = summaryHtml(meta, deals.length, c); }
@@ -40,13 +40,15 @@
     $$(".avatar.logo img", list).forEach((img) => img.addEventListener("error", () => { const d = img.parentNode; d.className = "avatar gen"; d.style.background = d.getAttribute("data-col") || "#4f46e5"; d.textContent = d.getAttribute("data-ini") || "?"; }));
     $$("[data-act]", list).forEach((btn) => btn.addEventListener("click", (e) => { e.stopPropagation(); onAction(btn); }));
   }
+  function bjTime(t) { try { return new Date(t).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }); } catch { return String(t); } }
   function render() {
     if (!deals) return;
     const c = counts(deals, mapping, demoState); renderSummary(c); renderBuckets(c);
     $("#tabhint").innerHTML = esc(TAB_HINT[state.tab] || ""); renderList();
-    let when = ""; try { when = new Date(meta.generatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }); } catch { when = String(meta.generatedAt); }
+    const when = bjTime(meta.generatedAt);
     const warn = demoState.configKnown ? "" : " · 读取本机 magpie 配置失败，档位可能不准";
-    $("#footNote").textContent = `三档：已配置可用 / 有插件待配置 / 暂无插件；数据取自 AIHOT 实时 · ${when}（北京时间）${warn}。数据源：AIHOT · https://aihot.news/free-tokens`;
+    const src = meta.stale ? `AIHOT 这次没读到，显示的是 ${bjTime(meta.fetchedAt)} 读到的数据` : `数据取自 AIHOT 实时 · ${when}`;
+    $("#footNote").textContent = `三档：已配置可用 / 有插件待配置 / 暂无插件；${src}（北京时间）${warn}。数据源：AIHOT · https://aihot.news/free-tokens`;
   }
   function showMessage(msg) { $("#list").innerHTML = `<div class="empty">${esc(msg)}</div>`; $("#empty").style.display = "none"; }
 
@@ -73,12 +75,12 @@
   }
 
   function wire() { if (wired) return; wired = true; $("#q").addEventListener("input", (e) => { state.q = e.target.value; renderList(); }); }
-  function boot() { const d = window.__FREE_TOKENS__; if (!d) return false; if (d.error) { showUnavailable(); return true; } applyData(d); render(); return true; }
+  function boot() { const d = window.__FREE_TOKENS__; if (!d) return false; if (d.error) { showUnavailable(d); return true; } applyData(d); render(); return true; }
   let tick = 0, tried = 0;
   function inject() {
     if (!hasBridge) return;
     const s = document.createElement("script"); s.src = "data.js?t=" + Date.now() + "-" + (tick++);
-    s.onload = () => { const d = window.__FREE_TOKENS__; if (!d || d === DATA_REF) return; if (d.error) { showUnavailable(); } else { applyData(d); render(); } };
+    s.onload = () => { const d = window.__FREE_TOKENS__; if (!d || d === DATA_REF) return; if (d.error) { showUnavailable(d); } else { applyData(d); render(); } };
     s.onerror = () => {};
     document.head.appendChild(s);
   }
@@ -96,6 +98,6 @@
         inject();
       }, 2000);
     }
-    if (!boot()) { showMessage("数据准备中…"); setTimeout(() => { if (!DATA_REF) { const d = window.__FREE_TOKENS__; if (d && d.error) showUnavailable(); else showMessage("数据未就绪（请确认 AIHOT 可访问后重新打开此页）。"); } }, 16000); }
+    if (!boot()) { showMessage("数据准备中…"); setTimeout(() => { if (!DATA_REF) { const d = window.__FREE_TOKENS__; if (d && d.error) showUnavailable(d); else showMessage("数据未就绪（请确认 AIHOT 可访问后重新打开此页）。"); } }, 16000); }
   });
 })();

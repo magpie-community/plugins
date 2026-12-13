@@ -53,10 +53,11 @@ magpie plugin login joycode
 | `GPT-6.1 Sol` | 900,000 | 输入 900,064 Token，输出 25 Token，正常完成；约 1,000k 填充加指令返回 `context_length_exceeded` |
 | `GPT-6 Astra` | 900,000 | 最大成功输入 921,497 Token；约 922,008 Token 填充加指令返回 `context_length_exceeded` |
 | `DeepSeek-V4.1-Flash` | 1,000,000 | 输入 1,000,073 Token，输出 150 Token，正常结束；更大请求明确报总窗口 1,048,576 Token |
+| `DeepSeek-V4.1-Flash-1017-agent` | 500,000 | 输入 519,490 Token，Chat 流正常完成并返回 usage；同账号同模型约 900k Token 的单请求返回 `1051 模型调用速率过快（TPM）`，因此保守取 500,000 |
 
 2026-11-04 经本机 magpie 的 `/v1/responses` / `/v1/chat/completions` 请求 JoyCode，用合成文本中三个分散的随机标记验证返回内容。两者均返回全部正确标记和正常终止事件。GPT 使用 `low`，两者输出预算为 256 Token。这是当前账号、通道和请求参数下的输入能力实测，不是所有账号的保证，也没有验证最大输出预算下的边界或复杂长上下文推理质量。`limit.context` 使用不高于成功输入长度的保守值，并非声称测得模型精确总窗口；宿主仍需为输出和额外提示预留空间。
 
-`Claude-Opus-5-hq` 接收并计量约 900k 输入，但返回 `stop_reason: refusal`、没有文本，不能视为功能验证通过，暂不提高其窗口。其他 GPT、Claude、DeepSeek 别名不能继承上述实测结论。长上下文会增加实际 Token 用量，且缓存命中也可能计入账号额度。
+`Kimi-K3.1-agent` 的目录同样声明 1,000,000，但没有该 id 的成功请求，暂不提高。`Claude-Opus-5-hq` 接收并计量约 900k 输入，但返回 `stop_reason: refusal`、没有文本，不能视为功能验证通过，暂不提高其窗口。其他 GPT、Claude、DeepSeek 别名不能继承上述实测结论。长上下文会增加实际 Token 用量，且缓存命中也可能计入账号额度。
 
 ## 消息转发策略
 

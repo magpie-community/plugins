@@ -15,7 +15,15 @@
 //    "requestTimeoutMs": 900, "recallBackoffMs": 30000, "capture": false,
 //    "captureTools": true, "captureFilter": "off", "captureCindy": false,
 //    "allowInsecureHttp": false, "recallRemote": false, "captureRemote": false,
-//    "skipAgents": []}
+//    "skipAgents": [], "skipKeys": [], "skipPhrases": [defaults]}
+//
+// skipKeys names gateway keys by the id or name magpie's Gateway keys lists:
+// a request that came with one (Mem's own model, say, under its own key) gets
+// neither recall nor capture. Mem's own requests through magpie's
+// nowledge-mem agent never do. skipPhrases leaves a conversation alone when
+// its system prompt or last user turn holds one of them, case aside: by
+// default an agent's automatic title and summary turns. Unset means those
+// defaults; a list the user saved, an empty one too, is kept as it is.
 //
 // A turn keeps the block it was given for the rest of the conversation, so what
 // the agent sends stays the same from one request to the next and the
@@ -24,7 +32,7 @@
 import { resolve } from "node:path";
 import { captureMessage } from "./capture-filter.mjs";
 import { conversation as transcript, history, notice, open, close } from "./conversation.mjs";
-import { MemFailure as Failure, agentKey, resolveOptions, request, serviceKey, sha256, trimText, utf8, version } from "./mem.mjs";
+import { MemFailure as Failure, agentKey, keyName, resolveOptions, request, serviceKey, sha256, trimText, utf8, version } from "./mem.mjs";
 const maxQuery = 2000;
 const maxMemory = 1000;
 const maxImport = 512 << 10;
@@ -68,7 +76,11 @@ async function run(body, ctx) {
     const o = resolveOptions(ctx.options);
     // An app the user listed in skipAgents (a translator, say) gets neither
     // recall nor capture: its requests go as they came, and Mem hears nothing.
-    const listed = o.skipAgents.has(agentKey(ctx.agent));
+    // So does a gateway key the user listed in skipKeys, and Mem itself:
+    // capturing its own requests feeds Mem back into Mem without end, and a
+    // recall block would land in its own organising prompts (plugins#1772).
+    const listed = o.skipAgents.has(agentKey(ctx.agent)) || agentKey(ctx.agent) === "nowledgemem" ||
+        (ctx.key != null && (o.skipKeys.has(keyName(ctx.key.id)) || o.skipKeys.has(keyName(ctx.key.name))));
     const own = ctx.origin === "local" || ctx.origin === "magpie-key";
     // Another machine, or a gateway key other than this computer's own, gets
     // in only by the user's opt-in, one for each: permission to capture does
@@ -77,6 +89,11 @@ async function run(body, ctx) {
     const recall = o.recall && !listed && (own || (other && o.recallRemote));
     const capture = o.capture && !listed && (own || (other && o.captureRemote));
     if (!recall && !capture) {
+        ctx.report?.("skipped");
+        return;
+    }
+    const all = turns(body, ctx.protocol);
+    if (o.skipPhrases.length && phrased(body, ctx.protocol, all, o.skipPhrases)) {
         ctx.report?.("skipped");
         return;
     }
@@ -93,7 +110,6 @@ async function run(body, ctx) {
         ctx.report?.("unavailable");
         return;
     }
-    const all = turns(body, ctx.protocol);
     const turn = target(all, ctx.query ?? "");
     if (!turn) {
         ctx.report?.("skipped");
@@ -198,16 +214,30 @@ function target(all, query) {
 // hasForeignContext is Mem's own prompt context from another connector; this
 // plugin does not add a second copy of the same Memory to that request.
 function hasForeignContext(body, protocol) {
-    let system;
+    const system = systemText(body, protocol);
+    return foreign.some((marker) => system.includes(marker));
+}
+function systemText(body, protocol) {
     if (protocol === "chat")
-        system = Array.isArray(body.messages) ? body.messages.filter((m) => m?.role === "system").map((m) => textOf(m.content)).join("\n") : "";
-    else if (protocol === "responses")
-        system = textOf(body.instructions);
-    else if (protocol === "anthropic")
-        system = textOf(body.system);
-    else
-        system = textOf(body.systemInstruction);
-    return typeof system === "string" && foreign.some((marker) => system.includes(marker));
+        return Array.isArray(body.messages) ? body.messages.filter((m) => m?.role === "system").map((m) => textOf(m.content)).join("\n") : "";
+    if (protocol === "responses")
+        return textOf(body.instructions);
+    if (protocol === "anthropic")
+        return textOf(body.system);
+    return textOf(body.systemInstruction);
+}
+// phrased is whether a skipPhrases entry is in the system prompt, a Responses
+// request's system or developer messages, or the last user turn: where an
+// agent's automatic turn (a title, a summary) says what it asks for. Only
+// these are read, once, so a long history costs nothing.
+function phrased(body, protocol, all, phrases) {
+    const parts = [systemText(body, protocol), all.filter((t) => t.role === "user").at(-1)?.text ?? ""];
+    if (protocol === "responses" && Array.isArray(body.input))
+        for (const m of body.input)
+            if (m?.role === "system" || m?.role === "developer")
+                parts.push(textOf(m.content));
+    const text = parts.join("\n").toLowerCase();
+    return phrases.some((phrase) => text.includes(phrase));
 }
 function textOf(value) {
     if (typeof value === "string")

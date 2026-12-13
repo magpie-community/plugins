@@ -1,0 +1,40 @@
+{
+  "name": "@magpie-community/opencode-qwen-token-plan-cookie-auth",
+  "version": "0.4.1",
+  "description": "Qwen Token Plan (Cookie): user-pasted console-Cookie usage instead of built-in CLI device authorization, beside API-key models",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/qwen-token-plan-cookie"
+  },
+  "keywords": [
+    "magpie",
+    "opencode-plugin",
+    "qwen",
+    "qianwen",
+    "token-plan",
+    "usage"
+  ],
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "name": "Qwen Token Plan (Cookie)",
+    "icon": "https://platform.qianwenai.com/favicon.ico",
+    "summary": {
+      "zh": "用量来自用户主动粘贴的官网 Cookie，不走内置的千问 CLI 设备授权；同一供应商也可用 API Key 动态获取并调用 Token Plan 模型。不改 Magpie 内核和现有 qwen 登录。",
+      "en": "Usage comes from a console Cookie the user deliberately pastes, not the built-in QianWen CLI device authorization. The same provider also discovers and serves Token Plan models with an API Key. Magpie's core and existing Qwen sign-in stay untouched."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 // Model requests: OpenAI chat completions translated for the IDE agent's
 // llm_utils_chat, and its SSE events back into an OpenAI answer.
 import "./nonet.mjs"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
 import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
 
@@ -16,6 +16,16 @@ async function ask(body, auth = signedIn()) {
   const opts = await hooks.auth.loader(async () => auth)
   return opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
 }
+
+test("a new 15/64 Trae CN device is not blocked and sends its shape", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "hi" }], ["done", {}]]))
+  const auth = signedIn({ deviceId: "123456789012345", machineId: "ab".repeat(32) })
+  const res = await ask({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, auth)
+  expect(res.status).toBe(200)
+  expect(f.seen[0].headers.get("x-device-id")).toBe(auth.deviceId)
+  expect(f.seen[0].headers.get("x-machine-id")).toBe(auth.machineId)
+})
 
 async function chunks(res) {
   const out = []
@@ -250,7 +260,8 @@ test("a model chat_v3 doesn't know is asked of SOLO's function, which is kept fo
   const body = JSON.stringify({ model: "kimi-k3", messages: [{ role: "user", content: "hi" }] })
   const res = await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body })
   expect((await res.json()).choices[0].message.content).toBe("solo")
-  expect(f.seen.map((r) => r.json.function)).toEqual(["chat_v3", "solo_work_lite"])
+  // (kimi-k3 isn't in the fallback list, so the list is read for it first)
+  expect(f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").map((r) => r.json.function)).toEqual(["chat_v3", "solo_work_lite"])
   await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body })
   expect(f.seen.at(-1).json.function).toBe("solo_work_lite")
 })
@@ -275,6 +286,138 @@ test("out of quota (4008) is a 429, the account kept", async () => {
   expect(res.status).toBe(429)
   expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
   expect((await res.json()).error.message).toBe("Trae CN: quota exceeded")
+})
+
+test("Trae CN's rate limit (4011) is a 429 that reads as a rate limit, the account kept", async () => {
+  // the words Trae CN answered (orange27 on Discord), in the stream and as
+  // a JSON error in a 200: a 502 had magpie treat a rate limit as trouble
+  const said = "We're sorry, your requests have exceeded the rate limit. Please wait and try again later."
+  f = fakeTrae()
+  for (const answer of [() => sse([["error", { code: 4011, message: said }]]), () => json({ code: 4011, message: said })]) {
+    f.route("POST /api/agent/v3/llm_utils_chat", answer)
+    const res = await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(429)
+    expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    const e = (await res.json()).error
+    expect(e.type).toBe("rate_limit_error")
+    expect(e.message).toBe(`Trae CN: ${said} (code 4011)`)
+    expect(res.headers.get("retry-after")).toBeNull()
+  }
+})
+
+// one plugin, as magpie's host keeps it, asked again and again: the state
+// of an account's 4011s lives across its requests
+async function plugin(auth = signedIn()) {
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const opts = await hooks.auth.loader(async () => auth)
+  return (body) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
+}
+const HI = { model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }
+const SAID = "We're sorry, your requests have exceeded the rate limit. Please wait and try again later."
+const MIN = 60_000
+
+test("Trae CN's 4011 for half an hour with nothing answered says it isn't a short limit, and asks to be left (#2409)", async () => {
+  const t0 = Date.now()
+  try {
+    f = fakeTrae()
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 4011, message: SAID }]]))
+    // a sign-in good for the two days the test passes through
+    const ask = await plugin(signedIn({ expires: t0 + 48 * 60 * MIN }))
+    // the first, and those within the half hour: Trae's words, a short rest
+    for (const at of [0, 1, 10, 29]) {
+      setSystemTime(new Date(t0 + at * MIN))
+      const res = await ask(HI)
+      expect(res.status).toBe(429)
+      expect(res.headers.get("retry-after")).toBeNull()
+      expect((await res.json()).error.message).toBe(`Trae CN: ${SAID} (code 4011)`)
+    }
+    setSystemTime(new Date(t0 + 31 * MIN))
+    const res = await ask(HI)
+    expect(res.status).toBe(429)
+    expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    expect(res.headers.get("retry-after")).toBe("1800")
+    const e = (await res.json()).error
+    expect(e.type).toBe("rate_limit_error")
+    expect(e.message).toStartWith("Trae CN: every request from this account for 31 minutes was answered 4011")
+    expect(e.message).toContain(SAID)
+    expect(e.message).toContain("isn't a short rate limit")
+    expect(e.message).toContain("signing in again didn't help (plugins#2409)")
+    // it still reads as a rate limit to magpie, never as money or a plan
+    // used up, which would rest it otherwise
+    expect(e.message).not.toMatch(/quota|credit|balance|billing|usage.?limit|daily|额度/i)
+    // a day on, in hours
+    setSystemTime(new Date(t0 + 26 * 60 * MIN))
+    expect((await (await ask(HI)).json()).error.message).toContain("for 26 hours")
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("Trae CN's 4011 on the first request after half an hour with none asked says so at once (#2409)", async () => {
+  const t0 = Date.now()
+  try {
+    f = fakeTrae()
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["done", {}]]))
+    const ask = await plugin(signedIn({ expires: t0 + 48 * 60 * MIN }))
+    expect((await ask(HI)).status).toBe(200)
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 4011, message: SAID }]]))
+    setSystemTime(new Date(t0 + 45 * MIN))
+    let res = await ask(HI)
+    expect(res.status).toBe(429)
+    expect(res.headers.get("retry-after")).toBe("1800")
+    expect((await res.json()).error.message).toStartWith("Trae CN: this account's first request in 45 minutes, and every one since, was answered 4011")
+    // magpie's retry a second later is the same run
+    setSystemTime(new Date(t0 + 45 * MIN + 1000))
+    res = await ask(HI)
+    expect(res.headers.get("retry-after")).toBe("1800")
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("an answer between Trae CN's 4011s starts their count again: a burst limit stays a short one (#2409)", async () => {
+  const t0 = Date.now()
+  try {
+    f = fakeTrae()
+    const refuse = () => sse([["error", { code: 4011, message: SAID }]])
+    f.route("POST /api/agent/v3/llm_utils_chat", refuse)
+    const ask = await plugin(signedIn({ expires: t0 + 48 * 60 * MIN }))
+    expect((await ask(HI)).status).toBe(429)
+    setSystemTime(new Date(t0 + 20 * MIN))
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["done", {}]]))
+    expect((await ask(HI)).status).toBe(200)
+    f.route("POST /api/agent/v3/llm_utils_chat", refuse)
+    setSystemTime(new Date(t0 + 40 * MIN))
+    const res = await ask(HI)
+    expect(res.headers.get("retry-after")).toBeNull()
+    expect((await res.json()).error.message).toBe(`Trae CN: ${SAID} (code 4011)`)
+    // a first request since the plugin started says nothing of a wait it
+    // didn't see
+    const fresh = await plugin(signedIn({ uid: "u-2", expires: t0 + 48 * 60 * MIN }))
+    setSystemTime(new Date(t0 + 90 * MIN))
+    const r2 = await fresh(HI)
+    expect(r2.status).toBe(429)
+    expect(r2.headers.get("retry-after")).toBeNull()
+    expect((await r2.json()).error.message).toBe(`Trae CN: ${SAID} (code 4011)`)
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("other refusals Trae CN words as limits (4008) are not counted as 4011s", async () => {
+  const t0 = Date.now()
+  try {
+    f = fakeTrae()
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 4008, message: "quota exceeded" }]]))
+    const ask = await plugin(signedIn({ expires: t0 + 48 * 60 * MIN }))
+    await ask(HI)
+    setSystemTime(new Date(t0 + 60 * MIN))
+    const res = await ask(HI)
+    expect(res.headers.get("retry-after")).toBeNull()
+    expect((await res.json()).error.message).toBe("Trae CN: quota exceeded")
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("a tool block with a file's content written out raw, or its arguments beside the name, goes on whole (#799)", async () => {

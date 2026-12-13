@@ -47,9 +47,35 @@ const ownModels = (base) => {
   return out
 }
 
+// the thinking levels agy takes as a custom model's thinkingLevel, weakest
+// first ("want low, medium, high, xhigh, or max"; agy 1.5.29). It sends one
+// as generationConfig.thinkingConfig.thinkingLevel; without one it asks
+// thinkingBudget -1, the model's own choice.
+const LEVELS = ["low", "medium", "high", "xhigh", "max"]
+
+// the levels of a model's efforts agy can ask, none unless two or more, as
+// one is no choice
+const levels = (efforts) => {
+  const has = new Set((efforts ?? []).map((e) => String(e).toLowerCase()))
+  const out = LEVELS.filter((l) => has.has(l))
+  return out.length < 2 ? [] : out
+}
+
+// agy turns /effort away for every custom model ("not adjustable", with a
+// thinkingLevel or modelFeatures too), and its /model lists custom models
+// by key. So a model with levels is listed once more per level,
+// magpie/<id>:<level> with that thinkingLevel, as magpie's built-in agy
+// did: the level is picked in agy's /model, or at start with --model. The
+// model itself asks the level picked on magpie's Agents row, which the
+// gateway gives requests that name none.
 export function connect({ models, base }) {
   const custom = ownModels(base)
-  for (const m of models) custom[`magpie/${m.id}`] = { apiProvider: GEMINI, modelName: m.id }
+  for (const m of models) {
+    custom[`magpie/${m.id}`] = { apiProvider: GEMINI, modelName: m.id }
+    for (const l of levels(m.efforts)) {
+      custom[`magpie/${m.id}:${l}`] = { apiProvider: GEMINI, modelName: m.id, thinkingLevel: l }
+    }
+  }
   return { modelProvider: "gemini", "customModelsConfig.customModels": custom }
 }
 

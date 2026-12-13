@@ -64,7 +64,9 @@ leaves it unknown rather than keeping the old one's. WorkBuddy AI's
 sign-in ends a year after it was made, renewed or not. If
 the refresh fails, the old token is used while it lasts; an early renewal
 that fails is tried again after a minute, and after twice as long for each
-failure in a row.
+failure in a row. Since 0.2.64 each such failure is a warning in magpie's
+app.log (`renewing the WorkBuddy sign-in … failed`), with WorkBuddy's words
+and code or the network's error (ECONNRESET), never a token (plugins#2156).
 
 In magpie (0.1.684 or later) the plugin also gives `auth.refresh` with
 `refreshLead` of 5 minutes: magpie renews a browser sign-in 5 minutes
@@ -204,12 +206,23 @@ are ignored. A kept signature WorkBuddy refuses (11159) is dropped and the
 chat sent again without it. They are kept in memory (2048 turns, 64 MB), so
 a restart forgets them and the next turn goes without, as before.
 
+What a run learned that shapes a chat's bytes is kept for the next (since
+0.2.55): the salt the conversation ids are made with, and for each build
+the system prompts WorkBuddy took only moved or with a comma (as their
+SHA-256, not their words) and the models given a reply after tool results.
+A conversation then goes on after magpie restarts or updates in the bytes
+its prompt cache holds, instead of being sent as written once more. The
+file is `opencode-workbuddy-auth/state.json` under `$XDG_DATA_HOME`
+(`~/.local/share`; `%LOCALAPPDATA%` on Windows), the user's alone (0600),
+written whole through a rename; one that can't be read is started over.
+`OPENCODE_WORKBUDDY_STATE` names another file.
+
 Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
-  `WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0` on the China build and
-  `WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0` on WorkBuddy AI, each
-  build's current app on 2026-10-29; `X-IDE-Version` is the app's version.
+  `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0` on the China build and
+  `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0` on WorkBuddy AI, each
+  build's current app on 2026-12-11; `X-IDE-Version` is the app's version.
   A User-Agent not starting `WorkBuddy/<version>` is answered error 10085;
 - the client's, which WorkBuddy's usage list shows as the client that asked
   (使用端): `X-Agent-Purpose: conversation`, `X-IDE-Name: WorkBuddy`,
@@ -227,16 +240,27 @@ Each chat carries WorkBuddy's headers:
   conversation's is the session magpie (or OpenCode) names the request by,
   else the chat's first user message; nothing is made up when neither names
   one, a made-up conversation of the request's own being what splits one
-  conversation into many in the usage detail;
+  conversation into many in the usage detail. The ids are made with a salt
+  kept on disk (below), so a conversation keeps its ids after magpie
+  restarts;
 - what the CLI adds to a model request alone: `X-Agent-Type: main` on both
   builds, `X-Agent-Runtime: local-agent` (new in 5.9),
   `Accept: application/json`, and the `X-Stainless-*` headers of the OpenAI
-  SDK it sends through (openai 6.25.0 on Electron 37's Node v22.21.1, a
-  1200s timeout, no retries).
+  SDK it sends through (openai 7.39.0 on Electron 37's Node v22.21.1, a
+  1200s timeout, no retries);
+- `X-Private-Data: true`, which the CLI sets on every model request from
+  the user's "model optimization" setting: `true` says the user's data is
+  not used to optimize WorkBuddy's models (always so for an enterprise).
+  The plugin sends `true` whatever the agent sent. A chat to a custom
+  model (`custom:` or `custom-local:`) goes without it and without
+  `X-Agent-Intent`, as the CLI's does; the model list, usage and speech go
+  without `X-Private-Data` too.
 
 Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
-native device SDK before each prompt, and a `traceparent`, which the CLI
-adds only while its server-side tracing is on.
+native device SDK before each prompt, a `traceparent`, which the CLI
+adds only while its server-side tracing is on, and `X-Wb-Uid`, which the
+client sends on its WebFetch and knowledge-search calls only, never on a
+chat.
 
 A WorkBuddy AI chat also carries, in its body, the `extra_vars` its own
 client sends (#691): `initiator: "user"` and `growthEvent`, a JSON string
@@ -294,6 +318,15 @@ address of [REFUSED.md](REFUSED.md), which says what the check reads, how a
 line is reworded to pass it, and how to turn such a line off in an agent that
 has a switch for it — so the error carries its own fix, for the person who
 reads it or the agent they paste it to. Neither refusal rests the account.
+
+Since 0.2.47 any other WorkBuddy error keeps what its `extError` said:
+its message (when `msg` doesn't say it already), the `param` it names and
+the model provider's own code go into `msg`, cut at 300 characters, and
+the rest of the envelope (`code`, `requestId`) goes as it came. `extError`'s
+`Request` and `Response` never go. Nothing is added to explain it: 11133
+"Invalid request parameters" has had several causes, so the plugin names
+none (#1697). An error explained with a hint keeps WorkBuddy's request id
+as `error.request_id`.
 
 The loader also translates OpenAI-compatible request spellings WorkBuddy
 doesn't take: `max_completion_tokens` becomes `max_tokens`, `developer`
@@ -371,14 +404,28 @@ space around it no longer lets it through. It also puts `"tool_calls": []` on
 every delta; since 0.2.6 only a list with a call in it lets the reply
 through as it came.
 
+DeepSeek's models may write a tool call in DeepSeek's own text markup
+(`<｜｜DSML｜｜ invoke name="…">`, one or two U+FF5C bars), and lose all but
+its closing tags: `deepseek-v4.1-flash-sg` answered a chat that offered tools
+with only `</｜｜DSML｜｜ invoke>` and `</｜｜DSML｜｜ calls>`, `finish_reason:
+"stop"` and no `tool_calls` (#2381), which the agent took as the answer.
+Since 0.2.69, in a chat that offered tools, a line that is nothing but such
+closing tags is dropped (a tag split across deltas is held until its line is
+whole), and a reply left with no visible text and no tool call ends as
+"the model's tool call, written as text, was cut short" (status 502; a JSON
+answer is a 502): magpie asks again or the group's next member, and rests
+nobody. Text that quotes a tag among other words goes as it came, and a chat
+that offered no tools is left alone.
+
 ## Models
 
 When you are signed in, the models are the ones WorkBuddy's product config
 gives its CLI agent (`GET /v3/config`), with their context, image input and
 reasoning levels. Until then, or if WorkBuddy doesn't answer, the list below
 is used. Since 0.2.9 its models take images, as the config says of every
-model, except WorkBuddy AI's GLM models, whose images WorkBuddy AI drops
-(#572).
+model, except WorkBuddy AI's GLM-5.3, GLM-5.3-Flash and GLM-5.2, whose
+images WorkBuddy AI drops (#572). Since 0.2.58 another GLM model there, such
+as GLM-5.4, takes images when its config says so (#2108).
 
 `workbuddy`:
 - Auto
@@ -540,6 +587,18 @@ credits" window, with a "Total credits" by the same rule. A summary with
 only one kind keeps the one "Credits" window (akic404 on Discord; since
 0.2.16 the plan's bonus is extra too, Jiabubu on Discord).
 
+"Total credits" renews with the plan's credits, but the extra ones don't:
+each package ends on its own day. Since 0.2.48 the window says how many
+of the extra credits left end after the plan's reset (`outlasts`), from
+the package lists, so magpie's Use before expiry spreads only the rest
+over the hours to the reset, and Quota first counts the account as
+renewing when its extra credits run out once the plan's are spent
+(yegetables, #1731: a free account with its plan's 500 spent went first
+all day at 2.26%/h, though none of its 2,137.83 extra credits ended at
+the reset). A package whose end can't be read, and the daily slice, are
+taken as ending at the reset. A magpie that reads no `outlasts`
+spreads all that is left over those hours, as before.
+
 An enterprise (team) account's resource summary lists no packages. Its
 credits are read from the enterprise meter
 (`/billing/meter/get-enterprise-user-usage`), the one WorkBuddy's own usage
@@ -639,7 +698,7 @@ What is measured, and what is easy to read wrongly:
 A window that has lapsed reports nothing rather than 0%: nothing is
 exhausted, and the next request opens a fresh one.
 
-### The China build's windows (measured, shown as estimates)
+### The China build's windows (measured, shown only when refused)
 
 The China build (`copilot.tencent.com`) carries the same kind of window,
 measured one model at a time. `deepseek-v4.1-flash`: two Free-plan accounts
@@ -647,20 +706,54 @@ refused on 2026-11-02 at 200,389,043 and 200,485,923 tokens, so its cap is
 about **2e8** — and its refusals name the reset in Chinese
 (`将在 … UTC+8 重置`), which reads as an edge the same way.
 
-Unlike the AI build's, the China model is **charged in credits** (`x0.11`)
-— the token window and the credits meter are two limits on one model — so
-the card is not a "free model" card. It is named after its model and says
-its cap is an estimate: **`deepseek-v4.1-flash tokens (est.)`**, with
-`~200M` in its text (`151.5M / ~200M`). The estimate is this machine's ledger
-against a cap measured on two accounts; the vendor reports neither, and the
-first refusal of a window pins the card full at the reset the vendor names.
+Unlike the AI build's, the China model is **charged in credits** (`x0.11`,
+about 985 credits over 2e8 tokens), so the **Credits** card — WorkBuddy's own
+count — is what runs out first on a Free plan, and once the credits are
+spent the model is not served at all. The card shows only WorkBuddy's
+refusal: **`deepseek-v4.1-flash tokens`**, 100% used until the reset
+WorkBuddy named, with no count. There is no estimate card from the ledger.
 
-The measured windows live in one table (`CN_ESTIMATED_WINDOWS`), one entry
-per model. Only measured models have a card — a guessed cap would read wrong
-every day. Add an entry when another model's window is measured; remove one
-when the vendor stops applying it. Because the card is set aside (shown, not
-routed on), a stale cap costs a wrong percentage, never a wrongly rested
-model: the refusal is what stops a model, on both builds.
+From 0.2.12 to 0.2.48 the China card also showed the ledger's sum against
+2e8 as **`deepseek-v4.1-flash tokens (est.)`**. It read wrong for the
+accounts it was shown to: 99% of a cap never refused at with 2,457 credits
+left (plugins#641), and "40% left" over two accounts whose credits were all
+spent (Dazzle_sys on X). The sum is this machine's ledger only, so an
+account also used in WorkBuddy's app or on another machine reads short, and
+the cap was measured on two Free-plan accounts. The card was set aside (never
+routed on), so taking it away changes no routing: a refusal still stops the
+model on that account until its reset, in the card and in magpie's gateway.
+
+The measured windows live in one table (`CN_WINDOWS`), one entry per model,
+each `refusedOnly`. Add an entry when another model's window is measured;
+remove one when the vendor stops applying it.
+
+#### Counting the window yourself (since 0.2.50, off by default)
+
+WorkBuddy (China) has a switch in its provider's editor, **Count
+deepseek-v4.1-flash's daily tokens** (`cn_flash_estimate`, plugins#1806). It
+is for accounts used **only through this magpie**: nothing an account spends
+in WorkBuddy's app or on another computer is in this machine's ledger, so
+such an account reads short (#641).
+
+With it on, the window is a card again, **`deepseek-v4.1-flash tokens
+(est.)`**, and a routed one, not set aside:
+
+- **used** is `in + cache_read + out` of this account's ledger rows in the
+  window, against **2e8**. That size is the measured cap above (two
+  accounts refused at 200.39M and 200.49M), the same for every account,
+  kept in one constant (`CN_FLASH_CAP`). It isn't a setting: magpie has no
+  per-account option a plugin can declare. If WorkBuddy changes the cap,
+  the plugin is updated.
+- **The window** starts at the account's first request after the last one
+  ended and resets 24 hours later, read the same way as the AI build's.
+- **A refusal still wins:** while WorkBuddy's named reset is ahead the card
+  is `deepseek-v4.1-flash tokens`, 100% used, until that reset.
+- **The account's usage cap applies**, so "cap at 90%" moves requests for
+  the model to another account before WorkBuddy refuses it.
+- With no request in the window yet the card reads 0. A ledger that can't
+  be read reads `?`, with no share, set aside: unknown, never 0 used.
+
+With it off (the default), the China card is the refusal only, as above.
 
 ## When free models work but a credit model does not
 

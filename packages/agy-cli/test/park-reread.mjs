@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -11,14 +12,14 @@ async function withSharedState(fn) {
   const stateFile = path.join(shared, "magpie-agy-bridge", "sessions.json")
   const kits = []
   const start = async ({ env, ...options } = {}) => {
-    const kit = await createBridgeKit({ agentVersion: "1.5.17", sessionResume: true, ...options,
+    const kit = await createBridgeKit({ agentVersion: "1.5.19", sessionResume: true, ...options,
       env: { ...env, XDG_STATE_HOME: shared } })
     kits.push(kit)
     return kit
   }
   const entries = () => JSON.parse(fs.readFileSync(stateFile, "utf8")).entries
   try {
-    await fn(start, entries)
+    await fn(start, entries, stateFile)
   } finally {
     for (const kit of kits.reverse()) await kit.dispose().catch(() => {})
     fs.rmSync(shared, { recursive: true, force: true })
@@ -75,6 +76,25 @@ test("a host finds a conversation parked after it first loaded the index", async
   })
 })
 
+test("a parked session needs the default-agent marker to resume", async () => {
+  await withSharedState(async (start, entries, stateFile) => {
+    const a = await start()
+    const history = await complete(a, opening(), FIRST_REPLY)
+    await a.finishChildren()
+    const parked = entries()[0]
+    assert.equal(parked.defaultAgent, true)
+    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"))
+    delete saved.entries[0].defaultAgent
+    fs.writeFileSync(stateFile, JSON.stringify(saved))
+
+    const b = await start()
+    await complete(b, withUser(history, TAIL), "replayed")
+    assert.equal(b.acpLog.filter(({ method }) => method === "session/resume").length, 0)
+    assert.equal(b.acpLog.filter(({ method }) => method === "session/new").length, 1)
+    assert.equal(entries()[0].defaultAgent, true)
+  })
+})
+
 test("a host uses a newer parked checkpoint when it has an older one in memory", async () => {
   await withSharedState(async (start, entries) => {
     const a = await start()
@@ -112,4 +132,128 @@ test("the earliest conversation is still resumable after parking 40 conversation
     await assertResumes(b, history, first.sessionId)
     assert.equal(entries().length, 40)
   })
+})
+
+test("matching a long live history does not serialize all its rows at once", async () => {
+  // Count individual stringify results inside the bridge's isolated VM.
+  const kit = await createBridgeKit({ indexTransform: source => source + `
+    export function measureHistoryMatch(expected, actual) {
+      const stringify = JSON.stringify
+      let largest = 0
+      try {
+        JSON.stringify = (...args) => {
+          const s = stringify(...args)
+          largest = Math.max(largest, s?.length || 0)
+          return s
+        }
+        const matches = Proc.prototype.matchesHistory.call({ expectedMessages: expected }, actual)
+        return { matches, largest }
+      } finally {
+        JSON.stringify = stringify
+      }
+    }` })
+  try {
+    const text = "x".repeat(32 * 1024)
+    const rows = Array.from({ length: 128 }, (_, i) => ({
+      role: i % 2 ? "assistant" : "user", content: text + i,
+    }))
+    const { matches, largest } = kit.module.measureHistoryMatch(rows, structuredClone(rows))
+    assert.ok(matches)
+    assert.ok(largest < 2 * text.length, `materialized a ${largest}-character string for 128 rows`)
+  } finally {
+    await kit.dispose()
+  }
+})
+
+test("parked history digests keep the previous canonical JSON format", async () => {
+  await withSharedState(async (start, entries) => {
+    const kit = await start()
+    const text = 'quotes " and newline\n羽'
+    await complete(kit, opening(text), FIRST_REPLY)
+    const rows = [ [ "user", text ], [ "assistant", FIRST_REPLY ] ].map(([role, value]) => ({
+      content: [{ text: value, type: "text" }], role,
+    }))
+    const oldDigest = createHash("sha256").update(JSON.stringify(rows)).digest("hex")
+    assert.equal(entries()[0].historyHash, oldDigest)
+    assert.equal(entries()[0].historyHashSansInputs, oldDigest)
+  })
+})
+
+test("sameHistory and historyDigest agree with historyKey across shape and length cases", async () => {
+  const kit = await createBridgeKit({
+    indexTransform: (source) => source + "\nexport { sameHistory, historyKey, historyDigest }\n",
+  })
+  try {
+    const base = [
+      { role: "user", content: "first question" },
+      { role: "assistant", content: [{ type: "text", text: "first answer" }] },
+      { role: "user", content: "second question" },
+      { role: "assistant", content: [{ type: "text", text: "second answer" }] },
+    ]
+    const cases = [
+      ["equal history", base, structuredClone(base), true],
+      [
+        "same content with roles swapped",
+        [{ role: "user", content: "x" }, { role: "assistant", content: "y" }],
+        [{ role: "assistant", content: "x" }, { role: "user", content: "y" }],
+        false,
+      ],
+      ["null role differs from missing role", [{ role: null, content: "x" }], [{ content: "x" }], false],
+      [
+        "middle edit",
+        base,
+        [base[0], { role: "assistant", content: [{ type: "text", text: "edited answer" }] }, base[2], base[3]],
+        false,
+      ],
+      ["shorter history", base, base.slice(0, 2), false],
+      ["longer history", base, [...base, { role: "user", content: "extra trailing turn" }], false],
+      [
+        "fork",
+        base,
+        [...base.slice(0, 3), { role: "assistant", content: [{ type: "text", text: "different branch" }] }],
+        false,
+      ],
+      [
+        "same-role run split in two",
+        [{ role: "user", content: "hello world" }, { role: "assistant", content: "ok" }],
+        [{ role: "user", content: "hello " }, { role: "user", content: "world" }, { role: "assistant", content: "ok" }],
+        true,
+      ],
+      ["whitespace-only trailing row", base, [...base, { role: "user", content: " \n\t " }], true],
+      ["whitespace-only row alone matches empty", [{ role: "user", content: " \n\t " }], [], true],
+      [
+        "whitespace-only role switch splits same-role run",
+        [{ role: "user", content: "hello" }, { role: "assistant", content: "  " }, { role: "user", content: "world" }],
+        [{ role: "user", content: "hello" }, { role: "user", content: "world" }],
+        false,
+      ],
+      [
+        "tool_use and tool_result with renumbered ids and undefined field",
+        [
+          { role: "assistant", content: [{ type: "tool_use", id: "call_a", name: "Read", input: { path: "a.js" } }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "call_a", content: "ok" }] },
+        ],
+        [
+          { role: "assistant", content: [{ type: "tool_use", id: "call_b", name: "Read", input: { path: "a.js", extra: undefined } }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "call_b", content: "ok" }] },
+        ],
+        true,
+      ],
+    ]
+    for (const [name, expected, actual, want] of cases) {
+      const got = kit.module.sameHistory(expected, actual)
+      const oracle = kit.module.historyKey(expected) === kit.module.historyKey(actual)
+      assert.equal(got, oracle, `${name}: sameHistory disagreed with historyKey`)
+      assert.equal(got, want, `${name}: unexpected match result`)
+      for (const msgs of [expected, actual]) {
+        assert.equal(
+          kit.module.historyDigest(msgs),
+          createHash("sha256").update(kit.module.historyKey(msgs)).digest("hex"),
+          `${name}: historyDigest disagreed with historyKey`,
+        )
+      }
+    }
+  } finally {
+    await kit.dispose()
+  }
 })

@@ -2,6 +2,10 @@
 
 One entry per version, newest first. This lists what a user has to know to upgrade.
 
+## 0.2.2 - 2026-11-29
+
+Nothing changes for users. The package ships its tests, and 0.2.1's every-wording tests now get room past Bun's 5s default (e57020e2), so the package gets a new version for it. Nothing to change when upgrading.
+
 ## 0.2.1 - 2026-11-13
 
 The engine follows AgentCompass `2844342` (v0.6.0 plus one routing rule).

@@ -284,10 +284,11 @@ test("an enterprise account's usage is its console's seat pool, in yuan", async 
     "/trae/gtm/tob/api/v1/config/get_personal_quota",
     "/trae/gtm/tob/api/v1/config/get_user_model_usage",
     "/trae/gtm/tob/api/v1/config/get_personal_core_data",
+    "/cloudide/api/v3/trae/GetUserInfo",
     "/trae/api/v2/pay/ide_user_ent_usage",
   ])
   // the console takes an empty body; the consumer page its own
-  expect(f.seen.map((r) => r.json)).toEqual([{}, {}, {}, { require_usage: true, req_source: 0 }])
+  expect(f.seen.map((r) => r.json)).toEqual([{}, {}, {}, {}, { require_usage: true, req_source: 0 }])
   expect(f.seen[0].headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(u.plan).toBe("Enterprise")
   expect(u.user).toBe("Ann")
@@ -317,6 +318,82 @@ test("an unlimited seat pool says so rather than showing the console's sentinel"
   expect(u.balance).toBe("unlimited")
   // the pool is no limit; the credits row still stands beside it
   expect(u.windows).toEqual([creditsWindow])
+})
+
+// #1989 (shufenl): a token-metered enterprise seat. The console's personal
+// page counts such a tenant's seat pool in tokens, not yuan: which one is
+// the tenant's product (GetUserInfo's Data.TenantInfoBase.ProductType;
+// TeamStarter 210, TeamGroup 220, TeamFlagship 230 and PrivateEnt 310 are
+// token-billed), the pool is seat_pool_token_quota in units of 10,000
+// tokens, and what was used is each model's total_token_usage. The card
+// showed only the aside Credits row. The numbers are the reporter's
+// (703,112 of 5000万, resetting 2026-12-15); the field names are the
+// console's own build's and #1040's real answer's, not the reporter's bytes.
+const userInfo = (productType) => json({ ResponseMetadata: { RequestId: "r-1" }, Data: { TenantInfoBase: { TenantID: "392641536", ProductType: productType }, UserInfo: { UserID: "393834752" } } })
+const spentTokens = (tokens) => json({ code: 0, message: "success", user_usage_list: [{ tenant_id: "392641536", user_id: "393834752", entitlement_id: "443246848", model_usage_detail_list: [], in_seat_detail: { chat_usage_details: tokens.map((t, i) => ({ config_name: `m-${i}`, provider: "default", config_source: 1, input_token_usage: 0, output_token_usage: 0, total_token_usage: t, display_name: `M ${i}`, total_cost_currency: null, input_cost_currency: null, output_cost_currency: null, billing_source: null })), cue_token_usage: 0 }, seat_total_cost_currency: null, extra_total_cost_currency: null }] })
+const RESET_1989 = Date.parse("2026-12-15T00:00:00+08:00")
+const tokenWindow = (over = {}) => ({ name: "Seat Usage", used: 1.41, display: "703,112 / 50,000,000", amount: 703112, limit: 50000000, unit: "tokens", resetsAt: new Date(RESET_1989).toISOString(), ...over })
+
+async function tokenSeat({ product, quotaOver = { seat_pool_currency_quota: 9999999999 }, used = [512000, 191112] } = {}) {
+  f = fakeTrae()
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota(quotaOver))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spentTokens(used))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ ResetTime: RESET_1989 }))
+  if (product !== undefined) f.route("POST /cloudide/api/v3/trae/GetUserInfo", () => userInfo(product))
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => page())
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  return hooks.auth.usage(async () => signedIn({ host: ENT }))
+}
+
+test("a token-metered enterprise seat shows its Seat Usage window in tokens (#1989)", async () => {
+  const u = await tokenSeat({ product: 220 })
+  expect(u.error).toBeUndefined()
+  expect(u.plan).toBe("Enterprise")
+  expect(u.balance).toBeUndefined()
+  // the seat pool leads; the credits row stays aside, as for a yuan seat
+  expect(u.windows).toEqual([tokenWindow(), creditsWindow])
+})
+
+test("every token-billed product reads tokens; a money-billed one reads yuan as before (#1989)", async () => {
+  for (const product of [210, 220, 230, 310]) {
+    const u = await tokenSeat({ product })
+    expect(u.windows[0]).toEqual(tokenWindow())
+    f.close()
+  }
+  // Enterprise (102) bills in money: the yuan pool, not the token figure
+  // its quota carries too
+  const u = await tokenSeat({ product: 102, quotaOver: {} })
+  expect(u.windows[0]).toEqual(seatWindow({ used: 0, display: "¥0.00 / ¥800.00", amount: 0, resetsAt: new Date(RESET_1989).toISOString() }))
+  f.close()
+  // and a money pool of no limit on such a tenant is unlimited, as before
+  const v = await tokenSeat({ product: 102 })
+  expect(v.balance).toBe("unlimited")
+  expect(v.windows).toEqual([creditsWindow])
+})
+
+test("a seat whose tenant product is unknown is read in yuan, as before (#1989)", async () => {
+  // GetUserInfo unanswered: a money tenant's quota carries a token figure
+  // too, so the token figure alone is not taken for the seat's meter
+  const u = await tokenSeat({})
+  expect(u.balance).toBe("unlimited")
+  expect(u.windows).toEqual([creditsWindow])
+  f.close()
+  const v = await tokenSeat({ quotaOver: { seat_pool_currency_quota: 0 } })
+  expect(v.windows).toEqual([creditsWindow])
+})
+
+test("a token seat's unlimited pool says so, and an unreadable count is unknown, not zero (#1989)", async () => {
+  const u = await tokenSeat({ product: 230, quotaOver: { seat_pool_currency_quota: 0, seat_pool_token_quota: 9999999999 } })
+  expect(u.balance).toBe("unlimited")
+  expect(u.windows).toEqual([creditsWindow])
+  f.close()
+  f = fakeTrae()
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({ seat_pool_currency_quota: 9999999999 }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => json({ code: 0, message: "success" }, 500))
+  f.route("POST /cloudide/api/v3/trae/GetUserInfo", () => userInfo(220))
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const v = await hooks.auth.usage(async () => signedIn({ host: ENT }))
+  expect(v.windows[0]).toEqual({ name: "Seat Usage", used: null, display: "? / 50,000,000", limit: 50000000, unit: "tokens" })
 })
 
 // a failed read is not a spend of zero: the pool stands, but the count is

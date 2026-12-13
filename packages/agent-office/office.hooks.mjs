@@ -15,13 +15,16 @@
 //
 // It writes what it knows to page/live.js, beside the page, which the page
 // loads again every second (the page has no network; its own files it may
-// load). Only what changed is written. Nothing leaves this computer.
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+// load). Only what changed is written. Nothing leaves this computer. While
+// nobody reads live.js the files are read once in five minutes only
+// (lib/watch.mjs).
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createTracker } from "./lib/track.mjs"
 import { createScanner } from "./lib/scan.mjs"
 import { createJumper, judgeJump } from "./lib/jump.mjs"
+import { createReadWatch, due } from "./lib/watch.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 // the page's folder, where live.js goes; a test points this elsewhere so it
@@ -30,6 +33,10 @@ const PAGE = process.env.MAGPIE_AGENT_OFFICE_PAGE || join(here, "page")
 const LIVE = join(PAGE, "live.js")
 const PREFIX = "globalThis.AgentOfficeLive = "
 const EVERY = 1500
+// with nobody reading live.js the files are read this often only, so the
+// page opened later starts from a snapshot at most this old, and is
+// current a tick after its first read (lib/watch.mjs)
+const IDLE_EVERY = 300e3
 
 // the package's own name, so plugins.json's spec is found however it was
 // written: @magpie-community/page-agent-office, QingJ01/magpie-agent-office,
@@ -51,6 +58,31 @@ let ticking = null
 let last = ""
 let lastJumpAt = 0
 let lastJumpPromise = null
+// the standalone CLI answers /live.js from memory and tests point PAGE
+// elsewhere: no file read to watch there, so every tick reads
+let watch = process.env.MAGPIE_AGENT_OFFICE_PAGE ? null : createReadWatch(LIVE)
+let scannedAt = -Infinity
+let readAt = -Infinity
+let peeking = null
+// with nobody reading, live.js's times are looked at this often, so a page
+// opened finds the files read within this of its first load
+const PEEK = 500
+
+// whether the page read live.js since the last tick (or that can't be told)
+function reading(now) {
+  if (!watch) return true
+  const r = watch.seen()
+  if (r) readAt = now
+  return r
+}
+
+// between ticks, while nobody has read live.js lately: a read starts the
+// files being read at once, not a tick later. While the page reads, the
+// tick itself looks, and this leaves its reads to it.
+export function peek(now = Date.now()) {
+  if (!watch?.works || (now >= readAt && now - readAt < 3 * EVERY)) return
+  if (watch.seen()) { readAt = now; write(now, true) }
+}
 // fail closed: until an install's options are read, or a request carries
 // them, no prompt, reply or command is written
 let options = { text: false }
@@ -111,9 +143,11 @@ export function snapshot(now = Date.now()) {
   return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions }
 }
 
-export function write(now = Date.now()) {
+export function write(now = Date.now(), read = false) {
   timer = null
   checkJumpOption()
+  if (!due(now, scannedAt, read || reading(now), IDLE_EVERY)) return
+  scannedAt = now
   let body
   try { body = JSON.stringify(snapshot(now)) } catch { return }
   // only a change is written; the time alone is no change
@@ -125,6 +159,7 @@ export function write(now = Date.now()) {
     const tmp = LIVE + ".tmp"
     writeFileSync(tmp, PREFIX + body + ";\n")
     renameSync(tmp, LIVE)
+    watch?.wrote()
   } catch {}
 }
 
@@ -148,6 +183,10 @@ export function start(opts = {}) {
     ticking = setInterval(write, EVERY)
     ticking.unref?.()
   }
+  if (!peeking && watch) {
+    peeking = setInterval(peek, PEEK)
+    peeking.unref?.()
+  }
 }
 
 export function jump(req) {
@@ -161,6 +200,8 @@ export function waitForJump() {
 export function stop() {
   if (ticking) clearInterval(ticking)
   ticking = null
+  if (peeking) clearInterval(peeking)
+  peeking = null
 }
 
 export async function onRequest(body, ctx) {
@@ -204,17 +245,29 @@ function matchSpec(spec) {
   return names.has(clean.split(/[/:]/).filter(Boolean).pop() || "")
 }
 
+// plugins.json is read on every 1.5 s tick for a jump request; it is parsed
+// again only when its stat moves. A file stamped within RACY_MS can be
+// rewritten at the same size without its stamp moving, so it is read anyway.
+const RACY_MS = 2500
+let optionsRead = null // { file, sig, value }
+
 function readOptions() {
   const cfg = process.env.XDG_CONFIG_HOME || join(process.env.HOME || "", ".config")
   // magpie starts the host in its config folder, which covers portable and
   // overridden installs; the XDG path stays as the fallback
   for (const file of [join(process.cwd(), "plugins.json"), join(cfg, "magpie", "plugins.json")]) {
+    let st
+    try { st = statSync(file) } catch { continue }
+    const sig = [st.size, st.mtimeMs, st.ctimeMs, st.ino, st.dev].join("|")
+    if (optionsRead?.file === file && optionsRead.sig === sig && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) >= RACY_MS) return optionsRead.value
     let list
     try { list = JSON.parse(readFileSync(file, "utf8")) } catch { continue }
     const me = (list.plugins || []).find((p) => matchSpec(p?.spec))
     // the config this host runs with decides; a file without our entry is
     // not a reason to consult another magpie's
-    return me ? { ...packageOptions, ...(me.options || {}) } : null
+    const value = me ? { ...packageOptions, ...(me.options || {}) } : null
+    optionsRead = { file, sig, value }
+    return value
   }
   return null
 }

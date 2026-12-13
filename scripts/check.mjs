@@ -10,7 +10,7 @@ import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync }
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { agentKindProblems, registryProblems } from "./registry.mjs"
+import { agentKindProblems, portProblems, registryProblems, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
 const root = resolve(import.meta.dir, "..", "packages")
 const only = process.argv[2]
@@ -26,6 +26,16 @@ const scratch = mkdtempSync(join(tmpdir(), "plugins-check-"))
   const problems = source === null ? ["registry.json is missing"] : [...registryProblems(source), ...agentKindProblems(source, pkgs)]
   if (problems.length) failed++
   console.log(problems.length ? `✗ registry.json\n  ${problems.join("\n  ")}` : "✓ registry.json")
+  // two packages here on one default port; one from elsewhere is
+  // checked against these by scripts/listed.mjs, which asks npm
+  // and a port a package's code sets has to be declared, or the check
+  // above can't see it (plugins#1933)
+  const undeclared = readdirSync(root)
+    .filter((n) => existsSync(join(root, n, "package.json")))
+    .flatMap((n) => undeclaredPortProblems(JSON.parse(readFileSync(join(root, n, "package.json"), "utf8")), sourceFiles(join(root, n))))
+  const ports = [...portProblems(pkgs), ...undeclared]
+  if (ports.length) failed++
+  console.log(ports.length ? `✗ ports\n  ${ports.join("\n  ")}` : "✓ ports")
 }
 for (const name of readdirSync(root)) {
   if (only && name !== only) continue

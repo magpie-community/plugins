@@ -3,7 +3,7 @@
 // waitForToken / CDP cookie read run against it. Modes come from argv:
 //   --headless=new  → serve CDP (the renewal / post-sign-in read)
 //   (no headless)   → the login window: wait for the plugin's close
-import { writeFileSync, mkdirSync } from "node:fs"
+import { writeFileSync, appendFileSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -19,6 +19,40 @@ const profilePath = /^[A-Za-z]:/.test(profile)
 const headless = args.includes("--headless=new")
 const url = args.find((a) => a.startsWith("http")) ?? ""
 let pageTargetUrl = ""
+// FAKE_BROWSER_SESSION: "" → the console hands out the session cookie;
+// "none" → the SSO session is gone, the page sits on the login page with
+// no cookie; "offline" → no cookie and, once the plugin has connected, the
+// page is Chromium's network error page
+const session = process.env.FAKE_BROWSER_SESSION || ""
+let connected = false
+
+// Every launch appends one JSON line: which --user-data-dir it was given, and
+// whether a uaa-token cookie row already existed in that profile's store at
+// startup (before this process wrote anything). The sign-in tests read this
+// to prove the login window runs in a fresh profile — on the pre-fix code the
+// window was handed the kept renewal profile, whose startup line carries
+// "preexistingCookie":true.
+try {
+  appendFileSync(
+    join(profilePath, "launches.jsonl"),
+    `${JSON.stringify({
+      headless,
+      preexistingCookie: (() => {
+        try {
+          const { Database } = require("bun:sqlite")
+          const db = new Database(join(profilePath, "Default", "Cookies"), { readonly: true })
+          const row = db
+            .query("SELECT value FROM cookies WHERE name = 'uaa-token' LIMIT 1")
+            .get()
+          db.close()
+          return Boolean(row?.value)
+        } catch {
+          return false
+        }
+      })(),
+    })}\n`,
+  )
+} catch {}
 
 try {
 if (!headless) {
@@ -82,7 +116,12 @@ if (!headless) {
           return Response.json([
             {
               type: "page",
-              url: url || "https://discovery.intern-ai.org.cn/token-plan/home",
+              url:
+                session === "offline" && connected
+                  ? "chrome-error://chromewebdata/"
+                  : session === "none"
+                    ? "https://sso.intern-ai.org.cn/login?redirect=" + encodeURIComponent(url || "https://discovery.intern-ai.org.cn/token-plan/home")
+                    : url || "https://discovery.intern-ai.org.cn/token-plan/home",
               webSocketDebuggerUrl: pageTargetUrl,
             },
           ])
@@ -93,10 +132,16 @@ if (!headless) {
         return new Response("not found", { status: 404 })
       },
       websocket: {
-        open() {},
+        open() {
+          connected = true
+        },
         message(ws, raw) {
           const msg = JSON.parse(String(raw))
-          if (msg.method === "Network.getAllCookies") {
+          if (msg.method === "Network.clearBrowserCookies") {
+            ws.send(JSON.stringify({ id: msg.id, result: {} }))
+          } else if (msg.method === "Network.getAllCookies" && session) {
+            ws.send(JSON.stringify({ id: msg.id, result: { cookies: [] } }))
+          } else if (msg.method === "Network.getAllCookies") {
             ws.send(
               JSON.stringify({
                 id: msg.id,
