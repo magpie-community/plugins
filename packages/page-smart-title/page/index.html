@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>智能标题</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 6v9a4 4 0 0 0 4 4h7M5 7a5 5 0 0 0 5 5h6M8 5h8"/>
+          <circle cx="5" cy="5" r="2.5"/><circle cx="19" cy="5" r="2"/>
+          <circle cx="19" cy="12" r="2"/><circle cx="19" cy="19" r="2"/>
+        </svg>
+        智能标题
+      </h1>
+      <button id="refresh" type="button" title="重新读取本地会话">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg>
+        刷新
+      </button>
+    </header>
+    <section id="filters" aria-label="筛选会话" hidden>
+      <div class="tools">
+        <label>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+          <input id="search" type="search" aria-label="搜索会话" placeholder="搜索标题、Agent 或会话编号" maxlength="120">
+        </label>
+        <select id="agent" aria-label="选择 Agent"><option value="">全部 Agent</option></select>
+        <select id="kind" aria-label="选择任务类型">
+          <option value="">全部任务</option>
+          <option value="main">主任务</option>
+          <option value="subagent">子任务</option>
+        </select>
+      </div>
+      <div id="statuses" role="group" aria-label="按进度筛选"></div>
+      <div class="summary">
+        <span id="result" role="status"></span>
+        <button type="button" id="reset" hidden>清除筛选</button>
+      </div>
+    </section>
+    <p id="notice" role="status" hidden></p>
+    <section id="empty">
+      <svg viewBox="0 0 80 58" aria-hidden="true">
+        <path d="M9 13v26q0 7 7 7h12m-19-33q0 15 11 15h8M15 10h13"/>
+        <circle cx="9" cy="10" r="5"/>
+        <rect x="28" y="4" width="46" height="12" rx="5"/>
+        <rect x="28" y="22" width="34" height="12" rx="5"/>
+        <rect x="28" y="40" width="42" height="12" rx="5"/>
+      </svg>
+      <h2 id="message">正在读取会话</h2>
+      <p id="hint"></p>
+    </section>
+    <ol id="sessions" aria-label="最近更新的会话" hidden></ol>
+    <button type="button" id="more" hidden>显示更多</button>
+  </main>
+</body>
+</html>

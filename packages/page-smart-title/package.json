@@ -1,0 +1,32 @@
+{
+  "name": "@magpie-community/page-smart-title",
+  "version": "0.3.0",
+  "description": "Track local agent sessions and subagents in Magpie with searchable titles and progress labels",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["magpie", "magpie-plugin", "magpie-page", "session-title"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-smart-title"
+  },
+  "files": ["smart-title.hooks.mjs", "title-policy.mjs", "snapshot.mjs", "page/index.html", "page/app.js", "page/style.css"],
+  "scripts": {
+    "test": "node --test tests/smart-title.test.mjs tests/snapshot.test.mjs tests/page.test.mjs"
+  },
+  "magpie": {
+    "hooks": "./smart-title.hooks.mjs",
+    "page": {
+      "title": "Smart Title",
+      "titles": { "zh": "智能标题", "zh-TW": "智慧標題" },
+      "file": "page/index.html"
+    },
+    "permissions": [],
+    "options": {
+      "enabled": true,
+      "includeSubagents": true,
+      "maxTitleChars": 40,
+      "agents": []
+    }
+  }
+}
