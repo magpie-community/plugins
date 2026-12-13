@@ -657,6 +657,16 @@ describe("a tool result's images, for the agy that waits on the call", () => {
     expect(steerOf([{ id: "c1", content: [{ type: "image", data: PNG.toString("base64"), mimeType: "image/heic" }] }])).toBeNull()
     expect(steerOf([{ id: "c1", content: [{ type: "image", data: "", mimeType: "image/png" }] }])).toBeNull()
   })
+  test("steerOf numbers images after an offset for earlier held results of the same step", () => {
+    const data = PNG.toString("base64")
+    const { text, media } = steerOf(
+      [{ id: "c2", content: [{ type: "image", data, mimeType: "image/png" }], isError: false }],
+      [{ id: "c2", name: "read" }],
+      2,
+    )
+    expect(text).toBe("[From the result of read (tool call c2):] [Image 3]")
+    expect(media.length).toBe(1)
+  })
 })
 
 describe("earlier calls in a replay (plugins#2023)", () => {
@@ -3857,6 +3867,202 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("serial tool calls with images hold steering until the step's last call, then send all images once", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.png" } },
+        { name: "read", arguments: { path: "b.png" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      fs.rmSync(`${record}.queued`, { force: true })
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        expect(first.message.tool_calls.map((c) => c.id)).toEqual(["call_fake1"])
+        const started = fs.readFileSync(`${record}.turn`, "utf8")
+
+        // Call 1 returns an image while agy still holds call 2: do NOT steer yet.
+        const m1 = [
+          ...asked,
+          first.message,
+          { role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "First image." }, { type: "image_url", image_url: { url: pngURL } }] },
+        ]
+        const second = (await (await call({ messages: m1 })).json())
+        expect(second.choices[0].finish_reason).toBe("tool_calls")
+        expect(second.choices[0].message.tool_calls.map((c) => c.id)).toEqual(["call_fake2"])
+        expect(second.usage.magpie_usage_state).toBe("tool_handoff")
+        expect(fs.existsSync(`${record}.steer`)).toBe(false)
+
+        // Call 2 returns an image on the step's final call: one combined steer for both calls.
+        delete process.env.FAKE_TUI_CALL
+        const m2 = [
+          ...m1,
+          second.choices[0].message,
+          { role: "tool", tool_call_id: "call_fake2", content: [{ type: "text", text: "Second image." }, { type: "image_url", image_url: { url: pngURL } }] },
+        ]
+        const last = (await (await call({ messages: m2 })).json()).choices[0]
+        expect(last.finish_reason).toBe("stop")
+        expect(last.message.content).toBe("the fake's answer after the tool")
+
+        const starts = fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+        expect(starts.length).toBe(1)
+        expect(fs.readFileSync(`${record}.turn`, "utf8")).toBe(started)
+        const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+        expect(steer).toEqual([{
+          prompt: "[From the result of read (tool call call_fake1):] [Image 1]\n[From the result of read (tool call call_fake2):] [Image 2]",
+          media: [
+            { name: "image-1.png", base64: PNG.toString("base64") },
+            { name: "image-2.png", base64: PNG.toString("base64") },
+          ],
+          pid: starts[0].pid,
+        }])
+        expect(fs.existsSync(`${record}.queued`)).toBe(false)
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
+  test("serial tool calls with a text-only middle call skip blank lines and number held images continuously", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.png" } },
+        { name: "read", arguments: { path: "notes.txt" } },
+        { name: "read", arguments: { path: "c.png" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        const m1 = [
+          ...asked,
+          first.message,
+          { role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "First." }, { type: "image_url", image_url: { url: pngURL } }] },
+        ]
+        const second = (await (await call({ messages: m1 })).json()).choices[0]
+        expect(fs.existsSync(`${record}.steer`)).toBe(false)
+
+        // Middle call is text-only while call 3 is still held: still no steer, no empty line buffered.
+        const m2 = [
+          ...m1,
+          second.message,
+          { role: "tool", tool_call_id: "call_fake2", content: "plain notes" },
+        ]
+        const third = (await (await call({ messages: m2 })).json()).choices[0]
+        expect(fs.existsSync(`${record}.steer`)).toBe(false)
+
+        delete process.env.FAKE_TUI_CALL
+        const m3 = [
+          ...m2,
+          third.message,
+          { role: "tool", tool_call_id: "call_fake3", content: [{ type: "text", text: "Third." }, { type: "image_url", image_url: { url: pngURL } }] },
+        ]
+        const last = (await (await call({ messages: m3 })).json()).choices[0]
+        expect(last.finish_reason).toBe("stop")
+
+        const starts = fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+        expect(starts.length).toBe(1)
+        const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+        expect(steer).toEqual([{
+          prompt: "[From the result of read (tool call call_fake1):] [Image 1]\n[From the result of read (tool call call_fake3):] [Image 2]",
+          media: [
+            { name: "image-1.png", base64: PNG.toString("base64") },
+            { name: "image-2.png", base64: PNG.toString("base64") },
+          ],
+          pid: starts[0].pid,
+        }])
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
+  test("when a held image's final call is text-only, steering still fires on that final call", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.png" } },
+        { name: "read", arguments: { path: "notes.txt" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        const m1 = [
+          ...asked,
+          first.message,
+          { role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "First." }, { type: "image_url", image_url: { url: pngURL } }] },
+        ]
+        const second = (await (await call({ messages: m1 })).json()).choices[0]
+        expect(fs.existsSync(`${record}.steer`)).toBe(false)
+
+        delete process.env.FAKE_TUI_CALL
+        const m2 = [
+          ...m1,
+          second.message,
+          { role: "tool", tool_call_id: "call_fake2", content: "plain notes" },
+        ]
+        const last = (await (await call({ messages: m2 })).json()).choices[0]
+        expect(last.finish_reason).toBe("stop")
+
+        const starts = fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+        expect(starts.length).toBe(1)
+        const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+        expect(steer).toEqual([{
+          prompt: "[From the result of read (tool call call_fake1):] [Image 1]",
+          media: [{ name: "image-1.png", base64: PNG.toString("base64") }],
+          pid: starts[0].pid,
+        }])
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
+  test("when a held image fails to steer on the final call, the turn replays with earlier images intact", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.png" } },
+        { name: "read", arguments: { path: "notes.txt" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      set("FAKE_TUI_NO_SEND", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        const m1 = [
+          ...asked,
+          first.message,
+          { role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "First." }, { type: "image_url", image_url: { url: pngURL } }] },
+        ]
+        const second = (await (await call({ messages: m1 })).json()).choices[0]
+        expect(fs.existsSync(`${record}.steer`)).toBe(false)
+
+        delete process.env.FAKE_TUI_CALL
+        const m2 = [
+          ...m1,
+          second.message,
+          { role: "tool", tool_call_id: "call_fake2", content: "plain notes" },
+        ]
+        const res = await call({ messages: m2 })
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].finish_reason).toBe("stop")
+        expect(fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length).toBe(2)
+        const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+        expect(replay.prompt).toContain("First.")
+        expect(replay.prompt).toContain("plain notes")
+        expect(replay.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
+      } finally {
+        delete process.env.FAKE_TUI_NO_SEND
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
   test("multiple tool results are replayed with their user message instead of dropping a result", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
@@ -5072,6 +5278,15 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           if (!shot && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
           return piece([{ text: all.includes(SHOT.toString("base64")) ? "I see the screenshot." : `no screenshot came: ${all.includes("Resource offloaded") ? "offloaded" : "missing"}` }])
         }
+        if (offered.includes("mcp_magpie_read") && all.includes("read both screenshots together")) {
+          const got = (body.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.functionResponse?.name === "mcp_magpie_read")
+          if (!got.length && !all.includes("call read")) return piece(["one.png", "two.png"].map((file) => ({
+            functionCall: { name: "mcp_magpie_read", args: { path: file, toolSummary: `reading ${file}` } },
+            thoughtSignature: "c2ln",
+          })))
+          const shots = (body.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.inlineData?.data === SHOT.toString("base64")).length
+          return piece([{ text: shots === 2 ? "I see both screenshots." : `saw ${shots} screenshot(s)` }])
+        }
         // agy's own ask_question, called as a model calls it, and what the
         // user answered, as agy gives it back
         const lastText = JSON.stringify(body.contents?.at(-1) ?? {})
@@ -5599,6 +5814,44 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(reply.error).toBeUndefined()
     expect(reply.choices[0].message.content).toBe("The file says HELLO FROM THE CLIENT.")
   }, 60_000)
+
+  test("real agy keeps a 2-call screenshot batch in one conversation when steering waits for the last call", async () => {
+    const messages = [{ role: "user", content: "read both screenshots together" }]
+    const tools = [{ type: "function", function: { name: "read", description: "Read a screenshot", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }]
+    const url = `data:image/png;base64,${SHOT.toString("base64")}`
+    const call = () => handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "batch-screenshots" },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", tools, messages }),
+      signal: AbortSignal.timeout(60_000),
+    })
+    const paths = []
+    let reply = await (await call()).json()
+    for (let delivery = 0; delivery < 2 && reply.choices?.[0]?.finish_reason === "tool_calls"; delivery++) {
+      const message = reply.choices[0].message
+      paths.push(...message.tool_calls.map((tool) => JSON.parse(tool.function.arguments).path))
+      if (delivery) expect(reply.usage.magpie_usage_state).toBe("tool_handoff")
+      messages.push(
+        message,
+        ...message.tool_calls.flatMap((tool) => [
+          { role: "tool", tool_call_id: tool.id, content: `Read ${JSON.parse(tool.function.arguments).path}.` },
+          { role: "user", content: [{ type: "image_url", image_url: { url } }] },
+        ]),
+      )
+      reply = await (await call()).json()
+    }
+    expect(paths.sort()).toEqual(["one.png", "two.png"])
+    expect(reply.error).toBeUndefined()
+    expect(reply.choices[0].message.content).toBe("I see both screenshots.")
+    const parts = lastContents.flatMap((c) => (c.parts ?? []).map((p) => ({ role: c.role, ...p })))
+    const responses = parts.filter((p) => p.functionResponse?.name === "mcp_magpie_read")
+    const pixels = parts.filter((p) => p.inlineData?.data === SHOT.toString("base64"))
+    expect(responses.length).toBe(2)
+    expect(pixels.length).toBe(2)
+    expect(JSON.stringify(lastContents)).not.toContain("call read")
+    expect(JSON.stringify(lastContents).split("read both screenshots together").length - 1).toBe(1)
+    expect(await emptied(brain)).toEqual([])
+  }, 120_000)
 })
 
 describe("the caller's tools as agy's MCP tools", () => {

@@ -2325,6 +2325,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // before this one
       sent: "",
       thought: "",
+      // images extracted from earlier results of a serial tool batch, held
+      // until agy is waiting on the step's last call
+      heldSteers: [],
       ended: false,
       next: async (parallel) => {
         while (!stops.length) await new Promise((r) => { wake = r })
@@ -2820,7 +2823,7 @@ export const IMAGE_FOLLOWS = "[The image this tool returned is attached to the n
 // and where it was ("[Image 1]"), its media in that order. Null when an
 // image is of a type agy can't attach, or too big for it: the turn is then
 // replayed, as before, and the replay says why.
-export function steerOf(replies, calls = []) {
+export function steerOf(replies, calls = [], offset = 0) {
   const media = []
   const lines = []
   const out = []
@@ -2841,7 +2844,7 @@ export function steerOf(replies, calls = []) {
       const data = Buffer.from(String(block.data ?? ""), "base64")
       if (!MEDIA_TYPES[type] || kindOf(type) !== "image" || !data.length || data.length > maxBytes(type)) return null
       media.push({ type, data })
-      marks.push(mediaMark("image", media.length))
+      marks.push(mediaMark("image", offset + media.length))
       content.push({ type: "text", text: IMAGE_FOLLOWS })
     }
     const name = calls.find((call) => call?.id === reply.id)?.name
@@ -4481,18 +4484,46 @@ export async function handle(home, input, init = {}) {
         }
       }
       takeParked(key)
-      if (replies && imaged) {
+      const heldSteers = waiting.heldSteers ?? []
+      const hasHeldSteer = heldSteers.length > 0
+      const holdingMore = waiting.holding?.() === true
+      let steeredNow = false
+      let heldSteerNow = false
+      if (replies && (imaged || hasHeldSteer)) {
         // the images go to agy in a message that joins its turn, the
         // results without them (steer): the conversation goes on in the
-        // agy that has it, nothing before sent again. One that can't is
-        // replayed in a new agy, as before.
-        const steered = steerOf(replies, entry.calls)
-        replies = steered && (await waiting.steer(steered.text, steered.media, steered.replies.map((r) => r.id))) ? steered.replies : undefined
+        // agy that has it, nothing before sent again. While agy still
+        // holds later calls of the same step (serial MCP calls handed
+        // over one by one), hold the images until the step's last call
+        // so Send Immediately does not interrupt agy before the later
+        // calls finish. One that can't is replayed in a new agy, as before.
+        const offset = heldSteers.reduce((n, item) => n + item.media.length, 0)
+        const steered = imaged ? steerOf(replies, entry.calls, offset) : { replies, text: "", media: [] }
+        if (!steered) {
+          replies = undefined
+        } else if (holdingMore) {
+          if (steered.media.length) {
+            waiting.heldSteers = [...heldSteers, { text: steered.text, media: steered.media }]
+            heldSteerNow = true
+          }
+          replies = steered.replies
+        } else {
+          const parts = [...heldSteers, ...(steered.media.length ? [{ text: steered.text, media: steered.media }] : [])]
+          const text = parts.map((p) => p.text).join("\n")
+          const media = parts.flatMap((p) => p.media)
+          if (await waiting.steer(text, media, steered.replies.map((r) => r.id))) {
+            waiting.heldSteers = []
+            replies = steered.replies
+            steeredNow = true
+          } else {
+            replies = undefined
+          }
+        }
       }
       if (replies && waiting.replyAll(replies)) {
         waiting.messages = body.messages
         waiting.watch(signal)
-        traceToolContinuation(id, "resumed", cut ? "history_cut" : imaged ? "image_steered" : fallback ? "unnamed_call" : undefined, waiting.conversation())
+        traceToolContinuation(id, "resumed", cut ? "history_cut" : steeredNow ? "image_steered" : heldSteerNow ? "image_held" : fallback ? "unnamed_call" : undefined, waiting.conversation())
         return respond(id, model, waiting, body)
       }
       traceToolContinuation(
@@ -4502,7 +4533,7 @@ export async function handle(home, input, init = {}) {
           ? "history_changed"
           : replies
             ? "tool_call_no_longer_pending"
-            : imaged
+            : imaged || hasHeldSteer
               ? "image_result"
               : "unsupported_or_incomplete_tool_results",
       )
