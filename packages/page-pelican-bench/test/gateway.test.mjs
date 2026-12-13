@@ -89,7 +89,7 @@ test("uses Magpie's caller key server-side only, with unchanged IDs and no vendo
   await writeFile(join(dir, "settings.json"), JSON.stringify({ port: 3426 }));
   await writeFile(join(dir, "caller-keys.json"), JSON.stringify([{ secret: "mock-gateway-key", name: "test" }]));
   const requests = [];
-  const gateway = createGateway({ configDir: dir, env: {}, fetcher: async (url, options) => {
+  const gateway = createGateway({ configDir: dir, env: {}, requestMode: "chat", fetcher: async (url, options) => {
     requests.push({ url, options });
     return requests.length === 1 ? Response.json({ data: [{ id: "vendor/model", display_name: "真实目录名称" }] })
       : streaming(delta(svg) + stop + "data: [DONE]\n\n");

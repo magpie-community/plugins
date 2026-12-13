@@ -3,7 +3,7 @@ import { DEFAULT_PROMPT, previewDocument } from "./core.mjs";
 const $ = (id) => document.getElementById(id);
 const dom = Object.fromEntries([
   "notice", "notice-message", "notice-action", "refresh-models", "model-total", "connection-state",
-  "model-search", "selection-count", "select-visible", "clear-models", "model-list", "run-form", "prompt",
+  "model-search", "selection-count", "select-visible", "clear-models", "model-list", "request-mode", "run-form", "prompt",
   "reset-prompt", "prompt-count", "concurrency", "timeout", "start-button", "start-label", "cancel-button",
   "round-status", "run-progress", "progress-text", "round-duration", "progress-bar", "results-empty",
   "result-list", "result-template", "preview-modal", "modal-title", "modal-mount", "close-modal",
@@ -232,6 +232,10 @@ async function loadModels() {
     const result = await api("models");
     if (!Array.isArray(result.models)) throw new APIError("模型目录格式不正确，请刷新重试。");
     models = result.models.filter((model) => typeof model?.id === "string" && typeof model?.name === "string" && typeof model?.provider === "string");
+    dom["request-mode"].textContent = result.requestMode === "codex"
+      ? "请求方式：Codex 兼容 · Responses；每次生成使用独立会话，不执行本机工具。"
+      : result.requestMode === "chat" ? "请求方式：传统 Chat Completions（非 Codex 兼容模式）。"
+        : "请求方式：自定义网关；请核对服务端配置。";
     modelsLoaded = true;
     if (!state.running) {
       const known = new Set(models.map((model) => model.id));
@@ -239,6 +243,7 @@ async function loadModels() {
     }
   } catch (error) {
     modelError = error.message;
+    dom["request-mode"].textContent = "暂未能确认请求方式；请重新连接。";
     if (models.length && !authExpired) notice(`${error.message} 当前仍显示上一次读取的模型目录。`, "error", "models", loadModels);
   } finally {
     loadingModels = false;

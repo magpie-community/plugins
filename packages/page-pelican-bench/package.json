@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-pelican-bench",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "A Magpie page for comparing pelican animations, retrying failures, and retaining each monitored model's latest complete pelican artwork.",
   "type": "module",
   "main": "./index.mjs",
@@ -31,7 +31,7 @@
       "service": { "port": 3490, "option": "port" }
     },
     "permissions": [],
-    "options": { "port": 3490 },
+    "options": { "port": 3490, "requestMode": "codex", "codexUserAgent": "codex_cli_rs/compat (magpie-pelican-bench/0.2.4)" },
     "icon": "https://raw.githubusercontent.com/cbb2625274797/magpie-pelican-bench/main/assets/icon.svg"
   },
   "icon": "https://raw.githubusercontent.com/cbb2625274797/magpie-pelican-bench/main/assets/icon.svg"

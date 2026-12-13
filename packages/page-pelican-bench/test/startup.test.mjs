@@ -82,7 +82,9 @@ test("module activation is side-effect free on import and deduplicates same-revi
   const code = (await readFile(new URL("../index.mjs", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default {", "globalThis.plugin = {");
   const calls = [];
+  const gateways = [];
   const context = vm.createContext({ activate: (value) => calls.push(value), startServer() {},
+    createGateway: (options) => { const gateway = { options }; gateways.push(gateway); return gateway; },
     homedir: () => "/mock-home", join: (...parts) => parts.join("/"), process: { env: {} } });
   vm.runInContext(code, context);
   assert.equal(calls.length, 0);
@@ -91,4 +93,9 @@ test("module activation is side-effect free on import and deduplicates same-revi
   assert.equal(calls.length, 2);
   assert.equal(calls[0].revision, calls[1].revision);
   assert.equal(calls[0].options.dataDir, "/mock-home/.config/magpie/pelican-bench");
+  assert.equal(gateways[0].options.requestMode, "codex");
+  assert.equal(calls[0].options.gateway, gateways[0]);
+  await context.plugin.server({}, { port: 3490, requestMode: "chat", codexUserAgent: "test-UA" });
+  assert.equal(gateways[2].options.requestMode, "chat");
+  assert.equal(gateways[2].options.codexUserAgent, "test-UA");
 });

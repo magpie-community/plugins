@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+
+- Default generation to a single-turn Codex-style HTTP/Responses request, including developer/user input, explicit no-tool streaming parameters, Codex originator and a transparent configurable compatibility User-Agent.
+- Give every model call and manual retry an independent session/thread ID; keep credentials on the server and leave vendor protocol conversion to Magpie.
+- Parse Responses SSE and JSON, normalize token usage and deduplicate text snapshots; require a successful terminal event and reject errors, incomplete output and refusals.
+- Keep an explicit `requestMode: "chat"` for legacy services, with no silent protocol fallback or automatic retry; show the active request mode on the page.
+- Preserve existing monitor settings, deadlines, history and retained artwork. This is protocol compatibility, not execution of an official Codex CLI or local tools.
+
 ## 0.2.3
 
 - Raise the minimum scheduled-check interval to one hour and explicitly warn about automation restrictions, rate limiting and account suspension/bans next to the cost confirmation.

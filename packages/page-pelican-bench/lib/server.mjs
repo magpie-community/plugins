@@ -199,7 +199,7 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
           return reply(req, res, 403, { error: "插件页面凭证已失效，请重新打开“鹈鹕骑车”页。" });
         }
         if (req.method === "GET" && path === "/api/models") {
-          return reply(req, res, 200, { models: await listModels() });
+          return reply(req, res, 200, { models: await listModels(), requestMode: gateway.requestMode || "custom" });
         }
         if (req.method === "GET" && path === "/api/state") return reply(req, res, 200, publicState());
         if (req.method === "GET" && path === "/api/monitor") return reply(req, res, 200, monitor.snapshot());

@@ -1,7 +1,13 @@
 import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { MAX_OUTPUT_CHARS, normalizeModels } from "./core.mjs";
+
+export const CODEX_USER_AGENT = "codex_cli_rs/compat (magpie-pelican-bench/0.2.4)";
+export const CODEX_INSTRUCTIONS = "You are a coding agent helping the user create a self-contained HTML or SVG animation. "
+  + "Follow the user's requirements and return the complete document as your final answer. "
+  + "This is a single-turn generation task. No terminal, filesystem, network or tools are available.";
 
 export function localGateway(value) {
   let text = String(value || "").trim();
@@ -35,6 +41,12 @@ function usageOf(value) {
   const out = {};
   for (const key of ["prompt_tokens", "completion_tokens", "total_tokens"]) {
     if (Number.isFinite(value[key]) && value[key] >= 0) out[key] = value[key];
+  }
+  for (const [source, target] of [["input_tokens", "prompt_tokens"], ["output_tokens", "completion_tokens"]]) {
+    if (Number.isFinite(value[source]) && value[source] >= 0) out[target] = value[source];
+  }
+  if (out.total_tokens === undefined && out.prompt_tokens !== undefined && out.completion_tokens !== undefined) {
+    out.total_tokens = out.prompt_tokens + out.completion_tokens;
   }
   return Object.keys(out).length ? out : null;
 }
@@ -151,7 +163,168 @@ export async function parseChatResponse(response, { onText = () => {}, signal } 
   }
 }
 
-export function createGateway({ configDir, env = process.env, fetcher = fetch } = {}) {
+// Codex's HTTP transport uses Responses, not Chat Completions. This is a
+// single-turn wire-compatible client: no terminal, filesystem or tool executor.
+export async function parseResponsesResponse(response, { onText = () => {}, signal } = {}) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw gatewayFailure("", response.status);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Magpie 返回空响应。");
+  const decoder = new TextDecoder();
+  const limit = MAX_OUTPUT_CHARS + 65_536;
+  const parts = new Map();
+  let output = "";
+  let completed = false;
+  let usage = null;
+  const stopped = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", stopped, { once: true });
+  function emit(text) {
+    if (output.length + text.length > MAX_OUTPUT_CHARS) throw new Error("模型输出超过安全上限。");
+    output += text;
+    if (text) onText(text);
+  }
+  function partKey(chunk) {
+    const indices = [chunk.output_index ?? 0, chunk.content_index ?? 0];
+    if (indices.some((index) => !Number.isInteger(index) || index < 0 || index > 1024)) {
+      throw new Error("Magpie 响应流含有无效的文本序号。");
+    }
+    const key = indices.join(":");
+    if (!parts.has(key) && parts.size >= 128) throw new Error("Magpie 响应文本片段超过上限。");
+    return key;
+  }
+  function textPart(chunk, text, snapshot = false) {
+    if (typeof text !== "string") throw new Error("Magpie 响应流含有无效的文本片段。");
+    const key = partKey(chunk);
+    const previous = parts.get(key) || "";
+    if (snapshot && !text.startsWith(previous)) throw new Error("模型流式响应与最终响应不一致，未将结果视为成功。");
+    const suffix = snapshot ? text.slice(previous.length) : text;
+    parts.set(key, snapshot ? text : previous + text);
+    emit(suffix);
+  }
+  function finalText(value) {
+    if (!Array.isArray(value?.output)) return null;
+    const texts = [];
+    for (const item of value.output) {
+      if (item?.type !== "message" || item.role !== "assistant" || !Array.isArray(item.content)) continue;
+      for (const part of item.content) {
+        if (part?.type === "refusal") throw new Error("模型拒绝了本次生成，未将结果视为成功。");
+        if (part?.type === "output_text") {
+          if (typeof part.text !== "string") throw new Error("Magpie 返回了无效的模型文本。");
+          texts.push(part.text);
+        }
+      }
+    }
+    return texts.join("");
+  }
+  function terminal(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Magpie 返回了无效的完成事件。");
+    if (value?.error) throw gatewayFailure(value.error, 0, true);
+    if (value.status !== "completed" || !Array.isArray(value.output)) {
+      throw new Error("模型响应未完整结束；可能达到输出上限或生成被中断，未将结果视为成功。");
+    }
+    const text = finalText(value);
+    if (text !== null) {
+      if (!text.startsWith(output)) throw new Error("模型流式响应与最终响应不一致，未将结果视为成功。");
+      emit(text.slice(output.length));
+    }
+    usage = usageOf(value?.usage);
+    completed = true;
+  }
+  function event(data, name) {
+    if (!data || data.trim() === "[DONE]") return; // not a Responses completion
+    let chunk;
+    try { chunk = JSON.parse(data); } catch { throw new Error("Magpie 响应流含有无效的数据片段。"); }
+    if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) throw new Error("Magpie 响应流格式不正确。");
+    const type = chunk.type || name;
+    if (chunk.error || type === "error" || type === "response.failed") {
+      throw gatewayFailure(chunk.error || chunk.response?.error || chunk, 0, true);
+    }
+    if (type === "response.incomplete") throw new Error("模型响应未完整结束；可能达到输出上限，未将结果视为成功。");
+    if (type === "response.refusal.delta" || type === "response.refusal.done") {
+      throw new Error("模型拒绝了本次生成，未将结果视为成功。");
+    }
+    if (type === "response.output_text.delta") textPart(chunk, chunk.delta);
+    else if (type === "response.output_text.done") textPart(chunk, chunk.text, true);
+    else if (type === "response.output_item.done" && chunk.item?.type === "message" && chunk.item.role === "assistant") {
+      for (const [index, part] of (chunk.item.content || []).entries()) {
+        if (part?.type === "refusal") throw new Error("模型拒绝了本次生成，未将结果视为成功。");
+        if (part?.type === "output_text") textPart({ ...chunk, content_index: index }, part.text, true);
+      }
+    } else if (type === "response.completed") terminal(chunk.response);
+  }
+  try {
+    signal?.throwIfAborted();
+    if (!response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) {
+      let body = "";
+      while (true) {
+        signal?.throwIfAborted();
+        const { value, done } = await reader.read();
+        if (done) break;
+        body += decoder.decode(value, { stream: true });
+        if (body.length > limit) throw new Error("网关响应超过安全上限。");
+      }
+      body += decoder.decode();
+      if (body.length > limit) throw new Error("网关响应超过安全上限。");
+      let data;
+      try { data = JSON.parse(body); } catch { throw new Error("Magpie 没有返回有效的模型响应。"); }
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Magpie 模型响应格式不正确。");
+      if (data.error) throw gatewayFailure(data.error);
+      if (data.status !== "completed" || !Array.isArray(data.output)) throw new Error("模型响应未完整结束；未将结果视为成功。");
+      terminal(data);
+    } else {
+      let buffer = "";
+      let lines = [];
+      let name = "";
+      let size = 0;
+      function dispatch() {
+        const data = lines.join("\n");
+        const type = name;
+        lines = []; name = ""; size = 0;
+        event(data, type);
+      }
+      function line(value) {
+        const text = value.replace(/\r$/, "");
+        if (!text) { dispatch(); return; }
+        size += text.length;
+        if (size > limit) throw new Error("Magpie 响应流事件超过上限。");
+        if (text.startsWith("data:")) lines.push(text.slice(5).replace(/^ /, ""));
+        else if (text.startsWith("event:")) name = text.slice(6).trim();
+      }
+      while (!completed) {
+        signal?.throwIfAborted();
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > limit) throw new Error("Magpie 响应流数据片段超过上限。");
+        let index;
+        while (!completed && (index = buffer.indexOf("\n")) !== -1) {
+          line(buffer.slice(0, index));
+          buffer = buffer.slice(index + 1);
+        }
+      }
+      if (!completed) {
+        buffer += decoder.decode();
+        if (buffer) line(buffer);
+        dispatch();
+      }
+    }
+    signal?.throwIfAborted();
+    if (!completed) throw new Error("模型响应流提前中断；没有收到 response.completed，未将结果视为成功。");
+    return { finishReason: "stop", usage };
+  } finally {
+    signal?.removeEventListener("abort", stopped);
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export function createGateway({ configDir, env = process.env, fetcher = fetch, requestMode = "codex",
+  codexUserAgent = CODEX_USER_AGENT } = {}) {
+  if (!["codex", "chat"].includes(requestMode)) throw new Error("requestMode 只支持 codex 或 chat。");
+  if (typeof codexUserAgent !== "string" || !codexUserAgent.trim() || codexUserAgent.length > 512
+    || /[^\x20-\x7e]/.test(codexUserAgent)) throw new Error("codexUserAgent 必须为 1–512 个可打印 ASCII 字符。");
   const dir = configDir || env.MAGPIE_CONFIG_DIR || (env.XDG_CONFIG_HOME ? join(env.XDG_CONFIG_HOME, "magpie") : join(homedir(), ".config", "magpie"));
   async function connection() {
     const settings = await jsonFile(join(dir, "settings.json"), {});
@@ -168,6 +341,7 @@ export function createGateway({ configDir, env = process.env, fetcher = fetch } 
     return { base, headers };
   }
   return {
+    requestMode,
     async listModels() {
       const { base, headers } = await connection();
       let response;
@@ -183,17 +357,31 @@ export function createGateway({ configDir, env = process.env, fetcher = fetch } 
     },
     async generate({ model, prompt, signal, onText }) {
       const { base, headers } = await connection();
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
+      const session = randomUUID();
+      const codex = requestMode === "codex";
+      const requestHeaders = { ...headers, accept: "text/event-stream", "x-magpie-session": session,
+        ...(codex ? { originator: "codex_cli_rs", "user-agent": codexUserAgent,
+          "session-id": session, "thread-id": session, "x-client-request-id": session } : {}),
+      };
+      const body = codex ? { model: model.id,
+        input: [{ type: "message", role: "developer", content: [{ type: "input_text", text: CODEX_INSTRUCTIONS }] },
+          { type: "message", role: "user", content: [{ type: "input_text", text: prompt }] }],
+        tools: [], tool_choice: "auto", parallel_tool_calls: false, store: false, stream: true,
+      } : { model: model.id, messages: [{ role: "user", content: prompt }], stream: true };
+      if (codex) body.client_metadata = { session_id: session, thread_id: session };
       let response;
       try {
-        response = await fetcher(`${base}/v1/chat/completions`, { method: "POST", headers,
-          body: JSON.stringify({ model: model.id, messages: [{ role: "user", content: prompt }], stream: true }),
+        response = await fetcher(`${base}/v1/${codex ? "responses" : "chat/completions"}`, { method: "POST", headers: requestHeaders,
+          body: JSON.stringify(body),
           signal, redirect: "error" });
       } catch (error) {
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
         throw new Error("连接 Magpie 模型网关失败；可在 Magpie 用量页面检查上游状态。");
       }
-      return parseChatResponse(response, { signal, onText });
+      // Never silently fall back/retry a rejected request: it could bill twice
+      // or undo the caller's deliberate choice of Codex protocol.
+      return codex ? parseResponsesResponse(response, { signal, onText }) : parseChatResponse(response, { signal, onText });
     },
   };
 }

@@ -11,6 +11,7 @@
 - 失败、超时、未生成完整作品或停止的模型可单独或批量重试。重试使用原轮参数、保留成功结果，不会自动无限重试。
 - 定时巡检可独立选择模型，间隔 1 小时至 7 天；默认关闭。用户保存设置并明确确认后才会定时调用模型。
 - 巡检健康记录保留每个模型最近一次完整的鹈鹕 HTML/SVG 作品。即使后续巡检失败，也保留此前最近的完整作品；不会持久化其他原始模型文本。
+- 默认发送 Codex 风格的单轮 Responses 请求，带客户端标识和独立会话；不启动官方 CLI，不执行本机工具。
 
 ## 安装
 
@@ -38,6 +39,20 @@ Magpie 更新其他插件时可能让新旧插件宿主短暂并存。0.2.3 起�
 4. 失败卡片可单独重试，也可重试本轮全部失败项。
 
 重试不会再次调用已成功的模型。取消请求不保证上游立即停止计费或退款。
+
+## Codex 请求兼容
+
+0.2.4 起，手动比较、重试和巡检默认通过本机 Magpie 网关发送 `POST /v1/responses`。请求包含 developer 指令、原样的 user 题目、`tools: []`、`tool_choice: "auto"`、`parallel_tool_calls: false`、`store: false` 和 `stream: true`；不会向生成内容开放 shell、文件或网络工具。
+
+- `originator: codex_cli_rs` 与可配置 User-Agent 用于自建站点的兼容测试。默认 UA 为 `codex_cli_rs/compat (magpie-pelican-bench/0.2.4)`，明确标记兼容实现，不编造官方 CLI 版本号，也不能用它证明请求来自官方程序。
+- 每次生成或重试都创建新会话。`session-id`、`thread-id`、`x-client-request-id`、`X-Magpie-Session` 及 body 的 `client_metadata.session_id` / `thread_id` 使用同一个随机 ID；不同模型及巡检轮次不共用上下文。
+- Responses SSE/JSON 只提取作品文本并去重最终快照。失败、不完整、拒绝、提前断流均不算成功；缺失增量且乱序的多段文本若无法与最终结果一致核对，会安全报错，不展示重排错误的作品。
+
+这是 **Codex 风格 Responses HTTP 单轮兼容**，不是运行官方 Codex CLI / app-server 或完整 Agent 工具循环。插件不设置 Magpie 内部 `X-Magpie-Caller-Agent`；模型 ID、认证、供应商和协议转换仍由 Magpie 处理，因此目标网站收到的包可能被 Magpie 改写，不能保证逐字等同官方客户端或通过某条站点私有校验。离线测试没有请求真实模型或验证真实网站规则。
+
+插件选项默认 `requestMode: "codex"`。旧服务仅支持 Chat Completions 时可显式设为 `"chat"`；可选 `codexUserAgent` 支持 1–512 个可打印 ASCII 字符，以填写自建站点实际要测试的 UA。页面显示当前模式；失败不自动回退到 Chat 或重发，避免重复调用和费用。选项更新是否触发服务替换由 Magpie 控制。
+
+协议依据：[OpenAI Codex 请求构造](https://github.com/openai/codex/blob/a7bb0088b71ee078364f8c5a94bfb3596878019d/codex-rs/core/src/client.rs#L1377-L1483)、[客户端标识](https://github.com/openai/codex/blob/a7bb0088b71ee078364f8c5a94bfb3596878019d/codex-rs/login/src/auth/default_client.rs#L152-L178)、[会话头](https://github.com/openai/codex/blob/a7bb0088b71ee078364f8c5a94bfb3596878019d/codex-rs/codex-api/src/requests/headers.rs#L27-L35)。
 
 ## 定时巡检
 

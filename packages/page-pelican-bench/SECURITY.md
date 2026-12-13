@@ -8,6 +8,8 @@ Service handover uses a separate per-instance capability in `pelican-bench/servi
 
 Monitoring is opt-in and bounded to at least one hour between rounds. Automation may still violate a provider's subscription terms and lead to throttling or account suspension/bans; the frequency limit does not grant permission or eliminate that risk.
 
+Codex compatibility is a single-turn HTTP/Responses client, not execution of the official Codex CLI. The originator and User-Agent are compatibility metadata, not authentication. No shell, filesystem or other tool executor is exposed to generated content. Requests remain restricted to the local Magpie gateway, which may translate protocols and headers before contacting a provider. The plugin does not promise to pass a site's private client-validation rules.
+
 ## Reporting
 
 For a suspected security issue, contact the repository owner privately before opening a public issue. Include the affected version and a minimal reproduction. Do not include Magpie gateway keys, provider credentials, cookies, or private monitor data in reports.
