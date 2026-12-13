@@ -1,6 +1,6 @@
-import {readdir,readFile,stat,realpath} from 'node:fs/promises'
+import {access,constants,readdir,readFile,stat,realpath} from 'node:fs/promises'
 import {homedir} from 'node:os'
-import {join,resolve,basename,sep} from 'node:path'
+import {join,resolve,basename,sep,delimiter,isAbsolute} from 'node:path'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {clean,inc,rank,readLines,readSessionsByDay,session,projects,dateKey} from './events.mjs'
@@ -10,8 +10,21 @@ const {ranges,shift,list}=globalThis.CodingDailyPeriod
 const run=promisify(execFile)
 const home=homedir()
 export const config=join(process.env.XDG_CONFIG_HOME||join(home,'.config'),'magpie')
-const cli=process.platform==='darwin'?'/Applications/magpie.app/Contents/MacOS/magpie':'magpie'
-async function sessions(...args) {
+export async function macCLI(env=process.env,userHome=home) {
+  const app='Applications/magpie.app/Contents/MacOS/magpie'
+  const dirs=(env.PATH||'').split(delimiter).filter(isAbsolute)
+  const candidates=[env.MAGPIE_EXE,...dirs.map(dir=>join(dir,'magpie')),
+    join(userHome,'.local/bin/magpie'),join(userHome,app),join('/',app)]
+  for(const path of new Set(candidates)) {
+    if(!path || !isAbsolute(path)) continue
+    try {
+      await access(path,constants.X_OK)
+      if((await stat(path)).isFile()) return path
+    } catch { /* Missing or inaccessible executable. */ }
+  }
+  throw Error('找不到 Magpie 命令行程序')
+}
+async function sessions(cli,...args) {
   const {stdout}=await run(cli,['sessions',...args],{encoding:'utf8',timeout:20000,maxBuffer:32*1024*1024})
   return stdout
 }
@@ -38,10 +51,12 @@ async function codexFiles(root,start,end,depth=0) {
   return files
 }
 async function collectSessions(start,end,warnings) {
-  const read=await sessions('read')
+  // Consent and the index must come from the same installation.
+  const cli=process.platform==='darwin'?await macCLI():'magpie'
+  const read=await sessions(cli,'read')
   const allowed=new Set([...read.matchAll(/^\s*on\s+.*\(([\w-]+)\)\s*$/gm)].map(m=>m[1]))
   if(!allowed.size) {warnings.push('会话读取未开启或权限未知');return null}
-  const list=await sessions('--json','--limit','10000').then(JSON.parse)
+  const list=await sessions(cli,'--json','--limit','10000').then(JSON.parse)
   const files=new Map(), active=new Map()
   function add(day,s) {
     if(!active.has(day)) active.set(day,new Map())

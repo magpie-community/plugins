@@ -92,7 +92,7 @@
       }
     }
     render()
-    msg(data.demo?'演示数据 · 仅作展示':new Date(data.generated).toLocaleTimeString('zh-CN')+' 更新'+(data.warnings.length?' · 部分数据缺失':' · 公开版'))
+    msg(data.demo?'演示数据 · 仅作展示':new Date(data.generated).toLocaleTimeString('zh-CN')+' 更新 · 公开版')
   }
   function readBundle() {
     return new Promise(resolve=>{

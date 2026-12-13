@@ -10,6 +10,7 @@ export function clean(s,limit=82) {
     .replace(/\{\{[^}]+\}\}|\b[\w.+-]+@[\w.-]+\.\w+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:\+?86[- ]?)?1[3-9]\d{9}\b|(?:sk-|ghp_|gho_|xox[bp]-)[\w-]+|(?:password|secret|token|密钥|密码|api[_ -]?key)\s*[:=：]\s*\S+|[A-Za-z0-9_=-]{28,}/gi,'[已隐藏]')
     .replace(/[*#`>|]+/g,'').replace(/^[\s✅•\-]+/u,'').replace(/\s+/g,' ').trim().slice(0,limit)
 }
+const prefixBytes=420, maxLineBytes=2_000_000
 // Filter by record prefix before decoding. In particular never expand tool images or reasoning.
 export async function readLines(path, accept, visit) {
   let bad=0
@@ -17,28 +18,36 @@ export async function readLines(path, accept, visit) {
   // boundaries differently when using readline on these very long JSONL rows.
   const input=createReadStream(path,{highWaterMark:256*1024})
   const parts=[]
-  let size=0
-  function decode(line) {
-    if(!line.length || !accept(line.subarray(0,420).toString())) return
-    if(line.length>2000000) {bad++;return}
+  let size=0,skipping=false
+  function consume(part,complete) {
+    const total=size+part.length
+    if(!total) return
+    // Check the prefix once, even if it straddles two reads.
+    if(size<prefixBytes && (complete || total>=prefixBytes)) {
+      const head=size?Buffer.concat([...parts,part],Math.min(total,prefixBytes)):part.subarray(0,prefixBytes)
+      if(!accept(head.toString())) {skipping=true;return}
+    }
+    if(total>maxLineBytes) {bad++;skipping=true;return}
+    if(!complete) {parts.push(part);size=total;return}
+    const line=size?Buffer.concat([...parts,part],total):part
     let x
     try {x=JSON.parse(line.toString())} catch {bad++;return}
     visit(x)
   }
   for await(const chunk of input) {
-    let at=0,idx
-    while((idx=chunk.indexOf(10,at))>=0) {
-      const part=chunk.subarray(at,idx)
-      if(size) {
-        parts.push(part)
-        decode(Buffer.concat(parts,size+part.length))
+    let at=0
+    while(at<chunk.length) {
+      const idx=chunk.indexOf(10,at)
+      if(!skipping) consume(chunk.subarray(at,idx<0?chunk.length:idx),idx>=0)
+      if(skipping || idx>=0) {
         parts.length=size=0
-      } else decode(part)
+      }
+      if(idx<0) break
+      skipping=false
       at=idx+1
     }
-    if(at<chunk.length) {parts.push(chunk.subarray(at));size+=chunk.length-at}
   }
-  if(size) decode(Buffer.concat(parts,size))
+  if(size) consume(Buffer.alloc(0),true)
   return bad
 }
 

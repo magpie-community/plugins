@@ -4,7 +4,7 @@ Coding Daily is a Chinese-language page for Magpie. It turns local coding activi
 
 The page requests only `usage:day` for estimated costs. Its **Bun host also reads local files** on a page refresh. It uses `magpie sessions read` to check consent before requesting the session index. It processes Codex and Claude Code session files, including assistant replies and tool events, plus local usage, masking and plugin call records. No model calls, account sign-in, network listener or telemetry. No prompt or session text, working directory, account or project name is written to the page. The only generated file is an aggregate snapshot in `page/edition.js` (0600). It is replaced on refresh. Remove it after disabling the plugin to clear the cache.
 
-The host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ignores sign-in data and registers no request/response hooks. The page needs write access to its own installed directory for the aggregate snapshot. Tested on the macOS desktop app with the default configuration directory. Other platforms and custom CLI installs may have incomplete session data.
+The host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ignores sign-in data and registers no request/response hooks. The page needs write access to its own installed directory for the aggregate snapshot. On macOS the host looks for an executable in `MAGPIE_EXE`, absolute `PATH` directories, `~/.local/bin`, then the user and system Applications folders. The consent check and session index use the same executable.
 
 ## 使用
 
@@ -15,6 +15,8 @@ The host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ig
 插件无需登录或配置密钥。从源码试用时，在本目录执行 `magpie plugin add "$PWD"`。本地文件夹就地加载，移动前请留意安装路径。已验证 macOS 上的 Magpie 0.1.6322。页面使用 Magpie 的图片桥接和 `usage:day`，后端由宿主 Bun 加载，无需外部依赖。在源码目录使用 `bun test ./test` 运行测试。
 
 ## 数据与规则
+
+本机日志按字节流读取。单条记录超过 2,000,000 字节时，立即释放已缓存的片段，从下一行继续统计。
 
 | 项目 | 来源与口径 |
 | --- | --- |
@@ -29,7 +31,9 @@ The host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ig
 
 规模等级只描述活动规模。员工、项目、非缓存 Token 分别最高 40、35、25 分。七个等级起点为 0、18、32、48、64、80、94 分。进度条展示所在等级区间内的进度。等级名称为娱乐称号。各项门槛可在「公司等级怎么算？」查阅。
 
-勋章按本期证据分别获得铜、银、金三个档次，只显示最高档。日图 12 类，周月图增加活跃天数。点击「勋章收藏」查看明细。缺少关键数据时不评级。
+有活跃员工、活跃项目和有效的网关 Token 统计时，按已记录的数据评级。跳过的记录和其他采集提示可在「统计口径与数据来源」查看，不会取消评级。
+
+勋章按本期证据分别获得铜、银、金三个档次，只显示最高档。日图 12 类，周月图增加活跃天数。点击「勋章收藏」查看明细。
 
 周报可跨月。切换周期时，月报按选中日期所在的自然月统计。例如 11 月 30 日所在周包含 12 月 1 日到 6 日，这六天的员工不计入 11 月。
 
