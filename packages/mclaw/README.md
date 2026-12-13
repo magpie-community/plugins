@@ -20,13 +20,13 @@ magpie plugin login mclaw
 - 本机安装了 **Google Chrome / Microsoft Edge / Chromium / Brave** 之一（macOS 上 Safari 不行：它不支持插件用的独立 `--user-data-dir` profile，也没有 CDP）；
 - magpie 运行在**有图形界面的本地会话**里。远程服务器、SSH、容器、纯 headless 环境弹不出窗口——Linux 上未设置 `DISPLAY` / `WAYLAND_DISPLAY` 时插件会在选登录方式时直接报明原因。
 
-浏览器装在非标准位置（或上述自动探测没找到）时，用 `MCLAW_CHROME_PATH` 指到可执行文件，例如 macOS：
+浏览器装在非标准位置（或上述自动探测没找到）时，用 `MCLAW_CHROME_PATH` 指定可执行文件或所在目录，例如 macOS：
 
 ```bash
 MCLAW_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" magpie plugin login mclaw
 ```
 
-`MCLAW_CHROME_PATH` 会先校验存在/可执行，路径写错会明确报「指向的浏览器不存在或不可执行」，不会混成「找不到 Chrome」。**没有可用的浏览器或没有图形界面时，无法完成浏览器登录**，本插件目前只有这一种登录方式。
+`MCLAW_CHROME_PATH` 会先校验存在/可执行，路径写错会明确报「指向的浏览器不存在或不可执行」，不会混成「找不到 Chrome」。Windows 上还会先看系统默认浏览器（便携版 Chrome++ 也行），并为 Chrome++ 补上 `--portable`，避免它重启浏览器后丢掉调试连接。**没有可用的浏览器或没有图形界面时，无法完成浏览器登录**，本插件目前只有这一种登录方式。
 
 ---
 
@@ -64,7 +64,7 @@ aitokens 池窗口：总量、已用、剩余与「重置于」。重置于来�
 magpie plugin options mclaw '{"base": "https://ai.yun.139.com/api/llm/102001"}'
 ```
 
-环境变量（浏览器登录相关）：`MCLAW_CHROME_PATH`（Chrome / Edge / Chromium / Brave 可执行文件路径，默认按平台探测；设置后会校验存在/可执行）、`MCLAW_BROWSER_PROFILE`（登录 profile 目录的根，每个账号用其下的独立子目录，默认 `~/.config/magpie/mclaw-browser-profiles/`）。登录前提见上文「登录」。
+环境变量（浏览器登录相关）：`MCLAW_CHROME_PATH`（Chrome / Edge / Chromium / Brave 可执行文件或所在目录，默认按平台探测；设置后会校验存在/可执行）、`MCLAW_BROWSER_PROFILE`（登录 profile 目录的根，每个账号用其下的独立子目录，默认 `~/.config/magpie/mclaw-browser-profiles/`）。登录前提见上文「登录」。
 
 ## 许可证
 
