@@ -28,7 +28,7 @@
  */
 
 import { createServer } from "node:http"
-import { randomUUID } from "node:crypto"
+import { randomUUID, createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -406,14 +406,13 @@ export function createPlugin({
     return (await renew(auth.refresh)).access
   }
 
-  const exitQueue = (access, model, session, chatId, task) =>
+  const exitQueue = (access, model, session, chatId) =>
     fetchImpl(`${ENDPOINTS.studio}/sse/codeGenie/exitSessionQueue?modelId=${encodeURIComponent(model)}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Session-Id": session,
         "x-deveco-session": session,
-        "x-deveco-task": task,
         "Chat-Id": chatId,
         authorization: `Bearer ${access}`,
       },
@@ -435,20 +434,27 @@ export function createPlugin({
 
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     const headers = headersOf(init)
-    const session = headers.get("x-deveco-session") || headers.get("x-session-affinity") || `ses_${hex()}`
+    // DevEco's gateway caps the length of these SSE headers at 32 characters
+    // (Chat-Id is exactly 32 and accepted; Session-Id/Task at 36 are refused as
+    // "too long"). Reuse a caller's id when it already fits, else hash it down
+    // to 32 hex chars; with no id, use a 32-hex one (not "ses_"+32 = 36).
+    const rawSession = headers.get("x-deveco-session") || headers.get("x-session-affinity") || ""
+    const session = rawSession && rawSession.length <= 32
+      ? rawSession
+      : rawSession
+        ? createHash("sha256").update(rawSession).digest("hex").slice(0, 32)
+        : hex()
     let chatId = chatIds.get(session)
     if (!chatId) {
       chatId = hex()
       if (chatIds.size > 500) chatIds.delete(chatIds.keys().next().value)
       chatIds.set(session, chatId)
     }
-    const task = `msg_${hex()}`
     headers.set("authorization", `Bearer ${access}`)
     headers.set("lang", "cn")
     headers.set("Chat-Id", chatId)
     headers.set("Session-Id", session)
     headers.set("x-deveco-session", session)
-    headers.set("x-deveco-task", task)
     headers.set("x-deveco-agent", "build")
     headers.set("x-deveco-client", `deveco-code@${CLIENT_VERSION}`)
     headers.set("User-Agent", `deveco/${CLIENT_VERSION}`)
@@ -473,7 +479,7 @@ export function createPlugin({
     }
     const res = await fetchImpl(url, { ...init, headers, body })
     if (!model) return res
-    return endsThen(res, () => exitQueue(access, model, session, chatId, task))
+    return endsThen(res, () => exitQueue(access, model, session, chatId))
   }
 
   const usageOf = async (access) => {

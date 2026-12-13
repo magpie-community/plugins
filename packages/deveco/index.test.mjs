@@ -266,6 +266,9 @@ describe("chat", () => {
     expect(sent.headers.get("User-Agent")).toBe(`deveco/${CLIENT_VERSION}`)
     expect(sent.headers.get("x-deveco-client")).toBe(`deveco-code@${CLIENT_VERSION}`)
     expect(sent.headers.get("X-DevEco-Improvement-Enabled")).toBe("false")
+    // DevEco's gateway rejects an x-deveco-task header and caps header length at 32
+    expect(sent.headers.get("x-deveco-task")).toBeNull()
+    expect(sent.headers.get("Session-Id").length).toBeLessThanOrEqual(32)
     expect(JSON.parse(sent.init.body)).toEqual({ model: "deepseek-v4", stream: true, messages: [], thinking: { type: "enabled" }, reasoning_effort: "high" })
     // the queue is left only once the reply has been read
     expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(false)
@@ -274,7 +277,6 @@ describe("chat", () => {
     const exit = studio.calls.find((c) => c.url.pathname.endsWith("/exitSessionQueue"))
     expect(exit.url.searchParams.get("modelId")).toBe("deepseek-v4")
     expect(exit.headers.get("Chat-Id")).toBe(sent.headers.get("Chat-Id"))
-    expect(exit.headers.get("x-deveco-task")).toBe(sent.headers.get("x-deveco-task"))
     expect(exit.headers.get("authorization")).toBe("Bearer at-1")
 
     // the same session keeps its Chat-Id; a non-streamed call goes to no-stream
@@ -287,6 +289,24 @@ describe("chat", () => {
     expect(second.url.pathname).toBe("/sse/codeGenie/maas/v2/no-stream/chat/completions")
     expect(second.headers.get("Chat-Id")).toBe(sent.headers.get("Chat-Id"))
     expect(JSON.parse(second.init.body).thinking).toBeUndefined()
+  })
+
+  test("bounds an oversized session id to 32 chars and drops x-deveco-task", async () => {
+    const studio = fakeStudio({
+      [`POST /sse/codeGenie/maas/v2/chat/completions`]: () => new Response("data: {}\n\ndata: [DONE]\n\n", { status: 200 }),
+    })
+    const p = plugin(studio, { now: () => 0 })
+    await p.provider.models({ models: {} }, { auth })
+    const loaded = await p.auth.loader(async () => auth)
+    const long = "ses_" + "a".repeat(80)
+    await loaded.fetch(`${MAAS}/chat/completions`, {
+      method: "POST",
+      headers: { "x-session-affinity": long },
+      body: JSON.stringify({ model: "glm-lite", stream: true, messages: [] }),
+    })
+    const sent = studio.calls.find((c) => c.url.pathname.endsWith("/chat/completions"))
+    expect(sent.headers.get("Session-Id")).toMatch(/^[0-9a-f]{32}$/)
+    expect(sent.headers.get("x-deveco-task")).toBeNull()
   })
 
   test("renews a due token before the call", async () => {
