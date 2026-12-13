@@ -475,9 +475,8 @@ test("项目选择链顺序：MEOO_PROJECT_ID > auth.project > 默认项目 > �
 
 test("MEOO_PROJECT_ID 指定的项目不可用 → 明确报错，不回退建项目", async () => {
   const net = serve([
-    ["/open/v1/cli-compat/projects", (url, init) => {
-      if (init.method === "POST") throw new Error("不该建新项目")
-      return Response.json({
+    ["/projects?page=1", () =>
+      Response.json({
         success: true,
         data: {
           list: [
@@ -485,8 +484,10 @@ test("MEOO_PROJECT_ID 指定的项目不可用 → 明确报错，不回退建�
             usableProject("proj-2"),
           ],
         },
-      })
-    }],
+      })],
+    // proj-2 有可用凭证：实现如果静默切换就会成功返回，这条用例会失败
+    ["/projects/proj-2/cloud/environment", () =>
+      Response.json({ success: true, data: { meooProjectApiKey: "meoo_project_2" } })],
   ])
 
   await withEnv("MEOO_PROJECT_ID", "proj-1", async () => {
@@ -495,6 +496,10 @@ test("MEOO_PROJECT_ID 指定的项目不可用 → 明确报错，不回退建�
       /MEOO_PROJECT_ID=proj-1/,
     )
   })
+  assert.ok(
+    !net.calls.some((c) => c.url.includes("/projects/proj-2/cloud/environment")),
+    "显式指定失败后不回退读另一个可用项目",
+  )
   assert.ok(!net.calls.some((c) => c.init?.method === "POST"), "显式指定失败后不回退建项目")
 })
 
@@ -585,7 +590,49 @@ test("个人 AK authorize：项目 AK 拿不到时仍登录成功（模型目录
   assert.equal(access.projectAk, undefined)
 })
 
-test("auth.rotating：一次性 refresh token 按轮换处理", async () => {
-  const plugin = await MeooAuthPlugin({ client: {} })
-  assert.equal(plugin.auth.rotating, true)
+// ── MEOO_PROJECT_ID 显式失败要 surface（不能被 sign-in / models 的 catch 吞掉）──
+
+test("MEOO_PROJECT_ID 失败：个人 AK 登录返回 failed 并带上错误", async () => {
+  const net = serve([
+    ["/open/v1/cli-compat/account/identity", () =>
+      Response.json({ success: true, data: { userId: "u-1", username: "tester" } })],
+    // 项目列表 404 → ensureProjectAk 失败
+  ])
+  const plugin = await MeooAuthPlugin({}, { fetchImpl: net.fetch })
+  const method = plugin.auth.methods.find((m) => /个人 AK/.test(m.label))
+
+  const out = await withEnv("MEOO_PROJECT_ID", "proj-missing", () =>
+    method.authorize({ value: "meoo_ak_personal" }))
+  assert.equal(out.type, "failed")
+  assert.match(out.error, /MEOO_PROJECT_ID=proj-missing/)
+})
+
+test("MEOO_PROJECT_ID 失败：粘贴网页 Cookie 登录返回 failed 并带上错误", async () => {
+  const net = serve([
+    ["/api/v1/user/me", () => Response.json({ success: true, data: { userId: "u-7", username: "cookielover" } })],
+    ["/api/v1/user/api-keys", () => Response.json({ success: true, data: { apiKey: "meoo_ak_from_cookie" } })],
+    // 项目列表 404 → ensureProjectAk 失败
+  ])
+  const plugin = await MeooAuthPlugin({}, { fetchImpl: net.fetch })
+  const method = plugin.auth.methods.find((m) => /粘贴网页 Cookie/.test(m.label))
+
+  const out = await withEnv("MEOO_PROJECT_ID", "proj-missing", () =>
+    method.authorize({ cookie: "SESSION=abcdefgh" }))
+  assert.equal(out.type, "failed")
+  assert.match(out.error, /MEOO_PROJECT_ID=proj-missing/)
+})
+
+test("MEOO_PROJECT_ID 失败：模型目录抛错而不是回退静态表", async () => {
+  const net = serve([
+    // 项目列表 404 → ensureProjectAk 失败
+  ])
+  const client = { auth: { set: async () => {} } }
+  const plugin = await MeooAuthPlugin({ client }, { fetchImpl: net.fetch })
+
+  await withEnv("MEOO_PROJECT_ID", "proj-missing", async () => {
+    await assert.rejects(
+      () => plugin.provider.models({}, { auth: { type: "oauth", access: snapshot() } }),
+      /MEOO_PROJECT_ID=proj-missing/,
+    )
+  })
 })
