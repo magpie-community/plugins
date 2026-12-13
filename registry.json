@@ -616,6 +616,16 @@
         "en": "Read-only Magpie gateway dashboard for Windows: a plugin page and the hud_status/hud_start/hud_stop/hud_restart/hud_config tools show live token rate, today's tokens and cost, cache hit rate and concurrency. The 340x150 always-on-top floating window is a separate Electron app you build yourself from the repository (no prebuilt exe ships in this package); without it the plugin still serves the page and tools, and the status reports that no HUD executable was found.",
         "zh": "Magpie 网关的只读仪表盘（仅 Windows）：插件页面与 hud_status/hud_start/hud_stop/hud_restart/hud_config 五个工具显示实时速率、今日 Token 与费用、缓存命中率与并发。340x150 置顶悬浮窗是需自行从仓库构建的独立 Electron 应用（包内不含预编译 exe），没有窗口时插件仍提供页面与工具，状态里会提示未找到 HUD 可执行文件。"
       }
-    }
+    },
+    {
+  "package": "magpie-mihomo-proxy",
+  "name": "Mihomo 代理",
+  "kind": "page",
+  "icon": "https://raw.githubusercontent.com/tja414312570/magpie-mihomo-proxy/4074497be39b4b1e06fd49cdf75e4542a73970d2/icon.svg",
+  "summary": {
+    "en": "Standalone mihomo proxy manager for Magpie: built-in private kernel management (auto-detect or download from GitHub Releases), Clash/URI subscription parsing, deduplication by real exit IP, configurable service reachability checks, Magpie global proxy sync, per-account one-node-per-IP binding with auto-failover, and event-driven real-time traffic monitoring.",
+    "zh": "Magpie 独立 mihomo 代理插件：自带私有内核托管（自动探测或从 GitHub Releases 下载）、订阅与分享链接导入、按真实出口 IP 去重整合、自定义业务连通性核验、Magpie 全局代理联动、账号级一号一节点独立出口分配与自动故障转移，以及事件驱动的实时网速与流量排行监控。"
+  }
+}
   ]
 }
