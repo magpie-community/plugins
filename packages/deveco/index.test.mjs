@@ -158,6 +158,18 @@ describe("sign-in", () => {
     expect((await fails(abroad, "tempToken=t&siteId=1")).result.error).toContain("mainland China")
   })
 
+  test("a real-name check that says no is asked again with refresh, as DevEco Code asks", async () => {
+    const studio = fakeStudio({
+      "GET /authrouter/auth/api/jwToken/check": ({ headers }) =>
+        headers.get("refresh") === "true"
+          ? json(200, { status: true, userInfo: { accessToken: "fresh", nationalCode: "CN", realName: "true" } })
+          : json(200, { status: true, userInfo: { accessToken: "stale", nationalCode: "CN", realName: "false" } }),
+    })
+    const { result } = await fails(studio, "tempToken=t&siteId=1")
+    expect(result.type).toBe("success")
+    expect(result.access).toBe("fresh")
+  })
+
   test("a token exchange without a JWT fails", async () => {
     const studio = fakeStudio({ "GET /authrouter/auth/api/temptoken/check": () => new Response("<html>", { status: 200 }) })
     expect((await fails(studio, "tempToken=t&siteId=1")).result.error).toContain("no JWT")
@@ -180,6 +192,37 @@ describe("sign-in", () => {
       await mkdir(join(dir, "h", ".local", "state", "deveco"), { recursive: true })
       await writeFile(join(dir, "h", ".local", "state", "deveco", "product-agreement.json"), JSON.stringify({ version: "1" }))
       expect(await agreementsAccepted({ env: {}, home: join(dir, "h") })).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  // 煮酒: the sign-in never opened. DevEco Studio signs the agreements
+  // itself and writes no product-agreement.json; its DevEco Code keeps its
+  // files in <Studio's system path>/deveco-code/v1.
+  test("DevEco Code used inside DevEco Studio counts as agreed, on every system", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "deveco-"))
+    try {
+      const cases = [
+        ["darwin", {}, join(dir, "Library", "Caches", "Huawei")],
+        ["win32", { LOCALAPPDATA: join(dir, "Local") }, join(dir, "Local", "Huawei")],
+        ["linux", {}, join(dir, ".cache", "Huawei")],
+        ["linux", { XDG_CACHE_HOME: join(dir, "xc") }, join(dir, "xc", "Huawei")],
+      ]
+      for (const [platform, env, caches] of cases) {
+        const ask = () => agreementsAccepted({ env: { XDG_STATE_HOME: join(dir, "none"), ...env }, home: dir, platform })
+        expect(await ask()).toBe(false)
+        // Studio installed, DevEco Code never opened in it
+        await mkdir(join(caches, "DevEcoStudio6.0", "deveco-code", "v1"), { recursive: true })
+        expect(await ask()).toBe(false)
+        await writeFile(join(caches, "DevEcoStudio6.0", "deveco-code", "v1", "x"), "")
+        expect(await ask()).toBe(true)
+        await rm(caches, { recursive: true, force: true })
+        // another product's folder under Huawei's isn't Studio
+        await mkdir(join(caches, "Other", "deveco-code", "v1", "state"), { recursive: true })
+        expect(await ask()).toBe(false)
+        await rm(caches, { recursive: true, force: true })
+      }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

@@ -28,7 +28,10 @@ What DevEco Code asks of an account, this asks too:
 - DevEco Code's **product agreements accepted** on this computer: install DevEco Code, sign in
   once and accept them (or run `deveco auth consent`). The plugin reads DevEco Code's own record,
   `$XDG_STATE_HOME/deveco/product-agreement.json` (else `~/.local/state/deveco/…`, on every
-  system), and starts no sign-in without it;
+  system), and starts no sign-in without it. DevEco Code used inside DevEco Studio counts too:
+  Studio signs the agreements itself, and its DevEco Code keeps its files in
+  `<Studio's caches>/DevEcoStudio*/deveco-code/v1` (`~/Library/Caches/Huawei`,
+  `%LOCALAPPDATA%\Huawei`, `~/.cache/Huawei`);
 - no use from a European time zone, which DevEco Code refuses (`451`).
 
 ## Install
@@ -48,7 +51,9 @@ or install it from magpie's Plugins page and sign in there.
 `authrouter/auth/api/temptoken/check` for a JWT, and the JWT is checked at
 `authrouter/auth/api/jwToken/check` for a 30-minute access token and the account. The JWT is the
 lasting credential, kept as the account's refresh token; a renewal is the same check with
-`refresh: true` and keeps the JWT. magpie renews it 5 minutes before it is due. A JWT Huawei no
+`refresh: true` and keeps the JWT. An account the first check calls not real-name verified is
+checked again with `refresh: true`, as DevEco Code checks it, before the sign-in is refused.
+magpie renews it 5 minutes before it is due. A JWT Huawei no
 longer takes ends the sign-in; a renewal that fails for now keeps it. Since DevEco Code uses the
 same ports, don't sign in to both at the same moment.
 

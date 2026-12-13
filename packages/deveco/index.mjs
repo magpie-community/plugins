@@ -30,7 +30,7 @@
 
 import { createServer } from "node:http"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { readFile, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -59,7 +59,7 @@ const maasBase = () => `${ENDPOINTS.studio}/sse/codeGenie/maas/v2`
 const MAINLAND_ONLY = "DevEco Code's models are only available in mainland China, and DevEco Code doesn't serve them from a European time zone."
 const CHINA_ACCOUNT_ONLY = "DevEco Code only serves mainland China HUAWEI IDs."
 const REAL_NAME = "Complete HUAWEI real-name verification for this HUAWEI ID, then sign in again."
-const AGREEMENTS = "Open DevEco Code on this computer, sign in and accept its product agreements, then sign in here again."
+const AGREEMENTS = "Open DevEco Code (or DevEco Studio's DevEco Code) on this computer, sign in and accept its product agreements, then sign in here again."
 
 // region-policy.ts: DevEco Code refuses its models from these time zones.
 const EUROPEAN_TIMEZONES = new Set([
@@ -283,22 +283,47 @@ export async function checkJwt(fetchImpl, jwt, refresh) {
   return { access: info.accessToken, realName: String(info.realName) === "true" }
 }
 
+// The folder DevEco Studio keeps its caches in (IntelliJ's system path),
+// one DevEcoStudio<version> folder per release under Huawei's.
+function studioCaches(env, home, platform) {
+  if (platform === "darwin") return join(home, "Library", "Caches", "Huawei")
+  if (platform === "win32") return join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "Huawei")
+  return join(env.XDG_CACHE_HOME || join(home, ".cache"), "Huawei")
+}
+
 // agreementsAccepted reads DevEco Code's own record that its product
-// agreements were accepted on this computer ($XDG_STATE_HOME/deveco).
-export async function agreementsAccepted({ env = process.env, home = homedir(), read = readFile } = {}) {
+// agreements were accepted on this computer ($XDG_STATE_HOME/deveco). Inside
+// DevEco Studio no such record is written: Studio signs the agreements
+// itself (its plugin starts DevEco Code with DEVECO_ALWAYS_ACCEPT_AGREEMENT)
+// and keeps DevEco Code's files in <system path>/deveco-code/v1, so that
+// folder counts as accepted too.
+export async function agreementsAccepted({ env = process.env, home = homedir(), read = readFile, list = readdir, platform = process.platform } = {}) {
   const state = env.XDG_STATE_HOME || join(home, ".local", "state")
   try {
     const stored = JSON.parse(await read(join(state, "deveco", "product-agreement.json"), "utf8"))
-    return stored?.version === PRODUCT_AGREEMENT_VERSION
-  } catch {
-    return false
+    if (stored?.version === PRODUCT_AGREEMENT_VERSION) return true
+  } catch {}
+  const caches = studioCaches(env, home, platform)
+  let studios = []
+  try {
+    studios = (await list(caches)).filter((name) => /^DevEcoStudio/i.test(name))
+  } catch {}
+  for (const name of studios) {
+    try {
+      if ((await list(join(caches, name, "deveco-code", "v1"))).length) return true
+    } catch {}
   }
+  return false
 }
 
 // signedIn turns a JWT into the account record magpie keeps: the JWT is the
 // refresh credential, the 30-minute token the access.
 export async function signedIn(fetchImpl, jwt, now = Date.now()) {
-  const { access, realName } = await checkJwt(fetchImpl, jwt, false)
+  let { access, realName } = await checkJwt(fetchImpl, jwt, false)
+  // Without `refresh` Huawei answers what it knew when the JWT was made,
+  // which can still say "not verified" after the user has verified;
+  // DevEco Code asks again with `refresh: true` before it says so.
+  if (!realName) ({ access, realName } = await checkJwt(fetchImpl, jwt, true))
   if (!realName) throw new Error(REAL_NAME)
   const claims = decodeJwt(jwt)
   const userId = typeof claims.userId === "string" || typeof claims.userId === "number" ? String(claims.userId) : ""
