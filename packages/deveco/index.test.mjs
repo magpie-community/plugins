@@ -365,6 +365,18 @@ describe("chat", () => {
     expect((await chatOnce({ "x-deveco-session": own })).get("Session-Id")).toBe(own)
   })
 
+  // #2467 (YOLOvsoar): the ids DevEco Code 0.3.1-stable really sent.
+  test("DevEco Code 0.3.1-stable's real ids fit, and its session goes as it came", async () => {
+    const session = "ses_d903c5b5effey0JRVEysH60QDT"
+    const task = "msg_26fc2b2d3001tsvA8b9HM1tahK"
+    expect([session.length, task.length]).toEqual([30, 30])
+    const sent = await chatOnce({ "x-deveco-session": session, "x-deveco-task": task })
+    expect(sent.get("Session-Id")).toBe(session)
+    expect(sent.get("x-deveco-session")).toBe(session)
+    expect(sent.get("x-deveco-task")).toMatch(SHAPE("msg"))
+    for (const k of ["Session-Id", "x-deveco-session", "x-deveco-task"]) expect(sent.get(k).length).toBeLessThanOrEqual(32)
+  })
+
   test("one conversation keeps one session; long ids are hashed, not cut into the same one", async () => {
     const a = "session-0f7d9c2e-4b1a-4c3e-9d2f-8a6b5c4d3e2f"
     const b = "session-0f7d9c2e-4b1a-4c3e-9d2f-8a6b5c4d3e30"
