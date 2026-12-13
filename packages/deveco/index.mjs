@@ -4,7 +4,8 @@
  *
  * Every endpoint, header and field here is read from DevEco Code's own MIT
  * source (gitcode.com/openharmony-sig/deveco-code, packages/opencode,
- * src/plugin/deveco and huawei-endpoints.json at 0.2.6):
+ * src/plugin/deveco and huawei-endpoints.json at 0.2.6), and a chat call's
+ * headers from its 0.3.1-stable release (src/session/llm/request.ts):
  *
  *   sign-in   a loopback server on 127.0.0.1 (10101, then 34567-34570), the
  *             browser at {studio}/console/DevEcoIDE/apply, a callback with a
@@ -28,7 +29,7 @@
  */
 
 import { createServer } from "node:http"
-import { randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -36,7 +37,7 @@ import { join } from "node:path"
 const PROVIDER = "deveco"
 const NPM = "@ai-sdk/openai-compatible"
 // The DevEco Code release these requests are read from (npm @deveco/deveco-code).
-const CLIENT_VERSION = "0.2.6"
+const CLIENT_VERSION = "0.3.1-stable"
 const APP_ID = "1008"
 const ACCESS_MS = 30 * 60 * 1000
 const REFRESH_LEAD_MS = 5 * 60 * 1000
@@ -91,6 +92,55 @@ function localTimezone() {
 }
 
 const hex = () => randomUUID().replace(/-/g, "")
+
+// DevEco Code's own ids (packages/core/src/id/id.ts): a prefix, "_", 12 hex
+// digits and 14 base62 characters, 30 characters in all. Huawei turns away
+// a Session-Id or X-DevEco-Task over 32 characters.
+const B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+const ID_SHAPE = { ses: /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/, msg: /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/ }
+const base62 = (bytes) => Array.from(bytes, (b) => B62[b % 62]).join("")
+
+// idFrom gives the id of that shape a seed always maps to, so one caller's
+// session or turn keeps one id, and two seeds don't share one.
+export function idFrom(prefix, seed) {
+  const d = createHash("sha256").update(String(seed)).digest()
+  return `${prefix}_${d.subarray(0, 6).toString("hex")}${base62(d.subarray(6, 20))}`
+}
+
+// freshId is a new id, ascending as DevEco Code's are: the time in ms times
+// 0x1000 plus a counter, then random base62.
+let lastMs = 0
+let counter = 0
+export function freshId(prefix, ms = Date.now()) {
+  if (ms !== lastMs) {
+    lastMs = ms
+    counter = 0
+  }
+  counter++
+  const n = (BigInt(ms) * 0x1000n + BigInt(counter)) & 0xffffffffffffn
+  return `${prefix}_${n.toString(16).padStart(12, "0")}${base62(randomBytes(14))}`
+}
+
+// sessionOf is the ses_ id a caller's session goes to Huawei as: one of
+// DevEco Code's own as it came, any other (OpenCode's x-session-affinity,
+// magpie's X-Magpie-Session, DSH's session-<uuid>) the id it maps to, and
+// none a new one for this call.
+export function sessionOf(caller) {
+  const id = String(caller ?? "").trim()
+  if (!id) return freshId("ses")
+  return ID_SHAPE.ses.test(id) ? id : idFrom("ses", id)
+}
+
+// taskOf is X-DevEco-Task, DevEco Code's id of the user message a call
+// answers: the same for every step of one turn (its tool calls), new with
+// the next user message.
+export function taskOf(session, messages) {
+  if (!Array.isArray(messages)) return freshId("msg")
+  const users = messages.filter((m) => m?.role === "user")
+  if (!users.length) return freshId("msg")
+  return idFrom("msg", `${session}\n${users.length}\n${JSON.stringify(users.at(-1)?.content ?? "")}`)
+}
+
 const expired = (message) => Object.assign(new Error(message), { signIn: "expired" })
 
 export function decodeJwt(token) {
@@ -435,21 +485,21 @@ export function createPlugin({
 
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     const headers = headersOf(init)
-    const session = headers.get("x-deveco-session") || headers.get("x-session-affinity") || `ses_${hex()}`
+    const session = sessionOf(headers.get("x-deveco-session") || headers.get("x-magpie-session") || headers.get("x-session-affinity"))
+    // DevEco Code sends its session as x-deveco-session and Session-Id only.
+    for (const k of ["x-session-affinity", "x-session-id", "x-parent-session-id"]) headers.delete(k)
     let chatId = chatIds.get(session)
     if (!chatId) {
       chatId = hex()
       if (chatIds.size > 500) chatIds.delete(chatIds.keys().next().value)
       chatIds.set(session, chatId)
     }
-    const task = `msg_${hex()}`
+    let task = ""
     headers.set("authorization", `Bearer ${access}`)
-    headers.set("lang", "cn")
+    headers.set("lang", "en")
     headers.set("Chat-Id", chatId)
     headers.set("Session-Id", session)
     headers.set("x-deveco-session", session)
-    headers.set("x-deveco-task", task)
-    headers.set("x-deveco-agent", "build")
     headers.set("x-deveco-client", `deveco-code@${CLIENT_VERSION}`)
     headers.set("User-Agent", `deveco/${CLIENT_VERSION}`)
     // DevEco Code's "help improve" switch, off unless the user turns it on there.
@@ -466,11 +516,18 @@ export function createPlugin({
           json.thinking ??= { type: "enabled" }
           if (json.reasoning_effort === undefined && row.options?.reasoningEffort) json.reasoning_effort = row.options.reasoningEffort
         }
-        if (json.stream !== true) url.pathname = url.pathname.replace(/\/$/, "").replace(/\/chat\/completions$/, "/no-stream/chat/completions")
+        task = taskOf(session, json.messages)
+        // no-stream answers JSON only (406 to text/event-stream), the stream
+        // only text/event-stream (406 to a caller's application/json).
+        if (json.stream !== true) {
+          url.pathname = url.pathname.replace(/\/$/, "").replace(/\/chat\/completions$/, "/no-stream/chat/completions")
+          headers.set("accept", "application/json")
+        } else headers.set("accept", "text/event-stream")
         body = JSON.stringify(json)
         headers.delete("content-length")
       } catch {}
     }
+    headers.set("x-deveco-task", task || freshId("msg"))
     const res = await fetchImpl(url, { ...init, headers, body })
     if (!model) return res
     return endsThen(res, () => exitQueue(access, model, session, chatId, task))
@@ -636,4 +693,4 @@ export function createPlugin({
 
 export const DevEcoCodePlugin = async () => createPlugin()
 
-export const _internal = { createPlugin, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, ENDPOINTS, PORTS, CLIENT_VERSION }
+export const _internal = { createPlugin, idFrom, freshId, sessionOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, ENDPOINTS, PORTS, CLIENT_VERSION }
