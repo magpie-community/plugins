@@ -384,28 +384,110 @@ async function cliGet(fetchImpl, path, ak, what) {
 
 const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// 本人名下可复用的项目（service_access 已激活），取第一个能读到凭证的。
-async function reusableProjectAk(fetchImpl, ak, userId) {
-  if (!userId) return null;
-  let list = [];
+const PROJECT_LIST_LIMIT = 10;
+const PREFERRED_PROJECT_NAME = /AI|模型|model|claude|会话/i;
+
+// 本人名下可复用的项目：本人创建 + 云服务已开通（service_access.enabled）
+// + 项目 AK 处于 active + 有 url_id。过滤条件与历史行为一致。
+export function usableProjects(list, userId) {
+  const owner = String(userId || "");
+  if (!owner) return [];
+  const out = [];
+  const seen = new Set();
+  for (const p of Array.isArray(list) ? list : []) {
+    if (out.length >= PROJECT_LIST_LIMIT) break;
+    const urlId = String(p?.url_id || "");
+    if (!urlId || seen.has(urlId)) continue;
+    const access = p?.custom_conf?.service_access ?? {};
+    if (String(p?.creator_user_id || "") !== owner) continue;
+    if (access?.enabled !== true || String(access?.ak_status || "") !== "active") continue;
+    seen.add(urlId);
+    out.push({ urlId, id: String(p?.id || ""), name: String(p?.name || "") });
+  }
+  return out;
+}
+
+// 项目选择链（纯函数，按优先级返回候选）：
+//   MEOO_PROJECT_ID > 上次选中的 auth.project > 账号默认项目 > 名字像 AI 项目 > 第一个可用项目。
+// 显式设置 MEOO_PROJECT_ID 却没有任何可用项目匹配时抛错 —— 不静默换项目。
+export function selectProjectCandidates(
+  list,
+  { userId, envProjectId = "", lastProject = "", defaultProject = "" } = {},
+) {
+  const usable = usableProjects(list, userId);
+  const matchRef = (ref) => {
+    const value = String(ref ?? "").trim();
+    if (!value) return null;
+    return (
+      usable.find((p) => p.urlId === value) ||
+      usable.find((p) => p.id === value) ||
+      usable.find((p) => p.name === value) ||
+      null
+    );
+  };
+
+  const explicit = String(envProjectId ?? "").trim();
+  if (explicit && !matchRef(explicit)) {
+    throw new MeooError(
+      `MEOO_PROJECT_ID=${explicit} 没有匹配到可用的 Meoo 项目` +
+        "（需本人创建、云服务已开通且 ak_status=active）",
+    );
+  }
+
+  const ordered = [];
+  const push = (p) => {
+    if (p && !ordered.includes(p)) ordered.push(p);
+  };
+  push(matchRef(explicit));
+  push(matchRef(lastProject));
+  push(matchRef(defaultProject));
+  for (const p of usable) if (PREFERRED_PROJECT_NAME.test(p.name)) push(p);
+  for (const p of usable) push(p);
+  return ordered;
+}
+
+// identity 返回值里若带默认项目就取出来作为选择链的 default；没有就返回空串，不臆造字段。
+export function defaultProjectOf(who) {
+  const refs = [
+    who?.defaultProjectId,
+    who?.default_project_id,
+    who?.project_id,
+    who?.projectId,
+    who?.defaultProject?.url_id,
+    who?.default_project?.url_id,
+    who?.defaultProject?.id,
+    who?.default_project?.id,
+  ];
+  for (const ref of refs) {
+    const value = typeof ref === "string" ? ref.trim() : "";
+    if (value) return value;
+  }
+  return "";
+}
+
+// 项目列表读不出不算失败：交给正常开通流程（建项目时会再报错）。
+async function projectList(fetchImpl, ak) {
   try {
     const data = await cliGet(fetchImpl, "/projects?page=1&page_size=20", ak, "读取已有项目");
-    list = Array.isArray(data?.list) ? data.list : [];
+    return Array.isArray(data?.list) ? data.list : [];
   } catch {
-    return null; // 列表读不出不算失败，交给正常开通流程
+    return [];
   }
-  let seen = 0;
-  for (const p of list) {
-    if (seen >= 10) break;
-    const urlId = String(p?.url_id || "");
-    const access = p?.custom_conf?.service_access ?? {};
-    if (!urlId || String(p?.creator_user_id || "") !== userId) continue;
-    if (access?.enabled !== true || String(access?.ak_status || "") !== "active") continue;
-    seen += 1;
+}
+
+// 按候选顺序逐个读云环境凭证，第一个能拿到 meooProjectApiKey 的胜出；
+// 某个候选读失败就继续下一个。
+async function firstProjectAk(fetchImpl, ak, candidates) {
+  for (const candidate of candidates) {
     try {
-      const env = await cliGet(fetchImpl, `/projects/${encodeURIComponent(urlId)}/cloud/environment`, ak, "读取项目凭证");
+      const env = await cliGet(
+        fetchImpl,
+        `/projects/${encodeURIComponent(candidate.urlId)}/cloud/environment`,
+        ak,
+        "读取项目凭证",
+      );
       const key = String(env?.meooProjectApiKey || "");
-      if (key) return { project: urlId, projectAk: key };
+      if (key) return { project: candidate.urlId, projectAk: key };
     } catch {
       // 这个项目读不出凭证就换下一个
     }
@@ -419,8 +501,31 @@ export async function ensureProjectAk(auth, fetchImpl = fetch) {
   if (!ak) throw expired();
   if (auth?.projectAk) return { projectAk: auth.projectAk, project: auth.project || "", reused: true };
 
-  // 1) 已开通的项目直接复用（省一次云额度）
-  const reusable = await reusableProjectAk(fetchImpl, ak, userId).catch(() => null);
+  const selection = {
+    userId,
+    envProjectId: process.env.MEOO_PROJECT_ID,
+    lastProject: auth?.project,
+    defaultProject: auth?.defaultProject,
+  };
+
+  // 1) 按选择链复用已开通项目（省一次云额度）；MEOO_PROJECT_ID 无匹配会直接抛。
+  const list = await projectList(fetchImpl, ak);
+  const candidates = selectProjectCandidates(list, selection);
+  const explicit = String(selection.envProjectId ?? "").trim();
+  let reusable;
+  if (explicit) {
+    // 显式指定时只认这一个项目：读不到凭证就报错，绝不回退到列表里的下一个。
+    const forced = candidates[0]; // selectProjectCandidates 保证显式匹配排第一
+    reusable = await firstProjectAk(fetchImpl, ak, [forced]);
+    if (!reusable) {
+      throw new MeooError(
+        `MEOO_PROJECT_ID=${explicit} 指向的项目（${forced.urlId}）读不到 meooProjectApiKey；` +
+          "显式指定时不会回退到其它项目，请确认该项目云服务已开通，或取消该环境变量",
+      );
+    }
+  } else {
+    reusable = await firstProjectAk(fetchImpl, ak, candidates);
+  }
   if (reusable) return { ...reusable, reused: true };
 
   // 2) 建项目（POST；name 用账号尾号便于人在控制台认出）
@@ -435,8 +540,10 @@ export async function ensureProjectAk(auth, fetchImpl = fetch) {
   if (createRes.status === 401 || createRes.status === 403) throw expired();
   const biz = String(createdBody?.error?.code || createdBody?.code || "");
   if (biz === "QUOTA_EXCEEDED") {
-    // 云额度满：只读地找本人已有项目复用，找不到就把原始错误抛出去
-    const fallback = await reusableProjectAk(fetchImpl, ak, userId).catch(() => null);
+    // 云额度满：只读地按同一选择链找本人已有项目复用，找不到就把原始错误抛出去
+    const fallbackList = await projectList(fetchImpl, ak);
+    const fallbackCandidates = selectProjectCandidates(fallbackList, selection);
+    const fallback = await firstProjectAk(fetchImpl, ak, fallbackCandidates);
     if (fallback) return { ...fallback, reused: true };
     throw new MeooError("Meoo 云服务额度已满，且没有可复用的已开通项目");
   }
@@ -574,6 +681,7 @@ export const _internal = {
   GATEWAY,
   CLI,
   dailyLogin,
+  defaultProjectOf,
   deviceSessionCreate,
   deviceSessionPoll,
   ensureProjectAk,
@@ -584,5 +692,6 @@ export const _internal = {
   modelCatalog,
   pointGrants,
   points,
-  reusableProjectAk,
+  selectProjectCandidates,
+  usableProjects,
 };
