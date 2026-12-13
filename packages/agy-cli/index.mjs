@@ -6796,6 +6796,12 @@ async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew
   // what a quiet agy must have been started as to serve this conversation (reuseIdle)
   const idleLaunch = launch ?? (!forceNew && isFreshConversation && !opts.media
     ? await launchKey(agyPath, opts.workDir, opts.media, opts.search, opts.orchestrator).catch(() => null) : null)
+  // what a quiet agy must have been started as to take this request's session
+  // in place of a live one's (replaceSession), for a client that rewrites
+  if (!forceNew && opts.historyRewrite && !opts.hasToolResults && !opts.media) {
+    const replayLaunch = idleLaunch ?? await launchKey(agyPath, opts.workDir, opts.media, opts.search, opts.orchestrator).catch(() => null)
+    opts = { ...opts, replayLaunch }
+  }
   for (let attempt = 0; ; attempt++) {
     const keys = extra && extra !== convKey ? [convKey, extra] : [convKey]
     const outcome = await withAcquireLocks(keys, async () => {
@@ -6938,6 +6944,17 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       // where the history first differs from the session's, with no text,
       // as drop_live logs it (yetone/magpie#7223)
       if (why === "history") historyDiff = firstHistoryDiff(existing.expectedMessages, matchedHistory)
+      // A client's rewrite replaces history. A rebase would keep the dropped
+      // text in agy. Start over in this process only at an idle, compatible
+      // boundary, where nothing of the old session is still owed.
+      if ((why === "history" || why === "fresh_after_first") && opts.historyRewrite &&
+        !opts.hasToolResults && !opts.media && !existing.stopping && !existing.turn && existing.closable &&
+        existing.hasSentFirstTurn && existing.sessionId && !existing.lateUnsent && !existing.unsentPrompt &&
+        existing.model === opts.model && existing.instructions === opts.instructions &&
+        existing.toolsSignature === JSON.stringify(opts.tools ?? []) &&
+        opts.replayLaunch && existing.launchKey === opts.replayLaunch) {
+        return await replaceSession(existing, key, opts, "history_replay")
+      }
       // An idle session that went on past rows the client never kept (a
       // side question answered after a step's results, then left out of
       // the next request: plugins#1693) resumes at the rows both still
@@ -6951,7 +6968,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       ? statelessDonor(existing, launch, opts.userId || "", opts.sessionScope || "", opts.workDir)
       : why === "fresh_after_first" && sameOpeningDonor(existing, launch, opts))) {
       // the same stateless request again: its agy answers it in a new session
-      return await reuseStateless(existing, key, opts, why, siblings)
+      return await replaceSession(existing, key, opts, why, siblings)
     }
     existing.retiring = true
     dropFromPool(existing)
@@ -6959,7 +6976,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   }
   if (!forceNew && isFreshConversation && launch && statelessRequest(opts)) {
     const donor = findStatelessDonor(opts, launch)
-    if (donor && lockedKeys.has(donor.convKey) && key === convKey) return await reuseStateless(donor, key, opts, "stateless_reuse")
+    if (donor && lockedKeys.has(donor.convKey) && key === convKey) return await replaceSession(donor, key, opts, "stateless_reuse")
   }
   // a new conversation takes the agy of one gone quiet, before a spare: its
   // backend is up, so the session opens in milliseconds
@@ -7033,12 +7050,13 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   return { proc, history: proc.resumedStep || proc.resumedRebase ? resume.expectedMessages : opts.history }
 }
 
-// Open a stateless request's session in an idle agy that answered one
-// (findStatelessDonor), instead of starting another: agy's first session/new
-// boots its backend and takes seconds, a later one milliseconds. The
-// donor's conversation keeps no live session: a follow-up to it replays its
-// history, as after any lost session.
-async function reuseStateless(donor, key, opts, why, siblings = null) {
+// Open this request's session in an idle agy that answered one
+// (findStatelessDonor), or in the agy whose history the client rewrote,
+// instead of starting another: agy's first session/new boots its backend and
+// takes seconds, a later one milliseconds. The donor's conversation keeps no
+// live session: a follow-up to it replays its history, as after any lost
+// session.
+async function replaceSession(donor, key, opts, why, siblings = null) {
   const previousKey = donor.convKey
   dropFromPool(donor)
   // its session is closed, and resuming it elsewhere would share this agy's folder
@@ -7054,7 +7072,7 @@ async function reuseStateless(donor, key, opts, why, siblings = null) {
   if (siblings) donor.siblingHistories = siblings
   donor.sessionReason = why
   logSessionEvent(donor, why, {
-    fresh: true, resumed: false, spare: false, parked: false, reused: true,
+    fresh: !opts.history?.length, resumed: false, spare: false, parked: false, reused: true,
     history: Array.isArray(opts.history) ? opts.history.length : null,
     ...donor.phases,
   })
@@ -9332,15 +9350,31 @@ function requestHeader(fetchInput, init, name) {
   return headers.get(name)?.trim() || ""
 }
 
+// The client's own id for the conversation. Magpie's own ids name a process,
+// not a conversation, so they are not one.
+function requestSessionId(fetchInput, init) {
+  const raw = requestHeader(fetchInput, init, "x-magpie-session")
+  return /^magpie-[0-9a-f]{24}$/.test(raw) ? "" : raw.slice(0, 128)
+}
+
 // The model is not part of the key: agy switches models inside a live session.
 function requestSessionScope(fetchInput, init) {
-  const headers = new Headers(
-    init?.headers ?? (fetchInput instanceof Request ? fetchInput.headers : undefined) ?? {},
-  )
-  const rawSession = headers.get("x-magpie-session")?.trim() || ""
-  const session = /^magpie-[0-9a-f]{24}$/.test(rawSession) ? "" : rawSession.slice(0, 128)
-  const subagent = (headers.get("x-magpie-subagent")?.trim() || "").slice(0, 64)
+  const session = requestSessionId(fetchInput, init)
+  const subagent = requestHeader(fetchInput, init, "x-magpie-subagent").slice(0, 64)
   return session || subagent ? `${session}\n${subagent}` : ""
+}
+
+// A client that may rewrite its earlier turns declares it with
+// `x-client-history: rewrite`, and then its session id is what names the
+// conversation: the opening may be replaced without starting another one.
+// Only with a session id of its own: without one there is nothing to hold the
+// conversation together across the rewrite, and the declaration changes
+// nothing.
+// The header reaches the plugin only when the provider lists it in its
+// passHeaders: Magpie sets the X-Magpie-* prefix itself and never passes one on.
+function historyRewrites(fetchInput, init) {
+  return requestHeader(fetchInput, init, "x-client-history").toLowerCase() === "rewrite" &&
+    requestSessionId(fetchInput, init) !== ""
 }
 
 // workDir: the directory the client names for this conversation. Two chats
@@ -9348,7 +9382,7 @@ function requestSessionScope(fetchInput, init) {
 // approval-policy notice) but run in different folders are different
 // conversations; without it they share one agy session and each one's
 // request is refused while the other's response runs.
-function conversationKey(rawBody, sessionScope = "", workDir = "", legacy = false) {
+function conversationKey(rawBody, sessionScope = "", workDir = "", legacy = false, historyRewrite = false) {
   const body = canonicalBody(rawBody)
   const system = historyKey([{ role: "system", content: compactIdentity(stripVolatileSystem(systemText(body), legacy)) }])
   const first = body.messages?.[0]
@@ -9356,8 +9390,10 @@ function conversationKey(rawBody, sessionScope = "", workDir = "", legacy = fals
   // images. A shared 8 KiB text prefix must not put two chats in one session.
   // Later assistant/user turns are not part of this hash, so attaching history
   // does not change the key. Agent billing headers and opening reminder clocks
-  // are stripped; user text is not.
-  const firstText = first ? historyKey([first]) : ""
+  // are stripped; user text is not. A client that rewrites history (see
+  // historyRewrites) is known by its session id instead: its opening is left
+  // out, so a rewritten one keeps the conversation's agy.
+  const firstText = first && !historyRewrite ? historyKey([first]) : ""
   const userId = body.metadata?.user_id || ""
   const discriminator = sessionScope ? `${userId}\n${sessionScope}` : userId
   const source = discriminator + "\n" + system + "\n===\n" + firstText + (workDir ? "\n@@@\n" + workDir : "")
@@ -13440,9 +13476,11 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             body = { ...foldSplitCalls(canonicalBody(body)), model: requestedModel }
             const sessionScope = requestSessionScope(fetchInput, init) +
               (requestHeader(fetchInput, init, "x-magpie-subagent") && agentSummaryAsk(body) ? AGENT_SUMMARY_SCOPE : "")
+            // the client may rewrite its own earlier turns, and says so
+            const historyRewrite = historyRewrites(fetchInput, init)
             // an account's conversations are its own: its agy has them
             const callerWorkDir = namedWorkDirectory(body, init)
-            const convKey = (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "")
+            const convKey = (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "", false, historyRewrite)
             if (skipSuggestion) {
               logSessionEvent({ convKey }, "prompt_suggestion", {}, "suggestion_skipped")
               return bufferedAnthropicResponse(body, {
@@ -13517,7 +13555,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
               }
             }
             // the key before the model line left it (0.1.142 and older)
-            const legacyConvKey = (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "", true)
+            const legacyConvKey = (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "", true, historyRewrite)
             const trailing = trailingMessages(body)
             const isFresh = trailing.history.length === 0
             const resultBlocks = extractToolResults(body)
@@ -13553,7 +13591,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                 messages: body.messages, layout, nonstream: body.stream === false, reqId, convKey,
                 legacyConvKey: legacyConvKey !== convKey ? legacyConvKey : "",
                 hasToolResults: resultBlocks.length > 0, userId: body.metadata?.user_id || "", sessionScope,
-                media, search: nativeSearch, orchestrator }
+                historyRewrite, media, search: nativeSearch, orchestrator }
               let answeredIds = null
               // tools the steered prompt names as callable now (grown mid-turn)
               let grownTools = null

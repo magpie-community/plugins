@@ -6,6 +6,38 @@ OpenCode、Claude Code 等客户端经由 Magpie 调用 agy 向本插件开放�
 
 **[English → README.en.md](README.en.md)** ｜ 来源、版权与迁移说明见 [NOTICE.md](NOTICE.md)
 
+## 会改写历史的客户端
+
+客户端可以把前面几轮回复折叠成摘要、压缩或改写。愿意这样做的客户端用
+`x-client-history: rewrite` 声明，同时发 `x-magpie-session`，给这个会话一个自己的固定
+id，每个互不相干的会话各有一个。这两个头要随该会话的每一次请求一起发：少了声明的那次请求
+又会按它的开场消息归键，另起一个会话；没有会话 id 时，改写前后没有任何东西能指明是同一个
+会话，声明也就不起作用。
+
+要让这个声明到达插件，得先在 provider 上把 `X-Client-History` 列进 `passHeaders`：
+Magpie 只透传 provider 的 `passHeaders` 里列出的客户端请求头，`X-Magpie-*` 是 Magpie 自己
+设置的头，和认证、连接相关的头一样，永远不会列进去。Web UI 目前还没有给插件 provider 提供
+这个字段，所以手工改 `~/.config/magpie/providers.json`，在 id 为 `agy-cli` 的 provider
+上加上：
+
+```json
+{ "passHeaders": ["X-Client-History"] }
+```
+
+（UI 有这一项以后，在那里加也可以。）少了这一项，声明到不了插件，插件读到的头是空的，于是
+按没有声明处理，照旧用开场消息归键。
+
+声明带来一个义务：只在轮次之间改写历史，工具结果还在返回途中时不要改写。普通编辑不受影响，
+结果已经交付的轮次被改写，正是这个特性要处理的情形。
+
+带上声明后，会话 id 取代开场消息进入进程键，所以开场被改写后仍然是同一个 agy。轮次之间
+历史对不上时，一个兼容的空闲 agy 会在它现有的工作目录里新开 ACP 会话：插件记下
+`reason=history_replay`，把客户端当前的对话重放进新会话（同样的重放上限照旧生效），
+被改写掉的轮次因此不留在 agy 的上下文里。
+
+限制来自 agy 这一侧：进程被回收，或者指令、工具、模型有变化，都无法复用，会话会在新进程上
+开始；工作目录被复用也不保证缓存命中。
+
 ## 这是什么
 
 插件以 Magpie provider 的形式运行。客户端发来 Anthropic Messages 格式的请求，插件把它
