@@ -4,7 +4,7 @@ Coding Daily is a Chinese-language page for Magpie. It turns local coding activi
 
 The page requests only `usage:day` for estimated costs. Its **Bun host also reads local files** on a page refresh. It uses `magpie sessions read` to check consent before requesting the session index. It processes Codex and Claude Code session files, including assistant replies and tool events, plus local usage, masking and plugin call records. No model calls, account sign-in, network listener or telemetry. No prompt or session text, working directory, account or project name is written to the page. The only generated file is an aggregate snapshot in `page/edition.js` (0600). It is replaced on refresh. Remove it after disabling the plugin to clear the cache.
 
-The host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ignores sign-in data and registers no request/response hooks. The page needs write access to its own installed directory for the aggregate snapshot. Tested on the macOS desktop app with the default configuration directory. Other platforms and custom CLI installs may have incomplete session data.
+The host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ignores sign-in data and registers no request/response hooks. The page needs write access to its own installed directory for the aggregate snapshot. On macOS the host looks for an executable in `MAGPIE_EXE`, absolute `PATH` directories, `~/.local/bin`, then the user and system Applications folders. The consent check and session index use the same executable.
 
 ## 使用
 
@@ -15,6 +15,8 @@ The host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ig
 插件无需登录或配置密钥。从源码试用时，在本目录执行 `magpie plugin add "$PWD"`。本地文件夹就地加载，移动前请留意安装路径。已验证 macOS 上的 Magpie 0.1.6322。页面使用 Magpie 的图片桥接和 `usage:day`，后端由宿主 Bun 加载，无需外部依赖。在源码目录使用 `bun test ./test` 运行测试。
 
 ## 数据与规则
+
+本机日志按字节流读取。单条记录超过 2,000,000 字节时，立即释放已缓存的片段，从下一行继续统计。
 
 | 项目 | 来源与口径 |
 | --- | --- |

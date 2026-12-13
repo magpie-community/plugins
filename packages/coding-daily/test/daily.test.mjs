@@ -2,9 +2,9 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
-import {event,session,story,readSession} from '../lib/events.mjs'
-import {windowFor,summarize,usageStats,publicGateway,privacy} from '../lib/collect.mjs'
+import {join,delimiter} from 'node:path'
+import {event,session,story,readLines,readSession} from '../lib/events.mjs'
+import {macCLI,windowFor,summarize,usageStats,publicGateway,privacy} from '../lib/collect.mjs'
 import '../page/model.js'
 import '../page/sample.js'
 import '../page/city.js'
@@ -21,6 +21,35 @@ const temp=async t=>{
   return path
 }
 
+test('macOS resolves an executable from the host, absolute PATH or user Applications',async t=>{
+  if(process.platform==='win32') return
+  const home=await temp(t)
+  const bin=join(home,'My Tools'), app=join(home,'Applications/magpie.app/Contents/MacOS')
+  for(const dir of [bin,app]) {
+    await mkdir(dir,{recursive:true})
+    await writeFile(join(dir,'magpie'),'#!/bin/sh\n',{mode:0o700})
+  }
+  await writeFile(join(home,'magpie'),'not executable',{mode:0o600})
+  const PATH=['','.','relative',home,bin].join(delimiter)
+  const exe=join(app,'magpie')
+  assert.equal(await macCLI({MAGPIE_EXE:exe,PATH},home),exe)
+  for(const invalid of ['magpie',app,join(home,'missing'),join(home,'magpie')])
+    assert.equal(await macCLI({MAGPIE_EXE:invalid,PATH},home),join(bin,'magpie'))
+  assert.equal(await macCLI({},home),exe)
+})
+test('JSONL enforces a byte limit, skips one whole oversized row and resumes after LF',async t=>{
+  const path=join(await temp(t),'large.jsonl')
+  const row='"中'+'x'.repeat(2_000_000-5)+'"'
+  const over=row+' '
+  const ignored='"ignore'+'z'.repeat(3_000_000)+'"'
+  // Split the first multibyte character across the 256 KiB read boundary.
+  const padding='"ignore'+' '.repeat(256*1024-11)+'"'
+  await writeFile(path,[padding,row,over,ignored,'42',over].join('\n'))
+  const seen=[]
+  const bad=await readLines(path,h=>!h.startsWith('"ignore'),x=>seen.push(x))
+  assert.equal(bad,2)
+  assert.deepEqual(seen,[row.slice(1,-1),42])
+})
 test('local dates, next midnight excluded, malformed dates refused',()=>{
   for(const d of ['2026-02-29','2026-13-11','../../x','2026-12-01T11']) assert.throws(()=>windowFor(d))
   const s=session({agent:'codex',id:'a'})
