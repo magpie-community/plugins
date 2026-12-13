@@ -1455,6 +1455,16 @@ function limited(why, notice) {
 // link cut at its first wrap, so magpie never rested the account as
 // "verify" and showed no Verify.
 const ELIGIBILITY_NOTICE = /^⚠ Eligibility Check$/
+// agy 1.5.30 draws the same notice as it starts for an account it then
+// serves (slideslide, plugins#2483, Windows: Google's "not currently
+// available in your location", while `agy usage` is refused), "then clears
+// it and proceeds normally to the interactive prompt", and its chats work.
+// The turn failed on it at once, so every chat of that account failed. A
+// notice is agy's refusal once it has stayed this long, agy at its prompt
+// or not, or agy ended with it drawn: the turn fails with it then. One
+// cleared sooner fails nothing.
+const ELIGIBILITY_KEPT_MS = 8_000
+const ELIGIBILITY_MARK = "⚠ Eligibility Check"
 // a line that is only more of a link: no spaces, a URL's characters
 const LINK_PIECE = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/
 
@@ -1835,6 +1845,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   })
   opened(conversation)
   let screen = ""
+  let eligibilitySince = 0
   let ended = null
   let errorLine = ""
   let stderr = ""
@@ -1962,7 +1973,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       buf = buf.slice(i + 1)
       let o
       try { o = JSON.parse(line) } catch { continue }
-      if (typeof o.screen === "string") screen = o.screen
+      if (typeof o.screen === "string") {
+        screen = o.screen
+        // since when agy's eligibility notice has been drawn (ineligible)
+        if (!screen.includes(ELIGIBILITY_MARK)) eligibilitySince = 0
+        else eligibilitySince ||= Date.now()
+      }
       if (o.error) errorLine = o.error
       if (o.exit) ended = o.exit
       if (o.mcp) mcp = o.mcp
@@ -2027,6 +2043,17 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     check()
   })
   const ready = () => screen.includes(READY) && !screen.includes(BUSY)
+  // agy's eligibility notice, what agy drew last, as the turn's failure
+  // once it has stayed ELIGIBILITY_KEPT_MS (eligibilityFailure), else null;
+  // and whether it is drawn, not stayed that long yet
+  const ineligible = () => {
+    if (!eligibilitySince || Date.now() - eligibilitySince < ELIGIBILITY_KEPT_MS) return null
+    return eligibilityFailure(screenTail(screen))
+  }
+  const eligibilityPending = () => Boolean(eligibilitySince) && Date.now() - eligibilitySince < ELIGIBILITY_KEPT_MS && Boolean(eligibilityFailure(screenTail(screen)))
+  // a wait that agy ended, or that ran out, with its eligibility notice
+  // drawn last fails with Google's refusal instead
+  const refusedOr = (error) => error.status === 499 || error.asking ? error : eligibilityFailure(screenTail(screen)) ?? error
 
   // agy started, at its prompt, with the tools listed: what a request
   // waits on before its message is typed (begin)
@@ -2048,12 +2075,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       }
       send({ start: { path: agy, args, dir: ws, replies: REPLIES } })
       try {
-        await waitFor("prompt", ready, START_MS)
+        // agy that stays at its eligibility notice, never at its prompt,
+        // or ends with it drawn, was refused there (ineligible)
+        for (;;) {
+          await waitFor("prompt", () => ready() || Boolean(ineligible()), START_MS)
+          if (ready()) break
+          const refusal = ineligible()
+          if (refusal) throw refusal
+        }
       } catch (error) {
         // the settings trust the folder, so agy shouldn't ask; one that
         // does anyway waits there for the request, which asks the user
         // (begin)
-        if (error.asking !== "trust") throw error
+        if (error.asking !== "trust") throw refusedOr(error)
         trustAsked = true
         return
       }
@@ -2208,9 +2242,16 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     try {
       // agy that Google's eligibility check refused as it started draws
       // the refusal above its prompt (eligibilityFailure) and takes no
-      // message: the turn fails with it at once, nothing typed
-      const ineligible = eligibilityFailure(screenTail(screen))
-      if (ineligible) throw ineligible
+      // message: the turn fails with it, nothing typed, once it has stayed
+      // (ineligible). agy 1.5.30 clears it for an account it serves
+      // (plugins#2483), and the message is typed then.
+      if (eligibilityPending()) {
+        await waitFor("eligibility check", () => !eligibilityPending(), ELIGIBILITY_KEPT_MS + KEY_MS, true).catch((error) => {
+          throw refusedOr(error)
+        })
+      }
+      const kept = ineligible()
+      if (kept) throw kept
       let files
       try {
         // the images and videos, in the turn's folder: agy copies each one
@@ -2256,7 +2297,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // prompt of its own agy stops at is the answer's to meet
       // agy's eligibility notice drawn again for the message ends the
       // wait too: agy took the message to no turn (eligibilityFailure)
-      const refusedNow = () => !screen.includes(BUSY) && eligibilityFailure(screenTail(screen))
+      const refusedNow = () => !screen.includes(BUSY) && ineligible()
       await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from, owns)) || Boolean(refusedNow()), SUBMIT_MS, true)
       const refusal = refusedNow()
       if (refusal) throw refusal
@@ -2461,6 +2502,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             seen = null
             look()
             if (found?.answer) return true
+            // agy's eligibility notice ends the turn once it stayed
+            // (ineligible): one agy clears goes on (plugins#2483)
+            if (eligibilityPending()) {
+              idleSince = 0
+              return false
+            }
             // agy's own ending notice (the account disabled, a quota, a
             // content filter…): nothing more comes
             if (noticeFailure(screenTail(screen))) return true

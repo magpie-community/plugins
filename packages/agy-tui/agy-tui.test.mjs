@@ -2645,7 +2645,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
-  test("char1es_lu: agy refused at Google's eligibility check as it starts fails the turn at once, nothing typed, with the whole link to verify at, a stream asked for or not", async () => {
+  test("char1es_lu: agy refused at Google's eligibility check as it starts fails the turn once the refusal stays, nothing typed, with the whole link to verify at, a stream asked for or not", async () => {
     set("FAKE_TUI_INELIGIBLE", ELIGIBILITY_BLOCK)
     try {
       for (const stream of [false, true]) {
@@ -2688,6 +2688,58 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       delete process.env.FAKE_TUI_INELIGIBLE_LATE
     }
   }, 60_000)
+
+  // slideslide (plugins#2483), agy 1.5.30 on Windows, an account agy
+  // serves (Google AI Pro) whose `agy usage` is refused: agy's TUI "does
+  // briefly render the ⚠ Eligibility Check banner with the exact same
+  // message, then clears it and proceeds normally to the interactive
+  // prompt (Gemini 4 Neon (High))"
+  const REGION_BLOCK = "⚠ Eligibility Check\n  ⎿  Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location."
+
+  test("slideslide: agy 1.5.30's Eligibility Check drawn as it starts and then cleared, for an account it serves, fails nothing: the message is typed and answered", async () => {
+    set("FAKE_TUI_INELIGIBLE", REGION_BLOCK)
+    set("FAKE_TUI_INELIGIBLE_CLEARS_MS", "1500")
+    try {
+      for (const stream of [false, true]) {
+        clearRecords()
+        fs.rmSync(record + ".typed", { force: true })
+        const res = await chatOn(resumes, [hello], stream)
+        expect(res.status).toBe(200)
+        if (stream) await streamed(res)
+        else expect((await res.json()).choices[0].finish_reason).toBe("stop")
+        expect(recorded(".turn").prompt).toContain("hello on the default agent")
+        expect(fs.existsSync(record + ".typed")).toBe(false)
+      }
+    } finally {
+      delete process.env.FAKE_TUI_INELIGIBLE
+      delete process.env.FAKE_TUI_INELIGIBLE_CLEARS_MS
+    }
+  }, 60_000)
+
+  test("slideslide: agy's Eligibility Check that stays fails the turn with Google's refusal, nothing typed: at its prompt, never at it, or exited", async () => {
+    set("FAKE_TUI_INELIGIBLE", REGION_BLOCK)
+    try {
+      for (const [mode, exit] of [["", ""], ["1", ""], ["1", "500"]]) {
+        if (mode) set("FAKE_TUI_INELIGIBLE_NO_PROMPT", mode)
+        else delete process.env.FAKE_TUI_INELIGIBLE_NO_PROMPT
+        if (exit) set("FAKE_TUI_INELIGIBLE_EXIT_MS", exit)
+        else delete process.env.FAKE_TUI_INELIGIBLE_EXIT_MS
+        clearRecords()
+        fs.rmSync(record + ".typed", { force: true })
+        const began = Date.now()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(403)
+        const { error } = await res.json()
+        expect(error.type).toBe("permission_error")
+        expect(error.message).toContain("not currently available in your location")
+        // agy's wait for its prompt was a minute and a half, then a 504
+        expect(Date.now() - began).toBeLessThan(20_000)
+        expect(fs.existsSync(record + ".typed")).toBe(false)
+      }
+    } finally {
+      for (const k of ["FAKE_TUI_INELIGIBLE", "FAKE_TUI_INELIGIBLE_NO_PROMPT", "FAKE_TUI_INELIGIBLE_EXIT_MS"]) delete process.env[k]
+    }
+  }, 90_000)
 
   test("plugins#2093: agy's verification, busy and status notices fail the turn with the status agy-cli gives", async () => {
     for (const [notice, status, type] of [

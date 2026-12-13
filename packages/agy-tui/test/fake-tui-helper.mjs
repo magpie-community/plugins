@@ -122,6 +122,8 @@ const genTable = (db) => db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx in
 
 let tools = null
 let waiting = null
+// agy cleared its eligibility block (FAKE_TUI_INELIGIBLE_CLEARS_MS)
+let cleared = false
 const rl = readline.createInterface({ input: process.stdin })
 rl.on("line", (line) => {
   let m
@@ -227,7 +229,26 @@ rl.on("line", (line) => {
     // "⚠ Eligibility Check" block) above its prompt; with
     // FAKE_TUI_INELIGIBLE_LATE only once a message is typed
     if (process.env.FAKE_TUI_INELIGIBLE && !process.env.FAKE_TUI_INELIGIBLE_LATE) {
+      // FAKE_TUI_INELIGIBLE_NO_PROMPT: the block alone, agy never at its
+      // prompt; with FAKE_TUI_INELIGIBLE_EXIT_MS agy exits that long after
+      if (process.env.FAKE_TUI_INELIGIBLE_NO_PROMPT) {
+        out({ screen: `agy\n\n${process.env.FAKE_TUI_INELIGIBLE}\n` })
+        const exit = Number(process.env.FAKE_TUI_INELIGIBLE_EXIT_MS)
+        if (exit > 0) setTimeout(() => { out({ exit: { code: 1 } }); process.exit(1) }, exit)
+        return
+      }
       out({ screen: `agy\n\n${process.env.FAKE_TUI_INELIGIBLE}\n\n────\n>\n────\n  ${READY}` })
+      // FAKE_TUI_INELIGIBLE_CLEARS_MS: agy 1.5.30 for an account it serves
+      // (slideslide, plugins#2483) draws the block briefly, then clears it
+      // and goes on to its prompt with the model named, and a message
+      // typed then is a turn as any other
+      const clears = Number(process.env.FAKE_TUI_INELIGIBLE_CLEARS_MS)
+      if (clears > 0) {
+        setTimeout(() => {
+          cleared = true
+          out({ screen: `agy\n────\n>\n────\n  ${READY}                                   Gemini 4 Neon (High)` })
+        }, clears)
+      }
       return
     }
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
@@ -279,7 +300,7 @@ rl.on("line", (line) => {
     // FAKE_TUI_INELIGIBLE: the message is taken to no turn, as agy 1.5.29
     // takes it: its block drawn again under the message, agy back at its
     // prompt, nothing in its transcript (FAKE_TUI_RECORD.typed records it)
-    if (process.env.FAKE_TUI_INELIGIBLE) {
+    if (process.env.FAKE_TUI_INELIGIBLE && !cleared) {
       fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.typed`, JSON.stringify({ prompt, pid: process.pid }) + "\n")
       setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_INELIGIBLE}\n────\n>\n────\n  ${READY}` }), 300)
       return
