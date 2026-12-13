@@ -11260,10 +11260,10 @@ const CONTEXT_NOTICE_RE = new RegExp(
 )
 const SYSTEM_REMINDER_RE = /<system-reminder(?:\s[^>]*)?>([\s\S]*?)<\/system-reminder(?:\s[^>]*)?>/g
 const PROTOCOL_NOTICE_START_RE = new RegExp(
-  `^(?:<(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)\\b|\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\])`,
+  `^(?:<(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)|\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\])`,
 )
 const UNCLOSED_NOTICE_RE = new RegExp(
-  `<\\/?(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)\\b`,
+  `<\\/?(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)`,
 )
 
 // Forward complete protocol-generated context notices, Claude Code hook outputs,
@@ -11342,7 +11342,7 @@ function inspectToolTurn(results, body) {
           userSteered = true
           continue
         }
-        if (nonUserSourceNotice.test(trimmed) && !/<task-notification\b/.test(trimmed)) {
+        if (nonUserSourceNotice.test(trimmed) && !/<task-notification(?=\s|\/?>|$)/.test(trimmed)) {
           const check = trimmed.replace(CONTEXT_NOTICE_RE, "").replace(SYSTEM_REMINDER_RE, "")
           if (UNCLOSED_NOTICE_RE.test(check)) {
             throw new UnsupportedContent("text beside a live tool_result; send it after the tool response completes")
