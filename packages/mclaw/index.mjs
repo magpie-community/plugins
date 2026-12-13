@@ -827,7 +827,11 @@ export const MclawAuthPlugin = async (_input, options) => {
   // 预检相同的缝，保证"能登录的"与"能选的"是同一批。
   const browserSelectOptions = (() => {
     try {
-      const list = options?.browserCandidates ?? browser.browserCandidates?.() ?? browserDefault.browserCandidates?.()
+      // 只用显式注入的候选表（与预检同一条缝）。fake browser module 没有
+      // browserCandidates，就当作"没有可列举的本机浏览器"，绝不回退到
+      // browserDefault 去探测测试机的真实安装——那会让用替身的测试在
+      // 装了多个浏览器的 CI runner 上突然多出一个 select prompt。
+      const list = options?.browserCandidates ?? browser.browserCandidates?.()
       if (Array.isArray(list)) {
         const entries = browserSelectEntries(list)
         if (entries.length) return entries
