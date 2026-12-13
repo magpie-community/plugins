@@ -102,14 +102,14 @@ test("a record that never answers does not hold the answer's end", async () => {
   f = fakeTrae()
   f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]]))
   // one that never answers: the read has a timeout of its own, and a stream's
-  // end waits for it only a little
+  // end waits only until BILLING_WAIT, not on the hung connection
   f.route("POST /api/v1/commercial/get_session_usage", () => new Promise(() => {}))
   const at = Date.now()
   const usage = await usageOf(await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }))
   const took = Date.now() - at
   expect(usage.credit).toBeUndefined()
   expect(usage.magpie_cache_unknown).toBe(true)
-  expect(took).toBeLessThan(2000)
+  expect(took).toBeLessThan(4000)
 })
 
 // A record that lands on the second read after the answer (about 150 ms,
@@ -192,24 +192,20 @@ test("a Trae Global turn reads no settlement: that realm has no billing host", a
   expect(f.seen.filter((r) => r.path === "/api/v1/commercial/get_session_usage").length).toBe(0)
 })
 
-// The second turn's charge lands only after that turn's wait is over (the
-// fifth read of the test): the turn reports nothing - no credit, no
-// cached_tokens, magpie_cache_unknown kept - rather than a false 0, and the
-// third turn's share then covers both turns.
+// The second turn's charge is withheld for the whole of that turn's wait:
+// the turn reports nothing - no credit, no cached_tokens,
+// magpie_cache_unknown kept - rather than a false 0, and the third turn's
+// share then covers both turns.
 test("a record that lands after the wait is not reported as this turn's 0", async () => {
   f = fakeTrae()
   let turns = 0
-  let reads = 0
+  let hold = false
   f.route("POST /api/agent/v3/llm_utils_chat", () => {
     turns++
+    hold = turns === 2
     return sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]])
   })
-  f.route("POST /api/v1/commercial/get_session_usage", () => {
-    reads++
-    // turn 1's charge is in the record by its own read; turn 2's only after
-    // its wait, which the fifth read is past
-    return json(record(reads <= 4 ? 1 : turns))
-  })
+  f.route("POST /api/v1/commercial/get_session_usage", () => json(record(hold ? 1 : turns)))
   const session = "ses_late2"
   const turn = () => ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session })
   const first = await usageOf(await turn())
@@ -221,6 +217,47 @@ test("a record that lands after the wait is not reported as this turn's 0", asyn
   expect(third.credit).toBe(0.24) // both turns now that the record has moved
   expect(third.prompt_tokens_details.cached_tokens).toBe(8192)
   expect(third.magpie_cache_unknown).toBeUndefined()
+})
+
+// The commercial record is written after the tokens. A stream that stops at
+// the first empty read misses the credits and the cache; one that keeps
+// asking through the wait puts both on the usage chunk.
+test("credits and a cache read that land during the wait show on the request", async () => {
+  f = fakeTrae()
+  const start = Date.now()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]]))
+  f.route("POST /api/v1/commercial/get_session_usage", () => {
+    if (Date.now() - start < 800) return json({ code: 0 })
+    return json({
+      user_usage_group_by_session: {
+        credits_float: 0.58,
+        extra_info: { cache_read_token: 4096, input_token: 12000, output_token: 300 },
+      },
+    })
+  })
+  const usage = await usageOf(await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session: "ses_late_credits" }))
+  expect(usage.credit).toBe(0.58)
+  expect(usage.credits).toBe(0.58)
+  expect(usage.prompt_tokens_details.cached_tokens).toBe(4096)
+  expect(usage.magpie_cache_unknown).toBeUndefined()
+})
+
+// The live record can name a cache of 0 next to a real credit charge. That 0
+// is not a hit rate: the credits still show, and the cache stays unknown.
+test("a cache of 0 on the settled record is not a hit rate, and the credits still show", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]]))
+  f.route("POST /api/v1/commercial/get_session_usage", () => json({
+    user_usage_group_by_session: {
+      credits_float: 0.58,
+      extra_info: { cache_read_token: 0, input_token: 12000, output_token: 300 },
+    },
+  }))
+  const usage = await usageOf(await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session: "ses_zero_cache" }))
+  expect(usage.credit).toBe(0.58)
+  expect(usage.credits).toBe(0.58)
+  expect(usage.prompt_tokens_details?.cached_tokens).toBeUndefined()
+  expect(usage.magpie_cache_unknown).toBe(true)
 })
 
 // Its books going back is another record (a new period, a reset): the turn

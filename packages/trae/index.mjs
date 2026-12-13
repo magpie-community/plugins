@@ -2282,13 +2282,13 @@ function tokensOf(u) {
 // read at all: Trae Global's commercial host is not known, so it reads none.
 const BILLING_PATH = "/api/v1/commercial/get_session_usage"
 // BILLING_TIMEOUT is the longest one read may take: no answer is held by a
-// connection that hangs. BILLING_WAIT is how long an answer's end waits for
-// the record at all: a stream's is short, because a settled record arrives
-// with the answer and a stream's end must not be held back for it; a body's
-// is the longer one, since nothing closes early there. BILLING_SETTLE is how
-// long a record still being written is asked again, within that wait.
+// connection that hangs. BILLING_WAIT is how long the usage line waits for
+// the record. The answer text is already out by then; Trae writes the credits
+// and the cache read after the tokens, so a stream waits as long as a body.
+// BILLING_SETTLE is how long a record still being written is asked again, the
+// last pause repeating until that wait is over.
 const BILLING_TIMEOUT = 2000
-const BILLING_WAIT = { stream: 400, body: 2500 }
+const BILLING_WAIT = { stream: 2500, body: 2500 }
 const BILLING_SETTLE = [150, 300, 600]
 const BILLING_KEPT = 512 // conversations whose last reading is remembered
 const BILLING_CREDITS = ["credits_float", "creditsFloat", "credits_consumed", "consumed_credits", "credit_cost", "credits_cost", "amount_float", "amountFloat"]
@@ -2415,8 +2415,8 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
       remember(key, record)
       return null
     }
-    const pause = BILLING_SETTLE[attempt]
-    if (!pause || Date.now() + pause >= deadline) break
+    const pause = BILLING_SETTLE[Math.min(attempt, BILLING_SETTLE.length - 1)]
+    if (Date.now() + pause >= deadline) break
     await new Promise((r) => setTimeout(r, pause))
   }
   if (traeDebug()) console.error(`trae debug: billing ${String(session).slice(0, 8)} ${record ? `in=${record.input} out=${record.output} cache=${record.cacheRead} credits=${record.credits}` : "no settled record"}${before ? " (a baseline is held)" : ""}`)
@@ -3910,7 +3910,10 @@ function withBilling(usage, bill) {
     usage.credit = bill.credits
     usage.credits = bill.credits
   }
-  if (bill.cacheRead != null && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
+  // a 0 is not a reading: Trae names cache_read_token 0 before the count is
+  // written, and on a turn billed with no cache hit. Stamping it would clear
+  // magpie_cache_unknown and show a 0% hit.
+  if (bill.cacheRead > 0 && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
     usage.prompt_tokens_details = { ...(usage.prompt_tokens_details ?? {}), cached_tokens: bill.cacheRead }
     delete usage.magpie_cache_unknown
   }
@@ -4005,8 +4008,8 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
           const end = ending([...sent, ...held], finish, usage, limit, cut)
           if (!end.dropped) for (const c of held) putCall(c)
           put(chunk({}, end.finish))
-          // the settled charge is read after the finish, so a bill Trae
-          // settles a moment later doesn't hold the answer's end back
+          // the finish is already out. The usage line then waits for the
+          // credits and the cache read, which Trae writes after the tokens.
           if (usage && billing) withBilling(usage, await billing(usage))
           if (usage) put(enc.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage })}\n\n`))
         }
@@ -5822,9 +5825,9 @@ const makePlugin = (site) => async ({ client }) => {
                   const p = parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
                   return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
                 }
-                // this turn's share of the conversation's record, read when the
-                // answer ends: a stream waits only a little for it, a body as
-                // long as the record may settle
+                // this turn's share of the conversation's record, read after
+                // the answer. The finish chunk is already out; the usage line
+                // waits for the credits and the cache read.
                 const bill = (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 out.headers.set("X-Magpie-Sign-In", signIn)

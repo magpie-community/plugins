@@ -192,15 +192,18 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     reports it (yetone/magpie#4328), and its
     `extra_info.cache_read_token` fills `cached_tokens` when `token_usage`
     named no cache read (0.2.58). A cache count the stream did name wins;
-    a refused or failed lookup leaves the answer unchanged. The host is
+    a commercial count of 0 does not (0.2.73): Trae writes 0 both before the
+    count is filled and on a turn with no cache hit, and stamping it would
+    show a 0% hit. A refused or failed lookup leaves the answer unchanged. The host is
     `TRAE_USAGE_API_HOST` when set, else the realm's own — and Trae CN is the
     one realm that has one: Trae Global's commercial host is not known
     (`api5-normal.trae.ai` does not resolve), so its turns read no settlement
     at all rather than ask a host that never answers. A read has a
-    timeout of its own (2 s), and an answer's end waits for it only as long
-    as its wait allows: 400 ms for a stream, whose end must not be held back
-    by a record that settles slowly, and 2.5 s for a body, which closes
-    nothing early. An enterprise model asked at its own endpoint (0.2.53) is
+    timeout of its own (2 s). The finish chunk is already out by then; the
+    usage line waits up to 2.5 s for the credits and the cache read, which
+    Trae writes after the tokens, and a stream waits as long as a body
+    (0.2.73). A record still being written is asked again until that wait
+    is over. An enterprise model asked at its own endpoint (0.2.53) is
     the tenant's own service, which Trae books nothing for: its usage is that
     endpoint's own, and no settlement is read.
     Two requests of one conversation in flight together (a title asked
