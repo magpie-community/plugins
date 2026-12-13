@@ -186,12 +186,7 @@
         text(badge.name,x,y+(rowsOfBadges===1?78:65),count>=7?19:21,700,t.ink,sans,'center',D/count-6)
       })
     }
-    text('由 Magpie 插件「Coding 日报」生成',L,H-29,16,500,t.hint)
-    // Avoid WebKit's mixed emoji / Latin alignment in canvas text.
-    const signature='©️DemoChen'
-    c.font='600 18px Arial,sans-serif'
-    const signatureWidth=Math.max(123,c.measureText(signature).width)
-    text(signature,R-signatureWidth,H-29,18,600,t.hint,'Arial,sans-serif','left',signatureWidth)
+    text('由 Magpie 插件「Coding 日报」生成',W/2,H-29,16,500,t.hint,sans,'center')
     return {width:canvas.width,height:canvas.height}
   }
   globalThis.Press={render,themes,heatmap,hourly}

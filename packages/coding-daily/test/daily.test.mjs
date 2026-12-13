@@ -182,9 +182,20 @@ test('achievement thresholds and every unlocked badge appears on the poster',()=
   Press.render({getContext:()=>ctx},v,'game')
   assert.equal(labels[0],'AI 公司经营日报')
   for(const badge of v.tags) assert.ok(labels.includes(badge.name))
-  assert.equal(labels.at(-1),'©️DemoChen')
-  assert.equal(labels.at(-2),'由 Magpie 插件「Coding 日报」生成')
+  assert.equal(labels.at(-1),'由 Magpie 插件「Coding 日报」生成')
   assert.equal(labels.filter(s=>String(s).includes('2026')).length,1)
+})
+test('single centered footer for every theme and period',()=>{
+  for(const theme of Object.keys(Press.themes)) for(const span of ['day','week','month']) {
+    const marks=[]
+    const ctx=stubCanvas((s,x,y)=>marks.push({s,x,y,align:ctx.textAlign}))
+    const canvas={getContext:()=>ctx}
+    const daily=[{date:'2026-12-12',hours:sample().gateway.hours}]
+    Press.render(canvas,prepare({...sample(),span,daily}),theme)
+    assert.deepEqual(marks.filter(m=>m.y>canvas.height/2-50),[
+      {s:'由 Magpie 插件「Coding 日报」生成',x:canvas.width/4,y:canvas.height/2-29,align:'center'}
+    ])
+  }
 })
 test('upgrades progress within each level, month caption and week labels',()=>{
   const x=sample()
