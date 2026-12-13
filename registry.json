@@ -643,11 +643,11 @@
     {
       "package": "magpie-ujn-web",
       "name": "UJN Web",
-      "icon": "https://raw.githubusercontent.com/userzbb/magpie-ujn-web/4d99345601c04f1ff26f253c9292b93fcb130c32/docs/logo.svg",
+      "icon": "https://raw.githubusercontent.com/userzbb/magpie-ujn-web/9fedaf37c5b4cb843363400257e2191471a9953f/docs/logo.svg",
       "providers": ["ujn-web"],
       "summary": {
-        "en": "Ji'nan University campus models (ChatUJN: DeepSeek, GLM, Qwen) through the university's WebVPN. Sign in by hand: open the campus page in your own Chrome, sign in as usual, copy one Cookie request header from DevTools and paste it into Magpie. No browser automation, no stored password, no local server; the session stays on this machine and is used directly against the campus endpoint. Text only.",
-        "zh": "济南大学校园模型（ChatUJN：DeepSeek、GLM、Qwen），经学校 WebVPN 接入。手动登录：在自己的 Chrome 打开校园页面照常登录，从开发者工具复制一条请求的 Cookie 请求头粘贴进 Magpie。不做浏览器自动化、不保存校园密码、不起本地服务；会话只留在本机，直接用于校园接口。仅支持文本。"
+        "en": "Ji'nan University campus models (ChatUJN: DeepSeek, GLM, Qwen) through the university's WebVPN. Sign in by hand: open the campus WebVPN portal in your own Chrome, sign in as usual, open the ChatUJN app, then copy three things from one request in DevTools — its URL, its Cookie request header and the token after Authorization: Bearer — into Magpie's three sign-in fields. No browser automation, no stored password, no local server, and no ChatUJN address or WebVPN key in the plugin; the session stays on this machine and is used directly against the campus endpoint. Text only.",
+        "zh": "济南大学校园模型（ChatUJN：DeepSeek、GLM、Qwen），经学校 WebVPN 接入。手动登录：在自己的 Chrome 打开 WebVPN 门户照常登录，进入 ChatUJN 应用，从开发者工具里一条请求复制三样——它的 URL、Cookie 请求头、Authorization: Bearer 后面的令牌——分别粘进 Magpie 登录的三个输入框。不做浏览器自动化、不保存校园密码、不起本地服务，插件里也不含 ChatUJN 地址或 WebVPN 密钥；会话只留在本机，直接用于校园接口。仅支持文本。"
       }
     }
   ]
