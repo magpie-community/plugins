@@ -1,0 +1,51 @@
+{
+  "name": "@magpie-community/opencode-gemini-acp-auth",
+  "version": "0.1.0",
+  "description": "Magpie/OpenCode Gemini (Google AI Plan) provider plugin bridging local OpenCode CLI over ACP (opencode acp)",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "assets/",
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "mcp-server.mjs",
+    "lib/",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-server.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test:unit": "node --test test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test:integration": "node --test test/mcp-server.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-server.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test:stress": "node test/stress.mjs",
+    "test:stress:live": "node test/stress.mjs --live",
+    "test:live": "node test/live-e2e.mjs"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "acp",
+    "gemini"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/gemini-acp-opencode"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iOCIgeTE9IjYiIHgyPSIxMjAiIHkyPSIxMjIiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzA5MEYyNCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjUyJSIgc3RvcC1jb2xvcj0iIzExMUMzRSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMxQTE3NDIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InJpbSIgeDE9IjEwIiB5MT0iMTAiIHgyPSIxMTgiIHkyPSIxMTgiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzM4QkRGOCIgc3RvcC1vcGFjaXR5PSIwLjciLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiM4QjVDRjYiIHN0b3Atb3BhY2l0eT0iMC40NSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiM2MEE1RkEiIHN0b3Atb3BhY2l0eT0iMC43Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJnbG93IiBjeD0iNjQiIGN5PSI2NCIgcj0iNDYiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzM4QkRGOCIgc3RvcC1vcGFjaXR5PSIwLjM0Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjNjM2NkYxIiBzdG9wLW9wYWNpdHk9IjAuMTYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjOEI1Q0Y2IiBzdG9wLW9wYWNpdHk9IjAiLz4KICAgIDwvcmFkaWFsR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImdlbWluaSIgeDE9IjMwIiB5MT0iMjgiIHgyPSI5OCIgeTI9IjEwMCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMjJEM0VFIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMzglIiBzdG9wLWNvbG9yPSIjNEY4QkZGIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iNzYlIiBzdG9wLWNvbG9yPSIjOEI1Q0Y2Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI0U4NzlGOSIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxyYWRpYWxHcmFkaWVudCBpZD0iY29yZSIgY3g9IjY0IiBjeT0iNjQiIHI9IjI0IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNGRkZGRkYiIHN0b3Atb3BhY2l0eT0iMC40OCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjU1JSIgc3RvcC1jb2xvcj0iI0JBRTZGRCIgc3RvcC1vcGFjaXR5PSIwLjEyIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI0ZGRkZGRiIgc3RvcC1vcGFjaXR5PSIwIi8+CiAgICA8L3JhZGlhbEdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJzcGFyayIgeDE9Ijg0IiB5MT0iMTgiIHgyPSIxMDIiIHkyPSIzNiIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjQzRCNUZEIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI0Y0NzJCNiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYnJhY2tldEwiIHgxPSIxNiIgeTE9IjQ0IiB4Mj0iMzQiIHkyPSI4NCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMzhCREY4IiBzdG9wLW9wYWNpdHk9IjAuOSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiM2MEE1RkEiIHN0b3Atb3BhY2l0eT0iMC43MiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYnJhY2tldFIiIHgxPSI5NCIgeTE9IjQ0IiB4Mj0iMTEyIiB5Mj0iODQiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI0E3OEJGQSIgc3RvcC1vcGFjaXR5PSIwLjg4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzYwQTVGQSIgc3RvcC1vcGFjaXR5PSIwLjc4Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KCiAgPCEtLSBTcXVpcmNsZSBiYWRnZSAtLT4KICA8cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iMTIwIiBoZWlnaHQ9IjEyMCIgcng9IjI4IiBmaWxsPSJ1cmwoI2JnKSIgc3Ryb2tlPSJ1cmwoI3JpbSkiIHN0cm9rZS13aWR0aD0iMi41Ii8+CgogIDwhLS0gU29mdCBhbWJpZW50IGF1cmEgLS0+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNDYiIGZpbGw9InVybCgjZ2xvdykiLz4KCiAgPCEtLSBBQ1AgLyBPcGVuQ29kZSBicmlkZ2UgY2hldnJvbnMgLS0+CiAgPHBhdGggZD0iTTMyIDQ3TDE3IDY0TDMyIDgxIiBzdHJva2U9InVybCgjYnJhY2tldEwpIiBzdHJva2Utd2lkdGg9IjcuMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTk2IDQ3TDExMSA2NEw5NiA4MSIgc3Ryb2tlPSJ1cmwoI2JyYWNrZXRSKSIgc3Ryb2tlLXdpZHRoPSI3LjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgoKICA8IS0tIFByaW1hcnkgR2VtaW5pIGZvdXItcG9pbnRlZCBzdGFyIC0tPgogIDxwYXRoIGQ9Ik02NCAyOEM2NCA0OS41IDc4LjUgNjQgMTAwIDY0Qzc4LjUgNjQgNjQgNzguNSA2NCAxMDBDNjQgNzguNSA0OS41IDY0IDI4IDY0QzQ5LjUgNjQgNjQgNDkuNSA2NCAyOFoiIGZpbGw9InVybCgjZ2VtaW5pKSIvPgogIDxwYXRoIGQ9Ik02NCAyOEM2NCA0OS41IDc4LjUgNjQgMTAwIDY0Qzc4LjUgNjQgNjQgNzguNSA2NCAxMDBDNjQgNzguNSA0OS41IDY0IDI4IDY0QzQ5LjUgNjQgNjQgNDkuNSA2NCAyOFoiIGZpbGw9InVybCgjY29yZSkiLz4KCiAgPCEtLSBTZWNvbmRhcnkgR2VtaW5pIGFjY2VudCBzcGFya2xlIC0tPgogIDxwYXRoIGQ9Ik05MyAxN0M5MyAyMi44IDk3LjIgMjcgMTAzIDI3Qzk3LjIgMjcgOTMgMzEuMiA5MyAzN0M5MyAzMS4yIDg4LjggMjcgODMgMjdDODguOCAyNyA5MyAyMi44IDkzIDE3WiIgZmlsbD0idXJsKCNzcGFyaykiLz4KPC9zdmc+Cg==",
+    "maxConcurrency": 16
+  }
+}

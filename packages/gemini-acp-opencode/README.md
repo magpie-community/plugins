@@ -1,0 +1,157 @@
+# <img src="./assets/icon.svg" width="38" height="38" align="absmiddle" alt="magpie-gemini-acp-opencode icon" /> magpie-gemini-acp-opencode
+
+**English** | [简体中文](./README.zh-CN.md)
+
+A [Magpie](https://github.com/magpie-ai) provider plugin (`opencode-acp`) that bridges Anthropic Messages API requests (`/v1/messages`, streaming SSE & non-streaming JSON, `/v1/messages/count_tokens`) to a locally authenticated [OpenCode](https://opencode.ai) CLI running in ACP mode (`opencode acp`), exposing Google AI plan (`google-ai-plan/*`) models to Claude Code, OpenCode, and any Anthropic-compatible client connected to Magpie.
+
+## Features
+
+- **Multi-account isolation & zero credential scraping** — delegates authentication and quota tokens directly to the `opencode` CLI, modeled on `@magpie-community/opencode-agy-cli-auth`. Supports binding your local CLI sign-in (with automatic export into an isolated XDG profile when adding another local account), adding additional Google AI plan accounts via browser OAuth in dedicated XDG profiles (`~/.local/state/magpie-opencode-acp/accounts/<profileId>`), and batch-importing JSON exported from `opencode auth export google-ai-plan`. Deduplicates accounts across Google `sub` / `profileId` / `email` / `credentialId` (`auth.same`) and guards non-isolated default rows against local CLI account drift.
+- **Dynamic per-account model & effort discovery** — probes `opencode acp` `session/new` & `session/set_config_option` for all available `google-ai-plan/*` models and supported thinking effort variants (`minimal`, `low`, `medium`, `high`, `xhigh`), with per-account disk caching (24h TTL) and instant static fallback.
+- **Full client-side tool bridging over MCP** — attaches a lightweight stdio MCP bridge (`mcp-server.mjs`) to each isolated ACP workspace while sandboxing OpenCode's built-in tools (`"*": "deny"`, `"bridge*": "allow"`). Client tool calls pause the SSE stream with `stop_reason: "tool_use"` and resume seamlessly when the client returns `tool_result` blocks (including multimodal base64 images and `<system-reminder>` blocks).
+- **Gemini-safe JSON Schema sanitization** — resolves local `#/...` `$ref` pointers (with cycle detection), lowers `const` to `enum`, normalizes tuple `items`, guarantees typed `items` on arrays, and prunes dangling `required` keys so complex client tool schemas never trigger Gemini 400 validation errors.
+- **Account-scoped session pooling, multi-turn reuse & parallel multi-model probes** — scopes warm ACP session pools, locks, and model catalogs by account (preventing cross-account leakage on shared `x-magpie-session` headers), reuses warm sessions across turns and mid-conversation model switches (even when clients preserve or strip `thinking` blocks), forks concurrent fresh probes across distinct models with lock-free parallel cold start (preventing `503 busy` during Magpie's "Test models"), enforces fair pool caps (**16** slots per account / **64** total across all accounts) via LRU eviction and post-burst overflow trimming, dynamically updates tool catalogs (`notifications/tools/list_changed`), isolates side/classifier system prompts, and cleanly reaps child process trees on Windows, macOS, and Linux.
+- **Failover-safe pre-stream HTTP error codes** — propagates `401` (`X-Magpie-Sign-In: expired`, retryable across accounts without `X-Magpie-No-Retry`), `403` (disabled/ineligible/region-blocked, retryable across accounts), `429` (with `Retry-After` parsing), `503`, `400` (`X-Magpie-No-Retry: true`), and `502` responses before committing HTTP `200` SSE headers.
+
+## Prerequisites
+
+1. **OpenCode CLI v2.5+** installed and signed in to your Google AI subscription:
+   ```bash
+   opencode auth login
+   opencode auth list
+   ```
+2. **Magpie** installed locally.
+
+## Installation in Magpie
+
+Install from the Magpie plugin marketplace (or CLI):
+
+```bash
+magpie plugin add @magpie-community/opencode-gemini-acp-auth
+magpie plugin login opencode-acp
+magpie plugin list
+magpie models
+```
+
+Or load from a local directory during development:
+
+- **macOS / Linux**: `~/.config/magpie/local-plugins/opencode-acp-auth`
+- **Windows**: `%USERPROFILE%\.config\magpie\local-plugins\opencode-acp-auth`
+
+```bash
+magpie plugin add ~/.config/magpie/local-plugins/opencode-acp-auth
+```
+
+To reload the local plugin after editing files without restarting the Magpie app:
+
+```bash
+magpie plugin off ~/.config/magpie/local-plugins/opencode-acp-auth
+magpie plugin on ~/.config/magpie/local-plugins/opencode-acp-auth
+```
+
+You can now select `opencode-acp/<model-id>` (for example `opencode-acp/gemini-4-neon` or `opencode-acp/gemini-4-hydrogen`) in Claude Code or any client pointed at Magpie's gateway.
+
+## Multi-Account Support
+
+You can attach multiple Google AI plan accounts in Magpie's provider settings ("Add another key") or via `magpie plugin login opencode-acp`:
+
+1. **Sign in with Google (use local OpenCode or browser)** — binds your currently signed-in `opencode` CLI account and automatically keeps an isolated backup copy (`kept*`) so switching or signing out of the local CLI later does not break Magpie. If the local CLI is not signed in yet, this flow launches browser Google OAuth directly instead of asking you to run `opencode auth login` manually. If another default local account is already registered, the plugin automatically exports the active `google-ai-plan` credential into an isolated XDG profile (reusing any existing profile for the same account) so the two accounts never overwrite each other.
+2. **Add another Google AI plan account (browser)** — starts an ephemeral `opencode serve` in a fresh isolated XDG profile (`~/.local/state/magpie-opencode-acp/accounts/<profileId>`), injects `prompt=select_account` into Google OAuth URLs so you can pick another Google account cleanly, and retires superseded isolated directories when re-signing into an existing account.
+3. **Batch JSON import** — paste or select JSON exported by `opencode auth export google-ai-plan` (or `opencode auth export`) in Magpie's import UI; each Google AI plan credential is deduplicated and imported into its own isolated XDG profile, reusing an existing profile directory in place on re-import.
+
+All sign-in and import steps honor Magpie's cancellation `AbortSignal` end-to-end, stopping temporary `opencode serve` / CLI subprocesses and removing incomplete profile directories immediately. Each account runs with isolated XDG directories, its own model catalog cache, and its own 16-slot warm ACP session pool (up to 64 total across accounts). On `401` (including detected local CLI account drift when no backup is available), `403`, or `429` (`Retry-After`), Magpie can fail over cleanly to another configured account.
+
+## Environment Variables
+
+| Variable | Description |
+| --- | --- |
+| `OPENCODE_ACP_BIN` / `OPENCODE_BIN` | Optional explicit path to the `opencode` executable (auto-detected on `PATH`, `~/.opencode/bin`, `pnpm`, and `npm` locations by default). |
+| `OPENCODE_ACP_ACCOUNTS_DIR` | Optional directory override for isolated multi-account XDG profiles (defaults to `$XDG_STATE_HOME/magpie-opencode-acp/accounts` or `~/.local/state/magpie-opencode-acp/accounts`). |
+| `OPENCODE_ACP_CATALOG_CACHE` | Optional file path override for the default account's cached ACP model catalog JSON (isolated accounts store `catalog.json` inside their own profile directory). |
+| `OPENCODE_ACP_NO_SYSTEM_PROXY` | Set to `1` on Windows to disable automatic inheritance of the WinINET system proxy (`HKCU\...\Internet Settings`) when `HTTPS_PROXY` / `HTTP_PROXY` are unset. |
+| `OPENCODE_BRIDGE_MCP_TRACE` | Optional file path to append JSONL traces of MCP stdio messages for debugging. |
+| `OPENCODE_ACP_MAX_PROCS` | Maximum warm ACP processes per account. Positive integer, default 16. |
+| `OPENCODE_ACP_MAX_TOTAL_PROCS` | Maximum warm ACP processes across accounts. Positive integer, default 64, with a minimum of the per-account cap. |
+| `OPENCODE_ACP_THINKING` | Set to `0`, `false`, or `off` to omit ACP thought chunks from responses. |
+| `OPENCODE_ACP_EFFORT` | Override requested model effort with `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `none`, or `off`. |
+| `OPENCODE_ACP_HISTORY_TTL_MS` | Orphaned bridge session retention in milliseconds. Defaults to 24 hours. Set to `0` to disable pruning. |
+| `OPENCODE_ACP_STATE_DIR` | Store `made-sessions.json` here. With only `OPENCODE_ACP_ACCOUNTS_DIR` set, the ledger is `.made-sessions.json` in that directory. Otherwise the ledger is under `$XDG_STATE_HOME/magpie-opencode-acp` or `~/.local/state/magpie-opencode-acp`. |
+| `OPENCODE_ACP_AUTH_CACHE_MS` | Freshness window (ms) for legacy default-CLI account drift checks when no `kept*` backup exists (default `300000`, 5 minutes; refreshes asynchronously in the background when stale). |
+
+- Spawned `opencode` subprocesses default to lightweight startup flags (`OPENCODE_DISABLE_FILEWATCHER=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`; any explicit environment override wins). Pure-text sessions skip mounting `mcp-server.mjs` and automatically rebuild with MCP if a later turn introduces tools.
+- Tool declarations expand local references and normalize unions, array items, enum values, and RE2 patterns before sending them to OpenCode. The bridge filters tools using Anthropic `tool_choice` and adds tool choice and structured output instructions to ACP prompts.
+- Image MIME types are verified against file signatures. Text documents carry inline content, and HTTP(S) URLs carry an unread attachment note. Unsupported user attachments return a `400`. Unreadable attachments in tool results produce a text note.
+- Warm sessions recognize leading system layout changes, masked values, rewritten tool IDs, and image omission placeholders. Suggestion requests return an empty response and subagent summary requests use a separate session scope.
+- Partial tool results return `409 tool_result_mismatch` and leave pending calls intact. Incomplete replay history returns `400 tool_history_incomplete` with `X-Magpie-No-Retry: true`. Cancellation invalidates the session history and reaps an unresponsive child after 1.5 seconds.
+- A host-side ledger tracks ACP sessions for deferred orphan cleanup. Windows shutdown reaps child trees in a single batch. Fresh per-account catalog caches support failover when another signed-in account lists the requested model.
+
+## Development & Testing
+
+The test suite uses Node.js's built-in test runner and V8 coverage (`node:test`, Node.js 20+, zero external dependencies), organized into unit suites, subprocess/socket integration suites, and an optional live E2E harness:
+
+```bash
+# Run all unit + ACP/MCP integration tests
+npm test
+
+# Run unit tests only (Anthropic protocol/schema, multi-account isolation & OAuth, CLI & proxy discovery, OpenCode 2.x adapter)
+npm run test:unit
+
+# Run integration tests only (stdio MCP bridge, ACP session lifecycle & TCP control, full bridge + fault-injection mock ACP)
+npm run test:integration
+
+# Run the full offline test suite with V8 line/branch/function coverage reporting
+npm run test:coverage
+
+# Run high-concurrency mock stress tests (multi-model waves, 16-slot saturation & overflow, contention/aborts, warm reuse)
+npm run test:stress
+
+# Run live multi-model concurrent stress tests against a locally authenticated `opencode` CLI
+npm run test:stress:live
+
+# Run live end-to-end verification against a locally authenticated `opencode` CLI
+npm run test:live
+```
+
+### Test Layout
+
+| File | Scope |
+| --- | --- |
+| `test/anthropic.test.mjs` | JSON Schema sanitization (multi-hop & cyclic `$ref`, RFC-6901 pointers, depth caps), multimodal content translation, thinking/effort resolution, SSE controller & JSON aggregation |
+| `test/accounts.test.mjs` | Isolated XDG profile lifecycle, `AsyncLocalStorage` account scoping, `sameAccount` deduplication, `opencode auth export` JSON parsing, `startOAuthLogin` (`auto`/`code`/cancel/error/abandon cleanup) |
+| `test/opencode-cli.test.mjs` | ANSI & auth output parsing, WinINET system proxy & `ProxyOverride` injection, `.cmd` shim resolution, workspace sandboxing, ACP catalog probing & TTL cache, process-tree reaping |
+| `test/opencode2.test.mjs` | OpenCode 2.x `defineProviderPlugin` adapter (`setup`, OAuth/API-key auth flows, token renewal persistence, credential events, fallback model caching, `wrapFetch` header rewriting) |
+| `test/mcp-server.test.mjs` | `mcp-server.mjs` JSON-RPC 2.0 stdio protocol framing (>16 MiB frame recovery, duplicate in-flight IDs, `notifications/cancelled`, `watch` push notifications, TCP control fault handling) |
+| `test/acp-session.test.mjs` | `OpencodeAcpSession` lifecycle, `classifyAcpError` (failover-safe `401`/`403`, `429` `Retry-After`), localhost TCP control token security, `updateTools` synchronization, model/effort switching, `expectedMessages` hygiene, `reapAllSessionsSync` |
+| `test/bridge-mock.test.mjs` | Full `OpencodeAcpBridgePlugin` HTTP `/v1/messages` & `/v1/messages/count_tokens` integration against `test/fixtures/mock-opencode-acp.mjs` (session reuse, parallel multi-model probes, duplicate-model `503 busy` guard, startup abort/error cleanup, parallel/staggered/omitted `tool_result`, permission sandboxing, HTTP error codes, child crash recovery, 16-slot/account & 64-total LRU pool eviction, browser OAuth / auto-isolation / drift guard / batch import) |
+| `test/tool-schema.test.mjs` | Schema expansion, regex safety, Gemini array items and tool selection |
+| `test/media.test.mjs` | Images, document sources, search results and tool references |
+| `test/history.test.mjs` | Warm history, masking, omitted images and tool replay diagnostics |
+| `test/session-ledger.test.mjs` | Windows process helpers and orphan ledger lifecycle |
+| `test/stress.mjs` | High-concurrency stress harness (`npm run test:stress` mock mode & `npm run test:stress:live` real multi-model concurrent probe mode) |
+| `test/live-e2e.mjs` | Live end-to-end verification against real `opencode acp` (`google-ai-plan/*`) |
+
+## Architecture
+
+```text
+Client (Claude Code / Anthropic SDK)
+   │  POST /v1/messages (Anthropic SSE / JSON)
+   ▼
+Magpie Gateway ──► magpie-gemini-acp-opencode (index.mjs)
+                     ├── lib/accounts.mjs       (XDG profile isolation, AsyncLocalStorage scope, OAuth & export parser)
+                     ├── lib/anthropic.mjs      (SSE controller, schema sanitizer, digest & replay)
+                     ├── lib/tool-schema.mjs        (Bounded schema expansion, nullable inputs, Gemini array items and tool choice)
+                     ├── lib/re2-pattern.mjs        (RE2 pattern normalization)
+                     ├── lib/media.mjs              (Image signatures and document rendering)
+                     ├── lib/history.mjs            (History matching and tool-turn recovery)
+                     ├── lib/session-ledger.mjs     (Orphan ledger, process probes and Windows command handling)
+                     ├── lib/opencode-cli.mjs   (CLI discovery, auth/catalog probe, process-tree reaper)
+                     └── lib/acp-session.mjs    (JSON-RPC over stdio to `opencode acp` + localhost TCP control)
+                           ▲
+                           │  localhost TCP (token-authenticated list / watch / call)
+                           ▼
+                     mcp-server.mjs (spawned by `opencode acp` as stdio MCP server `bridge`)
+```
+
+## License
+
+[MIT](./LICENSE)

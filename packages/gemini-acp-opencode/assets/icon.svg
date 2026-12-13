@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="6" x2="120" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090F24"/>
+      <stop offset="52%" stop-color="#111C3E"/>
+      <stop offset="100%" stop-color="#1A1742"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="10" y1="10" x2="118" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#8B5CF6" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.7"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="64" cy="64" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#6366F1" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gemini" x1="30" y1="28" x2="98" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="38%" stop-color="#4F8BFF"/>
+      <stop offset="76%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#E879F9"/>
+    </linearGradient>
+    <radialGradient id="core" cx="64" cy="64" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#BAE6FD" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="spark" x1="84" y1="18" x2="102" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C4B5FD"/>
+      <stop offset="100%" stop-color="#F472B6"/>
+    </linearGradient>
+    <linearGradient id="bracketL" x1="16" y1="44" x2="34" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="bracketR" x1="94" y1="44" x2="112" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.78"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle badge -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="url(#rim)" stroke-width="2.5"/>
+
+  <!-- Soft ambient aura -->
+  <circle cx="64" cy="64" r="46" fill="url(#glow)"/>
+
+  <!-- ACP / OpenCode bridge chevrons -->
+  <path d="M32 47L17 64L32 81" stroke="url(#bracketL)" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M96 47L111 64L96 81" stroke="url(#bracketR)" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Primary Gemini four-pointed star -->
+  <path d="M64 28C64 49.5 78.5 64 100 64C78.5 64 64 78.5 64 100C64 78.5 49.5 64 28 64C49.5 64 64 49.5 64 28Z" fill="url(#gemini)"/>
+  <path d="M64 28C64 49.5 78.5 64 100 64C78.5 64 64 78.5 64 100C64 78.5 49.5 64 28 64C49.5 64 64 49.5 64 28Z" fill="url(#core)"/>
+
+  <!-- Secondary Gemini accent sparkle -->
+  <path d="M93 17C93 22.8 97.2 27 103 27C97.2 27 93 31.2 93 37C93 31.2 88.8 27 83 27C88.8 27 93 22.8 93 17Z" fill="url(#spark)"/>
+</svg>
