@@ -1,0 +1,47 @@
+# 额度到期看板
+
+在 Magpie 窗口里集中查看所有已登录账户的额度重置、积分作废和套餐到期时间。
+
+## 功能
+
+- 按账户展示额度窗口、已用比例、重置时间、积分作废时间和余额。
+- 3 天内到期的积分全部展开；3 天之后最多再显示最近 3 条。
+- WorkBuddy 显示积分来源、剩余数量和精确到期时间。
+- Trae CN 优先展示 3 天内到期的积分批次。
+- 支持最近到期、供应商和已用比例排序。
+- 支持只看存在积分作废时间的账户。
+
+## 安装
+
+```sh
+magpie plugin add @magpie-community/page-quota-expiry
+```
+
+安装后，在 Magpie 的「插件 › 已安装」中打开「额度到期」。
+
+## 数据与权限
+
+页面本身不连接网络，也不使用 `magpie.read()`。页面先打开插件自带的带路页，再进入绑定在 `127.0.0.1` 的本机服务；服务只在启动时生成的 token 和 loopback Host 都正确时返回数据。
+
+| 数据 | 来源 |
+| --- | --- |
+| 账户、额度窗口、重置和余额 | Magpie 网关 `/v1/magpie/quotas` |
+| Trae CN 积分批次 | 本机已登录的 Trae CN 账户 |
+| WorkBuddy 积分批次 | 已安装的 Magpie WorkBuddy 登录插件 |
+| 供应商名称和图标 | `plugin-providers.json`，缺失时使用内置图标 |
+
+宿主读取本机现有登录态，仅用于请求对应供应商的额度明细。登录凭据不会进入页面 HTML、页面日志或返回给页面的 JSON。
+
+## 配置
+
+本机服务默认监听 `127.0.0.1:3518`。如果端口冲突，可以在插件选项中修改 `port`。
+
+## 卸载
+
+```sh
+magpie plugin remove @magpie-community/page-quota-expiry
+```
+
+## License
+
+MIT

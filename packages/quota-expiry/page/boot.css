@@ -1,0 +1,30 @@
+:root { color-scheme: light dark; }
+html, body { margin: 0; height: 100%; }
+body {
+  display: grid;
+  place-items: center;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+.box { text-align: center; color: GrayText; }
+.box b { display: block; color: CanvasText; font-size: 14px; margin-bottom: 10px; }
+.bar {
+  width: 210px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, CanvasText 14%, transparent);
+  overflow: hidden;
+  margin: 0 auto 8px;
+}
+.bar i {
+  display: block;
+  width: 12%;
+  height: 100%;
+  border-radius: 2px;
+  background: AccentColor;
+  transition: width .35s ease;
+}
+.bar.bad i { background: #f85149; }
+.box span { display: block; min-height: 2.4em; font-size: 11.5px; }
+.box span.bad { color: #f85149; }

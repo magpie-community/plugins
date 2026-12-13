@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="magpie-quota-key" content="__MAGPIE_QUOTA_EXPIRY_KEY__">
+<title>额度到期</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="head">
+  <div class="head-text">
+    <h1>额度到期</h1>
+    <p id="sub" class="sub">正在读取…</p>
+  </div>
+  <button id="refresh" class="refresh" type="button">刷新</button>
+</header>
+
+<section id="stats" class="stats" hidden></section>
+
+<div id="toolbar" class="toolbar" hidden>
+  <label class="control">
+    <span>排序</span>
+    <select id="sort">
+      <option value="soonest">最近到期</option>
+      <option value="provider">供应商</option>
+      <option value="used">已用最高</option>
+    </select>
+  </label>
+  <label class="check">
+    <input type="checkbox" id="only-expiring">
+    <span>只看有积分作废的账户</span>
+  </label>
+</div>
+
+<main id="app" class="app"></main>
+
+<script src="app.js" defer></script>
+</body>
+</html>
