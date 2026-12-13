@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -140,6 +140,144 @@ test("findParkedByCall resumes unnamed Gemini tool calls with rotated synthetic 
     if (t1.parkedKey) takeParked(t1.parkedKey)
     if (tOtherScope.parkedKey) takeParked(tOtherScope.parkedKey)
   }
+})
+
+// plugins#2454 (veritaswiki): Amp rewrites every call id to its own TU-...,
+// so a parked turn is found by its calls (findParkedByCall). magpie
+// declares manage_amp's free-object `parameters` (and artifact's
+// `properties`) to a Gemini model as a string of JSON text
+// (geminiFreeObjects): agy writes, and is parked with, the text, while Amp
+// is given the object read back (freeArgs) and sends that back.
+test("findParkedByCall resumes a call whose free-object argument agy wrote as JSON text and the client sends back as the object (#2454)", () => {
+  const mkTurn = (home, scope, messages) => ({ home, scope, messages, ended: false, close() {} })
+  const base = [{ role: "system", content: "You are Amp." }, { role: "user", content: "save a review prompt and show it" }]
+  const status = { id: "TU-01JF0SETSTATUS", type: "function", function: { name: "set_thread_status", arguments: '{"status":"saving the prompt"}' } }
+  const history = [
+    ...base,
+    { role: "assistant", content: null, tool_calls: [status] },
+    { role: "tool", tool_call_id: status.id, content: "ok" },
+  ]
+  const prompt = { name: "review", content: "Review the diff.", tags: ["code", { lang: "go", strict: true }], max: 3 }
+  // as agy wrote them: the free objects as JSON text
+  const asWritten = [
+    { id: "call_mcp_manage", name: "manage_amp", arguments: { topic: "prompts", operation: "set", parameters: JSON.stringify(prompt) } },
+    { id: "call_mcp_artifact", name: "artifact", arguments: { title: "Review", items: [{ kind: "card", properties: '{ "rows": [1, 2], "style": {"dense": false} }' }] } },
+  ]
+  // as Amp sends them back: TU-... ids, the objects read back, another key order
+  const asked = (manage, artifact) => [
+    ...history,
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        { id: "TU-01JF0MANAGEAMP", type: "function", function: { name: "manage_amp", arguments: JSON.stringify(manage) } },
+        { id: "TU-01JF0ARTIFACT0", type: "function", function: { name: "artifact", arguments: JSON.stringify(artifact) } },
+      ],
+    },
+    { role: "tool", tool_call_id: "TU-01JF0MANAGEAMP", content: "saved" },
+    { role: "tool", tool_call_id: "TU-01JF0ARTIFACT0", content: "shown" },
+  ]
+  const manage = { parameters: { max: 3, tags: ["code", { strict: true, lang: "go" }], content: "Review the diff.", name: "review" }, operation: "set", topic: "prompts" }
+  const artifact = { items: [{ properties: { style: { dense: false }, rows: [1, 2] }, kind: "card" }], title: "Review" }
+  const find = (calls, messages) => {
+    const t = mkTurn("/tmp/h2454", "amp", history)
+    try {
+      park(calls, t)
+      const found = findParkedByCall("/tmp/h2454", "amp", messages, messages.slice(-2))
+      return found && found.key === t.parkedKey ? found : null
+    } finally {
+      if (t.parkedKey) takeParked(t.parkedKey)
+    }
+  }
+  const found = find(asWritten, asked(manage, artifact))
+  expect(found).not.toBeNull()
+  expect(found.idMap.get("TU-01JF0MANAGEAMP")).toBe("call_mcp_manage")
+  expect(found.idMap.get("TU-01JF0ARTIFACT0")).toBe("call_mcp_artifact")
+
+  // the other way: parked with the object, sent back as its JSON text
+  const textBack = {
+    ...manage,
+    parameters: JSON.stringify(prompt),
+  }
+  const objectParked = [{ ...asWritten[0], arguments: { topic: "prompts", operation: "set", parameters: prompt } }, asWritten[1]]
+  expect(find(objectParked, asked(textBack, artifact))).not.toBeNull()
+
+  // an unconstrained value's JSON text (#9073): a number, and a string with its quotes
+  const free = [{ id: "call_mcp_free", name: "manage_amp", arguments: { topic: "prompts", operation: "get", parameters: '"review"', limit: "42" } }, asWritten[1]]
+  expect(find(free, asked({ topic: "prompts", operation: "get", parameters: "review", limit: 42 }, artifact))).not.toBeNull()
+
+  // anything else is another call still
+  const differs = {
+    // a value in the object changed
+    value: [{ ...manage, parameters: { ...manage.parameters, max: 4 } }, artifact],
+    // nested deeper, changed
+    nested: [{ ...manage, parameters: { ...manage.parameters, tags: ["code", { lang: "rust", strict: true }] } }, artifact],
+    // a key more
+    extraKey: [{ ...manage, parameters: { ...manage.parameters, extra: 1 } }, artifact],
+    // a key less
+    missingKey: [{ ...manage, parameters: { name: "review" } }, artifact],
+    // an array for the object
+    array: [{ ...manage, parameters: [prompt] }, artifact],
+    // the second call's object, in an array's item, changed
+    artifactItem: [manage, { ...artifact, items: [{ kind: "card", properties: { style: { dense: true }, rows: [1, 2] } }] }],
+    // another object's text
+    otherText: [{ ...manage, parameters: '{"name":"other"}' }, artifact],
+  }
+  for (const [name, args] of Object.entries(differs)) {
+    expect([name, find(asWritten, asked(...args))]).toEqual([name, null])
+  }
+  // the calls in another order
+  const swapped = asked(manage, artifact)
+  swapped[swapped.length - 3] = { ...swapped[swapped.length - 3], tool_calls: [...swapped[swapped.length - 3].tool_calls].reverse() }
+  expect(find(asWritten, swapped)).toBeNull()
+  // text that isn't JSON is no object
+  const notJson = [{ ...asWritten[0], arguments: { ...asWritten[0].arguments, parameters: "{name: review}" } }, asWritten[1]]
+  expect(find(notJson, asked(manage, artifact))).toBeNull()
+  // a JSON string's text is not its object's
+  const stringOfText = [{ ...asWritten[0], arguments: { ...asWritten[0].arguments, parameters: JSON.stringify(JSON.stringify(prompt)) } }, asWritten[1]]
+  expect(find(stringOfText, asked(manage, artifact))).toBeNull()
+})
+
+test("sameArgs: a value as JSON text and as itself are the same at any depth, both ways; nothing else is (#2454)", () => {
+  expect(sameArgs({ a: '{"b":[1,{"c":"{\\"d\\":null}"}]}' }, { a: { b: [1, { c: { d: null } }] } })).toBe(true)
+  expect(sameArgs({ a: { b: [1, { c: { d: null } }] } }, { a: '{"b":[1,{"c":"{\\"d\\":null}"}]}' })).toBe(true)
+  expect(sameArgs({ x: 1, y: [true, null] }, { y: [true, null], x: 1 })).toBe(true)
+  expect(sameArgs({ s: '"quoted"' }, { s: "quoted" })).toBe(true)
+  expect(sameArgs({ s: "quoted" }, { s: '"quoted"' })).toBe(true)
+  expect(sameArgs({ n: " 42 " }, { n: 42 })).toBe(true)
+  expect(sameArgs({ a: '{"b":1}' }, { a: { b: 2 } })).toBe(false)
+  expect(sameArgs({ a: '{"b":1}' }, { a: '{"b":2}' })).toBe(false)
+  expect(sameArgs({ a: "x" }, { a: "y" })).toBe(false)
+  expect(sameArgs({ a: "{b:1}" }, { a: { b: 1 } })).toBe(false)
+  expect(sameArgs({ a: '[{"b":1}]' }, { a: { 0: { b: 1 } } })).toBe(false)
+  expect(sameArgs({ a: [1, 2] }, { a: [1, 2, 3] })).toBe(false)
+  expect(sameArgs({ a: 1 }, { a: 1, b: undefined })).toBe(false)
+  expect(sameArgs({ a: null }, { a: {} })).toBe(false)
+  expect(sameArgs({ a: "null" }, { a: null })).toBe(true)
+  expect(sameArgs({ a: "1" }, { a: "2" })).toBe(false)
+})
+
+test("a parked turn's history and pending call match with a free object as JSON text on one side and the object on the other (#2454)", async () => {
+  const { parkedHistoryCut, parkedPrefixMatches } = await import("./index.mjs")
+  const opening = [{ role: "system", content: "You are Amp." }, { role: "user", content: "save two prompts" }]
+  const step = (id, parameters, result = "saved") => [
+    { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "manage_amp", arguments: JSON.stringify({ topic: "prompts", operation: "set", parameters }) } }] },
+    { role: "tool", tool_call_id: id, content: result },
+  ]
+  const prompt = { name: "review", content: "Review the diff.", tags: ["code"] }
+  const pending = (parameters) => step("TU-01JF0PENDING00", parameters, "done")
+  // the history as the parked turn has it, a free object as JSON text; the
+  // client's with the object (a gateway that changed how it sends it)
+  const kept = [...opening, ...step("TU-01JF0EARLIER00", JSON.stringify(prompt))]
+  expect(parkedPrefixMatches(kept, [...opening, ...step("TU-01JF0EARLIER00", prompt), ...pending({ name: "x" })])).toBe(true)
+  expect(parkedPrefixMatches(kept, [...opening, ...step("TU-01JF0EARLIER00", { ...prompt, tags: [] }), ...pending({ name: "x" })])).toBe(false)
+  // a cut while agy holds more of the generation: the pending call as agy
+  // wrote it (JSON text), and as the client sends it (the object)
+  const long = [...opening, ...step("TU-01JF0STEP00001", prompt, "x".repeat(400)), ...step("TU-01JF0STEP00002", prompt, "y".repeat(400))]
+  const calls = [{ id: "TU-01JF0PENDING00", name: "manage_amp", arguments: { topic: "prompts", operation: "set", parameters: JSON.stringify(prompt) } }]
+  const cut = [...opening, { role: "user", content: "[Summary] saved two" }]
+  expect(parkedHistoryCut(long, [...cut, ...pending(prompt)], calls)).toBe(true)
+  expect(parkedHistoryCut(long, [...cut, ...pending({ ...prompt, name: "other" })], calls)).toBe(false)
 })
 
 test("normalizeCallIds preserves pairing across rotated synthetic ids without collapsing unmatched tool ids", () => {
@@ -3100,6 +3238,48 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     const delivered = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
     expect(delivered.id).toBe("call_fake1")
     expect(delivered.content).toBe("hello from a.txt")
+    expect(await gone(r.home)).toBe(true)
+    expect(await gone(r.dir)).toBe(true)
+  }, 30_000)
+
+  // plugins#2454 (veritaswiki): Amp gives every call its own TU-... id and
+  // sends back manage_amp's free-object `parameters` as the object magpie
+  // read back (freeArgs) from the JSON text agy wrote for it, magpie having
+  // declared it to the Gemini model as a string (geminiFreeObjects)
+  test("a parked tool turn resumes when the client renames the call and sends a free object back as the object agy wrote as JSON text", async () => {
+    const MANAGE = { type: "function", function: { name: "manage_amp", description: "Manage Amp", parameters: { type: "object", properties: { topic: { type: "string" }, operation: { type: "string" }, parameters: { type: "string", description: "Operation parameters (A JSON object, written as JSON text.)" } }, required: ["topic", "operation"] } } }
+    const text = '{"name":"review","content":"Review the diff.","tags":["code",{"lang":"go"}]}'
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "manage_amp", arguments: { topic: "prompts", operation: "set", parameters: text } }))
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    const send = (messages) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [MANAGE], messages }) })
+    const req1 = [{ role: "system", content: "You are Amp." }, { role: "user", content: "save a review prompt" }]
+    const res1 = await send(req1)
+    expect(res1.status).toBe(200)
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    const first = (await res1.json()).choices[0]
+    expect(first.finish_reason).toBe("tool_calls")
+    expect(JSON.parse(first.message.tool_calls[0].function.arguments).parameters).toBe(text)
+    const prompt1 = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt
+    // as Amp sends it back: its own id, the object read back
+    const amp = {
+      ...first.message,
+      tool_calls: first.message.tool_calls.map((c) => ({
+        ...c,
+        id: "TU-01JF0MANAGEAMP",
+        function: { ...c.function, arguments: JSON.stringify({ topic: "prompts", operation: "set", parameters: JSON.parse(text) }) },
+      })),
+    }
+    const res2 = await send([...req1, amp, { role: "tool", tool_call_id: "TU-01JF0MANAGEAMP", content: "saved" }])
+    expect(res2.status).toBe(200)
+    const second = (await res2.json()).choices[0]
+    expect(second.finish_reason).toBe("stop")
+    expect(second.message.content).toBe("the fake's answer after the tool")
+    // the same agy went on (nothing typed again), the result under agy's own call id
+    expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe(prompt1)
+    const delivered = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+    expect(delivered.id).toBe("call_fake1")
+    expect(delivered.content).toBe("saved")
     expect(await gone(r.home)).toBe(true)
     expect(await gone(r.dir)).toBe(true)
   }, 30_000)

@@ -2644,22 +2644,50 @@ export function parkedHistoryCut(waitingMessages, messages, calls, at = -1) {
   const assistant = at >= 0 ? at : messages.findLastIndex((m) => m?.role === "assistant")
   if (assistant < 0) return false
   const asked = Array.isArray(messages[assistant].tool_calls) ? messages[assistant].tool_calls : []
-  const callKey = (id, name, args) => JSON.stringify([id ?? "", name ?? "", canonical(args)])
-  const given = (a) => {
-    if (typeof a !== "string") return a ?? {}
-    try { return JSON.parse(a) } catch { return a }
-  }
   if (asked.length !== calls.length || asked.some((c, i) =>
-    callKey(c?.id, c?.function?.name, given(c?.function?.arguments)) !== callKey(calls[i].id, calls[i].name, calls[i].arguments ?? {}))) return false
+    (c?.id ?? "") !== (calls[i].id ?? "") || (c?.function?.name ?? "") !== (calls[i].name ?? "") ||
+    !sameArgs(givenArgs(c?.function?.arguments), calls[i].arguments ?? {}))) return false
   const last = waitingMessages.at(-1)
   const kept = last?.role === "user" && last.content === CONTINUE_NOTE ? waitingMessages.slice(0, -1) : waitingMessages
   return cutEarlierHistory(kept, messages.slice(0, assistant))
 }
 
-const canonical = (value) => {
-  if (Array.isArray(value)) return value.map(canonical)
-  if (!value || typeof value !== "object") return value
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
+// a call's arguments as the client sent them: its JSON text read, or what
+// it is
+const givenArgs = (a) => {
+  if (typeof a !== "string") return a ?? {}
+  try { return JSON.parse(a) } catch { return a }
+}
+
+// the JSON a string holds, or undefined when it holds none
+const jsonIn = (s) => {
+  try { return JSON.parse(s) } catch { return undefined }
+}
+
+// sameArgs is whether two calls' arguments are the same JSON, a value
+// written as JSON text on one side and as itself on the other at any
+// depth counted the same. For a Gemini model magpie declares a free object
+// or unconstrained parameter as a string of JSON text (geminiFreeObjects),
+// so agy writes it, and is parked with, the text; the client is given the
+// value read back (freeArgs) and sends that back with its results
+// (plugins#2454). An unconstrained parameter's text may hold a JSON string,
+// quotes included, read back to the string. Anything else differs: other
+// values, a string that isn't JSON text, an object for an array.
+export function sameArgs(a, b) {
+  if (a === b) return true
+  if (typeof a === "string" || typeof b === "string") {
+    if (typeof a === "string" && typeof b === "string") return jsonIn(a) === b || jsonIn(b) === a
+    const [text, value] = typeof a === "string" ? [a, b] : [b, a]
+    const read = jsonIn(text)
+    return read !== undefined && typeof read !== "string" && sameArgs(read, value)
+  }
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameArgs(v, b[i]))
+  }
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.hasOwn(b, k) && sameArgs(a[k], b[k]))
 }
 
 // cutEarlierHistory is whether `actual` is `expected` with one run of
@@ -2740,12 +2768,7 @@ export function findParkedByCall(home, scope, messages, results, at = -1) {
   if (assistant < 0) return null
   const asked = Array.isArray(messages[assistant]?.tool_calls) ? messages[assistant].tool_calls : []
   if (!asked.length || asked.length !== results.length) return null
-  const given = (a) => {
-    if (typeof a !== "string") return a ?? {}
-    try { return JSON.parse(a) } catch { return a }
-  }
-  const sig = (name, args) => JSON.stringify([String(name ?? ""), canonical(given(args))])
-  const askedSigs = asked.map((c) => sig(c?.function?.name, c?.function?.arguments))
+  const askedArgs = asked.map((c) => givenArgs(c?.function?.arguments))
   const askedIndex = new Map()
   for (let i = 0; i < asked.length; i++) {
     const cid = asked[i]?.id
@@ -2763,7 +2786,9 @@ export function findParkedByCall(home, scope, messages, results, at = -1) {
     const turn = entry?.turn
     if (!turn || turn.ended || turn.home !== home || turn.scope !== scope) continue
     if (!Array.isArray(entry.calls) || entry.calls.length !== asked.length) continue
-    if (entry.calls.some((c, i) => sig(c?.name, c?.arguments ?? {}) !== askedSigs[i])) continue
+    // the same names and arguments in order, a free object's JSON text as
+    // agy wrote it the object the client was given (sameArgs)
+    if (entry.calls.some((c, i) => String(c?.name ?? "") !== String(asked[i]?.function?.name ?? "") || !sameArgs(givenArgs(c?.arguments ?? {}), askedArgs[i]))) continue
     const changes = []
     if (!parkedPrefixMatches(normalizeCallIds(turn.messages), normMessages, changes, at)) continue
     if (hit) return null
@@ -3191,10 +3216,19 @@ function sameContentUpToMasking(a, b) {
     typeof p === "string" ? sameTextUpToMasking(p, b[i]) : JSON.stringify(p) === JSON.stringify(b[i]))
 }
 
-// the same role, call answered, and calls (their arguments but for masking)
+// two calls' arguments as rowOf keeps them (argsKey) the same JSON, a free
+// object's JSON text and the object counted the same (sameArgs)
+const sameArgsKey = (a, b) => {
+  const x = jsonIn(a)
+  const y = jsonIn(b)
+  return x !== undefined && y !== undefined && sameArgs(x, y)
+}
+
+// the same role, call answered, and calls (their arguments but for masking,
+// or a free object written as JSON text on one side: sameArgs)
 function sameFrame(e, a) {
   return e[0] === a[0] && e[3] === a[3] && e[2].length === a[2].length &&
-    e[2].every((c, i) => c[0] === a[2][i][0] && c[1] === a[2][i][1] && (c[2] === a[2][i][2] || sameTextUpToMasking(c[2], a[2][i][2])))
+    e[2].every((c, i) => c[0] === a[2][i][0] && c[1] === a[2][i][1] && (c[2] === a[2][i][2] || sameArgsKey(c[2], a[2][i][2]) || sameTextUpToMasking(c[2], a[2][i][2])))
 }
 
 // A block that closes itself, whole lines of a message, ends on the line
