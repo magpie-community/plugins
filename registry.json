@@ -639,6 +639,16 @@
         "en": "LLM model fingerprint workbench powered by Dubias (lmfpd-sdk). Unlike @magpie-community/page-fingerprint, adds direct testing of user-typed external APIs (OpenAI/Anthropic/Gemini/Responses), optional scheduled background health checks, Windows-only DPAPI key storage and Toast anomaly alerts (macOS/Linux use environment-variable keys), transparent 5-language challenge inspection, and offline reference-bank fallback. Runs locally on 127.0.0.1:43881; reads providers:list, local gateway /v1/models (detections spend quota), plugin-providers.json and installed plugin manifests for provider icons (no credential files read), Dubias bank from lm.ikale.io/cdn.jsdmirror.com, on-click npm/GitHub update checks, and its own magpie-fingerprint/ data folder. Published as magpie-fingerprint and maintained in its own repository.",
         "zh": "基于 Dubias (lmfpd-sdk) 的模型指纹检测工作台：区别于 @magpie-community/page-fingerprint，除直选 Magpie 提供商外还支持外部自定义接口直测、后台定时体检、仅限 Windows 的 DPAPI 密钥存储与 Toast 异常告警（macOS/Linux 使用环境变量模式）、5 语种挑战透明展开及断网离线参考库回退。本地服务监听 127.0.0.1:43881；读取 providers:list、本机网关 /v1/models（检测会消耗额度）、plugin-providers.json 与已装插件清单图标（不读取任何密钥文件）、lm.ikale.io/cdn.jsdmirror.com 参考库、手动点击时的 npm/GitHub 更新检查，以及独立的 magpie-fingerprint/ 数据目录。以 magpie-fingerprint 发布，由独立仓库维护。"
       }
+    },
+    {
+      "package": "magpie-ujn-web",
+      "name": "UJN Web",
+      "icon": "https://raw.githubusercontent.com/userzbb/magpie-ujn-web/4d99345601c04f1ff26f253c9292b93fcb130c32/docs/logo.svg",
+      "providers": ["ujn-web"],
+      "summary": {
+        "en": "Ji'nan University campus models (ChatUJN: DeepSeek, GLM, Qwen) through the university's WebVPN. Sign in by hand: open the campus page in your own Chrome, sign in as usual, copy one Cookie request header from DevTools and paste it into Magpie. No browser automation, no stored password, no local server; the session stays on this machine and is used directly against the campus endpoint. Text only.",
+        "zh": "济南大学校园模型（ChatUJN：DeepSeek、GLM、Qwen），经学校 WebVPN 接入。手动登录：在自己的 Chrome 打开校园页面照常登录，从开发者工具复制一条请求的 Cookie 请求头粘贴进 Magpie。不做浏览器自动化、不保存校园密码、不起本地服务；会话只留在本机，直接用于校园接口。仅支持文本。"
+      }
     }
   ]
 }
