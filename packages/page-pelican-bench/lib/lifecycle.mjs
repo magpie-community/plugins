@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { constants, promises as filesystem } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { loopbackFetch } from "./loopback.mjs";
+import { combineSignals } from "./signals.mjs";
 
 const OWNER_FILE = "service-owner.json";
 const REGISTRY = Symbol.for("magpie-pelican-bench.service-lifecycle.v1");
@@ -66,19 +68,20 @@ export async function requestHandover({ dataDir, port, identity, signal }) {
   }
   // Never use a URL from disk: this request can only reach the occupied loopback
   // port. A stale record or an unrelated service cannot authorize a takeover.
+  const requestLifetime = combineSignals([signal, AbortSignal.timeout(1500)]);
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/internal/handover`, { method: "POST", redirect: "error",
+    const response = await loopbackFetch(`http://127.0.0.1:${port}/internal/handover`, { method: "POST", redirect: "error",
       headers: { "content-type": "application/json", "x-pelican-control": owner.controlToken },
       body: JSON.stringify({ receiver: owner.instanceId, instanceId: identity.instanceId, generation: identity.generation,
         pid: identity.pid, parentPid: identity.parentPid }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(1500)].filter(Boolean)) });
+      signal: requestLifetime.signal });
     await response.body?.cancel();
     if (response.status === 409) throw Object.assign(stoppedError(), { code: "SERVICE_SUPERSEDED" });
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     if (error.code === "SERVICE_SUPERSEDED") throw error;
     // Legacy versions and foreign listeners are never killed or assumed ours.
-  }
+  } finally { requestLifetime.dispose(); }
 }
 
 export function abortable(work, signal) {
@@ -96,7 +99,8 @@ export function waitForRetry(signal, delay = 1000) {
     const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, delay);
     const abort = () => { clearTimeout(timer); reject(signal.reason); };
     signal.addEventListener("abort", abort, { once: true });
-    timer.unref?.();
+    // This awaited timer is startup work, not an idle background schedule. It
+    // must keep Node alive even when a failed listen left no other handles.
   });
 }
 

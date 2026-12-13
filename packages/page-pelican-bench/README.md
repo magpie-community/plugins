@@ -1,6 +1,6 @@
 # 鹈鹕骑车 · Magpie 模型试验场
 
-一个 Magpie 原生页面插件：从当前 Magpie 网关读取模型目录，多选模型，用同一道题生成鹈鹕骑自行车的 HTML/SVG 动画，并排预览结果。支持失败项手动重试，以及可选的定时健康巡检。
+一个 Magpie 原生页面插件：页面服务只监听 `127.0.0.1`，从当前 Magpie 网关读取模型目录，多选模型，用同一道题生成鹈鹕骑自行车的 HTML/SVG 动画，并排预览结果。支持失败项手动重试，以及可选的定时健康巡检。
 
 不注册模型供应商、不要求额外 API Key。模型请求通过用户自己的 Magpie 网关和已配置供应商发出。每次模型调用都可能产生正常的上游用量或费用；本工具不自动打分，也不是严格的模型能力测量。
 
@@ -11,7 +11,7 @@
 - 失败、超时、未生成完整作品或停止的模型可单独或批量重试。重试使用原轮参数、保留成功结果，不会自动无限重试。
 - 定时巡检可独立选择模型，间隔 1 小时至 7 天；默认关闭。用户保存设置并明确确认后才会定时调用模型。
 - 巡检健康记录保留每个模型最近一次完整的鹈鹕 HTML/SVG 作品。即使后续巡检失败，也保留此前最近的完整作品；不会持久化其他原始模型文本。
-- 默认发送 Codex 风格的单轮 Responses 请求，带客户端标识和独立会话；不启动官方 CLI，不执行本机工具。
+- 默认发送中性的单轮 Chat Completions 请求；可选中性的 Responses 请求。两者都使用固定 `magpie-pelican-bench/0.2.5` User-Agent，不发送 Codex originator/身份标记，也没有自定义 UA 入口；不启动 CLI，不执行本机工具。
 
 ## 安装
 
@@ -40,19 +40,26 @@ Magpie 更新其他插件时可能让新旧插件宿主短暂并存。0.2.3 起�
 
 重试不会再次调用已成功的模型。取消请求不保证上游立即停止计费或退款。
 
-## Codex 请求兼容
+## 请求协议与升级
 
-0.2.4 起，手动比较、重试和巡检默认通过本机 Magpie 网关发送 `POST /v1/responses`。请求包含 developer 指令、原样的 user 题目、`tools: []`、`tool_choice: "auto"`、`parallel_tool_calls: false`、`store: false` 和 `stream: true`；不会向生成内容开放 shell、文件或网络工具。
+默认选项 `requestMode: "chat"` 通过本机 Magpie 网关发送 `POST /v1/chat/completions`，请求只含原样的 user 题目和 `stream: true`。如当前 Magpie 网关确实需要 Responses，可将选项设为 `requestMode: "responses"`；它发送单轮 Responses 请求，含中性 developer 指令、原样的 user 题目、`tools: []`、`tool_choice: "auto"`、`parallel_tool_calls: false`、`store: false` 和 `stream: true`。两种模式都不开放 shell、文件或网络工具。
 
-- `originator: codex_cli_rs` 与可配置 User-Agent 用于自建站点的兼容测试。默认 UA 为 `codex_cli_rs/compat (magpie-pelican-bench/0.2.4)`，明确标记兼容实现，不编造官方 CLI 版本号，也不能用它证明请求来自官方程序。
-- 每次生成或重试都创建新会话。`session-id`、`thread-id`、`x-client-request-id`、`X-Magpie-Session` 及 body 的 `client_metadata.session_id` / `thread_id` 使用同一个随机 ID；不同模型及巡检轮次不共用上下文。
+| 插件选项 | 默认值 | 可用设置 |
+| --- | --- | --- |
+| `requestMode` | `"chat"` | `"chat"` 或可选的中性 `"responses"` |
+| `gatewayKeyName` | `""` | 已启用调用密钥的精确名称；留空时采用下述回退规则 |
+
+- 所有网关请求使用固定 Pelican User-Agent `magpie-pelican-bench/0.2.5`，不设置 Codex originator、线程/会话身份头或 `client_metadata`，也不会读旧的 UA 覆盖值。
+- 每次生成或重试都有独立的 `X-Magpie-Session` 随机值；不会添加客户端身份专用的会话头。
 - Responses SSE/JSON 只提取作品文本并去重最终快照。失败、不完整、拒绝、提前断流均不算成功；缺失增量且乱序的多段文本若无法与最终结果一致核对，会安全报错，不展示重排错误的作品。
 
-这是 **Codex 风格 Responses HTTP 单轮兼容**，不是运行官方 Codex CLI / app-server 或完整 Agent 工具循环。插件不设置 Magpie 内部 `X-Magpie-Caller-Agent`；模型 ID、认证、供应商和协议转换仍由 Magpie 处理，因此目标网站收到的包可能被 Magpie 改写，不能保证逐字等同官方客户端或通过某条站点私有校验。离线测试没有请求真实模型或验证真实网站规则。
+两种模式都只是 Magpie 网关上的单轮 HTTP 请求，不是运行某个 Agent CLI/app-server 或工具循环。插件不设置 Magpie 内部 `X-Magpie-Caller-Agent`；模型 ID、认证、供应商和协议转换仍由 Magpie 处理，因此目标网站收到的包可能被 Magpie 改写。离线测试不请求真实模型，也不验证任何真实网站规则。
 
-插件选项默认 `requestMode: "codex"`。旧服务仅支持 Chat Completions 时可显式设为 `"chat"`；可选 `codexUserAgent` 支持 1–512 个可打印 ASCII 字符，以填写自建站点实际要测试的 UA。页面显示当前模式；失败不自动回退到 Chat 或重发，避免重复调用和费用。选项更新是否触发服务替换由 Magpie 控制。
+从 0.2.4 升级时，旧 `requestMode: "codex"` 会在服务入口迁移为中性 `responses`；直接调用 `createGateway` 时同样处理。旧 `codexUserAgent` 会被忽略且不会发出。升级只改变请求构造，不清除或重写已保存的巡检设置、历史、健康记录或作品。失败不会自动回退或重发，避免重复调用及费用。
 
-协议依据：[OpenAI Codex 请求构造](https://github.com/openai/codex/blob/a7bb0088b71ee078364f8c5a94bfb3596878019d/codex-rs/core/src/client.rs#L1377-L1483)、[客户端标识](https://github.com/openai/codex/blob/a7bb0088b71ee078364f8c5a94bfb3596878019d/codex-rs/login/src/auth/default_client.rs#L152-L178)、[会话头](https://github.com/openai/codex/blob/a7bb0088b71ee078364f8c5a94bfb3596878019d/codex-rs/codex-api/src/requests/headers.rs#L27-L35)。
+## 网关密钥选择
+
+插件服务端优先使用环境变量 `MAGPIE_API_KEY`，其次 `MAGPIE_GATEWAY_KEY`。未设置这两个密钥时，可在插件选项 `gatewayKeyName`（或环境变量 `MAGPIE_GATEWAY_KEY_NAME`）填写 Magpie `caller-keys.json` 中已启用调用密钥的**精确名称**；名称必须唯一且对应非空密钥，不存在、停用或重名都会报错，不会改用其他密钥。若选择器留空，为兼容现有安装，会使用 `caller-keys.json` 中第一个启用且含密钥的条目。此回退规则可能随本机密钥列表变化，建议明确配置名称。密钥只在插件服务端读取并发送到本机回环网关，不进入浏览器。
 
 ## 定时巡检
 
@@ -62,6 +69,8 @@ Magpie 更新其他插件时可能让新旧插件宿主短暂并存。0.2.3 起�
 4. 点击「开启定时巡检」，阅读费用、自动化条款与风控风险提示并明确确认。首轮在一个完整间隔后开始，不会立即发请求。
 
 **不只是费用风险：** 供应商的订阅或服务条款可能不允许自动化调用。即使已有订阅、仍有额度或无需额外付费，定时巡检也可能触发风控，导致限流、暂停服务或封禁账号。启用前请自行核对当前服务商和套餐条款，确认有权进行此类自动化；本插件不提供条款许可，也不保证规避检测或封禁。最短 1 小时只是插件的频率限制，不代表供应商允许或没有风险。
+
+**额度影响：** 手动测试、手动重试和定时巡检都会调用所选模型并消耗相应供应商额度（具体计费由供应商决定）。64 个巡检模型按 1 小时间隔运行，理论上最多 64 × 24 = **1536 次定时模型调用/日**；手动测试和重试还会额外增加调用数。这个上限是频率乘法推算，不代表推荐用量或平台许可。
 
 升级时，原先合法的 5 分钟至不足 1 小时间隔会迁移到 1 小时，保留启停状态、名单、参数、历史、健康记录及作品。已开启的迁移配置至少等待恢复后的完整 1 小时才执行，不立即调用或补跑；现有 3 小时等不少于 1 小时配置保持原语义。迁移保存失败会保留已恢复记录但安全暂停并显示错误。
 

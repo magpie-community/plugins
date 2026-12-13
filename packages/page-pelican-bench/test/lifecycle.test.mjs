@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createServer } from "node:http";
+import http, { createServer } from "node:http";
+import { connect } from "node:net";
 import { fork } from "node:child_process";
 import { promises as filesystem } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -8,9 +9,10 @@ import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loopbackFetch as fetch } from "../lib/loopback.mjs";
 import { startServer } from "../lib/server.mjs";
 import { DEFAULT_MONITOR_CONFIG } from "../lib/monitor.mjs";
-import { identityOf, requestHandover, activate } from "../lib/lifecycle.mjs";
+import { identityOf, requestHandover, activate, waitForRetry } from "../lib/lifecycle.mjs";
 
 const models = [{ id: "mock/a", name: "A", provider: "Mock" }];
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="8"/></svg>';
@@ -27,11 +29,26 @@ async function temporary(t) {
 }
 async function client(port) {
   const base = `http://127.0.0.1:${port}`;
-  const token = (await (await fetch(base)).text()).match(/name="pelican-token" content="([a-f0-9]{64})"/)[1];
+  const page = await fetch(base);
+  const html = await page.text();
+  const token = html.match(/name="pelican-token" content="([a-f0-9]{64})"/)?.[1];
+  const diagnostic = html.slice(0, 240).replace(/[a-f0-9]{64}/g, "[redacted]");
+  const context = `port=${port}; status=${page.status}; connection=${page.headers.get("connection")}; body=${diagnostic}`;
+  assert.equal(page.status, 200, `loopback page ${context}`);
+  assert.ok(token, `loopback page missing token; ${context}`);
   return async (path, data) => fetch(`${base}/api/${path}`, { headers: { "x-pelican-token": token,
     ...(data === undefined ? {} : { "content-type": "application/json" }) },
     ...(data === undefined ? {} : { method: "POST", body: JSON.stringify(data) }) });
 }
+
+test("an awaited startup retry keeps its own event-loop work alive and remains cancellable", async () => {
+  await waitForRetry(new AbortController().signal, 1);
+  const controller = new AbortController();
+  const reason = new Error("cancel retry");
+  const waiting = waitForRetry(controller.signal, 60_000);
+  controller.abort(reason);
+  await assert.rejects(waiting, (error) => error === reason);
+});
 
 test("cooperative handover preserves saved settings and artwork and cancels old scheduled work before restore", async (t) => {
   const dataDir = await temporary(t);
@@ -142,6 +159,9 @@ test("EOF during ownership initialization cannot publish a late stale owner or s
   let entered;
   const opening = new Promise((resolve) => { entered = resolve; });
   let delayed = false;
+  let listener;
+  const realCreate = http.createServer;
+  t.mock.method(http, "createServer", (...args) => { listener = realCreate(...args); return listener; });
   t.mock.method(filesystem, "open", async (path, ...args) => {
     if (!delayed && String(path).includes("service-owner.json.")) {
       delayed = true; entered(); await gate;
@@ -149,14 +169,27 @@ test("EOF during ownership initialization cannot publish a late stale owner or s
     return realOpen(path, ...args);
   });
   syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(() => { release(); t.mock.restoreAll(); syncBuiltinESMExports(); });
   const abort = new AbortController();
   const old = startServer({ port, dataDir, gateway, signal: abort.signal });
   // Attach the rejection handler now; EOF is allowed to reject before successor.
   const cancelled = assert.rejects(old, (error) => error.name === "AbortError");
   await opening;
+  // Preserve the 503 assertion on an already accepted socket. A new socket
+  // delivered after retirement is now deliberately destroyed immediately.
+  const accepted = new Promise((resolve) => listener.once("connection", resolve));
+  const socket = connect(port, "127.0.0.1");
+  t.after(() => socket.destroy());
+  await accepted;
+  let raw = "";
+  const response = new Promise((resolve, reject) => {
+    socket.on("data", (chunk) => { raw += chunk; });
+    socket.once("end", () => resolve(Number(raw.match(/^HTTP\/1\.1 (\d{3})/)?.[1])));
+    socket.once("error", reject);
+  });
   abort.abort();
-  assert.equal((await fetch(`http://127.0.0.1:${port}`)).status, 503);
+  socket.write(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
+  assert.equal(await response, 503);
   const nextIdentity = identityOf();
   const next = startServer({ port, dataDir, gateway, bindTries: 3, identity: nextIdentity });
   release();
@@ -165,6 +198,65 @@ test("EOF during ownership initialization cannot publish a late stale owner or s
   t.after(() => info.close());
   assert.equal(JSON.parse(await readFile(join(dataDir, "service-owner.json"), "utf8")).instanceId, nextIdentity.instanceId);
   assert.equal((await (await (await client(port))("monitor")).json()).config.enabled, false);
+});
+
+test("abort during a pending bind cannot reject startup before the eventual listener is fully closed", async (t) => {
+  const dataDir = await temporary(t);
+  const realCreate = http.createServer;
+  let beganBind;
+  const binding = new Promise((resolve) => { beganBind = resolve; });
+  let beganClose;
+  const closing = new Promise((resolve) => { beganClose = resolve; });
+  let releaseBind;
+  let releaseClose;
+  let port;
+  const mock = t.mock.method(http, "createServer", (...args) => {
+    const server = realCreate(...args);
+    const realListen = server.listen;
+    const realClose = server.close;
+    server.listen = (...listenArgs) => {
+      let released = false;
+      releaseBind = () => { if (!released) { released = true; realListen.apply(server, listenArgs); } };
+      beganBind();
+      return server;
+    };
+    server.close = (callback) => {
+      port = server.address()?.port;
+      let released = false;
+      releaseClose = () => { if (!released) { released = true; realClose.call(server, callback); } };
+      beganClose();
+      return server;
+    };
+    return server;
+  });
+  syncBuiltinESMExports();
+  const abort = new AbortController();
+  let result;
+  const pending = startServer({ port: 0, dataDir, gateway, signal: abort.signal });
+  const finished = pending.then((value) => { result = value; }, (error) => { result = error; });
+  t.after(async () => {
+    abort.abort();
+    if (releaseBind) { releaseBind(); await closing; releaseClose(); }
+    await finished;
+    mock.mock.restore(); syncBuiltinESMExports();
+  });
+  assert.equal(mock.mock.callCount(), 1, "the delayed-bind probe must intercept the actual HTTP listener factory");
+  await binding;
+  abort.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(result, undefined, "retirement must include the still-pending bind");
+  releaseBind();
+  await closing;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(result, undefined, "startup must not reject before the late listener is fully closed");
+  releaseClose();
+  await finished;
+  assert.equal(result.name, "AbortError");
+  mock.mock.restore(); syncBuiltinESMExports();
+  const next = await startServer({ port, dataDir, gateway });
+  t.after(() => next.close());
+  assert.equal(next.port, port);
+  assert.equal((await (await client(next.port))("monitor")).status, 200);
 });
 
 test("racing three generations converge to the newest owner without an older waiter stealing it back", async (t) => {
@@ -196,7 +288,7 @@ test("shutdown retries a dirty monitor save and releases the port even if storag
       generate: async () => { calls++; return { text: svg }; } } });
     t.after(() => info.close());
     const api = await client(info.port);
-    await api("monitor", config);
+    assert.equal((await api("monitor", config)).status, 200);
     const realOpen = filesystem.open;
     let failures = 0;
     const mock = t.mock.method(filesystem, "open", async (path, ...args) => {
@@ -210,14 +302,77 @@ test("shutdown retries a dirty monitor save and releases the port even if storag
     await info.close();
     mock.mock.restore(); syncBuiltinESMExports();
     const disk = JSON.parse(await readFile(join(dataDir, "monitor.json"), "utf8"));
-    assert.equal(disk.history.length, persistent ? 0 : 1);
-    assert.equal(failures, persistent ? 2 : 1);
+    assert.equal(disk.history.length, persistent ? 0 : 1, `persistentlyBroken=${persistent}; failures=${failures}`);
+    assert.equal(failures, persistent ? 2 : 1, `persistentlyBroken=${persistent}; history=${disk.history.length}`);
     assert.equal(calls, 1);
     // It must never permanently keep a 503 listener because of one I/O error.
     const next = await startServer({ port: info.port, dataDir, gateway });
     t.after(() => next.close());
     assert.equal(next.port, info.port);
   });
+});
+
+test("shutdown waits for a delayed failed progress write, retries it and only then permits restoration", async (t) => {
+  const dataDir = await temporary(t);
+  const clock = { now: () => Date.now(), timer: null,
+    setTimeout(fn) { this.timer = fn; return { unref() {} }; }, clearTimeout() {} };
+  const info = await startServer({ port: 0, dataDir, gateway, monitorClock: clock });
+  t.after(() => info.close());
+  assert.equal((await (await client(info.port))("monitor", config)).status, 200);
+  const realOpen = filesystem.open;
+  let entered;
+  const began = new Promise((resolve) => { entered = resolve; });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let writes = 0;
+  const mock = t.mock.method(filesystem, "open", async (path, ...args) => {
+    if (String(path).includes("monitor.json.")) {
+      writes++;
+      if (writes === 1) { entered(); await gate; throw Object.assign(new Error("delayed disk full"), { code: "ENOSPC" }); }
+    }
+    return realOpen(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { release(); mock.mock.restore(); syncBuiltinESMExports(); });
+  const round = clock.timer();
+  await began;
+  let closed = false;
+  const closing = info.close().then(() => { closed = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closed, false, "a pending disk write is a shutdown barrier, not a best-effort task");
+  release();
+  await Promise.all([round, closing]);
+  assert.equal(writes, 2);
+  mock.mock.restore(); syncBuiltinESMExports();
+  const next = await startServer({ port: info.port, dataDir, gateway });
+  t.after(() => next.close());
+  const snapshot = await (await (await client(next.port))("monitor")).json();
+  assert.deepEqual(snapshot.config, config);
+  assert.equal(snapshot.history.length, 1);
+  assert.equal(snapshot.history[0].results[0].status, "completed");
+  assert.equal(snapshot.health[0].lastArtwork.kind, "svg");
+});
+
+test("shutdown drains only this listener's accepted sockets and no old page capability remains reusable", async (t) => {
+  const dataDir = await temporary(t);
+  const first = await startServer({ port: 0, dataDir, gateway });
+  t.after(() => first.close());
+  const oldPage = await fetch(`http://127.0.0.1:${first.port}`);
+  assert.equal(oldPage.headers.get("connection"), "close");
+  const oldToken = (await oldPage.text()).match(/name="pelican-token" content="([a-f0-9]{64})"/)[1];
+  const accepted = new Promise((resolve) => first.server.once("connection", resolve));
+  const socket = connect(first.port, "127.0.0.1");
+  t.after(() => socket.destroy());
+  await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+  const oldSocket = await accepted;
+  socket.write(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${first.port}\r\n`); // Deliberately incomplete headers.
+  await first.close();
+  assert.equal(oldSocket.destroyed, true);
+  const next = await startServer({ port: first.port, dataDir, gateway });
+  t.after(() => next.close());
+  const stale = await fetch(`http://127.0.0.1:${next.port}/api/monitor`, { headers: { "x-pelican-token": oldToken } });
+  assert.equal(stale.status, 403);
+  assert.equal((await (await client(next.port))("monitor")).status, 200);
 });
 
 test("a stuck catalog read cannot keep the retiring service or monitor mutation alive", async (t) => {
@@ -284,14 +439,14 @@ test("same-process module replacement closes the previous instance before anothe
   const originalEnd = process.stdin.listenerCount("end");
   const originalClose = process.stdin.listenerCount("close");
   const events = [];
-  const start = async () => { events.push("start"); return { port: 3490, close: async () => events.push("close") }; };
+  const start = async () => { events.push("start"); return { port: 0, close: async () => events.push("close") }; };
   const first = Symbol();
-  activate({ revision: first, startServer: start, options: { port: 3490, dataDir } });
-  activate({ revision: first, startServer: start, options: { port: 3490, dataDir } });
+  activate({ revision: first, startServer: start, options: { port: 0, dataDir } });
+  activate({ revision: first, startServer: start, options: { port: 0, dataDir } });
   for (let n = 0; n < 20; n++) await Promise.resolve();
   assert.deepEqual(events, ["start"]);
   const second = Symbol();
-  activate({ revision: second, startServer: start, options: { port: 3490, dataDir } });
+  activate({ revision: second, startServer: start, options: { port: 0, dataDir } });
   for (let n = 0; n < 20; n++) await Promise.resolve();
   assert.deepEqual(events, ["start", "close", "start"]);
   const registry = globalThis[Symbol.for("magpie-pelican-bench.service-lifecycle.v1")];

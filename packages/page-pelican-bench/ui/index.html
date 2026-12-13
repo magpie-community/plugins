@@ -67,7 +67,7 @@
           <p id="concurrency-help" class="micro-note">最多 8 个并发，其他模型排队等待；单个失败不会中断其余模型。</p>
           <button id="start-button" class="primary-button" type="button" disabled><span aria-hidden="true">▶</span><span id="start-label">先选择模型</span></button>
           <button id="cancel-button" class="stop-button" type="button" hidden>停止本轮测试</button>
-          <p class="billing-note">手动测试仅在点击「开始测试」或重试后调用；定时巡检须另行确认开启。调用可能产生费用；自动化还可能违反服务商条款并触发封禁。</p>
+          <p class="billing-note">手动测试、手动重试与定时巡检都会消耗所选供应商额度。64 个模型按 1 小时间隔运行，理论上最多 1536 次定时模型调用/日；手动测试和重试还会额外增加调用。定时巡检默认关闭，须另行确认开启；自动化还可能违反服务商条款并触发封禁。</p>
         </form>
       </aside>
 

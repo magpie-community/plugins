@@ -232,9 +232,9 @@ async function loadModels() {
     const result = await api("models");
     if (!Array.isArray(result.models)) throw new APIError("模型目录格式不正确，请刷新重试。");
     models = result.models.filter((model) => typeof model?.id === "string" && typeof model?.name === "string" && typeof model?.provider === "string");
-    dom["request-mode"].textContent = result.requestMode === "codex"
-      ? "请求方式：Codex 兼容 · Responses；每次生成使用独立会话，不执行本机工具。"
-      : result.requestMode === "chat" ? "请求方式：传统 Chat Completions（非 Codex 兼容模式）。"
+    dom["request-mode"].textContent = result.requestMode === "responses"
+      ? "请求方式：中性 Responses · Pelican 客户端；单轮生成，不执行本机工具。"
+      : result.requestMode === "chat" ? "请求方式：中性 Chat Completions · Pelican 客户端（默认）。"
         : "请求方式：自定义网关；请核对服务端配置。";
     modelsLoaded = true;
     if (!state.running) {

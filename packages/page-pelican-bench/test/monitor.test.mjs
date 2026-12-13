@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createServer } from "node:http";
+import { loopbackFetch } from "../lib/loopback.mjs";
 import { createMonitor, DEFAULT_MONITOR_CONFIG, MIN_MONITOR_INTERVAL_MS } from "../lib/monitor.mjs";
 import { startServer } from "../lib/server.mjs";
 
@@ -60,9 +61,9 @@ async function serverFixture(t, { clock = new FakeClock(), generate = async () =
   const info = await startServer({ port: 0, monitorClock: clock, gateway: { generate, listModels: async () => models }, ...options });
   t.after(() => info.close());
   const base = `http://127.0.0.1:${info.port}`;
-  const token = (await (await fetch(base)).text()).match(/name="pelican-token" content="([a-f0-9]{64})"/)?.[1];
+  const token = (await (await loopbackFetch(base)).text()).match(/name="pelican-token" content="([a-f0-9]{64})"/)?.[1];
   assert.ok(token);
-  const api = (path, data) => fetch(`${base}/api/${path}`, { headers: { "x-pelican-token": token,
+  const api = (path, data) => loopbackFetch(`${base}/api/${path}`, { headers: { "x-pelican-token": token,
     ...(data !== undefined ? { "content-type": "application/json" } : {}) },
     ...(data !== undefined ? { method: "POST", body: JSON.stringify(data) } : {}) });
   return { clock, api, info };
@@ -264,7 +265,7 @@ test("serves persisted monitor artwork only through the authenticated read endpo
   assert.equal(artwork.artwork.kind, "svg");
   assert.equal(artwork.artwork.code, svg);
   assert.ok(Number.isFinite(artwork.artwork.savedAt));
-  const unauthenticated = await fetch(`http://127.0.0.1:${info.port}/api/monitor/artwork?model=${encodeURIComponent(models[1].id)}`);
+  const unauthenticated = await loopbackFetch(`http://127.0.0.1:${info.port}/api/monitor/artwork?model=${encodeURIComponent(models[1].id)}`);
   assert.equal(unauthenticated.status, 403);
 });
 

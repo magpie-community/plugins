@@ -1,12 +1,20 @@
 # Changelog
 
+## 0.2.5
+
+- Default to neutral Chat Completions with optional neutral Responses mode; both use a fixed Pelican User-Agent and emit no Codex identity metadata or configurable User-Agent.
+- Migrate the previous `requestMode: "codex"` setting to neutral Responses at both plugin and gateway entry points; ignore the old UA value without touching saved monitor data.
+- Add exact enabled `gatewayKeyName` selection, explicit environment-key priority and a disclosed legacy first-enabled fallback.
+- Bypass environment proxies for loopback gateway calls and cover proxy-enabled offline tests.
+- Keep awaited retry timers referenced so a pending startup/handover wait cannot exit an otherwise idle Node event loop; combine cancellation signals without requiring APIs missing in Node 20.0.
+- Await each shutdown barrier before releasing the listener, drain this listener's connections, and cover delayed persistence plus stale-page-token rejection with deterministic regressions.
+- Clarify local binding, quota use, hourly theoretical schedule volume and manual retry costs.
+
 ## 0.2.4
 
-- Default generation to a single-turn Codex-style HTTP/Responses request, including developer/user input, explicit no-tool streaming parameters, Codex originator and a transparent configurable compatibility User-Agent.
-- Give every model call and manual retry an independent session/thread ID; keep credentials on the server and leave vendor protocol conversion to Magpie.
-- Parse Responses SSE and JSON, normalize token usage and deduplicate text snapshots; require a successful terminal event and reject errors, incomplete output and refusals.
-- Keep an explicit `requestMode: "chat"` for legacy services, with no silent protocol fallback or automatic retry; show the active request mode on the page.
-- Preserve existing monitor settings, deadlines, history and retained artwork. This is protocol compatibility, not execution of an official Codex CLI or local tools.
+- Introduced Responses SSE/JSON parsing and usage normalization; 0.2.5 retains the parser as an optional neutral request mode.
+- The historical `requestMode: "codex"` selection migrates to neutral Responses in 0.2.5; its former identity and User-Agent customization are not retained.
+- Preserve monitor settings, deadlines, history and retained artwork during the request-mode migration.
 
 ## 0.2.3
 

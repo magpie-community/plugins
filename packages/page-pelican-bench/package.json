@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/page-pelican-bench",
-  "version": "0.2.4",
-  "description": "A Magpie page for comparing pelican animations, retrying failures, and retaining each monitored model's latest complete pelican artwork.",
+  "version": "0.2.5",
+  "description": "A local Magpie page for comparing pelican animations with neutral Chat Completions by default or optional Responses, manual retries and opt-in monitoring.",
   "type": "module",
   "main": "./index.mjs",
   "license": "MIT",
@@ -19,8 +19,8 @@
   "magpie": {
     "name": "鹈鹕骑车试验场",
     "summary": {
-      "zh": "多选模型并发生成动画，失败可重试；定时巡检并保留每模型最近一次完整鹈鹕作品与健康记录。",
-      "en": "Compare animated pelicans, retry failures, and monitor selected Magpie models with each model's latest complete pelican artwork retained."
+      "zh": "127.0.0.1 本机服务；手动测试、重试和定时巡检都会消耗所选供应商额度。最多64模型、最短1小时，理论上最多1536次/日，另加手动测试与重试；保留每模型最近完整鹈鹕作品。",
+      "en": "A 127.0.0.1 local service; manual runs, retries and scheduled checks consume provider quota. Up to 64 models hourly means 1,536 scheduled calls/day theoretically, plus manual runs and retries; retains each model's latest complete pelican artwork."
     },
     "page": {
       "title": "Pelican Lab",
@@ -31,8 +31,8 @@
       "service": { "port": 3490, "option": "port" }
     },
     "permissions": [],
-    "options": { "port": 3490, "requestMode": "codex", "codexUserAgent": "codex_cli_rs/compat (magpie-pelican-bench/0.2.4)" },
-    "icon": "https://raw.githubusercontent.com/cbb2625274797/magpie-pelican-bench/main/assets/icon.svg"
+    "options": { "port": 3490, "requestMode": "chat", "gatewayKeyName": "" },
+    "icon": "page/icon.svg"
   },
-  "icon": "https://raw.githubusercontent.com/cbb2625274797/magpie-pelican-bench/main/assets/icon.svg"
+  "icon": "page/icon.svg"
 }

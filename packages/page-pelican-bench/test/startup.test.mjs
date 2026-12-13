@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { createBootstrap } from "../lib/lifecycle.mjs";
+import { normalizeRequestMode } from "../lib/gateway.mjs";
 
 const flush = async () => { for (let index = 0; index < 16; index++) await Promise.resolve(); };
 function fixture(startServer, input = new EventEmitter()) {
@@ -83,7 +84,7 @@ test("module activation is side-effect free on import and deduplicates same-revi
     .replace(/^import .*;\n/gm, "").replace("export default {", "globalThis.plugin = {");
   const calls = [];
   const gateways = [];
-  const context = vm.createContext({ activate: (value) => calls.push(value), startServer() {},
+  const context = vm.createContext({ activate: (value) => calls.push(value), startServer() {}, normalizeRequestMode,
     createGateway: (options) => { const gateway = { options }; gateways.push(gateway); return gateway; },
     homedir: () => "/mock-home", join: (...parts) => parts.join("/"), process: { env: {} } });
   vm.runInContext(code, context);
@@ -93,9 +94,13 @@ test("module activation is side-effect free on import and deduplicates same-revi
   assert.equal(calls.length, 2);
   assert.equal(calls[0].revision, calls[1].revision);
   assert.equal(calls[0].options.dataDir, "/mock-home/.config/magpie/pelican-bench");
-  assert.equal(gateways[0].options.requestMode, "codex");
+  assert.equal(gateways[0].options.requestMode, "chat");
   assert.equal(calls[0].options.gateway, gateways[0]);
   await context.plugin.server({}, { port: 3490, requestMode: "chat", codexUserAgent: "test-UA" });
   assert.equal(gateways[2].options.requestMode, "chat");
-  assert.equal(gateways[2].options.codexUserAgent, "test-UA");
+  assert.equal(gateways[2].options.codexUserAgent, undefined, "legacy User-Agent overrides are discarded at plugin entry");
+  await context.plugin.server({}, { port: 3490, requestMode: "codex", codexUserAgent: "legacy-UA", gatewayKeyName: "first" });
+  assert.equal(gateways[3].options.requestMode, "responses", "the old mode is normalized to neutral Responses");
+  assert.equal(gateways[3].options.codexUserAgent, undefined);
+  assert.equal(gateways[3].options.gatewayKeyName, "first");
 });

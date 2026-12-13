@@ -2,12 +2,21 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { loopbackFetch } from "./loopback.mjs";
 import { MAX_OUTPUT_CHARS, normalizeModels } from "./core.mjs";
 
-export const CODEX_USER_AGENT = "codex_cli_rs/compat (magpie-pelican-bench/0.2.4)";
-export const CODEX_INSTRUCTIONS = "You are a coding agent helping the user create a self-contained HTML or SVG animation. "
+export const PELICAN_USER_AGENT = "magpie-pelican-bench/0.2.5";
+export const PELICAN_INSTRUCTIONS = "Create a self-contained HTML or SVG animation. "
   + "Follow the user's requirements and return the complete document as your final answer. "
   + "This is a single-turn generation task. No terminal, filesystem, network or tools are available.";
+
+export function normalizeRequestMode(value = "chat") {
+  // Upgrade 0.2.4's stored mode without retaining its client identity. This only
+  // changes request construction, never monitor settings, history or artwork.
+  if (value === "codex") return "responses";
+  if (!["chat", "responses"].includes(value)) throw new Error("requestMode 只支持 chat 或 responses。");
+  return value;
+}
 
 export function localGateway(value) {
   let text = String(value || "").trim();
@@ -163,8 +172,7 @@ export async function parseChatResponse(response, { onText = () => {}, signal } 
   }
 }
 
-// Codex's HTTP transport uses Responses, not Chat Completions. This is a
-// single-turn wire-compatible client: no terminal, filesystem or tool executor.
+// Single-turn Responses parser: no terminal, filesystem or tool executor.
 export async function parseResponsesResponse(response, { onText = () => {}, signal } = {}) {
   if (!response.ok) {
     await response.body?.cancel();
@@ -320,11 +328,12 @@ export async function parseResponsesResponse(response, { onText = () => {}, sign
   }
 }
 
-export function createGateway({ configDir, env = process.env, fetcher = fetch, requestMode = "codex",
-  codexUserAgent = CODEX_USER_AGENT } = {}) {
-  if (!["codex", "chat"].includes(requestMode)) throw new Error("requestMode 只支持 codex 或 chat。");
-  if (typeof codexUserAgent !== "string" || !codexUserAgent.trim() || codexUserAgent.length > 512
-    || /[^\x20-\x7e]/.test(codexUserAgent)) throw new Error("codexUserAgent 必须为 1–512 个可打印 ASCII 字符。");
+export function createGateway({ configDir, env = process.env, fetcher = loopbackFetch, requestMode = "chat", gatewayKeyName } = {}) {
+  const mode = normalizeRequestMode(requestMode);
+  // Unknown old User-Agent options are deliberately not read or forwarded.
+  // Only an unset/empty selector permits the documented first-enabled default.
+  const selectedGatewayKeyName = gatewayKeyName === undefined || gatewayKeyName === ""
+    ? env.MAGPIE_GATEWAY_KEY_NAME : gatewayKeyName;
   const dir = configDir || env.MAGPIE_CONFIG_DIR || (env.XDG_CONFIG_HOME ? join(env.XDG_CONFIG_HOME, "magpie") : join(homedir(), ".config", "magpie"));
   async function connection() {
     const settings = await jsonFile(join(dir, "settings.json"), {});
@@ -334,14 +343,26 @@ export function createGateway({ configDir, env = process.env, fetcher = fetch, r
     let key = env.MAGPIE_API_KEY || env.MAGPIE_GATEWAY_KEY || "";
     if (!key) {
       const keys = await jsonFile(join(dir, "caller-keys.json"), []);
-      key = Array.isArray(keys) ? keys.find((item) => typeof item?.secret === "string" && item.secret && item.disabled !== true)?.secret || "" : "";
+      const enabled = Array.isArray(keys) ? keys.filter((item) => item && item.disabled !== true && item.enabled !== false) : [];
+      if (selectedGatewayKeyName !== undefined && selectedGatewayKeyName !== "") {
+        if (typeof selectedGatewayKeyName !== "string" || !selectedGatewayKeyName.trim()) {
+          throw new Error("gatewayKeyName 必须为非空的精确调用密钥名。");
+        }
+        const matches = enabled.filter((item) => item.name === selectedGatewayKeyName);
+        if (matches.length !== 1 || typeof matches[0]?.secret !== "string" || !matches[0].secret) {
+          throw new Error("指定的 Magpie 调用密钥名不存在、未启用或不唯一；请核对 gatewayKeyName。");
+        }
+        key = matches[0].secret;
+      } else {
+        key = enabled.find((item) => typeof item.secret === "string" && item.secret)?.secret || "";
+      }
     }
-    const headers = { "content-type": "application/json", accept: "application/json" };
+    const headers = { "content-type": "application/json", accept: "application/json", "user-agent": PELICAN_USER_AGENT };
     if (key) headers.authorization = `Bearer ${key}`;
     return { base, headers };
   }
   return {
-    requestMode,
+    requestMode: mode,
     async listModels() {
       const { base, headers } = await connection();
       let response;
@@ -359,29 +380,24 @@ export function createGateway({ configDir, env = process.env, fetcher = fetch, r
       const { base, headers } = await connection();
       signal?.throwIfAborted();
       const session = randomUUID();
-      const codex = requestMode === "codex";
-      const requestHeaders = { ...headers, accept: "text/event-stream", "x-magpie-session": session,
-        ...(codex ? { originator: "codex_cli_rs", "user-agent": codexUserAgent,
-          "session-id": session, "thread-id": session, "x-client-request-id": session } : {}),
-      };
-      const body = codex ? { model: model.id,
-        input: [{ type: "message", role: "developer", content: [{ type: "input_text", text: CODEX_INSTRUCTIONS }] },
+      const requestHeaders = { ...headers, accept: "text/event-stream", "x-magpie-session": session };
+      const responses = mode === "responses";
+      const body = responses ? { model: model.id,
+        input: [{ type: "message", role: "developer", content: [{ type: "input_text", text: PELICAN_INSTRUCTIONS }] },
           { type: "message", role: "user", content: [{ type: "input_text", text: prompt }] }],
         tools: [], tool_choice: "auto", parallel_tool_calls: false, store: false, stream: true,
       } : { model: model.id, messages: [{ role: "user", content: prompt }], stream: true };
-      if (codex) body.client_metadata = { session_id: session, thread_id: session };
       let response;
       try {
-        response = await fetcher(`${base}/v1/${codex ? "responses" : "chat/completions"}`, { method: "POST", headers: requestHeaders,
+        response = await fetcher(`${base}/v1/${responses ? "responses" : "chat/completions"}`, { method: "POST", headers: requestHeaders,
           body: JSON.stringify(body),
           signal, redirect: "error" });
       } catch (error) {
         signal?.throwIfAborted();
         throw new Error("连接 Magpie 模型网关失败；可在 Magpie 用量页面检查上游状态。");
       }
-      // Never silently fall back/retry a rejected request: it could bill twice
-      // or undo the caller's deliberate choice of Codex protocol.
-      return codex ? parseResponsesResponse(response, { signal, onText }) : parseChatResponse(response, { signal, onText });
+      // Never silently retry a rejected request: it could bill twice.
+      return responses ? parseResponsesResponse(response, { signal, onText }) : parseChatResponse(response, { signal, onText });
     },
   };
 }

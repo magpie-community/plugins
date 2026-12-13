@@ -8,7 +8,7 @@ Service handover uses a separate per-instance capability in `pelican-bench/servi
 
 Monitoring is opt-in and bounded to at least one hour between rounds. Automation may still violate a provider's subscription terms and lead to throttling or account suspension/bans; the frequency limit does not grant permission or eliminate that risk.
 
-Codex compatibility is a single-turn HTTP/Responses client, not execution of the official Codex CLI. The originator and User-Agent are compatibility metadata, not authentication. No shell, filesystem or other tool executor is exposed to generated content. Requests remain restricted to the local Magpie gateway, which may translate protocols and headers before contacting a provider. The plugin does not promise to pass a site's private client-validation rules.
+Chat Completions is the default and neutral Responses is optional. Both use a fixed Pelican User-Agent and omit Codex originator or identity metadata; no User-Agent override is accepted. No shell, filesystem or other tool executor is exposed to generated content. Requests remain restricted to the local Magpie gateway, which may translate protocols and headers before contacting a provider. The plugin does not promise to pass a site's private client-validation rules.
 
 ## Reporting
 

@@ -2,7 +2,7 @@ import { startServer } from "./lib/server.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { activate } from "./lib/lifecycle.mjs";
-import { createGateway } from "./lib/gateway.mjs";
+import { createGateway, normalizeRequestMode } from "./lib/gateway.mjs";
 
 const revision = Symbol("pelican-module");
 
@@ -14,8 +14,10 @@ export default {
     const port = options?.port === undefined ? 3490 : Number(options.port);
     const configDir = process.env.MAGPIE_CONFIG_DIR || (process.env.XDG_CONFIG_HOME
       ? join(process.env.XDG_CONFIG_HOME, "magpie") : join(homedir(), ".config", "magpie"));
-    const gateway = createGateway({ configDir, requestMode: options?.requestMode ?? "codex",
-      codexUserAgent: options?.codexUserAgent });
+    // Whitelist neutral options: upgrade the legacy mode and never forward an
+    // old User-Agent override. The persistent monitor directory is unchanged.
+    const gateway = createGateway({ configDir, requestMode: normalizeRequestMode(options?.requestMode),
+      gatewayKeyName: options?.gatewayKeyName });
     activate({ revision, startServer, options: { port, dataDir: join(configDir, "pelican-bench"), gateway } });
     return {};
   },

@@ -79,7 +79,7 @@ async function contextForUrl(predicate) {
 
 try {
   service = await startServer({ port: 0, monitorClock, gateway: {
-    requestMode: "codex",
+    requestMode: "chat",
     listModels: async () => models,
     generate: async ({ model, signal, onText }) => {
       generations.set(model.id, (generations.get(model.id) || 0) + 1);
@@ -99,7 +99,7 @@ try {
     }
     if (!req.url.startsWith(prefix)) { res.writeHead(404); return res.end(); }
     const upstream = request({ host: "127.0.0.1", port: service.port, path: `/${req.url.slice(prefix.length)}`,
-      method: req.method, headers: { ...req.headers, host: `127.0.0.1:${service.port}` } }, (response) => {
+      method: req.method, agent: false, headers: { ...req.headers, host: `127.0.0.1:${service.port}` } }, (response) => {
       const headers = { ...response.headers };
       if (String(headers["content-type"]).startsWith("text/html")) {
         headers["content-security-policy"] = [headers["content-security-policy"] || "", "sandbox allow-scripts; frame-ancestors 'self'"].filter(Boolean);
@@ -161,7 +161,7 @@ try {
   });
   readyContext = ready;
   assert.equal(await evaluate("document.getElementById('start-button').disabled", ready), true);
-  assert.equal(await evaluate("document.getElementById('request-mode').textContent.includes('Codex 兼容')", ready), true);
+  assert.equal(await evaluate("document.getElementById('request-mode').textContent.includes('中性 Chat Completions')", ready), true);
   await command("Page.captureScreenshot", { format: "png" }).then(async ({ data }) => {
     const { writeFile } = await import("node:fs/promises");
     await writeFile(new URL("desktop-empty.png", out), Buffer.from(data, "base64"));
@@ -234,7 +234,7 @@ try {
   const mobile = await command("Page.captureScreenshot", { format: "png" });
   await writeFile(new URL("mobile.png", out), Buffer.from(mobile.data, "base64"));
   assert.equal(exceptions.length, 0, `Unhandled browser errors: ${JSON.stringify(exceptions)}`);
-  const report = { sampleOnly: true, noRealModelCalls: true, nativeProxyPrefixAndSandbox: "passed", codexModeLabel: "passed", round, preview: checks,
+  const report = { sampleOnly: true, noRealModelCalls: true, nativeProxyPrefixAndSandbox: "passed", neutralChatModeLabel: "passed", round, preview: checks,
     singleAndBatchRetry: "passed", successFramePreserved: true, monitorConfirmationAndPause: "passed", monitorMinimumOneHour: "passed", automationTermsAndBanRiskWarning: "passed", scheduledRoundAndHealth: "passed", independentRosters: true,
     mobileHorizontalOverflow: overflow, unhandledBrowserErrors: exceptions.length };
   await writeFile(new URL("browser-report.json", out), JSON.stringify(report, null, 2) + "\n");

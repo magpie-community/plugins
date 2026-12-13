@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import http from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createGateway } from "./gateway.mjs";
@@ -47,11 +47,13 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
   let monitorInit;
   let initializing;
   let closingPromise;
+  let bindAttempt;
   let highestCandidate = identity;
   const lifetime = new AbortController();
   const listModels = () => abortable(() => gateway.listModels(), lifetime.signal);
   const previews = new Map();
   const previewIds = new Map();
+  const sockets = new Set();
   let state = { id: null, source: "manual", running: false, startedAt: null, endedAt: null, records: [] };
   function publicState() {
     return { id: state.id, source: state.source, running: state.running, startedAt: state.startedAt, endedAt: state.endedAt,
@@ -154,12 +156,15 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
     "access-control-allow-headers": "content-type, x-pelican-token",
     vary: "Origin",
   } : {};
-  const headers = () => ({ "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
+  // A page capability belongs to this listener, not merely to its port. Do not
+  // let browser/fetch keep-alive pools retain a retired generation's connection.
+  const headers = () => ({ "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+    connection: "close" });
   function reply(req, res, status, value, allowCors = true) {
     res.writeHead(status, { ...headers(), ...(allowCors ? cors(req) : {}), "content-type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(value));
   }
-  const server = createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const ownHosts = [`127.0.0.1:${actualPort}`, `localhost:${actualPort}`];
     if (!ownHosts.includes(String(req.headers.host || "").toLowerCase())) return reply(req, res, 403, { error: "插件仅允许本机 Magpie 页面访问。" }, false);
     const ownOrigin = `http://${req.headers.host}`;
@@ -283,6 +288,13 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
   server.maxConnections = 64;
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    // A native accept may have happened just before retirement while its JS
+    // event is delivered after the shutdown drain snapshot.
+    if (closing) socket.destroy();
+  });
   // Quiesce first, settle all old monitor mutations, then release the port.
   // New owners restore monitor.json only after binding, never a pre-bind stale
   // snapshot. Unrelated pending host RPCs are neither awaited nor terminated.
@@ -294,22 +306,35 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
     const monitorAtClose = monitor;
     const monitorClosed = monitor?.close({ flush: true });
     closingPromise = (async () => {
-      try {
-        await monitorClosed;
-        // An EOF during owner-file I/O must not release the port while that
-        // stale write can still race a successor's new ownership record.
-        await initializing?.catch(() => {});
-        if (monitor !== monitorAtClose) await monitor?.close({ flush: true });
-        await job;
-      } catch (error) {
-        console.error("[pelican-lab] 巡检记录未能完整保存；已停止旧调度，接管仅能恢复最近成功保存的记录。请检查插件数据目录权限。");
-      }
+      let failed = false;
+      const settle = async (work) => { try { await work; } catch { failed = true; } };
+      await settle(monitorClosed);
+      // A failed flush must not skip the remaining shutdown barriers. An EOF
+      // during owner-file I/O must not release the port while that stale write
+      // can still race a successor's ownership record.
+      await settle(initializing?.catch((error) => { if (error.name !== "AbortError") throw error; }));
+      if (monitor !== monitorAtClose) await settle(monitor?.close({ flush: true }));
+      await settle(job);
+      if (failed) console.error("[pelican-lab] 巡检记录未能完整保存；已停止旧调度，接管仅能恢复最近成功保存的记录。请检查插件数据目录权限。");
       signal?.removeEventListener("abort", stop);
+      // A bind that is still in flight is a shutdown barrier. Retirement may
+      // arrive before the listening event, so the listener can appear after
+      // this point; it must be released before the port is considered free.
+      // A rejected bind (port taken, or retirement during listen) is expected
+      // here; it must not be reported as a failed persistence flush.
+      try { await bindAttempt; } catch { /* the bind outcome is already known */ }
+      // Do not depend on runtime-specific closeAllConnections semantics. Drain
+      // the actual accepted sockets before reporting this listener closed;
+      // never act on any other plugin's process/socket.
+      const drained = [...sockets].map((socket) => new Promise((resolve) => {
+        socket.once("close", resolve);
+        socket.destroy();
+      }));
       if (server.listening) {
         const closed = new Promise((resolve) => server.close(resolve));
         server.closeAllConnections();
-        await closed;
-      }
+        await Promise.all([closed, ...drained]);
+      } else await Promise.all(drained);
     })();
     return closingPromise;
   }
@@ -320,17 +345,19 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
     for (let attempt = 0; ; attempt++) {
       lifetime.signal.throwIfAborted();
       try {
-        await new Promise((resolve, reject) => {
+        await (bindAttempt = new Promise((resolve, reject) => {
           const failed = (error) => { server.removeListener("listening", listening); reject(error); };
           const listening = () => {
             server.removeListener("error", failed);
-            if (closing) { server.close(); reject(stoppedError()); }
+            // The unified shutdown owns the actual release, so that startup
+            // cannot reject before the late listener is fully closed.
+            if (closing) reject(stoppedError());
             else resolve();
           };
           server.once("error", failed);
           server.once("listening", listening);
           server.listen(port, "127.0.0.1");
-        });
+        }));
         break;
       } catch (error) {
         if (error.code === "EADDRINUSE" && attempt < bindTries) {
@@ -355,8 +382,10 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
       lifetime.signal.throwIfAborted();
     })();
     await initializing;
+    lifetime.signal.throwIfAborted();
     ready = true;
     monitor.start();
+    lifetime.signal.throwIfAborted();
     return { port: actualPort, server, close };
   } catch (error) {
     await close();

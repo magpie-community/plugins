@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { createGateway, gatewayFailure, localGateway, parseChatResponse } from "../lib/gateway.mjs";
+import { createGateway, gatewayFailure, localGateway, parseChatResponse, PELICAN_USER_AGENT } from "../lib/gateway.mjs";
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>鹈鹕骑车</text></svg>';
 const delta = (content) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\r\n\r\n`;
@@ -101,7 +101,80 @@ test("uses Magpie's caller key server-side only, with unchanged IDs and no vendo
   assert.equal(requests[0].url, "http://127.0.0.1:3426/v1/models");
   assert.equal(requests[1].url, "http://127.0.0.1:3426/v1/chat/completions");
   assert.equal(requests[1].options.headers.authorization, "Bearer mock-gateway-key");
+  assert.equal(requests[1].options.headers["user-agent"], PELICAN_USER_AGENT);
   assert.equal(requests[1].options.redirect, "error");
   assert.deepEqual(JSON.parse(requests[1].options.body), { model: "vendor/model", messages: [{ role: "user", content: "same prompt" }], stream: true });
   assert.ok(!requests[1].options.body.includes("mock-gateway-key"));
+});
+
+test("an exact enabled gatewayKeyName is selected; missing or ambiguous names never fall back", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pelican-lab-key-test-"));
+  t.after(async () => {
+    assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
+    assert.ok(basename(dir).startsWith("pelican-lab-key-test-"));
+    await rm(dir, { recursive: true });
+  });
+  await writeFile(join(dir, "caller-keys.json"), JSON.stringify([
+    { secret: "first-key", name: "first" }, { secret: "chosen-key", name: "exact" },
+    { secret: "disabled-key", name: "off", disabled: true },
+  ]));
+  const requests = [];
+  const gateway = createGateway({ configDir: dir, env: {}, gatewayKeyName: "exact", fetcher: async (url, options) => {
+    requests.push({ url, options });
+    return Response.json({ data: [] });
+  } });
+  await gateway.listModels();
+  assert.equal(requests[0].options.headers.authorization, "Bearer chosen-key");
+  assert.equal(requests[0].options.headers["user-agent"], PELICAN_USER_AGENT);
+
+  for (const [name, entries] of [
+    ["missing", [{ secret: "fallback", name: "first" }]],
+    ["duplicate", [{ secret: "one", name: "duplicate" }, { secret: "two", name: "duplicate" }]],
+    ["disabled", [{ secret: "other", name: "other" }, { secret: "disabled", name: "disabled", disabled: true }]],
+  ]) {
+    await writeFile(join(dir, "caller-keys.json"), JSON.stringify(entries));
+    const notSelected = createGateway({ configDir: dir, env: {}, gatewayKeyName: name,
+      fetcher: async () => { assert.fail("an invalid explicit selector must not call any gateway"); } });
+    await assert.rejects(notSelected.listModels(), /指定的 Magpie 调用密钥名/);
+  }
+});
+
+test("explicit environment gateway keys outrank the optional exact-name selector", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pelican-lab-env-test-"));
+  t.after(async () => {
+    assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
+    assert.ok(basename(dir).startsWith("pelican-lab-env-test-"));
+    await rm(dir, { recursive: true });
+  });
+  for (const keyName of ["MAGPIE_API_KEY", "MAGPIE_GATEWAY_KEY"]) {
+    const calls = [];
+    const gateway = createGateway({ configDir: dir,
+      env: { MAGPIE_ADDR: "127.0.0.1:3425", [keyName]: "explicit-env-key" },
+      gatewayKeyName: "missing", fetcher: async (url, options) => {
+        calls.push({ url, options });
+        return Response.json({ data: [] });
+      } });
+    await gateway.listModels();
+    assert.equal(calls[0].options.headers.authorization, "Bearer explicit-env-key");
+  }
+});
+
+test("legacy request-mode migration leaves persisted monitor settings and artwork untouched", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pelican-lab-migrate-test-"));
+  t.after(async () => {
+    assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
+    assert.ok(basename(dir).startsWith("pelican-lab-migrate-test-"));
+    await rm(dir, { recursive: true });
+  });
+  const storeDir = join(dir, "pelican-bench");
+  await mkdir(storeDir);
+  const path = join(storeDir, "monitor.json");
+  const saved = JSON.stringify({ config: { enabled: true, models: ["mock/model"], intervalMs: 10_800_000 },
+    history: [{ id: "old-round", status: "completed" }], health: [{ id: "mock/model", lastArtwork: { kind: "svg", code: "<svg>retained</svg>" } }] });
+  await writeFile(path, saved);
+  const gateway = createGateway({ configDir: dir, env: {}, requestMode: "codex", codexUserAgent: "ignored-UA",
+    fetcher: async () => Response.json({ data: [] }) });
+  assert.equal(gateway.requestMode, "responses");
+  await gateway.listModels();
+  assert.equal(await readFile(path, "utf8"), saved);
 });

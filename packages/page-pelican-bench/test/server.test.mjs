@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { request } from "node:http";
+import { loopbackFetch } from "../lib/loopback.mjs";
 import { startServer } from "../lib/server.mjs";
 import { DEFAULT_PROMPT } from "../lib/core.mjs";
 
@@ -12,10 +13,10 @@ async function fixture(t, generate = async () => ({ text: svg }), listModels = a
   const info = await startServer({ port: 0, gateway: { generate, listModels } });
   t.after(() => info.close());
   const base = `http://127.0.0.1:${info.port}`;
-  const html = await (await fetch(base)).text();
+  const html = await (await loopbackFetch(base)).text();
   const token = html.match(/<meta\s+name=["']pelican-token["']\s+content=["']([a-f0-9]{64})["']/i)?.[1];
   assert.ok(token, "UI must have a server-injected session token meta tag");
-  const api = async (path, data, extra = {}) => fetch(`${base}/api/${path}`, {
+  const api = async (path, data, extra = {}) => loopbackFetch(`${base}/api/${path}`, {
     headers: { "x-pelican-token": token, ...(data !== undefined ? { "content-type": "application/json" } : {}), ...extra },
     ...(data !== undefined ? { method: "POST", body: JSON.stringify(data) } : {}),
   });
@@ -26,19 +27,20 @@ const options = (overrides = {}) => ({ models: models.map((model) => model.id), 
 
 test("serves a native UI with no HTML CORS, and rejects missing token, wrong origin and rebinding", async (t) => {
   const { base, api, token } = await fixture(t);
-  const html = await fetch(base, { headers: { origin: "null" } });
+  const html = await loopbackFetch(base, { headers: { origin: "null" } });
   assert.equal(html.headers.get("access-control-allow-origin"), null);
   assert.ok(html.headers.get("content-security-policy").includes("frame-src"));
-  const code = await fetch(`${base}/core.mjs`, { headers: { origin: "null" } });
+  const code = await loopbackFetch(`${base}/core.mjs`, { headers: { origin: "null" } });
   assert.equal(code.status, 200);
   assert.equal(code.headers.get("access-control-allow-origin"), "null");
-  assert.equal((await fetch(`${base}/api/models`, { headers: { origin: "null" } })).status, 403);
+  assert.equal((await loopbackFetch(`${base}/api/models`, { headers: { origin: "null" } })).status, 403);
   const foreign = await api("models", undefined, { origin: "https://evil.example" });
   assert.equal(foreign.status, 403);
   assert.equal(foreign.headers.get("access-control-allow-origin"), null);
   const rebound = await new Promise((resolve, reject) => {
-    // Node's fetch deliberately rewrites Host, so use raw HTTP for this check.
-    const req = request(`${base}/api/models`, { headers: { host: "evil.example", "x-pelican-token": token } }, (res) => {
+    // Use raw HTTP for this Host check and bypass Node's optional env-proxy
+    // global agent; the probe must reach only this temporary loopback server.
+    const req = request(`${base}/api/models`, { agent: false, headers: { host: "evil.example", "x-pelican-token": token } }, (res) => {
       res.resume();
       resolve(res.statusCode);
     });
@@ -47,7 +49,7 @@ test("serves a native UI with no HTML CORS, and rejects missing token, wrong ori
   });
   assert.equal(rebound, 403);
   assert.equal((await api("models", undefined, { origin: "null" })).status, 200);
-  assert.equal((await fetch(`${base}/package.json`)).status, 404);
+  assert.equal((await loopbackFetch(`${base}/package.json`)).status, 404);
 });
 
 test("waits for a retiring Magpie page service to release its port instead of giving up", async (t) => {
@@ -72,7 +74,7 @@ test("waits for a retiring Magpie page service to release its port instead of gi
     assert.equal(info.port, port);
     assert.equal(released, true);
     assert.ok(Date.now() - start >= 1000);
-    const page = await fetch(`http://127.0.0.1:${port}/`);
+    const page = await loopbackFetch(`http://127.0.0.1:${port}/`);
     assert.equal(page.status, 200);
   } finally {
     clearTimeout(release);
@@ -152,20 +154,20 @@ test("previews are isolated read-only random capabilities, invalidated by the ne
   const state = await (await api("state")).json();
   const id = state.records[0].previewId;
   assert.match(id, /^[a-f0-9]{48}$/);
-  assert.equal((await fetch(`${base}/preview/${id}`)).status, 404);
-  const payload = await (await fetch(`${base}/preview/${id}/payload`, { headers: { origin: "null" } })).json();
+  assert.equal((await loopbackFetch(`${base}/preview/${id}`)).status, 404);
+  const payload = await (await loopbackFetch(`${base}/preview/${id}/payload`, { headers: { origin: "null" } })).json();
   assert.equal(payload.code, svg);
   assert.ok(!JSON.stringify(payload).includes(token));
-  assert.equal((await fetch(`${base}/preview/${"0".repeat(48)}/payload`)).status, 404);
+  assert.equal((await loopbackFetch(`${base}/preview/${"0".repeat(48)}/payload`)).status, 404);
   assert.equal((await api(`output?job=old-round&index=0`)).status, 404);
   await api("run", options({ models: [models[0].id] }));
-  assert.equal((await fetch(`${base}/preview/${id}/payload`)).status, 404);
+  assert.equal((await loopbackFetch(`${base}/preview/${id}/payload`)).status, 404);
 });
 
 test("new retry and monitor APIs retain the existing authenticated same-origin boundary", async (t) => {
   const { base, api } = await fixture(t);
-  assert.equal((await fetch(`${base}/api/monitor`)).status, 403);
-  assert.equal((await fetch(`${base}/api/retry`, { method: "POST", headers: { "content-type": "application/json" },
+  assert.equal((await loopbackFetch(`${base}/api/monitor`)).status, 403);
+  assert.equal((await loopbackFetch(`${base}/api/retry`, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ job: "invalid", indices: [0] }) })).status, 403);
   assert.equal((await api("monitor", undefined, { origin: "https://evil.example" })).status, 403);
   const monitor = await (await api("monitor")).json();

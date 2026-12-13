@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
-import { createGateway, CODEX_INSTRUCTIONS, CODEX_USER_AGENT, parseResponsesResponse } from "../lib/gateway.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { createGateway, PELICAN_INSTRUCTIONS, PELICAN_USER_AGENT, parseResponsesResponse } from "../lib/gateway.mjs";
 import { runBenchmark } from "../lib/core.mjs";
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>鹈鹕骑车🚲</text></svg>';
@@ -23,7 +26,16 @@ async function parse(text, bytes) {
   const result = await parseResponsesResponse(streaming(text, bytes), { onText: (chunk) => { output += chunk; } });
   return { output, ...result };
 }
-const gatewayOptions = { env: { MAGPIE_ADDR: "127.0.0.1:3425", MAGPIE_API_KEY: "mock-only-key" } };
+async function gatewayOptions(t, overrides = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "pelican-responses-test-"));
+  t.after(async () => {
+    assert.equal(dirname(resolve(dir)), resolve(tmpdir()));
+    assert.ok(basename(dir).startsWith("pelican-responses-test-"));
+    await rm(dir, { recursive: true });
+  });
+  // The fixed URL below is consumed only by injected fetchers, never contacted.
+  return { configDir: dir, env: { MAGPIE_ADDR: "127.0.0.1:3425", MAGPIE_API_KEY: "mock-only-key" }, ...overrides };
+}
 const generation = { model: { id: "mock/model" }, prompt: "同一道题", signal: new AbortController().signal };
 
 test("Responses decodes split UTF-8/CRLF and deduplicates all snapshots while excluding reasoning", async () => {
@@ -126,73 +138,101 @@ test("Responses cancellation interrupts a stalled reader and releases its stream
   assert.equal(response.body.locked, false);
 });
 
-test("default generation sends a Codex-style Responses request, with isolated sessions and unchanged model/prompt", async () => {
+test("default generation sends neutral Chat Completions with a fixed Pelican User-Agent", async (t) => {
   const requests = [];
-  const gateway = createGateway({ ...gatewayOptions, fetcher: async (url, options) => {
+  const gateway = createGateway({ ...await gatewayOptions(t), fetcher: async (url, options) => {
     requests.push({ url, options });
-    return streaming(completed());
+    return streaming('data: {"choices":[{"index":0,"delta":{"content":"<svg></svg>"},"finish_reason":null}]}\n\n'
+      + 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+      + "data: [DONE]\n\n");
   } });
-  assert.equal(gateway.requestMode, "codex");
+  assert.equal(gateway.requestMode, "chat");
   await gateway.generate(generation);
   await gateway.generate(generation);
   const { url, options } = requests[0];
-  assert.equal(url, "http://127.0.0.1:3425/v1/responses");
+  assert.equal(url, "http://127.0.0.1:3425/v1/chat/completions");
   assert.equal(options.method, "POST");
   assert.equal(options.redirect, "error");
   assert.equal(options.signal, generation.signal);
   assert.equal(options.headers.authorization, "Bearer mock-only-key");
   assert.equal(options.headers.accept, "text/event-stream");
-  assert.equal(options.headers.originator, "codex_cli_rs");
-  assert.equal(options.headers["user-agent"], CODEX_USER_AGENT);
-  assert.match(options.headers["session-id"], /^[a-f0-9-]{36}$/);
-  for (const header of ["thread-id", "x-client-request-id", "x-magpie-session"]) {
-    assert.equal(options.headers[header], options.headers["session-id"]);
+  assert.equal(options.headers["user-agent"], PELICAN_USER_AGENT);
+  assert.match(options.headers["x-magpie-session"], /^[a-f0-9-]{36}$/);
+  assert.notEqual(options.headers["x-magpie-session"], requests[1].options.headers["x-magpie-session"]);
+  for (const header of ["originator", "session-id", "thread-id", "x-client-request-id"]) {
+    assert.equal(options.headers[header], undefined);
   }
-  assert.notEqual(options.headers["session-id"], requests[1].options.headers["session-id"]);
   assert.equal(options.headers["x-magpie-caller-agent"], undefined);
-  assert.deepEqual(JSON.parse(options.body), { model: generation.model.id,
-    input: [{ type: "message", role: "developer", content: [{ type: "input_text", text: CODEX_INSTRUCTIONS }] },
-      { type: "message", role: "user", content: [{ type: "input_text", text: generation.prompt }] }],
-    tools: [], tool_choice: "auto", parallel_tool_calls: false, store: false, stream: true,
-    client_metadata: { session_id: options.headers["session-id"], thread_id: options.headers["thread-id"] } });
+  assert.deepEqual(JSON.parse(options.body), { model: generation.model.id, messages: [{ role: "user", content: generation.prompt }], stream: true });
   assert.ok(!options.body.includes("mock-only-key"));
 });
 
-test("Codex headers are confined to generation; configurable UA is validated; rejected calls never silently retry Chat", async () => {
+test("optional Responses stays neutral; legacy Codex mode migrates and old UA cannot override it", async (t) => {
   const requests = [];
-  const gateway = createGateway({ ...gatewayOptions, codexUserAgent: "codex_cli_rs/custom (owned-test)", fetcher: async (url, options) => {
+  const gateway = createGateway({ ...await gatewayOptions(t), requestMode: "codex", codexUserAgent: "legacy-custom-UA", fetcher: async (url, options) => {
     requests.push({ url, options });
     return url.endsWith("/models") ? Response.json({ data: [{ id: "mock/model" }] }) : new Response("secret-must-not-leak", { status: 400 });
   } });
+  assert.equal(gateway.requestMode, "responses", "the 0.2.4 mode migrates to neutral Responses without altering monitor data");
   await gateway.listModels();
   await assert.rejects(gateway.generate(generation), /400/);
   assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, "http://127.0.0.1:3425/v1/models");
+  assert.equal(requests[1].url, "http://127.0.0.1:3425/v1/responses");
   assert.equal(requests[0].options.headers.originator, undefined);
-  assert.equal(requests[1].options.headers["user-agent"], "codex_cli_rs/custom (owned-test)");
-  for (const bad of ["", "hello\r\nx-injected: yes", "a".repeat(513), "中文", 123]) {
-    assert.throws(() => createGateway({ codexUserAgent: bad }), /codexUserAgent/);
+  assert.equal(requests[0].options.headers["user-agent"], PELICAN_USER_AGENT);
+  assert.equal(requests[1].options.headers["user-agent"], PELICAN_USER_AGENT);
+  for (const header of ["originator", "session-id", "thread-id", "x-client-request-id"]) {
+    assert.equal(requests[1].options.headers[header], undefined);
   }
+  assert.deepEqual(JSON.parse(requests[1].options.body), { model: generation.model.id,
+    input: [{ type: "message", role: "developer", content: [{ type: "input_text", text: PELICAN_INSTRUCTIONS }] },
+      { type: "message", role: "user", content: [{ type: "input_text", text: generation.prompt }] }],
+    tools: [], tool_choice: "auto", parallel_tool_calls: false, store: false, stream: true });
+  assert.ok(!requests[1].options.body.includes("client_metadata"));
   assert.throws(() => createGateway({ requestMode: "guess" }), /requestMode/);
 });
 
-test("real loopback HTTP mock receives Codex wire headers and body and streams back the artwork", async (t) => {
+test("explicit neutral Responses mode completes with fixed identity and isolated generation sessions", async (t) => {
+  const requests = [];
+  const gateway = createGateway({ ...await gatewayOptions(t), requestMode: "responses", codexUserAgent: "ignored\r\nunsafe-legacy-UA",
+    fetcher: async (url, options) => { requests.push({ url, options }); return streaming(delta(svg) + completed()); } });
+  assert.equal(gateway.requestMode, "responses");
+  let output = "";
+  assert.equal((await gateway.generate({ ...generation, onText: (text) => { output += text; } })).finishReason, "stop");
+  await gateway.generate(generation);
+  assert.equal(output, svg);
+  assert.equal(requests[0].url, "http://127.0.0.1:3425/v1/responses");
+  assert.equal(requests[0].options.headers["user-agent"], PELICAN_USER_AGENT);
+  assert.notEqual(requests[0].options.headers["x-magpie-session"], requests[1].options.headers["x-magpie-session"]);
+  for (const header of ["originator", "session-id", "thread-id", "x-client-request-id", "x-magpie-caller-agent"]) {
+    assert.equal(requests[0].options.headers[header], undefined);
+  }
+  assert.equal(JSON.parse(requests[0].options.body).client_metadata, undefined);
+  assert.equal(JSON.parse(requests[0].options.body).input.at(-1).content[0].text, generation.prompt);
+});
+
+test("real loopback HTTP mock receives the default neutral Chat request and streams artwork", async (t) => {
   const calls = [];
   const server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
     calls.push({ path: req.url, headers: req.headers, body: JSON.parse(text) });
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(delta(svg) + completed());
+    res.end('data: {"choices":[{"index":0,"delta":{"content":' + JSON.stringify(svg) + '},"finish_reason":null}]}\n\n'
+      + 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+      + "data: [DONE]\n\n");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
-  const gateway = createGateway({ env: { MAGPIE_ADDR: `127.0.0.1:${server.address().port}`, MAGPIE_API_KEY: "mock-local-only" } });
+  const gateway = createGateway(await gatewayOptions(t, {
+    env: { MAGPIE_ADDR: `127.0.0.1:${server.address().port}`, MAGPIE_API_KEY: "mock-local-only" } }));
   const records = await runBenchmark({ models: [generation.model], prompt: generation.prompt, generate: (input) => gateway.generate(input) });
   assert.equal(records[0].status, "completed");
   assert.equal(records[0].output, svg);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].path, "/v1/responses");
-  assert.equal(calls[0].headers.originator, "codex_cli_rs");
-  assert.equal(calls[0].headers["user-agent"], CODEX_USER_AGENT);
-  assert.equal(calls[0].body.input.at(-1).content[0].text, generation.prompt);
+  assert.equal(calls[0].path, "/v1/chat/completions");
+  assert.equal(calls[0].headers.originator, undefined);
+  assert.equal(calls[0].headers["user-agent"], PELICAN_USER_AGENT);
+  assert.deepEqual(calls[0].body, { model: generation.model.id, messages: [{ role: "user", content: generation.prompt }], stream: true });
 });

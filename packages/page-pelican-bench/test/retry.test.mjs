@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { loopbackFetch } from "../lib/loopback.mjs";
 import { startServer } from "../lib/server.mjs";
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>';
@@ -11,9 +12,9 @@ async function fixture(t, generate, overrides = {}) {
   const info = await startServer({ port: 0, gateway: { listModels: async () => models, generate }, ...overrides });
   t.after(() => info.close());
   const base = `http://127.0.0.1:${info.port}`;
-  const token = (await (await fetch(base)).text()).match(/name="pelican-token" content="([a-f0-9]{64})"/)?.[1];
+  const token = (await (await loopbackFetch(base)).text()).match(/name="pelican-token" content="([a-f0-9]{64})"/)?.[1];
   assert.ok(token);
-  const api = (path, data) => fetch(`${base}/api/${path}`, { headers: { "x-pelican-token": token,
+  const api = (path, data) => loopbackFetch(`${base}/api/${path}`, { headers: { "x-pelican-token": token,
     ...(data !== undefined ? { "content-type": "application/json" } : {}) },
     ...(data !== undefined ? { method: "POST", body: JSON.stringify(data) } : {}) });
   const state = async () => (await api("state")).json();
@@ -65,7 +66,7 @@ test("retry merges only selected failed rows, preserves job/success preview and 
   assert.equal(during.records[1].outputLength, 0);
   assert.equal(during.records[2].previewId, null);
   assert.equal((await api(`output?job=${initial.id}&index=0`)).status, 200);
-  assert.equal((await fetch(`${base}/preview/${successPreview}/payload`)).status, 200);
+  assert.equal((await loopbackFetch(`${base}/preview/${successPreview}/payload`)).status, 200);
   assert.equal((await api("retry", { job: initial.id, indices: [1] })).status, 409);
   assert.equal((await api("run", options())).status, 409);
   gate.resolve();
