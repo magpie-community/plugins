@@ -13,6 +13,25 @@ const history = model => ({model, include: ['reasoning.encrypted_content'], inpu
 const context = (extra = {}) => ({protocol: 'responses', path: '/v1/responses', options, state: {},
   reject: () => assert.fail('a provider try cannot refuse a request'), ...extra});
 
+test('a remote gateway can retain custom call IDs on both paths', () => {
+  const input = [
+    {type: 'custom_tool_call', id: 'ctc_old', call_id: 'pair', name: 'demo', input: 'hello'},
+    {type: 'custom_tool_call_output', id: 'out_old', call_id: 'pair', output: 'ok'},
+    {type: 'function_call', id: 'fc_old', call_id: 'other', name: 'demo', arguments: '{}'},
+  ];
+  for (const enabled of [true, false]) {
+    const rule = {historyFilter: true, preserveCustomCallId: enabled};
+    const ctx = () => context({options: {providers: {'magpie:remote-magpie': rule}}, provider: {id: 'remote-magpie'}});
+    const direct = middleware.onRequest({model: 'remote-magpie/group/cheap', input}, ctx());
+    const group = middleware.onProvider({model: 'group/cheap', input}, ctx());
+    assert.deepEqual(direct.input, group.input);
+    assert.equal(direct.input[0].id, enabled ? 'ctc_old' : undefined);
+    assert.equal(direct.input[0].call_id, direct.input[1].call_id);
+    assert.equal(direct.input[1].id, undefined);
+    assert.equal(direct.input[2].id, undefined);
+  }
+});
+
 test('a group try is sent what a direct request to that provider is', () => {
   const group = history('group/sol-dedicated');
   const before = structuredClone(group);
