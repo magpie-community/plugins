@@ -17,7 +17,7 @@ async function ask(body, auth = signedIn()) {
   return opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
 }
 
-test("an old 16/32 Trae CN sign-in is asked as a stable 15/64 device, and the sign-in is not changed", () => {
+test("chatDevice makes a stable 15/64 from a 16/32 sign-in without changing it", () => {
   const auth = signedIn({ deviceId: "1234567890123456", machineId: "ab".repeat(16) })
   const site = _internal.SITES["trae-cn"]
   const shaped = _internal.chatDevice(auth, site)
@@ -30,6 +30,72 @@ test("an old 16/32 Trae CN sign-in is asked as a stable 15/64 device, and the si
   const kept = signedIn({ deviceId: "123456789012345", machineId: "cd".repeat(32) })
   expect(_internal.chatDevice(kept, site)).toBe(kept)
   expect(_internal.chatDevice(auth, _internal.SITES["trae-global"])).toBe(auth)
+})
+
+test("a working 16/32 sign-in is asked as the device it signed in with", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "hi" }], ["done", {}]]))
+  const auth = signedIn({ deviceId: "1234567890123456", machineId: "ab".repeat(16) })
+  const res = await ask({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, auth)
+  expect(res.status).toBe(200)
+  expect(f.seen).toHaveLength(1)
+  expect(f.seen[0].headers.get("x-device-id")).toBe(auth.deviceId)
+  expect(f.seen[0].headers.get("x-machine-id")).toBe(auth.machineId)
+})
+
+test("a 16/32 sign-in answered 4011 is asked once more as a stable 15/64, and stays there when that answers", async () => {
+  f = fakeTrae()
+  const auth = signedIn({ deviceId: "1234567890123456", machineId: "ab".repeat(16) })
+  const shaped = _internal.chatDevice(auth, _internal.SITES["trae-cn"])
+  let n = 0
+  f.route("POST /api/agent/v3/llm_utils_chat", () => {
+    n++
+    if (n === 1) return sse([["error", { code: 4011, message: "limited" }]])
+    return sse([["output", { response: "hi" }], ["done", {}]])
+  })
+  const send = await plugin(auth)
+  const res = await send({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(200)
+  expect(f.seen[0].headers.get("x-device-id")).toBe(auth.deviceId)
+  expect(f.seen[1].headers.get("x-device-id")).toBe(shaped.deviceId)
+  expect(f.seen[1].headers.get("x-machine-id")).toBe(shaped.machineId)
+  expect(auth.deviceId).toBe("1234567890123456")
+  const again = await send({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+  expect(again.status).toBe(200)
+  expect(f.seen).toHaveLength(3)
+  expect(f.seen[2].headers.get("x-device-id")).toBe(shaped.deviceId)
+})
+
+test("a 1001 on the derived device is asked again as the stored one, and not derived again", async () => {
+  f = fakeTrae()
+  const auth = signedIn({ deviceId: "1234567890123456", machineId: "ab".repeat(16) })
+  const shaped = _internal.chatDevice(auth, _internal.SITES["trae-cn"])
+  let storedHits = 0
+  f.route("POST /api/agent/v3/llm_utils_chat", (r) => {
+    if (r.headers.get("x-device-id") === shaped.deviceId) return sse([["error", { code: 1001, message: "not signed in" }]])
+    storedHits++
+    if (storedHits === 1) return sse([["error", { code: 4011, message: "limited" }]])
+    return sse([["output", { response: "hi" }], ["done", {}]])
+  })
+  const send = await plugin(auth)
+  const res = await send({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(200)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  expect(f.seen.map((r) => r.headers.get("x-device-id"))).toEqual([auth.deviceId, shaped.deviceId, auth.deviceId])
+  const again = await send({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+  expect(again.status).toBe(200)
+  expect(f.seen).toHaveLength(4)
+  expect(f.seen[3].headers.get("x-device-id")).toBe(auth.deviceId)
+})
+
+test("a 15/64 sign-in answered 4011 is not asked as another device", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 4011, message: "limited" }]]))
+  const auth = signedIn({ deviceId: "123456789012345", machineId: "ab".repeat(32) })
+  const res = await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, auth)
+  expect(res.status).toBe(429)
+  expect(f.seen).toHaveLength(1)
+  expect(f.seen[0].headers.get("x-device-id")).toBe(auth.deviceId)
 })
 
 test("a new 15/64 Trae CN device is not blocked and sends its shape", async () => {
@@ -61,11 +127,8 @@ test("the request is the IDE's: its headers, the device, text parts, the tools n
   const r = f.seen[0]
   expect(r.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(r.headers.get("x-cloudide-token")).toBe("jwt-1")
-  const shaped = _internal.chatDevice(signedIn(), _internal.SITES["trae-cn"])
-  expect(r.headers.get("x-device-id")).toBe(shaped.deviceId)
-  expect(shaped.deviceId).toMatch(/^[1-9]\d{14}$/)
-  expect(r.headers.get("x-machine-id")).toBe(shaped.machineId)
-  expect(shaped.machineId).toMatch(/^[0-9a-f]{64}$/)
+  expect(r.headers.get("x-device-id")).toBe("1234567890123456789")
+  expect(r.headers.get("x-machine-id")).toBe("ab".repeat(16))
   expect(r.headers.get("x-uid")).toBe("u-1")
   expect(r.headers.get("accept")).toBe("text/event-stream")
   const b = r.json

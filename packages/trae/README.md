@@ -60,9 +60,14 @@ device tried, while the official app answered in the same minute; and on
 one machine some 16/32 auths kept working beside others refused (#2358).
 See Errors for what the plugin says then. An auth stored with the old
 16/32 shape is left as stored, because the renewal is bound to it, and is
-not signed out, so an old auth that still works is not interrupted. A chat
-is asked with a stable 15-digit id and 64-hex machine id made from that
-device, so signing in again is not required for the shape. The daily check-in uses a 15-digit id (the device itself when
+not signed out, so an old auth that still works is not interrupted. Its
+chat is asked with that stored device. After the model host answers it
+4011, the same request is asked once more as a stable 15-digit id and
+64-hex machine id made from it, and later chats of that account use that
+device; a 1001 on it goes back to the stored device and is not asked that
+way again. Signing in again is what changes the device the token was
+issued for. An account refused on every device is unchanged (plugins#2409).
+The daily check-in uses a 15-digit id (the device itself when
 already 15 digits, else one made from it; see Daily check-in).
 
 ### Enterprise (SaaS) accounts
