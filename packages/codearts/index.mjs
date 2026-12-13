@@ -1533,7 +1533,12 @@ function isOverInferHubLimit(bytes, codeOrText) {
   return bytes > INFERHUB_BODY_LIMIT && /InferHub\.001001005\b/.test(String(codeOrText ?? ""))
 }
 
-/** A 401/400 that only means the temporary AK/SK/security-token went stale. */
+/**
+ * Whether an error BODY says the temporary AK/SK/security token went stale.
+ * This reads the body only; the HTTP status is decided by the caller. The chat
+ * path sends a matching 401, 400 or even 403 through STS renewal, while other
+ * request paths renew only on a 401.
+ */
 function isStaleCredential(text) {
   return /APIG\.0(301|307|602)|security token has expired|verify ak sk signature fail/i.test(String(text ?? ""))
 }
@@ -2064,9 +2069,10 @@ function gatewayRefusedResponse(text) {
  * - `TM.00001041` (a 400, or a 200's first event) is retried, re-signed, until
  *   a session frees or the budget runs out — then a 429, which magpie fails
  *   over on;
- * - a stale credential (401, `APIG.0602`) is renewed once and the request sent
- *   again; when STS turns the renewal away for good, a 401 marks the sign-in,
- *   and when it only fails for now, a 503 keeps it;
+ * - a stale credential (HTTP 401, or a body carrying stale-token words such
+ *   as `APIG.0602` — including on a 403) is renewed once and the request sent
+ *   again; STS turning the refresh token down for good marks the sign-in
+ *   expired, while a temporary renewal failure is a 503 that keeps it;
  * - `benefit not found` on a day not yet claimed claims it and sends again;
  *   otherwise the model goes as the account's builtin one, if it has it;
  * - a 200 carrying only an error (a spent quota, an unknown model) becomes a

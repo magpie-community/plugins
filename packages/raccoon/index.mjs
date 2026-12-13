@@ -2066,12 +2066,16 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
-            // magpie#7668: direct probes showed SenseNova 6.8 Flash rejects
+            // magpie#7668: direct probes saw SenseNova 6.8 Flash reject
             // a replayed `reasoning` alias on stream and non-stream chat, with
-            // equal/different values, and on any message role. Magpie core
-            // keeps `reasoning_content` and drops only `reasoning`, so the
-            // reasoning text survives. Exact ids measured with that 400; an
-            // id-parts test would also match never-measured ids.
+            // equal/different values, and on any message role — but that is
+            // what the probes saw, not what this code does. Only an assistant
+            // turn carrying both `reasoning` and `reasoning_content` is
+            // rewritten below; a lone `reasoning` is real reasoning text and
+            // is left intact, and user/tool turns are never touched. Magpie
+            // core keeps `reasoning_content` and drops only `reasoning`, so
+            // the reasoning text survives. Exact ids measured with that 400;
+            // an id-parts test would also match never-measured ids.
             const modelName = String(requestedModel).split("/").pop() || ""
             const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
             let chatPath = false

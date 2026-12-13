@@ -222,6 +222,75 @@ function answered(s, id, t) {
   touch(s, t)
 }
 
+// ---- WorkBuddy / CodeBuddy -------------------------------------------------
+// <home>/projects/<folder>/<session>.jsonl beside Claude Code's ai-title and
+// file-history-snapshot records, but each message and tool call is an OpenAI
+// Agents item: { type: "message", role, content: [input_text|output_text],
+// status }, { type: "reasoning" }, { type: "function_call", callId, name,
+// arguments } and { type: "function_call_result", callId, status }. What the
+// user typed sits in <user_query> after the harness's <system-reminder>. A
+// stop is an assistant message with status "incomplete" and the error
+// "Request was aborted."; any other incomplete one ended on an error.
+const ITEM_TYPES = new Set(["message", "reasoning", "function_call", "function_call_result"])
+const USER_QUERY = /<user_query>([\s\S]*?)<\/user_query>/g
+
+function buddyItem(s, d, t, counted) {
+  const pd = d.providerData && typeof d.providerData === "object" ? d.providerData : {}
+  if (d.type === "message" && d.role === "user") {
+    // history put back into a session (a fork, a resend) runs nothing
+    if (pd.skipRun) return
+    const txt = textOf(d.content)
+    const asked = [...txt.matchAll(USER_QUERY)].map((x) => x[1].trim()).filter(Boolean).join("\n")
+    if (prompted(s, asked || txt, t)) return
+    // only the harness's own words (a reminder, "please continue"): the
+    // agent still runs on them
+    if (txt.trim()) { s.phase = "thinking"; s.error = ""; touch(s, t) }
+    return
+  }
+  if (pd.model) s.model = String(pd.model)
+  const u = pd.usage
+  if (u && typeof u === "object") {
+    const n = (k) => (Number.isFinite(u[k]) ? u[k] : 0)
+    const cached = (Array.isArray(u.inputTokensDetails) ? u.inputTokensDetails : [u.inputTokensDetails])
+      .reduce((a, x) => a + (Number.isFinite(x?.cached_tokens) ? x.cached_tokens : 0), 0)
+    const prompt = n("inputTokens"), out = n("outputTokens")
+    if (prompt + out > 0) s.context = prompt + out
+    // one response's usage rides on each item it made: count it once
+    const key = pd.messageId || pd.conversationRequestId || ""
+    if (!key || !counted.has(key)) {
+      if (key) counted.add(key)
+      addTokens(s, t, Math.max(0, prompt - cached) + out)
+    }
+  }
+  if (d.type === "reasoning") {
+    if (s.phase !== "tool" && s.phase !== "ask") s.phase = "thinking"
+    touch(s, t)
+    return
+  }
+  if (d.type === "function_call") { called(s, d.callId || d.id, d.name, d.arguments, t); return }
+  if (d.type === "function_call_result") {
+    // a streaming tool rewrites its result while it runs
+    if (d.status === "in_progress") { touch(s, t); return }
+    answered(s, d.callId || d.id, t)
+    return
+  }
+  if (d.type !== "message" || d.role !== "assistant") return
+  const txt = textOf(d.content).trim()
+  if (d.status === "incomplete") {
+    const why = String(pd.error?.message || "")
+    if (/^Request was aborted/i.test(why) || /^Interrupted by user$/i.test(txt)) s.phase = "aborted"
+    else { s.phase = "error"; s.error = clip(why || txt, 160) }
+    s.pending = []
+    touch(s, t)
+    return
+  }
+  if (txt) { s.reply = clip(txt, TEXT_MAX); message(s, "assistant", txt, t) }
+  // a reply with calls of its own still waiting is not the turn's end
+  if (d.status === "in_progress") s.phase = "thinking"
+  else if (!s.pending.length) s.phase = "done"
+  touch(s, t)
+}
+
 // ---- Claude Code (and the agents that keep its format) ---------------------
 // ~/.claude/projects/<folder>/<session>.jsonl: one line per message; an
 // assistant message with tool_use blocks, then a user message whose
@@ -229,6 +298,7 @@ function answered(s, id, t) {
 function claudeEvents(s, opts) {
   if (opts.subagent) s.subagent = true
   const responseUsage = new Map()
+  const buddyUsage = new Set()
   return (d) => {
     const t = ms(d.timestamp)
     if (d.sessionId && !s.id) s.id = d.sessionId
@@ -236,6 +306,9 @@ function claudeEvents(s, opts) {
     if (d.type === "custom-title" && d.customTitle) { s.title = clip(d.customTitle, TITLE_MAX); s.named = true }
     else if (d.type === "ai-title" && d.aiTitle && !s.named) s.title = clip(d.aiTitle, TITLE_MAX)
     if (d.isSidechain && !s.subagent) return
+    // WorkBuddy and CodeBuddy write the same folders and title records, but
+    // their messages and tool calls as OpenAI Agents items (#2444)
+    if (ITEM_TYPES.has(d.type)) { buddyItem(s, d, t, buddyUsage); return }
     const m = d.message
     if (!m) return
     if (d.type === "user" && m.role === "user") {
