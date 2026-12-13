@@ -561,16 +561,31 @@ const newDevice = (site) => ({
 // digit is never 0 (a 0 would make it 14 digits as a number): it is the
 // account's own device in the shape Trae CN takes, not a new device to get
 // past a refusal, and a 9095 (this device is in for today) on it stays the
-// day's answer. The chat's pages and the renewal keep the device the
-// account signed in with (15 digits and 64 hex since 0.2.71; 16/32 before):
-// nothing says they want another, and the device is bound into the renewed
-// JWT.
+// day's answer. The renewal keeps the device the account signed in with:
+// it is bound into the renewed JWT. A chat whose stored device is not
+// already 15 digits and 64 hex is asked as chatDevice.
 function ugDevice(a) {
   const id = String(a.deviceId ?? "")
   if (/^\d{15}$/.test(id)) return id
   if (!id && !a.uid) return id
   const n = BigInt("0x" + createHash("sha256").update(`trae-cn-device\0${id}\0${a.uid ?? ""}`).digest("hex").slice(0, 30))
   return String(100_000_000_000_000n + (n % 900_000_000_000_000n))
+}
+
+// chatDevice is the device a Trae CN chat is asked as. Login and renewal
+// keep the stored device. The model host turns a 16-digit id and a 32-hex
+// machine id away with 4011, and has answered a stable 15-digit id and
+// 64-hex machine id on the same account (0.2.71). The ids are made from
+// the account's own device, the same every time, and the stored sign-in
+// is not changed.
+function chatDevice(a, site) {
+  if (site?.id !== "trae-cn") return a
+  const deviceId = ugDevice(a)
+  if (!/^\d{15}$/.test(deviceId)) return a
+  const mid = String(a.machineId ?? "")
+  const machineId = /^[0-9a-f]{64}$/i.test(mid) ? mid : createHash("sha256").update(`trae-cn-machine\0${mid}\0${a.uid ?? ""}`).digest("hex")
+  if (deviceId === a.deviceId && machineId === a.machineId) return a
+  return { ...a, deviceId, machineId }
 }
 
 // newDeviceKey is the device's key pair, an ECDSA P-256 one as the clients
@@ -5735,7 +5750,7 @@ const makePlugin = (site) => async ({ client }) => {
                 debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 const res = await fetch(host + "/api/agent/v3/llm_utils_chat", {
                   method: "POST",
-                  headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
+                  headers: ideHeaders(chatDevice(a, site), site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
                   body: JSON.stringify(sent),
                   signal: ac.signal,
                 })
@@ -5810,7 +5825,7 @@ const makePlugin = (site) => async ({ client }) => {
                   debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   const r = await fetch(host + "/api/agent/v3/llm_utils_chat", {
                     method: "POST",
-                    headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
+                    headers: ideHeaders(chatDevice(a, site), site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
                     body: JSON.stringify(body),
                     signal: ac.signal,
                   })
@@ -5886,4 +5901,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }

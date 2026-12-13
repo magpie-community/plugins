@@ -59,10 +59,10 @@ needed**. The shape is not all that decides, though: on another account
 device tried, while the official app answered in the same minute; and on
 one machine some 16/32 auths kept working beside others refused (#2358).
 See Errors for what the plugin says then. An auth stored with the old
-16/32 shape cannot be rebound in place: sign in again to use the current
-shape. It is left as stored, not
-signed out automatically, so an old auth that still works is not
-interrupted. The daily check-in uses a 15-digit id (the device itself when
+16/32 shape is left as stored, because the renewal is bound to it, and is
+not signed out, so an old auth that still works is not interrupted. A chat
+is asked with a stable 15-digit id and 64-hex machine id made from that
+device, so signing in again is not required for the shape. The daily check-in uses a 15-digit id (the device itself when
 already 15 digits, else one made from it; see Daily check-in).
 
 ### Enterprise (SaaS) accounts

@@ -17,6 +17,21 @@ async function ask(body, auth = signedIn()) {
   return opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
 }
 
+test("an old 16/32 Trae CN sign-in is asked as a stable 15/64 device, and the sign-in is not changed", () => {
+  const auth = signedIn({ deviceId: "1234567890123456", machineId: "ab".repeat(16) })
+  const site = _internal.SITES["trae-cn"]
+  const shaped = _internal.chatDevice(auth, site)
+  expect(shaped).not.toBe(auth)
+  expect(shaped.deviceId).toMatch(/^[1-9]\d{14}$/)
+  expect(shaped.machineId).toMatch(/^[0-9a-f]{64}$/)
+  expect(_internal.chatDevice(auth, site)).toEqual(shaped)
+  expect(auth.deviceId).toBe("1234567890123456")
+  expect(auth.machineId).toBe("ab".repeat(16))
+  const kept = signedIn({ deviceId: "123456789012345", machineId: "cd".repeat(32) })
+  expect(_internal.chatDevice(kept, site)).toBe(kept)
+  expect(_internal.chatDevice(auth, _internal.SITES["trae-global"])).toBe(auth)
+})
+
 test("a new 15/64 Trae CN device is not blocked and sends its shape", async () => {
   f = fakeTrae()
   f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "hi" }], ["done", {}]]))
@@ -46,8 +61,11 @@ test("the request is the IDE's: its headers, the device, text parts, the tools n
   const r = f.seen[0]
   expect(r.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(r.headers.get("x-cloudide-token")).toBe("jwt-1")
-  expect(r.headers.get("x-device-id")).toBe("1234567890123456789")
-  expect(r.headers.get("x-machine-id")).toBe("ab".repeat(16))
+  const shaped = _internal.chatDevice(signedIn(), _internal.SITES["trae-cn"])
+  expect(r.headers.get("x-device-id")).toBe(shaped.deviceId)
+  expect(shaped.deviceId).toMatch(/^[1-9]\d{14}$/)
+  expect(r.headers.get("x-machine-id")).toBe(shaped.machineId)
+  expect(shaped.machineId).toMatch(/^[0-9a-f]{64}$/)
   expect(r.headers.get("x-uid")).toBe("u-1")
   expect(r.headers.get("accept")).toBe("text/event-stream")
   const b = r.json
