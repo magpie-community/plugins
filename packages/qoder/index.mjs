@@ -259,20 +259,21 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
 const ALPHABET = "_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!"
 
 function segmentEncode(bytes) {
-  let s = ""
+  const out = Buffer.alloc(4 * Math.ceil(bytes.length / 3))
+  let at = 0
   let acc = 0
   let nb = 0
-  for (const b of bytes) {
-    acc = ((acc << 8) | b) & 0xffffff
+  for (let i = 0; i < bytes.length; i++) {
+    acc = ((acc << 8) | bytes[i]) & 0xffffff
     nb += 8
     while (nb >= 6) {
       nb -= 6
-      s += ALPHABET[(acc >> nb) & 63]
+      out[at++] = ALPHABET.charCodeAt((acc >> nb) & 63)
     }
   }
-  if (nb > 0) s += ALPHABET[(acc << (6 - nb)) & 63]
-  while (s.length % 4) s += "$"
-  return s
+  if (nb > 0) out[at++] = ALPHABET.charCodeAt((acc << (6 - nb)) & 63)
+  out.fill(36, at)
+  return out.toString("ascii")
 }
 
 function swapThirds(s) {
