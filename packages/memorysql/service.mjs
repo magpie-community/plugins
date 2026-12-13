@@ -55,6 +55,9 @@ const STATIC = new Map([
 
 function securityHeaders(res, port) {
   const origin = `http://127.0.0.1:${port}`
+  // 不设 frame-ancestors：magpie 的插件页是 sandbox iframe，带路页会
+  // location.replace 到本服务；'none' 会让 magpie 窗口里整个页面被浏览器拒绝
+  // （实机症状：插件页打不开）。API 仍靠每次启动的随机 token + Host/Origin 校验。
   res.setHeader('content-security-policy', [
     `default-src 'self' ${origin}`,
     `script-src 'self' ${origin}`,
@@ -62,8 +65,7 @@ function securityHeaders(res, port) {
     `img-src 'self' data: ${origin}`,
     `connect-src 'self' ${origin}`,
     "base-uri 'none'",
-    "form-action 'none'",
-    "frame-ancestors 'none'"
+    "form-action 'none'"
   ].join('; '))
   res.setHeader('referrer-policy', 'no-referrer')
   res.setHeader('x-content-type-options', 'nosniff')
@@ -208,6 +210,10 @@ async function api(req, res, url, options, backendPromise) {
     if (url.pathname === '/api/sessions/remove' && method === 'POST') {
       if (!requireUi()) return
       return json(res, 200, ui.deleteSessions(body))
+    }
+    if (url.pathname === '/api/sessions/rename' && method === 'POST') {
+      if (!requireUi()) return
+      return json(res, 200, ui.renameSession(body))
     }
     if (url.pathname === '/api/app/status') {
       if (!requireUi()) return
