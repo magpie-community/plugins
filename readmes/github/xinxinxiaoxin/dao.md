@@ -27,7 +27,7 @@ Keep Magpie's Middleware feature enabled. Magpie manages the plugin runtime.
 
 A bare origin receives the `/v1` suffix automatically. An explicit path prefix is preserved. The address is editable; new requests use the saved address while requests already in progress keep their original destination.
 
-The default shared concurrency limit is **5**, across conversations, models, and accounts. Saving a new limit takes effect without restarting the plugin host. Lowering the limit lets existing requests finish and queues new ones until capacity is available.
+The default shared concurrency limit is **5**, across conversations, models, and accounts. When a slot opens, the plugin wakes the next queued request in the same host. It checks the shared limit and cooldown again before sending, including while two hosts overlap during a reload. Saving a new limit takes effect without restarting the plugin host. Lowering the limit lets existing requests finish and queues new ones until capacity is available.
 
 The native **Fetch models** button reads QianDao's current `/v1/models` list using the saved API key. dao supplies candidates; your selections stay in Magpie's provider editor. Magpie may also request the list when signing in or starting its plugin host. dao does not poll for models. The provider ID remains `qiandao-gateway`.
 
@@ -75,7 +75,7 @@ The plugin preserves the selected model, reasoning effort, cache-related fields,
 
 Magpie stores the API key. dao stores settings, scheduling metadata, manually added model IDs, and the last successful model list per account under `qiandao-gateway/` in Magpie's data directory. These files contain neither conversation bodies nor API keys. Model caches are scoped to the configured Base URL.
 
-The dashboard uses the colors and default fonts Magpie shares with plugins and follows light and dark theme changes while open. Both tabs show occupied concurrency slots against the saved limit, queued requests, shared cooldown and the upstream error rate. A dash means there are no attempts to measure yet; 0% means attempts were recorded and none failed. The connection indicator refers to the local settings service, not to QianDao's availability. **连接与状态** holds the connection settings, optional manual models and the current host's latest 20 results.
+The dashboard follows Magpie's colors, fonts and light or dark theme. Switching away from dao in the sidebar or hiding the window pauses polling. Returning to the page starts a fresh status request immediately and ignores older replies. Both tabs show occupied concurrency slots against the saved limit, queued requests, shared cooldown and the upstream error rate. A dash means there are no attempts to measure yet. 0% means attempts were recorded and none failed. The connection indicator shows whether the local settings service is reachable. **连接与状态** holds the connection settings, optional manual models and the current host's latest 20 results.
 
 The **报错记录** tab shows each failure's local date and time, original numeric status or error code, attempt number and a plain-language explanation. It has category filters and lists 20 errors per page. The page shows the retry schedule, remaining shared cooldown, and each failure's earliest retry wait or observed wait if the next attempt has been recorded. The observed wait includes queueing. Older rows without a recorded wait display **未记录**. A later success in the same request marks the earlier failure as recovered. The percentage is based on the most recent 100 recorded upstream attempts, not on conversations or final request failures. The log survives host reloads and excludes client cancellations.
 
@@ -100,7 +100,7 @@ npm pack
 Pass a release archive as the final argument to test its contents:
 
 ```sh
-node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.14.tgz
+node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.16.tgz
 ```
 
 For comparison with the original gateway:

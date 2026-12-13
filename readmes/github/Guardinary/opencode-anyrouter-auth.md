@@ -9,7 +9,7 @@
 ### 从 GitHub 安装（发布版）
 
 ```sh
-magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.3.2
+magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.3.3
 magpie plugin login anyrouter
 magpie quota anyrouter --json
 ```
@@ -63,9 +63,9 @@ magpie quota anyrouter --json
 ## 模型与协议
 
 - 模型 Key 不进入站点请求；PAT 不进入模型请求。
-- Responses 使用 `@ai-sdk/openai`，Messages 使用 `@ai-sdk/anthropic`，Gemini 使用 `@ai-sdk/google`。原生 Gemini 默认添加 Antigravity CLI 请求头（受 `send-codex-headers` 开关控制），`cc-format` 默认走 Messages，不添加 Antigravity 身份。
+- Responses 使用 `@ai-sdk/openai`，Messages 使用 `@ai-sdk/anthropic`，Gemini 使用 `@ai-sdk/google`。原生 Gemini 默认添加 Antigravity CLI 请求头（受独立的 `send-antigravity-headers` 开关控制），`cc-format` 默认走 Messages，不添加 Antigravity 身份。
 - Gemini 只归一化已知工具/结构化输出 Schema 中的数值字符串，不遍历 `contents`、签名或数据字段；沿用 4 MiB / 2 秒检查上限。Responses 增加完整自定义工具内联与 `/responses/compact` 兼容；纯 `{id}` 服务端引用阻止内联，非 strict 工具只清理闭合属性表中无效的 `required` 项。未注册的 `/responses/input_tokens` 仍拒绝。
-- 支持 `send-codex-headers`、`claude-code-compat`、`portable-responses`、`text-filter`、`codex-session-repair` 和 `request-diagnostics` 开关。
+- 支持 `send-codex-headers`（Responses）、`send-antigravity-headers`（原生 Gemini）、`claude-code-compat`、`portable-responses`、`text-filter`、`codex-session-repair` 和 `request-diagnostics` 开关。
 - 模型请求只发往官方 `https://anyrouter.top` 及已识别路径；未知路径、外域、URL 凭据和重定向在发送前拒绝。
 - 明确的 `401 unauthorized client detected` 转为保留登录的客户端配置错误，不把 Key 误判过期。已确认的瞬态错误若包含易被宿主误判为 413 的字节上限词组，脱敏后移至 `x-anyrouter-upstream-error` 头（URL 编码、最多 256 字符），保留真实状态与等待提示；不自动重试。
 
@@ -81,7 +81,8 @@ OAuth/密码实现及迁移历史见归档分支 `archive/oauth-login`。
 | --- | --- | --- |
 | `site-pat-today-spend` | 开 | 用 PAT 查询北京时间今日消耗；需要 `usage:read` |
 | `site-external-usage` | 关 | 无模型 Key 账号的站外用量同步 |
-| `send-codex-headers` | 开 | Responses Codex / 原生 Gemini Antigravity 客户端头 |
+| `send-codex-headers` | 开 | 仅 Responses（Codex）客户端头 |
+| `send-antigravity-headers` | 开 | 仅原生 Gemini 的 Antigravity 客户端头 |
 | `claude-code-compat` | 开 | Messages Claude Code 兼容头 |
 | `portable-responses` | 开 | 内联完整 Responses 历史 |
 | `text-filter` | 开 | 本地词表替换 |

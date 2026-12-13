@@ -154,10 +154,14 @@ PR #502 的一轮审核（magpie-community/plugins）指出两件事，都成立
   不写快照、不进页面快照文件；环境变量 `COZE_PROJECT_ID` / `COZE_AUTO_CREATE_PROJECT`
   仍作兜底。没有项目 ID 时默认只报 409、不自动建（建项目会消耗账号资源）。
   **project 通道会在你的扣子编程项目里建一个对话（标题「Magpie 临时推理」），尽力事后删除。**
+- **缓存文件**：`~/.magpie-coze-hub/models.json`（目录 `0700`，按账号分桶）。插件卸载时不会
+  自动删除，确认不需要可直接删，下次运行自动重建。
 - **运行时依赖**：官方 Coze CLI 以 **vendor** 方式随包（`vendor/coze-cli/`，MIT，ByteDance），
   既用于登录取 clientId，也用于列 project（云端桥接通道要 project_id）。它只 require
-  `chalk` / `commander` / `form-data` / `lodash` / `mitt` / `omelette` / `undici` / `ws` 这几个
+  `chalk` / `commander` / `form-data` / `lodash` / `mitt` / `omelette` / `proxy-agent` / `undici` / `ws` 这几个
   runtime 依赖；**不再依赖 npm 上的 `@coze/cli`**（那会带未锁版本的 `skills@latest`），也没有 postinstall。
+  `proxy-agent` 钉在 `8.0.3`：设了 `HTTP(S)_PROXY` / `ALL_PROXY` 时，CLI 会在**加载时** `import("proxy-agent")`，
+  缺了它每条命令（含登录 `config get clientId`）都会直接失败。
 - **来源与许可**：移植自 npm 包 `magpie-coze-home@0.9.2`（作者 jinghong993，MIT），
   原包 LICENSE 全文随包（`LICENSES/magpie-coze-home-MIT.txt`），署名见 NOTICE.md。
 - **真机验证（2026-12-12，本机已有扣子账号）**：目录拉到 14 条（project 10 / integration 4）、
@@ -368,13 +372,18 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
      `usage_month` 的 `consumed_credits` / `limit_credits` / `remaining_credits` 与控制台
      同源，**原样透出、零折算**，`window_end` 直接当重置点。出「周度积分」「月度积分」两条带百分比的窗口。
   2. **资源包** —— `GET /billing-api/v1/respack/month-overview`（`api.qiniu.com`，财务对外 API）。
-     只取 `item_name` 命中「AI / 大模型 / 推理 / token」的那一条，出
-     「本月剩余 X / 共 Y token（已用 Z）」。⚠️ 同账号还有 CDN / 存储资源包，混进来会把 GB 当 token，
-     所以按计费项名过滤；资源包**没有作废时间**，窗口只挂「下月 1 号」的重置点。
+     `item_name` 命中「AI / 大模型 / 推理 / token」的计费项**每条一个窗口**（issue #35：真机见过
+     两张 —— 通用 + 全模态，覆盖的模型不同，只列第一张等于谎报另一类没额度），各出
+     「本月剩余 X / 共 Y token（已用 Z）」；多张时窗口名带序号（`资源包额度 1/2`）。
+     ⚠️ 同账号还有 CDN / 存储资源包，混进来会把 GB 当 token，所以按计费项名过滤；
+     资源包**没有作废时间**，窗口只挂「下月 1 号」的重置点。
   3. **按量折算** —— `/v3/stat/usage/apikey/cost?type=day|month` + `/v1/market/models` 价目表，
      `积分 = tokens × 单价(¥/token) / ¥0.000004`。官方扣分含闲时倍率与额外系数，折算对不平，
      所以只作兜底（`qiniuPlanPoints` 手填总额才出百分比）。
   三级都拿不到数字 → 退回 token 档位口径（`今日已用 N token`）。
+  **声明了每日额度**（`qiniuDailyQuota` / `qiniuActivityTier`）时，每日窗口与三级给出的窗口**并列**
+  显示（issue #35：每日免费额度与订阅 / 自购资源包是两笔额度，谁也不该顶掉谁）；没声明则维持原样，
+  三级有数就只出三级的窗口。
 - **订阅端点不折算**：早期实现用 cost 的 fee × 250000 反推积分，真机对账是 1815 万 vs 控制台
   1133 万（闲时倍率在服务端算），已废弃。订阅端点有数据时**不再请求** cost 与资源包。
 - **配置页可直接填**（issue #31）：侧栏页「七牛云额度」一节有 AccessKey / SecretKey（密码框）/
@@ -392,7 +401,8 @@ Google 对这个自动化标记直接拒掉（`--disable-blink-features=Automati
     对不上的 key 只报「本月已用」，不套额度。
   第三级积分数据来自 `/v3/stat/usage/apikey/cost?type=day|month` 与 `/v1/market/models` 的
   `pricing_rules_v2`（价目表缓存 6 小时）。三级都失败、key 没对上、或价目表查不到计费项时，
-  卡片退回 token 口径（`今日已用 N token`），并可按 `qiniuDailyQuota` / `qiniuActivityTier` 算剩余。
+  卡片退回 token 口径（`今日已用 N token`），并可按 `qiniuDailyQuota` / `qiniuActivityTier` 算剩余
+   （声明了每日额度后，即使三级里有数，每日窗口也会一并显示）。
 - **带工具的请求不再恒 400**（0.13.14 起）：`tools[].function.parameters` 发出去之前做
   schema 规范化（剥根级 `$schema`/`$id`、裸 schema 补 `type:'object'`、`object` 缺
   `properties` 补 `{}`、`array` 缺 `items`、`pattern` 里 `\0`→`\x00`，递归子 schema）；

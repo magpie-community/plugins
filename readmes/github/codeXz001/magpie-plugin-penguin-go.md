@@ -5,11 +5,11 @@ Agent2API / Magpie 的 **Penguin Go**（`https://go.penguin.ooo`）独立脚本�
 ## 功能
 
 - **MMSP ↔ OpenAI 协议转换**：在 `auth.loader.fetch` 内自动将 OpenAI Chat Completions 请求转换为 Penguin Go 的 MMSP（`POST /api/v1/stream`），并实时还原 SSE 流与非流式响应（含 `reasoning_content`、`tool_calls`，以及 Gemini `thought_signature` / DeepSeek `encrypted_content` `fidelity` 缓存回放）。
-- **四种登录方式**：
+- **Gemini 工具参数兼容转换**（`lib/google-schema.mjs`，仅对 `gemini-*` 模型生效）：展开本地 `$ref` 并移除 `$defs` / `definitions`；消除 `type` + `anyOf` 共存冲突；`oneOf` → `anyOf`、数组型 `type` → `nullable` / `anyOf`、`const` → `enum` 或说明；非字符串 `enum` 写入 `description`；`exclusiveMinimum/Maximum` 只转 `minimum`/`maximum`（不生成 Google 拒绝的 `not`/`allOf`）。外部引用、缺失引用与循环引用抛明确错误并由插件返回 HTTP 400。
+- **三种登录方式**（已屏蔽临时邮箱一键建号渠道）：
   1. **浏览器登录（推荐）**：启动独立临时配置目录的 Chrome / Edge 打开 `https://go.penguin.ooo/login`，完成登录/OAuth 后自动捕获网页会话 Cookie 并读取或创建可用的 `ep_` API Key。
   2. **网页 Cookie 登录**：粘贴已登录页面的 Cookie 字符串，支持自动读取/创建 `ep_` API Key，完整解锁余额与签到。
   3. **API Key 登录**：直接粘贴 `ep_...` 密钥接入对话与模型列表。
-  4. **临时邮箱一键建号登录（自动领 5 元额度）**：内置零依赖临时邮箱客户端（`mail.tm` / `mail.shiro.team`，不依赖本机 Python 或外部脚本），跨平台自动创建邮箱、收取 6 位验证码完成注册登录（内置邀请码 `MoFsN788c7wE`）并领取 5 元通用余额。
 - **Token 自动续期**：
   - 接入 `auth.refresh` 与 `refreshLead`，支持 `qying.site` `authCookie` 静默 SSO 续期、邮箱池重收验证码重登（自动过滤历史旧信），以及 `usage` / `checkin` 遇到 `401` 时的会话与 `ep_` 密钥自愈。
 - **余额与每日签到**：

@@ -1,5 +1,8 @@
 # TokenPlus for Magpie
 
+[![MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/TanCan1998/magpie-provider-tokenplus/main?style=flat-square)](https://github.com/TanCan1998/magpie-provider-tokenplus/commits/main)
+
 通过 Magpie 的供应商插件接入 TokenPlus。使用项目 API Key 登录后，插件从官方 `/v1/models` 分页读取该项目可用的文本输出模型，并保留 TokenPlus 返回的完整模型 ID。
 
 ## 安装与登录

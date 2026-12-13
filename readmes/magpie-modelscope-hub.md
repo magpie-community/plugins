@@ -8,7 +8,8 @@
 | `modelscope-ai` | `modelscope.ai` | 同上；账号要先在站点绑定阿里云，否则一律 403 |
 
 模型目录、上下文窗口、图片能力、思考档位、魔粒倍率，全部来自仓库根目录的
-`catalog.json`，由 `scripts/sync-catalog.mjs` 探测生成。源码里没有手写的模型表。
+`catalog.json`，由 `scripts/sync-catalog.mjs` + `scripts/measure-rates.mjs` 探测生成；
+运行时遇到新模型还会现场补探一次，结果写进 `learned.json`。源码里没有手写的模型表。
 
 ## 安装
 
@@ -35,7 +36,7 @@ magpie plugin login modelscope-ai
 
 ## 模型目录
 
-`provider.models` 每次被调用会问一次厂商的 `/v1/models`，按令牌缓存 30 分钟。
+`provider.models` 每次被调用会问一次厂商的 `/v1/models`，按令牌缓存 2 分钟。
 但这个接口只回 id——上下文多大、收不收图、是不是思考模型、能不能调、一次扣多少
 魔粒，一个都没有。这些全在 `catalog.json` 里。
 
@@ -73,12 +74,21 @@ magpie plugin login modelscope-ai
 
 ### 运行时怎么跟上新模型
 
-`/v1/models` 里出现 catalog 没见过的 id 时，插件当场补两样免费的：模型页的
-pipeline 和仓库的 `config.json`。按 `created` 倒序取最新的 3 个，再各发一次
-`max_tokens: 4` 的 chat 确认能不能调，结果只写在内存里。同一个 id 10 分钟内不重复探。
+`/v1/models` 里出现 catalog 没见过的 id（或 learned 里的状态已经超过 7 天）时，
+插件当场补探：模型页的 pipeline、仓库的 `config.json` 窗口（两个免费 GET），一次
+`max_tokens: 4` 的 chat 确认能不能调/是不是思考模型，再用这次 chat 前后的账单差
+读出倍率；思考模型的档位再发一次非法 `reasoning_effort` 拿网关的枚举（400，不计费），
+模型卡只当兜底。按 `created` 倒序取最新的 3 个，同一个 id 10 分钟内不重复探。
 
-补不到的一律按纯文本、128K 先列出来，不声明图片能力，也不编档位——将来上线的视觉
-模型仍然能收到图，不会被本地网关先挡掉。
+catalog 里已经 `ok`、只是没有倍率的模型，也会每小时补一次“只测倍率”的探活：
+打一次最小 chat、读账单差，不动 status / 窗口 / 档位——避免一次临时 400 把确认
+可调的模型标死。
+
+补出来的字段同时写进程内 catalog 和 `%LOCALAPPDATA%\magpie-modelscope-hub\learned.json`
+（可用 `MAGPIE_MODELSCOPE_LEARNED` 改路径，设成 `off` 关闭）。重启后自动合并，
+catalog 已有的字段优先，学到的只补空。补不到的一律按纯文本、128K 先列出来，
+不声明图片能力，也不编档位——将来上线的视觉模型仍然能收到图，不会被本地网关
+先挡掉。
 
 ### 手动同步
 
@@ -88,11 +98,17 @@ npm run sync -- --fresh                       # 全部重测
 npm run sync -- --free                        # 只拉免费属性，不花魔粒
 npm run sync -- --cn                          # 只扫国内站（--ai 只扫国际站）
 node scripts/sync-catalog.mjs --only "Qwen/Qwen4-35B-A3B" --fresh
+
+npm run rate                                  # 只测 status=ok 且还没有 rate 的模型
+npm run rate -- --all                         # 全部重测倍率（换账号/怀疑旧值）
+npm run rate -- --only "Qwen/Qwen4-35B-A3B"   # 只测指定模型
+node scripts/measure-rates.mjs --ai           # 国际站，参数同上
 ```
 
-每测完 3 个模型落盘一次，中途中断不会丢掉已经花掉的魔粒。`ctx <= 131072` 的模型跳过
-实测——config 一直准，而 SQL 类小模型吃十几万字符的探针要跑好几分钟。国内站全量大约
-5 分钟。
+sync 每测完 3 个模型落盘一次，rate 每测成一个就写回；中途中断都不会丢掉已经花掉的
+魔粒。`ctx <= 131072` 的模型跳过实测——config 一直准，而 SQL 类小模型吃十几万字符的
+探针要跑好几分钟。国内站全量大约 5 分钟。`npm run rate` 是独占的批处理窗口：每个模型
+打一次最小请求 + 读账单，失败的模型会留空，下次再补。
 
 ---
 
@@ -146,8 +162,10 @@ node scripts/sync-catalog.mjs --only "Qwen/Qwen4-35B-A3B" --fresh
 所以这张表也是测出来的：打一次 `max_tokens: 1` 的最小请求，读当天账单，看哪个
 `model_tier` 的 `count` 加了 1，`total_amount / count` 就是单价。
 
-没测到（401、`unsupported`）的模型不给 `rate`，新上架还没测的也不显示倍率——不是免费。
-magpie 的选择器会把它画成 `2×` 这样的小标签。
+运行时 `enrich` 会复用新模型那次探活的调用，前后读两次账单把倍率一起读出来；
+批量补测用 `npm run rate`。没测到（401、`unsupported`、并发导致账单归因不了）的
+模型不给 `rate`，新上架还没测的也不显示倍率——不是免费。magpie 的选择器会把它
+画成 `2×` 这样的小标签。
 
 ## 逐笔魔粒
 
@@ -205,9 +223,10 @@ ModelScope 没有签到接口。`GET /api/v1/users/login/info` 本身就是一�
 node --test
 ```
 
-28 个用例。单元测试覆盖北京时间换算、账单汇总与分桶、用量卡三种形态、状态映射、窗口
-优先级、档位顺序、兜底筛选和两个 provider 的钩子形状；另有 1 个 catalog 完整性检查，
-以及 2 个端到端（本地假站点，跑通签到→到账→用量卡→模型列表，和 401 标记过期）。
+32 个用例。单元测试覆盖北京时间换算、账单汇总与分桶、用量卡三种形态、状态映射、窗口
+优先级、档位顺序（网关枚举与模型卡两条路）、倍率差值归因、learned 合并、兜底筛选和两个
+provider 的钩子形状；另有 1 个 catalog 完整性检查，以及 2 个端到端（本地假站点，跑通
+签到→到账→用量卡→模型列表，和 401 标记过期）。
 
 ## 排错
 

@@ -14,7 +14,7 @@ Open **one hundred rounds** in the sidebar, select the providers to protect, and
 
 In Antigravity, choose a direct `provider/model` through Magpie. Its Chat Completions requests can use protection even when Magpie converts them to the provider's Responses API. The plugin summarizes old history at the fallback threshold when the client keeps sending it. The Antigravity interface may continue to show its usual working indicator during this operation.
 
-Leave **Backup summary model** set to **Follow the current model** to summarize with the current model, or choose an enabled conversation model from an enabled provider. The backup model can belong to any enabled provider, including one outside your protection selection. The chosen model receives the conversation content needed for the summary and can incur usage charges. It can also handle eligible native compaction requests on direct routes. Ordinary task requests keep their original routing.
+**Backup summary model** defaults to **Follow the current model**. To use a different model, expand the row, choose an enabled provider, then select one of its enabled conversation models and save. Browsing a different provider keeps your selection until you choose a model. The backup model can belong to any enabled provider, including one outside your protection selection. This setting applies only to this plugin. The chosen model receives the conversation content needed for the summary and can incur usage charges. It can also handle eligible native compaction requests on direct routes. Ordinary task requests keep their original routing.
 
 ## When a conversation gets long
 
@@ -37,7 +37,9 @@ Magpie's configuration directory contains `round-guard/state.json`, under `~/.co
 
 Turning off protection on the plugin page, or deselecting a provider, lets Magpie forward the history supplied by the client again. A long task can then reach the provider's limit. When protection resumes, a saved summary can be reused if the history still matches.
 
-The provider selector starts collapsed and supports search. The settings page loads inside Magpie and saves changes through its options bridge. Both pickers use the local gateway's enabled accounts and published conversation models. The plugin writes a profile-specific catalog of IDs and display names under `ui/.round-guard-catalog/` in its installed directory. A configuration change updates the catalog. If the directory is read-only or the gateway is unavailable, the page can still pause protection and preserve saved choices. A saved backup model that has been disabled is identified on the page so you can replace it.
+Both selectors start collapsed. Search is available for longer lists. The settings page loads a small provider index first, then reads model names for the provider you choose or the saved backup. Returning to the page reloads the index and preserves valid edits. A manual refresh, adding a provider, or choosing a new backup model waits for a fresh gateway check. The page saves changes through Magpie's options bridge.
+
+The plugin builds the index and per-provider model lists under `ui/.round-guard-catalog/` in its installed directory. It uses the local gateway's enabled accounts and published conversation models. Configuration changes trigger a refresh. After setup, the running plugin checks the local gateway about every two seconds, even when the page is closed. It reuses unchanged model lists and updates the timestamp in the index. If the directory is read-only or the gateway is unavailable, you can still pause protection and preserve saved choices. If Magpie has disabled your saved backup, choose another model or follow the current model before resuming protection.
 
 ## Limitations
 

@@ -16,9 +16,11 @@ magpie plugin add github:htt050715/Magpie_Launcher_Enhance
 magpie plugin add C:\path\to\magpie-launcher-enhance
 ```
 
-在 Magpie 插件页打开“智能体启动工作台”。勾选“随 Magpie 启动”，点击“保存启动设置”；在下次打开 Magpie 桌面端时执行。修改设置不会立即启动应用。运行 `magpie plugin list/add/update` 等命令不会触发自动启动。
+在 Magpie 的 **Agent 页面底部**使用「Agent 快速启动」按钮，直接启动对应的桌面或终端智能体。安装缺失的程序会显示原因并禁用；已经运行的应用不会重复开启。独立的「智能体启动工作台」用于勾选“随 Magpie 启动”并保存设置，下次打开 Magpie 桌面端时执行。修改设置不会立即启动应用，运行 `magpie plugin list/add/update` 等命令不会触发自动启动。
 
 独立运行可用 `npm start`，打开输出的本机地址。独立模式只提供手动启动。地址含本机授权凭据，请勿分享。插件加载时会将持久连接地址写到 `page/connection.js`，让 Magpie 嵌入页跳转到本地工作台。端口固定 47824。
+
+1.1.0 起，两个嵌入入口都会完成 Magpie 页面握手并持续报告面板高度，避免宿主在 10 秒后误报未响应。程序发现与运行状态分开缓存，读取状态有超时，失败后可刷新重试，并保留未保存的自动启动选择。
 
 ## 发现与启动规则
 

@@ -108,7 +108,7 @@ magpie models
 
 ## 配置
 
-示例默认启用 `responses-main`，其他供应商按需启用。供应商配置放在 `providers` 中；可选的顶层 `global` 对象设置所有供应商共用选项，`templates` 对象定义可复用的配置模板。provider 可通过 `templates: ["模板 ID", ...]` 按顺序引用模板。合并优先级为插件默认值 < `global` < `templates[0]` < `templates[1]` < ... < provider 自身；对象字段递归合并，数组和其他值由高优先级整项替换。`global` 和模板适合放置压缩策略、超时及传输等共用设置；密钥等敏感字段建议只配置在 provider 自身。
+示例默认启用 `responses-main`，其他供应商按需启用。供应商配置放在 `providers` 中；可选的顶层 `global` 对象设置所有供应商共用选项，`templates` 对象定义可复用的配置模板。provider 可通过 `templates: ["模板 ID", ...]` 按顺序引用模板。合并优先级为插件默认值 < `global` < `templates[0]` < `templates[1]` < ... < provider 自身；对象字段递归合并，数组和其他值由高优先级整项替换。`global` 和模板适合放置压缩策略、超时及传输等共用设置；密钥等敏感字段建议只配置在 provider 自身。Pi catalog 默认缓存 24 小时，可通过 `global.catalogCacheHours`、模板或 provider 的 `catalogCacheHours` 调整（整数 0–8760；0 表示不缓存成功结果，失败结果仍缓存 1 分钟）。
 
 常用选项：
 

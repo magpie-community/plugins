@@ -1,11 +1,11 @@
 # Magpie 免费搜索插件
 
-通过 Magpie 原生 `search` hook 注册 **39 个独立搜索来源**和 **1 个聚合来源**，共 40 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
+通过 Magpie 原生 `search` hook 注册 **40 个独立搜索来源**和 **1 个聚合来源**，共 41 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.9.11`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.0.9`（提交 `78c7895`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.10.1`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.1.0`（提交 `1402628`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **20 个免密钥来源**：可参与聚合、自动回退和语言池；AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
-- **19 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
+- **20 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
 - **结果处理**：按 URL 去重，并按可注册域名轮转，减少单一网站占满首屏。
 - **搜索强度**：`searchProfile` 提供跟随默认模式（`off`）、单引擎（`fast` / `balanced`）和多引擎（`deep`）四档；只在 `mode` 为 Auto / Multi 时接管路由，点名具体引擎时始终以引擎为准。`deep` 未设置并发上限时默认使用 6 个来源。
 - **扩展工具**：网页抓取、研究、视频、天气等 11 个工具默认关闭，可在设置页逐个选择。
@@ -61,7 +61,7 @@ magpie plugin add /绝对路径/magpie-free-search
 
 保存后，请在插件列表中关闭并重新开启插件，使配置生效。需密钥来源的密钥只填在 Magpie 对应的搜索 API 中，不要填到插件选项或本设置页。
 
-**需密钥来源：** Brave、智谱、SerpBase、Serper、Serply、Outcrawl、SpecStream、Tapline、DeepSeek 原生搜索、Perplexity、TinyFish、Jina、百度千帆、豆包、Kimi、阿里云百炼、秘塔、腾讯元宝、Webz.io。
+**需密钥来源：** Brave、智谱、SerpBase、Serper、Serply、Outcrawl、SpecStream、Tapline、SearchApi、DeepSeek 原生搜索、Perplexity、TinyFish、Jina、百度千帆、豆包、Kimi、阿里云百炼、秘塔、腾讯元宝、Webz.io。
 
 **未移植：** DSH 搜索代理隧道、浏览器渲染、提示词注入、活动面板、侧栏、斜杠命令和 MCP 服务端；这些能力依赖 DSH 私有接口。本插件只使用 Magpie `search` hook、设置面板和可选插件工具。
 
@@ -72,9 +72,9 @@ magpie plugin add /绝对路径/magpie-free-search
 | 网页搜索 | Bing、DuckDuckGo HTML、DuckDuckGo Lite、SearXNG |
 | 可选密钥或匿名接口 | AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable |
 | 垂直搜索 | Wikipedia、GitHub、Hacker News、npm、PyPI、Hex.pm、Open Library、Crossref、arXiv |
-| 需密钥独立搜索 | Brave、智谱、SerpBase、Serper、Serply、Outcrawl、SpecStream、Tapline、DeepSeek 原生搜索、Perplexity、TinyFish、Jina、百度千帆、豆包、Kimi、阿里云百炼、秘塔、腾讯元宝、Webz.io |
+| 需密钥独立搜索 | Brave、智谱、SerpBase、Serper、Serply、Outcrawl、SpecStream、Tapline、SearchApi、DeepSeek 原生搜索、Perplexity、TinyFish、Jina、百度千帆、豆包、Kimi、阿里云百炼、秘塔、腾讯元宝、Webz.io |
 
-前 20 个来源可参与聚合；后 19 个来源必须单独添加并配置密钥。SearXNG 默认未启用，需要提供可由宿主访问且支持 JSON 输出的实例。
+前 20 个来源可参与聚合；后 20 个来源必须单独添加并配置密钥。SearXNG 默认未启用，需要提供可由宿主访问且支持 JSON 输出的实例。
 
 ### 需密钥来源
 
@@ -90,6 +90,7 @@ magpie plugin add /绝对路径/magpie-free-search
 | Outcrawl | `outcrawl` | <https://outcrawl.ai> |
 | SpecStream | `specstream` | <https://specstream.ai/signup> |
 | Tapline | `tapline` | <https://tapline.sh> |
+| SearchApi | `searchapi` | <https://www.searchapi.io/> |
 | DeepSeek 原生搜索 | `deepseek-tools` | <https://platform.deepseek.com/api_keys> |
 | Perplexity | `perplexity` | <https://www.perplexity.ai/settings/api> |
 | TinyFish | `tinyfish` | <https://agent.tinyfish.ai/api-keys> |
@@ -131,6 +132,8 @@ magpie plugin add /绝对路径/magpie-free-search
 - 工具名：`magpie-free-search-port_web_search` 等
 
 Magpie 只接受 ASCII 技术名，因此不修改包名或工具名。启用扩展工具后，插件会检查并补回自己缺失的 Library MCP 记录；写入前保留 `library.json.codex.bak`，不扫描或修改其他插件。
+
+关闭或卸载插件时，本插件会清除自己标记的 MCP 记录（`plugin` 字段为 `magpie-free-search-port`）。卸载由 Magpie 宿主自动移除；关闭插件时，插件在宿主退出前同步清理，并以下次加载时的兜底清理覆盖宿主直接结束进程的情况。每次宿主加载都会写入 `magpie-free-search.host.json` 令牌，被替换的旧宿主不会删除新宿主补回的记录。同名但无本插件标记的用户自建服务器不会被删除；插件状态无法读取或条目无法识别时一律保留，不做猜测性删除。
 
 ## 安全与限制
 

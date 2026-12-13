@@ -6,7 +6,7 @@
 
 **把本机 Magpie 网关安全地交给手机、外部 Agent 和第三方 OpenAI 兼容客户端。**
 
-Portal Hub 是 Magpie 的一个**供应商类型插件**。它不提供模型，而是在本机 Magpie 网关（`127.0.0.1:3425`）前面加一层反代（`3486`），再用 Cloudflare 隧道或局域网把反代暴露出去。反代负责固定密钥鉴权、模型白名单和请求日志——外部客户端拿到的是一个带鉴权的 OpenAI 兼容端点，而不是裸奔的网关。
+Portal Hub 是 Magpie 的一个**供应商类型插件**。它不提供模型，而是在本机 Magpie 网关（`127.0.0.1:3425`）前面加一层反代（`3486`），再用 Cloudflare 隧道、局域网或可选的 Gradio 实验隧道把反代暴露出去。反代负责固定密钥鉴权、模型白名单和请求日志——外部客户端拿到的是一个带鉴权的 OpenAI 兼容端点，而不是裸奔的网关。
 
 ---
 
@@ -16,6 +16,8 @@ Portal Hub 是 Magpie 的一个**供应商类型插件**。它不提供模型，
 ![Magpie](https://img.shields.io/badge/Magpie-provider%20plugin-6e6e73)
 
 > 徽章说明：本项目尚无 CI workflow，因此**不提供构建状态徽章**；npm 徽章取自 registry，License 徽章指向仓库根目录的 `LICENSE`（MIT）。
+
+> **1.1.0 更新**：新增 Gradio 实验隧道（可选）与供应商列表「仅所选」筛选；详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 打开控制面板（最便携）
 
@@ -32,7 +34,8 @@ Portal Hub 是 Magpie 的一个**供应商类型插件**。它不提供模型，
 ## 特性
 
 - **双模隧道** — 填永久域名即直接激活（不拉临时隧道）；留空则自动拉起 `cloudflared` 临时隧道并从日志轮询 `trycloudflare.com` 地址。临时隧道以 detached 模式运行，Magpie 热重载/重启不会杀掉它，下一任宿主按命令行收养，**临时地址保持稳定**。
-- **固定密钥（`ph-…`）** — 插件自签发，密钥固定不变，只有点「重新生成」才换，旧密钥立即失效。每个密钥 = 一个客户端身份，用于日志归属与调用计数。
+- **Gradio 实验隧道（可选）** — 面板可切到 Gradio 公共中继（`gradio.live`），地址随机、约1周失效，仅作临时备用；默认不启用。
+- **固定密钥（`ph-…`）** — 插件自签发，密钥固定不变，只有点「重新生成」才换，旧密钥立即失效。每个密钥=一个客户端身份，用于日志归属与调用计数。
 - **模型白名单** — 面板扫描 Magpie 已启用模型（带 免费 / 倍率 / 上下文 徽标），勾选哪些模型允许走隧道；反代对推理端点强制校验，未在白名单 → `403`。
 - **Magpie 原生开关叠加收窄** — 供应商卡片 → *Plugin options* 的「只允许免费模型」「只允许路由组」在白名单之上再收窄，改动实时生效（每次校验实时读取，无需重启）。
 - **请求日志** — 反代记录每个请求（时间 / 客户端密钥 / 模型 / 状态 / 耗时 / 来源 IP / 路径 / User-Agent），面板「日志」模块限高 420px 可滚动、可一键清空。
@@ -107,6 +110,7 @@ magpie plugin add ./magpie-portal-hub
 - 元信息行：在线状态 · 重启次数 · 上次探测结果 · 反代端口与运行状态。
 - **调用地址（OpenAI 兼容）**：`<隧道地址>/v1`，可「复制地址」或「刷新地址」；右侧二维码即扫即用。
 - **永久域名**：填入已在 Cloudflare 配好的域名 →「启用永久隧道」即停掉临时隧道、直接激活，铭牌同步变为「永久隧道」；「改用临时隧道」清空后隧道自动重拉。
+- **实验隧道（可选）**：面板「实验隧道」可启用 Gradio 公共中继（`gradio.live`），不需要 cloudflared；地址随机、约1周失效，且经第三方中转，仅建议临时测试；启用前会弹窗确认限制。
 
 ### ② 固定密钥
 
@@ -119,7 +123,7 @@ magpie plugin add ./magpie-portal-hub
 ### ③ 供应商列表（模型白名单）
 
 - 列出 Magpie 已启用的模型，**显示完整 `provider/model` ID**（客户端配置时直接照抄），带 免费 / 倍率 / 上下文 徽标。
-- 快捷筛选：**全选 / 全不选 / 只选免费**；勾选后点「保存」。
+- 快捷筛选：**全选/全不选/只选免费**，以及 **仅所选**（只显示已勾选的模型）；勾选后点「保存」。
 - **强制白名单** 复选框：关 = 放行全部（初次上手友好）；开 = 严格按勾选放行。
 - 右键（或长按）模型条目可复制模型 ID。
 
@@ -133,7 +137,7 @@ magpie plugin add ./magpie-portal-hub
 - 加入链接：`http://<LAN IP>:3425/join`，可复制 / 刷新；是否已设置加入密码会在下方提示。
 - 「允许地址 (CIDR)」白名单：面板**只读展示**，需在 Magpie 主设置里维护。
 
-> ⚠ 开关 / 密钥写入配置后，若局域网仍连不上，**需要重启 Magpie** 使监听地址生效（面板会明确提示，不假装能热改一切）。
+> ⚠ 开关/密钥写入配置后，若局域网仍连不上，**需要重启 Magpie** 使监听地址生效（面板会明确提示，不假装能热改一切）。
 
 ### ⑤ 日志
 
@@ -220,6 +224,9 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 | `PORTAL_HUB_CF_BIN` | — | 指定 `cloudflared` 可执行文件路径 |
 | `PORTAL_HUB_CF_PROXY` | `https://gh-proxy.org/` | 一键安装的 GitHub 加速前缀；设为空字符串则只直连 |
 | `PORTAL_HUB_CF_API` | GitHub API 最新 release | 一键安装的元数据地址（测试 / 高级用法） |
+| `PORTAL_HUB_FRPC_BIN` | — | Gradio 模式使用的 `frpc` 路径（默认自动查找 / 下载） |
+| `PORTAL_HUB_FRPC_URL` | Gradio CDN | `frpc` 下载地址（测试 / 镜像） |
+| `PORTAL_HUB_GRADIO_API` | `api.gradio.app/v3/tunnel-request` | Gradio 隧道元数据地址（测试） |
 | `PORTAL_HUB_CF_LOG` | `~/.cache/magpie/portal-hub-tunnel.log` | cloudflared 日志路径 |
 | `PORTAL_HUB_CF_TAG` | `portal-hub-tunnel.log` | 进程匹配标记（隔离测试防误杀其他 cloudflared） |
 
@@ -257,6 +264,7 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 - **面板 API 无鉴权**：`/api/keys/create`、`/api/keys/regenerate`、`/api/lan/key-secret` 等接口会返回明文密钥。因为面板只监听 `127.0.0.1`，风险限于本机用户——但请勿把面板端口转发到公网，也勿在不受信任的机器上启用本插件。
 - **隧道不是密钥的替代品**：临时 `trycloudflare.com` 域名是公开可访问的 URL，安全性完全取决于 `ph-` 密钥强度与白名单范围。建议长期使用配好鉴权的**永久域名**。
 - **一键安装的信任边界**：只从 `cloudflare/cloudflared` 官方 release 下载，SHA256 取自 GitHub API；默认经 `gh-proxy.org` 加速（可用 `PORTAL_HUB_CF_PROXY` 改或清空）。下载失败或校验不符会删除临时文件，不会执行。
+- **Gradio 实验隧道**：经 Gradio/Hugging Face 公共中继，地址随机且约1周失效；Gradio 的 share 机制面向其应用演示，本插件仅把它作为临时备用，不保证可用性。
 
 ## 端口与限制
 
@@ -281,6 +289,7 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 - **图标 / Agent 分类接口**（`/api/agent/icon`、`/api/agent/rename`）已实现但面板未接线，当前只能通过 API 调用。
 - 目前只在 **Windows** 宿主上验证；进程探测依赖 `wmic`，非 Windows 平台的临时隧道收养逻辑可能不可用（永久域名 / 纯 LAN 模式不受影响）。
 - 一键安装支持 Windows（x64）与 Linux（x64 / arm64）；**Windows ARM64 与 macOS 暂不支持一键安装**，请手动安装 cloudflared。
+- **Gradio 实验隧道**：地址随机、约1周失效、依赖 Gradio/HF 公共中继，可能被限流（HTTP 503）；首次使用会尝试从 Gradio CDN 下载 `frpc`（可用 `PORTAL_HUB_FRPC_BIN` 指定已有文件）。
 
 ## 故障排查
 
@@ -356,11 +365,21 @@ node --input-type=module -e "import('./index.mjs').then(m => console.log(Object.
 - 运行态只写 `~/.cache/magpie` 与 `~/.config/magpie`，**不要往插件目录写文件**（会触发 Magpie 热重载风暴）。
 - 修改 `~/.config/magpie/plugins.json` 时**只改本插件自己那一条**，改前先备份，改后验证 JSON 合法。
 
+## 免责声明
+
+- 本项目为第三方开源项目，与 Magpie、Cloudflare、Gradio、Hugging Face 均无隶属、合作或背书关系。
+- **Gradio 实验隧道不是 Gradio 官方支持的使用方式**：它通过 Gradio/Hugging Face 公共中继转发本机流量，地址随机、约1周失效、可能被限流或随时停止；仅供临时测试，不保证可用性、连续性或安全性。请勿用于需要稳定地址的生产或长期客户端。
+- 使用 Cloudflare 隧道、永久域名、LAN 共享或 Gradio 中继时，请自行遵守对应服务的条款与当地法律；不得用于违法、侵权、滥用或未经授权的访问。
+- `ph-…` 密钥、网关配置与公网暴露风险由使用者自行保管和承担；请勿把控制面板端口转发到公网。
+- 本软件按 **MIT** 许可“按现状”提供，不附带任何明示或默示担保；作者与贡献者不对因使用或无法使用本软件造成的任何直接或间接损失承担责任。
+
 ## English
 
 Portal Hub is a Magpie provider plugin that exposes your local Magpie gateway (`127.0.0.1:3425`) to phones, external agents and third-party OpenAI-compatible clients. It runs a local reverse proxy on `127.0.0.1:3486` with fixed `ph-…` keys, a model allowlist and request logging, then publishes it over a Cloudflare tunnel or LAN. A local web panel on `127.0.0.1:3455` (fallback `3456`) manages tunnels, keys, allowlists, LAN sharing and logs.
 
 **Quick start:** place this folder in your Magpie plugins directory, enable *Portal Hub · 鹊枢* in Magpie, open the panel, then use `<tunnel>/v1` plus a `ph-…` key in any OpenAI-compatible client. The key is shown **once** — copy it before closing the dialog.
+
+**Disclaimer:** This is an unofficial third-party plugin, not affiliated with or endorsed by Magpie, Cloudflare, Gradio, or Hugging Face. The Gradio tunnel is an experimental fallback that relays local traffic through third-party public infrastructure; its address is random and expires in about a week, and it may be rate-limited or unavailable. Use it for temporary testing only. The software is provided "as is" under the MIT License, without warranties of any kind; use at your own risk and comply with the terms of the services you use.
 
 ## License
 

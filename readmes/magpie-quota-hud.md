@@ -48,6 +48,10 @@
 | Claude Code status line | Append quotas, replace only recognizable quota spans while preserving the rest of a HUD, create a fresh status line, or restore the original configuration. Falls back to the last successful read when the gateway is unreachable. |
 | Follows Magpie’s language | The window, settings page, launcher and native context menu follow Magpie’s language setting: English, Simplified Chinese, Traditional Chinese, Japanese, German. |
 
+### For OpenCode users
+
+This is a **Magpie page plugin**, not an OpenCode plugin. Its npm metadata includes OpenCode keywords so people searching npm for quota tooling can find it, but it runs inside Magpie: install it from Magpie’s plugin page, then open **Quota HUD** in the sidebar. The Claude Code status line is optional.
+
 ## Requirements
 
 - [Magpie](https://usemagpie.ai) running locally, with at least one account that reports quota or balance.

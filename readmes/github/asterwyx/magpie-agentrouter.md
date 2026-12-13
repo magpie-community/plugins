@@ -66,6 +66,8 @@ magpie plugin login agentrouter
 
 模型的能力、上下文限制和思考等级通过 `@opencode-ai/models` 从 models.dev 目录读取。插件不缓存目录数据；Magpie 会缓存模型列表并按计划刷新，因此刷新频率由 Magpie 控制。目录中没有记录的模型只显示账号接口提供的字段。
 
+价格接口列出 Gemini 原生接口的模型会直接使用 Gemini 接口，不经过 chat completions 转换。即使同一模型也列出 OpenAI 兼容接口，插件仍选择 Gemini 原生接口。
+
 ### 余额
 
 在 Magpie 的提供商页面查看，或执行：

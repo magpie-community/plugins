@@ -120,11 +120,17 @@ WaveSpeed 登录后，标准 `provider.models` hook 读取 `/api/v3/models` 的
 明确的 `editModel`；新发现的编辑端点可直接选择，不通过名称推断配对。
 筛选只覆盖插件能识别的条件，不等于完整验证供应商 schema 的所有约束或输出类型。
 优先级为：用户 `models` 覆盖 > 实时供应商 schema > 内置初始目录。
-发现失败会抛错，由 Magpie 显示刷新失败；插件不伪装成刷新成功。
 
-2026-11-14 只读核实：Right Code `/v1/models` 只给 ID，12ai `/v1/models`
-给 ID 和端点类型，都不足以证明参数合同。因此两者继续使用内置能力声明，
-Right Code 可用已有 `models` 选项显式覆盖；不把新 ID 自动猜成某种协议。
+从 0.5.0 起，Magpie 刷新供应商时，Right Code 和 12ai 使用当前账号读取
+`/v1/models`。已知型号沿用内置能力，新的 GPT Image、Gemini Flash / Pro Image
+和 Nano Banana 系列按已实现的协议和版本命名规则匹配。系列预设用于兼容，
+不代表已验证每个新型号的全部能力。供应商返回的兼容参数枚举与参考图上限
+会更新预设。Right Code 手工配置的 `models` 优先，供应商未列出的手工条目仍保留。
+文本、视频和计数接口不加入图片列表。疑似图片但协议或参数不兼容的条目在日志中标为“待适配”。
+
+有效目录替换上次结果。刷新异常时使用本进程内相同账号的最近成功结果，
+并向 Magpie 标记 `magpie.fellBack`。无缓存时交由宿主处理失败，取消请求不会更新目录。
+插件不单独保存凭据或在后台提交生成任务。
 `maxReferences: null` 仍为未知，不会发布成“不支持”或“无限制”。
 
 三个渠道同时在模型配置和 `provider.models` hook 中发布 `supported_parameters`
@@ -146,8 +152,8 @@ DESIGN_CONTRACT_ROOT=/path/to/packages/minimax-design node --test *.test.mjs
 
 该测试直接调用现有 Design 的发现、spec 和请求转换代码，以模拟供应商响应检查
 最终请求，不写 Design 文件、不生成媒体。未设置该可选路径时跳过此项。
-当前核对的 Magpie 宿主不转发这些扩展字段，Design 从启动时的静态
-provider 配置补充内置模型能力；实时新增模型或更新的参数尚不能通过这条路径自动同步。
+当前核对的 Magpie 宿主会过滤这些扩展字段。同一宿主内的 Design 插件
+可从共享 provider 配置读取刷新后的目录与参数。跨网关中继仍取决于对端返回的字段。
 本次核对的核心源码快照 `7199afbb` 在 `internal/plugin/host.js` 的
 `rowOf()` 以及 Go `internal/plugin/providers.go` 中都未转发上述扩展字段；
 因此不能声称实际网关已完整传递动态能力。
