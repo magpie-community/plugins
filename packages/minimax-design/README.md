@@ -135,8 +135,20 @@ resolution controls are not advertised.
 The bridge owns a provider and model entries under `media-models`, preserves
 other providers/models and each managed model's enabled setting, and removes
 its entries when the Agent disconnects. A failed catalogue request keeps
-the previous list. Store version conflicts, ID collisions and Design's
-200-model/50-provider limits stop synchronization with a logged error.
+the previous list. Store version conflicts, ID collisions and the 50-provider
+limit stop synchronization with a logged error. At 200 models, automatic sync
+keeps existing routes still published by the gateway, then admits new direct
+routes before new `remote-magpie` routes. The status tool lists overflow in
+`deferredMediaModels`. When a slot opens the next refresh fills it. Disabled
+entries still occupy slots.
+
+Set `pausedMediaProviders` to `["remote-magpie"]` to pause all current and
+future media routes under that prefix. This removes their managed entries
+from Design and frees slots. It leaves text models, the gateway and the
+remote machine unchanged. Remove the prefix to resume discovery. Previously
+disabled entries remain disabled on the same connection. A mapped image
+route is paused if either its displayed or its target prefix is paused.
+
 To reserve space when a provider adds models, set `mediaModelAllowlist` in the
 Design plugin options. For example, `{"mediaModelAllowlist":{"image-models/wavespeed":["minimax/h3-image/edit","minimax/h3-image/text-to-image"]}}`
 syncs only these two direct WaveSpeed models. Each key is a provider prefix

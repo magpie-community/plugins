@@ -48,7 +48,9 @@ const fixture = http.createServer(async (request, response) => {
         response.end(png)
         return
       }
-      response.end(JSON.stringify({ data: [{ id: "gemini-nano-banana-2.1" }, { id: "gpt-image-2.6-flare" }] }))
+      response.end(JSON.stringify({ data: [{ id: "gemini-nano-banana-2.1" }, { id: "gpt-image-2.6-flare" },
+        { id: "gemini-nano-banana-3" }, { id: "gemini-nano-banana-4", capabilities: { maxReferences: 5 } },
+        { id: "gemini-3-pro-image-count" }, { id: "gemini-4-neon" }] }))
       return
     }
     if (request.url === "/v1beta/models/gemini-nano-banana-3:generateContent") {
@@ -188,6 +190,15 @@ try {
     assert.equal(response.status, 200, JSON.stringify(body))
     assert.equal(adapter.parseSubmit({ body }, request).outputs.length, 1)
   }
+  const fresh = store.models.filter(model => model.upstreamModel.endsWith("/gemini-nano-banana-4"))
+  assert.equal(fresh.length, 2)
+  for (const model of fresh) {
+    const spec = JSON.parse(fs.readFileSync(path.join(paths.store, "models", model.id, "spec.json")))
+    assert.equal(spec.references.image.max, 5)
+    assert.ok(spec.params.find(p => p.key === "resolution").enum.includes("4K"))
+  }
+  assert.ok(!store.models.some(m => /(?:-image-count|gemini-4-neon)$/.test(m.upstreamModel)))
+  console.log("PASS: new image models and live limits cross the plugin host without static Design profiles")
   const bananas = store.models.filter(model => model.upstreamModel.endsWith("/gemini-nano-banana-3"))
   assert.equal(bananas.length, 2)
   for (const model of bananas) {

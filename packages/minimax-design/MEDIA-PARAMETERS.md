@@ -1,12 +1,14 @@
 # Automatic media parameters
 
-## Version 0.5.4, December 13, 2026
+## Version 0.6.0, December 13, 2026
 
 The new profiles use the Magpie 0.1.6297 gateway. The automatic sync still
 contacts only the configured gateway. Provider declarations and explicit
 options override bundled fields. Model IDs keep their full relay prefixes.
-`remainingMediaSlots` counts unused slots in the entire Design store. A sync
-above 200 models or 50 providers reports the requested totals before writing.
+`remainingMediaSlots` counts unused slots in the entire Design store. Automatic
+sync reports overflow in `deferredMediaModels` and admits it as slots open.
+`pausedMediaProviders` excludes entire prefixes before allocation. A provider
+count above 50 still stops the write.
 
 | Model | Canvas and request behavior |
 | --- | --- |

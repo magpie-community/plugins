@@ -414,6 +414,67 @@ test("provider allowlists keep dynamic discovery within capacity without hiding 
   }
 })
 
+test("pausing a source covers future routes and mapped targets and preserves disabled switches", async t => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const data = ["remote-magpie/photos/old", "remote-magpie/studio/mapped", "legacy/mapped", "remote-magpie-other/image"].map(id => ({ id, kind: "image" }))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const options = { imageRoutes: { "legacy/mapped": "remote-magpie/studio/mapped" } }
+  const config = path.join(paths.store, "config.json")
+  const read = () => JSON.parse(fs.readFileSync(config))
+  await syncMedia(paths, options)
+  const before = read()
+  before.models[0].enabled = false
+  fs.writeFileSync(config, JSON.stringify(before))
+  data.push({ id: "remote-magpie/new/model", kind: "video" })
+  await syncMedia(paths, { ...options, pausedMediaProviders: ["remote-magpie"] })
+  assert.deepEqual(read().models.map(m => m.upstreamModel), ["remote-magpie-other/image"])
+  await syncMedia(paths, options)
+  assert.deepEqual(read().models.map(m => m.enabled), [false, true, true, true])
+  for (const invalid of ["remote-magpie", [""], ["broken/"]]) {
+    await assert.rejects(discoverMedia(gateway, { pausedMediaProviders: invalid }), /pausedMediaProviders/)
+  }
+})
+
+test("a withdrawn mapped target does not block unrelated models or redirect the old ID", async t => {
+  const data = [{ id: "old/image", kind: "image" }, { id: "other/image", kind: "image" }]
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const options = { imageRoutes: { "old/image": "image-models/rightimage/image" } }
+  const provider = { models: {}, mediaCatalogRefreshed: true }
+  const rows = await discoverMedia(gateway, options, { "image-models/rightimage": provider })
+  assert.deepEqual(rows.map(m => m.ref), ["other/image"])
+  data.push({ id: "image-models/rightimage/image", kind: "image" })
+  assert.equal((await discoverMedia(gateway, options))[0].requestModel, data[2].id)
+})
+
+test("automatic sync defers overflow, preserves existing and unmanaged entries and fills freed slots", async t => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const file = path.join(paths.store, "config.json")
+  fs.mkdirSync(paths.store, { recursive: true })
+  const other = { id: "mine", enabled: true, provider: "mine" }
+  fs.writeFileSync(file, JSON.stringify({ version: 1, providers: [{ id: "mine" }], models: [other] }))
+  const data = Array.from({ length: 198 }, (_, i) => ({ id: `vendor/${i}`, kind: "image" }))
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  assert.equal((await syncMedia(paths)).remainingSlots, 1)
+  const read = () => JSON.parse(fs.readFileSync(file)).models
+  const original = read()
+  original.at(-1).enabled = false
+  fs.writeFileSync(file, JSON.stringify({ version: 1, providers: JSON.parse(fs.readFileSync(file)).providers, models: original }))
+  data.unshift({ id: "remote-magpie/a/relay", kind: "image" }, { id: "local/new", kind: "image" }, { id: "local/next", kind: "video" })
+  const result = await syncMedia(paths)
+  assert.equal(result.remainingSlots, 0)
+  assert.deepEqual(result.deferred, ["remote-magpie/a/relay", "local/next"])
+  assert.equal(read().length, 200)
+  assert.deepEqual(read()[0], other)
+  const current = read()
+  assert.ok(original.every(m => current.some(n => n.id === m.id && n.enabled === m.enabled)))
+  data.splice(3, 2)
+  assert.equal((await syncMedia(paths)).deferred.length, 0)
+  assert.ok(read().some(m => m.upstreamModel === "remote-magpie/a/relay"))
+  assert.equal(read().length, 200)
+})
+
 test("invalid catalogue IDs are rejected at discovery", async () => {
   const original = globalThis.fetch
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ data: [{ id: "bad\u0000id", kind: "image" }] }) })

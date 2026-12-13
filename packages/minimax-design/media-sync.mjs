@@ -144,6 +144,11 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
   const routes = options.imageRoutes ?? {}
   const parameters = options.mediaParameters ?? {}
   const requests = options.mediaRequests ?? {}
+  const paused = options.pausedMediaProviders ?? []
+  if (!Array.isArray(paused) || paused.some(id => !validModelID(id) || id.endsWith("/"))) {
+    throw new Error("pausedMediaProviders must be a list of provider prefixes.")
+  }
+  const isPaused = ref => paused.some(id => ref.startsWith(`${id}/`))
   const allowlist = options.mediaModelAllowlist ?? {}
   if (typeof allowlist !== "object" || Array.isArray(allowlist) ||
       Object.entries(allowlist).some(([prefix, ids]) => !validModelID(prefix) || prefix.endsWith("/") ||
@@ -178,6 +183,7 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
   const populated = new Set(providerIDs.filter(id => Object.keys(providers[id].models ?? {}).length))
   const models = new Map()
   for (const model of body.data) {
+    if (typeof model.id === "string" && isPaused(model.id)) continue
     const route = sourceRoute(model, sourceModels, parameters, requests)
     let type = model.kind
     // Seed Audio responds synchronously and does not implement video polling.
@@ -204,6 +210,11 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
     const model = models.get(`image:${from}`)
     if (!model) continue
     const replacement = models.get(`image:${to}`)
+    const provider = providerIDs.find(id => to.startsWith(`${id}/`))
+    if (isPaused(to) || (!replacement && provider && providers[provider].mediaCatalogRefreshed && !sourceModels.has(to))) {
+      models.delete(`image:${from}`)
+      continue
+    }
     if (!replacement) throw new Error(`Configured image route is unavailable: ${to}`)
     models.set(`image:${model.ref}`, { ...replacement, ref: model.ref, name: model.name, requestModel: replacement.ref })
     models.delete(`image:${replacement.ref}`)
@@ -270,12 +281,9 @@ function sdVideoName(model) {
   }).slice(0, 60)
 }
 
-export function applyMedia(paths, gateway, catalogue) {
-  const capabilities = catalogue.map((model) => {
-    const capability = mediaCapability(model)
-    if (model.requestModel) capability.requestModel = model.requestModel
-    return capability
-  })
+const mediaID = model => `custom-${digest(`${model.type}:${model.ref}`)}`
+
+export function applyMedia(paths, gateway, catalogue, { deferOverflow = false } = {}) {
   const state = readJSON(paths.state)
   if (!gateway && !state) return { models: 0, connected: false }
   if (state && (state.version !== 1 || !Array.isArray(state.ids) ||
@@ -309,10 +317,25 @@ export function applyMedia(paths, gateway, catalogue) {
         else disabled.delete(id)
       }
     }
+    const deferred = []
+    const slots = Math.max(0, 200 - others.length)
+    if (deferOverflow && catalogue.length > slots) {
+      const priority = model => ownModels.has(mediaID(model)) ? 0 : model.ref.startsWith("remote-magpie/") ? 2 : 1
+      const admitted = new Set(catalogue.map(model => ({ model, rank: priority(model) }))
+        .sort((a, b) => a.rank - b.rank).slice(0, slots).map(item => item.model))
+      catalogue = catalogue.filter(model => {
+        if (admitted.has(model)) return true
+        deferred.push(model.ref)
+        return false
+      })
+    }
     const projections = {}
+    const capabilities = []
     const now = Date.now()
     const entries = gateway ? catalogue.map((model, index) => {
-      const id = `custom-${digest(`${model.type}:${model.ref}`)}`
+      const id = mediaID(model)
+      capabilities[index] = mediaCapability(model)
+      if (model.requestModel) capabilities[index].requestModel = model.requestModel
       if (others.some((existing) => existing.id === id)) throw new Error("A media model ID is already in use.")
       if (!owned.has(id) && fs.existsSync(path.join(paths.store, "models", id))) throw new Error("An unmanaged media model directory is already in use.")
       const previous = ownModels.get(id)
@@ -372,7 +395,7 @@ export function applyMedia(paths, gateway, catalogue) {
     } else fs.rmSync(cacheFile, { force: true })
     if (!gateway) fs.rmSync(paths.state)
     else if (pending.ids.length !== kept.size) atomic(paths.state, JSON.stringify({ ...pending, ids: [...kept] }))
-    return { models: entries.length, connected: !!gateway, remainingSlots: 200 - modelCount }
+    return { models: entries.length, connected: !!gateway, remainingSlots: 200 - modelCount, deferred }
   } finally { fs.rmdirSync(lock) }
 }
 
@@ -380,5 +403,5 @@ export async function syncMedia(paths, options = {}, providers = {}) {
   const gateway = connection(paths)
   const catalogue = gateway ? await discoverMedia(gateway, options, providers) : []
   if (JSON.stringify(connection(paths)) !== JSON.stringify(gateway)) throw new Error("Design connection changed during discovery.")
-  return applyMedia(paths, gateway, catalogue)
+  return applyMedia(paths, gateway, catalogue, { deferOverflow: true })
 }

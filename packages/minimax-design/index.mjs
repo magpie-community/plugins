@@ -61,6 +61,12 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
         status.media = current.connected ? "synced" : "disconnected"
         mediaModels = current.models
         status.remainingMediaSlots = current.remainingSlots
+        if (current.deferred?.length) {
+          if (JSON.stringify(status.deferredMediaModels) !== JSON.stringify(current.deferred)) {
+            console.warn(`[minimax-design:media] ${current.deferred.length} models waiting for free slots`)
+          }
+          status.deferredMediaModels = current.deferred
+        } else delete status.deferredMediaModels
       }
     } finally { running = false }
   }
