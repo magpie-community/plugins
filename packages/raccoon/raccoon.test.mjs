@@ -2749,7 +2749,7 @@ test("credits waiting to be claimed read captcha, with where to claim them, and 
   expect(r.message).toContain("待领取")
   expect(r.message).toContain("24:00")
   expect(r.message).toContain("资源用量 › 积分明细")
-  expect(r.message).toContain("https://xiaohuanxiong.com/work")
+  expect(r.message).toContain("https://www.xiaohuanxiong.com/work")
   expect(r.message).not.toContain("已签到")
   expect(calls.claimAsked).toEqual([])
 })
@@ -2834,7 +2834,7 @@ test("credits waiting to be claimed put a button on the card that opens Raccoon'
   // the click: Raccoon's own page, opened in the browser, and no request
   const sent = calls.all.length
   const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
-  expect(r.url).toBe("https://xiaohuanxiong.com/work")
+  expect(r.url).toBe("https://www.xiaohuanxiong.com/work")
   expect(r.messages.zh).toContain("领取积分")
   expect(r.message).toContain("browser")
   expect(calls.all.length).toBe(sent)
@@ -2875,4 +2875,18 @@ test("no claim button for a magpie without card buttons, credits claimed, or a d
   _internal.claimWaiting.clear()
   raccoon2211Server({ claim: claimable(), bills: () => [] })
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+})
+
+test("the site is www.xiaohuanxiong.com, which a WAF serves where it turns the bare domain away (plugins#2429)", async () => {
+  delete process.env.RACCOON_MAIN_SITE_URL
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const config = {}
+  await hooks.config(config)
+  expect(config.provider.raccoon.api).toBe("https://www.xiaohuanxiong.com/api/web/llm/v2")
+  expect(_internal.CLAIM_PAGE).toBe("https://www.xiaohuanxiong.com/work")
+  // the override still wins
+  process.env.RACCOON_MAIN_SITE_URL = "https://xiaohuanxiong.com/"
+  const again = {}
+  await hooks.config(again)
+  expect(again.provider.raccoon.api).toBe("https://xiaohuanxiong.com/api/web/llm/v2")
 })

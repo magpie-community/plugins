@@ -21,7 +21,12 @@ const FLASH68_RACCOON_IDS = new Set([
 const PROVIDER_NAME = "商汤小浣熊"
 const NPM = "@ai-sdk/openai-compatible"
 
-const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || "https://xiaohuanxiong.com").replace(/\/+$/, "")
+// www, not the bare domain: on some networks Volcengine's WAF in front of
+// both turns away every request whose Host is the bare xiaohuanxiong.com
+// (403, empty body) while www, the same service at the same address, is
+// served (plugins#2429). RACCOON_MAIN_SITE_URL still overrides it.
+const SITE = "https://www.xiaohuanxiong.com"
+const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || SITE).replace(/\/+$/, "")
 const authBase = () => (process.env.RACCOON_AUTH_API_BASE || `${mainOrigin()}/api/web/auth/v1`).replace(/\/+$/, "")
 const llmBase = () => (process.env.RACCOON_LLM_BASE_URL || `${mainOrigin()}/api/web/llm/v2`).replace(/\/+$/, "")
 
@@ -1478,11 +1483,11 @@ async function grantBillsToday(token, today) {
 // needs a human to answer that captcha, so the plugin never claims: it
 // says the credits wait, and where.
 const DAILY_CLAIM_HINT =
-  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://www.xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
 
 // CLAIM_PAGE is where the day's credits are claimed: Raccoon's web app,
 // whose sidebar opens the day's claim card on its own while they wait.
-const CLAIM_PAGE = "https://xiaohuanxiong.com/work"
+const CLAIM_PAGE = `${SITE}/work`
 
 // CLAIM_ACTION is the card's button while the day's credits wait (plugins
 // #2290): a click opens CLAIM_PAGE in the user's own browser, where
