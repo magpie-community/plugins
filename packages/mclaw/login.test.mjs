@@ -2,7 +2,7 @@
 // 存 profile 与手机号；取消（callback 没被调）后定时器收尾关浏览器、放锁；
 // 续期只开账号自己的 profile 且校验票的归属，别人的票拒写。
 import './nonet.mjs'
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, afterEach, expect, test } from 'bun:test'
@@ -19,6 +19,13 @@ afterEach(() => {
 beforeEach(() => _internal.resetModelCache())
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// POSIX 上 requireBrowser/validateBrowserExecutable 会检查 X_OK；writeFileSync
+// 默认 0644，只有 Windows 的 F_OK 能过。显式 chmod 不受进程 umask 影响。
+function writeExecutableFixture(path, content = '') {
+  writeFileSync(path, content, { mode: 0o755 })
+  if (process.platform !== 'win32') chmodSync(path, 0o755)
+}
 
 const oauthMethod = (plugin) => plugin.auth.methods[0]
 
@@ -116,8 +123,8 @@ test('用户选 Edge：选项只列真实存在的浏览器，executable 进 har
   mkdirSync(chromeDir)
   const edge = join(edgeDir, 'msedge')
   const chrome = join(chromeDir, 'chrome')
-  writeFileSync(edge, '')
-  writeFileSync(chrome, '')
+  writeExecutableFixture(edge)
+  writeExecutableFixture(chrome)
   const candidates = [join(root, 'missing-chromium'), edge, chrome]
   const plugin = await MclawAuthPlugin({}, {
     browserModule: fb.module, browserCandidates: candidates,

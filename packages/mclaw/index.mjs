@@ -69,7 +69,7 @@
  *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import * as browserDefault from './browser.mjs'
 
 const PROVIDER = 'mclaw'
@@ -796,23 +796,26 @@ export function browserName(path) {
   return stem
 }
 
-/** 只有真实存在的浏览器才进选择列表。按 realpath 的父目录（即安装目录）
- *  + browserName(path) 去重：Debian 的 /usr/bin/google-chrome 与
- *  /opt/google/chrome/chrome realpath 不同，但同属 /opt/google/chrome 且同为
- *  Chrome，只是一款浏览器；Brave 同理。/usr/bin/chromium 与 /usr/bin/brave
- *  同目录却是不同浏览器，必须都保留。两套装在不同目录的同款浏览器仍分开。
- *  同名多份加序号。 */
+/** 只有真实可启动的文件才进选择列表：与 requireBrowser/validateBrowserExecutable
+ *  同一份可执行判定（POSIX 要求 X_OK），别让用户选中一个预检必然拒绝的路径。
+ *  按 realpath 的父目录（即安装目录）+ browserName(path) 去重：Debian 的
+ *  /usr/bin/google-chrome 与 /opt/google/chrome/chrome realpath 不同，但同属
+ *  /opt/google/chrome 且同为 Chrome，只是一款浏览器；Brave 同理。
+ *  /usr/bin/chromium 与 /usr/bin/brave 同目录却是不同浏览器，必须都保留。
+ *  两套装在不同目录的同款浏览器仍分开。同名多份加序号。 */
 export function browserSelectEntries(paths) {
   const seenInstallations = new Set()
   const unique = []
   for (const path of paths) {
-    if (path === AUTO_BROWSER || !existsSync(path)) continue
+    // 与登录预检同一份可执行判定（browser.mjs 的 isExecutableFile）：别让
+    // 用户选中一个预检必然拒绝的路径。
+    if (path === AUTO_BROWSER || !browserDefault.isExecutableFile(path)) continue
     let resolved = path
     try { resolved = realpathSync(path) } catch {}
     // 用平台正确的分隔符取父目录；Windows 的 \ 与 POSIX 的 / 都支持。
     const cut = Math.max(resolved.lastIndexOf('/'), resolved.lastIndexOf('\\'))
     const dir = cut >= 0 ? resolved.slice(0, cut) : resolved
-    const key = `${dir} ${browserName(path)}`
+    const key = `${dir}\0${browserName(path)}`
     if (seenInstallations.has(key)) continue
     seenInstallations.add(key)
     unique.push(path)

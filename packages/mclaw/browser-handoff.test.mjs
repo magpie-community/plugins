@@ -7,9 +7,9 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync }
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, test } from 'bun:test'
-import { startBrowserHarvest, browserRefreshHarvest, openMclawBrowser, requireBrowser } from './browser.mjs'
+import { startBrowserHarvest, browserRefreshHarvest, openMclawBrowser } from './browser.mjs'
 import { MclawAuthPlugin, _internal } from './index.mjs'
-import { fakeUpstream, TICKET_A } from './fake.mjs'
+import { fakeUpstream, TICKET_A, PHONE_A } from './fake.mjs'
 import { fakeBrowserModule } from './fake-browser.mjs'
 
 const cookieBrowser = (captured) => ({
@@ -22,50 +22,68 @@ const openSeam = (captured) => async (args) => {
   return { browser: cookieBrowser(captured), profilePath: args.profilePath }
 }
 
+// POSIX 上 requireBrowser/validateBrowserExecutable 会检查 X_OK；writeFileSync
+// 默认 0644，只有 Windows 的 F_OK 能过。显式 chmod 不受进程 umask 影响。
+function writeExecutableFixture(path, content = '') {
+  writeFileSync(path, content, { mode: 0o755 })
+  if (process.platform !== 'win32') chmodSync(path, 0o755)
+}
+
 // --- Fix #1: the real handoff from sign-in/renewal into the launch layer ---
 
-// Fix #1 (original task): a real resolver → launch-layer handoff. Here the
-// injected seam is openMclawBrowser's `open`, not a replacement for the
-// harvest functions; requireBrowser still resolves the current environment.
+// Fix #1 (original task): the production refresh path resolves the current
+// environment itself. The only injected seam is openMclawBrowser's final
+// openBrowser; browserRefreshHarvest, openMclawBrowser and
+// requireBrowser/chromeExecutable all run for real.
 test('a changed MCLAW_CHROME_PATH reaches the real openMclawBrowser launch seam on renewal', async () => {
+  const upstream = fakeUpstream()
+  const fb = fakeBrowserModule({ ticket: TICKET_A })
   const root = mkdtempSync(join(tmpdir(), 'mclaw-dynamic-path-'))
   const browserA = join(root, 'browser-A', 'chrome')
   const browserB = join(root, 'browser-B', 'chrome')
   mkdirSync(dirname(browserA), { recursive: true })
   mkdirSync(dirname(browserB), { recursive: true })
-  writeFileSync(browserA, '')
-  writeFileSync(browserB, '')
+  writeExecutableFixture(browserA)
+  writeExecutableFixture(browserB)
+  const profilePath = join(root, 'profile')
   const launches = []
-  const launchBrowser = async ({ browser, headless, profilePath }) => {
-    launches.push({ browser, headless, profilePath })
-    return { browser: cookieBrowser({}), profilePath }
+  const launchBrowser = async (args) => {
+    launches.push({ browser: args.browser, headless: args.headless, profilePath: args.profile })
+    return cookieBrowser({})
   }
-  // openMclawBrowser still runs the real browser-argument and lock setup; only
-  // the final openBrowser call is replaced.
-  const openLaunch = async (args) => launchBrowser(args)
+  // Only the final openBrowser launch is replaced. Renewal still goes through
+  // the real browserRefreshHarvest -> openMclawBrowser -> requireBrowser.
+  const refreshOpen = (args) => openMclawBrowser({ ...args, env: { MCLAW_CHROME_PATH: browserB }, open: launchBrowser })
   try {
-    // Production resolver + openMclawBrowser, only the final launch is injected.
-    const resolvedA = await requireBrowser({
-      platform: process.platform, env: { MCLAW_CHROME_PATH: browserA }, candidates: [],
+    const plugin = await MclawAuthPlugin({}, {
+      browserModule: {
+        startBrowserHarvest: (args) => fb.module.startBrowserHarvest({ ...args, profilePath }),
+        browserRefreshHarvest: (args) => browserRefreshHarvest({ ...args, settleMs: 0, open: refreshOpen }),
+      },
+      browserCandidates: [],
+      signinEnv: { DISPLAY: ':0', MCLAW_CHROME_PATH: browserA },
+      signinAbortMs: 60_000,
     })
-    expect(resolvedA).toBe(browserA)
-    const signin = await openMclawBrowser({
-      browser: resolvedA, headless: false, profilePath: join(root, 'profile'), open: openLaunch,
-    })
-    expect(launches.at(-1)).toMatchObject({ browser: browserA, headless: false })
+    // Automatic sign-in: no explicit pick; A comes from the configured env.
+    const flow = await plugin.auth.methods[0].authorize({})
+    fb.module.deliverHarvest()
+    const signedIn = await flow.callback()
+    expect(signedIn.type).toBe('success')
+    expect(fb.state.selectedBrowsers).toEqual([browserA])
+    expect(signedIn.metadata.browser).toBeUndefined()
+    expect(signedIn.metadata.profile).toBe(profilePath)
 
-    // Simulate the user's later config change. Account metadata stays unpinned.
-    expect(signin.profilePath).toBe(join(root, 'profile'))
-    const resolvedB = await requireBrowser({
-      platform: process.platform, env: { MCLAW_CHROME_PATH: browserB }, candidates: [],
+    // The effective config changed after sign-in; renewal must resolve B itself.
+    const renewed = await plugin.auth.refresh({
+      type: 'oauth', refresh: 'browser', access: signedIn.access, expires: 0, metadata: signedIn.metadata,
     })
-    expect(resolvedB).toBe(browserB)
-    const renewal = await browserRefreshHarvest({
-      profilePath: signin.profilePath, browser: resolvedB, settleMs: 0, open: launchBrowser,
-    })
-    expect(launches.at(-1)).toMatchObject({ browser: browserB, headless: true, profilePath: signin.profilePath })
-    expect(renewal.cookie.value).toBe(TICKET_A)
+    expect(launches).toEqual([{ browser: browserB, headless: true, profilePath }])
+    expect(renewed.access).toBe(TICKET_A)
+    expect(renewed.metadata.profile).toBe(profilePath)
+    expect(renewed.metadata.browser).toBeUndefined()
+    expect(renewed.metadata.email).toBe(PHONE_A)
   } finally {
+    upstream.close()
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -100,10 +118,10 @@ test('browserSelectEntries collapses a Linux wrapper and its sibling binary into
     const braveDir = join(root, 'opt', 'brave.com', 'brave')
     mkdirSync(chromeDir, { recursive: true })
     mkdirSync(braveDir, { recursive: true })
-    writeFileSync(join(chromeDir, 'chrome'), '')
-    writeFileSync(join(chromeDir, 'google-chrome'), '')
-    writeFileSync(join(braveDir, 'brave'), '')
-    writeFileSync(join(braveDir, 'brave-browser'), '')
+    writeExecutableFixture(join(chromeDir, 'chrome'))
+    writeExecutableFixture(join(chromeDir, 'google-chrome'))
+    writeExecutableFixture(join(braveDir, 'brave'))
+    writeExecutableFixture(join(braveDir, 'brave-browser'))
     const bin = join(root, 'usr', 'bin')
     mkdirSync(bin, { recursive: true })
     symlinkSync(join(chromeDir, 'google-chrome'), join(bin, 'google-chrome'))
@@ -118,7 +136,7 @@ test('browserSelectEntries collapses a Linux wrapper and its sibling binary into
     // Two independent installations of the same browser stay separate.
     const other = join(root, 'other', 'chrome')
     mkdirSync(dirname(other), { recursive: true })
-    writeFileSync(other, '')
+    writeExecutableFixture(other)
     expect(_internal.browserSelectEntries([join(bin, 'google-chrome'), other]).length).toBe(2)
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -132,12 +150,27 @@ test('browserSelectEntries keeps different browsers that share one install direc
     mkdirSync(bin, { recursive: true })
     const chromium = join(bin, 'chromium')
     const brave = join(bin, 'brave')
-    writeFileSync(chromium, '')
-    writeFileSync(brave, '')
+    writeExecutableFixture(chromium)
+    writeExecutableFixture(brave)
     // The maintainer's reproduction: directory-only dedupe drops Brave.
     const entries = _internal.browserSelectEntries([chromium, brave])
     expect(entries.map(e => e.label)).toEqual(['Chromium', 'Brave'])
     expect(entries.map(e => e.value)).toEqual([chromium, brave])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform === 'win32')('browserSelectEntries omits a candidate that exists but is not executable', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-noexec-candidate-'))
+  try {
+    const chrome = join(root, 'chrome')
+    const msedge = join(root, 'msedge')
+    writeExecutableFixture(chrome)
+    writeFileSync(msedge, '')
+    chmodSync(msedge, 0o644)
+    const entries = _internal.browserSelectEntries([msedge, chrome])
+    expect(entries.map(e => e.value)).toEqual([chrome])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -162,7 +195,7 @@ test('a single installed browser does not produce a selection prompt', async () 
   const root = mkdtempSync(join(tmpdir(), 'mclaw-one-browser-'))
   try {
     const edge = join(root, 'msedge')
-    writeFileSync(edge, '')
+    writeExecutableFixture(edge)
     const plugin = await fakePlugin({ browserCandidates: [edge] })
     expect(plugin.auth.methods[0].prompts).toBeUndefined()
   } finally { rmSync(root, { recursive: true, force: true }) }
@@ -173,7 +206,7 @@ test('multiple distinct browsers produce a prompt whose first option is automati
   try {
     const edge = join(root, 'a', 'msedge'), chrome = join(root, 'b', 'chrome')
     mkdirSync(dirname(edge)); mkdirSync(dirname(chrome))
-    writeFileSync(edge, ''); writeFileSync(chrome, '')
+    writeExecutableFixture(edge); writeExecutableFixture(chrome)
     const plugin = await fakePlugin({ browserCandidates: [edge, chrome] })
     const options = promptOptions(plugin)
     expect(options[0]?.value).toBe(_internal.AUTO_BROWSER)
@@ -190,7 +223,7 @@ test('multiple distinct browsers in the same directory still produce a prompt', 
     const bin = join(root, 'usr', 'bin')
     mkdirSync(bin, { recursive: true })
     const chromium = join(bin, 'chromium'), brave = join(bin, 'brave')
-    writeFileSync(chromium, ''); writeFileSync(brave, '')
+    writeExecutableFixture(chromium); writeExecutableFixture(brave)
     const plugin = await fakePlugin({ browserCandidates: [chromium, brave] })
     const options = promptOptions(plugin)
     expect(options[0]?.value).toBe(_internal.AUTO_BROWSER)
@@ -205,8 +238,8 @@ test('the selection list includes the Windows default browser (Chrome++ portable
     const chromepp = join(root, 'Chrome++', 'chrome.exe')
     const edge = join(root, 'Edge', 'msedge.exe')
     mkdirSync(dirname(chromepp)); mkdirSync(dirname(edge))
-    writeFileSync(chromepp, '')
-    writeFileSync(edge, '')
+    writeExecutableFixture(chromepp)
+    writeExecutableFixture(edge)
     const plugin = await fakePlugin({
       browserCandidates: [edge], defaultBrowser: `"${chromepp}" --single-argument %1`,
     })
@@ -221,7 +254,7 @@ test('MCLAW_CHROME_PATH suppresses the prompt and stays authoritative', async ()
   try {
     const edge = join(root, 'a', 'msedge'), chrome = join(root, 'b', 'chrome')
     mkdirSync(dirname(edge)); mkdirSync(dirname(chrome))
-    writeFileSync(edge, ''); writeFileSync(chrome, '')
+    writeExecutableFixture(edge); writeExecutableFixture(chrome)
     const plugin = await fakePlugin({
       browserCandidates: [edge, chrome],
       signinPlatform: 'linux', signinEnv: { DISPLAY: ':0', MCLAW_CHROME_PATH: chrome },
@@ -288,7 +321,7 @@ test('a pinned executable with healthy permissions renews without substitution',
   const fb = fakeBrowserModule({ ticket: TICKET_A })
   const root = mkdtempSync(join(tmpdir(), 'mclaw-pinned-valid-'))
   const pinned = join(root, 'chrome')
-  writeFileSync(pinned, '')
+  writeExecutableFixture(pinned)
   try {
     const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
     const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: 0,
