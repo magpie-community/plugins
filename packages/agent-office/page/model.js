@@ -748,7 +748,10 @@
   // the agents to draw: [{ key, agent, brand, title, status, sub, at, … }]
   function agents(snap, now, opts = {}) {
     const o = { ...DEFAULTS, ...opts }
-    const hide = HIDE[o.hideAfter] ?? HIDE["6h"]
+    // "Leave the office after" is the office's: the list keeps every
+    // finished session the host read (the last two days, 40 at most), so a
+    // task finished this morning can still be found there (#2444)
+    const hide = o.mode === "list" ? Infinity : HIDE[o.hideAfter] ?? HIDE["6h"]
     const picked = Array.isArray(o.agents) ? o.agents.filter((x) => typeof x === "string") : []
     const cleared = o.cleared && typeof o.cleared === "object" ? o.cleared : {}
     const out = []

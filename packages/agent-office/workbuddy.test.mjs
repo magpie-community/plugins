@@ -7,11 +7,16 @@
 // Every fixture lives in a fresh temporary HOME; no test reads a real agent's
 // folder.
 import { afterAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createScanner } from "./lib/scan.mjs"
 import { readClaude } from "./lib/readers.mjs"
+
+// the page's model, as the page loads it
+const scope = {}
+new Function("globalThis", readFileSync(join(import.meta.dir, "page", "model.js"), "utf8"))(scope)
+const M = scope.AgentOfficeModel
 
 const tmps = []
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), "agent-office-buddy-")); tmps.push(d); return d }
@@ -135,3 +140,44 @@ test("the office shows a running WorkBuddy session as at work, not done", () => 
   expect(s.phase).toBe("tool")
   expect(s.title).toBe("将 Mailcraft 移植到鸿蒙系统")
 })
+
+// shaliuxin ports a batch of projects a day, one WorkBuddy folder and session
+// each. Tasks finished this morning or yesterday are still in the host's
+// two-day window, and the list shows them; only the office lets a finished
+// agent leave after "Leave the office after" (6 hours unless set).
+test("the list keeps every WorkBuddy task of the last two days; the office lets finished ones leave", () => {
+  const h = tmp()
+  const root = join(h, ".workbuddy", "projects")
+  const tasks = [
+    ["2026-12-13-16-00-00", "将 Mailcraft 移植到鸿蒙系统", 0.1, false],
+    ["2026-12-13-09-12-41", "将 Pixelforge 移植到鸿蒙系统", 7, true],
+    ["2026-12-12-20-03-17", "将 Inkwell 移植到鸿蒙系统", 20, true],
+    ["2026-12-12-10-45-02", "将 Loomcraft 移植到鸿蒙系统", 30, true],
+  ]
+  tasks.forEach(([dir, q, hours, done], i) => {
+    const id = "ac189729-58d4-45b8-b973-667a852aa5c" + i
+    const cwd = "/Users/me/WorkBuddy/" + dir
+    const mv = (r) => ({ ...r, sessionId: id, cwd, timestamp: r.timestamp - hours * 3600e3 })
+    const rows = [user(0, q), snapshot(1), title(2, q), reasoning(3, "m1"), call(4, "m1", "call_1", "Bash", { command: "hvigorw assembleHap" })]
+      .concat(done ? [result(5, "call_1", "Bash"), reply(6, "m1", "移植完成。")] : [])
+    const p = join(root, "Users-me-WorkBuddy-" + dir, id + ".jsonl")
+    mkdirSync(join(p, ".."), { recursive: true })
+    writeFileSync(p, jl(rows.map(mv)))
+    // WorkBuddy's own files beside the session are not sessions
+    writeFileSync(join(p, "..", id + ".meta.json"), "{}")
+    const t = new Date(NOW - hours * 3600e3)
+    utimesSync(p, t, t)
+  })
+  const sc = createScanner({ sources: [{ agent: "workbuddy", kind: "claude", root, depth: 1, match: (n) => n.endsWith(".jsonl"), live: join(h, ".workbuddy", "sessions") }] })
+  const snap = { sessions: sc.scan(NOW) }
+  expect(snap.sessions.length).toBe(4)
+  const titles = (list) => list.map((a) => a.title).sort()
+  expect(titles(M.agents(snap, NOW, { mode: "list" }))).toEqual(tasks.map((t) => t[1]).sort())
+  expect(titles(M.agents(snap, NOW, { mode: "list", hideAfter: "1h" }))).toEqual(tasks.map((t) => t[1]).sort())
+  expect(titles(M.agents(snap, NOW, { mode: "office" }))).toEqual(["将 Mailcraft 移植到鸿蒙系统"])
+  expect(titles(M.agents(snap, NOW, { mode: "office", hideAfter: "24h" })).length).toBe(3)
+  expect(titles(M.agents(snap, NOW, { mode: "office", hideAfter: "never" })).length).toBe(4)
+  // "show finished agents" off still hides them in both
+  expect(titles(M.agents(snap, NOW, { mode: "list", showDone: false }))).toEqual(["将 Mailcraft 移植到鸿蒙系统"])
+})
+

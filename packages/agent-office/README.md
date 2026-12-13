@@ -134,7 +134,7 @@ bun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天�
 | `scene` | `office`、`station`、`cafe`、`castle`、`pirate`、`graveyard`、`library`、`cyberlab`、`greenhouse`、`arctic`、`rainynight` |
 | `quality` | `low`、`medium`、`high`（3D 阴影与 DPR） |
 | `showDone` | 保留已完成的 Agent |
-| `hideAfter` | 完成后多久离开：`1h`、`6h`、`24h`、`never` |
+| `hideAfter` | 完成后多久离开办公室：`1h`、`6h`、`24h`、`never`；列表不受影响，保留读到的全部会话 |
 | `text` | 保留提问、回复和最近对话（`false`：只留状态与工具名） |
 | `agents` | 只显示这些 Agent；空数组为全部 |
 | `showSub` / `showIdle` | 显示子 Agent / 摸鱼 Agent |
