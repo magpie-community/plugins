@@ -11342,7 +11342,7 @@ function inspectToolTurn(results, body) {
           userSteered = true
           continue
         }
-        if (nonUserSourceNotice.test(trimmed) && !/<task-notification\b/.test(trimmed)) {
+        if (nonUserSourceNotice.test(trimmed) && !/<task-notification(?=\s|\/?>|$)/.test(trimmed)) {
           const check = trimmed.replace(CONTEXT_NOTICE_RE, "").replace(SYSTEM_REMINDER_RE, "")
           if (UNCLOSED_NOTICE_RE.test(check)) {
             throw new UnsupportedContent("text beside a live tool_result; send it after the tool response completes")
