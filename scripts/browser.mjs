@@ -12,6 +12,18 @@ const fail = (code, message) => Object.assign(new Error(message), { code })
 const timedOut = (message) => Object.assign(fail('cdp_timeout', message), { name: 'TimeoutError' })
 const isFile = (file) => { try { return statSync(file).isFile() } catch { return false } }
 
+// Edge on Windows may relaunch itself through its compatibility layer
+// (msRelaunchNoCompatLayer). The restarted process does not inherit the CDP
+// pipe descriptors 3/4 handed to the first one, so a --remote-debugging-pipe
+// connection breaks even though a window appears. Chromium's own switch
+// disables that relaunch; Playwright carries it for the same reason. Match
+// both executable spellings used across platforms (msedge.exe, Microsoft
+// Edge.app/Contents/MacOS/Microsoft Edge, /usr/bin/microsoft-edge). The
+// names are specific enough that a Chrome/Chromium/Brave path never matches.
+const EDGE_RE = /msedge|microsoft[- ]edge/i
+export const edgeCompatArgs = (executable) =>
+  EDGE_RE.test(String(executable ?? '')) ? ['--edge-skip-compat-layer-relaunch'] : []
+
 // Output in UTF-8, so a Chinese install path arrives whole.
 const WINDOWS_DEFAULT_PROBE = String.raw`
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -78,7 +90,7 @@ export function browserArgs({ browser, profile, transport = 'port', headless = f
   return [
     ...(portable ? ['--portable'] : []), `--user-data-dir=${profile}`, ...debug,
     '--no-first-run', '--no-default-browser-check', '--disable-sync', '--disable-default-apps', '--disable-background-mode',
-    headless ? '--headless=new' : '--new-window', ...args, url,
+    headless ? '--headless=new' : '--new-window', ...args, ...edgeCompatArgs(browser), url,
   ]
 }
 
@@ -267,7 +279,7 @@ async function stopTree(child, done, cdp, transport) {
   throw fail('browser_close_failed', 'Chromium did not exit')
 }
 
-export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot }) {
+export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, spawnProcess = spawn }) {
   if (!browser) throw fail('browser_missing', 'No Chromium executable configured')
   if (!isFile(browser)) throw fail('browser_launch_failed', 'Chromium executable not found')
   const command = browserArgs({ browser, profile, transport, headless, url, args })
@@ -285,7 +297,7 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
     if (transport === 'port') await rm(file, { force: true })
     const stdio = ['ignore', 'ignore', 'pipe']
     if (transport === 'pipe') stdio.push('pipe', 'pipe')
-    child = spawn(browser, command, { stdio, detached: process.platform !== 'win32' })
+    child = spawnProcess(browser, command, { stdio, detached: process.platform !== 'win32' })
     child.stderr?.on('data', chunk => {
       if (/No usable sandbox|Failed to move to new namespace|Running as root without --no-sandbox/i.test(chunk)) startupError = 'Chromium 无法启用沙箱，请检查用户命名空间设置。'
       if (/Missing X server|cannot open display/i.test(chunk)) startupError = 'Chromium 无法连接显示服务，请检查 DISPLAY。'

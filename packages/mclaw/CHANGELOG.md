@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.10 — 2026-12-14
+
+- 共享 Chromium Runtime 在启动 Edge 时统一加 `--edge-skip-compat-layer-relaunch`，避免 Windows 兼容层重启丢掉 CDP 管道 fd（pipe/port/无 CDP 三种启动都覆盖）。
+- 恢复浏览器选择：只列出本机真实存在的浏览器，选中的可执行文件交给 Runtime 并随账号保存；后台续期复用同一浏览器，老账号仍自动探测。
+
 ## 0.5.8 — 2026-12-11
 
 - 支持仅有灵犀／快速对话实例的账号。`agent/list` 失败时仍通过 `apikey/get` 获取模型和实时倍率；两个接口都失败且没有当前凭证对应的实例 ID 时，直接回退静态目录。

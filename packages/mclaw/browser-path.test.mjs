@@ -72,6 +72,25 @@ test('MCLAW_CHROME_PATH 写错 → 专属报错，不混成「找不到 Chrome�
   expect(caught?.message).not.toContain('找不到可用的 Chrome')
 })
 
+test('explicitly selected browser is used, invalid selection fails without falling back', async () => {
+  tmp = mkdtempSync(join(tmpdir(), 'mclaw-explicit-'))
+  const chosen = join(tmp, 'msedge')
+  const other = join(tmp, 'chrome')
+  for (const path of [chosen, other]) {
+    writeFileSync(path, '#!/bin/sh\n')
+    chmodSync(path, 0o755)
+  }
+  expect(await requireBrowser({ platform: 'linux', env: clean(), candidates: [other], explicit: chosen })).toBe(chosen)
+  let caught
+  try {
+    await requireBrowser({ platform: 'linux', env: clean(), candidates: [other], explicit: '/no/such/edge' })
+  } catch (error) {
+    caught = error
+  }
+  expect(caught?.message).toContain('你选择的浏览器不存在或不可执行')
+  expect(caught?.code).toBe('browser_missing')
+})
+
 test('MCLAW_CHROME_PATH 指向可执行文件 → 优先于候选表', async () => {
   const exe = fakeExecutable()
   const found = await requireBrowser({ platform: 'linux', env: clean({ MCLAW_CHROME_PATH: exe }), candidates: [] })
