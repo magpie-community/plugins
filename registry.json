@@ -618,14 +618,14 @@
       }
     },
     {
-  "package": "magpie-mihomo-proxy",
-  "name": "Mihomo 代理",
-  "kind": "page",
-  "icon": "https://raw.githubusercontent.com/tja414312570/magpie-mihomo-proxy/4074497be39b4b1e06fd49cdf75e4542a73970d2/icon.svg",
-  "summary": {
-    "en": "Standalone mihomo proxy manager for Magpie: built-in private kernel management (auto-detect or download from GitHub Releases), Clash/URI subscription parsing, deduplication by real exit IP, configurable service reachability checks, Magpie global proxy sync, per-account one-node-per-IP binding with auto-failover, and event-driven real-time traffic monitoring.",
-    "zh": "Magpie 独立 mihomo 代理插件：自带私有内核托管（自动探测或从 GitHub Releases 下载）、订阅与分享链接导入、按真实出口 IP 去重整合、自定义业务连通性核验、Magpie 全局代理联动、账号级一号一节点独立出口分配与自动故障转移，以及事件驱动的实时网速与流量排行监控。"
-  }
-}
+      "package": "magpie-mihomo-proxy",
+      "name": "Mihomo 代理",
+      "kind": "page",
+      "icon": "https://raw.githubusercontent.com/tja414312570/magpie-mihomo-proxy/1442f637b3c940aa5957e11cfdbee6678cb25a96/icon.svg",
+      "summary": {
+        "en": "Per-account proxy assignment and standalone mihomo manager for Windows: assigns one distinct exit IP per provider account, deduplicates subscription nodes by verified exit IP, and runs event-driven per-account traffic monitoring. Listens locally on 127.0.0.1:18280 (mixed proxy with generated password) and 127.0.0.1:19290 (mihomo controller with generated secret), advancing to the next free port if taken. Downloads and runs the latest MetaCubeX/mihomo Windows release (no checksum check) as a detached process restarted by a 15-second watchdog, via wscript.exe/PowerShell on Windows. Reads Magpie's providers.json, logins.json, quotas.json and limit-notices.json; writes per-provider proxy and accountProxies fields back to providers.json (failing on parse errors, no backup copy) and, only when global proxy sync is opted into, updates proxy, pluginProxy and updateProxy via magpie settings (restoring them when the core stops or plugin exits). Sends requests to subscription URLs you add, exit-IP and geo checks (icanhazip.com, checkip.amazonaws.com, whatismyip.akamai.com, 1.1.1.1, api.ipify.org, geojs.io), reachability checks (chatgpt.com, api.anthropic.com, generativelanguage.googleapis.com), and DNS (223.5.5.5, 119.29.29.29, 8.8.8.8).",
+        "zh": "适用于 Windows 的 Magpie 独立 mihomo 内核与一号一节点代理管理页面：按真实出口 IP 去重整合订阅节点、为每个供应商账号分配独立出口 IP，并提供事件驱动的账号级实时网速与流量排行。本地监听 127.0.0.1:18280（带口令的混合代理端口）与 127.0.0.1:19290（带密钥的 mihomo 控制端口，占用时自动顺延）。会在 Windows 下通过 wscript.exe/PowerShell 从 GitHub 下载并启动最新 MetaCubeX/mihomo 独立后台进程（未校验 release checksum），由 15 秒巡检自动保活。读取 Magpie 的 providers.json、logins.json、quotas.json 与 limit-notices.json；仅向 providers.json 写入各供应商的 proxy 与 accountProxies（解析失败即中止、不留备份副本）；全球代理同步默认关闭，仅在用户主动开启后通过 magpie settings 写入 proxy / pluginProxy / updateProxy，并在核心停止或插件退出时自动还原。出站请求涵盖你添加的订阅链接、出口 IP 与归属地探测（icanhazip.com、checkip.amazonaws.com、whatismyip.akamai.com、1.1.1.1、api.ipify.org、geojs.io）、业务连通性检测（chatgpt.com、api.anthropic.com、generativelanguage.googleapis.com）及 DNS（223.5.5.5、119.29.29.29、8.8.8.8）。"
+      }
+    }
   ]
 }
