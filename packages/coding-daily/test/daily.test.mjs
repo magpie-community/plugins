@@ -146,8 +146,33 @@ test('levels 1 to 7, caches and hidden project text never contribute XP',()=>{
     assert.doesNotMatch(JSON.stringify(v),/secret|private/)
   }
 })
+test('partial records preserve earned levels and warnings across periods and styles',()=>{
+  const x=sample()
+  const baseline=assess(x)
+  for(const warning of ['跳过 1 个文件','部分网关记录不完整','供应商插件调用记录不可用'])
+    assert.deepEqual(assess({...x,warnings:[warning]}),baseline)
+  x.warnings=['供应商插件调用记录不可用','跳过 0 个文件、2 条不完整或超长记录']
+  Object.assign(x.work,{agents:1,sub:63})
+  x.work.projects.count=27
+  Object.assign(x.gateway,{input:109931811,output:0})
+  for(const span of ['day','week','month']) {
+    const v=prepare({...x,span})
+    assert.deepEqual([v.level,v.title,v.xp,v.progress,v.next],[7,'世界 500 强',100,1,null])
+    assert.deepEqual(v.warnings,x.warnings)
+    for(const theme of Object.keys(Press.themes)) {
+      const labels=[]
+      const ctx=stubCanvas(s=>labels.push(s))
+      Press.render({getContext:()=>ctx},v,theme)
+      assert.ok(labels.includes('世界 500 强'))
+      assert.doesNotMatch(labels.join(' '),/未评级|自由行动|跳过|供应商插件调用记录不可用/)
+    }
+  }
+})
 test('no fake rankings on missing data, recovery and previous-day headline require evidence',()=>{
-  for(const x of [{},{work:sample().work},{...sample(),warnings:['跳过 1 个文件']},{...sample(),gateway:{calls:0}}])
+  const {work,gateway}=sample()
+  for(const x of [{},{work},{gateway},{work,gateway:{calls:0}},
+    {work:{...work,sub:0,agents:0},gateway},{work:{...work,projects:{count:0}},gateway},
+    {work,gateway:{...gateway,input:NaN}},{work,gateway:{...gateway,output:null}}])
     assert.equal(assess(x).level,0)
   const x=sample()
   assert.doesNotMatch(prepare(x).motto,/昨天/)

@@ -14,11 +14,13 @@
   function assess(x) {
     const w=x.work,g=x.gateway,p=w?.projects
     const staff=w?w.agents+w.sub:null
-    const tokens=g?.calls?g.input+g.output:null
+    const tokens=g?.calls>0 && Number.isFinite(g.input) && Number.isFinite(g.output)
+      && g.input>=0 && g.output>=0?g.input+g.output:null
     const values=[staff,p?.count,tokens]
     const scores=rules.map((r,i)=>values[i]==null?null:r.steps.reduce((v,[at,points])=>values[i]>=at?points:v,0))
     const xp=scores.reduce((n,s)=>n+(s||0),0)
-    const ready=staff>0 && p?.count>0 && tokens!=null && !x.warnings?.some(t=>/跳过|网关记录不完整/.test(t))
+    // Coverage warnings describe the scan, not whether this period can be scored.
+    const ready=values.every(Number.isFinite) && staff>0 && p.count>0
     const level=ready?ranks.filter(([min])=>xp>=min).length:0
     const title=level?ranks[level-1][1]:!w||!g?'等待情报':staff?'自由行动':'休整日'
     const floor=ranks[level-1]?.[0]??0,nextAt=ranks[level]?.[0]
