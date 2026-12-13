@@ -438,12 +438,12 @@
       "summary": { "en": "Your own self-hosted LiteLLM proxy, with its URL and a virtual key: the models the key can use, each sent on its native protocol, and the key's, user's and team's budgets as usage.", "zh": "接入你自己部署的 LiteLLM 代理，填写地址和虚拟密钥：自动发现该密钥可用的模型，每个模型走各自的原生协议，并把密钥、用户和团队的预算显示为用量。" } },
     {
       "package": "magpie-kettu-quotas",
-      "name": "Kettu Quotas",
+      "name": "Magpie · Kettu用量额度同步",
       "kind": "page",
-      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.5.0/page/icon.svg",
+      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.5.2/page/icon.svg",
       "summary": {
-        "en": "Shows Magpie quotas and totals in Kettu, preferring native readings. Unofficial. Detects compatible Windows builds by code structure. Backs up and modifies app.asar including device sessions after local confirmation. Restore before uninstalling. Sending quota cards with masked emails to all paired Kettu App (Android) clients is off by default.",
-        "zh": "在 Kettu 显示 Magpie 账号额度与汇总，原生额度优先。非官方，自动识别 Windows Kettu 的代码结构。本机确认后备份并修改 app.asar（含设备会话模块），卸载前请还原。向已配对的 Kettu App (Android) 发送额度卡片时会遮挡邮箱。同步默认关闭。"
+        "en": "Shows quotas and merged usage in Kettu. Unofficial. Automatic prompts only for verified Windows hashes. Unknown builds require a one-time manual opt-in and structural checks. After local confirmation, backs up and modifies app.asar including device sessions. Restore before uninstalling. Periodically reads local gateway logs, Kettu usage and online paired computer summaries. By default shares email-masked quotas and whole-gateway usage summaries, including remote and unattributed calls, with all paired Kettu App (Android) clients. Each sync can be disabled.",
+        "zh": "在 Kettu 显示 Magpie 额度和合并用量。非官方，仅对已验证的 Windows 构建自动提示接入，未知构建需单次手动授权和结构检查。本机确认后备份并修改 app.asar（含设备会话模块），卸载前请还原。定期读取本机网关日志、Kettu 用量库和在线配对电脑的用量汇总，默认向所有已配对的 Kettu App (Android) 同步遮挡邮箱的额度和全部网关用量汇总（含远程及未归属调用），可分别关闭。"
       }
     },
     {
