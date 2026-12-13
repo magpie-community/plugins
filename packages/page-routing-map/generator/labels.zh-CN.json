@@ -1,0 +1,933 @@
+{
+  "schemaVersion": 1,
+  "status": "proposal",
+  "upstream": {
+    "project": "yetone/magpie",
+    "version": "v0.1.4838",
+    "commit": "23b7403578edfe88619057a61e7ec54e4b6ac528"
+  },
+  "locale": "zh-CN",
+  "convention": {
+    "label": "界面短标签，可包含运行时参数",
+    "tooltip": "供悬停、键盘聚焦或点击时使用的简短解释",
+    "semantics": {
+      "magpie": "Magpie 官方文档或固定版本源码所定义的术语",
+      "derived": "本图根据 Magpie 数据计算的口径，OpenAPI 字段本身没有这个含义"
+    }
+  },
+  "sources": {
+    "routing_guide": {
+      "kind": "magpie_docs",
+      "title": "Routing groups · Routings / Stays",
+      "url": "https://usemagpie.ai/docs/routing-groups"
+    },
+    "start_rules": {
+      "kind": "magpie_docs",
+      "title": "Get started · Routing groups / Rules",
+      "url": "https://usemagpie.ai/docs/start"
+    },
+    "reference_routing": {
+      "kind": "magpie_pinned",
+      "title": "Magpie reference · Routing and affinity values",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/docs/reference.md#L2133-L2159"
+    },
+    "affinity_runtime": {
+      "kind": "magpie_pinned",
+      "title": "Gateway · affinity ranking and new turns",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gateway/affinity.go#L824-L881"
+    },
+    "group_availability": {
+      "kind": "magpie_pinned",
+      "title": "Group · enabled state and template behavior",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/group.go#L399-L413"
+    },
+    "group_first_token": {
+      "kind": "magpie_pinned",
+      "title": "Group · first-content wait and fallback",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/group.go#L244-L251"
+    },
+    "group_defaults": {
+      "kind": "magpie_pinned",
+      "title": "Group · first-content defaults",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/group.go#L171-L184"
+    },
+    "group_rules": {
+      "kind": "magpie_pinned",
+      "title": "Group · rules, fixed effort and conditional pause",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/grouprule.go#L45-L111"
+    },
+    "group_fields": {
+      "kind": "magpie_pinned",
+      "title": "Routing API · group readiness and reasoning levels",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gui/groups.go#L116-L137"
+    },
+    "member_fields": {
+      "kind": "magpie_pinned",
+      "title": "Routing API · members and capabilities",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gui/groups.go#L158-L205"
+    },
+    "model_refs": {
+      "kind": "magpie_pinned",
+      "title": "Routing API · model reference, free and zero",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gui/groups.go#L208-L250"
+    },
+    "models_list": {
+      "kind": "magpie_pinned",
+      "title": "Routing API · entries in the served model list",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gui/groups.go#L390-L402"
+    },
+    "model_editor": {
+      "kind": "magpie_pinned",
+      "title": "Provider API · model ID, context, output and capabilities",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gui/providers.go#L38-L74"
+    },
+    "key_fields": {
+      "kind": "magpie_pinned",
+      "title": "Gateway Key configuration",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/access/access.go#L131-L208"
+    },
+    "key_lifecycle": {
+      "kind": "magpie_pinned",
+      "title": "Gateway Key · effective issuer bounds",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/access/issue.go#L337-L396"
+    },
+    "key_expiry": {
+      "kind": "magpie_pinned",
+      "title": "Gateway Key · expiry, pruning and authentication",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/access/issue.go#L216-L278"
+    },
+    "key_held_models": {
+      "kind": "magpie_pinned",
+      "title": "Gateway Key · permissions with account restrictions",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/access/models.go#L47-L77"
+    },
+    "key_account_groups": {
+      "kind": "magpie_pinned",
+      "title": "Gateway Key · account groups",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/access/account_groups.go#L16-L30"
+    },
+    "key_mcp": {
+      "kind": "magpie_pinned",
+      "title": "Gateway Key · disabling MCP",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/access/mcp.go#L15-L23"
+    },
+    "key_guide": {
+      "kind": "magpie_docs",
+      "title": "Remote magpie · short-lived keys / management",
+      "url": "https://usemagpie.ai/docs/remote"
+    },
+    "key_limits": {
+      "kind": "magpie_docs",
+      "title": "Docker · gateway Key limits",
+      "url": "https://usemagpie.ai/docs/docker"
+    },
+    "vision_setting": {
+      "kind": "magpie_pinned",
+      "title": "Settings · global image-recognition route",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/settings/settings.go#L646-L654"
+    },
+    "quota_guide": {
+      "kind": "magpie_docs",
+      "title": "Quota · allowance windows, reset and balance",
+      "url": "https://usemagpie.ai/docs/quota"
+    },
+    "quota_fields": {
+      "kind": "magpie_pinned",
+      "title": "Quota API · provider/account readings and dates",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/quotas.go#L79-L138"
+    },
+    "provider_rest": {
+      "kind": "magpie_pinned",
+      "title": "Provider key · runtime rest, reason and expiry",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/keys.go#L98-L116"
+    },
+    "billing": {
+      "kind": "magpie_pinned",
+      "title": "Provider · effective billing classification",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/billing.go#L60-L99"
+    },
+    "provider_fields": {
+      "kind": "magpie_pinned",
+      "title": "Provider API · billing override and effective classification",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gui/providers.go#L174-L198"
+    },
+    "provider_readiness": {
+      "kind": "magpie_pinned",
+      "title": "Provider API · editor readiness and routing",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/gui/providers.go#L374-L392"
+    },
+    "integrate": {
+      "kind": "magpie_docs",
+      "title": "Integrate · model list capabilities and modalities",
+      "url": "https://usemagpie.ai/docs/integrate"
+    },
+    "free_guide": {
+      "kind": "magpie_docs",
+      "title": "Free models · provider catalogue and pricing",
+      "url": "https://usemagpie.ai/docs/free-models"
+    },
+    "retired": {
+      "kind": "magpie_pinned",
+      "title": "Provider · detected retirement and catalogue suppression",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/provider/retired.go#L3-L34"
+    },
+    "usage_guide": {
+      "kind": "magpie_docs",
+      "title": "Usage · metrics, request ledger and prices",
+      "url": "https://usemagpie.ai/docs/usage"
+    },
+    "usage_totals": {
+      "kind": "magpie_pinned",
+      "title": "Usage · totals and handed-on attempts",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/usage/usage.go#L1010-L1065"
+    },
+    "usage_tokens": {
+      "kind": "magpie_pinned",
+      "title": "Usage · input + output tokens",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/usage/usage.go#L734-L735"
+    },
+    "usage_ledger": {
+      "kind": "magpie_pinned",
+      "title": "Usage CSV · requested model, time and attribution",
+      "url": "https://github.com/yetone/magpie/blob/23b7403578edfe88619057a61e7ec54e4b6ac528/internal/usage/ledger.go#L821-L873"
+    },
+    "map_render": {
+      "kind": "routing_map_local",
+      "title": "本地图 · 读数来源和派生字段",
+      "path": "../scripts/render_routing_map.py"
+    },
+    "map_status": {
+      "kind": "routing_map_local",
+      "title": "本地图 · Provider 状态归纳",
+      "path": "../scripts/routing_provider_status.py"
+    }
+  },
+  "entries": {
+    "routing.order": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "按顺序",
+      "data": "group.routing = order",
+      "tooltip": "按成员配置的顺序尝试。前一个不能接下请求时，才尝试后面的可用成员。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "reference_routing"
+      ]
+    },
+    "routing.rotate": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "轮询",
+      "data": "group.routing = rotate",
+      "tooltip": "在候选成员间轮换。通常每个新回合轮到下一位；同一回合是否保持路线还看保持策略。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "reference_routing",
+        "affinity_runtime"
+      ]
+    },
+    "routing.weight": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "按权重",
+      "data": "group.routing = weight",
+      "tooltip": "按成员权重分配请求。权重 3 和 1 表示约三比一的份额，失败时仍可尝试其它成员。",
+      "semantics": "magpie",
+      "sources": [
+        "start_rules",
+        "reference_routing"
+      ]
+    },
+    "routing.fast": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "按速度",
+      "data": "group.routing = fast",
+      "tooltip": "参考近期流式回复的首 Token 时间和生成速度，优先尝试较快的候选。",
+      "semantics": "magpie",
+      "sources": [
+        "start_rules",
+        "reference_routing"
+      ]
+    },
+    "routing.manual": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "手动选择",
+      "data": "group.routing = manual; group.picked",
+      "tooltip": "只使用手动选定的成员，组级路由不会自动换到其它成员。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "group_fields"
+      ]
+    },
+    "affinity.turn": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "一轮之内",
+      "data": "group.affinity = turn",
+      "tooltip": "从你发一条消息到这一轮工具结果回传，优先保持原路线。你再发一条消息时，Magpie 重新选路。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "reference_routing",
+        "affinity_runtime"
+      ]
+    },
+    "affinity.session": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "会话内保持",
+      "data": "group.affinity = session",
+      "tooltip": "该路线能继续服务时，同一会话优先沿用；后续消息也能沿用。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "affinity_runtime"
+      ]
+    },
+    "affinity.off": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "无黏性",
+      "data": "group.affinity = off",
+      "tooltip": "不使用会话保持策略，每次请求重新选路。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "reference_routing"
+      ]
+    },
+    "affinity.auto": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "自动保持",
+      "data": "group.affinity = auto or native default",
+      "tooltip": "一轮内保持路线；跨轮时，Magpie 会考虑之前的供应商缓存是否值得复用。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "reference_routing"
+      ]
+    },
+    "affinity.strict": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "严格保持",
+      "data": "group.affinity = strict",
+      "tooltip": "会话固定在已选路线。限流或额度耗尽也会把错误交回调用方。",
+      "semantics": "magpie",
+      "sources": [
+        "routing_guide",
+        "reference_routing"
+      ]
+    },
+    "group.enabled": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "已启用",
+      "data": "group.disabled = false or omitted",
+      "tooltip": "允许使用这个组。此刻有没有可用成员，要另外看组就绪状态。",
+      "semantics": "magpie",
+      "sources": [
+        "group_availability",
+        "group_fields"
+      ]
+    },
+    "group.disabled": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "已停用",
+      "data": "group.disabled = true",
+      "tooltip": "组配置保留。Magpie 会拒绝对它的请求，其他组引用它时也会跳过。",
+      "semantics": "magpie",
+      "sources": [
+        "group_availability"
+      ]
+    },
+    "group.rule_count": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "{count} 条规则",
+      "data": "count(group.rules)",
+      "tooltip": "组内已配置的条件规则数。匹配时可优先指定成员，也可临时暂停成员。",
+      "semantics": "derived",
+      "sources": [
+        "group_rules",
+        "start_rules",
+        "map_render"
+      ]
+    },
+    "group.first_content": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "{seconds} 秒无首字换下一个",
+      "data": "group.firstToken > 0; inherited when 0",
+      "tooltip": "对流式回复，候选超过设定时间还未发出首段内容时，可尝试下一位。最后一位会继续等待。",
+      "semantics": "magpie",
+      "sources": [
+        "group_first_token",
+        "group_defaults"
+      ]
+    },
+    "group.offered_efforts": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "推理 {levels}",
+      "data": "group.levels; prefer group.offers for effective value",
+      "tooltip": "详细页区分显式配置的推理档位和 Magpie 实际向调用方提供的档位。",
+      "semantics": "magpie",
+      "sources": [
+        "group_fields",
+        "member_fields"
+      ]
+    },
+    "group.fixed_effort": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "固定推理 {level}",
+      "data": "group.memberInfo[].effort or rule.useEffort",
+      "tooltip": "该成员或规则为这条路径指定了推理档位。标签只描述这条路由设置。",
+      "semantics": "magpie",
+      "sources": [
+        "member_fields",
+        "group_rules",
+        "routing_guide"
+      ]
+    },
+    "group.pause_rule": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "时段暂停",
+      "data": "group.rules[].pause + time",
+      "tooltip": "在规则指定的时间和其它适用条件下，该成员暂时退出这个组的候选。",
+      "semantics": "magpie",
+      "sources": [
+        "group_rules",
+        "start_rules"
+      ]
+    },
+    "group.system_vision": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "系统识图",
+      "data": "settings.vision equals group.ref",
+      "tooltip": "这个组被配置为系统识图路线，帮助无法识图的模型获得图片描述。",
+      "semantics": "magpie",
+      "sources": [
+        "vision_setting"
+      ]
+    },
+    "key.active": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "生效",
+      "data": "caller Key off/expires/issuer; current map lifecycle inference",
+      "tooltip": "按已读取的配置，Key 未停用或到期。单次请求还会检查实际授权、用量上限和上游状态。",
+      "semantics": "derived",
+      "sources": [
+        "key_fields",
+        "key_lifecycle",
+        "key_expiry",
+        "map_render"
+      ]
+    },
+    "key.disabled": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "已停用",
+      "data": "caller Key off = true",
+      "tooltip": "维护者已关闭这个 Key。它无法通过网关鉴权，配置仍可查看。",
+      "semantics": "magpie",
+      "sources": [
+        "key_fields",
+        "key_expiry"
+      ]
+    },
+    "key.expired": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "已过期",
+      "data": "caller Key expires / effective issuer expiry",
+      "tooltip": "已到有效期，网关会拒绝请求。过期记录会在约一小时后清理。",
+      "semantics": "magpie",
+      "sources": [
+        "key_expiry",
+        "key_guide"
+      ]
+    },
+    "key.issuer_unavailable": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "签发方失效",
+      "data": "caller Key issuer; parent state",
+      "tooltip": "签发父 Key 被停用、移除或已失效时，它签出的 Key 会受影响。有效模型和账户权限也受父 Key 限制。",
+      "semantics": "magpie",
+      "sources": [
+        "key_lifecycle",
+        "key_expiry",
+        "key_guide"
+      ]
+    },
+    "key.no_model_list": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "未设置模型白名单",
+      "data": "caller Key models absent/empty; current UI labels this 全部模型 in some cases",
+      "tooltip": "这把 Key 没有单独配置模型列表。账户限制与签发父 Key 仍可能缩小可用模型范围。",
+      "semantics": "derived",
+      "sources": [
+        "key_fields",
+        "key_held_models",
+        "key_lifecycle",
+        "map_render"
+      ]
+    },
+    "key.relationships": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "{groups} 组 · {direct} 直连",
+      "data": "count of current snapshot expanded group and provider/model refs",
+      "tooltip": "按图中解析到的授权配置计数。直连指 Key 可以直接指定 provider/model。",
+      "semantics": "derived",
+      "sources": [
+        "key_fields",
+        "key_held_models",
+        "map_render"
+      ]
+    },
+    "key.max_concurrency": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "并发 {count}",
+      "data": "caller Key maxConcurrency > 0",
+      "tooltip": "该 Key 同时处理的请求上限。超出的请求排队。",
+      "semantics": "magpie",
+      "sources": [
+        "key_fields"
+      ]
+    },
+    "key.no_concurrency_cap": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "Key 并发不限",
+      "data": "caller Key maxConcurrency = 0 or omitted",
+      "tooltip": "这把 Key 本身没有并发上限，Provider 或网关的其它限制仍可生效。",
+      "semantics": "magpie",
+      "sources": [
+        "key_fields"
+      ]
+    },
+    "key.no_mcp": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "无 MCP 服务器",
+      "data": "caller Key mcp = ['-']",
+      "tooltip": "这把 Key 无权调用 Magpie MCP 路由器里的服务器。",
+      "semantics": "magpie",
+      "sources": [
+        "key_fields",
+        "key_mcp"
+      ]
+    },
+    "key.account_allow": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "仅放行指定 {provider} 账户",
+      "data": "caller Key accounts include provider/account selectors",
+      "tooltip": "在该 Provider 下仅放行配置指定的账户或上游 Key。",
+      "semantics": "magpie",
+      "sources": [
+        "key_fields",
+        "key_held_models",
+        "key_lifecycle"
+      ]
+    },
+    "key.account_exclude": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "排除指定 {provider} 账户",
+      "data": "caller Key accounts include provider/!account selectors",
+      "tooltip": "排除指定的上游账户或 Key。只有排除规则时，其余模型权限由本身的白名单决定。",
+      "semantics": "magpie",
+      "sources": [
+        "key_fields",
+        "key_held_models"
+      ]
+    },
+    "key.account_group": {
+      "appliesTo": [
+        "key"
+      ],
+      "label": "设有账户组规则",
+      "data": "caller Key accounts references an account group; resolve against account groups",
+      "tooltip": "授权引用一个命名的账户集合。集合可包含来自多个 Provider 的账户或上游 Key。",
+      "semantics": "magpie",
+      "sources": [
+        "key_account_groups",
+        "key_lifecycle"
+      ]
+    },
+    "provider.plan": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "订阅",
+      "data": "provider.billingKind = plan",
+      "tooltip": "Magpie 将该 Provider 归为订阅或套餐计费。可读的额度窗口来自具体账户。",
+      "semantics": "magpie",
+      "sources": [
+        "billing",
+        "provider_fields",
+        "quota_guide"
+      ]
+    },
+    "provider.payg": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "按量付费",
+      "data": "provider.billingKind = payg",
+      "tooltip": "Magpie 将该 Provider 归为按量计费。能读到余额时展示上游报告的余额。",
+      "semantics": "magpie",
+      "sources": [
+        "billing",
+        "provider_fields",
+        "quota_guide"
+      ]
+    },
+    "provider.mixed": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "订阅＋按量",
+      "data": "provider.billingKind = mixed",
+      "tooltip": "该 Provider 的已配置上游 Key 同时涉及不同的计费方式。具体请求看实际使用的账户和价格。",
+      "semantics": "magpie",
+      "sources": [
+        "billing",
+        "provider_fields",
+        "usage_guide"
+      ]
+    },
+    "provider.billing_unknown": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "计费未标注",
+      "data": "provider.billingKind empty",
+      "tooltip": "Magpie 当前没有明确的计费分类。",
+      "semantics": "magpie",
+      "sources": [
+        "billing",
+        "provider_fields"
+      ]
+    },
+    "group.member_billing": {
+      "appliesTo": [
+        "group"
+      ],
+      "label": "{billing}",
+      "data": "summary of group.memberInfo[].billing",
+      "tooltip": "这是成员 Provider 计费类别的汇总。实际请求的费用取决于最终使用的 Provider、账户和模型价格。",
+      "semantics": "derived",
+      "sources": [
+        "member_fields",
+        "usage_guide",
+        "map_render"
+      ]
+    },
+    "provider.quota_window": {
+      "appliesTo": [
+        "provider",
+        "model"
+      ],
+      "label": "{window} {used}%",
+      "data": "quota.windows[].name, used, resetsAt",
+      "tooltip": "这是具体账户的额度窗口已用比例。重置时间是该窗口的下一次更新。",
+      "semantics": "magpie",
+      "sources": [
+        "quota_guide",
+        "quota_fields"
+      ]
+    },
+    "provider.quota_exhausted": {
+      "appliesTo": [
+        "provider",
+        "model"
+      ],
+      "label": "{window}额度已用尽",
+      "data": "quota.used / remaining or observed account hold; current map summary",
+      "tooltip": "该窗口在快照中已用完。同一账户的其它窗口还可能有剩余。部分账户耗尽时，其它账户可继续服务。",
+      "semantics": "derived",
+      "sources": [
+        "quota_fields",
+        "reference_routing",
+        "map_status"
+      ]
+    },
+    "provider.balance": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "余额 {value}",
+      "data": "quota.balance",
+      "tooltip": "这是上游在该次读取时报告的余额。",
+      "semantics": "magpie",
+      "sources": [
+        "quota_guide",
+        "quota_fields"
+      ]
+    },
+    "provider.credit_exhausted": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "余额耗尽",
+      "data": "upstream rest why = credit; map summary",
+      "tooltip": "Magpie 记录了账户因余额耗尽进入休息状态。详情应区分单账户和整体受影响范围。",
+      "semantics": "derived",
+      "sources": [
+        "provider_rest",
+        "map_status"
+      ]
+    },
+    "provider.quota_unknown": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "暂无额度数据",
+      "data": "no displayable subscription quota window in this snapshot",
+      "tooltip": "当前快照没有可展示的订阅额度读数。",
+      "semantics": "derived",
+      "sources": [
+        "quota_fields",
+        "map_render"
+      ]
+    },
+    "provider.off": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "已停用",
+      "data": "provider.off or no accounts enabled; map summary",
+      "tooltip": "Provider 本身已关闭，或它在当前快照里的上游账户都未启用。详情中应显示具体原因。",
+      "semantics": "derived",
+      "sources": [
+        "provider_readiness",
+        "map_status"
+      ]
+    },
+    "provider.paused": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "上游暂停",
+      "data": "all observed enabled accounts have an effective suspended rest",
+      "tooltip": "Magpie 的运行状态显示这些上游账户正在暂停。若上游给了恢复时间，详情可显示。",
+      "semantics": "derived",
+      "sources": [
+        "provider_rest",
+        "map_status"
+      ]
+    },
+    "provider.not_ready": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "未就绪",
+      "data": "provider.ready = false; map summary",
+      "tooltip": "Magpie 当前把该 Provider 标为未就绪。可结合账户状态查看原因。",
+      "semantics": "derived",
+      "sources": [
+        "provider_readiness",
+        "map_status"
+      ]
+    },
+    "provider.auth_failed": {
+      "appliesTo": [
+        "provider"
+      ],
+      "label": "凭据异常",
+      "data": "auth refusal or upstream rest why = auth, inferred by the map",
+      "tooltip": "上游鉴权出现了拒绝的迹象。若上游明确报告到期，才单独写成上游凭据已过期。",
+      "semantics": "derived",
+      "sources": [
+        "provider_rest",
+        "map_status"
+      ]
+    },
+    "model.context": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "{capacity}",
+      "data": "model.context; /v1/models context_window",
+      "tooltip": "Magpie 向客户端公布的上下文窗口，点开可查看精确 Token 数及来源。最大回复 Token 是另一个字段。",
+      "semantics": "magpie",
+      "sources": [
+        "integrate",
+        "model_editor"
+      ]
+    },
+    "model.vision": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "识图",
+      "data": "model.images = true; imagesUnknown / imageSet for provenance",
+      "tooltip": "Magpie 将这条模型路线标为支持图片输入。详情可以标出该能力来自上游数据还是人工覆盖。",
+      "semantics": "magpie",
+      "sources": [
+        "integrate",
+        "model_refs",
+        "model_editor"
+      ]
+    },
+    "model.subscription_free": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "订阅内不计费",
+      "data": "direct modelRef.free = true; distinct from memberInfo.free",
+      "tooltip": "这条模型路线被 Magpie 标为不消耗该订阅，具体以套餐和上游读数为准。",
+      "semantics": "magpie",
+      "sources": [
+        "model_refs",
+        "model_editor"
+      ]
+    },
+    "model.zero_price": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "报价为零",
+      "data": "modelRef.zero = true",
+      "tooltip": "Magpie 将该 Provider 下的这条模型路线标为零价。使用仍可能受限额和上游策略约束。",
+      "semantics": "magpie",
+      "sources": [
+        "model_refs",
+        "model_editor",
+        "free_guide"
+      ]
+    },
+    "model.routing_free_hint": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "路由视为免费",
+      "data": "group.memberInfo[].free = true; explicit modelRef.free/zero unavailable",
+      "tooltip": "Magpie 的免费优先等策略把该候选计作免费。来源可能是上游标记，也可能是维护者对 Provider 的设置。",
+      "semantics": "derived",
+      "sources": [
+        "member_fields",
+        "free_guide"
+      ]
+    },
+    "model.efforts": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "推理 {levels}",
+      "data": "model.efforts; provider model kept/given/reasonless",
+      "tooltip": "Magpie 记录的可选推理档位。模型能力、人工开放的档位和路由组固定的档位各自显示。",
+      "semantics": "magpie",
+      "sources": [
+        "integrate",
+        "model_editor",
+        "member_fields"
+      ]
+    },
+    "model.not_listed": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "未列入当前目录",
+      "data": "member/model ref absent from current /api/groups.models",
+      "tooltip": "当前快照的模型目录没有这个 ID。它可能仍在组配置里，退役需另有上游报告。",
+      "semantics": "derived",
+      "sources": [
+        "models_list",
+        "retired",
+        "map_render"
+      ]
+    },
+    "model.retired_observed": {
+      "appliesTo": [
+        "model"
+      ],
+      "label": "上游报告退役",
+      "data": "local Magpie retired record if available with the provider/model ref",
+      "tooltip": "Magpie 曾收到该 Provider 对该模型的退役响应，记录时间是收到响应的时间。",
+      "semantics": "magpie",
+      "sources": [
+        "retired"
+      ]
+    },
+    "usage.calls": {
+      "appliesTo": [
+        "key",
+        "group",
+        "provider",
+        "model"
+      ],
+      "label": "{count} 次调用",
+      "data": "usage period totals / group requested_model",
+      "tooltip": "当前时间范围内归到这个对象的请求数。已交由下一候选的中间尝试不单算一次请求。",
+      "semantics": "derived",
+      "sources": [
+        "usage_totals",
+        "usage_ledger",
+        "map_render"
+      ]
+    },
+    "usage.tokens": {
+      "appliesTo": [
+        "key",
+        "group",
+        "provider",
+        "model"
+      ],
+      "label": "{count} Token",
+      "data": "usage input + output",
+      "tooltip": "当前时间范围内的输入与输出之和。缓存读写另记。",
+      "semantics": "magpie",
+      "sources": [
+        "usage_tokens",
+        "usage_guide"
+      ]
+    }
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "name": "@magpie-community/page-routing-map",
+  "author": "ren2019 (https://github.com/ren2019)",
+  "publishConfig": {"access": "public"},
+  "version": "0.4.0",
+  "description": "A read-only routing map for Magpie Web with page-plugin support. Tested on Magpie Web v0.1.6199.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-routing-map"
+  },
+  "main": "service/index.mjs",
+  "keywords": ["magpie-page"],
+  "files": [
+    "LICENSES/Magpie-MIT.txt",
+    "NOTICE.md",
+    "examples/demo.json",
+    "examples/coding.png",
+    "examples/overview.png",
+    "examples/cursor.png",
+    "INSTALL.md",
+    "generator/build_demo.py",
+    "generator/collect_routing_map.py",
+    "generator/labels.zh-CN.json",
+    "generator/render_routing_map.py",
+    "generator/routing_map_details.py",
+    "generator/routing_provider_status.py",
+    "generator/store_routing_snapshot.py",
+    "service/index.mjs",
+    "service/authorization.mjs",
+    "service/validate-snapshot.cjs",
+    "page/icon.svg",
+    "page/index.html",
+    "page/demo-data.js",
+    "page/details.css",
+    "page/details.js",
+    "page/routing-map.css",
+    "page/routing-map.js",
+    "page/magpie-ui.css",
+    "page/messages.js",
+    "page/live-snapshot.js",
+    "page/snapshot.js",
+    "page/theme.js"
+  ],
+  "scripts": {
+    "build": "python3 -B generator/build_demo.py",
+    "test": "PYTHONPATH=generator python3 -B -m unittest discover -s tests && node --test tests/authorization.test.mjs",
+    "prepack": "python3 -B generator/build_demo.py --check"
+  },
+  "magpie": {
+    "name": "Routing Map",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+CiAgPGcgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTQuNSA4SDhsMy41LTMuNU04IDhsMy41IDMuNSIvPgogICAgPGNpcmNsZSBjeD0iMyIgY3k9IjgiIHI9IjEuNSIvPgogICAgPGNpcmNsZSBjeD0iMTIuNSIgY3k9IjMuNSIgcj0iMS41Ii8+CiAgICA8Y2lyY2xlIGN4PSIxMi41IiBjeT0iMTIuNSIgcj0iMS41Ii8+CiAgPC9nPgo8L3N2Zz4K",
+    "summary": {
+      "en": "See how Magpie is configured. Follow each gateway key through routing groups to its candidate models and providers.",
+      "zh": "一张图看懂 Magpie 当前的配置。点选网关 Key，查看它关联的路由组、候选模型和供应商。"
+    },
+    "page": {
+      "title": "Routing Map",
+      "titles": { "zh": "路由线路图" },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": { "port": 18765, "option": "routingMapPort" }
+    }
+  }
+}

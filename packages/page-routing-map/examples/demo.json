@@ -1,0 +1,128 @@
+{
+  "captured": "2026-01-15T12:00:00Z",
+  "catalog": {
+    "clock": {"zone": "UTC"},
+    "defaults": {"firstToken": 10},
+    "groups": [
+      {"id": "batch", "name": "Batch", "routing": "rotate", "ready": true, "members": ["openai/nano", "google/flash", "anthropic/haiku"]},
+      {"id": "chat", "name": "Chat", "routing": "fast", "ready": true, "members": ["google/flash", "openai/mini", "anthropic/haiku"]},
+      {"id": "coding", "name": "Coding", "routing": "order", "ready": true, "members": ["anthropic/sonnet", "openai/gpt", "google/pro"], "affinity": "turn"},
+      {"id": "deep-research", "name": "Deep Research", "routing": "order", "ready": true, "members": ["google/pro", "anthropic/opus", "openai/gpt"]},
+      {"id": "docs", "name": "Docs", "routing": "rotate", "ready": true, "members": ["openai/mini", "anthropic/sonnet", "google/flash"], "rules": [{"tokens": 32000, "use": "google/flash"}]},
+      {"id": "review", "name": "审阅", "routing": "order", "ready": true, "members": ["anthropic/opus", "openai/gpt", "anthropic/sonnet"]},
+      {"id": "support", "name": "Support", "routing": "order", "ready": true, "members": ["anthropic/haiku", "openai/nano"]},
+      {"id": "translate", "name": "Translate", "routing": "fast", "ready": true, "members": ["google/flash", "openai/nano"]},
+      {"id": "vision", "name": "Vision", "routing": "order", "ready": true, "members": ["google/pro", "openai/gpt"], "rules": [{"images": true, "use": "google/pro"}]},
+      {"id": "writing", "name": "写作", "routing": "order", "ready": true, "members": ["openai/gpt", "anthropic/opus"], "note": "文档起草与润色"}
+    ],
+    "models": [
+      {"id": "anthropic/haiku", "name": "Claude Haiku 4.5", "provider": "anthropic", "providerName": "Anthropic"},
+      {"id": "anthropic/opus", "name": "Claude Opus 4.6", "provider": "anthropic", "providerName": "Anthropic"},
+      {"id": "anthropic/sonnet", "name": "Claude Sonnet 4.6", "provider": "anthropic", "providerName": "Anthropic"},
+      {"id": "google/flash", "name": "Gemini 3 Flash", "provider": "google", "providerName": "Google"},
+      {"id": "google/pro", "name": "Gemini 3.1 Pro", "provider": "google", "providerName": "Google", "images": true},
+      {"id": "openai/gpt", "name": "GPT-5.4", "provider": "openai", "providerName": "OpenAI", "images": true},
+      {"id": "openai/mini", "name": "GPT-5.4 mini", "provider": "openai", "providerName": "OpenAI"},
+      {"id": "openai/nano", "name": "GPT-5.4 nano", "provider": "openai", "providerName": "OpenAI"}
+    ]
+  },
+  "keys": [
+    {"id": "cursor", "name": "Cursor", "models": ["group/coding", "group/chat", "group/review"]},
+    {"id": "openclaw", "name": "OpenClaw", "models": ["group/chat", "group/deep-research", "group/vision"]},
+    {"id": "claude-code", "name": "Claude Code", "models": ["group/coding", "group/deep-research"]},
+    {"id": "digest", "name": "RSS Digest", "models": ["group/batch", "group/translate"]},
+    {"id": "support", "name": "Help Desk", "models": ["group/support", "group/translate", "group/chat"]},
+    {"id": "codex", "name": "Codex CLI", "models": ["group/coding", "group/review", "group/vision"]},
+    {"id": "editor-demo", "name": "文档编辑器", "models": ["group/writing", "group/docs", "group/translate"]},
+    {"id": "wiki", "name": "Wiki Search", "models": ["group/docs", "group/chat"]},
+    {"id": "ci", "name": "CI Bot", "models": ["group/batch", "group/coding"]},
+    {"id": "review-demo", "name": "代码审阅", "models": ["group/review", "anthropic/sonnet"]},
+    {"id": "meeting", "name": "Meeting Notes", "models": ["group/batch", "group/writing"]},
+    {"id": "design", "name": "Design QA", "models": ["group/vision", "google/flash"]}
+  ],
+  "providers": [
+    {"id": "anthropic", "ready": true, "billingKind": "payg", "models": [{"id": "haiku"}, {"id": "opus"}, {"id": "sonnet"}]},
+    {"id": "google", "ready": true, "billingKind": "payg", "models": [{"id": "flash"}, {"id": "pro"}]},
+    {"id": "openai", "ready": true, "billingKind": "payg", "models": [{"id": "gpt"}, {"id": "mini"}, {"id": "nano"}]}
+  ],
+  "quotas": [{"provider": "anthropic", "windows": [{"name": "7 days", "used": 36, "resetsAt": "2026-01-20T00:00:00Z"}]}],
+  "settings": {},
+  "usage": {
+    "today": {
+      "keys": {
+        "key/cursor": {"calls": 385, "tokens": 854360},
+        "key/openclaw": {"calls": 325, "tokens": 727125},
+        "key/claude-code": {"calls": 282, "tokens": 631679},
+        "key/digest": {"calls": 196, "tokens": 446582},
+        "key/support": {"calls": 175, "tokens": 397575},
+        "key/codex": {"calls": 159, "tokens": 370548},
+        "key/editor-demo": {"calls": 130, "tokens": 290075},
+        "key/wiki": {"calls": 113, "tokens": 250233},
+        "key/ci": {"calls": 95, "tokens": 215035},
+        "key/review-demo": {"calls": 76, "tokens": 161746},
+        "key/meeting": {"calls": 65, "tokens": 141190},
+        "key/design": {"calls": 47, "tokens": 103326}
+      },
+      "groups": {
+        "group/coding": {"calls": 643, "tokens": 1450969},
+        "group/chat": {"calls": 335, "tokens": 726358},
+        "group/review": {"calls": 134, "tokens": 299029},
+        "group/deep-research": {"calls": 100, "tokens": 232204},
+        "group/vision": {"calls": 102, "tokens": 222048},
+        "group/batch": {"calls": 282, "tokens": 640390},
+        "group/translate": {"calls": 82, "tokens": 196447},
+        "group/support": {"calls": 127, "tokens": 292043},
+        "group/writing": {"calls": 108, "tokens": 237190},
+        "group/docs": {"calls": 109, "tokens": 240337}
+      },
+      "models": {
+        "anthropic/sonnet": {"calls": 514, "tokens": 1171174},
+        "google/flash": {"calls": 370, "tokens": 840899},
+        "openai/mini": {"calls": 126, "tokens": 265537},
+        "openai/gpt": {"calls": 234, "tokens": 512730},
+        "anthropic/opus": {"calls": 132, "tokens": 289733},
+        "google/pro": {"calls": 243, "tokens": 552846},
+        "anthropic/haiku": {"calls": 181, "tokens": 407116},
+        "openai/nano": {"calls": 248, "tokens": 549439}
+      }
+    },
+    "7d": {
+      "keys": {
+        "key/cursor": {"calls": 2310, "tokens": 5228685},
+        "key/openclaw": {"calls": 1950, "tokens": 4423375},
+        "key/claude-code": {"calls": 1692, "tokens": 3840954},
+        "key/digest": {"calls": 1176, "tokens": 2673812},
+        "key/support": {"calls": 1050, "tokens": 2399875},
+        "key/codex": {"calls": 954, "tokens": 2185233},
+        "key/editor-demo": {"calls": 780, "tokens": 1772350},
+        "key/wiki": {"calls": 678, "tokens": 1551703},
+        "key/ci": {"calls": 570, "tokens": 1282035},
+        "key/review-demo": {"calls": 456, "tokens": 1024296},
+        "key/meeting": {"calls": 390, "tokens": 890265},
+        "key/design": {"calls": 282, "tokens": 635861}
+      },
+      "groups": {
+        "group/coding": {"calls": 3861, "tokens": 8742145},
+        "group/chat": {"calls": 2014, "tokens": 4539255},
+        "group/review": {"calls": 800, "tokens": 1812226},
+        "group/deep-research": {"calls": 598, "tokens": 1368193},
+        "group/vision": {"calls": 613, "tokens": 1404956},
+        "group/batch": {"calls": 1708, "tokens": 3871318},
+        "group/translate": {"calls": 480, "tokens": 1102358},
+        "group/support": {"calls": 770, "tokens": 1786355},
+        "group/writing": {"calls": 650, "tokens": 1456253},
+        "group/docs": {"calls": 646, "tokens": 1493535}
+      },
+      "models": {
+        "anthropic/sonnet": {"calls": 3058, "tokens": 6931210},
+        "google/flash": {"calls": 2217, "tokens": 5049067},
+        "openai/mini": {"calls": 749, "tokens": 1698039},
+        "openai/gpt": {"calls": 1385, "tokens": 3108980},
+        "anthropic/opus": {"calls": 801, "tokens": 1823337},
+        "google/pro": {"calls": 1464, "tokens": 3342042},
+        "anthropic/haiku": {"calls": 1131, "tokens": 2582927},
+        "openai/nano": {"calls": 1483, "tokens": 3372842}
+      }
+    }
+  }
+}

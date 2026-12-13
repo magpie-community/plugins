@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magpie Routing Map</title>
+<link rel="stylesheet" href="magpie-ui.css">
+<link rel="stylesheet" href="routing-map.css">
+<link rel="stylesheet" href="details.css">
+<script src="_magpie/bridge.js" defer></script>
+<script src="theme.js" defer></script>
+<script src="demo-data.js" defer></script>
+<script src="messages.js" defer></script>
+<script src="snapshot.js" defer></script>
+<script src="routing-map.js" defer></script>
+<script src="details.js" defer></script>
+<script src="live-snapshot.js" defer></script>
+</head>
+<body>
+<svg class="icons" width="0" height="0" aria-hidden="true">
+  <symbol id="icon-clear" viewBox="0 0 16 16"><path d="m6 12-3.3-3.3a1.4 1.4 0 0 1 0-2l4.7-4.7a1.4 1.4 0 0 1 2 0l3.9 3.9a1.4 1.4 0 0 1 0 2L9.2 12M5 4.5l6.3 6.3M6 12h8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+<main>
+  <header class="map-header">
+    <div class="heading">
+      <h1 class="mp-typography mp-typography--h1" data-text="title">Routing Map</h1>
+      <details class="header-disclosure" id="snapshot-time" hidden>
+        <summary class="muted"><span data-text="updated">Updated</span> <time id="snapshot-collected"></time></summary>
+        <p class="disclosure-panel" id="snapshot-collected-full"></p>
+      </details>
+    </div>
+    <div class="snapshot-actions">
+      <button type="button" class="mp-button mp-button--outline mp-button--sm" id="refresh-live-snapshot" data-text="refreshSnapshot" hidden>Refresh</button>
+      <details class="header-disclosure" id="more-actions">
+        <summary class="mp-button mp-button--outline mp-button--sm" id="more-toggle" data-text="moreActions">More</summary>
+        <div class="disclosure-panel menu-actions">
+          <button type="button" class="mp-button mp-button--ghost mp-button--sm" id="open-snapshot" data-text="openSnapshot">Open snapshot</button>
+          <button type="button" class="mp-button mp-button--ghost mp-button--sm" id="open-settings" aria-haspopup="dialog" data-text="settings">Settings</button>
+        </div>
+      </details>
+      <input type="file" id="snapshot-file" accept=".json,application/json" hidden>
+    </div>
+  </header>
+  <section class="snapshot-feedback" id="snapshot-feedback" hidden>
+    <div class="snapshot-feedback-messages">
+      <p id="live-snapshot-status" role="status"></p>
+      <p id="snapshot-status" role="status"></p>
+      <details id="collector-setup" hidden>
+        <summary data-text="collectorSetupGuide">Server setup instructions</summary>
+        <ol>
+          <li data-text="collectorSetupKey"></li>
+          <li>
+            <span data-text="collectorSetupEnvironment"></span>
+            <ul>
+              <li><code>MAGPIE_ROUTING_MAP_GATEWAY_URL</code> <span data-text="collectorSetupGatewayValue"></span></li>
+              <li><code>MAGPIE_ROUTING_MAP_ADMIN_KEY</code> <span data-text="collectorSetupKeyValue"></span></li>
+            </ul>
+          </li>
+          <li data-text="collectorSetupRefresh"></li>
+        </ol>
+      </details>
+    </div>
+    <div class="snapshot-actions" id="empty-actions" hidden>
+      <button type="button" class="mp-button mp-button--outline mp-button--sm" id="show-demo" data-text="showDemo">Show example</button>
+    </div>
+    <button type="button" class="mp-button mp-button--outline mp-button--sm" id="exit-local" hidden></button>
+  </section>
+  <dialog class="snapshot-dialog" id="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-heading">
+      <h2 id="settings-title" data-text="settings">Settings</h2>
+      <button type="button" class="mp-button mp-button--ghost mp-button--sm" id="close-settings" data-text="close" autofocus>Close</button>
+    </div>
+    <div id="timezone-controls">
+      <label for="display-timezone"><span data-text="displayZone">Display time zone</span> <strong id="display-zone"></strong></label>
+      <p class="muted" id="timezone-help" data-text="displayZoneHelp">This changes the displayed times. Historical usage keeps its original time zone and totals.</p>
+      <div class="snapshot-actions">
+        <input type="text" class="mp-input" id="display-timezone" data-placeholder="timezoneExample" placeholder="Europe/Paris" spellcheck="false" autocomplete="off" aria-describedby="timezone-help timezone-error">
+        <button type="button" class="mp-button mp-button--outline mp-button--sm" id="apply-timezone" data-text="apply">Apply</button>
+        <button type="button" class="mp-button mp-button--ghost mp-button--sm" id="reset-timezone" data-text="resetTimezone">Use automatic zone</button>
+      </div>
+      <p id="timezone-error" role="status" hidden></p>
+    </div>
+    <div class="server-settings" hidden>
+      <button type="button" class="mp-button mp-button--outline mp-button--sm" id="clear-live-snapshot" data-text="removeSavedSnapshot" aria-haspopup="dialog">Delete server snapshot</button>
+    </div>
+  </dialog>
+  <dialog class="snapshot-dialog" id="confirm-live-clear" aria-labelledby="delete-title" aria-describedby="delete-scope">
+    <h2 id="delete-title" data-text="confirmRemoveSnapshot">Delete the snapshot saved on the Magpie server?</h2>
+    <p id="delete-scope" data-text="removeSnapshotScope">This removes the saved map. Your Magpie configuration, historical usage and imported files are unaffected.</p>
+    <div class="snapshot-actions dialog-actions">
+      <button type="button" class="mp-button mp-button--outline mp-button--sm" id="cancel-live-clear" data-text="cancelAction" autofocus>Cancel</button>
+      <button type="button" class="mp-button mp-button--outline mp-button--sm" id="confirm-clear-snapshot" data-text="removeSavedSnapshot">Delete server snapshot</button>
+    </div>
+  </dialog>
+  <dialog class="snapshot-dialog" id="range-dialog" aria-labelledby="range-title" aria-describedby="range-help">
+    <div class="dialog-heading">
+      <h2 id="range-title" data-text="customRange">Custom dates</h2>
+      <button type="button" class="mp-button mp-button--outline mp-button--sm" id="close-range" data-text="close">Close</button>
+    </div>
+    <p class="muted" id="range-help"></p>
+    <div id="range-controls" hidden>
+      <div id="range-fields">
+        <label><span data-text="rangeStart">Start date</span><input type="date" id="range-start" class="mp-input" min="0001-01-01" required></label>
+        <label><span data-text="rangeEnd">End date</span><input type="date" id="range-end" class="mp-input" min="0001-01-01" required></label>
+      </div>
+      <p class="muted" id="range-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="mp-button mp-button--outline mp-button--sm" id="apply-range" data-text="apply">Apply</button>
+      </div>
+    </div>
+  </dialog>
+  <div id="snapshot-graph" hidden>
+    <p id="counts" class="mp-typography mp-typography--muted"></p>
+    <div class="range-toolbar">
+      <div class="period-switch" role="group" data-aria="range" aria-label="Usage range">
+        <button type="button" data-period="today" aria-pressed="false" data-text="today">Today</button>
+        <button type="button" data-period="7d" aria-pressed="true" data-text="7d">Last 7 days</button>
+        <button type="button" data-period="30d" aria-pressed="false" data-text="30d">Last 30 days</button>
+      </div>
+      <div class="period-switch" id="range-navigation" role="group" data-aria="rangeNavigation">
+        <button type="button" id="range-previous" data-aria="previousRange" data-title="previousRange" hidden>‹</button>
+        <button type="button" id="custom-range" aria-haspopup="dialog" aria-pressed="false"><span id="range-label" data-text="customRange">Custom dates</span></button>
+        <button type="button" id="range-next" data-aria="nextRange" data-title="nextRange" hidden>›</button>
+      </div>
+      <details class="header-disclosure usage-zone" id="usage-zone">
+        <summary class="muted" id="usage-zone-toggle" data-text="bucketZone">Usage time zone</summary>
+        <p class="disclosure-panel" id="bucket-zone"></p>
+      </details>
+      <div class="period-switch" role="group" data-aria="metric" aria-label="Usage metric">
+        <button type="button" data-metric="calls" aria-pressed="false" data-text="calls">Calls</button>
+        <button type="button" data-metric="tokens" aria-pressed="true" data-title="tokensTip" title="Input and output tokens combined" data-text="tokens">Tokens</button>
+      </div>
+      <span class="muted" id="usage-status" role="status" hidden></span>
+    </div>
+    <section class="details" data-aria="selectionDetails" aria-label="Selection details" aria-live="polite" hidden>
+      <div><h2 id="detail-title"></h2><code id="detail-id"></code><p class="muted" id="detail-usage" hidden></p></div>
+      <div class="detail-body"><p class="detail-note" id="detail-note" hidden></p><div class="tags" id="detail-tags"></div>
+        <p class="muted" id="detail-extra"></p><ol id="detail-rules" class="detail-rules" hidden></ol>
+        <div class="detail-filter" id="detail-filter" hidden>
+          <p class="muted" id="hidden-relation"></p><button type="button" class="filter-action" id="show-related">Show related</button>
+        </div>
+      </div>
+      <div class="detail-actions">
+        <button type="button" class="mp-button mp-button--outline mp-button--sm" id="clear"><svg class="action-icon" aria-hidden="true"><use href="#icon-clear"/></svg><span data-text="clearHighlight">Clear highlight</span></button>
+      </div>
+    </section>
+    <p class="muted narrow" data-text="narrow">Scroll sideways to see the full map.</p>
+    <div class="surface" tabindex="0" role="region" data-aria="board" aria-label="Key, routing group, model and provider relationships">
+      <div class="board" id="board">
+        <svg class="wires" aria-hidden="true">
+          <defs>
+            <marker id="quiet-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0 0L5 2.5L0 5Z" fill="#a8b9cb"/></marker>
+            <marker id="group-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0 0L5 2.5L0 5Z" fill="#247167"/></marker>
+            <marker id="direct-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0 0L5 2.5L0 5Z" fill="#356698"/></marker>
+            <marker id="system-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0 0L5 2.5L0 5Z" fill="#6c5b8e"/></marker>
+          </defs>
+          <g id="lines"></g><g id="line-labels"></g>
+        </svg>
+        <section class="column" data-column="key">
+          <div class="column-titlebar">
+            <h2 class="column-title" data-text="keyKind">Gateway keys</h2>
+            <select class="mp-native-select" id="key-sort" data-aria="keySort" aria-label="Key sort">
+              <option value="desc">Most calls</option><option value="asc">Fewest calls</option><option value="name" data-text="sortName">Name A–Z</option>
+            </select>
+          </div>
+          <div class="filters" role="group" data-aria="keyFilters" aria-label="Key filters">
+            <input class="mp-input" id="key-search" type="search" data-aria="searchKeys" data-placeholder="searchKeys" aria-label="Search keys" placeholder="Search keys">
+            <details class="statuses" id="key-status">
+              <summary>All states</summary>
+              <div class="status-options" role="group" data-aria="keyStatus" aria-label="Key state">
+                <label><input type="checkbox" data-all><span data-text="selectAll">Select all</span></label>
+                <label><input type="checkbox" value="active" checked><span data-text="keyActive">Active</span></label>
+                <label><input type="checkbox" value="expired" checked><span data-text="expired">Expired</span></label>
+                <label><input type="checkbox" value="disabled" checked><span data-text="disabled">Disabled</span></label>
+                <label><input type="checkbox" value="issuer-disabled" checked><span data-text="issuerDisabled">Issuer unavailable</span></label>
+              </div>
+            </details>
+            <select class="mp-native-select" id="key-route" data-aria="keyRoute" aria-label="Key route grants">
+              <option value="all" data-text="allGrants">All grants</option><option value="group" data-text="groupGrant">Group grants</option><option value="direct" data-text="directGrant">Direct grants</option>
+            </select>
+          </div>
+          <div class="usage-axis" data-axis="key"></div>
+          <div class="nodes" id="keys"></div><div class="muted filter-empty" id="no-keys" hidden><span data-text="noKeys">No matching keys</span> <button type="button" class="filter-action" data-reset-filters data-text="resetFilters">Reset filters</button></div>
+        </section>
+        <section class="column" data-column="group">
+          <div class="column-titlebar">
+            <h2 class="column-title" data-text="groupKind">Routing groups</h2>
+            <select class="mp-native-select" id="group-state" data-aria="groupState" aria-label="Routing group state">
+              <option value="all" data-text="allStates">All states</option><option value="active" data-text="enabled">Enabled</option><option value="disabled" data-text="disabled">Disabled</option>
+            </select>
+          </div>
+          <div class="filters" role="group" data-aria="groupFilters" aria-label="Routing group filters">
+            <input class="mp-input" id="group-search" type="search" data-aria="searchGroups" data-placeholder="searchGroups" aria-label="Search groups or notes" placeholder="Search groups or notes">
+            <select class="mp-native-select" id="group-routing" data-aria="routingStrategy" aria-label="Routing strategy"><option value="all" data-text="allStrategies">All strategies</option></select>
+            <select class="mp-native-select" id="group-note" data-aria="noteFilter" aria-label="Note filter">
+              <option value="all" data-text="allNotes">All notes</option><option value="yes" data-text="withNote">With notes</option><option value="no" data-text="withoutNote">Without notes</option>
+            </select>
+          </div>
+          <div class="usage-axis" data-axis="group"></div>
+          <div class="nodes" id="groups"></div><div class="muted filter-empty" id="no-groups" hidden><span data-text="noGroups">No matching routing groups</span> <button type="button" class="filter-action" data-reset-filters data-text="resetFilters">Reset filters</button></div>
+        </section>
+        <section class="column" data-column="model">
+          <h2 class="column-title" data-text="providerModels">Providers / models</h2>
+          <div class="filters" role="group" data-aria="providerFilters" aria-label="Provider and model filters">
+            <input class="mp-input" id="provider-search" type="search" data-aria="searchProviders" data-placeholder="searchProviders" aria-label="Search providers or models" placeholder="Search providers or models">
+            <details class="statuses" id="provider-filter">
+              <summary>All states</summary>
+              <div class="status-options" role="group" data-aria="providerStatus" aria-label="Provider state">
+                <label><input type="checkbox" data-all><span data-text="selectAll">Select all</span></label>
+                <label><input type="checkbox" value="valid" checked><span data-text="valid">Available</span></label>
+                <label><input type="checkbox" value="quota" checked><span data-text="quota">Quota exhausted</span></label>
+                <label><input type="checkbox" value="invalid" checked><span data-text="invalid">Unavailable</span></label>
+                <label><input type="checkbox" value="paused" checked><span data-text="paused">Paused</span></label>
+                <label><input type="checkbox" value="unknown" checked><span data-text="unknown">Unverified</span></label>
+              </div>
+            </details>
+            <select class="mp-native-select" id="model-capability" data-aria="modelCapability" aria-label="Model capability">
+              <option value="all" data-text="allModels">All models</option><option value="images" data-text="vision">Vision</option>
+              <option value="free" data-text="free">Free</option><option value="direct" data-text="directAccess">Direct access</option>
+            </select>
+          </div>
+          <div class="usage-axis" data-axis="model"></div>
+          <div id="providers"></div><div class="muted filter-empty" id="no-providers" hidden><span data-text="noProviders">No matching providers or models</span> <button type="button" class="filter-action" data-reset-filters data-text="resetFilters">Reset filters</button></div>
+        </section>
+      </div>
+    </div>
+    <div class="legend" data-aria="legend" aria-label="Connection legend">
+      <span data-text="groupEdge">Group route</span><span class="direct" data-text="directEdge">Direct route</span><span class="system" data-text="systemVision">System vision</span><span class="inactive" data-text="inactiveEdge">Disabled or unavailable</span>
+      <span class="rank" data-text="rank">Group priority</span>
+      <p data-text="purpose">Lines show candidate routes from the configuration.</p>
+    </div>
+  </div>
+  <noscript>Enable JavaScript to view the routing map.</noscript>
+</main>
+<template id="routing-node"><button type="button" class="mp-button mp-button--ghost mp-button--sm node" aria-pressed="false"></button></template>
+<template id="routing-tag"><span class="mp-badge mp-badge--secondary tag"></span></template>
+<template id="routing-provider"><div class="mp-card provider" role="group"><div class="mp-card__header provider-summary"><button type="button" class="mp-button mp-button--ghost mp-button--sm provider-picker" aria-pressed="false"></button></div><div class="mp-card__content nodes"></div></div></template>
+<template id="panel-detail-actions">
+  <button type="button" class="mp-button mp-button--outline mp-button--sm" id="panel-open-details" aria-haspopup="dialog" hidden>
+    <svg class="action-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true">
+      <rect x="3" y="3" width="14" height="14" rx="2"/><path d="M7 7h6M7 10h6M7 13h4"/>
+    </svg>
+    <span data-text="details">Details</span>
+  </button>
+</template>
+<dialog id="panel-details" aria-labelledby="panel-title">
+  <header class="panel-detail-head">
+    <div><p id="panel-kind" class="muted"></p><h2 id="panel-title"></h2><code id="panel-ref"></code></div>
+    <button type="button" class="mp-button mp-button--ghost mp-button--sm" id="panel-close" data-aria="closeDetails" aria-label="Close details" data-text="close">Close</button>
+  </header>
+  <div id="panel-detail-content"></div>
+</dialog>
+
+</body>
+</html>
