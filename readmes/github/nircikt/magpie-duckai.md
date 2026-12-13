@@ -88,8 +88,9 @@ Duck.ai 的免费/订阅额度在 **UTC 0 点**重置。插件的「签到」= �
 ```bash
 # 这两个命令要一份完整克隆：npm 包按 files 字段只发运行期文件，
 # 装出来的包里没有 tests/ 与 scripts/（在 node_modules 里跑 npm test 会找不到用例）。
-npm test            # 303 个离线单测（含传输层假进程并发回归、契约回归）
-npm run check       # 71 项契约体检：manifest / 插件契约（config、auth、loader、cardActions）
+npm test            # 311 个离线单测（走 scripts/test.mjs：先隔离宿主代理/出口变量再跑，
+                    # 否则设了 HTTPS_PROXY 的机器上注入 fetchImpl 的用例会假红）
+npm run check       # 75 项契约体检：manifest / 插件契约（config、auth、loader、cardActions）
                     # / 源码级不变量（指纹同源、控制标记、编码卫生）/ 密钥扫描 / 环境
 ```
 

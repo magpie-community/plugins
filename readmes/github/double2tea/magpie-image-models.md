@@ -5,13 +5,14 @@
 安装一次插件，再登录要用的渠道：
 
 ```bash
-magpie plugin add github:double2tea/magpie-image-models#v0.4.1
+magpie plugin add github:double2tea/magpie-image-models#main
 magpie plugin login image-models/rightimage
 magpie plugin login image-models/twelveai
 magpie plugin login image-models/wavespeed
 ```
 
-发布版本固定在 `v0.4.1`。登录时 Magpie 只询问该渠道的 API Key，并沿用
+上述命令安装 `main` 分支的当前版本。要固定版本，可将 `#main` 替换为完整的提交哈希。
+登录时 Magpie 只询问该渠道的 API Key，并沿用
 Magpie 自己的凭据存储。插件不读取环境变量、Keychain、私有配置文件或本机
 路径。只使用一个渠道时，只登录该渠道。
 
@@ -62,6 +63,8 @@ WaveSpeed 的 `size` 可写 `16:9`、`2K`、`16:9@2K` 或 `2048x1152`。
 三个渠道的 `complexity` 尚未确认有效，传入时明确报错。
 GPT 的像素尺寸统一写为 `WIDTHxHEIGHT`；输入中的 `×` 和空格会规范化。
 编辑入口必须带参考图。Right Code Gemini 每次只接受一张输出，`n > 1` 明确报错。
+
+从 0.4.2 起，Right Code 和 12AI 均提供 `gemini-nano-banana-3`。插件按模型建议允许最多 14 张参考图，实际可用数量取决于渠道。Right Code 可选 1K、2K、4K，12AI 还可选 8K。
 
 ## 结构
 

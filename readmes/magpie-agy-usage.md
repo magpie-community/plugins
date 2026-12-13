@@ -2,19 +2,31 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-A lightweight, read-only **Magpie sidebar plugin (`magpie-page`)** that displays Antigravity (`agy`) quota usage across your default local `agy` CLI, T3 Code Antigravity instances, and other compliant ACP profile directories.
+A lightweight **Magpie sidebar plugin (`magpie-page`)** that displays Antigravity (`agy`) quota usage across your default local `agy` CLI, T3 Code Antigravity instances, and other compliant ACP profile directories.
 
-## Strict Official Compliance
+## Read-only Antigravity access
 
-This plugin is built to stay **100% within official, sanctioned `agy` CLI usage**:
+Antigravity quota checks use the local CLI.
 
 - **Official CLI only**: Queries quota exclusively by invoking the local official command `agy usage --json`.
 - **Zero credential access**: Never reads macOS Keychain, never reads or parses OAuth token files, and never calls private/internal Google endpoints directly.
 - **Per-instance rate limiting & deduplication**:
   - Enforces a minimum **60-second cooldown** per instance.
   - Deduplicates concurrent refreshes for the same instance (never spawns duplicate `agy` processes).
-  - Auto-refresh is **off by default** (optional intervals: `15m` / `30m` / `60m`).
+  - Auto-refresh is **off by default** (optional intervals: `5m` / `15m` / `30m` / `60m`).
 - **Instant local cache**: Persists the latest snapshot to `~/.config/magpie/plugin-data/magpie-agy-usage/cache.json`. Opening the sidebar renders cached quota immediately without triggering network calls.
+
+## Codex credits and other providers
+
+Enable other AI quotas in Settings and choose Magpie, local Codex snapshots, or both. Cards show reported balances and reset counts. Expand **Usage details** for available expiry dates, recent activity, per-window Magpie traffic and estimated cost, and 7 or 30 days of remaining quota. History loads on demand from Magpie. Use the account refresh button to request a new reading. The local Magpie gateway shares a 30-second refresh cooldown. If a read fails, the sidebar marks the last available snapshot as stale. Sort by the lowest remaining window or the next reset. Search appears for three or more accounts.
+
+Click the reset count or credits control on a local Magpie Codex card to check the current account. Confirming a reset spends one card irreversibly. Magpie selects cards by expiry rank. The plugin verifies the card list and quota again before calling `magpie quota reset`. Confirming a policy change updates Magpie's per-account auto-reset or credit behavior. Local session snapshots and remote accounts are view-only.
+
+Settings include optional pace estimates, on-page low and recovery alerts, and T3 reset counts and warning markers. Forecasts require three matching points spanning at least 30 minutes in the same cycle. Expiry alerts within 24 hours are enabled by default. CSV export uses series numbers instead of account names.
+
+**Show remaining Codex credits in T3** is off by default. Enabling it adds a compact balance to existing Codex quota rows, including rows forwarded to other chats. Forwarding has its own switch.
+
+In **T3 → Sidebar preview & account routing**, select Codex or another destination to receive AGY quotas (off by default). Each visible account can follow global rules, stay in Magpie only, or appear exclusively in selected instances. Preview shows this plugin’s rows only. Use **Refresh T3** after saving to request an immediate reload.
 
 ## Supported Instances
 

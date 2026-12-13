@@ -32,15 +32,15 @@ magpie plugin add ./magpie-plugin-xingchi
 | **Xingchi API key** | `sk-…` | ✅ | ❌ |
 | **Xingchi 网页令牌** | 浏览器里的 `access_token` | ✅ | ✅ |
 
-### 浏览器登录（推荐）
+### 浏览器登录（有桌面环境时推荐）
 
 选「Xingchi 浏览器登录」后，插件会起一个独立的 Chrome / Edge 窗口并打开
 <https://xingchiapi.com/login>。你在那个窗口里正常登录（邮箱密码 + Turnstile，
 或者 linux.do / GitHub 第三方登录都行），**登录完插件自动接手**，不用复制任何东西。
 
 插件做的是：给浏览器开一个调试端口，用 CDP 读页面里的
-`localStorage.auth_token` / `refresh_token`，再拿这个会话去面板的
-`/api/v1/keys` 挑一把（或新建一把）API key 供网关用。整个过程不需要你的密码。
+`localStorage.auth_token` / `refresh_token`，再从面板已绑定分组的 key 中挑一把供网关用。
+整个过程不需要你的密码，也不会默认新建或改绑 key。
 
 每次登录都会创建全新的独立浏览器 profile，存放在以下目录的 `login-*` 子目录中：
 
@@ -55,6 +55,25 @@ magpie plugin add ./magpie-plugin-xingchi
 
 - `XINGCHI_BROWSER` —— 指定浏览器可执行文件（默认自动找 Chrome / Edge）
 - `XINGCHI_PROFILE` —— 指定临时 profile 的父目录，每次登录仍创建新的 `login-*` 子目录
+
+`XINGCHI_BROWSER` 必须指向运行 Magpie 的同一台机器上安装的浏览器，不能指向桌面电脑上的浏览器。
+
+### 服务器 / Docker / 无桌面环境登录
+
+无桌面环境请选择登录方式中的 **Xingchi 网页令牌**。`magpie plugin login xingchi 3` 可直接选择该方式；
+在任意已登录星驰的浏览器控制台执行以下命令，复制结果并粘贴到令牌输入框：
+
+```js
+copy(JSON.stringify({
+  access_token: localStorage.getItem("auth_token"),
+  refresh_token: localStorage.getItem("refresh_token"),
+}))
+```
+
+若使用 Magpie Web UI，可直接选择 **Xingchi 网页令牌（服务器/Docker 可用，无需浏览器，可自动签到）**。
+API key 登录仍可调用模型，但不能访问需要网页登录 JWT 的签到、专属额度和抽奖接口。
+
+浏览器登录报错 `Chrome or Edge was not found` 时，使用上述网页令牌方式。不要把远程电脑上的浏览器路径填入服务器的 `XINGCHI_BROWSER`。
 
 ### 为什么签到不能只靠 API key
 
@@ -72,7 +91,10 @@ Cloudflare Turnstile 挡着，程序化提交会被拒（`turnstile verification
  Please contact the administrator to assign it to a group.","type":"permission_error"}}
 ```
 
-浏览器登录时插件会自己处理这件事：
+默认情况下，插件只会复用已绑定分组的 key；不会自动创建 key、改绑未分组的 key 或扫描后为每个分组建 key。
+如果账号没有已绑定分组的 key，请先到星驰面板创建并绑定，再登录。
+
+只有显式启用 `autoProvisionKeys` 后，插件才会按旧行为创建/改绑所需 key；这会修改面板账号：
 
 1. 先看面板里现有的 key，**只挑已经绑定分组的**；
 2. 没有的话，从 `/api/v1/groups/available` 取一个可用分组；
@@ -111,7 +133,7 @@ copy(JSON.stringify({
 
 把复制到的 JSON 整块粘进「网页 access_token」那一栏即可；`refresh_token` 会
 一并带出来（留空也能签，只是会话过期后要重新登录）。API key 那栏可以留空，
-插件会用会话去面板的 `/api/v1/keys` 里自动挑一把现成的，没有就建一把。
+插件会从面板已存在且已绑定分组的 key 中挑选；默认不会替账号新建 key。
 
 ```sh
 magpie plugin login xingchi   # 选「Xingchi 网页令牌」
@@ -297,7 +319,7 @@ Claude 的 `max` 不套用 GPT 的 `xhigh` 降级规则。
 
 插件根据上游反馈动态学习会话上限，不固定为 20 或 100 轮：
 
-- 上限未知或缓存过期时，发送原始历史。收到明确的 `session_turn_limit_exceeded` 后，
+- 上限未知或缓存过期时，保留原生历史；已识别的旧文本归档仍会清理不透明推理载荷。收到明确的 `session_turn_limit_exceeded` 后，
   从结构化字段或中英文错误消息读取轮数，按新值封装原始历史并重试一次。
 - 观察值按实际网关、API key 和模型隔离，分组切换使用该组的 key。
   缓存存放在 Magpie 配置目录的 `xingchi-turn-limits.json` 中，只包含密钥等信息的
@@ -432,7 +454,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 当 Responses 的 `input` 超过当前通道的**已观察上限**时，插件合并旧历史：
 
 - 最近的原生轮数为“已观察上限减 5”，至少保留一轮；更早的消息以带原始角色和字段的
-  JSON 封装为一条历史消息，不生成摘要、不删减原文。上限为 20 时，最近 **15 轮**原生，
+  JSON 封装为一条历史消息，保留可读原文与原始角色，不生成摘要。上限为 20 时，最近 **15 轮**原生，
   通常合并成 **16 条 user 消息**；上限为 10 时通常合并成 6 条，上限为 100 时通常合并成 96 条。
   工具依赖可能使原生历史保留更多轮，只有合并后不超过实际观察上限时才发送封装。
 - 最近的工具调用与结果保持原格式。跨越边界的工具引用会连同原始调用保留；若无法找到
@@ -440,8 +462,19 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 - 旧图片、文件、音频继续作为原生附件发送，历史 JSON 用编号关联它们。
 - 封装说明明确要求按原始角色和时间顺序阅读，延续尚有效的用户约束、纠正记录与未完成任务；
   区分助手陈述、工具证据和当前指令，保留精确路径、代码与数值，避免重复执行已经完成的工具调用。
-- 此操作改变旧历史的消息结构，不减少其 token 占用，也不提高模型上下文窗口。
-- 旧版按 100／95 轮生成的封装也会继续合并，展开原有历史并保留原文，避免嵌套 JSON。
+- 归档只排除顶层 `type: "reasoning"` 记录的 `encrypted_content`。该不透明密文进入
+  JSON 文本后无法作为原生推理状态复用，还会占用普通输入 token。可见推理摘要、其他字段、
+  用户文字及工具结果保持完整；嵌套业务对象里的同名字段也保持完整。近期原生 reasoning
+  的密文、未完成工具链和跨边界引用继续沿用原生协议。
+- 此操作改变旧历史的消息结构。排除归档密文可减少这部分输入 token；可读历史、工具输出和
+  附件仍占上下文，封装不会扩大模型窗口，也不能保证解决所有 `context_length_exceeded`。
+- 旧版两种说明格式（包括按 100／95 轮生成的封装）继续被识别并展开，避免嵌套 JSON。
+  即使轮数未超限或预算未知，也会清理其中已归档的 reasoning 密文。无法识别或解析的
+  容器保持原样；本地会话记录与调用方输入对象保持不变。
+
+**升级方式：** 更新插件并让 Magpie 重新加载。默认 `historyPacking: true` 即可生效，
+无新增选项，无须迁移会话或调整客户端的窗口、压缩阈值。`historyPacking: false` 会同时关闭
+历史合并及旧归档清理。
 
 2026-11-21 20:45（北京时间），旧版按 100／95 轮规则将 101 轮历史发送为 96 条 user 消息，
 实测返回 HTTP 200、`completed`；模型能读回第一条旧消息的原文标记，
@@ -451,24 +484,40 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 项目标识、早期纠正后的数值、旧工具测试结果、近期工具结果和最新待办，且没有重新调用
 已完成的工具。这是有限场景的语义验证，封装仍会改变旧历史的消息结构。
 
+开发者可运行定向回归：
+
+```bash
+bun test tests/history-reasoning.test.mjs tests/history-reasoning-loader.test.mjs test/history.test.mjs test/adaptive-history.test.mjs test/stream-limits.test.mjs
+```
+
+显式真实接口探针位于 `probes/history-reasoning.mjs`。设置 `XINGCHI_API_KEY` 后运行
+`bun probes/history-reasoning.mjs`；可用 `XINGCHI_MODEL` 指定模型（默认 `gpt-6.1-sol`）。
+它生成合成历史，最多执行 4 次请求，每次超时 60 秒、输出上限 512 token，比较修复前后
+输入 usage，并检查旧信息找回、原生推理与工具续跑、流式完成。请求会消耗账号额度，
+输出包含用量与结果状态，密钥及原生推理密文不会写入报告。
+
 可在下文的 Magpie 插件选项中把 `historyPacking` 改为 `false`，关闭历史合并。
 关闭后或遇到无法安全合并的历史时，若上游仍报轮次超限，按提示新建会话。
 
-#### Codex 自动续接（可选）
+#### 插件选项
 
 打开 **插件 → 已安装 → 星驰 Xingchi → 选项**。如果有多份星驰插件，选 Magpie 正在使用的那份；
 使用下方钩子时，脚本也应来自同一份以本地绝对路径登记的插件。
 
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
-| `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子。 |
+| `historyPacking` | `true` | 合并较早的可读历史，排除文本归档中的不透明推理密文；无需 Codex 钩子。 |
 | `codexAutoHandoff` | `false` | 通过下方的 Codex 钩子自动创建续接会话。 |
 | `codexAutoOpen` | `true` | 交接完成后在 Codex 桌面端打开新会话；仅在自动续接开启时作用。 |
+| `autoProvisionKeys` | `false` | 允许登录时创建/改绑 API key，并为没有 key 的分组建 key。会修改星驰面板；默认关闭。 |
+| `probeToolCapabilities` | `false` | 允许模型同步发送真实请求探测工具调用能力，可能产生费用；默认关闭，并跳过专属余额或倍率大于 1 的分组。结果按 key 哈希持久缓存 6 小时。 |
 
 如果选项显示为 JSON 编辑框，修改对应的 `true` / `false` 后点击 **保存**，其余字段保持原样。
 只用原文封装时，将 `codexAutoHandoff` 设为 `false`，自动创建和跳转都会停止；
 想自动创建但不跳转时，将 `codexAutoOpen` 设为 `false`。
 如果通过命令行修改了选项，而 Magpie 界面仍显示旧值，请先刷新插件页再查看，避免把旧值重新保存。
+
+#### Codex 自动续接（可选）
 
 1. 确认本机能运行 `node` 和支持 `app-server`、`Stop` 钩子的 `codex`。
 2. 将 [示例](examples/codex-handoff.hooks.json) 的 `Stop` 条目合并进 Codex 的 `hooks.json`

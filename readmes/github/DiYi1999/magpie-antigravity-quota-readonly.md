@@ -27,31 +27,31 @@ Google Gemini and Antigravity strictly prohibit reverse-proxying subscription mo
 - **Zero Models Exposed**: Exposes `0` models to Magpie (`models: {}`) and blocks all inference `fetch` calls, so it never appears in Agent model pickers.
 - **HUD compatibility and privacy**. Setup saves the original `statusLine` value and can chain an existing enabled HUD. The cache keeps quota and selected usage metrics and omits email, conversation identifiers and titles, transcript paths, and workspace paths.
 
-### 4. Install and enable local collection
+### 4. Install and choose a collection mode
 
-#### agy CLI
+In **Magpie → Plugins**, install `github:DiYi1999/magpie-antigravity-quota-readonly`. Open **Providers → antigravity-quota-readonly** to choose how the card gets its quota.
 
-1. In **Magpie → Plugins**, install `github:DiYi1999/magpie-antigravity-quota-readonly`.
-2. Close any running `agy` sessions. In **Providers**, open **antigravity-quota-readonly** and choose **Activate local usage card** or submit a path through **Custom local cache path**. Activation configures `agy`’s `statusLine` and enables collection in the same step. If setup fails, Magpie reports the reason before saving the activation.
-3. Open a new interactive `agy` session and use it normally to populate the quota snapshot.
+| How you use Antigravity | On this device | Also sync via WebDAV |
+| --- | --- | --- |
+| agy CLI | **I mainly use CLI — activate the usage card** | **I mainly use CLI — enable WebDAV sync** |
+| Desktop app or IDE | **I use the desktop app or IDE — activate the usage card** | **I use the desktop app or IDE — enable WebDAV sync** |
+| CLI and desktop | **I use both CLI and desktop — activate the usage card** | **I use both CLI and desktop — enable WebDAV sync** |
 
-Card actions require Magpie `0.1.5169` or newer. Hosts without card actions can activate the card and configure the hook separately with `npm run setup`. The default card reads the cache written by the hook. **Custom local cache path** reads the file you enter, or the default cache if you enter `local`. The deployed hook and recovery record live independently of the plugin installation folder. If you later stop collection, you can turn it back on from the Usage card.
+- **CLI.** Close running `agy` sessions before choosing a mode that uses CLI. Activation sets up `statusLine` and preserves the original HUD. Open a fresh interactive `agy` session and use it normally to create a snapshot. If there is no data, the card distinguishes a hook that never ran from missing quota data and a failed local write. `/statusline help` shows help. A bare `/statusline` toggles the status line.
+- **Desktop.** Install one supported extension using its guide: [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools), [agy-max](https://github.com/wangbingnan136/agy-max), [Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor), or [Antigravity Context Viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer). Open its quota panel so it can save its first snapshot. For Context Viewer, enable per-turn quota stats and complete a turn. Magpie checks for a supported extension when you continue and watches its saved files while the plugin host is active. The card reports missing snapshots and ambiguous accounts.
+- **WebDAV.** Enter an existing WebDAV base folder (for example, `https://dav.example.com/dav/`), your username and password, and the fallback check interval in minutes (default 2). Setup creates or reuses its `antigravity-quota/` subfolder. You can also enter that subfolder directly. Existing configurations keep their saved folder. Use the same destination on each device for the same Antigravity account. For a private IPv4 HTTP address, explicitly select **Allow private IPv4 HTTP**. HTTP sends the username and password unencrypted. Each device can upload new snapshots from its selected sources and read the synchronized quota. The card uses the newest reading and labels a local fallback when WebDAV cannot be read.
 
-CLI collection requires an interactive `agy` session.
+To change sources or turn off WebDAV, return to Providers and select the desired mode. The new mode applies after its setup succeeds. Existing accounts keep their previous behavior until you choose a new mode. Switching to desktop only stops the plugin’s CLI hook, and selecting the local column turns off WebDAV.
 
-If an enabled card shows no data, open a fresh interactive `agy` session. The card can distinguish a hook that has never run from input without usable quota or a local cache write failure. `/statusline help` displays help. A bare `/statusline` toggles the status line.
+**I want to choose where snapshots are saved** changes the local destination independently. Enter an absolute folder or JSON file path, or enter `local` to use the default. The plugin uses or creates `quota-cache.json` inside a folder. This setting controls where this plugin saves its snapshots. Desktop source files stay in the extensions’ own directories.
 
-On Windows, agy's `cmd /c` runs a small batch launcher that starts Node.js or Bun. Setup probes that launcher before writing agy settings. Paths on local drives may contain spaces and Unicode characters. Paths containing `%` or `!` are rejected during setup. To replace a previously deployed hook, restore it from the Usage card, enable collection again, and open a new CLI session.
+**I want to remove the plugin — restore agy settings** performs the same CLI cleanup as the restore button on the Usage card. See **Restore settings and remove the plugin** below.
 
-#### Antigravity desktop
+Card actions require Magpie `0.1.5169` or newer. If the provider page cannot read the stored account on an older host, open the existing Usage card first so settings and WebDAV credentials can be retained. You can also use `npm run uninstall-hook` from a local copy to restore the hook.
 
-1. Install one supported extension using its own guide: [Agy Powertools](https://github.com/WhiteBr1ck/agy-powertools), [agy-max](https://github.com/wangbingnan136/agy-max), [Antigravity Usage Monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor), or [Antigravity Context Viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer). Open its quota panel so it has a chance to save local data. For Context Viewer, enable per-turn quota stats and complete a turn so it can save an observation.
-2. Install or reload this Magpie plugin, then open **Usage**. When a usable desktop snapshot exists at startup, a Magpie host with the account-lock API automatically creates a local placeholder for the desktop card if the provider has no existing account.
-3. If the card does not appear, go to **Providers → antigravity-quota-readonly → Check desktop quota (PowerTools, agy-max, Usage Monitor, Context Viewer)**. This checks for missing files, unusable snapshots and ambiguous accounts. If a snapshot is usable, it opens the desktop card manually on hosts without automatic provisioning, including Magpie `0.1.5593`.
+On Windows, agy’s `cmd /c` runs a small batch launcher that starts Node.js or Bun. Setup probes the launcher before writing agy settings. Local drive paths can include spaces and Unicode characters. Setup rejects paths containing `%` or `!`.
 
-Existing CLI and custom-cache accounts retain their current source. If the CLI hook is enabled and you want to stop it, restore it from the Usage card before switching sources. Desktop activation requires no CLI hook. These extensions are third-party projects with independently changing file formats and behavior. This integration reads saved quota files.
-
-Sign-in labels, card buttons and success messages follow Magpie’s interface language where supported. On versions that render only the default button label or success message, those controls follow the system language. Quota details and inline guidance also follow the system language because the usage hook receives no interface language. Chinese system locales use Simplified Chinese, and other locales use English.
+Where supported, prompts, labels and card actions follow Magpie’s interface language. Usage details and default text follow the system language. Chinese locales use Simplified Chinese. Other locales use English.
 
 ### 5. Technical Approach
 
@@ -94,7 +94,7 @@ The card shows the source and snapshot age. If multiple sources agree on the acc
 | Model reverse-proxying | Yes (registers models in gateway) | **No (`0` models, `fetch` blocked)** |
 | Accesses Google OAuth tokens | Often yes | **No (local placeholder sign-in only)** |
 | Background `agy /usage` polling | Yes (risk of anti-abuse triggers) | **No (`0` subprocesses from Magpie)** |
-| Network requests from Magpie | Yes | **Zero (reads local JSON file only)** |
+| Network requests from Magpie | Yes | **Local mode reads files only. Optional sync connects to your WebDAV server.** |
 | Magpie Usage page and tray | Depends on plugin | **Native quota windows, reset times and history as Magpie records readings** |
 
 ---
@@ -118,11 +118,11 @@ agy -p "/usage" --output-format json | node bin/setup.mjs import
 
 ## Restore settings and remove the plugin
 
-Desktop activation creates no CLI hook. If you also enabled the CLI hook, switch the card back to CLI mode as needed to restore it before removing the plugin. Removing the Magpie plugin leaves the desktop extensions and their files in place.
+Removing the Magpie plugin leaves the desktop extensions and their files in place.
 
-Close running `agy` sessions, click **Disable and restore agy settings (click before removing this plugin)** on the Usage card, and wait for success. Then remove the plugin from Magpie. Restoration leaves other current settings and any replacement HUD in place. If the installed `statusLine` still points at the hook but its settings have changed, restoration reports the conflict and keeps the recovery record. Preserve your edits by switching to your own HUD first, or revert the conflicting `statusLine` edits and retry.
+Close running `agy` sessions and choose **I want to remove the plugin — restore agy settings** in Providers or **Disable and restore agy settings (click before removing this plugin)** on the Usage card. Wait for the result before removing the plugin. Restoration leaves other current settings and any replacement HUD in place. If the installed `statusLine` still points at the hook but its settings have changed, restoration reports the conflict and keeps the recovery record. Preserve your edits by switching to your own HUD first, or revert the conflicting `statusLine` edits and retry.
 
-If you removed the plugin first, install it again and activate the same provider if needed. You can then restore from the Usage card on the same machine and user profile, provided the local recovery record is intact. Magpie's Remove button does not run the restoration step.
+If you removed the plugin first, install it again and use the provider’s restore entry or the Usage card on the same machine and user profile, provided the local recovery record is intact. Magpie's Remove button does not run the restoration step.
 
 - **Hook and recovery record**. Windows uses `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\hook`. macOS and Linux use `~/.local/share/magpie-antigravity-quota-readonly/hook` or `$XDG_DATA_HOME/magpie-antigravity-quota-readonly/hook`.
 - **Quota snapshot**. Windows uses `%LOCALAPPDATA%\magpie-antigravity-quota-readonly\quota-cache.json`. macOS and Linux use `~/.cache/magpie-antigravity-quota-readonly/quota-cache.json` or the equivalent location under `$XDG_CACHE_HOME`. You can delete the snapshot after restoring settings if you no longer need it.

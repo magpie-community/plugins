@@ -1,6 +1,9 @@
 # 喜鹊星驰长任务压缩 · 双宿主公开实验版
 
-**v0.1.3 · MIT · Juptu · 未发布到 npm。** 仓库：[Juptu/xingchi-turn-compaction](https://github.com/Juptu/xingchi-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
+**v0.2.0 · MIT · Juptu · npm 与 Magpie 社区插件目录发布准备中。** 仓库：[Juptu/xingchi-turn-compaction](https://github.com/Juptu/xingchi-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
+发布到 npm 后，可使用 `magpie plugin add npm:magpie-turn-compaction` 安装；发布完成前请继续使用 GitHub 或本地路径安装。
+
+GitHub 仓库的 `magpie-plugin` topic 只是**非官方 GitHub 插件发现**方式，不代表已进入 Magpie 官方推荐列表。npm 发布也不自动代表官方市场收录。
 
 **针对 xingchi·API站的长任务场景**：为其 `session_turn_limit_exceeded` 会话轮数上限错误设计，通过模型摘要缩短发送给上游的历史。启用后的默认策略为 **95 次 assistant 回复触发、保留最近 12 次回复**；喜鹊入口默认关闭，须先完成显式配置。**不修改 API 站账号配额，不保证解除服务端轮数限制，也未验证真实星驰超过 100 轮。** 其他服务商的兼容性不作承诺。
 
@@ -9,7 +12,7 @@
 | 入口 | 安装对象 | 压缩发生在哪里 | 历史是否持久化 |
 | --- | --- | --- | --- |
 | **DSH 原生插件** | [dsh 子包](dsh/package.json)，`@juptu/dsh-turn-compaction` | DSH 官方 compaction 引擎，在会话可见历史达到阈值前处理 | 摘要写入 DSH 会话事件/压缩记录；保留原始日志及工具配对 |
-| **Magpie 请求 Hook** | [根包](package.json)，`magpie-turn-compaction` | 仅改写发给上游的、符合条件的 Chat 请求 | **不写回客户端历史**；只使用会话隔离的有界内存 TTL 缓存，重启丢失 |
+| **Magpie 请求 Hook** | [根包](package.json)，`magpie-turn-compaction` | 仅改写发给上游的、符合条件的 Chat Completions 请求；摘要可走直接 Chat 接口或通过本机喜鹊网关走 Responses API | **不写回客户端历史**；只使用会话隔离的有界内存 TTL 缓存，重启丢失 |
 
 两者都通过模型生成摘要，**有损、增加调用费用，也可能失败**。缩短请求历史不等于改变账号额度或解除服务端限制，尤其**不保证解决星驰按服务端状态累计计数的轮数上限**。
 
@@ -34,7 +37,7 @@
 
 详见 [DSH 子包说明](dsh/README.md)、[策略实现](dsh/policy.mjs) 和 [Cordis 配置](dsh/cordis.patch.yml)。
 
-## 2. Magpie：仅限完整、纯文本 Chat 历史
+## 2. Magpie：完整、纯文本 Chat 与无状态 Responses 历史
 
 ### 安装与发现
 
@@ -52,11 +55,11 @@ magpie plugin add ./xingchi-turn-compaction
 
 Windows 请使用对应的实际本地路径。安装后按你的 Magpie 版本在插件配置中编辑 options。安装语法与最低宿主要求应以所用版本的 `magpie plugin add --help` 为准。
 
-GitHub 仓库的 `magpie-plugin` topic 只是**非官方 GitHub 插件发现**方式，不代表已进入官方推荐列表。当前没有 npm 发布，不提供 npm 注册表安装命令或 npm 形式的插件安装深链接。
+GitHub 仓库的 `magpie-plugin` topic 只是**非官方 GitHub 插件发现**方式，不代表已进入 Magpie 官方推荐列表。npm 发布也不自动代表官方市场收录。npm 发布后可使用 `magpie plugin add npm:magpie-turn-compaction` 安装。
 
 ### 默认关闭；启用须显式确认外发
 
-默认 `enabled: false`。只有满足配置、路由白名单及请求结构检查，才可能发送摘要请求。以下是 **options 内容示例**，不是完整宿主配置文件；示例域名和模型必须替换为你已确认的**直接外部 OpenAI 兼容服务**：
+默认 `enabled: false`。以下是 **options 内容示例**，不是完整宿主配置文件。直接服务仅支持 Chat Completions 摘要。需要使用喜鹊内已配置的 Responses 供应商时，使用专用 gateway key：
 
 ```json
 {
@@ -71,23 +74,40 @@ GitHub 仓库的 `magpie-plugin` topic 只是**非官方 GitHub 插件发现**�
   "retainAssistantMessages": 12
 }
 ```
+```json
+{
+  "enabled": true,
+  "models": ["imported-3/gpt-6.1-sol"],
+  "summaryBaseUrl": "http://127.0.0.1:3425/v1",
+  "summaryModel": "imported-3/gpt-6.1-sol",
+  "apiKeyEnv": "MAGPIE_SUMMARY_GATEWAY_KEY",
+  "directSummaryEndpoint": false,
+  "summaryProtocol": "responses",
+  "magpieGateway": true,
+  "gatewayTimeoutMs": 30000,
+  "maxAssistantMessages": 95,
+  "retainAssistantMessages": 12
+}
+```
+该模式要求在 Magpie 创建仅限 `imported-3/gpt-6.1-sol` 的专用 gateway key，并通过环境变量 `MAGPIE_SUMMARY_GATEWAY_KEY` 提供。不要把 `imported-3` 的供应商 API key 复制给 Hook；Hook 不读取 Magpie 凭据库。Responses 摘要请求使用 `store:false`。摘要会发往星驰并产生隐私与费用影响。示例端口须与本机实际 Magpie listener 一致；本文示例 `3425` 已在当前机器观察到监听，但尚未验证 gateway key、插件宿主环境变量继承及端到端认证。
 
 - `models` 必须是明确、非空的模型白名单，按请求的精确模型 ID 匹配；没有通配式自动覆盖。
+直连 Chat 配置的说明如下：
 - `summaryBaseUrl` 是 **HTTPS BaseURL，通常末尾为 `/v1`**，不是完整的 `/chat/completions` URL；插件自行追加 `/chat/completions`。不要放用户名、密码、查询参数或片段。
 - `summaryModel`、`apiKeyEnv` 必须显式填写。你自行在 **Magpie 进程环境**设置该变量；插件只读取指定变量，**不读取登录文件、不自动查找或拿取宿主/第三方密钥**，也不提供真实密钥示例。
-- `directSummaryEndpoint: true` 是你的明确确认：目标为你信任的直接摘要服务，**不是当前 Magpie，也不是任何 Remote Magpie 网关**。**禁止把同一个或远端 Magpie 网关当摘要端点。** 私有自定义标头不是可靠的防递归保护；本插件不依赖这类标头。
+- `directSummaryEndpoint: true` 是对直接摘要服务的确认，不用于当前或远端 Magpie 网关。喜鹊网关模式须设置 `directSummaryEndpoint:false` 和 `magpieGateway:true`，仅允许 loopback URL 与本机标准网关端口 `3425`。不跟随重定向。
 - 默认地址检查拒绝包含 loopback/私有 IP 在内的**所有 IP 字面量**（也包括公网 IP）、localhost 与看似本地域名；不跟随重定向。域名仍可能通过 DNS 指向私网，也可能实际是远端网关，**域名是否网关不能自动证明**；仍须你核实服务归属与网络目的地，不能把 URL 检查当作完整 SSRF 防护。
 - `gatewayTimeoutMs` 接受 `27000..30000`，推荐 **30000 毫秒**。该值不是保证宿主真的给足 30 秒；Hook 内部采用 **25 秒截止**并组合 `ctx.signal` 取消，外层超时、断开或取消仍可能更早 **fail-open**。
 
 ### 首版支持范围：宁可透传，不猜结构
 
-只处理 OpenAI 兼容 **Chat Completions** 的**完整历史**：每条消息仅有 `role` 和纯字符串 `content`；允许开头连续的 `system`/`developer`，其后是 `user`/`assistant`。必须达到阈值且命中模型白名单。
+只处理 OpenAI 兼容 **Chat Completions** 或 **Responses** 的完整、纯文本历史：Chat 支持开头连续的 `system`/`developer` 后接 `user`/`assistant`；Responses 只支持 `input` 中仅含 `role`、纯字符串 `content` 的 `user`/`assistant` 消息数组。必须达到阈值且命中模型白名单。Responses 摘要提示单独通过 `instructions` 发送，历史数据通过 `input` 发送。
 
 存在以下任意情况时，**整个请求原样透传，不部分裁剪、不发起摘要**：
 
 - 历史消息中有 `tool_calls`、`function_call` 等工具/函数调用结构；`tool`/`function` 角色消息也不支持。请求顶层的 `tools`/`tool_choice` 声明不是工具调用历史，可以保留并原样传给上游；插件不改写这些声明。
 - 多模态（包括内容数组、图片、音频、文件），或消息上 `role`/`content` 之外的未知字段。
-- 非 Chat 协议、Responses/增量历史引用（如 `previous_response_id`、`conversation`、`input`），或未知/不完整结构。
+- Responses 的 `previous_response_id`、`conversation`、对象/增量输入及其他未知字段；Chat 协议的 Responses 字段、非 Chat/Responses 协议，或未知/不完整结构。
 - 配置不足、模型不在白名单、输入过大，或不能安全识别压缩范围。
 
 不要靠删除工具字段强行绕过检查。编程代理应优先使用 DSH 入口。
@@ -129,9 +149,11 @@ ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" dsh/test/runtime.mjs
 
 ### Magpie 实际宿主验证
 
-在 Windows 的 Magpie `0.1.5390`、Bun `1.4.2` 上运行了 [隔离宿主脚本](test/magpie-runtime.mjs)：实际加载根插件，默认关闭时 95 次回复原样；通过测试专用传输 wrapper 调用未修改的生产 `createHook`，将摘要请求接到本机模拟服务，验证 95 → 12 加摘要、system/保留尾部精确保留、工具声明不变、工具调用历史透传及摘要 HTTP 500 透传。模拟摘要延迟 **1200 ms**，实测请求 **1229 ms**，验证已保存的 `gatewayTimeoutMs: 30000` 可覆盖宿主默认 1 秒。
+在 Windows 的 Magpie `0.1.6202`、Bun `1.4.2` 上运行了 [隔离宿主脚本](test/magpie-runtime.mjs)：实际加载根插件，默认关闭时 95 次回复原样；通过测试专用传输 wrapper 调用生产 `createHook`，将摘要请求接到本机模拟服务，验证 95 → 12 加摘要、system/保留尾部精确保留、工具声明不变、工具调用历史透传及摘要 HTTP 500 透传。该验证早于新增 gateway Responses 模式，不证明 gateway 嵌套请求或响应解析通过真实宿主。
 
-复现需 Windows 本机已安装 Magpie；按需设置 `MAGPIE_TEST_EXE` 后执行 `node test/magpie-runtime.mjs`。脚本使用独立 HOME/XDG/端口、假密钥、仅本地模拟上游，并清理自己启动的宿主。**没有验证真实外部 HTTPS 摘要服务、真实星驰超过 100 轮，或其他版本/平台宿主兼容性。**
+此前脚本中的 `summaryDelayMs = 1200` 仅是模拟延迟参数；未保留可验证的通过断言，不能据此声称宿主 1 秒超时已被覆盖。当前公开测试覆盖 gateway Responses 请求构造及标准响应 JSON 解析，但未实际调用 Magpie 网关或真实星驰。
+
+复现需 Windows 本机已安装 Magpie；按需设置 `MAGPIE_TEST_EXE` 后执行 `node test/magpie-runtime.mjs`。脚本使用独立 HOME/XDG/端口、假密钥、仅本地模拟上游，并清理自己启动的宿主。**没有验证真实外部 HTTPS 摘要服务、gateway key 创建/授权、真实星驰超过 100 轮，或其他版本/平台宿主兼容性。**
 
 ## 4. 发布状态与许可证
 

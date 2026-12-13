@@ -23,10 +23,13 @@ sidebar.
 1. Open **AG Switch**.
 2. Click **切换** next to an account.
 3. Confirm. Antigravity closes, the account's token is written, and Antigravity
-   opens again. The page verifies the signed-in email through `GetUserStatus`.
+   opens again. The page then asks the running app which account it is on and
+   says so; if it cannot get an answer it says that too instead of pretending
+   the switch succeeded.
 
-Save unsaved work first. If Antigravity stays open because a save dialog is
-showing, the switch stops and reports it instead of forcing the app closed.
+Save unsaved work first. An app with a visible window is only asked to close;
+the plugin never force-closes one, and it stops with a message if a save dialog
+is in the way.
 
 ## Tags and usage
 
@@ -35,10 +38,9 @@ Each account row has:
 - **用量** — click to read that account's current quota with `agy`. It lists
   every measured slot (for example Gemini · 5h, Gemini · 7d, Claude & GPT · 5h,
   Claude & GPT · 7d) with a used-percentage bar; the chip says how many slots
-  were returned (`用量 · 4 槽`). Free accounts may return fewer slots, paid
-  accounts several. A read makes the same Antigravity requests `agy /usage`
-  does and usually takes 5–20 seconds; it can take longer behind a slow proxy.
-  Nothing is read in the background.
+  were returned (`用量 · 4 槽`). A read makes the same Antigravity request
+  `agy usage` does and usually takes 5–20 seconds. Nothing is read in the
+  background.
 - **免费 Pro / 付费 Pro** — both are always shown; the default is **免费 Pro**.
   Click to switch the account between free and paid. This is your manual label,
   not a value read from Google.
@@ -69,15 +71,45 @@ account home stores the same JSON shape.
 The page runs a local HTTP service on `127.0.0.1` (the port magpie passes). On a
 switch it:
 
-1. gracefully closes Antigravity;
-2. writes the chosen account's token JSON to `gemini:antigravity`;
-3. writes the CLI fallback token file;
-4. updates `agy.onboarding.lastLoginUsername` in
-   `%APPDATA%\Antigravity\app_storage.json`;
-5. starts Antigravity and verifies the email via `GetUserStatus`.
+1. closes Antigravity — gracefully if a window is open, otherwise by ending the
+   windowless leftover;
+2. ends a `language_server` left behind by a crash, so the app cannot re-attach
+   to the previous account;
+3. writes the chosen account's token JSON to `gemini:antigravity`;
+4. writes the CLI fallback token file;
+5. updates `agy.onboarding.lastLoginUsername` in
+   `%APPDATA%\Antigravity\app_storage.json`, touching only that value;
+6. starts Antigravity and asks its language server (`GetUserStatus`) which
+   account it is really on.
 
 It does not change magpie's `switch-only` setting, agy routing, quotas or the
 Antigravity installation/device ID. It only swaps the desktop credential.
+
+### Which account is "current"
+
+The list is read from the account homes without starting PowerShell. The
+signed-in account comes from the running app, not from the credential:
+
+- **live** — `GetUserStatus` from Antigravity's language server. This is what the
+  app actually shows.
+- **stored** — `agy.onboarding.lastLoginUsername` in `app_storage.json`, used
+  when the app is not running. The page labels it 上次登录账号.
+
+The shared credential is deliberately not used for this: magpie's agy-cli plugin
+rewrites `gemini:antigravity` whenever it rotates accounts, so a credential
+match does not mean the desktop is on that account. A switch therefore only
+short-circuits as "已经是当前账号" when the *running app* confirms it.
+
+### Reading usage
+
+`agy usage --json` is a plain quota read, so it is used first. Older `agy`
+builds that have no `usage` subcommand fall back to
+`agy -p /usage --output-format json`. Both forms are read tolerantly: the last
+JSON object in the output wins, so a banner or MCP warning on stdout does not
+turn a good answer into an error. A transient failure (timeout, empty output,
+no quota data) is retried once within a 150-second budget; a signed-out account
+is reported immediately and is not retried. Probing one account twice
+concurrently joins the first probe instead of failing.
 
 ## Security
 
@@ -107,13 +139,40 @@ The repository is the installed plugin source:
 
 ```text
 index.mjs          starts the local service
-server.mjs         HTTP API and static UI
+server.mjs         HTTP API, account scan, usage read, static UI
 web/index.html     account list and in-page confirmation
 page/              magpie-hosted launcher (sandboxed frame)
 server/switch.ps1  credential swap, app restart and verification
+test/              checks (see below)
 ```
 
 No build step and no runtime dependencies.
+
+### Checks
+
+```powershell
+node test/selftest.mjs                                        # parsing and usage fixtures
+powershell -NoProfile -ExecutionPolicy Bypass -File test\consent.ps1   # app_storage rewrite
+node test/smoke.mjs [email]                                   # live service, real agy probe
+```
+
+`smoke.mjs` starts the service on port 3499, so it does not disturb a running
+magpie. It reads a real account's quota; pass an email to choose which.
+
+### Diagnostics
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File server\switch.ps1 -Status -Json
+```
+
+reports what the app (`live`), the credential and `app_storage.json` each say,
+plus the resolved `Antigravity.exe`, without changing anything. `-List -Json`
+prints the stored accounts.
+
+These environment variables override paths for testing or a non-default layout:
+`AGSWITCH_ACCOUNTS_ROOT`, `AGSWITCH_APP_STORAGE`, `AGSWITCH_AGY_TOKEN`,
+`AGSWITCH_DAEMON`, `AGSWITCH_APP_EXE`, `AGSWITCH_AGY`, `AGSWITCH_CRED_TARGET`,
+`AGSWITCH_CRED_USER`.
 
 ## License
 

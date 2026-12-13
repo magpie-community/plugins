@@ -1,10 +1,12 @@
 # XIPU AI for Magpie
 
+**macOS only.** Requires macOS 14 or later on Apple Silicon or Intel. Windows and Linux builds are currently unsupported because campus sign-in can stall in Chromium.
+
 A local Magpie provider for XIPU AI. Sign in through the school's aTrust page, select an `xipu-ai/<model ID>` in Magpie, and use the OpenAI Chat Completions or Responses API. Model discovery and chat use the same authenticated browser session.
 
 ## Install a release
 
-Download the archive for your operating system and CPU from [GitHub Releases](https://github.com/Zerlight/magpie-plugin-xipu-ai/releases). Use `darwin` for macOS, `arm64` for Apple Silicon or Windows on Arm, and `x64` for Intel or AMD 64-bit systems. Each release includes SHA-256 checksums and a detached OpenPGP signature for the checksum file.
+Download the `darwin-arm64.tar.gz` archive for Apple Silicon or `darwin-x64.tar.gz` for Intel from [GitHub Releases](https://github.com/Zerlight/magpie-plugin-xipu-ai/releases). Each release includes SHA-256 checksums and a detached OpenPGP signature for the checksum file.
 
 Extract the archive to a permanent directory. From the extracted plugin directory, run:
 
@@ -14,23 +16,11 @@ magpie plugin login xipu-ai
 magpie provider models xipu-ai
 ```
 
-macOS requires version 14 or later and uses system WebKit. Windows and Linux require a graphical session, Chrome, Edge or Chromium, and Node.js 22 or newer. The Chromium worker uses `node` on Magpie's PATH. Set `MAGPIE_XIPU_NODE` to the absolute Node executable path if the desktop application uses a different PATH.
+The plugin uses system WebKit. After model discovery, the sign-in window and its Dock icon disappear while the session stays active.
 
 ## Install from source
 
-Install Magpie, Node.js 22 or newer and Go 1.26 or newer. Build on each computer that will run the plugin.
-
-| Platform | Browser and prerequisites |
-| --- | --- |
-| macOS 14 or later | Apple Command Line Tools and system WebKit. The window and its Dock item disappear after model discovery. |
-| Windows | Chrome, Edge or Chromium, and an interactive desktop. The plugin opens a dedicated browser session. |
-| Linux | Chrome, Edge or Chromium with a working browser sandbox and graphical session. |
-
-On Rocky Linux 10.3 ARM64 with a GNOME Wayland desktop, both chat frontends passed login, fresh model discovery, streamed replies and session retirement through the native companion and sandboxed Chromium against a simulated school service. The browser reported a minimized window after sign-in.
-
-On Windows 11 ARM64, desktop Edge passed both frontend fixtures, including window minimization and cancellation. Native Node and the Go companion passed model discovery, streaming and cancellation over a named pipe with a simulated browser worker. In the full-chain test, the guest's Windows Code Integrity policy blocked the unsigned companion before the browser opened. On Windows x64, the named pipe and worker cleanup have passed under CrossOver. Live school authentication on Windows and Linux still needs verification.
-
-In the plugin directory, run the following commands. On macOS and Linux, `devenv shell` provides the pinned Go and Node toolchains if desired.
+Install Magpie, Apple Command Line Tools, Node.js 22 or newer and Go 1.26 or newer. The repository's `devenv shell` provides the pinned Go and Node.js toolchains. Run these commands in the plugin directory:
 
 ```sh
 npm ci
@@ -44,10 +34,6 @@ magpie models
 Choose **/chat (modern)**, the default, or **/v3/chat (legacy)** when signing in, then complete school authentication in the window that opens. The model list comes from the selected frontend. To change frontends, sign in again and select the other method. Keep the plugin directory in place after adding it. [Magpie plugin documentation](https://usemagpie.ai/docs/plugins)
 
 After a fresh sign-in, `magpie provider models xipu-ai` refreshes the provider catalog. Keep Magpie account discovery enabled for this signed-in provider. The running gateway can load it later than the CLI. Wait until the gateway’s own `GET /v1/models` contains your exact `xipu-ai/…` ID before starting an agent. During this interval the gateway can report `no endpoint configured` before a request reaches XIPU.
-
-On Windows and Linux, the worker tries installed Chrome, Edge and Chromium. To select a specific installation, set `XIPU_CHROMIUM_EXECUTABLE_PATH` to its absolute executable path in Magpie's environment. A Playwright-managed Chromium can also be installed with `npx playwright-core install chromium`. The browser uses a temporary profile and requests that its window minimize after sign-in. Window managers can leave it visible. Closing the browser ends the session. On Linux, if browser shutdown stalls, the running companion reaps surviving Chromium processes and removes the session’s temporary directory.
-
-If Windows refuses to launch `.build\bin\companion.exe`, check **Event Viewer → Applications and Services Logs → Microsoft → Windows → CodeIntegrity → Operational**. Event 3077 naming that executable indicates an enforced application-control policy blocked it. A managed installation needs a build approved by that policy.
 
 ## Chat and attachments
 
@@ -93,7 +79,7 @@ Responses `metadata` is returned in the JSON response and in streaming events th
 
 ## Bridge settings
 
-The plugin reads `settings.json` when the school browser starts. All fields are optional. Its directory is `~/Library/Application Support/magpie-plugin-xipu-ai` on macOS, `%AppData%\magpie-plugin-xipu-ai` on Windows, or `$XDG_CONFIG_HOME/magpie-plugin-xipu-ai` on Linux (normally `~/.config/magpie-plugin-xipu-ai`). An absolute `MAGPIE_XIPU_CONFIG_DIR` overrides that directory.
+The plugin reads `~/Library/Application Support/magpie-plugin-xipu-ai/settings.json` when the school browser starts. All fields are optional. Set `MAGPIE_XIPU_CONFIG_DIR` to an absolute path to override the settings directory.
 
 | Fields | Defaults |
 | --- | --- |
@@ -110,7 +96,7 @@ Request capture writes the latest prompt, attachment payloads and diagnostic eve
 
 A successful login keeps the browser process available in the background. A second login on the same computer takes an exclusive per-user lock while the new browser signs in. The current session remains usable until the replacement is ready. The plugin then retires the previous companion and confirms that its IPC endpoint has closed. A concurrent login reports that sign-in is already in progress.
 
-School credentials stay in that browser. Magpie stores a local session identifier, the sign-in time and a snapshot of the model list. The companion listens on a per-user Unix socket on macOS and Linux or a user-restricted named pipe on Windows. The user-only `.magpie-xipu` directory in the home folder holds the login lock and local session records. Treat its contents as private. On Linux, Magpie also stores the cache directory so a gateway started with a different `XDG_CACHE_HOME` can reach the same session. When replacing a session created by an older plugin, keep its original cache environment available if the system restricts access to `/proc/net/unix`.
+School credentials stay in that browser. Magpie stores a local session identifier, the sign-in time and a snapshot of the model list. The companion listens on a per-user Unix socket. The user-only `~/.magpie-xipu` directory holds the login lock and local session records. Treat its contents as private.
 
 The school can require authentication again at any time. The plugin caps the session at twelve hours and makes no background school requests to extend it. After school sign-in expires, the browser closes, or the computer restarts, use `magpie plugin login xipu-ai` again. A temporary discovery failure can show the last known model list. An expired session requires a new login even if Magpie previously listed its models.
 

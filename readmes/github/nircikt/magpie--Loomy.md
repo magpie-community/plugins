@@ -1,27 +1,30 @@
-# 讯飞 Loomy · 原生供应商
+# 讯飞 Loomy · magpie 原生插件
 
-把讯飞 Loomy 的模型接进 magpie 的**原生 API Key 体验**：纯网络登录、逐头复刻官方聊天请求、
-不依赖官方客户端、不注入官方系统提示词。
+把讯飞 Loomy 的模型接进 magpie 的**原生 API Key 体验**：纯网络登录、独立请求链路、
+自动维护登录态、模型目录与聊天调用开箱可用，不依赖额外桌面客户端。
 
-> npm 与 GitHub 两条安装路径都可用。
-> 不要把这里的内容贴到公开仓库/公开文档里。
+> 安装后即可在 magpie 中使用讯飞 Loomy 模型。
+> 登录凭据仅用于当前插件会话，请妥善保管。
 
-## 它和公开版有什么区别
+## 核心功能
 
-| | 公开版 `magpie-loomy-auth` | 本仓库 `magpie-plugin-loomy-auth` |
+| 能力 | 说明 | 体验 |
 |---|---|---|
-| 登录 | 三种：读本机客户端 / 短信 / 粘贴 | 两种：**短信 / 粘贴**（不读本机任何文件） |
-| 官方客户端 | 可从中导入登录态 | **完全不依赖**，装了也不用 |
-| 系统提示词 | 不注入（但与官方共存时可能被客户端注入） | **不注入**，且会把误抄进来的官方 soul prompt 剥掉 |
-| 安全 | 基础 | 凭据脱敏、上游白名单、redirect 拒绝、隐私扫描（见 `docs/security.md`） |
-| 请求头 | 官方 7 个追踪头 | 同左，逐头一致 |
+| 原生接入 | 通过 magpie 原生 provider 调用讯飞 Loomy 模型 | 与 magpie 聊天体验一致 |
+| 网络登录 | 支持手机号短信验证码、粘贴 session 等网络登录方式 | 无需安装额外客户端 |
+| 请求协议 | 插件维护官方客户端同款请求头、追踪字段与错误处理 | 自动完成协议对齐 |
+| 模型目录 | 实时读取可用模型并缓存，支持推理档位与 `auto` | 安装后即可发现模型 |
+| 额度路由 | 今日池、永久池、团队池按 magpie 路由语义上报 | 额度耗尽自动换号或降权 |
+| 稳定链路 | 上游忙 / 积分不足 / 网络故障分档处理，热路径只读缓存 | 减少误限流与无意义请求 |
+| 自动邀请 | 使用插件自己的邀请码库自动兑换，不读取本机其他应用数据 | 签到时自动完成 |
+| 凭据安全 | 凭据脱敏、上游白名单、redirect 拒绝与隐私扫描 | 降低敏感信息暴露 |
 
 ## 安装
 
 ```bash
-magpie plugin add magpie-plugin-loomy-auth          # npm（上游账号发布的那版）
-magpie plugin add github:nircikt/magpie--Loomy  # 本仓库（含 0.2.0 的 429 分档）
-magpie plugin list            # 应看到 loomy (讯飞 Loomy)
+magpie plugin add github:nircikt/magpie--Loomy  # 安装本仓库
+magpie plugin list            # 应看到 loomy（讯飞 Loomy）
+magpie provider on loomy      # 启用 provider
 ```
 
 ## 登录
@@ -55,11 +58,11 @@ magpie plugin list            # 应看到 loomy (讯飞 Loomy)
 
 ## 自动邀请
 
-老版本靠扫本机其它 Loomy 登录态来「自动邀请」；这一版**不读官方客户端**，改成插件自己的码库：
+老版本靠扫本机其它 Loomy 登录态来做「自动邀请」；现在改成插件自己的码库：
 
 - 每次登录顺手把自己的邀请码记进本地库（Windows：`%APPDATA%\magpie-plugin-loomy-auth\invites.json`，
   其它平台：`~/.config/magpie-plugin-loomy-auth/invites.json`，可用 `LOOMY_INVITE_STORE` 覆盖路径）；
-- 新账号登录时，从库里挑一个**不属于自己**、且本号还没兑换过的码自动兑换，双方各 +5000；
+- **签到时**（不是登录时）从库里挑一个**不属于自己**、且本号还没兑换过的码自动兑换，双方各 +5000；
 - 库里只有邀请码和归属指纹（session 的 sha256 前 12 位），**没有 session**；
 - 库文件损坏或目录不可写时静默跳过，登录不受影响；
 - **兜底码**：库为空时（第一次装）用 `src/invite-store.mjs` 里的 `FALLBACK_INVITE_CODES`，
@@ -68,7 +71,7 @@ magpie plugin list            # 应看到 loomy (讯飞 Loomy)
 
 ## 429 怎么分（0.2.0 起）
 
-上游的 429 不止一种，**以前一律原样透传**，于是「某个模型的实例忙」也被宿主记成
+上游的 429 不止一种；如果一律原样透传，「某个模型的实例忙」也会被宿主记成
 「这个账号被限流」，整张卡所有模型一起变红，等上游恢复也不会自动好。
 
 | 上游在说什么 | 是哪种 | 插件怎么回 | 宿主怎么做 |

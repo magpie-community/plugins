@@ -63,7 +63,8 @@ on the same computer, and signing in here again updates the same session.
 - **Claude Code's tool search**: Claude Code loads some tools only when it searches for them, and marks them as
   deferred. The plugin tells magpie that ZGAP takes them that way, so magpie sends them as Claude Code wrote them.
   When magpie converts a request itself (for example, when it runs the advisor tool itself), it writes each loaded
-  tool as a line of text and drops the deferred mark. The plugin puts those requests back as Claude Code wrote them.
+  tool as a line of text and drops the deferred mark, also on the tools Claude Code had loaded before it compacted
+  the conversation. The plugin puts those requests back as Claude Code wrote them.
   On Claude, loading a tool then keeps the conversation's prompt cache either way. For GPT and OpenAI-compatible
   models, ZGAP declares the loaded tools to the model.
 - **Speed**: GPT models also carry the speed tiers ZGAP's accounts serve them at (Fast, and Ultrafast where

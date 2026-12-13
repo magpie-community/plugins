@@ -26,7 +26,7 @@
 
 [0.3.3 npm 自动发布验收报告](docs/NPM-PUBLISH-0.3.3.md)：Chrome 可信发布连接显示 Valid；GitHub OIDC 发布、公共 npm 安装及签名/attestation 校验通过。
 
-[0.3.10 安装入口更正与实机页面验收](docs/NPM-LIVE-0.3.10.md)：本体安装统一使用 `rsrs-cli`；首次使用说明、公共包与隔离 Magpie 页面已核对，验证范围和已知限制见报告。
+[0.3.10 历史验收与当前接入说明](docs/NPM-LIVE-0.3.10.md)：历史页面验收不代表当前 Runtime 接入已完成实机验收。插件现通过随包分发的 RuntimeClient 直连 `/v1/*`；前台 Agent 使用 Runtime `/mcp`。
 
 ## 让 AI 安装
 
@@ -34,8 +34,8 @@
 
 ```text
 请从 npm 安装 @rsrsai/magpie 作为 Respire Magpie 插件。
-先读 README.md，检查 Magpie、Bun 和 rsrs --client-only status --json。
-若尚未安装 rsrs，先向我说明需要 Respire 本体并给出 https://github.com/risense-ai/respire-cli 的安装入口；仅安装 Magpie 插件不能读存记忆。
+先读 README.md，检查 Magpie、Bun 和 Respire Runtime 的 /v1/health。
+若 Runtime 尚未运行或未解锁，报告所缺条件；仅安装 Magpie 插件不能读存记忆。前台 Agent 通过 Runtime /mcp 连接记忆工具。
 复用现有 Respire 账号、模型和 Runtime；不自行安装、启动或升级 Runtime，不索取凭据。
 检查 magpie plugin list --json，避免重复；尚未安装时执行 magpie plugin add @rsrsai/magpie。
 安装完整包，不只安装 respire.hooks.mjs。保留无关插件和配置，不自行升级 Magpie。
@@ -48,18 +48,17 @@
 
 ## 安装
 
-**首次使用须先安装 Respire 本体。** 本插件只负责 Magpie 接入，记忆库与本地 Runtime 由 [Respire CLI](https://github.com/risense-ai/respire-cli) 提供。安装方法见 [CLI npm 说明](https://www.npmjs.com/package/rsrs-cli)，也可从 [CLI Releases](https://github.com/risense-ai/respire-cli/releases) 下载对应平台版本。
+**首次使用须先准备并解锁 [Respire Runtime](https://github.com/risense-ai/respire)。** 插件使用随包分发、无依赖的 `respire-runtime-client.mjs`，直接访问 `/v1/*` JSON 接口。它不会安装、启动或升级 Runtime，也不会管理账号。前台 Agent 请连接同一 Runtime 的 `/mcp`，后台归档通过 HTTP 完成。
 
-```powershell
-npm install -g rsrs-cli
-```
+Runtime 地址留空时，客户端按主数据目录（`RSRS_DATA_DIR`，默认 `~/.rsrs`）读取 `runtime/endpoint.json` 并核验 `/v1/health`，再按客户端契约进行端口发现；本地 Bearer 来自 `RSRS_RPC_TOKEN` 或 `runtime/token`。只有连接失败或超时才推进发现，鉴权与身份错误直接失败。
 
-按 [Runtime 使用指南](https://github.com/risense-ai/respire-cli/blob/main/docs/runtime.md)在 Respire 中准备账号、模型，启动并解锁本地 HTTP Runtime。插件不会代为安装本体、启动服务或管理账号。
+显式填写回环地址时，客户端只使用 Magpie 启动环境中的 `RESPIRE_MAGPIE_RUNTIME_TOKEN`，不会读取本地发现文件、其他环境凭据或 owner secret；不要把凭据放在页面、模型上下文或任务队列。`query-log` 仅在本地自动发现模式下使用 owner 握手取得一次性租约，显式地址不支持该操作。
+
+读取使用 `/v1/health`、`/v1/memories/recall`、`/v1/memories/{id}`、`/v1/memories/{id}/chain`、`/v1/prompt`、`/v1/agent-config`、`/v1/tree`、`/v1/taxonomy`、`/v1/diary/search`、`/v1/diary/fragment` 和 `/v1/query-log`；创建与更新分别使用 `POST /v1/memories` 和 `PATCH /v1/memories/{id}`。写入包含客户端钉住的 `expected_scope`，并在提交前再次核验身份；鉴权、范围或 HTTP 错误直接停止，未知结果不自动重试。
 
 需要 Magpie **0.1.1273+** 和 Bun **1.3.6+**，Respire HTTP Runtime 必须已运行并解锁。推荐 Magpie **0.1.2208+**，以正确识别本机 Agent 的 magpie-key 来源；旧版对此来源可能跳过。页面配置热更新需要 **0.1.1531+**，更早版本需重启 Magpie。
 
 ```powershell
-rsrs --client-only status --json
 magpie plugin add @rsrsai/magpie
 ```
 
@@ -71,7 +70,7 @@ magpie plugin add @rsrsai/magpie
 
 ```json
 {
-  "runtimeUrl": "http://127.0.0.1:15169",
+  "runtimeUrl": "",
   "project": "",
   "gatewayTimeoutMs": 5000,
   "requestTimeoutMs": 1500,
@@ -91,7 +90,7 @@ magpie plugin add @rsrsai/magpie
 
 | 选项 | 说明 |
 | --- | --- |
-| runtimeUrl | 仅字面回环 127.0.0.1 / [::1] 的 HTTP/HTTPS，不接受路径、URL 凭据、查询参数、DNS 名或远程服务。 |
+| runtimeUrl | 默认留空，使用 RuntimeClient 本地发现。显式地址仅允许字面回环 127.0.0.1 / [::1] 的 HTTP/HTTPS，并只使用 RESPIRE_MAGPIE_RUNTIME_TOKEN；不接受路径、URL 凭据、查询参数、DNS 名或远程服务。 |
 | project | 非空时过滤召回、标注新写入并限制后台更新目标；留空可使用当前整个库。不是权限或账号边界。 |
 | gatewayTimeoutMs | 宿主 Hook 超时，100–10000 毫秒；整个链另有总预算。后台模型处理不占用这段预算。 |
 | requestTimeoutMs | 前台每个 Runtime 请求含正文读取的预算，100–5000 毫秒。 |
@@ -111,7 +110,7 @@ magpie plugin add @rsrsai/magpie
 
 ## 使用方式
 
-首次使用按顺序完成：[安装 Respire CLI](https://github.com/risense-ai/respire-cli) → 在 CLI 中准备并解锁本地 Runtime → 安装 Magpie 插件 → 打开 respire-memory 设置页填写 Runtime 与归档生成模型。设置页顶部始终保留本体安装链接和检查命令；仅安装插件或保存配置不代表读存已经可用。
+首次使用按顺序完成：准备并解锁 Runtime → 核验 `/v1/health` → 安装 Magpie 插件 → 配置 Runtime 连接与归档生成模型。前台 Agent 使用 Runtime `/mcp`；仅安装插件或保存配置不代表读存已经可用。
 
 ## 记忆流程
 
@@ -121,7 +120,7 @@ magpie plugin add @rsrsai/magpie
 4. 显式存储也先召回与读政策，不在前台绕过分类直接 remember。前台 pending 表示等待本轮完成后的后台处理，不是引擎已存回执。旧版本未知回执仍禁止自动重试。
 5. 完成回复后，将任务写入加密队列，再启动独立 worker。失败、截断、工具未完成、疑似凭据或缺失历史的回合不入队。
 6. worker 复核当前账号、插件控制记录和引擎模式，再做可选日记采集及模型归档。模型只有受限记忆与本轮证据工具，不能调用 Shell、任意网络工具、凭据、配置或服务生命周期操作。
-7. 归档先召回、读完整政策和候选，优先更新，或挂到已读 parent；每轮必须写过程日记并回读。没有新长期结论也不能以 nothing-to-store 成功结束。长期结论另存并附本轮来源，原始证据可通过 CLI 精确读回。
+7. 归档先召回、读完整政策和候选，优先更新，或挂到已读 parent；每轮必须写过程日记并回读。没有新长期结论也不能以 nothing-to-store 成功结束。长期结论另存并附本轮来源，原始证据可通过本地 `worker.mjs evidence` 精确读回。
 8. 下一条请求可提示上次归档状态。Used 仍由实际采用资料的模型报告，不是网关独立测量；回读成功只证明落库，不证明正文真实。
 
 `/nomem`、`#nomem` 只跳过本条召回；后台仍可按用户已启用的 capture/archive 运行，与 Codex 插件语义一致。要禁止本插件写入，请打开 readOnly，或关闭 remember、capture、archive。引擎的只读、暂停和权限规则始终有效。
