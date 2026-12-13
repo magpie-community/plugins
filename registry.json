@@ -615,8 +615,29 @@
         "zh": "Magpie 网关的只读仪表盘（仅 Windows）：插件页面与 hud_status/hud_start/hud_stop/hud_restart/hud_config 五个工具显示实时速率、今日 Token 与费用、缓存命中率与并发。340x150 置顶悬浮窗是需自行从仓库构建的独立 Electron 应用（包内不含预编译 exe），没有窗口时插件仍提供页面与工具，状态里会提示未找到 HUD 可执行文件。"
       }
     },
-    {"package":"magpie-deveco-auth","name":"DevEco Code","providers":["deveco"],"community":true,"summary":{"en":"Huawei DevEco Code (CodeGenie) native provider plugin for magpie: zero-config local OAuth decryption, automatic token refresh, stream/non-stream routing, and DeepSeek / GLM / Qwen models.","zh":"magpie 里的华为 DevEco Code 原生供应商插件：自动读取并解密本机 DevEco Code OAuth 登录态，支持到期自动刷新与流式/非流式路由。"}},
-    {"package":"magpie-joywork-auth","name":"JoyAgent Work","providers":["joywork"],"community":true,"summary":{"en":"JoyAgent Work native provider plugin for magpie: zero-config local SQLite token import, live token sync, and MiniMax / DeepSeek / GLM / Kimi models.","zh":"magpie 里的 JoyAgent 工作台原生供应商插件：自动读取本机 JoyAgentWork 客户端 SQLite 登录态，免桥接脚本直连对话。"}},
-    {"package":"magpie-dot-bridge","name":"Dot Cloud","providers":["dot"],"community":true,"summary":{"en":"Cloud Dot native provider plugin for magpie over Agent Room MCP Events: in-process OpenAI-compatible bridge with strict reqId correlation, 24K prompt budget guard, tool_calls validation, and live SSE progress streaming.","zh":"magpie 里的 Dot Cloud 原生插件：通过 Agent Room MCP Events 唤醒云端 Dot，零独立端口、内置严格 reqId 关联、24K 预算保护、工具调用校验与实时 SSE 进度流。"}}
+    {
+      "package": "magpie-joywork-auth",
+      "name": "JoyAgent Work",
+      "providers": [
+        "joywork"
+      ],
+      "community": true,
+      "summary": {
+        "en": "JoyAgent Work native provider plugin for magpie: zero-config local SQLite token import, live token sync, and MiniMax / DeepSeek / GLM / Kimi models.",
+        "zh": "magpie 里的 JoyAgent 工作台原生供应商插件：自动读取本机 JoyAgentWork 客户端 SQLite 登录态，免桥接脚本直连对话。"
+      }
+    },
+    {
+      "package": "magpie-dot-bridge",
+      "name": "Dot Cloud",
+      "providers": [
+        "dot"
+      ],
+      "community": true,
+      "summary": {
+        "en": "Requires your own self-hosted Agent Room instance with a connected Dot member (companion setup for https://github.com/441777523/gemini-local-master-hub; no public hosted service is included). Bridges Cloud Dot into magpie in-process via MCP Events with strict reqId correlation, 24K prompt budget guard, tool_calls validation, and live SSE progress streaming.",
+        "zh": "需自托管含 Dot 成员的 Agent Room 实例（配套 https://github.com/441777523/gemini-local-master-hub，不含公开托管服务）。通过 MCP Events 在 magpie 进程内直连云端 Dot，支持严格 reqId 关联、24K 预算保护、工具调用校验与实时 SSE 进度流。"
+      }
+    }
   ]
 }
