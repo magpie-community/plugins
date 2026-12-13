@@ -81,6 +81,29 @@ doesn't mark the account, as the built-in never did; magpie tries again
 later, and the old token is used meanwhile.
 OpenCode doesn't call `auth.refresh`; the check before each request stays.
 
+### Backups, Sync and a reinstall
+
+Each renewal spends the refresh token and WorkBuddy hands out a new one,
+so a copied sign-in stops working the next time either copy renews
+(the auth hook says `rotating: true`). magpie therefore leaves WorkBuddy's
+sign-ins out of Sync, out of "Back up by itself" and out of an export,
+even with sign-ins ticked: after a reinstall restored from any of them,
+every WorkBuddy account has to be signed in again, and nothing brings
+back sign-ins that were only on the wiped disk. A copy of
+`plugin-auth.json` doesn't help either.
+
+To take them across a reinstall or to another computer, move them into a
+backup file **before** the old system is gone (magpie 0.1.6124 or later):
+Settings › Sync and backup › Export…, tick "With the sign-ins:
+subscription accounts and plugin sign-ins", then under Advanced tick
+"Move the sign-ins that work on one computer at a time into the file"
+(`magpie backup --move-sign-ins <file>` on the command line). The
+computer stops using those accounts from then on. On the new system,
+Settings › Sync and backup › Import… with "Bring in the sign-ins too"
+on (`magpie restore <file>`). Import it on one computer only, and soon:
+the refresh tokens in it end when they would have here, about 30 days
+after their last renewal for a browser sign-in.
+
 An enterprise (team) account is asked for as the enterprise. A browser
 sign-in keeps the enterprise id WorkBuddy names for the account (from
 `/login/account`, else its account list), and desktop's is read from the
