@@ -110,7 +110,7 @@ export function validateImageBlock(block, { inToolResult = false } = {}) {
   if (inToolResult) {
     return { ok: true, part: { type: "text", text: `[tool returned an image that could not be read (${reason})]` } }
   }
-  throw new BridgeError(400, `opencode-acp: ${reason}`, "invalid_image", { noRetry: true })
+  throw new BridgeError(400, `google-ai-plan: ${reason}`, "invalid_image", { noRetry: true })
 }
 
 export function searchResultText(block) {
@@ -129,5 +129,5 @@ export function requireDocumentText(block) {
   const text = documentText(block)
   if (text !== null) return text
   const { what, hint } = documentRefusal(block)
-  throw new BridgeError(400, `opencode-acp: cannot carry ${what}. ${hint}`, "unsupported_document", { noRetry: true })
+  throw new BridgeError(400, `google-ai-plan: cannot carry ${what}. ${hint}`, "unsupported_document", { noRetry: true })
 }

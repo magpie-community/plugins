@@ -30,11 +30,28 @@ const MCP_SERVER_PATH = path.resolve(__dirname, "..", "mcp-server.mjs")
 const DEFAULT_TOOL_BATCH_WINDOW_MS = 10
 const RPC_TIMEOUT_MS = 30_000
 const PROMPT_IDLE_WAIT_MS = 5000
-const DEFAULT_STANDBY_TTL_MS = 10 * 60 * 1000
+const DEFAULT_STANDBY_TTL_MS = 2 * 60 * 1000
 const MAX_CONTROL_LINE_BYTES = 16 * 1024 * 1024
+const MAX_STDERR_CHUNKS = 64
+const MAX_STDERR_CHARS = 16 * 1024
 
 export const activeSessions = new Set()
 export const standbyPool = new Map()
+
+function appendCappedStderr(chunks, chunk) {
+  let text = typeof chunk === "string" ? chunk : chunk.toString("utf8")
+  if (!text) return
+  if (text.length > MAX_STDERR_CHARS) {
+    text = text.slice(-MAX_STDERR_CHARS)
+  }
+  chunks.push(text)
+  let total = 0
+  for (const item of chunks) total += item.length
+  while (chunks.length > MAX_STDERR_CHUNKS || (chunks.length > 1 && total > MAX_STDERR_CHARS)) {
+    const removed = chunks.shift()
+    total -= removed.length
+  }
+}
 
 function toolBatchWindowMs() {
   const raw = process.env.OPENCODE_ACP_TOOL_BATCH_MS
@@ -51,12 +68,9 @@ function standbyTtlMs() {
 }
 
 export function isStandbyEnabled(cliPath) {
+  if (!cliPath) return false
   const raw = process.env.OPENCODE_ACP_STANDBY?.trim()
-  if (raw) {
-    if (/^(?:0|false|off|no)$/i.test(raw)) return false
-    if (/^(?:1|true|on|yes)$/i.test(raw)) return true
-  }
-  return Boolean(cliPath) && !/\.(?:mjs|cjs|js)$/i.test(cliPath)
+  return Boolean(raw && /^(?:1|true|on|yes)$/i.test(raw))
 }
 
 function standbyKey(cliPath, accountKey) {
@@ -181,6 +195,8 @@ function closeControlHost(host) {
   host.watchSockets.clear()
   try { host.server?.close() } catch {}
   host.server = null
+  host.toolsJson = null
+  host.toolsListResponse = null
 }
 
 function serializedToolsList(host) {
@@ -548,9 +564,7 @@ function createStandbyEntry(cliPath, account, profile = null) {
   }
 
   const onStderr = chunk => {
-    if (entry.stderrChunks.length < 64) {
-      entry.stderrChunks.push(chunk.toString("utf8"))
-    }
+    appendCappedStderr(entry.stderrChunks, chunk)
   }
 
   const onDead = err => {
@@ -711,6 +725,42 @@ function createStandbyEntry(cliPath, account, profile = null) {
   return entry
 }
 
+export function countStandbyForAccount(accountKey, cliPath = null) {
+  let count = 0
+  for (const entry of standbyPool.values()) {
+    if (entry.dead || entry.claimed) continue
+    if ((entry.accountKey || "default") !== accountKey) continue
+    if (cliPath && entry.cliPath !== cliPath) continue
+    count++
+  }
+  return count
+}
+
+export function countAllStandby() {
+  let count = 0
+  for (const entry of standbyPool.values()) {
+    if (!entry.dead && !entry.claimed) count++
+  }
+  return count
+}
+
+export function takeEvictableStandby({ accountKey = null, excludeAccountKey = null } = {}) {
+  for (const [key, entry] of standbyPool) {
+    if (entry.dead || entry.claimed) continue
+    const entryAccount = entry.accountKey || "default"
+    if (accountKey && entryAccount !== accountKey) continue
+    if (excludeAccountKey && entryAccount === excludeAccountKey) continue
+    standbyPool.delete(key)
+    entry.claimed = true
+    if (entry.timer) {
+      clearTimeout(entry.timer)
+      entry.timer = null
+    }
+    return { stop: () => disposeStandby(entry) }
+  }
+  return null
+}
+
 export function warmStandby(cliPath, account = currentAccount(), profile = null) {
   if (!isStandbyEnabled(cliPath)) return null
   const acctKey = accountKeyOf(account)
@@ -782,22 +832,22 @@ export function classifyAcpError(detail) {
     )
   }
   if (/\b(?:account(?: is)? disabled|permission_denied|forbidden|not eligible|ineligible|region not supported|location is not supported)\b/i.test(text)) {
-    return new BridgeError(403, `opencode-acp: ${text}`, "permission_error", { noRetry: false })
+    return new BridgeError(403, `google-ai-plan: ${text}`, "permission_error", { noRetry: false })
   }
   if (/\b(?:quota|rate[_ ]limit|too many requests|exhausted|429|resource_exhausted)\b/i.test(text)) {
     const retryAfter = parseRetryAfterSeconds(text)
-    return new BridgeError(429, `opencode-acp: ${text}`, "rate_limit_error", {
+    return new BridgeError(429, `google-ai-plan: ${text}`, "rate_limit_error", {
       noRetry: false,
       ...(retryAfter ? { retryAfter } : {}),
     })
   }
   if (/\b(?:overloaded|service unavailable|503|529|capacity)\b/i.test(text)) {
-    return new BridgeError(503, `opencode-acp: ${text}`, "overloaded_error", { noRetry: false })
+    return new BridgeError(503, `google-ai-plan: ${text}`, "overloaded_error", { noRetry: false })
   }
   if (/\b(?:invalid_argument|invalid request|bad request|prompt is too long|context length exceeded|exceeds maximum)\b/i.test(text)) {
-    return new BridgeError(400, `opencode-acp: ${text}`, "invalid_request_error", { noRetry: true })
+    return new BridgeError(400, `google-ai-plan: ${text}`, "invalid_request_error", { noRetry: true })
   }
-  return new BridgeError(502, `opencode-acp: ${text}`, "acp_error", { noRetry: false })
+  return new BridgeError(502, `google-ai-plan: ${text}`, "acp_error", { noRetry: false })
 }
 
 export class OpencodeAcpSession {
@@ -860,9 +910,7 @@ export class OpencodeAcpSession {
     child.stdin?.on("error", () => {})
     child.stdout?.on("data", chunk => this.#onStdout(chunk))
     child.stderr?.on("data", chunk => {
-      if (this.stderrChunks.length < 64) {
-        this.stderrChunks.push(chunk.toString("utf8"))
-      }
+      appendCappedStderr(this.stderrChunks, chunk)
     })
     child.on("error", err => this.#onProcessClose(err))
     child.on("close", code => {
@@ -895,7 +943,7 @@ export class OpencodeAcpSession {
 
   async start() {
     if (this.stopping || this.dead) {
-      throw new BridgeError(503, "opencode-acp session closed", "session_closed")
+      throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
     }
 
     const wantProfile = {
@@ -916,7 +964,7 @@ export class OpencodeAcpSession {
       if (this.pendingStandby === standby) this.pendingStandby = null
       if (this.stopping || this.dead) {
         await disposeStandby(standby)
-        throw new BridgeError(503, "opencode-acp session closed", "session_closed")
+        throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
       }
       if (ready && !standby.dead && standby.child && !standby.child.killed && standby.child.exitCode === null) {
         const sameContext =
@@ -966,6 +1014,7 @@ export class OpencodeAcpSession {
             this.tools = this.controlHost.tools
             this.toolsJson = this.controlHost.toolsJson
             this.toolsListResponse = this.controlHost.toolsListResponse
+            this.controlHost.toolsListResponse = null
             this.controlHost.owner = this
             await this.updateTools(requestedTools)
           }
@@ -1016,7 +1065,7 @@ export class OpencodeAcpSession {
       await this.#startControlServer()
     }
     if (this.stopping || this.dead) {
-      throw new BridgeError(503, "opencode-acp session closed", "session_closed")
+      throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
     }
 
     if (!adoptedStandby) {
@@ -1081,7 +1130,7 @@ export class OpencodeAcpSession {
 
   async updateTools(newTools, { waitMs = 500 } = {}) {
     if (!this.mcpEnabled && newTools.length > 0) {
-      throw new BridgeError(500, "opencode-acp: session was started without MCP tools support", "mcp_not_enabled")
+      throw new BridgeError(500, "google-ai-plan: session was started without MCP tools support", "mcp_not_enabled")
     }
     if (newTools === this.tools) return false
     if (this.toolsJson === null) {
@@ -1090,11 +1139,20 @@ export class OpencodeAcpSession {
     const nextJson = JSON.stringify(newTools)
     if (this.toolsJson === nextJson) {
       this.tools = newTools
+      if (this.controlHost) {
+        this.controlHost.tools = newTools
+        this.controlHost.toolsListResponse = null
+      }
       return false
     }
     this.tools = newTools
     this.toolsJson = nextJson
     this.toolsListResponse = null
+    if (this.controlHost) {
+      this.controlHost.tools = newTools
+      this.controlHost.toolsJson = nextJson
+      this.controlHost.toolsListResponse = null
+    }
     let liveWatchers = 0
     const notice = JSON.stringify({ event: "tools_changed" }) + "\n"
     for (const sock of this.watchSockets) {
@@ -1284,7 +1342,7 @@ export class OpencodeAcpSession {
       throw new BridgeError(502, "opencode acp session is not running")
     }
     if (this.turn && !this.turn.done) {
-      throw new BridgeError(503, "opencode-acp: conversation already has an active turn")
+      throw new BridgeError(503, "google-ai-plan: conversation already has an active turn")
     }
 
     this.lastUsedAt = Date.now()
@@ -1451,6 +1509,7 @@ export class OpencodeAcpSession {
     this.expectedMessages = historyRows([...turn.baseMessages, assistantMsg])
     this.turn = null
     this.lastUsedAt = Date.now()
+    this.stderrChunks.length = 0
 
     const stopReason = result?.stopReason === "max_tokens" ? "max_tokens" : "end_turn"
     if (turn.sse && !turn.sse.isClosed()) {
@@ -1542,7 +1601,10 @@ export class OpencodeAcpSession {
       turn.done = true
       turn.abortCleanup?.()
       turn.abortCleanup = null
-      if (this.turn === turn) this.turn = null
+      if (this.turn === turn) {
+        this.turn = null
+        this.lastUsedAt = Date.now()
+      }
       if (turn.sse && !turn.sse.isClosed()) turn.sse.finish({ stopReason: "end_turn" })
       turn.resolveStep?.({ ok: true })
       this.onCancelled?.()
@@ -1722,6 +1784,8 @@ export class OpencodeAcpSession {
     this.watchSockets.clear()
     try { this.controlServer?.close() } catch {}
     this.controlServer = null
+    this.toolsJson = null
+    this.toolsListResponse = null
   }
 
   async stop({ skipDelete = false } = {}) {
@@ -1745,7 +1809,7 @@ export class OpencodeAcpSession {
       turn.abortCleanup = null
       const wasStarted = Boolean(turn.sse?.isStarted())
       if (!wasStarted && !turn.stepSettled) {
-        turn.resolveStep?.({ ok: false, error: new BridgeError(503, "opencode-acp session closed", "session_closed") })
+        turn.resolveStep?.({ ok: false, error: new BridgeError(503, "google-ai-plan session closed", "session_closed") })
       } else {
         if (turn.sse && !turn.sse.isClosed()) {
           turn.sse.fail("Session closed", "overloaded_error")
@@ -1796,6 +1860,7 @@ export class OpencodeAcpSession {
     this.#closeControlResources()
     try { this.child?.stdin?.end() } catch {}
     if (this.child?.pid) await killProcessTree(this.child.pid)
+    this.stderrChunks.length = 0
     activeSessions.delete(this)
     const dir = this.workspaceDir
     const standbyDir = this.standbyWorkspaceDir
@@ -1824,6 +1889,7 @@ export class OpencodeAcpSession {
     this.#closeControlResources()
     try { this.child?.stdin?.end() } catch {}
     if (killChild && this.child?.pid) killProcessTreeSync(this.child.pid)
+    this.stderrChunks.length = 0
     activeSessions.delete(this)
     removeDirSyncSafe(this.workspaceDir)
     removeDirSyncSafe(this.standbyWorkspaceDir)

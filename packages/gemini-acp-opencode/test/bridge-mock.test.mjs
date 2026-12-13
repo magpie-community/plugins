@@ -15,6 +15,7 @@ import pluginDefault, {
 import { activeSessions, standbyPool } from "../lib/acp-session.mjs"
 import { isKeptProfileId } from "../lib/accounts.mjs"
 import { listCachedAccountCatalogs, removeDirSafe } from "../lib/opencode-cli.mjs"
+import { resetSessionLedgerForTests } from "../lib/session-ledger.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const MOCK_CLI = path.join(__dirname, "fixtures", "mock-opencode-acp.mjs")
@@ -82,6 +83,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
   afterEach(async () => {
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     process.env.OPENCODE_ACP_ACCOUNTS_DIR = defaultAccountsDir
     process.env.OPENCODE_ACP_BIN = MOCK_CLI
     delete process.env.MOCK_ACP_SIGNED_OUT
@@ -89,9 +91,14 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     delete process.env.MOCK_ACP_CATALOG_FAIL
     delete process.env.MOCK_OAUTH_START_FAIL
     delete process.env.MOCK_OAUTH_NO_INTEGRATION
+    delete process.env.OPENCODE_ACP_IDLE_TTL_MS
+    delete process.env.OPENCODE_ACP_STANDBY
+    delete process.env.OPENCODE_ACP_MAX_PROCS
+    delete process.env.OPENCODE_ACP_MAX_TOTAL_PROCS
     if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
     if (fs.existsSync(cacheFile)) fs.unlinkSync(cacheFile)
     await removeDirSafe(defaultAccountsDir)
+    assert.equal(standbyPool.size, 0, "all standby sessions should be cleaned up after each test")
     assert.equal(activeSessions.size, 0, "all ACP sessions should be cleaned up after each test")
   })
 
@@ -101,6 +108,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     if (previousAccountsDir === undefined) delete process.env.OPENCODE_ACP_ACCOUNTS_DIR
     else process.env.OPENCODE_ACP_ACCOUNTS_DIR = previousAccountsDir
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     if (prevBin === undefined) delete process.env.OPENCODE_ACP_BIN
     else process.env.OPENCODE_ACP_BIN = prevBin
     if (prevCache === undefined) delete process.env.OPENCODE_ACP_CATALOG_CACHE
@@ -117,13 +125,20 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
   })
 
   it("handles auth discovery, signed-out failure, model catalog refresh, config hook, and resolveModelSpec", { timeout: 30_000 }, async () => {
+    assert.equal(PROVIDER_ID, "google-ai-plan")
+    assert.equal(PROVIDER_NAME, "Google AI Ultra (OpenCode)")
     assert.equal(pluginDefault.id, PROVIDER_ID)
     const plugin = await OpencodeAcpBridgePlugin()
     assert.equal(plugin.auth.provider, PROVIDER_ID)
-    assert.match(plugin.auth.icon, /^data:image\/svg\+xml;base64,/)
+    assert.equal(plugin.auth.icon, undefined)
     const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"))
-    assert.equal(plugin.auth.icon, pkgJson.magpie.icon)
+    assert.equal(pkgJson.magpie.icon, undefined)
+    assert.equal(pkgJson.magpie.maxConcurrency, 3)
     assert.equal(plugin.auth.cli.installed(), true)
+    const loaderClient = await plugin.auth.loader()
+    assert.equal(loaderClient.baseURL, "google-ai-plan://local")
+    assert.equal(loaderClient.apiKey, "google-ai-plan")
+    assert.equal(standbyPool.size, 0)
 
     // Verify config() hook populates default provider metadata while preserving overrides
     const cfg = {}
@@ -168,11 +183,12 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(okAuth.method, "auto")
     const cb = await okAuth.callback()
     assert.equal(cb.type, "success")
-    assert.equal(cb.key, "opencode-acp")
+    assert.equal(cb.key, "google-ai-plan")
     assert.equal(cb.metadata?.email, "test-user@example.com")
 
     const models = await plugin.provider.models({}, { refresh: true })
     assert.ok(models["gemini-4-neon"])
+    assert.equal(models["gemini-4-neon"].api.url, "google-ai-plan://local")
     assert.ok(models["gemini-4-carbon"])
     assert.ok(models["gemini-3.5-flash-lite"])
     assert.ok(models["gemini-no-effort"])
@@ -185,13 +201,13 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
     const spec = resolveModelSpec(
       { models: [{ id: "gemini-4-neon", acpId: "google-ai-plan/gemini-4-neon" }] },
-      "opencode-acp/gemini-4-neon-low[1m]",
+      "google-ai-plan/gemini-4-neon-low[1m]",
     )
     assert.equal(spec.model.id, "gemini-4-neon")
     assert.equal(spec.suffixEffort, "low")
 
     // Unknown custom model ID synthesizes google-ai-plan/<id>, and empty ID falls back to catalog[0]
-    const customSpec = resolveModelSpec(null, "opencode-acp/gemini-experimental")
+    const customSpec = resolveModelSpec(null, "google-ai-plan/gemini-experimental")
     assert.equal(customSpec.model.id, "gemini-experimental")
     assert.equal(customSpec.model.acpId, "google-ai-plan/gemini-experimental")
     const emptySpec = resolveModelSpec(null, "")
@@ -213,6 +229,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
     // Explicit refresh failure populates fellBackWhy with the error message
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     const refreshFailed = await plugin.provider.models({}, { refresh: true })
     assert.equal(refreshFailed[Symbol.for("magpie.fellBack")], true)
     assert.match(refreshFailed[Symbol.for("magpie.fellBackWhy")], /Catalog probe failed/)
@@ -223,13 +240,14 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(fs.existsSync(cacheFile), true)
 
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     process.env.MOCK_ACP_CATALOG_FAIL = "1"
     const fromDisk = await plugin.provider.models({}, { refresh: false })
     assert.equal(fromDisk[Symbol.for("magpie.fellBack")], undefined)
     assert.ok(fromDisk["gemini-3.5-flash-lite"])
 
     // Verify count_tokens still works regardless of catalog state
-    const countResp = await client.fetch(new URL("http://opencode-acp.local/v1/messages/count-tokens"), {
+    const countResp = await client.fetch(new URL("http://google-ai-plan.local/v1/messages/count-tokens"), {
       method: "POST",
       body: Buffer.from(JSON.stringify({ messages: [{ role: "user", content: "ping" }] })),
     })
@@ -240,19 +258,19 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const plugin = await OpencodeAcpBridgePlugin()
     const client = await plugin.auth.loader()
 
-    const bad = await client.fetch("http://opencode-acp.local/v1/messages/count_tokens", {
+    const bad = await client.fetch("http://google-ai-plan.local/v1/messages/count_tokens", {
       method: "POST",
       body: JSON.stringify({ invalid: true }),
     })
     assert.equal(bad.status, 400)
 
-    const badJsonCount = await client.fetch("http://opencode-acp.local/v1/messages/count_tokens", {
+    const badJsonCount = await client.fetch("http://google-ai-plan.local/v1/messages/count_tokens", {
       method: "POST",
       body: "{corrupt",
     })
     assert.equal(badJsonCount.status, 400)
 
-    const good = await client.fetch("http://opencode-acp.local/v1/messages/count_tokens?beta=true", {
+    const good = await client.fetch("http://google-ai-plan.local/v1/messages/count_tokens?beta=true", {
       method: "POST",
       body: JSON.stringify({
         system: "Be brief.",
@@ -265,20 +283,20 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(readJsonLines(logFile).length, 0)
 
     // Invalid /v1/messages payloads -> 400
-    const badMsgJson = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const badMsgJson = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: "{bad-json",
     })
     assert.equal(badMsgJson.status, 400)
 
-    const emptyMsgs = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const emptyMsgs = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({ model: "gemini-4-neon", messages: [] }),
     })
     assert.equal(emptyMsgs.status, 400)
 
     // Request object input + tuple headers + Uint8Array body
-    const reqObj = new Request("http://opencode-acp.local/v1/messages", {
+    const reqObj = new Request("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: new Headers({ "x-magpie-session": "req-obj-sess" }),
       body: JSON.stringify({
@@ -294,7 +312,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const mReq = await rReq.json()
     assert.match(mReq.content.find(b => b.type === "text")?.text || "", /effort=medium/)
 
-    const rBytes = await client.fetch(new URL("http://opencode-acp.local/v1/messages"), {
+    const rBytes = await client.fetch(new URL("http://google-ai-plan.local/v1/messages"), {
       method: "POST",
       headers: { "x-magpie-session": "uint8-sess" },
       body: new TextEncoder().encode(
@@ -324,11 +342,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
     // Turn 1: explicit low effort, tool [Alpha]
     const turn1Messages = [{ role: "user", content: "First question" }]
-    const r1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { ...headers, "x-magpie-effort": "low" },
       body: JSON.stringify({
-        model: "opencode-acp/gemini-4-neon",
+        model: "google-ai-plan/gemini-4-neon",
         stream: false,
         system: "Main coding agent prompt",
         tools: [{ name: "Alpha", description: "Tool A", input_schema: { type: "object", properties: {} } }],
@@ -344,11 +362,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.ok(m1.content.some(b => b.type === "thinking"))
 
     // Auxiliary request (e.g., title generator with different system prompt) must NOT evict main session
-    const auxResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const auxResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({
-        model: "opencode-acp/gemini-4-carbon",
+        model: "google-ai-plan/gemini-4-carbon",
         stream: false,
         system: "Generate a 3-word title.",
         messages: turn1Messages,
@@ -367,11 +385,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       { role: "assistant", content: strippedAssistantContent },
       { role: "user", content: "Second question" },
     ]
-    const r2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({
-        model: "opencode-acp/gemini-4-neon",
+        model: "google-ai-plan/gemini-4-neon",
         stream: false,
         system: "Main coding agent prompt",
         tools: [
@@ -408,7 +426,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     ]
 
     const userMsg = { role: "user", content: "Please run [TEST:PARALLEL_TOOLS]" }
-    const step1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const step1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: [userMsg] }),
@@ -423,7 +441,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.ok(readCall && grepCall)
 
     // Deliver multimodal image result for Read, error result for Grep, plus an extra user text block
-    const step2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const step2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -479,7 +497,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     // 1. Omitted parallel tool_result: deliver ONLY Read's tool_result and omit Grep's
     const headersOmit = { "x-magpie-session": "sess-omit-parallel" }
     const initMsg = { role: "user", content: "Run [TEST:PARALLEL_TOOLS]" }
-    const r1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: headersOmit,
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: [initMsg] }),
@@ -488,7 +506,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const readCall = m1.content.find(b => b.type === "tool_use" && b.name === "Read")
     assert.ok(readCall)
 
-    const r2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: headersOmit,
       body: JSON.stringify({
@@ -507,7 +525,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     })
     assert.equal(r2.status, 409)
     assert.equal((await r2.json()).error.code, "tool_result_mismatch")
-    const retry = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const retry = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: headersOmit,
       body: JSON.stringify({
@@ -524,7 +542,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
     // 2. Stale waiting tool_use turn replaced cleanly when user abandons tool call and sends a plain prompt
     const headersStale = { "x-magpie-session": "sess-stale-tool" }
-    const s1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const s1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: headersStale,
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: [initMsg] }),
@@ -533,7 +551,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(sm1.stop_reason, "tool_use")
 
     // Send a plain user message with the same first user message (same convKey) instead of tool_result
-    const s2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const s2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: headersStale,
       body: JSON.stringify({
@@ -561,7 +579,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     ]
 
     const msg0 = { role: "user", content: "Run [TEST:STAGGERED_TOOLS]" }
-    const r1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: [msg0] }),
@@ -582,7 +600,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
         content: [{ type: "tool_result", tool_use_id: firstUse.id, content: "first-ok" }],
       },
     ]
-    const r2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: historyAfter1 }),
@@ -600,7 +618,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
         content: [{ type: "tool_result", tool_use_id: secondUse.id, content: "second-ok" }],
       },
     ]
-    const r3 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r3 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: historyAfter2 }),
@@ -616,7 +634,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const client = await plugin.auth.loader()
 
     // 1. Permission check across bridge_, bridge:, non-bridge bash, and empty options
-    const permResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const permResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "sess-perm" },
       body: JSON.stringify({
@@ -633,7 +651,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.match(permText, /PERM allowed=allow bash=deny colon=always empty=cancelled/)
 
     // 2. Assistant prefill after an existing turn must fall back to replay with prefill instructions
-    const r1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "sess-prefill" },
       body: JSON.stringify({
@@ -643,7 +661,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       }),
     })
     const m1 = await r1.json()
-    const r2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "sess-prefill" },
       body: JSON.stringify({
@@ -668,7 +686,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const client = await plugin.auth.loader()
 
     // 401 Auth expired before stream start
-    const r401 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r401 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-401" },
       body: JSON.stringify({
@@ -684,7 +702,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(b401.error.type, "authentication_error")
 
     // 429 Quota error wrapped in JSON-RPC -32603 error.data
-    const r429 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r429 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-429" },
       body: JSON.stringify({
@@ -699,7 +717,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.match(b429.error.message, /RESOURCE_EXHAUSTED/)
 
     // 429 enriched via session_info_update _meta["opencode/retry"]
-    const rRetry = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const rRetry = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-retry-meta" },
       body: JSON.stringify({
@@ -714,7 +732,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.match(bRetry.error.message, /429 Too Many Requests/)
 
     // 400 Invalid request
-    const r400 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const r400 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-400" },
       body: JSON.stringify({
@@ -727,7 +745,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(r400.headers.get("X-Magpie-No-Retry"), "true")
 
     // max_tokens stop_reason propagation
-    const rMax = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const rMax = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "sess-max-tok" },
       body: JSON.stringify({
@@ -741,7 +759,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(bMax.stop_reason, "max_tokens")
 
     // Mid-stream 503 error (streaming SSE & non-streaming JSON)
-    const rMidStream = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const rMidStream = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-mid-sse" },
       body: JSON.stringify({
@@ -756,7 +774,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.ok(errEvent, "mid-stream failure must emit SSE error event")
     assert.equal(errEvent.data.error.type, "overloaded_error")
 
-    const rMidJson = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const rMidJson = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-mid-json" },
       body: JSON.stringify({
@@ -768,7 +786,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(rMidJson.status, 503)
 
     // Pre-stream child crash returns 502 with stderr detail and evicts dead session so next turn recovers
-    const rCrashPre = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const rCrashPre = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-crash-recover" },
       body: JSON.stringify({
@@ -781,7 +799,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const bCrashPre = await rCrashPre.json()
     assert.match(bCrashPre.error.message, /Simulated fatal pre-stream crash/)
 
-    const rRecovered = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const rRecovered = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-crash-recover" },
       body: JSON.stringify({
@@ -797,7 +815,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(rRecovered.status, 200)
 
     // Mid-stream child crash emits SSE api_error event
-    const rCrashMid = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const rCrashMid = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-crash-mid" },
       body: JSON.stringify({
@@ -820,7 +838,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const ac = new AbortController()
     const sharedFirstMsg = { role: "user", content: "[TEST:SLOW_CANCEL]" }
 
-    const resp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const resp = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "sess-cancel" },
       signal: ac.signal,
@@ -836,7 +854,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(firstChunk.done, false)
 
     // While resp stream is still open on the same convKey, a concurrent request must be rejected with 503 busy
-    const busyResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const busyResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "sess-cancel" },
       body: JSON.stringify({
@@ -861,17 +879,17 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.ok(logs.some(e => e.event === "session_cancel"), "aborting fetch must send session/cancel to opencode acp")
   })
 
-  it("caps sessionPool at MAX_POOL_SIZE (16) via LRU eviction without evicting warm reused sessions at capacity", { timeout: 30_000 }, async () => {
+  it("caps sessionPool at default per-account (3) and total (6) limits via LRU eviction without evicting warm reused sessions at capacity", { timeout: 30_000 }, async () => {
     const plugin = await OpencodeAcpBridgePlugin()
     const client = await plugin.auth.loader()
     // Wait for initial catalog warm probe to complete and reset log file before counting pool session lifecycle events
     await plugin.provider.models({}, { refresh: true })
     if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
 
-    // Populate pool to full capacity (16 distinct idle sessions)
+    // Populate pool to full per-account default capacity (3 distinct idle sessions)
     const firstReplies = new Map()
-    for (let i = 0; i < 16; i++) {
-      const resp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    for (let i = 0; i < 3; i++) {
+      const resp = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "x-magpie-session": `pool-slot-${i}` },
         body: JSON.stringify({
@@ -885,13 +903,13 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       // Ensure strictly increasing lastUsedAt timestamps across slots
       await new Promise(r => setTimeout(r, 4))
     }
-    assert.equal(activeSessions.size, 16)
+    assert.equal(activeSessions.size, 3)
 
-    // Reuse slot 0 while pool is at MAX_POOL_SIZE (16): must reuse in-place without evicting or spawning!
+    // Reuse slot 0 while pool is at MAX_POOL_SIZE (3): must reuse in-place without evicting or spawning!
     const createdBeforeReuse = readJsonLines(logFile).filter(e => e.event === "session_new").length
-    assert.equal(createdBeforeReuse, 16)
+    assert.equal(createdBeforeReuse, 3)
 
-    const reuse0 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const reuse0 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "pool-slot-0" },
       body: JSON.stringify({
@@ -905,28 +923,28 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       }),
     })
     assert.equal(reuse0.status, 200)
-    assert.equal(activeSessions.size, 16)
+    assert.equal(activeSessions.size, 3)
     const createdAfterReuse = readJsonLines(logFile).filter(e => e.event === "session_new").length
-    assert.equal(createdAfterReuse, 16, "reusing warm session at MAX_POOL_SIZE must not evict or respawn")
+    assert.equal(createdAfterReuse, 3, "reusing warm session at MAX_POOL_SIZE must not evict or respawn")
 
-    // Now open a 17th session -> oldest idle session (slot 1, since slot 0 was just touched) is evicted
-    const slot16 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    // Now open a 4th session -> oldest idle session (slot 1, since slot 0 was just touched) is evicted
+    const slot3 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
-      headers: { "x-magpie-session": "pool-slot-16" },
+      headers: { "x-magpie-session": "pool-slot-3" },
       body: JSON.stringify({
         model: "gemini-4-neon",
         stream: false,
-        messages: [{ role: "user", content: "Init slot 16" }],
+        messages: [{ role: "user", content: "Init slot 3" }],
       }),
     })
-    assert.equal(slot16.status, 200)
-    assert.equal(activeSessions.size, 16, "pool must remain capped at 16 active sessions")
+    assert.equal(slot3.status, 200)
+    assert.equal(activeSessions.size, 3, "pool must remain capped at 3 active sessions")
     const logs = readJsonLines(logFile)
     assert.equal(logs.filter(e => e.event === "session_delete").length, 1, "exactly 1 LRU idle session should be evicted")
 
-    // Concurrent burst at capacity: 3 new sessions evict 3 oldest idle slots and stay capped at 16
-    const burstResps = await Promise.all([17, 18, 19].map(idx =>
-      client.fetch("http://opencode-acp.local/v1/messages", {
+    // Concurrent burst at capacity: 3 new sessions evict 3 oldest idle slots and stay capped at 3
+    const burstResps = await Promise.all([4, 5, 6].map(idx =>
+      client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "x-magpie-session": `pool-slot-${idx}` },
         body: JSON.stringify({
@@ -937,12 +955,12 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       }),
     ))
     for (const r of burstResps) assert.equal(r.status, 200)
-    assert.equal(activeSessions.size, 16, "concurrent starts at capacity must keep pool capped at 16")
+    assert.equal(activeSessions.size, 3, "concurrent starts at capacity must keep pool capped at 3")
     assert.equal(readJsonLines(logFile).filter(e => e.event === "session_delete").length, 4)
 
-    // Over-capacity simultaneous burst (20 > 16): excess idle sessions trim back down to 16 after turns finish
-    const overBurst = await Promise.all(Array.from({ length: 20 }, (_, i) =>
-      client.fetch("http://opencode-acp.local/v1/messages", {
+    // Over-capacity simultaneous burst (8 > 3): excess idle sessions trim back down to <= 3 after turns finish
+    const overBurst = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+      client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "x-magpie-session": `pool-over-${i}` },
         body: JSON.stringify({
@@ -954,10 +972,43 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     ))
     for (const r of overBurst) assert.equal(r.status, 200)
     const deadline = Date.now() + 5000
-    while (activeSessions.size > 16 && Date.now() < deadline) {
+    while (activeSessions.size > 3 && Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 30))
     }
-    assert.ok(activeSessions.size <= 16, `over-capacity burst must trim idle sessions back to <= 16 (got ${activeSessions.size})`)
+    assert.equal(activeSessions.size, 3, `over-capacity burst must trim idle sessions back to 3 (got ${activeSessions.size})`)
+
+    // Global total cap (default 6 across accounts): 3 isolated accounts x 3 sessions each must cap total activeSessions at 6
+    const imported = await plugin.auth.import([
+      JSON.stringify([
+        { id: "cred_g1", integrationID: "google-ai-plan", label: "g1@example.com", active: true, value: { type: "oauth", metadata: { email: "g1@example.com", sub: "sub-g1" } } },
+        { id: "cred_g2", integrationID: "google-ai-plan", label: "g2@example.com", active: false, value: { type: "oauth", metadata: { email: "g2@example.com", sub: "sub-g2" } } },
+        { id: "cred_g3", integrationID: "google-ai-plan", label: "g3@example.com", active: false, value: { type: "oauth", metadata: { email: "g3@example.com", sub: "sub-g3" } } },
+      ]),
+    ])
+    assert.equal(imported.length, 3)
+    assert.ok(imported.every(item => item.type === "success"))
+    await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
+    for (let acctIdx = 0; acctIdx < imported.length; acctIdx++) {
+      const acctClient = await plugin.auth.loader(async () => imported[acctIdx])
+      for (let slot = 0; slot < 3; slot++) {
+        const r = await acctClient.fetch("http://google-ai-plan.local/v1/messages", {
+          method: "POST",
+          headers: { "x-magpie-session": `global-acct-${acctIdx}-slot-${slot}` },
+          body: JSON.stringify({
+            model: "gemini-4-neon",
+            stream: false,
+            messages: [{ role: "user", content: `Global cap acct ${acctIdx} slot ${slot}` }],
+          }),
+        })
+        assert.equal(r.status, 200)
+      }
+    }
+    const totalDeadline = Date.now() + 5000
+    while (activeSessions.size > 6 && Date.now() < totalDeadline) {
+      await new Promise(r => setTimeout(r, 30))
+    }
+    assert.equal(activeSessions.size, 6, "global sessionPool across all accounts must cap at default 6 active sessions")
   })
 
   it("runs concurrent multi-model probes in parallel without 503 busy and avoids idle slot leaks on repeat bursts", { timeout: 30_000 }, async () => {
@@ -987,7 +1038,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     process.env.MOCK_ACP_START_DELAY_MS = "180"
     try {
       const resps = await Promise.all(
-        probeModels.map(m => client.fetch("http://opencode-acp.local/v1/messages", probePayload(m))),
+        probeModels.map(m => client.fetch("http://google-ai-plan.local/v1/messages", probePayload(m))),
       )
       for (let i = 0; i < probeModels.length; i++) {
         assert.equal(resps[i].status, 200, `probe ${probeModels[i]} should succeed`)
@@ -999,7 +1050,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       delete process.env.MOCK_ACP_START_DELAY_MS
     }
 
-    assert.equal(activeSessions.size, 5)
+    const burst1TrimDeadline = Date.now() + 5000
+    while (activeSessions.size > 3 && Date.now() < burst1TrimDeadline) {
+      await new Promise(r => setTimeout(r, 25))
+    }
+    assert.equal(activeSessions.size, 3)
     const logs = readJsonLines(logFile)
     const starts = logs.filter(e => e.event === "session_new")
     const readies = logs.filter(e => e.event === "session_new_ready")
@@ -1015,7 +1070,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     // Burst 2 in reversed order so a previously forked model claims the primary slot first
     const reversed = [...probeModels].reverse()
     const resps2 = await Promise.all(
-      reversed.map(m => client.fetch("http://opencode-acp.local/v1/messages", probePayload(m))),
+      reversed.map(m => client.fetch("http://google-ai-plan.local/v1/messages", probePayload(m))),
     )
     for (let i = 0; i < reversed.length; i++) {
       assert.equal(resps2[i].status, 200, `repeat probe ${reversed[i]} should succeed`)
@@ -1023,7 +1078,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       const text = body.content.find(b => b.type === "text")?.text || ""
       assert.match(text, new RegExp(`model=google-ai-plan/${reversed[i].replace(/\./g, "\\.")}`))
     }
-    assert.equal(activeSessions.size, 5, "repeat multi-model probe burst must not leak extra idle sessions")
+    const burst2TrimDeadline = Date.now() + 5000
+    while (activeSessions.size > 3 && Date.now() < burst2TrimDeadline) {
+      await new Promise(r => setTimeout(r, 25))
+    }
+    assert.equal(activeSessions.size, 3, "repeat multi-model probe burst must trim back to default 3-process cap without leaking")
   })
 
   it("rejects duplicate same-model concurrent openings and non-fresh concurrent turns with 503 busy", { timeout: 30_000 }, async () => {
@@ -1034,7 +1093,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     process.env.MOCK_ACP_START_DELAY_MS = "180"
     try {
       const [a, b] = await Promise.all([
-        client.fetch("http://opencode-acp.local/v1/messages", {
+        client.fetch("http://google-ai-plan.local/v1/messages", {
           method: "POST",
           body: JSON.stringify({
             model: "gemini-4-neon",
@@ -1042,7 +1101,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
             messages: [{ role: "user", content: "duplicate probe" }],
           }),
         }),
-        client.fetch("http://opencode-acp.local/v1/messages", {
+        client.fetch("http://google-ai-plan.local/v1/messages", {
           method: "POST",
           body: JSON.stringify({
             model: "gemini-4-neon",
@@ -1065,7 +1124,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const acForked = new AbortController()
     const sharedOpening = { role: "user", content: "[TEST:SLOW_CANCEL]" }
 
-    const primaryResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const primaryResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       signal: acPrimary.signal,
       body: JSON.stringify({
@@ -1078,7 +1137,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const primaryReader = primaryResp.body.getReader()
     assert.equal((await primaryReader.read()).done, false)
 
-    const forkedResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const forkedResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       signal: acForked.signal,
       body: JSON.stringify({
@@ -1092,7 +1151,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal((await forkedReader.read()).done, false)
 
     // Duplicate fresh opening on primary model -> 503 busy
-    const dupPrimary = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const dupPrimary = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-4-neon",
@@ -1104,7 +1163,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal((await dupPrimary.json()).error.code, "busy")
 
     // Duplicate fresh opening on forked model -> 503 busy
-    const dupForked = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const dupForked = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-4-carbon",
@@ -1116,7 +1175,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal((await dupForked.json()).error.code, "busy")
 
     // Non-fresh follow-up on a different model while primary is actively streaming -> 503 busy
-    const nonFreshOtherModel = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const nonFreshOtherModel = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-3.5-flash-lite",
@@ -1149,7 +1208,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       "Content-Type": "application/json",
       "x-magpie-session": "sess-model-switch",
     }
-    const t1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const t1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: switchHeaders,
       body: JSON.stringify({
@@ -1160,7 +1219,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     })
     assert.equal(t1.status, 200)
     const m1 = await t1.json()
-    const t2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const t2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: switchHeaders,
       body: JSON.stringify({
@@ -1190,11 +1249,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     ]
     const toolOpening = { role: "user", content: "[TEST:PARALLEL_TOOLS]" }
     const [pNeon, pCarbon] = await Promise.all([
-      client.fetch("http://opencode-acp.local/v1/messages", {
+      client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: [toolOpening] }),
       }),
-      client.fetch("http://opencode-acp.local/v1/messages", {
+      client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-4-carbon", stream: false, tools, messages: [toolOpening] }),
       }),
@@ -1211,7 +1270,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(carbonCalls.length, 2)
 
     // Continue the forked session (carbon) first while primary (neon) is still waiting on its tool_use calls
-    const carbonRes = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const carbonRes = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-4-carbon",
@@ -1232,7 +1291,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.match(carbonDone.content.find(b => b.type === "text")?.text || "", /TOOLS_DONE.*carbon-Read/)
 
     // Now continue the primary session (neon)
-    const neonRes = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const neonRes = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-4-neon",
@@ -1253,7 +1312,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.match(neonDone.content.find(b => b.type === "text")?.text || "", /TOOLS_DONE.*neon-Read/)
 
     // Follow-up turn on the forked carbon session reuses it in-place (no 3rd session spawned)
-    const carbonFollowUp = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const carbonFollowUp = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-4-carbon",
@@ -1288,7 +1347,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     // 1. configureModelAndEffort failure after proc.start()
     process.env.MOCK_ACP_FAIL_SET_MODEL = "gemini-4-carbon"
     try {
-      const failResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const failResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({
           model: "gemini-4-carbon",
@@ -1303,7 +1362,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(activeSessions.size, 0, "failed configureModelAndEffort must stop spawned session")
 
     // Retry same model immediately -> must not be stuck as busy in startingSlots
-    const retryAfterFail = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const retryAfterFail = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-4-carbon",
@@ -1313,6 +1372,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     })
     assert.equal(retryAfterFail.status, 200)
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     assert.equal(activeSessions.size, 0)
 
     // 2. AbortSignal triggered during proc.start()
@@ -1322,7 +1382,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     try {
       const timer = setTimeout(() => ac.abort(), 80)
       try {
-        abortResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+        abortResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
           method: "POST",
           signal: ac.signal,
           body: JSON.stringify({
@@ -1342,7 +1402,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(activeSessions.size, 0, "aborted startup must clean up child process and activeSessions")
 
     // Follow-up request for same model must immediately succeed (startingSlots cleared)
-    const afterAbort = await client.fetch("http://opencode-acp.local/v1/messages", {
+    const afterAbort = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       body: JSON.stringify({
         model: "gemini-4-neon",
@@ -1388,7 +1448,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       const a1Flow = await plugin.auth.methods[0].authorize()
       const a1Auth = await a1Flow.callback()
       assert.equal(a1Auth.type, "success")
-      assert.equal(a1Auth.key, "opencode-acp")
+      assert.equal(a1Auth.key, "google-ai-plan")
       assert.equal(a1Auth.accountId, "alice@example.com")
       assert.equal(a1Auth.metadata.sub, "sub-alice")
       assert.equal(a1Auth.metadata.profileId, undefined)
@@ -1409,7 +1469,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(a2Auth.accountId, "bob@example.com")
       assert.equal(a2Auth.metadata.sub, "sub-bob")
       assert.ok(a2Auth.metadata.profileId)
-      assert.equal(a2Auth.key, `opencode-acp:${a2Auth.metadata.profileId}`)
+      assert.equal(a2Auth.key, `google-ai-plan:${a2Auth.metadata.profileId}`)
 
       // Deduplication hook distinguishes accounts and matches same sub
       assert.equal(plugin.auth.same(a1Auth, a2Auth), false)
@@ -1426,7 +1486,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
       const beforeUnavailable = readJsonLines(logFile).filter((entry) => entry.event === "session_new").length
       const limitedClient = await plugin.auth.loader(async () => a2Auth)
-      const unavailable = await limitedClient.fetch("http://opencode-acp.local/v1/messages", {
+      const unavailable = await limitedClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-4-hydrogen-low", messages: [{ role: "user", content: "hello" }] }),
       })
@@ -1435,7 +1495,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(unavailable.headers.get("X-Magpie-No-Retry"), null)
       assert.equal(readJsonLines(logFile).filter((entry) => entry.event === "session_new").length, beforeUnavailable)
       const unnamed = await plugin.auth.loader()
-      const clash = await unnamed.fetch("http://opencode-acp.local/v1/messages", {
+      const clash = await unnamed.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-4-hydrogen", messages: [{ role: "user", content: "hello" }] }),
       })
@@ -1452,12 +1512,12 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
         messages: [{ role: "user", content: "[TEST:WHOAMI] same prompt" }],
       })
       const [res1, res2] = await Promise.all([
-        c1.fetch("http://opencode-acp.local/v1/messages", {
+        c1.fetch("http://google-ai-plan.local/v1/messages", {
           method: "POST",
           headers: { "x-magpie-session": "shared-sess-id" },
           body: reqBody,
         }),
-        c2.fetch("http://opencode-acp.local/v1/messages", {
+        c2.fetch("http://google-ai-plan.local/v1/messages", {
           method: "POST",
           headers: { "x-magpie-session": "shared-sess-id" },
           body: JSON.stringify({ ...JSON.parse(reqBody), model: "gemini-4-carbon" }),
@@ -1473,11 +1533,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.match(text2, new RegExp(`profile=${a2Auth.metadata.profileId}`))
       assert.equal(activeSessions.size, 2, "each account must hold its own isolated ACP session")
 
-      // Account 2 filling its 16-slot pool must NOT evict Account 1's warm session
+      // Account 2 bursting 6 sessions trims Account 2's pool to its 3-slot cap while keeping Account 1's warm session intact
       const burst = []
-      for (let i = 0; i < 16; i++) {
+      for (let i = 0; i < 6; i++) {
         burst.push(
-          c2.fetch("http://opencode-acp.local/v1/messages", {
+          c2.fetch("http://google-ai-plan.local/v1/messages", {
             method: "POST",
             headers: { "x-magpie-session": `b2-burst-${i}` },
             body: JSON.stringify({
@@ -1490,11 +1550,15 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       }
       const burstRes = await Promise.all(burst)
       assert.ok(burstRes.every(r => r.status === 200))
-      assert.equal(activeSessions.size, 17, "Account 1 keeps its 1 warm session alongside Account 2's 16-slot pool")
+      const acct2TrimDeadline = Date.now() + 5000
+      while (activeSessions.size > 4 && Date.now() < acct2TrimDeadline) {
+        await new Promise(r => setTimeout(r, 25))
+      }
+      assert.equal(activeSessions.size, 4, "Account 1 keeps its 1 warm session alongside Account 2's 3-slot pool")
 
       // Multi-turn continuation on Account 1 still reuses its warm session without spawning a new one
       const beforeNewCount = readJsonLines(logFile).filter(e => e.event === "session_new" && e.accountEmail === "alice@example.com").length
-      const follow1 = await c1.fetch("http://opencode-acp.local/v1/messages", {
+      const follow1 = await c1.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "x-magpie-session": "shared-sess-id" },
         body: JSON.stringify({
@@ -1548,7 +1612,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       // Register Alice on default profile
       const aliceAuth = await (await plugin.auth.methods[0].authorize()).callback()
       assert.equal(aliceAuth.type, "success")
-      assert.equal(aliceAuth.key, "opencode-acp")
+      assert.equal(aliceAuth.key, "google-ai-plan")
       const keptDirs = fs.readdirSync(accountsRoot).filter(name => isKeptProfileId(name))
       assert.equal(keptDirs.length, 1, "default sign-in must create a kept backup profile")
       assert.equal(listCachedAccountCatalogs().has(`profile:${keptDirs[0]}`), false)
@@ -1561,11 +1625,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(bobIsolated.type, "success")
       assert.equal(bobIsolated.accountId, "bob@example.com")
       assert.ok(bobIsolated.metadata.profileId, "second local account must be materialized in isolated profile")
-      assert.equal(bobIsolated.key, `opencode-acp:${bobIsolated.metadata.profileId}`)
+      assert.equal(bobIsolated.key, `google-ai-plan:${bobIsolated.metadata.profileId}`)
 
       // Alice stays resilient via her kept backup even after default opencode CLI switched to Bob
       const aliceClient = await plugin.auth.loader(async () => aliceAuth)
-      const backupRes = await aliceClient.fetch("http://opencode-acp.local/v1/messages", {
+      const backupRes = await aliceClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({
           model: "gemini-4-neon",
@@ -1581,7 +1645,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
       // Once Alice's kept backup is absent, drift to Bob triggers failover-safe 401 (no X-Magpie-No-Retry)
       await removeDirSafe(path.join(accountsRoot, keptDirs[0]))
-      const driftedRes = await aliceClient.fetch("http://opencode-acp.local/v1/messages", {
+      const driftedRes = await aliceClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({
           model: "gemini-4-neon",
@@ -1598,7 +1662,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       // Meanwhile Bob's isolated profile runs cleanly even if default CLI is signed out!
       fs.writeFileSync(defaultAuthFile, JSON.stringify([]))
       const bobClient = await plugin.auth.loader(async () => bobIsolated)
-      const bobOk = await bobClient.fetch("http://opencode-acp.local/v1/messages", {
+      const bobOk = await bobClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({
           model: "gemini-4-neon",
@@ -1610,9 +1674,9 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.match((await bobOk.json()).content.find(b => b.type === "text")?.text || "", /email=bob@example\.com/)
 
       // Missing isolated profile directory fails cleanly with 401 (fetch) and throws (models)
-      const missingAuth = { key: "opencode-acp:deadbeef12345678", metadata: { email: "gone@example.com", profileId: "deadbeef12345678" } }
+      const missingAuth = { key: "google-ai-plan:deadbeef12345678", metadata: { email: "gone@example.com", profileId: "deadbeef12345678" } }
       const missingClient = await plugin.auth.loader(async () => missingAuth)
-      const missingRes = await missingClient.fetch("http://opencode-acp.local/v1/messages", {
+      const missingRes = await missingClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content: "hi" }] }),
       })
@@ -1677,14 +1741,14 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(new URL(directFlow.url).searchParams.get("prompt"), "select_account")
       const directAuth = await directFlow.callback()
       assert.equal(directAuth.type, "success")
-      assert.equal(directAuth.key, "opencode-acp")
+      assert.equal(directAuth.key, "google-ai-plan")
       assert.equal(directAuth.accountId, "direct@example.com")
       assert.equal(fs.readdirSync(accountsRoot).some(name => isKeptProfileId(name)), true)
 
       // Default CLI sign-out still serves direct@example.com via its kept backup
       fs.writeFileSync(defaultAuthFile, "[]")
       const directClient = await plugin.auth.loader(async () => directAuth)
-      const directRes = await directClient.fetch("http://opencode-acp.local/v1/messages", {
+      const directRes = await directClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content: "[TEST:WHOAMI]" }] }),
       })
@@ -1776,7 +1840,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     await plugin.provider.models({}, { refresh: true })
     const client = await plugin.auth.loader()
     const startCount = readJsonLines(logFile).filter((entry) => entry.event === "session_new").length
-    const send = (messages, options = {}) => client.fetch("http://opencode-acp.local/v1/messages", {
+    const send = (messages, options = {}) => client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "magpie-" + "f".repeat(24) },
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages, ...options }),
@@ -1817,7 +1881,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const client = await plugin.auth.loader()
     const signal = new AbortController()
     const opening = { role: "user", content: "[TEST:SLOW_CANCEL]" }
-    const send = (messages, stream, abortSignal) => client.fetch("http://opencode-acp.local/v1/messages", {
+    const send = (messages, stream, abortSignal) => client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       signal: abortSignal,
       headers: { "x-magpie-session": "summary-conv", "x-magpie-subagent": "worker-1" },
@@ -1843,7 +1907,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     await plugin.provider.models({}, { refresh: true })
     const client = await plugin.auth.loader()
     const tools = [{ name: "Read" }, { name: "Grep" }]
-    const send = (scope, messages) => client.fetch("http://opencode-acp.local/v1/messages", {
+    const send = (scope, messages) => client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": scope },
       body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages }),
@@ -1887,7 +1951,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       const plugin = await OpencodeAcpBridgePlugin()
       await plugin.provider.models({}, { refresh: true })
       const client = await plugin.auth.loader()
-      const send = (tool_choice, name) => client.fetch("http://opencode-acp.local/v1/messages", {
+      const send = (tool_choice, name) => client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({ model: "gemini-4-neon-high", stream: false, tool_choice,
           tools: [{ name: "Read" }, { name: "Grep" }], messages: [{ role: "user", content: name }],
@@ -1944,14 +2008,14 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       const plugin = await OpencodeAcpBridgePlugin()
       const aliceAuth = await (await plugin.auth.methods[0].authorize()).callback()
       assert.equal(aliceAuth.type, "success")
-      assert.equal(aliceAuth.key, "opencode-acp")
+      assert.equal(aliceAuth.key, "google-ai-plan")
 
       if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
       const client = await plugin.auth.loader(async () => aliceAuth)
       const headers = { "Content-Type": "application/json", "x-magpie-session": "sess-lazy-mcp" }
 
       // 1. Pure-text turn 1 -> skips MCP (mcpCount === 0), injects lightweight env while respecting external override, zero auth_list on kept hot path
-      const t1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const t1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers,
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content: "Pure text turn 1" }] }),
@@ -1974,7 +2038,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
         { role: "assistant", content: m1.content },
         { role: "user", content: "Pure text turn 2" },
       ]
-      const t2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const t2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers,
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: t2Messages }),
@@ -1993,7 +2057,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
         { role: "assistant", content: m2.content },
         { role: "user", content: "[TEST:PARALLEL_TOOLS] Now call tools" },
       ]
-      const t3 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const t3 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers,
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: t3Messages }),
@@ -2010,7 +2074,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
         { role: "assistant", content: m3.content },
         { role: "user", content: toolCalls.map(c => ({ type: "tool_result", tool_use_id: c.id, content: `result:${c.name}` })) },
       ]
-      const t3b = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const t3b = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers,
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, tools, messages: t3bMessages }),
@@ -2029,7 +2093,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
         { role: "assistant", content: m3b.content },
         { role: "user", content: "Back to pure text" },
       ]
-      const t4 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const t4 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers,
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: t4Messages }),
@@ -2040,13 +2104,14 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
       // 5. Legacy default account without kept backup uses stale-while-revalidate when cache TTL expires
       await resetBridgeStateForTests()
+      await resetSessionLedgerForTests()
       await removeDirSafe(accountsRoot)
       process.env.OPENCODE_ACP_AUTH_CACHE_MS = "15"
       if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
 
-      const legacyAuth = { key: "opencode-acp", metadata: { email: "perf-alice@example.com", sub: "sub-perf-alice" } }
+      const legacyAuth = { key: "google-ai-plan", metadata: { email: "perf-alice@example.com", sub: "sub-perf-alice" } }
       const legacyClient = await plugin.auth.loader(async () => legacyAuth)
-      const leg1 = await legacyClient.fetch("http://opencode-acp.local/v1/messages", {
+      const leg1 = await legacyClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-magpie-session": "sess-legacy-swr" },
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content: "first legacy" }] }),
@@ -2058,7 +2123,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       await new Promise(r => setTimeout(r, 40))
 
       // Next hot-path request serves immediately using stale cache while refreshing in background
-      const leg2 = await legacyClient.fetch("http://opencode-acp.local/v1/messages", {
+      const leg2 = await legacyClient.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-magpie-session": "sess-legacy-swr-2" },
         body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content: "stale fast path" }] }),
@@ -2069,7 +2134,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       const deadline = Date.now() + 3000
       let driftedStatus = 200
       while (Date.now() < deadline) {
-        const probeRes = await legacyClient.fetch("http://opencode-acp.local/v1/messages", {
+        const probeRes = await legacyClient.fetch("http://google-ai-plan.local/v1/messages", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-magpie-session": "sess-legacy-swr-3" },
           body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content: "after refresh" }] }),
@@ -2089,7 +2154,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     }
   })
 
-  it("pre-warms standby in auth.loader, adopts it on first turn, replenishes standby, and overlaps stop with spawn on MCP upgrade", { timeout: 30_000 }, async () => {
+  it("skips eager standby in auth.loader, replenishes opt-in standby after first turn, and overlaps stop with spawn on MCP upgrade", { timeout: 30_000 }, async () => {
     const prevStandby = process.env.OPENCODE_ACP_STANDBY
     process.env.OPENCODE_ACP_STANDBY = "1"
     try {
@@ -2098,14 +2163,11 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
 
       const client = await plugin.auth.loader()
-      assert.equal(standbyPool.size, 1, "auth.loader should pre-warm a standby process")
-      const standbyEntry = [...standbyPool.values()][0]
-      await standbyEntry.readyPromise
-      const standbyPid = standbyEntry.child?.pid
-      assert.ok(standbyPid, "warm standby must have a live child PID")
+      assert.equal(standbyPool.size, 0, "auth.loader must not eagerly spawn a standby process before requests")
+      assert.equal(activeSessions.size, 0)
 
       const headers = { "Content-Type": "application/json", "x-magpie-session": "sess-standby-e2e" }
-      const t1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const t1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -2117,17 +2179,18 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(t1.status, 200)
       const m1 = await t1.json()
       assert.equal(activeSessions.size, 1)
-      const adoptedSession = [...activeSessions][0]
-      assert.equal(adoptedSession.child?.pid, standbyPid, "first turn must adopt the pre-warmed standby process PID")
+      const firstSession = [...activeSessions][0]
+      const firstPid = firstSession.child?.pid
+      assert.ok(firstPid, "first turn cold-started session must have a live child PID")
       assert.equal(standbyPool.size, 1, "spawning under pool cap must replenish a new standby")
       const nextStandby = [...standbyPool.values()][0]
       await nextStandby.readyPromise
       const nextStandbyPid = nextStandby.child?.pid
-      assert.notEqual(nextStandbyPid, standbyPid)
+      assert.notEqual(nextStandbyPid, firstPid)
 
       // Turn 2 adds tools -> upgrades text-only session to MCP-enabled session using replenished standby while stopping old session in parallel
       const tools = [{ name: "Read", description: "Read file", input_schema: { type: "object", properties: { path: { type: "string" } } } }]
-      const t2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const t2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -2145,9 +2208,10 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(activeSessions.size, 1)
       assert.equal([...activeSessions][0].child?.pid, nextStandbyPid, "MCP upgrade should adopt the replenished standby PID")
       const logs = readJsonLines(logFile)
-      assert.ok(logs.some(e => e.event === "session_delete" && e.pid === standbyPid), "old session must be deleted before upgrade returns")
+      assert.ok(logs.some(e => e.event === "session_delete" && e.pid === firstPid), "old session must be deleted before upgrade returns")
 
       await resetBridgeStateForTests()
+      await resetSessionLedgerForTests()
       assert.equal(standbyPool.size, 0, "resetBridgeStateForTests must clear all standby processes")
       assert.equal(activeSessions.size, 0)
     } finally {
@@ -2171,7 +2235,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       ]
 
       // Conversation 1 spawns with tools and replenishes a profile-matched standby (same system + tools + model)
-      const c1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const c1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-magpie-session": "sess-tier1-a" },
         body: JSON.stringify({
@@ -2194,7 +2258,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(newBeforeC2, 1, "warmed standby already ran its single session/new while idle")
 
       // Conversation 2 (different x-magpie-session, same system + tools) hits Tier 1 -> 0 extra session/new RPC, working parallel MCP tool calls!
-      const c2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const c2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-magpie-session": "sess-tier1-b" },
         body: JSON.stringify({
@@ -2219,7 +2283,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(adoptedC2.sessionId, warmedSessionId, "Tier 1 hit must adopt the standby sessionId directly")
 
       // Complete tool_result continuation over persistent mux MCP channel
-      const c2Done = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const c2Done = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-magpie-session": "sess-tier1-b" },
         body: JSON.stringify({
@@ -2247,7 +2311,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.ok(m2Done.content.some(b => b.type === "text" && b.text.includes("mux-ok-Read") && b.text.includes("mux-ok-Grep")))
 
       // Streaming turn replacing sess-tier1-a returns SSE cleanly without stalling
-      const streamResp = await client.fetch("http://opencode-acp.local/v1/messages", {
+      const streamResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-magpie-session": "sess-tier1-a" },
         body: JSON.stringify({
@@ -2263,8 +2327,109 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.ok(sseText.includes("event: message_stop"))
 
       await resetBridgeStateForTests()
+      await resetSessionLedgerForTests()
       assert.equal(standbyPool.size, 0)
       assert.equal(activeSessions.size, 0)
+    } finally {
+      if (prevStandby === undefined) delete process.env.OPENCODE_ACP_STANDBY
+      else process.env.OPENCODE_ACP_STANDBY = prevStandby
+    }
+  })
+
+  it("proactively reaps idle ACP sessions after OPENCODE_ACP_IDLE_TTL_MS without waiting for another HTTP request", { timeout: 30_000 }, async () => {
+    const prevIdleTtl = process.env.OPENCODE_ACP_IDLE_TTL_MS
+    process.env.OPENCODE_ACP_IDLE_TTL_MS = "80"
+    try {
+      const plugin = await OpencodeAcpBridgePlugin()
+      await plugin.provider.models({}, { refresh: true })
+      if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
+
+      const client = await plugin.auth.loader()
+      const resp = await client.fetch("http://google-ai-plan.local/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-magpie-session": "sess-proactive-idle" },
+        body: JSON.stringify({
+          model: "gemini-4-neon",
+          stream: false,
+          messages: [{ role: "user", content: "Single request before going idle" }],
+        }),
+      })
+      assert.equal(resp.status, 200)
+      assert.equal(activeSessions.size, 1)
+      const idlePid = [...activeSessions][0].child?.pid
+      assert.ok(idlePid)
+
+      // Send NO further HTTP requests; proactive idle timer must automatically stop and exit the session
+      const deadline = Date.now() + 3000
+      while (activeSessions.size > 0 && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 25))
+      }
+      assert.equal(activeSessions.size, 0, "idle ACP session must be proactively stopped once OPENCODE_ACP_IDLE_TTL_MS elapses")
+      const deleteDeadline = Date.now() + 2000
+      while (
+        !readJsonLines(logFile).some(e => e.event === "session_delete" && e.pid === idlePid)
+        && Date.now() < deleteDeadline
+      ) {
+        await new Promise(r => setTimeout(r, 25))
+      }
+      const logs = readJsonLines(logFile)
+      assert.ok(
+        logs.some(e => e.event === "session_delete" && e.pid === idlePid),
+        "proactive idle reaper must delete and stop the underlying ACP session",
+      )
+    } finally {
+      if (prevIdleTtl === undefined) delete process.env.OPENCODE_ACP_IDLE_TTL_MS
+      else process.env.OPENCODE_ACP_IDLE_TTL_MS = prevIdleTtl
+    }
+  })
+
+  it("keeps standby disabled by default and never exceeds per-account or total pool caps when OPENCODE_ACP_STANDBY=1", { timeout: 30_000 }, async () => {
+    const prevStandby = process.env.OPENCODE_ACP_STANDBY
+    delete process.env.OPENCODE_ACP_STANDBY
+    try {
+      const plugin = await OpencodeAcpBridgePlugin()
+      await plugin.provider.models({}, { refresh: true })
+      const client = await plugin.auth.loader()
+      assert.equal(standbyPool.size, 0, "standby must be disabled on auth.loader by default")
+
+      const defaultResp = await client.fetch("http://google-ai-plan.local/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-magpie-session": "sess-no-standby" },
+        body: JSON.stringify({
+          model: "gemini-4-neon",
+          stream: false,
+          messages: [{ role: "user", content: "Turn with default standby=off" }],
+        }),
+      })
+      assert.equal(defaultResp.status, 200)
+      assert.equal(activeSessions.size, 1)
+      assert.equal(standbyPool.size, 0, "no speculative standby process should spawn when OPENCODE_ACP_STANDBY is unset")
+
+      // Enable opt-in standby and fill the default 3-slot per-account pool: activeSessions + standbyPool must stay <= 3
+      await resetBridgeStateForTests()
+      await resetSessionLedgerForTests()
+      process.env.OPENCODE_ACP_STANDBY = "1"
+      const optInClient = await plugin.auth.loader()
+      assert.equal(standbyPool.size, 0)
+
+      for (let i = 0; i < 3; i++) {
+        const r = await optInClient.fetch("http://google-ai-plan.local/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-magpie-session": `sess-standby-cap-${i}` },
+          body: JSON.stringify({
+            model: "gemini-4-neon",
+            stream: false,
+            messages: [{ role: "user", content: `Standby cap slot ${i}` }],
+          }),
+        })
+        assert.equal(r.status, 200)
+        assert.ok(
+          activeSessions.size + standbyPool.size <= 3,
+          `activeSessions (${activeSessions.size}) + standbyPool (${standbyPool.size}) must never exceed per-account cap 3`,
+        )
+      }
+      assert.equal(activeSessions.size, 3)
+      assert.equal(standbyPool.size, 0, "at full 3-slot account capacity, standby must not push processes above 3")
     } finally {
       if (prevStandby === undefined) delete process.env.OPENCODE_ACP_STANDBY
       else process.env.OPENCODE_ACP_STANDBY = prevStandby

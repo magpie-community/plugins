@@ -5,6 +5,7 @@ import path from "node:path"
 import { OpencodeAcpBridgePlugin, resetBridgeStateForTests } from "../index.mjs"
 import { activeSessions } from "../lib/acp-session.mjs"
 import { findOpencodeCli, probeAcpCatalog, probeAuth, removeDirSafe } from "../lib/opencode-cli.mjs"
+import { resetSessionLedgerForTests } from "../lib/session-ledger.mjs"
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-live-e2e-"))
 process.env.OPENCODE_ACP_CATALOG_CACHE = path.join(tmpDir, "live-catalog.json")
@@ -55,11 +56,11 @@ try {
     role: "user",
     content: "Call the get_secret_code tool for city \"Tokyo\" and then reply with the exact code it returns.",
   }
-  const r1 = await client.fetch("http://opencode-acp.local/v1/messages", {
+  const r1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
     method: "POST",
     headers,
     body: JSON.stringify({
-      model: `opencode-acp/${testModel.id}`,
+      model: `google-ai-plan/${testModel.id}`,
       stream: false,
       thinking: { type: "disabled" },
       tools,
@@ -88,11 +89,11 @@ try {
       ],
     },
   ]
-  const r2 = await client.fetch("http://opencode-acp.local/v1/messages", {
+  const r2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
     method: "POST",
     headers,
     body: JSON.stringify({
-      model: `opencode-acp/${testModel.id}`,
+      model: `google-ai-plan/${testModel.id}`,
       stream: false,
       thinking: { type: "disabled" },
       tools,
@@ -107,11 +108,11 @@ try {
   console.log(`   Tool continuation succeeded: ${text2.trim()}`)
 
   console.log("4. Testing idle session reuse on Turn 2 (streaming SSE)...")
-  const r3 = await client.fetch("http://opencode-acp.local/v1/messages", {
+  const r3 = await client.fetch("http://google-ai-plan.local/v1/messages", {
     method: "POST",
     headers,
     body: JSON.stringify({
-      model: `opencode-acp/${testModel.id}`,
+      model: `google-ai-plan/${testModel.id}`,
       stream: true,
       thinking: { type: "disabled" },
       tools,
@@ -130,9 +131,11 @@ try {
   console.log("   Streaming Turn 2 idle reuse verified!")
 
   await resetBridgeStateForTests()
+  await resetSessionLedgerForTests()
   assert.equal(activeSessions.size, 0, "Expected 0 active ACP sessions after reset")
   console.log("5. Live E2E suite passed cleanly!")
 } finally {
   await resetBridgeStateForTests()
+  await resetSessionLedgerForTests()
   await removeDirSafe(tmpDir)
 }

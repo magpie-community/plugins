@@ -97,6 +97,7 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       assert.equal(err.statusCode, 403, `expected 403 for: ${msg}`)
       assert.equal(err.code, "permission_error")
       assert.equal(err.noRetry, false)
+      assert.match(err.message, /^google-ai-plan: /)
     }
 
     for (const msg of ["RESOURCE_EXHAUSTED", "HTTP 429", "Too Many Requests", "quota exceeded"]) {
@@ -104,6 +105,7 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       assert.equal(err.statusCode, 429, `expected 429 for: ${msg}`)
       assert.equal(err.code, "rate_limit_error")
       assert.equal(err.noRetry, false)
+      assert.match(err.message, /^google-ai-plan: /)
     }
     assert.equal(classifyAcpError("429 Too Many Requests: retry-after: 45").retryAfter, 45)
     assert.equal(classifyAcpError("quota exhausted, resets after 2m").retryAfter, 120)
@@ -114,6 +116,7 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       const err = classifyAcpError(msg)
       assert.equal(err.statusCode, 503, `expected 503 for: ${msg}`)
       assert.equal(err.code, "overloaded_error")
+      assert.match(err.message, /^google-ai-plan: /)
     }
 
     for (const msg of ["INVALID_ARGUMENT: bad field", "prompt is too long", "context length exceeded"]) {
@@ -121,10 +124,12 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       assert.equal(err.statusCode, 400, `expected 400 for: ${msg}`)
       assert.equal(err.code, "invalid_request_error")
       assert.equal(err.noRetry, true)
+      assert.match(err.message, /^google-ai-plan: /)
     }
 
     const fallback = classifyAcpError(new Error("unexpected socket hangup"))
     assert.equal(fallback.statusCode, 502)
+    assert.match(fallback.message, /^google-ai-plan: /)
     assert.equal(fallback.code, "acp_error")
   })
 
@@ -427,19 +432,25 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
   })
 
   it("manages warm standby adoption, account isolation, crash fallback, TTL expiry, and synchronous reaping", { timeout: 30_000 }, async () => {
-    // Default enablement: off for .mjs/.cjs/.js mock CLIs, on for native binaries, overridable by env
+    // Default enablement: speculative standby defaults to off everywhere unless explicitly opted in via OPENCODE_ACP_STANDBY
     await withEnv({ OPENCODE_ACP_STANDBY: null }, () => {
       assert.equal(isStandbyEnabled(MOCK_ACP_PATH), false)
-      assert.equal(isStandbyEnabled("/usr/local/bin/opencode"), true)
-      assert.equal(isStandbyEnabled("C:\\Program Files\\opencode\\opencode.exe"), true)
+      assert.equal(isStandbyEnabled("/usr/local/bin/opencode"), false)
+      assert.equal(isStandbyEnabled("C:\\Program Files\\opencode\\opencode.exe"), false)
       assert.equal(isStandbyEnabled(""), false)
     })
-    await withEnv({ OPENCODE_ACP_STANDBY: "0" }, () => {
-      assert.equal(isStandbyEnabled("/usr/local/bin/opencode"), false)
-    })
-    await withEnv({ OPENCODE_ACP_STANDBY: "1" }, () => {
-      assert.equal(isStandbyEnabled(MOCK_ACP_PATH), true)
-    })
+    for (const val of ["0", "false", "off", "no"]) {
+      await withEnv({ OPENCODE_ACP_STANDBY: val }, () => {
+        assert.equal(isStandbyEnabled("/usr/local/bin/opencode"), false)
+      })
+    }
+    for (const val of ["1", "true", "on", "yes"]) {
+      await withEnv({ OPENCODE_ACP_STANDBY: val }, () => {
+        assert.equal(isStandbyEnabled(MOCK_ACP_PATH), true)
+        assert.equal(isStandbyEnabled("/usr/local/bin/opencode"), true)
+        assert.equal(isStandbyEnabled(""), false)
+      })
+    }
 
     await withEnv({ OPENCODE_ACP_STANDBY: "1" }, async () => {
       const findStandby = accountKey => [...standbyPool.values()].find(e => e.accountKey === accountKey)
@@ -674,6 +685,59 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
         await session.stop()
       }
     })
+  })
+
+  it("trims retained stderrChunks after a clean turn and clears toolsListResponse caches on updateTools and stop", { timeout: 30_000 }, async () => {
+    const toolsA = [{ name: "ToolA", description: "Tool A", inputSchema: { type: "object", properties: {} } }]
+    const toolsB = [{ name: "ToolB", description: "Tool B", inputSchema: { type: "object", properties: {} } }]
+    const session = new OpencodeAcpSession({
+      cliPath: MOCK_ACP_PATH,
+      convKey: "mem-trim",
+      tools: toolsA,
+      enableMcp: true,
+    })
+    await session.start()
+
+    const queryListOnce = () =>
+      new Promise((resolve, reject) => {
+        const sock = net.createConnection(session.controlPort, "127.0.0.1")
+        sock.setEncoding("utf8")
+        let data = ""
+        sock.on("error", reject)
+        sock.on("connect", () => {
+          sock.write(JSON.stringify({ token: session.controlToken, kind: "list" }) + "\n")
+        })
+        sock.on("data", chunk => {
+          data += chunk
+          if (data.includes("\n")) {
+            sock.destroy()
+            resolve(JSON.parse(data.trim()))
+          }
+        })
+      })
+
+    try {
+      await queryListOnce()
+      assert.ok(typeof session.toolsListResponse === "string" && session.toolsListResponse.includes("ToolA"))
+
+      await session.updateTools(toolsB, { waitMs: 0 })
+      assert.equal(session.toolsListResponse, null, "updateTools must clear cached toolsListResponse")
+      assert.equal(session.controlHost?.toolsListResponse, null, "updateTools must clear controlHost toolsListResponse")
+
+      await queryListOnce()
+      assert.ok(typeof session.toolsListResponse === "string" && session.toolsListResponse.includes("ToolB"))
+
+      session.stderrChunks.push("non-fatal warning line 1\n", "non-fatal warning line 2\n")
+      assert.equal(session.stderrChunks.length, 2)
+      const sse = makeAnthropicSseController({ model: "gemini-4-neon", inputTokens: 4, mode: "json" })
+      const turn = session.startTurn([{ type: "text", text: "clean turn" }], [{ role: "user", content: "clean turn" }], sse)
+      await turn.promptPromise
+      assert.equal(session.stderrChunks.length, 0, "stderrChunks must be cleared after a turn finishes cleanly")
+    } finally {
+      await session.stop()
+    }
+    assert.equal(session.toolsListResponse, null, "stop() must clear toolsListResponse")
+    assert.equal(session.toolsJson, null, "stop() must clear toolsJson")
   })
 
 })

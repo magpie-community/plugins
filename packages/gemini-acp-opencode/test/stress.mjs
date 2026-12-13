@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { OpencodeAcpBridgePlugin, resetBridgeStateForTests } from "../index.mjs"
 import { activeSessions } from "../lib/acp-session.mjs"
 import { findOpencodeCli, probeAcpCatalog, probeAuth, removeDirSafe } from "../lib/opencode-cli.mjs"
+import { resetSessionLedgerForTests } from "../lib/session-ledger.mjs"
 import { waitFor } from "./helpers/test-utils.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -87,7 +88,7 @@ async function runMockStress() {
         const order = wave % 2 === 0 ? [...models].reverse() : models
         const t0 = Date.now()
         const results = await Promise.all(order.map(model =>
-          timedFetch(client, "http://opencode-acp.local/v1/messages", {
+          timedFetch(client, "http://google-ai-plan.local/v1/messages", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -107,20 +108,22 @@ async function runMockStress() {
     } finally {
       delete process.env.MOCK_ACP_START_DELAY_MS
     }
-    assert.equal(activeSessions.size, 5, "repeat multi-model probe waves must cap active sessions at 5")
+    await waitFor(() => activeSessions.size <= 3, { timeoutMs: 5000, label: "probe waves to trim to <= 3 default cap" })
+    assert.equal(activeSessions.size, 3, "repeat multi-model probe waves must trim idle sessions to default cap 3")
     for (const w of waveSummaries) {
       console.log(
         `[1] Probe Wave ${w.wave} (5 models parallel): 5/5 OK | wall=${w.wallMs}ms | sum=${w.sum}ms | speedup=${(w.sum / Math.max(1, w.wallMs)).toFixed(2)}x | p50=${w.p50}ms p95=${w.p95}ms max=${w.max}ms | activeSessions=${w.active}`,
       )
     }
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     assert.equal(activeSessions.size, 0)
 
-    // Scenario 2: Pool saturation (16 concurrent sessions) + overflow burst (24 concurrent sessions)
+    // Scenario 2: Pool saturation (3 concurrent sessions) + overflow burst (12 concurrent sessions)
     if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
     const tSat0 = Date.now()
-    const sat16 = await Promise.all(Array.from({ length: 16 }, (_, idx) =>
-      timedFetch(client, "http://opencode-acp.local/v1/messages", {
+    const sat3 = await Promise.all(Array.from({ length: 3 }, (_, idx) =>
+      timedFetch(client, "http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "x-magpie-session": `stress-sat-${idx}` },
         body: JSON.stringify({
@@ -131,16 +134,16 @@ async function runMockStress() {
       }),
     ))
     const satWallMs = Date.now() - tSat0
-    for (const r of sat16) assert.equal(r.status, 200)
-    assert.equal(activeSessions.size, 16)
-    const satStats = summarizeLatencies(sat16.map(r => r.ms))
+    for (const r of sat3) assert.equal(r.status, 200)
+    assert.equal(activeSessions.size, 3)
+    const satStats = summarizeLatencies(sat3.map(r => r.ms))
     console.log(
-      `[2a] Pool Saturation (16 concurrent): 16/16 OK | wall=${satWallMs}ms | p50=${satStats.p50}ms p95=${satStats.p95}ms max=${satStats.max}ms | activeSessions=${activeSessions.size}`,
+      `[2a] Pool Saturation (3 concurrent): 3/3 OK | wall=${satWallMs}ms | p50=${satStats.p50}ms p95=${satStats.p95}ms max=${satStats.max}ms | activeSessions=${activeSessions.size}`,
     )
 
     const tOver0 = Date.now()
-    const over24 = await Promise.all(Array.from({ length: 24 }, (_, idx) =>
-      timedFetch(client, "http://opencode-acp.local/v1/messages", {
+    const over12 = await Promise.all(Array.from({ length: 12 }, (_, idx) =>
+      timedFetch(client, "http://google-ai-plan.local/v1/messages", {
         method: "POST",
         headers: { "x-magpie-session": `stress-over-${idx}` },
         body: JSON.stringify({
@@ -151,14 +154,15 @@ async function runMockStress() {
       }),
     ))
     const overWallMs = Date.now() - tOver0
-    for (const r of over24) assert.equal(r.status, 200)
-    await waitFor(() => activeSessions.size <= 16, { timeoutMs: 8000, label: "overflow idle sessions to trim to <= 16" })
-    assert.ok(activeSessions.size <= 16, `expected activeSessions <= 16 after overflow, got ${activeSessions.size}`)
-    const overStats = summarizeLatencies(over24.map(r => r.ms))
+    for (const r of over12) assert.equal(r.status, 200)
+    await waitFor(() => activeSessions.size <= 3, { timeoutMs: 8000, label: "overflow idle sessions to trim to <= 3" })
+    assert.ok(activeSessions.size <= 3, `expected activeSessions <= 3 after overflow, got ${activeSessions.size}`)
+    const overStats = summarizeLatencies(over12.map(r => r.ms))
     console.log(
-      `[2b] Overflow Burst (+24 concurrent over 16 cap): 24/24 OK | wall=${overWallMs}ms | p50=${overStats.p50}ms p95=${overStats.p95}ms max=${overStats.max}ms | activeSessions=${activeSessions.size}`,
+      `[2b] Overflow Burst (+12 concurrent over 3 cap): 12/12 OK | wall=${overWallMs}ms | p50=${overStats.p50}ms p95=${overStats.p95}ms max=${overStats.max}ms | activeSessions=${activeSessions.size}`,
     )
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     assert.equal(activeSessions.size, 0)
 
     // Scenario 3: Mixed contention storm (distinct models + duplicate model collisions + mid-start aborts)
@@ -178,7 +182,7 @@ async function runMockStress() {
         { tag: "abort-flash-latest", model: "gemini-flash-lite-latest", signal: abortControllers[1].signal },
       ]
       stormResults = await Promise.all(primaryAndForks.map(item =>
-        timedFetch(client, "http://opencode-acp.local/v1/messages", {
+        timedFetch(client, "http://google-ai-plan.local/v1/messages", {
           method: "POST",
           signal: item.signal,
           body: JSON.stringify({
@@ -204,7 +208,7 @@ async function runMockStress() {
     assert.equal(activeSessions.size, 3, "aborted startups must leave zero leaked sessions")
     // Immediate recovery for previously aborted models
     const recovery = await Promise.all(["gemini-3.5-flash-lite", "gemini-flash-lite-latest"].map(model =>
-      timedFetch(client, "http://opencode-acp.local/v1/messages", {
+      timedFetch(client, "http://google-ai-plan.local/v1/messages", {
         method: "POST",
         body: JSON.stringify({
           model,
@@ -218,56 +222,64 @@ async function runMockStress() {
       `[3] Contention & Abort Storm (7 mixed + 2 recovery): 3x200 distinct, 2x503 dup-busy, 2x499 abort, 2x200 recovery | wall=${stormWallMs}ms | activeSessions=${activeSessions.size}`,
     )
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     assert.equal(activeSessions.size, 0)
 
     // Scenario 4: Sustained multi-turn concurrent traffic (8 sessions x 3 turns = 24 requests, verifying 100% warm reuse)
     if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
+    const prevMaxProcs = process.env.OPENCODE_ACP_MAX_PROCS
+    process.env.OPENCODE_ACP_MAX_PROCS = "8"
     const tMulti0 = Date.now()
     const turnLatencies = { turn1: [], turn2: [], turn3: [] }
-    await Promise.all(Array.from({ length: 8 }, async (_, idx) => {
-      const headers = { "x-magpie-session": `stress-multi-${idx}` }
-      const msg1 = { role: "user", content: `Session ${idx} turn 1` }
-      const r1 = await timedFetch(client, "http://opencode-acp.local/v1/messages", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [msg1] }),
-      })
-      assert.equal(r1.status, 200)
-      turnLatencies.turn1.push(r1.ms)
+    try {
+      await Promise.all(Array.from({ length: 8 }, async (_, idx) => {
+        const headers = { "x-magpie-session": `stress-multi-${idx}` }
+        const msg1 = { role: "user", content: `Session ${idx} turn 1` }
+        const r1 = await timedFetch(client, "http://google-ai-plan.local/v1/messages", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [msg1] }),
+        })
+        assert.equal(r1.status, 200)
+        turnLatencies.turn1.push(r1.ms)
 
-      const msg2 = { role: "user", content: `Session ${idx} turn 2` }
-      const r2 = await timedFetch(client, "http://opencode-acp.local/v1/messages", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: "gemini-4-carbon",
-          stream: false,
-          messages: [msg1, { role: "assistant", content: r1.json.content }, msg2],
-        }),
-      })
-      assert.equal(r2.status, 200)
-      turnLatencies.turn2.push(r2.ms)
+        const msg2 = { role: "user", content: `Session ${idx} turn 2` }
+        const r2 = await timedFetch(client, "http://google-ai-plan.local/v1/messages", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: "gemini-4-carbon",
+            stream: false,
+            messages: [msg1, { role: "assistant", content: r1.json.content }, msg2],
+          }),
+        })
+        assert.equal(r2.status, 200)
+        turnLatencies.turn2.push(r2.ms)
 
-      const msg3 = { role: "user", content: `Session ${idx} turn 3` }
-      const r3 = await timedFetch(client, "http://opencode-acp.local/v1/messages", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: "gemini-4-neon",
-          stream: true,
-          messages: [
-            msg1,
-            { role: "assistant", content: r1.json.content },
-            msg2,
-            { role: "assistant", content: r2.json.content },
-            msg3,
-          ],
-        }),
-      })
-      assert.equal(r3.status, 200)
-      assert.match(r3.text, /event: message_stop/)
-      turnLatencies.turn3.push(r3.ms)
-    }))
+        const msg3 = { role: "user", content: `Session ${idx} turn 3` }
+        const r3 = await timedFetch(client, "http://google-ai-plan.local/v1/messages", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: "gemini-4-neon",
+            stream: true,
+            messages: [
+              msg1,
+              { role: "assistant", content: r1.json.content },
+              msg2,
+              { role: "assistant", content: r2.json.content },
+              msg3,
+            ],
+          }),
+        })
+        assert.equal(r3.status, 200)
+        assert.match(r3.text, /event: message_stop/)
+        turnLatencies.turn3.push(r3.ms)
+      }))
+    } finally {
+      if (prevMaxProcs === undefined) delete process.env.OPENCODE_ACP_MAX_PROCS
+      else process.env.OPENCODE_ACP_MAX_PROCS = prevMaxProcs
+    }
     const multiWallMs = Date.now() - tMulti0
     const spawnedSessions = readJsonLines(logFile).filter(e => e.event === "session_new").length
     assert.equal(spawnedSessions, 8, "24 turns across 8 sessions should reuse warm sessions with only 8 session_new calls")
@@ -279,10 +291,12 @@ async function runMockStress() {
     )
 
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     assert.equal(activeSessions.size, 0, "all mock ACP sessions must be reaped after stress test")
     console.log("Mock stress test PASSED (0 leaked sessions).")
   } finally {
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     if (previousStateDir === undefined) delete process.env.OPENCODE_ACP_STATE_DIR
     else process.env.OPENCODE_ACP_STATE_DIR = previousStateDir
     if (previousAccountsDir === undefined) delete process.env.OPENCODE_ACP_ACCOUNTS_DIR
@@ -314,7 +328,7 @@ async function runLiveStress() {
     const runWave = async (label, ids) => {
       const t0 = Date.now()
       const results = await Promise.all(ids.map(model =>
-        timedFetch(client, "http://opencode-acp.local/v1/messages", {
+        timedFetch(client, "http://google-ai-plan.local/v1/messages", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -345,23 +359,25 @@ async function runLiveStress() {
     }
 
     await runWave("Wave 1 - Cold Parallel Probe", modelIds)
-    assert.equal(activeSessions.size, modelIds.length)
+    await waitFor(() => activeSessions.size <= Math.min(modelIds.length, 3), { timeoutMs: 5000 })
+    assert.ok(activeSessions.size <= Math.min(modelIds.length, 3))
 
     // Wave 2: Repeat concurrent burst in reverse order -> verify no idle slot leak
     await runWave("Wave 2 - Repeat Parallel Probe", [...modelIds].reverse())
-    assert.equal(activeSessions.size, modelIds.length, "repeat burst must not leak extra idle sessions")
+    await waitFor(() => activeSessions.size <= Math.min(modelIds.length, 3), { timeoutMs: 5000 })
+    assert.ok(activeSessions.size <= Math.min(modelIds.length, 3), "repeat burst must not leak extra idle sessions")
 
     // Wave 3: Warm multi-turn follow-up latency on one model vs cold start
     const warmModel = modelIds.find(m => m.includes("flash-lite")) || modelIds[0]
     const headers = { "Content-Type": "application/json", "x-magpie-session": `live-warm-${Date.now()}` }
     const m1 = { role: "user", content: "Remember code BLUE-42 and reply OK." }
-    const rCold = await timedFetch(client, "http://opencode-acp.local/v1/messages", {
+    const rCold = await timedFetch(client, "http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({ model: warmModel, stream: false, thinking: { type: "disabled" }, messages: [m1] }),
     })
     assert.equal(rCold.status, 200)
-    const rWarm = await timedFetch(client, "http://opencode-acp.local/v1/messages", {
+    const rWarm = await timedFetch(client, "http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -383,10 +399,12 @@ async function runLiveStress() {
     )
 
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     assert.equal(activeSessions.size, 0, "all live ACP sessions must be reaped")
     console.log("Live stress test PASSED (0 leaked sessions).")
   } finally {
     await resetBridgeStateForTests()
+    await resetSessionLedgerForTests()
     await removeDirSafe(tmpDir)
   }
 }

@@ -6,7 +6,7 @@ import { blockToAcpParts, estimateInputTokens, toolResultToMcpContent, validateB
 const image = (data, media_type = "image/png") => ({ type: "image", source: { type: "base64", data, media_type } })
 const doc = (source) => ({ type: "document", source })
 const body = (block) => ({ messages: [{ role: "user", content: [block] }] })
-const badImage = { statusCode: 400, code: "invalid_image", noRetry: true }
+const badImage = { statusCode: 400, code: "invalid_image", noRetry: true, message: /^google-ai-plan: / }
 
 test("sniffs supported image signatures and corrects the MIME type", () => {
   for (const [hex, mime] of [["89504e470d0a1a0a", "png"], ["ffd8ffd9", "jpeg"], ["474946383961", "gif"], ["524946460000000057454250", "webp"]]) {
@@ -47,7 +47,7 @@ test("carries readable documents and gives actionable notes for unsupported atta
     { type: "base64", media_type: "text/plain", data: "/w==" },
   ]) {
     assert.ok(documentRefusal(doc(source)).hint)
-    assert.throws(() => validateBody(body(doc(source))), { code: "unsupported_document", noRetry: true })
+    assert.throws(() => validateBody(body(doc(source))), { code: "unsupported_document", noRetry: true, message: /^google-ai-plan: / })
     assert.match(toolResultToMcpContent({ content: [doc(source)] })[0].text, /document/i)
   }
 })

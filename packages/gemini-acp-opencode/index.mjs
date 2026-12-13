@@ -1,7 +1,5 @@
-import { resetSessionLedgerForTests } from "./lib/session-ledger.mjs"
 import { AGENT_SUMMARY_SCOPE, agentSummaryAsk, canonicalBody, historyRows, movedOnVerdict, namedWorkDirectory, outputFormatReminder, promptSuggestionAsk, replayHistoryProblem, requestSessionScope } from "./lib/history.mjs"
 import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
 import {
   accountKeyOf,
   cancelPendingOAuthLogin,
@@ -41,7 +39,18 @@ import {
   trailingMessages,
   validateBody,
 } from "./lib/anthropic.mjs"
-import { OpencodeAcpSession, reapAllSessionsSync, stopAllStandby, stopStandbyForAccount, warmStandby } from "./lib/acp-session.mjs"
+import {
+  countAllStandby,
+  countStandbyForAccount,
+  isStandbyEnabled,
+  OpencodeAcpSession,
+  reapAllSessionsSync,
+  standbyPool,
+  stopAllStandby,
+  stopStandbyForAccount,
+  takeEvictableStandby,
+  warmStandby,
+} from "./lib/acp-session.mjs"
 import {
   exportGoogleCredentials,
   FALLBACK_MODELS,
@@ -60,25 +69,22 @@ import {
   writeCachedCatalog,
 } from "./lib/opencode-cli.mjs"
 
-export const PROVIDER_ID = "opencode-acp"
-export const PROVIDER_NAME = "OpenCode ACP (Google AI)"
+export const PROVIDER_ID = "google-ai-plan"
+export const PROVIDER_NAME = "Google AI Ultra (OpenCode)"
 const NPM_ANTHROPIC = "@ai-sdk/anthropic"
-const IDLE_TTL_MS = 30 * 60 * 1000
-function loadPluginIcon() {
-  try {
-    const svg = readFileSync(new URL("./assets/icon.svg", import.meta.url))
-    return `data:image/svg+xml;base64,${svg.toString("base64")}`
-  } catch {
-    return undefined
-  }
+const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000
+function idleTtlMs() {
+  const raw = process.env.OPENCODE_ACP_IDLE_TTL_MS
+  if (raw === undefined || raw === "") return DEFAULT_IDLE_TTL_MS
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_IDLE_TTL_MS
 }
-const PLUGIN_ICON = loadPluginIcon()
 function positiveProcessLimit(value, fallback) {
   const parsed = Number(value)
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
 }
-const maxPoolSize = () => positiveProcessLimit(process.env.OPENCODE_ACP_MAX_PROCS, 16)
-const maxTotalPoolSize = () => Math.max(maxPoolSize(), positiveProcessLimit(process.env.OPENCODE_ACP_MAX_TOTAL_PROCS, 64))
+const maxPoolSize = () => positiveProcessLimit(process.env.OPENCODE_ACP_MAX_PROCS, 3)
+const maxTotalPoolSize = () => Math.max(maxPoolSize(), positiveProcessLimit(process.env.OPENCODE_ACP_MAX_TOTAL_PROCS, 6))
 const DEFAULT_AUTH_CACHE_MS = 5 * 60 * 1000
 function defaultAuthCacheMs() {
   const raw = process.env.OPENCODE_ACP_AUTH_CACHE_MS
@@ -94,6 +100,7 @@ const convLocks = new Map()
 const catalogStates = new Map()
 const defaultAccountSeen = new Set()
 let defaultAuthCache = { cliPath: "", checkedAt: 0, promise: null, controller: null, value: null }
+let idleReapTimer = null
 let poolGeneration = 0
 
 function getCatalogState(accountKey = accountKeyOf()) {
@@ -351,7 +358,7 @@ async function resolveEffectiveAccount(cliPath, account, { allowStale = true } =
   if (account.missingProfile || (account.profileId && (!account.dir || !isExistingProfileDir(account.dir)))) {
     return {
       ok: false,
-      error: "opencode-acp: isolated OpenCode account profile is missing; sign in again in Magpie.",
+      error: "google-ai-plan: isolated OpenCode account profile is missing; sign in again in Magpie.",
     }
   }
   if (account.profileId) return { ok: true, account }
@@ -372,6 +379,7 @@ function closeAccountSessions(accountKey) {
   const stopStandby = stopStandbyForAccount(accountKey).catch(() => {})
   pendingStops.add(stopStandby)
   stopStandby.finally(() => pendingStops.delete(stopStandby))
+  scheduleIdleReap()
 }
 
 function retireSupersededProfiles(identity, keepProfileId) {
@@ -456,18 +464,45 @@ function stopSessionInBackground(proc) {
   stopTask.finally(() => pendingStops.delete(stopTask))
 }
 
+function clearIdleReapTimer() {
+  if (idleReapTimer) {
+    clearTimeout(idleReapTimer)
+    idleReapTimer = null
+  }
+}
+
+function scheduleIdleReap() {
+  clearIdleReapTimer()
+  const ttl = idleTtlMs()
+  let earliestExpiry = Infinity
+  for (const proc of sessionPool.values()) {
+    if (proc.dead || proc.turn) continue
+    const expiry = proc.lastUsedAt + ttl
+    if (expiry < earliestExpiry) earliestExpiry = expiry
+  }
+  if (!Number.isFinite(earliestExpiry)) return
+  const delay = Math.min(Math.max(1, earliestExpiry - Date.now()), 0x7fffffff)
+  idleReapTimer = setTimeout(() => {
+    idleReapTimer = null
+    pruneIdleSessions()
+  }, delay)
+  idleReapTimer.unref?.()
+}
+
 function pruneIdleSessions() {
   const now = Date.now()
+  const ttl = idleTtlMs()
   for (const [key, proc] of [...sessionPool]) {
     if (proc.dead) {
       sessionPool.delete(key)
       continue
     }
-    if (!proc.turn && now - proc.lastUsedAt > IDLE_TTL_MS) {
+    if (!proc.turn && now - proc.lastUsedAt >= ttl) {
       sessionPool.delete(key)
       stopSessionInBackground(proc)
     }
   }
+  scheduleIdleReap()
 }
 
 function sessionsForBase(baseConvKey) {
@@ -516,15 +551,49 @@ function isOccupiedTurn(proc) {
   )
 }
 
+function countStartingForAccount(accountKey) {
+  let count = 0
+  for (const entry of startingSlots.values()) {
+    if ((entry.accountKey || "default") === accountKey) count++
+  }
+  return count
+}
+
 function countPoolForAccount(accountKey) {
   let count = 0
   for (const proc of sessionPool.values()) {
     if ((proc.accountKey || "default") === accountKey) count++
   }
-  for (const entry of startingSlots.values()) {
-    if ((entry.accountKey || "default") === accountKey) count++
+  return count + countStartingForAccount(accountKey) + countStandbyForAccount(accountKey)
+}
+
+function totalPoolCount() {
+  return sessionPool.size + startingSlots.size + countAllStandby()
+}
+
+function activePoolAccounts(extraAccountKey = null) {
+  const accounts = new Set()
+  if (extraAccountKey) accounts.add(extraAccountKey)
+  for (const proc of sessionPool.values()) accounts.add(proc.accountKey || "default")
+  for (const entry of startingSlots.values()) accounts.add(entry.accountKey || "default")
+  for (const entry of standbyPool.values()) {
+    if (!entry.dead && !entry.claimed) accounts.add(entry.accountKey || "default")
   }
-  return count
+  return accounts
+}
+
+function cappedTotalPoolCount(spawningAccountKey = null, claimableOwn = 0) {
+  const perAcctCap = maxPoolSize()
+  let total = 0
+  for (const key of activePoolAccounts(spawningAccountKey)) {
+    if (spawningAccountKey && key === spawningAccountKey) {
+      const ownEffective = Math.max(0, countPoolForAccount(key) - claimableOwn)
+      total += Math.min(ownEffective, perAcctCap - 1)
+    } else {
+      total += Math.min(countPoolForAccount(key), perAcctCap)
+    }
+  }
+  return total
 }
 
 function findOldestIdleKey(accountKey = null) {
@@ -540,15 +609,51 @@ function findOldestIdleKey(accountKey = null) {
   return oldestKey
 }
 
-function collectEvictionsForSpawn(toStop, accountKey = "default") {
-  while (countPoolForAccount(accountKey) >= maxPoolSize()) {
+function collectEvictionsForSpawn(toStop, accountKey = "default", cliPath = null) {
+  const standbyEnabled = Boolean(cliPath && isStandbyEnabled(cliPath))
+  const claimableOwnStandby = () => (
+    standbyEnabled
+      ? Math.min(countStandbyForAccount(accountKey, cliPath), countStartingForAccount(accountKey) + 1)
+      : 0
+  )
+  const perAcctCap = maxPoolSize()
+  for (const otherKey of activePoolAccounts()) {
+    if (otherKey === accountKey) continue
+    while (countPoolForAccount(otherKey) > perAcctCap) {
+      const standbyVictim = takeEvictableStandby({ accountKey: otherKey })
+      if (standbyVictim) {
+        toStop.push(standbyVictim)
+        continue
+      }
+      const oldestKey = findOldestIdleKey(otherKey)
+      if (!oldestKey) break
+      const victim = sessionPool.get(oldestKey)
+      sessionPool.delete(oldestKey)
+      if (victim) toStop.push(victim)
+    }
+  }
+  while (countPoolForAccount(accountKey) - claimableOwnStandby() >= perAcctCap) {
+    if (!standbyEnabled) {
+      const standbyVictim = takeEvictableStandby({ accountKey })
+      if (standbyVictim) {
+        toStop.push(standbyVictim)
+        continue
+      }
+    }
     const oldestKey = findOldestIdleKey(accountKey)
     if (!oldestKey) break
     const victim = sessionPool.get(oldestKey)
     sessionPool.delete(oldestKey)
     if (victim) toStop.push(victim)
   }
-  while (sessionPool.size + startingSlots.size >= maxTotalPoolSize()) {
+  while (cappedTotalPoolCount(accountKey, claimableOwnStandby()) >= maxTotalPoolSize()) {
+    const standbyVictim = takeEvictableStandby({
+      excludeAccountKey: standbyEnabled ? accountKey : null,
+    })
+    if (standbyVictim) {
+      toStop.push(standbyVictim)
+      continue
+    }
     const oldestKey = findOldestIdleKey(accountKey) || findOldestIdleKey(null)
     if (!oldestKey) break
     const victim = sessionPool.get(oldestKey)
@@ -561,35 +666,34 @@ function trimIdleOverflow(accountKey = null) {
   for (const [key, proc] of [...sessionPool]) {
     if (proc.dead) sessionPool.delete(key)
   }
-  if (accountKey) {
-    while (countPoolForAccount(accountKey) > maxPoolSize()) {
-      const oldestKey = findOldestIdleKey(accountKey)
+  const perAcctCap = maxPoolSize()
+  for (const key of activePoolAccounts(accountKey)) {
+    while (countPoolForAccount(key) > perAcctCap) {
+      const standbyVictim = takeEvictableStandby({ accountKey: key })
+      if (standbyVictim) {
+        stopSessionInBackground(standbyVictim)
+        continue
+      }
+      const oldestKey = findOldestIdleKey(key)
       if (!oldestKey) break
       const victim = sessionPool.get(oldestKey)
       sessionPool.delete(oldestKey)
       stopSessionInBackground(victim)
     }
-  } else {
-    const accounts = new Set()
-    for (const proc of sessionPool.values()) accounts.add(proc.accountKey || "default")
-    for (const entry of startingSlots.values()) accounts.add(entry.accountKey || "default")
-    for (const key of accounts) {
-      while (countPoolForAccount(key) > maxPoolSize()) {
-        const oldestKey = findOldestIdleKey(key)
-        if (!oldestKey) break
-        const victim = sessionPool.get(oldestKey)
-        sessionPool.delete(oldestKey)
-        stopSessionInBackground(victim)
-      }
-    }
   }
-  while (sessionPool.size + startingSlots.size > maxTotalPoolSize()) {
+  while (cappedTotalPoolCount() > maxTotalPoolSize()) {
+    const standbyVictim = takeEvictableStandby()
+    if (standbyVictim) {
+      stopSessionInBackground(standbyVictim)
+      continue
+    }
     const oldestKey = findOldestIdleKey(null)
     if (!oldestKey) break
     const victim = sessionPool.get(oldestKey)
     sessionPool.delete(oldestKey)
     stopSessionInBackground(victim)
   }
+  scheduleIdleReap()
 }
 
 function startCatalogWarm(cliPath, account = currentAccount()) {
@@ -719,7 +823,7 @@ function streamResponse(sse, body, rawModel) {
 
 export async function resetBridgeStateForTests() {
   poolGeneration++
-  await resetSessionLedgerForTests()
+  clearIdleReapTimer()
   await cancelPendingOAuthLogin()
   const activeWarmups = [...catalogStates.values()].map(s => s.warmingPromise).filter(Boolean)
   if (activeWarmups.length > 0) {
@@ -738,7 +842,7 @@ export async function resetBridgeStateForTests() {
   if (pendingStops.size > 0) {
     await Promise.allSettled([...pendingStops])
   }
-  await resetSessionLedgerForTests()
+  clearIdleReapTimer()
   convLocks.clear()
   catalogStates.clear()
   defaultAccountSeen.clear()
@@ -767,7 +871,7 @@ function buildAuthSuccess(info, profileId = "") {
   }
   return {
     type: "success",
-    key: profileId ? `opencode-acp:${profileId}` : "opencode-acp",
+    key: profileId ? `google-ai-plan:${profileId}` : "google-ai-plan",
     ...(info.email ? { accountId: info.email } : {}),
     ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
   }
@@ -994,7 +1098,6 @@ export async function OpencodeAcpBridgePlugin() {
   return {
     auth: {
       provider: PROVIDER_ID,
-      ...(PLUGIN_ICON ? { icon: PLUGIN_ICON } : {}),
       same: sameAccount,
       importFrom: IMPORT_FROM_EN,
       importFroms: IMPORT_FROM_LOCALES,
@@ -1158,35 +1261,10 @@ export async function OpencodeAcpBridgePlugin() {
       ],
       loader: async getAuth => {
         const savedAccount = await accountOfAuth(getAuth)
-        const loaderGen = poolGeneration
         warmWinSystemProxy()
-        const cliPath = findOpencodeCli()
-        const keptBackup = !savedAccount.profileId ? findKeptBackupAccount(savedAccount) : null
-        if (
-          !savedAccount.profileId
-          && (savedAccount.email || savedAccount.sub || savedAccount.credentialId)
-          && !keptBackup
-        ) {
-          if (cliPath) {
-            if (!defaultAuthCache.value || defaultAuthCache.cliPath !== cliPath) {
-              void probeDefaultAuthCached(cliPath).then(res => {
-                if (poolGeneration === loaderGen && res?.signedIn) {
-                  warmStandby(cliPath, savedAccount)
-                }
-              }).catch(() => {})
-            } else if (defaultAuthCache.value.signedIn) {
-              warmStandby(cliPath, savedAccount)
-            }
-          }
-        } else if (cliPath && !savedAccount.missingProfile) {
-          const targetAccount = keptBackup || savedAccount
-          if (!targetAccount.profileId || (targetAccount.dir && isExistingProfileDir(targetAccount.dir))) {
-            warmStandby(cliPath, targetAccount)
-          }
-        }
         return {
-          baseURL: "opencode-acp://local",
-          apiKey: savedAccount.profileId ? `opencode-acp:${savedAccount.profileId}` : "opencode-acp",
+          baseURL: "google-ai-plan://local",
+          apiKey: savedAccount.profileId ? `google-ai-plan:${savedAccount.profileId}` : "google-ai-plan",
           fetch: async (fetchInput, init = {}) => {
             const requestUrl = typeof fetchInput === "string"
               ? fetchInput
@@ -1243,7 +1321,7 @@ export async function OpencodeAcpBridgePlugin() {
             }
             const catalog = await loadModelCatalog(cliPath, { account })
             if (rawModel && freshCatalog(catalog) && !catalogLists(catalog, rawModel) && anotherAccountLists(accountKey, rawModel)) {
-              return jsonError(400, "opencode-acp: model " + rawModel + " is unavailable to this account; another signed-in account lists it", "model_unavailable")
+              return jsonError(400, "google-ai-plan: model " + rawModel + " is unavailable to this account; another signed-in account lists it", "model_unavailable")
             }
             const { model, suffixEffort } = resolveModelSpec(catalog, rawModel)
             const effortHeader = requestHeader(fetchInput, init, "x-magpie-effort")
@@ -1295,7 +1373,7 @@ export async function OpencodeAcpBridgePlugin() {
                     return selected ? [{ slotKey, proc, selected }] : []
                   })
                   if ((owners.length > 0 && (owners.length !== 1 || matches.length !== 1)) || matches.length > 1) {
-                    throw new BridgeError(409, "opencode-acp: tool results do not match a single waiting turn", "tool_result_mismatch")
+                    throw new BridgeError(409, "google-ai-plan: tool results do not match a single waiting turn", "tool_result_mismatch")
                   }
                   if (matches.length === 1) {
                     const { slotKey, proc, selected } = matches[0]
@@ -1316,7 +1394,7 @@ export async function OpencodeAcpBridgePlugin() {
                   }
                   const problem = replayHistoryProblem(body, toolResults)
                   if (problem) {
-                    throw new BridgeError(400, `opencode-acp: incomplete tool history (${problem})`, "tool_history_incomplete", { noRetry: true })
+                    throw new BridgeError(400, `google-ai-plan: incomplete tool history (${problem})`, "tool_history_incomplete", { noRetry: true })
                   }
                 }
 
@@ -1358,7 +1436,7 @@ export async function OpencodeAcpBridgePlugin() {
 
                 // 3. Guard against concurrent active turns, pick slot, and reserve spawn outside the lock.
                 if (signal?.aborted) {
-                  throw new BridgeError(499, "opencode-acp: request aborted", "request_aborted", { noRetry: true })
+                  throw new BridgeError(499, "google-ai-plan: request aborted", "request_aborted", { noRetry: true })
                 }
 
                 const toStop = []
@@ -1381,7 +1459,7 @@ export async function OpencodeAcpBridgePlugin() {
                     startsForBase(convKey).some(([, entry]) => entry.modelKey === requestModelKey)
                     || liveSessions.some(([, proc]) => isActiveStream(proc) && proc.activeModelKey === requestModelKey)
                   ) {
-                    throw new BridgeError(503, "opencode-acp: this conversation already has an active response", "busy")
+                    throw new BridgeError(503, "google-ai-plan: this conversation already has an active response", "busy")
                   }
                   const primaryBusyWithOtherModel =
                     startingSlots.has(convKey)
@@ -1395,7 +1473,7 @@ export async function OpencodeAcpBridgePlugin() {
                     || startingSlots.has(forkedSlotKey)
                     || isActiveStream(sessionPool.get(forkedSlotKey))
                   ) {
-                    throw new BridgeError(503, "opencode-acp: this conversation already has an active response", "busy")
+                    throw new BridgeError(503, "google-ai-plan: this conversation already has an active response", "busy")
                   }
                   const forked = forkedSlotKey !== convKey ? sessionPool.get(forkedSlotKey) : null
                   if (forked && isOccupiedTurn(primary) && primary.activeModelKey !== requestModelKey) {
@@ -1404,7 +1482,7 @@ export async function OpencodeAcpBridgePlugin() {
                 }
 
                 if (startingSlots.has(slotKey)) {
-                  throw new BridgeError(503, "opencode-acp: this conversation already has an active response", "busy")
+                  throw new BridgeError(503, "google-ai-plan: this conversation already has an active response", "busy")
                 }
 
                 const replaced = sessionPool.get(slotKey)
@@ -1421,7 +1499,7 @@ export async function OpencodeAcpBridgePlugin() {
                   }
                 }
 
-                collectEvictionsForSpawn(toStop, accountKey)
+                collectEvictionsForSpawn(toStop, accountKey, cliPath)
 
                 const reservation = {
                   baseConvKey: convKey,
@@ -1438,10 +1516,10 @@ export async function OpencodeAcpBridgePlugin() {
                 const { slotKey, reservation, toStop } = step
                 const ensureReservationActive = () => {
                   if (signal?.aborted) {
-                    throw new BridgeError(499, "opencode-acp: request aborted", "request_aborted", { noRetry: true })
+                    throw new BridgeError(499, "google-ai-plan: request aborted", "request_aborted", { noRetry: true })
                   }
                   if (poolGeneration !== reservation.generation || startingSlots.get(slotKey) !== reservation) {
-                    throw new BridgeError(503, "opencode-acp: session startup cancelled", "startup_cancelled", { noRetry: true })
+                    throw new BridgeError(503, "google-ai-plan: session startup cancelled", "startup_cancelled", { noRetry: true })
                   }
                 }
 
@@ -1474,6 +1552,7 @@ export async function OpencodeAcpBridgePlugin() {
                       sessionPool.delete(slotKey)
                       stopSessionInBackground(proc)
                     }
+                    scheduleIdleReap()
                   }
                   reservation.proc = proc
 
@@ -1515,8 +1594,9 @@ export async function OpencodeAcpBridgePlugin() {
                   trimIdleOverflow(accountKey)
                   if (
                     poolGeneration === reservation.generation
+                    && isStandbyEnabled(cliPath)
                     && countPoolForAccount(accountKey) < maxPoolSize()
-                    && sessionPool.size + startingSlots.size < maxTotalPoolSize()
+                    && totalPoolCount() < maxTotalPoolSize()
                   ) {
                     warmStandby(cliPath, account, {
                       instructions,
@@ -1546,7 +1626,7 @@ export async function OpencodeAcpBridgePlugin() {
                     await Promise.all(stopTasks)
                   }
                   if (signal?.aborted && !(err instanceof BridgeError && err.statusCode === 499)) {
-                    throw new BridgeError(499, "opencode-acp: request aborted", "request_aborted", { noRetry: true })
+                    throw new BridgeError(499, "google-ai-plan: request aborted", "request_aborted", { noRetry: true })
                   }
                   throw err
                 }
@@ -1628,7 +1708,7 @@ export async function OpencodeAcpBridgePlugin() {
             name: model.name || model.id,
             npm: NPM_ANTHROPIC,
             limit: { context: 1048576, output: 65536 },
-            api: { id: model.id, url: "opencode-acp://local", npm: NPM_ANTHROPIC },
+            api: { id: model.id, url: "google-ai-plan://local", npm: NPM_ANTHROPIC },
             capabilities: {
               attachment: true,
               input: { text: true, image: true },

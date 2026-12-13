@@ -481,7 +481,7 @@ describe("lib/anthropic.mjs", () => {
   it("streams SSE blocks, handles reader cancellation idempotently, and maps all error types in jsonResponseFromStream", async () => {
     let firstFired = 0
     const sse = makeAnthropicSseController({
-      model: "opencode-acp/gemini-4-neon",
+      model: "google-ai-plan/gemini-4-neon",
       inputTokens: 42,
       onFirstEvent: () => { firstFired++ },
     })
@@ -508,7 +508,7 @@ describe("lib/anthropic.mjs", () => {
     const jsonResp = await jsonResponseFromStream(new Response(sse.stream), "fallback")
     assert.equal(jsonResp.status, 200)
     const msg = await jsonResp.json()
-    assert.equal(msg.model, "opencode-acp/gemini-4-neon")
+    assert.equal(msg.model, "google-ai-plan/gemini-4-neon")
     assert.equal(msg.stop_reason, "tool_use")
     assert.equal(msg.usage.input_tokens, 50)
     assert.equal(msg.usage.output_tokens, 25)
@@ -561,7 +561,7 @@ describe("lib/anthropic.mjs", () => {
   it("accumulates responses directly in json mode with full parity to jsonResponseFromStream", async () => {
     let firstFired = 0
     const ctrl = makeAnthropicSseController({
-      model: "opencode-acp/gemini-4-neon",
+      model: "google-ai-plan/gemini-4-neon",
       inputTokens: 42,
       mode: "json",
       onFirstEvent: () => { firstFired++ },
@@ -586,7 +586,7 @@ describe("lib/anthropic.mjs", () => {
     assert.equal(resp.headers.get("Content-Type"), "application/json")
     const msg = await resp.json()
     assert.equal(msg.id, ctrl.msgId)
-    assert.equal(msg.model, "opencode-acp/gemini-4-neon")
+    assert.equal(msg.model, "google-ai-plan/gemini-4-neon")
     assert.equal(msg.stop_reason, "tool_use")
     assert.deepEqual(msg.usage, {
       input_tokens: 60,
