@@ -93,7 +93,9 @@ test('explicitly selected browser is used, invalid selection fails without falli
 
 test('MCLAW_CHROME_PATH 指向可执行文件 → 优先于候选表', async () => {
   const exe = fakeExecutable()
-  const found = await requireBrowser({ platform: 'linux', env: clean({ MCLAW_CHROME_PATH: exe }), candidates: [] })
+  // Real paths are resolved with host semantics; the fixture must not inject
+  // a foreign platform when the executable path itself came from tmpdir().
+  const found = await requireBrowser({ platform: process.platform, env: clean({ MCLAW_CHROME_PATH: exe }), candidates: [] })
   expect(found).toBe(exe)
 })
 

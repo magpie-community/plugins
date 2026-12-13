@@ -775,6 +775,10 @@ async function accountModels(provider, { auth } = {}) {
   return Object.keys(models).length ? models : provider.models
 }
 
+/** 自动选择哨兵：选择它表示"照旧自动探测"，绝不写进 metadata.browser，
+ *  也绝不作为可执行文件路径传给 Runtime。 */
+export const AUTO_BROWSER = '__mclaw_auto__'
+
 /** Select-prompt 的显示名：同一浏览器在 macOS 叫 "Microsoft Edge"、Windows 叫
  *  msedge.exe、Linux 叫 microsoft-edge；归类前先小写，"knowledge.exe" 不该被读成 Edge。
  *  只按完整文件名判断，未知名字原样给出，用户仍看得到找到的是什么。 */
@@ -792,18 +796,22 @@ export function browserName(path) {
   return stem
 }
 
-/** 只有真实存在的浏览器才进选择列表：按 realpath 去重（Ubuntu 上
- *  google-chrome 是 google-chrome-stable 的软链），同名多份安装加序号。 */
+/** 只有真实存在的浏览器才进选择列表。按 realpath 的父目录（即安装目录）
+ *  去重：Debian 的 /usr/bin/google-chrome 与 /opt/google/chrome/chrome
+ *  realpath 不同，但同属 /opt/google/chrome，只是一款浏览器；Brave 同理。
+ *  两套装在不同目录的 Chrome 仍会保留成两个选项。同名多份加序号。 */
 export function browserSelectEntries(paths) {
-  const real = new Set()
+  const dirs = new Set()
   const unique = []
   for (const path of paths) {
-    if (!existsSync(path)) continue
+    if (path === AUTO_BROWSER || !existsSync(path)) continue
     let resolved = path
     try { resolved = realpathSync(path) } catch {}
-    const key = resolved || path
-    if (real.has(key)) continue
-    real.add(key)
+    // 用平台正确的分隔符取父目录；Windows 的 \ 与 POSIX 的 / 都支持。
+    const cut = Math.max(resolved.lastIndexOf('/'), resolved.lastIndexOf('\\'))
+    const dir = cut >= 0 ? resolved.slice(0, cut) : resolved
+    if (dirs.has(dir)) continue
+    dirs.add(dir)
     unique.push(path)
   }
   const seen = new Map()
@@ -815,6 +823,24 @@ export function browserSelectEntries(paths) {
   })
 }
 
+/** 与登录预检同一条发现规则：共享 Runtime 的 browserCandidates()（含 Windows
+ *  默认浏览器）；测试可注入 candidates 列表，绝不回退到探测本机。 */
+export function discoverBrowsers({ candidates, platform = process.platform, env = process.env, defaultBrowser } = {}) {
+  const paths = Array.isArray(candidates) ? [...candidates] : (() => {
+    try {
+      return browserDefault.installedBrowserCandidates({ platform, env, ...(defaultBrowser !== undefined ? { defaultBrowser } : {}) })
+    } catch { return [] }
+  })()
+  // 显式给出默认浏览器命令（测试缝）时，把它放进发现结果的最前面，
+  // 与共享 Runtime 在真实 Windows 上的行为一致（Chrome++ portable 也在此）。
+  if (typeof defaultBrowser === 'string' && defaultBrowser.trim()) {
+    const match = /^(?:"([^"]+\.exe)"|(.+?\.exe))(?:\s|$)/i.exec(defaultBrowser.trim())
+    const path = (match?.[1] ?? match?.[2] ?? '').trim()
+    if (path) paths.unshift(path)
+  }
+  return [...new Set(paths.filter(p => typeof p === 'string' && p))]
+}
+
 // ---------------------------------------------------------------- plugin
 
 export const MclawAuthPlugin = async (_input, options) => {
@@ -822,24 +848,25 @@ export const MclawAuthPlugin = async (_input, options) => {
   activeBase = base
   // 测试缝：fake browser 从 options.browserModule 进（宿主不会传）。
   const browser = options?.browserModule ?? browserDefault
-  // 浏览器选择 prompt 的选项：只列真正存在的 Chromium 内核浏览器；不足两个
-  // 就不问（宿主按 option 画按钮，一个选项等于替用户做了选择）。列表取自与
-  // 预检相同的缝，保证"能登录的"与"能选的"是同一批。
-  const browserSelectOptions = (() => {
-    try {
-      // 只用显式注入的候选表（与预检同一条缝）。fake browser module 没有
-      // browserCandidates，就当作"没有可列举的本机浏览器"，绝不回退到
-      // browserDefault 去探测测试机的真实安装——那会让用替身的测试在
-      // 装了多个浏览器的 CI runner 上突然多出一个 select prompt。
-      const list = options?.browserCandidates ?? browser.browserCandidates?.()
-      if (Array.isArray(list)) {
-        const entries = browserSelectEntries(list)
-        if (entries.length) return entries
-      }
-    } catch {}
-    return undefined
-  })()
-  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+  // 浏览器选择 prompt：与登录预检使用同一条发现规则（共享 Runtime 的
+  // browserCandidates，含 Windows 默认浏览器 / Chrome++ portable）。
+  // MCLAW_CHROME_PATH 是权威配置：设置它时不出选择框，也不让选择覆盖它。
+  // 注入 browserModule 的测试绝不探测真实主机：没有显式候选就是空列表。
+  const signinEnv = options?.signinEnv ?? process.env
+  const authorityOverride = typeof signinEnv.MCLAW_CHROME_PATH === 'string' && signinEnv.MCLAW_CHROME_PATH.trim()
+  const discovered = authorityOverride ? [] : discoverBrowsers({
+    candidates: options?.browserCandidates ?? (options?.browserModule ? [] : undefined),
+    platform: options?.signinPlatform ?? process.platform,
+    env: signinEnv,
+    defaultBrowser: options?.defaultBrowser,
+  })
+  const concreteOptions = browserSelectEntries(discovered)
+  // 自动选项始终排第一：选择它 = 继续当前自动发现（含 MCLAW_CHROME_PATH /
+  // Windows 默认浏览器 / 候选表优先级），不把任何路径钉进账号。
+  const browserSelectOptions = concreteOptions.length
+    ? [{ label: '自动选择（使用默认配置和浏览器自动检测）', value: AUTO_BROWSER, hint: '' }, ...concreteOptions]
+    : undefined
+  const browserPrompt = !authorityOverride && concreteOptions.length >= 2
     ? [{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions }]
     : []
   // 登录前的浏览器/图形界面预检（宿主不会传，测试可注入）。失败要发生在
@@ -898,21 +925,23 @@ export const MclawAuthPlugin = async (_input, options) => {
           // metadata }，到期前宿主调 refresh 钩子 headless 续期（复开该账号
           // 自己的 profile）。
           async authorize(inputs = {}, { signal } = {}) {
-            // 用户在 select prompt 里选的可执行文件路径（空 = 自动探测）。
-            const chosenBrowser = typeof inputs?.browser === 'string' && inputs.browser.trim() ? inputs.browser.trim() : undefined
+            // 选择框的返回值：自动哨兵 = 照旧自动发现；具体路径 = 用户显式
+            // 选中；空 = 没弹选择框（老行为）。哨兵绝不作为可执行文件。
+            const picked = typeof inputs?.browser === 'string' ? inputs.browser.trim() : ''
+            const explicitPick = picked && picked !== AUTO_BROWSER ? picked : undefined
             // 预检先于任何副作用：没有图形界面（Linux 无 DISPLAY/WAYLAND）或找不到
             // Chromium 内核浏览器时，直接在这里失败。参照 inkstone 0.1.1 的
             // 修法——「窗口已弹出」这类话绝不能先说出去再在 callback 里报错
             // （magpie-community/plugins#825）。预检返回真正可用的浏览器路径：
-            // 显式选择优先，否则自动探测；即使宿主不弹选择框，也把它钉进
-            // metadata，保证后台续期和首次登录用的是同一个浏览器。
+            // 显式选择优先，否则自动发现；自动发现的路径只用于本次启动，
+            // 绝不钉进账号——否则用户日后改 MCLAW_CHROME_PATH 会被旧路径挡住。
             let resolvedBrowser
             try {
-              if (typeof signinPrerequisites === 'function') resolvedBrowser = await signinPrerequisites({ explicit: chosenBrowser })
+              if (typeof signinPrerequisites === 'function') resolvedBrowser = await signinPrerequisites({ explicit: explicitPick })
             } catch (error) {
               return { type: 'failed', error: error?.message ?? String(error) }
             }
-            const browserForLogin = typeof resolvedBrowser === 'string' && resolvedBrowser.trim() ? resolvedBrowser : chosenBrowser
+            const browserForLogin = typeof resolvedBrowser === 'string' && resolvedBrowser.trim() ? resolvedBrowser : explicitPick
             // 不 await：Chrome 立即弹出；若宿主取消（callback 没被调），定时器
             // 到点 abort——关浏览器、放 profile 锁；挂个空 catch 免得 abort 后
             // 的拒绝刷 unhandled rejection。
@@ -955,9 +984,9 @@ export const MclawAuthPlugin = async (_input, options) => {
                     return { type: 'failed', error: '登录成功但 llm key 自动获取失败（网络抖动），请重新登录重试' }
                   }
                   const metadata = { apiKey, profile: profilePath }
-                  // 把这次登录用的浏览器与账号一起存下来：后台续期复开
-                  // profile 时必须用同一个浏览器（换一个可能读不出加密 Cookie）。
-                  if (browserForLogin) metadata.browser = browserForLogin
+                  // 只钉用户显式选中的具体浏览器；自动发现/MCLAW_CHROME_PATH/
+                  // 系统默认解析出来的路径不钉死，日后改配置或换浏览器才生效。
+                  if (explicitPick) metadata.browser = explicitPick
                   const email = nameFromAppAuth(token)
                   if (email) metadata.email = email
                   return { type: 'success', refresh: 'browser', access: token, expires, metadata }
@@ -1069,7 +1098,13 @@ export const MclawAuthPlugin = async (_input, options) => {
       refreshLead: 3 * 24 * 3600e3,
       async refresh(auth) {
         if (auth?.refresh !== 'browser' || !auth?.access) return {}
-        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile, browser: auth?.metadata?.browser })
+        const pinned = typeof auth?.metadata?.browser === 'string' && auth.metadata.browser.trim() ? auth.metadata.browser.trim() : undefined
+        if (pinned && !existsSync(pinned)) {
+          // Never silently switch browsers: a different Chromium may not read
+          // this profile's encrypted cookies, and that would be a new account.
+          throw Object.assign(new Error(`续期浏览器不存在：${pinned}。请重新登录并在选择框里选一个本机可用的浏览器（旧 profile 的 Cookie 只属于原浏览器）。`), { signIn: 'expired' })
+        }
+        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile, browser: pinned })
         const token = cookie.value
         // 收割到的票必须是这个账号的：最后一个登录的是别的账号时绝不能
         // 张冠李戴（B 的票 + B 的 key 存到 A 名下）。
@@ -1093,7 +1128,7 @@ export const MclawAuthPlugin = async (_input, options) => {
 
 // 测试面（node --test / bun test）。除插件本身外不要导出别的函数。
 export const _internal = {
-  browserName, browserSelectEntries,
+  browserName, browserSelectEntries, discoverBrowsers, AUTO_BROWSER,
   MODELS, appHeaders, visionByCode, nameFromAppAuth, endTimeMs, basicExpiryMs,
   appAuthOf, llmChannelId, cycleStartMs, normalizeChatResponse, accountModels, HOSTS,
   resetSsoState, resetModelCache,

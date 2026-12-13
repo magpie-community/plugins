@@ -2,7 +2,7 @@
 // 存 profile 与手机号；取消（callback 没被调）后定时器收尾关浏览器、放锁；
 // 续期只开账号自己的 profile 且校验票的归属，别人的票拒写。
 import './nonet.mjs'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, afterEach, expect, test } from 'bun:test'
@@ -110,8 +110,12 @@ test('用户选 Edge：选项只列真实存在的浏览器，executable 进 har
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
   const root = mkdtempSync(join(tmpdir(), 'mclaw-select-'))
-  const edge = join(root, 'msedge')
-  const chrome = join(root, 'chrome')
+  // 各自独立安装目录：同一目录会被当作同一款浏览器的多个入口。
+  const edgeDir = join(root, 'edge'), chromeDir = join(root, 'chrome')
+  mkdirSync(edgeDir)
+  mkdirSync(chromeDir)
+  const edge = join(edgeDir, 'msedge')
+  const chrome = join(chromeDir, 'chrome')
   writeFileSync(edge, '')
   writeFileSync(chrome, '')
   const candidates = [join(root, 'missing-chromium'), edge, chrome]
@@ -123,6 +127,7 @@ test('用户选 Edge：选项只列真实存在的浏览器，executable 进 har
   const method = oauthMethod(plugin)
   expect(method.prompts).toEqual([{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？',
     options: [
+      { label: '自动选择（使用默认配置和浏览器自动检测）', value: _internal.AUTO_BROWSER, hint: '' },
       { label: 'Edge', value: edge, hint: edge },
       { label: 'Chrome', value: chrome, hint: chrome },
     ] }])
@@ -169,7 +174,13 @@ test('老账号 metadata 无 browser → 续期沿用自动探测（不传 execu
 test('authorize 不需要任何输入：无 prompts，直接开登', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
-  const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
+  // Review #5: with a fake module and empty candidate fixture, no prompt and
+  // no host-browser probing; inject prerequisites so this test is only about
+  // the prompt, not about which browser exists on the CI machine.
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module, browserCandidates: [],
+    signinPrerequisites: async () => {}, signinAbortMs: 60_000,
+  })
   const method = oauthMethod(plugin)
   expect(method.prompts).toBeUndefined()
   const flow = await method.authorize()

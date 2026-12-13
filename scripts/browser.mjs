@@ -19,10 +19,16 @@ const isFile = (file) => { try { return statSync(file).isFile() } catch { return
 // disables that relaunch; Playwright carries it for the same reason. Match
 // both executable spellings used across platforms (msedge.exe, Microsoft
 // Edge.app/Contents/MacOS/Microsoft Edge, /usr/bin/microsoft-edge). The
-// names are specific enough that a Chrome/Chromium/Brave path never matches.
-const EDGE_RE = /msedge|microsoft[- ]edge/i
+const executableName = (file) => String(file ?? '').split(/[\\/]+/).pop() ?? ''
+
+// Match the executable name, not the whole path: a Chrome under
+// C:\tools\msedge-cache\chrome.exe is not Edge. These names cover Windows
+// msedge.exe, macOS "Microsoft Edge" and Linux microsoft-edge. Keep the flag
+// applied on every platform, as in #1432: only Edge executables match, and
+// Chromium ignores unknown switches harmlessly.
+const EDGE_RE = /^(?:msedge|microsoft[- ]edge)(?:\.exe)?$/i
 export const edgeCompatArgs = (executable) =>
-  EDGE_RE.test(String(executable ?? '')) ? ['--edge-skip-compat-layer-relaunch'] : []
+  EDGE_RE.test(executableName(executable)) ? ['--edge-skip-compat-layer-relaunch'] : []
 
 // Output in UTF-8, so a Chinese install path arrives whole.
 const WINDOWS_DEFAULT_PROBE = String.raw`
@@ -59,7 +65,7 @@ export function browserCandidatePaths({ platform = process.platform, env = proce
     '/usr/bin/microsoft-edge', '/snap/bin/chromium', '/opt/google/chrome/chrome', '/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave']
 }
 
-export function browserCandidates({ explicit, platform = process.platform, env = process.env, exists = isFile } = {}) {
+export function browserCandidates({ explicit, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
   const path = platform === 'win32' ? win32 : posix
   if (explicit) {
     const file = explicit.trim().replace(/^"(.*)"$/, '$1')
@@ -71,12 +77,15 @@ export function browserCandidates({ explicit, platform = process.platform, env =
     return names.map(name => path.join(one, name)).filter(exists)
   }
   const paths = browserCandidatePaths({ platform, env })
-  if (platform === 'win32' && process.platform === 'win32' && env === process.env) {
-    try {
-      const preferred = windowsBrowserPath(defaultCommand())
-      if (preferred) paths.unshift(preferred)
-    } catch {}
-  }
+  // defaultBrowser is the test seam for Windows default-browser discovery;
+  // absent that, keep #2462's real registry probe (only in the real process
+  // environment, so unit tests never read the host registry).
+  const preferred = defaultBrowser === undefined
+    ? (platform === 'win32' && process.platform === 'win32' && env === process.env
+      ? (() => { try { return windowsBrowserPath(defaultCommand()) } catch {} })()
+      : undefined)
+    : (typeof defaultBrowser === 'string' ? windowsBrowserPath(defaultBrowser) : undefined)
+  if (preferred) paths.unshift(preferred)
   return [...new Set(paths)].filter(exists)
 }
 

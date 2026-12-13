@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browserCandidatePaths, browserCandidates as installed, openBrowser } from './browser-runtime.mjs'
+export { installed as installedBrowserCandidates }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const timeoutError = (message) => Object.assign(new Error(message), { name: 'TimeoutError' })
@@ -110,7 +111,7 @@ export async function harvestYunAuth(browser) {
   }
 }
 
-export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshSigninProfile(), browser: executable } = {}) {
+export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshSigninProfile(), browser: executable, open = openMclawBrowser } = {}) {
   const session = { promise: undefined, abort: async () => {} }
   session.promise = (async () => {
     let aborted = false
@@ -121,7 +122,7 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshS
       await opened?.close()
     }
     try {
-      const { browser, profilePath: used } = await openMclawBrowser({
+      const { browser, profilePath: used } = await open({
         headless: false, startUrl: 'https://yun.139.com/', profilePath, browser: executable,
       })
       opened = browser
@@ -148,8 +149,8 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshS
 
 /** 续期：headless 复开账号自己的 profile（metadata.profile）首页，等网页应用
  *  刷新会话后收割 Cookie。页面加载后多等 settleMs，给 tokenRefresh 留时间。 */
-export async function browserRefreshHarvest({ profilePath, browser: executable, settleMs = 12_000, timeoutMs = 60_000 } = {}) {
-  const { browser, profilePath: used } = await openMclawBrowser({
+export async function browserRefreshHarvest({ profilePath, browser: executable, settleMs = 12_000, timeoutMs = 60_000, open = openMclawBrowser } = {}) {
+  const { browser, profilePath: used } = await open({
     headless: true, startUrl: 'https://yun.139.com/', profilePath, browser: executable,
   })
   try {
