@@ -1,4 +1,4 @@
-import { constants } from 'node:fs'
+import { constants, statSync } from 'node:fs'
 import { access, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
@@ -36,15 +36,26 @@ export { browserCandidatePaths as browserCandidates }
 
 const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome，或设置 MCLAW_CHROME_PATH=/path/to/chrome 指向可执行文件。'
 
+/** 显式路径的可用性与requireBrowser共用一份校验。 */
+export async function validateBrowserExecutable(path, platform = process.platform) {
+  try {
+    if (!statSync(path).isFile()) throw new Error('not a file')
+    await access(path, platform === 'win32' ? constants.F_OK : constants.X_OK)
+    return path
+  } catch {
+    throw Object.assign(new Error(`浏览器不可用：${path}。请重新登录并在选择框里选一个本机可用的浏览器。`), { code: 'browser_missing' })
+  }
+}
+
 export async function requireBrowser({ platform = process.platform, env = process.env, candidates, explicit } = {}) {
   // An explicitly selected browser is authoritative: never replace it with
   // another installed browser when the chosen path is invalid (#1432).
   if (typeof explicit === 'string' && explicit.trim()) {
     const path = resolve(explicit.trim().startsWith('~') ? join(homedir(), explicit.trim().slice(2)) : explicit.trim())
     try {
-      await access(path, platform === 'win32' ? constants.F_OK : constants.X_OK)
+      await validateBrowserExecutable(path, platform)
       return path
-    } catch {
+    } catch (error) {
       throw Object.assign(new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或设置 MCLAW_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave 的可执行文件。`), { code: 'browser_missing' })
     }
   }
@@ -76,8 +87,8 @@ export async function assertBrowserSigninPrerequisites({ platform = process.plat
   return requireBrowser({ platform, env, candidates, explicit })
 }
 
-export async function openMclawBrowser({ headless = true, startUrl = 'about:blank', profilePath = defaultProfile(), browser: executable, args = [] } = {}) {
-  const browser = await openBrowser({
+export async function openMclawBrowser({ headless = true, startUrl = 'about:blank', profilePath = defaultProfile(), browser: executable, args = [], open = openBrowser } = {}) {
+  const browser = await open({
     browser: executable || await chromeExecutable(), profile: profilePath, transport: 'pipe', headless, url: startUrl,
     lockRoot: join(cacheRoot(), 'magpie', 'mclaw', 'profiles'), lockTimeout: 180_000,
     args: [

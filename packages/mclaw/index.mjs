@@ -797,11 +797,13 @@ export function browserName(path) {
 }
 
 /** 只有真实存在的浏览器才进选择列表。按 realpath 的父目录（即安装目录）
- *  去重：Debian 的 /usr/bin/google-chrome 与 /opt/google/chrome/chrome
- *  realpath 不同，但同属 /opt/google/chrome，只是一款浏览器；Brave 同理。
- *  两套装在不同目录的 Chrome 仍会保留成两个选项。同名多份加序号。 */
+ *  + browserName(path) 去重：Debian 的 /usr/bin/google-chrome 与
+ *  /opt/google/chrome/chrome realpath 不同，但同属 /opt/google/chrome 且同为
+ *  Chrome，只是一款浏览器；Brave 同理。/usr/bin/chromium 与 /usr/bin/brave
+ *  同目录却是不同浏览器，必须都保留。两套装在不同目录的同款浏览器仍分开。
+ *  同名多份加序号。 */
 export function browserSelectEntries(paths) {
-  const dirs = new Set()
+  const seenInstallations = new Set()
   const unique = []
   for (const path of paths) {
     if (path === AUTO_BROWSER || !existsSync(path)) continue
@@ -810,8 +812,9 @@ export function browserSelectEntries(paths) {
     // 用平台正确的分隔符取父目录；Windows 的 \ 与 POSIX 的 / 都支持。
     const cut = Math.max(resolved.lastIndexOf('/'), resolved.lastIndexOf('\\'))
     const dir = cut >= 0 ? resolved.slice(0, cut) : resolved
-    if (dirs.has(dir)) continue
-    dirs.add(dir)
+    const key = `${dir} ${browserName(path)}`
+    if (seenInstallations.has(key)) continue
+    seenInstallations.add(key)
     unique.push(path)
   }
   const seen = new Map()
@@ -852,23 +855,33 @@ export const MclawAuthPlugin = async (_input, options) => {
   // browserCandidates，含 Windows 默认浏览器 / Chrome++ portable）。
   // MCLAW_CHROME_PATH 是权威配置：设置它时不出选择框，也不让选择覆盖它。
   // 注入 browserModule 的测试绝不探测真实主机：没有显式候选就是空列表。
-  const signinEnv = options?.signinEnv ?? process.env
-  const authorityOverride = typeof signinEnv.MCLAW_CHROME_PATH === 'string' && signinEnv.MCLAW_CHROME_PATH.trim()
-  const discovered = authorityOverride ? [] : discoverBrowsers({
-    candidates: options?.browserCandidates ?? (options?.browserModule ? [] : undefined),
-    platform: options?.signinPlatform ?? process.platform,
-    env: signinEnv,
-    defaultBrowser: options?.defaultBrowser,
-  })
-  const concreteOptions = browserSelectEntries(discovered)
-  // 自动选项始终排第一：选择它 = 继续当前自动发现（含 MCLAW_CHROME_PATH /
-  // Windows 默认浏览器 / 候选表优先级），不把任何路径钉进账号。
-  const browserSelectOptions = concreteOptions.length
-    ? [{ label: '自动选择（使用默认配置和浏览器自动检测）', value: AUTO_BROWSER, hint: '' }, ...concreteOptions]
-    : undefined
-  const browserPrompt = !authorityOverride && concreteOptions.length >= 2
-    ? [{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions }]
-    : []
+  let cachedPrompts
+  let promptComputed = false
+  let cachedDiscoveries = 0
+  const browserPrompts = () => {
+    if (!promptComputed) {
+      promptComputed = true
+      const signinEnv = options?.signinEnv ?? process.env
+      const authorityOverride = typeof signinEnv.MCLAW_CHROME_PATH === 'string' && signinEnv.MCLAW_CHROME_PATH.trim()
+      cachedPrompts = (() => {
+        cachedDiscoveries++
+        const discovered = authorityOverride ? [] : discoverBrowsers({
+          candidates: options?.browserCandidates ?? (options?.browserModule ? [] : undefined),
+          platform: options?.signinPlatform ?? process.platform,
+          env: signinEnv,
+          defaultBrowser: options?.defaultBrowser,
+        })
+        const concreteOptions = browserSelectEntries(discovered)
+        const browserSelectOptions = concreteOptions.length
+          ? [{ label: '自动选择（使用默认配置和浏览器自动检测）', value: AUTO_BROWSER, hint: '' }, ...concreteOptions]
+          : undefined
+        return !authorityOverride && concreteOptions.length >= 2
+          ? [{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions }]
+          : undefined
+      })()
+    }
+    return cachedPrompts
+  }
   // 登录前的浏览器/图形界面预检（宿主不会传，测试可注入）。失败要发生在
   // authorize 里、返回 opened:true 之前——不能先宣称窗口已弹出再在 callback 里
   // 报错。fake browser 不带预检时整个跳过，不碰本机真实环境。
@@ -889,6 +902,7 @@ export const MclawAuthPlugin = async (_input, options) => {
   const signinAbortMs = Number(options?.signinAbortMs) > 0 ? Number(options.signinAbortMs) : 300_000
 
   return {
+    [promptDiscoveryCount]: () => cachedDiscoveries,
     // 未登录也能看到的供应商与静态模型目录。
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -912,7 +926,7 @@ export const MclawAuthPlugin = async (_input, options) => {
           // 装了多个 Chromium 内核浏览器时多一个选择框，选出的可执行文件
           // 会一路带到 harvest 与 metadata。llm key 由 apikey/get v1 自动取；vip 会话由 SSO 换票链
           // 自动维持（0.5.0 前老账号手动粘过的 metadata.vipCookie 仍优先、失效自动换新）。
-          prompts: browserPrompt.length ? browserPrompt : undefined,
+          get prompts() { return browserPrompts() },
 
           // 流程：宿主契约要求 authorize 立即返回 { url, opened, instructions,
           // method, callback }（参照 sensenova/joycode），Chrome 由 authorize 弹出、
@@ -1099,10 +1113,12 @@ export const MclawAuthPlugin = async (_input, options) => {
       async refresh(auth) {
         if (auth?.refresh !== 'browser' || !auth?.access) return {}
         const pinned = typeof auth?.metadata?.browser === 'string' && auth.metadata.browser.trim() ? auth.metadata.browser.trim() : undefined
-        if (pinned && !existsSync(pinned)) {
-          // Never silently switch browsers: a different Chromium may not read
-          // this profile's encrypted cookies, and that would be a new account.
-          throw Object.assign(new Error(`续期浏览器不存在：${pinned}。请重新登录并在选择框里选一个本机可用的浏览器（旧 profile 的 Cookie 只属于原浏览器）。`), { signIn: 'expired' })
+        if (pinned) {
+          try {
+            await browserDefault.validateBrowserExecutable(pinned)
+          } catch {
+            throw Object.assign(new Error(`续期浏览器不可用：${pinned}。请重新登录并在选择框里选一个本机可用的浏览器（旧 profile 的 Cookie 只属于原浏览器）。`), { signIn: 'expired' })
+          }
         }
         const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile, browser: pinned })
         const token = cookie.value
@@ -1127,8 +1143,10 @@ export const MclawAuthPlugin = async (_input, options) => {
 }
 
 // 测试面（node --test / bun test）。除插件本身外不要导出别的函数。
+const promptDiscoveryCount = Symbol.for('mclaw.promptDiscoveryCount')
 export const _internal = {
   browserName, browserSelectEntries, discoverBrowsers, AUTO_BROWSER,
+  promptDiscoveryCount: (plugin) => plugin?.[promptDiscoveryCount],
   MODELS, appHeaders, visionByCode, nameFromAppAuth, endTimeMs, basicExpiryMs,
   appAuthOf, llmChannelId, cycleStartMs, normalizeChatResponse, accountModels, HOSTS,
   resetSsoState, resetModelCache,

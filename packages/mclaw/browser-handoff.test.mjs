@@ -3,11 +3,11 @@
 // functions here: these exercise the actual startBrowserHarvest /
 // browserRefreshHarvest code paths.
 import './nonet.mjs'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, test } from 'bun:test'
-import { startBrowserHarvest, browserRefreshHarvest } from './browser.mjs'
+import { startBrowserHarvest, browserRefreshHarvest, openMclawBrowser, requireBrowser } from './browser.mjs'
 import { MclawAuthPlugin, _internal } from './index.mjs'
 import { fakeUpstream, TICKET_A } from './fake.mjs'
 import { fakeBrowserModule } from './fake-browser.mjs'
@@ -23,6 +23,52 @@ const openSeam = (captured) => async (args) => {
 }
 
 // --- Fix #1: the real handoff from sign-in/renewal into the launch layer ---
+
+// Fix #1 (original task): a real resolver → launch-layer handoff. Here the
+// injected seam is openMclawBrowser's `open`, not a replacement for the
+// harvest functions; requireBrowser still resolves the current environment.
+test('a changed MCLAW_CHROME_PATH reaches the real openMclawBrowser launch seam on renewal', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-dynamic-path-'))
+  const browserA = join(root, 'browser-A', 'chrome')
+  const browserB = join(root, 'browser-B', 'chrome')
+  mkdirSync(dirname(browserA), { recursive: true })
+  mkdirSync(dirname(browserB), { recursive: true })
+  writeFileSync(browserA, '')
+  writeFileSync(browserB, '')
+  const launches = []
+  const launchBrowser = async ({ browser, headless, profilePath }) => {
+    launches.push({ browser, headless, profilePath })
+    return { browser: cookieBrowser({}), profilePath }
+  }
+  // openMclawBrowser still runs the real browser-argument and lock setup; only
+  // the final openBrowser call is replaced.
+  const openLaunch = async (args) => launchBrowser(args)
+  try {
+    // Production resolver + openMclawBrowser, only the final launch is injected.
+    const resolvedA = await requireBrowser({
+      platform: process.platform, env: { MCLAW_CHROME_PATH: browserA }, candidates: [],
+    })
+    expect(resolvedA).toBe(browserA)
+    const signin = await openMclawBrowser({
+      browser: resolvedA, headless: false, profilePath: join(root, 'profile'), open: openLaunch,
+    })
+    expect(launches.at(-1)).toMatchObject({ browser: browserA, headless: false })
+
+    // Simulate the user's later config change. Account metadata stays unpinned.
+    expect(signin.profilePath).toBe(join(root, 'profile'))
+    const resolvedB = await requireBrowser({
+      platform: process.platform, env: { MCLAW_CHROME_PATH: browserB }, candidates: [],
+    })
+    expect(resolvedB).toBe(browserB)
+    const renewal = await browserRefreshHarvest({
+      profilePath: signin.profilePath, browser: resolvedB, settleMs: 0, open: launchBrowser,
+    })
+    expect(launches.at(-1)).toMatchObject({ browser: browserB, headless: true, profilePath: signin.profilePath })
+    expect(renewal.cookie.value).toBe(TICKET_A)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test('startBrowserHarvest hands the selected executable to its open seam, then cleans up', async () => {
   const captured = {}
@@ -79,10 +125,38 @@ test('browserSelectEntries collapses a Linux wrapper and its sibling binary into
   }
 })
 
+test('browserSelectEntries keeps different browsers that share one install directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-same-dir-'))
+  try {
+    const bin = join(root, 'usr', 'bin')
+    mkdirSync(bin, { recursive: true })
+    const chromium = join(bin, 'chromium')
+    const brave = join(bin, 'brave')
+    writeFileSync(chromium, '')
+    writeFileSync(brave, '')
+    // The maintainer's reproduction: directory-only dedupe drops Brave.
+    const entries = _internal.browserSelectEntries([chromium, brave])
+    expect(entries.map(e => e.label)).toEqual(['Chromium', 'Brave'])
+    expect(entries.map(e => e.value)).toEqual([chromium, brave])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 const fakePlugin = async (extra = {}) => MclawAuthPlugin({}, {
   browserModule: fakeBrowserModule({ ticket: TICKET_A }).module, signinAbortMs: 60_000, ...extra,
 })
 const promptOptions = (plugin) => plugin.auth.methods[0].prompts?.[0]?.options ?? []
+
+test('plugin construction does no browser discovery, first prompt read discovers once', async () => {
+  const plugin = await fakePlugin({ signinPlatform: 'win32' })
+  const count = _internal.promptDiscoveryCount(plugin)
+  expect(count()).toBe(0)
+  const prompts = plugin.auth.methods[0].prompts
+  expect(count()).toBe(1)
+  expect(plugin.auth.methods[0].prompts).toBe(prompts)
+  expect(count()).toBe(1)
+})
 
 test('a single installed browser does not produce a selection prompt', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mclaw-one-browser-'))
@@ -109,6 +183,21 @@ test('multiple distinct browsers produce a prompt whose first option is automati
 })
 
 // --- Fix #3: same discovery source; default browser; MCLAW_CHROME_PATH authority ---
+
+test('multiple distinct browsers in the same directory still produce a prompt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-same-dir-prompt-'))
+  try {
+    const bin = join(root, 'usr', 'bin')
+    mkdirSync(bin, { recursive: true })
+    const chromium = join(bin, 'chromium'), brave = join(bin, 'brave')
+    writeFileSync(chromium, ''); writeFileSync(brave, '')
+    const plugin = await fakePlugin({ browserCandidates: [chromium, brave] })
+    const options = promptOptions(plugin)
+    expect(options[0]?.value).toBe(_internal.AUTO_BROWSER)
+    expect(options.some(o => o.value === chromium)).toBe(true)
+    expect(options.some(o => o.value === brave)).toBe(true)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 
 test('the selection list includes the Windows default browser (Chrome++ portable)', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mclaw-default-browser-'))
@@ -194,6 +283,42 @@ test('an auto-detected browser is not pinned, so a later MCLAW_CHROME_PATH chang
   } finally { upstream.close() }
 })
 
+test('a pinned executable with healthy permissions renews without substitution', async () => {
+  const upstream = fakeUpstream()
+  const fb = fakeBrowserModule({ ticket: TICKET_A })
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-pinned-valid-'))
+  const pinned = join(root, 'chrome')
+  writeFileSync(pinned, '')
+  try {
+    const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
+    const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: 0,
+      metadata: { profile: '/profile/A', browser: pinned } }
+    await plugin.auth.refresh(auth)
+    expect(fb.state.refreshBrowsers).toEqual([pinned])
+  } finally { upstream.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
+test('a pinned path that became a directory fails renewal without substituting another browser', async () => {
+  const upstream = fakeUpstream()
+  const fb = fakeBrowserModule({ ticket: TICKET_A })
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-pinned-dir-'))
+  const pinned = join(root, 'chrome')
+  mkdirSync(pinned)
+  const other = join(root, 'other-chrome')
+  writeFileSync(other, '')
+  try {
+    const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, browserCandidates: [] })
+    const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: 0,
+      metadata: { profile: '/profile/A', browser: pinned } }
+    let caught
+    try { await plugin.auth.refresh(auth) } catch (error) { caught = error }
+    expect(caught?.signIn).toBe('expired')
+    expect(caught?.message).toContain(pinned)
+    expect(caught?.message).toContain('重新登录')
+    expect(fb.state.refreshes).toBe(0)
+  } finally { upstream.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
 test('a missing pinned browser fails renewal with an actionable error, never a silent switch', async () => {
   const upstream = fakeUpstream()
   const fb = fakeBrowserModule({ ticket: TICKET_A })
@@ -206,9 +331,27 @@ test('a missing pinned browser fails renewal with an actionable error, never a s
     expect(caught?.signIn).toBe('expired')
     expect(caught?.message).toContain('/gone/msedge')
     expect(caught?.message).toContain('重新登录')
-    // The renewal launch never happened with a substitute browser.
     expect(fb.state.refreshes).toBe(0)
   } finally { upstream.close() }
+})
+
+test.skipIf(process.platform === 'win32')('a pinned browser that lost X_OK fails renewal with an actionable error', async () => {
+  const upstream = fakeUpstream()
+  const fb = fakeBrowserModule({ ticket: TICKET_A })
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-pinned-noexec-'))
+  const pinned = join(root, 'chrome')
+  writeFileSync(pinned, '')
+  chmodSync(pinned, 0o644)
+  try {
+    const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
+    const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: 0,
+      metadata: { profile: '/profile/A', browser: pinned } }
+    let caught
+    try { await plugin.auth.refresh(auth) } catch (error) { caught = error }
+    expect(caught?.signIn).toBe('expired')
+    expect(caught?.message).toContain(pinned)
+    expect(fb.state.refreshes).toBe(0)
+  } finally { upstream.close(); rmSync(root, { recursive: true, force: true }) }
 })
 
 test('legacy accounts without metadata.browser still renew automatically', async () => {

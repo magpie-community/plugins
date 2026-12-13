@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.11 — 2026-12-14
+
+- 浏览器选择项按「realpath 安装目录 + 浏览器名」去重：Debian 包装脚本与同目录二进制合并，但 `/usr/bin/chromium` 与 `/usr/bin/brave` 仍分开。
+- 选择列表改为首次读取 `prompts` 时懒发现并缓存，插件加载不再触发 Windows 注册表 PowerShell 探测。
+- 续期前校验账号保存的浏览器可执行文件（POSIX X_OK / Windows 文件检查），失效时给出可操作错误且不静默换浏览器。
+- `openMclawBrowser` 开放最窄 `open` 注入缝，端到端证明配置变更会到达启动层。
+
 ## 0.5.10 — 2026-12-14
 
 - 共享 Chromium Runtime 在启动 Edge 时统一加 `--edge-skip-compat-layer-relaunch`，避免 Windows 兼容层重启丢掉 CDP 管道 fd（pipe/port/无 CDP 三种启动都覆盖）。
