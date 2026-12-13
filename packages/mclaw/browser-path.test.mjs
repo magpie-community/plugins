@@ -1,11 +1,9 @@
-// 浏览器定位与登录前提：候选表、MCLAW_CHROME_PATH 校验、无图形界面拒绝。
-// 全部注入 platform/env/candidates，不依赖测试机是否装了 Chrome。
 import './nonet.mjs'
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'bun:test'
-import { browserCandidates, requireBrowser, assertBrowserSigninPrerequisites } from './browser.mjs'
+import { browserCandidates, requireBrowser, assertBrowserSigninPrerequisites, openMclawBrowser, harvestYunAuth } from './browser.mjs'
 
 const clean = (env = {}) => ({
   MCLAW_CHROME_PATH: undefined,
@@ -105,3 +103,32 @@ test('macOS 无 DISPLAY 也放行（不走 Linux 的 GUI 判定）', async () =>
     platform: 'darwin', env: clean(), candidates: [exe],
   })).resolves.toBe(exe)
 })
+
+test('MCLAW_CHROME_PATH accepts the containing folder of an installed browser', async () => {
+  const executable = process.platform === 'win32' ? 'chrome.exe' : 'chrome'
+  tmp = mkdtempSync(join(tmpdir(), 'mclaw-portable-'))
+  const path = join(tmp, executable)
+  writeFileSync(path, '', { mode: 0o755 })
+  expect(await requireBrowser({ env: clean({ MCLAW_CHROME_PATH: tmp }) })).toBe(path)
+})
+
+const chromium = process.env.BROWSER_TEST && process.env.BROWSER_TEST !== '1'
+  ? process.env.BROWSER_TEST : browserCandidates().find(path => existsSync(path))
+test.skipIf(!chromium)('MClaw reads an HTTP-only cookie after reopening the same Chromium profile', async () => {
+  tmp = mkdtempSync(join(tmpdir(), 'mclaw-cookie-'))
+  const options = { profilePath: tmp, browser: chromium, args: (process.env.BROWSER_TEST_ARGS ?? '').split(' ').filter(Boolean) }
+  const first = await openMclawBrowser(options)
+  try {
+    await first.browser.send('Storage.setCookies', { cookies: [
+      { name: 'authorization', value: 'test-only', domain: 'yun.139.com', path: '/', httpOnly: true, secure: true, expires: Date.now() / 1000 + 300 },
+    ] })
+  } finally {
+    expect((await first.browser.close()).forced).toBe(false)
+  }
+  const second = await openMclawBrowser(options)
+  try {
+    expect((await harvestYunAuth(second.browser))?.value).toBe('test-only')
+  } finally {
+    expect((await second.browser.close()).forced).toBe(false)
+  }
+}, 60000)
