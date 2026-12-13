@@ -629,6 +629,16 @@
         "en": "Your own relays in one provider: each account carries its own API key and endpoint (OpenAI, Anthropic or Gemini protocol, sniffed from the URL when left blank); models listed per account, requests sent to the endpoint they belong to.",
         "zh": "把你自己配置的中转站收进一个供应商：每个账号 = 一对 API Key + 端点（OpenAI / Anthropic / Gemini 协议，留空按 URL 自动识别）；模型按账号分别拉取，请求发往各自归属的端点。"
       }
+    },
+    {
+      "package": "magpie-fingerprint",
+      "name": "模型指纹检测 Fingerprint",
+      "kind": "page",
+      "icon": "https://raw.githubusercontent.com/MyRemme/magpie-fingerprint/21ab8d9cb2a839183c9ade5bfc3d821ba6cd9e2c/page/icon.png",
+      "summary": {
+        "en": "LLM model fingerprint workbench powered by Dubias (lmfpd-sdk). Unlike @magpie-community/page-fingerprint, adds direct testing of user-typed external APIs (OpenAI/Anthropic/Gemini/Responses), optional scheduled background health checks, Windows-only DPAPI key storage and Toast anomaly alerts (macOS/Linux use environment-variable keys), transparent 5-language challenge inspection, and offline reference-bank fallback. Runs locally on 127.0.0.1:43881; reads providers:list, local gateway /v1/models (detections spend quota), plugin-providers.json and installed plugin manifests for provider icons (no credential files read), Dubias bank from lm.ikale.io/cdn.jsdmirror.com, on-click npm/GitHub update checks, and its own magpie-fingerprint/ data folder. Published as magpie-fingerprint and maintained in its own repository.",
+        "zh": "基于 Dubias (lmfpd-sdk) 的模型指纹检测工作台：区别于 @magpie-community/page-fingerprint，除直选 Magpie 提供商外还支持外部自定义接口直测、后台定时体检、仅限 Windows 的 DPAPI 密钥存储与 Toast 异常告警（macOS/Linux 使用环境变量模式）、5 语种挑战透明展开及断网离线参考库回退。本地服务监听 127.0.0.1:43881；读取 providers:list、本机网关 /v1/models（检测会消耗额度）、plugin-providers.json 与已装插件清单图标（不读取任何密钥文件）、lm.ikale.io/cdn.jsdmirror.com 参考库、手动点击时的 npm/GitHub 更新检查，以及独立的 magpie-fingerprint/ 数据目录。以 magpie-fingerprint 发布，由独立仓库维护。"
+      }
     }
   ]
 }
