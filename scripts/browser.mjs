@@ -307,3 +307,59 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
     throw fail('browser_launch_failed', startupError || `Chromium 启动失败：${error.message}`)
   }
 }
+
+export async function openIsolatedTab(connection, { url, createContext = false, browserContextId }) {
+  if (createContext) {
+    const created = await connection.send('Target.createBrowserContext', { disposeOnDetach: false })
+    browserContextId = created.browserContextId
+    if (!browserContextId) throw fail('cdp_error', 'Chromium returned no browser context')
+  } else {
+    // A restarted browser loses its off-the-record contexts. Never fall back to the default profile.
+    if (!browserContextId) return null
+    const { browserContextIds } = await connection.send('Target.getBrowserContexts')
+    if (!browserContextIds.includes(browserContextId)) return null
+  }
+
+  const dispose = () => connection.send('Target.disposeBrowserContext', { browserContextId })
+  let targetId, attached, closing, closed = false
+  try {
+    const created = await connection.send('Target.createTarget', { url, browserContextId })
+    targetId = created.targetId
+    if (!targetId) throw fail('cdp_error', 'Chromium returned no tab')
+  } catch (error) {
+    if (createContext) await dispose().catch(() => {})
+    throw error
+  }
+  return {
+    targetId, browserContextId,
+    get exited() { return closed || connection.exited },
+    async pages() {
+      if (closed) return []
+      const { targetInfos } = await connection.send('Target.getTargets')
+      const tab = targetInfos.find(t => t.targetId === targetId && t.browserContextId === browserContextId)
+      if (!tab) closed = true
+      return tab ? [tab.url] : []
+    },
+    async cookies() {
+      if (closed) return []
+      const { cookies } = await connection.send('Storage.getCookies', { browserContextId })
+      return cookies
+    },
+    async send(method, params) {
+      if (closed) throw fail('cdp_closed', 'Tab is closed')
+      // Cookie-only callers need no debugger attached to the page where the user signs in.
+      attached ??= connection.send('Target.attachToTarget', { targetId, flatten: true })
+      const { sessionId } = await attached
+      if (!sessionId) throw fail('cdp_error', 'Chromium returned no page session')
+      return connection.send(method, params, sessionId)
+    },
+    close({ keepContext = false } = {}) {
+      return closing ??= (async () => {
+        const wasOpen = !closed
+        closed = true
+        if (wasOpen) await connection.send('Target.closeTarget', { targetId }).catch(() => {})
+        if (createContext && !keepContext) await dispose().catch(() => {})
+      })()
+    },
+  }
+}

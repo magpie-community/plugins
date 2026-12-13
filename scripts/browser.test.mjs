@@ -2,10 +2,11 @@ import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { browserArgs, browserCandidates, connectCDP, lockProfile, openBrowser, windowsBrowserPath } from './browser.mjs'
+import { browserArgs, browserCandidates, connectCDP, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
 
 const browser = process.env.BROWSER_TEST && process.env.BROWSER_TEST !== '1'
   ? process.env.BROWSER_TEST : browserCandidates()[0]
@@ -131,4 +132,47 @@ test('disconnecting a client does not create or close any tabs on the external b
   } finally {
     assert.equal((await kernel.close()).forced, false)
   }
+})
+
+test('automation uses only the selected tab and can resume its isolated session', chromium, async t => {
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    if (req.url === '/done') res.setHeader('Set-Cookie', 'session=confirmed; HttpOnly; Path=/')
+    res.end('<a href="/done">Continue</a>')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const url = `http://127.0.0.1:${server.address().port}/`
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const kernel = await openBrowser({ browser, profile, transport: 'port', headless: true, args: extraArgs })
+  try {
+    const a = await openIsolatedTab(kernel, { url, createContext: true })
+    const b = await openIsolatedTab(kernel, { url, createContext: true })
+    assert.notEqual(a.browserContextId, b.browserContextId)
+    const end = Date.now() + 10000
+    while (Date.now() < end) {
+      const { result } = await a.send('Runtime.evaluate', { expression: '!!document.querySelector("a")' })
+      if (result.value) break
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+    await a.send('Runtime.evaluate', { expression: 'document.querySelector("a").click()' })
+    while (Date.now() < end && (await a.pages())[0] !== url + 'done') await new Promise(resolve => setTimeout(resolve, 30))
+    assert.deepEqual(await a.pages(), [url + 'done'])
+    assert.deepEqual(await b.pages(), [url])
+    assert.deepEqual(await b.cookies(), [])
+    await a.close({ keepContext: true })
+    await a.close()
+    assert.equal(a.exited, true)
+    const resumed = await openIsolatedTab(kernel, { url, browserContextId: a.browserContextId })
+    assert.equal((await resumed.cookies()).find(cookie => cookie.name === 'session')?.value, 'confirmed')
+    await resumed.close()
+    await kernel.send('Target.closeTarget', { targetId: b.targetId })
+    while (Date.now() < end && (await b.pages()).length) await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(b.exited, true)
+    await b.close()
+    assert.equal(await openIsolatedTab(kernel, { url, browserContextId: b.browserContextId }), null)
+    assert.equal(await openIsolatedTab(kernel, { url }), null)
+    assert.deepEqual((await kernel.send('Target.getBrowserContexts')).browserContextIds, [a.browserContextId])
+  } finally { await kernel.close() }
 })
