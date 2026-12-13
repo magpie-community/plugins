@@ -328,8 +328,11 @@ async function api(req, res, url, options, backendPromise) {
   }
 }
 
-function createServer(port, options, backendPromise) {
+// bound.port 是真正 listen 到的端口：pagePort 为 0 时由系统分配，
+// Host/Origin 校验、CSP 和 CORS 都按它来。
+function createServer(bound, options, backendPromise) {
   return http.createServer((req, res) => {
+    const port = bound.port
     const host = String(req.headers.host ?? '')
     const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`])
     if (!allowedHosts.has(host) || !originAllowed(req, port)) {
@@ -395,9 +398,11 @@ function createServer(port, options, backendPromise) {
 export function startService(options = {}, backendPromise = null) {
   if (instance) return instance
   if (starting) return starting
-  const port = clamp(options.pagePort, DEFAULT_PORT, 1, 65535)
+  // 0 = 让系统分配一个空闲端口（测试用；ready resolve 实际端口）
+  const port = clamp(options.pagePort, DEFAULT_PORT, 0, 65535)
+  const bound = { port }
   const backend = backendPromise ?? getBackend(options)
-  const server = createServer(port, options, backend)
+  const server = createServer(bound, options, backend)
   let attempts = 0
   let settle
   const ready = new Promise((resolve, reject) => {
@@ -411,10 +416,11 @@ export function startService(options = {}, backendPromise = null) {
   const onListening = () => {
     server.off('error', onError)
     server.off('listening', onListening)
-    instance = { port, server, ready }
+    bound.port = server.address()?.port ?? port
+    instance = { port: bound.port, server, ready }
     starting = null
-    settle.resolve(port)
-    console.log(`[memorysql] page service on http://127.0.0.1:${port}`)
+    settle.resolve(bound.port)
+    console.log(`[memorysql] page service on http://127.0.0.1:${bound.port}`)
   }
   const onError = (err) => {
     // 端口被上一个宿主占用：后台重试。监听器只挂一份（过去每次重试都加

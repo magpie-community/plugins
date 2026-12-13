@@ -22,7 +22,7 @@ const llm = {
 
 test('记忆页 API：token + 新增/列表/设置/蒸馏状态', async (t) => {
   resetBackend()
-  const pagePort = 39500 + Math.floor(Math.random() * 400)
+  const pagePort = 0 // 系统分配，不抢并行测试的端口（#2445）
   const svc = startService({ pagePort, backend: 'embedded', dataDir: ':memory:', llm })
   t.after(() => {
     stopService()
@@ -120,7 +120,7 @@ test('记忆页 API：token + 新增/列表/设置/蒸馏状态', async (t) => {
 
 test('页面搜索返回结构化命中；会话可从页面删除', async (t) => {
   resetBackend()
-  const pagePort = 40000 + Math.floor(Math.random() * 400)
+  const pagePort = 0 // 系统分配，不抢并行测试的端口（#2445）
   const svc = startService({ pagePort, backend: 'embedded', dataDir: ':memory:', llm })
   t.after(() => {
     stopService()
@@ -227,7 +227,7 @@ test('应用导入 API：状态/配置校验/列出与导入', async (t) => {
     .run(appSessionId)
   app.close()
 
-  const pagePort = 39900 + Math.floor(Math.random() * 90)
+  const pagePort = 0 // 系统分配，不抢并行测试的端口（#2445）
   const svc = startService({ pagePort, backend: 'embedded', dataDir: ':memory:', llm })
   t.after(() => {
     stopService()
