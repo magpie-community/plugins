@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coding 日报</title>
+<link rel="stylesheet" href="style.css">
+<script src="_magpie/bridge.js"></script>
+<script src="period.js"></script>
+<script src="model.js"></script>
+<script src="city.js"></script>
+<script src="press.js"></script>
+<script src="sample.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<header>
+<div id="spans" class="seg" role="group" aria-label="统计周期">
+<button data-span="day" aria-pressed="true">日</button><button data-span="week" aria-pressed="false">周</button><button data-span="month" aria-pressed="false">月</button>
+</div>
+<div class="date">
+<button class="arrow" id="prev" aria-label="上一期">‹</button>
+<div class="picker"><button id="period" aria-expanded="false">选择日期</button><div id="menu" hidden>
+<div id="choices"></div><label>指定日期<input type="date" id="date" aria-label="指定日期"></label></div></div>
+<button class="arrow" id="next" aria-label="下一期">›</button>
+<button id="today">今天</button><button id="refresh" title="刷新本机数据" aria-label="刷新本机数据">↻</button>
+</div>
+<div class="actions"><button id="copy" disabled>复制图片</button><button id="save" class="primary" disabled>保存长图</button></div>
+</header>
+<main>
+<aside>
+<div class="overview"><div id="rank"></div><span id="state" role="status">连接 Magpie…</span></div>
+
+<div id="themes">
+<button data-theme="game" aria-pressed="true"><b>Lv.</b>像素公司</button><button data-theme="paper"><b>报</b>报纸</button><button data-theme="minimal"><b>日</b>极简</button><button data-theme="shell"><b>&gt;_</b>终端</button></div>
+<details id="ledger"><summary>经营账本</summary>
+<div id="totals"></div>
+<p id="accounting"></p>
+</details>
+<details><summary>工作与运营明细</summary><div id="more"></div></details>
+<details id="collection"><summary id="badgeCount">勋章收藏</summary><div id="badgeList"></div></details>
+<details id="breakdown"><summary>分日明细</summary><div id="rows"></div></details>
+<details><summary>公司等级怎么算？</summary>
+<p>按所选周期汇总。员工、项目、算力分别最多贡献 40、35、25 分。各项只取达到的最高一档。缺关键数据时不评级。</p>
+<div id="rules"></div>
+<p>每种有主会话的客户端算一名主力，每个活跃子代理线程算一名员工。按周期内出现过的线程去重，不代表同时在线。项目按工作目录去重，子代理优先跟随主会话。算力只用输入与输出 Token。</p>
+</details>
+<details><summary>统计口径与数据来源</summary>
+<div id="coverage"></div>
+<p>周一至周日算一周，月报按自然月，当前周期截至今天。成本为 Magpie 用量页估算，可能包含其他设备，和实际账单有差异。本机网关统计单列。单次均价用同一口径的估算金额除以已计价请求数。项目推进率按有完成报告的项目占活跃项目的比例计算，每个项目只算一次。网页只接收汇总。团队足迹按网关请求次数着色，日报每格 10 分钟，周报按星期和小时，月报按日期和四小时区间。Codex 与 Claude Code 的活动事件用于识别工具，助手结论按规则归类，修复和进展均为会话自报。插件和技能仅计有使用证据的种类，计数是下限。</p>
+<p>网关仅统计本机最终调用，排除转交过程和非模型请求。最常用路由按分组请求数排序，自定义名称隐藏。脱敏统计包含重复替换。</p>
+</details>
+
+<div class="extras"><button id="demo">浏览样刊</button></div>
+<small id="pixels"></small>
+</aside>
+<article id="preview"><div id="blank">正在整理本机记录…</div><canvas tabindex="0" title="点击放大或还原" id="paper" hidden aria-label="Coding 日报长图"></canvas></article>
+</main>
+</body>
+</html>
