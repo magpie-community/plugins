@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.14 · 2026-12-13
+
+### Fixed
+
+- **WorkBuddy and CodeBuddy show what they are doing.** Their session files keep Claude Code's folders and title records but write each message and tool call as an OpenAI Agents item (`message`, `reasoning`, `function_call`, `function_call_result`), which the Claude reader passed over, so every WorkBuddy task read as done while it ran. Now a task that is thinking, running a tool, finished, stopped or failed shows as such, with the prompt from `<user_query>`, the model, the running tool's line and today's tokens. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+
 ## 0.3.13 · 2026-12-12
 
 ### Fixed
