@@ -34,7 +34,7 @@ export const freshSigninProfile = () => join(profilesRoot(), `signin-${Date.now(
 
 export { browserCandidatePaths as browserCandidates }
 
-const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome，或设置 MCLAW_CHROME_PATH=/path/to/chrome 指向可执行文件。'
+const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium / Brave。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome、Microsoft Edge 或 Brave，或设置 MCLAW_CHROME_PATH=/path/to/browser 指向可执行文件。'
 
 /** 同步可执行判定：选择列表与 validateBrowserExecutable 共用同一规则。
  *  POSIX 要求 X_OK；Windows 只有 F_OK 的语义。 */
