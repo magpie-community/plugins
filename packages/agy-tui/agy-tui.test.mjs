@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -2766,6 +2766,39 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       for (const k of ["FAKE_TUI_INELIGIBLE", "FAKE_TUI_INELIGIBLE_NO_PROMPT", "FAKE_TUI_INELIGIBLE_EXIT_MS"]) delete process.env[k]
     }
   }, 90_000)
+
+  // mayne_wong (X): agy's "Auto is now the default agent mode" startup
+  // announcement overlay hides "? for shortcuts" until Esc closes it, which
+  // otherwise stalled booted until the 90s prompt timeout (504).
+  test("mayne_wong: startupNotice matches only the Auto default-mode modal while neither READY nor BUSY is shown", () => {
+    expect(startupNotice("Auto is now the default agent mode\nPress Esc to dismiss")).toBe(true)
+    expect(startupNotice("Auto is now the default agent mode\n────\n>\n────\n  ? for shortcuts")).toBe(false)
+    expect(startupNotice("Auto is now the default agent mode\n  esc to cancel")).toBe(false)
+    expect(startupNotice("agy\n────\n>\n────\n  ? for shortcuts")).toBe(false)
+    expect(startupNotice("")).toBe(false)
+  })
+
+  test("mayne_wong: agy opening behind the Auto default-mode modal gets Esc, dismisses it and answers the turn (also when the first Esc is dropped)", async () => {
+    set("FAKE_TUI_STARTUP_MODAL", "Auto is now the default agent mode\nEdits and safe commands are auto-approved.")
+    try {
+      for (const drop of ["0", "1"]) {
+        if (drop !== "0") set("FAKE_TUI_STARTUP_MODAL_DROP", drop)
+        else delete process.env.FAKE_TUI_STARTUP_MODAL_DROP
+        clearRecords()
+        fs.rmSync(record + ".modal_esc", { force: true })
+        const began = Date.now()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].finish_reason).toBe("stop")
+        expect(recorded(".turn").prompt).toContain("hello on the default agent")
+        expect(Number(fs.readFileSync(record + ".modal_esc", "utf8"))).toBe(Number(drop) + 1)
+        expect(Date.now() - began).toBeLessThan(15_000)
+      }
+    } finally {
+      delete process.env.FAKE_TUI_STARTUP_MODAL
+      delete process.env.FAKE_TUI_STARTUP_MODAL_DROP
+    }
+  }, 60_000)
 
   test("plugins#2093: agy's verification, busy and status notices fail the turn with the status agy-cli gives", async () => {
     for (const [notice, status, type] of [

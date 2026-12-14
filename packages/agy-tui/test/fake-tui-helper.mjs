@@ -225,6 +225,33 @@ rl.on("line", (line) => {
       out({ screen: dialog.draw(dialog) })
       return
     }
+    // FAKE_TUI_STARTUP_MODAL: a startup announcement modal (mayne_wong on X:
+    // "Auto is now the default agent mode") drawn over the prompt, hiding
+    // READY until Esc closes it; FAKE_TUI_STARTUP_MODAL_DROP ignores the
+    // first N Esc presses before dismissing.
+    if (process.env.FAKE_TUI_STARTUP_MODAL) {
+      let drop = Number(process.env.FAKE_TUI_STARTUP_MODAL_DROP) || 0
+      let escs = 0
+      dialog = {
+        options: [],
+        at: 0,
+        draw: () => `agy\n\n${process.env.FAKE_TUI_STARTUP_MODAL}\n  esc dismiss`,
+        enter: () => {},
+        esc: () => {
+          escs++
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.modal_esc`, String(escs))
+          if (drop > 0) {
+            drop--
+            out({ screen: dialog.draw(dialog) })
+            return
+          }
+          dialog = null
+          out({ screen: `agy\n────\n>\n────\n  ${READY}` })
+        },
+      }
+      out({ screen: dialog.draw(dialog) })
+      return
+    }
     // FAKE_TUI_INELIGIBLE: Google's eligibility check refused the account
     // as agy started, and agy 1.5.29 draws the variable's text (its
     // "⚠ Eligibility Check" block) above its prompt; with
@@ -259,6 +286,7 @@ rl.on("line", (line) => {
     const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
     if (m.write === "\x1b[B") dialog.at = Math.min(dialog.options.length - 1, dialog.at + 1)
     else if (m.write === "\x1b[A") dialog.at = Math.max(0, dialog.at - 1)
+    else if (m.write === "\x1b" && dialog.esc) return dialog.esc(dialog)
     else if (paste != null && dialog.writing) dialog.written = (dialog.written ?? "") + paste
     else if (m.write === "\r") return dialog.enter(dialog)
     out({ screen: dialog.draw(dialog) })

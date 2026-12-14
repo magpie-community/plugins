@@ -88,6 +88,10 @@ const PASTE_SETTLE_MS = 300
 // how long agy may take to draw what a key it was sent at its own prompt
 // does (a question's next choice, its next question)
 const KEY_MS = 5_000
+// how often, and at most how many times, Esc is sent to dismiss a startup
+// announcement overlay (startupNotice) while waiting for agy's prompt
+const STARTUP_DISMISS_MS = 1_000
+const STARTUP_DISMISS_MAX = 5
 // how long agy may sit at its prompt after a turn before the transcript has
 // its answer
 const IDLE_MS = 5_000
@@ -1278,6 +1282,16 @@ export function waitingOnUser(screen) {
   return ASKED[promptKind(screen)] ?? ""
 }
 
+// startupNotice is whether agy drew a dismissible startup announcement
+// overlay over its prompt (mayne_wong on X: "Auto is now the default
+// agent mode"), hiding READY ("? for shortcuts") until Esc closes it.
+// Never matches once agy is at its prompt or busy with a turn.
+export function startupNotice(screen) {
+  const s = String(screen ?? "")
+  if (s.includes(READY) || s.includes(BUSY)) return false
+  return /Auto is now the default agent mode/i.test(s)
+}
+
 // choicesOf is the choices agy draws below the last line `from` matches
 // (from it, `inclusive`, when it is the first choice), down to its "↑/↓
 // Navigate" hint: each one's text, its number when it has one, and
@@ -2097,6 +2111,31 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // drawn last fails with Google's refusal instead
   const refusedOr = (error) => error.status === 499 || error.asking ? error : eligibilityFailure(screenTail(screen)) ?? error
 
+  // waitForPrompt waits for agy's prompt (ready), dismissing a startup
+  // announcement overlay (startupNotice, e.g. "Auto is now the default
+  // agent mode", mayne_wong on X) with Esc while it hides READY; stays
+  // bounded by one START_MS deadline so an undismissable screen still
+  // fails with the prompt timeout (refusedOr for an eligibility block).
+  const waitForPrompt = async (answering = false) => {
+    const deadline = Date.now() + START_MS
+    let dismissed = 0
+    let lastDismiss = 0
+    const canDismiss = () => startupNotice(screen) && dismissed < STARTUP_DISMISS_MAX && Date.now() - lastDismiss >= STARTUP_DISMISS_MS
+    for (;;) {
+      const left = Math.max(1, deadline - Date.now())
+      await waitFor("prompt", () => ready() || Boolean(ineligible()) || canDismiss(), left, answering)
+      if (ready()) return
+      if (canDismiss()) {
+        dismissed++
+        lastDismiss = Date.now()
+        send({ write: "\x1b" })
+        continue
+      }
+      const refusal = ineligible()
+      if (refusal) throw refusal
+    }
+  }
+
   // agy started, at its prompt, with the tools listed: what a request
   // waits on before its message is typed (begin)
   const booted = (async () => {
@@ -2118,13 +2157,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       send({ start: { path: agy, args, dir: ws, replies: REPLIES } })
       try {
         // agy that stays at its eligibility notice, never at its prompt,
-        // or ends with it drawn, was refused there (ineligible)
-        for (;;) {
-          await waitFor("prompt", () => ready() || Boolean(ineligible()), START_MS)
-          if (ready()) break
-          const refusal = ineligible()
-          if (refusal) throw refusal
-        }
+        // or ends with it drawn, was refused there (ineligible); one that
+        // opens behind a startup announcement overlay gets Esc to dismiss
+        // it and continues waiting for its prompt
+        await waitForPrompt()
       } catch (error) {
         // the settings trust the folder, so agy shouldn't ask; one that
         // does anyway waits there for the request, which asks the user
@@ -2236,7 +2272,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       if (!req.trust) throw Object.assign(new Failure(502, `agy ${ASKED.trust}`), { trusting: { terminal, ws, prompt: req.prompt, media } })
       try {
         await pick("trust", /Do you trust the contents of this project\?/, (c) => /^Yes, I trust this folder/.test(c.text))
-        await waitFor("prompt", ready, START_MS, true)
+        await waitForPrompt(true)
         trustAsked = false
         await settle()
       } catch (error) {
