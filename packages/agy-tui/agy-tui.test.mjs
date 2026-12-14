@@ -1800,6 +1800,9 @@ test("an account's agy runs in its home, its sign-in in a file", () => {
   const env = agyEnv("/h", { PATH: "/bin", HOME: "/real" }, "darwin")
   expect(env.HOME).toBe("/h")
   expect(env.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0")
+  // the file is asked for outright, not left to agy's guess that it runs over SSH
+  expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1")
+  expect(agyEnv("C:\\h", {}, "win32").AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1")
   expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")
   expect(agyEnv("/h", { agy_cli_disable_auto_update: "false" }, "darwin").AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined()
   expect(agyEnv("C:\\h", {}, "win32").USERPROFILE).toBe("C:\\h")

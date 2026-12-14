@@ -25,7 +25,7 @@ import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, VERIFY_ADVICE, v
 // at its prompt.
 //
 // Each account has a home of its own (accountsDir), where agy keeps its
-// sign-in as a file (SSH_CONNECTION, as in the agy-cli plugin), so the
+// sign-in as a file (agyEnv's AGY_CLI_FORCE_FILE_TOKEN_STORAGE), so the
 // user's own ~/.gemini, skills and MCP servers are never used. agy runs
 // on its default agent (default-agent.mjs; a custom agent's session costs
 // about four times the quota from agy 1.5.17, plugins#1684), told to answer
@@ -289,13 +289,19 @@ export function toolHomes(parent = process.env, platform = process.platform) {
 // agyEnv is what an agy for the account at home runs with: the host's
 // environment, the account's HOME (with the tool managers' folders where
 // they were, toolHomes), and its sign-in kept in tokenFile, not the
-// keyring every account would share. The host's own MAGPIE_* settings stay
-// with the host: agy has no use for them, and what agy runs with names
-// only agy's and the system's (the terminal and the tool server it starts,
-// magpie's tui-helper and mcp-helper, read none of them either).
+// keyring every account would share. agy keeps it in a file when told to
+// (AGY_CLI_FORCE_FILE_TOKEN_STORAGE, which it checks first) or when it
+// takes itself to be over SSH (SSH_CONNECTION). Both are set, so the file
+// never rests on the SSH guess alone (`agy acp --login` still prints the
+// link and reads the code back). An account's agy in the keyring would
+// share it with the user's own agy and Antigravity app, and its sign-in or
+// renewal would sign them in to that account. The host's own MAGPIE_*
+// settings stay with the host: agy has no use for them, and what agy runs
+// with names only agy's and the system's (the terminal and the tool server
+// it starts, magpie's tui-helper and mcp-helper, read none of them either).
 export function agyEnv(home, parent = process.env, platform = process.platform) {
   const own = Object.fromEntries(Object.entries(parent).filter(([k]) => !/^MAGPIE_/i.test(k)))
-  const env = { ...own, ...toolHomes(parent, platform), HOME: home, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", TERM: "xterm-256color" }
+  const env = { ...own, ...toolHomes(parent, platform), HOME: home, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", TERM: "xterm-256color" }
   if (platform === "win32") env.USERPROFILE = home
   if (!Object.keys(parent).some((k) => k.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")) env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
   return env
