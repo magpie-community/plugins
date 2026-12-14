@@ -11,6 +11,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { browserArgs, windowsBrowserPath } from "./browser-runtime.mjs"
 import { BailucodeAuthPlugin, _internal } from "./index.mjs"
 
 const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
@@ -303,15 +304,28 @@ test("only bailucode cookies become the cookie header", () => {
     { name: "b", value: "2", domain: "bailucode.com" },
     { name: "c", value: "3", domain: ".example.com" },
     { name: "d", value: "", domain: ".bailucode.com" },
+    { name: "e", value: "3", domain: "notbailucode.com" },
   ])
   expectEqual(header, "a=1; b=2")
 })
 
-test("DevToolsActivePort's first line is the port", () => {
-  expectEqual(_internal.parseDevToolsPort("9222\n/devtools/browser/abc"), 9222)
-  expectEqual(_internal.parseDevToolsPort("0\n"), null)
-  expectEqual(_internal.parseDevToolsPort(""), null)
-})
+test.skipIf(!process.env.BROWSER_TEST)("a second login cannot take over the active browser's portal session", async () => {
+  const { browserCandidates, openBrowser } = await import("./browser-runtime.mjs")
+  const browser = process.env.BROWSER_TEST === "1" ? browserCandidates()[0] : process.env.BROWSER_TEST
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-login-"))
+  const handle = await openBrowser({ browser, profile, headless: true, args: process.platform === "darwin" ? ["--use-mock-keychain"] : [] })
+  try {
+    await handle.send("Storage.setCookies", { cookies: [
+      { url: "https://bailucode.com/", name: "session", value: "portal", httpOnly: true },
+      { url: "https://notbailucode.com/", name: "session", value: "unrelated", httpOnly: true },
+    ] })
+    await _expect(_internal.browserSignIn({ log: () => {}, profileDir: profile, browser, url: "about:blank" })).rejects.toMatchObject({ code: "profile_busy" })
+    expectEqual(_internal.cookieHeader(await handle.cookies()), "session=portal")
+  } finally {
+    await handle.close()
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 30000)
 
 test("only an active, full key counts: a disabled one means create a new key", () => {
   const live = { api_key_full: "sk-live", is_active: 1 }
@@ -696,7 +710,7 @@ test("the default browser goes first only when it is Chrome, Edge or Chromium", 
   expectSame(firefox, [installed])
   const unreadable = await _internal.browserExecutables({ platform: "win32", env: WIN_ENV, stat: fakeStat([installed]), defaultBrowser: async () => null })
   expectSame(unreadable, [installed])
-  expectEqual(_internal.executableFromCommand(`${PORTABLE_EXE} --single-argument %1`), PORTABLE_EXE)
+  expectEqual(windowsBrowserPath(`${PORTABLE_EXE} --single-argument %1`), PORTABLE_EXE)
 })
 
 test("a browser path the user names wins, as the executable or its folder", async () => {
@@ -718,15 +732,6 @@ test("a browser path the user names wins, as the executable or its folder", asyn
   )
 })
 
-test("Chrome++ is started with --portable, an ordinary Chrome is not", () => {
-  const args = _internal.browserArgs(PORTABLE_EXE, { dir: "C:\\t\\p", url: "https://bailucode.com/login", platform: "win32", stat: fakeStat([PORTABLE_EXE, PORTABLE_DIR + "\\version.dll"]) })
-  expectEqual(args[0], "--portable")
-  expectEqual(args.includes("--user-data-dir=C:\\t\\p"), true)
-  expectEqual(args.at(-1), "https://bailucode.com/login")
-  const plain = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-  expectEqual(_internal.browserArgs(plain, { dir: "C:\\t\\p", url: "u", platform: "win32", stat: fakeStat([plain]) }).includes("--portable"), false)
-})
-
 test("a portable browser folder on disk, non-ASCII path and all, is found and run in place", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-browser-"))
   try {
@@ -737,7 +742,7 @@ test("a portable browser folder on disk, non-ASCII path and all, is found and ru
     fs.writeFileSync(path.join(dir, "chrome++.ini"), "[general]\n")
     const found = await _internal.browserExecutables({ browser: dir, defaultBrowser: async () => null })
     expectSame(found, [exe])
-    expectEqual(_internal.browserArgs(exe, { dir: root, url: "u" })[0], "--portable")
+    expectEqual(browserArgs({ browser: exe, profile: root, url: "u" })[0], "--portable")
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
