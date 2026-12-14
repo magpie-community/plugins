@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.12 — 2026-12-14
+
+- 「找不到浏览器」错误文案把 Brave 一并列出（自动发现本就会探测 Brave），并明确建议安装 Chrome / Microsoft Edge / Brave，`MCLAW_CHROME_PATH` 示例改为通用的 `/path/to/browser`。
+- README 的登录流程补上条件出现的「用哪个浏览器打开登录窗口？」选择框：本机装了 2 个及以上 Chromium 内核浏览器且未设 `MCLAW_CHROME_PATH` 时弹出，第一项「自动选择」，选中的具体浏览器随账号保存、续期沿用。
+
 ## 0.5.11 — 2026-12-14
 
 - 浏览器选择项按「realpath 安装目录 + 浏览器名」去重：Debian 包装脚本与同目录二进制合并，但 `/usr/bin/chromium` 与 `/usr/bin/brave` 仍分开。
