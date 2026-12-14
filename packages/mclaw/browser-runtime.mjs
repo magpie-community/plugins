@@ -327,7 +327,13 @@ async function until(read, timeout) {
   }
 }
 
-function pageActions(send, url, exited) {
+function pageActions(send, exited) {
+  // Target.getTargetInfo can advertise a pending navigation while the old document still runs.
+  const url = async () => {
+    if (exited()) return ''
+    const { frameTree: { frame } } = await send('Page.getFrameTree')
+    return frame.url + (frame.urlFragment ?? '')
+  }
   return {
     send, url,
     evaluate(expression, arg) {
@@ -400,9 +406,8 @@ async function localPage(cdp, targetId) {
     if (exited()) throw fail('cdp_closed', 'Tab is closed')
     return cdp.send(method, params, sessionId)
   }
-  const url = async () => exited() ? '' : (await cdp.send('Target.getTargetInfo', { targetId })).targetInfo.url
   return {
-    ...pageActions(send, url, exited), targetId,
+    ...pageActions(send, exited), targetId,
     get exited() { return exited() },
     route: (pattern, handler) => routeRequests(send, events, pattern, handler),
     on(method, fn) {
@@ -561,7 +566,7 @@ export async function openIsolatedTab(connection, { url, createContext = false, 
     return connection.send(method, params, await attached)
   }
   return {
-    ...pageActions(send, async () => (await pages())[0] ?? '', exited),
+    ...pageActions(send, exited),
     targetId, browserContextId, pages,
     get exited() { return exited() },
     async cookies() {

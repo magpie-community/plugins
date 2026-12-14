@@ -297,11 +297,13 @@ test('a route can answer a request without sending it to the origin and release 
   } finally { await handle.close() }
 })
 
-test('a local browser opens its pages, navigates, evaluates and reads cookies as behaviors', chromium, async t => {
+test('a local page waits for the document at the requested URL before reading it', chromium, async t => {
+  const pending = Promise.withResolvers()
   const server = createServer((req, res) => {
+    if (req.url === '/start') return pending.resolve(res)
     res.setHeader('Content-Type', 'text/html')
     if (req.url === '/next') res.setHeader('Set-Cookie', 'session=local; HttpOnly; Path=/')
-    res.end(`<title>${req.url === '/next' ? 'next' : 'start'}</title>`)
+    res.end('<title>next</title>')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => server.close())
@@ -310,7 +312,16 @@ test('a local browser opens its pages, navigates, evaluates and reads cookies as
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const handle = await openBrowser({ browser, profile, transport: 'port', headless: true, url: base + '/start', args: extraArgs })
   try {
-    const page = await handle.page({ match: url => url === base + '/start' })
+    const page = await handle.page()
+    const response = await pending.promise
+    const start = url => url === base + '/start'
+    try {
+      await assert.rejects(page.waitForURL(start, { timeout: 150 }), { code: 'cdp_timeout' })
+    } finally {
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end('<title>start</title>')
+    }
+    await page.waitForURL(start, { timeout: 10000 })
     const title = () => page.evaluate(`document.readyState === 'loading' ? new Promise(resolve => addEventListener('DOMContentLoaded', () => resolve(document.title), { once: true })) : document.title`)
     assert.deepEqual(await handle.pages(), [base + '/start'])
     assert.equal(await page.url(), base + '/start')
