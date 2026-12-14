@@ -1,0 +1,47 @@
+# Issue #2492 verification: does a Chromium profile made by one product expose
+# MClaw's authorization cookie when renewed by another product, on real Windows?
+# The suite skips unless BOTH Chrome and Edge are present; on ubuntu the two
+# same-product control cases and the cross cases skip, so this job only does
+# real work on the windows-latest runner (ships Chrome + Edge). It is separate
+# from pr.yml on purpose: pr.yml is ubuntu-only and never exercises Windows
+# cookie encryption.
+name: mclaw-2492-windows-profile-compat
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - test/mclaw-2492-windows-cross-product
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: report browsers
+        shell: pwsh
+        run: |
+          $paths = @(
+            "C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            "C:\Program Files\Microsoft\Edge\Application\msedge.exe")
+          foreach ($p in $paths) {
+            if (Test-Path $p) { $v = (& $p --version 2>$null); Write-Output "FOUND $p => $v" }
+            else { Write-Output "ABSENT $p" }
+          }
+      - name: cross-product cookie decryption
+        shell: bash
+        # A fresh HOME: the tests never read or write a real browser profile.
+        run: |
+          HOME=$(mktemp -d) bun test packages/mclaw/browser-product.test.mjs
+        # If Chrome/Edge are not where the fixed table looks, pass their paths
+        # so the harness can still resolve both (the runner has them preinstalled).
+        env:
+          MCLAW_TEST_CHROME: "C:/Program Files/Google/Chrome/Application/chrome.exe"
+          MCLAW_TEST_EDGE: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"

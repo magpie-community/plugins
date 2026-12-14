@@ -317,11 +317,19 @@ test('an auto-detected browser is not pinned, so a later MCLAW_CHROME_PATH chang
 })
 
 test('auto-discovered Edge signs in, then renewal follows a Chrome MCLAW_CHROME_PATH with the same profile', async () => {
-  // Auto discovery does not pin the product: renewal re-resolves the current
-  // configuration. Cross-product profile reuse is safe for cookie decryption
-  // under MClaw's flags (--use-mock-keychain / --password-store=basic /
-  // non-default --user-data-dir); this test locks the intended dynamic
-  // behaviour, not a claim about native browser compatibility.
+  // This is a RESOLVER/CONFIGURATION test only: it proves that when the account
+  // was signed in through Auto (nothing pinned), a later MCLAW_CHROME_PATH change
+  // reaches the launch layer — the renewal opens the SAME profile directory with
+  // the newly configured executable. It does NOT prove that Chrome can decrypt a
+  // cookie Edge wrote (or the reverse). The fake launch hands back a fixed
+  // ticket regardless of which browser is "opened", so cookie *decryption* is out
+  // of scope here and never asserted.
+  // Whether a cross-product reopen can actually read the authorization cookie is
+  // a separate, platform-specific question (macOS/Linux are safe because
+  // openMclawBrowser forces --use-mock-keychain / --password-store=basic, which
+  // make the key product-independent; Windows passes neither flag). That is
+  // tested empirically against the real browsers in
+  // packages/mclaw/browser-product.test.mjs and tracked by issue #2492.
   const upstream = fakeUpstream()
   const fb = fakeBrowserModule({ ticket: TICKET_A })
   const root = mkdtempSync(join(tmpdir(), 'mclaw-cross-product-'))
