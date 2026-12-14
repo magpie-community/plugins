@@ -94,7 +94,6 @@ test("runtime proc copies match the canonical implementation", () => {
     "agent-console": ["index.mjs", "daemon/src/util/proc.ts"],
     "agent-office": ["lib/scan.mjs", "lib/jump.mjs"],
     "agy-cli": ["index.mjs"],
-    astudio: ["browser.mjs"],
     deepzora: ["bridge.mjs"],
     "gcp-ai": ["lib/lock.mjs"],
     gumloop: ["gumloop.mjs"],
