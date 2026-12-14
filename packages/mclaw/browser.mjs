@@ -123,7 +123,7 @@ export async function openMclawBrowser({ headless = true, startUrl = 'about:blan
 /** 读移动云登录 Cookie（含 httpOnly；CDP 直读浏览器 Cookie 库）。
  *  返回 { name, value, expiresMs }（expiresMs 为 0 表示会话 Cookie）。 */
 export async function harvestYunAuth(browser) {
-  const { cookies = [] } = await browser.send('Storage.getCookies').catch(() => ({}))
+  const cookies = await browser.cookies().catch(() => [])
   const hits = cookies.filter((c) => c?.name === 'authorization' && /(^|\.)yun\.139\.com$/i.test(String(c?.domain ?? '')))
   const pick = hits.find((c) => c?.value) ?? hits[0]
   if (!pick?.value) return undefined
@@ -179,14 +179,7 @@ export async function browserRefreshHarvest({ profilePath, browser: executable, 
   try {
     const deadline = Date.now() + timeoutMs
     let cookie = await harvestYunAuth(browser).catch(() => undefined)
-    if (!cookie) {
-      const { targetInfos } = await browser.send('Target.getTargets')
-      const page = targetInfos.find(target => target.type === 'page')
-      if (page) {
-        const { sessionId } = await browser.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })
-        await browser.send('Page.navigate', { url: 'https://yun.139.com/' }, sessionId).catch(() => {})
-      }
-    }
+    if (!cookie && (await browser.pages()).length) await browser.goto('https://yun.139.com/').catch(() => {})
     // 等 settle 窗口（页面应用启动 + 可能的 tokenRefresh），Cookie 有变化就用新的。
     const first = cookie?.value
     const settleDeadline = Math.min(Date.now() + settleMs, deadline)

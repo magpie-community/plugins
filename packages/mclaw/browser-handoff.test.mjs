@@ -14,7 +14,7 @@ import { fakeBrowserModule } from './fake-browser.mjs'
 
 const cookieBrowser = (captured) => ({
   exited: false,
-  send: async () => ({ cookies: [{ name: 'authorization', value: TICKET_A, domain: 'yun.139.com', path: '/' }] }),
+  cookies: async () => [{ name: 'authorization', value: TICKET_A, domain: 'yun.139.com', path: '/' }],
   close: async () => { captured.closed = (captured.closed ?? 0) + 1 },
 })
 const openSeam = (captured) => async (args) => {
