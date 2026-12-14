@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/page-smart-title",
-  "version": "0.3.0",
-  "description": "自动为本机会话起标题，跨 Agent 搜索任务、查看估计进度。Find tasks across agents in Magpie with automatic titles and estimated progress.",
+  "version": "0.4.0",
+  "description": "Search agent sessions in Magpie and optionally update native titles in Codex, DeepSeek Harness, Pi, Claude Code and OpenCode 2.",
   "type": "module",
   "license": "MIT",
   "keywords": ["magpie", "magpie-plugin", "magpie-page", "session-title"],
@@ -10,12 +10,21 @@
     "url": "git+https://github.com/magpie-community/plugins.git",
     "directory": "packages/page-smart-title"
   },
-  "files": ["smart-title.hooks.mjs", "title-policy.mjs", "snapshot.mjs", "page/index.html", "page/icon.svg", "page/app.js", "page/style.css"],
+  "files": [
+    "smart-title.hooks.mjs", "title-policy.mjs", "snapshot.mjs",
+    "page/index.html", "page/icon.svg", "page/app.js", "page/style.css",
+    "native/README.md", "native/setup.mjs", "native/pi.mjs",
+    "native/claude/adapter.mjs", "native/claude/hook.mjs", "native/claude/package.json",
+    "native/codex/config.example.json", "native/codex/scripts/install.py",
+    "native/codex/hooks/*.mjs", "native/codex/hooks/*.py",
+    "native/dsh/index.mjs", "native/dsh/README.md",
+    "native/opencode/adapter.mjs", "native/opencode/server.js", "native/opencode/package.json", "native/opencode/README.md"
+  ],
   "scripts": {
-    "test": "node --test tests/smart-title.test.mjs tests/snapshot.test.mjs tests/page.test.mjs"
+    "test": "node --test tests/*.test.mjs native/dsh/dsh.test.mjs native/opencode/adapter.test.mjs native/codex/tests/desktop_title.test.mjs"
   },
   "magpie": {
-    "name": "智能标题 · 跨 Agent 会话搜索",
+    "name": "智能标题 · 原生会话命名与搜索",
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NiA5NiIgd2lkdGg9Ijk2IiBoZWlnaHQ9Ijk2Ij4KICA8ZyBzdHJva2UtbGluZWpvaW49InJvdW5kIiBmaWxsPSIjNjhlMWNhIiBzdHJva2U9IiNiY2Y4ZWQiIHN0cm9rZS13aWR0aD0iMTAiPgogICAgPHBhdGggaWQ9ImJ1YmJsZSIKICAgICAgZD0iTTcgNDUgMTAgMTVRMTEgNSAyMCAxMEwzNyAyMVE0OCAxOSA1OSAyMUw3NiAxMFE4NSA1IDg2IDE1TDg5IDQ1UTk0IDc1IDU2IDc3SDQyTDIyIDg4UTE3IDkwIDE4IDg0TDIxIDcyUTQgNjUgNyA0NVoiLz4KICAgIDx1c2UgaHJlZj0iI2J1YmJsZSIgc3Ryb2tlPSIjMTUzNTRhIiBzdHJva2Utd2lkdGg9IjYiLz4KICA8L2c+CiAgPHBhdGggZmlsbD0iI2ZmOTI5NSIgZD0ibTE2IDMxIDEtMTQgMTIgOFptNjQgMC0xLTE0LTEyIDhaIi8+CiAgPHBhdGggZmlsbD0iI2ZmZmRmMiIgZD0iTTEzIDUyQzEzIDM2IDMxIDMwIDQ4IDQwIDY1IDMwIDgzIDM2IDgzIDUyUTgzIDcxIDQ4IDcxVDEzIDUyIi8+CiAgPHBhdGggZmlsbD0iI2ZmOTI5NSIgZD0iTTE3IDU2YTYgNCAwIDEgMCAxMiAwIDYgNCAwIDEgMC0xMiAwbTUwIDBhNiA0IDAgMSAwIDEyIDAgNiA0IDAgMSAwLTEyIDAiLz4KICA8ZyBmaWxsPSIjMTUzNTRhIj4KICAgIDxlbGxpcHNlIGN4PSIzMSIgY3k9IjQ4IiByeD0iNSIgcnk9IjYuNSIvPgogICAgPGVsbGlwc2UgY3g9IjY1IiBjeT0iNDgiIHJ4PSI1IiByeT0iNi41Ii8+CiAgPC9nPgogIDxjaXJjbGUgZmlsbD0id2hpdGUiIGN4PSIyOS41IiBjeT0iNDUuNSIgcj0iMS43Ii8+CiAgPGNpcmNsZSBmaWxsPSJ3aGl0ZSIgY3g9IjYzLjUiIGN5PSI0NS41IiByPSIxLjciLz4KICA8cGF0aCBkPSJNNDAgNTRxMyA4IDggMSA1IDcgOC0xIiBmaWxsPSJub25lIiBzdHJva2U9IiMxNTM1NGEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLXdpZHRoPSI0LjUiLz4KPC9zdmc+Cg==",
     "hooks": "./smart-title.hooks.mjs",
     "page": {

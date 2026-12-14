@@ -1,3 +1,7 @@
 /page/sessions.generated.js
 /page/sessions.generated.js.*
 /*.tgz
+/native/claude/state/
+/native/claude/node_modules/
+/native/claude/package-lock.json
+__pycache__/

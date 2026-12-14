@@ -1,0 +1,15 @@
+{
+  "generation": "local",
+  "local_policy": null,
+  "every": 1,
+  "first_turn": true,
+  "allow_existing_titles": false,
+  "first_turn_wait_sec": 2,
+  "review_delay_sec": 0.3,
+  "title_model": null,
+  "title_effort": "low",
+  "max_title_chars": 40,
+  "statuses": ["进行中", "待验证", "已完成", "持续优化"],
+  "categories": ["需求", "BUG", "排查", "调研", "优化", "SQL", "运维"],
+  "custom_prompt": null
+}

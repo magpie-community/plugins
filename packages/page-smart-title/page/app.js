@@ -3,7 +3,7 @@
 const statusNames = { "进行中": "working", "待验证": "pending", "已完成": "done", "持续优化": "ongoing" };
 const agentNames = new Map([
   ["codex", "Codex"], ["claude", "Claude"], ["claude-code", "Claude Code"], ["opencode", "OpenCode"],
-  ["gemini", "Gemini"], ["cursor", "Cursor"], ["dsh", "DSH"], ["aider", "Aider"],
+  ["gemini", "Gemini"], ["cursor", "Cursor"], ["dsh", "DSH"], ["pi", "Pi"], ["aider", "Aider"],
 ]);
 const batchSize = 40;
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {

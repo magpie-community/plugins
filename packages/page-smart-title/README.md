@@ -1,12 +1,14 @@
 # <img src="page/icon.svg" width="36" height="36" alt=""> Smart Title · 智能标题
 
-想找之前修登录问题的会话？在「智能标题」里搜「登录」，就能看到相关标题、使用的 Agent 和估计进度。带独立标识的 Codex 子任务也会单独列出。
+让会话标题随任务进度更新，例如从「(待验证) BUG-修复登录」变为「(已完成) BUG-修复登录」。在 Magpie 里搜「登录」，也能跨 Agent 找到相关会话。
+
+**要在原客户端里改名，请先按[原生标题安装说明](native/README.md)启用对应适配器。** 支持 Codex、DeepSeek Harness、Pi、Claude Code 和 OpenCode 2。安装 Magpie 插件不会自动修改其他客户端的配置。
 
 Find a task across local coding agents without opening each conversation. The sidebar lists up to 200 recent sessions and identifiable subtasks. Filter by agent, task type or progress, or search titles and short session hashes. The UI and status labels are in Chinese. The topic keeps the language of the request.
 
-The gateway hook uses local rules on user text and replies. It makes no additional model requests and leaves the request, reply and native session titles untouched. [Session Title](https://github.com/magpie-community/plugins/tree/main/packages/session-title) formats a client's native title requests. The two plugins can run together.
+The gateway hook alone uses local rules, makes no additional model requests and never writes to another client. [Optional client adapters](native/README.md) update native session names from inside Codex, DeepSeek Harness, Pi, Claude Code or OpenCode 2. Each runs independently of the gateway, including for traffic outside Magpie. Enable and remove each separately. [Session Title](https://github.com/magpie-community/plugins/tree/main/packages/session-title) formats initial title requests. Avoid multiple automatic writers in the same client.
 
-![Smart Title with three sample sessions and two subtasks](preview.png)
+![Smart Title with six synthetic examples across five clients](preview.png)
 
 ## Install and try
 
@@ -28,7 +30,7 @@ Send a request from a local agent through Magpie and open **Smart Title** in the
 
 ## 中文说明
 
-在 Magpie 侧栏打开「智能标题」，按 Agent、主任务、子任务和进度筛选最近 200 个会话。标题来自用户文字，进度由本地规则估计，无需额外模型调用。插件保留客户端原生标题，可与「会话命名」一起使用。截图展示的是模拟会话。
+在 Magpie 侧栏打开「智能标题」，按 Agent、主任务、子任务和进度筛选最近 200 个会话。标题来自用户文字，进度由本地规则估计，默认无需额外模型调用。截图展示的是模拟会话。客户端适配器可独立运行，停用 Magpie 插件不会一并停用它们。
 
 插件需要经过 Magpie 的本机请求和稳定会话标识。支持本机直连及内置 Magpie 密钥流量，跳过远程转发和自定义网关密钥。仅在页面可见时自动刷新，也可以点「刷新」。
 

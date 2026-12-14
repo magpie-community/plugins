@@ -1,0 +1,10 @@
+{
+  "name": "opencode-smart-title",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "exports": "./server.js",
+  "dependencies": {
+    "@opencode/plugin": "^2.4.5"
+  }
+}
