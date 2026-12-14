@@ -1,12 +1,14 @@
 {
   "name": "@magpie-community/opencode-agnes-auth",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Agnes AI in OpenCode and magpie: the international site with browser sign-in (Chrome, Edge, Chromium or Brave), live text models, plan usage and USD balance, and the China site (agnes-cn) with an API key",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
   "files": [
     "index.mjs",
+    "browser-runtime.mjs",
+    "proc.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",

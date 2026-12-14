@@ -1,8 +1,7 @@
-import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs"
-import { createServer } from "node:net"
+import { browserCandidates as installed, browserInstallations, browserName, openBrowser } from "./browser-runtime.mjs"
+import { chmodSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, posix, win32 } from "node:path"
+import { join } from "node:path"
 
 // Local browser sign-in: a private Chromium-family browser profile, read
 // through CDP.
@@ -127,52 +126,8 @@ async function accountModels(fetchImpl, key, base = BASE) {
   })
 }
 
-/** The browser's display name for a select prompt: Chrome/Edge/Chromium/Brave. */
-function browserName(path) {
-  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
-  const stem = base.replace(/\.exe$/i, "")
-  // macOS names the executable after the app ("Microsoft Edge"), Windows uses
-  // msedge.exe: match both, and keep "knowledge" from reading as Edge.
-  const lower = stem.toLowerCase()
-  if (lower === "msedge" || /(^|[^a-z])edge([^a-z]|$)/.test(lower)) return "Edge"
-  if (lower.includes("chromium")) return "Chromium"
-  if (lower.includes("brave")) return "Brave"
-  if (lower.includes("chrome")) return "Chrome"
-  return stem
-}
-
-/** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
 function browserSelectEntries(paths) {
-  const seen = new Set()
-  const installs = new Set()
-  const entries = []
-  for (const p of paths) {
-    let real = p
-    try { real = realpathSync(p) } catch {}
-    const key = real || p
-    if (seen.has(key)) continue
-    seen.add(key)
-    const label = browserName(p)
-    // One install can have more than one entry point (Brave's /usr/bin
-    // wrapper and its own binary in /opt/brave.com/brave): the same browser
-    // in the same directory is one choice, not two same-named ones.
-    const cut = Math.max(real.lastIndexOf("/"), real.lastIndexOf("\\"))
-    const install = `${label}\u0000${cut >= 0 ? real.slice(0, cut) : real}`
-    if (installs.has(install)) continue
-    installs.add(install)
-    entries.push({ value: p, hint: p, label })
-  }
-  const counts = new Map()
-  for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
-  const used = new Map()
-  for (const e of entries) {
-    if ((counts.get(e.label) ?? 0) > 1) {
-      const n = (used.get(e.label) ?? 0) + 1
-      used.set(e.label, n)
-      e.label = e.label + " " + n
-    }
-  }
-  return entries
+  return browserInstallations(paths).map(({ path, label }) => ({ value: path, hint: path, label }))
 }
 
 function createPlugin({
@@ -590,14 +545,10 @@ export const _internal = {
   revealApiKey,
   revealProfileKey,
   balanceText,
-  browserArgs,
   browserProfileDir,
   browserName,
-  browserCandidatePaths,
   browserCandidates,
   findBrowser,
-  cdpEvaluate,
-  cdpTarget,
   openChromeSession,
   waitForBrowserToken,
   vendorTime,
@@ -684,21 +635,6 @@ async function balanceOnlyUsage(token, profile, platform, browser) {
   }
 }
 
-function browserArgs(profile, port, url) {
-  return [
-    `--user-data-dir=${profile}`,
-    `--remote-debugging-port=${port}`,
-    "--remote-debugging-address=127.0.0.1",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-sync",
-    "--disable-default-apps",
-    "--disable-background-mode",
-    "--new-window",
-    url,
-  ]
-}
-
 function browserProfileDir(env = process.env, platform = process.platform) {
   if (env.AGNES_PROFILE) return env.AGNES_PROFILE
   if (platform === "win32") {
@@ -711,171 +647,21 @@ function browserProfileDir(env = process.env, platform = process.platform) {
   )
 }
 
-/**
- * 本机 Chromium 系浏览器的标准安装位置，按平台列出（Chrome 优先）。
- * 只构造路径，存不存在由调用方查——测试可以在 Linux 上注入各平台的 env。
- */
-function browserCandidatePaths(platform = process.platform, env = process.env) {
-  const path = platform === "win32" ? win32 : posix
-  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || ""
-  const app = (name) => path.join("/Applications", `${name}.app/Contents/MacOS/${name}`)
-  if (platform === "darwin") {
-    return [
-      app("Google Chrome"),
-      app("Microsoft Edge"),
-      app("Chromium"),
-      app("Brave Browser"),
-      home && path.join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-      home && path.join(home, "Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
-    ]
+function browserCandidates(platform = process.platform, env = process.env, { exists } = {}) {
+  const options = { platform, env, exists }
+  if (env.AGNES_BROWSER) {
+    const picked = installed({ ...options, explicit: env.AGNES_BROWSER })
+    if (picked.length) return picked
   }
-  if (platform === "win32") {
-    const pf = env.PROGRAMFILES || ""
-    const pf86 = env["PROGRAMFILES(X86)"] || ""
-    const local = env.LOCALAPPDATA || ""
-    return [
-      pf && path.join(pf, "Google/Chrome/Application/chrome.exe"),
-      pf86 && path.join(pf86, "Google/Chrome/Application/chrome.exe"),
-      local && path.join(local, "Google/Chrome/Application/chrome.exe"),
-      pf && path.join(pf, "Microsoft/Edge/Application/msedge.exe"),
-      pf86 && path.join(pf86, "Microsoft/Edge/Application/msedge.exe"),
-      pf && path.join(pf, "BraveSoftware/Brave-Browser/Application/brave.exe"),
-      pf86 && path.join(pf86, "BraveSoftware/Brave-Browser/Application/brave.exe"),
-      local && path.join(local, "BraveSoftware/Brave-Browser/Application/brave.exe"),
-    ]
-  }
-  return [
-    "/usr/bin/google-chrome",
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-    "/snap/bin/chromium",
-    "/usr/bin/microsoft-edge",
-    "/usr/bin/brave-browser",
-    "/usr/bin/brave",
-    "/opt/brave.com/brave/brave",
-  ]
-}
-
-/** 本机真实存在的候选浏览器（Chrome 优先，与 findBrowser 同序）；供 select prompt 用。 */
-function browserCandidates(platform = process.platform, env = process.env, { exists = existsSync } = {}) {
-  if (env.AGNES_BROWSER && exists(env.AGNES_BROWSER)) return [env.AGNES_BROWSER]
-  const seen = new Set()
-  return browserCandidatePaths(platform, env).filter((path) => path && exists(path) && !seen.has(path) && seen.add(path))
+  const paths = installed(options)
+  if (platform === "darwin") paths.sort((a, b) => Number(b.startsWith("/Applications/")) - Number(a.startsWith("/Applications/")))
+  return paths
 }
 
 function findBrowser(platform = process.platform, env = process.env, options) {
   return browserCandidates(platform, env, options)[0] ?? ""
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.on("error", reject)
-    server.listen(0, "127.0.0.1", () => {
-      const port = server.address().port
-      server.close(() => resolve(port))
-    })
-  })
-}
-
-async function cdpTarget(port, targetPrefix = "https://platform.agnes-ai.com/") {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
-      signal: AbortSignal.timeout(1200),
-    })
-    if (!res.ok) return null
-    const list = await res.json()
-    return (
-      list.find(
-        (target) =>
-          target?.type === "page" &&
-          typeof target.url === "string" &&
-          target.url.startsWith(targetPrefix) &&
-          target.webSocketDebuggerUrl,
-      ) ?? null
-    )
-  } catch {
-    return null
-  }
-}
-
-function cdpEvaluate(
-  webSocketUrl,
-  expression,
-  timeout = 3000,
-  WebSocketImpl = globalThis.WebSocket,
-) {
-  return new Promise((resolve, reject) => {
-    let ws
-    try {
-      ws = new WebSocketImpl(webSocketUrl)
-    } catch (error) {
-      reject(error)
-      return
-    }
-    const timer = setTimeout(() => {
-      try {
-        ws.close()
-      } catch {}
-      reject(new Error("CDP timed out"))
-    }, timeout)
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
-          id: 1,
-          method: "Runtime.evaluate",
-          params: { expression, returnByValue: true },
-        }),
-      )
-    }
-    ws.onerror = () => {
-      clearTimeout(timer)
-      reject(new Error("CDP connection failed"))
-    }
-    ws.onmessage = (event) => {
-      let message
-      try {
-        message = JSON.parse(String(event.data))
-      } catch {
-        return
-      }
-      if (message.id !== 1) return
-      clearTimeout(timer)
-      try {
-        ws.close()
-      } catch {}
-      if (message.error) {
-        reject(new Error(message.error.message || "CDP evaluation failed"))
-        return
-      }
-      if (message.result?.exceptionDetails) {
-        const details = message.result.exceptionDetails
-        const text =
-          details.exception?.description ||
-          details.exception?.value ||
-          details.text ||
-          "CDP evaluation failed"
-        reject(Object.assign(new Error(String(text)), { fatal: true }))
-        return
-      }
-      resolve(message.result?.result?.value)
-    }
-  })
-}
-
-function waitForExit(child, timeoutMs) {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, timeoutMs)
-    child.once("exit", () => {
-      clearTimeout(timer)
-      resolve()
-    })
-  })
-}
-
-// Chrome can report a transient SecurityError while the login page is loading.
 async function waitForBrowserToken(
   evaluate,
   timeoutMs,
@@ -891,7 +677,7 @@ async function waitForBrowserToken(
       lastFatalText = ""
       fatalSince = 0
     } catch (error) {
-      if (error?.fatal) {
+      if (error?.code === "page_evaluate_failed") {
         const text = String(error.message ?? error)
         const now = Date.now()
         if (text !== lastFatalText) {
@@ -914,6 +700,7 @@ async function openChromeSession(
     targetPrefix = "https://platform.agnes-ai.com/",
     profileDir = browserProfileDir(),
     browser = findBrowser(),
+    headless = false,
   } = {},
 ) {
   if (!browser) {
@@ -921,66 +708,28 @@ async function openChromeSession(
       "Chrome, Edge, Chromium or Brave was not found; set AGNES_BROWSER or use the API key sign-in",
     )
   }
-  const port = await freePort()
-  const profile = profileDir
-  mkdirSync(profile, { recursive: true, mode: 0o700 })
-  try {
-    chmodSync(profile, 0o700)
-  } catch {}
-  const child = spawn(browser, browserArgs(profile, port, url), {
-    stdio: "ignore",
-    detached: false,
-  })
-  activeChrome.add(child)
-  let closed = false
-  let exited = false
-  let spawnError = ""
-  child.once("error", (error) => {
-    spawnError = String(error?.message ?? error)
-    exited = true
-  })
-  child.once("exit", () => {
-    exited = true
-  })
-  let closing = null
-  const session = {
-    profilePath: profile,
-    close,
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 })
+  try { chmodSync(profileDir, 0o700) } catch {}
+  const handle = await openBrowser({ browser, profile: profileDir, url, headless, transport: "port" })
+  activeChrome.add(handle.child)
+  const match = address => address.startsWith(targetPrefix)
+  let page
+  async function evaluate(expression) {
+    if (!page || page.exited || !match(await page.url())) {
+      page = await handle.page({ match, timeout: 0 })
+    }
+    // A redirect can commit between target selection and evaluation.
+    return page.evaluate(`if (location.href.startsWith(${JSON.stringify(targetPrefix)})) { ${expression} }`)
+  }
+  return {
+    profilePath: profileDir,
     evaluate,
-    async token(timeoutMs) {
-      const token = await waitForBrowserToken(evaluate, timeoutMs, {
-        isActive: () => !closed && !exited,
-      })
-      if (spawnError) throw new Error(`The browser failed to start: ${spawnError}`)
-      return token
+    token: timeoutMs => waitForBrowserToken(evaluate, timeoutMs, { isActive: () => !handle.exited }),
+    async close() {
+      await handle.close()
+      activeChrome.delete(handle.child)
     },
   }
-  async function evaluate(expression) {
-    const target = await cdpTarget(port, targetPrefix)
-    if (!target?.webSocketDebuggerUrl) return null
-    return await cdpEvaluate(target.webSocketDebuggerUrl, expression)
-  }
-  function close() {
-    if (closing) return closing
-    closed = true
-    closing = (async () => {
-      activeChrome.delete(child)
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGTERM")
-        } catch {}
-        await waitForExit(child, 2000)
-      }
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGKILL")
-        } catch {}
-        await waitForExit(child, 1000)
-      }
-    })()
-    return closing
-  }
-  return session
 }
 
 function number(value) {
