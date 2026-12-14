@@ -2679,7 +2679,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         watch(null)
         stop(last)
         const id = found?.id
-        const answered = Boolean(resumable && last.text && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying())
+        // a turn that went on past a cut of its history (historyCut) isn't
+        // carried on: its agy holds what the client cut (plugins#2490)
+        const answered = Boolean(resumable && last.text && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying() && !turn.historyCut)
         if (answered) {
           activeConversation = id
           const next = { agy, home, model, tools, helper, conversation: id, scope }
@@ -4744,6 +4746,13 @@ export async function handle(home, input, init = {}) {
       }
       if (replies && waiting.replyAll(replies)) {
         waiting.messages = body.messages
+        // agy still has the history the client cut, and would report all
+        // of it again: this turn finishes there for the calls agy holds,
+        // but is not kept to carry on. The next request starts over from
+        // the client's history, as any other compacted chat does (#1991),
+        // or the client sees its fold undone and folds again
+        // (plugins#2490, as agy-cli's).
+        if (cut) waiting.historyCut = true
         waiting.watch(signal)
         traceToolContinuation(id, "resumed", cut ? "history_cut" : steeredNow ? "image_steered" : heldSteerNow ? "image_held" : fallback ? "unnamed_call" : undefined, waiting.conversation())
         return respond(id, model, waiting, body)

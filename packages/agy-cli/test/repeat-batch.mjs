@@ -12,7 +12,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import {
-  MESSAGES_URL, READ_TOOL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick,
+  MESSAGES_URL, READ_TOOL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick, usageTotal,
 } from "./testkit.mjs"
 
 async function withKit(options, fn) {
@@ -3722,6 +3722,97 @@ test("a fold does not cover an edit after it, or an edit beside an old summary (
     const drops = stderr.lines.filter((row) => row.action === "drop_live")
     assert.equal(drops.length, 1, shape)
     assert.equal(drops[0].reason, "history_mismatch", shape)
+  }
+})
+
+// plugins#2490, shinnamu (agy-cli 0.1.256, a client that folds at 85% of
+// the window): a session reached 435,089 tokens read from the cache plus
+// 11,554 new, 446,643 of Gemini 4 Neon's 524,288. The client folded its
+// history to a summary and a matching tail, the bridge kept the session
+// (#1401), and the next answer reported 446,643 again: the client folded
+// again on every turn, 7 times in 9 minutes.
+const NEON = "agy-cli/gemini-4-neon"
+const SHINNAMU_USAGE = { inputTokens: 11_554, cachedReadTokens: 435_089, outputTokens: 900, totalTokens: 11_554 + 435_089 + 900 }
+const SMALL_USAGE = { inputTokens: 2_100, cachedReadTokens: 38_000, outputTokens: 900, totalTokens: 2_100 + 38_000 + 900 }
+
+async function foldAfterWindow(usage, tail, label) {
+  const stderr = captureStderr()
+  let opened
+  let last
+  let usageAfter
+  try {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        const text = promptText({ prompt: agent.prompt })
+        const current = text.includes("<current_turn>") ? text.slice(text.lastIndexOf("<current_turn>")) : text
+        if (current.includes("TOOL")) {
+          await agent.tool("Read", { path: `/repo/${agent.index}.txt` })
+          await agent.text("after tool")
+          return { stopReason: "end_turn" }
+        }
+        await agent.text(`answer ${agent.index}`)
+        return { stopReason: "end_turn", usage }
+      }
+      const meta = { user_id: `fold-full-${label}` }
+      const body = (messages) => baseBody({ model: NEON, metadata: meta, messages })
+      let messages = [{ role: "user", content: "TOOL read" }]
+      let parsed = await readSse(await kit.request(body(messages)))
+      const call = parsed.content.find((block) => block.type === "tool_use")
+      messages = [...messages, { role: "assistant", content: [call] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: "file body" }] }]
+      parsed = await readSse(await kit.request(body(messages)))
+      assert.equal(parsed.stopReason, "end_turn")
+      messages = [...messages, { role: "assistant", content: parsed.content.filter((block) => block.type === "text") },
+        { role: "user", content: "second question" }]
+      parsed = await readSse(await kit.request(body(messages)))
+      assert.equal(parsed.stopReason, "end_turn")
+      // the window the client reads before it folds
+      assert.equal(usageTotal(parsed.usage), usage.inputTokens + usage.cachedReadTokens, label)
+      const answer = { role: "assistant", content: parsed.content.filter((block) => block.type === "text") }
+      // the client folds the first tool round; the tail after the summary is
+      // the end of what the session has, or the second question edited
+      messages = tail === "matches"
+        ? [...foldSteps(messages, 1, 3), answer, { role: "user", content: "third question" }]
+        : [...foldSteps(messages.slice(0, -1), 1, 3), { role: "user", content: "second question EDITED" }, answer,
+          { role: "user", content: "third question" }]
+      parsed = await readSse(await kit.request(body(messages)))
+      assert.equal(parsed.stopReason, "end_turn")
+      opened = sessionsOpened(kit)
+      last = prompts(kit).at(-1)
+      usageAfter = parsed.usage
+    })
+  } finally {
+    stderr.restore()
+  }
+  return { opened, last, usageAfter, rows: stderr.lines.filter((row) => row.action === "session_new") }
+}
+
+test("a client fold of a session near the model's window starts a new session from the fold (plugins#2490)", async () => {
+  const { opened, last, rows } = await foldAfterWindow(SHINNAMU_USAGE, "matches", "near the window")
+  assert.equal(opened, 2, "the fold went to a new session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live", "history"])
+  // Neon: (524,288 - 65,536) / 2
+  assert.deepEqual(rows[1].fold_full, { window: 446_643, limit: 229_376 })
+  // seeded the normal way: the client's summary and the tail it kept
+  assert.ok(last.includes("<conversation_history>"), "the new session gets the folded history")
+  assert.ok(last.includes("[Compressed conversation section]"), "with the client's summary")
+  assert.ok(last.includes("third question"))
+})
+
+test("a client fold of a session well under the model's window keeps it (plugins#1401, plugins#2490)", async () => {
+  const { opened, last, rows } = await foldAfterWindow(SMALL_USAGE, "matches", "well under")
+  assert.equal(opened, 1, "the fold kept the session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live"])
+  assert.ok(last.includes("third question"))
+  assert.ok(!last.includes("<conversation_history>"), "only the new request goes to agy")
+})
+
+test("a fold whose tail does not match is a new session at any window, not a full fold (plugins#2490)", async () => {
+  for (const [usage, label] of [[SHINNAMU_USAGE, "near the window"], [SMALL_USAGE, "well under"]]) {
+    const { opened, rows } = await foldAfterWindow(usage, "edited", `edited ${label}`)
+    assert.equal(opened, 2, label)
+    assert.deepEqual(rows.map((row) => row.reason), ["no_live", "history"], label)
+    assert.equal(rows[1].fold_full, undefined, label)
   }
 })
 

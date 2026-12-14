@@ -4716,6 +4716,47 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }, 60_000)
     }
 
+    // plugins#2490 (as agy-cli's): the agy the turn went on in still has
+    // every step the client folded, and would report all of it as the
+    // context again; the client, which folded for room, folds again. The
+    // same turn with nothing cut is carried on, as any answered chat is.
+    for (const [shape, { fold, carried }] of Object.entries({
+      "the turn that went on past the cut is not carried on: the next request starts over from the client's chat": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], carried: false },
+      "the same turn with nothing cut is carried on in its conversation": { fold: (steps) => [...initial, ...steps], carried: true },
+    })) {
+      test(`${shape} (plugins#2490)`, async () => {
+        await withCall(async () => {
+          // an agy that starts with a conversation it kept
+          set("AGY_PATH", resumes)
+          try {
+            const { next, folded, turn } = await foldMidTurn(fold)
+            expect(next.finish_reason).toBe("tool_calls")
+            delete process.env.FAKE_TUI_CALL
+            const answered = [...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }]
+            const last = await ask(answered)
+            expect(last.finish_reason).toBe("stop")
+            expect(typed()).toEqual(turn)
+            await settled()
+            const after = await ask([...answered, { role: "assistant", content: last.message.content }, { role: "user", content: "what next?" }])
+            expect(after.finish_reason).toBe("stop")
+            const replay = typed()
+            if (carried) {
+              expect(replay.conversation).toBe(`fake-conversation-${turn.pid}`)
+              expect(replay.prompt).toBe("what next?")
+            } else {
+              expect(replay.conversation ?? null).toBeNull()
+              expect(replay.pid).not.toBe(turn.pid)
+              expect(replay.prompt).toContain("[Summary] read a, b and c")
+              expect(replay.prompt).toContain("what next?")
+            }
+          } finally {
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+            await settled()
+          }
+        })
+      }, 60_000)
+    }
+
     for (const [shape, { fold, batch }] of Object.entries({
       "a summary longer than what it folds": { fold: () => [...initial, { role: "user", content: "[Summary] " + "every line of every file, ".repeat(400) }] },
       // the same messages, a user's words cut in place (a value written

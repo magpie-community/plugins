@@ -3189,6 +3189,8 @@ class Turn {
     this.emittedOutputTokens = tokenCount(this.emittedOutputTokens + usage.output_tokens)
     if (!final) this.toolResponseCount++
     const total = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
+    // what the client now reads as this session's context (foldOverfull)
+    if (total > 0) this.proc.toldWindow = total
     const estimate = this.stepInputEstimates[step.estimateIndex] || step.inputEstimate
     // A response sharing an earlier generation reports that generation's
     // window as read, not a prompt of its own: it teaches neither the
@@ -3724,6 +3726,8 @@ class Proc {
     this.lastCacheRatio = undefined
     // The session's latest window agy measured itself (measuredUsage)
     this.nativeWindow = undefined
+    // The session's latest window as the client was told it (foldOverfull)
+    this.toldWindow = undefined
     this.omittedHistoryTokens = 0
     this.stepUsageTrusted = true
     // Turns that ended here whose final response never settled: the next
@@ -3856,6 +3860,7 @@ class Proc {
     this.omittedHistoryTokens = 0
     this.lastCacheRatio = undefined
     this.nativeWindow = undefined
+    this.toldWindow = undefined
     // agy's store is the session's (sessionDbPath): a generation an
     // earlier conversation left unread lands in its own session's store,
     // never the new one's, so its distrust (settleUsage) ends with it.
@@ -4657,7 +4662,28 @@ class Proc {
     // saw. agy still holds those messages whole, so the session holds as long
     // as everything after the client's summary is what the session has
     // (plugins#1401: each fold dropped the session and replayed ~10 KB).
-    return compactedEarlierHistory(this.expectedMessages, messages)
+    // A fold is the client asking for a smaller context, though: a session
+    // already near the window goes on reporting all of it, and the client
+    // folds again on every turn (plugins#2490). That one starts over from
+    // the folded history instead.
+    return compactedEarlierHistory(this.expectedMessages, messages) && !this.foldOverfull()
+  }
+
+  // The window this session last reported to the client (or agy measured),
+  // and the most a session kept through a client's fold may hold: half the
+  // model's input room (its window less its output). A client folds for
+  // room, and folds at 75-95% of the window (shinnamu's at 85%); under half,
+  // a kept session leaves it at least half the room, while one over half is
+  // back in its folding range within a few turns, or at once: their Gemini 4
+  // Neon session reported 446,643 of 524,288 after every fold (plugins#2490).
+  // null when the session is under it, or either number is unknown.
+  foldOverfull() {
+    const window = Math.max(tokenCount(this.toldWindow), tokenCount(this.nativeWindow?.context))
+    const limits = [this.model, this.selection?.model]
+      .map((id) => (id ? modelLimits(String(id)) : undefined)).find(Boolean)
+    if (!window || !limits) return null
+    const limit = Math.floor((limits.context - limits.output) / 2)
+    return window > limit ? { window, limit } : null
   }
 
   // Clients such as Claude Code normalize tool_use inputs when recording an
@@ -6931,6 +6957,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   }
   let why = forceNew && opts.dropReason ? opts.dropReason : "no_live"
   let historyDiff
+  let foldFull
   let key = convKey
   let siblings = null
   if (existing && !existing.dead && existing.turn && isFreshConversation && !forceNew &&
@@ -7003,6 +7030,8 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       // where the history first differs from the session's, with no text,
       // as drop_live logs it (yetone/magpie#7223)
       if (why === "history") historyDiff = firstHistoryDiff(existing.expectedMessages, matchedHistory)
+      // a client's fold the session was too full to keep (plugins#2490)
+      if (why === "history") foldFull = foldedOverfull(existing, matchedHistory)
       // A client's rewrite replaces history. A rebase would keep the dropped
       // text in agy. Start over in this process only at an idle, compatible
       // boundary, where nothing of the old session is still owed.
@@ -7103,6 +7132,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     ...resume?.step ? { step: true } : {},
     ...resume?.rebase ? { rebase: resume.expectedMessages.length } : {},
     ...historyDiff !== undefined ? { first_diff: historyDiff } : {},
+    ...foldFull ? { fold_full: foldFull } : {},
     ...sessionMcpRetries ? { session_mcp_retries: sessionMcpRetries } : {},
     ...proc.phases,
   })
@@ -7695,6 +7725,13 @@ function compactedEarlierHistory(expected, actual) {
   if (sameHistory(mine, tail)) return true
   return sameToolUseIdentities(mine, tail) &&
     sameHistory(stripToolUseInputs(mine), stripToolUseInputs(tail))
+}
+
+// The window and limit of a session `actual` folds that was too full to keep
+// through the fold (foldOverfull), for the log rows; null otherwise.
+function foldedOverfull(proc, actual) {
+  if (!compactedEarlierHistory(proc.expectedMessages, actual)) return null
+  return proc.foldOverfull()
 }
 
 // Two runs of messages that are the same history: exactly, but for masking,
@@ -13818,6 +13855,9 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                       // where the history the client sent first differs from
                       // the session's, with no text (yetone/magpie#7223)
                       first_diff: historyMatches ? null : firstHistoryDiff(proc.expectedMessages, trailingMessages(body).history),
+                      // a client's fold the session was too full to keep:
+                      // its window and the most kept (plugins#2490)
+                      fold_full: historyMatches ? null : foldedOverfull(proc, trailingMessages(body).history),
                     })
                     acquireOpts.dropReason = dropReason
                     // the same session, resumed at the rows it shares with

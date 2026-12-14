@@ -47,6 +47,14 @@ The limits are agy's own. An evicted process, or one whose instructions, tools
 or model changed, cannot be reused, and the conversation starts on a new one. A
 reused workspace does not guarantee a cache hit.
 
+A fold the client makes keeps the live agy session only while that session is
+well under the model's window: once its last answer read more than half of
+what the window leaves after the model's output (229,376 tokens for Gemini 4
+Neon), the fold opens a new session with the client's transcript, so a client
+that folds near its limit gets the room it made (0.1.259, plugins#2490;
+before, agy's session kept every folded turn and a client that folds at 85%
+folded on every turn).
+
 ## What it is
 
 The plugin runs as a Magpie provider. A client sends an Anthropic Messages
