@@ -2,7 +2,7 @@
 
 ## 0.5.13 — 2026-12-14
 
-- 登录 Cookie 读取与续期页面导航改用共享 Runtime 的 `cookies()`、`pages()`、`goto()` 操作，插件不再直接发送 CDP 命令；Runtime 的原始 `send()` 保留给更高层调用。
+- 登录 Cookie 读取与续期页面导航改用共享 Runtime 的 `cookies()`、`page()`、`page.goto()` 操作，插件不再直接发送 CDP 命令；Runtime 的原始 `send()` 保留给更高层调用。
 
 ## 0.5.12 — 2026-12-14
 

@@ -179,7 +179,10 @@ export async function browserRefreshHarvest({ profilePath, browser: executable, 
   try {
     const deadline = Date.now() + timeoutMs
     let cookie = await harvestYunAuth(browser).catch(() => undefined)
-    if (!cookie && (await browser.pages()).length) await browser.goto('https://yun.139.com/').catch(() => {})
+    if (!cookie) {
+      const page = await browser.page({ timeout: 0 }).catch(() => null)
+      await page?.goto('https://yun.139.com/').catch(() => {})
+    }
     // 等 settle 窗口（页面应用启动 + 可能的 tokenRefresh），Cookie 有变化就用新的。
     const first = cookie?.value
     const settleDeadline = Math.min(Date.now() + settleMs, deadline)

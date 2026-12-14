@@ -184,6 +184,7 @@ test('plain windows reserve the profile without starting CDP', chromium, async (
   const window = await openBrowser(config)
   try {
     assert.equal(window.send, undefined)
+    await assert.rejects(window.page(), { code: 'browser_capability' })
     await assert.rejects(openBrowser({ ...config, lockTimeout: 0 }), { code: 'profile_busy' })
   } finally {
     await window.close()
@@ -230,6 +231,61 @@ test('disconnecting a client does not create or close any tabs on the external b
   }
 })
 
+for (const transport of ['pipe', 'port']) test(`page events and navigation stay on the selected ${transport} tab`, chromium, async t => {
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const handle = await openBrowser({ browser, profile, transport, headless: true, args: extraArgs })
+  try {
+    const first = await handle.page()
+    const second = await handle.newPage()
+    const visited = []
+    await first.send('Page.enable')
+    await second.send('Page.enable')
+    const off = first.on('Page.frameNavigated', ({ frame }) => visited.push(frame.url))
+    await second.goto('data:text/plain,second')
+    await second.waitForURL(url => url.endsWith(',second'), { timeout: 10000 })
+    await first.goto('data:text/plain,first')
+    await first.waitForURL(url => url.endsWith(',first'), { timeout: 10000 })
+    assert.equal(await first.evaluate(suffix => location.href + suffix, '!'), 'data:text/plain,first!')
+    off()
+    await first.goto('data:text/plain,changed')
+    await first.waitForURL(url => url.endsWith(',changed'), { timeout: 10000 })
+    assert.deepEqual(visited, ['data:text/plain,first'])
+    const selected = await handle.page({ match: url => url.endsWith(',second') })
+    assert.equal(selected.targetId, second.targetId)
+    const detached = new Promise(resolve => selected.on('close', resolve))
+    await second.close()
+    await detached
+    await assert.rejects(handle.page({ match: url => url.endsWith(',second'), timeout: 100 }), { code: 'cdp_timeout' })
+    assert.equal(selected.exited, true)
+  } finally { await handle.close() }
+})
+
+test('a route can answer a request without sending it to the origin and release it afterwards', chromium, async t => {
+  const server = createServer((req, res) => res.end('origin'))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}`
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const handle = await openBrowser({ browser, profile, headless: true, args: extraArgs })
+  try {
+    const page = await handle.page()
+    await page.goto(base)
+    await page.waitForURL(url => url === base + '/')
+    const off = await page.route(base + '/*', request => {
+      if (request.url() === base + '/callback') return request.fulfill({ body: 'handled', contentType: 'text/plain' })
+      if (request.url() === base + '/public') return request.continue()
+    })
+    const read = path => page.evaluate(path => fetch(path).then(r => r.text(), () => 'blocked'), path)
+    assert.equal(await read('/callback'), 'handled')
+    assert.equal(await read('/public'), 'origin')
+    assert.equal(await read('/private'), 'blocked')
+    await off()
+    assert.equal(await read('/callback'), 'origin')
+  } finally { await handle.close() }
+})
+
 test('a local browser opens its pages, navigates, evaluates and reads cookies as behaviors', chromium, async t => {
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html')
@@ -243,14 +299,16 @@ test('a local browser opens its pages, navigates, evaluates and reads cookies as
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const handle = await openBrowser({ browser, profile, transport: 'port', headless: true, url: base + '/start', args: extraArgs })
   try {
+    const page = await handle.page({ match: url => url === base + '/start' })
+    const title = () => page.evaluate(`document.readyState === 'loading' ? new Promise(resolve => addEventListener('DOMContentLoaded', () => resolve(document.title), { once: true })) : document.title`)
     assert.deepEqual(await handle.pages(), [base + '/start'])
-    assert.equal(await handle.url(), base + '/start')
-    assert.equal(await handle.evaluate('document.title'), 'start')
+    assert.equal(await page.url(), base + '/start')
+    assert.equal(await title(), 'start')
     assert.deepEqual(await handle.cookies(), [])
-    await handle.goto(base + '/next')
-    for (const end = Date.now() + 10000; Date.now() < end && (await handle.url()) !== base + '/next';) await new Promise(r => setTimeout(r, 30))
-    assert.equal(await handle.url(), base + '/next')
-    assert.equal(await handle.evaluate('document.title'), 'next')
+    await page.goto(base + '/next')
+    await page.waitForURL(url => url === base + '/next', { timeout: 10000 })
+    assert.equal(await page.url(), base + '/next')
+    assert.equal(await title(), 'next')
     assert.equal((await handle.cookies()).find(c => c.name === 'session')?.value, 'local')
   } finally {
     assert.equal((await handle.close()).forced, false)
