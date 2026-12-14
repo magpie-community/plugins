@@ -668,13 +668,20 @@ test("parseModels reads the picker's list", () => {
   expect(slug("Gemini 3.6 Flash")).toBe("gemini-3.6-flash")
 })
 
+test("parseModels skips null entries in slot 15", () => {
+  const payload = new Array(16).fill(null)
+  payload[15] = [null, ["fbb127bbb056c959", "Flash"]]
+  const raw = `)]}'\n${JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(payload)]])}\n`
+  expect(parseModels(raw)).toEqual({ "gemini-flash": { name: "Flash", hex: "fbb127bbb056c959", mode: 1 } })
+})
+
 // ---- the plugin ----
 
 const SIGNED_IN = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/profile", expires: 0, accountId: "someone@example.com" }
 const VISITOR = { type: "oauth", access: "anonymous", refresh: "", expires: 0, accountId: "anonymous" }
 
 async function load(g, auth, extra = {}) {
-  const p = I.createPlugin({ fetchImpl: g, newId: () => "call_1", ...extra })
+  const p = I.createPlugin({ fetchImpl: g, newId: () => "call_1", browserList: () => [], ...extra })
   const l = await p.auth.loader(async () => auth)
   const ask = (body) => l.fetch(I.BASE + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
   return { p, l, ask }
@@ -1030,7 +1037,7 @@ test("the sign-in method signs in through the browser and names the account by i
   const [google, visitor] = p.auth.methods
   const ok = await (await google.authorize()).callback()
   expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
-  expect(ok.refresh.startsWith("/root/")).toBe(true)
+  expect(path.dirname(ok.refresh)).toBe(path.normalize("/root"))
   expect(cookiesOf(ok)).toEqual(COOKIES)
   const none = I.createPlugin({ fetchImpl: g, browser: { ...browser, signIn: async () => ({ state: "none", closed: false }) } })
   expect((await (await none.auth.methods[0].authorize()).callback()).type).toBe("failed")
@@ -1291,4 +1298,89 @@ test("hosts without card actions retain the web-only provider", async () => {
   expect(auth.provider).toBe("gemini-web")
   expect(auth.usage).toBeUndefined()
   expect(auth.action).toBeUndefined()
+})
+
+test("streaming JSON tool_calls emits tool_calls delta and stops with tool_calls", async () => {
+  const raw = reply(PONG, 'Checking.\n{"tool_calls":[{"name":"lookup","arguments":{"q":"rivers"}}]}')
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/app": new Response(PAGE()),
+      "/_/BardChatUi/data/batchexecute": { POST: () => new Response(")]}'\n") },
+      "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": { POST: () => new Response(raw) },
+    },
+  })
+  try {
+    const p = I.createPlugin({ fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname + new URL(url).search, server.url), init), newId: () => "call_json_1", browserList: () => [] })
+    const { fetch: call } = await p.auth.loader(async () => SIGNED_IN)
+    const res = await call(I.BASE + "/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-auto", stream: true, messages: [{ role: "user", content: "check" }], tools: [{ type: "function", function: { name: "lookup", parameters: {} } }] }),
+    })
+    expect(res.status).toBe(200)
+    const events = (await res.text()).split("\n\n").filter((x) => x.startsWith("data: ") && !x.includes("[DONE]")).map((x) => JSON.parse(x.slice(6)))
+    const content = events.map((e) => e.choices[0]?.delta?.content ?? "").join("")
+    const calls = events.flatMap((e) => e.choices[0]?.delta?.tool_calls ?? [])
+    expect(content).toBe("Checking.\n")
+    expect(calls).toEqual([{ index: 0, id: "call_json_1", type: "function", function: { name: "lookup", arguments: '{"q":"rivers"}' } }])
+    expect(events.some((e) => e.choices[0]?.finish_reason === "tool_calls")).toBe(true)
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("non-streaming completion flattens tool history, tool_choice and json_schema response_format", async () => {
+  let sentPrompt = ""
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/app": new Response(PAGE()),
+      "/_/BardChatUi/data/batchexecute": { POST: () => new Response(")]}'\n") },
+      "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": {
+        POST: async (req) => {
+          const form = await req.formData()
+          sentPrompt = JSON.parse(JSON.parse(String(form.get("f.req")))[1])[0][0]
+          return new Response(reply(PONG, '{"ok":true}'))
+        },
+      },
+    },
+  })
+  try {
+    const p = I.createPlugin({ fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname + new URL(url).search, server.url), init), browserList: () => [] })
+    const { fetch: call } = await p.auth.loader(async () => SIGNED_IN)
+    const res = await call(I.BASE + "/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "gemini-auto",
+        tool_choice: { type: "function", function: { name: "ping" } },
+        response_format: { type: "json_schema", json_schema: { schema: { type: "object" } } },
+        tools: [{ type: "function", function: { name: "ping", description: "Ping", parameters: { type: "object" } } }],
+        messages: [
+          { role: "system", content: "Be concise." },
+          { role: "user", content: [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url: "https://x" } }] },
+          { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "ping", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "c1", content: "pong" },
+        ],
+      }),
+    })
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.choices[0].message.content).toBe('{"ok":true}')
+    expect(data.choices[0].finish_reason).toBe("stop")
+    expect(sentPrompt).toContain("You must call the tool ping now.")
+    expect(sentPrompt).toContain("[image omitted: only text reaches this model]")
+    expect(sentPrompt).toContain("[tool result of ping]\npong")
+    expect(sentPrompt).toContain('It must match this JSON Schema: {"type":"object"}')
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("invalid route or malformed JSON body returns 404 or 400", async () => {
+  const p = I.createPlugin({ browserList: () => [] })
+  const { fetch: call } = await p.auth.loader(async () => SIGNED_IN)
+  expect((await call(I.BASE + "/models", { method: "GET" })).status).toBe(404)
+  expect((await call(I.BASE + "/chat/completions", { method: "POST", body: "{not json" })).status).toBe(400)
 })

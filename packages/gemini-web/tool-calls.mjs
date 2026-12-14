@@ -17,6 +17,8 @@ const TOOL_LIMIT_CLAIMS = [
 ]
 
 export const claimsToolLimit = (text) => TOOL_LIMIT_CLAIMS.some((re) => re.test(String(text ?? "")))
+export const hasToolCall = (text) => /<tool_call>|^\s*\{\s*"tool_calls"/m.test(text)
+export const stripEmptyFences = (text) => text.replace(/```[a-z]*\s*```/gi, "")
 
 // plugins#1114 (qoder's #1113): a reply may write its calls as one JSON
 // object in OpenAI's own wire shape, {"tool_calls":[{"name","arguments"}]}.
@@ -128,5 +130,5 @@ export function parse(text, newId = () => "call_" + Math.random().toString(36).s
   }
   const calls = found.concat(lifted).map((fn) => ({ id: newId(), type: "function", function: fn }))
   // fences left empty around a call (```xml … ```) are not text
-  return { text: calls.length ? rest.replace(/```[a-z]*\s*```/gi, "").trim() : rest, calls, raw: rest }
+  return { text: calls.length ? stripEmptyFences(rest).trim() : rest, calls, raw: rest }
 }

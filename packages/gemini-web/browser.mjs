@@ -8,7 +8,7 @@
 // profile is kept: when the cookies stop working, the same profile is
 // opened again without a window and the browser renews them itself.
 import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, posix, win32 } from "node:path"
@@ -79,6 +79,30 @@ export function browserCandidates(platform = process.platform, env = process.env
   if (env.GEMINI_WEB_BROWSER && exists(env.GEMINI_WEB_BROWSER)) return [env.GEMINI_WEB_BROWSER]
   const seen = new Set()
   return browserCandidatePaths(platform, env).filter((p) => p && exists(p) && !seen.has(p) && seen.add(p))
+}
+
+export function browserName(path) {
+  const stem = (String(path ?? "").split(/[\\/]/).pop() ?? "").replace(/\.exe$/i, ""), lower = stem.toLowerCase()
+  // Word-boundary match avoids matching substrings like "knowledge" as Edge.
+  if (lower === "msedge" || /(^|[^a-z])edge([^a-z]|$)/.test(lower)) return "Edge"
+  if (lower.includes("chromium")) return "Chromium"
+  if (lower.includes("brave")) return "Brave"
+  return lower.includes("chrome") ? "Chrome" : stem
+}
+
+export function browserSelectEntries(paths) {
+  const seen = new Set(), installs = new Set(), entries = [], counts = new Map(), used = new Map()
+  for (const p of paths) {
+    let real = p; try { real = realpathSync(p) } catch {}
+    const label = browserName(p), cut = Math.max(real.lastIndexOf("/"), real.lastIndexOf("\\"))
+    // Collapse wrapper scripts and binaries sharing one install directory into one choice.
+    const install = `${label}\u0000${cut >= 0 ? real.slice(0, cut) : real}`
+    if (seen.has(real || p) || installs.has(install)) continue
+    seen.add(real || p); installs.add(install); entries.push({ value: p, hint: p, label })
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  for (const e of entries) if (counts.get(e.label) > 1) { const n = (used.get(e.label) ?? 0) + 1; used.set(e.label, n); e.label += " " + n }
+  return entries
 }
 
 export function browserArgs(profile, port, url, { headless = false } = {}) {
