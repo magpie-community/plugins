@@ -36,8 +36,8 @@ test("a Max account: its 5 hours, its credits second, where magpie shows two win
   const reset = Date.now() + 3600_000
   const week = Date.now() + 72 * 3600_000
   const { u, seen } = await run(api, {
-    "/alpha/billing/subscriptions": { success: true, data: { planId: "individual-max-monthly", status: "active", currentPeriodEnd: "2026-10-28T00:00:00Z", cancelAtPeriodEnd: true } },
-    "/alpha/billing/credits": {
+    "/v1/billing/subscriptions": { success: true, data: { planId: "individual-max-monthly", status: "active", currentPeriodEnd: "2026-10-28T00:00:00Z", cancelAtPeriodEnd: true } },
+    "/v1/billing/credits": {
       credits: { monthlyCredits: 100.5, purchasedCredits: 10, freeCredits: 0 },
       windowLimits: { limited: true, fiveHour: { used: 25, cap: 100, resetAt: reset }, weekly: { used: 30, cap: 300, resetAt: week } },
     },
@@ -58,42 +58,42 @@ test("a Max account: its 5 hours, its credits second, where magpie shows two win
 
 test("no plan: the credits bought are a balance", async () => {
   const { u } = await run(api, {
-    "/alpha/billing/subscriptions": { success: true, data: null },
-    "/alpha/billing/credits": { credits: { monthlyCredits: 0, purchasedCredits: 7.25, freeCredits: 0 } },
+    "/v1/billing/subscriptions": { success: true, data: null },
+    "/v1/billing/credits": { credits: { monthlyCredits: 0, purchasedCredits: 7.25, freeCredits: 0 } },
   })
   expect(u).toEqual({ signIn: "renewed", plan: "No plan", balance: "$7.25", windows: [] })
 })
 
 test("Go: the month's $10 is the pool", async () => {
   const { u } = await run(api, {
-    "/alpha/billing/subscriptions": { data: { planId: "individual-go", status: "active" } },
-    "/alpha/billing/credits": { credits: { monthlyCredits: 4 } },
+    "/v1/billing/subscriptions": { data: { planId: "individual-go", status: "active" } },
+    "/v1/billing/credits": { credits: { monthlyCredits: 4 } },
   })
   expect(u).toEqual({ signIn: "renewed", plan: "Go", windows: [{ name: "Credits", used: 60, display: "6.00 / 10.00 credits", amount: 6, limit: 10, unit: "credits" }] })
 })
 
 test("credits that can't be read keep the plan and say why", async () => {
   const { u } = await run(api, {
-    "/alpha/billing/subscriptions": { data: { planId: "individual-pro-monthly", status: "active", cancelAtPeriodEnd: false } },
-    "/alpha/billing/credits": 503,
+    "/v1/billing/subscriptions": { data: { planId: "individual-pro-monthly", status: "active", cancelAtPeriodEnd: false } },
+    "/v1/billing/credits": 503,
   })
   expect(u).toEqual({ signIn: "kept", plan: "Pro", renew: "auto", error: "Service Unavailable", windows: [] })
 })
 
 test("a canceled subscription is No plan; an unread one leaves the plan unsaid", async () => {
-  let { u } = await run(api, { "/alpha/billing/subscriptions": { data: { planId: "individual-pro", status: "canceled" } }, "/alpha/billing/credits": 413 })
+  let { u } = await run(api, { "/v1/billing/subscriptions": { data: { planId: "individual-pro", status: "canceled" } }, "/v1/billing/credits": 413 })
   expect(u).toEqual({ signIn: "kept", plan: "No plan", error: "Request Entity Too Large", windows: [] })
   _internal.subsSeen.clear() // a plan read is kept ten minutes
   // a 401 whoami doesn't confirm (404 here) keeps the account; one it
   // does is signed out (signed-out.test.mjs)
-  ;({ u } = await run(api, { "/alpha/billing/subscriptions": 401, "/alpha/billing/credits": 401 }))
+  ;({ u } = await run(api, { "/v1/billing/subscriptions": 401, "/v1/billing/credits": 401 }))
   expect(u).toEqual({ signIn: "kept", error: "Unauthorized", windows: [] })
 })
 
 test("seconds and string amounts read as magpie reads them; a half cent goes to the even one", async () => {
   const { u } = await run(api, {
-    "/alpha/billing/subscriptions": { data: { planId: "individual-pro", status: "active", currentPeriodEnd: 1790000000 } },
-    "/alpha/billing/credits": { credits: { monthlyCredits: "29.875" }, windowLimits: { fiveHour: { used: "5", cap: 0 }, weekly: { used: 150, cap: "100", resetAt: 0 } } },
+    "/v1/billing/subscriptions": { data: { planId: "individual-pro", status: "active", currentPeriodEnd: 1790000000 } },
+    "/v1/billing/credits": { credits: { monthlyCredits: "29.875" }, windowLimits: { fiveHour: { used: "5", cap: 0 }, weekly: { used: 150, cap: "100", resetAt: 0 } } },
   })
   expect(u).toEqual({
     signIn: "renewed",
@@ -114,7 +114,7 @@ test("a slow subscription: the windows go without it, and the next card has it",
   const credits = { credits: { monthlyCredits: 35 }, windowLimits: { limited: true, fiveHour: { used: 1, cap: 100 } } }
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") {
+    if (path === "/v1/billing/subscriptions") {
       await slow
       return Response.json({ data: { planId: "individual-goat", status: "active", cancelAtPeriodEnd: true } })
     }
@@ -132,7 +132,7 @@ test("a slow subscription: the windows go without it, and the next card has it",
 test("a plan read is saved with the key, once", async () => {
   const sets = []
   globalThis.fetch = async (url) =>
-    new URL(String(url)).pathname === "/alpha/billing/subscriptions"
+    new URL(String(url)).pathname === "/v1/billing/subscriptions"
       ? Response.json({ data: { planId: "individual-goat", status: "active" } })
       : Response.json({ credits: { monthlyCredits: 70 } })
   const hooks = await CommandCodePlugin({ client: { auth: { set: async (x) => sets.push(x) } } })
@@ -149,7 +149,7 @@ test("a plan saved stands in for a subscription slow to read: waited for a momen
   let answer
   const slow = new Promise((r) => (answer = r))
   globalThis.fetch = async (url) => {
-    if (new URL(String(url)).pathname === "/alpha/billing/subscriptions") {
+    if (new URL(String(url)).pathname === "/v1/billing/subscriptions") {
       await slow
       return Response.json({ success: false, error: "write CONNECTION_CLOSED" })
     }
@@ -165,8 +165,8 @@ test("a plan saved stands in for a subscription slow to read: waited for a momen
 
 test("a subscription Command Code couldn't read is unread, not No plan", async () => {
   const { u } = await run(api, {
-    "/alpha/billing/subscriptions": { success: false, error: "write CONNECTION_CLOSED db.local:5432" },
-    "/alpha/billing/credits": { credits: { monthlyCredits: 0, purchasedCredits: 0 } },
+    "/v1/billing/subscriptions": { success: false, error: "write CONNECTION_CLOSED db.local:5432" },
+    "/v1/billing/credits": { credits: { monthlyCredits: 0, purchasedCredits: 0 } },
   })
   expect(u.plan).toBeUndefined()
   const hooks = await CommandCodePlugin()

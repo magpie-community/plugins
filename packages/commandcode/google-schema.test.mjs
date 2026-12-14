@@ -4,7 +4,7 @@
 // $defs or definitions … JSON Schema reference:
 // #/properties/func/properties/triggers/items". A tool schema that reuses
 // an earlier part of itself by a JSON pointer has that part written out
-// for a Google model, on the Provider API and on Go's /alpha/generate; a
+// for a Google model, on the Provider API and on Go's /v1/generate; a
 // ref to a direct child of $defs, which Google takes, goes as it came, and
 // every other model's schema goes as it came.
 import { afterEach, expect, test } from "bun:test"
@@ -97,7 +97,7 @@ async function sent(plan, model, schema) {
       out.push(JSON.parse(b).tools[0].function.parameters)
       return Response.json({ choices: [] })
     }
-    if (path === "/alpha/generate") {
+    if (path === "/v1/generate") {
       out.push(JSON.parse(init.body).params.tools[0].input_schema)
       return new Response(JSON.stringify({ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } }) + "\n")
     }
