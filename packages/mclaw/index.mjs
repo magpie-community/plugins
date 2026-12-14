@@ -70,7 +70,7 @@
  *   options.browserDiscovery（选择列表的发现函数）
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { browserInstallations, browserName } from './browser-runtime.mjs'
 import * as browserDefault from './browser.mjs'
 
 const PROVIDER = 'mclaw'
@@ -780,54 +780,10 @@ async function accountModels(provider, { auth } = {}) {
  *  也绝不作为可执行文件路径传给 Runtime。 */
 export const AUTO_BROWSER = '__mclaw_auto__'
 
-/** Select-prompt 的显示名：同一浏览器在 macOS 叫 "Microsoft Edge"、Windows 叫
- *  msedge.exe、Linux 叫 microsoft-edge；归类前先小写，"knowledge.exe" 不该被读成 Edge。
- *  只按完整文件名判断，未知名字原样给出，用户仍看得到找到的是什么。 */
-export function browserName(path) {
-  const parts = String(path ?? '').split(/[\\/]+/).filter(Boolean)
-  const base = parts.pop() ?? ''
-  const stem = base.replace(/\.exe$/i, '')
-  const key = stem.toLowerCase().replace(/[\s_]+/g, '-')
-  // Windows 上 Chromium 版的包名也是 chrome.exe，只有目录名能区分。
-  const dirs = parts.join('/').toLowerCase()
-  if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return 'Edge'
-  if (/^chromium(-browser)?$/.test(key) || (key === 'chrome' && /(^|\/)chromium(\/|$)/.test(dirs))) return 'Chromium'
-  if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return 'Brave'
-  if (key === 'chrome' || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return 'Chrome'
-  return stem
-}
-
-/** 只有真实可启动的文件才进选择列表：与 requireBrowser/validateBrowserExecutable
- *  同一份可执行判定（POSIX 要求 X_OK），别让用户选中一个预检必然拒绝的路径。
- *  按 realpath 的父目录（即安装目录）+ browserName(path) 去重：Debian 的
- *  /usr/bin/google-chrome 与 /opt/google/chrome/chrome realpath 不同，但同属
- *  /opt/google/chrome 且同为 Chrome，只是一款浏览器；Brave 同理。
- *  /usr/bin/chromium 与 /usr/bin/brave 同目录却是不同浏览器，必须都保留。
- *  两套装在不同目录的同款浏览器仍分开。同名多份加序号。 */
+export { browserName }
 export function browserSelectEntries(paths) {
-  const seenInstallations = new Set()
-  const unique = []
-  for (const path of paths) {
-    // 与登录预检同一份可执行判定（browser.mjs 的 isExecutableFile）：别让
-    // 用户选中一个预检必然拒绝的路径。
-    if (path === AUTO_BROWSER || !browserDefault.isExecutableFile(path)) continue
-    let resolved = path
-    try { resolved = realpathSync(path) } catch {}
-    // 用平台正确的分隔符取父目录；Windows 的 \ 与 POSIX 的 / 都支持。
-    const cut = Math.max(resolved.lastIndexOf('/'), resolved.lastIndexOf('\\'))
-    const dir = cut >= 0 ? resolved.slice(0, cut) : resolved
-    const key = `${dir}\0${browserName(path)}`
-    if (seenInstallations.has(key)) continue
-    seenInstallations.add(key)
-    unique.push(path)
-  }
-  const seen = new Map()
-  return unique.map((path) => {
-    const name = browserName(path)
-    const count = (seen.get(name) ?? 0) + 1
-    seen.set(name, count)
-    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
-  })
+  const choices = paths.filter(path => path !== AUTO_BROWSER && browserDefault.isExecutableFile(path))
+  return browserInstallations(choices, { numberFirst: false }).map(({ path, label }) => ({ label, value: path, hint: path }))
 }
 
 /** 与登录预检同一条发现规则：共享 Runtime 的 browserCandidates()（含 Windows

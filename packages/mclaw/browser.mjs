@@ -1,9 +1,9 @@
-import { accessSync, constants, statSync } from 'node:fs'
+import { constants } from 'node:fs'
 import { access, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { browserCandidatePaths, browserCandidates as installed, openBrowser } from './browser-runtime.mjs'
+import { browserCandidatePaths, browserCandidates as installed, isExecutableFile, openBrowser } from './browser-runtime.mjs'
 export { installed as installedBrowserCandidates }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -36,17 +36,7 @@ export { browserCandidatePaths as browserCandidates }
 
 const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium / Brave。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome、Microsoft Edge 或 Brave，或设置 MCLAW_CHROME_PATH=/path/to/browser 指向可执行文件。'
 
-/** 同步可执行判定：选择列表与 validateBrowserExecutable 共用同一规则。
- *  POSIX 要求 X_OK；Windows 只有 F_OK 的语义。 */
-export function isExecutableFile(path, platform = process.platform) {
-  try {
-    if (!statSync(path).isFile()) return false
-    accessSync(path, platform === 'win32' ? constants.F_OK : constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
+export { isExecutableFile }
 
 /** 显式路径的可用性与requireBrowser共用一份校验。 */
 export async function validateBrowserExecutable(path, platform = process.platform) {

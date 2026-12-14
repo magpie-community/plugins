@@ -121,6 +121,17 @@ test('an injected Windows default-browser command is discovered, including Chrom
   assert.equal(new Set(paths).size, paths.length)
 })
 
+test('a configured browser may be a preference or an exclusive choice', t => {
+  const folder = profileDir()
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const file = join(folder, process.platform === 'win32' ? 'chrome.exe' : 'chrome')
+  writeFileSync(file, '', { mode: 0o755 })
+  const missing = join(folder, 'removed')
+  assert.equal(browserCandidates({ preferred: folder })[0], file)
+  assert.deepEqual(browserCandidates({ preferred: folder, explicit: missing }), [])
+  assert.deepEqual(browserCandidates({ preferred: missing }), browserCandidates())
+})
+
 test('an explicit Chrome++ folder is found and keeps the process it started', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), '浏览器 Chrome++ '))
   t.after(() => rmSync(folder, { recursive: true, force: true }))

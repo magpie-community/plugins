@@ -1,7 +1,7 @@
 // Dist installs cannot resolve package dependencies; edit scripts/browser.mjs and run scripts/sync-browser.mjs.
 import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { statSync } from 'node:fs'
+import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -66,7 +66,7 @@ export function browserCandidatePaths({ platform = process.platform, env = proce
     '/usr/bin/microsoft-edge', '/snap/bin/chromium', '/opt/google/chrome/chrome', '/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave']
 }
 
-export function browserCandidates({ explicit, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
+export function browserCandidates({ explicit, preferred, edgeFirst = false, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
   const path = platform === 'win32' ? win32 : posix
   if (explicit) {
     const file = explicit.trim().replace(/^"(.*)"$/, '$1')
@@ -81,13 +81,63 @@ export function browserCandidates({ explicit, platform = process.platform, env =
   // defaultBrowser is the test seam for Windows default-browser discovery;
   // absent that, keep #2462's real registry probe (only in the real process
   // environment, so unit tests never read the host registry).
-  const preferred = defaultBrowser === undefined
+  const registered = defaultBrowser === undefined
     ? (platform === 'win32' && process.platform === 'win32' && env === process.env
       ? (() => { try { return windowsBrowserPath(defaultCommand()) } catch {} })()
       : undefined)
     : (typeof defaultBrowser === 'string' ? windowsBrowserPath(defaultBrowser) : undefined)
-  if (preferred) paths.unshift(preferred)
+  if (edgeFirst) {
+    const x86 = env['PROGRAMFILES(X86)'] || env['ProgramFiles(x86)']
+    const rank = file => (EDGE_RE.test(executableName(file)) ? 0 : 2) + (x86 && file.startsWith(x86) ? 0 : 1)
+    paths.sort((a, b) => rank(a) - rank(b))
+  }
+  if (registered) paths.unshift(registered)
+  if (preferred) paths.unshift(...browserCandidates({ explicit: preferred, platform, env, exists }))
   return [...new Set(paths)].filter(exists)
+}
+
+export function cleanBrowserEnv(env) {
+  const clean = { ...env }
+  for (const key of ['__COMPAT_LAYER', 'COMPAT_LAYER', 'CHROME_HEADLESS', 'ELECTRON_RUN_AS_NODE']) delete clean[key]
+  return clean
+}
+
+export function isExecutableFile(path, platform = process.platform) {
+  if (!isFile(path)) return false
+  try { accessSync(path, platform === 'win32' ? constants.F_OK : constants.X_OK); return true } catch { return false }
+}
+
+export function browserName(path) {
+  const parts = String(path ?? '').split(/[\\/]+/).filter(Boolean)
+  const base = parts.pop() ?? ''
+  const stem = base.replace(/\.exe$/i, '')
+  const key = stem.toLowerCase().replace(/[\s_]+/g, '-')
+  // Windows Chromium also ships as chrome.exe; only the installation directory distinguishes it.
+  const dirs = parts.join('/').toLowerCase()
+  if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return 'Edge'
+  if (/^chromium(-browser)?$/.test(key) || (base.toLowerCase() === 'chrome.exe' && /(^|\/)chromium(\/|$)/.test(dirs))) return 'Chromium'
+  if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return 'Brave'
+  if (key === 'chrome' || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return 'Chrome'
+  return stem
+}
+
+export function browserInstallations(paths, { numberFirst = true } = {}) {
+  const seen = new Set(), installs = new Set(), counts = new Map(), entries = []
+  for (const path of paths) {
+    let real = path
+    try { real = realpathSync(path) } catch {}
+    const name = browserName(path)
+    // A wrapper and a binary in the same installation can have different real paths.
+    const cut = Math.max(real.lastIndexOf('/'), real.lastIndexOf('\\'))
+    const key = `${name}\0${cut < 0 ? real : real.slice(0, cut)}`
+    if (seen.has(real) || installs.has(key)) continue
+    seen.add(real)
+    installs.add(key)
+    const ordinal = (counts.get(name) ?? 0) + 1
+    counts.set(name, ordinal)
+    entries.push({ path, name, ordinal })
+  }
+  return entries.map(({ path, name, ordinal }) => ({ path, label: counts.get(name) > 1 && (numberFirst || ordinal > 1) ? `${name} ${ordinal}` : name }))
 }
 
 export function browserArgs({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [] }) {
