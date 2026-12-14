@@ -1,5 +1,6 @@
-// the fake Loomy upstream: the account domain (HMAC-signed SMS login) and
-// the integration gateway (models, chat, points, first-login) on local ports.
+// the fake Loomy upstream: the account domain (HMAC-signed SMS login), the
+// integration gateway (models, chat, points, first-login) and the website
+// (the daily check-in, behind loomy_web_session) on local ports.
 
 import { createHash, createHmac } from "node:crypto"
 
@@ -51,6 +52,12 @@ export function fakeLoomy() {
     onboardingDone: {},
     onboardingQueries: 0,
     onboardingCompletes: 0,
+    // the website's daily check-in (plugins#2489): the cookie it takes, every
+    // call as it came, and the days credited
+    webSession: "web-sess-1",
+    checkInCalls: [],
+    checkedIn: {},
+    checkInReply: null, // set to {status, type, body} to answer with it instead
     reset() {
       state.smsSent = null
       state.logins = 0
@@ -73,6 +80,10 @@ export function fakeLoomy() {
       state.onboardingDone = {}
       state.onboardingQueries = 0
       state.onboardingCompletes = 0
+      state.webSession = "web-sess-1"
+      state.checkInCalls = []
+      state.checkedIn = {}
+      state.checkInReply = null
     },
   }
   const AK = "2thryby66wxi53sk"
@@ -234,6 +245,21 @@ export function fakeLoomy() {
         return json(200, { code: OK, desc: "ok", data: { dailyBalance: state.dailyBalance } })
       }
 
+      // the earned records as #2489's reporter read them on 2026-12-14 after
+      // the plugin had said 「已签到」: every credit on 12-13 (sign-up and
+      // starter tasks), none on 12-14, and the day's debits all from the
+      // permanent wallet
+      if (url.pathname === "/api/v1/points/records") {
+        const list =
+          url.searchParams.get("recordType") === "earned"
+            ? [
+                { recordType: "earned", amount: 5000, dailyCycleDate: "2026-12-13" },
+                { recordType: "earned", amount: 1000, dailyCycleDate: "2026-12-13" },
+              ]
+            : [{ recordType: "consumed", amount: 40, consumeSource: "permanent", dailyCycleDate: "" }]
+        return json(200, { code: OK, desc: "ok", data: { list, total: list.length } })
+      }
+
       if (url.pathname === "/api/v2/points/records") {
         state.recordsReads++
         return json(200, { code: OK, desc: "ok", data: { balance: 5000, dailyBalance: state.dailyBalance, dailyLimitPoints: 5000, dailyRemainingPoints: state.dailyBalance, list: [], total: 0 } })
@@ -260,5 +286,47 @@ export function fakeLoomy() {
     },
   })
 
-  return { account, gateway, state, accountUrl: `http://127.0.0.1:${account.port}`, gatewayUrl: `http://127.0.0.1:${gateway.port}` }
+  // the website: POST /api/workspace/points/daily-check-in as #2489's
+  // reporter measured it (they gave the 400's code, INVALID_REQUEST, not
+  // its whole body; the envelope around it here is a guess). Only the loomy_web_session cookie is looked at (a
+  // risk header changes nothing); a body without businessDate, or with one
+  // not YYYY-MM-DD ("2026-12-14T00:00"), is 400 INVALID_REQUEST; a good one
+  // is 200 with the day's state, the same on every repeat
+  const web = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url)
+      const bodyText = await req.text()
+      state.checkInCalls.push({ method: req.method, path: url.pathname, headers: Object.fromEntries(req.headers), body: bodyText })
+      if (url.pathname !== "/api/workspace/points/daily-check-in" || req.method !== "POST")
+        return json(404, { success: false, error: { code: "NOT_FOUND" } })
+      if (state.checkInReply) {
+        const r = state.checkInReply
+        return new Response(r.body, { status: r.status, headers: { "content-type": r.type ?? "application/json" } })
+      }
+      const cookie = /(?:^|;\s*)loomy_web_session=([^;]*)/.exec(req.headers.get("cookie") ?? "")?.[1]
+      if (!cookie || cookie !== state.webSession) return json(401, { success: false, error: { code: "UNAUTHORIZED" } })
+      let body = null
+      try {
+        body = JSON.parse(bodyText)
+      } catch {}
+      const date = body?.businessDate
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(400, { success: false, error: { code: "INVALID_REQUEST" } })
+      state.checkedIn[date] = true
+      // the next Beijing midnight after the day, as the reporter's
+      // resetsAt: 2026-12-14 → 2026-12-14T16:00:00.000Z
+      const resetsAt = new Date(Date.parse(`${date}T00:00:00Z`) + 16 * 3600e3).toISOString()
+      return json(200, { success: true, data: { dailyCheckIn: { status: "claimed", amount: 5000, businessDate: date, resetsAt } } })
+    },
+  })
+
+  return {
+    account,
+    gateway,
+    web,
+    state,
+    accountUrl: `http://127.0.0.1:${account.port}`,
+    gatewayUrl: `http://127.0.0.1:${gateway.port}`,
+    webUrl: `http://127.0.0.1:${web.port}`,
+  }
 }

@@ -1,6 +1,6 @@
 # @magpie-community/opencode-loomy-auth
 
-[OpenCode](https://opencode.ai) / [magpie](https://usemagpie.ai) provider 插件：**Loomy（讯飞，`loomyad.xunfei.cn`）**——登录、模型清单、聊天转发、双积分钱包与每日赠送积分刷新（签到）。
+[OpenCode](https://opencode.ai) / [magpie](https://usemagpie.ai) provider 插件：**Loomy（讯飞，`loomyad.xunfei.cn`）**——登录、模型清单、聊天转发、双积分钱包与每日签到（网页会话）。
 
 请求形态移植自 [aimod-cc/agent2api](https://github.com/aimod-cc/agent2api)（MIT）的 `providers/loomy`，按 magpie 插件 API 重写。
 
@@ -8,7 +8,7 @@
 
 ```
 magpie plugin add @magpie-community/opencode-loomy-auth
-magpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴 session」
+magpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴 session」；要签到就同时填网页会话 loomy_web_session
 ```
 
 ## 能力
@@ -20,8 +20,9 @@ magpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴
 - **视频**：Seedance 2.0 / 2.0 Fast / 2.5 等视频模型，按 Loomy 2.0 客户端自己的视频接口走同一网关：`POST {modelBase}/videos` 创建任务（`{model, prompt, size, seconds, generate_audio, frame_images}`，带 `Idempotency-Key`），`GET {modelBase}/videos/{id}` 查进度，`GET {modelBase}/videos/{id}/content` 取 mp4（跳转到下载地址时不带登录态，只跟随公网 https 地址）。magpie 发来的 OpenAI 形态请求在插件里改写：尺寸只有 720p（1280x720，默认）和 1080p（1920x1080），Fast/Mini/Flash 模型只有 720p；时长 4–15 秒；默认带音频；只收一张首帧图（不收尾帧和参考图）；请求体上限 3 MiB。超出这些的请求在插件里直接拒绝，不发给 Loomy。任务状态 `acceptance_unknown` 当作进行中，`cancelled`/`expired` 当作失败并说明原因。
 - **模型**：登录前给静态表（2026-10-16 实抓 `/api/v1/models` 的 chat 模型：DeepSeek-V4.1-Flash / deepseek-v4-flash-0731 / MiniMax-M3 / Kimi-k2.6 / qwen-3.8-max / GLM-5.3-Flash / qwen3.8-flash / spark-x / mimo-v2.5 / auto），登录后以 `GET /api/v1/models` 的实时目录为准（能力位读 `capabilities`，模型能输入/输出什么读 `capabilities.input_modalities`/`output_modalities`，和 Loomy 2.0 客户端一样；2026-11 起目录行是扁平的 `{id, type, input_modalities, context_length, max_output_tokens}`，`type: "video"`/`"image"` 即视频/图片模型，扁平的 `input_modalities` 只补不减（它把能读图的 qwen-3.8-max 标成纯文本），`max_output_tokens` 作输出上限；视频模型因此出现在 magpie 的视频模型列表里；展示名尾部倍率 `(x3.0)` 拆为 rate 字段）。静态表里实时目录没列的 id 登录后不再给出：Loomy 对已下线的 id 不报错，而是悄悄用 spark-x2.6-low 回答（plugins#2273）。`auto` 与自己加的模型保留；目录读不到或为空时保留原表。
 - **余额（usage）**：`GET /api/v2/points/records?...` → 永久积分 + 每日赠送积分两个窗口；每日窗口用厂商自己的 `dailyLimitPoints`/`dailyRemainingPoints` 报「已用/剩余/上限」，厂商未带这一对时按无上限的余额展示（不编造上限）。响应缺余额字段时报 error（"未知"不冒充 0）。路由读的是两者合计的「积分合计」窗口（已用 = 每日已用，上限 = 已用 + 每日剩余 + 永久积分），两个钱包作为 aside 并列展示：每日积分用完、永久积分还有时账号仍可路由；每日剩余积分在北京时间零点失效，用 `runsOutAt`/`runsOut` 报出，让路由先花掉它们。
-- **签到判定**：`first-login` 接口对"当天首登"与"重复调用"都返回成功，插件用调用前后的每日余额差判定——涨了 = `claimed`（今日首登奖励），没涨 = `done`（已领过/无每日钱包）。
-- **每日签到（checkin）**：`POST /api/v1/points/first-login`（body `{}`）——服务端按"当天是否第一次"把每日赠送刷回；按天幂等，重复调=成功。这是厂商客户端自己就会发的那个单请求（判定见上）。
+- **每日签到（checkin）**：`POST https://loomy.xunfei.cn/api/workspace/points/daily-check-in`，带网页会话 Cookie `loomy_web_session`，body `{"businessDate":"YYYY-MM-DD"}`（北京时间的日期，和机器所在时区无关）。这是网页上真正让当日赠送积分入账的签到（plugins#2489）。以前用的网关 `POST /api/v1/points/first-login` 每次都回成功却不发当日积分，插件据此显示「已签到」是假的，现在不再调用它。
+  - **要网页会话**：客户端登录拿到的网关 session 不能当 `loomy_web_session` 用，也没有接口能换（#2489 实测 401/404）。在 loomy.xunfei.cn 网页登录后，从浏览器 Cookie 复制 `loomy_web_session` 的值，登录（短信或粘贴）时填进可选的「网页会话」一栏；已有账号重新登录一次即可。没填的账号照常对话，签到报失败并说明缺什么，不发任何请求。
+  - **判定**：回答 `success: true` 且 `data.dailyCheckIn` 是 `status: "claimed"`、`businessDate` 等于今天，才算今天已签到，记为 `done`（消息里带厂商给的积分数）。这个接口幂等，重复调用回答一模一样，分不出这一次是不是新领的，所以从不报 `claimed`，也不报 `credit`。其它回答（400 `INVALID_REQUEST`、日期不对、`success` 不是 true）都是失败并带上厂商原话；401 或跳转说明网页会话多半过期，不影响账号的登录状态。
 
 ## 账号域签名说明
 
@@ -32,7 +33,8 @@ magpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴
 | 变量 | 默认 |
 |---|---|
 | `LOOMY_XFYUN_BASE_URL` | `https://account.xfinfr.com`（登录域，HMAC 签名；来自客户端安装包 `app.asar` 内解密的 `.env.prod` 的 `VITE_XFYUN_BASE_URL`，是讯飞账号域 CAccount 自己的 host） |
-| `LOOMY_POINTS_BASE_URL` | `https://loomyad.xunfei.cn`（积分/签到/模型网关） |
+| `LOOMY_POINTS_BASE_URL` | `https://loomyad.xunfei.cn`（积分/模型网关） |
+| `LOOMY_WEB_BASE_URL` | `https://loomy.xunfei.cn`（网页，每日签到） |
 
 ## 测试
 
