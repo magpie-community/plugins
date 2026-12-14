@@ -517,6 +517,51 @@ DeepSeek V4 Pro and DeepSeek V4 Flash; Trae Global's serves GPT-5.4,
 Gemini 3 Flash, Kimi K2.5, MiniMax M2 and DeepSeek V3.2. The live list
 replaces either.
 
+### When an ask doesn't become an answer
+
+An ask that never becomes an answer is asked again, up to three asks
+(0.2.74). That is the fetch throwing before it reaches Trae (no route, a
+connection reset, a socket closed under it), Trae's own edge answering
+502/503/504, or the answer's stream staying quiet through its head wait
+before writing a single event. None of the three is a word about the account
+or the model; all three come and go on Trae's side. The waits between asks
+are 400 ms and 1200 ms, with a little jitter so two agents that met one
+failure don't come back on the same millisecond, and the agent cancelling the
+turn cuts them short.
+
+The retried ask is the same request — same `session_id`, same tools, same
+pictures — so Trae reads the attempts as one conversation. That is why it is
+asked again rather than started over: a fresh `session_id` per attempt is
+what Trae's usage detail shows as extra rows, and what its rate limit counts
+against the account. A 429 is never asked again: that is the account's own
+rate limit, and coming back at it is what builds the run of 4011 that the
+plugin reports as a long refusal rather than a short one.
+
+An ask whose stream wrote its first event is never asked again. From there
+the agent is reading one answer, and a second copy is that answer twice — and
+a turn Trae bills twice — while half a reply followed by a whole one is worse
+than the break. A break after that point ends the stream with its error and
+`[DONE]`, as a failed reply always has.
+
+Two waits bound a body that stays open with nothing in it, which was
+otherwise a turn that never ended: `MAGPIE_TRAE_STREAM_HEAD_MS` (300000) for
+the answer to start, and `MAGPIE_TRAE_STREAM_IDLE_MS` (120000) between events
+once it has started. The answer to start is two waits of that length, one
+after the other: the headers (on the request itself, since no read of a body
+can see headers that never come; a cut reply's next ask is held to this too)
+and then the first event. The header wait is over the moment the headers are
+in — an early `token_usage` inside it is followed by the answer under this
+same length again, so a body that has started is not cut by a timer meant for
+headers that never came. Only a wait that runs out before anything was read
+is asked again: one that runs out after an event — a `token_usage` on its
+own, say, which the first read goes past — ends the turn saying "the answer
+stopped", and a break after the answer started ends it as it always has. A
+wait that runs out lets the connection go. 0 turns either off, and the answer
+is then read to its own end as before.
+`MAGPIE_TRAE_ASK_TRIES` (3) bounds the asks; 1 turns the retries off. With
+`MAGPIE_TRAE_DEBUG=1` each retried ask's line says what became of the one
+before it.
+
 ## Renewal
 
 Trae CN (since 0.2.3) renews the JWT as its clients do, bound to the

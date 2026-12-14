@@ -1117,6 +1117,217 @@ async function browserSignIn(site, { enterprise = false } = {}) {
 
 // ---- requests ---------------------------------------------------------------------
 
+// An ask that never becomes an answer is asked again: the request didn't
+// reach Trae (fetch threw — no route, a reset, a socket closed under it),
+// Trae's edge answered with its own gateway's 502/503/504, or the answer's
+// stream stayed quiet through streamHead before writing one event. None of
+// the three says anything about the account or the model; all three come and
+// go on Trae's side, so the same ask a moment later is the answer.
+//
+// An ask whose stream wrote its first event is never asked again. From there
+// the agent is reading one answer: a second copy is that answer twice (and a
+// turn Trae bills twice), and half a reply followed by a whole one is worse
+// than the break. A break after that point is the turn's own — openai writes
+// the error into the stream and ends it.
+//
+// The retried ask is the same request, session_id and all (see conversation),
+// so Trae reads the attempts as one conversation and not as several. That is
+// why it is asked again rather than started over: a fresh session_id per
+// attempt is what Trae's usage detail shows as extra rows, and what its rate
+// limit counts against the account.
+//
+// The waits grow, and carry a little jitter so two agents that met one edge's
+// failure don't come back on the same millisecond.
+const ASK_TRIES = 3
+const ASK_WAITS = [400, 1200]
+function askTries() {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_ASK_TRIES ?? "", 10)
+  return Number.isFinite(n) && n >= 1 ? n : ASK_TRIES
+}
+function askWait(attempt) {
+  return ASK_WAITS[Math.min(attempt - 1, ASK_WAITS.length - 1)] + Math.floor(Math.random() * 200)
+}
+// a failed ask of this one is Trae's own edge, not a word about the model
+const gatewayFailed = (status) => status === 502 || status === 503 || status === 504
+
+// pause is a wait a cancel cuts short, and one that doesn't hold the process
+// open: an agent that went away must not be answered a moment later
+function pause(signal, ms) {
+  return new Promise((done, no) => {
+    if (signal?.aborted) return no(signal.reason ?? new Error("aborted"))
+    let timer
+    const stop = () => {
+      clearTimeout(timer)
+      no(signal.reason ?? new Error("aborted"))
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", stop)
+      done()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener?.("abort", stop, { once: true })
+  })
+}
+
+// streamHead is how long Trae may take to write an answer's first event, and
+// streamIdle how long it may then stay quiet between events. A body that
+// stays open with nothing in it is a turn that never ends: the host waits on
+// a response whose stream never closes, and nothing here asked again. The
+// first wait is the wide one: a model that reasons for minutes before writing
+// its first event is answered, not cut. The quiet one bounds a stream that
+// started and then stopped, which is what a dead socket looks like.
+//
+// 0 turns a wait off, and an answer is then read to its own end as before.
+const streamHead = () => {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_STREAM_HEAD_MS ?? "", 10)
+  return Number.isFinite(n) && n >= 0 ? n : 300_000
+}
+const streamIdle = () => {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_STREAM_IDLE_MS ?? "", 10)
+  return Number.isFinite(n) && n >= 0 ? n : 120_000
+}
+
+// quiet is a stream Trae left silent past one of those waits. The read is
+// given up (sse's cancel lets the connection go) and the turn is told which
+// wait ran out, so a stall reads as a stall and not as the model's error.
+class Quiet extends Error {
+  constructor(phase, ms) {
+    super(`${phase === "head" ? "no answer started" : "the answer stopped"}: nothing from Trae for ${Math.round(ms / 1000)}s`)
+    this.name = "Quiet"
+    this.phase = phase
+    this.ms = ms
+  }
+}
+
+// readWithin is one read of a body, given up after ms. The read itself can't
+// be timed — it is a promise on the socket — so the wait races it and the
+// caller's cancel is what settles the read (it comes back done). 0 reads
+// with no wait at all.
+function readWithin(reader, ms, phase) {
+  if (!ms) return reader.read()
+  let timer
+  const over = new Promise((_, no) => {
+    timer = setTimeout(() => no(new Quiet(phase, ms)), ms)
+    timer.unref?.()
+  })
+  return Promise.race([reader.read(), over]).finally(() => clearTimeout(timer))
+}
+
+// until is the ask's own signal, plus one abort after ms. The fetch's own
+// wait needs it: a request Trae's edge accepts but doesn't answer with
+// headers is silent in the same way a stalled body is, and no read of the
+// stream can see it, those reads starting only once the headers are in.
+// Every ask is held to it, a continuation round's (more) included.
+function until(signal, ms, phase) {
+  if (!ms) return { signal, reason: () => null, done() {}, dispose() {} }
+  const ctl = new AbortController()
+  let reason = null
+  const timer = setTimeout(() => {
+    reason = new Quiet(phase, ms)
+    ctl.abort(reason)
+  }, ms)
+  timer.unref?.()
+  const stop = () => ctl.abort(signal.reason)
+  if (signal) {
+    if (signal.aborted) ctl.abort(signal.reason)
+    else signal.addEventListener("abort", stop, { once: true })
+  }
+  return {
+    signal: ctl.signal,
+    reason: () => reason,
+    // done: the wait is over and this attempt's body is kept, so the link
+    // stays — the agent cancelling the turn still aborts this fetch, which is
+    // what lets Trae's connection go. Unbinding it here was exactly how a
+    // cancelled answer kept its socket open.
+    done() {
+      clearTimeout(timer)
+    },
+    // dispose: this attempt is thrown away, so nothing should reach it. The
+    // timer and the listener both go: leaving the listener behind put one
+    // more on the request's signal for every retried attempt.
+    dispose() {
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", stop)
+    },
+  }
+}
+
+// askTrae is one llm_utils_chat ask, asked again as askTries allows (see
+// above). {res} is the answer as Trae gave it; {res, it, held, done} is one
+// whose stream started, its first events already read. open turns a body into
+// the parts this plugin reads, so a stream that never wrote anything can be
+// asked again; without it the answer comes back as it is.
+async function askTrae(url, init, { signal, tries = askTries(), open = null, note = "" } = {}) {
+  const say = (what) => {
+    if (traeDebug()) console.error(`trae debug: request ${note} ${what}`)
+  }
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt >= tries
+    // the answer has to start before streamHead is out: the headers, and the
+    // first event with them. A continuation round (more) is held to it too:
+    // open is off there, and its body is only read once the headers are in,
+    // so a header that never comes would otherwise wait forever
+    const began = until(signal, streamHead(), "head")
+    let res
+    try {
+      res = await fetch(url, { ...init, signal: began.signal })
+    } catch (e) {
+      // the agent's own cancel is the agent's, not a failure to ask again
+      const why = began.reason() ?? e
+      began.dispose()
+      if (signal?.aborted || last) throw why
+      say(`didn't become an answer (${why?.message ?? why}); asking again in ${askWait(attempt)}ms`)
+      await pause(signal, askWait(attempt))
+      continue
+    }
+    if (gatewayFailed(res.status) && !last) {
+      say(`answered ${res.status}; asking again in ${askWait(attempt)}ms`)
+      began.dispose()
+      res.body?.cancel?.().catch(() => {})
+      await pause(signal, askWait(attempt))
+      continue
+    }
+    if (!open || !res.ok) {
+      began.done()
+      return { res }
+    }
+    const ct = res.headers.get("content-type") ?? ""
+    // an answer that isn't a stream is an error in a 200: the caller reads it
+    if (!ct.includes("event-stream") && ct.includes("json")) {
+      began.done()
+      return { res }
+    }
+    // the headers are in, so the wait for them is over. Leaving began's timer
+    // running through first() would abort a body that already started: an
+    // early token_usage is followed by the answer after streamHead but inside
+    // streamIdle, and the stale head timer would cut it and call it a head
+    // stall. sse's own readWithin owns the head -> idle move from here, and
+    // done() keeps the outer signal attached (dispose() below drops it).
+    began.done()
+    const it = open(res.body)[Symbol.asyncIterator]()
+    try {
+      const { held, done } = await first(it)
+      return { res, it, held, done }
+    } catch (e) {
+      // only a stream that wrote nothing at all is asked again. A Quiet here
+      // is that only in its head phase: an idle one means first had already
+      // read past an event (a token_usage), so Trae had begun the answer and
+      // a second ask would be that answer twice. Anything after the first
+      // event is the turn's own: openai ends the stream with the error.
+      began.dispose()
+      if (!(e instanceof Quiet) || e.phase !== "head" || signal?.aborted || last) {
+        it.return?.()
+        res.body?.cancel?.().catch(() => {})
+        throw e
+      }
+      say(`kept quiet for ${Math.round(e.ms / 1000)}s before any event; asking again`)
+      it.return?.()
+      res.body?.cancel?.().catch(() => {})
+      await pause(signal, askWait(attempt))
+    }
+  }
+}
+
 // headers are the IDE's, for the account and its device. client is the
 // client named instead of the site's own ({version, code}: site.ideClient
 // for a model only the IDE's list has)
@@ -2173,10 +2384,16 @@ async function* debugEnd(rid, parts, limit, cut) {
   }
 }
 
-// sse reads Trae's events: {event, data} for each, data parsed when JSON
+// sse reads Trae's events: {event, data} for each, data parsed when JSON.
+// A read Trae leaves silent is given up after streamHead at the start and
+// streamIdle between events (readWithin): a body that stays open with
+// nothing in it would otherwise be a turn that never ends.
 async function* sse(stream) {
   const reader = stream.getReader()
   const dec = new TextDecoder()
+  const head = streamHead()
+  const idle = streamIdle()
+  let started = false
   let buf = ""
   let event = ""
   let data = []
@@ -2193,8 +2410,9 @@ async function* sse(stream) {
   }
   try {
     for (;;) {
-      const { value, done } = await reader.read()
+      const { value, done } = await readWithin(reader, started ? idle : head, started ? "idle" : "head")
       if (done) break
+      started = true
       buf += dec.decode(value, { stream: true })
       let i
       while ((i = buf.indexOf("\n")) >= 0) {
@@ -5789,12 +6007,16 @@ const makePlugin = (site) => async ({ client }) => {
                 device: for (;;) {
                 const rid = randomUUID()
                 debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
-                const res = await fetch(host + "/api/agent/v3/llm_utils_chat", {
+                // an ask that never became an answer throws, as one that never
+                // reached Trae always has: the turn is not told a model failed
+                // when the way to it did
+                const ask = await askTrae(host + "/api/agent/v3/llm_utils_chat", {
                   method: "POST",
                   headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
                   body: JSON.stringify(sent),
                   signal: ac.signal,
-                })
+                }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
+                const res = ask.res
                 if (traeDebug()) console.error(`trae debug: request ${rid} answered ${res.status} ${res.headers.get("content-type") ?? ""}`)
                 if (!res.ok) {
                   const text = await res.text()
@@ -5820,8 +6042,8 @@ const makePlugin = (site) => async ({ client }) => {
                   if (flip(e.code)) continue device
                   break fns
                 }
-                const it = parts(sse(res.body), Array.isArray(req.tools) ? req.tools : [])[Symbol.asyncIterator]()
-                const { held, done } = await first(it)
+                const it = ask.it
+                const { held, done } = ask
                 const err = held.find((p) => p.error)
                 if (err) {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
@@ -5872,12 +6094,17 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
-                  const r = await fetch(host + "/api/agent/v3/llm_utils_chat", {
+                  // a next ask is asked again when it never became an answer,
+                  // as the first one is: nothing has been read of it yet, and
+                  // the stream is kept alive while it waits (tune.keepEvery).
+                  // open is left off: this answer's own stream reads its first
+                  // event, while the request holds the header wait (askTrae)
+                  const r = (await askTrae(host + "/api/agent/v3/llm_utils_chat", {
                     method: "POST",
                     headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
                     body: JSON.stringify(body),
                     signal: ac.signal,
-                  })
+                  }, { signal: ac.signal, note: id })).res
                   if (traeDebug()) console.error(`trae debug: request ${id} answered ${r.status} ${r.headers.get("content-type") ?? ""} round=${round} wait_ms=${Date.now() - asked}`)
                   if (!r.ok || !(r.headers.get("content-type") ?? "").includes("event-stream")) {
                     r.body?.cancel?.().catch(() => {})
@@ -5951,4 +6178,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }
