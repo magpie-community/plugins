@@ -5,7 +5,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { InkStoneAuthPlugin } from "./index.mjs"
-import { fakeInkStone, ok, poolUsageFixture, packagesFixture } from "./fake.mjs"
+import { fakeInkStone, jwtOf, ok, poolUsageFixture, packagesFixture } from "./fake.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -132,6 +132,40 @@ test("a console 401 for auth.checkin is a plain failure: the host's checkin path
   f.route("POST /api/tokenplan/v1/users/free-grant", () => new Response("", { status: 401 }))
   const r = await p.auth.checkin(async () => auth)
   expect(r).toEqual({ outcome: "failed", message: expect.stringContaining("401") })
+})
+
+test("auth.checkin never posts free-grant with a console token that already ended after renewal failed (#2472)", async () => {
+  const NOW = Date.UTC(2026, 11, 14, 9, 0, 0)
+  const ended = jwtOf({ exp: Math.floor((NOW - 60_000) / 1000) })
+  f = fakeInkStone()
+  serve()
+  const p = await plugin({
+    now: () => NOW,
+    renewSession: async () => ({ token: "", reason: "gone" }),
+  })
+  // magpie retries check-in every 30 minutes; neither call may post the dead
+  // token, and the message must say how to recover
+  for (let i = 0; i < 2; i++) {
+    const r = await p.auth.checkin(async () => ({ ...auth, uaaToken: ended }))
+    expect(r.outcome).toBe("failed")
+    expect(r.message).toContain("Sign in again")
+    expect(r.message).toContain("console session expired")
+  }
+  expect(f.seen.some((r) => r.method === "POST" && r.path.endsWith("/users/free-grant"))).toBe(false)
+})
+
+test("auth.checkin still uses a console token that is near its end but not ended (#2472)", async () => {
+  const NOW = Date.UTC(2026, 11, 14, 9, 0, 0)
+  const soon = jwtOf({ exp: Math.floor((NOW + 5 * 60_000) / 1000) })
+  f = fakeInkStone()
+  serve()
+  const p = await plugin({
+    now: () => NOW,
+    renewSession: async () => ({ token: "", reason: "gone" }),
+  })
+  const r = await p.auth.checkin(async () => ({ ...auth, uaaToken: soon }))
+  expect(r).toEqual({ outcome: "done" })
+  expect(f.seen.filter((r) => r.method === "POST" && r.path.endsWith("/users/free-grant")).length).toBe(1)
 })
 
 test("auth.checkin says a reply's body couldn't be read, and why (#2342)", async () => {

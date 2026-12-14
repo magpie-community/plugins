@@ -877,6 +877,10 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         if (!auth) return { outcome: "failed", message: "sign in again" }
         const token = await ensureFreshToken(auth)
         if (!token) return { outcome: "failed", message: "sign in again" }
+        // Renewal can fall back to the old token while it is still valid (#2472).
+        if (!tokenFresh(token, 0, now())) {
+          return { outcome: "failed", message: "InkStone console session expired. Sign in again to claim free credits." }
+        }
         try {
           const res = await freeGrant(token)
           // 控制台前端明确检查 has_received：为 true 表示已领到。
