@@ -1,0 +1,12 @@
+{
+  "name": "@magpie-community/tools-winfetch",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "description": "Read public HTTPS pages using the current Windows manual proxy, with optional proxy DNS for individually trusted hosts.",
+  "files": ["index.mjs", "reader.mjs", "windows.mjs", "README.md"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/winfetch" },
+  "keywords": ["magpie", "magpie-tools", "opencode-plugin", "mcp", "windows", "system-proxy"],
+  "scripts": { "test": "bun test" }
+}

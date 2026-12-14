@@ -176,6 +176,8 @@
       "summary": { "en": "SearchApi Google web search for every agent: the organic results in rank order, with title, link and snippet. Needs a SearchApi API key.", "zh": "给每个 agent 的 SearchApi Google 网页搜索：按排名返回自然搜索结果，带标题、链接和摘要。需要 SearchApi API key。" } },
     { "package": "@ztxtech/magpie-layer-guard", "name": "Layer Guard", "kind": "tools", "community": true,
       "summary": { "en": "Check where a new file belongs using local project rules. Two MCP tools suggest paths and issue ten-minute receipts. Import the bundled hook to enforce checks on native writes. Requires Python 3.13+ and Node.js 20+.", "zh": "按本地项目规则检查新文件的位置。两个 MCP 工具可建议目录、签发 10 分钟回执。导入随包提供的 Hook 后，客户端会在原生写入前检查回执。需要 Python 3.13+ 和 Node.js 20+。" } },
+    { "package": "@magpie-community/tools-winfetch", "name": "WinFetch", "kind": "tools", "community": true,
+      "summary": { "en": "Read public HTTPS pages on Windows. Follows the manual system proxy switch per request, with optional proxy DNS for individually trusted hosts. No API key or browser.", "zh": "在 Windows 上读取公开 HTTPS 网页。每次请求跟随系统手动代理开关，可为逐个指定的可信域名启用代理解析。无需 API 密钥或浏览器。" } },
     { "package": "@magpie-community/tools-calc", "name": "Calc", "kind": "tools", "community": true,
       "summary": { "en": "Exact arithmetic, unit conversion and calendar date math as tools for every agent: no network, no key.", "zh": "给每个 agent 的精确计算、单位换算和日历日期计算工具：不联网，不需要 key。" } },
     { "package": "@magpie-community/tools-memorysql", "name": "MemorySQL", "kind": "tools", "community": true,
