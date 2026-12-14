@@ -2,6 +2,11 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { AStudioPlugin, _internal } from "./index.mjs"
 import * as astroBrowser from "./browser.mjs"
+import { browserArgs, browserCandidates, windowsBrowserPath } from "./browser-runtime.mjs"
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 const {
   createPlugin,
@@ -1270,7 +1275,7 @@ test("module export is a plugin factory", async () => {
 
 // 假浏览器模块：startBrowserHarvest 立刻给出一个收割结果，removeProfile 记账。
 function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSessionId: "sso-web" }, profilePath = "C:/tmp/astudio-profile" } = {}) {
-  const calls = { started: 0, closed: 0, released: 0, removed: [] }
+  const calls = { started: 0, closed: 0, removed: [] }
   return {
     calls,
     startBrowserHarvest() {
@@ -1279,7 +1284,6 @@ function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSess
         promise: Promise.resolve({
           session,
           profilePath,
-          release: async () => { calls.released++ },
           close: async () => { calls.closed++ },
         }),
         abort: async () => {},
@@ -1332,7 +1336,6 @@ test("web login harvests cookies, exchanges the model token, and drops the brows
   })
   assert.equal(browser.calls.started, 1)
   assert.equal(browser.calls.closed, 1)
-  assert.equal(browser.calls.released, 1)
   // 会话已进 metadata.session，浏览器目录不留第二份凭据。
   assert.deepEqual(browser.calls.removed, ["C:/tmp/astudio-profile"])
 })
@@ -1479,44 +1482,38 @@ test("the same account signed in both ways lands on one accountId", async () => 
 // ---------------------------------------------------------------- browser.mjs
 
 const fakeChrome = (cookies = []) => ({
-  connection: { send: async () => ({ cookies }), closed: false },
+  cookies: async () => cookies,
+  exited: false,
   close: async () => {},
 })
 
 test("browserExecutable uses the Windows default browser command", async () => {
   const expected = "D:\\Portable Chrome++\\chrome.exe"
-  const runs = []
   const executable = await astroBrowser.browserExecutable({
     platform: "win32",
     env: {},
-    run: (file, args) => {
-      runs.push({ file, args })
-      return `"${expected}" --single-argument %1`
-    },
-    accessImpl: async (path) => {
-      if (path !== expected) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
-    },
+    defaultBrowser: `"${expected}" --single-argument %1`,
+    exists: path => path === expected,
   })
   assert.equal(executable, expected)
-  assert.equal(runs.length, 1)
-  assert.equal(runs[0].file, "powershell.exe")
 })
 
 test("browserExecutable parses quoted and bare Windows browser commands", () => {
-  assert.equal(astroBrowser.executableFromWindowsCommand('"C:\\Chrome\\chrome.exe" --single-argument %1'), "C:\\Chrome\\chrome.exe")
-  assert.equal(astroBrowser.executableFromWindowsCommand("C:\\Edge\\msedge.exe --single-argument %1"), "C:\\Edge\\msedge.exe")
-  assert.equal(astroBrowser.executableFromWindowsCommand(""), null)
+  assert.equal(windowsBrowserPath('"C:\\Chrome\\chrome.exe" --single-argument %1'), "C:\\Chrome\\chrome.exe")
+  assert.equal(windowsBrowserPath("C:\\Edge\\msedge.exe --single-argument %1"), "C:\\Edge\\msedge.exe")
+  assert.equal(windowsBrowserPath(""), undefined)
 })
 
-test("browserLaunchArgs adds --portable for a Chrome++ portable directory", async () => {
-  const executable = "D:\\Chrome++\\chrome.exe"
-  const args = await astroBrowser.browserLaunchArgs(executable, ["--user-data-dir=C:\\profile"], {
-    platform: "win32",
-    accessImpl: async (path) => {
-      if (path !== "D:\\Chrome++\\chrome++.ini") throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
-    },
-  })
-  assert.deepEqual(args, ["--portable", "--user-data-dir=C:\\profile"])
+test("browserArgs adds --portable for a Chrome++ portable directory", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "astudio-portable-"))
+  try {
+    await writeFile(join(directory, "chrome++.ini"), "")
+    const args = browserArgs({ browser: join(directory, "chrome.exe"), profile: directory, transport: "pipe" })
+    assert.equal(args[0], "--portable")
+    assert.ok(args.includes(`--user-data-dir=${directory}`))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test("harvestAstronSession prefers the most specific domain and needs ssoSessionId plus account_id", async () => {
@@ -1545,11 +1542,7 @@ test("harvestAstronSession prefers the most specific domain and needs ssoSession
 test("startBrowserHarvest rejects, closes the window, and removes the profile on abort", async () => {
   let closed = 0
   const removed = []
-  const open = async ({ profilePath }) => ({
-    browser: { ...fakeChrome(), close: async () => { closed++ } },
-    profilePath,
-    release: async () => {},
-  })
+  const open = async () => ({ ...fakeChrome(), close: async () => { closed++ } })
   const harvest = astroBrowser.startBrowserHarvest({
     startUrl: "https://example.com",
     profilePath: "C:/tmp/astudio-abort-profile",
@@ -1568,7 +1561,7 @@ test("startBrowserHarvest rejects, closes the window, and removes the profile on
 
 test("startBrowserHarvest times out when no sign-in appears", async () => {
   const removed = []
-  const open = async ({ profilePath }) => ({ browser: fakeChrome(), profilePath, release: async () => {} })
+  const open = async () => fakeChrome()
   const harvest = astroBrowser.startBrowserHarvest({
     startUrl: "https://example.com",
     deadlineMs: 0,
@@ -1880,4 +1873,57 @@ test("a Spark window with no model to count is shown only", async () => {
   assert.equal(spark.aside, true)
   assert.equal(spark.models, undefined)
   assert.equal(exhaustedFor(out.windows, "xopdsv4flash0731in"), false)
+})
+
+const chromium = ["1", "true"].includes(process.env.BROWSER_TEST)
+  ? browserCandidates({ explicit: process.env.ASTUDIO_CHROME_PATH })[0] : process.env.BROWSER_TEST
+
+test("AStudio reads HttpOnly cookies from the login window and removes its profile on cancellation", { skip: !chromium }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "astudio-login-"))
+  const env = { ...process.env, XDG_CACHE_HOME: root, ASTUDIO_CHROME_PATH: `"${chromium}"` }
+  const apiRequests = []
+  const server = createServer((req, res) => {
+    if (req.url === "/api") {
+      apiRequests.push(req.url)
+      res.writeHead(401).end()
+      return
+    }
+    res.setHeader("Set-Cookie", ["account_id=A7; Domain=xfyun.cn; HttpOnly", "ssoSessionId=S7; HttpOnly"])
+    res.end("ok")
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  const profilePath = join(root, "profile")
+  const launch = () => astroBrowser.startBrowserHarvest({
+    startUrl: `http://agent.xfyun.cn:${server.address().port}/`,
+    deadlineMs: 6000,
+    profilePath,
+    open: options => astroBrowser.openBrowser({
+      ...options, env, headless: true,
+      args: ["--no-proxy-server", "--host-resolver-rules=MAP agent.xfyun.cn 127.0.0.1"],
+    }),
+  })
+  let harvest
+  const plugin = createPlugin({
+    browserModule: { ...astroBrowser, browserExecutable: () => astroBrowser.browserExecutable({ env }), startBrowserHarvest: () => harvest = launch() },
+    fetchImpl: (_, init) => fetch(`http://127.0.0.1:${server.address().port}/api`, init),
+  })
+  try {
+    const flow = await webMethod(plugin).authorize({})
+    const { session } = await harvest.promise
+    assert.deepEqual(session, { accountId: "A7", ssoSessionId: "S7" })
+    const locks = join(root, "magpie", "astudio", "profiles")
+    assert.equal((await readdir(locks)).length, 1)
+    const controller = new AbortController()
+    controller.abort()
+    const result = await flow.callback(undefined, { signal: controller.signal })
+    assert.equal(result.type, "failed")
+    assert.deepEqual(apiRequests, [])
+    assert.match(result.error, /取消/)
+    assert.deepEqual(await readdir(locks), [])
+    await assert.rejects(readdir(profilePath), { code: "ENOENT" })
+  } finally {
+    await harvest?.abort()
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })

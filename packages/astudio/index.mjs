@@ -690,13 +690,15 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           label: "浏览器登录（推荐，可多账号）",
           async authorize(_inputs, { signal } = {}) {
             // 先确认本机有 Chrome/Edge：没有就当场报错，别先说「已弹出」再失败。
-            await browserModule.browserExecutable?.()
-            const harvesting = browserModule.startBrowserHarvest({ deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
+            const executable = await browserModule.browserExecutable?.()
+            const harvesting = browserModule.startBrowserHarvest({ executable, deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
             harvesting.promise.catch(() => {})
-            const cleanup = setTimeout(() => { harvesting.abort().catch(() => {}) }, WEB_SIGNIN_WAIT_MS)
+            let cancellation
+            const onAbort = () => cancellation ??= harvesting.abort().catch(() => {})
+            const ensureActive = () => { if (cancellation) throw new Error("登录已取消") }
+            const cleanup = setTimeout(onAbort, WEB_SIGNIN_WAIT_MS)
             // 别让这个兜底定时器拖住宿主的事件循环（测试里变成 5 分钟不退出）。
             cleanup.unref?.()
-            const onAbort = () => { harvesting.abort().catch(() => {}) }
             if (signal?.aborted) onAbort()
             else if (typeof signal?.addEventListener === "function") signal.addEventListener("abort", onAbort, { once: true })
             return {
@@ -711,12 +713,19 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
                 try {
                   harvested = await harvesting.promise
                   const membership = await retryTransient(
-                    () => studioJson("membership/me", { session: harvested.session, fetchImpl, operation: "会员信息" }),
+                    () => {
+                      ensureActive()
+                      return studioJson("membership/me", { session: harvested.session, fetchImpl, operation: "会员信息" })
+                    },
                     sleep,
                   )
                   const uid = String(membership?.uid ?? "").trim()
                   if (!uid) throw new Error("AStudio 账号信息里没有 uid，无法确定账号")
-                  const key = await retryTransient(() => exchangeModelToken(harvested.session, fetchImpl), sleep)
+                  const key = await retryTransient(() => {
+                    ensureActive()
+                    return exchangeModelToken(harvested.session, fetchImpl)
+                  }, sleep)
+                  ensureActive()
                   return {
                     type: "success",
                     key,
@@ -734,9 +743,9 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
                   clearTimeout(cleanup)
                   signal?.removeEventListener?.("abort", onAbort)
                   callbackSignal?.removeEventListener?.("abort", onAbort)
-                  if (harvested) {
+                  if (cancellation) await cancellation
+                  else if (harvested) {
                     await harvested.close().catch(() => {})
-                    await harvested.release()
                     // 会话已收进 metadata.session；浏览器目录是第二份凭据副本，
                     // 成功失败都不留（否则每次重登都在盘上堆一份）。
                     await browserModule.removeProfile(harvested.profilePath)
