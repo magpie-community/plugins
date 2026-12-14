@@ -351,6 +351,12 @@ A chat request picks its variant from the same list without waiting for it
 when it needn't: a list past its 10 minutes is used while a new one is
 asked for, requests at once share one ask, and after an ask fails requests
 go without the list for 5 minutes instead of each waiting for it again.
+If `GetUsableModels` or the `scope: 3` catalog fails (20 s timeout) and
+would drop models from an earlier fuller list — or leave only Auto entries
+on a fresh start — the model-list fetch fails instead of overwriting the
+cached list so magpie keeps the prior list intact rather than delisting
+user picks; explicit `refresh: true` fetches and partial lists bypass the
+10-minute cache (0.2.85).
 
 ## Usage
 

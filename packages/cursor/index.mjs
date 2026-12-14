@@ -48,6 +48,7 @@ const CHAT = "@ai-sdk/openai-compatible"
 const VERSION_FALLBACK = "2026.09.23-86fc751" // the CLI version said when no install names one
 const DEFAULT_CONTEXT = 200_000 // a model Cursor gives no limit for
 const MODELS_KEEP = 10 * 60 * 1000
+const SECONDARY_LIST_MS = 20_000 // GetUsableModels & scope:3 catalog timeout (kurobaRemu on X)
 const CALL = "CallDynamicTool" // how the model calls an MCP tool
 const NO_RESULT = "Tool use was interrupted and did not produce a result."
 const CLI_MARK = "cursor-agent" // an oauth sign-in's refresh when the token is cursor-agent's own
@@ -1428,42 +1429,56 @@ function fitEffort(want, levels) {
 // usable is the account's list, kept a while, by token: Cursor's picker,
 // less the variants the usable list (AgentService/GetUsableModels, what
 // cursor-agent models shows) says the account hasn't got. A picker Cursor
-// can't give is a failure: magpie keeps the list it had. A usable list it
-// can't give leaves the picker as it is.
+// can't give is a failure: magpie keeps the list it had. If a secondary
+// RPC (GetUsableModels or scope 3) fails and drops models from an earlier
+// fuller list — or leaves only Auto entries on a fresh start — that fails
+// too so magpie's keepListed keeps the prior list rather than delisting
+// user picks (kurobaRemu on X). Passing refresh: true bypasses the cache.
 const lists = new Map()
 // listings are the lists being asked for now, by token: callers at once
 // share one ask; listFailed when a token's last ask failed
 const listings = new Map()
 const listFailed = new Map()
-async function usable(tok) {
+async function usable(tok, { refresh = false } = {}) {
   const h = createHash("sha256").update(tok).digest("hex")
   const had = lists.get(h)
-  if (had && Date.now() - had.at < MODELS_KEEP) return had.raw
+  if (!refresh && had && !had.partial && Date.now() - had.at < MODELS_KEEP) return had.raw
   return listing(tok, h)
 }
 function listing(tok, h) {
   let p = listings.get(h)
   if (p) return p
   p = (async () => {
-    const [j, listed, catalog] = await Promise.all([
+    const [j, usableRes, catalogRes] = await Promise.all([
       unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true }, 30_000),
-      unary(API, "agent.v1.AgentService/GetUsableModels", tok, {}, 8_000).then(
-        (u) => (Array.isArray(u?.models) ? u.models : []),
-        () => [],
+      unary(API, "agent.v1.AgentService/GetUsableModels", tok, {}, SECONDARY_LIST_MS).then(
+        (u) => ({ ok: true, models: Array.isArray(u?.models) ? u.models : [] }),
+        (err) => ({ ok: false, models: [], err }),
       ),
       // the full catalog, scope 3: the live models the picker lacks (Claude,
       // on an account Cursor blocks it for); without it the list is the
       // picker's and the usable list's, as before
-      unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true, scope: 3 }, 8_000).then(
-        (c) => (Array.isArray(c?.models) ? c.models : []),
-        () => [],
+      unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true, scope: 3 }, SECONDARY_LIST_MS).then(
+        (c) => ({ ok: true, models: Array.isArray(c?.models) ? c.models : [] }),
+        (err) => ({ ok: false, models: [], err }),
       ),
     ])
+    const listed = usableRes.models
+    const catalog = catalogRes.models
     const ids = new Set(listed.flatMap((m) => [m?.modelId, m?.displayModelId]).filter(Boolean))
     const picker = Array.isArray(j?.models) ? j.models : []
     const raw = modelsOf(ids.size ? [...picker, ...fromCatalog(picker, catalog, ids)] : picker, ids.size ? ids : null, listed)
     if (!raw.length) throw new Error("Cursor listed no models")
-    lists.set(h, { at: Date.now(), raw })
+    const had = lists.get(h)
+    const partialErr = !usableRes.ok ? usableRes.err : !catalogRes.ok ? catalogRes.err : null
+    if (partialErr && had) {
+      const nextIds = new Set(raw.map((m) => m.id))
+      if (had.raw.some((m) => !nextIds.has(m.id))) throw partialErr
+    }
+    if (!usableRes.ok && raw.every((m) => autoEntry(m.id) || autoEntry(m.run))) {
+      throw usableRes.err
+    }
+    lists.set(h, { at: Date.now(), raw, partial: !!partialErr })
     listFailed.delete(h)
     return raw
   })()
@@ -4400,12 +4415,12 @@ export async function CursorAuthPlugin(input) {
     // with that window
     provider: {
       id: ID,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, refresh } = {}) {
         if (!auth) return provider.models
         // a list Cursor couldn't give is a failure, not the few models
         // configured: magpie keeps the list it had
         const tok = await tokenOf(auth)
-        return Object.fromEntries((await usable(tok)).map((m) => [m.id, runtimeModel(m)]))
+        return Object.fromEntries((await usable(tok, { refresh: refresh === true })).map((m) => [m.id, runtimeModel(m)]))
       },
     },
   }
