@@ -946,11 +946,10 @@ export const MclawAuthPlugin = async (input, options) => {
             // 的拒绝刷 unhandled rejection。
             const harvesting = browser.startBrowserHarvest({ browser: browserForLogin })
             harvesting.promise.catch(() => {})
-            const cleanup = setTimeout(() => { harvesting.abort().catch(() => {}) }, signinAbortMs)
-            // magpie 式取消：宿主在 authorize 之后立刻调 callback(undefined, { signal })，
-            // 用户关掉面板/登录超时就 abort 这个 signal。两个入口都接上它——abort
-            // 一到立即收尾（关浏览器、放锁、删孤儿 profile），不等到 10 分钟 deadline。
-            const onAbort = () => { harvesting.abort().catch(() => {}) }
+            // The abort event and the callback must wait for the same profile deletion.
+            let cancellation
+            const onAbort = () => cancellation ??= harvesting.abort().catch(() => {})
+            const cleanup = setTimeout(onAbort, signinAbortMs)
             if (signal?.aborted) onAbort()
             else if (typeof signal?.addEventListener === 'function') signal.addEventListener('abort', onAbort, { once: true })
             return {
@@ -962,11 +961,12 @@ export const MclawAuthPlugin = async (input, options) => {
                 clearTimeout(cleanup)
                 if (callbackSignal?.aborted) onAbort()
                 else if (typeof callbackSignal?.addEventListener === 'function') callbackSignal.addEventListener('abort', onAbort, { once: true })
-                let release, close
+                let release, close, accepted = false
                 try {
                   const { cookie, profilePath, release: r, close: c } = await harvesting.promise
                   release = r
                   close = c
+                  if (cancellation) return { type: 'failed', error: '登录已取消' }
                   const token = cookie.value
                   const expires = basicExpiryMs(token) ?? (cookie.expiresMs || undefined)
                   // 票校验 + 自动取 key（顺带拿到倍率表，缓存给 models 用）
@@ -982,18 +982,26 @@ export const MclawAuthPlugin = async (input, options) => {
                   if (!apiKey) {
                     return { type: 'failed', error: '登录成功但 llm key 自动获取失败（网络抖动），请重新登录重试' }
                   }
+                  if (cancellation) return { type: 'failed', error: '登录已取消' }
                   const metadata = { apiKey, profile: profilePath }
                   // 只钉用户显式选中的具体浏览器；自动发现/MCLAW_CHROME_PATH/
                   // 系统默认解析出来的路径不钉死，日后改配置或换浏览器才生效。
                   if (explicitPick) metadata.browser = explicitPick
                   const email = nameFromAppAuth(token)
                   if (email) metadata.email = email
+                  accepted = true
                   return { type: 'success', refresh: 'browser', access: token, expires, metadata }
                 } catch (error) {
                   return { type: 'failed', error: error?.message ?? String(error) }
                 } finally {
-                  await close?.().catch(() => {})
-                  await release?.()
+                  signal?.removeEventListener?.('abort', onAbort)
+                  callbackSignal?.removeEventListener?.('abort', onAbort)
+                  if (accepted) {
+                    await close?.().catch(() => {})
+                    await release?.()
+                  } else {
+                    await onAbort()
+                  }
                 }
               },
             }
