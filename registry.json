@@ -621,6 +621,16 @@
       }
     },
     {
+      "package": "magpie-mihomo-proxy",
+      "name": "Mihomo 代理",
+      "kind": "page",
+      "icon": "https://raw.githubusercontent.com/tja414312570/magpie-mihomo-proxy/6b6f4f4d7fbf58d6a0ec397ccbb50b57d8e82345/icon.svg",
+      "summary": {
+        "en": "Per-account proxy assignment and standalone mihomo manager for Windows: assigns one distinct exit IP per provider account, deduplicates subscription nodes by verified exit IP, and runs event-driven per-account traffic monitoring. Listens locally on 127.0.0.1:18280 (mixed proxy with generated password) and 127.0.0.1:19290 (mihomo controller with generated secret), advancing to the next free port if taken. Downloads and runs the latest MetaCubeX/mihomo Windows release (no checksum check) as a detached process via PowerShell, restarted by a 15-second watchdog. Reads Magpie's providers.json, logins.json, quotas.json and limit-notices.json; writes per-provider proxy and accountProxies fields back to providers.json (failing on parse errors, no backup copy) and, only when global proxy sync is opted into, updates proxy, pluginProxy and updateProxy via magpie settings (restoring them when the core stops or on next plugin start if missing; when opted in, click Restore in the plugin page before disabling or removing the plugin). Sends requests to subscription URLs you add, exit-IP and geo checks (icanhazip.com, checkip.amazonaws.com, whatismyip.akamai.com, 1.1.1.1, api.ipify.org, geojs.io), reachability checks (chatgpt.com, api.anthropic.com, generativelanguage.googleapis.com), and DNS (223.5.5.5, 119.29.29.29, 8.8.8.8).",
+        "zh": "适用于 Windows 的 Magpie 独立 mihomo 内核与一号一节点代理管理页面：按真实出口 IP 去重整合订阅节点、为每个供应商账号分配独立出口 IP，并提供事件驱动的账号级实时网速与流量排行。本地监听 127.0.0.1:18280（带口令的混合代理端口）与 127.0.0.1:19290（带密钥的 mihomo 控制端口，占用时自动顺延）。会在 Windows 下通过 PowerShell 从 GitHub 下载并启动最新 MetaCubeX/mihomo 独立后台进程（未校验 release checksum），由 15 秒巡检自动保活。读取 Magpie 的 providers.json、logins.json、quotas.json 与 limit-notices.json；仅向 providers.json 写入各供应商的 proxy 与 accountProxies（解析失败即中止、不留备份副本）；全局代理同步默认关闭，仅在用户主动开启后通过 magpie settings 写入 proxy / pluginProxy / updateProxy，并在核心停止时自动还原（若核心异常丢失则在插件下次启动时还原；开启联动后停用或卸载本插件前请先在页面点击「还原」）。出站请求涵盖你添加的订阅链接、出口 IP 与归属地探测（icanhazip.com、checkip.amazonaws.com、whatismyip.akamai.com、1.1.1.1、api.ipify.org、geojs.io）、业务连通性检测（chatgpt.com、api.anthropic.com、generativelanguage.googleapis.com）及 DNS（223.5.5.5、119.29.29.29、8.8.8.8）。"
+      }
+    },
+    {
       "package": "magpie-relay-pool",
       "name": "Relay Pool",
       "icon": "https://raw.githubusercontent.com/aqiu817/magpie-relay-pool/ca30975a20f995fa46a40c875c610bdf845b3d77/icon.svg",
