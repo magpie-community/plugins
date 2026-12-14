@@ -84,10 +84,10 @@ function mount() {
     get("result").textContent = matches.length + " 个会话，按最近更新排序";
     get("empty").hidden = matches.length > 0;
     if (!matches.length) {
-      get("message").textContent = sessions.length ? "没有匹配的会话" : "等待第一条会话";
+      get("message").textContent = sessions.length ? "没有匹配的会话" : "从第一条新对话开始";
       get("hint").textContent = sessions.length
         ? "调整关键词或清除筛选，查看其他会话。"
-        : "让带有会话 ID 的本机 Agent 通过 Magpie 完成一次回复，标题和进度会自动显示在这里。";
+        : "在已接入 Magpie 的 Codex 或 Claude Code 里发一条消息。收到回复后，这里会自动显示会话标题和进度。安装前的记录不会导入。";
     }
     list.hidden = !matches.length;
     list.replaceChildren(...matches.slice(0, limit).map(showRow));
