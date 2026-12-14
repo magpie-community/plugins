@@ -2037,7 +2037,16 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   let checkedResume = false
   // agy asked whether to trust the folder as it started (booted)
   let trustAsked = false
+  // the model steps a call of the client's came from: one after a step
+  // not among them is agy trying again (liveReply's RETRIED). A call whose
+  // step couldn't be read leaves that unknown, and none is marked
+  const called = new Set()
+  let stepsKnown = true
+  const retried = () => (stepsKnown ? called : null)
   const publish = (reply) => {
+    // a call's arguments being written grow the step and nothing else:
+    // streamOf keeps its client hearing while they do
+    if (typeof reply?.bytes === "number" && reply.bytes > (live.bytes ?? 0)) live.bytes = reply.bytes
     let grew = false
     for (const k of ["text", "thinking"]) {
       const v = reply?.[k]
@@ -2096,7 +2105,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // what the model wrote before the call goes first
         pending.add(o.call.id)
         if (!found?.id) look()
-        if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
+        if (found?.id && storeBaselineKnown) {
+          const reply = liveReply(home, found.id, stepBase, retried())
+          publish(reply)
+          if (reply && reply.last >= 0) called.add(reply.last)
+          else stepsKnown = false
+        } else stepsKnown = false
         stop({ call: o.call })
       }
       if (o.dropped) pending.delete(o.dropped)
@@ -2624,7 +2638,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
               if (Date.now() - polled >= LIVE_POLL_MS) {
                 polled = Date.now()
                 if (!found?.id) look()
-                if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
+                if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase, retried()))
               }
               // a screen that never shows agy back at its prompt, though
               // its transcript says the turn is over (plugins#2234)
@@ -2662,7 +2676,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         if (ending) throw signInKept(ending, `${turnLog(home, ws, logsBefore)}\n${screenTail(screen)}`, home)
         if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
-        if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
+        if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase, retried()))
         const qs = asked ? questionsOf(brain, found?.id, screen) : []
         const more = asked
           ? (qs.length ? questionText(qs) : screenTail(screen, 12))
@@ -4436,6 +4450,13 @@ async function answered(id, model, turn, parallel, offered = new Set()) {
   return completion(id, model, { content: s.more ? joined(said, s.more) : said, ...reasoning }, "stop", s.usage)
 }
 
+// keepEvery is how long a stream goes quiet before streamOf says it is
+// working (AGY_TUI_KEEPALIVE_MS, 15s by default)
+function keepEvery() {
+  const n = Number(process.env.AGY_TUI_KEEPALIVE_MS)
+  return Number.isFinite(n) && n > 0 ? n : 15_000
+}
+
 // streamOf sends the turn's reply up to its next stop as agy's model
 // writes it (turn.live), each piece once; at the end, what the store has
 // whole, or, with nothing read from it, the transcript's answer; at a call,
@@ -4456,6 +4477,9 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
     async start(c) {
       let sent = ""
       let thought = ""
+      // the store's bytes as of the last thing the client heard: what grows
+      // past them with no word is a call's arguments being written
+      let pulsed = live.bytes ?? 0
       // only what continues what was sent: agy writing a reply over is
       // left to the end. The thinking goes as it comes, as
       // reasoning_content, so a model that thinks a while before its first
@@ -4468,6 +4492,7 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
           try { c.enqueue(enc.encode(chunk({ reasoning_content: think.slice(thought.length) }))) } catch { return }
           thought = think
           quiet = Date.now()
+          pulsed = live.bytes ?? 0
         }
         let full = since(turn, live.text)
         if (!whole && offered.size) full = full.slice(0, heldFrom(full))
@@ -4475,6 +4500,7 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
         try { c.enqueue(enc.encode(chunk({ content: full.slice(sent.length) }))) } catch { return }
         sent = full
         quiet = Date.now()
+        pulsed = live.bytes ?? 0
       }
       c.enqueue(enc.encode(chunk({ role: "assistant", content: "" })))
       quiet = Date.now()
@@ -4482,12 +4508,19 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
       live.listeners.add(listen)
       send()
       // the turn may take minutes before its first word: a comment now
-      // and then keeps the connection from looking dead
+      // and then keeps the connection from looking dead. While the model
+      // writes a call's arguments, which can take minutes with no word
+      // (live.bytes grows, its text doesn't), an empty delta goes instead:
+      // a client that times out on events and skips comments hears it,
+      // and it is nothing a model is sent (Blues on Discord, plugins#2530)
+      const every = keepEvery()
       keep = setInterval(() => {
-        if (Date.now() - quiet < 15_000) return
-        try { c.enqueue(enc.encode(": working\n\n")) } catch {}
+        if (Date.now() - quiet < every) return
+        const bytes = live.bytes ?? 0
+        try { c.enqueue(enc.encode(bytes > pulsed ? chunk({}) : ": working\n\n")) } catch {}
+        pulsed = bytes
         quiet = Date.now()
-      }, 5_000)
+      }, Math.min(5_000, Math.max(50, Math.floor(every / 3))))
       try {
         const s = await turn.next(parallel)
         halt()

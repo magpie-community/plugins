@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
 import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
-import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
+import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 import { putBack, stageSnapshot, takeSnapshot } from "./snapshot.mjs"
@@ -2408,9 +2408,43 @@ describe("the reply read from agy's conversation store", () => {
       db.run("INSERT INTO steps VALUES (2, 15, 8, ?)", [payload(8, "", [], "now thinking")])
       db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first", [], "thought first")])
       // read while agy still has it open, its pages in the WAL
-      expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking" })
+      const p1 = payload(3, "first", [], "thought first").length
+      const p2 = payload(8, "", [], "now thinking").length
+      expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking", bytes: p1 + p2, last: 2 })
       db.run("INSERT OR REPLACE INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming", [], "now thinking")])
       expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  // Blues on Discord: a step no call of the client's came from, followed by
+  // another, is agy trying again; the bytes grow with a call's arguments
+  test("liveReply marks a step that follows one no client call came from, and counts every step's bytes", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-retry-"))
+    try {
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const db = new Database(path.join(dir, "conv.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "", [], "call it")])
+      db.run("INSERT INTO steps VALUES (2, 15, 3, ?)", [payload(3, "", [], "it came back")])
+      db.run("INSERT INTO steps VALUES (3, 15, 8, ?)", [payload(8, "", [], "again")])
+      // step 1's call reached the client; step 2's didn't
+      expect(liveReply(home, "conv", -1, new Set([1])).thinking).toBe(`call it\n\nit came back\n\n${RETRIED}\n\nagain`)
+      // each step's call reached it: nothing marked
+      expect(liveReply(home, "conv", -1, new Set([1, 2])).thinking).toBe("call it\n\nit came back\n\nagain")
+      // no record of the calls (unknown): nothing marked
+      expect(liveReply(home, "conv", -1, null).thinking).toBe("call it\n\nit came back\n\nagain")
+      // past step 1, step 2 is the first: only step 3 can be marked
+      expect(liveReply(home, "conv", 1, new Set()).thinking).toBe(`it came back\n\n${RETRIED}\n\nagain`)
+      const before = liveReply(home, "conv").bytes
+      db.run("INSERT OR REPLACE INTO steps VALUES (3, 15, 8, ?)", [payload(8, "", field(7, utf8('{"handoff":["a long argument"]}')), "again")])
+      const after = liveReply(home, "conv")
+      expect(after.bytes).toBeGreaterThan(before)
+      expect(after.thinking).toBe("call it\n\nit came back\n\nagain")
       db.close()
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
@@ -2470,7 +2504,7 @@ describe("the reply read from agy's conversation store", () => {
         calls: [{ input: 2000, output: 70, write: 0, read: 4000, thinking: 20 }],
         cursor: { source: "gen_metadata", idx: 0 },
       })
-      expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first" })
+      expect(liveReply(home, "conv")).toMatchObject({ text: "first", thinking: "thought first", last: 1 })
       // Must neither fail SQLITE_CANTOPEN nor leave -wal/-shm sidecars behind.
       expect(fs.readdirSync(dir)).toEqual(["conv.db"])
 
@@ -2480,7 +2514,7 @@ describe("the reply read from agy's conversation store", () => {
         live.run("PRAGMA wal_autocheckpoint = 0")
         live.run("INSERT INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second", [], "thought second")])
         expect(lastStep(home, "conv")).toBe(2)
-        expect(liveReply(home, "conv", 1)).toEqual({ text: "second", thinking: "thought second" })
+        expect(liveReply(home, "conv", 1)).toMatchObject({ text: "second", thinking: "thought second", last: 2 })
       } finally {
         live.close()
       }
@@ -3796,6 +3830,65 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(p2.map((c) => c.delta.content ?? "").join("")).toBe("the fake's answer after the tool")
       expect(p2.at(-1).finish_reason).toBe("stop")
       expect(JSON.parse(e2.at(-2)).usage).toEqual({ prompt_tokens: 1400, completion_tokens: 50, total_tokens: 1450, prompt_tokens_details: { cached_tokens: 1100 }, completion_tokens_details: { reasoning_tokens: 0 } })
+    })
+  }, 30_000)
+
+  // Blues on Discord: agy's model writing a call's long arguments says no
+  // word for minutes, and a client that times out on events skips the
+  // comment. While the arguments grow, it hears an empty delta; while
+  // nothing does, only the comment, so a stuck agy still looks stuck
+  for (const [shape, { env, pulses }] of Object.entries({
+    "while the model writes a call's arguments, the client hears an empty delta now and then": { env: "FAKE_TUI_CALL_GROW_MS", pulses: true },
+    "while nothing grows, the client hears only the comment": { env: "FAKE_TUI_CALL_STALL_MS", pulses: false },
+  })) {
+    test(`streamed, ${shape} (Blues on Discord)`, async () => {
+      await withCall(async () => {
+        set("AGY_TUI_KEEPALIVE_MS", "200")
+        set(env, "1500")
+        try {
+          const text = await (await call({ stream: true, messages: asked })).text()
+          const frames = text.split("\n\n")
+          const parsed = frames.filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
+          const empty = parsed.filter((c) => c && !Object.keys(c.delta).length && c.finish_reason === null)
+          const comments = frames.filter((l) => l === ": working")
+          expect(parsed.map((c) => c.delta.content ?? "").join("")).toBe("Let me look.")
+          expect(parsed.find((c) => c.delta.tool_calls)?.delta.tool_calls[0].id).toBe("call_fake1")
+          expect(parsed.at(-1).finish_reason).toBe("tool_calls")
+          if (pulses) {
+            // ~6 in 1.5s at 200ms; the turn's first text and its call
+            // leave room on both sides
+            expect(empty.length).toBeGreaterThanOrEqual(2)
+          } else {
+            expect(empty).toEqual([])
+            expect(comments.length).toBeGreaterThanOrEqual(2)
+          }
+        } finally {
+          delete process.env[env]
+          delete process.env.AGY_TUI_KEEPALIVE_MS
+        }
+      })
+    }, 30_000)
+  }
+
+  test("streamed, a call agy turned down before it reached the client shows in the thinking as tried again, not run on into the try before (Blues on Discord)", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL_REJECTED", "1")
+      try {
+        const { events } = await readStream(await call({ stream: true, messages: asked }))
+        const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
+        expect(parsed.map((c) => c.delta.reasoning_content ?? "").join("")).toBe(`dispatching it\n\n${RETRIED}\n\nthe arguments again`)
+        const calls = parsed.find((c) => c.delta.tool_calls)?.delta.tool_calls
+        expect(calls.map((c) => c.id)).toEqual(["call_fake1"])
+        // the answer after the call's result is the model going on, no retry
+        const message = { role: "assistant", content: parsed.map((c) => c.delta.content ?? "").join(""), tool_calls: calls.map(({ index, ...c }) => c) }
+        const { events: e2 } = await readStream(await call({ stream: true, messages: [...asked, message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] }))
+        const p2 = e2.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
+        expect(p2.map((c) => c.delta.content ?? "").join("")).toBe("the fake's answer after the tool")
+        expect(p2.map((c) => c.delta.reasoning_content ?? "").join("")).toBe("")
+        expect(p2.at(-1).finish_reason).toBe("stop")
+      } finally {
+        delete process.env.FAKE_TUI_CALL_REJECTED
+      }
     })
   }, 30_000)
 

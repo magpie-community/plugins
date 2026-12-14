@@ -114,7 +114,9 @@ function varint(n) {
 const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
 // agy 1.5.20's: 20.1 the text, 20.3 the thinking
 const utf8 = (s) => [...new TextEncoder().encode(s)]
-const payload = (status, text, thinking = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : [])])])
+// and, as the model writes a call's arguments, a field of 20 that grows
+// with them while the text and thinking stay as they are
+const payload = (status, text, thinking = "", args = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : []), ...(args ? field(7, utf8(args)) : [])])])
 // a model call's token counts, as agy writes them to gen_metadata.data
 // (field 1.4: 2 input, 3 output, 4 cache write, 5 cache read, 9 thinking)
 const usageRow = ({ input = 0, output = 0, write = 0, read = 0, thinking = 0 }) => Uint8Array.from(field(1, field(4, [...varint(16), ...varint(input), ...varint(24), ...varint(output), ...varint(32), ...varint(write), ...varint(40), ...varint(read), ...varint(72), ...varint(thinking)])))
@@ -512,7 +514,35 @@ rl.on("line", (line) => {
       db.run("PRAGMA journal_mode = WAL")
       db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
       db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
-      db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
+      // FAKE_TUI_CALL_REJECTED: a model step whose call agy turned down
+      // before it reached the helper, then the step that calls again
+      const rejected = process.env.FAKE_TUI_CALL_REJECTED ? 1 : 0
+      if (rejected) db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.", "dispatching it")])
+      const callStep = off + 1 + rejected
+      const callThought = rejected ? "the arguments again" : ""
+      // FAKE_TUI_CALL_GROW_MS: the call step comes (status 8) that long
+      // before its call does, its arguments growing and nothing else;
+      // FAKE_TUI_CALL_STALL_MS: as long, nothing growing
+      const grow = Number(process.env.FAKE_TUI_CALL_GROW_MS || 0)
+      const stall = Number(process.env.FAKE_TUI_CALL_STALL_MS || 0)
+      const writing = grow || stall
+      db.run("INSERT INTO steps VALUES (?, 15, ?, ?)", [callStep, writing ? 8 : 3, payload(writing ? 8 : 3, "Let me look.", callThought, writing ? "{" : "")])
+      if (writing) {
+        const began = Date.now()
+        let args = "{"
+        const tick = () => {
+          if (Date.now() - began >= writing) {
+            db.run("UPDATE steps SET status = 3, step_payload = ? WHERE idx = ?", [payload(3, "Let me look.", callThought, args), callStep])
+            return
+          }
+          if (grow) {
+            args += '"handoff":["' + "x".repeat(64) + '"],'
+            db.run("UPDATE steps SET step_payload = ? WHERE idx = ?", [payload(8, "Let me look.", callThought, args), callStep])
+          }
+          setTimeout(tick, 100)
+        }
+        setTimeout(tick, 100)
+      }
       genTable(db)
       const writeUsage = () => {
         db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
@@ -528,7 +558,7 @@ rl.on("line", (line) => {
         go: () => {
           fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(results))
           const answer = "the fake's answer after the tool"
-          db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
+          db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [callStep + 1, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
           const into = steered.splice(0).map((m) => ({ type: "USER_INPUT", content: `<USER_REQUEST>\n${m.prompt}\n</USER_REQUEST>${m.attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${m.attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }))
@@ -537,12 +567,13 @@ rl.on("line", (line) => {
         },
       }
       const { results } = waiting
+      const at = 200 + writing
       if (process.env.FAKE_TUI_SERIAL_CALLS) {
         waiting.serial = calls.slice(1)
-        setTimeout(() => out({ call: calls[0] }), 200)
+        setTimeout(() => out({ call: calls[0] }), at)
         return
       }
-      calls.forEach((item, i) => setTimeout(() => out({ call: item }), 200 + i * 30))
+      calls.forEach((item, i) => setTimeout(() => out({ call: item }), at + i * 30))
       return
     }
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null

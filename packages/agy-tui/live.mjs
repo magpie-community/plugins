@@ -234,24 +234,42 @@ export function replyOf(payload) {
   return stepOf(payload)?.text ?? null
 }
 
+// RETRIED is the thinking put between two of agy's model steps with no
+// call of the client's between them: agy turned the first one's call down
+// before it reached the client (a call's arguments its own check refused,
+// one of its own tools declined, a step that failed), and the model is
+// writing it again (Blues on Discord, plugins#2530)
+export const RETRIED = "[agy turned the step above down before it reached the client; the model is trying again]"
+
 // liveReply is what agy's model has said so far in the conversation id of
 // the account at home, past the step `after` (a conversation carried on
 // from an earlier request has that one's replies before it): { text,
-// thinking }, each the replies' own, in order, a blank line between two;
-// null when the store can't be read.
-export function liveReply(home, id, after = -1) {
+// thinking, bytes, last }, text and thinking each the replies' own, in
+// order, a blank line between two; bytes all their steps' payloads, which
+// grow while the model writes a call's arguments and nothing else does;
+// last the newest model step (-1 for none). A step that follows one no
+// call of the client's ended (`called`, the steps that did) is agy trying
+// again: RETRIED goes in the thinking before it. null when the store can't
+// be read.
+export function liveReply(home, id, after = -1, called = null) {
   const file = conversationDb(home, id)
   if (!file) return null
   return withStore(file, (db) => {
     const rows = db.all(`SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} AND idx > ${Number.isFinite(Number(after)) ? Number(after) : -1} ORDER BY idx`)
     const texts = []
     const thoughts = []
+    let bytes = 0
+    let last = -1
     for (const row of rows) {
+      const idx = Number(row.idx)
+      if (called && last >= 0 && !called.has(last)) thoughts.push(RETRIED)
+      bytes += bytesOf(row.step_payload)?.length ?? 0
+      last = idx
       const step = stepOf(row.step_payload)
       if (step?.text) texts.push(step.text)
       if (step?.thinking) thoughts.push(step.thinking)
     }
-    return { text: texts.join("\n\n"), thinking: thoughts.join("\n\n") }
+    return { text: texts.join("\n\n"), thinking: thoughts.join("\n\n"), bytes, last }
   })
 }
 
