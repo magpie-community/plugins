@@ -699,6 +699,9 @@
         "zh": "把 UOS AI（deepin 助手）接成 magpie 的 agent：在它那一行选一个 magpie 模型，magpie 的模型就出现在 UOS AI 自己的模型列表里。在 UOS AI 里删掉某个模型是真删；关掉那一行则全部移除。"
       },
       "community": true
-    }
-  ]
+  },
+  { "package": "@magpie-community/agent-aemeath", "name": "aemeath", "kind": "agent", "community": true,
+    "icon": "https://raw.githubusercontent.com/rushsinging/aemeath/main/docs/visual/aemeath-icon-circle.png",
+    "summary": { "en": "aemeath (Rust-native terminal agent) on magpie's Agents page: pick a magpie model and the plugin writes models.default and models.providers.Magpie into ~/.agents/aemeath.json; switching it off restores your configuration.", "zh": "把 aemeath（Rust 原生的终端 agent）加到 magpie 的 Agent 页：选择 magpie 模型后，插件把 models.default 与 models.providers.Magpie 写入 ~/.agents/aemeath.json；关闭开关即恢复原有配置。" } }
+]
 }
