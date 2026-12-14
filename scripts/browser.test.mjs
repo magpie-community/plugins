@@ -1,12 +1,13 @@
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { browserArgs, browserCandidates, connectCDP, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
+import { browserArgs, browserCandidates, connectCDP, edgeCompatArgs, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
 
 const browser = process.env.BROWSER_TEST && process.env.BROWSER_TEST !== '1'
   ? process.env.BROWSER_TEST : browserCandidates()[0]
@@ -16,6 +17,89 @@ if (process.platform === 'darwin') extraArgs.push('--use-mock-keychain')
 const chromium = { skip: !browser, timeout: 60000 }
 const profileDir = () => mkdtempSync(join(tmpdir(), 'browser-runtime-'))
 
+// A deterministic child double: records what openBrowser hands to spawn and
+// answers Browser.getVersion over the emulated CDP pipe.
+function recordingSpawn(calls) {
+  const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+  return (executable, args, options) => {
+    const input = stream(), output = stream()
+    input.write = text => output.emit('data', JSON.stringify({ id: JSON.parse(text).id, result: {} }) + '\0')
+    calls.push({ executable, args, options })
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4242, exitCode: 0, signalCode: null,
+      stdio: [null, null, stream(), input, output], kill: () => true,
+    })
+    queueMicrotask(() => child.emit('spawn'))
+    return child
+  }
+}
+
+test('Microsoft Edge receives the compat-layer relaunch switch, other Chromium browsers do not', () => {
+  // Windows paths, macOS app executable names and Linux names all identify Edge.
+  for (const executable of [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/usr/bin/microsoft-edge',
+    'msedge',
+  ]) {
+    assert.deepEqual(edgeCompatArgs(executable), ['--edge-skip-compat-layer-relaunch'], executable)
+  }
+  for (const executable of [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Chromium\\Application\\chrome.exe',
+    'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/brave-browser',
+    'knowledge.exe',
+    // A parent directory named like Edge must not make Chrome/Brave "Edge".
+    'C:\\tools\\msedge-cache\\chrome.exe',
+    '/opt/microsoft-edge-tools/chrome',
+    '/apps/msedge-brave/brave',
+    undefined,
+  ]) {
+    assert.deepEqual(edgeCompatArgs(executable), [], String(executable))
+  }
+})
+
+test('the Edge compatibility argument reaches every launch transport without changing other arguments', () => {
+  const edge = 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
+  const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  const base = { profile: 'C:\\profile', headless: true, args: ['--window-size=1280,900'], url: 'https://yun.139.com/' }
+  for (const transport of ['pipe', 'port', 'none']) {
+    const args = browserArgs({ ...base, browser: edge, transport })
+    assert.equal(args.filter(a => a === '--edge-skip-compat-layer-relaunch').length, 1, transport)
+    assert.equal(args.includes('--remote-debugging-pipe'), transport === 'pipe', transport)
+    assert.equal(args.includes('--remote-debugging-port=0'), transport === 'port', transport)
+    assert.ok(args.includes(`--user-data-dir=${base.profile}`), transport)
+    assert.ok(args.includes('--window-size=1280,900'), transport)
+    assert.equal(args.at(-1), base.url, transport)
+    const plain = browserArgs({ ...base, browser: chrome, transport })
+    assert.ok(!plain.includes('--edge-skip-compat-layer-relaunch'), transport)
+    assert.deepEqual(plain, args.filter(a => a !== '--edge-skip-compat-layer-relaunch'), transport)
+  }
+})
+
+// This asserts only that the runtime hands the right arguments to spawn for
+// each transport. The port CDP handshake itself is covered by the real
+// Chromium integration tests below, not by this child double.
+test('the compatibility switch reaches the actual spawn call for pipe, port and no-CDP launches', async (t) => {
+  for (const transport of ['pipe', 'port', 'none']) {
+    const dir = profileDir()
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const edge = join(dir, process.platform === 'win32' ? 'msedge.exe' : 'microsoft-edge')
+    writeFileSync(edge, '')
+    const calls = []
+    const profile = join(dir, 'profile')
+    const handle = await openBrowser({ browser: edge, profile, transport, spawnProcess: recordingSpawn(calls) }).catch(() => undefined)
+    await handle?.close().catch(() => {})
+    assert.equal(calls.length, 1, transport)
+    assert.equal(calls[0].executable, edge, transport)
+    assert.ok(calls[0].args.includes('--edge-skip-compat-layer-relaunch'), transport)
+    assert.ok(calls[0].args.includes(`--user-data-dir=${join(dir, 'profile')}`), transport)
+  }
+})
+
 test('a Windows default-browser command is read only when it is Chromium', () => {
   assert.equal(windowsBrowserPath('"D:\\普通软件\\Chrome++_beta\\Chrome\\chrome.exe" --single-argument %1'), 'D:\\普通软件\\Chrome++_beta\\Chrome\\chrome.exe')
   assert.equal(windowsBrowserPath('"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe" %1'), 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe')
@@ -23,6 +107,18 @@ test('a Windows default-browser command is read only when it is Chromium', () =>
   assert.equal(windowsBrowserPath(''), undefined)
   assert.equal(windowsBrowserPath('chrome.exe --single-argument %1'), undefined)
   assert.equal(windowsBrowserPath('..\\x\\chrome.exe %1'), undefined)
+})
+
+test('an injected Windows default-browser command is discovered, including Chrome++ portable', () => {
+  const portable = 'D:\\普通软件\\Chrome++_beta\\Chrome\\chrome.exe'
+  const paths = browserCandidates({
+    platform: 'win32',
+    env: { PROGRAMFILES: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' },
+    exists: (p) => p === portable,
+    defaultBrowser: `"${portable}" --single-argument %1`,
+  })
+  assert.equal(paths[0], portable)
+  assert.equal(new Set(paths).size, paths.length)
 })
 
 test('an explicit Chrome++ folder is found and keeps the process it started', async (t) => {

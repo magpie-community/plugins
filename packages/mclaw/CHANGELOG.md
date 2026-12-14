@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.11 — 2026-12-14
+
+- 浏览器选择项按「realpath 安装目录 + 浏览器名」去重：Debian 包装脚本与同目录二进制合并，但 `/usr/bin/chromium` 与 `/usr/bin/brave` 仍分开。
+- 选择列表改为首次读取 `prompts` 时懒发现并缓存，插件加载不再触发 Windows 注册表 PowerShell 探测。
+- OpenCode 2.x 适配器在 setup 阶段就会同步读取 `prompts`（宿主 `integration.transform` 注册即执行）；这类宿主的选择框改用固定安装路径的静态候选，不再同步探测默认浏览器注册表。Magpie 仍在打开登录时做完整发现（含默认浏览器 / Chrome++ portable），Auto 与登录预检始终走完整发现。
+- 续期保存的浏览器失效时，错误文案改为准确说明「不同厂商或版本的浏览器不保证能打开同一个 profile」。
+- 续期前校验账号保存的浏览器可执行文件（POSIX X_OK / Windows 文件检查），失效时给出可操作错误且不静默换浏览器。
+- 浏览器选择列表只列本机真实可启动的文件：在 POSIX 上同样要求 X_OK，与登录预检口径一致，避免用户选中一个预检必然拒绝的候选。
+- `openMclawBrowser` 开放最窄 `open` 注入缝，端到端证明配置变更会到达启动层。
+
+## 0.5.10 — 2026-12-14
+
+- 共享 Chromium Runtime 在启动 Edge 时统一加 `--edge-skip-compat-layer-relaunch`，避免 Windows 兼容层重启丢掉 CDP 管道 fd（pipe/port/无 CDP 三种启动都覆盖）。
+- 恢复浏览器选择：只列出本机真实存在的浏览器，选中的可执行文件交给 Runtime 并随账号保存；后台续期复用同一浏览器，老账号仍自动探测。
+
 ## 0.5.8 — 2026-12-11
 
 - 支持仅有灵犀／快速对话实例的账号。`agent/list` 失败时仍通过 `apikey/get` 获取模型和实时倍率；两个接口都失败且没有当前凭证对应的实例 ID 时，直接回退静态目录。

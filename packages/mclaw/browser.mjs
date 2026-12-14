@@ -1,9 +1,10 @@
-import { constants } from 'node:fs'
+import { accessSync, constants, statSync } from 'node:fs'
 import { access, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browserCandidatePaths, browserCandidates as installed, openBrowser } from './browser-runtime.mjs'
+export { installed as installedBrowserCandidates }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const timeoutError = (message) => Object.assign(new Error(message), { name: 'TimeoutError' })
@@ -35,37 +36,72 @@ export { browserCandidatePaths as browserCandidates }
 
 const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome，或设置 MCLAW_CHROME_PATH=/path/to/chrome 指向可执行文件。'
 
-export async function requireBrowser({ platform = process.platform, env = process.env, candidates } = {}) {
-  const explicit = env.MCLAW_CHROME_PATH
-  const paths = !explicit && candidates ? candidates : installed({ explicit, platform, env })
+/** 同步可执行判定：选择列表与 validateBrowserExecutable 共用同一规则。
+ *  POSIX 要求 X_OK；Windows 只有 F_OK 的语义。 */
+export function isExecutableFile(path, platform = process.platform) {
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, platform === 'win32' ? constants.F_OK : constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 显式路径的可用性与requireBrowser共用一份校验。 */
+export async function validateBrowserExecutable(path, platform = process.platform) {
+  try {
+    if (!isExecutableFile(path, platform)) throw new Error('not an executable file')
+    return path
+  } catch {
+    throw Object.assign(new Error(`浏览器不可用：${path}。请重新登录并在选择框里选一个本机可用的浏览器。`), { code: 'browser_missing' })
+  }
+}
+
+export async function requireBrowser({ platform = process.platform, env = process.env, candidates, explicit } = {}) {
+  // An explicitly selected browser is authoritative: never replace it with
+  // another installed browser when the chosen path is invalid (#1432).
+  if (typeof explicit === 'string' && explicit.trim()) {
+    const path = resolve(explicit.trim().startsWith('~') ? join(homedir(), explicit.trim().slice(2)) : explicit.trim())
+    try {
+      await validateBrowserExecutable(path, platform)
+      return path
+    } catch (error) {
+      throw Object.assign(new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或设置 MCLAW_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave 的可执行文件。`), { code: 'browser_missing' })
+    }
+  }
+  const override = env.MCLAW_CHROME_PATH
+  const paths = !override && candidates ? candidates : installed({ explicit: override, platform, env })
   for (const path of paths) {
     try {
       await access(path, platform === 'win32' ? constants.F_OK : constants.X_OK)
       return path
     } catch {}
   }
-  const message = explicit
-    ? `MCLAW_CHROME_PATH 指向的浏览器不存在或不可执行：${explicit}。请指定浏览器可执行文件或所在目录。`
+  const message = override
+    ? `MCLAW_CHROME_PATH 指向的浏览器不存在或不可执行：${override}。请指定浏览器可执行文件或所在目录。`
     : noBrowserMessage
   throw Object.assign(new Error(message), { code: 'browser_missing' })
 }
 
-/** 兼容入口：openMclawBrowser（登录与 headless 续期）用它拿真实环境的浏览器。 */
-export const chromeExecutable = () => requireBrowser()
+/** 兼容入口：openMclawBrowser（登录与 headless 续期）用它拿真实环境的浏览器。
+ *  explicit = select prompt 选出的可执行文件路径；不传则照旧自动探测。
+ *  env 是测试缝：让解析读取注入的环境（默认仍是 process.env）。 */
+export const chromeExecutable = (explicit, env = process.env) => requireBrowser({ explicit, env })
 
 /** 登录（有头窗口）的前提检查：Linux 无图形界面先明确拒绝，再查浏览器。
  *  只在 authorize 里调用——续期是 headless，没有界面也能跑，不该被这条挡住。
  *  candidates 透传给 requireBrowser，方便测试注入。 */
-export async function assertBrowserSigninPrerequisites({ platform = process.platform, env = process.env, candidates } = {}) {
+export async function assertBrowserSigninPrerequisites({ platform = process.platform, env = process.env, candidates, explicit } = {}) {
   if (platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
     throw new Error('当前 Linux 会话没有图形界面（未设置 DISPLAY / WAYLAND_DISPLAY），MClaw 的浏览器登录无法弹出窗口；请在有图形界面的本地会话里运行 magpie。')
   }
-  return requireBrowser({ platform, env, candidates })
+  return requireBrowser({ platform, env, candidates, explicit })
 }
 
-export async function openMclawBrowser({ headless = true, startUrl = 'about:blank', profilePath = defaultProfile(), browser: executable, args = [] } = {}) {
-  const browser = await openBrowser({
-    browser: executable || await chromeExecutable(), profile: profilePath, transport: 'pipe', headless, url: startUrl,
+export async function openMclawBrowser({ headless = true, startUrl = 'about:blank', profilePath = defaultProfile(), browser: executable, args = [], open = openBrowser, env = process.env } = {}) {
+  const browser = await open({
+    browser: executable || await chromeExecutable(undefined, env), profile: profilePath, transport: 'pipe', headless, url: startUrl,
     lockRoot: join(cacheRoot(), 'magpie', 'mclaw', 'profiles'), lockTimeout: 180_000,
     args: [
       '--disable-background-networking',
@@ -98,7 +134,7 @@ export async function harvestYunAuth(browser) {
   }
 }
 
-export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshSigninProfile() } = {}) {
+export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshSigninProfile(), browser: executable, open = openMclawBrowser } = {}) {
   const session = { promise: undefined, abort: async () => {} }
   session.promise = (async () => {
     let aborted = false
@@ -109,8 +145,8 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshS
       await opened?.close()
     }
     try {
-      const { browser, profilePath: used } = await openMclawBrowser({
-        headless: false, startUrl: 'https://yun.139.com/', profilePath,
+      const { browser, profilePath: used } = await open({
+        headless: false, startUrl: 'https://yun.139.com/', profilePath, browser: executable,
       })
       opened = browser
       if (aborted) throw new Error('登录已取消')
@@ -136,9 +172,9 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshS
 
 /** 续期：headless 复开账号自己的 profile（metadata.profile）首页，等网页应用
  *  刷新会话后收割 Cookie。页面加载后多等 settleMs，给 tokenRefresh 留时间。 */
-export async function browserRefreshHarvest({ profilePath, settleMs = 12_000, timeoutMs = 60_000 } = {}) {
-  const { browser, profilePath: used } = await openMclawBrowser({
-    headless: true, startUrl: 'https://yun.139.com/', profilePath,
+export async function browserRefreshHarvest({ profilePath, browser: executable, settleMs = 12_000, timeoutMs = 60_000, open = openMclawBrowser } = {}) {
+  const { browser, profilePath: used } = await open({
+    headless: true, startUrl: 'https://yun.139.com/', profilePath, browser: executable,
   })
   try {
     const deadline = Date.now() + timeoutMs
