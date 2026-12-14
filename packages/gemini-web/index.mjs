@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
 import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
+import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
 import { TOOL_LIMIT_CORRECTION, flatten, toolsOn } from "./prompt.mjs"
 import { claimsToolLimit, hasToolCall, parse } from "./tool-calls.mjs"
@@ -60,7 +61,7 @@ function cdpConfig(address) {
 export function createPlugin({
   client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList,
   cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || "").trim(),
-  defaultBrowser,
+  defaultBrowser, magpie, credits,
 } = {}) {
   const sessions = new Map(), tables = new Map(), unread = new Map(), listing = new Map()
   const remote = cdpConfig(cdpURL), timeout = loginTimeout(cdpURL)
@@ -119,6 +120,11 @@ export function createPlugin({
     return listing.get(key)
   }
 
+  const checkin = async getAuth => {
+    const account = await getAuth()
+    return checkCredits(account, cookiesOf(account)?.["__Secure-1PSID"], magpie.checkinActionRequired === true, credits)
+  }
+
   return {
     config: async (cfg) => {
       cfg.provider ??= {}; cfg.provider[ID] ??= { name: "Gemini 网页版", npm: "@ai-sdk/openai-compatible", api: BASE }
@@ -134,6 +140,7 @@ export function createPlugin({
     },
     auth: {
       provider: ID, maxConcurrency: 2,
+      ...(magpie ? { checkin } : {}),
       methods: [
         {
           type: "oauth", label: cdpURL ? "在共享浏览器中登录 Google 账号" : "在单独的浏览器窗口登录 Google 账号", get prompts() { return prompts() },
@@ -207,7 +214,7 @@ const readsPromptsAtSetup = (input) => Boolean(input) && "project" in input && i
 
 export default async function GeminiWebProvider(input = {}) {
   const { client, magpie } = input
-  const plugin = createPlugin({ client, ...(readsPromptsAtSetup(input) ? { defaultBrowser: null } : {}) })
+  const plugin = createPlugin({ client, magpie, ...(readsPromptsAtSetup(input) ? { defaultBrowser: null } : {}) })
   if (!magpie?.cardActions) return plugin
   plugin.auth.usage = async (getAuth) => { const a = await getAuth(); return { user: a?.accountId, signIn: "kept", windows: [], actions: cookiesOf(a) ? [CREDITS_ACTION] : [] } }
   plugin.auth.action = async (getAuth, _provider, { id }) => {

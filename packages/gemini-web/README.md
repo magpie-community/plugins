@@ -123,6 +123,14 @@ in your default browser. Check that the browser is signed in as the primary
 Google AI Pro or Ultra subscriber. It may use a different account from the
 plugin's separate browser profile. The button shows no eligibility or balance.
 
+When you enable Magpie check-in, local browser accounts reopen their own profile
+headlessly to read the [AI Studio billing page](https://aistudio.google.com/billing).
+A matching account, session and enabled monthly claim control yield **Needs your
+action** (Magpie v0.1.6366 or later; older hosts show the same message under
+`inactive`). An unrecognized page is reported as unconfirmed. Visitor and
+external CDP accounts skip the check. Magpie schedules checks; **Check in now**
+reads the page again. The plugin never clicks a claim or accepts terms.
+
 In AI Studio, select **Claim monthly credits** or **Redeem**. For the first
 claim, choose the project and billing account, review the terms and redeem.
 New Prepay accounts require a minimum $5 deposit.
@@ -211,6 +219,8 @@ the container. Never expose the CDP port to a public interface.
 ### 每月 Gemini API 抵扣金
 
 在支持账号卡片操作的 magpie 中，点击已登录的 Gemini 网页版账号卡片上的 **AI Studio API 抵扣金**，确认后在默认浏览器打开 [Google 领取说明](https://aistudio.google.com/docs/google-ai-plans)。默认浏览器与插件的独立浏览器可能登录了不同账号，请核对当前账号是否为 Google AI Pro 或 Ultra 主订阅账号。按钮不显示领取资格或余额。
+
+启用 Magpie 签到后，插件会用已登录账号的本机浏览器配置无头打开 [AI Studio 账单页](https://aistudio.google.com/billing)。账号、会话和可用的月度领取控件均匹配时，Magpie v0.1.6366 起显示「需用户操作」，旧版在 `inactive` 下显示相同说明。无法识别页面时报告无法确认。访客和外部 CDP 账号跳过检查。检查由 Magpie 调度，点击「立即签到」可重新检查。插件不点击领取按钮或接受条款。
 
 首次领取时，在 AI Studio 中选择 **Claim monthly credits** 或 **Redeem**，再选择项目和结算账号，阅读条款并自行确认领取。新建 Prepay 结算账号至少需要预付 5 美元。保留 **Auto-apply future Google Developer Program credits to this billing account** 选项，Google 会自动将后续每月的抵扣金计入该结算账号。
 

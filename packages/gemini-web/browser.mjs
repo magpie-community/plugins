@@ -97,7 +97,7 @@ async function connectCdpSession(endpoint, url, { browserContextId = "", createC
   }
 }
 
-export async function open(profile, url, { headless = false, browser = findBrowser() } = {}) {
+export async function open(profile, url, { headless = false, browser = findBrowser(), args = [] } = {}) {
   if (!browser) {
     const configured = process.env.GEMINI_WEB_BROWSER?.trim()
     const msg = configured
@@ -105,12 +105,13 @@ export async function open(profile, url, { headless = false, browser = findBrows
       : "没有找到 Chrome、Edge、Chromium 或 Brave。容器或共享内核部署请配置 GEMINI_WEB_BROWSER_CDP（参考 docker/compose.yaml），本机可安装浏览器或用 GEMINI_WEB_BROWSER 指定路径。"
     throw Object.assign(new Error(msg), { code: "browser_missing" })
   }
-  const handle = await openBrowser({ browser, profile, transport: "port", headless, url })
+  const handle = await openBrowser({ browser, profile, transport: "port", headless, url, args })
   return {
     get exited() { return handle.exited },
     get startupError() { return handle.startupError },
     cookies: async () => googleCookies(await handle.cookies()),
     pages: () => handle.pages(),
+    page: (options) => handle.page(options),
     close: () => handle.close(),
   }
 }
