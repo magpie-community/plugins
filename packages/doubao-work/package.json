@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-doubao-work-auth",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [
