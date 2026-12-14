@@ -523,6 +523,14 @@ let catalogTimer: ReturnType<typeof setInterval> | undefined;
  * 不用 sessionStorage：插件框架只有 allow-scripts（不透明源），访问 storage 会抛错
  */
 const REAUTH_PARAM = "ww-reauth";
+/**
+ * 本文档的口令被服务收下过。沙箱框架里 Chromium 不许 replaceState 去掉标记，
+ * 只看地址上的标记会让下一次宿主换代（更新、重启）也被当成刚重载过而不再恢复（plugins#1813）；
+ * 只有「重载来的、口令一次都没被收下」才算卡住
+ */
+let tokenAccepted = false;
+/** 已发起重载：同一轮里另一个被拒的请求不再重载第二次 */
+let reauthing = false;
 
 /** 给地址加上（on）或去掉重载标记，其余参数（主题、语言等）原样保留 */
 export function reauthURL(href: string, on: boolean): string {
@@ -560,6 +568,7 @@ async function apiJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   const body: unknown = await res.json().catch(() => ({}));
   const reloaded = new URL(location.href).searchParams.has(REAUTH_PARAM);
+  if (res.ok) tokenAccepted = true;
   if (res.ok && reloaded) {
     try {
       history.replaceState(history.state, "", reauthURL(location.href, false));
@@ -568,7 +577,8 @@ async function apiJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!res.ok) {
-    if (shouldReloadOnAuthError(res.status, body, dirty, reloaded)) {
+    if (!reauthing && shouldReloadOnAuthError(res.status, body, dirty, reloaded && !tokenAccepted)) {
+      reauthing = true;
       location.replace(reauthURL(location.href, true));
     }
     const msg = (body as { error?: unknown }).error;

@@ -66,9 +66,11 @@
  *   { "base": "https://ai.yun.139.com/api/llm/102001" }
  *   环境变量：MCLAW_CHROME_PATH（Chrome 路径）、MCLAW_BROWSER_PROFILE（登录
  *   profile 目录的根，每个账号是它下面的一个子目录）
- *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates
+ *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates、
+ *   options.browserDiscovery（选择列表的发现函数）
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import * as browserDefault from './browser.mjs'
 
 const PROVIDER = 'mclaw'
@@ -93,55 +95,64 @@ const DEVICE_INFO = `||36|13.2.5||iPhone|${DEVICE_ID}||ios 18.7|||||`
 const MODELS = {
   'blian_qwen38_flash': {
     name: 'Qwen3.8-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 0.18,
   },
   'blian_qwen38_max': {
     name: 'Qwen3.8-Max',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'huoshan_glm_5_3': {
     name: 'GLM-5.3',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 3.5,
   },
+  // GLM-5.2 不在 2026-11-04 的抓包快照里，但账号的 agent/list 里有它
+  // （magpie 调 models() 时动态拿到的；实测本机目录含 moma_glm_5_2），补进静态目录。
+  'moma_glm_5_2': {
+    name: 'GLM-5.2',
+    limit: { context: 1000000, output: 32000 },
+    reasoning: true,
+    tool_call: true,
+    rate: 8.9,
+  },
   'blian_qwen37_plus': {
     name: 'Qwen3.7-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'blian_qwen36_plus': {
     name: 'Qwen3.6-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     rate: 1.0,
   },
   'blian_qwen35_plus': {
     name: 'Qwen3.5-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     modalities: { input: ['text', 'image'] },
     rate: 0.6,
   },
   'blian_deepseek_v4_pro': {
     name: 'DeepSeek-V4-Pro',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 2.5,
   },
   'vlm_huoshan_2_0_lite_thinking_vision': {
     name: 'Seed-2.0-Lite',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },
@@ -149,7 +160,7 @@ const MODELS = {
   },
   'vlm_huoshan_2_0_mini_thinking_vision': {
     name: 'Seed-2.0-Mini',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },
@@ -157,7 +168,7 @@ const MODELS = {
   },
   'huoshan_deepseek_v4_1_flash': {
     name: 'DeepSeek-V4.1-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1048568, output: 32000 },
     reasoning: true,
     tool_call: true,
     // config/get 的计费表里没有它，倍率未知
@@ -199,7 +210,7 @@ async function readJson(response, label) {
 }
 
 /** MClaw 实例（openclawId）自动发现 + 账号实际模型清单。
- *  agent/list 免 userId：agentList 里 agentType=mclaw 的 agentId 即 openclawId。 */
+ *  agent/list 免 userId：优先使用 MClaw 实例，部分账号只有灵犀实例。 */
 async function fetchAgentList(appAuth) {
   let response
   try {
@@ -222,7 +233,10 @@ async function fetchAgentList(appAuth) {
     throw new Error(`MClaw agent 列表查询失败（code ${code}：${json?.message ?? '未知错误'}）`)
   }
   const agent = agents.find((a) => a?.agentType === 'mclaw') ??
-    agents.find((a) => /claw/i.test(`${a?.agentType ?? ''}${a?.applicationName ?? ''}`))
+    agents.find((a) => /claw/i.test(`${a?.agentType ?? ''}${a?.applicationName ?? ''}`)) ??
+    // 部分账号只返回灵犀 / 快速对话，其 modelList 仍可用于账号目录。
+    agents.find((a) => a?.agentId && a.agentType === 'lingxi') ??
+    agents.find((a) => a?.agentId && /灵犀|快速对话/.test(a.applicationName ?? ''))
   if (!agent?.agentId) throw new Error('agent 列表里没有 MClaw 实例')
   return {
     agentId: String(agent.agentId),
@@ -478,11 +492,95 @@ function chatError(status, code, message) {
   })
 }
 
+// 额度/token 耗尽必须转成 502，magpie 才会回退到路由组的下一个供应商。
+const QUOTA_EXHAUSTED = /quota[_\s.-]*(?:exceed|exhaust|insufficient|used\s*up)|insufficient[_\s.-]*(?:quota|balance|credit|token)|(?:credit|balance|token)[_\s.已-]*(?:exhaust|insufficient|used\s*up|耗尽|用尽|用完|不足)|额度(?:已)?(?:用尽|耗尽|用完|不足)|积分(?:已)?(?:用尽|耗尽|用完|不足)/i
+
+function quotaExhausted(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? '')
+  return Boolean(text) && QUOTA_EXHAUSTED.test(text)
+}
+
+function errorText(message, fallback) {
+  return typeof message === 'string' && message.trim() ? message.slice(0, 500) : fallback
+}
+
+const TOKEN_STATUS_EXHAUSTED = /^(?:over|exhausted|exhaust|used_?up|insufficient|no_?quota)$/i
+const CHAT_SCAN_BYTES = 65536
+const CHAT_SCAN_EVENTS = 16
+
+// 普通回答可以讨论额度耗尽，绝不能凭 choices 里的文案把成功回复改成错误。
+// 只相信上游 tokenStatus 或错误信封；错误信封中的文案用于区分额度与鉴权。
+function chatFailure(json) {
+  if (!json || typeof json !== 'object') return undefined
+  const tokenStatus = json.tokenStatus ?? json.token_status
+  if (typeof tokenStatus === 'string' && TOKEN_STATUS_EXHAUSTED.test(tokenStatus.trim())) {
+    const content = json.choices?.[0]?.delta?.content ?? json.choices?.[0]?.message?.content
+    return chatError(502, 'quota_exhausted', errorText(content, 'MClaw 额度已耗尽'))
+  }
+  if (json.error || json.success === false ||
+    (json.code !== undefined && String(json.code) !== '0000' && !json.choices)) {
+    const code = json.error?.code ?? json.code
+    const message = json.error?.message ?? json.message ?? json.msg
+    const exhausted = quotaExhausted(code) || quotaExhausted(message)
+    return chatError(exhausted ? 502 : String(code) === '01000002' ? 401 : 502,
+      exhausted ? 'quota_exhausted' : code,
+      errorText(message, exhausted ? 'MClaw 额度已耗尽' : 'MClaw 请求被拒绝'))
+  }
+  return undefined
+}
+
+function sseData(event) {
+  const data = []
+  for (const line of event.split(/\r\n|\r|\n/)) {
+    if (line === 'data') data.push('')
+    else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+  }
+  return data.join('\n').trim()
+}
+
+// 角色声明、空 choices、心跳还不是回答，继续检查下一帧；一旦有正文、推理或
+// 工具增量就立即放行，此后不能改 HTTP 状态。所有读过的字节都会原样重放。
+function hasChatOutput(json) {
+  return Array.isArray(json?.choices) && json.choices.some((choice) => {
+    const delta = choice?.delta ?? choice?.message
+    return choice?.finish_reason != null || (delta && Object.entries(delta).some(
+      ([key, value]) => key !== 'role' && value != null && value !== '' &&
+        (!Array.isArray(value) || value.length > 0),
+    ))
+  })
+}
+
 async function normalizeChatResponse(response) {
   if (!response.ok) {
     const headers = new Headers(response.headers)
     headers.set('x-magpie-sign-in', response.status === 401 ? 'expired' : 'kept')
-    return new Response(response.body, { status: response.status, headers })
+    if (!response.body || response.status === 401) {
+      return new Response(response.body, { status: response.status, headers })
+    }
+    // 错误体只检查有界前缀；非配额错误的字节、状态和响应头保持原样。
+    const reader = response.body.getReader()
+    const buffered = []
+    const decoder = new TextDecoder()
+    let text = '', bytes = 0, done = false
+    while (bytes < CHAT_SCAN_BYTES) {
+      const next = await reader.read()
+      if (next.done) { done = true; break }
+      buffered.push(next.value)
+      bytes += next.value.byteLength
+      text += decoder.decode(next.value, { stream: true })
+    }
+    if (done) {
+      text += decoder.decode()
+      if (quotaExhausted(text)) {
+        let message = text
+        try {
+          const json = JSON.parse(text)
+          message = json?.error?.message ?? json?.message ?? json?.msg ?? text
+        } catch {}
+        return chatError(502, 'quota_exhausted', errorText(message, 'MClaw 额度已耗尽'))
+      }
+    }
+    return replayChatResponse(response, reader, buffered, headers)
   }
   if (!response.body) return chatError(502, 'empty_response', 'MClaw 返回空响应')
   const reader = response.body.getReader()
@@ -514,22 +612,68 @@ async function normalizeChatResponse(response) {
     prefix += decoder.decode()
     let json
     try { json = JSON.parse(prefix) } catch {}
-    if (json?.error || json?.success === false ||
-      (json?.code !== undefined && json?.code !== '0000' && !json?.choices)) {
-      const code = json.error?.code ?? json.code
-      const message = json.error?.message ?? json.message
-      const status = String(code) === '01000002' ? 401 : 502
-      return chatError(status, code, typeof message === 'string'
-        ? message.slice(0, 500)
-        : 'MClaw 请求被拒绝')
-    }
+    const failure = chatFailure(json)
+    if (failure) return failure
     if (json?.choices) return Response.json(json)
     return chatError(502, 'invalid_response', 'MClaw 未返回有效的对话响应')
+  }
+  // SSE 事件不等于网络数据块。先等完整事件再判断，支持注释、event 字段、
+  // 多行 data、UTF-8 分块；最多检查 64 KiB / 16 个事件，超过就原样透传。
+  // 即使首块只有 "d"，也必须等到能区分 data: 前缀后再决定。
+  const scanDecoder = new TextDecoder()
+  let scan = '', scanBytes = 0, events = 0, ended = false
+  const inspect = (value) => {
+    const part = value.subarray(0, CHAT_SCAN_BYTES - scanBytes)
+    scanBytes += part.byteLength
+    scan += scanDecoder.decode(part, { stream: true })
+  }
+  for (const value of buffered) inspect(value)
+  let isSse = /^text\/event-stream\b/i.test(response.headers.get('content-type') ?? '') ||
+    /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
+  while (events < CHAT_SCAN_EVENTS) {
+    if (!isSse) {
+      const head = scan.trimStart()
+      if (!['data:', 'event:', 'id:', 'retry:', ':'].some((p) => p.startsWith(head))) break
+    }
+    const boundary = /\r?\n\r?\n|\r\r/.exec(scan)
+    if (boundary || ended) {
+      const event = boundary ? scan.slice(0, boundary.index) : scan
+      scan = boundary ? scan.slice(boundary.index + boundary[0].length) : ''
+      events++
+      const data = sseData(event)
+      if (data === '[DONE]') break
+      if (data) {
+        let json
+        try { json = JSON.parse(data) } catch { break }
+        const failure = chatFailure(json)
+        if (failure) {
+          await reader.cancel()
+          return failure
+        }
+        if (hasChatOutput(json)) break
+      }
+      if (ended && !scan) break
+      continue
+    }
+    if (scanBytes >= CHAT_SCAN_BYTES) break
+    const next = await reader.read()
+    if (next.done) {
+      scan += scanDecoder.decode()
+      ended = true
+    } else {
+      buffered.push(next.value)
+      inspect(next.value)
+      isSse ||= /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
+    }
   }
   // 把检查过的字节重放后正常透传流，保留工具调用增量。
   const headers = new Headers(response.headers)
   headers.delete('content-length')
   headers.delete('content-encoding')
+  return replayChatResponse(response, reader, buffered, headers)
+}
+
+function replayChatResponse(response, reader, buffered, headers) {
   return new Response(new ReadableStream({
     async pull(controller) {
       if (buffered.length) { controller.enqueue(buffered.shift()); return }
@@ -549,7 +693,7 @@ function visionByCode(code) {
   return code.startsWith('vlm_') || code.includes('vision') || code.includes('qwen35')
 }
 
-// MClaw 实例 id 的进程内缓存（agent/list 免 userId，可随时重发现）
+// 缓存上一次发现的实例 ID，仅供同一凭证的请求回退。
 let openclawIdCache
 // 插件装载时的 llm 基址（accountModels 在模块层，读不到插件闭包的 options）
 let activeBase = DEFAULT_BASE
@@ -573,14 +717,16 @@ async function llmKeyAndRates(appAuth) {
 async function accountModels(provider, { auth } = {}) {
   const appAuth = appAuthOf(auth)
   if (!appAuth) return provider.models
+  const authFingerprint = createHash('sha256').update(appAuth).digest('hex')
   let agentList
   try {
     agentList = await fetchAgentList(appAuth)
-    openclawIdCache = agentList.agentId
+    openclawIdCache = { authFingerprint, agentId: agentList.agentId }
   } catch (error) {
     if (error.signIn === 'expired') throw error
-    if (!openclawIdCache) return provider.models // 连实例 id 都拿不到时保留静态目录
-    agentList = { agentId: openclawIdCache, models: [] }
+    // apikey/get 不需要实例 ID。仅在 config/get 兜底时才使用同凭证的缓存。
+    const cachedId = openclawIdCache?.authFingerprint === authFingerprint ? openclawIdCache.agentId : undefined
+    agentList = { agentId: cachedId, models: [] }
   }
   let rates = new Map()
   let names = new Map()
@@ -593,6 +739,7 @@ async function accountModels(provider, { auth } = {}) {
     }
   } catch (error) {
     if (error.signIn === 'expired') throw error
+    if (!agentList.agentId) return provider.models
     // 兜底 config/get（App 渠道票专用）；再失败就只剩 agent 列表（无倍率）
     try {
       const catalogue = await fetchModelCatalogue(appAuth, agentList.agentId)
@@ -617,7 +764,8 @@ async function accountModels(provider, { auth } = {}) {
       id,
       name: names.get(id) || am.name || base.name || id,
       api: { id, url: `${activeBase}/v1`, npm: '@ai-sdk/openai-compatible' },
-      limit: { ...base.limit, context: 200000, output: 32000 },
+      // 宿主传进来的目录可能没有此模型或缺少 limit，先补插件静态值。
+      limit: { context: 200000, output: 32000, ...MODELS[id]?.limit, ...base.limit },
       tool_call: true,
       ...(id.includes('max') || id.includes('glm') || id.includes('deepseek') || id.includes('qwen37')
         ? { reasoning: true } : {}),
@@ -628,13 +776,141 @@ async function accountModels(provider, { auth } = {}) {
   return Object.keys(models).length ? models : provider.models
 }
 
+/** 自动选择哨兵：选择它表示"照旧自动探测"，绝不写进 metadata.browser，
+ *  也绝不作为可执行文件路径传给 Runtime。 */
+export const AUTO_BROWSER = '__mclaw_auto__'
+
+/** Select-prompt 的显示名：同一浏览器在 macOS 叫 "Microsoft Edge"、Windows 叫
+ *  msedge.exe、Linux 叫 microsoft-edge；归类前先小写，"knowledge.exe" 不该被读成 Edge。
+ *  只按完整文件名判断，未知名字原样给出，用户仍看得到找到的是什么。 */
+export function browserName(path) {
+  const parts = String(path ?? '').split(/[\\/]+/).filter(Boolean)
+  const base = parts.pop() ?? ''
+  const stem = base.replace(/\.exe$/i, '')
+  const key = stem.toLowerCase().replace(/[\s_]+/g, '-')
+  // Windows 上 Chromium 版的包名也是 chrome.exe，只有目录名能区分。
+  const dirs = parts.join('/').toLowerCase()
+  if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return 'Edge'
+  if (/^chromium(-browser)?$/.test(key) || (key === 'chrome' && /(^|\/)chromium(\/|$)/.test(dirs))) return 'Chromium'
+  if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return 'Brave'
+  if (key === 'chrome' || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return 'Chrome'
+  return stem
+}
+
+/** 只有真实可启动的文件才进选择列表：与 requireBrowser/validateBrowserExecutable
+ *  同一份可执行判定（POSIX 要求 X_OK），别让用户选中一个预检必然拒绝的路径。
+ *  按 realpath 的父目录（即安装目录）+ browserName(path) 去重：Debian 的
+ *  /usr/bin/google-chrome 与 /opt/google/chrome/chrome realpath 不同，但同属
+ *  /opt/google/chrome 且同为 Chrome，只是一款浏览器；Brave 同理。
+ *  /usr/bin/chromium 与 /usr/bin/brave 同目录却是不同浏览器，必须都保留。
+ *  两套装在不同目录的同款浏览器仍分开。同名多份加序号。 */
+export function browserSelectEntries(paths) {
+  const seenInstallations = new Set()
+  const unique = []
+  for (const path of paths) {
+    // 与登录预检同一份可执行判定（browser.mjs 的 isExecutableFile）：别让
+    // 用户选中一个预检必然拒绝的路径。
+    if (path === AUTO_BROWSER || !browserDefault.isExecutableFile(path)) continue
+    let resolved = path
+    try { resolved = realpathSync(path) } catch {}
+    // 用平台正确的分隔符取父目录；Windows 的 \ 与 POSIX 的 / 都支持。
+    const cut = Math.max(resolved.lastIndexOf('/'), resolved.lastIndexOf('\\'))
+    const dir = cut >= 0 ? resolved.slice(0, cut) : resolved
+    const key = `${dir}\0${browserName(path)}`
+    if (seenInstallations.has(key)) continue
+    seenInstallations.add(key)
+    unique.push(path)
+  }
+  const seen = new Map()
+  return unique.map((path) => {
+    const name = browserName(path)
+    const count = (seen.get(name) ?? 0) + 1
+    seen.set(name, count)
+    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
+  })
+}
+
+/** 与登录预检同一条发现规则：共享 Runtime 的 browserCandidates()（含 Windows
+ *  默认浏览器）；测试可注入 candidates 列表，绝不回退到探测本机。 */
+export function discoverBrowsers({ candidates, platform = process.platform, env = process.env, defaultBrowser } = {}) {
+  const paths = Array.isArray(candidates) ? [...candidates] : (() => {
+    try {
+      return browserDefault.installedBrowserCandidates({ platform, env, ...(defaultBrowser !== undefined ? { defaultBrowser } : {}) })
+    } catch { return [] }
+  })()
+  // 显式给出默认浏览器命令（测试缝）时，把它放进发现结果的最前面，
+  // 与共享 Runtime 在真实 Windows 上的行为一致（Chrome++ portable 也在此）。
+  if (typeof defaultBrowser === 'string' && defaultBrowser.trim()) {
+    const match = /^(?:"([^"]+\.exe)"|(.+?\.exe))(?:\s|$)/i.exec(defaultBrowser.trim())
+    const path = (match?.[1] ?? match?.[2] ?? '').trim()
+    if (path) paths.unshift(path)
+  }
+  return [...new Set(paths.filter(p => typeof p === 'string' && p))]
+}
+
 // ---------------------------------------------------------------- plugin
 
-export const MclawAuthPlugin = async (_input, options) => {
+export const MclawAuthPlugin = async (input, options) => {
   const base = String(options?.base ?? DEFAULT_BASE).replace(/\/+$/, '')
   activeBase = base
   // 测试缝：fake browser 从 options.browserModule 进（宿主不会传）。
   const browser = options?.browserModule ?? browserDefault
+  // 哪些宿主会在插件 setup 阶段就读 prompts：只有本包的 OpenCode 2.x 适配器
+  // （packages/*/opencode2.mjs）——它在 integration.transform 注册时同步读
+  // m.prompts（OpenCode 的 State.transform 注册即执行）。Magpie 与 OpenCode 1.x
+  // 都只在用户打开登录时才读 OAuth method 的 prompts。2.x 没有异步表单接口，
+  // prompts 又是同步 getter，所以对 2.x 适配器这条路径不能跑 Windows 默认浏览器
+  // 的注册表探测（execFileSync PowerShell，timeout 15000）：那会同步阻塞
+  // 插件加载最多 15 秒，即使没人登录。
+  //   - Magpie / OpenCode 1.x / 其它懒读宿主：完整发现，选择框含系统默认浏览器
+  //     与 Chrome++ portable。
+  //   - OpenCode 2.x 适配器（唯一会 setup 期同步读 prompts 的宿主）：选择框只列
+  //     固定安装路径上的浏览器（静态候选，不探测注册表）；Auto 与 authorize 的
+  //     预检仍做完整发现，所以默认浏览器/Chrome++ portable 仍能用于登录，只是
+  //     启动时无法把它作为一个具体选项列出来。
+  //   判定用适配器特有的入参形状：它传 project:{}（无 id）、serverUrl:undefined、
+  //   没有 magpie 命名空间。Magpie 传 project.id==='magpie'，1.x 传带 id 的
+  //   project 与真实 serverUrl，单测传 {}（没有 project 键）都落回懒发现口径，
+  //   不改变任何其它消费方的既有行为。
+  const hostReadsPromptsAtSetup = Boolean(input) && 'project' in input &&
+    input.project && typeof input.project === 'object' && input.project.id === undefined &&
+    input.serverUrl === undefined && !input.magpie
+  // 浏览器选择 prompt：与登录预检使用同一条发现规则（共享 Runtime 的
+  // browserCandidates，含 Windows 默认浏览器 / Chrome++ portable）。
+  // MCLAW_CHROME_PATH 是权威配置：设置它时不出选择框，也不让选择覆盖它。
+  // 注入 browserModule 的测试绝不探测真实主机：没有显式候选就是空列表。
+  let cachedPrompts
+  let promptComputed = false
+  let cachedDiscoveries = 0
+  const browserPrompts = () => {
+    if (!promptComputed) {
+      promptComputed = true
+      const signinEnv = options?.signinEnv ?? process.env
+      const authorityOverride = typeof signinEnv.MCLAW_CHROME_PATH === 'string' && signinEnv.MCLAW_CHROME_PATH.trim()
+      cachedPrompts = (() => {
+        cachedDiscoveries++
+        // defaultBrowser === undefined 是共享 Runtime 里唯一会触发注册表
+        // 探测的取值；显式 null 表示「不要探测」，静态候选照常返回。
+        const defaultBrowser = options?.defaultBrowser !== undefined
+          ? options.defaultBrowser
+          : (hostReadsPromptsAtSetup ? null : undefined)
+        const discovered = authorityOverride ? [] : (options?.browserDiscovery ?? discoverBrowsers)({
+          candidates: options?.browserCandidates ?? (options?.browserModule ? [] : undefined),
+          platform: options?.signinPlatform ?? process.platform,
+          env: signinEnv,
+          defaultBrowser,
+        })
+        const concreteOptions = browserSelectEntries(discovered)
+        const browserSelectOptions = concreteOptions.length
+          ? [{ label: '自动选择（使用默认配置和浏览器自动检测）', value: AUTO_BROWSER, hint: '' }, ...concreteOptions]
+          : undefined
+        return !authorityOverride && concreteOptions.length >= 2
+          ? [{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions }]
+          : undefined
+      })()
+    }
+    return cachedPrompts
+  }
   // 登录前的浏览器/图形界面预检（宿主不会传，测试可注入）。失败要发生在
   // authorize 里、返回 opened:true 之前——不能先宣称窗口已弹出再在 callback 里
   // 报错。fake browser 不带预检时整个跳过，不碰本机真实环境。
@@ -642,10 +918,11 @@ export const MclawAuthPlugin = async (_input, options) => {
   // 预检各自可确定性触发，不受测试机（如无头 Linux CI）环境影响。
   const signinPrerequisites = options?.signinPrerequisites
     ?? (options?.browserCandidates !== undefined || options?.signinEnv !== undefined || options?.signinPlatform !== undefined
-      ? () => browserDefault.assertBrowserSigninPrerequisites({
+      ? ({ explicit } = {}) => browserDefault.assertBrowserSigninPrerequisites({
         ...(options?.signinPlatform !== undefined ? { platform: options.signinPlatform } : {}),
         ...(options?.signinEnv !== undefined ? { env: options.signinEnv } : {}),
         ...(options?.browserCandidates !== undefined ? { candidates: options.browserCandidates } : {}),
+        ...(typeof explicit === 'string' && explicit.trim() ? { explicit: explicit.trim() } : {}),
       })
       : undefined)
     ?? (options?.browserModule ? undefined : (pre) => browserDefault.assertBrowserSigninPrerequisites(pre))
@@ -654,6 +931,7 @@ export const MclawAuthPlugin = async (_input, options) => {
   const signinAbortMs = Number(options?.signinAbortMs) > 0 ? Number(options.signinAbortMs) : 300_000
 
   return {
+    [promptDiscoveryCount]: () => cachedDiscoveries,
     // 未登录也能看到的供应商与静态模型目录。
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -674,9 +952,10 @@ export const MclawAuthPlugin = async (_input, options) => {
         {
           type: 'oauth',
           label: '浏览器登录（登录一次，凭证全自动）',
-          // 没有 prompts：登录全程只有「在弹出的 Chrome 里登录」一个动作。
-          // llm key 由 apikey/get v1 自动取；vip 会话由 SSO 换票链自动维持
-          // （0.5.0 前老账号手动粘过的 metadata.vipCookie 仍优先、失效自动换新）。
+          // 装了多个 Chromium 内核浏览器时多一个选择框，选出的可执行文件
+          // 会一路带到 harvest 与 metadata。llm key 由 apikey/get v1 自动取；vip 会话由 SSO 换票链
+          // 自动维持（0.5.0 前老账号手动粘过的 metadata.vipCookie 仍优先、失效自动换新）。
+          get prompts() { return browserPrompts() },
 
           // 流程：宿主契约要求 authorize 立即返回 { url, opened, instructions,
           // method, callback }（参照 sensenova/joycode），Chrome 由 authorize 弹出、
@@ -689,19 +968,27 @@ export const MclawAuthPlugin = async (_input, options) => {
           // metadata }，到期前宿主调 refresh 钩子 headless 续期（复开该账号
           // 自己的 profile）。
           async authorize(inputs = {}, { signal } = {}) {
+            // 选择框的返回值：自动哨兵 = 照旧自动发现；具体路径 = 用户显式
+            // 选中；空 = 没弹选择框（老行为）。哨兵绝不作为可执行文件。
+            const picked = typeof inputs?.browser === 'string' ? inputs.browser.trim() : ''
+            const explicitPick = picked && picked !== AUTO_BROWSER ? picked : undefined
             // 预检先于任何副作用：没有图形界面（Linux 无 DISPLAY/WAYLAND）或找不到
             // Chromium 内核浏览器时，直接在这里失败。参照 inkstone 0.1.1 的
             // 修法——「窗口已弹出」这类话绝不能先说出去再在 callback 里报错
-            // （magpie-community/plugins#825）。
+            // （magpie-community/plugins#825）。预检返回真正可用的浏览器路径：
+            // 显式选择优先，否则自动发现；自动发现的路径只用于本次启动，
+            // 绝不钉进账号——否则用户日后改 MCLAW_CHROME_PATH 会被旧路径挡住。
+            let resolvedBrowser
             try {
-              if (typeof signinPrerequisites === 'function') await signinPrerequisites()
+              if (typeof signinPrerequisites === 'function') resolvedBrowser = await signinPrerequisites({ explicit: explicitPick })
             } catch (error) {
               return { type: 'failed', error: error?.message ?? String(error) }
             }
+            const browserForLogin = typeof resolvedBrowser === 'string' && resolvedBrowser.trim() ? resolvedBrowser : explicitPick
             // 不 await：Chrome 立即弹出；若宿主取消（callback 没被调），定时器
             // 到点 abort——关浏览器、放 profile 锁；挂个空 catch 免得 abort 后
             // 的拒绝刷 unhandled rejection。
-            const harvesting = browser.startBrowserHarvest()
+            const harvesting = browser.startBrowserHarvest({ browser: browserForLogin })
             harvesting.promise.catch(() => {})
             const cleanup = setTimeout(() => { harvesting.abort().catch(() => {}) }, signinAbortMs)
             // magpie 式取消：宿主在 authorize 之后立刻调 callback(undefined, { signal })，
@@ -740,6 +1027,9 @@ export const MclawAuthPlugin = async (_input, options) => {
                     return { type: 'failed', error: '登录成功但 llm key 自动获取失败（网络抖动），请重新登录重试' }
                   }
                   const metadata = { apiKey, profile: profilePath }
+                  // 只钉用户显式选中的具体浏览器；自动发现/MCLAW_CHROME_PATH/
+                  // 系统默认解析出来的路径不钉死，日后改配置或换浏览器才生效。
+                  if (explicitPick) metadata.browser = explicitPick
                   const email = nameFromAppAuth(token)
                   if (email) metadata.email = email
                   return { type: 'success', refresh: 'browser', access: token, expires, metadata }
@@ -851,7 +1141,15 @@ export const MclawAuthPlugin = async (_input, options) => {
       refreshLead: 3 * 24 * 3600e3,
       async refresh(auth) {
         if (auth?.refresh !== 'browser' || !auth?.access) return {}
-        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile })
+        const pinned = typeof auth?.metadata?.browser === 'string' && auth.metadata.browser.trim() ? auth.metadata.browser.trim() : undefined
+        if (pinned) {
+          try {
+            await browserDefault.validateBrowserExecutable(pinned)
+          } catch {
+            throw Object.assign(new Error(`续期浏览器不可用：${pinned}。请重新登录并在选择框里选一个本机可用的浏览器（不同厂商或版本的浏览器不保证能打开同一个 profile）。`), { signIn: 'expired' })
+          }
+        }
+        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile, browser: pinned })
         const token = cookie.value
         // 收割到的票必须是这个账号的：最后一个登录的是别的账号时绝不能
         // 张冠李戴（B 的票 + B 的 key 存到 A 名下）。
@@ -874,7 +1172,10 @@ export const MclawAuthPlugin = async (_input, options) => {
 }
 
 // 测试面（node --test / bun test）。除插件本身外不要导出别的函数。
+const promptDiscoveryCount = Symbol.for('mclaw.promptDiscoveryCount')
 export const _internal = {
+  browserName, browserSelectEntries, discoverBrowsers, AUTO_BROWSER,
+  promptDiscoveryCount: (plugin) => plugin?.[promptDiscoveryCount],
   MODELS, appHeaders, visionByCode, nameFromAppAuth, endTimeMs, basicExpiryMs,
   appAuthOf, llmChannelId, cycleStartMs, normalizeChatResponse, accountModels, HOSTS,
   resetSsoState, resetModelCache,

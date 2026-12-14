@@ -29,6 +29,11 @@ let chatReply = null
 let ownList = null
 let ownListReply = null
 const ownAuth = []
+// the servers magpie is signed in to, as the list's signedIn names them
+// (plugins#873); null leaves signedIn out, as a magpie from before it does
+let signedInList = null
+// what reached the fake gateway's sign-in relay, /mcp/<name>
+const relaySeen = []
 const gateway = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
@@ -36,7 +41,20 @@ const gateway = Bun.serve({
     const url = new URL(req.url)
     if (url.pathname === "/v1/magpie/mcp") {
       if (ownListReply) return ownListReply();
-      return ownList ? Response.json({ servers: ownList }) : new Response("no", { status: 404 })
+      if (!ownList && !signedInList) return new Response("no", { status: 404 })
+      return Response.json({ servers: ownList || [], ...(signedInList ? { signedIn: signedInList } : {}) })
+    }
+    if (/^\/mcp\/[^/]+$/.test(url.pathname) && !url.pathname.startsWith("/mcp/magpie")) {
+      // the relay that carries magpie's sign-in to a Library server
+      const msg = await req.json()
+      relaySeen.push({ path: url.pathname, auth: req.headers.get("authorization"), team: req.headers.get("x-team") })
+      if (msg.id === undefined) return new Response(null, { status: 202 })
+      const result = msg.method === "initialize"
+        ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "relay", version: "1" } }
+        : msg.method === "tools/list"
+          ? { tools: [{ name: "search_signed", description: "search signed", inputSchema: { type: "object", properties: {} } }] }
+          : {}
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result })
     }
     if (url.pathname.startsWith("/mcp/magpie/")) {
       // one of magpie's own servers: its tool is named for its path
@@ -1171,6 +1189,31 @@ test("the gateway candidates include the port from magpie settings.json", async 
   expect(list.some((u) => u.includes(":18086"))).toBe(true)
 })
 
+// #2051: MAGPIE_ADDR is host:port, and a bracketed IPv6 host ([::1]) is kept,
+// in either case of hex (#2057); only a wildcard becomes 127.0.0.1
+test("MAGPIE_ADDR with a bracketed IPv6 host stays the first gateway candidate", async () => {
+  const { gatewayCandidates } = await import("./lib/gateway.mjs")
+  const saved = { addr: process.env.MAGPIE_ADDR, chat: process.env.MAGPIE_CHAT_GATEWAY }
+  delete process.env.MAGPIE_CHAT_GATEWAY
+  const first = (addr) => {
+    process.env.MAGPIE_ADDR = addr
+    return gatewayCandidates({})[0]
+  }
+  try {
+    expect(first("[::1]:3425")).toBe("http://[::1]:3425")
+    expect(first("[fe80::1]:3425")).toBe("http://[fe80::1]:3425")
+    expect(first("[FE80::1]:3425")).toBe("http://[FE80::1]:3425")
+    expect(first("[::]:3425")).toBe("http://127.0.0.1:3425")
+    expect(first("0.0.0.0:18086")).toBe("http://127.0.0.1:18086")
+    expect(first("localhost:3430")).toBe("http://localhost:3430")
+  } finally {
+    for (const [k, v] of [["MAGPIE_ADDR", saved.addr], ["MAGPIE_CHAT_GATEWAY", saved.chat]]) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+})
+
 // ---------- review feedback ----------
 
 test("the chat UI never auto-loads a remote image", () => {
@@ -1363,6 +1406,65 @@ test("with mcpAll on, a chat gets magpie's own MCP servers that are on, beside t
   }
 })
 
+// plugins#873 (duhu2000): a Library server magpie is signed in to showed
+// Signed in in the Library while Chat connected to its URL with no sign-in.
+// One magpie names in signedIn by its name and URL both is reached through
+// the gateway's relay with the gateway key in place of its own
+// Authorization, its other headers kept; one signed in under the same name
+// to another URL, an SSE one, or any with a magpie that doesn't say, is
+// reached directly as before.
+test("a Library server magpie is signed in to is reached through magpie's relay", async () => {
+  const { startServer } = await import("./lib/server.mjs")
+  const { readMcp } = await import("./lib/library.mjs")
+  const own = await startServer({ configDir: cfg, options: { port: 0 } })
+  const raw = (...args) => rawOn(own.port, ...args)
+  const h = { ...json, origin: "null", "x-magpie-chat-token": token }
+  const direct = fakeMcp("search_direct")
+  const gw = `http://127.0.0.1:${gateway.port}`
+  writeFileSync(join(cfg, "library.json"), JSON.stringify({
+    mcp: [
+      { name: "neon", transport: "http", url: "https://mcp.neon.example/mcp", headers: { Authorization: "Bearer own-stale", "X-Team": "acme" }, agents: [] },
+      // signed in under this name, but to another URL: not this entry's
+      { name: "other", transport: "http", url: `http://127.0.0.1:${direct.port}/mcp`, agents: [] },
+      { name: "events", transport: "sse", url: "https://sse.example/sse", agents: [] },
+    ],
+  }))
+  try {
+    signedInList = [
+      { name: "neon", url: "https://mcp.neon.example/mcp", path: "/mcp/neon" },
+      { name: "other", url: "https://elsewhere.example/mcp", path: "/mcp/other" },
+      { name: "events", url: "https://sse.example/sse", path: "/mcp/events" },
+    ]
+    const got = Object.fromEntries((await readMcp(cfg)).map((m) => [m.name, m]))
+    expect(got.neon.url).toBe(gw + "/mcp/neon")
+    expect(got.neon.headers).toEqual({ "X-Team": "acme", authorization: "Bearer mk-test-key" })
+    expect(got.other.url).toBe(`http://127.0.0.1:${direct.port}/mcp`)
+    expect(got.events.url).toBe("https://sse.example/sse")
+    expect(got.events.headers).toBeUndefined()
+
+    await raw("POST", "/api/settings", h, { mcp: ["neon", "other"], mcpAll: false })
+    relaySeen.length = 0
+    const res = await raw("POST", "/api/chat", h, { ...chatBody, messages: [{ role: "user", content: "search something" }] })
+    expect(res.status).toBe(200)
+    expect((seen.at(-1).body.tools || []).map((t) => t.function.name).sort()).toEqual(["neon_search_signed", "other_search_direct"])
+    expect(relaySeen.length).toBeGreaterThan(0)
+    expect(relaySeen.every((r) => r.path === "/mcp/neon" && r.auth === "Bearer mk-test-key" && r.team === "acme")).toBe(true)
+
+    // a magpie that doesn't say: the Library's URL, as before
+    signedInList = null
+    expect((await readMcp(cfg)).find((m) => m.name === "neon")).toMatchObject({
+      url: "https://mcp.neon.example/mcp",
+      headers: { Authorization: "Bearer own-stale", "X-Team": "acme" },
+    })
+  } finally {
+    signedInList = null
+    await raw("POST", "/api/settings", h, { mcp: [], mcpAll: false })
+    rmSync(join(cfg, "library.json"), { force: true })
+    direct.stop(true)
+    await own.close()
+  }
+})
+
 // magpie swaps hosts (a plugin updated, installed or set) while the old one
 // still finishes a call, so the old host's service keeps the page's port
 // for as long as that call runs. The new host's service used to give up
@@ -1409,4 +1511,118 @@ test("a service closed while it waits for its port stops waiting", async () => {
   await svc.close()
   expect(await svc.ready).toBe(0)
   await new Promise((r) => holder.close(r))
+})
+
+// plugins#1813: a host swap brings up a copy of the service with a token of
+// its own. The page's own api(), run in a frame whose storage throws as
+// magpie's sandboxed one does, loads the page again once for the new token
+// against real copies of the service, and doesn't loop on a token that
+// stays refused. Each copy is its own module instance, as each host's
+// process is, so each has its own token.
+test("after a host swap the page loads itself again once for the new token", async () => {
+  const { openPage } = await import("../../scripts/fake-page.mjs")
+  const copy = async (n, at = 0) => {
+    const { startServer } = await import(`./lib/server.mjs?copy=${n}`)
+    const s = await startServer({ configDir: cfg, options: { port: at } })
+    await s.ready
+    return { port: s.port, close: async () => { s.server.closeAllConnections?.(); await s.close() } }
+  }
+  const app = readFileSync(join(dir, "chat/app.js"), "utf8")
+  const answers = []
+  const open = async (url, token) => {
+    if (token === undefined) {
+      const html = await (await fetch(url)).text()
+      token = /name="magpie-chat-token" content="([0-9a-f]+)"/.exec(html)?.[1]
+    }
+    const page = openPage({
+      url,
+      scripts: [app],
+      meta: { "magpie-chat-token": token },
+      fetch: async (u, init) => {
+        const res = await fetch(u, init)
+        // only the calls this test makes: the page's own start-up calls run beside them
+        if (new URL(u).searchParams.has("probe")) answers.push(res.status)
+        return res
+      },
+    })
+    await page.settle()
+    answers.length = 0
+    return page
+  }
+  const list = (page) => page.until(page.ctx.api("api/conversations?probe=1").catch(() => {}))
+
+  let svcA = await copy("a")
+  const at = svcA.port
+  let svcB
+  try {
+    const url = `http://127.0.0.1:${at}/?theme=dark&lang=en`
+    const page = await open(url)
+    await list(page)
+    expect(answers).toEqual([200])
+
+    await svcA.close()
+    svcA = null
+    svcB = await copy("b", at)
+    await list(page)
+    await list(page) // a second refusal before the page goes doesn't reload twice
+    expect(answers).toEqual([200, 403, 403])
+    expect(page.replaced.length).toBe(1)
+    expect(page.reloads).toBe(0)
+    const next = new URL(page.replaced[0])
+    expect(next.searchParams.get("theme")).toBe("dark")
+    expect(next.searchParams.has("reauth")).toBe(true)
+
+    const again = await open(next.href)
+    await list(again)
+    expect(answers).toEqual([200])
+    expect(again.replaced).toEqual([])
+
+    // a document from such a reload whose token is refused anyway stays put
+    const stuck = await open(`${url}&reauth=1`, "0".repeat(64))
+    await list(stuck)
+    await list(stuck)
+    expect(answers).toEqual([403, 403])
+    expect(stuck.replaced).toEqual([])
+    expect(stuck.reloads).toBe(0)
+  } finally {
+    await svcA?.close()
+    await svcB?.close()
+  }
+})
+
+// #1946 (starwild): at a page zoom other than 100%, WKWebView painted the
+// empty composer's placeholder twice with a ghost scrollbar, because WebKit
+// counts the placeholder in scrollHeight and the one-line box could scroll
+test("the empty composer can't scroll, and it measures itself again when its width changes", () => {
+  const css = readFileSync(join(dir, "chat/style.css"), "utf8")
+  expect(css).toMatch(/#input:placeholder-shown\s*\{\s*overflow:\s*hidden;\s*\}/)
+
+  const page = attachmentPage("autoGrow = () => { globalThis.grows++ };")
+  page.grows = 0
+  const watchers = []
+  page.ResizeObserver = function (fn) {
+    const w = { fn, observed: [] }
+    watchers.push(w)
+    this.observe = el => w.observed.push(el)
+  }
+  // boot() runs again on every retry while the service starts: one watcher
+  page.watchGrow()
+  page.watchGrow()
+  expect(watchers).toHaveLength(1)
+  expect(watchers[0].observed).toEqual([page.document.querySelector("#dropZone")])
+  const resize = (width, height) => watchers[0].fn([{ contentRect: { width, height } }])
+  resize(640, 60)
+  expect(page.grows).toBe(1)
+  // its own growth changes only the height: no loop
+  resize(640, 92)
+  expect(page.grows).toBe(1)
+  // a narrower composer (settings panel opened, composer width set) wraps the placeholder
+  resize(360, 92)
+  expect(page.grows).toBe(2)
+})
+
+test("without ResizeObserver the composer still boots", () => {
+  const page = attachmentPage()
+  page.ResizeObserver = undefined
+  expect(() => page.watchGrow()).not.toThrow()
 })

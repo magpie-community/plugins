@@ -39,6 +39,10 @@ const ID = "astudio"
 // 云端地址（来自桌面端 resolveAstronRuntimeProfile 的 production 分支）。
 const MODEL_GATEWAY_BASE = "https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1"
 const MODEL_MANAGER_URL = "https://astronstudio-api-volces-prod.xf-yun.com/api/v1/model-manager/models"
+// 桌面端 3.6.0 起（3.5.5 没有）每次换发/刷新模型凭据后都调这一步，把该 uid
+// 迁到新计费：runtime profile 的 modelCredentialMigrationUrl（production）。
+const BILLING_MIGRATION_URL = "https://astronstudio-api-volces-prod.xf-yun.com/billing-migration/api/migration/start"
+const MIGRATION_TIMEOUT_MS = 5000
 const STUDIO_API_BASE = "https://agent.xfyun.cn/xingchen-studio/"
 // agent.xfyun.cn 的账号面接口要求桌面端身份：只带 Cookie 会被拒（code 11001001）。
 // clientType 是必需头且校验合法枚举（21/22 通过、99/缺失被拒）；studioVersion 桌面端也带，实测值不参与校验。
@@ -54,8 +58,10 @@ const WEB_SIGNIN_WAIT_MS = 10 * 60 * 1000
 // 等待「用户去装桌面端并登录」的窗口与轮询间隔。
 const DESKTOP_POLL_MS = 2000
 const DESKTOP_WAIT_MS = 5 * 60 * 1000
-// complete 每日奖励弹窗后等入账的一次复读间隔（只复读一次，不重复 complete）。
-const CHECKIN_LEDGER_RETRY_MS = 1500
+// complete 每日奖励弹窗后等入账：按状态轮询流水（出现即收工），次数有界，
+// 不重复 complete。数次数而不是等墙钟，负载下不会假红。
+const CHECKIN_LEDGER_POLL_MS = 800
+const CHECKIN_LEDGER_POLLS = 4
 
 const REGISTRY_KEY = "HKCU\\Software\\AStudioStorage"
 const REGISTRY_PREFIXES = ["Production", "Canary", "Development"]
@@ -313,6 +319,38 @@ function buildCookieHeader(session) {
   return parts.join("; ")
 }
 
+// maskSaid 把应答里像令牌的一串打码（会话值、JWT、Bearer 值），只留应答自己的
+// 话：请求里的 Cookie、头、凭据一个都不该从失败消息里漏出去（plugins#2342）。
+function maskSaid(said, session) {
+  let out = String(said ?? "")
+  for (const v of [session?.token, session?.ssoSessionId, session?.accountId]) {
+    if (typeof v === "string" && v.length >= 8) out = out.split(v).join("…")
+  }
+  return out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+}
+
+// fieldSaid 是 JSON 应答里 desc 之外的话（message、msg）：空白折叠、打码、约 200
+// 字封顶。空串表示应答没有可说的一句话。
+const SAID_MAX = 200
+function fieldSaid(value, session) {
+  if (typeof value !== "string") return ""
+  const said = maskSaid(value.replace(/\s+/g, " ").trim(), session)
+  if (!said) return ""
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+// textSaid 是不是 JSON 的应答正文开头约 200 字：HTML 页面去掉标签、空白折叠、
+// 打码。空 body 一律返回空串——那种情况的消息和以前一字不差。
+function textSaid(raw, session) {
+  const head = String(raw ?? "").trim().slice(0, 16384) // 一页的开头足够取出它前几句话
+  if (!head) return ""
+  const said = maskSaid((/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim(), session)
+  if (!said) return ""
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
 // studioJson 调账号面接口；信封 flag:true&&code:0 视为成功并返回 data，
 // 401/403（含 code 80000 登录异常）抛带 signIn:"expired" 的错。
 async function studioJson(path, { session, fetchImpl, method = "GET", body, operation = path }) {
@@ -337,18 +375,41 @@ async function studioJson(path, { session, fetchImpl, method = "GET", body, oper
   if (res.status === 401 || res.status === 403) {
     throw Object.assign(new Error(`AStudio 会话已失效（HTTP ${res.status}），请重新登录 AStudio`), { signIn: "expired" })
   }
-  let payload
+  // body 只读一次：先取文本再自己解析——不是 JSON 的应答要留下正文开头的话
+  // （plugins#2342），而 json() 读完就没了。
+  let raw = null
   try {
-    payload = await res.json()
+    raw = typeof res.text === "function" ? await res.text() : null
   } catch {
-    throw new Error(`${operation} 返回的不是 JSON（HTTP ${res.status}）`)
+    raw = null
+  }
+  let payload
+  let parsed = false
+  if (raw === null) {
+    try {
+      payload = await res.json()
+      parsed = true
+    } catch {}
+  } else {
+    try {
+      payload = JSON.parse(raw)
+      parsed = true
+    } catch {}
+  }
+  if (!parsed) {
+    const said = textSaid(raw, session)
+    throw new Error(`${operation} 返回的不是 JSON（HTTP ${res.status}${said ? `：${said}` : ""}）`)
   }
   const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
   if (!res.ok || (envelope.flag === false || (envelope.code !== undefined && envelope.code !== 0))) {
     if (envelope.code === 80000 || /重新登录/.test(String(envelope.desc ?? ""))) {
       throw Object.assign(new Error(`AStudio 会话已失效，请重新登录 AStudio`), { signIn: "expired" })
     }
-    throw Object.assign(new Error(`${operation} 失败（HTTP ${res.status}${envelope.desc ? `：${envelope.desc}` : ""}）`), {
+    // desc 优先、照旧原样；它没有时才补 message / msg（以前这两个字段被丢掉，
+    // 失败的签到在卡片和 magpie 日志里只剩一个状态码）。登录失效的判定仍只看
+    // code 80000 与 desc，一个字都没改。
+    const said = envelope.desc ? String(envelope.desc) : fieldSaid(envelope.message ?? envelope.msg, session)
+    throw Object.assign(new Error(`${operation} 失败（HTTP ${res.status}${said ? `：${said}` : ""}）`), {
       transient: res.status >= 500,
     })
   }
@@ -368,6 +429,50 @@ async function exchangeModelToken(session, fetchImpl) {
   const token = data?.modelBearerToken
   if (typeof token !== "string" || !token) throw new Error("换发模型凭据失败：返回里没有 modelBearerToken")
   return token
+}
+
+// 新计费迁移：桌面端 migrateModelCredential 的等价实现。没迁过的账号，积分页
+// 显示有余额，模型网关却答 429 astron_points_exhausted（#990、煮酒 12-10）。
+// 尽力而为：5 秒内最多 5 次，只重试 408/425/429/5xx 与网络错，其余直接收手；
+// 从不抛错，迁移失败不挡登录也不挡请求。Idempotency-Key 每轮一个，重试共用。
+async function migrateModelCredential(key, uid, { fetchImpl, nowMs = () => Date.now(), timeoutMs = MIGRATION_TIMEOUT_MS } = {}) {
+  if (!key || !uid) return false
+  const deadline = nowMs() + timeoutMs
+  const init = {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${key}`,
+      "Idempotency-Key": globalThis.crypto.randomUUID(),
+    },
+    body: JSON.stringify({ user_id: String(uid) }),
+    redirect: "error",
+  }
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const remaining = deadline - nowMs()
+    if (remaining <= 0) return false
+    try {
+      const res = await fetchImpl(BILLING_MIGRATION_URL, { ...init, signal: AbortSignal.timeout(remaining) })
+      await res.text?.().catch(() => {})
+      if (res.ok) return true
+      if (res.status !== 408 && res.status !== 425 && res.status !== 429 && res.status < 500) return false
+    } catch {}
+  }
+  return false
+}
+
+// 模型凭据是 HS256 JWT，载荷带 uid（迁移要的就是它）；不是 JWT 时返回空串。
+function uidFromModelToken(key) {
+  try {
+    const part = String(key).split(".")[1]
+    if (!part) return ""
+    const claims = JSON.parse(Buffer.from(part, "base64url").toString("utf8"))
+    const uid = claims?.uid ?? claims?.user_id ?? claims?.sub
+    return uid === undefined || uid === null ? "" : String(uid)
+  } catch {
+    return ""
+  }
 }
 
 // 登录回调里的两次网络读：只有网络/5xx 这类瞬时失败重试，会话失效与确定性
@@ -441,6 +546,15 @@ function reasonOf(error) {
 
 function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+
+  // 每个模型凭据每进程迁一次；并发的第一批请求共用同一个结果。
+  const migrations = new Map()
+  function migrateOnce(key, uid) {
+    if (!uid) return Promise.resolve(false)
+    const id = `${uid}\n${key}`
+    if (!migrations.has(id)) migrations.set(id, migrateModelCredential(key, uid, { fetchImpl, nowMs: nowMsImpl }))
+    return migrations.get(id)
+  }
 
   async function readBalance(session) {
     return await studioJson("points/balance", { session, fetchImpl, operation: "积分余额" })
@@ -729,11 +843,14 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           },
         },
       ],
-      // @ai-sdk/openai 把 apiKey 发成 Authorization: Bearer <key>，与桌面端内核
-      // 对 model-gateway 的调用完全一致，无需自定义头。
+      // @ai-sdk/openai 把 apiKey 发成 Authorization: Bearer <key>。第一次用某个
+      // 凭据前先跑一遍新计费迁移（每个凭据每进程一次），与桌面端换发凭据后的
+      // 那一步相同；之前登录的账号也因此在升级后迁上。
       async loader(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
+        // uid 以凭据自带的为准（粘贴登录的 uid 是手填的，可能填成了手机号）。
+        await migrateOnce(auth.key, uidFromModelToken(auth.key) || auth.metadata?.uid)
         return { baseURL: MODEL_GATEWAY_BASE, apiKey: auth.key }
       },
       // 有 Cookie 会话时显示真实积分余额与会员档；只有模型凭据时退回目录
@@ -853,6 +970,15 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
             return { error }
           }
         }
+        // 按状态等入账：出现即收工，读失败或次数用完就停。
+        const pollGrant = async (read) => {
+          let result = await read()
+          for (let attempt = 0; !result.error && !result.grant && attempt < CHECKIN_LEDGER_POLLS; attempt += 1) {
+            await sleep(CHECKIN_LEDGER_POLL_MS)
+            result = await read()
+          }
+          return result
+        }
         const grantMessage = async (grant, via) => {
           const rawPoints = Number(grant.amount)
           const credit = Number.isFinite(rawPoints) && rawPoints > 0 ? rawPoints : 0
@@ -891,12 +1017,8 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           return { outcome: "failed", message: `每日登录积分领取失败：${error?.message ?? "请求失败"}` }
         }
 
-        // 3) 以流水认定；一次短延迟复读，不重复 complete。
-        let after = await readGrant()
-        if (!after.error && !after.grant) {
-          await sleep(CHECKIN_LEDGER_RETRY_MS)
-          after = await readGrant()
-        }
+        // 3) 以流水认定：按状态轮询，流水一出现就收工；等不到才用完轮询次数。
+        const after = await pollGrant(readGrant)
         if (after.error) {
           return { outcome: "failed", message: `已提交领取，但当日获得流水读取失败：${after.error?.message ?? "未知错误"}` }
         }
@@ -977,6 +1099,9 @@ export const _internal = {
   buildCookieHeader,
   studioJson,
   exchangeModelToken,
+  migrateModelCredential,
+  uidFromModelToken,
+  BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
   STUDIO_API_BASE,

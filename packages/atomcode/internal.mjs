@@ -101,6 +101,7 @@ export function atomInstantISO(value) {
 /** Short user-facing text without obvious credentials or identities. */
 export function redactText(value, max = 200) {
   return String(value ?? "")
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "[redacted]")
     .replace(/\bBearer\s+[^\s,;"']+/gi, "Bearer [redacted]")
     .replace(/\b((?:access|refresh|id)_token)\s*[:=]\s*[^\s,;"']+/gi, "$1=[redacted]")
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[redacted-email]")
@@ -109,15 +110,12 @@ export function redactText(value, max = 200) {
 }
 
 /** The useful message from an upstream JSON error, never the raw body. */
-export function upstreamMessage(text) {
+export function upstreamMessage(text, token) {
   try {
     const body = JSON.parse(String(text ?? ""));
-    if (typeof body?.message === "string" && body.message) return redactText(body.message);
-    if (typeof body?.error_description === "string" && body.error_description) {
-      return redactText(body.error_description);
-    }
-    if (typeof body?.error === "string" && body.error) return redactText(body.error);
-    if (typeof body?.code === "string" && body.code) return redactText(body.code);
+    const message = [body?.message, body?.error_description, body?.error, body?.code]
+      .find((field) => typeof field === "string" && field);
+    if (message) return redactText(token?.length >= 8 ? message.split(token).join("[redacted]") : message);
   } catch {
     /* not JSON */
   }
@@ -250,6 +248,18 @@ export function trustedServiceURL(
   }
   return fallback;
 }
+
+/**
+ * The waits, one after another, for a save another process of magpie's may be
+ * making when the broker turned a refresh token away: the two spent it at once,
+ * and the one the broker answered saves what it got a moment after. The account
+ * is signed out only once the store still holds the refused token after them
+ * (plugins#1909).
+ */
+export const SETTLE_MS = [250, 500, 750];
+
+/** For tests: `settleMs` is read from here at each wait. */
+export const _internal = { settleMs: SETTLE_MS };
 
 /** Read the stored sign-in, tolerating a host that has none. */
 export async function readAuth(getAuth) {

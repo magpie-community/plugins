@@ -13,7 +13,7 @@ export class APIError extends Error {
 }
 export class AuthenticationError extends APIError {}
 
-// Only the reviewed endpoints (six tools, web search and feedback) are exposed. Match the original client's
+// Only the reviewed endpoints (six tools, web search, the page reader and feedback) are exposed. Match the original client's
 // request bodies and deadlines without adding runtime npm dependencies.
 export async function request(
   baseUrl: string,

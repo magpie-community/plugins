@@ -26,7 +26,7 @@ function sdkProtocol(npm) {
   if (npm?.includes("openai-compatible")) return "chat";
 }
 
-function isRetired(model) {
+export function isRetired(model) {
   return (
     model.deprecated === true ||
     ["deprecated", "retired", "disabled"].includes(model.status ?? model.lifecycle) ||
@@ -122,54 +122,76 @@ export function buildModels(ids, provider, protocols, baseURL) {
 }
 
 // What each free model is asked at, from OpenCode's console docs
-// (services/www/src/docs/content/console/models.mdx) on 2026-10-15: used for
-// a listed model when the docs can't be read, so the catalog or the docs
-// being out of reach never leaves a listed free model out. Jev is a
+// (services/site/src/docs/content/console/models.mdx) on 2026-12-03: used
+// for a listed model when the docs can't be read, so the catalog or the
+// docs being out of reach never leaves a listed free model out. Jev is a
 // SystemOne decision model, not one to chat with.
 export const bootstrapProtocols = {
   "big-pickle": "chat",
-  "space-bunny-free": "chat",
-  "cat-jam-free": "chat",
-  "longcat-2.5-preview-free": "chat",
-  "step-5-preview-free": "chat",
+  "deepseek-v4.1-flash-free": "chat",
+  "flint-40b-free": "chat",
+  "hy4-flash-free": "chat",
+  "iceman-free": "chat",
   "mimo-v2.6-flash-free": "chat",
   "nemotron-3.5-lightning-free": "chat",
-  "muse-spark-1.3-contributor-free": "responses",
+  "nemotron-3.5-super-vl-free": "chat",
+  "seaglass-alpha-free": "chat",
   "jev-1.13-free": "systemone",
 };
 
-// Offline bootstrap metadata from the OpenCode catalog, 2026-10-06; the
-// free models listed since added on 2026-10-15.
+// Offline metadata from OpenCode's catalog (models.opencode.ai/api.json),
+// for the free models Zen's /models listed on 2026-12-03. It is what is
+// offered before Zen's list is first read, and while it can't be: a model
+// here that Zen stops giving free is offered until then, so it is kept to
+// what Zen lists now. 0.1.32's, from 2026-10-15, still had five Zen had
+// retired since (cat-jam-free, longcat-2.5-preview-free,
+// muse-spark-1.3-contributor-free, space-bunny-free, step-5-preview-free),
+// each answered 404 the moment it was asked (plugins#1883).
 export const bootstrapProvider = {
   npm: SDK.chat,
   models: {
-    "cat-jam-free": {
-      name: "Cat Jam Free",
+    "big-pickle": {
+      name: "Big Pickle",
       cost: { input: 0, output: 0 },
-      limit: { context: 262144, output: 131072 },
+      limit: { context: 200000, input: 160000, output: 32000 },
+      reasoning: true,
+      tool_call: true,
+      interleaved: { field: "reasoning_content" },
+    },
+    "deepseek-v4.1-flash-free": {
+      name: "DeepSeek V4.1 Flash Free",
+      cost: { input: 0, output: 0 },
+      limit: { context: 200000, output: 32000 },
+      reasoning: true,
+      tool_call: true,
+      interleaved: { field: "reasoning_content" },
+      modalities: { input: ["text", "image"], output: ["text"] },
+      reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "high", "max"] }],
+    },
+    "flint-40b-free": {
+      name: "Flint 40B Free",
+      cost: { input: 0, output: 0 },
+      limit: { context: 262144, output: 65536 },
       reasoning: true,
       tool_call: true,
       interleaved: { field: "reasoning_content" },
       reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh", "max"] }],
     },
-    "step-5-preview-free": {
-      name: "Step 5 Preview Free",
+    "hy4-flash-free": {
+      name: "Hy4 flash Free",
       cost: { input: 0, output: 0 },
-      limit: { context: 1000000, input: 1000000, output: 65536 },
+      limit: { context: 1048576, input: 983040, output: 65536 },
       reasoning: true,
       tool_call: true,
-      interleaved: { field: "reasoning_content" },
-      modalities: { input: ["text", "image", "video"], output: ["text"] },
-      reasoning_options: [{ type: "effort", values: ["low", "medium", "high"] }],
-    },
-    "longcat-2.5-preview-free": {
-      name: "LongCat 2.5 Preview Free",
-      cost: { input: 0, output: 0 },
-      limit: { context: 1000000, output: 131072 },
-      reasoning: true,
-      tool_call: true,
-      interleaved: { field: "reasoning_content" },
       modalities: { input: ["text", "image"], output: ["text"] },
+      reasoning_options: [{ type: "effort", values: ["none", "high"] }],
+    },
+    "iceman-free": {
+      name: "Iceman Free",
+      cost: { input: 0, output: 0 },
+      limit: { context: 262144, output: 131072 },
+      reasoning: true,
+      tool_call: true,
     },
     "mimo-v2.6-flash-free": {
       name: "MiMo-V2.6-Flash Free",
@@ -188,31 +210,27 @@ export const bootstrapProvider = {
       tool_call: true,
       interleaved: { field: "reasoning_content" },
     },
-    "big-pickle": {
-      name: "Big Pickle",
+    "nemotron-3.5-super-vl-free": {
+      name: "Nemotron 3.5 Super VL Free",
       cost: { input: 0, output: 0 },
-      limit: { context: 200000, input: 160000, output: 32000 },
+      limit: { context: 1048576, input: 1048576, output: 131072 },
       reasoning: true,
       tool_call: true,
       interleaved: { field: "reasoning_content" },
+      modalities: { input: ["text", "image"], output: ["text"] },
+      reasoning_options: [
+        { type: "effort", values: ["none", "minimal", "low", "medium", "high", "xhigh"] },
+      ],
     },
-    "space-bunny-free": {
-      name: "Space Bunny Free",
+    "seaglass-alpha-free": {
+      name: "Seaglass Alpha Free",
       cost: { input: 0, output: 0 },
-      limit: { context: 1048576, input: 524288, output: 524288 },
-      reasoning: true,
-      tool_call: true,
-    },
-    "muse-spark-1.3-contributor-free": {
-      name: "Muse Spark 1.3 Free",
-      cost: { input: 0, output: 0 },
-      provider: { npm: SDK.responses },
       limit: { context: 1048576, output: 131072 },
       reasoning: true,
       tool_call: true,
-      modalities: { input: ["text", "image", "video", "pdf", "audio"], output: ["text"] },
+      interleaved: { field: "reasoning_content" },
       reasoning_options: [
-        { type: "effort", values: ["minimal", "low", "medium", "high", "xhigh"] },
+        { type: "effort", values: ["minimal", "low", "medium", "high", "xhigh", "max"] },
       ],
     },
   },

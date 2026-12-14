@@ -1,5 +1,19 @@
 # 更新记录
 
+## 0.2.11
+
+- 账号目录里的 `DeepSeek-V4.1-Flash-1017-agent` 按目录 `extJson.contextWindowByPlatform['JoyCode Desktop']`（1,048,576）声明 500,000 的保守上下文：该精确 id 上完成了 519,490 输入 Token 的 Chat 请求，向下取整到 100k。`Kimi-K3.1-agent` 目录同样声明 1,000,000，但本次没有该 id 的成功请求，暂不提高。`GLM-5.3-agent` 等未列入的 id 仍保持 `maxTotalTokens`。
+- 没有声明目录里的 1,048,576：同一账号、同一模型下约 90 万 Token 的单请求被网关以 `1051 模型调用速率过快（TPM）` 直接拒绝。若把 `limit.context` 抬到 1,000,000，宿主会把会话养到该尺寸，之后每一轮都撞速率限制而不是上下文长度错误，重试也无法完成；500,000 在实测范围内，不会把会话推进这个墙。
+
+## 0.2.10
+
+- 所有网关请求补上 IDE 身份头 `X-JoyCode-Caller: IDE` 与 `X-JoyCode-IDE-Version: 0.7.0`（`buildGatewayHeaders` 一处，覆盖 `joycode_userInfo`、模型目录与三种协议）。缺这两个头时，已开通模型权限的账号也会被 `AI_GRAY_ACCESS_DENIED` 拒绝。
+- 2026-12-02 实测：同一账号、同一 `DeepSeek-V4.1-Flash-1017-agent` 请求，不带这两个头返回 `AI_GRAY_ACCESS_DENIED`，带上后正常完成（约 1 秒）；三个已登录账号均通过，经 magpie 端到端 1.17 秒返回。`JoyAI-Code-1.6` 等模型的既有行为不变。
+
+## 0.2.8
+
+- 从 JoyCode 账号目录同步每个模型的推理档位。支持思考开关的 Chat 模型使用「关闭」档关闭思考，选择模型支持的强度时开启思考。
+
 ## 0.2.7
 
 - Responses SSE 不再把空完成当成功：空 `response.completed` 转成 `empty_response`，缺少终止事件的 EOF 转成 `incomplete_response`，流内 JoyCode `FAILED_RESPONSE` 错误保留原始字段并转成标准错误事件。按事件增量处理，不缓存整段回复。

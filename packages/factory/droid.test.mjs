@@ -6,9 +6,15 @@
 // "\n". droid's own requests go on byte for byte on each API.
 // The cases are the built-in's TestFactoryOpensAsDroid.
 import { afterEach, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { FactoryAuthPlugin, _internal } from "./index.mjs"
 
 const { DROID_LINE } = _internal
+// the release droid's own requests say they are, as its binary sends it
+// (plugins#1823): X-Client-Version is its package.json's version, and the
+// User-Agent factory-cli/ and that version
+const DROID_HEADERS = readFileSync(new URL("./testdata/droid-1.24.0-headers.txt", import.meta.url), "utf8")
+const DROID_VERSION = DROID_HEADERS.match(/var Do=\{name:"@factory\/cli",version:"([^"]+)"/)[1]
 const real = globalThis.fetch
 afterEach(() => (globalThis.fetch = real))
 
@@ -47,6 +53,14 @@ const signedIn = {
   premBaseHost: "",
 }
 
+test("requests say the droid release the fixture is of, as droid says it (plugins#1823)", () => {
+  expect(DROID_VERSION).toBe("1.24.0")
+  expect(DROID_HEADERS).toContain('function ux(){return`factory-cli/${Do.version}`}')
+  expect(DROID_HEADERS).toContain('Gp="X-Client-Version"')
+  expect(DROID_HEADERS).toContain('"User-Agent":ux(),[Gp]:Do.version')
+  expect(DROID_HEADERS).toContain(`let n="${DROID_VERSION}";if(n)e[Gp]=n`)
+})
+
 test("another agent's request to /api/llm/o opens with droid's line", async () => {
   const { send } = await loaded({ ...signedIn })
   // Codex on glm-5.3-flash, its Responses request made chat completions
@@ -62,8 +76,8 @@ test("another agent's request to /api/llm/o opens with droid's line", async () =
   // the length was the old body's: it isn't sent on
   expect(s.headers.get("content-length")).toBe(null)
   expect(s.headers.get("x-api-provider")).toBe("fireworks")
-  expect(s.headers.get("x-client-version")).toBe("0.242.0")
-  expect(s.headers.get("user-agent")).toBe("factory-cli/0.242.0")
+  expect(s.headers.get("x-client-version")).toBe(DROID_VERSION)
+  expect(s.headers.get("user-agent")).toBe("factory-cli/" + DROID_VERSION)
   expect(s.headers.get("x-factory-org-id")).toBe("fac_D")
   // Claude Code's system blocks, made chat completions as parts: joined
   b = JSON.parse((await send(chat, `{"model":"kimi-k3","messages":[{"role":"system","content":[{"type":"text","text":"You are Claude Code."},{"type":"text","text":"Be brief."}]},{"role":"user","content":"hi"}]}`)).body)

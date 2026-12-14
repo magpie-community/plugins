@@ -57,9 +57,54 @@ export function tokenFile(home) {
   return path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 }
 
-// accountEnv is what an agy for the account at home is started with.
-export function accountEnv(home, platform = process.platform) {
+// toolHomes are the folders tool managers keep their tools in, where the
+// user's own runs find them (plugins#2164). An account's agy runs with
+// HOME in the account's home, and so does every program it starts. A
+// shim of a manager that finds its folders from HOME (mise, asdf, volta,
+// rustup, pyenv, rbenv, nodenv), agy itself or a tool agy runs, would
+// look there, find no tools, and fail: "mise ERROR agy is not a valid
+// shim". Each folder parent doesn't name already is named here, as the
+// manager would find it from the real home or the XDG folder parent
+// names. On Windows mise keeps its tools under LOCALAPPDATA and its cache
+// under TEMP, neither of which an account changes, and volta, asdf and
+// the *env managers have no Windows build that reads HOME.
+export function toolHomes(parent = process.env, platform = process.platform) {
+  const win = platform === "win32"
+  const p = win ? path.win32 : path.posix
+  const named = (name) => {
+    const key = Object.keys(parent).find((k) => (win ? k.toUpperCase() === name : k === name))
+    const value = key == null ? "" : parent[key]
+    return typeof value === "string" ? value : ""
+  }
+  const home = named(win ? "USERPROFILE" : "HOME") || os.homedir()
+  const xdg = (name, ...dflt) => named(name) || p.join(home, ...dflt)
+  const out = {
+    MISE_CONFIG_DIR: p.join(xdg("XDG_CONFIG_HOME", ".config"), "mise"),
+    MISE_STATE_DIR: p.join(xdg("XDG_STATE_HOME", ".local", "state"), "mise"),
+    RUSTUP_HOME: p.join(home, ".rustup"),
+    CARGO_HOME: p.join(home, ".cargo"),
+  }
+  if (!win) Object.assign(out, {
+    MISE_DATA_DIR: p.join(xdg("XDG_DATA_HOME", ".local", "share"), "mise"),
+    MISE_CACHE_DIR: p.join(platform === "darwin" ? xdg("XDG_CACHE_HOME", "Library", "Caches") : xdg("XDG_CACHE_HOME", ".cache"), "mise"),
+    // what mise expands ~/ to in its settings (age.key_file and the like)
+    MISE_TILDE_HOME: home,
+    ASDF_DATA_DIR: p.join(home, ".asdf"),
+    ASDF_CONFIG_FILE: p.join(home, ".asdfrc"),
+    VOLTA_HOME: p.join(home, ".volta"),
+    PYENV_ROOT: p.join(home, ".pyenv"),
+    RBENV_ROOT: p.join(home, ".rbenv"),
+    NODENV_ROOT: p.join(home, ".nodenv"),
+  })
+  for (const name of Object.keys(out)) if (named(name)) delete out[name]
+  return out
+}
+
+// accountEnv is what an agy for the account at home is started with:
+// parent is the environment it would have otherwise (toolHomes).
+export function accountEnv(home, platform = process.platform, parent = process.env) {
   return {
+    ...toolHomes(parent, platform),
     HOME: home,
     ...(platform === "win32" ? { USERPROFILE: home } : {}),
     // agy keeps its sign-in in tokenFile(home), not the keyring

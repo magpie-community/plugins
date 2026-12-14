@@ -957,6 +957,8 @@ var confirmDeleteAt = 0;
 var runsExpanded = false;
 var catalogTimer;
 var REAUTH_PARAM = "ww-reauth";
+var tokenAccepted = false;
+var reauthing = false;
 function reauthURL(href, on) {
   const url = new URL(href);
   if (on)
@@ -984,13 +986,16 @@ async function apiJSON(path, init = {}) {
   });
   const body = await res.json().catch(() => ({}));
   const reloaded = new URL(location.href).searchParams.has(REAUTH_PARAM);
+  if (res.ok)
+    tokenAccepted = true;
   if (res.ok && reloaded) {
     try {
       history.replaceState(history.state, "", reauthURL(location.href, false));
     } catch {}
   }
   if (!res.ok) {
-    if (shouldReloadOnAuthError(res.status, body, dirty, reloaded)) {
+    if (!reauthing && shouldReloadOnAuthError(res.status, body, dirty, reloaded && !tokenAccepted)) {
+      reauthing = true;
       location.replace(reauthURL(location.href, true));
     }
     const msg = body.error;

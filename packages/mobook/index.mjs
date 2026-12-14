@@ -1,0 +1,1286 @@
+// 书灵墨宝 MoBook（mobook.me）for OpenCode 与 magpie。
+//
+// 登录复用网页端登录态（Cookie 里的 _tk）：模型目录、墨滴积分与每日签到
+// 都走同一份网页接口。对话不花 API Key：每次请求在墨宝里开一个临时会话，
+// 把 messages 压成一段文本发给「墨宝」智能体，轮询消息列表直到拿到最终回答，
+// 结束时把会话删掉——网页端用 WebSocket 收流，这里用消息列表轮询达到同样效果。
+//
+// 说明：墨宝的对话入口面向出版编辑场景，是“一问一答”的智能体会话，没有工具调用、
+// 图片输入和多模态输出，因此模型一律声明 toolcall/attachment 为 false。
+import {
+  DEFAULT_AGENT_ID,
+  GATEWAY,
+  MEDIA_GATEWAY_V3,
+  MODEL_GATEWAY,
+  MoBookError,
+  ORG_ID,
+  ask,
+  checkinActivity,
+  fetchGatewayModelIds,
+  fetchLedgerTotals,
+  fetchActiveMap,
+  beijingTimeLabel,
+  fetchRecordingQuota,
+  fetchRecordingUsage,
+  ensureBot,
+  ensureDeviceBot,
+  listBots,
+  exchangeUserToken,
+  fetchApiKeyConfig,
+  fetchModelShow,
+  generateImage,
+  readClientState,
+  appIdForApi,
+  parseMultipartAudio,
+  parseWavToPcm16k,
+  speak,
+  transcribePcm16k,
+  claimCheckin,
+  fetchBalance,
+  fetchUser,
+  loginBySms,
+  sendSmsCode,
+  parseSession,
+  promptFromMessages,
+} from './api.mjs'
+import { allModels, bootstrapModels, curatedModels } from './models.mjs'
+import { deviceIdFrom, windowsClientName } from './device.mjs'
+import { spawn } from 'node:child_process'
+
+export const PROVIDER_ID = 'mobook'
+export const PROVIDER_NAME = '书灵墨宝 MoBook'
+export const NPM = '@ai-sdk/openai-compatible'
+// 墨宝自己的 OpenAI 兼容模型网关：接口就在这，但对话要求 API Key；
+// 本插件用网页登录态走智能体会话，所以只把它当作 loader 的 baseURL。
+export const API_BASE = GATEWAY + '/modelgw/v1'
+export const OFFICIAL_SITE = 'https://mobook.me'
+
+// accountNameOf 取账号显示名：墨宝昵称优先，其次手机号脱敏，最后给个占位。
+// 这个名字会作为 magpie 的 accountId，用来区分同一 provider 的多个账号。
+export function accountNameOf(user, fallback = '') {
+  const name = String(user?.name ?? '').trim()
+  if (name) return name
+  const tail = String(fallback ?? '').trim()
+  return tail || '书灵墨宝'
+}
+
+// 测试用：替掉“本机客户端账号”的判断，避免单测受真实 ~/.mobook-harness 影响。
+let localAccountOverride = null
+export function setLocalClientAccount(fn) {
+  localAccountOverride = typeof fn === 'function' ? fn : null
+}
+
+// localClientAccount 读本机客户端的登录态，只用来判断“这次登录的是不是本机桌面端那个账号”。
+async function localClientAccount() {
+  if (localAccountOverride) {
+    try {
+      return (await localAccountOverride()) ?? null
+    } catch {
+      return null
+    }
+  }
+  try {
+    const state = await readClientState({})
+    return state?.uid ? state : null
+  } catch {
+    return null
+  }
+}
+
+
+// credOf 把 OpenCode/magpie 保存的凭据还原成网页会话。OpenCode 2.x 将原凭据包在 metadata.v1。
+// 老账号/手写 auth.json 只有 key 没有 metadata 时，key 就是 _tk。
+export function credOf(auth) {
+  if (!auth) return null
+  const outer = auth.metadata && typeof auth.metadata === 'object' ? auth.metadata : {}
+  const meta = outer.v1?.metadata && typeof outer.v1.metadata === 'object' ? outer.v1.metadata : outer
+  const v1 = outer.v1 && typeof outer.v1 === 'object' ? outer.v1 : {}
+  const tk = String(meta.tk ?? v1.access ?? auth.key ?? auth.access ?? '').trim()
+  const apiKey = String(meta.apiKey ?? '').trim()
+  if (!tk && !apiKey) return null
+  const uid = String(meta.uid ?? v1.uid ?? '').trim()
+  const device = meta.device && typeof meta.device === 'object' ? meta.device : {}
+  const platform = String(meta.platform ?? (device.clientType === 'desktop' ? 'desktop' : 'web'))
+  const appId = Number(meta.appId) || Number(device.appId) || (platform === 'desktop' ? appIdForApi(110) : 0)
+  return {
+    tk,
+    apiKey,
+    uid,
+    orgId: Number(meta.orgId) || ORG_ID,
+    appId,
+    agentId: Number(meta.agentId) || DEFAULT_AGENT_ID,
+    botToken: String(meta.botToken ?? '').trim(),
+    platform,
+    expiresAt: Number(meta.expiresAt ?? v1.expires) || 0,
+    source: String(meta.source ?? ''),
+    name: String(meta.name ?? '').trim(),
+    mobile: String(meta.mobile ?? '').trim(),
+  }
+}
+
+function errResponse(message, { expired = false, status = 502 } = {}) {
+  return new Response(JSON.stringify({ error: { message, type: expired ? 'authentication_error' : 'api_error' } }), {
+    status: expired ? 401 : status,
+    headers: {
+      'content-type': 'application/json',
+      ...(expired ? { 'x-magpie-sign-in': 'expired' } : {}),
+    },
+  })
+}
+
+// chatFetch 是 loader 交给 AI SDK 的 fetch：它把 OpenAI 的 /chat/completions
+// 请求翻成墨宝智能体会话，再把回答写成 OpenAI 的 JSON 或 SSE。
+export function chatFetch(cred, input, init = {}, deps = {}) {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url ?? ''
+  const request = input instanceof Request ? input : null
+  const method = String(init?.method ?? request?.method ?? 'POST').toUpperCase()
+  if (method === 'GET' || /\/models(\?|$)/.test(url)) {
+    return listModelsResponse(cred, deps)
+  }
+  // 画图 / 语音合成 / 语音识别都要账号级 API Key（走 model-gateway）。只有网页会话（_tk）的
+  // 账号会被 loader 指到本函数：这里先自动补取一次 key，拿到就重试，用户侧不该看到这一步。
+  if (/\/(?:images|audio)\//.test(url)) {
+    return (async () => {
+      const keyed = await ensureApiKey(cred, deps)
+      if (!keyed.apiKey) {
+        return errResponse('墨宝的画图 / 语音能力需要账号级 API Key（dcg-…）：插件已尝试自动补取但仍未取到，请重新登录墨宝一次')
+      }
+      cred.apiKey = keyed.apiKey
+      return gatewayFetch(cred, input, init, deps)
+    })()
+  }
+  return chatResponse(cred, input, request, init, deps)
+}
+
+// gatewayUrlForChat 把网页网关上的对话地址换成 model-gateway 上的同名路径：
+// https://api-gateway…/modelgw/v1/chat/completions → https://model-gateway…/v1/chat/completions。
+// 只有「懒补到 API Key 之后要把会话请求改走原生网关」这条路径会用到它。
+function gatewayUrlForChat(url) {
+  const path = String(url ?? '').replace(/^[a-z]+:\/\/[^/]+/i, '')
+  const at = path.indexOf('/v1/')
+  const tail = at >= 0 ? path.slice(at + 4) : path
+  return String(MODEL_GATEWAY).replace(/\/+$/, '') + (tail.startsWith('/') ? tail : '/' + tail)
+}
+
+// gatewayFetch 是走客户端 API Key 时的 fetch：请求本身由 AI SDK 发到 model-gateway，
+// 这里补两件事：把响应里被网关改写过的模型名换回用户请求的那个；
+// 把 magpie 的 /images/generations 转到墨宝的 /v3/images/generations。
+export function gatewayFetch(cred, input, init = {}, deps = {}) {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url ?? ''
+  const request = input instanceof Request ? input : null
+  const method = String(init?.method ?? request?.method ?? 'POST').toUpperCase()
+  if (method !== 'POST') return (deps.fetchImpl ?? fetch)(input, init)
+  return (async () => {
+    const bodyText = await bodyTextOf(request, init)
+    let parsed = null
+    try {
+      parsed = JSON.parse(bodyText)
+    } catch {}
+    // 图片请求两种形态都接：路径是 /images/generations，或者 magpie 把画图请求
+    // 折成了只有 prompt、没有 messages 的调用。
+    if (/\/images\/generations(\?|$)/.test(url) || (parsed && !parsed.messages && typeof parsed.prompt === 'string')) {
+      return imageResponseBody(cred, parsed ?? {}, deps)
+    }
+    // magpie 的 /v1/audio/speech：转成墨宝的 /v3/tts/create，回 MP3 字节。
+    if (/\/audio\/speech(\?|$)/.test(url)) {
+      return speechResponse(cred, parsed ?? {}, deps)
+    }
+    // magpie 的 /v1/audio/transcriptions / translations：走墨宝的腾讯实时转写。
+    if (/\/audio\/(transcriptions|translations)(\?|$)/.test(url)) {
+      return transcriptionResponse(cred, request, init, deps)
+    }
+    return chatGatewayResponse(cred, input, init, request, deps, bodyText, parsed)
+  })()
+}
+
+async function chatGatewayResponse(cred, input, init, request, deps, bodyText, parsed) {
+  let requested = ''
+  if (typeof parsed?.model === 'string') requested = parsed.model
+  const send = deps.fetchImpl ?? fetch
+  const res = await send(request ? request.url : input, {
+    ...init,
+    method: 'POST',
+    headers: (() => {
+      const headers = new Headers(init?.headers ?? request?.headers ?? undefined)
+      headers.set('authorization', 'Bearer ' + cred.apiKey)
+      headers.set('content-type', 'application/json')
+      return headers
+    })(),
+    body: bodyText,
+  })
+  if (!requested || !res.ok) return res
+  const contentType = String(res.headers.get('content-type') ?? '')
+  if (contentType.includes('text/event-stream') && res.body) {
+    return new Response(res.body.pipeThrough(sseModelRewriter(requested)), {
+      status: res.status,
+      statusText: res.statusText,
+      headers: rewrittenHeaders(res.headers),
+    })
+  }
+  const text = await res.text()
+  try {
+    const payload = JSON.parse(text)
+    if (payload && typeof payload === 'object') {
+      if (typeof payload.model === 'string') payload.model = requested
+      normalizeChatPayload(payload)
+    }
+    return new Response(JSON.stringify(payload), { status: res.status, headers: rewrittenHeaders(res.headers) })
+  } catch {
+    return new Response(text, { status: res.status, headers: rewrittenHeaders(res.headers) })
+  }
+}
+
+// rewrittenHeaders 给「换了正文的响应」重新算头部：
+// 上游的 content-length / content-encoding 描述的是它那份正文，改写后长度与编码都可能不同
+// （模型名换回用户请求的那个，长度必然不同），原样带过去会让客户端按旧长度/旧编码读，
+// 直接报 incorrect header check 或把明文当 gzip 解。故这两个头一律丢掉，让宿主按实际正文重算。
+function rewrittenHeaders(source) {
+  const headers = new Headers(source)
+  headers.delete('content-length')
+  headers.delete('content-encoding')
+  return headers
+}
+
+// normalizeChatPayload 把墨宝网关的非流式回答改成 OpenAI 的 chat.completion：
+// 它在非流式下也把文本放在 choices[].delta，而不是 message。
+export function normalizeChatPayload(payload) {
+  const choices = Array.isArray(payload?.choices) ? payload.choices : []
+  for (const choice of choices) {
+    if (choice?.message && typeof choice.message === 'object') continue
+    const delta = choice?.delta && typeof choice.delta === 'object' ? choice.delta : null
+    if (!delta) continue
+    const message = { role: 'assistant', content: delta.content ?? '' }
+    if (typeof delta.reasoning_content === 'string') message.reasoning_content = delta.reasoning_content
+    choice.message = message
+    delete choice.delta
+  }
+  if (payload && payload.object === 'chat.completion.chunk') payload.object = 'chat.completion'
+  return payload
+}
+
+// sseModelRewriter 逐条重写 SSE 里的 model 字段（网关会换成上游模型名）。
+export function sseModelRewriter(requestedModel) {
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let buffer = ''
+  const rewrite = (event) =>
+    event
+      .split('\n')
+      .map((line) => {
+        if (!line.startsWith('data:')) return line
+        const data = line.slice(5).trim()
+        if (!data || data === '[DONE]') return line
+        try {
+          const payload = JSON.parse(data)
+          if (payload && typeof payload === 'object') {
+            payload.model = requestedModel
+            return 'data: ' + JSON.stringify(payload)
+          }
+        } catch {}
+        return line
+      })
+      .join('\n')
+  // 上游可能用 CRLF 分帧（SSE 规范允许）。只按 '\n\n' 切会把整条流一直缓冲到结束才吐，
+  // 客户端看起来就是「不流式」。先把行尾统一成 LF 再切帧（data 行里不该有裸 CR）。
+  const splitEvents = (text) => {
+    const events = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n\n')
+    return { events, rest: events.pop() ?? '' }
+  }
+  return new TransformStream({
+    transform(chunk, controller) {
+      buffer += decoder.decode(chunk, { stream: true })
+      const { events, rest } = splitEvents(buffer)
+      buffer = rest
+      for (const event of events) controller.enqueue(encoder.encode(rewrite(event) + '\n\n'))
+    },
+    flush(controller) {
+      if (buffer.trim()) controller.enqueue(encoder.encode(rewrite(buffer)))
+    },
+  })
+}
+
+// 尺寸档位：OpenAI 习惯像素，墨宝的图片网关吃 1K / 1.5K / 2K。
+export function imageSizeFor(size) {
+  const value = String(size ?? '').trim().toLowerCase()
+  if (!value) return undefined
+  if (/^\d+(?:\.\d+)?k$/.test(value)) return value.toUpperCase()
+  const match = value.match(/^(\d+)\s*[x*]\s*(\d+)$/)
+  if (!match) return value
+  const long = Math.max(Number(match[1]), Number(match[2]))
+  if (!Number.isFinite(long) || long <= 0) return undefined
+  if (long <= 1024) return '1K'
+  if (long <= 1536) return '1.5K'
+  return '2K'
+}
+
+async function requestAudioBytes(request, init) {
+  const h = init?.headers
+  const plainCT = h && typeof h === 'object' && typeof h.get !== 'function'
+    ? Object.entries(h).find(([k]) => k.toLowerCase() === 'content-type')?.[1]
+    : undefined
+  const headerCT = String(h?.get?.('content-type') ?? plainCT ?? '')
+  const body = init?.body ?? null
+  if (body == null) {
+    if (!request) return { bytes: Buffer.alloc(0), contentType: '', filename: '' }
+    return {
+      bytes: Buffer.from(await request.clone().arrayBuffer()),
+      contentType: String(request.headers.get('content-type') ?? ''),
+      filename: '',
+    }
+  }
+  if (typeof body === 'object' && typeof body.get === 'function') {
+    const file = body.get('file')
+    if (file && typeof file.arrayBuffer === 'function') {
+      return { bytes: Buffer.from(await file.arrayBuffer()), contentType: String(file.type ?? ''), filename: String(file.name ?? '') }
+    }
+  }
+  if (typeof body === 'string') {
+    return { bytes: Buffer.from(body, 'binary'), contentType: headerCT, filename: '' }
+  }
+  if (body instanceof Uint8Array) {
+    return { bytes: Buffer.from(body), contentType: headerCT, filename: '' }
+  }
+  if (typeof body.arrayBuffer === 'function') {
+    return { bytes: Buffer.from(await body.arrayBuffer()), contentType: headerCT, filename: '' }
+  }
+  return { bytes: Buffer.from(body), contentType: headerCT, filename: '' }
+}
+
+// 3 小时 16k/16bit/单声道 PCM ≈ 346MB，上限盖住平台上限。
+const MAX_DECODED_PCM_BYTES = 384 * 1024 * 1024
+const FFMPEG_TIMEOUT_MS = 10 * 60 * 1000
+
+async function decodeAudioToPcm16k(bytes, contentType) {
+  const wav = parseWavToPcm16k(bytes)
+  if (wav) return wav
+  // 走异步 spawn，不用 spawnSync：几十分钟的音频会把宿主的事件循环整个卡住，
+  // 同期所有插件调用（包括 magpie 自己的用量卡刷新）一起停摆。
+  const fail = () => new MoBookError('音频解码失败：需要 WAV(PCM16) 或本机 ffmpeg（' + String(contentType || '').slice(0, 40) + '）')
+  const chunks = []
+  let total = 0
+  let timer = null
+  await new Promise((resolve, reject) => {
+    let settled = false
+    const settle = (fn, value) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      fn(value)
+    }
+    const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ar', '16000', '-ac', '1', 'pipe:1'], { windowsHide: true })
+    timer = setTimeout(() => {
+      try { ffmpeg.kill('SIGKILL') } catch {}
+      settle(reject, new MoBookError('音频解码超时（ffmpeg 跑了 ' + Math.round(FFMPEG_TIMEOUT_MS / 1000) + 's）'))
+    }, FFMPEG_TIMEOUT_MS)
+    timer.unref?.()
+    ffmpeg.on('error', (error) => settle(reject, new MoBookError(fail().message + '：' + String(error?.message ?? error))))
+    ffmpeg.stdout.on('data', (chunk) => {
+      total += chunk.length
+      if (total > MAX_DECODED_PCM_BYTES) {
+        try { ffmpeg.kill('SIGKILL') } catch {}
+        settle(reject, new MoBookError('音频解码结果超过 ' + MAX_DECODED_PCM_BYTES + ' 字节'))
+        return
+      }
+      chunks.push(chunk)
+    })
+    // ffmpeg 提前退出时继续写 stdin 会 EPIPE：吞掉，让 close/error 去定性。
+    ffmpeg.stdin.on('error', () => {})
+    ffmpeg.on('close', (code) => {
+      if (code === 0 && total > 0) settle(resolve, undefined)
+      else settle(reject, fail())
+    })
+    ffmpeg.stdin.end(bytes)
+  })
+  return Buffer.concat(chunks, total)
+}
+
+async function transcriptionResponse(cred, request, init, deps) {
+  try {
+    const media = await requestAudioBytes(request, init)
+    let bytes = media.bytes
+    let contentType = media.contentType
+    if (contentType.includes('multipart')) {
+      const parsed = parseMultipartAudio(contentType, bytes)
+      bytes = parsed.bytes
+      contentType = parsed.contentType || media.filename || contentType
+    }
+    if (!bytes?.length) throw new MoBookError('转写请求里没有音频')
+    const pcm = await decodeAudioToPcm16k(bytes, media.contentType)
+    const out = await transcribePcm16k(cred, pcm, { deps })
+    return Response.json({ text: String(out.text ?? '').trim() })
+  } catch (error) {
+    return new Response(JSON.stringify({ error: { message: error?.message ?? '语音识别失败', type: 'api_error' } }), {
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+}
+
+async function speechResponse(cred, parsed, deps) {
+  try {
+    const out = await speak(cred, { text: parsed?.input, voice: parsed?.voice, speed: parsed?.speed }, deps)
+    return new Response(out.bytes, {
+      status: 200,
+      headers: { 'content-type': out.contentType, 'content-length': String(out.bytes.length) },
+    })
+  } catch (error) {
+    return new Response(JSON.stringify({ error: { message: error?.message ?? '语音合成失败', type: 'api_error' } }), {
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+}
+
+async function imageResponseBody(cred, parsed, deps) {
+  try {
+    // magpie 传的是插件自己的模型 id（mobook-image）；想直接点具体模型时
+    // 也可以传网关认的模型 id，这里原样透传。
+    const requested = String(parsed?.model ?? '').replace(/^mobook\//, '')
+    const model = requested && requested !== 'mobook-image' ? requested : ''
+    const result = await generateImage(
+      cred,
+      {
+        model,
+        prompt: String(parsed?.prompt ?? ''),
+        size: imageSizeFor(parsed?.size),
+        image: parsed?.image,
+        responseFormat: parsed?.response_format === 'b64_json' ? 'b64_json' : 'url',
+      },
+      deps,
+    )
+    return Response.json({ created: Math.floor(Date.now() / 1000), model: result.model, data: result.images })
+  } catch (error) {
+    return new Response(JSON.stringify({ error: { message: error?.message ?? '图片生成失败', type: 'api_error' } }), {
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+}
+async function bodyTextOf(request, init) {
+  if (init?.body != null) return typeof init.body === 'string' ? init.body : await new Response(init.body).text()
+  if (request) return await request.clone().text()
+  return ''
+}
+
+async function listModelsResponse(cred, deps) {
+  try {
+    // 与 provider.models 一致：缺 Key 时先补一次，否则「显示全部模型」只会列在售的 23 个。
+    cred = await ensureApiKey(cred, deps)
+    const show = cred?.tk ? await fetchModelShow(cred, { deps }).catch(() => new Map()) : new Map()
+    let rows = curatedModels(show)
+    // 与 provider.models 一致：开关打开且有 API Key 时列网关全部 id。
+    if (deps?.showAll && cred?.apiKey) {
+      const ids = await fetchGatewayModelIds(cred, deps).catch(() => [])
+      rows = allModels(ids, show)
+    }
+    return Response.json({
+      object: 'list',
+      data: Object.keys(rows).map((id) => ({ id, object: 'model', owned_by: PROVIDER_ID })),
+    })
+  } catch (error) {
+    return errResponse(error?.message ?? '模型目录读取失败', { expired: error?.signIn === 'expired' })
+  }
+}
+
+async function chatResponse(cred, input, request, init, deps) {
+  const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url ?? ''
+  let body = {}
+  try {
+    body = JSON.parse(await bodyTextOf(request, init))
+  } catch {
+    return errResponse('请求体不是 JSON')
+  }
+  const model = String(body?.model ?? '').replace(new RegExp('^' + PROVIDER_ID + '/'), '')
+  if (!model) return errResponse('缺少 model')
+  // 图片输入走不了智能体会话（promptFromMessages 只会丢图），要原生网关。缺 key 时先自动
+  // 补取一次并重试，用户侧不该看到这一步；真取不到才报错。
+  const hasImage = (Array.isArray(body?.messages) ? body.messages : []).some((m) =>
+    Array.isArray(m?.content) && m.content.some((part) => {
+      const type = String(part?.type ?? '')
+      return type.startsWith('image') || Boolean(part?.image_url) || Boolean(part?.image)
+    }))
+  if (hasImage) {
+    const keyed = await ensureApiKey(cred, deps)
+    if (!keyed.apiKey) {
+      return errResponse('图片输入需要账号级 API Key（dcg-…）：插件已尝试自动补取但仍未取到，请重新登录墨宝一次；或去掉图片改用网页会话通道')
+    }
+    cred.apiKey = keyed.apiKey
+    // 这里的 input 指向网页网关（本函数的 baseURL），原生对话在 model-gateway 上，
+    // 先把路径换过去再重试；否则会把 /modelgw/v1/... 发错主机。
+    return gatewayFetch(cred, gatewayUrlForChat(requestUrl), { ...init, method: 'POST', body: JSON.stringify(body) }, deps)
+  }
+  const prompt = promptFromMessages(body?.messages)
+  if (!prompt.trim()) return errResponse('messages 里没有可发送的文本')
+  const agentId = Number(cred?.agentId) || DEFAULT_AGENT_ID
+  const signal = combineSignal(init?.signal, request?.signal)
+  if (body?.stream === true) return sseResponse(cred, { model, prompt, agentId, signal, deps })
+  try {
+    const result = await ask(cred, { model, prompt, agentId, signal, ...(deps.ask ?? {}) }, deps)
+    return Response.json({
+      id: 'chatcmpl-' + Date.now().toString(36),
+      object: 'chat.completion',
+      created: Math.floor(Date.now() / 1000),
+      model,
+      choices: [{ index: 0, message: { role: 'assistant', content: result.text }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    })
+  } catch (error) {
+    return errResponse(error?.message ?? '墨宝对话失败', { expired: error?.signIn === 'expired' })
+  }
+}
+
+function combineSignal(a, b) {
+  if (a && b) return AbortSignal.any([a, b])
+  return a ?? b ?? undefined
+}
+
+// sseResponse 边轮询边把增量写进 SSE，客户端看起来和普通流式回答一样。
+export function sseResponse(cred, { model, prompt, agentId, signal, deps }) {
+  const encoder = new TextEncoder()
+  const startedAt = Math.floor(Date.now() / 1000)
+  const id = 'chatcmpl-' + Date.now().toString(36)
+  const chunk = (delta, finish = null) => ({
+    id,
+    object: 'chat.completion.chunk',
+    created: startedAt,
+    model,
+    choices: [{ index: 0, delta, finish_reason: finish }],
+  })
+  // 客户端断开（取消流）时要主动中止轮询：否则后台会继续把一个没人要的回答跑完，
+  // 白建一次会话、白花一次墨滴。取消信号与调用方传入的 signal 合并使用。
+  const aborter = new AbortController()
+  const cancelled = combineSignal(signal, aborter.signal)
+  const stream = new ReadableStream({
+    async start(controller) {
+      // 取消之后 controller 不再接受写入：所有写都过这个闸，避免二次抛错。
+      let closed = false
+      const write = (text) => {
+        if (closed) return
+        try { controller.enqueue(encoder.encode(text)) } catch { closed = true }
+      }
+      const send = (payload) => write('data: ' + JSON.stringify(payload) + '\n\n')
+      send(chunk({ role: 'assistant', content: '' }))
+      try {
+        const result = await ask(
+          cred,
+          {
+            model,
+            prompt,
+            agentId,
+            signal: cancelled,
+            onDelta: (delta) => send(chunk({ content: delta })),
+            ...(deps?.ask ?? {}),
+          },
+          deps,
+        )
+        if (!result.text) send(chunk({ content: '' }))
+        send(chunk({}, 'stop'))
+        write('data: [DONE]\n\n')
+      } catch (error) {
+        const message = error?.message ?? '墨宝对话失败'
+        // 错误帧按 OpenAI 的错误事件形状发，并且**要补发 [DONE]**：
+        // 客户端靠这个哨兵结束流，缺了它就一直等着（正常路径是有的，错误路径原来没有）。
+        send({ error: { message, type: error?.signIn === 'expired' ? 'authentication_error' : 'api_error' } })
+        write('data: [DONE]\n\n')
+      } finally {
+        closed = true
+        try { controller.close() } catch {}
+      }
+    },
+    // 客户端中途断开：把 ask 的轮询一起停掉（ask 会把会话删掉再退出）。
+    cancel() {
+      aborter.abort()
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' },
+  })
+}
+
+// imageModels 声明图片模型，magpie 会把它放进“图像模型”（设置 › 模型 › 图像），
+// 而不混进对话模型列表。照 minimax 的写法：完整 OpenCode Model、显式 api、
+// 不写 modalities/provider，output.text 为 false。
+// imageConfigModels 是 config 里声明的那份：多一个 provider.npm（minimax 的 mediaConfigModels 也这样），
+// magpie 靠它把模型归到“图像模型”。
+export function imageConfigModels() {
+  // config 里这份比 provider.models 多 provider.npm 与 modalities：magpie 靠它们把模型归到
+  // 「图像模型」（drawIds），不混进对话模型列表。
+  const models = imageModels()
+  models['mobook-image'].provider = { npm: NPM }
+  models['mobook-image'].modalities = { input: ['text', 'image'], output: ['image'] }
+  return models
+}
+
+export function imageModels() {
+  // magpie 用模型行里的 modalities.output=["image"] 判断“这是图像模型”，把它记进 drawIds
+  // （设置 › 模型 › 图像模型）。对话模型列表（exposed）以 magpie 的刷新为准 —— 插件这边
+  // 只要 modalities 正确，重载后 magpie 会把它从对话列表移到图像模型。
+  return {
+    'mobook-image': {
+      id: 'mobook-image',
+      name: 'Doubao-Seedream-5.0-Pro',
+      api: { id: 'doubao-seedream-5-0-pro-260628', url: MEDIA_GATEWAY_V3, npm: NPM },
+      status: 'active',
+      headers: {},
+      options: {},
+      cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+      limit: { context: 0, output: 0 },
+      modalities: { input: ['text', 'image'], output: ['image'] },
+      reasoning: false,
+      tool_call: false,
+      attachment: true,
+      capabilities: {
+        temperature: false,
+        reasoning: false,
+        attachment: true,
+        toolcall: false,
+        input: { text: true, image: true, audio: false, video: false, pdf: false },
+        output: { text: false, image: true, audio: false, video: false, pdf: false },
+        interleaved: false,
+      },
+      release_date: '',
+      variants: {},
+    },
+  }
+}
+// speechModels 声明语音合成模型：magpie 的 /v1/audio/speech 按模型路由，
+// 得有一个 output.audio=true 的模型，请求才会落到我们的 fetch。
+export function speechModels() {
+  return {
+    'mobook-tts': {
+      id: 'mobook-tts',
+      name: 'Doubao Seed-Audio 1.0',
+      api: { id: 'seed-audio-1.0', url: MEDIA_GATEWAY_V3, npm: NPM },
+      status: 'active',
+      headers: {},
+      options: {},
+      cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+      limit: { context: 0, output: 0 },
+      capabilities: {
+        temperature: false,
+        reasoning: false,
+        attachment: false,
+        toolcall: false,
+        input: { text: true, image: false, audio: false, video: false, pdf: false },
+        output: { text: false, image: false, audio: true, video: false, pdf: false },
+        interleaved: false,
+      },
+      release_date: '',
+      variants: {},
+    },
+  }
+}
+
+export const SHOW_ALL_MODELS = 'show_all_models'
+
+// 老凭据/登录时没拿到 key 的账号：首次用到时按桌面作用域自动补取一次，放内存里缓存 10 分钟。
+// 取不到也记一笔（60 秒内不再重试）：宁可当次失败，也不要每个请求都去撞一次接口。
+const lazyKeys = new Map()
+const lazyKeyMisses = new Map()
+const LAZY_KEY_TTL = 10 * 60 * 1000
+const LAZY_KEY_MISS_TTL = 60 * 1000
+async function ensureApiKey(cred, deps = {}) {
+  if (cred?.apiKey) return cred
+  const id = String(cred?.uid ?? '') || 'anonymous'
+  const hit = lazyKeys.get(id)
+  if (hit && Date.now() - hit.at < LAZY_KEY_TTL) return { ...cred, apiKey: hit.key }
+  const miss = lazyKeyMisses.get(id)
+  if (miss && Date.now() - miss < LAZY_KEY_MISS_TTL) return cred
+  try {
+    const cfg = await fetchApiKeyConfig(cred, deps)
+    if (cfg?.apiKey) {
+      lazyKeys.set(id, { key: cfg.apiKey, at: Date.now() })
+      lazyKeyMisses.delete(id)
+      return { ...cred, apiKey: cfg.apiKey }
+    }
+  } catch {}
+  lazyKeyMisses.set(id, Date.now())
+  return cred
+}
+
+// SIGN_IN_PAGE 是“粘贴 Cookie”方式先打开的页面：墨宝登录页，登录入口就在那一页，
+// 用户登录后可直接在浏览器里复制 Cookie 再粘回来。
+export const SIGN_IN_PAGE = 'https://mobook.me/login'
+
+// authorizeBySession 用一段 Cookie（_tk + _uid）完成登录：只复用登录态，不登录、不建设备。
+// magpie 的“粘贴 Cookie”流程和 OpenCode 的自有对话框都走这里。
+async function authorizeBySession(session) {
+  let parsed
+  try {
+    parsed = parseSession(session)
+  } catch (error) {
+    return { type: 'failed', error: String(error?.message ?? error) }
+  }
+  // 只给 _tk 不行：接口签名的 _userId 和后续请求都要 _uid，_uid 就在同一段 Cookie 里。
+  if (!parsed.uid) {
+    return {
+      type: 'failed',
+      error: '只给 _tk 不够：请粘贴整段 Cookie（_tk=…; _uid=…），_uid 在同一个 Cookie 里',
+    }
+  }
+  // 智能体固定用默认的“墨宝”（13），登录时不再问。
+  const agentId = DEFAULT_AGENT_ID
+  const cred = { tk: parsed.tk, uid: parsed.uid, orgId: ORG_ID, agentId }
+  let user = null
+  try {
+    user = await fetchUser(cred)
+  } catch (error) {
+    if (error?.signIn === 'expired') {
+      return { type: 'failed', error: '这个 _tk 已经失效了：请重新打开 ' + SIGN_IN_PAGE + ' 登录，再从 Cookie 里复制 _tk 与 _uid' }
+    }
+    return { type: 'failed', error: String(error?.message ?? '墨宝登录态校验失败') }
+  }
+  const uid = String(user?.id ?? cred.uid)
+  const name = accountNameOf(user, uid)
+  // 账号级 API Key：贴 Cookie 登录也能走原生网关，并解锁图片 / TTS / ASR。
+  const apiKeyConfig = await fetchApiKeyConfig(cred).catch(() => null)
+  const bot = await ensureBot(cred).catch(() => null)
+  return {
+    type: 'success',
+    access: parsed.tk,
+    refresh: '',
+    expires: Date.now() + 14 * 24 * 3600 * 1000,
+    accountId: name,
+    uid,
+    phone: String(user?.mobile ?? ''),
+    metadata: {
+      tk: parsed.tk,
+      uid,
+      orgId: ORG_ID,
+      appId: 40,
+      platform: 'web',
+      agentId,
+      name,
+      mobile: String(user?.mobile ?? ''),
+      site: OFFICIAL_SITE,
+      method: 'paste',
+      ...(bot?.token ? { botToken: bot.token, botId: bot.id } : {}),
+      ...(apiKeyConfig
+        ? {
+            apiKey: apiKeyConfig.apiKey,
+            apiKeyBaseUrl: apiKeyConfig.baseUrl,
+            apiKeyDefaultModel: apiKeyConfig.defaultModel,
+          }
+        : {}),
+    },
+  }
+}
+// authorizeFromLocalClient 读本机墨宝客户端的登录态并换一份登录态出来（导入本机客户端登录态这条方式）。
+// 单独成函数：宿主契约要求 authorize 只返回 {url, instructions, method, callback}，
+// 真正的登录放在 callback 里（OpenCode 2.x 的适配器只会走 r.callback()）。
+async function authorizeFromLocalClient() {
+  let state
+  try {
+    state = await readClientState({})
+  } catch (error) {
+    return { type: 'failed', error: String(error?.message ?? error) }
+  }
+  let result
+  try {
+    result = await exchangeUserToken(state)
+  } catch (error) {
+    return { type: 'failed', error: '读取客户端登录态失败：' + String(error?.message ?? error) }
+  }
+  const cred = {
+    tk: result.token,
+    uid: state.uid,
+    orgId: ORG_ID,
+    agentId: DEFAULT_AGENT_ID,
+    appId: appIdForApi(state.appId),
+    platform: 'desktop',
+  }
+  const user = await fetchUser(cred).catch(() => null)
+  const uid = String(user?.id ?? state.uid ?? '')
+  const name = accountNameOf(user, uid)
+  const apiKeyConfig = state.apiKey
+    ? { apiKey: state.apiKey }
+    : await fetchApiKeyConfig(cred).catch(() => null)
+  const bot = await ensureBot(cred).catch(() => null)
+  return {
+    type: 'success',
+    access: result.token,
+    refresh: '',
+    expires: result.expiresAt && result.expiresAt > Date.now() ? result.expiresAt : Date.now() + 14 * 24 * 3600 * 1000,
+    accountId: name,
+    uid,
+    phone: String(user?.mobile ?? ''),
+    metadata: {
+      tk: result.token,
+      uid,
+      orgId: ORG_ID,
+      appId: appIdForApi(state.appId),
+      platform: 'desktop',
+      agentId: DEFAULT_AGENT_ID,
+      name,
+      mobile: String(user?.mobile ?? ''),
+      site: OFFICIAL_SITE,
+      method: 'local-client',
+      ...(state.botToken ? { botToken: state.botToken } : bot?.token ? { botToken: bot.token } : {}),
+      ...(bot?.id ? { botId: bot.id } : {}),
+      ...(apiKeyConfig?.apiKey
+        ? {
+            apiKey: apiKeyConfig.apiKey,
+            apiKeyBaseUrl: apiKeyConfig.baseUrl,
+            apiKeyDefaultModel: apiKeyConfig.defaultModel,
+          }
+        : {}),
+    },
+  }
+}
+
+export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
+  // magpie 的插件开关：读当前值，改完不用重载（每次取模型时再读）。
+  const showAllModels = () => {
+    try {
+      return magpie?.option?.(PROVIDER_ID, SHOW_ALL_MODELS) === true
+    } catch {
+      return false
+    }
+  }
+  return {
+    config: async (config) => {
+      config.provider ??= {}
+      const previous = config.provider[PROVIDER_ID] ?? {}
+      config.provider[PROVIDER_ID] = {
+        name: PROVIDER_NAME,
+        npm: NPM,
+        api: API_BASE,
+        ...previous,
+        // 图像模型在 config 中声明以进入 Images 抽屉；当前宿主也可能将其留在对话列表，
+        // 这是宿主 pluginTalks 的限制（#2792 之前），不能仅靠插件配置分离。
+        models: { ...bootstrapModels(), ...(previous.models ?? {}), ...imageConfigModels(), ...speechModels() },
+      }
+    },
+    provider: {
+      id: PROVIDER_ID,
+      // 按账号实时同步目录：模型上线/下线、上下文窗口变化都会跟着变。
+      async models(provider, { auth } = {}) {
+        let cred = credOf(auth)
+        const fallback = provider?.models ?? bootstrapModels()
+        if (!cred) return fallback
+        // 老凭据可能没存 API Key：这里也补一次（10 分钟缓存），否则「显示全部模型」会静默只列 23 个。
+        cred = await ensureApiKey(cred)
+        try {
+          // 目录以网页端在售的 23 个模型为准（都有倍率）；model-show 提供实时显示名与倍率。
+          const show = cred.tk ? await fetchModelShow(cred).catch(() => new Map()) : new Map()
+          let rows = curatedModels(show)
+          // 选项打开时把网关的全部 id 也列上（在售的仍用真实倍率/窗口）。
+          if (showAllModels() && cred.apiKey) {
+            const ids = await fetchGatewayModelIds(cred).catch(() => [])
+            rows = allModels(ids, show)
+          }
+          if (!Object.keys(rows).length) return fallback
+          // 图像模型必须经 models hook 声明才能进 Images 抽屉（宿主 Drawers 读 pp.Models）。
+          // 当前宿主 pluginTalks 会同时把它留在对话列表；这是宿主的行为，插件侧无法只靠配置分开。
+          return { ...rows, ...imageModels(), ...speechModels() }
+        } catch (error) {
+          if (error?.signIn === 'expired') throw error
+          return fallback
+        }
+      },
+    },
+    auth: {
+      provider: PROVIDER_ID,
+      // 插件选项里的开关（设置 › 插件 › 选项），读的时候用 input.magpie.option
+      options: [
+        {
+          key: SHOW_ALL_MODELS,
+          label: '显示全部模型（含历史/内部别名）',
+          description:
+            '默认只列网页端在售的 23 个模型（都有倍率与厂商窗口）。打开后把网关的 62 个 id 全列出来，' +
+            '历史/内部别名（-l3、-unsafe、旧版本号）没有公开倍率，上下文按 262144 / 131072 兜底。改完重新载入插件（或刷新模型列表）生效。',
+        },
+      ],
+      methods: [
+        // 手机号 + 短信验证码，登记为一台客户端。
+        // 结构照 magpie-plugin-loomy-auth：authorize 里先发短信，返回 method: 'code'，
+        // 由 magpie / OpenCode 再问一次验证码，callback(code) 里换登录态。全程不开网页。
+        // 登录带 deviceToken，服务端按设备登记会话，不会顶掉网页端或其它已登录设备；
+        // 登录后先拉客户端列表，已有客户端就复用，不重复登记设备。
+        {
+          type: 'oauth',
+          label: '手机号 + 短信验证码（登记为客户端，不顶其他会话）',
+          prompts: [
+            {
+              type: 'text',
+              key: 'phone',
+              message: '手机号（11 位中国大陆手机号）',
+              placeholder: '13800000000',
+            },
+          ],
+          async authorize(inputs = {}) {
+            // authorize 不抛异常：失败也返回 failed，用户才看得到原因。
+            // 失败也按宿主契约给 {url, instructions, method, callback}：
+            // 原因写在 callback 的返回值里（{type:'failed', error}），
+            // 免得 OpenCode 2.x 的适配器只看到没有 callback 的对象而报不出原因。
+            let phone = ''
+            try {
+              phone = String(inputs?.phone ?? '').replace(/\D/g, '')
+              if (!/^1[3-9]\d{9}$/.test(phone)) throw new Error('请填写 11 位中国大陆手机号')
+            } catch (error) {
+              const message = String(error?.message ?? error)
+              return { url: '', instructions: message, method: 'auto', callback: async () => ({ type: 'failed', error: message }) }
+            }
+            try {
+              await sendSmsCode(phone)
+            } catch (error) {
+              // 人机验证（阿里云滑块）拦住了发码：插件弹不出滑块，改为引导用户走 Cookie 登录，
+              // 并直接把浏览器打开到登录页——用户在那里完成验证后把 _tk/_uid 粘回来即可。
+              if (error?.captcha) {
+                return {
+                  url: SIGN_IN_PAGE,
+                  method: 'code',
+                  instructions:
+                    '墨宝对手机号登录启用了人机验证（阿里云滑块验证码），插件里无法弹出滑块。' +
+                    '已用浏览器打开 ' + SIGN_IN_PAGE + '：请在那里用手机号登录并完成人机验证，' +
+                    '然后按 F12 → Application/存储 → Cookies → https://mobook.me，把 _tk 与 _uid 两行复制成 `_tk=…; _uid=…` 粘到下面的输入框。',
+                  callback: async (code) => authorizeBySession(String(code ?? '')),
+                }
+              }
+              const message = '验证码发送失败：' + (error?.message ?? error)
+              return { url: '', instructions: message, method: 'auto', callback: async () => ({ type: 'failed', error: message }) }
+            }
+            const masked = phone.slice(0, 3) + '****' + phone.slice(-4)
+            return {
+              url: '',
+              method: 'code',
+              instructions:
+                '验证码已发送至 ' + masked + '，输入短信验证码完成登录。与桌面端相同，本次登录会登记为一台客户端，不会顶掉已登录的网页或其它设备。',
+              callback: async (code) => {
+                // 客户端登记：deviceToken 只按手机号派生，因此同一个用户在任何机器上都是同一台客户端；
+                // 名称按真实 uid 算（登录后才知道），格式 DESKTOP-<MD5(uid) 前 7 位>。
+                // 登录时带 deviceToken，服务端按设备登记会话，不再顶掉网页端。
+                const deviceId = deviceIdFrom('phone:' + phone)
+                let result
+                try {
+                  result = await loginBySms(phone, String(code ?? ''), { deviceToken: deviceId })
+                } catch (error) {
+                  return { type: 'failed', error: '登录失败：' + (error?.message ?? error) }
+                }
+                // 请求作用域保持 web(40)。
+                // deviceToken 只负责把这次登录登记成客户端、不顶网页会话，不改变请求作用域。
+                const cred = { tk: result.token, uid: result.uid, orgId: ORG_ID, appId: 40, platform: 'web', agentId: DEFAULT_AGENT_ID, ...(deviceId ? { deviceId } : {}) }
+                const user = await fetchUser(cred).catch(() => null)
+                const uid = String(user?.id ?? result.uid ?? '')
+                const accountId = accountNameOf(user, masked)
+                // 客户端名称按用户固定：同一个 uid 永远得到同一个 DESKTOP-XXXXXXX。
+                const botName = windowsClientName(uid)
+                // 会话/笔记仍用 web bot（成长任务是 web 功能）；客户端设备单独登记。
+                const bot = await ensureBot(cred).catch(() => null)
+                // 客户端登记：在桌面作用域下按稳定 deviceId 复用/登记一台设备（不顶网页端）。
+                // 复用按「本插件为这个用户生成的客户端名」精确匹配：同一 uid 永远得到同一个
+                // DESKTOP-XXXXXXX。桌面客户端自己登记的 bot 名称不同，不会被误认成插件的客户端；
+                // 匹配不到才走登记（deviceToken 恒定，服务端对同一 deviceId 也只会登记一次）。
+                const clientCred = { ...cred, appId: appIdForApi(110), platform: 'desktop' }
+                const existingClient = await listBots(clientCred).catch(() => [])
+                const mine = existingClient.find((b) => String(b?.name ?? '').trim().toUpperCase() === botName.toUpperCase())
+                const reused = !!mine
+                const deviceBot = reused ? mine : await ensureDeviceBot(clientCred, { deviceId, botName }).catch(() => null)
+                const apiKeyConfig = await fetchApiKeyConfig(cred).catch(() => null)
+                const device = {
+                  mode: 'client',
+                  reused,
+                  clientType: 'desktop',
+                  deviceId,
+                  clientId: deviceBot?.id ?? 0,
+                  botName: String(deviceBot?.name || botName),
+                  localDeviceName: botName,
+                  appId: appIdForApi(110),
+                }
+                return {
+                  type: 'success',
+                  access: result.token,
+                  refresh: '',
+                  expires: Date.now() + 14 * 24 * 3600 * 1000,
+                  accountId,
+                  uid,
+                  phone,
+                  metadata: {
+                    tk: result.token,
+                    uid,
+                    orgId: ORG_ID,
+                    appId: 40,
+                    platform: 'web',
+                    agentId: DEFAULT_AGENT_ID,
+                    name: accountId,
+                    mobile: String(user?.mobile ?? masked),
+                    site: OFFICIAL_SITE,
+                    method: 'sms',
+                    isNewUser: result.isNewUser,
+                    ...(bot?.token ? { botToken: bot.token, botId: bot.id } : {}),
+                    ...(apiKeyConfig
+                      ? {
+                          apiKey: apiKeyConfig.apiKey,
+                          apiKeyBaseUrl: apiKeyConfig.baseUrl,
+                          apiKeyDefaultModel: apiKeyConfig.defaultModel,
+                        }
+                      : {}),
+                    ...(device ? { device } : {}),
+                  },
+                }
+              },
+            }
+          },
+        },
+        // 复用本机客户端登录态：不用验证码、不顶会话，客户端类型与名称沿用客户端。
+
+        {
+          type: 'oauth',
+          label: '导入本机客户端登录态（复用客户端类型 / 名称）',
+          prompts: [],
+          async authorize() {
+            // 宿主的契约是 authorize 返回 {url, instructions, method, callback}（见插件 README）：
+            // 登录本身在 callback 里做。OpenCode 2.x 的适配器只会走 r.callback()，
+            // authorize 直接返回 {type:'success'} 会在那边抛「r.callback is not a function」。
+            // 这里统一按契约返回，1.x / magpie 宿主同样认这个形状。
+            return {
+              url: '',
+              instructions: '正在读取本机墨宝客户端的登录态…',
+              method: 'auto',
+              callback: async () => await authorizeFromLocalClient(),
+            }
+          },
+        },
+        // 可重复的登录：先打开墨宝页面方便登录，再把 Cookie 粘回来，不惊动任何会话。
+        {
+          type: 'oauth',
+          label: '粘贴整段 Cookie（会先打开墨宝页面，可重复使用）',
+          prompts: [],
+          // authorize 分两种调用：
+          //   1) 没有 session（magpie 界面点这个方式）→ 返回一个“打开浏览器 + 回填”的阶段；
+          //   2) 直接给了 session（OpenCode 的自有对话框 / 测试）→ 当场校验并登录。
+          async authorize(inputs = {}) {
+            const typed = String(inputs?.session ?? '').trim()
+            if (!typed) {
+              // magpie 会把 url 交给系统浏览器打开；method:'code' 时它再给一个输入框，
+              // 用户把 Cookie 粘进那个框，就走下面的 callback。
+              return {
+                url: SIGN_IN_PAGE,
+                method: 'code',
+                instructions:
+                  '已用浏览器打开 ' + SIGN_IN_PAGE + '：先在那里登录（手机号或已有账号都行），' +
+                  '然后按 F12 → Application/存储 → Cookies → https://mobook.me，' +
+                  '把 _tk 与 _uid 两行一起复制成 `_tk=…; _uid=…` 粘到下面的输入框。' +
+                  '这一步只是复用登录态，不会顶掉网页端或其它设备。',
+                callback: async (code) => authorizeBySession(String(code ?? '')),
+              }
+            }
+            // 直接给了 session（OpenCode 的自有对话框 / 测试）→ 当场校验并登录。
+            // 仍按宿主契约返回 {url, instructions, method, callback}：
+            // authorize 直接返回 {type:'success'} 在 OpenCode 2.x 的适配器里会崩
+            // （那边只会走 r.callback()）。1.x / magpie 宿主同样认这个形状。
+            return {
+              url: '',
+              instructions: '正在校验墨宝登录态…',
+              method: 'auto',
+              callback: async () => await authorizeBySession(typed),
+            }
+          },
+        },
+      ],
+      // loader 只把 baseURL 给 SDK；真正的请求由 chatFetch 接手。
+      async loader(getAuth) {
+        const auth = await getAuth()
+        let cred = credOf(auth)
+        if (!cred) return {}
+        if (!cred.uid) {
+          try {
+            cred.uid = String((await fetchUser(cred)).id)
+          } catch {
+            return {}
+          }
+        }
+        // 老凭据里可能没存 key（登录时还是按网页作用域取的），这里自动补一次并缓存 10 分钟。
+        cred = await ensureApiKey(cred)
+        // 有桌面客户端的 API Key 就走原生 OpenAI 网关：真流式、有 token 用量。
+        if (cred.apiKey) {
+          return {
+            baseURL: MODEL_GATEWAY,
+            apiKey: cred.apiKey,
+            fetch: (input, init) => gatewayFetch(cred, input, init),
+          }
+        }
+        // 只有网页会话（_tk）时退回墨宝智能体会话。
+        return {
+          baseURL: API_BASE,
+          apiKey: 'mobook-session',
+          fetch: (input, init) => chatFetch(cred, input, init, { showAll: showAllModels() }),
+        }
+      },
+      // 网页会话没有续期接口，过期只能重新登录；
+      // 但客户端导入的账号可以拿 botToken 再换一次用户令牌，所以这里能续。
+      async refresh(auth) {
+        const cred = credOf(auth)
+        if (!cred?.botToken) return undefined
+        try {
+          const next = await exchangeUserToken({ botToken: cred.botToken, uid: cred.uid, appId: cred.appId })
+          if (!next?.token) return undefined
+          return {
+            access: next.token,
+            expires: next.expiresAt || Date.now() + 14 * 24 * 3600 * 1000,
+            metadata: { ...(auth?.metadata ?? {}), tk: next.token, expiresAt: next.expiresAt },
+          }
+        } catch {
+          return undefined
+        }
+      },
+      // 卡片上显示真实墨滴余额；读取不计费。
+      async usage(getAuth) {
+        const auth = await getAuth()
+        const cred = credOf(auth)
+        if (!cred?.tk) return { error: '未登录墨宝', signIn: 'kept' }
+        let balance
+        try {
+          balance = await fetchBalance(cred)
+        } catch (error) {
+          if (error?.signIn === 'expired') return { error: error.message, signIn: 'expired', windows: [] }
+          return { error: error?.message ?? '墨滴余额读取失败', windows: [] }
+        }
+        // 已消耗：读墨滴流水（flowQueryType 1 获得 / 2 消耗）。
+        // 获得 - 消耗 = 余额，所以这条流水天然就是用量进度条：分子消耗、分母获得。
+        let ledger = null
+        try {
+          ledger = await fetchLedgerTotals(cred, { accountId: balance.accountId })
+        } catch {
+          ledger = null
+        }
+        const windows = []
+        // 墨滴用量只看「还有效的额度」：分母是所有未过期批次的发放总和，
+        // 分子 = 分母 − 账户当前余额（余额由 /point/getUserPointAccount 给出，过期批次的额度不进余额）。
+        // 这样进度条与卡片上的余额天然对账，不做时间窗口推断。
+        // 重置时间用未过期批次里最近的一个到期时间。
+        if (ledger && ledger.income > 0) {
+          const total = ledger.income ?? 0
+          const spent = Math.max(0, total - Number(balance.amount || 0))
+          const span = ledger.nearestExpiry > ledger.earliestCreated && ledger.earliestCreated > 0
+            ? Math.round((ledger.nearestExpiry - ledger.earliestCreated) / 1000)
+            : undefined
+          windows.push({
+            name: '墨滴用量',
+            used: total > 0 ? (100 * spent) / total : 0,
+            amount: spent,
+            limit: total,
+            unit: '墨滴',
+            // 到期用 runsOutAt/runsOut（「N 墨滴 将于 <时间> 过期」），不用 resetsAt（那是「重置于」，额度是逐笔过期而非整体重置）。
+            ...(ledger.nearestExpiry
+              ? {
+                  runsOutAt: new Date(ledger.nearestExpiry).toISOString(),
+                  runsOut: Math.min(total, ledger.expiringAtNearest || 0),
+                }
+              : {}),
+            ...(span ? { span } : {}),
+            display:
+              '已用 ' + spent + ' / ' + total + ' 墨滴 · 余额 ' + balance.amount +
+              (ledger.nearestExpiry && ledger.expiringAtNearest > 0
+                ? ' · ' + ledger.expiringAtNearest + ' 墨滴将于 ' + beijingTimeLabel(ledger.nearestExpiry) + ' 过期'
+                : '') +
+              (ledger.expiredCount > 0 ? ' · 已过期 ' + ledger.expiredCount + ' 笔' : '') +
+              (ledger.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
+          })
+        }
+        if (ledger) {
+          // 多个到期批次合并成一行：余额相加，用 runsOutAt/runsOut 标出“最早作废的一笔”，
+          // 卡片上就只剩一个到期标记，不再每个池子一行。
+          const pools = ledger.pools ?? []
+          if (pools.length) {
+            const poolBalance = pools.reduce((n, pool) => n + pool.remaining, 0)
+            const first = pools[0]
+            windows.push({
+              name: '充值/礼包（' + pools.length + ' 笔）',
+              display: '剩余 ' + poolBalance + ' 墨滴',
+              balance: poolBalance,
+              unit: '墨滴',
+              aside: true,
+              ...(first?.expiresAt
+                ? { runsOutAt: new Date(first.expiresAt).toISOString(), runsOut: first.remaining }
+                : {}),
+            })
+          }
+        }
+        // 录音时长：只报「已用时长 + 消耗积分」，免费额度/超出计费这类说明不放在卡片上。
+        try {
+          const rec = await fetchRecordingQuota(cred)
+          const usage = await fetchRecordingUsage(cred)
+          if (rec.freeDurationSeconds > 0) {
+            const billedMin = usage.points > 0 && rec.exchangePoints > 0
+              ? Math.round(usage.points / rec.exchangePoints)
+              : 0
+            windows.push({
+              name: '录音时长',
+              display:
+                '已用 ' + billedMin + ' 分钟 · ' + usage.points + ' 积分' +
+                (usage.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
+              unit: '分钟',
+              aside: true,
+            })
+          }
+        } catch {}
+        // 活跃地图：连续活跃天数 + 补登卡。
+        try {
+          const active = await fetchActiveMap(cred)
+          windows.push({
+            name: '活跃地图',
+            display: '连续活跃 ' + active.streak + ' 天 · 补登卡 x ' + active.makeupCards,
+            unit: '天',
+            aside: true,
+          })
+        } catch {}
+
+        const user = cred.name || cred.mobile || ''
+        return { ...(user ? { user } : {}), windows }
+      },
+      // 每日签到：签到活动从账号实时读。
+      async checkin(getAuth) {
+        const auth = await getAuth()
+        const cred = credOf(auth)
+        if (!cred?.tk) return { outcome: 'failed', message: '未登录墨宝' }
+        // 旧凭据可能没有 uid；先从当前会话解析，解析不到就按未登录处理，绝不回退到本机另一个账号。
+        if (!cred.uid) {
+          try { cred.uid = String((await fetchUser(cred)).id ?? '') } catch {}
+        }
+        let activity
+        try {
+          activity = await checkinActivity(cred)
+        } catch (error) {
+          if (error?.signIn === 'expired') throw error
+          return { outcome: 'failed', message: error?.message ?? '签到活动读取失败' }
+        }
+        if (!activity) return { outcome: 'inactive', message: '墨宝当前没有进行中的签到活动' }
+        const notes = []
+        let credit = 0
+        // 签到本身由服务端管（一天只让领一次），这里不加锁：加了会挡住当天的重试
+        // （例如第一次网络失败后还想再试）。
+        if (activity.claimedToday) {
+          notes.push('今日已签到（本期 ' + activity.claimedDays + ' 天 / 已领 ' + activity.totalClaimed + ' 墨滴）')
+        } else {
+          const before = activity
+          let claimError = null
+          await claimCheckin(cred, activity.activityId).catch((error) => {
+            if (error?.signIn === 'expired') throw error
+            claimError = error
+          })
+          // 复查一次再定性：领取成功、或服务端/另一次点击刚刚先领掉了，都算签到成功。
+          // 只有复查确认「今天仍未签到、总额也没涨」才是真的失败——否则抢着领时，
+          // 抢输的那一方会把一条「签到请求失败」写进卡片。
+          const after = await checkinActivity(cred).catch(() => null)
+          const gained = after ? Math.max(0, after.totalClaimed - before.totalClaimed) : 0
+          if (gained > 0) {
+            credit += gained
+            notes.push('签到 +' + gained + ' 墨滴')
+          } else if (after?.claimedToday === true) {
+            notes.push(claimError ? '签到已提交（复查已生效）' : '签到已提交')
+          } else if (claimError) {
+            notes.push('签到请求失败：' + (claimError?.message ?? claimError))
+          } else {
+            notes.push('签到已提交')
+          }
+          // 签到失败不重试第二次（服务端一天只让领一次，重试也是白请求）。
+        }
+        const message = notes.join('；')
+        if (credit > 0) return { outcome: 'claimed', credit, message }
+        return { outcome: 'done', message }
+      },
+    },
+  }
+}

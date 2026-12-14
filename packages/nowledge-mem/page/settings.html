@@ -43,7 +43,9 @@
 <label class="switch-field" for="capture-filter"><input id="capture-filter" type="checkbox" role="switch" aria-describedby="filter-help"><span><strong data-t="humanOnly">Only human dialogue</strong><small id="filter-help" data-t="filterHelp">Exclude tool results from saved conversations.</small></span></label>
 <label class="switch-field" for="capture-cindy"><input id="capture-cindy" type="checkbox" aria-describedby="cindy-help"><span><strong data-t="captureCindy">Clean recognized Cindy wrappers in human mode</strong><small id="cindy-help" data-t="cindyHelp">Available when only human dialogue is enabled.</small></span></label>
 </div></fieldset>
-<fieldset class="settings-section"><legend><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6"/></svg><span data-t="advanced">Advanced</span></legend><div class="fields">
+<details class="settings-section advanced"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6"/></svg><span data-t="advanced">Advanced</span><svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary><div class="fields">
+<label for="skip-keys"><span data-t="skipKeys">Gateway keys without memory</span><input id="skip-keys" placeholder="Nowledge Mem" autocomplete="off" spellcheck="false"></label>
+<label for="skip-phrases"><span data-t="skipPhrases">Skip requests containing (one per line)</span><textarea id="skip-phrases" rows="4" autocomplete="off" spellcheck="false"></textarea></label>
 <label for="max-memories"><span data-t="maxMemories">Maximum memories (1–20)</span><input id="max-memories" aria-describedby="defaults-help" type="number" min="1" max="20" placeholder="5"></label>
 <label for="max-bytes"><span data-t="maxBytes">Recall bytes (512–32768)</span><input id="max-bytes" aria-describedby="defaults-help" type="number" min="512" max="32768" placeholder="6000"></label>
 <label for="request-timeout"><span data-t="requestTimeout">Request timeout ms (50–30000)</span><input id="request-timeout" aria-describedby="defaults-help" type="number" min="50" max="30000" placeholder="1500"></label>
@@ -52,7 +54,7 @@
 <label for="port"><span data-t="port">Connection-test port (1024–65535)</span><input id="port" aria-describedby="defaults-help" type="number" min="1024" max="65535" placeholder="3479"></label>
 <label class="switch-field" for="insecure"><input id="insecure" type="checkbox" aria-describedby="insecure-help"><span><strong data-t="insecure">Allow HTTP to a non-local server (credentials travel unencrypted)</strong><small id="insecure-help" data-t="insecureHelp">Use only on a trusted network.</small></span></label>
 <small id="defaults-help" data-t="defaultsHelp">Empty fields inherit the environment where supported, otherwise use the shown default. Unchanged values remain as configured. The host timeout can end a request first.</small>
-</div></fieldset>
+</div></details>
 <small data-t="concurrencyHelp">Saving merges your edits into the latest settings, but another editor saving at the same moment can still overwrite them. Use one editor at a time. Very large integers in options may be rounded.</small>
 <p id="result" role="status" aria-live="polite" hidden></p>
 </div><footer><span><span data-t="saveHelp">Unchanged and unlisted options are preserved.</span></span><div class="actions"><button id="cancel" class="secondary" type="button" data-t="cancel">Cancel</button><button id="save" type="button" disabled data-t="save">Save configuration</button></div></footer>

@@ -237,7 +237,7 @@ review remain eligible. This filter does not remove previously recorded reviews.
 | `gatewayTimeoutMs` | Magpie's 1000 | How long Magpie waits for the hook, 100–10000 ms. Set it to about 5000. |
 | `requestTimeoutMs` | `4000` | Deadline of one recall request to Aelios, 50–9000 ms, kept just under `gatewayTimeoutMs`. Records have their own 10 s. |
 | `recallBackoffMs` | `30000` | After a failure, how long recall is paused (0 turns the pause off). |
-| `port` | `3481` | Loopback port of the settings page's connection test. Change it only if that port is taken. |
+| `port` | `3485` | Loopback port of the settings page's connection test. Change it only if that port is taken. |
 
 Invalid options make the hook stand aside (*invalid*); the key never appears
 in a report or error.

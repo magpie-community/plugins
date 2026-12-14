@@ -48,6 +48,8 @@ export interface FakeGatewayOpts {
   refreshStatus?: number;
   /** 完整读取（不带 kept）的延迟毫秒数，用于并发合并测试 */
   fullQuotasDelayMs?: number;
+  /** GET /v1/magpie/accounts 的应答；缺省 404，模拟没有这个接口的旧版 magpie */
+  accounts?: unknown[];
   /** chat 端点的固定应答，或按请求体动态应答 */
   chat?: FakeChatReply | ((body: unknown, req: Request) => FakeChatReply | Promise<FakeChatReply>);
 }
@@ -88,6 +90,9 @@ export function fakeGateway(opts: FakeGatewayOpts = {}): FakeGateway {
       requests.push(entry);
       if (url.pathname === "/v1/models") {
         return reply(opts.modelsStatus ?? 200, { data: opts.models ?? [] });
+      }
+      if (url.pathname === "/v1/magpie/accounts" && opts.accounts) {
+        return reply(200, { object: "list", data: opts.accounts });
       }
       if (url.pathname === "/v1/magpie/quotas/refresh" && req.method === "POST") {
         return reply(opts.refreshStatus ?? 200, { data: [] });

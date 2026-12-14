@@ -18,6 +18,7 @@ const PAID_ONLY_MODELS = new Set([
   "@cf/deepseek-ai/deepseek-v4-flash-0731",
   "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
   "@cf/deepseek-ai/deepseek-v4-pro-0813",
+  "@cf/thinkingmachines/inkling-2-small",
 ]);
 const FREE_ALLOCATION_NEURONS = 10000; // per day, both plans
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -310,27 +311,37 @@ export async function CloudflareWorkersAIPlugin(_input, options = {}) {
               }
             }
 
-            // Cloudflare is the authority on whether a model exists: check only
-            // against the LAST GOOD list, never refresh on the request path (a
-            // models.dev outage must not take chat requests down).
+            let parsedBody = null;
             if (body && typeof body === "string") {
-              let parsedBody = null;
               try {
                 parsedBody = JSON.parse(body);
               } catch {
                 /* non-JSON body: forward as-is */
               }
+            }
+
+            // models.dev only catalogs chat models; Cloudflare decides all other requests.
+            const chatPath = /\/chat\/completions\/?$/.test(parsed.pathname);
+            if (
+              chatPath &&
+              parsedBody &&
+              typeof parsedBody === "object" &&
+              parsedBody.model
+            ) {
               const known = discovery.current;
               const catalogPrimed = known && Object.keys(known).length;
-              if (
-                parsedBody &&
-                typeof parsedBody === "object" &&
-                parsedBody.model &&
-                catalogPrimed &&
-                !Object.hasOwn(known, parsedBody.model)
-              ) {
+              if (catalogPrimed && !Object.hasOwn(known, parsedBody.model)) {
                 throw new Error(`Model ${JSON.stringify(parsedBody.model)} is absent from the last known Workers AI catalog`);
               }
+            }
+
+            // Cloudflare's OpenAI endpoint rejects this model; /ai/run wraps the same payload in result.
+            const embeddingGemma2 =
+              effectiveBaseURL.endsWith("/ai/v1") &&
+              /\/embeddings\/?$/.test(parsed.pathname) &&
+              parsedBody?.model === "@cf/google/embeddinggemma-2";
+            if (embeddingGemma2) {
+              targetURL = effectiveBaseURL.replace(/\/v1$/, "") + "/run/" + parsedBody.model + parsed.search;
             }
 
             const resp = await fetchImpl(targetURL, {
@@ -340,6 +351,15 @@ export async function CloudflareWorkersAIPlugin(_input, options = {}) {
               signal: init?.signal ?? req.signal,
               redirect: "error",
             });
+            if (embeddingGemma2 && resp.ok) {
+              const payload = await resp.clone().json().catch(() => null);
+              if (payload?.result) {
+                const responseHeaders = new Headers(resp.headers);
+                responseHeaders.delete("content-length");
+                responseHeaders.delete("content-encoding");
+                return new Response(JSON.stringify(payload.result), { status: resp.status, headers: responseHeaders });
+              }
+            }
             if (resp.status !== 429) return resp;
             // A spent daily free allocation is refused until 00:00 UTC, but
             // Cloudflare's 429 says nothing of when (no Retry-After, no

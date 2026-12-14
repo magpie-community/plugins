@@ -27,12 +27,12 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **零提示**：点一下就直接开窗。用**插件自己的专用浏览器 profile** 打开控制台，你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询专用 profile 的 cookie 存储，看到控制台会话就关窗——Chrome 约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。之后的续期/重登都静默完成 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
-| **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值） | 额度 + 模型 |
+| **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值）。**没有静默续期**：粘贴的 token 没有浏览器 SSO 会话，到期后重登或再粘 | 额度 + 模型 |
 
-> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome 或 Chromium（可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
+> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium 或 Brave（标准安装位置：Windows 上是 Edge、Chrome、Brave；macOS / Linux 上是 Edge、Chrome、Chromium、Brave；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
 >
 > 不读、不动你日常浏览器的任何数据：Edge/Chrome 136+ 禁止在默认用户目录上开调试端口，而且把真实 profile 从别的路径打开会清掉端砚登录态。插件的专用 profile 是唯一可行且安全的地方。
 
@@ -43,9 +43,21 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 ### 登录态复用与续期
 
 `uaa-token` 是网页登录态，不是 OAuth refresh token；平台前端没有 refresh
-逻辑。插件默认保留一个**专用浏览器 profile**，快过期时用 headless 打开控制台
-页面**静默续期**（SSO 会话还在就会换新 cookie）。关掉 `keep_sign_in` 就改成
-一次性 profile：登录完删除，过期后手动重登。
+逻辑。控制台的 SSO 会话**每个浏览器 profile 只有一份**：账号 B 登录落地就会
+顶掉 profile 里账号 A 的会话——所以插件的**登录窗口永远用一次性干净
+profile**（互不干扰，加新账号不用先登出），登录成功后这份 profile 接管
+**静默续期**：快过期时 headless 打开控制台页面（SSO 会话还在就会换新
+cookie）。
+
+由此的归属规则：**静默续期只服务最后一次浏览器登录的账号**。更早登录的
+账号 token 到期后需要重新走一次浏览器登录（续期读到别人的会话时会如实
+点名并停止，不会把别人的 token 写进你的账号）。「API Key + 控制台 token」
+粘贴登录的账号没有浏览器会话，从一开始就没有静默续期。
+
+续期失败后，这个账号 15 分钟内不再开浏览器，之后每失败一次间隔翻倍，
+最长 4 小时；SSO 会话本身没了（停在登录页），就不再续期，额度卡片提示
+重新登录。关掉 `keep_sign_in` 就改成一次性 profile：登录完删除，过期后
+手动重登。
 
 ## 模型
 
@@ -55,7 +67,7 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 - `GET /v1/models`（API Key）：这个 Key 真能调用的模型；
 - `GET /api/tokenplan/v1/public/models`（无需登录）：上下文、输入类型、能力、价格。
 
-决策模型 `intern-decision-4b` 只支持 SystemOne，不是聊天接口，不列入。
+决策模型 `intern-decision-4b`（SystemOne）不是聊天接口，不进聊天清单。插件把它登记为决策模型（`decides`），magpie 用它做路由组的 classifier，或决定路由组的模型与思考档。插件把 `{baseURL}/systemone` 转给端砚的 `/v1/systemone`，补上 noul 题的 criteria（缺了端砚会拒绝，依据是第三方接入的实测），并把 choice 的 choices 数组转成 criteria 对象。
 **不做思考强度档位**：平台明确不支持通过请求参数开启/关闭/调整思考强度
 （实测依据：2026-11 在免费三模型 `Agents-A1 / intern-s2 / Sage-A1.5` 上，
 `reasoning_effort: "high"`、`reasoning.effort: "high"`、
@@ -73,13 +85,15 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 ## 图片与限制
 
-平台对**单次请求里的图片**有硬性限制（2026-11 实测六个模型一致：免费
-`Agents-A1 / intern-s2 / Sage-A1.5` 与付费 `deepseek-v4.1-flash / qwen3.8-27b /
-kimi-k2.6` 全部相同）：
+平台对**单次请求里的图片**有硬性限制。体积与格式是 2026-11 早期在免费
+`Agents-A1 / intern-s2 / Sage-A1.5` 与付费 `deepseek-v4.1-flash /
+qwen3.8-27b / kimi-k2.6` 六个模型上一致的观察；张数 100 是**本地预检门槛**，
+依据 [#1303](https://github.com/magpie-community/plugins/issues/1303) 报告人在
+`Sage-S2.1-Flash` 上的实测（2026-11-18：9 张和 100 张内联被接受）：
 
 | 限制 | 数值 |
 |---|---|
-| 单请求图片张数 | ≤ **8** 张（base64 与 URL 引用都计入） |
+| 单请求图片张数（本地预检） | ≤ **100** 张（base64 与 URL 引用都计入） |
 | 单张图片体积 | ≤ **10 MB** |
 | 单请求图片总体积 | ≤ **40 MB** |
 | 支持的格式 | PNG / JPEG / WebP / GIF / BMP（SVG 等被拒） |
@@ -88,9 +102,9 @@ kimi-k2.6` 全部相同）：
 11 MB 的 base64 对应约 8.2 MB 原图，是放行的；16 MB 的 base64 对应约 12 MB
 原图，会被拒）。
 
-这些限制是**每请求**的、基于请求内容本身的——新会话、重试、换 Key 都绕不开。
-图片一旦进了会话历史，之后的每一轮请求都带着它们：超限后这个会话在这个
-平台上就持续失败，直到历史里不再引用那么多图片。
+这些限制是**每请求**的、基于请求内容本身的——重试、换 Key 都绕不开。张数
+按本次请求实际带上的图片算，重新发送的历史消息里的也算：只要后续请求仍带
+超过 100 张，这个会话就一直失败。去掉旧图片，或开一个图片更少的新会话即可。
 
 ### 超限预检
 
@@ -100,13 +114,14 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 不休息、不计失败——也就是说，如果你把端砚放进一个多模型的组，图片超限的
 请求会自动落到组里别的模型上，任务不中断；端砚单独使用时，你会看到一条
 说明清楚原因（几张图、多大、超了哪条）的错误，而不是平台那句读不出来的
-原话。拒绝消息是中英双语的：英文主干给 magpie 匹配，中文括号给人看。
+原话。拒绝消息是中英双语的：英文主干给 magpie 匹配，中文括号给人看；张数
+超限时会提示开一个图片更少的新会话。
 
 ### 错误码对照
 
 | 端砚错误 | 含义 | 插件的处理 |
 |---|---|---|
-| `invalid_media` + "too many images in request" | 超过 8 张 | 预检拦下，不会到达平台；万一到达（如历史边缘竞态），翻译成形状错误 |
+| `invalid_media` + "too many images in request" | 上游模型拒绝了张数（它的门槛可能低于 100） | 预检拦下超过 100 的请求；万一到达，翻译成形状错误 |
 | `invalid_media` + "inline image exceeds configured byte limit" | 单张超 10 MB | 同上 |
 | `invalid_media` + "cumulative image bytes exceeded …" | 总量超 40 MB | 同上。注意这条平台原话里的 "exceeded" 会让 magpie 误判成「额度用尽」从而休息好账号——插件翻译后的文案避开了这些词 |
 | `invalid_media` + "unsupported media type" | 格式不支持（如 SVG） | 预检拦下 |
@@ -185,10 +200,11 @@ MIT
 Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 7-day windows, credit packs) and the plan's models over OpenAI Chat Completions.
 
-Four sign-in methods produce the same `intern-inkstone` account: a **zero-prompt
-browser sign-in** (one click opens the plugin's own browser profile; the plugin
+Four sign-in methods produce the same `intern-inkstone` account: a **browser
+sign-in that asks which installed browser to open when two or more of Edge,
+Chrome, Chromium and Brave are present** (one click opens the plugin's own browser profile; the plugin
 watches for the console session — the window title on Windows, the profile's
-cookie store elsewhere, where Chrome flushes cookies on a timer, so the window
+cookie store elsewhere, where that browser flushes cookies on a timer, so the window
 closes within about half a minute — and closes it itself, then creates an `ink-*``
 API key), the same browser sign-in with an
 optional pasted key to reuse, API key only (models, no credit card), and API key
@@ -200,21 +216,37 @@ Pruning (default on) touches only that prefix of this machine's and account's
 keys, keeps the newest two and always the key created on this sign-in; manual
 keys are never deleted. A dedicated browser profile keeps the console session
 for silent renewal (`keep_sign_in`, default on); off, each login's profile is
-deleted and an expired token needs a manual sign-in.
+deleted and an expired token needs a manual sign-in. A renewal that fails
+opens no browser for that account for 15 minutes, then twice as long after
+each failure in a row, up to 4 hours; one that finds the SSO session gone
+stops until the account signs in again or a new token is pasted.
 
-The platform caps the pictures of one request: at most **8** (base64 and URL
-references both count), **10 MB** per picture and **40 MB** together, measured
-in decoded image bytes, not base64 characters (base64 grows by 4/3). The formats
-taken are PNG, JPEG, WebP, GIF and BMP. The caps are per request and content
-based: once a session's history carries too many pictures, every later turn
-fails the same way on this platform.
+The platform caps the pictures of one request. The sizes and formats are the
+earlier (2026-11) observations, which agreed across six models — the free
+`Agents-A1 / intern-s2 / Sage-A1.5` and the paid `deepseek-v4.1-flash /
+qwen3.8-27b / kimi-k2.6`. The count of 100 is the **local preflight** threshold,
+based on the [#1303](https://github.com/magpie-community/plugins/issues/1303)
+reporter's measurement on the official endpoint with `Sage-S2.1-Flash`
+(2026-11-18: 9 and 100 inline pictures accepted):
+
+- at most **100** pictures (base64 and URL references both count);
+- **10 MB** per picture and **40 MB** together, measured in decoded image bytes,
+  not base64 characters (base64 grows by 4/3);
+- PNG, JPEG, WebP, GIF and BMP are taken.
+
+The caps are per request and content based — a retry or another key changes
+nothing. The count covers the pictures the request actually carries, including
+resubmitted history: the conversation keeps failing only while a later request
+still carries more than 100. Leave the old pictures out, or start a new
+conversation with fewer pictures.
 
 The plugin checks those caps **before** the request leaves and refuses an over-
 the-cap one locally, in the shape magpie reads as "this request's shape is
 refused" (400 + "extra inputs are not permitted: …"): magpie asks the group's
 next member, and this one rests nobody and counts no failure — in a model group
 the task moves on; alone, you get a bilingual message saying which cap the
-request passed and by how much. The plan's own image refusals, which magpie
+request passed and by how much (a count refusal also points to a new
+conversation with fewer pictures). The plan's own image refusals, which magpie
 would misread (its "cumulative image bytes exceeded …" hits magpie's quota words
 and would rest a healthy account), are translated to the same shape; the plan's
 own wording never reaches the response body. Inline images missing a `detail`
@@ -223,8 +255,13 @@ stripped from the body (one live check on the free models: each of
 `reasoning_effort`, `reasoning.effort` and `thinking.type` was answered 200 and
 left the output unchanged — an observation, not a promise for every model).
 
-`intern-decision-4b` is a SystemOne decision model, not a chat candidate. The
-plan takes no reasoning-effort controls (it silently ignores them), so the
+`intern-decision-4b` is a SystemOne decision model, not a chat candidate. It is
+listed as a decision model (`decides`); magpie uses it as a routing group's
+classifier or to pick its model and effort. The plugin forwards
+`{baseURL}/systemone` to `/v1/systemone`, fills the criteria a noul question needs
+(the platform rejects it without them, per a third-party integration), and turns
+a choice's `choices` array into the criteria object. The plan takes no
+reasoning-effort controls (it silently ignores them), so the
 plugin strips those fields. `free` marks the models the console prices at zero;
 `rate` is a derived display multiplier against 1000 ink points per 1M input
 tokens, not the platform's own (the platform has none).

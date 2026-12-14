@@ -4,9 +4,10 @@
 calling Code Assist the way this plugin does (Antigravity's own client,
 outside the Antigravity app). magpie keeps it working for whoever has it
 already, tells them the risk, and installs it for nobody new. Use
-[Antigravity (local agy CLI)](../agy-cli/README.md),
-`@magpie-community/opencode-agy-cli-auth`, which runs the `agy` you
-installed and signed in to yourself.
+[Antigravity (agy TUI)](../agy-tui/README.md),
+`@magpie-community/opencode-agy-tui-auth`, which runs Google's own `agy`
+in its interactive mode, signed in with your Google account
+(`magpie accounts add antigravity` installs it and signs in).
 
 Signs in to **Antigravity** with a Google account (Google AI Pro, Ultra or
 the free tier) and calls the models Antigravity serves: Gemini, and the
@@ -50,7 +51,8 @@ Code Assist serves an account under a project:
 - `loadCodeAssist` names the project.
 - An account without one is set up for its default tier through
   `onboardUser`, as the app does on first sign-in.
-- The tiers are read again hourly, so a plan bought or lapsed shows up.
+- The tiers are read again hourly while requests are made, so a plan
+  bought or lapsed shows up.
 - The plan shown is the paid tier's name, else the current tier's.
 
 ## Models
@@ -59,7 +61,9 @@ Code Assist serves an account under a project:
 
 - The plugin names the account's paid and current tiers, as the app does.
 - A tier Google refuses with a 400 is left out for a day.
-- The list is kept for 10 minutes.
+- A request reads the list again after 10 minutes.
+- magpie's model list shows the list read last, and asks Google again
+  only when you refresh it, so an idle account sends nothing.
 - Antigravity's internal and retired models are left out.
 - The list keeps the order of the app's picker.
 

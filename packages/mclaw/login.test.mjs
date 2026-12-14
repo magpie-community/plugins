@@ -2,6 +2,9 @@
 // 存 profile 与手机号；取消（callback 没被调）后定时器收尾关浏览器、放锁；
 // 续期只开账号自己的 profile 且校验票的归属，别人的票拒写。
 import './nonet.mjs'
+import { mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, afterEach, expect, test } from 'bun:test'
 import { MclawAuthPlugin, _internal } from './index.mjs'
 import { fakeUpstream, TICKET_A, TICKET_B, PHONE_A, PHONE_B } from './fake.mjs'
@@ -16,6 +19,13 @@ afterEach(() => {
 beforeEach(() => _internal.resetModelCache())
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// POSIX 上 requireBrowser/validateBrowserExecutable 会检查 X_OK；writeFileSync
+// 默认 0644，只有 Windows 的 F_OK 能过。显式 chmod 不受进程 umask 影响。
+function writeExecutableFixture(path, content = '') {
+  writeFileSync(path, content, { mode: 0o755 })
+  if (process.platform !== 'win32') chmodSync(path, 0o755)
+}
 
 const oauthMethod = (plugin) => plugin.auth.methods[0]
 
@@ -103,10 +113,81 @@ test('llm key 自动获取失败（网络抖动）→ 登录失败并提示重�
   expect(fb.state.released).toBe(1)
 })
 
+test('用户选 Edge：选项只列真实存在的浏览器，executable 进 harvest 与 metadata，续期沿用', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-select-'))
+  // 各自独立安装目录：同一目录会被当作同一款浏览器的多个入口。
+  const edgeDir = join(root, 'edge'), chromeDir = join(root, 'chrome')
+  mkdirSync(edgeDir)
+  mkdirSync(chromeDir)
+  const edge = join(edgeDir, 'msedge')
+  const chrome = join(chromeDir, 'chrome')
+  writeExecutableFixture(edge)
+  writeExecutableFixture(chrome)
+  const candidates = [join(root, 'missing-chromium'), edge, chrome]
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module, browserCandidates: candidates,
+    signinPrerequisites: async ({ explicit } = {}) => explicit ?? join(root, 'auto-chrome'),
+    signinAbortMs: 60_000,
+  })
+  const method = oauthMethod(plugin)
+  expect(method.prompts).toEqual([{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？',
+    options: [
+      { label: '自动选择（使用默认配置和浏览器自动检测）', value: _internal.AUTO_BROWSER, hint: '' },
+      { label: 'Edge', value: edge, hint: edge },
+      { label: 'Chrome', value: chrome, hint: chrome },
+    ] }])
+  const flow = await method.authorize({ browser: edge })
+  fb.module.deliverHarvest()
+  const result = await flow.callback()
+  expect(result.type).toBe('success')
+  expect(fb.state.selectedBrowsers).toEqual([edge])
+  expect(result.metadata.browser).toBe(edge)
+  // 续期必须用同一个浏览器，不静默换成自动探测到的 Chrome
+  const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: 0, metadata: result.metadata }
+  await plugin.auth.refresh(auth)
+  expect(fb.state.refreshBrowsers).toEqual([edge])
+  rmSync(root, { recursive: true, force: true })
+})
+
+test('显式选了不存在的浏览器 → authorize failed，不退回自动探测', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module,
+    browserCandidates: ['/bin/true'],
+    signinPlatform: 'linux', signinEnv: { DISPLAY: ':0' },
+    signinAbortMs: 60_000,
+  })
+  const out = await oauthMethod(plugin).authorize({ browser: '/no/such/edge' })
+  expect(out.type).toBe('failed')
+  expect(out.error).toContain('你选择的浏览器不存在或不可执行')
+  expect(fb.state.harvests).toBe(0)
+})
+
+test('老账号 metadata 无 browser → 续期沿用自动探测（不传 executable）', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
+  const auth = { type: 'oauth', refresh: 'browser', access: 'Basic old', expires: 0,
+    metadata: { apiKey: 'na-old', email: PHONE_A, profile: 'legacy-profile' } }
+  const out = await plugin.auth.refresh(auth)
+  expect(out.type).toBeUndefined()
+  expect(fb.state.refreshBrowsers).toEqual([undefined])
+  expect(out.metadata.browser).toBeUndefined()
+})
+
 test('authorize 不需要任何输入：无 prompts，直接开登', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
-  const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
+  // Review #5: with a fake module and empty candidate fixture, no prompt and
+  // no host-browser probing; inject prerequisites so this test is only about
+  // the prompt, not about which browser exists on the CI machine.
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module, browserCandidates: [],
+    signinPrerequisites: async () => {}, signinAbortMs: 60_000,
+  })
   const method = oauthMethod(plugin)
   expect(method.prompts).toBeUndefined()
   const flow = await method.authorize()

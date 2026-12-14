@@ -121,8 +121,15 @@ for (const stream of [false, true])
 
 test("a Gemini reply with only words goes back signed by its words", async () => {
   const usage = new PB().varint(2, 10).varint(3, 5).done()
+  const tail = frame(new TextEncoder().encode("{}"))
+  tail[0] = 2 // Connect end frame
   globalThis.fetch = async () =>
-    new Response(new Blob([frame(new PB().str(3, "Hi there,").done()), frame(new PB().str(3, " friend!").str(10, "SIGTEXT").str(21, "gemini").done()), frame(new PB().varint(5, 1).bytes(7, usage).done())]))
+    new Response(new Blob([
+      frame(new PB().str(3, "Hi there,").done()),
+      frame(new PB().str(3, " friend!").str(10, "SIGTEXT").str(21, "gemini").done()),
+      frame(new PB().varint(5, 1).bytes(7, usage).done()),
+      tail,
+    ]))
   const j = await (await complete(ctx, { model: "gemini-4-hydrogen", reasoning_effort: "medium", messages: [{ role: "user", content: "hi" }] })).json()
   expect(j.choices[0].message.content).toBe("Hi there, friend!")
   const messages = [{ role: "user", content: "hi" }, j.choices[0].message, { role: "user", content: "again" }]

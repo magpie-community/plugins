@@ -3,7 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { appleScriptQuote, buildJumpPlan, createJumper, judgeJump, parseHerdrPanes, parsePs, parseTmuxPanes, resolveTarget, validTty, walkAncestors } from "./lib/jump.mjs"
+import { appleScriptQuote, buildJumpPlan, createJumper, due, judgeJump, parseHerdrPanes, parsePs, parseTmuxPanes, resolveTarget, sessionsSig, validTty, walkAncestors } from "./lib/jump.mjs"
 
 const dir = import.meta.dir
 const scope = {}
@@ -456,4 +456,34 @@ test("a jumpRequest stamped far ahead never fires and does not block the next cl
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// ps reads every process (0.1 to 0.35 s a run): it runs within ttl when a
+// session comes, goes or gets another pid, and every idleTtl otherwise
+test("the collector runs again when a session or its pid changes, not when it works", () => {
+  const a = [{ key: "claude:1", session: "s1", updated: 100, phase: "tool" }]
+  const live = new Map([["s1", { pid: 42, alive: true }]])
+  const sig = sessionsSig(a, live)
+  // what the session is doing is no change
+  expect(sessionsSig([{ ...a[0], updated: 101, phase: "done" }], live)).toBe(sig)
+  // nor is the order
+  const two = [...a, { key: "codex:2", session: "s2" }]
+  expect(sessionsSig([...two].reverse(), live)).toBe(sessionsSig(two, live))
+  // a session coming or going, or its pid changing or ending, is
+  for (const [b, l] of [
+    [two, live],
+    [[], live],
+    [a, new Map([["s1", { pid: 43, alive: true }]])],
+    [a, new Map([["s1", { pid: 42, alive: false }]])],
+    [a, new Map()],
+  ]) expect(sessionsSig(b, l)).not.toBe(sig)
+  // unchanged: not before idleTtl
+  expect(due(0, 10_000, 10_000, 60_000, false)).toBe(false)
+  expect(due(0, 59_999, 10_000, 60_000, false)).toBe(false)
+  expect(due(0, 60_000, 10_000, 60_000, false)).toBe(true)
+  // changed: at ttl, not before
+  expect(due(0, 9_999, 10_000, 60_000, true)).toBe(false)
+  expect(due(0, 10_000, 10_000, 60_000, true)).toBe(true)
+  // a clock set back collects again
+  expect(due(5_000, 1_000, 10_000, 60_000, false)).toBe(true)
 })

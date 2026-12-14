@@ -118,11 +118,11 @@ test("WorkBuddy AI takes the ids too, with its client's headers", async () => {
   expect(turn(ai)).toMatch(HEX32)
   expect(conv(ai)).toMatch(HEX32)
   expect(ai.get("x-ide-name")).toBe("WorkBuddy")
-  expect(ai.get("user-agent")).toBe("WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0")
+  expect(ai.get("user-agent")).toBe("WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0")
 })
 
 // What WorkBuddy's desktop CLI sends with a chat, read from each build's
-// current app (5.9.3 with CLI 2.165.0 on both):
+// current app (5.12.3 and WorkBuddy AI 5.12.4, CLI 2.181.0 on both):
 // UserAgentHttpInterceptor's User-Agent, the app's version as the IDE's, X-Agent-Type on both builds, 5.9's X-Agent-Runtime, and the
 // OpenAI SDK's headers its fetch passes on.
 test("each build's chat carries its desktop client's headers", async () => {
@@ -130,15 +130,15 @@ test("each build's chat carries its desktop client's headers", async () => {
     accept: "application/json",
     "x-agent-type": "main",
     "x-stainless-lang": "js",
-    "x-stainless-package-version": "6.25.0",
+    "x-stainless-package-version": "7.39.0",
     "x-stainless-runtime": "node",
     "x-stainless-runtime-version": "v22.21.1",
     "x-stainless-retry-count": "0",
     "x-stainless-timeout": "1200",
   }
   const want = {
-    workbuddy: [WorkBuddyAuthPlugin, { ...sdk, "user-agent": "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0", "x-ide-version": "5.9.3", "x-agent-runtime": "local-agent" }],
-    "workbuddy-ai": [WorkBuddyAIAuthPlugin, { ...sdk, "user-agent": "WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0", "x-ide-version": "5.9.3", "x-agent-runtime": "local-agent" }],
+    workbuddy: [WorkBuddyAuthPlugin, { ...sdk, "user-agent": "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "x-ide-version": "5.12.3", "x-agent-runtime": "local-agent" }],
+    "workbuddy-ai": [WorkBuddyAIAuthPlugin, { ...sdk, "user-agent": "WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0", "x-ide-version": "5.12.4", "x-agent-runtime": "local-agent" }],
   }
   for (const [provider, [plugin, heads]] of Object.entries(want)) {
     const h = await ask(send("hi"), { provider, plugin, headers: { "x-agent-runtime": "cloud-agent" } })
@@ -147,6 +147,16 @@ test("each build's chat carries its desktop client's headers", async () => {
     expect(h.get("x-stainless-arch")).toMatch(/^(x64|arm64|arm|x32|other:.+)$/)
     // nothing in what is sent names magpie or a tool other than WorkBuddy's
     for (const [k, v] of h) expect([k, v.toLowerCase()].join(" ")).not.toMatch(/magpie|opencode/)
+  }
+})
+
+// 5.12.3 and WorkBuddy AI 5.12.4 send X-Wb-Uid (the uid, as X-User-Id) only
+// on the CLI's WebFetch API call and the desktop's knowledge-search tool,
+// never on a chat (plugins#2312)
+test("a chat carries X-User-Id and no X-Wb-Uid, as the client's does", async () => {
+  for (const [provider, plugin] of [["workbuddy", WorkBuddyAuthPlugin], ["workbuddy-ai", WorkBuddyAIAuthPlugin]]) {
+    const h = await ask(send("hi"), { provider, plugin, uid: "u-2312" })
+    expect([provider, h.get("x-user-id"), h.get("x-wb-uid")]).toEqual([provider, "u-2312", null])
   }
 })
 
