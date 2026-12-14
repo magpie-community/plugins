@@ -15,7 +15,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { bareName, clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
-import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, VERIFY_ADVICE, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, isEligibilityRefusal, VERIFY_ADVICE, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -481,14 +481,133 @@ export async function agyRefusal(agy) {
   return agyTooOld(version)
 }
 
+function acpSelectValues(options) {
+  const out = []
+  for (const opt of Array.isArray(options) ? options : []) {
+    if (typeof opt?.value === "string" && opt.value) out.push({ id: opt.value, name: typeof opt.name === "string" && opt.name ? opt.name : opt.value })
+    else if (Array.isArray(opt?.options)) out.push(...acpSelectValues(opt.options))
+  }
+  return out
+}
+
+// Same rule as agy-cli's servedDespite (plugins#1602, #2483): accept agy acp's
+// model list only when agy acp names a serving tier for the account and offers
+// at least one model.
+function parseAcpOfferedModels(session) {
+  const tier = session?._meta?.antigravity?.tier?.id
+  if (typeof tier !== "string" || !tier.trim()) return []
+  const byId = new Map()
+  for (const opt of Array.isArray(session?.configOptions) ? session.configOptions : []) {
+    if (opt?.category === "model" || opt?.id === "model") {
+      for (const m of acpSelectValues(opt.options)) if (!byId.has(m.id)) byId.set(m.id, m.name)
+    }
+  }
+  for (const m of Array.isArray(session?.models?.availableModels) ? session.models.availableModels : []) {
+    const id = m?.modelId ?? m?.id
+    if (typeof id === "string" && id && !byId.has(id)) byId.set(id, typeof m.name === "string" && m.name ? m.name : id)
+  }
+  return [...byId].map(([id, name]) => ({ id, name }))
+}
+
+// plugins#2483 (slideslide): `agy models` refuses an account whose
+// loadCodeAssist names any ineligible tier (free-tier, UNSUPPORTED_LOCATION),
+// while agy acp and the interactive TUI serve its paid tier. Probe agy acp
+// once when `agy models` fails with an eligibility refusal.
+function listModelsFromAcp(agy, home, { timeoutMs = 15_000 } = {}) {
+  return new Promise((resolve) => {
+    let workspace = ""
+    let child
+    let done = false
+    let buf = ""
+    let canClose = false
+    let pendingModels = null
+    let timer
+    let closeTimer
+    const finish = (models) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      clearTimeout(closeTimer)
+      try { child?.stdin?.end() } catch {}
+      try { child?.kill() } catch {}
+      if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
+      resolve(models)
+    }
+    try {
+      workspace = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-models-"))
+      child = spawn(agy, ["acp"], { env: agyEnv(home), cwd: workspace, stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+    } catch {
+      finish([])
+      return
+    }
+    timer = setTimeout(() => finish(pendingModels ?? []), timeoutMs)
+    timer.unref?.()
+    const send = (msg) => {
+      try { child.stdin.write(JSON.stringify(msg) + "\n") } catch { finish(pendingModels ?? []) }
+    }
+    child.stdin?.on("error", () => {})
+    child.on("error", () => finish(pendingModels ?? []))
+    child.on("close", () => finish(pendingModels ?? []))
+    child.stdout?.setEncoding("utf8")
+    child.stdout?.on("data", (chunk) => {
+      buf += chunk
+      let idx
+      while ((idx = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (!line) continue
+        let msg
+        try { msg = JSON.parse(line) } catch { continue }
+        if (msg.id === 1) {
+          if (msg.error) { finish([]); return }
+          const caps = msg.result?.agentCapabilities ?? {}
+          canClose = Boolean(caps.sessionCapabilities?.close ?? caps.session_capabilities?.close)
+          send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: workspace, mcpServers: [] } })
+        } else if (msg.id === 2) {
+          if (msg.error) { finish([]); return }
+          const models = parseAcpOfferedModels(msg.result)
+          const sid = msg.result?.sessionId
+          if (sid && canClose) {
+            pendingModels = models
+            send({ jsonrpc: "2.0", id: 3, method: "session/close", params: { sessionId: sid } })
+            closeTimer = setTimeout(() => finish(models), 250)
+            closeTimer.unref?.()
+            return
+          }
+          finish(models)
+          return
+        } else if (msg.id === 3 && pendingModels !== null) {
+          finish(pendingModels)
+          return
+        }
+      }
+    })
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: 1,
+        clientInfo: { name: "agy-tui", version: "1" },
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+    })
+  })
+}
+
 async function listModels(agy, home) {
   // the account's provider, not a modelProvider a settings file names
   const args = (await agyHelp(agy)).includes("--settings") ? ["--settings", '{"modelProvider":""}', "models"] : ["models"]
   mendHome(home)
   const r = await run(agy, args, { env: agyEnv(home) })
   const models = r.code === 0 ? parseModels(r.stdout) : []
-  if (!models.length) throw new Error(`agy lists no models for this account${lastLine(r.stderr || r.stdout) ? `: ${lastLine(r.stderr || r.stdout)}` : ""}`)
-  return models
+  if (models.length) return models
+  const why = googleRefusal(`${r.stderr}\n${r.stdout}`)
+  if (isEligibilityRefusal(why)) {
+    const offered = await listModelsFromAcp(agy, home)
+    if (offered.length) return offered
+  }
+  throw new Error(`agy lists no models for this account${lastLine(r.stderr || r.stdout) ? `: ${lastLine(r.stderr || r.stdout)}` : ""}`)
 }
 
 // The account's list, as `agy models` gave it last (Discord, 12-03: an

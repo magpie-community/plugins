@@ -1794,6 +1794,78 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     const fresh = await import("./index.mjs?models-fresh")
     await expect(list(fresh)).rejects.toThrow(/agy lists no models/)
   })
+
+  test("plugins#2483: when agy models fails with an eligibility refusal, falls back to agy acp when it reports a tier and models", async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-acp-models-")))
+    const acpState = path.join(dir, "state")
+    const acpHome = path.join(acpState, "agy-tui", "accounts", id)
+    const acpRuns = path.join(dir, "acp-runs")
+    const fakeAgy = path.join(dir, "agy")
+    const prevState = process.env.XDG_STATE_HOME
+    const prevAgy = process.env.AGY_PATH
+    try {
+      fs.mkdirSync(acpHome, { recursive: true })
+      fs.writeFileSync(fakeAgy, [
+        `#!${process.execPath}`,
+        `import fs from "node:fs"`,
+        `import readline from "node:readline"`,
+        `const args = process.argv.slice(2)`,
+        `if (args[0] === "--help") { console.log("Usage: agy [flags]"); process.exit(0) }`,
+        `if (args[0] === "models") {`,
+        `  console.error(process.env.FAKE_MODELS_ERR || "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.")`,
+        `  process.exit(1)`,
+        `}`,
+        `if (args[0] === "acp") {`,
+        `  fs.appendFileSync(${JSON.stringify(acpRuns)}, "acp\\n")`,
+        `  const rl = readline.createInterface({ input: process.stdin })`,
+        `  rl.on("line", (line) => {`,
+        `    const msg = JSON.parse(line)`,
+        `    if (msg.method === "initialize") {`,
+        `      console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { agentCapabilities: { sessionCapabilities: { close: true } } } }))`,
+        `    } else if (msg.method === "session/new") {`,
+        `      const mode = process.env.FAKE_ACP_MODE || "pro"`,
+        `      const result = mode === "pro"`,
+        `        ? { sessionId: "s-1", _meta: { antigravity: { tier: { id: "g1-pro-tier", name: "Google AI Pro" } } }, models: { availableModels: [{ modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" }, { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" }, { modelId: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" }] } }`,
+        `        : { sessionId: "s-2", _meta: { antigravity: {} }, models: { availableModels: [{ modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" }] } }`,
+        `      console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }))`,
+        `    } else if (msg.method === "session/close") {`,
+        `      console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }))`,
+        `      process.exit(0)`,
+        `    }`,
+        `  })`,
+        `  process.stdin.resume()`,
+        `}`,
+      ].join("\n") + "\n", { mode: 0o755 })
+      process.env.XDG_STATE_HOME = acpState
+      process.env.AGY_PATH = fakeAgy
+
+      // 1. Paid tier served by agy acp despite `agy models` eligibility refusal
+      process.env.FAKE_ACP_MODE = "pro"
+      delete process.env.FAKE_MODELS_ERR
+      const mod1 = await import("./index.mjs?acp-pro")
+      expect(await list(mod1)).toEqual(["claude-opus-5-5-high", "gemini-4-neon"])
+      expect(fs.readFileSync(acpRuns, "utf8").trim().split("\n").length).toBe(1)
+
+      // 2. No tier from agy acp -> keeps original eligibility error, never fakes models
+      fs.rmSync(path.join(acpHome, "magpie-models.json"), { force: true })
+      process.env.FAKE_ACP_MODE = "notier"
+      const mod2 = await import("./index.mjs?acp-notier")
+      await expect(list(mod2)).rejects.toThrow(/Eligibility check failed/)
+      expect(fs.readFileSync(acpRuns, "utf8").trim().split("\n").length).toBe(2)
+
+      // 3. Non-eligibility error -> does not probe agy acp
+      process.env.FAKE_MODELS_ERR = "Error: Not logged in"
+      const mod3 = await import("./index.mjs?acp-nonelig")
+      await expect(list(mod3)).rejects.toThrow(/Not logged in/)
+      expect(fs.readFileSync(acpRuns, "utf8").trim().split("\n").length).toBe(2)
+    } finally {
+      delete process.env.FAKE_ACP_MODE
+      delete process.env.FAKE_MODELS_ERR
+      prevState === undefined ? delete process.env.XDG_STATE_HOME : (process.env.XDG_STATE_HOME = prevState)
+      prevAgy === undefined ? delete process.env.AGY_PATH : (process.env.AGY_PATH = prevAgy)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 test("an account's agy runs in its home, its sign-in in a file", () => {
