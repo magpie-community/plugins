@@ -143,6 +143,25 @@ export function taskOf(session, messages) {
 
 const expired = (message) => Object.assign(new Error(message), { signIn: "expired" })
 
+// jwtFromInput accepts either a bare JWT or a JSON object (e.g. a pasted
+// JWT.json) and returns the token string. A JSON-looking input that yields no
+// string token returns "" (a JWT never starts with "{"), so a malformed blob
+// is refused before any request is sent. Used by the paste-a-JWT sign-in method.
+function jwtFromInput(raw) {
+  const t = String(raw ?? "").trim()
+  if (!t) return ""
+  if (t.startsWith("{")) {
+    try {
+      const p = JSON.parse(t)
+      const c = [p?.jwtToken, p?.jwt, p?.refresh].find((v) => typeof v === "string")
+      return (c ?? "").trim()
+    } catch {
+      return ""
+    }
+  }
+  return t
+}
+
 export function decodeJwt(token) {
   const part = String(token ?? "").split(".")[1]
   if (!part) return {}
@@ -860,6 +879,33 @@ export function createPlugin({
                   } catch {}
                 }
               },
+            }
+          },
+        },
+        {
+          // Headless / remote machines: paste a JWT token instead of the
+          // browser loopback sign-in, which cannot be reached there.
+          type: "api",
+          label: "Paste a JWT token (headless / remote)",
+          prompts: [
+            {
+              type: "password",
+              key: "jwt",
+              message: "DevEco Code JWT token (or the contents of JWT.json)",
+              placeholder: "eyJ…",
+              validate: (v) =>
+                jwtFromInput(v).split(".").length === 3
+                  ? undefined
+                  : "Paste a valid JWT token (three dot-separated parts, or a JSON containing jwtToken)",
+            },
+          ],
+          async authorize(inputs = {}) {
+            try {
+              const jwt = jwtFromInput(inputs.jwt)
+              if (jwt.split(".").length !== 3) return { type: "failed", error: "Not a valid JWT token" }
+              return await signedIn(fetchImpl, jwt, now())
+            } catch (e) {
+              return { type: "failed", error: e?.message ?? String(e) }
             }
           },
         },
