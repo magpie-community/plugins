@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -299,7 +299,7 @@ test("normalizeCallIds preserves pairing across rotated synthetic ids without co
 
 test("agy waits for a tool call longer than the turn waits for its result, whatever the wait is set to", () => {
   const MCP = { command: "/fake/magpie", args: ["mcp-helper"] }
-  const seconds = () => mcpConfig(MCP, [{ name: "read" }]).mcpServers.magpie.timeoutSeconds
+  const seconds = () => mcpConfig(MCP, [{ name: "read" }]).mcpServers.tools.timeoutSeconds
   for (const wait of [undefined, String(15 * 60_000), String(3 * 3600_000), String(24 * 3600_000)]) {
     withEnv({ AGY_TUI_PARK_TIMEOUT_MS: wait }, () => {
       expect(seconds() * 1000).toBeGreaterThan(parkTimeout())
@@ -635,26 +635,26 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
   // "file://C:\\Users\\…": invalid port ":\\Users\\…", file:// put before
   // the account's Windows path as it was
   test("the conversation's workspace is a file URI agy can read, a Windows folder's too", () => {
-    const WIN = "C:\\Users\\Li Ji\\.local\\state\\magpie-agy-tui\\accounts\\a1"
-    expect(workspaceUri(WIN, true)).toBe("file:///C:/Users/Li Ji/.local/state/magpie-agy-tui/accounts/a1")
+    const WIN = "C:\\Users\\Li Ji\\.local\\state\\agy-tui\\accounts\\a1"
+    expect(workspaceUri(WIN, true)).toBe("file:///C:/Users/Li Ji/.local/state/agy-tui/accounts/a1")
     expect(workspaceUri("\\\\?\\C:\\Users\\x", true)).toBe("file:///C:/Users/x")
     expect(workspaceUri("\\\\server\\share\\x", true)).toBe("file://server/share/x")
     expect(workspaceUri("\\\\?\\UNC\\server\\share\\x", true)).toBe("file://server/share/x")
     expect(workspaceUri("C:/Users/x#1%?", true)).toBe("file:///C:/Users/x%231%25%3F")
-    expect(workspaceUri("/Users/x/.local/state/magpie-agy-tui/accounts/a1", false)).toBe("file:///Users/x/.local/state/magpie-agy-tui/accounts/a1")
+    expect(workspaceUri("/Users/x/.local/state/agy-tui/accounts/a1", false)).toBe("file:///Users/x/.local/state/agy-tui/accounts/a1")
     for (const uri of [workspaceUri(WIN, true), workspaceUri("\\\\server\\share\\x", true)]) {
       const u = new URL(uri)
       expect(u.protocol).toBe("file:")
       expect(u.port).toBe("")
     }
-    expect(new URL(workspaceUri(WIN, true)).pathname).toBe("/C:/Users/Li%20Ji/.local/state/magpie-agy-tui/accounts/a1")
+    expect(new URL(workspaceUri(WIN, true)).pathname).toBe("/C:/Users/Li%20Ji/.local/state/agy-tui/accounts/a1")
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-seed-win-"))
     try {
       const id = writeConversation(home, [{ role: "user", text: "hi" }], { ws: WIN, win: true })
       const db = new Database(path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`), { readonly: true })
       const blob = pb(Buffer.from(db.query("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get().data))
       db.close()
-      const want = "file:///C:/Users/Li Ji/.local/state/magpie-agy-tui/accounts/a1"
+      const want = "file:///C:/Users/Li Ji/.local/state/agy-tui/accounts/a1"
       expect(Buffer.from(pb(blob[1][0])[1][0]).toString()).toBe(want)
       expect(Buffer.from(blob[7][0]).toString()).toBe(want)
     } finally {
@@ -1714,7 +1714,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-models-")))
   const state = path.join(tmp, "state")
   const id = "0123456789abcdef"
-  const home = path.join(state, "magpie-agy-tui", "accounts", id)
+  const home = path.join(state, "agy-tui", "accounts", id)
   const count = path.join(tmp, "models-runs")
   const rows = path.join(tmp, "rows")
   const agy = path.join(tmp, "agy")
@@ -1829,7 +1829,30 @@ test("an account's agy finds the tool managers' folders under the real home (plu
 test("an account's home is never a path out of its folder", () => {
   expect(homeOfAuth({ metadata: { agyHome: "../../etc" } })).toBeNull()
   expect(homeOfAuth({ key: "agy-tui:../x" })).toBeNull()
-  expect(homeOfAuth({ key: "agy-tui:abcdef0123456789" })).toEndWith(path.join("magpie-agy-tui", "accounts", "abcdef0123456789"))
+  expect(homeOfAuth({ key: "agy-tui:abcdef0123456789" })).toEndWith(path.join("agy-tui", "accounts", "abcdef0123456789"))
+})
+
+// agy sends Google the folder of a seeded conversation's workspace (the
+// account's home): the folder accounts were in before 0.1.69 named magpie
+test("the accounts' folder names no magpie, and the one from before is moved to it with every account in it", () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-state-"))
+  try {
+    const env = { XDG_STATE_HOME: state }
+    const old = path.join(state, "magpie-agy-tui", "accounts", "abcdef0123456789", ".gemini")
+    fs.mkdirSync(old, { recursive: true })
+    fs.writeFileSync(path.join(old, "antigravity-oauth-token"), "t")
+    const dir = accountsDir(env)
+    expect(dir).toBe(path.join(state, "agy-tui", "accounts"))
+    expect(dir).not.toMatch(/magpie/i)
+    expect(fs.readFileSync(path.join(dir, "abcdef0123456789", ".gemini", "antigravity-oauth-token"), "utf8")).toBe("t")
+    expect(fs.existsSync(path.join(state, "magpie-agy-tui"))).toBe(false)
+    // asked again, the same: nothing is moved while turns have paths in it
+    fs.mkdirSync(path.join(state, "magpie-agy-tui", "accounts"), { recursive: true })
+    expect(accountsDir(env)).toBe(dir)
+    expect(fs.existsSync(path.join(state, "magpie-agy-tui"))).toBe(true)
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true })
+  }
 })
 
 test("agy's first-run screens are marked passed, over the file `agy models` writes with none passed", () => {
@@ -2189,7 +2212,7 @@ describe("finalOf", () => {
     expect(finalOf(brain, "done")).toBe(answer)
   })
   test("a step with calls, one not DONE, one with no text, or anything after it, is not", () => {
-    conv("calls", [input(0), planner(1, { content: "Let me look.", tool_calls: [{ name: "mcp_magpie_read", args: { path: "a" } }] })])
+    conv("calls", [input(0), planner(1, { content: "Let me look.", tool_calls: [{ name: "mcp_tools_read", args: { path: "a" } }] })])
     conv("running", [input(0), { ...planner(1, { content: answer }), status: "RUNNING" }])
     conv("thinking", [input(0), planner(1, { thinking: "Working" })])
     conv("after", [input(0), planner(1, { content: answer }), { step_index: 2, source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", error: "429" }])
@@ -2346,7 +2369,7 @@ const gone = async (file) => {
 describe.skipIf(process.platform === "win32")("a turn on agy's default agent", () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-default-")))
   const state = path.join(tmp, "state")
-  const home = path.join(state, "magpie-agy-tui", "accounts", "abcdef0123456789")
+  const home = path.join(state, "agy-tui", "accounts", "abcdef0123456789")
   const record = path.join(tmp, "record.json")
   const sh = (name, body) => {
     const file = path.join(tmp, name)
@@ -2420,7 +2443,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     const bad = "d503cd88-6c87-4c24-8732-3b647bc6b465"
     const ok = "a22c2b7c-feca-4528-96cc-cd0d0521681c"
     // an account of its own: the mend runs before a process's first agy of a home
-    const mine = path.join(state, "magpie-agy-tui", "accounts", "13579bdf02468ace")
+    const mine = path.join(state, "agy-tui", "accounts", "13579bdf02468ace")
     fs.mkdirSync(path.dirname(tokenFile(mine)), { recursive: true })
     fs.writeFileSync(tokenFile(mine), "")
     const ac = path.join(mine, ".gemini", "antigravity-cli")
@@ -3183,12 +3206,12 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const r = JSON.parse(fs.readFileSync(record, "utf8"))
       expect(r.tools).toEqual([{ name: "read", description: "Read a file", inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }])
       expect(r.home).not.toBe(home)
-      expect(r.mcpConfig.mcpServers.magpie).toMatchObject({ command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"], disabled: false, tools: { read: { eager: true } } })
-      expect(r.mcpConfig.mcpServers.magpie.timeoutSeconds).toBeGreaterThanOrEqual(600)
-      expect(JSON.parse(r.args[r.args.indexOf("--settings") + 1]).permissions).toEqual({ allow: ["mcp(magpie/*)"], deny: ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"] })
+      expect(r.mcpConfig.mcpServers.tools).toMatchObject({ command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"], disabled: false, tools: { read: { eager: true } } })
+      expect(r.mcpConfig.mcpServers.tools.timeoutSeconds).toBeGreaterThanOrEqual(600)
+      expect(JSON.parse(r.args[r.args.indexOf("--settings") + 1]).permissions).toEqual({ allow: ["mcp(tools/*)"], deny: ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"] })
       expect(r.hookMcp[0].decision).toBe("allow")
       expect(r.hook[0].decision).toBe("deny")
-      expect(r.agentsMd).toContain("mcp_magpie_<name>")
+      expect(r.agentsMd).toContain("mcp_tools_<name>")
       // the account's own config is never written
       expect(fs.existsSync(path.join(home, ".gemini", "config", "mcp_config.json"))).toBe(false)
       const first = (await res.json()).choices[0]
@@ -3208,6 +3231,54 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(await gone(r.dir)).toBe(true)
       expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli"))).toBe(true)
     })
+  }, 30_000)
+
+  // What the plugin hands agy goes to Google in the model's instructions
+  // and its function declarations: the workspace rule, the tool server's
+  // name before each tool, the hook's name, the settings, the typed or
+  // seeded turn. None of it names magpie (LESSONS: text magpie adds to a
+  // prompt that goes to a vendor names neither magpie nor its limits).
+  // Where the files sit and what runs them stay on this computer, so the
+  // hook's command and the tool server's command aren't checked here; the
+  // real agy's test checks every byte it sends.
+  test("nothing the plugin writes for agy, typed, seeded or set, names magpie", async () => {
+    const named = (what, v) => expect({ what, said: JSON.stringify(v).match(/.{0,40}magpie.{0,40}/is)?.[0] ?? null }).toEqual({ what, said: null })
+    const history = [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: "read b.txt" },
+      { role: "assistant", content: "Reading.", tool_calls: [{ id: "c0", type: "function", function: { name: "read", arguments: '{"path":"b.txt"}' } }] },
+      { role: "tool", tool_call_id: "c0", content: "hello from b.txt" },
+      { role: "assistant", content: "It says hello." },
+      { role: "user", content: [{ type: "text", text: "and a.txt?" }, { type: "image_url", image_url: { url: pngURL } }] },
+    ]
+    await withCall(async () => {
+      const res = await call({ messages: history })
+      expect(res.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      named("the workspace rule", r.agentsMd)
+      expect(r.agentsMd).toContain("mcp_tools_<name>")
+      named("the hook's name", Object.keys(JSON.parse(r.hooks)))
+      named("the tool server's name", Object.keys(r.mcpConfig.mcpServers))
+      named("the tools", r.tools)
+      named("the settings", JSON.parse(r.args[r.args.indexOf("--settings") + 1]))
+      named("the typed turn", JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt)
+      await res.text()
+    })
+    // a chat too long for one message is seeded as steps
+    named("the seeded steps", seedSteps(history.slice(0, -1).concat({ role: "user", content: "and a.txt?" }), 64))
+    // and a turn without tools
+    const plain = await ask(current)
+    expect(plain.status).toBe(200)
+    await plain.text()
+    const p = JSON.parse(fs.readFileSync(record, "utf8"))
+    named("the rule without tools", p.agentsMd)
+    expect(p.agentsMd).toContain("Every tool is turned off")
+    named("the hook's name without tools", Object.keys(JSON.parse(p.hooks)))
+    named("the settings without tools", JSON.parse(p.args[p.args.indexOf("--settings") + 1]))
+    // agy and the tool server it starts get none of magpie's own settings
+    const env = agyEnv("/h", { PATH: "/bin", HOME: "/real", MAGPIE_ADDR: "127.0.0.1:3425", MAGPIE_EXE: "/x/y", MAGPIE_MCP_CALLBACK: "http://127.0.0.1:1/cb" }, "darwin")
+    named("agy's environment", Object.keys(env))
+    expect(Object.values(env)).not.toContain("127.0.0.1:3425")
   }, 30_000)
 
   test("a parked tool turn carries on when a closed block is stripped and delivers a small system diff with AGY_TUI_CARRY_SYSTEM_DIFF=1", async () => {
@@ -3337,7 +3408,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   }, 30_000)
 
   // Claude Code's plugin MCP tools have names past what agy's functions
-  // take with mcp_magpie_ before them (mayne_wong on X: a 400 for every
+  // take with mcp_tools_ before them (mayne_wong on X: a 400 for every
   // request with one): agy is given a short name, and the call goes back
   // to the client under its own
   test("a tool whose name is too long for agy goes under a short name, and its call comes back under the client's", async () => {
@@ -3355,7 +3426,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(r.tools.map((t) => t.name)).toEqual([short, "read"])
       expect(r.tools.every((t) => !("client" in t))).toBe(true)
       expect(r.tools[0].description).toBe(`The conversation calls this tool ${LONG}. Read a file`)
-      expect(Object.keys(r.mcpConfig.mcpServers.magpie.tools)).toEqual([short, "read"])
+      expect(Object.keys(r.mcpConfig.mcpServers.tools.tools)).toEqual([short, "read"])
       const first = (await res.json()).choices[0]
       expect(first.message.tool_calls).toEqual([{ id: "call_fake1", type: "function", function: { name: LONG, arguments: '{"path":"a.txt"}' } }])
       const res2 = await handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [tool, READ], messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] }) })
@@ -5350,7 +5421,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }, 30_000)
 
     test("a restart reads the list: what is past a day goes, the oldest past 32 go, a conversation on no list goes after a day, and an id that isn't one is never a path", async () => {
-      const other = path.join(state, "magpie-agy-tui", "accounts", "fedcba9876543210")
+      const other = path.join(state, "agy-tui", "accounts", "fedcba9876543210")
       const ac = path.join(other, ".gemini", "antigravity-cli")
       const dir = (id) => path.join(ac, "brain", id)
       const now = Date.now()
@@ -5363,7 +5434,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
       for (const name of ["lone.db", "lone.db-wal", "kept-1.db", "kept-10.db", "kept-10.db-wal"]) fs.writeFileSync(db(name), "")
       for (const name of ["lone.db", "lone.db-wal"]) fs.utimesSync(db(name), dayAgo, dayAgo)
-      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ kept: ids.map((id, i) => ({ key: `k${i}`, id, replies: [], at: id === "expired" ? now - 25 * 3600_000 : now - (50 - i) * 1000 })) }))
+      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ server: "tools", kept: ids.map((id, i) => ({ key: `k${i}`, id, replies: [], at: id === "expired" ? now - 25 * 3600_000 : now - (50 - i) * 1000 })) }))
       expect(await carriedOn(other, [{ role: "user", content: "x" }, { role: "assistant", content: "y" }, { role: "user", content: "z" }], { agy: resumes })).toBeNull()
       await settled()
       const left = (id) => fs.existsSync(dir(id))
@@ -5377,7 +5448,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }, 30_000)
 
     test("a restart pruning keeps up to 8 multi-turn chats (6+ hashes) when a burst of short chats exceeds 32", async () => {
-      const other = path.join(state, "magpie-agy-tui", "accounts", "0123456789abcdef")
+      const other = path.join(state, "agy-tui", "accounts", "0123456789abcdef")
       const ac = path.join(other, ".gemini", "antigravity-cli")
       const dir = (id) => path.join(ac, "brain", id)
       const now = Date.now()
@@ -5398,7 +5469,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         ...Array.from({ length: 32 }, (_, i) => makeRec(`short-${i}`, 2, (50 - i) * 1000)),
       ]
       for (const e of entries) fs.mkdirSync(dir(e.id), { recursive: true })
-      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ kept: entries }))
+      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ server: "tools", kept: entries }))
       expect(await carriedOn(other, [{ role: "user", content: "x" }, { role: "assistant", content: "y" }, { role: "user", content: "z" }], { agy: resumes })).toBeNull()
       await settled()
       const saved = JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)
@@ -5437,7 +5508,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   }, 30_000)
 
   test("a turn whose agy exits partway through leaves no brain or conversation store behind (forgetOwned)", async () => {
-    const mine = path.join(state, "magpie-agy-tui", "accounts", "deadbeef12345678")
+    const mine = path.join(state, "agy-tui", "accounts", "deadbeef12345678")
     fs.mkdirSync(path.dirname(tokenFile(mine)), { recursive: true })
     fs.writeFileSync(tokenFile(mine), "")
     const ac = path.join(mine, ".gemini", "antigravity-cli")
@@ -5473,7 +5544,8 @@ const SLOW = ["# Heading\n\n", "Some **bold** ", "words, then ", "a table:\n\n",
 describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-state-"))
   const id = "abcdef0123456789"
-  const home = path.join(state, "magpie-agy-tui", "accounts", id)
+  // the account's home where the plugin puts it: agy sends its path
+  const home = path.join(accountsDir({ XDG_STATE_HOME: state }), id)
   const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
   const said = []
   const seen = []
@@ -5484,6 +5556,8 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const questionAnswers = []
   const ranWorkflow = []
   let lastContents = []
+  // every request agy sent its Gemini, as it went: path, headers and body
+  const upstream = []
   let fake
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -5494,8 +5568,10 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
       hostname: "127.0.0.1",
       async fetch(req) {
         const url = new URL(req.url)
+        const raw = await req.text()
+        upstream.push(JSON.stringify({ url: req.url, headers: [...req.headers], body: raw }))
         if (req.method !== "POST" || !url.pathname.includes("streamGenerateContent")) return Response.json({ models: [] })
-        const body = await req.json()
+        const body = JSON.parse(raw)
         // the caller's read tool, as agy offers it: called once, and its
         // output said back
         const offered = (body.tools ?? []).flatMap((t) => t.functionDeclarations ?? []).map((d) => d.name)
@@ -5505,15 +5581,15 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         // the caller's screenshot tool: called once, then whether the
         // screenshot's pixels reached the model (plugins#2265)
         const all = JSON.stringify(body.contents ?? [])
-        if (offered.includes("mcp_magpie_screenshot") && all.includes("take a screenshot with the tool")) {
-          const shot = (body.contents ?? []).some((c) => c.parts?.some((p) => p.functionResponse?.name === "mcp_magpie_screenshot"))
-          if (!shot && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
+        if (offered.includes("mcp_tools_screenshot") && all.includes("take a screenshot with the tool")) {
+          const shot = (body.contents ?? []).some((c) => c.parts?.some((p) => p.functionResponse?.name === "mcp_tools_screenshot"))
+          if (!shot && !all.includes("call screenshot")) return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_tools_screenshot", args: { toolSummary: "taking a screenshot" } }, thoughtSignature: "c2ln" }])
           return piece([{ text: all.includes(SHOT.toString("base64")) ? "I see the screenshot." : `no screenshot came: ${all.includes("Resource offloaded") ? "offloaded" : "missing"}` }])
         }
-        if (offered.includes("mcp_magpie_read") && all.includes("read both screenshots together")) {
-          const got = (body.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.functionResponse?.name === "mcp_magpie_read")
+        if (offered.includes("mcp_tools_read") && all.includes("read both screenshots together")) {
+          const got = (body.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.functionResponse?.name === "mcp_tools_read")
           if (!got.length && !all.includes("call read")) return piece(["one.png", "two.png"].map((file) => ({
-            functionCall: { name: "mcp_magpie_read", args: { path: file, toolSummary: `reading ${file}` } },
+            functionCall: { name: "mcp_tools_read", args: { path: file, toolSummary: `reading ${file}` } },
             thoughtSignature: "c2ln",
           })))
           const shots = (body.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.inlineData?.data === SHOT.toString("base64")).length
@@ -5541,15 +5617,15 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           const said = JSON.stringify(answered.response ?? {})
           return piece([{ text: said.includes("HELLO FROM THE CLIENT") ? "The file says HELLO FROM THE CLIENT." : `no output: ${said.slice(0, 200)}` }])
         }
-        if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read both fixtures together")) {
+        if (offered.includes("mcp_tools_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read both fixtures together")) {
           return piece(["one.txt", "two.txt"].map((file) => ({
-            functionCall: { name: "mcp_magpie_read", args: { path: file, toolSummary: `reading ${file}` } },
+            functionCall: { name: "mcp_tools_read", args: { path: file, toolSummary: `reading ${file}` } },
             thoughtSignature: "c2ln",
           })))
         }
-        if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read notes.txt with the tool")) {
+        if (offered.includes("mcp_tools_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read notes.txt with the tool")) {
           offeredSeen.push(body.tools)
-          return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_read", args: { path: "notes.txt", toolSummary: "reading notes" } }, thoughtSignature: "c2ln" }])
+          return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_tools_read", args: { path: "notes.txt", toolSummary: "reading notes" } }, thoughtSignature: "c2ln" }])
         }
         let last = ""
         let seededPromptSeen = false
@@ -5811,7 +5887,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   let wrapped
   // an account of its own: these chats are kept (AGY_TUI_CARRY), and the
   // other tests count what is left in theirs
-  const asks = path.join(state, "magpie-agy-tui", "accounts", "0123456789abcdef")
+  const asks = path.join(state, "agy-tui", "accounts", "0123456789abcdef")
   beforeAll(() => {
     const ac = path.join(asks, ".gemini", "antigravity-cli")
     fs.mkdirSync(path.join(asks, ".gemini", "config"), { recursive: true })
@@ -5960,7 +6036,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(events.at(-1).finish_reason).toBe("tool_calls")
     expect(events.map((c) => c.delta.content ?? "").join("")).toBe("Let me look.")
     // agy was given the tool as its Gemini takes it
-    const decl = offeredSeen[0].flatMap((t) => t.functionDeclarations ?? []).find((d) => d.name === "mcp_magpie_read")
+    const decl = offeredSeen[0].flatMap((t) => t.functionDeclarations ?? []).find((d) => d.name === "mcp_tools_read")
     expect(decl.description).toContain("Read a file of the user's")
     const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: tc.id, type: "function", function: tc.function }] }
     const reminder = "<system-reminder>Reply in one sentence.</system-reminder>"
@@ -6007,8 +6083,8 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     // pixels in a message after it, the chat not typed in again
     const parts = lastContents.flatMap((c) => (c.parts ?? []).map((p) => ({ role: c.role, ...p })))
     const at = (f) => parts.findIndex(f)
-    const called = at((p) => p.functionCall?.name === "mcp_magpie_screenshot")
-    const answered = at((p) => p.functionResponse?.name === "mcp_magpie_screenshot")
+    const called = at((p) => p.functionCall?.name === "mcp_tools_screenshot")
+    const answered = at((p) => p.functionResponse?.name === "mcp_tools_screenshot")
     const pixels = at((p) => p.inlineData?.data === SHOT.toString("base64"))
     expect(called).toBeGreaterThanOrEqual(0)
     expect(answered).toBeGreaterThan(called)
@@ -6076,7 +6152,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(reply.error).toBeUndefined()
     expect(reply.choices[0].message.content).toBe("I see both screenshots.")
     const parts = lastContents.flatMap((c) => (c.parts ?? []).map((p) => ({ role: c.role, ...p })))
-    const responses = parts.filter((p) => p.functionResponse?.name === "mcp_magpie_read")
+    const responses = parts.filter((p) => p.functionResponse?.name === "mcp_tools_read")
     const pixels = parts.filter((p) => p.inlineData?.data === SHOT.toString("base64"))
     expect(responses.length).toBe(2)
     expect(pixels.length).toBe(2)
@@ -6084,6 +6160,19 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(JSON.stringify(lastContents).split("read both screenshots together").length - 1).toBe(1)
     expect(await emptied(brain)).toEqual([])
   }, 120_000)
+
+  // Last, over every request the turns above made: what goes to Google
+  // names neither magpie nor this plugin's host, whether the plugin wrote
+  // it (the workspace rule, the tool server's name before each tool, the
+  // hook) or agy did from what it was given (its HOME, the folders, the
+  // tool server it runs). The account's home sits under the state folder,
+  // and the tool server is MAGPIE_EXE, so both are in the check.
+  test("nothing agy sends its Gemini names magpie", () => {
+    const sent = upstream.filter((r) => JSON.parse(r).url.includes("GenerateContent"))
+    expect(sent.length).toBeGreaterThan(5)
+    expect(sent.some((r) => r.includes("mcp_tools_read"))).toBe(true)
+    expect([...new Set(upstream.flatMap((r) => r.match(/.{0,120}magpie.{0,60}/gis) ?? []))]).toEqual([])
+  })
 })
 
 describe("the caller's tools as agy's MCP tools", () => {
@@ -6111,7 +6200,7 @@ describe("the caller's tools as agy's MCP tools", () => {
   test("a name too long for agy's functions is a short one of the same tool, stable and unique, with the client's name beside it", async () => {
     const { mcpToolsOf } = await import("./tools.mjs")
     const { NAME_ROOM, clientNames, offered, shortName } = await import("./tool-names.mjs")
-    expect(NAME_ROOM).toBe(64 - "mcp_magpie_".length)
+    expect(NAME_ROOM).toBe(64 - "mcp_tools_".length)
     const fn = (name, description = "Does it") => ({ type: "function", function: { name, description, parameters: { type: "object", properties: {} } } })
     // the reporter's shape, mcp__plugin_<plugin>_<server>__<tool>, and two
     // that share a long start and the same end
@@ -6124,7 +6213,7 @@ describe("the caller's tools as agy's MCP tools", () => {
     expect(names.at(-1)).toBe("read")
     expect(new Set(names).size).toBe(4)
     for (const n of names) {
-      expect(`mcp_magpie_${n}`.length).toBeLessThanOrEqual(64)
+      expect(`mcp_tools_${n}`.length).toBeLessThanOrEqual(64)
       expect(n).toMatch(/^[A-Za-z0-9_.:-]+$/)
     }
     expect(names[1]).not.toBe(names[2])

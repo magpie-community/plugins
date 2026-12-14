@@ -129,7 +129,7 @@ export function settled(home) {
 }
 
 async function fetchUsage(agy, home, { env, list, timeoutMs }) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-tui-usage-"))
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "agy-usage-"))
   try {
     // agy is run where nothing opens a browser, as agy-cli runs it: a
     // sign-in it asks for is the account's to do again in magpie
@@ -226,7 +226,7 @@ export function usageOnlyDir(home, platform = process.platform) {
   if (!home) return null
   const source = path.join(home, ".gemini")
   const id = createHash("sha256").update(path.resolve(home)).digest("hex").slice(0, 16)
-  // magpie-agy-tui/usage/<id>, beside magpie-agy-tui/accounts
+  // <state>/usage/<id>, beside <state>/accounts (index.mjs stateDir)
   const dir = path.join(path.dirname(path.dirname(path.resolve(home))), "usage", id)
   try {
     fs.mkdirSync(path.join(dir, "antigravity-cli"), { recursive: true, mode: 0o700 })

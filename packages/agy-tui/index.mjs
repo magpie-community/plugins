@@ -12,7 +12,7 @@ import { canSeed, chunks, experimented, mendStores, pruneSummaryStore, pruneSumm
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, sweepSnapshots, takeSnapshot } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
-import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
+import { bareName, clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, VERIFY_ADVICE, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
@@ -47,8 +47,9 @@ const NPM = "@ai-sdk/openai-compatible"
 const INSTRUCTIONS = "Answer in text. Every tool is turned off in this session."
 const AGY_MANUAL = "https://antigravity.google/docs/cli"
 // with the caller's tools: agy's own stay off, and the caller's come as
-// functions agy names mcp_magpie_<name> (its MCP server's name and the
-// tool's), each the tool the conversation calls <name>
+// functions agy names mcp_tools_<name> (its MCP server's name and the
+// tool's), each the tool the conversation calls <name>. This text goes to
+// Google as a workspace rule, so it names nothing but agy and the tools.
 const MCP_FUNCTIONS = `mcp_${MCP_SERVER}_*`
 const TOOL_INSTRUCTIONS = `agy's own tools are turned off in this session. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
 
@@ -187,9 +188,40 @@ export function turnTimeout() {
 
 const HOME_ID = /^[a-z0-9]{8,32}$/
 
+// The accounts' folder is STATE_DIR/accounts. agy puts the folder of a
+// conversation's workspace, an account's home for a seeded one, and of
+// its own store under it in what it sends Google, so the name says
+// nothing of magpie: before 0.1.69 it was OLD_STATE_DIR, which agy sent
+// with every seeded chat. The old folder is moved to the new name the
+// first time this process asks for it, before any turn has a path in it;
+// one that can't be moved (Windows, while an agy left from an older
+// plugin still runs in it) is used where it is, and moved by a later
+// start.
+export const STATE_DIR = "agy-tui"
+export const OLD_STATE_DIR = "magpie-agy-tui"
+const stateDirs = new Map()
+
+export function stateDir(base) {
+  const dir = path.join(base, STATE_DIR)
+  if (stateDirs.has(dir)) return stateDirs.get(dir)
+  const old = path.join(base, OLD_STATE_DIR)
+  let at = dir
+  if (!fs.existsSync(dir) && fs.existsSync(old)) {
+    try {
+      fs.renameSync(old, dir)
+    } catch {
+      if (!fs.existsSync(dir)) at = old
+    }
+  }
+  // the answer holds for the process either way: a folder moved while a
+  // turn has paths in it would lose the turn
+  stateDirs.set(dir, at)
+  return at
+}
+
 export function accountsDir(env = process.env) {
   const base = env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(os.homedir(), ".local", "state")
-  return path.join(base, "magpie-agy-tui", "accounts")
+  return path.join(stateDir(base), "accounts")
 }
 
 export function homeOf(id, env = process.env) {
@@ -257,9 +289,13 @@ export function toolHomes(parent = process.env, platform = process.platform) {
 // agyEnv is what an agy for the account at home runs with: the host's
 // environment, the account's HOME (with the tool managers' folders where
 // they were, toolHomes), and its sign-in kept in tokenFile, not the
-// keyring every account would share.
+// keyring every account would share. The host's own MAGPIE_* settings stay
+// with the host: agy has no use for them, and what agy runs with names
+// only agy's and the system's (the terminal and the tool server it starts,
+// magpie's tui-helper and mcp-helper, read none of them either).
 export function agyEnv(home, parent = process.env, platform = process.platform) {
-  const env = { ...parent, ...toolHomes(parent, platform), HOME: home, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", TERM: "xterm-256color" }
+  const own = Object.fromEntries(Object.entries(parent).filter(([k]) => !/^MAGPIE_/i.test(k)))
+  const env = { ...own, ...toolHomes(parent, platform), HOME: home, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", TERM: "xterm-256color" }
   if (platform === "win32") env.USERPROFILE = home
   if (!Object.keys(parent).some((k) => k.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")) env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
   return env
@@ -1167,7 +1203,7 @@ function toolIdentity(name, args) {
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]))
   }
   const { toolSummary, ...parameters } = args ?? {}
-  return JSON.stringify([String(name ?? "").replace(/^mcp_magpie_/, ""), sorted(parameters)])
+  return JSON.stringify([bareName(name), sorted(parameters)])
 }
 
 // transcriptLines is how many lines the conversation's transcript has
@@ -3711,7 +3747,7 @@ export function saveKept(home, list) {
   const file = path.join(home, KEPT_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.lent ? { lent: true } : {}), ...matchRecord(e) })) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ server: MCP_SERVER, kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.lent ? { lent: true } : {}), ...matchRecord(e) })) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
@@ -3881,7 +3917,17 @@ function keptOf(home) {
     keptByHome.set(home, list)
     let saved = null
     try { saved = JSON.parse(fs.readFileSync(path.join(home, KEPT_FILE), "utf8")) } catch {}
+    // a list kept before the tool server had its name (MCP_SERVER) is
+    // carried on no more: agy's own history of its conversations names the
+    // tools under the old one, which would go to Google again with each
+    // turn. Their chats start conversations of their own (seeded), and
+    // what is left of the old ones goes as orphans do (sweepHome).
+    const current = saved?.server === MCP_SERVER
     for (const e of Array.isArray(saved?.kept) ? saved.kept : []) {
+      if (!current) {
+        if (e?.lent === true && CONVERSATION_ID.test(String(e?.id ?? ""))) dropSnapshot(home, e.id)
+        continue
+      }
       if (typeof e?.key !== "string" || !CONVERSATION_ID.test(String(e?.id ?? "")) || !Array.isArray(e.replies) || !Number.isFinite(e.at)) continue
       const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
       // a lent checkpoint whose snapshot is gone has nothing to give

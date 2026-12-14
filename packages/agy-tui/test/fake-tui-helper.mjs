@@ -161,11 +161,12 @@ rl.on("line", (line) => {
       files: listing(dir),
       agentsMd: read("AGENTS.md"),
       skills: read(path.join(".agents", "skills.json")),
+      hooks: read(path.join(".agents", "hooks.json")),
       hook: hookDecision(dir),
       home: process.env.HOME,
       tools,
       mcpConfig: tools ? JSON.parse(fs.readFileSync(path.join(process.env.HOME, ".gemini", "config", "mcp_config.json"), "utf8")) : null,
-      hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
+      hookMcp: tools ? hookDecision(dir, "mcp_tools_read") : null,
     }))
     fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
     const logs = path.join(process.env.HOME, ".gemini", "antigravity-cli", "log")
@@ -475,7 +476,7 @@ rl.on("line", (line) => {
     if (call) {
       const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))
       const planner = { type: "PLANNER_RESPONSE", status: "DONE", step_index: off + 1, content: "Let me look.", tool_calls: calls.map((item) => ({
-        name: `mcp_magpie_${item.name}`, args: { ...item.arguments, toolSummary: "looking" },
+        name: `mcp_tools_${item.name}`, args: { ...item.arguments, toolSummary: "looking" },
       })) }
       writeTranscript([asked, planner])
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
