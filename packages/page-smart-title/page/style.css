@@ -19,7 +19,7 @@ header, h1, .summary, #refresh { display: flex; gap: 8px; align-items: center; }
 header, .summary { justify-content: space-between; }
 header { margin-bottom: 1.3rem; }
 h1 { font-size: clamp(20px, 3vw, 25px); letter-spacing: .02em; }
-h1 svg { color: var(--accent); }
+h1 img { width: 1.3em; height: 1.3em; }
 button, input, select { font: inherit; font-size: 13px; color: inherit; background: transparent; min-width: 0; }
 button, select { cursor: pointer; }
 button { border: 0; padding: 0; }

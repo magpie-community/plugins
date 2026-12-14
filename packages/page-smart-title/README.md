@@ -1,4 +1,6 @@
-# Smart Title · 智能标题
+# <img src="page/icon.svg" width="36" height="36" alt=""> Smart Title · 智能标题
+
+想找之前修登录问题的会话？在「智能标题」里搜「登录」，就能看到相关标题、使用的 Agent 和估计进度。带独立标识的 Codex 子任务也会单独列出。
 
 Find a task across local coding agents without opening each conversation. The sidebar lists up to 200 recent sessions and identifiable subtasks. Filter by agent, task type or progress, or search titles and short session hashes. The UI and status labels are in Chinese. The topic keeps the language of the request.
 

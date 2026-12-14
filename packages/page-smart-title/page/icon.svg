@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <g stroke-linejoin="round" fill="#68e1ca" stroke="#bcf8ed" stroke-width="10">
+    <path id="bubble"
+      d="M7 45 10 15Q11 5 20 10L37 21Q48 19 59 21L76 10Q85 5 86 15L89 45Q94 75 56 77H42L22 88Q17 90 18 84L21 72Q4 65 7 45Z"/>
+    <use href="#bubble" stroke="#15354a" stroke-width="6"/>
+  </g>
+  <path fill="#ff9295" d="m16 31 1-14 12 8Zm64 0-1-14-12 8Z"/>
+  <path fill="#fffdf2" d="M13 52C13 36 31 30 48 40 65 30 83 36 83 52Q83 71 48 71T13 52"/>
+  <path fill="#ff9295" d="M17 56a6 4 0 1 0 12 0 6 4 0 1 0-12 0m50 0a6 4 0 1 0 12 0 6 4 0 1 0-12 0"/>
+  <g fill="#15354a">
+    <ellipse cx="31" cy="48" rx="5" ry="6.5"/>
+    <ellipse cx="65" cy="48" rx="5" ry="6.5"/>
+  </g>
+  <circle fill="white" cx="29.5" cy="45.5" r="1.7"/>
+  <circle fill="white" cx="63.5" cy="45.5" r="1.7"/>
+  <path d="M40 54q3 8 8 1 5 7 8-1" fill="none" stroke="#15354a" stroke-linecap="round" stroke-width="4.5"/>
+</svg>

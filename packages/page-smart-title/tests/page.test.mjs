@@ -9,6 +9,15 @@ const first = { title: "(进行中) BUG-修复登录", agent: "codex", key: "012
 const child = { ...first, kind: "subagent", key: "12345678", label: "Check", updatedAt: 500 };
 const other = { ...first, agent: "opencode", key: "abcdef01", title: "(已完成) 新增按钮", status: "已完成" };
 
+test("the packaged sidebar icon matches the offline plugin listing and page header", async () => {
+  const { files, magpie } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const path = magpie.page.icon;
+  assert.ok(files.includes(path));
+  const svg = await readFile(new URL("../" + path, import.meta.url), "utf8");
+  assert.equal(magpie.icon, "data:image/svg+xml;base64," + Buffer.from(svg.replace(/\r\n/g, "\n")).toString("base64"));
+  assert.ok(html.includes('src="' + path.slice("page/".length) + '"'));
+});
+
 test("the page accepts earlier snapshots, sorts by timestamp and ignores malformed entries", () => {
   const context = {};
   runInNewContext(script, context);
