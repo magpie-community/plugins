@@ -2373,6 +2373,11 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
         },
         {
           type: "oauth",
+          label: "手动粘贴回调链接或 Token（非短信验证码）",
+          authorize: async () => manualSignIn(),
+        },
+        {
+          type: "oauth",
           label: "商汤小浣熊手机号 + 密码（仅本次登录，不保存密码）",
           prompts: [
             { type: "text", key: "phone", message: "手机号（可带国家码，如 +86 138...）", placeholder: "+86 13800138000" },
@@ -2395,11 +2400,6 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               },
             }
           },
-        },
-        {
-          type: "oauth",
-          label: "手动粘贴回调链接或 Token（非短信验证码）",
-          authorize: async () => manualSignIn(),
         },
       ],
     },
