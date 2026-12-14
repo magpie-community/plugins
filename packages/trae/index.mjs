@@ -561,16 +561,36 @@ const newDevice = (site) => ({
 // digit is never 0 (a 0 would make it 14 digits as a number): it is the
 // account's own device in the shape Trae CN takes, not a new device to get
 // past a refusal, and a 9095 (this device is in for today) on it stays the
-// day's answer. The chat's pages and the renewal keep the device the
-// account signed in with (15 digits and 64 hex since 0.2.71; 16/32 before):
-// nothing says they want another, and the device is bound into the renewed
-// JWT.
+// day's answer. The renewal keeps the device the account signed in with:
+// it is bound into the renewed JWT.
 function ugDevice(a) {
   const id = String(a.deviceId ?? "")
   if (/^\d{15}$/.test(id)) return id
   if (!id && !a.uid) return id
   const n = BigInt("0x" + createHash("sha256").update(`trae-cn-device\0${id}\0${a.uid ?? ""}`).digest("hex").slice(0, 30))
   return String(100_000_000_000_000n + (n % 900_000_000_000_000n))
+}
+
+// chatDevice is the 0.2.71 chat shape (15 digits, 64 hex) made from the
+// account's own device. Login and renewal keep the stored device, and a
+// chat does not use this until a stored 16/32 device was answered 4011.
+// A 1001 on this device is not a device to stay on: the token was issued
+// for the stored one, and this combination is not known to be accepted. The
+// ids are the same every time, and the stored sign-in is not changed.
+function chatDevice(a, site) {
+  if (site?.id !== "trae-cn") return a
+  const deviceId = ugDevice(a)
+  if (!/^\d{15}$/.test(deviceId)) return a
+  const mid = String(a.machineId ?? "")
+  const machineId = /^[0-9a-f]{64}$/i.test(mid) ? mid : createHash("sha256").update(`trae-cn-machine\0${mid}\0${a.uid ?? ""}`).digest("hex")
+  if (deviceId === a.deviceId && machineId === a.machineId) return a
+  return { ...a, deviceId, machineId }
+}
+
+// oldShape is a sign-in stored as the 16-digit id and 32-hex machine id
+// 0.2.71 stopped making. Only that shape is ever asked as chatDevice.
+function oldShape(a) {
+  return /^\d{16}$/.test(String(a.deviceId ?? "")) && /^[0-9a-f]{32}$/i.test(String(a.machineId ?? ""))
 }
 
 // newDeviceKey is the device's key pair, an ECDSA P-256 one as the clients
@@ -4617,6 +4637,11 @@ const makePlugin = (site) => async ({ client }) => {
   // nothing had been asked before the first of them (refusedLong)
   const askedAt = new Map()
   const refusals = new Map()
+  // a 16/32 auth whose derived device has answered a chat (shaped) is
+  // asked as that device from then on. One whose derived device was
+  // answered 1001 is not asked that way again (shapeNo).
+  const shaped = new Set()
+  const shapeNo = new Set()
   // the chat function whose model list has each model, and the __dev
   // model it names there
   const listedBy = new Map()
@@ -5728,14 +5753,45 @@ const makePlugin = (site) => async ({ client }) => {
             for (let round = 0; round < 2; round++) {
               const host = hostOf(a)
               let refused = false
-              for (const fn of [...new Set(fns)]) {
+              fns: for (const fn of [...new Set(fns)]) {
                 tried.push(fn)
                 const sent = chatBody(req, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
+                // the stored device, unless its derived device has already
+                // answered a chat. A 4011 retries once as chatDevice. A 1001
+                // on that device is answered as the stored 4011, and is not
+                // asked that way again.
+                let dev = shaped.has(who) ? chatDevice(a, site) : a
+                let triedAlt = false
+                let storedWhy = null
+                let storedLast = null
+                const flip = (code) => {
+                  if (site.id !== "trae-cn" || !oldShape(a)) return false
+                  const alt = chatDevice(a, site)
+                  if (alt === a) return false
+                  if (!triedAlt && dev === a && REFUSED.includes(code) && !shapeNo.has(who)) {
+                    storedWhy = why
+                    storedLast = last
+                    dev = alt
+                    triedAlt = true
+                    return true
+                  }
+                  if (dev !== a && lapsedCode(code, site)) {
+                    shaped.delete(who)
+                    shapeNo.add(who)
+                    if (storedWhy) {
+                      why = storedWhy
+                      last = storedLast
+                    }
+                    return false
+                  }
+                  return false
+                }
+                device: for (;;) {
                 const rid = randomUUID()
                 debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 const res = await fetch(host + "/api/agent/v3/llm_utils_chat", {
                   method: "POST",
-                  headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
+                  headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
                   body: JSON.stringify(sent),
                   signal: ac.signal,
                 })
@@ -5746,9 +5802,10 @@ const makePlugin = (site) => async ({ client }) => {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
                   why = keptRefusal(why, { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
                   last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break }
-                  if (res.status === 400 && wrongFunction(e.code)) continue
-                  break
+                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                  if (res.status === 400 && wrongFunction(e.code)) continue fns
+                  if (flip(e.code)) continue device
+                  break fns
                 }
                 const ct = res.headers.get("content-type") ?? ""
                 if (!ct.includes("event-stream") && ct.includes("json")) {
@@ -5758,9 +5815,10 @@ const makePlugin = (site) => async ({ client }) => {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
                   why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
                   last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break }
-                  if (wrongFunction(e.code)) continue
-                  break
+                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                  if (wrongFunction(e.code)) continue fns
+                  if (flip(e.code)) continue device
+                  break fns
                 }
                 const it = parts(sse(res.body), Array.isArray(req.tools) ? req.tools : [])[Symbol.asyncIterator]()
                 const { held, done } = await first(it)
@@ -5773,17 +5831,23 @@ const makePlugin = (site) => async ({ client }) => {
                     it.return?.()
                     res.body.cancel?.().catch(() => {})
                     refused = true
-                    break
+                    break fns
                   }
                   if (wrongFunction(err.code)) {
                     // another function may take it: this answer's read goes
                     // with the function it came from, not left hanging
                     it.return?.()
                     res.body.cancel?.().catch(() => {})
-                    continue
+                    continue fns
                   }
-                  break
+                  if (flip(err.code)) {
+                    it.return?.()
+                    res.body.cancel?.().catch(() => {})
+                    continue device
+                  }
+                  break fns
                 }
+                if (dev !== a) shaped.add(who)
                 fnOf.set(who, fn)
                 refusals.delete(who)
                 const cut = enterpriseModel(entry) ? TRAE_CUT : 0
@@ -5810,7 +5874,7 @@ const makePlugin = (site) => async ({ client }) => {
                   debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   const r = await fetch(host + "/api/agent/v3/llm_utils_chat", {
                     method: "POST",
-                    headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
+                    headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
                     body: JSON.stringify(body),
                     signal: ac.signal,
                   })
@@ -5829,6 +5893,7 @@ const makePlugin = (site) => async ({ client }) => {
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 out.headers.set("X-Magpie-Sign-In", signIn)
                 return out
+                }
               }
               if (!refused) break
               consoleRefused.add(who)
@@ -5886,4 +5951,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
