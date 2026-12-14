@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-meoo-auth",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Meoo (秒悟) provider for magpie / OpenCode: device and browser sign-in, points balance, daily login check-in, live model catalog and the OpenAI-compatible gateway.",
   "type": "module",
   "main": "./opencode.mjs",
@@ -8,6 +8,8 @@
     ".": "./opencode2.mjs"
   },
   "files": [
+    "proc.mjs",
+    "browser-runtime.mjs",
     "index.mjs",
     "opencode.mjs",
     "opencode2.mjs",
