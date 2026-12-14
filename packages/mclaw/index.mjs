@@ -66,7 +66,8 @@
  *   { "base": "https://ai.yun.139.com/api/llm/102001" }
  *   环境变量：MCLAW_CHROME_PATH（Chrome 路径）、MCLAW_BROWSER_PROFILE（登录
  *   profile 目录的根，每个账号是它下面的一个子目录）
- *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates
+ *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates、
+ *   options.browserDiscovery（选择列表的发现函数）
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
@@ -849,11 +850,31 @@ export function discoverBrowsers({ candidates, platform = process.platform, env 
 
 // ---------------------------------------------------------------- plugin
 
-export const MclawAuthPlugin = async (_input, options) => {
+export const MclawAuthPlugin = async (input, options) => {
   const base = String(options?.base ?? DEFAULT_BASE).replace(/\/+$/, '')
   activeBase = base
   // 测试缝：fake browser 从 options.browserModule 进（宿主不会传）。
   const browser = options?.browserModule ?? browserDefault
+  // 哪些宿主会在插件 setup 阶段就读 prompts：只有本包的 OpenCode 2.x 适配器
+  // （packages/*/opencode2.mjs）——它在 integration.transform 注册时同步读
+  // m.prompts（OpenCode 的 State.transform 注册即执行）。Magpie 与 OpenCode 1.x
+  // 都只在用户打开登录时才读 OAuth method 的 prompts。2.x 没有异步表单接口，
+  // prompts 又是同步 getter，所以对 2.x 适配器这条路径不能跑 Windows 默认浏览器
+  // 的注册表探测（execFileSync PowerShell，timeout 15000）：那会同步阻塞
+  // 插件加载最多 15 秒，即使没人登录。
+  //   - Magpie / OpenCode 1.x / 其它懒读宿主：完整发现，选择框含系统默认浏览器
+  //     与 Chrome++ portable。
+  //   - OpenCode 2.x 适配器（唯一会 setup 期同步读 prompts 的宿主）：选择框只列
+  //     固定安装路径上的浏览器（静态候选，不探测注册表）；Auto 与 authorize 的
+  //     预检仍做完整发现，所以默认浏览器/Chrome++ portable 仍能用于登录，只是
+  //     启动时无法把它作为一个具体选项列出来。
+  //   判定用适配器特有的入参形状：它传 project:{}（无 id）、serverUrl:undefined、
+  //   没有 magpie 命名空间。Magpie 传 project.id==='magpie'，1.x 传带 id 的
+  //   project 与真实 serverUrl，单测传 {}（没有 project 键）都落回懒发现口径，
+  //   不改变任何其它消费方的既有行为。
+  const hostReadsPromptsAtSetup = Boolean(input) && 'project' in input &&
+    input.project && typeof input.project === 'object' && input.project.id === undefined &&
+    input.serverUrl === undefined && !input.magpie
   // 浏览器选择 prompt：与登录预检使用同一条发现规则（共享 Runtime 的
   // browserCandidates，含 Windows 默认浏览器 / Chrome++ portable）。
   // MCLAW_CHROME_PATH 是权威配置：设置它时不出选择框，也不让选择覆盖它。
@@ -868,11 +889,16 @@ export const MclawAuthPlugin = async (_input, options) => {
       const authorityOverride = typeof signinEnv.MCLAW_CHROME_PATH === 'string' && signinEnv.MCLAW_CHROME_PATH.trim()
       cachedPrompts = (() => {
         cachedDiscoveries++
-        const discovered = authorityOverride ? [] : discoverBrowsers({
+        // defaultBrowser === undefined 是共享 Runtime 里唯一会触发注册表
+        // 探测的取值；显式 null 表示「不要探测」，静态候选照常返回。
+        const defaultBrowser = options?.defaultBrowser !== undefined
+          ? options.defaultBrowser
+          : (hostReadsPromptsAtSetup ? null : undefined)
+        const discovered = authorityOverride ? [] : (options?.browserDiscovery ?? discoverBrowsers)({
           candidates: options?.browserCandidates ?? (options?.browserModule ? [] : undefined),
           platform: options?.signinPlatform ?? process.platform,
           env: signinEnv,
-          defaultBrowser: options?.defaultBrowser,
+          defaultBrowser,
         })
         const concreteOptions = browserSelectEntries(discovered)
         const browserSelectOptions = concreteOptions.length
@@ -1120,7 +1146,7 @@ export const MclawAuthPlugin = async (_input, options) => {
           try {
             await browserDefault.validateBrowserExecutable(pinned)
           } catch {
-            throw Object.assign(new Error(`续期浏览器不可用：${pinned}。请重新登录并在选择框里选一个本机可用的浏览器（旧 profile 的 Cookie 只属于原浏览器）。`), { signIn: 'expired' })
+            throw Object.assign(new Error(`续期浏览器不可用：${pinned}。请重新登录并在选择框里选一个本机可用的浏览器（不同厂商或版本的浏览器不保证能打开同一个 profile）。`), { signIn: 'expired' })
           }
         }
         const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile, browser: pinned })

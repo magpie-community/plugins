@@ -316,6 +316,58 @@ test('an auto-detected browser is not pinned, so a later MCLAW_CHROME_PATH chang
   } finally { upstream.close() }
 })
 
+test('auto-discovered Edge signs in, then renewal follows a Chrome MCLAW_CHROME_PATH with the same profile', async () => {
+  // Auto discovery does not pin the product: renewal re-resolves the current
+  // configuration. Cross-product profile reuse is safe for cookie decryption
+  // under MClaw's flags (--use-mock-keychain / --password-store=basic /
+  // non-default --user-data-dir); this test locks the intended dynamic
+  // behaviour, not a claim about native browser compatibility.
+  const upstream = fakeUpstream()
+  const fb = fakeBrowserModule({ ticket: TICKET_A })
+  const root = mkdtempSync(join(tmpdir(), 'mclaw-cross-product-'))
+  const edge = join(root, 'edge', 'msedge.exe')
+  const chrome = join(root, 'chrome', 'chrome.exe')
+  mkdirSync(dirname(edge)); mkdirSync(dirname(chrome))
+  writeExecutableFixture(edge); writeExecutableFixture(chrome)
+  const launches = []
+  const launchBrowser = async (args) => {
+    launches.push({ browser: args.browser, headless: args.headless, profilePath: args.profile })
+    return cookieBrowser({})
+  }
+  try {
+    const plugin = await MclawAuthPlugin({}, {
+      browserModule: {
+        startBrowserHarvest: (args) => fb.module.startBrowserHarvest({ ...args }),
+        browserRefreshHarvest: (args) => browserRefreshHarvest({
+          ...args, settleMs: 0,
+          open: (openArgs) => openMclawBrowser({ ...openArgs, env: { MCLAW_CHROME_PATH: chrome }, open: launchBrowser }),
+        }),
+      },
+      browserCandidates: [],
+      signinPrerequisites: async () => edge,
+      signinAbortMs: 60_000,
+    })
+    const flow = await plugin.auth.methods[0].authorize({})
+    fb.module.deliverHarvest()
+    const signedIn = await flow.callback()
+    expect(signedIn.type).toBe('success')
+    expect(fb.state.selectedBrowsers).toEqual([edge])
+    expect(signedIn.metadata.browser).toBeUndefined()
+    const profile = signedIn.metadata.profile
+
+    const renewed = await plugin.auth.refresh({
+      type: 'oauth', refresh: 'browser', access: signedIn.access, expires: 0, metadata: signedIn.metadata,
+    })
+    // Same account profile, now opened by the newly configured product.
+    expect(launches).toEqual([{ browser: chrome, headless: true, profilePath: profile }])
+    expect(renewed.access).toBe(TICKET_A)
+    expect(renewed.metadata.browser).toBeUndefined()
+  } finally {
+    upstream.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('a pinned executable with healthy permissions renews without substitution', async () => {
   const upstream = fakeUpstream()
   const fb = fakeBrowserModule({ ticket: TICKET_A })
@@ -364,6 +416,7 @@ test('a missing pinned browser fails renewal with an actionable error, never a s
     expect(caught?.signIn).toBe('expired')
     expect(caught?.message).toContain('/gone/msedge')
     expect(caught?.message).toContain('重新登录')
+    expect(caught?.message).toContain('不保证能打开同一个 profile')
     expect(fb.state.refreshes).toBe(0)
   } finally { upstream.close() }
 })
