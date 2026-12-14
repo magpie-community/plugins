@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6
+
+- Show the gatewayKeyName configuration error when listing models or starting a run.
+
 ## 0.2.5
 
 - Default to neutral Chat Completions with optional neutral Responses mode; both use a fixed Pelican User-Agent and emit no Codex identity metadata or configurable User-Agent.
