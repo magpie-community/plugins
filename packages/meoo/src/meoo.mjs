@@ -368,6 +368,9 @@ export async function dailyLogin(auth, fetchImpl = fetch) {
 //      → data.meooProjectApiKey；云服务异步开通中会暂时拿不到，退避重试几次。
 //   云额度满（QUOTA_EXCEEDED）时：只读地找本人已有的可用项目复用环境凭证，
 //   绝不删除或改动远端项目。
+//   第 2 步之前先找 magpie 自己上次建了一半的项目（本人的 magpie-meoo-*，云服务
+//   没开通或 AK 不是 active）：在它上面重做第 3、4 步，不再建新项目。否则开通
+//   一失败，每次拉模型列表都会多建一个，直到额度满。plugins#2480
 
 const CLI = "/open/v1/cli-compat";
 
@@ -405,6 +408,28 @@ export function usableProjects(list, userId) {
     out.push({ urlId, id: String(p?.id || ""), name: String(p?.name || "") });
   }
   return out;
+}
+
+// magpie 自己建了一半的项目：本人创建、名字是 magpie-meoo-*、有 url_id，但云服务
+// 没开通好（不在 usableProjects 里）。本账号尾号那个名字排第一。plugins#2480
+export const PROJECT_NAME_PREFIX = "magpie-meoo-";
+export function halfMadeProjects(list, userId) {
+  const owner = String(userId || "");
+  if (!owner) return [];
+  const usable = new Set(usableProjects(list, userId).map((p) => p.urlId));
+  const mine = `${PROJECT_NAME_PREFIX}${owner.slice(-4) || "x"}`;
+  const out = [];
+  const seen = new Set();
+  for (const p of Array.isArray(list) ? list : []) {
+    const urlId = String(p?.url_id || "");
+    const name = String(p?.name || "");
+    if (!urlId || seen.has(urlId) || usable.has(urlId)) continue;
+    if (String(p?.creator_user_id || "") !== owner) continue;
+    if (!name.startsWith(PROJECT_NAME_PREFIX)) continue;
+    seen.add(urlId);
+    out.push({ urlId, id: String(p?.id || ""), name });
+  }
+  return [...out.filter((p) => p.name === mine), ...out.filter((p) => p.name !== mine)];
 }
 
 // 项目选择链（纯函数，按优先级返回候选）：
@@ -528,8 +553,16 @@ export async function ensureProjectAk(auth, fetchImpl = fetch) {
   }
   if (reusable) return { ...reusable, reused: true };
 
-  // 2) 建项目（POST；name 用账号尾号便于人在控制台认出）
-  const name = `magpie-meoo-${userId.slice(-4) || "x"}`;
+  // 2) 上次建了一半的 magpie-meoo-* 项目：在它上面重新开通云服务、读凭证，
+  //    失败就报错，下次还用它，不再建新的。plugins#2480
+  const halfMade = halfMadeProjects(list, userId)[0];
+  if (halfMade) {
+    const got = await cloudProjectAk(fetchImpl, ak, halfMade.urlId, halfMade.name || PROJECT_NAME_PREFIX);
+    return { ...got, reused: true };
+  }
+
+  // 3) 建项目（POST；name 用账号尾号便于人在控制台认出）
+  const name = `${PROJECT_NAME_PREFIX}${userId.slice(-4) || "x"}`;
   const createRes = await fetchImpl(`${ORIGIN}${CLI}/projects`, {
     method: "POST",
     headers: { ...bearer(ak), "Content-Type": "application/json" },
@@ -552,8 +585,12 @@ export async function ensureProjectAk(auth, fetchImpl = fetch) {
   }
   const project = String(createdBody?.data?.url_id || "");
   if (!project) throw new MeooError("建项目响应缺少 url_id");
+  return { ...(await cloudProjectAk(fetchImpl, ak, project, name)), reused: false };
+}
 
-  // 3) 开通云服务（409 = 已开通）
+// 开通项目的云服务并读出项目 AK：新建的项目和上次建了一半的项目都走这里。
+async function cloudProjectAk(fetchImpl, ak, project, name) {
+  // 开通云服务（409 = 已开通）
   const cloudRes = await fetchImpl(`${ORIGIN}${CLI}/projects/${encodeURIComponent(project)}/cloud`, {
     method: "POST",
     headers: { ...bearer(ak), "Content-Type": "application/json" },
@@ -566,7 +603,7 @@ export async function ensureProjectAk(auth, fetchImpl = fetch) {
     throw new MeooError(`开通云服务失败: HTTP ${cloudRes.status}`, { status: cloudRes.status });
   }
 
-  // 4) 读凭证（云服务异步初始化，退避重试；间隔可通过 opts 传 0 便于测试）
+  // 读凭证（云服务异步初始化，退避重试；间隔可通过 opts 传 0 便于测试）
   const delay = typeof ensureProjectAk.retryDelayMs === "number" ? ensureProjectAk.retryDelayMs : 2000;
   const tries = typeof ensureProjectAk.tries === "number" ? ensureProjectAk.tries : 5;
   let lastError = null;
@@ -575,7 +612,7 @@ export async function ensureProjectAk(auth, fetchImpl = fetch) {
     try {
       const env = await cliGet(fetchImpl, `/projects/${encodeURIComponent(project)}/cloud/environment`, ak, "读取项目凭证");
       const key = String(env?.meooProjectApiKey || "");
-      if (key) return { project, projectAk: key, reused: false };
+      if (key) return { project, projectAk: key };
       lastError = new MeooError("项目凭证尚未生成（云服务初始化中）");
     } catch (e) {
       lastError = e;
@@ -694,4 +731,5 @@ export const _internal = {
   points,
   selectProjectCandidates,
   usableProjects,
+  halfMadeProjects,
 };

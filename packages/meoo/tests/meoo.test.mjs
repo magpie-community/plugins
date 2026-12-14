@@ -281,6 +281,62 @@ test("ensureProjectAk：无项目 → 建项目 → 开通云（409 已开通也
   assert.ok(envTries >= 2, "凭证异步生成时有重试")
 })
 
+test("ensureProjectAk：上次云服务没开通成功的 magpie-meoo-* 项目被重用，不再建新项目（plugins#2480）", async () => {
+  meoo.ensureProjectAk.retryDelayMs = 0
+  meoo.ensureProjectAk.tries = 0
+  let cloudFails = true
+  const net = serve([
+    ["/open/v1/cli-compat/projects?page=1", () =>
+      Response.json({ success: true, data: { list: [
+        // 别人的 magpie-meoo-* 项目、本人的非 magpie 项目：都不该碰
+        { url_id: "proj-theirs", name: "magpie-meoo-zzzz", creator_user_id: "u-9", custom_conf: {} },
+        { url_id: "proj-mine-other", name: "my app", creator_user_id: "u-1", custom_conf: {} },
+        // 上次建了项目、开通云服务失败留下的半成品
+        { url_id: "proj-half", name: "magpie-meoo-u-1", creator_user_id: "u-1", custom_conf: { service_access: { enabled: false } } },
+      ] } })],
+    ["/projects/proj-half/cloud/environment", () =>
+      Response.json({ success: true, data: cloudFails ? {} : { meooProjectApiKey: "meoo_project_half" } })],
+    ["/projects/proj-half/cloud", (url, init) => {
+      if (init.method !== "POST") return new Response("not found", { status: 404 })
+      return cloudFails ? new Response("{}", { status: 500 }) : Response.json({ success: true, data: {} })
+    }],
+    ["/open/v1/cli-compat/projects", (url, init) => {
+      if (init.method === "POST") return Response.json({ success: true, data: { url_id: "proj-new" } })
+      return new Response("not found", { status: 404 })
+    }],
+  ])
+  const creates = () => net.calls.filter((c) => c.init?.method === "POST" && /\/cli-compat\/projects$/.test(c.url)).length
+  const enables = () => net.calls.filter((c) => c.init?.method === "POST" && c.url.endsWith("/projects/proj-half/cloud")).length
+
+  // 每次拉模型列表都会走一遍：开通还在失败时，两次都只在同一个项目上重试
+  const first = await meoo.ensureProjectAk({ apiKey: "meoo_ak_x", userId: "u-1" }, net.fetch).catch((e) => e)
+  const second = await meoo.ensureProjectAk({ apiKey: "meoo_ak_x", userId: "u-1" }, net.fetch).catch((e) => e)
+  assert.equal(creates(), 0, "没有第二个 POST /projects")
+  assert.equal(enables(), 2)
+  assert.match(String(first?.message), /开通云服务失败/)
+  assert.match(String(second?.message), /开通云服务失败/)
+
+  cloudFails = false
+  const got = await meoo.ensureProjectAk({ apiKey: "meoo_ak_x", userId: "u-1" }, net.fetch)
+  assert.equal(got.project, "proj-half")
+  assert.equal(got.projectAk, "meoo_project_half")
+  assert.equal(creates(), 0, "开通成功后也没有建新项目")
+  assert.ok(!net.calls.some((c) => c.url.includes("proj-theirs") || c.url.includes("proj-mine-other")), "别人的和非 magpie 的项目不碰")
+})
+
+test("halfMadeProjects：只认本人、magpie-meoo-*、云服务没开通好的项目，本账号尾号的排第一", () => {
+  const list = [
+    { url_id: "a", name: "magpie-meoo-0000", creator_user_id: "u-1234", custom_conf: {} },
+    { url_id: "b", name: "magpie-meoo-1234", creator_user_id: "u-1234", custom_conf: { service_access: { enabled: true, ak_status: "inactive" } } },
+    { url_id: "c", name: "magpie-meoo-1234", creator_user_id: "u-1234", custom_conf: { service_access: { enabled: true, ak_status: "active" } } },
+    { url_id: "d", name: "magpie-meoo-1234", creator_user_id: "u-9" },
+    { url_id: "e", name: "other", creator_user_id: "u-1234" },
+    { name: "magpie-meoo-1234", creator_user_id: "u-1234" },
+  ]
+  assert.deepEqual(meoo.halfMadeProjects(list, "u-1234").map((p) => p.urlId), ["b", "a"])
+  assert.deepEqual(meoo.halfMadeProjects(list, ""), [])
+})
+
 test("ensureProjectAk：云额度满且无可复用项目 → 明确报错", async () => {
   const net = serve([
     ["/open/v1/cli-compat/projects", (url, init) => {
