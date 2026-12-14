@@ -14,7 +14,7 @@ const NOTE = "(The reply was cut short: Command Code closed the stream before it
 
 async function ask(lines, stream) {
   globalThis.fetch = async (url) => {
-    if (new URL(String(url)).pathname === "/alpha/generate") return new Response(lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
+    if (new URL(String(url)).pathname === "/v1/generate") return new Response(lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
     return new Response("", { status: 404 })
   }
   const hooks = await CommandCodePlugin()
