@@ -124,9 +124,14 @@ export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settl
   const readCookies = () => b.cookies().catch(() => null)
   const check = async (c) => {
     checkedAt = Date.now()
-    try { const r = await ready(c); if (r) return { cookies: c, ready: r, ...(b.browserContextId ? { browserContextId: b.browserContextId } : {}) }; error = "" }
+    let result
+    try { result = await ready(c); error = "" }
     catch (e) { error = String(e?.message ?? e) }
-    return null
+    // An external sign-in tab may close while the account validation request is in flight.
+    if (cdpURL && !(await b.pages()).length) return { state: "none", closed: true }
+    if (!result) return null
+    succeeded = true
+    return { cookies: c, ready: result, ...(b.browserContextId ? { browserContextId: b.browserContextId } : {}) }
   }
   try {
     for (const end = Date.now() + timeout; Date.now() < end && !b.exited; await sleep(poll)) {
@@ -143,7 +148,8 @@ export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settl
         if (!gemini) { gemini = true; await sleep(settle) }
         if (Date.now() - checkedAt >= recheck) {
           const now = await readCookies(); if (hasSession(now)) session = now
-          const ok = await check(session); if (ok) { succeeded = true; return ok }
+          const result = await check(session)
+          if (result) return result
         }
       }
     }
@@ -153,8 +159,8 @@ export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settl
       const last = await readCookies()
       if (hasSession(last)) session = last
     }
-    const ok = await check(session)
-    if (ok) { succeeded = true; return ok }
+    const result = await check(session)
+    if (result) return result
     return gemini ? { state: "refused", error } : { state: "away", url, error }
   } finally { await b.close({ keepContext: succeeded }) }
 }

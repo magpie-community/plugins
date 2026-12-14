@@ -994,12 +994,14 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
   const extraArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : []
   const runtime = await openBrowser({ browser: realBrowser, profile: dir, transport: "port", headless: true, url: "about:blank", args: extraArgs, timeout: 30_000 })
   let signedOutPage = false
+  let beforeReply
   const seenCookies = []
   const httpServer = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     routes: {
-      "/app": (req) => {
+      "/app": async (req) => {
+        await beforeReply?.()
         if (signedOutPage) return new Response(PAGE(""))
         const cookie = req.headers.get("cookie") ?? ""
         const who = cookie.includes("psid-a") ? "a@example.com" : cookie.includes("psid-b") ? "b@example.com" : "someone@example.com"
@@ -1031,7 +1033,7 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
     }
     throw new Error("timed out waiting for new BrowserContext login target")
   }
-  const signInAccount = async (ctl, pluginInst, psid, ts) => {
+  const signInAccount = async (ctl, pluginInst, psid, ts, closeDuringRead = false) => {
     const beforeCtx = new Set((await ctl.send("Target.getBrowserContexts")).browserContextIds ?? [])
     const beforeTargets = new Set(((await ctl.send("Target.getTargets")).targetInfos ?? []).map((t) => t.targetId))
     const flow = await pluginInst.auth.methods[0].authorize()
@@ -1044,6 +1046,15 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
         { name: "__Secure-1PSIDTS", value: ts, domain: ".google.com", path: "/", secure: true },
       ],
     })
+    if (closeDuringRead) beforeReply = async () => {
+      beforeReply = undefined
+      await ctl.send("Target.closeTarget", { targetId: tab.targetId })
+      const deadline = Date.now() + 5000
+      while ((await ctl.send("Target.getTargets")).targetInfos.some(t => t.targetId === tab.targetId)) {
+        if (Date.now() >= deadline) throw new Error("Login tab did not close")
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
     const { sessionId } = await ctl.send("Target.attachToTarget", { targetId: tab.targetId, flatten: true })
     await ctl.send("Page.navigate", { url: "https://gemini.google.com/app" }, sessionId).catch(() => {})
     const saved = await pending
@@ -1115,6 +1126,11 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
       expect(readyCalled).toBe(0)
       const afterCtx = (await ctl.send("Target.getBrowserContexts")).browserContextIds ?? []
       expect(afterCtx.includes(tabC.browserContextId)).toBe(false)
+
+      const interrupted = await signInAccount(ctl, cdpPlugin, "psid-d", "ts-d", true)
+      expect(interrupted.saved.type).toBe("failed")
+      expect(interrupted.saved.error).toContain("关闭")
+      expect((await ctl.send("Target.getBrowserContexts")).browserContextIds).not.toContain(interrupted.tab.browserContextId)
 
       // Renewal reads only the account's own BrowserContext, rejects mismatched account cookies, and refuses missing contexts.
       await ctl.send("Storage.setCookies", {
