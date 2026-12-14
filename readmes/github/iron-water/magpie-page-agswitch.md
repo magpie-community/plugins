@@ -20,6 +20,19 @@ sidebar.
 
 ## Use
 
+The toolbar has four buttons:
+
+- **打开网页** — hands `https://myaccount.google.com/` to Windows, which opens it in
+  whatever program handles https (with none set, Windows asks which one). The
+  link is `AGSWITCH_OPEN_URL` when that is set.
+- **打码** — masks every account name on the page (`as•••t@gmail.com`), the
+  current account included. The choice is remembered, so a screenshot taken
+  afterwards is masked too. Click again to show the names again.
+- **截图** — photographs the window holding this page and saves it as a PNG in
+  your **Downloads** folder (`antigravity-accounts-YYYYMMDD-HHmmss.png`), then
+  says where it went. The whole desktop is taken if no window is in front.
+- **刷新** — reads the account list again.
+
 1. Open **AG Switch**.
 2. Click **切换** next to an account.
 3. Confirm. Antigravity closes, the account's token is written, and Antigravity
@@ -40,7 +53,12 @@ Each account row has:
   Claude & GPT · 7d) with a used-percentage bar; the chip says how many slots
   were returned (`用量 · 4 槽`). A read makes the same Antigravity request
   `agy usage` does and usually takes 5–20 seconds. Nothing is read in the
-  background.
+  background: an account is read when you click it.
+  An account `agy` cannot answer for (Google turned it away, it needs a
+  verification, it was disabled) says so in one Chinese line instead of agy's
+  English: `需验证` (with the link when Google gives one), `无资格`, `无许可`,
+  `已停用`, `需登录`, `网络错误`, `超时`. Those refusals are final — `agy`
+  gets the same answer — so they are reported at once and not retried.
 - **免费 Pro / 付费 Pro** — both are always shown; the default is **免费 Pro**.
   Click to switch the account between free and paid. This is your manual label,
   not a value read from Google.
@@ -57,8 +75,10 @@ by email. Usage results are kept in memory until the plugin service restarts.
   `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`.
 - magpie's `agy-cli` plugin with accounts under
   `%USERPROFILE%\.local\state\magpie-agy-bridge\accounts`.
-- `agy` CLI for the usage button, normally `%LOCALAPPDATA%\agy\bin\agy.exe`;
-  an account must have a usable sign-in (or its saved refresh token).
+- `agy` CLI for the usage reads, normally `%LOCALAPPDATA%\agy\bin\agy.exe`
+  (the copy magpie's `agy-cli` plugin installs is found too); an account must
+  have a usable sign-in (or its saved refresh token). agy 1.5.22 or newer is
+  used through its own `agy usage`, older builds through `agy -p /usage`.
 - magpie `>= 0.1.1340`.
 
 ## How it works
@@ -102,14 +122,33 @@ short-circuits as "已经是当前账号" when the *running app* confirms it.
 
 ### Reading usage
 
-`agy usage --json` is a plain quota read, so it is used first. Older `agy`
-builds that have no `usage` subcommand fall back to
-`agy -p /usage --output-format json`. Both forms are read tolerantly: the last
-JSON object in the output wins, so a banner or MCP warning on stdout does not
-turn a good answer into an error. A transient failure (timeout, empty output,
-no quota data) is retried once within a 150-second budget; a signed-out account
-is reported immediately and is not retried. Probing one account twice
-concurrently joins the first probe instead of failing.
+The read follows magpie's own `agy-cli` plugin (`packages/agy-cli/usage.mjs`),
+because the same `agy` is being asked:
+
+- **The build picks the command.** `agy --version` is asked once per binary
+  (cached by path, size and modification time). 1.5.22 and newer have
+  `agy usage --output-format json`, a plain quota read; older builds only have
+  `agy -p /usage`, a print-mode turn that asks Google about a dozen times over
+  5–20 seconds. The turn is run *only* for a build without the subcommand —
+  running both for every account is what made a refusal cost twenty seconds.
+- **A refusal by Google is final.** `agy`'s output is classified: not eligible
+  for Antigravity, an account Google wants verified (the link is kept),
+  403 #3501 (no licence), an account disabled for terms, no sign-in left. Each
+  is reported at once in one Chinese line and is not retried; re-running `agy`
+  gets the same answer. Only a network failure, a timeout or an empty answer is
+  worth another try.
+- **The read is isolated.** `agy` runs in a scratch folder whose `AGENTS.md`
+  forbids tools, with `BROWSER` pointed at a stub that exits 1 (a failed renewal
+  can otherwise open a Google sign-in in the browser) and auto-update off, in
+  the account's home with `SSH_CONNECTION` set so the sign-in stays in that
+  account's token file.
+- **A read that runs out of time is ended as a tree** (`taskkill /T /F`), so no
+  helper is left holding the pipes.
+
+The output is read tolerantly — the last JSON object wins, camelCase and
+snake_case fields both count — and a build that answers with the `response` text
+and no groups is read from that text. Two reads of one account at the same time
+share the run instead of asking `agy` twice.
 
 ## Security
 
@@ -140,6 +179,9 @@ The repository is the installed plugin source:
 ```text
 index.mjs          starts the local service
 server.mjs         HTTP API, account scan, usage read, static UI
+server/agy.mjs     finding, starting and stopping the agy CLI
+server/usage.mjs   the quota read: command choice, isolation, refusal wording
+server/screenshot.ps1  the 截图 button: window picture into Downloads
 web/index.html     account list and in-page confirmation
 page/              magpie-hosted launcher (sandboxed frame)
 server/switch.ps1  credential swap, app restart and verification
@@ -151,13 +193,14 @@ No build step and no runtime dependencies.
 ### Checks
 
 ```powershell
-node test/selftest.mjs                                        # parsing and usage fixtures
+node test/selftest.mjs                                        # parsing, refusals, version gate
 powershell -NoProfile -ExecutionPolicy Bypass -File test\consent.ps1   # app_storage rewrite
 node test/smoke.mjs [email]                                   # live service, real agy probe
 ```
 
 `smoke.mjs` starts the service on port 3499, so it does not disturb a running
-magpie. It reads a real account's quota; pass an email to choose which.
+magpie. It reads a real account's quota; pass an email to choose which. They use
+`AGSWITCH_USAGE_TIMEOUT_MS` (default 60000) for one account's read.
 
 ### Diagnostics
 
@@ -172,7 +215,8 @@ prints the stored accounts.
 These environment variables override paths for testing or a non-default layout:
 `AGSWITCH_ACCOUNTS_ROOT`, `AGSWITCH_APP_STORAGE`, `AGSWITCH_AGY_TOKEN`,
 `AGSWITCH_DAEMON`, `AGSWITCH_APP_EXE`, `AGSWITCH_AGY`, `AGSWITCH_CRED_TARGET`,
-`AGSWITCH_CRED_USER`.
+`AGSWITCH_CRED_USER`; `AGSWITCH_USAGE_TIMEOUT_MS` bounds one account's usage
+read (default 60000), and `AGSWITCH_OPEN_URL` is what 「打开网页」 opens.
 
 ## License
 

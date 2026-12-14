@@ -15,6 +15,20 @@ OmniAI 是基于 [Sub2API](https://github.com/Wei-Shaw/sub2api) 的 AI 网关，
 | 每日签到 | 支持。`GET /api/checkin/status` 查状态，`POST /api/checkin` 领取，连续签到每天多领 $10 |
 | 自动签到 | 支持。magpie 每个北京日自动调一次（开关在设置里：`pluginCheckins.omniai`） |
 
+## 上下文窗口
+
+默认 200K。优先级：Magpie 单模型 > Magpie 整站 > 插件 contexts[真实模型名] > contextWindow > 200000。
+
+在模型设置里直接修改，或执行（将 MODEL_ID 换成列表中的完整显示 ID）：
+
+```powershell
+magpie model context "omniai/*" 300k
+magpie model context "omniai/MODEL_ID" 1m
+magpie model spec "omniai/MODEL_ID"
+```
+
+宿主未传窗口设置时，插件在构建模型列表时从 XDG_CONFIG_HOME（默认 ~/.config）下的 magpie/providers.json 只读提取本站 contexts。整站修改若仍显示旧值，请重新加载插件或重启 Magpie。设置不改变上游实际接受的最大长度。
+
 ## 安装
 
 ```bash

@@ -19,7 +19,9 @@
 - **余额与额度查询**
   - 读取账户钱包余额（USD）、活跃订阅额度、今日消费统计以及每日签到状态卡片。
 - **网关对话与模型列表**
-  - 拉取 `https://z.hubway.cc/v1/models` 实时模型列表，按模型协议自动匹配 `@ai-sdk/openai`（Responses）、`@ai-sdk/anthropic`（Messages）、`@ai-sdk/google`（Gemini）或 `@ai-sdk/openai-compatible`（Chat Completions）。
+  - 拉取 `https://z.hubway.cc/v1/models` 实时模型列表，并统一通过 **OpenAI 原生 Responses**（`@ai-sdk/openai` → `/v1/responses`）发起对话。
+  - 按模型来源切换协议族：Claude → `@ai-sdk/anthropic`（`/v1/messages`），Gemini → `@ai-sdk/google`（`/v1beta`），其余（`gpt-*`、`codex`、`o*`、`deepseek` 等）→ `@ai-sdk/openai`。
+  - 模型列表与 API Key 解析结果在进程内缓存（模型 10 分钟、Key 5 分钟），网关抖动时回落到上一次成功结果；账号余额/额度缓存 60 秒。
 
 ## 在 Agent2API 中安装
 

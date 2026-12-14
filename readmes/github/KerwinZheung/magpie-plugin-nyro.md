@@ -11,6 +11,20 @@ magpie provider 插件，对接 [NyroAPI（sapi.nyro.lol）](https://sapi.nyro.l
 - **每日签到**：签到页 `/custom/sub2api-ext-checkin`，实际接口 `GET/POST /checkin/api/checkin`，用面板 JWT。已接入 magpie `auth.checkin`，开启自动签到后每个北京时间日自动签到。
 - **余额显示**：读 `/auth/me` 的余额与并发上限。
 
+## 上下文窗口
+
+默认 200K。优先级：Magpie 单模型 > Magpie 整站 > 插件 contexts[真实模型名] > contextWindow > 200000。
+
+在模型设置里直接修改，或执行（将 MODEL_ID 换成列表中的完整显示 ID）：
+
+```powershell
+magpie model context "nyro/*" 300k
+magpie model context "nyro/MODEL_ID" 1m
+magpie model spec "nyro/MODEL_ID"
+```
+
+宿主未传窗口设置时，插件在构建模型列表时从 XDG_CONFIG_HOME（默认 ~/.config）下的 magpie/providers.json 只读提取本站 contexts。整站修改若仍显示旧值，请重新加载插件或重启 Magpie。设置不改变上游实际接受的最大长度。
+
 ## 安装
 
 ```bash

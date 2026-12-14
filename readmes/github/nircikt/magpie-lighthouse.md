@@ -1,6 +1,6 @@
-# 腾讯云 Lighthouse AI · magpie / OpenCode 供应商插件
+# lighthouse · magpie / OpenCode 供应商插件
 
-> `0.2.1` · provider id 固定为 **`lighthouse`**
+> `0.2.3` · provider id 固定为 **`lighthouse`** · 卡片显示名就是 **`lighthouse`**
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)。
 
@@ -212,6 +212,37 @@ magpie provider test lighthouse          # 出字验证
   泄露一次，损失远超「AI 额度」。
 - 两种 cookie 名（`__Secure-ot_session` / `__Secure-otSession`）都认，归一化时大小写都要处理。
 - 上游没有刷新接口的承诺，续期就是再调一次 `OAuthIssueAccessToken`；返回失败就当登录失效处理。
+
+### 5.1 微信 OAuth 那条路的续期：必须用长效 `refreshToken`（0.2.2）
+
+`__Secure-ot_session` 链路靠「再调一次 OAuthIssueAccessToken」续期，本来就没问题。
+出问题的是**微信自有 OAuth**（`/oauth/wechat/exchange`）那条兜底链路 —— 它给的是
+2 小时 JWT，续期走 `action=OAuthRefreshToken`。`0.2.1` 及以前有两个叠加的 bug，
+合起来就是「**登录 2 小时就掉**」：
+
+| # | bug | 后果 |
+|---|---|---|
+| ① | 请求体没带 `client: "desktop"` | 上游照样 200，但 `refreshToken` 只是 accessToken 的副本 → 2 小时后 `SESSION_EXPIRED` |
+| ② | 把 accessToken 当 `session` 传进 creds（`session: r.accessToken`） | 续期时被当成 `__Secure-ot_session` 打 `OAuthIssueAccessToken` → `VERIFY_USER_FAILED` |
+
+0.2.2 的改法：
+
+- `/oauth/wechat/exchange` 请求体改为 `{ code, state, client: "desktop" }`（与官方桌面客户端一致）；
+- 收下响应里的**长效 `refreshToken`**（形状 `<jti>.<数字>.<43 字符>`），并校验它的第一段
+  必须等于 accessToken 的 `jti` —— 不配套就丢弃，绝不拿 JWT 副本冒充；
+- 续期凭据优先级：**长效 refreshToken → `__Secure-ot_session` → accessToken 副本**；
+  上游轮换 `refreshToken` 时自动换成新的；
+- 凭据形状分流：`refreshToken` 与 `ot_session` 长得像，`sessionOf()` 显式排除前者，
+  避免拿它去打 `OAuthIssueAccessToken`。
+
+**老账号要重扫一次**：0.2.1 及以前存下来的账号里没有长效 `refreshToken`（存的只是 JWT 副本），
+那条路已经在上游侧回收，无法无损升级 —— 重新扫码一次即可拿到可反复续期的凭据，
+之后 2 小时过期点不再掉线。
+
+另外 0.2.2 把 `fetch` 的最外层加了兜底 `try/catch`：上游在 SSE 首帧前 RST
+（`socket hang up` / `ECONNRESET`）以前会以未处理的 promise 拒绝冒到 Bun 插件宿主，
+表现为 GUI 上 `the plugin host quit: exit status 1`、**同宿主的其它 provider 一起掉线**。
+现在统一转成 `502 + code: upstream_reset`，宿主不受影响。
 
 ---
 

@@ -1,6 +1,6 @@
 # Magpie Comate Auth — independent plugin
 
-本地主线开发版本 `0.5.12`。通过 HTTPS 直接请求 Comate 云端，复用这台电脑的 Comate 登录态。
+当前版本为 `0.5.34`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
 不调用 Comate 本地服务的会话、工具执行或取消接口；云端不可用时直接报错。
 本插件独立维护，通过 Magpie 的非官方插件发现机制分发，未获官方市场审核批准。
 仓库是公开的非 fork 项目，并带有 `magpie-plugin` GitHub topic。无需 npm 发布。
@@ -12,21 +12,19 @@
 
 ### 方式一：直接安装公开插件（推荐）
 
-在 Magpie → **插件 → 非官方** 中搜索 `magpie-comate-auth`，选择 `PengJunchen/magpie-comate-auth` 并安装。
-GitHub 索引及 Magpie 的十分钟缓存可能延迟显示；找不到时可以在终端运行：
+从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.34` 为例：
 
 ```sh
-magpie plugin add github:PengJunchen/magpie-comate-auth
-magpie plugin login comate 1
+magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.34'
+magpie plugin login comate
 ```
 
-这种方式由 Magpie 下载、管理文件，不需要自己选择存放目录。
-已安装后，可在 Magpie 插件页面对本插件执行更新。
+这种方式由 Magpie 下载、管理文件。升级到另一个 Release 时指定其标签，并在安装后确认当前启用的版本。
 
 ### 方式二：下载构建产物，用本地文件夹安装
 
 从 [最新 Release](https://github.com/PengJunchen/magpie-comate-auth/releases/latest) 下载
-`magpie-comate-auth-0.5.12.zip`（附件里的安装包，不是 GitHub 自动生成的 Source code.zip），
+`magpie-comate-auth-<版本>.zip`（附件里的安装包，不是 GitHub 自动生成的 Source code.zip），
 解压到准备长期保留的目录，例如 `~/MagpiePlugins/`：
 
 ```text
@@ -44,7 +42,7 @@ magpie plugin login comate 1
 ```sh
 cd ~/MagpiePlugins
 magpie plugin add ./magpie-comate-auth
-magpie plugin login comate 1
+magpie plugin login comate
 ```
 
 也可在 Magpie 的插件添加入口选择解压后的 `magpie-comate-auth` 文件夹。
@@ -62,7 +60,7 @@ git clone https://github.com/PengJunchen/magpie-comate-auth.git
 cd magpie-comate-auth
 npm run build
 magpie plugin add ./dist/magpie-comate-auth
-magpie plugin login comate 1
+magpie plugin login comate
 ```
 
 **相对于仓库根目录，安装目录是 `./dist/magpie-comate-auth`。** 构建产物如下：
@@ -73,19 +71,24 @@ dist/
 │   ├── package.json
 │   ├── index.mjs
 │   └── …
-├── magpie-comate-auth-0.5.12.zip          ← 可直接解压的运行文件
-├── pengjunchen-magpie-comate-auth-0.5.12.tgz
+├── magpie-comate-auth-<package.json-version>.zip ← 可直接解压的运行文件
+├── pengjunchen-magpie-comate-auth-<package.json-version>.tgz
 ├── BUILD-INFO.json
 └── SHA256SUMS
 ```
 
 下载 ZIP 的用户不需要运行 `npm install` 或 `npm run build`；构建命令仅用于完整源码仓库。
-`dist/` 由命令生成，不提交进 Git；可下载产物发布在 Releases。
+`dist/` 由命令生成，不提交进 Git；本地构建不会发布，公开下载包由 GitHub Release 提供。
 
 ### 登录、选模型与确认安装
 
-在提供方页面添加 **Comate**，选择 **Comate account (this computer)**。
-电脑需已有可读的 Comate 登录凭据；不需要 Comate 本地服务保持运行。
+在 Magpie 的 **Providers → Comate → Sign in** 选择服务：
+
+- **Comate 登录** 使用公共地址 `https://comate.baidu.com`，直接输入公共服务的 License。终端可运行 `magpie plugin login comate 1`。
+- **Comate Enterprise** 先填写可编辑的企业服务地址，再输入该部署的 License。终端可运行 `magpie plugin login comate 2`。
+
+企业地址填协议、主机和可选端口，例如 `https://comate.example.com:8443`。需要更换地址时，重新选择 **Comate Enterprise** 并填入新地址，再选择对应的企业账号及模型。账号会保存此次选择。
+
 登录后把需要使用的客户端模型切换为实时目录中的 `comate/<model ID>`。
 仅添加插件不会自动改变 DeepSeek Harness、Codex 或 Claude Code 的模型选择。
 
@@ -93,17 +96,29 @@ dist/
 magpie plugin list
 ```
 
-列表应显示 `comate`、已登录状态和模型数量；未登录时先在 Comate 中登录，再运行上面的插件登录命令。
+列表应显示 `comate`、已登录状态和模型数量。
 如果同一提供方装了多份插件，可明确指定由哪份提供服务，例如：
 
 ```sh
 magpie plugin use github:PengJunchen/magpie-comate-auth comate
 ```
 
-也支持手工输入 license。宿主会保存凭据；对话、系统提示、工具定义、图片和客户端工具结果会发往
-`https://comate.baidu.com`。插件只读 Comate 设置，不修改该文件；macOS 默认位置为
+`0.5.29` 的企业 License 入口名为 **Comate License — Enterprise**。`0.5.28` 需先选择 **Comate License**，再选择 **Enterprise private endpoint**。从 GitHub 安装时可指定 Release 标签，省略标签会跟随默认分支。
+
+宿主会保存凭据。此前从 Comate 桌面导入的账号仍按原方式读取本机 Comate 设置，macOS 默认位置为
 `~/Library/Application Support/Comate/User/settings.json`，可用绝对路径 `COMATE_SETTINGS_PATH` 覆盖。
 Windows/Linux 的路径有单元测试，但尚未完成本版本原机验收。
+
+默认将模型目录、对话、工具定义、图片和客户端工具结果发送到 `https://comate.baidu.com`。
+管理员也可以通过 `privateOrigin` 为尚未明确选择地址的旧账户指定默认入口。
+登录时为账号明确选择的地址优先。模型目录和推理都会使用该账号的入口。
+连接失败时直接返回错误。
+
+```sh
+magpie plugin options github:PengJunchen/magpie-comate-auth '{"privateOrigin":"https://comate.example.com:8443"}'
+```
+
+设置后从 Magpie 的 Comate 模型目录选择企业端返回的模型。Harness 应使用相同的模型 ID。
 
 ## 工具和续聊
 
@@ -129,7 +144,8 @@ Comate 的 `list_dir` 若不在客户端目录内，但客户端提供参数兼�
 无兼容工具、`tool_choice:none`、歧义参数或无法保留的执行选项明确报错。
 
 会话状态位于每个插件实例内，按账号、模型、session ID 隔离，最多保留 64 个会话。
-同一会话正在生成时，再次提交返回 409，避免并发写坏云端任务。
+客户端复用会话标识时，插件再按首次助手回复前全部消息的摘要隔离对话。这样即使 DeepSeek Harness 在多个对话开头插入相同的权限提示，不同问题仍可并行，后续工具结果和追问各自续接原任务。
+若会话标识和整段开场输入都相同，生成期间再次提交仍返回 409，避免并发写入同一云端任务。插件在发出终止错误时立即释放会话，即使客户端在错误帧后停止读取也可重新提交。
 没有 session ID、宿主重启/缓存淘汰、历史分叉、工具目录变更或中间有其他客户端产生的轮次时，
 自动新建云端 task 并回放完整历史。失败、断流和取消会废弃受影响状态；待回传原生工具结果必须完整匹配 ID。
 完整回放会重传历史图片，也会增加长历史的开销；正常原生续聊不重复上传已有图片。
@@ -184,6 +200,19 @@ shell 路径需要客户端环境中可用的 ripgrep；插件不会在后台安
 支持 glob/type、大小写、行号、上下文、跨行和输出分页；无匹配正常返回，非法正则及其他执行错误保留。
 未知选项和没有可用表达能力的请求仍明确报错，不把文件列表、计数和内容三种语义混为一谈。
 这里的 Codex/Claude Code 格式已通过兼容性测试；真实应用的完整联调范围以 VALIDATION.md 为准。
+
+### 工具调用兼容
+
+插件按客户端 schema 和本次工具选择校验参数。支持 JSON 对象字符串及无歧义的 `arguments`、`input`、`params` 包装。缺少必填参数时由模型纠正。
+
+- **未标记的结构化调用：** 显式纠正轮只接受整条响应是完整 JSON 数组或 OpenAI `tool_calls` envelope；强制 `required` 或命名 `tool_choice` 的首轮缺少文本标记块时，也先尝试同样的完整 envelope。若首轮只有普通文本且没有已通过客户端 schema 校验的原生调用，插件在同一云端任务内只请求一次文本格式纠正，不重放用户输入、上下文、图片或工具结果；第二次仍无有效调用则失败。若首轮已有已校验的原生调用，随附普通文本会被丢弃，调用按原 schema 返回。完整 envelope 可整体置于一层 Markdown 围栏中；正文里的 JSON 示例不会作为调用派发。
+- **Nonce 标记调用：** 纠正轮中的标记块须匹配当前请求的 nonce。`auto` 模式允许完整、精确匹配的标准开始/结束标记对之前有普通说明。
+- **原生和文本双批：** 只有完整两批的调用数量、工具名和规范化参数逐项一致，才合并为一次客户端批次并保留原生 ID；不一致时整批拒绝执行。
+- **纠正轮缺参或空回复。** 首轮有调用未通过校验，纠正轮仍缺少必填参数时，插件会在同一任务里请求完整的文本工具调用。若这次尝试只有推理内容，插件会使用第四次执行机会继续纠正。最后一轮仍为空时报告失败，客户端可以继续发送下一条问题。
+- **原生调用反复缺参。** 前三轮有两轮原生调用缺参且第三轮仍缺参时，纯文本会话会用最后一次执行在新的上游任务中纠正。已显示的说明保留一次，历史工具结果作为对话内容传递，新的工具结果回到新任务。带图片的会话在原任务中纠正。
+- **工具纠正的连接失败。** 确认连接尚未建立时，连接超时或被拒绝可在同一服务和任务上重试一次，占用现有的执行预算。等待 HTTP 响应或读取流时失败则直接报告错误，以免重复发送可能已被接收的请求。
+
+客户端仍负责工具执行、审批和沙箱。
 
 ### 图片
 

@@ -263,7 +263,13 @@ widget, which also assumes the allowance resets on the 1st of next month.
 
 ### Options
 
-A few plugin options tune request handling (`magpie plugin options aws-quick '{…}'`):
+A few plugin options tune request handling. Set them with
+`magpie plugin options magpie-aws-quick '{"clipArchive":true}'`. The JSON
+replaces every option set before, so pass them all in one object.
+`magpie plugin options magpie-aws-quick` shows the current ones, and `off`
+clears them; magpie restarts the plugin by itself. Windows PowerShell 5.1
+strips the inner quotes, so escape them there:
+`'{\"clipArchive\":true}'` (PowerShell 7, cmd and Git Bash need no escaping).
 
 - `headerWaitMs` (default `10000`): streaming requests return response headers
   after Quick's first output **or** this long, whichever comes first — Quick
@@ -303,8 +309,9 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
   that path, instead of only the line "N earlier message(s) omitted". Off by
   default: the dropped blocks are your own content (tool output, possibly
   secrets and private code), so writing them to disk has to be a choice.
-  The directory is the plugin's store dir (`~/.config/magpie-aws-quick/` on
-  Linux, `~/Library/Application Support/magpie-aws-quick/` on macOS) plus
+  The directory is the plugin's store dir (`%APPDATA%\magpie-aws-quick\` on
+  Windows, `~/.config/magpie-aws-quick/` on Linux,
+  `~/Library/Application Support/magpie-aws-quick/` on macOS) plus
   `threads/`; the newest 40 files are kept, older ones are pruned. The note
   never claims a file exists unless one was actually written.
 - `clipArchiveUpload` (default `false`, opt-in): also upload the clip file

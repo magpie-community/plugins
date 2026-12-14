@@ -121,24 +121,38 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude-cli/2.1.327 (e
 
 | 预设 | 实际发送的 UA |
 | --- | --- |
-| `opencode`（默认） | `opencode/1.19.6` |
+| `opencode`（默认） | `opencode/2.4.0` |
 | `claude` | `claude-cli/2.1.327 (external, cli)` |
 | `cline` | `Cline/3.0.74` |
 | `cursor` | `Cursor/1.0.3` |
-| `omp` | `omp/18.22.2` |
+| `omp` | `omp/19.6.0` |
 | `pi` | `pi/1.5.2 (darwin; node; arm64)` |
 | `kilo` | `kilo-code/7.8.27` |
 | `roo` | `Roo-Code/3.0.0` |
 
 每个预设的客户端名和版本号都取自该客户端自己（npm 上的当前版本 /
-客户端自己的 UA 构造代码），不是随手编的。
+客户端自己的 UA 构造代码）。**版本要跟着网关的白名单走**：实测 2026-12-14 起
+OpenCode 要求 ≥2.0（1.19.6 直接 403），所以默认写 `opencode/2.4.0`。
 
 不选时的行为：
 
-- 上游 agent 自带的 UA 若在白名单里就**原样保留**（例如 Claude Code 的
-  `claude-cli/2.1.327 (external, cli)`），网关看到的仍是真实客户端；
-- 否则替换成默认的 `opencode/1.19.6`；
+- 上游 agent 自带的 UA 若网关放行就**原样保留**（如 `omp/…`、`Cursor/…`、
+  `Cline/…`、`kilo-code/…`、`Roo-Code/…`、`pi/…`）；
+- 否则替换成默认的 `opencode/2.4.0`；
 - 若选中的 UA 被网关 403 拒绝（`client_not_allowed`），插件自动用默认 UA 重试一次。
+
+网关现在**按"客户端名 + 版本"放行**，实测（同一把 key、同一模型）：
+
+| UA | 结果 |
+| --- | --- |
+| `opencode/1.19.6` | 403 `client_not_allowed` |
+| `opencode/2.0.0` / `2.4.0` / `2.6.1` | 200 |
+| `claude-cli/2.1.327 (external, cli)` | 403（网关明说不支持 Claude Code 跨协议） |
+| `omp/18.22.2`、`pi/1.5.2`、`Cline/3.0.74`、`Cursor/1.0.3`、`kilo-code/7.8.27`、`Roo-Code/3.0.0` | 200 |
+
+所以 `claude` 预设现在会被拒——选中它也没关系，403 回退会自动换成默认 UA 重试。
+插件只在 UA 缺少版本号或客户端名不在白名单、OpenCode 主版本 < 2、或选了 Claude Code
+这几种情况下才替换上游 UA。
 
 ### 2. Responses 协议
 
@@ -289,6 +303,9 @@ magpie plugin options magpie-plugin-xingchi "$(echo "$opts" | jq -c '.turnGuard 
 | 明确说不支持工具（`only supports Chat Completions` 等） | 不支持，`tool_call: false` |
 | 限流 / 5xx / 模型不在池子里 / 网络问题 | **没测出来**，保留原值，不当成不支持 |
 
+探测请求带 `stream: true`：网关（至少一次实测）会对非流式请求回
+`403 batch_processing_not_allowed`（"仅支持流式交互编程"），不带 stream 会让探测全部失效。
+
 探测用 `tool_choice` 强制调用：只带 `tools` 而不强制时，模型可以走纯文本回答，
 网关的通道检查就不会触发（实测 `tool_choice: none` 在不支持工具的通道上也通过，
 会误判成支持）。
@@ -303,6 +320,9 @@ magpie plugin options magpie-plugin-xingchi "$(echo "$opts" | jq -c '.turnGuard 
 - 推理：`reasoning.effort`（Responses）与 `reasoning_effort`（chat）接受
   `minimal / low / medium / high / xhigh / max`。
 - 流式：Responses 返回标准 `response.*` SSE 事件；chat 返回标准 `chat.completion.chunk`。
+- 流式要求：实测过一次非流式请求被拒（`403 batch_processing_not_allowed`，「仅支持流式交互
+  编程」），但同一脚本下一轮又放行了——规则不稳定。插件的探测一律用 `stream: true`；
+  客户端自己的请求仍由宿主决定是否流式。
 - 限流：`Upstream rate limit exceeded`、`Service temporarily unavailable`
   是上游账号的配额与抖动，与协议无关；换个模型或过一会儿就好。
 - 上下文：实测 gpt-5.6 接受 600k+ token 的输入（网关不截断）。

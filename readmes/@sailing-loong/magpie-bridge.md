@@ -71,7 +71,9 @@
 
 Workers AI 支持 Llama 3.3 70B 文本和 Llama 4 Scout 图文输入。为目标账号单独创建 API Token，授予 Workers AI 读写、Account Settings 读取和 Account Analytics 读取权限。请在控制台核对 Workers 套餐，无法核实免费套餐时仅查看额度。升级为付费套餐前请先停用此账号，避免超额计费。每日额度按 UTC 零点重置，详见 [Workers AI 定价](https://developers.cloudflare.com/workers-ai/platform/pricing/)。
 
-端砚仅开放已验证的 `intern-s2` 图文模型。使用已有 API Key，不读取浏览器登录态，不创建或清理控制台密钥。macOS 也可在应用私有目录的 `ProviderImports` 下放置 `inkstone.key`，目录和文件须仅限本人访问。启动时如尚未保存端砚账号，应用会验证并导入，读回匹配后移除原文件。是否启用本机模型和发布给 Magpie 仍由用户决定。
+端砚按密钥可用的对话模型和[已验证的渠道清单](https://loongpass.com/catalog/v1/models.json)开放，支持 DeepSeek、GLM、Kimi、Qwen 和书生等模型。各模型按[端砚当前价表](https://discovery.intern-ai.org.cn/api/tokenplan/v1/public/models?page=1&page_size=50)消耗同一账号的墨点，赠送额度也会随调用减少。API Key 无法查询墨点余额。实际测试范围见[端砚跨设备验证](docs/verification/2026-12-14-inkstone.md)。
+
+使用已有端砚 API Key，不读取浏览器登录态，不创建或清理控制台密钥。macOS 也可在应用私有目录的 `ProviderImports` 下放置 `inkstone.key`，目录和文件须仅限本人访问。启动时如尚未保存端砚账号，应用会验证并导入，读回匹配后移除原文件。是否启用本机模型和发布给 Magpie 仍由用户决定。
 
 升级后，已退役应用的登录、奖励记录和模型授权会先备份在本机私有迁移目录，再从在用账号和模型连接中移除。已保留应用的账号和历史调用记录不受影响。
 
@@ -131,11 +133,13 @@ LoongPass 使用固定版本的 Magpie 原生插件宿主和完整上游插件�
 
 升级后，如果 WorkBuddy 的旧对话仍显示 `custom-local:loongpass/auto`，请在 Magpie 同步完成后重启 WorkBuddy，在该对话的模型菜单里重新选择 **loongpass/auto** 路由组。
 
-在「模型连接」搜索或打开「显示全部模型」，开启要在 Magpie 中显示的模型。LoongPass Auto 只使用这些模型。关闭最后一个模型后，Magpie 中的 Auto 路由组也会移除。升级沿用已保存的展示选择，新发现的模型初始关闭。
+在「模型 → 全部模型」搜索并发布要使用的型号。升级沿用原来的发布状态。其他应用已发布的同名模型可以使用新增的已授权来源，可在「应用」中单独停用。关闭最后一个适用模型后，Magpie 中的 Auto 路由组也会移除。
+
+决策模型独立发布，不进入聊天 Auto。发布 `intern-decision-4b` 后，在「使用模型」复制模型组 ID，作为 Magpie 的 `/v1/systemone` 或 `/v1/decisions` 请求中的 `model`。
 
 在 Magpie 的「路由」中调整分组顺序，已连接的 LoongPass 每分钟检查一次。默认「模型优先」按这个顺序选择，组内沿用各模型的可用账号和额度排序。「积分到期优先」在相同的模型范围内先选可消费且最早到期的积分，到期相同再按 Magpie 顺序选择。账号没有任何可用候选时，「账号与积分」会标出“无可用模型”。
 
-应用启动、保存账号授权和「刷新账号与额度」会更新账号来源，运行期间每 15 分钟再查一次。客户端在启动和每 6 小时检查官网型号目录，校验签名后用新的厂商 ID 和已核实的渠道别名归组。网络中断时使用最近一次验证成功的目录或内置快照。新型号在「全部模型」可查，勾选发布后才加入 Magpie。渠道调用协议变更仍通过插件和应用更新交付。[官方型号目录](https://loongpass.com/catalog/v1/models.json) · [各应用模型授权与接入范围](docs/verification/2026-12-03-regional-model-connections.md)
+应用启动、保存账号授权和「刷新账号与额度」会更新账号来源，运行期间每 15 分钟再查一次。客户端在启动和每 6 小时检查官网型号目录，校验签名后更新厂商 ID、渠道别名与端砚已验证的原始型号。应用开放设置与发布选择保存在本机。网络中断时使用最近一次验证成功的目录或内置快照。新型号在「全部模型」可查，勾选发布后才加入 Magpie。渠道调用协议变更仍通过插件和应用更新交付。[官方型号目录](https://loongpass.com/catalog/v1/models.json) · [各应用模型授权与接入范围](docs/verification/2026-12-03-regional-model-connections.md)
 
 新会话优先使用本模型适用剩余额度最早到期的可用账号，到期未知的账号后置。同一会话、同一模型优先复用上次成功账号，账号不可用时由 Magpie 原生选路与恢复接续。已确认失效的授权、耗尽或过期的适用额度会退出可用候选。标准名称来自官方模型 ID，渠道别名保留原始调用 ID。尚未核实的模型保留来源标识，进入 auto 前需要确认其标准名称。
 

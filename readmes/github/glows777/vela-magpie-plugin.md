@@ -44,14 +44,28 @@ and puts back what the file had before.
 
 ## Library
 
-Vela is a Library agent too (Library ‹ Agents), with the two places it reads:
+Vela is a Library agent too (Library ‹ Agents), with the three places it reads:
 
 | Part | Path |
 | :-- | :-- |
 | Instructions | `~/.vela/AGENTS.md` (Vela's user-level context file, loaded before every conversation) |
+| MCP servers | `~/.vela/config.json` (the `mcpServers` object inside it, in Claude's format) |
 | Skills | `~/.vela/skills` (one of Vela's user skill directories) |
 
-MCP is not wired: Vela keeps `mcpServers` inside `~/.vela/config.json` beside every other setting, and magpie's Library writes an MCP file of its own, so wiring it would mean rewriting that whole config.
+Vela keeps `mcpServers` inside `config.json` beside every other setting rather
+than in a file of its own, so that is the MCP file magpie writes: it splices
+`mcpServers.<name>` into the file one server at a time and leaves the model,
+`providers`, `lark` and the rest alone. A server ticked for Vela in Library ›
+MCP reaches Vela at its next start (Vela reads `config.json` once, at start).
+
+One field and one transport don't carry over:
+
+- magpie writes a server's **call timeout** in Claude Code's milliseconds and
+  Vela reads `timeout` as seconds, so leave `call-timeout` empty on a server
+  Vela is given; Vela then waits its own 60s.
+- magpie writes an **SSE** server as `type: "sse"`, which Vela refuses (it
+  speaks stdio and streamable HTTP only). Point such a server at its
+  streamable HTTP endpoint, usually `/mcp` instead of `/sse`.
 
 ## Switching
 

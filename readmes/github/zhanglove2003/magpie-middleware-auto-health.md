@@ -32,7 +32,11 @@
 
 - **Exponential decay & fast recovery / 指数衰减 + 快速回血**：惩罚分按半衰期（默认 `3` 分钟）随时间指数衰减；正常 `200` 响应立即将惩罚分 `× 0.4`，恢复后秒级回血。
 
-### 3. EWMA TTFT Weighting & Relative Normalization / 首字速度加权与全员保序
+### 3. Temporary Fault Circuit Breaker / 连续故障临时熔断与自恢复
+- **Breaks sticky session affinity on bad upstreams / 破除坏节点会话粘连**：当同一上游连续触发 `circuitThreshold`（默认 `2`）次断流（`499`）、`5xx`、假成功空包或鉴权错误时，立即打开临时熔断器并通过 `onAccount` 返回 `{ skip: true }` 踢出当前路由，强制秒切到下一个健康成员。
+- **Half-open auto-recovery / 冷却后半开试探自恢复**：初始冷却 `circuitCooldownMin`（默认 `3` 分钟，连续试探失败指数退避至 `6m → 12m`，上限 `15m`），到期后仅放行 **1 次试探请求**，返回正常 `200` 立刻闭合熔断恢复路由；若全组有余额成员均临时熔断，自动放行最早到期的那一个兜底，避免全组锁死。
+
+### 4. EWMA TTFT Weighting & Relative Normalization / 首字速度加权与全员保序
 - Tracks per-channel TTFT with EWMA (`α = 0.25`) and applies a gentle speed multiplier (`0.65x ~ 1.25x`, baseline `4000ms`), respecting configured manual weights while favoring faster, steadier routes.
 - Subtracts the minimum pool penalty during total outages so weight ratios remain intact instead of collapsing to uniform random.
 
@@ -57,7 +61,9 @@ Or add to `~/.config/magpie/plugins.json`:
         "exhaustedThreshold": 99.5,
         "probeCooldownMin": 60,
         "halfLifeMin": 3,
-        "ttftBaseMs": 4000
+        "ttftBaseMs": 4000,
+        "circuitThreshold": 2,
+        "circuitCooldownMin": 3
       }
     }
   ]
@@ -76,6 +82,8 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 | `probeCooldownMin` | `number` | `60` | Cooldown minutes before a single half-open probe for error-evicted accounts / 报错踢出后的半开试探冷却时间（分钟） |
 | `halfLifeMin` | `number` | `3` | Half-life in minutes for exponential fault penalty decay / 健康惩罚分指数衰减半衰期（分钟） |
 | `ttftBaseMs` | `number` | `4000` | Baseline TTFT in milliseconds for speed weighting / 首字延迟速度调权基准（毫秒） |
+| `circuitThreshold` | `number` | `2` | Consecutive faults before tripping temporary circuit breaker (`0` disables) / 连续几次断流或故障触发临时熔断（`0` 为关闭） |
+| `circuitCooldownMin` | `number` | `3` | Initial circuit-breaker cooldown minutes before a single half-open probe (exponentially backs off up to 15m) / 临时熔断初始冷却分钟数（试探仍失败则指数退避，上限 15 分钟） |
 
 ---
 

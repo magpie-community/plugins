@@ -13,6 +13,20 @@ magpie 的 provider 插件，对接 [APIKey.Casa（福利站，apikey.casa）](h
 - **余额显示**：从 `/auth/me` 读取余额和并发上限。
 - **每日签到**：签到入口是 `/redeem` 页面，接口 `GET/POST /api/v1/redeem/checkin`，按北京时间每天一次，奖励计入余额。已接入 magpie 的 `auth.checkin` 钩子，开启自动签到后每个北京时间日自动签到一次。
 
+## 上下文窗口
+
+默认 200K。优先级：Magpie 单模型 > Magpie 整站 > 插件 contexts[真实模型名] > contextWindow > 200000。
+
+在模型设置里直接修改，或执行（将 MODEL_ID 换成列表中的完整显示 ID）：
+
+```powershell
+magpie model context "apikeycasa/*" 300k
+magpie model context "apikeycasa/MODEL_ID" 1m
+magpie model spec "apikeycasa/MODEL_ID"
+```
+
+宿主未传窗口设置时，插件在构建模型列表时从 XDG_CONFIG_HOME（默认 ~/.config）下的 magpie/providers.json 只读提取本站 contexts。整站修改若仍显示旧值，请重新加载插件或重启 Magpie。设置不改变上游实际接受的最大长度。
+
 ## 安装
 
 非官方 GitHub 插件，直接安装：

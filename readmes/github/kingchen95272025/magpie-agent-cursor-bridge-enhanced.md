@@ -86,6 +86,7 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | Grok Build 3.27 本地循环开关回退 | ✅ 上游 0.2.2 |
 | Agents Window（Molten）走桥接代理 | ✅ 0.2.46 |
 | Statsig gate 键与客户端哈希一致（`h*31+c` 十进制） | ✅ 0.2.46 |
+| Agent Review（bugbot，走 Cursor 官方模型与计费） | ✅ 0.2.71（引擎 0.2.25；需 Cursor 官方账号权益） |
 | Tab 补全 / 行内补全 | 沿用 Grok Build 原路径 |
 
 ---

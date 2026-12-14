@@ -1,77 +1,64 @@
 # magpie-perchai
 
-Perch AI（`https://chat.perchai.app/`）的 magpie / OpenCode 供应商插件。它把 magpie 的 Chat Completions 请求反代到 Perch 的 `POST /api/perch-terminal/model-call`，再把 Perch 的 SSE 事件流转换成标准 Chat Completions 流，因此所有 agent 都能用 `perchai/<模型>`。
+Perch AI（`https://chat.perchai.app/`）的 magpie / OpenCode 供应商插件：把 magpie 的 Chat Completions 请求反代到 Perch 的 `POST /api/perch-terminal/model-call`，再把 Perch 的 SSE 事件流翻译成标准 Chat Completions 流，因此任何 agent 都能用 `perchai/<模型>`。
 
 ## 上游协议（实测）
 
 | 用途 | 端点 | 说明 |
 | --- | --- | --- |
-| 模型调用 | `POST /api/perch-terminal/model-call` | body 必须是 `{ request: {...}, lane: "chat" }`；SSE 事件：`answer_delta`、`reasoning_delta`、`tool_call_delta`、`tool_use_end`、`done` |
-| 账号与额度 | `GET /api/perchai/account` | 返回 `session`、`profile`、`usageMeter`、`creditBalancePt` |
+| 模型调用 | `POST /api/perch-terminal/model-call` | body 必须是 `{ request: {...}, lane: "chat" }`；SSE 事件：`answer_delta`、`reasoning_delta`、`tool_call_delta`、`tool_use_end`、`done`（还有 `stream_restart` / `continuation_seam` / `retrying`，本插件忽略为控制帧） |
+| 模型目录 | `GET /api/perchai/models` | 已登录可用，插件用它做动态目录 |
+| 账号与额度 | `GET /api/perchai/account` | `session` / `profile` / `usageMeter` / `creditBalancePt` / `tierSelectionRequired` |
 | 登录态 | Cookie（网页）或 `Authorization: Bearer <token>`（CLI） | 两种都支持 |
 
-未登录时 `GET /api/perchai/account` 返回 `401 {"ok":false,"error":"not_authenticated"}`；`POST /api/perch-terminal/model-call` 用扁平 body 返回 `400 {"error":"Missing messages."}`，用 `{request:{...}}` 才会进入鉴权，返回 `401 {"ok":false,"error":"Unauthorized","errorCode":"not_authenticated"}`。
+未登录时 `GET /api/perchai/account` 返回 `401 {"ok":false,"error":"not_authenticated"}`；`POST /api/perch-terminal/model-call` 用扁平 body 回 `400 {"error":"Missing messages."}`，用 `{request:{...}}` 才进入鉴权、回 `401 {"ok":false,"error":"Unauthorized","errorCode":"not_authenticated"}`。**成功响应是 SSE，错误响应是普通 JSON**——两者都要处理（0.1.0 只处理了前者）。
 
 ## 安装
 
-从 GitHub 安装（就地拉取，magpie 会自动更新到默认分支最新提交）：
+从 GitHub 安装：
 
 ```powershell
-magpie plugin add nircikt/magpie-perchai
+magpie plugin add github:nircikt/magpie-perchai
 magpie plugin login perchai
-magpie plugin
-```
-
-或本地文件夹就地加载（不安装任何东西）：
-
-```powershell
-magpie plugin add "D:\DSH NEXT\Harness\workspace\default-workspace\magpie-perchai"
-magpie plugin login perchai
-magpie plugin
-```
-
-登录时按提示选一种方式（前三种都不用手粘凭据）：
-
-1. **浏览器登录（打开独立窗口）** —— 默认推荐。插件起一个隔离的 Chromium 窗口（一次性 profile，不碰你日常浏览器的登录态），你在窗口里登录 `chat.perchai.app`，插件通过 CDP 读取会话 Cookie 并自动校验。登录成功后窗口自动关闭。
-2. **从本机浏览器导入（Chrome / Edge 已登录过）** —— 日常浏览器已登录过 Perch 就直接读它的 Cookie 库，免再登。走 DPAPI + AES-256-GCM 解密 v10 cookie。**注意：Chrome 127+ 的 cookie 受 App-Bound Encryption 保护，解不出来时插件会给明确提示，改走第 1 种或第 4 种。**
-3. **从 Perch 软件导入（客户端 / CLI 已登录）** —— 扫本机 Perch 客户端 / CLI 的进程内存和配置文件，读出现成的凭据并校验。软件没开或没登录过会提示改走其它方式。
-4. **手动粘贴 Cookie / Token（兜底）** —— 远程 / 无浏览器环境用：粘贴完整 `Cookie` 请求头，或 Perch CLI 的 `cliServerAccessToken`（带不带 `Bearer ` 前缀都行）。
-
-> 实现遵循参考仓库 `nircikt/1111` 的关键约定：`authorize()` 立刻返回 `opened: true + method: "auto"`，真正等用户的动作放在 `callback()` 里，避免与 magpie 宿主双向死锁。
-
-登录成功后把 provider 打开：
-
-```powershell
 magpie provider on perchai
 magpie provider test perchai
-magpie quota
 ```
+
+本地开发就地加载（不安装、每次命令重读当前内容）：
+
+```powershell
+magpie plugin add "<你的本地仓库绝对路径>"
+magpie provider on perchai
+```
+
+登录时按提示选一种（前三种不用手粘凭据）：
+
+1. **浏览器登录（打开独立窗口）** —— 默认推荐。隔离 Chromium（一次性 profile，不碰日常浏览器），你在窗口里登录，插件通过 CDP 读会话 Cookie 并用 `/api/perchai/account` 实测校验，成功后自动关窗并清理临时 profile。
+2. **从本机浏览器导入** —— 日常 Chrome / Edge 已登录过就直接解 Cookie 库（DPAPI + AES-256-GCM）。**Chrome 127+ 的 v20 App-Bound Encryption 解不出来**，会给出明确提示。
+3. **从 Perch 软件导入** —— 读本机 Perch 客户端 / CLI 的进程内存与配置目录（每个 PID 只扫一次）。
+4. **手动粘贴 Cookie / Token** —— 远程 / 无浏览器环境的兜底。
+
+> 会话过期后重登即可。Perch 没有公开的 refresh 端点（`/auth/v1/token` 在本站 404），插件**不伪造**续期协议；需要「自动从本机浏览器重新导入」可开 `autoRelogin`。
 
 ## 模型
 
-插件暴露的模型 id（`<key>` 即 `perchai/<key>`）。`free: true` 的条目在 magpie 里带 `[free]` 标记、不占付费额度：
+`<key>` 即 `perchai/<key>`，`free: true` 的条目带 `[free]` 标记（Starter 档可用、不占付费额度）。
 
-**免费档（Starter/Roost，7 个）** —— 证据：前端 bundle 模块 515949 `FREE_MANUAL_MODEL_NAME_TO_OPTION_ID` + 模块 895505 `starter_model_blocked` 白名单：
+插件同时维护两层来源：
 
-| key | 上游 `manualModelOptionId` |
-| --- | --- |
-| `auto` | 不指定，Roost 自动路由（Roost Standard 额度：5h $5 / 7d $20） |
-| `deepseek-v4.1-flash` | `openrouter-deepseek-deepseek-v4-1-flash-crusoe`（starter 专属 crusoe 变体） |
-| `glm-5.3-flash` | `openrouter-z-ai-glm-5-3-flash-crusoe`（starter 专属） |
-| `ernie-5.5-flash` | `qianfan-ernie-5-5-flash-preview` |
-| `qwen3.8-flash` | `wandb-qwen3-6-35b-a3b` |
-| `kimi-k2.5` | `bedrock-mantle-moonshotai-kimi-k2-5` |
-| `minimax-m2` | `bedrock-mantle-minimax-minimax-m2` |
+1. **动态目录**（优先）：登录后拉 `GET /api/perchai/models`，10 分钟缓存、失败 30 秒后重试；新上架的模型会自动出现。
+2. **静态兜底表**：23 条，来自站点前端 bundle 的 `FREE_MANUAL_MODEL_NAME_TO_OPTION_ID`（模块 515949）与 `starter_model_blocked` 白名单（模块 895505）。
 
-**付费档（Pro/Ultra，`free: false`）**：`gpt-5.5` / `gpt-5.4` / `gpt-5.4-mini`（codex-oauth）、`claude-sonnet-5.5` / `claude-opus-5.5` / `claude-haiku-5.5`（anthropic）、`gemini-4-argon/carbon/hydrogen/neon` / `gemini-3.8-flash`、`deepseek-v4.1-flash-1017`、`glm-5.3`、`kimi-k3`、`grok-4.6`、`promo-deepseek`（需 promo 权益）。
+免费档（Starter/Roost）：`auto`（Roost 自动路由）、`deepseek-v4.1-flash`、`glm-5.3-flash`、`ernie-5.5-flash`、`qwen3.8-flash`、`kimi-k2.5`、`minimax-m2`。
 
-具体上游 option id 来自站点前端的模型注册表（`14zmpkjvjxa5d.js` 里的 module 805526）。低档套餐调用高档模型会得到 Perch 自己的 `403 plan_model_blocked / starter_model_blocked`，插件原样透传，不做 401 误判。
+付费档：`gpt-5.5` / `gpt-5.4` / `gpt-5.4-mini`、`claude-sonnet-5.5` / `claude-opus-5.5` / `claude-haiku-5.5`、`gemini-4-argon/carbon/hydrogen/neon` / `gemini-3.8-flash`、`deepseek-v4.1-flash-1017`、`glm-5.3`、`kimi-k3`、`grok-4.6`、`promo-deepseek`。
 
-> ⚠ **新免费账户 first-run**：`/api/perchai/account` 返回 `tierSelectionRequired: true` 且 `planCode: null` 时，所有 chat 调用都会被 `starter_model_blocked` 拦。需要先在 `chat.perchai.app` 网页上点一次「选择 Starter 套餐」（免费），选完 `planCode` 变为 `pilot`，免费档模型才可用。
+> ⚠ 套餐不含某模型时 Perch 回 `403 plan_model_blocked / starter_model_blocked`，插件把它映射成**模型级 404 + kept**（只搁置该模型，不会把账号标成登录失效）。
+> ⚠ 新免费账号 `tierSelectionRequired: true` 时所有 chat 调用都会被拦：先在网页上点一次「选择 Starter 套餐」（免费），`planCode` 变化后免费档才可用。额度卡片会显示「未选套餐」。
 
 ## 可选配置
 
-`magpie plugin options perchai '<json>'`：
+`magpie plugin options <完整 spec> '<json>'`（注意：参数要用 `plugins.json` 里的完整 spec，短名 `perchai` 不保证能命中）：
 
 ```json
 {
@@ -80,7 +67,10 @@ magpie quota
   "lane": "chat",
   "clientSurface": "cli",
   "manualMonthlyPt": 75000,
-  "retries": 3,
+  "idleMs": 90000,
+  "maxConcurrency": 4,
+  "autoRelogin": false,
+  "catalogTtlMs": 600000,
   "extraHeaders": { "x-custom": "value" },
   "extraBody": {}
 }
@@ -88,40 +78,40 @@ magpie quota
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `baseUrl` | `https://chat.perchai.app` | 自建/镜像地址 |
+| `baseUrl` | `https://chat.perchai.app` | 自建 / 镜像地址 |
 | `locale` | 不发送 | 发送 `x-perch-locale` |
-| `lane` | `chat` | Perch 调用 lane |
-| `clientSurface` | `cli` | 请求标记 |
-| `manualMonthlyPt` | 75000（Ultra 225000） | 用量卡片里 Manual 月额度上限 |
-| `retries` | 3 | 502/503/504 重试次数 |
+| `lane` / `clientSurface` | `chat` / `cli` | Perch 请求标记 |
+| `manualMonthlyPt` | 不设 | 手工月额度上限（站点不报上限时用来算百分比） |
+| `idleMs` | 90000 | 流式空闲看门狗；首字节后无数据即视为超时 |
+| `maxConcurrency` | 4 | 每账号并发（宿主允许 1–1000） |
+| `autoRelogin` | false | 开启后从本机浏览器/客户端自动重新导入会话（无公开 refresh 端点，只能这样续） |
+| `catalogTtlMs` | 600000 | 动态目录成功缓存时长 |
 | `extraHeaders` / `extraBody` | 空 | 追加请求头 / model-call body |
+
+**没有** `retries` 选项：生成请求不自动重发（重发 = 同一轮对话可能被计费两次）。
 
 ## 行为细节
 
-- 流式请求：`answer_delta` → `delta.content`，`reasoning_delta` → `delta.reasoning_content`，`tool_call_delta` / `tool_use_end` → `delta.tool_calls`，`done` → `finish_reason` + usage。
-- 非流式请求：完整累积后返回一个 `chat.completion`。
-- 上游 401 会带 `X-Magpie-Sign-In: expired`，让 magpie 标记账号需要重新登录；403 标 `kept`，避免把“套餐不含该模型”误判成登录失效。
-- 502/503/504 最多重试 3 次，和网页端一致。
-- `auth.usage` 从 `/api/perchai/account` 读取 Roost/Manual 的 5h、7d 滚动窗口和 Manual 月额度，以及积分余额。
+- **流式**：`answer_delta` → `delta.content`，`reasoning_delta` → `delta.reasoning_content`，`tool_call_delta` / `tool_use_end` → `delta.tool_calls`（`choices[].index` 恒 0，工具槽位在 `tool_calls[].index`），`done` → `finish_reason` + **usage 帧** + `[DONE]`。
+- **非流式**：把 SSE 折叠成一个 `chat.completion`（带 usage）；上游若直接回 JSON 也能翻译。
+- **错误分层**：401（精确鉴权码）→ `X-Magpie-Sign-In: expired`；403 套餐不足 → 模型级 404 + `kept`；额度耗尽 → 429 + 欠费词；限流 → 429 + `retry-after`（头与 body 都给）；5xx / 网络死 → 503 + `kept`；取消 → 499。
+- **空答案闸**：上游没有正文/思考/工具产出 → 502 `empty_answer`，绝不返回 `200 + content:null`。
+- **额度卡片**：`used` 是 0–100 百分比；厂商没报用量就省略（宿主转 null，不参与路由），**绝不填 0**；金额放 `amount/limit/unit`。
+- **工具**：`perchai_account`（套餐、额度百分比、积分、`tierSelectionRequired`）、`perchai_models`（目录 + 免费档 + 上游 optionId），凭据复用本插件登录态，只读。
+- **卡片动作**（宿主 `magpie.cardActions` 支持时）：`recheck` 重新读账号、`models` 强制刷新目录。
 
 ## 验证
 
-本机 Node 24：
-
 ```powershell
-& "D:\DSH NEXT\resources\runtime\x64\primary-runtime\dependencies\node\bin\node.exe" --test "D:\DSH NEXT\Harness\workspace\default-workspace\magpie-perchai\unit.test.mjs" "D:\DSH NEXT\Harness\workspace\default-workspace\magpie-perchai\integration.test.mjs" "D:\DSH NEXT\Harness\workspace\default-workspace\magpie-perchai\login.test.mjs" "D:\DSH NEXT\Harness\workspace\default-workspace\magpie-perchai\browser-login.e2e.test.mjs"
+node --check index.mjs
+node scripts/check.mjs                                  # 自检门：manifest / 契约形状 / 编码纪律
+node --test unit.test.mjs protocol.test.mjs integration.test.mjs login.test.mjs selfcheck.test.mjs
+node --test browser-login.e2e.test.mjs                  # 真实浏览器（会短暂开一个隔离窗口）
 ```
 
-实测输出：**18/18 通过**。`node --check` 对 `index.mjs` 与 `src/*.mjs` 全部通过。
+当前结果：**44 项单元/契约 + 2 项 e2e 全绿，`check` 652 项断言 0 fail**。
 
-- 端到端 mock 网关：`config`、`auth.methods[].authorize`、`auth.loader().fetch`（SSE 转 Chat Completions）、`auth.usage`
-- 登录链路：Cookie 头组装、强会话判定（排除登录前的 CSRF/语言 cookie）、v10 加解密、DPAPI 往返、凭据解析、SQLite cookie 库读取
-- **真实浏览器 e2e**（自动起隔离 Chrome + 本地 mock Perch）：正向 4.7s 等到自动登录并校验通过；负向（回归）用户不登录时等满超时才报错（修复前 0.46s 就提前“成功”抓到 CSRF）
+### 自检记录
 
-### 登录修复记录（2026-12-05）
-
-「登录了还是读取不到登录状态」的根因与修复：
-
-1. **提前成功**：登录前页面就会请求 `/api/perchai/account`（401）并种下 `__Host-` CSRF cookie，旧逻辑把这当成功信号，窗口秒退、只抓到 CSRF、校验 401。现改为三重条件：强会话 cookie（`sb-*`/auth-token 类，排除 CSRF 与 `perch_lang`）+ `/api/perchai/*` 出现 HTTP 200 + 插件侧 `verify()` 实测通过；校验不过继续等，15 秒没等到 200 自动 reload 一次。
-2. **Chrome 启动器误判**：Chrome 的启动器进程会立刻退出（exitCode=0），真正的浏览器进程带调试端口继续活着——旧逻辑把「直接子进程退出」当「用户关窗」。现只认 CDP 连接关闭，清理时用 `Browser.close` 真正关窗。
-3. **本机浏览器导入**：Chrome 127+ 的 v20 App-Bound cookie 无法离线解密、运行中的浏览器 cookie 库被锁（EBUSY）都会给出明确提示，引导改走浏览器登录。
+- 2026-12-05：登录「点了没反应 / 读不到登录态」根因（提前成功抓到 CSRF、把 Chrome 启动器退出当关窗）。
+- 2026-12-13：全面自检（0.1.0 → 0.2.0），协议/额度/错误分层/登录收尾共 24 项发现，修复明细见 [CHANGELOG.md](CHANGELOG.md)。
