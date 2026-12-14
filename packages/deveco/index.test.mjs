@@ -605,3 +605,54 @@ describe("chat refusals", () => {
   })
 })
 
+describe("paste-a-JWT sign-in", () => {
+  test("the api method signs in from a pasted JWT and from a JWT.json blob", async () => {
+    const studio = fakeStudio()
+    const p = plugin(studio, { now: () => 1_000 })
+    const api = p.auth.methods.find((m) => m.type === "api")
+    expect(api).toBeTruthy()
+    const r1 = await api.authorize({ jwt: JWT })
+    expect(r1.type).toBe("success")
+    expect(r1.refresh).toBe(JWT)
+    expect(r1.expires).toBe(1_000 + 30 * 60 * 1000)
+    const r2 = await api.authorize({ jwt: JSON.stringify({ jwtToken: JWT, savedAt: 1 }) })
+    expect(r2.type).toBe("success")
+    expect(r2.refresh).toBe(JWT)
+  })
+
+  test("a non-JWT input fails without signing in", async () => {
+    const studio = fakeStudio()
+    const p = plugin(studio, { now: () => 1_000 })
+    const api = p.auth.methods.find((m) => m.type === "api")
+    const r = await api.authorize({ jwt: "not-a-jwt" })
+    expect(r.type).toBe("failed")
+  })
+
+  test("a JWT for an unverified account fails with the real-name message", async () => {
+    const studio = fakeStudio({ "GET /authrouter/auth/api/jwToken/check": () => json(200, { status: true, userInfo: { accessToken: "a", nationalCode: "CN", realName: "false" } }) })
+    const p = plugin(studio, { now: () => 1_000 })
+    const api = p.auth.methods.find((m) => m.type === "api")
+    const r = await api.authorize({ jwt: JWT })
+    expect(r.type).toBe("failed")
+    expect(r.error).toMatch(/real-name/i)
+  })
+})
+describe("paste-a-JWT input edge cases", () => {
+  test("malformed JSON starting with { falls back to the raw string and fails the authorize", async () => {
+    const p = plugin(fakeStudio(), { now: () => 1_000 })
+    const api = p.auth.methods.find((m) => m.type === "api")
+    const r = await api.authorize({ jwt: "{bad" })
+    expect(r.type).toBe("failed")
+    // validate() rejects it too, since it is not a three-part token
+    const v = api.prompts[0].validate("{bad")
+    expect(v).toBeTruthy()
+  })
+
+  test("a JSON object with a non-string jwtToken is not treated as a token", async () => {
+    const p = plugin(fakeStudio(), { now: () => 1_000 })
+    const api = p.auth.methods.find((m) => m.type === "api")
+    const r = await api.authorize({ jwt: JSON.stringify({ jwtToken: 123 }) })
+    expect(r.type).toBe("failed")
+    expect(api.prompts[0].validate(JSON.stringify({ jwtToken: 123 }))).toBeTruthy()
+  })
+})
