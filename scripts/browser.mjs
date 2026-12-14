@@ -442,15 +442,16 @@ async function stopTree(child, done, cdp, transport) {
       return await Promise.race([done.then(() => true), new Promise(resolve => { timer = setTimeout(() => resolve(false), ms) })])
     } finally { clearTimeout(timer) }
   }
-  if (transport === 'none' && process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) {
+  if (child.exitCode !== null || child.signalCode !== null) return false
+  // macOS Chrome can exit on SIGTERM before flushing cookies (#2518); Browser.close can hang on the login keychain in port mode (#2427).
+  const interrupt = transport === 'none' ? process.platform !== 'win32' : transport === 'port' && process.platform === 'darwin'
+  if (interrupt) {
     // Stopping the network process alongside Chrome can lose the sign-in cookies before they reach disk.
-    child.kill('SIGTERM')
+    child.kill('SIGINT')
+    cdp?.close()
     if (await wait(5000)) return false
-  }
-  if (cdp && !cdp.exited) {
-    // On macOS Browser.close can strand a port-mode Chrome waiting for its login keychain (#2427).
-    if (process.platform === 'darwin' && transport === 'port') child.kill('SIGTERM')
-    else await cdp.send('Browser.close', {}, undefined, 1500).catch(() => {})
+  } else if (cdp && !cdp.exited) {
+    await cdp.send('Browser.close', {}, undefined, 1500).catch(() => {})
     cdp.close()
     if (await wait(3000)) return false
   }

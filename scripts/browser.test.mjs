@@ -204,6 +204,38 @@ test('plain windows reserve the profile without starting CDP', chromium, async (
   await next.close()
 })
 
+for (const transport of ['none', 'port', 'pipe']) test(`a ${transport} sign-in survives immediate close and profile reopen`, chromium, async t => {
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const received = Promise.withResolvers()
+  const server = createServer((req, res) => {
+    if (req.url === '/signin') {
+      res.writeHead(302, { 'Set-Cookie': 'login=local; HttpOnly; Max-Age=300; Path=/', Location: '/ready' })
+    }
+    res.end()
+    if (req.url === '/ready') received.resolve(req.headers.cookie)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const config = { browser, profile, headless: true, args: extraArgs }
+  const window = await openBrowser({ ...config, transport, url: `http://127.0.0.1:${server.address().port}/signin` })
+  let timer
+  try {
+    assert.equal(await Promise.race([received.promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Sign-in redirect timed out')), 15000)
+    })]), 'login=local')
+  } finally {
+    clearTimeout(timer)
+    assert.equal((await window.close()).forced, false)
+  }
+  const reader = await openBrowser({ ...config, transport: 'pipe' })
+  try {
+    const login = (await reader.cookies()).find(c => c.name === 'login' && c.domain === '127.0.0.1')
+    assert.equal(login?.value, 'local')
+    assert.equal(login.httpOnly, true)
+  } finally { await reader.close() }
+})
+
 for (const transport of ['pipe', 'port']) test(`a Chromium page replies over ${transport} and times out on an unresolved promise`, chromium, async (t) => {
   const profile = profileDir()
   t.after(() => rmSync(profile, { recursive: true, force: true }))
