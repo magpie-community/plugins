@@ -3,10 +3,10 @@
 // state required" (platform.sensenova.cn, 2026-11-26, a made-up code: the
 // same request with a state gets past that check). The password sign-in's
 // token host (signin.sensecore.cn) and the console's refresh_token grant
-// don't ask for it. The fake answers the same way, and the browser capture
-// is stood in for, so no Chromium starts.
+// don't ask for it. The exchange tests and real Chromium capture use separate sessions.
 import "./nonet.mjs"
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { findBrowser, startLoginCapture } from "./lib/browser.mjs"
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
@@ -149,3 +149,34 @@ test("browser select resolves two names of one real binary to the first candidat
     rmSync(other, { recursive: true, force: true })
   }
 })
+
+
+const chromium = process.env.BROWSER_TEST
+test.skipIf(!chromium)("SenseNova lets another state pass but captures this sign-in before Chromium sends the callback", async () => {
+  const browser = ["1", "true"].includes(chromium) ? findBrowser() : chromium
+  const requests = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      const { pathname, search } = new URL(req.url)
+      if (pathname === "/favicon.ico") return new Response(null, { status: 204 })
+      requests.push(pathname + search)
+      if (pathname === "/login") return Response.redirect(new URL("/callback?code=old&state=other", req.url))
+      if (search === "?code=old&state=other") return Response.redirect(new URL("/callback?code=current&state=mine", req.url))
+      return new Response("ok")
+    },
+  })
+  let session
+  try {
+    session = await startLoginCapture({
+      browserPath: `"${browser}"`, headless: true, authorizeUrl: new URL("/login", server.url).href,
+      callbackHost: server.url.hostname, expectedState: "mine", timeoutMs: 5000,
+    })
+    expect(await session.result).toMatchObject({ code: "current", state: "mine" })
+    expect(requests).toEqual(["/login", "/callback?code=old&state=other"])
+  } finally {
+    await session?.close()
+    server.stop(true)
+  }
+  expect(existsSync(session.profileDir)).toBe(false)
+}, 30_000)
