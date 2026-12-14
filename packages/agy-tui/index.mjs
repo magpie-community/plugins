@@ -247,6 +247,59 @@ export function tokenFile(home) {
   return path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 }
 
+function cleanEmail(value) {
+  if (typeof value !== "string") return ""
+  const email = value.trim()
+  return email.includes("@") && !/[\r\n]/.test(email) ? email.slice(0, 200) : ""
+}
+
+function jwtEmail(jwt) {
+  if (typeof jwt !== "string") return ""
+  const parts = jwt.split(".")
+  if (parts.length < 2 || !parts[1]) return ""
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"))
+    return cleanEmail(payload?.email)
+  } catch {
+    return ""
+  }
+}
+
+// storedEmail reads the Google email agy saved in the account's token
+// file (id_token_email, else id_token's email claim), "" when it isn't
+// there or can't be read. Local only: this plugin calls none of Google's
+// endpoints.
+export function storedEmail(home) {
+  if (!home) return ""
+  let raw
+  try {
+    raw = fs.readFileSync(tokenFile(home), "utf8")
+  } catch {
+    return ""
+  }
+  let text = raw.trim()
+  if (text.startsWith("go-keyring-base64:")) {
+    text = Buffer.from(text.slice("go-keyring-base64:".length), "base64").toString("utf8")
+  } else if (text.startsWith("go-keyring-encoded:")) {
+    text = Buffer.from(text.slice("go-keyring-encoded:".length), "hex").toString("utf8")
+  }
+  let stored
+  try {
+    stored = JSON.parse(text)
+  } catch {
+    return ""
+  }
+  return cleanEmail(stored?.id_token_email) || jwtEmail(stored?.id_token)
+}
+
+function emailOfAuth(auth) {
+  for (const v of [auth?.accountId, auth?.metadata?.email, auth?.email]) {
+    const email = cleanEmail(v)
+    if (email) return email
+  }
+  return storedEmail(homeOfAuth(auth))
+}
+
 // toolHomes are the folders tool managers keep their tools in, where the
 // user's own runs find them (plugins#2164). An account's agy runs with
 // HOME in the account's home, and so does every program it starts. A
@@ -4836,76 +4889,108 @@ function signIn(agy) {
         } catch (error) {
           return fail(`agy signed in, but ${error.message}`)
         }
-        return { type: "success", key: `agy-tui:${account.id}`, metadata: { agyHome: account.id } }
+        const email = storedEmail(account.home)
+        return {
+          type: "success",
+          key: `agy-tui:${account.id}`,
+          metadata: { agyHome: account.id, ...(email ? { email } : {}) },
+        }
       },
     }
   })
 }
 
-export const AgyTuiPlugin = async () => ({
-  auth: {
-    provider: PROVIDER_ID,
-    methods: [
-      {
-        // agy's own Google sign-in (`agy acp --login`), in the account's
-        // home: magpie opens its link and takes the code the page shows
-        type: "oauth",
-        label: "Sign in with Google",
-        labels: { zh: "使用 Google 登录", "zh-TW": "使用 Google 登入", ja: "Google でサインイン" },
-        authorize: async () => {
-          const agy = findAgy()
-          if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
-          // an agy too old for this plugin (one before 1.5.0 has no
-          // `agy acp --login`) says what to run, not agy's own complaint
-          // about the arguments (wangmaoning on X)
-          const version = await agyVersion(agy)
-          if (version && agyTooOld(version)) return { type: "failed", error: oldAgyError(version, agy) }
-          return signIn(agy)
-        },
+export const AgyTuiPlugin = async ({ client } = {}) => {
+  // Accounts signed in before 0.1.72 have no metadata.email in
+  // plugin-auth.json, so magpie named them "API key …xxxx" from the end of
+  // their agy-tui:<id> handle. Backfill the email agy already kept in
+  // tokenFile(home) on the first hook run for that account.
+  const rememberEmail = async (auth, home) => {
+    if (!auth || !home || typeof client?.auth?.set !== "function") return
+    if ([auth.accountId, auth.metadata?.email, auth.email].some((v) => typeof v === "string" && v.trim() !== "")) return
+    const email = storedEmail(home)
+    if (!email) return
+    const md = auth.metadata && typeof auth.metadata === "object" && !Array.isArray(auth.metadata) ? auth.metadata : {}
+    try {
+      await client.auth.set({ path: { id: PROVIDER_ID }, body: { ...auth, metadata: { ...md, email } } })
+    } catch {}
+  }
+  return {
+    auth: {
+      provider: PROVIDER_ID,
+      // magpie's settle() hook (OpenCode ignores it): two sign-ins for the
+      // same Google email are one account, case-insensitively, including
+      // older sign-ins whose email is only in tokenFile(home) yet.
+      same: (a, b) => {
+        const ea = emailOfAuth(a)
+        const eb = emailOfAuth(b)
+        return ea && eb ? ea.toLowerCase() === eb.toLowerCase() : undefined
       },
-    ],
-    // magpie's usage hook (OpenCode ignores it): the account's quota as
-    // `agy usage` tells it, the agy-cli plugin's read (usage.mjs). magpie
-    // asks it only when the user refreshes the account's card or row.
-    usage: async (getAuth, _provider, { signal } = {}) => {
-      const auth = typeof getAuth === "function" ? await getAuth() : getAuth
-      const home = homeOfAuth(auth)
-      if (!home || !fs.existsSync(tokenFile(home))) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
-      const agy = findAgy()
-      if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
-      const version = await agyVersion(agy)
-      if (!agyHasUsageSubcommand(version)) {
-        return { windows: [], error: `${version ? `agy ${version}` : "this agy"} has no \`agy usage\`, which came in agy ${USAGE_SUBCOMMAND_AGY_VERSION} and is how the quota is read: update agy (agy update)`, signIn: "kept" }
-      }
-      return readUsage(agy, home, { env: agyEnv(home), list: (modelLists.get(home) ?? readModelList(home))?.list ?? [], signal })
+      methods: [
+        {
+          // agy's own Google sign-in (`agy acp --login`), in the account's
+          // home: magpie opens its link and takes the code the page shows
+          type: "oauth",
+          label: "Sign in with Google",
+          labels: { zh: "使用 Google 登录", "zh-TW": "使用 Google 登入", ja: "Google でサインイン" },
+          authorize: async () => {
+            const agy = findAgy()
+            if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
+            // an agy too old for this plugin (one before 1.5.0 has no
+            // `agy acp --login`) says what to run, not agy's own complaint
+            // about the arguments (wangmaoning on X)
+            const version = await agyVersion(agy)
+            if (version && agyTooOld(version)) return { type: "failed", error: oldAgyError(version, agy) }
+            return signIn(agy)
+          },
+        },
+      ],
+      // magpie's usage hook (OpenCode ignores it): the account's quota as
+      // `agy usage` tells it, the agy-cli plugin's read (usage.mjs). magpie
+      // asks it only when the user refreshes the account's card or row.
+      usage: async (getAuth, _provider, { signal } = {}) => {
+        const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+        const home = homeOfAuth(auth)
+        if (!home || !fs.existsSync(tokenFile(home))) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
+        await rememberEmail(auth, home)
+        const agy = findAgy()
+        if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
+        const version = await agyVersion(agy)
+        if (!agyHasUsageSubcommand(version)) {
+          return { windows: [], error: `${version ? `agy ${version}` : "this agy"} has no \`agy usage\`, which came in agy ${USAGE_SUBCOMMAND_AGY_VERSION} and is how the quota is read: update agy (agy update)`, signIn: "kept" }
+        }
+        return readUsage(agy, home, { env: agyEnv(home), list: (modelLists.get(home) ?? readModelList(home))?.list ?? [], signal })
+      },
+      loader: async (getAuth) => {
+        const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+        const home = homeOfAuth(auth)
+        if (home) await rememberEmail(auth, home)
+        return {
+          baseURL: "agy-tui://local",
+          apiKey: "agy-tui",
+          fetch: (input, init) => handle(home, input, init),
+        }
+      },
     },
-    loader: async (getAuth) => {
-      const auth = typeof getAuth === "function" ? await getAuth() : getAuth
-      const home = homeOfAuth(auth)
-      return {
-        baseURL: "agy-tui://local",
-        apiKey: "agy-tui",
-        fetch: (input, init) => handle(home, input, init),
-      }
+    config: async (cfg) => {
+      cfg.provider ??= {}
+      const was = cfg.provider[PROVIDER_ID] ?? {}
+      cfg.provider[PROVIDER_ID] = { npm: NPM, ...was, name: was.name || PROVIDER_NAME }
     },
-  },
-  config: async (cfg) => {
-    cfg.provider ??= {}
-    const was = cfg.provider[PROVIDER_ID] ?? {}
-    cfg.provider[PROVIDER_ID] = { npm: NPM, ...was, name: was.name || PROVIDER_NAME }
-  },
-  provider: {
-    id: PROVIDER_ID,
-    npm: NPM,
-    models: async (_given, ctx) => {
-      const home = homeOfAuth(ctx?.auth)
-      const agy = findAgy()
-      if (!home || !agy) return {}
-      const out = {}
-      for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
-      return out
+    provider: {
+      id: PROVIDER_ID,
+      npm: NPM,
+      models: async (_given, ctx) => {
+        const home = homeOfAuth(ctx?.auth)
+        if (home) await rememberEmail(ctx?.auth, home)
+        const agy = findAgy()
+        if (!home || !agy) return {}
+        const out = {}
+        for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
+        return out
+      },
     },
-  },
-})
+  }
+}
 
 export default { id: PROVIDER_ID, server: AgyTuiPlugin }

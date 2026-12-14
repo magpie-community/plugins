@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -1833,6 +1833,140 @@ test("an account's home is never a path out of its folder", () => {
   expect(homeOfAuth({ metadata: { agyHome: "../../etc" } })).toBeNull()
   expect(homeOfAuth({ key: "agy-tui:../x" })).toBeNull()
   expect(homeOfAuth({ key: "agy-tui:abcdef0123456789" })).toEndWith(path.join("agy-tui", "accounts", "abcdef0123456789"))
+})
+
+test("storedEmail reads id_token_email, falls back to id_token JWT, and ignores broken or missing files", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-email-"))
+  const file = tokenFile(home)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const jwt = (payload) => `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`
+  try {
+    expect(storedEmail(home)).toBe("")
+    fs.writeFileSync(file, JSON.stringify({ token: { access_token: "a" }, id_token_email: "  alice@example.com  " }))
+    expect(storedEmail(home)).toBe("alice@example.com")
+    // id_token JWT email claim fallback when id_token_email is absent
+    fs.writeFileSync(file, JSON.stringify({ token: { access_token: "a" }, id_token: jwt({ email: "bob@example.com" }) }))
+    expect(storedEmail(home)).toBe("bob@example.com")
+    // go-keyring-base64 and go-keyring-encoded wrappers
+    const json = JSON.stringify({ token: { access_token: "a" }, id_token_email: "b64@example.com" })
+    fs.writeFileSync(file, "go-keyring-base64:" + Buffer.from(json).toString("base64"))
+    expect(storedEmail(home)).toBe("b64@example.com")
+    fs.writeFileSync(file, "go-keyring-encoded:" + Buffer.from(json).toString("hex"))
+    expect(storedEmail(home)).toBe("b64@example.com")
+    // malformed or non-email values never fabricate a name
+    for (const bad of ["{half", JSON.stringify({ id_token_email: "not-an-email" }), JSON.stringify({ id_token_email: "a@b\nc" }), JSON.stringify({ id_token: "bad.jwt" }), JSON.stringify({})]) {
+      fs.writeFileSync(file, bad)
+      expect(storedEmail(home)).toBe("")
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("legacy accounts without metadata.email are backfilled from tokenFile and deduplicated by email", async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-backfill-"))
+  const idA = "1ccd63054ae31ba8"
+  const idB = "bf541c352faa8f17"
+  const homeA = path.join(state, "agy-tui", "accounts", idA)
+  const homeB = path.join(state, "agy-tui", "accounts", idB)
+  fs.mkdirSync(path.dirname(tokenFile(homeA)), { recursive: true })
+  fs.mkdirSync(path.dirname(tokenFile(homeB)), { recursive: true })
+  fs.writeFileSync(tokenFile(homeA), JSON.stringify({ token: { access_token: "a" }, id_token_email: "alice@example.com" }))
+  fs.writeFileSync(tokenFile(homeB), JSON.stringify({ token: { access_token: "b" }, id_token_email: "bob@example.com" }))
+  const saved = []
+  const client = { auth: { set: async (arg) => { saved.push(arg) } } }
+  const prevState = process.env.XDG_STATE_HOME
+  const prevAgy = process.env.AGY_PATH
+  process.env.XDG_STATE_HOME = state
+  process.env.AGY_PATH = path.join(state, "no-such-agy")
+  try {
+    const mod = await import("./index.mjs?email-backfill")
+    const hooks = await mod.AgyTuiPlugin({ client })
+    const legacyA = { type: "api", key: `agy-tui:${idA}`, metadata: { agyHome: idA } }
+    // loader backfills metadata.email while preserving type, key and agyHome
+    await hooks.auth.loader(async () => legacyA)
+    expect(saved).toEqual([{ path: { id: "agy-tui" }, body: { type: "api", key: `agy-tui:${idA}`, metadata: { agyHome: idA, email: "alice@example.com" } } }])
+    saved.length = 0
+    // already named: no write
+    await hooks.auth.loader(async () => ({ ...legacyA, metadata: { agyHome: idA, email: "alice@example.com" } }))
+    await hooks.auth.loader(async () => ({ ...legacyA, accountId: "alice@example.com" }))
+    expect(saved).toEqual([])
+    // usage backfills even before agy binary checks return
+    await hooks.auth.usage(async () => legacyA)
+    expect(saved).toHaveLength(1)
+    expect(saved[0].body.metadata).toEqual({ agyHome: idA, email: "alice@example.com" })
+    saved.length = 0
+    // models hook backfills even when agy isn't found
+    await hooks.provider.models(undefined, { auth: legacyA })
+    expect(saved).toHaveLength(1)
+    expect(saved[0].body.metadata).toEqual({ agyHome: idA, email: "alice@example.com" })
+    // a failing client.auth.set never breaks loader
+    const broken = await mod.AgyTuiPlugin({ client: { auth: { set: async () => { throw new Error("disk full") } } } })
+    expect((await broken.auth.loader(async () => legacyA)).apiKey).toBe("agy-tui")
+    // auth.same matches a fresh sign-in against a legacy account by its token file, case-insensitively
+    expect(hooks.auth.same({ type: "api", key: "agy-tui:0000000000000001", metadata: { agyHome: "0000000000000001", email: "ALICE@EXAMPLE.COM" } }, legacyA)).toBe(true)
+    expect(hooks.auth.same(legacyA, { type: "api", key: `agy-tui:${idB}`, metadata: { agyHome: idB } })).toBe(false)
+    expect(hooks.auth.same(legacyA, { type: "api", key: "agy-tui:deadbeefdeadbeef", metadata: { agyHome: "deadbeefdeadbeef" } })).toBeUndefined()
+  } finally {
+    if (prevState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = prevState
+    if (prevAgy === undefined) delete process.env.AGY_PATH
+    else process.env.AGY_PATH = prevAgy
+    fs.rmSync(state, { recursive: true, force: true })
+  }
+})
+
+describe.skipIf(process.platform === "win32")("sign-in saves the Google email from agy's token file", () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-signin-email-")))
+  const state = path.join(tmp, "state")
+  const agy = path.join(tmp, "agy")
+  const tokenPayload = path.join(tmp, "token.json")
+  const saved = {}
+  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+
+  beforeAll(() => {
+    fs.writeFileSync(agy, [
+      "#!/bin/sh",
+      `case "$1" in`,
+      `  --help) echo "Usage: agy [flags]" ;;`,
+      `  --version) echo "1.5.30" ;;`,
+      `  models) echo "gemini-3.8-flash  Gemini 3.8 Flash" ;;`,
+      `  acp)`,
+      `    echo "https://accounts.google.com/o/oauth2/auth?state=test"`,
+      `    read code`,
+      `    mkdir -p "$HOME/.gemini/antigravity-cli"`,
+      `    cp '${tokenPayload}' "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
+      `    exit 0`,
+      `    ;;`,
+      `  *) exit 1 ;;`,
+      `esac`,
+    ].join("\n") + "\n", { mode: 0o755 })
+    set("XDG_STATE_HOME", state)
+    set("AGY_PATH", agy)
+  })
+  afterAll(() => {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test("callback records metadata.email when agy writes id_token_email, and omits it when absent", async () => {
+    const mod = await import("./index.mjs?signin-email")
+    const hooks = await mod.AgyTuiPlugin()
+    fs.writeFileSync(tokenPayload, JSON.stringify({ token: { access_token: "a", refresh_token: "r" }, id_token_email: "alice@example.com" }))
+    const a1 = await hooks.auth.methods[0].authorize()
+    expect(a1.url).toContain("https://accounts.google.com/")
+    const r1 = await a1.callback("auth-code")
+    expect(r1.type).toBe("success")
+    expect(r1.metadata.email).toBe("alice@example.com")
+    expect(r1.key).toBe(`agy-tui:${r1.metadata.agyHome}`)
+
+    fs.writeFileSync(tokenPayload, JSON.stringify({ token: { access_token: "a", refresh_token: "r" } }))
+    const a2 = await hooks.auth.methods[0].authorize()
+    const r2 = await a2.callback("auth-code")
+    expect(r2.type).toBe("success")
+    expect("email" in r2.metadata).toBe(false)
+    expect(r2.key).toBe(`agy-tui:${r2.metadata.agyHome}`)
+  })
 })
 
 // agy sends Google the folder of a seeded conversation's workspace (the
