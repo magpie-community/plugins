@@ -472,3 +472,82 @@ test("decodeJwt reads the account from the JWT", () => {
   expect(decodeJwt(JWT).userName).toBe("alice")
   expect(decodeJwt("garbage")).toEqual({})
 })
+
+describe("chat refusals", () => {
+  const auth = { type: "oauth", access: "at-1", refresh: JWT, expires: 60 * 60 * 1000 }
+  const loader = (studio) => plugin(studio).auth.loader(async () => auth)
+  const sent = async (studio, body) => {
+    const l = await loader(studio)
+    const res = await l.fetch(`${MAAS}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-session-affinity": "ses_refuse" },
+      body: JSON.stringify(body),
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    return res
+  }
+
+  test("a body that names its status is answered with that status", async () => {
+    const refused = { error: { message: "New session request rate exceeded. Please retry later.", type: "UserSessionLimitExceeded", code: "403" } }
+    const studio = fakeStudio({ "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(200, refused) })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual(refused)
+    // the call's turn is over either way: DevEco Code leaves the queue on a refusal too
+    expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+  })
+
+  test("a streamed call refused with JSON is answered with that status", async () => {
+    const refused = { error: { message: "The model is currently under high demand.", type: "WaitingInLine", code: "429" } }
+    const studio = fakeStudio({ "POST /sse/codeGenie/maas/v2/chat/completions": () => json(200, refused) })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(429)
+    expect(await res.json()).toEqual(refused)
+  })
+
+  test("an answer is handed on as it came, its body intact", async () => {
+    const answer = { id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "hi" } }] }
+    const studio = fakeStudio({ "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(200, answer) })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(answer)
+  })
+
+  test("a stream is handed on as it came", async () => {
+    const studio = fakeStudio({ "POST /sse/codeGenie/maas/v2/chat/completions": () => new Response("data: {}\n\ndata: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } }) })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toBe("text/event-stream")
+    expect(await res.text()).toContain("[DONE]")
+  })
+
+  test("a stream whose first frame is a refusal is answered with that status", async () => {
+    const refused = { error: { message: "The model is currently under high demand. You are now in position 2 of the queue.", type: "WaitingInLine", code: "429" } }
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () =>
+        new Response(`data: ${JSON.stringify(refused)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(429)
+    expect((await res.json()).error.type).toBe("WaitingInLine")
+    expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+  })
+
+  test("a stream that answers keeps every frame, the probed ones too", async () => {
+    const frames = [
+      `data: ${JSON.stringify({ id: "chunk-1", choices: [{ index: 0, delta: { content: "he" } }] })}\n\n`,
+      `data: ${JSON.stringify({ id: "chunk-2", choices: [{ index: 0, delta: { content: "llo" } }] })}\n\n`,
+      "data: [DONE]\n\n",
+    ].join("")
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).toContain("chunk-1")
+    expect(text).toContain("chunk-2")
+    expect(text).toContain("[DONE]")
+  })
+})
+
