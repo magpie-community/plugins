@@ -247,6 +247,26 @@ export async function connectCDP(endpoint, { timeout = 15000 } = {}) {
   return socketClient(url, timeout)
 }
 
+async function evaluateIn(send, expression) {
+  const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (exceptionDetails) throw fail('page_evaluate_failed', exceptionDetails.exception?.description?.split('\n')[0] ?? exceptionDetails.text ?? 'Page evaluation failed')
+  return result?.value
+}
+
+function firstPage(cdp) {
+  let attached
+  return async () => attached ??= (async () => {
+    const { targetInfos = [] } = await cdp.send('Target.getTargets')
+    const page = targetInfos.find(target => target.type === 'page')
+    if (!page) throw fail('browser_page_missing', 'The browser has no page')
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })
+    if (!sessionId) throw fail('cdp_error', 'Chromium returned no page session')
+    return { targetId: page.targetId, sessionId }
+  })()
+}
+
+const noCDP = () => fail('browser_capability', 'This browser window has no debugging connection')
+
 async function portClient(file, child, timeout) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
@@ -316,8 +336,31 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
     if (transport === 'pipe') cdp = pipeClient(child, timeout)
     if (transport === 'port') cdp = await portClient(file, child, timeout)
     if (cdp) await cdp.send('Browser.getVersion')
+    const page = cdp ? firstPage(cdp) : null
     return {
       send: cdp?.send, close,
+      async pages() {
+        if (!cdp) throw noCDP()
+        const { targetInfos = [] } = await cdp.send('Target.getTargets')
+        return targetInfos.filter(target => target.type === 'page' && typeof target.url === 'string').map(target => target.url)
+      },
+      async url() { return (await this.pages())[0] ?? '' },
+      async goto(target) {
+        if (!cdp) throw noCDP()
+        const { sessionId } = await page()
+        const { errorText } = await cdp.send('Page.navigate', { url: target }, sessionId)
+        if (errorText) throw fail('page_navigate_failed', `Cannot open ${target}: ${errorText}`)
+      },
+      async evaluate(expression) {
+        if (!cdp) throw noCDP()
+        const { sessionId } = await page()
+        return evaluateIn((method, params) => cdp.send(method, params, sessionId), expression)
+      },
+      async cookies() {
+        if (!cdp) throw noCDP()
+        const { cookies } = await cdp.send('Storage.getCookies')
+        return cookies
+      },
       get exited() { return child.exitCode !== null || child.signalCode !== null || !!cdp?.exited },
       get startupError() { return startupError },
     }
@@ -361,18 +404,32 @@ export async function openIsolatedTab(connection, { url, createContext = false, 
       if (!tab) closed = true
       return tab ? [tab.url] : []
     },
+    async url() { return (await this.pages())[0] ?? '' },
     async cookies() {
       if (closed) return []
       const { cookies } = await connection.send('Storage.getCookies', { browserContextId })
       return cookies
     },
+    async goto(target) {
+      if (closed) throw fail('cdp_closed', 'Tab is closed')
+      const { errorText } = await connection.send('Page.navigate', { url: target }, await this._session())
+      if (errorText) throw fail('page_navigate_failed', `Cannot open ${target}: ${errorText}`)
+    },
+    async evaluate(expression) {
+      if (closed) throw fail('cdp_closed', 'Tab is closed')
+      return evaluateIn((method, params) => this.send(method, params), expression)
+    },
+    async _session() {
+      // Cookie-only callers need no debugger attached to the page where the user signs in.
+      attached ??= connection.send('Target.attachToTarget', { targetId, flatten: true }).then(({ sessionId }) => {
+        if (!sessionId) throw fail('cdp_error', 'Chromium returned no page session')
+        return sessionId
+      })
+      return attached
+    },
     async send(method, params) {
       if (closed) throw fail('cdp_closed', 'Tab is closed')
-      // Cookie-only callers need no debugger attached to the page where the user signs in.
-      attached ??= connection.send('Target.attachToTarget', { targetId, flatten: true })
-      const { sessionId } = await attached
-      if (!sessionId) throw fail('cdp_error', 'Chromium returned no page session')
-      return connection.send(method, params, sessionId)
+      return connection.send(method, params, await this._session())
     },
     close({ keepContext = false } = {}) {
       return closing ??= (async () => {

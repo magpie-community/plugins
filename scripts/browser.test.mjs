@@ -230,6 +230,33 @@ test('disconnecting a client does not create or close any tabs on the external b
   }
 })
 
+test('a local browser opens its pages, navigates, evaluates and reads cookies as behaviors', chromium, async t => {
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    if (req.url === '/next') res.setHeader('Set-Cookie', 'session=local; HttpOnly; Path=/')
+    res.end(`<title>${req.url === '/next' ? 'next' : 'start'}</title>`)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}`
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const handle = await openBrowser({ browser, profile, transport: 'port', headless: true, url: base + '/start', args: extraArgs })
+  try {
+    assert.deepEqual(await handle.pages(), [base + '/start'])
+    assert.equal(await handle.url(), base + '/start')
+    assert.equal(await handle.evaluate('document.title'), 'start')
+    assert.deepEqual(await handle.cookies(), [])
+    await handle.goto(base + '/next')
+    for (const end = Date.now() + 10000; Date.now() < end && (await handle.url()) !== base + '/next';) await new Promise(r => setTimeout(r, 30))
+    assert.equal(await handle.url(), base + '/next')
+    assert.equal(await handle.evaluate('document.title'), 'next')
+    assert.equal((await handle.cookies()).find(c => c.name === 'session')?.value, 'local')
+  } finally {
+    assert.equal((await handle.close()).forced, false)
+  }
+})
+
 test('automation uses only the selected tab and can resume its isolated session', chromium, async t => {
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html')
@@ -252,9 +279,9 @@ test('automation uses only the selected tab and can resume its isolated session'
       if (result.value) break
       await new Promise(resolve => setTimeout(resolve, 30))
     }
-    await a.send('Runtime.evaluate', { expression: 'document.querySelector("a").click()' })
-    while (Date.now() < end && (await a.pages())[0] !== url + 'done') await new Promise(resolve => setTimeout(resolve, 30))
-    assert.deepEqual(await a.pages(), [url + 'done'])
+    await a.evaluate('document.querySelector("a").click()')
+    for (; Date.now() < end && (await a.url()) !== url + 'done';) await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(await a.url(), url + 'done')
     assert.deepEqual(await b.pages(), [url])
     assert.deepEqual(await b.cookies(), [])
     await a.close({ keepContext: true })
