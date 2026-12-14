@@ -57,6 +57,14 @@ magpie renews it 5 minutes before it is due. A JWT Huawei no
 longer takes ends the sign-in; a renewal that fails for now keeps it. Since DevEco Code uses the
 same ports, don't sign in to both at the same moment.
 
+**Paste a JWT token** is the second sign-in method, for headless or remote machines where the
+browser loopback (`127.0.0.1`) cannot be reached. It takes a JWT token typed by hand — either the
+bare token or the contents of a `JWT.json` — and checks it the same way as the browser sign-in:
+the account must be a mainland China HUAWEI ID with real-name verification, and the JWT must come
+from an account that has **already accepted DevEco Code's product agreements** (see *Who can use
+it* above — the agreement record is still required). It signs in with the same 30-minute access
+token and lasting JWT as the browser method.
+
 ## Models
 
 The account's own list from `codeGenie/modelConfig`, with the ids its exclusion list names left
