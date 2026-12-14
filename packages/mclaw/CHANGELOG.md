@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.13 — 2026-12-14
+
+- 登录 Cookie 读取与续期页面导航改用共享 Runtime 的 `cookies()`、`page()`、`page.goto()` 操作，插件不再直接发送 CDP 命令；Runtime 的原始 `send()` 保留给更高层调用。
+
 ## 0.5.12 — 2026-12-14
 
 - 「找不到浏览器」错误文案把 Brave 一并列出（自动发现本就会探测 Brave），并明确建议安装 Chrome / Microsoft Edge / Brave，`MCLAW_CHROME_PATH` 示例改为通用的 `/path/to/browser`。

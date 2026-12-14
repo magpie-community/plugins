@@ -1,9 +1,9 @@
-import { accessSync, constants, statSync } from 'node:fs'
+import { constants } from 'node:fs'
 import { access, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { browserCandidatePaths, browserCandidates as installed, openBrowser } from './browser-runtime.mjs'
+import { browserCandidatePaths, browserCandidates as installed, isExecutableFile, openBrowser } from './browser-runtime.mjs'
 export { installed as installedBrowserCandidates }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -36,17 +36,7 @@ export { browserCandidatePaths as browserCandidates }
 
 const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium / Brave。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome、Microsoft Edge 或 Brave，或设置 MCLAW_CHROME_PATH=/path/to/browser 指向可执行文件。'
 
-/** 同步可执行判定：选择列表与 validateBrowserExecutable 共用同一规则。
- *  POSIX 要求 X_OK；Windows 只有 F_OK 的语义。 */
-export function isExecutableFile(path, platform = process.platform) {
-  try {
-    if (!statSync(path).isFile()) return false
-    accessSync(path, platform === 'win32' ? constants.F_OK : constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
+export { isExecutableFile }
 
 /** 显式路径的可用性与requireBrowser共用一份校验。 */
 export async function validateBrowserExecutable(path, platform = process.platform) {
@@ -123,7 +113,7 @@ export async function openMclawBrowser({ headless = true, startUrl = 'about:blan
 /** 读移动云登录 Cookie（含 httpOnly；CDP 直读浏览器 Cookie 库）。
  *  返回 { name, value, expiresMs }（expiresMs 为 0 表示会话 Cookie）。 */
 export async function harvestYunAuth(browser) {
-  const { cookies = [] } = await browser.send('Storage.getCookies').catch(() => ({}))
+  const cookies = await browser.cookies().catch(() => [])
   const hits = cookies.filter((c) => c?.name === 'authorization' && /(^|\.)yun\.139\.com$/i.test(String(c?.domain ?? '')))
   const pick = hits.find((c) => c?.value) ?? hits[0]
   if (!pick?.value) return undefined
@@ -180,12 +170,8 @@ export async function browserRefreshHarvest({ profilePath, browser: executable, 
     const deadline = Date.now() + timeoutMs
     let cookie = await harvestYunAuth(browser).catch(() => undefined)
     if (!cookie) {
-      const { targetInfos } = await browser.send('Target.getTargets')
-      const page = targetInfos.find(target => target.type === 'page')
-      if (page) {
-        const { sessionId } = await browser.send('Target.attachToTarget', { targetId: page.targetId, flatten: true })
-        await browser.send('Page.navigate', { url: 'https://yun.139.com/' }, sessionId).catch(() => {})
-      }
+      const page = await browser.page({ timeout: 0 }).catch(() => null)
+      await page?.goto('https://yun.139.com/').catch(() => {})
     }
     // 等 settle 窗口（页面应用启动 + 可能的 tokenRefresh），Cookie 有变化就用新的。
     const first = cookie?.value

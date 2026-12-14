@@ -11,7 +11,7 @@ export const browserTargets = readdirSync(join(root, 'packages'), { withFileType
   const manifest = join(root, path, 'package.json')
   if (!existsSync(manifest)) return []
   const { files } = JSON.parse(readFileSync(manifest, 'utf8'))
-  return files?.includes(runtime) ? [`${path}/${runtime}`] : []
+  return [runtime, `lib/${runtime}`].filter(file => files?.includes(file)).map(file => `${path}/${file}`)
 })
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {

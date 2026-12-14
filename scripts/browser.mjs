@@ -1,6 +1,7 @@
 // Dist installs cannot resolve package dependencies; edit scripts/browser.mjs and run scripts/sync-browser.mjs.
 import { execFileSync, spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -50,7 +51,7 @@ export function windowsBrowserPath(command) {
 
 export function browserCandidatePaths({ platform = process.platform, env = process.env } = {}) {
   if (platform === 'win32') {
-    const roots = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean)
+    const roots = [env.PROGRAMFILES || env.ProgramFiles, env['PROGRAMFILES(X86)'] || env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean)
     const paths = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe', 'BraveSoftware/Brave-Browser/Application/brave.exe']
     return paths.flatMap(file => roots.map(root => win32.join(root, file)))
       .concat(env.LOCALAPPDATA ? [win32.join(env.LOCALAPPDATA, 'Chromium/Application/chrome.exe')] : [])
@@ -65,14 +66,14 @@ export function browserCandidatePaths({ platform = process.platform, env = proce
     '/usr/bin/microsoft-edge', '/snap/bin/chromium', '/opt/google/chrome/chrome', '/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave']
 }
 
-export function browserCandidates({ explicit, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
+export function browserCandidates({ explicit, preferred, edgeFirst = false, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
   const path = platform === 'win32' ? win32 : posix
   if (explicit) {
     const file = explicit.trim().replace(/^"(.*)"$/, '$1')
     if (!file) return []
     const one = path.resolve(/^~[\\/]/.test(file) ? path.join(env.HOME || env.USERPROFILE || homedir(), file.slice(2)) : file)
     if (exists(one)) return [one]
-    const names = platform === 'win32' ? ['chrome.exe', 'msedge.exe', 'chromium.exe', 'brave.exe'] : ['chrome', 'chromium', 'google-chrome', 'msedge', 'brave']
+    const names = platform === 'win32' ? ['chrome.exe', 'msedge.exe', 'chromium.exe', 'brave.exe'] : ['chrome', 'chromium', 'google-chrome', 'msedge', 'brave', 'chrome.exe', 'msedge.exe', 'chromium.exe']
     if (/\.app$/i.test(one)) names.unshift(path.join('Contents', 'MacOS', path.basename(one).slice(0, -4)))
     return names.map(name => path.join(one, name)).filter(exists)
   }
@@ -80,13 +81,63 @@ export function browserCandidates({ explicit, platform = process.platform, env =
   // defaultBrowser is the test seam for Windows default-browser discovery;
   // absent that, keep #2462's real registry probe (only in the real process
   // environment, so unit tests never read the host registry).
-  const preferred = defaultBrowser === undefined
+  const registered = defaultBrowser === undefined
     ? (platform === 'win32' && process.platform === 'win32' && env === process.env
       ? (() => { try { return windowsBrowserPath(defaultCommand()) } catch {} })()
       : undefined)
     : (typeof defaultBrowser === 'string' ? windowsBrowserPath(defaultBrowser) : undefined)
-  if (preferred) paths.unshift(preferred)
+  if (edgeFirst) {
+    const x86 = env['PROGRAMFILES(X86)'] || env['ProgramFiles(x86)']
+    const rank = file => (EDGE_RE.test(executableName(file)) ? 0 : 2) + (x86 && file.startsWith(x86) ? 0 : 1)
+    paths.sort((a, b) => rank(a) - rank(b))
+  }
+  if (registered) paths.unshift(registered)
+  if (preferred) paths.unshift(...browserCandidates({ explicit: preferred, platform, env, exists }))
   return [...new Set(paths)].filter(exists)
+}
+
+export function cleanBrowserEnv(env) {
+  const clean = { ...env }
+  for (const key of ['__COMPAT_LAYER', 'COMPAT_LAYER', 'CHROME_HEADLESS', 'ELECTRON_RUN_AS_NODE']) delete clean[key]
+  return clean
+}
+
+export function isExecutableFile(path, platform = process.platform) {
+  if (!isFile(path)) return false
+  try { accessSync(path, platform === 'win32' ? constants.F_OK : constants.X_OK); return true } catch { return false }
+}
+
+export function browserName(path) {
+  const parts = String(path ?? '').split(/[\\/]+/).filter(Boolean)
+  const base = parts.pop() ?? ''
+  const stem = base.replace(/\.exe$/i, '')
+  const key = stem.toLowerCase().replace(/[\s_]+/g, '-')
+  // Windows Chromium also ships as chrome.exe; only the installation directory distinguishes it.
+  const dirs = parts.join('/').toLowerCase()
+  if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return 'Edge'
+  if (/^chromium(-browser)?$/.test(key) || (base.toLowerCase() === 'chrome.exe' && /(^|\/)chromium(\/|$)/.test(dirs))) return 'Chromium'
+  if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return 'Brave'
+  if (key === 'chrome' || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return 'Chrome'
+  return stem
+}
+
+export function browserInstallations(paths, { numberFirst = true } = {}) {
+  const seen = new Set(), installs = new Set(), counts = new Map(), entries = []
+  for (const path of paths) {
+    let real = path
+    try { real = realpathSync(path) } catch {}
+    const name = browserName(path)
+    // A wrapper and a binary in the same installation can have different real paths.
+    const cut = Math.max(real.lastIndexOf('/'), real.lastIndexOf('\\'))
+    const key = `${name}\0${cut < 0 ? real : real.slice(0, cut)}`
+    if (seen.has(real) || installs.has(key)) continue
+    seen.add(real)
+    installs.add(key)
+    const ordinal = (counts.get(name) ?? 0) + 1
+    counts.set(name, ordinal)
+    entries.push({ path, name, ordinal })
+  }
+  return entries.map(({ path, name, ordinal }) => ({ path, label: counts.get(name) > 1 && (numberFirst || ordinal > 1) ? `${name} ${ordinal}` : name }))
 }
 
 export function browserArgs({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [] }) {
@@ -160,16 +211,27 @@ function client(write, disconnect, timeout) {
     if (closed) return
     closed = true
     for (const finish of pending.values()) finish(fail('cdp_closed', 'DevTools connection closed'))
+    for (const events of sessions.values()) events.emit('close')
+    sessions.clear()
     disconnect()
   }
   function receive(raw) {
     let message
     try { message = JSON.parse(raw) } catch { return }
     const finish = pending.get(message.id)
-    if (!finish) return
-    if (message.error) finish(fail('cdp_error', message.error.message))
-    else finish(null, message.result ?? {})
+    if (finish) {
+      if (message.error) finish(fail('cdp_error', message.error.message))
+      else finish(null, message.result ?? {})
+    } else if (message.method === 'Target.detachedFromTarget') {
+      const { sessionId } = message.params
+      sessions.get(sessionId)?.emit('close')
+      sessions.delete(sessionId)
+    } else if (message.sessionId && message.method) {
+      sessions.get(message.sessionId)?.emit(message.method, message.params)
+    }
   }
+  const sessions = new Map()
+  function subscribe(sessionId, events) { sessions.set(sessionId, events) }
   function send(method, params = {}, sessionId, wait = timeout) {
     if (closed) return Promise.reject(fail('cdp_closed', 'DevTools connection closed'))
     const id = ++nextId
@@ -185,7 +247,7 @@ function client(write, disconnect, timeout) {
       try { write(JSON.stringify({ id, method, params, sessionId })) } catch (error) { finish(error) }
     })
   }
-  return { receive, close, send, get exited() { return closed } }
+  return { receive, close, send, subscribe, get exited() { return closed } }
 }
 
 function pipeClient(child, timeout) {
@@ -247,6 +309,119 @@ export async function connectCDP(endpoint, { timeout = 15000 } = {}) {
   return socketClient(url, timeout)
 }
 
+async function evaluateIn(send, expression) {
+  const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (exceptionDetails) throw fail('page_evaluate_failed', exceptionDetails.exception?.description?.split('\n')[0] ?? exceptionDetails.text ?? 'Page evaluation failed')
+  return result?.value
+}
+
+const noCDP = () => fail('browser_capability', 'This browser window has no debugging connection')
+
+async function until(read, timeout) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    const value = await read()
+    if (value !== undefined) return value
+    if (Date.now() >= deadline) throw timedOut('Timed out waiting for a browser page')
+    await sleep(Math.min(50, deadline - Date.now()))
+  }
+}
+
+function pageActions(send, exited) {
+  // Target.getTargetInfo can advertise a pending navigation while the old document still runs.
+  const url = async () => {
+    if (exited()) return ''
+    const { frameTree: { frame } } = await send('Page.getFrameTree')
+    return frame.url + (frame.urlFragment ?? '')
+  }
+  return {
+    send, url,
+    evaluate(expression, arg) {
+      return evaluateIn(send, typeof expression === 'function'
+        ? `(${expression})(${arg === undefined ? 'undefined' : JSON.stringify(arg)})` : expression)
+    },
+    async goto(target) {
+      const { errorText } = await send('Page.navigate', { url: target })
+      if (errorText) throw fail('page_navigate_failed', `Cannot open ${target}: ${errorText}`)
+    },
+    waitForURL(match, { timeout = 30000 } = {}) {
+      return until(async () => {
+        const value = await url()
+        if (exited()) throw fail('cdp_closed', 'Tab is closed')
+        if (match(value)) return value
+      }, timeout)
+    },
+  }
+}
+
+async function attach(cdp, targetId) {
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+  if (!sessionId) throw fail('cdp_error', 'Chromium returned no page session')
+  return sessionId
+}
+
+async function routeRequests(send, events, urlPattern, handler) {
+  if (events.listenerCount('Fetch.requestPaused')) throw fail('browser_busy', 'A request route is already active')
+  async function paused({ requestId, request }) {
+    let answered = false
+    const respond = (method, params) => {
+      if (answered) return
+      answered = true
+      return send(method, { requestId, ...params })
+    }
+    const abort = () => respond('Fetch.failRequest', { errorReason: 'Aborted' })
+    try {
+      await handler({
+        url: () => request.url, method: () => request.method, abort,
+        continue: () => respond('Fetch.continueRequest', {}),
+        fulfill: ({ body, contentType = 'text/html; charset=utf-8' }) => respond('Fetch.fulfillRequest', {
+          responseCode: 200, responseHeaders: [{ name: 'content-type', value: contentType }],
+          body: Buffer.from(body).toString('base64'),
+        }),
+      })
+    } finally {
+      // An unanswered interception must neither stall navigation nor reach the network.
+      if (!answered) await abort()
+    }
+  }
+  const listener = params => paused(params).catch(() => {})
+  events.on('Fetch.requestPaused', listener)
+  try { await send('Fetch.enable', { patterns: [{ urlPattern, requestStage: 'Request' }] }) }
+  catch (error) { events.off('Fetch.requestPaused', listener); throw error }
+  return async () => {
+    if (!events.listeners('Fetch.requestPaused').includes(listener)) return
+    events.off('Fetch.requestPaused', listener)
+    await send('Fetch.disable')
+  }
+}
+
+async function localPage(cdp, targetId) {
+  const sessionId = await attach(cdp, targetId)
+  let closed = false
+  const events = new EventEmitter()
+  events.once('close', () => { closed = true })
+  cdp.subscribe(sessionId, events)
+  const exited = () => closed || cdp.exited
+  const send = async (method, params) => {
+    if (exited()) throw fail('cdp_closed', 'Tab is closed')
+    return cdp.send(method, params, sessionId)
+  }
+  return {
+    ...pageActions(send, exited), targetId,
+    get exited() { return exited() },
+    route: (pattern, handler) => routeRequests(send, events, pattern, handler),
+    on(method, fn) {
+      events.on(method, fn)
+      return () => events.off(method, fn)
+    },
+    async close() {
+      if (exited()) return
+      await cdp.send('Target.closeTarget', { targetId })
+      closed = true
+    },
+  }
+}
+
 async function portClient(file, child, timeout) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
@@ -266,6 +441,11 @@ async function stopTree(child, done, cdp, transport) {
     try {
       return await Promise.race([done.then(() => true), new Promise(resolve => { timer = setTimeout(() => resolve(false), ms) })])
     } finally { clearTimeout(timer) }
+  }
+  if (transport === 'none' && process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) {
+    // Stopping the network process alongside Chrome can lose the sign-in cookies before they reach disk.
+    child.kill('SIGTERM')
+    if (await wait(5000)) return false
   }
   if (cdp && !cdp.exited) {
     // On macOS Browser.close can strand a port-mode Chrome waiting for its login keychain (#2427).
@@ -288,7 +468,7 @@ async function stopTree(child, done, cdp, transport) {
   throw fail('browser_close_failed', 'Chromium did not exit')
 }
 
-export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, spawnProcess = spawn }) {
+export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, spawnProcess = spawn, env }) {
   if (!browser) throw fail('browser_missing', 'No Chromium executable configured')
   if (!isFile(browser)) throw fail('browser_launch_failed', 'Chromium executable not found')
   const command = browserArgs({ browser, profile, transport, headless, url, args })
@@ -306,7 +486,7 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
     if (transport === 'port') await rm(file, { force: true })
     const stdio = ['ignore', 'ignore', 'pipe']
     if (transport === 'pipe') stdio.push('pipe', 'pipe')
-    child = spawnProcess(browser, command, { stdio, detached: process.platform !== 'win32' })
+    child = spawnProcess(browser, command, { stdio, detached: process.platform !== 'win32', env })
     child.stderr?.on('data', chunk => {
       if (/No usable sandbox|Failed to move to new namespace|Running as root without --no-sandbox/i.test(chunk)) startupError = 'Chromium 无法启用沙箱，请检查用户命名空间设置。'
       if (/Missing X server|cannot open display/i.test(chunk)) startupError = 'Chromium 无法连接显示服务，请检查 DISPLAY。'
@@ -316,8 +496,28 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
     if (transport === 'pipe') cdp = pipeClient(child, timeout)
     if (transport === 'port') cdp = await portClient(file, child, timeout)
     if (cdp) await cdp.send('Browser.getVersion')
+    const targets = async () => {
+      if (!cdp) throw noCDP()
+      const { targetInfos } = await cdp.send('Target.getTargets')
+      return targetInfos.filter(t => t.type === 'page' && typeof t.url === 'string')
+    }
+    const page = async ({ match, timeout: wait = timeout } = {}) => {
+      const target = await until(async () => (await targets()).find(t => !match || match(t.url)), wait)
+      return localPage(cdp, target.targetId)
+    }
     return {
-      send: cdp?.send, close,
+      child, page, send: cdp?.send, close,
+      async newPage() {
+        if (!cdp) throw noCDP()
+        const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
+        return localPage(cdp, targetId)
+      },
+      async pages() { return (await targets()).map(t => t.url) },
+      async cookies() {
+        if (!cdp) throw noCDP()
+        const { cookies } = await cdp.send('Storage.getCookies')
+        return cookies
+      },
       get exited() { return child.exitCode !== null || child.signalCode !== null || !!cdp?.exited },
       get startupError() { return startupError },
     }
@@ -351,28 +551,28 @@ export async function openIsolatedTab(connection, { url, createContext = false, 
     if (createContext) await dispose().catch(() => {})
     throw error
   }
+  const exited = () => closed || connection.exited
+  const pages = async () => {
+    if (closed) return []
+    const { targetInfos } = await connection.send('Target.getTargets')
+    const tab = targetInfos.find(t => t.targetId === targetId && t.browserContextId === browserContextId)
+    if (!tab) closed = true
+    return tab ? [tab.url] : []
+  }
+  const send = async (method, params) => {
+    if (exited()) throw fail('cdp_closed', 'Tab is closed')
+    // Cookie-only sign-ins need no debugger attached to the page.
+    attached ??= attach(connection, targetId)
+    return connection.send(method, params, await attached)
+  }
   return {
-    targetId, browserContextId,
-    get exited() { return closed || connection.exited },
-    async pages() {
-      if (closed) return []
-      const { targetInfos } = await connection.send('Target.getTargets')
-      const tab = targetInfos.find(t => t.targetId === targetId && t.browserContextId === browserContextId)
-      if (!tab) closed = true
-      return tab ? [tab.url] : []
-    },
+    ...pageActions(send, exited),
+    targetId, browserContextId, pages,
+    get exited() { return exited() },
     async cookies() {
       if (closed) return []
       const { cookies } = await connection.send('Storage.getCookies', { browserContextId })
       return cookies
-    },
-    async send(method, params) {
-      if (closed) throw fail('cdp_closed', 'Tab is closed')
-      // Cookie-only callers need no debugger attached to the page where the user signs in.
-      attached ??= connection.send('Target.attachToTarget', { targetId, flatten: true })
-      const { sessionId } = await attached
-      if (!sessionId) throw fail('cdp_error', 'Chromium returned no page session')
-      return connection.send(method, params, sessionId)
     },
     close({ keepContext = false } = {}) {
       return closing ??= (async () => {
