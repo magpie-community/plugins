@@ -2217,6 +2217,39 @@ function configModelSelection(options, model, selection) {
   }
 }
 
+// A session that answered session/new or session/resume without any selectable
+// model catalog (no offered models, and either no currentModelId at all or an
+// explicit empty/model-less configOptions or empty availableModels). A healthy
+// session that merely omits the requested model still offers other models, and
+// older fake sessions that omit catalog fields still report currentModelId.
+function isCatalogDegraded(session, configOptions, offeredHere) {
+  if (Array.isArray(offeredHere) && offeredHere.length > 0) return false
+  if (!session?.models?.currentModelId) return true
+  if (Array.isArray(session?.configOptions)) {
+    const config = configSelect(configOptions, "model")
+    if (!config || selectValues(config.options).length === 0) return true
+  }
+  if (Array.isArray(session?.models?.availableModels) && session.models.availableModels.length === 0) return true
+  return false
+}
+
+function isUnknownModelError(error) {
+  return /\bunknown model id\b/i.test(String(error?.acpError?.message ?? error?.message ?? ""))
+}
+
+// The session came back without a model catalog and rejected session/set_model
+// as Unknown model ID. The caller closes the process; 502 is retryable, where
+// 400 is not (plugins#1360).
+function degradedSessionError(model) {
+  const error = new Error(
+    `agy bridge: agy opened this session without a model catalog, so ${model} was not selected; the session was closed, send the request again`
+  )
+  error.statusCode = 502
+  error.httpStatus = 502
+  error.code = "degraded_session"
+  return error
+}
+
 class BusyError extends Error {
   constructor(message) {
     super(message)
@@ -3692,6 +3725,7 @@ class Proc {
     // AGY_BRIDGE_OWED_CARRY=0 neither is booked, only logged
     this.endedTurns = []
     this.configOptions = []
+    this.catalogDegraded = false
     this.configMethodUnsupported = false
     this.currentSelectionKey = null
     this.instructionsInSession = false
@@ -3801,6 +3835,8 @@ class Proc {
     this.sessionId = null
     this.currentModel = null
     this.configOptions = []
+    this.offeredHere = null
+    this.catalogDegraded = false
     this.currentSelectionKey = null
     this.instructionsInSession = false
     this.resumed = false
@@ -4073,6 +4109,7 @@ class Proc {
     // never asked apart from a turn but at a sign-in or the user's refresh
     const tier = session?._meta?.antigravity?.tier
     this.offeredHere = offeredModelsOf(this.configOptions, session?.models).map(model => model.id)
+    this.catalogDegraded = isCatalogDegraded(session, this.configOptions, this.offeredHere)
     inAccount(this.home, () => noteOfferedModels(this.configOptions, session?.models, typeof tier?.id === "string" && tier.id ? { tier: tier.id, tierName: tier.name } : {}))
     const configured = Date.now()
     if (this.model) await this.#setModel(this.model, this.selection, this.resumed)
@@ -4208,6 +4245,12 @@ class Proc {
       // model at all, so every model is "unknown". That is the account.
       const refused = await refusalNow(this.agyPath).catch(() => "")
       if (refused) throw refusedError(refused)
+      // A degraded session came back without a model catalog and rejected
+      // set_model with "Unknown model ID" (plugins#1360). Close it and answer
+      // a retryable 502 instead of blaming the account with 400.
+      if (this.catalogDegraded && !this.configMethodUnsupported && isUnknownModelError(error)) {
+        throw degradedSessionError(model)
+      }
       const wrapped = new Error(`agy bridge: model ${model} is unavailable to this agy account: ${error.message}`)
       wrapped.statusCode = 400
       throw wrapped
@@ -4350,6 +4393,11 @@ class Proc {
     if (params?.sessionId !== this.sessionId) return
     if (params.update?.sessionUpdate === "config_option_update" && Array.isArray(params.update.configOptions)) {
       this.configOptions = params.update.configOptions
+      const updated = offeredModelsOf(this.configOptions, undefined).map(model => model.id)
+      if (updated.length) {
+        this.offeredHere = updated
+        this.catalogDegraded = false
+      }
       this.currentSelectionKey = null
       inAccount(this.home, () => noteOfferedModels(this.configOptions, undefined, { update: true }))
       this.turn?.logWatch?.onUpdate()
@@ -14083,4 +14131,3 @@ process.once("exit", reapOnExit)
 
 export { sanitizeInputSchema }
 export default { id: PROVIDER_ID, server: AntigravityBridgePlugin }
-

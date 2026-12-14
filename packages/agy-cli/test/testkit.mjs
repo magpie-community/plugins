@@ -366,9 +366,14 @@ class FakeAgy {
     } else if (method === "session/resume" && this.kit.sessionResume && params?.sessionId) {
       this.sessionId = params.sessionId
       if (this.token && this.listsTools()) this.listAndWatch()
-      const models = { currentModelId: this.kit.initialAgyModel }
+      const models = this.kit.initialAgyModel == null ? {} : { currentModelId: this.kit.initialAgyModel }
       if (this.offered()) models.availableModels = this.offered().map(([modelId, name]) => ({ modelId, name }))
-      this.respond(id, { sessionId: this.sessionId, models })
+      this.configOptions = Array.isArray(this.kit.sessionConfig) ? structuredClone(this.kit.sessionConfig) : null
+      this.respond(id, {
+        sessionId: this.sessionId,
+        models,
+        ...(this.kit.sessionConfig !== undefined ? { configOptions: this.configOptions } : {}),
+      })
       this.preloadSessionMcp(method)
     } else if (method === "session/new") {
       // and when agy started its session anyway (a turn's 401 comes later)
@@ -379,13 +384,19 @@ class FakeAgy {
       // Only the bridge's own processes carry a control token; the catalog's
       // model probe runs agy without one, as real agy does without --ide-mcp-port.
       if (this.token && this.listsTools()) this.listAndWatch()
-      const models = { currentModelId: this.kit.initialAgyModel }
+      const models = this.kit.initialAgyModel == null ? {} : { currentModelId: this.kit.initialAgyModel }
       // What agy offers this client in the session; unset, the session names none.
       if (this.offered()) models.availableModels = this.offered().map(([modelId, name]) => ({ modelId, name }))
+      this.configOptions = Array.isArray(this.kit.sessionConfig) ? structuredClone(this.kit.sessionConfig) : null
       // A real signed-in agy takes ~3s to open a session (#1064).
       const sendNew = () => {
         // the tier agy acp names for the signed-in account (agy 1.5.18)
-        this.respond(id, { sessionId: this.sessionId, models, ...(this.kit.sessionTier ? { _meta: { antigravity: { tier: this.kit.sessionTier } } } : {}) })
+        this.respond(id, {
+          sessionId: this.sessionId,
+          models,
+          ...(this.kit.sessionConfig !== undefined ? { configOptions: this.configOptions } : {}),
+          ...(this.kit.sessionTier ? { _meta: { antigravity: { tier: this.kit.sessionTier } } } : {}),
+        })
         this.preloadSessionMcp(method)
         if (Array.isArray(this.kit.availableCommands)) {
           this.send({
@@ -403,10 +414,20 @@ class FakeAgy {
       else sendNew()
     } else if (method === "session/close" && this.kit.sessionClose) {
       this.respond(id, {})
+    } else if (method === "session/set_config_option" && Array.isArray(this.configOptions)) {
+      this.kit.setConfigs.push({ configId: params.configId, value: params.value })
+      const option = this.configOptions.find(item => item.id === params.configId)
+      if (!option) {
+        this.send({ id, error: { code: -32602, message: `Unknown config option: ${params.configId}` } })
+      } else {
+        option.currentValue = params.value
+        this.respond(id, { configOptions: structuredClone(this.configOptions) })
+      }
     } else if (method === "session/set_model") {
       this.kit.setModels.push(params.modelId)
       // agy whose account Google turned away offers no model: every one is unknown
-      if (this.kit.setModelError) this.send({ id, error: this.kit.setModelError })
+      const err = typeof this.kit.setModelError === "function" ? this.kit.setModelError(params) : this.kit.setModelError
+      if (err) this.send({ id, error: err })
       else this.respond(id, {})
     } else if (method === "session/prompt") {
       this.runPrompt(id, params)
@@ -628,8 +649,9 @@ export async function createBridgeKit(options = {}) {
     defaultPrompt: null,
     availableCommands: options.availableCommands ?? null,
     sessionSerial: 0,
-    initialAgyModel: options.initialAgyModel ?? "gemini-3.8-flash-low",
+    initialAgyModel: options.initialAgyModel === undefined ? "gemini-3.8-flash-low" : options.initialAgyModel,
     offeredModels: options.offeredModels ?? null,
+    sessionConfig: options.sessionConfig,
     sessionNewError: options.sessionNewError ?? null,
     sessionNewLog: options.sessionNewLog ?? "",
     sessionTier: options.sessionTier ?? null,
@@ -653,6 +675,7 @@ export async function createBridgeKit(options = {}) {
     listings: [],
     agentVersion: options.agentVersion ?? "1.5.19",
     setModels: [],
+    setConfigs: [],
     acpLog: [],
     controlHandler: null,
     turns: [],
