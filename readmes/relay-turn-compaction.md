@@ -1,6 +1,6 @@
 # 中转站长任务轮数压缩 · 双宿主公开实验版
 
-**Magpie 包 `relay-turn-compaction` v0.3.0（已发布）/ DSH 子包 v0.1.7（已发布）· MIT · Juptu；Magpie 市场收录 PR 待审核。** 仓库：[Juptu/relay-turn-compaction](https://github.com/Juptu/relay-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
+**Magpie 包 `relay-turn-compaction` v0.3.3（未发布，npm 最新 v0.3.2）/ DSH 子包 v0.1.10（已发布）· MIT · Juptu；Magpie 市场收录 PR 待审核。** 仓库：[Juptu/relay-turn-compaction](https://github.com/Juptu/relay-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
 统一命名：仓库、npm 包、喜鹊插件均为 **relay-turn-compaction**。安装：`magpie plugin add npm:relay-turn-compaction`。旧包 `xingchi-turn-compaction@0.2.4` 与 `magpie-turn-compaction@0.2.0` 不再更新。
 GitHub 仓库的 `magpie-plugin` topic 只是**非官方 GitHub 插件发现**方式，不代表已进入 Magpie 官方推荐列表。npm 发布也不自动代表官方市场收录；市场收录 PR [#2435](https://github.com/magpie-community/plugins/pull/2435) 尚待维护者审核与合并。
 
@@ -122,7 +122,7 @@ GitHub 仓库的 `magpie-plugin` topic 是非官方发现方式，不代表 Magp
 存在以下任意情况时，**整个请求原样透传，不部分裁剪、不发起摘要**：
 
 - 未知工具结构（如 Responses 的 `web_search_call` 等非 function/custom 工具条目）。Chat 的 `tool_calls`/`tool` 角色、Responses 的 `function_call`/`function_call_output`（含 custom 工具与 reasoning 条目）、Anthropic 的 `tool_use`/`tool_result`/`thinking` 块、Gemini 的 `functionCall`/`functionResponse` 均可处理；工具参数与结果进摘要时单条截断至 2000 字符。请求顶层的 `tools`/`tool_choice` 声明原样保留。
-- 多模态内容块（图片、音频、文件等非文本块），或消息上 `role`/`content` 之外的未知字段。纯文本块数组可处理。
+- 多模态内容块（图片、音频、文件等非文本块）。纯文本块数组可处理；assistant 的 `reasoning_content`/`reasoning`/`thinking` 字段与 tool 消息的 `name` 字段会被忽略（Pi 等客户端）。带其他未知附加字段的 Chat 纯文本历史会尝试通用无损 flatten，而不是直接透传。
 - 有状态引用 `previous_response_id`、`conversation`、对象/增量输入及其他未知字段；协议与路径不匹配、非 Chat/Responses/Anthropic/Gemini 协议，或未知/不完整结构。
 - 配置不足、模型不在白名单、输入过大，或不能安全识别压缩范围。
 
@@ -132,10 +132,11 @@ GitHub 仓库的 `magpie-plugin` topic 是非官方发现方式，不代表 Magp
 
 - 默认 85 单元/95 回复触发、保留 12 次回复（≤24 单元）：首次摘要较旧历史，保留最近尾部及必要上下文；连续请求可复用相同历史前缀摘要，尾部仍可能保留超过 12 次回复，直到尾部再次达到阈值才滚动摘要，避免每轮付费。
 - 仅在存在非空 `ctx.session` 时，按会话及调用身份、模型、摘要配置和历史前缀隔离缓存；**最多 32 条、TTL 30 分钟，纯内存，不落盘**。没有 session 时不跨请求复用；重启或过期后可能再次收费。缓存不能替代持久化会话历史。
-- 额外限制包括最多 8 个进行中摘要、摘要输入不超过 256 KiB 且不超过 96 次旧 assistant 回复；冷启动已超出可处理范围的历史直接透传，不保证修复任意超长旧会话。
-- 超时、取消、网络/服务失败、错误或不完整摘要均 **fail-open**：继续使用原请求，不擅自丢弃内容；因此上游原本会拒绝的请求仍可能失败。
+- 额外限制包括最多 8 个进行中摘要、摘要输入不超过 256 KiB 且不超过 96 次旧 assistant 回复。
+- **超限兜底**：历史已达阈值时，摘要源超限、摘要超时/网络/服务失败、摘要无效、并发已满，或摘要配置无效（端点不安全、缺密钥、摘要模型不合规等）但基础配置（模型匹配、阈值、客户端范围）可用，都不再原样放行超限请求，而是改走本地无损 flatten：旧历史原文归档成一条 user 消息、保留最近尾部。摘要配置无效时绝不向外发送历史。调用方已取消时直接返回、不兜底；多模态、有状态引用、未知协议、模型未匹配等无法安全改写的情况仍 **fail-open** 透传，上游仍可能拒绝。
+- **失败日志**：已启用且历史达到阈值却没压成（或走了兜底）时，Hook 输出一行结构化日志，如 `[relay-turn-compaction] fallback reason=summary_failed action=flatten model=omniai/gpt-6.3-astra agent=pi-desktop assistants=95 units=95`；同 reason+model+agent 60 秒内只记一次。日志只含原因码、模型/客户端名与计数，绝不记录正文、摘要、密钥或错误响应体。低于阈值、未启用、按 `excludeAgents`/`agents` 意图跳过（如 DSH）不记。可用 options `"logFailures": false` 关闭。
 - 摘要会将被压缩的历史文字发送给你配置的外部服务，可能包括代码、路径、商业信息、个人数据、以及先前摘要。**摘要外发有隐私风险、模型调用成本，而且会丢细节。** 请先确认授权、服务商政策与预算。
-- 插件不记录请求内容、摘要或密钥；不写回客户端历史，不修改账号配额。宿主和服务商本身的日志策略不在本插件控制范围内。摘要被标为不可信历史数据，但这不构成完整的提示注入防护。
+- 除上述结构化失败日志外，插件不记录请求内容、摘要或密钥；不写回客户端历史，不修改账号配额。宿主和服务商本身的日志策略不在本插件控制范围内。摘要被标为不可信历史数据，但这不构成完整的提示注入防护。
 
 ## 3. 开发与验证
 
@@ -173,4 +174,4 @@ ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" dsh/test/runtime.mjs
 
 ## 4. 发布状态与许可证
 
-公开实验版：Magpie 包 `relay-turn-compaction@0.3.0`（已发布）与 DSH 子包 `@juppt/dsh-turn-compaction@0.1.7`（已发布；DSH 包因 npm 作用域规则保留 dsh 前缀）。安装、启用和升级均需你主动执行；仓库不会修改你的 DSH 安装目录或现有本地插件。变更见 [CHANGELOG](CHANGELOG.md)，许可证见 [MIT License](LICENSE)。
+公开实验版：Magpie 包 `relay-turn-compaction@0.3.3`（未发布，npm 最新 0.3.2）与 DSH 子包 `@juppt/dsh-turn-compaction@0.1.10`（已发布；DSH 包因 npm 作用域规则保留 dsh 前缀）。安装、启用和升级均需你主动执行；仓库不会修改你的 DSH 安装目录或现有本地插件。变更见 [CHANGELOG](CHANGELOG.md)，许可证见 [MIT License](LICENSE)。

@@ -9,6 +9,7 @@
 *纯 HTTP 每日自动签到领 10,000 积分 · Kimi-K2.5 / DeepSeek-V4 / JoyAI-1.3T · 三种登录方式 · 实时积分卡片 · 多号故障转移*
 
 <p>
+  <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20%E5%85%A8%E7%90%83%E7%BE%8A%E6%AF%9B%E7%BD%91-6172%2B%20%E5%85%8D%E8%B4%B9%20AI%2F%E4%BA%91%E8%B5%84%E6%BA%90-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky 全球 AI & 云全免费资源雷达" /></a>
   <a href="https://github.com/magpie-community/plugins/pull/1945"><img src="https://img.shields.io/badge/Magpie%20Store-Official%20Listed-ff4d4f?style=flat-square" alt="Magpie Community Store" /></a>
   <a href="https://www.npmjs.com/package/magpie-joyclaw-auth"><img src="https://img.shields.io/npm/dt/magpie-joyclaw-auth?style=flat-square&logo=npm&label=npm%20Downloads&color=cb3837" alt="npm Downloads" /></a>
   <a href="https://www.npmjs.com/package/magpie-joyclaw-auth"><img src="https://img.shields.io/npm/v/magpie-joyclaw-auth?style=flat-square&logo=npm&label=npm%20Version&color=007ec6" alt="npm Version" /></a>
@@ -27,6 +28,8 @@
 
 ---
 
+> 🔥 **作者力荐 · 永久免费资源导航**：[**SoftSky · 全球 AI & 云全免费资源雷达**](https://wool.softsky.site/?sort=new) —— 实时聚合全球 **6,172+** 条有效免费 AI 大模型 API、免绑卡额度、免费生图生视频、永久免费 VPS/GPU 与域名资源，每 10 分钟自动更新与去重质检！
+>
 > **[Magpie](https://github.com/yetone/magpie) 官方社区插件商店已正式收录**（[`magpie-community/plugins` #1945](https://github.com/magpie-community/plugins/pull/1945)），打开 Magpie 客户端即可在插件市场**一键搜索安装**，同时兼容 OpenCode 供应商插件生态。
 
 ---

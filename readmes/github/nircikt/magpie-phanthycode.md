@@ -104,7 +104,7 @@ node scripts/doctor.mjs --token <access>   # 再用一张令牌实测账号：�
 开发者自检：
 
 ```bash
-npm test         # 655 个用例：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌
+npm test         # 660 个用例（递归全量，含 tests/helpers）：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌
 npm run check    # 契约 / UA / 错误码 / 文档一致性
 npm run doctor
 ```

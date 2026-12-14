@@ -3,7 +3,7 @@
 **补在社区插件后面的那一半。**
 供应商、登录、请求签名与余额交给 [`@magpie-community/opencode-workbuddy-auth`](https://github.com/magpie-community/plugins/tree/main/packages/workbuddy)；wbkit 补上它没有的：账号池、每日签到补位、猫猫旅行、批量成长任务、模型目录、官方用量，以及一个能一眼看完所有账号的页面。
 
-> 版本 `0.5.11` · magpie 插件 · 零 npm 依赖 · MIT
+> 版本 `0.5.12` · magpie 插件 · 零 npm 依赖 · MIT
 
 ```
 @magpie-community/opencode-workbuddy-auth   →  WorkBuddy 供应商 / 登录 / 余额
@@ -95,6 +95,7 @@ magpie plugin add ./wbkit
 - **两种密度**：卡片（大号余额 + 积分包）与紧凑（一行一账号，可点开详情）。
 - 折叠行：余额 + 剩余/总量进度条，进度条末段按积分包到期时间上色（≤2 天橙、≤10 天绿橙），状态点依次是 健康 / 签到 / 成长 / 旅行。
 - 展开行：左栏登录态与积分包明细，右栏签到 / 成长 / 猫猫旅行三块，动作按钮贴在各自标题右侧。
+- 删除账号：卡片动作行最右、紧凑行展开区「登录态」那行右侧。按钮两段确认（点一下变「确认删除」，4 秒内再点才生效），删完宿主自动重启刷新账号列表。
 - 底部：每日签到、猫猫旅行、成长任务的开关与时间；导入 / 导出账号；任务进度表。
 - 页面顶部「刷新」= 改一次 options → 宿主重载插件 → 重生成快照 → 整页重载。
 
@@ -118,14 +119,14 @@ magpie plugin options wbkit '{"autoCheckin":true,"autoTravel":true,"autoTasks":t
 | `taskAt` | `09:10` | 北京时间，到点后随机推迟 0–5 分钟起跑 |
 | `density` | `card` | 页面密度：`card` / `compact` |
 | `tab` | `all` | 分档：`all` / `cn` / `intl` |
-| `pendingCheckin` / `pendingTravel` / `pendingAction` | — | 页面按钮写入的即时请求，插件消费一次 |
+| `pendingCheckin` / `pendingTravel` / `pendingAction` / `pendingDelete` | — | 页面按钮写入的即时请求，插件消费一次 |
 
 ## 工具
 
 装好后任何 agent 都能调（magpie 通过 `/mcp/magpie/tools` 暴露，前缀 `wbkit_`）：
 
 ```
-wbkit_pool    --action import|export|adopt|list|check  [--path <导出 JSON>] [--uid <前缀>] [--probe true|false]
+wbkit_pool    --action import|export|adopt|list|check|delete  [--path <导出 JSON>] [--key <账号键>] [--uid <完整 uid>] [--probe true|false]
 wbkit_growth  --action status|task|school|travel|streak|daily  [--code …] [--only …] [--lottery true]
 wbkit_models  （无参数，返回国内 / 国际模型与套餐；只读）
 wbkit_usage   --period 1d|7d|30d  [--uid <前缀>] [--detail 0-1000]
@@ -142,6 +143,7 @@ magpie tool wbkit_growth --action status
 - `wbkit_pool import` 不指 `path` 时先扫 `~/.config/magpie/workbuddy-pool/*.json`，再退回 `~/.wb-switch/accounts.json`。
 - 导入默认是**增量**的：只加/更新，不删别的账号——分次加账号不会互相顶掉，账号池可以加到几十个。要「拿一整份导出覆盖账号池」（清理清单外的旧账号）时，给 import 加 `--prune true`。
 - `wbkit_pool export` 写 wb-switch 格式（**含令牌**，等同密码，别上传网盘）。
+- `wbkit_pool delete --key <账号键>` 删一个账号（也可以用 `--uid <完整 uid>`，同一 uid 的多套前缀会一起清），同时清掉签到/动作状态；删前会自动留 `plugin-auth.json.pool.bak` 备份，删后宿主自动重启刷新账号列表。`--uid` 在 delete 里是完整匹配，不做前缀模糊匹配。
 - `wbkit_growth` 只对国内个人账号（无 `enterpriseId`）生效。
 
 ## 数据来源

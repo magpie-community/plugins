@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-基于 [Magpie](https://usemagpie.ai) 官方社区插件 `@magpie-community/middleware-system-prompt` 增强打造的 **提示词工作室（Prompt Studio）** 网关中间件，采用预设管理架构，支持多角色消息编排与双向细粒度正则替换。内置中英双语可视化配置页面，零外部依赖，完整支持 **Anthropic**、**OpenAI Chat**、**OpenAI Responses** 和 **Google Gemini** 四大协议。
+面向 [Magpie](https://usemagpie.ai) 的可视化 **提示词工作室（Prompt Studio）** 网关中间件，采用预设管理架构，支持按供应商 / 模型 / Agent 精准过滤、多角色消息编排与双向细粒度正则替换；内置零外部依赖的中英双语配置界面，完整支持 **Anthropic**、**OpenAI Chat**、**OpenAI Responses** 和 **Google Gemini** 四大协议。
 
 ## 界面预览
 
@@ -28,7 +28,7 @@
 
 - **默认简单模式**（`advanced: false`）：单行展示系统提示词名称、摘要与字符数，支持四种已有系统提示词处理策略（追加、前置、仅保留、完全替换）。
 - **高级编排模式**（`advanced: true`）：固定列宽对齐的精简列表，仅展示角色标签、名称、字符数、开关与操作按钮，支持自由拖拽排序、上下移动与双语快捷模板，覆盖 `原系统提示词`、`系统`、`用户`、`助手`、`原对话消息流` 五类节点。
-- **独立提示词编辑界面**：点击条目或「编辑」按钮打开编辑器，支持 **文本框与弹窗双向自由缩放** 及 **一键最大化**；内置 **撤销 / 重做**（`Ctrl+Z` / `Ctrl+Y`）、**查找与替换**（`Ctrl+F` / `Ctrl+H`，支持区分大小写 `Aa`、正则搜索 `.*`、上/下一个定位、单条替换与全部替换）、全选、复制、整理空白、清空，以及实时行列与字数/Token 估算。
+- **独立提示词编辑界面**：点击条目或「编辑」按钮打开编辑器，支持 **文本框与弹窗双向自由缩放** 及 **一键最大化**；内置 **撤销 / 重做**（`Ctrl+Z` / `Ctrl+Y`）、**查找与替换**（`Ctrl+F` / `Ctrl+H`，支持区分大小写 `Aa`、正则搜索 `.*`、上/下一个定位、单条替换与全部替换）、全选、复制、整理空白、清空，以及实时行列与字符 / Token 估算。
 
 ### 4. 双向正则替换与实时测试器
 
@@ -107,6 +107,12 @@ magpie plugin add /path/to/magpie-prompt
 ```bash
 npm test
 ```
+
+## 致谢
+
+- 感谢 [Magpie](https://usemagpie.ai) 官方社区插件 `@magpie-community/middleware-system-prompt` 提供的设计灵感与配置兼容基础。
+- 感谢 Magpie 团队及社区贡献者提供的网关与插件生态。
+- 感谢 [LINUX DO](https://linux.do) 社区的交流与支持。
 
 ## 许可证
 

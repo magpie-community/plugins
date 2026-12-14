@@ -9,9 +9,9 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.12-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.13-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-748%20passing-success?style=flat-square)](#目录与测试)
+[![Tests](https://img.shields.io/badge/tests-751%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
 
 ```bash
@@ -65,7 +65,7 @@ flowchart LR
     I -->|按需拉起 / 健康探测| D
     D -->|北京时间排程 / 批量调度| G["全局唯一节流器<br/>(调用间隔 ≥ 1.0s)"]
     G -->|403 / 11140 立即冻结| WB["WorkBuddy 上游接口"]
-    D <-->|只读 + 原子回写| Auth["Magpie plugin-auth.json"]
+    D -->|只读 access| Auth["Magpie plugin-auth.json"]
 ```
 
 ---
@@ -312,10 +312,11 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 </details>
 
 <details>
-<summary>🛠️ 常见问题与故障排查（16 项）</summary>
+<summary>🛠️ 常见问题与故障排查（17 项）</summary>
 
 | 常见现象 | 原因与解决办法 |
 | --- | --- |
+| **账号提示「access token 已过期（tasks 不刷新）」跳过** | `0.4.13+` 实行单一刷新者策略（#20）：为防止与 `workbuddy-auth` 并发双花轮换 refresh token 触发 `12153 revoked` 整号撤销，本插件只读使用 `access`、绝不自行刷新。等待 Magpie 宿主（`workbuddy-auth`）自动续期后下一轮会自动恢复；若账号 refresh 本身已失效，请在 Magpie 中重新登录 |
 | **没有可参与任务的账号** | 仅识别国内版 `workbuddy` OAuth 个人账号（非企业版/国际版/API Key），且需开启「参与任务」。Docker 自定义路径可设环境变量 `MAGPIE_CONFIG_DIR=/config/magpie` 后重启并点击「重新扫描」 |
 | **「任务引擎不可用」/ 503** | `engine/*.mjs` 文件缺失或加载失败；补齐后在插件管理中关开一次 |
 | **触发风控限制（403 / 11140）** | 引擎已立即冻结该账号防连坐；确认网络/账号环境无异常后，在看板点击 **「恢复」** 或调 `POST /api/account/unfreeze` |
@@ -354,7 +355,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 └── tests-e2e/         # 全链路集成测试（假上游 + 可注入时钟）
 ```
 
-运行完整测试套件（零真实网络请求，全量 **748** 个用例）：
+运行完整测试套件（零真实网络请求，全量 **751** 个用例）：
 
 ```bash
 npm test
@@ -369,6 +370,7 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.13**（2026-12-14）：修复 `daemon.mjs` 与 `workbuddy-auth` 共用 `plugin-auth.json` 并发消耗同一把轮换 refresh token 触发 `12153 invalid_grant: refresh token revoked` 导致整号撤销的问题（#20）—— 实行单一刷新者策略，移除 `refreshHeaders`、将 `refreshAccount` 与 `saveRefresh` 收口为硬闸门、仅消费 `access` token（缺失/过期跳过等待宿主续期），并补充多账号长任务途中只读重读磁盘凭据以自动衔接 `workbuddy-auth` 续期。
 - **0.4.12**（2026-12-13）：修复配置非 `127.0.0.1` 监听地址时探活/双开复查/客户端硬编码 `127.0.0.1` 导致每 30 秒重复拉起守护进程直至 OOM 的问题（#19），并补齐 keep-alive 退场、巡检指数退避与超时子进程清理；同步解锁 `Buddy_App_QQ`、微信订阅状态同步、动态专家检索、连登补偿预检、可选 `campaignApp` 云端对话开关（默认关闭）及 `5.12.3` 客户端指纹与小程序 45s 节流。
 - **0.4.11**（2026-12-09）：新增可选访问密码鉴权（默认无密码，#18）— `daemon.mjs` 支持 `scrypt` 哈希存储 `state/auth.json`（`0600`）、24 小时 `HttpOnly` 会话 Cookie、防爆破限流与改密会话轮换；看板右上角原昼夜切换按钮升级为统一设置按钮，弹窗内集成昼夜显示切换与密码开关/设置/锁定退出，并新增全屏密码锁屏层；忘记密码重置指引放在 Magpie 插件入口页。
 - **0.4.10**（2026-12-07）：修复 Magpie Windows 桌面端（Wails v3 / WebView2）经 `wails.localhost` 打开看板触发 403 Host 白名单拦截的问题（#17）— `daemon.mjs` 按 RFC 6761 将合法 `*.localhost` 纳入回环判定（仍严格拒绝 `localhost.evil.com` / `notlocalhost` / `.localhost` 等伪装串），`page/app.js` 同步识别 `*.localhost` 并将入口卡推导的看板地址归一为 `http://127.0.0.1:<port>`。

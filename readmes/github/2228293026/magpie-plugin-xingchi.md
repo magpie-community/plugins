@@ -256,7 +256,7 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"codex_cli_rs/0.177.4"
 
 | 预设 | 实际发送的 UA |
 | --- | --- |
-| `opencode`（默认） | `opencode/2.4.5` |
+| `opencode`（默认） | `opencode/2.5.0` |
 | `claude` | `claude-cli/2.1.327 (external, cli)` |
 | `cline` | `Cline/3.0.74` |
 | `cursor` | `Cursor/1.0.3` |
@@ -272,8 +272,36 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"codex_cli_rs/0.177.4"
 
 - 上游 agent 自带的 UA 若在白名单里就**原样保留**（例如 Claude Code 的
   `claude-cli/2.1.327 (external, cli)` 或 Codex CLI 的 `codex_cli_rs/0.177.4`），网关看到的仍是真实客户端；
-- 否则替换成默认的 `opencode/2.4.5`，满足网关要求的最低版本；
+- 否则替换成默认的 `opencode/2.5.0`，满足网关要求的最低版本；
 - 若选中的 UA 被网关 403 拒绝（`client_not_allowed`），插件自动用默认 UA 重试一次。
+- 若网关明确说明不支持无头批处理，插件不会换客户端身份重试；需改用其允许的交互式客户端。
+- `gpt-6.3-astra` 是例外：模型请求和工具能力探测固定使用 `codex_cli_rs/0.177.4`，不受入站 UA 或 `userAgent` 覆盖影响；这条路径不会再回退成 OpenCode。
+
+#### 默认 UA 会被单独拉黑
+
+白名单和版本号都满足，不等于放行：上游会按具体 UA 字符串拦截。2026-12-14 实测同一个
+`gpt-6.3-astra` 请求，只改 UA：
+
+| UA | 结果 |
+| --- | --- |
+| `opencode/2.4.5`（当时的默认值） | 403「仅支持最新交互式官方编程客户端使用…」 |
+| `opencode/2.5.0` | 200 |
+| `deepseek-harness/0.4.4` | 200 |
+| `Cursor/1.0.3` | 200 |
+
+所以默认值不能长期钉在一个版本上：`opencode/2.4.5` 被拦后，所有走默认 UA 的模型请求
+都会 403。当前默认值已提到 `opencode/2.5.0`（见 issue #13 的实测定位）。
+自选 `userAgent` 时请挑一个当前实测可用的新版本，不要沿用旧版本号。
+
+#### GPT-6.3 Astra 的客户端身份
+
+网关对 `gpt-6.3-astra` 另有客户端身份校验。同一个请求只把 UA 换为
+`codex_cli_rs/0.177.4` 曾返回 200；插件因此对该模型的普通请求、分组请求和工具探测统一采用这条身份策略，忽略全局 UA 覆盖。模型列表接口没有具体模型 ID，仍使用通用 UA。
+
+在当前本地 Magpie 路由中，仅更换请求方传入的 UA 仍得到 403；让插件按模型设置出站身份后，同一请求返回 200。若网关明确拒绝无头模式或账号环境，插件不会尝试通过冒充其他身份绕过限制。
+
+注意：`insufficient dedicated balance for this group` 也是 403，但那是分组专属额度为 0，
+换 UA 无解，与客户端门禁无关。
 
 Claude 模型走 Anthropic Messages。星驰只放行系统提示里带 Claude Code 身份的 Claude 请求
 （实测与 UA、请求头无关），所以发往星驰的 Claude 请求如果没有带，插件会在 Messages 的
@@ -293,7 +321,10 @@ Claude 的 `max` 不套用 GPT 的 `xhigh` 降级规则。
 | `store: true` 无链可用 | 强制 `store: false`，每轮全量回放上下文 |
 | `input` 数组里的 `system` / `developer` 角色被丢弃；只发这些角色时上游报 `One of "input" or "previous_response_id" … must be provided` | 提升为 `instructions`；若 input 里只剩 system，则降级成一条 user 消息 |
 
-`chat/completions` 形态的请求体（含 `messages`）原样放行。
+**GPT 请求要区分两个入口**（[issue #19](https://github.com/2228293026/magpie-plugin-xingchi/issues/19)）：
+
+- **直连星驰**：选择 OpenAI Responses，基础地址填 `https://api.xingchiapi.com/v1`，由客户端调用 `/responses`。星驰已停用 `/v1/chat/completions`。参见 [OMP 示例](examples/omp-models.yml) 的 `api: openai-responses`。
+- **经 Magpie**：基础地址填 Magpie 的网关地址（本机默认 `http://127.0.0.1:3425/v1`），选择插件列出的 `xingchi/<模型 ID>`。插件将 GPT 模型声明为 `@ai-sdk/openai`，由 Magpie 把本地 Chat 请求转换为 Responses。只支持 Chat 的客户端也可以走这个入口。
 
 #### 上游故障恢复（可选，默认关闭）
 
@@ -310,7 +341,7 @@ Claude 的 `max` 不套用 GPT 的 `xhigh` 降级规则。
   `loop detected` 最多额外尝试一次，等待至少 10 秒。所有故障恢复退避累计最多 15 秒。
   `loop` 不一定是暂时故障，有限重试不能修复上游路由配置。
 - 遵守 `Retry-After`；若要求等待的时间超过退避预算，交还错误，不提前重试。
-- 客户端取消立即停止；鉴权、余额／额度、上下文超限、内容过滤及永久参数错误不靠恢复重试。
+- 客户端取消立即停止；鉴权、未分配分组的 key、余额／额度（包括专属余额）、模型不可用、上下文超限、内容过滤及永久参数错误不靠恢复重试，即使中间层把错误包装成 503 也一样。
 - 带服务端内置工具、后台模式、Claude、Chat Completions、跨域或非 POST 请求不参与此恢复。
 - 同一失败不会无限重发；重试耗尽后保留最后响应的状态和错误。额外请求可能消耗额度。
   这里的上限是本插件的故障恢复上限，不包含宿主或客户端自己的重试。
@@ -323,9 +354,16 @@ Claude 的 `max` 不套用 GPT 的 `xhigh` 降级规则。
 插件根据上游反馈动态学习会话上限，不固定为 20 或 100 轮：
 
 - **默认开启提前封装**（`presetTurnLimits: true`）。没有有效的模型回复预算时，
-  插件按 100 个模型条目预留 5 个位置，超过 95 个就尝试提前封装。比如有 105 次已完成的独立工具调用，
+  插件按 100 个模型条目做预算，达到 100 个才封装，保留最近 95 次原生调用。比如有 105 次已完成的独立工具调用，
   首次发送时保留最近 95 次原生调用，前 10 次及结果写入历史 JSON。实际模型预算优先，包含零预算。
   预设只作用于配置网关的非 Claude `POST /responses`，不设定用户轮次上限，也不触发 Codex 自动续接。
+  封装会改写 `input` 开头，上游的前缀缓存随之失效，因此不允许「提前 5 个位置就每轮重打包」：
+  打包后原生部分只有 95 条，要到再次达到上限才会重打包，期间前缀保持不变（见 issue #16）。
+  归档边界按 `repackQuantum`（默认 15 条模型条目）对齐：客户端每轮重发的是原始历史，
+  边界只由轮数推算，因此连续多轮落在同一个边界上、归档字节完全相同，只有跨过对齐位置时才整体前移一次。
+  真实 Claude Code 每轮约新增 3 个模型条目，15 条粒度意味着同一个归档大约能撑 5 轮；
+  把粒度调到 5 会让归档几乎每轮都在变，实测 12 轮里出现 12 个不同的归档。
+  重复的「当前请求」排在归档与附件之后，避免这条每轮都会变的文本把前缀提前打断。
 - 设置 `presetTurnLimits: false` 可关闭预设，只根据上游反馈合并历史。收到明确的 `session_turn_limit_exceeded` 后，
   插件从结构化字段或中英文错误消息读取轮数，按新值封装原始历史并重试一次。
 - 观察值按实际网关、API key 和模型隔离，分组切换使用该组的 key。
@@ -512,9 +550,10 @@ bun test tests/history-reasoning.test.mjs tests/history-reasoning-loader.test.mj
 
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
-| `userAgent` | 未设置 | 指定上游客户端 UA。支持 UA 预设名或完整字符串；留空时保留识别到的 Codex / OpenCode UA，其他 UA 回退到 `opencode/2.4.5`。 |
+| `userAgent` | 未设置 | 指定上游客户端 UA。支持 UA 预设名或完整字符串；留空时保留识别到的 Codex / OpenCode UA，其他 UA 回退到 `opencode/2.5.0`。 |
 | `historyPacking` | `true` | 合并较早的可读历史，排除文本归档中的不透明推理密文；无需 Codex 钩子。 |
-| `presetTurnLimits` | `true` | 缺少模型回复预算时，超过 95 个模型条目就尝试提前封装；需要开启 `historyPacking`。 |
+| `presetTurnLimits` | `true` | 缺少模型回复预算时，按 100 个模型条目做预算，达到上限才封装；需要开启 `historyPacking`。 |
+| `repackQuantum` | `15` | 归档边界的对齐粒度（模型条目）。粒度越大，同一个归档能撑更多轮、前缀缓存命中更久，代价是每次封存归档得更多。实际上限为「预算的 1/4」，小预算会自动缩小。 |
 | `codexAutoHandoff` | `false` | 通过下方的 Codex 钩子自动创建续接会话。 |
 | `codexAutoOpen` | `true` | 交接完成后在 Codex 桌面端打开新会话；仅在自动续接开启时作用。 |
 | `autoProvisionKeys` | `false` | 允许登录时创建/改绑 API key，并为没有 key 的分组建 key。会修改星驰面板；默认关闭。 |
@@ -597,11 +636,10 @@ Magpie 配置目录下的 `xingchi-tool-probes.json` 只保存网关、实际分
 
 ### 5. 其他已验证事实
 
-- 工具调用：Responses 的 `function_call` / `function_call_output` 与 chat 的
-  `tool_calls` / `tool` 角色都正常；`strict: true` 也被接受。
-- 推理：`reasoning.effort`（Responses）与 `reasoning_effort`（chat）接受
+- 工具调用：Responses 使用 `function_call` / `function_call_output`，支持 `strict: true`。
+- 推理：Responses 的 `reasoning.effort` 接受
   `minimal / low / medium / high / xhigh / max`。
-- 流式：Responses 返回标准 `response.*` SSE 事件；chat 返回标准 `chat.completion.chunk`。
+- 流式：Responses 返回标准 `response.*` SSE 事件。
 - 限流：`Upstream rate limit exceeded`、`Service temporarily unavailable`
   是上游账号的配额与抖动，与协议无关；换个模型或过一会儿就好。
 - 上下文：实测 gpt-5.6 接受 600k+ token 的输入（网关不截断）。
@@ -708,6 +746,77 @@ dedicated`），账号没有那笔余额时列出来也是 503，所以名字后
 
 用了「网页令牌」登录时，账号卡片上还会多一个「每日签到」的窗口，显示今天是否已签、
 累计签到次数。这是 `aside` 窗口，不参与路由决策。
+
+## 排障：请求失败怎么定位
+
+客户端常把上游错误统一包装成一句话（例如 `Upstream request failed`、`自定义模型出现错误`），
+真正的状态码、耗时和原因都被盖掉了。不要按那句文案去猜，先读 Magpie 自己的记录：
+
+```sh
+magpie usage --csv --provider xingchi --last 2h
+```
+
+看这几列：`time`、`model`、`http_status`、`duration_ms`、`first_response_ms`、
+`prompt_tokens`、`cache_read_tokens`、`provider_account`、`outcome`、`error_message`。
+
+| `outcome` / 现象 | 含义 | 处理 |
+| --- | --- | --- |
+| `OK` | 正常 | — |
+| `UPSTREAM_REQUEST_FAILED` + `first_response_ms` 很大 | 上游在出首字节前就挂了（常是 503），本轮不计费 | 打开 `upstreamRecovery`（见下）；频繁出现说明上游拥塞，换账号或分组 |
+| `CONNECTION_RESET`、`CLIENT_DISCONNECTED` | 连接被重置 / 客户端自己断开 | v0.5.3 起连接级失败会在响应头之前自动重发一次；客户端断开不重发 |
+| `400` + `chat_completions_disabled` | 请求到达了星驰已停用的 Chat 接口，不能据此判定密钥无效 | [核对入口和协议](#2-responses-协议)。经 Magpie 时用 `magpie model apis xingchi` 检查；若只有 Responses 一个接口，保留 `auto` 即可 |
+| `403` + `insufficient dedicated balance for this group` | 该分组专属额度为 0 | 不是客户端问题，充值或换分组 |
+| `403` + `仅支持最新交互式官方编程客户端` | 客户端身份或交互模式被拒 | 普通模型先用真实且受支持的 UA；`gpt-6.3-astra` 已固定使用 Codex 身份。明确提示无头/身份缓存时，需满足网关的交互客户端限制，不能靠改 UA 解决 |
+| `404 MODEL_NOT_SUPPORTED_BY_GROUP`、`502 ACCOUNT_MODEL_UNAVAILABLE` | 清单里有、你这个分组不提供该模型 | 换有该模型的分组，或用别的模型 |
+| 记录里**查不到**这一笔 | 请求没到 Magpie | 问题在客户端或它的网络层 |
+
+**「网页抓取失败」多半不是抓取问题。** 工具结果里已经有正文/摘要，紧接着才报错的，
+错误发生在随后的模型请求上；`prompt_tokens = 0` 就说明上游还没开始生成。
+只有工具结果本身是验证页、空内容或 4xx 时，才需要怀疑站点校验：
+APS、部分期刊和新闻站点会拦自动抓取，这类无法通过配置绕过，让模型换来源或人工贴内容即可。
+
+### 上游恢复（默认关闭）
+
+插件对可重试的上游故障有**有界**重试：最多补 2 次，退避 2 秒、5 秒，累计不超过 15 秒；
+额度、鉴权、内容过滤、轮次/上下文超限这类永久错误一律不重试，也不会为恢复而改写对话内容。
+默认关闭，需要时打开：
+
+```sh
+magpie plugin options magpie-plugin-xingchi   # 先看现有选项，别覆盖掉
+# 把 "upstreamRecovery": true 合并进原来的 JSON
+```
+
+代价是慢请求可能多等一轮（例如上游 100 秒后才给 503），所以默认不替用户做这个决定。
+
+**例外：上游路由死循环默认就会重试。** 上游偶尔把请求在节点池里转回自己，返回
+`loop detected: request looped back from upstream ext-channel#N`。这种故障换一次节点基本就好，
+所以不需要打开 `upstreamRecovery`：插件会在**尚未向客户端交付任何输出**时立即重发，
+退避 200 毫秒、最多两次，既不占用上面那 15 秒预算，也不会让任务无故中断。
+一旦正文、推理或工具调用已经开始交付，就不再重放。
+
+### 首字节迟迟不来
+
+`upstreamRecovery` 只能在失败**已经返回**之后补救，救不了「上游一直不吐字」。这类停顿
+交给 magpie 自己换账号更快（插件不控制账号选择）：
+
+```sh
+magpie provider first-token xingchi 30    # 30 秒没出首字节就换下一个账号/密钥
+magpie provider first-token xingchi       # 看当前值；off 表示一直等
+```
+
+配合 `upstreamRecovery` 一起用覆盖两种情形：**不出字**（首字节超时换账号）与
+**出错误**（5xx 有界重试）。
+
+### 确认缓存是否真的生效
+
+同一会话连续几轮的 `cache_read_tokens` 应该**随上下文增长**，而不是固定不变或恒为 0：
+
+| 现象 | 说明 |
+| --- | --- |
+| 第一轮为 0，随后几轮明显大于 0 | 正常，前缀缓存命中 |
+| 每 5 条模型轮次出现一次 0，之后恢复 | 正常，归档边界对齐点的封存代价（见「会话轮次限制」） |
+| 长期固定在一个值（例如只等于系统提示+工具定义） | 前缀在归档开头之前就变了，检查 `instructions`/工具定义是否每轮都在变 |
+| 多笔之间 0 与非 0 交替，且 `provider_account` 不同 | 账号轮换导致跨账号缓存未命中 |
 
 ## 自行测试
 

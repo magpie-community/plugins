@@ -14,13 +14,13 @@ magpie plugin add github:Sn1derhere/opencode-wps-comate-auth
 
 图形界面也可以在 **插件 → 添加插件** 中填入仓库地址或本地目录。安装方式见 [magpie 插件文档](https://usemagpie.ai/docs/zh/plugins)。
 
-## 2. 准备自己的会话凭据
+## 2. 准备自己的会话凭据 ⭐⭐⭐
 
 添加账号前需要准备有 Comate 使用权限的 WPS 账号的 `wps_sid`。凭据由用户自行提供。
 
 1. 在 Chrome 打开 WPS Comate 官网，点击 **在线使用**，登录自己有 Comate 使用权限的 WPS 账号。[WPS Comate 官网](https://comate.wps.cn/)
 2. 按 `F12`，打开 **应用（Application）→ 存储 → Cookie**，选择当前 Comate 网页的站点。如果看到 `wps_sid`，只复制其 **Value**。[Chrome Cookie 面板说明](https://developer.chrome.com/docs/devtools/application/cookies)
-3. 把值粘贴到下一步的 Magpie 登录提示框。网页会话能否用于 Comate，以登录和供应商测试的结果为准。
+3. 把值粘贴到下一步的 Magpie 登录提示框。
 
 ## 3. 登录、验证和使用
 
@@ -66,10 +66,3 @@ opencode-wps-comate-auth/
     └── plugin.test.mjs  # 离线测试
 ```
 
-## 开发
-
-```sh
-npm test
-```
-
-开发测试需要 Node.js 22 或更新版本。测试使用模拟响应，运行时无需真实账号或网络。插件面向 magpie，使用其隐藏输入能力。
