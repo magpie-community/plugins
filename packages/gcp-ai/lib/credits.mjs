@@ -10,7 +10,9 @@ const NETWORK_FAILURE = /ERR_(?:TIMED_OUT|CONNECTION|NETWORK|INTERNET_DISCONNECT
 const CHROME_FAILURE = /^Chrome (?:did not open a page|closed the debugging connection|could not be started|exited \(|was closed)|^Google Cloud page closed/i
 const transientFailure = (failure) => {
   const message = failure.message ?? failure.error ?? ""
-  return failure.retryDelay !== undefined || failure.name === "TimeoutError" || NETWORK_FAILURE.test(message) || CHROME_FAILURE.test(message)
+  return failure.retryDelay !== undefined || failure.name === "TimeoutError"
+    || failure.code === "cdp_closed" || failure.code === "browser_launch_failed"
+    || NETWORK_FAILURE.test(message) || CHROME_FAILURE.test(message)
 }
 const column = (headers, name) => headers.findIndex((h) => normalize(h).toLowerCase() === name)
 // The currencies a credit can be read in. A billing account is read in USD
