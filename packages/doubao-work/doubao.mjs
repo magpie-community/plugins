@@ -1051,6 +1051,48 @@ export function signinOf(read) {
   return task.daily_checkin && typeof task.daily_checkin === "object" ? task.daily_checkin : {}
 }
 
+// REPORT_GRACE caps the press report: it is instrumentation beside the press,
+// and a report the page never answers must not hold a check-in that landed.
+const REPORT_GRACE = 2000
+
+// CHECKIN_CALL_TIMEOUT is the ceiling on each of a check-in's calls: a reply
+// that never comes is a failed check-in, not a card that never loads.
+export const CHECKIN_CALL_TIMEOUT = 15000
+
+// bounded runs p with a deadline of its own, as the check-in's calls go
+// through a page that can stop answering halfway (a navigation, a renderer
+// busy with a long task) while the caller's own timeout is magpie's, not the
+// call's.
+function bounded(p, ms) {
+  if (!(ms > 0)) return p
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(
+      () => reject(Object.assign(Error(`豆包签到没有在 ${Math.round(ms / 1000)} 秒内答复`), { code: "doubao_timeout", status: 504 })),
+      ms,
+    )
+    p.then(
+      (v) => { clearTimeout(t); resolve(v) },
+      (e) => { clearTimeout(t); reject(e) },
+    )
+  })
+}
+
+// awaitOr waits for p, and stops waiting at once when signal aborts — without
+// cancelling p. A check-in is shared between the client that asked for it and
+// the next one, so the client going away ends its own wait only.
+function awaitOr(p, signal) {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(signal.reason ?? Error("aborted"))
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason ?? Error("aborted"))
+    signal.addEventListener("abort", stop, { once: true })
+    p.then(
+      (v) => { signal.removeEventListener("abort", stop); resolve(v) },
+      (e) => { signal.removeEventListener("abort", stop); reject(e) },
+    )
+  })
+}
+
 // pressCheckIn presses the app's 签到 (landing/checkin) and says the reply as
 // magpie's outcome. The press report beside it (landing/report) is the landing
 // page's own instrumentation — event_type user_operate, biz_event_name
@@ -1061,7 +1103,7 @@ export function signinOf(read) {
 async function pressCheckIn(call, newId, { card, report = true } = {}) {
   // the page reports the press beside the check-in and doesn't wait for it
   const pressed = report
-    ? call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }).catch(() => {})
+    ? bounded(call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }), REPORT_GRACE).catch(() => {})
     : Promise.resolve()
   let got
   try {
@@ -1095,10 +1137,13 @@ async function pressCheckIn(call, newId, { card, report = true } = {}) {
 // without it is not a "this account has no 签到" — it is a read that told
 // nothing, and it is said as a failure to try again rather than as `inactive`.
 // A request nothing answered is thrown.
-export async function checkinOf(call, { newId = randomUUID, complete = true } = {}) {
+export async function checkinOf(call, { newId = randomUUID, complete = true, timeout = CHECKIN_CALL_TIMEOUT } = {}) {
+  // every call of a check-in goes through the same deadline: the detail, the
+  // landing page read and the press itself
+  const ask = (p, b) => bounded(call(p, b), timeout)
   // the app's own 每日签到 task first: one read says whether Doubao gives this
   // account one today and whether it is already in
-  const detail = await call(DETAIL, { campaign_group_code: CHECKIN_GROUP })
+  const detail = await ask(DETAIL, { campaign_group_code: CHECKIN_GROUP })
   const trouble = refusal(detail, "读取豆包签到")
   const signin = trouble ? null : signinOf(detail)
   if (signin) {
@@ -1113,7 +1158,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
         message: "今日已签到" + (said.length ? `（${said.join("，")}）` : ""),
       }
     }
-    const got = await pressCheckIn(call, newId, { report: false })
+    const got = await pressCheckIn(ask, newId, { report: false })
     // the reply of a press that landed names no amount when Doubao already
     // handed the day's reward out: the task's own reward is the day's
     if (got.outcome === "claimed") {
@@ -1123,7 +1168,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
     return got
   }
   // the accounts Doubao still shows the growth campaign's landing page to
-  const landing = await call(LANDING, {})
+  const landing = await ask(LANDING, {})
   const no = refusal(landing, "读取豆包签到")
   if (no) return no
   const d = landing.body.data ?? {}
@@ -1138,7 +1183,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
     if (!complete) return { outcome: "failed", message: "豆包工作的页面还没有发出自己的请求，这次读到的可能不是这个账号的活动：稍后再试。" }
     return { outcome: "inactive", message: "豆包今天没有给这个账号签到入口（签到由豆包按账号推送）。" }
   }
-  const got = await pressCheckIn(call, newId, { card: offer.card })
+  const got = await pressCheckIn(ask, newId, { card: offer.card })
   if (got.outcome === "claimed" && !got.message && words(d.complete_page_info)) got.message = words(d.complete_page_info)
   return got
 }
@@ -1348,13 +1393,16 @@ export class Doubao {
   // settle is how long the mode button must keep naming something other
   // than the cloud, after the message is sent and while no message of the
   // task says where it runs, before the task counts as gone from 云电脑.
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
+  constructor({ app, openPage = Page.open, poll = 150, pollMax = 900, evalTimeout = 15000, checkinTtl = 60000, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, idle, total, fresh, sessionAge, queryWait, settle, fetch })
+    Object.assign(this, { openPage, poll, pollMax, evalTimeout, checkinTtl, idle, total, fresh, sessionAge, queryWait, settle, fetch })
+    this.checkinResult = null
+    this.checkinUntil = 0
+    this.checkinFlight = null
     this.missAt = 0
     this.readAt = 0
     this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
@@ -1566,7 +1614,38 @@ export class Doubao {
   // Doubao up (#1117). With the window closed it presses it from here (as a
   // closed window's own `complete` session, the page having made a call of
   // its own when the session was kept).
+  //
+  // A check-in is asked once at a time, and a day that is in is remembered for
+  // checkinTtl: magpie's panel and a second window ask the same question, and
+  // the press is idempotent but the two reads around it are requests Doubao
+  // did not need. Only a day that is in is remembered — a failure is not, so
+  // it can be tried again at once. The shared run carries no caller's signal:
+  // a press already sent is not cut in half by the client that asked for it
+  // going away, and its calls have a deadline of their own
+  // (CHECKIN_CALL_TIMEOUT).
   async checkin({ signal } = {}) {
+    if (this.checkinUntil > Date.now()) return this.checkinResult
+    if (!this.checkinFlight) {
+      const run = this.#checkinOnce()
+        .then((got) => {
+          if (got?.outcome === "claimed" || got?.outcome === "done") {
+            this.checkinResult = got
+            this.checkinUntil = Date.now() + this.checkinTtl
+          }
+          return got
+        })
+        .finally(() => { this.checkinFlight = null })
+      // a run no caller is waiting on any more has still to answer: its
+      // rejection is the caller's to see, not the process's
+      run.catch(() => {})
+      this.checkinFlight = run
+    }
+    return awaitOr(this.checkinFlight, signal)
+  }
+
+  // #checkinOnce is one check-in: through the app's page when the window is
+  // open, from the kept session when it is not.
+  async #checkinOnce({ signal } = {}) {
     const { page, error } = await this.#window(signal)
     if (page) {
       // a window that has only just opened has made no call of its own yet, and
@@ -1734,9 +1813,29 @@ export class Doubao {
     let changed = Date.now()
     const start = Date.now()
     let away = 0
+    // a page that is navigating, or a renderer busy with a long task, answers
+    // no read for a moment: that is not the end of the reply, so the read is
+    // tried again — with the reply's own deadlines still counting, and with a
+    // slower poll while it keeps failing, so a reloading page is not hammered
+    let wait = this.poll
     for (let sent = false; ; ) {
-      await sleep(this.poll, signal)
-      const r = await page.eval(READ)
+      await sleep(wait, signal)
+      let r
+      try {
+        r = await page.eval(READ, { signal, timeout: this.evalTimeout })
+      } catch (e) {
+        if (signal?.aborted) throw e
+        wait = Math.min(this.pollMax, Math.max(this.poll, wait * 2))
+        if (Date.now() - changed > this.idle) throw new DoubaoError("豆包的回复停了三分钟。", "doubao_timeout", { status: 504 })
+        if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
+        continue
+      }
+      if (!r || typeof r !== "object") {
+        wait = Math.min(this.pollMax, Math.max(this.poll, wait * 2))
+        if (Date.now() - changed > this.idle) throw new DoubaoError("豆包的回复停了三分钟。", "doubao_timeout", { status: 504 })
+        if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
+        continue
+      }
       const runtime = r.runtime || ""
       if (runtime || !sent || !local(r.mode)) away = 0
       else away ||= Date.now()
@@ -1758,6 +1857,12 @@ export class Doubao {
       if (!last || r.text !== last.text || r.reasoning !== last.reasoning || r.images?.length !== last.images?.length) {
         changed = Date.now()
         onUpdate(r)
+        // a reply that is growing is read as fast as the page renders it
+        wait = this.poll
+      } else {
+        // a reply that has gone quiet is read less often: a poll costs a DevTools
+        // round trip, and waiting costs nothing
+        wait = Math.min(this.pollMax, Math.max(this.poll, Math.round(wait * 1.5)))
       }
       last = r
       if (r.finished) {

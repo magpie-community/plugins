@@ -13,6 +13,12 @@ import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
 
+// CALL_TIMEOUT is the longest one DevTools call may wait for its answer. A
+// renderer busy with a long task never answers Runtime.evaluate (and
+// awaitPromise keeps the call open), so without a deadline the request
+// waiting on it holds magpie's single slot until the app is restarted.
+export const CALL_TIMEOUT = 30000
+
 // sleep waits ms, or rejects at once when signal is (or becomes) aborted.
 const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
@@ -339,19 +345,44 @@ export class Page {
     }
   }
 
-  call(method, params = {}) {
+  // call sends one DevTools command and gives back its answer. It gives up at
+  // timeout (CALL_TIMEOUT unless asked) and at once when signal aborts: the
+  // answer, the deadline and the abort are the only ways out, and each of them
+  // leaves the pending map and the signal behind it.
+  call(method, params = {}, { timeout = CALL_TIMEOUT, signal } = {}) {
     if (this.closed) return Promise.reject(Error("DevTools connection closed"))
+    if (signal?.aborted) return Promise.reject(signal.reason ?? Error("aborted"))
     return new Promise((resolve, reject) => {
       const id = ++this.id
-      this.pending.set(id, { resolve, reject, method })
-      this.ws.send(JSON.stringify({ id, method, params }))
+      let timer = null
+      const settle = (finish, value) => {
+        if (timer) clearTimeout(timer)
+        timer = null
+        signal?.removeEventListener("abort", stop)
+        this.pending.delete(id)
+        finish(value)
+      }
+      const stop = () => settle(reject, signal.reason ?? Error("aborted"))
+      this.pending.set(id, {
+        method,
+        resolve: (v) => settle(resolve, v),
+        reject: (e) => settle(reject, e),
+      })
+      if (timeout > 0) {
+        timer = setTimeout(
+          () => settle(reject, Object.assign(Error(`${method} gave no answer in ${Math.round(timeout / 1000)}s`), { code: "cdp_timeout" })),
+          timeout,
+        )
+      }
+      signal?.addEventListener("abort", stop, { once: true })
+      try { this.ws.send(JSON.stringify({ id, method, params })) } catch (e) { settle(reject, e) }
     })
   }
 
   // eval runs an expression in the page and gives back its value (awaited
   // when it is a promise). A page-side exception becomes an Error here.
-  async eval(expression) {
-    const r = await this.call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })
+  async eval(expression, options) {
+    const r = await this.call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, options)
     if (r?.exceptionDetails) {
       const d = r.exceptionDetails
       throw Error("page: " + (d.exception?.description ?? d.text ?? "exception").split("\n")[0])

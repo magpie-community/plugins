@@ -987,6 +987,17 @@ class FakeWS {
   close() { this.onclose?.() }
 }
 
+// SilentWS opens, and answers nothing: a renderer busy with a long task
+class SilentWS {
+  constructor(url) {
+    this.url = url
+    this.sent = []
+    queueMicrotask(() => this.onopen?.())
+  }
+  send(s) { this.sent.push(JSON.parse(s)) }
+  close() { this.onclose?.() }
+}
+
 test("Page evaluates, turns page exceptions into errors, and fails calls once closed", async () => {
   const page = await Page.open(1, (t) => t.url.includes("chat"), {
     fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat", webSocketDebuggerUrl: "ws://x" }]),
@@ -2386,4 +2397,104 @@ test("a drawing Doubao refused or couldn't run is an HTTP error, a sign-out pass
   expect((await none.json()).error.message).toContain("没有生成图片")
   const out = await fail(Object.assign(Error("signed out"), { signIn: "expired" }))
   await expect(out.fetch(draw({ model: "seedream", prompt: "x" }))).rejects.toMatchObject({ signIn: "expired" })
+})
+
+// ---- one check-in at a time, and the deadlines around it ----
+
+// SIGNED is the app's own 每日签到 task, already in: the read that answers a
+// check-in without pressing anything
+const SIGNED = { code: 0, data: { tasks: [{ campaign_code: "daily_signin",
+  daily_checkin: { checked_in_today: true, continuous_days: 4, reward: { reward_amount: 200 }, reward_status: 3 } }] } }
+
+test("two check-ins at once press Doubao once, and the second is answered by the first", async () => {
+  const { seen, page } = fakeDoubao({ [LANDING]: { body: MAIN }, [REPORT]: { body: { code: 0 } }, [CHECKIN]: { body: CHECKED } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    const [a, b] = await Promise.all([p.auth.checkin(async () => ({}), {}), p.auth.checkin(async () => ({}), {})])
+    expect(a).toEqual({ outcome: "claimed", streak: 3, message: "签到成功，已连续签到 3 天" })
+    expect(b).toEqual(a)
+    // one detail read, one landing read, one report, one press: not two of each
+    expect(seen.map((s) => s.path)).toEqual([DETAIL, LANDING, REPORT, CHECKIN])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a day that is in is remembered for a minute: a second check-in asks Doubao nothing", async () => {
+  const { seen, page } = fakeDoubao({ [DETAIL]: { body: SIGNED } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    const first = await p.auth.checkin(async () => ({}), {})
+    expect(first).toMatchObject({ outcome: "done", streak: 4, credit: 200 })
+    const asked = seen.length
+    expect(asked).toBeGreaterThan(0)
+    expect(await p.auth.checkin(async () => ({}), {})).toEqual(first)
+    expect(seen.length).toBe(asked)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a check-in that failed is not remembered: the next one asks again", async () => {
+  const notIn = { code: 0, data: { tasks: [{ campaign_code: "daily_signin",
+    daily_checkin: { checked_in_today: false, continuous_days: 2, reward: { reward_amount: 200 }, reward_status: 3 } }] } }
+  const { seen, page } = fakeDoubao({ [DETAIL]: { body: notIn }, [CHECKIN]: { body: { code: 1, msg: "系统错误" } } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    expect((await p.auth.checkin(async () => ({}), {})).outcome).toBe("failed")
+    const asked = seen.length
+    expect((await p.auth.checkin(async () => ({}), {})).outcome).toBe("failed")
+    // a failure is a question still open, not a day that is in
+    expect(seen.length).toBeGreaterThan(asked)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("with no memory asked for, each check-in presses again", async () => {
+  const { seen, page } = fakeDoubao({ [DETAIL]: { body: SIGNED } })
+  const { p, dir } = checkinPlugin(page, {}, { checkinTtl: 0 })
+  try {
+    await p.auth.checkin(async () => ({}), {})
+    const asked = seen.length
+    await p.auth.checkin(async () => ({}), {})
+    expect(seen.length).toBeGreaterThan(asked)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a DevTools call gives up at its deadline instead of waiting for a page that stopped answering", async () => {
+  const page = await Page.open(1, (t) => t.url.includes("chat"), {
+    fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat", webSocketDebuggerUrl: "ws://x" }]),
+    WebSocketImpl: SilentWS,
+  })
+  await expect(page.eval("1+1", { timeout: 30 })).rejects.toMatchObject({ code: "cdp_timeout" })
+  // a call left in the pending map would hold the next one's answer
+  expect(page.pending.size).toBe(0)
+})
+
+test("a DevTools call stops waiting when its signal aborts, and the run it belongs to goes on", async () => {
+  const page = await Page.open(1, (t) => t.url.includes("chat"), {
+    fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat", webSocketDebuggerUrl: "ws://x" }]),
+    WebSocketImpl: SilentWS,
+  })
+  const ctl = new AbortController()
+  const waiting = page.eval("1+1", { signal: ctl.signal })
+  ctl.abort()
+  expect(await waiting.catch((e) => e)).toBeTruthy()
+  expect(page.pending.size).toBe(0)
+})
+
+test("a read the page could not answer is tried again, not the end of the reply", async () => {
+  const page = fakePage([{ sends: 1, reply: true, text: "Hello", reasoning: "", finished: true, reason: "succeed" }])
+  const read = page.eval.bind(page)
+  // a page being navigated answers no read for a moment, then does
+  let broken = 2
+  page.eval = async (expr, opts) => {
+    if (expr === READ && broken-- > 0) throw Error("page: Error: navigating")
+    return read(expr, opts)
+  }
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  expect((await d.ask("hi")).text).toBe("Hello")
 })
