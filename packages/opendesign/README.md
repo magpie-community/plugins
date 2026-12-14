@@ -499,6 +499,13 @@ shown nothing, which reads as a plugin that has no such feature. A card read
 that fails reports no count at all, so a failed read never looks like an empty
 account.
 
+The count on the card is the spendable cards only. A front end that draws its
+own card gets the same facts structurally under `usage.resets`: `count` is the
+spendable cards, `until` the expiry of the soonest, and `each` one entry per
+spendable card, soonest expiry first, as `{ id, until? }` — `id` is the card a
+use action is bound to. When the card read itself failed, `resets` is absent
+altogether, as before: a failed read must not look like an empty account.
+
 On a magpie that shows card actions (v0.1.5169 and later) the card always carries
 **Get reset cards**, which opens open-design.ai/cloud/reset — what a card is, and
 how one is earned — and spends nothing. When the account holds a card the card
@@ -640,6 +647,10 @@ state 照常显示，不隐藏——否则厂商哪天给可用状态换个名�
 会被排除。一张都没有时也会显示 `0 resets`，并保留 **Get reset cards · 获取重置卡**
 这个按钮，点了打开 open-design.ai/cloud/reset，说明重置卡是什么、怎么获得，不会
 花掉任何卡；读到卡列表失败时则完全不显示张数，免得和“确实没有”混成一件事。
+
+每张能花的卡在 `resets.each` 里各占一条，最早到期在前，形如 `{ id, until? }`：
+`id` 就是花卡操作要绑定的那张，`until` 是它的到期时间。读卡失败时 `resets` 仍然
+整个不出现，和原来一样：读失败不能看起来像「确实没有卡」。
 
 有卡时同一张卡上会多一个 **Use a reset card · 用一张重置卡** 按钮，点了先弹确认。
 `--yes` 会跳过这个确认，所以命令行是唯一能不问就用掉卡的地方。
