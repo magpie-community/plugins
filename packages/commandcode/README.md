@@ -1,4 +1,7 @@
-# @magpie-community/opencode-commandcode-auth
+# @hengruili2000/opencode-commandcode-auth
+
+Fork of `@magpie-community/opencode-commandcode-auth`, tracking Command
+Code CLI 1.96.1 so Go plan keys pass the version gate.
 
 Signs in to a [Command Code](https://commandcode.ai) plan (Pro, GOAT, Max,
 Ultra, Go, Teams Pro) and makes its requests, in OpenCode and in magpie.
