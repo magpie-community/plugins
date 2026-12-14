@@ -257,6 +257,8 @@ A page package is a folder under `packages/<name>/` with:
 
 ## Gateway hooks
 
+[Prefix Cache](packages/prefix-cache) reuses prompt cache routing keys for Responses sessions with shared history. It keeps routing metadata in memory and uses no external service.
+
 Like middleware, these run on the requests agents send, but in magpie's Bun host rather than on moejs, so one can wait on a service, keep state and import Node's built-ins. They require Magpie 0.1.1273 or newer and declare `magpie.hooks`.
 
 | Package | What it does |
