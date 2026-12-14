@@ -682,7 +682,7 @@
     },
     {
       "package": "magpie-privacy-cn",
-      "name": "Silence",
+      "name": "Silencer",
       "kind": "middleware",
       "icon": "https://raw.githubusercontent.com/liuarui/magpie-privacy-cn/main/icon.svg",
       "summary": {
