@@ -12,12 +12,10 @@ const {
   profileLabel,
   revealApiKey,
   revealProfileKey,
-  browserArgs,
   browserName,
   browserCandidates,
   findBrowser,
   openChromeSession,
-  cdpEvaluate,
   waitForBrowserToken,
 } = _internal
 
@@ -684,44 +682,6 @@ test("profile labels contain no account identity", () => {
   expect(profileLabel("enterprise")).toBe("Agnes Enterprise")
 })
 
-test("browser args use a private profile and loopback debugging", () => {
-  const args = browserArgs("/tmp/agnes-profile", 9222, "https://platform.agnes-ai.com/login")
-  expect(args).toContain("--user-data-dir=/tmp/agnes-profile")
-  expect(args).toContain("--remote-debugging-port=9222")
-  expect(args).toContain("--remote-debugging-address=127.0.0.1")
-  expect(args).not.toContain("--remote-allow-origins=*")
-  expect(args.at(-1)).toBe("https://platform.agnes-ai.com/login")
-})
-
-test("CDP evaluation surfaces page exceptions", async () => {
-  class FakeWebSocket {
-    constructor() {
-      setTimeout(() => {
-        this.onopen?.()
-      }, 0)
-    }
-    send() {
-      setTimeout(() => {
-        this.onmessage?.({
-          data: JSON.stringify({
-            id: 1,
-            result: {
-              exceptionDetails: {
-                exception: { description: "SecurityError: localStorage access is denied" },
-              },
-            },
-          }),
-        })
-      }, 0)
-    }
-    close() {}
-  }
-
-  await expect(
-    cdpEvaluate("ws://127.0.0.1/fake", "localStorage.getItem('token')", 1000, FakeWebSocket),
-  ).rejects.toThrow("SecurityError")
-})
-
 test("browser token polling retries page exceptions while the page loads", async () => {
   let calls = 0
   const token = await waitForBrowserToken(
@@ -729,7 +689,7 @@ test("browser token polling retries page exceptions while the page loads", async
       calls++
       if (calls <= 2) {
         throw Object.assign(new Error("SecurityError: localStorage access is denied"), {
-          fatal: true,
+          code: "page_evaluate_failed",
         })
       }
       return "browser-token"
@@ -747,7 +707,7 @@ test("browser token polling reports the last page exception on timeout", async (
     waitForBrowserToken(
       async () => {
         throw Object.assign(new Error("SecurityError: localStorage access is denied"), {
-          fatal: true,
+          code: "page_evaluate_failed",
         })
       },
       20,
@@ -763,7 +723,7 @@ test("browser token polling gives up on a persistent page exception", async () =
       async () => {
         calls++
         throw Object.assign(new Error("SecurityError: localStorage access is denied"), {
-          fatal: true,
+          code: "page_evaluate_failed",
         })
       },
       1000,
@@ -773,7 +733,8 @@ test("browser token polling gives up on a persistent page exception", async () =
   expect(calls).toBeGreaterThan(1)
 })
 
-test.skipIf(!findBrowser() || process.env.AGNES_BROWSER_TEST !== "1")(
+const testBrowser = process.env.BROWSER_TEST && process.env.BROWSER_TEST !== "1" ? process.env.BROWSER_TEST : findBrowser()
+test.skipIf(!testBrowser || !(process.env.BROWSER_TEST || process.env.AGNES_BROWSER_TEST === "1"))(
   "browser session reads only its target page and keeps its private profile",
   async () => {
     const server = Bun.serve({
@@ -789,10 +750,12 @@ test.skipIf(!findBrowser() || process.env.AGNES_BROWSER_TEST !== "1")(
     const profile = mkdtempSync(join(tmpdir(), "agnes-profile-test-"))
     const session = await openChromeSession(`http://127.0.0.1:${server.port}/`, {
       targetPrefix: `http://127.0.0.1:${server.port}/`,
-      profileDir: profile,
+      profileDir: profile, browser: testBrowser, headless: true,
     })
     try {
       expect(await session.token(20000)).toBe("browser-test-token")
+      await expect(openChromeSession("about:blank", { profileDir: profile, browser: testBrowser, headless: true })).rejects.toMatchObject({ code: "profile_busy" })
+      await expect(session.evaluate("throw new Error('page error')")).rejects.toThrow("page error")
     } finally {
       await session.close()
       server.stop(true)
