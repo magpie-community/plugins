@@ -610,15 +610,9 @@ async function passwordSignIn(rawPhone, password) {
   const data = payload?.data ?? {}
   const access = stripBearer(data?.access_token)
   if (!res.ok || !access) throw new Error(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`))
-  return toSuccessAuth(access, stripBearer(data?.refresh_token), { loginPhone: nation + phone, password: String(password) })
+  return toSuccessAuth(access, stripBearer(data?.refresh_token))
 }
 
-async function tryPasswordAuth(a) {
-  const phone = String(a?.loginPhone ?? "").trim()
-  const password = String(a?.password ?? "").trim()
-  if (!phone || !password) return null
-  try { return await passwordSignIn(phone, password) } catch { return null }
-}
 
 // opts.getAuth reads the store again (the request path, usage, checkin): a
 // refresh token Raccoon turned away is then waited on for another process's
@@ -686,11 +680,6 @@ async function currentAuth(client, auth, force = false, opts = {}) {
     return { a, didRenew: alreadyRenewed }
   }
   if (!a.refresh) {
-    const fallback = await tryPasswordAuth(a)
-    if (fallback) {
-      await save(fallback)
-      return { a: fallback, didRenew: true }
-    }
     if (!force && a.access && (!a.expires || Date.now() < a.expires)) return { a, didRenew: alreadyRenewed }
     const err = new Error("商汤小浣熊登录态已过期且无 refresh_token，请重新登录")
     err.signIn = "expired"
@@ -700,11 +689,6 @@ async function currentAuth(client, auth, force = false, opts = {}) {
   try {
     next = await renewToken(a, save)
   } catch (e) {
-    const fallback = await tryPasswordAuth(a)
-    if (fallback) {
-      await save(fallback)
-      return { a: fallback, didRenew: true }
-    }
     // spent by someone else (another process of magpie's), who saved the
     // new one, or is saving it: that one is used. Expired only when the
     // store still holds the one turned away (plugins#1909).
@@ -2177,7 +2161,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
       refreshLead: LEAD_MS,
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || auth.source === "desktop") return undefined
-        if (!auth.refresh && !(auth.loginPhone && auth.password)) return undefined
+        if (!auth.refresh) return undefined
         const { a, didRenew } = await currentAuth(client, auth, true, { host: true })
         // handed to magpie, which saves what this gives (plugins#1909)
         unsaved.delete(auth.refresh)
@@ -2296,7 +2280,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             }
 
             let res = await sendOnce(a)
-            if (res.status === 401 && (a.refresh || (a.loginPhone && a.password)) && a.source !== "desktop") {
+            if (res.status === 401 && a.refresh && a.source !== "desktop") {
               try {
                 const retryAuth = await currentAuth(client, a, true, { getAuth })
                 a = retryAuth.a
@@ -2322,7 +2306,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           try {
             result = await queryUsage(a.access, usageAccount(a))
           } catch (e) {
-            if (e?.status === 401 && (a.refresh || (a.loginPhone && a.password)) && a.source !== "desktop") {
+            if (e?.status === 401 && a.refresh && a.source !== "desktop") {
               const retryAuth = await currentAuth(client, a, true, { getAuth })
               a = retryAuth.a
               didRenew = true
@@ -2366,7 +2350,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           try {
             return await performCheckIn(a, saveAuth)
           } catch (e) {
-            if (e?.status === 401 && (a.refresh || (a.loginPhone && a.password)) && a.source !== "desktop") {
+            if (e?.status === 401 && a.refresh && a.source !== "desktop") {
               ;({ a } = await currentAuth(client, a, true, { getAuth }))
               return await performCheckIn(a, saveAuth)
             }
@@ -2389,7 +2373,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
         },
         {
           type: "oauth",
-          label: "商汤小浣熊手机号 + 密码（保存密码，掉线自动重登）",
+          label: "商汤小浣熊手机号 + 密码（仅本次登录，不保存密码）",
           prompts: [
             { type: "text", key: "phone", message: "手机号（可带国家码，如 +86 138...）", placeholder: "+86 13800138000" },
             { type: "password", key: "password", message: "密码" },
