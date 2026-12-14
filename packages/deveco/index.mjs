@@ -447,6 +447,170 @@ function endsThen(res, done) {
   return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
 }
 
+// Huawei refuses a chat call two ways a caller can't see. The reply is HTTP 200
+// and the body says which status the refusal is — `{"error":{"code":"403",
+// "type":"UserSessionLimitExceeded"}}` — or a streamed call's body is
+// application/json for the same reason, its content type saying SSE. Handed on
+// as it was, a caller reads the 200 and an empty reply as a model with nothing
+// to say, the queue never leaves, and nothing retries.
+//
+// The status the body names is the call's status; the body stays the vendor's
+// words, in the shape the caller was given. {refused} is that reply, {pass} the
+// one to hand on: the same answer, its body read and put back.
+export async function refusalOf(res) {
+  const pass = () => ({ pass: res })
+  if (!res.ok) return pass()
+  if (!/application\/json/i.test(res.headers.get("content-type") ?? "")) return pass()
+  let text
+  try {
+    text = await res.text()
+  } catch {
+    return pass()
+  }
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    body = undefined
+  }
+  const code = Number(body?.error?.code)
+  if (Number.isInteger(code) && code >= 400 && code <= 599) {
+    return {
+      refused: new Response(text, {
+        status: code,
+        statusText: "",
+        headers: { "content-type": "application/json" },
+      }),
+    }
+  }
+  return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
+}
+
+// A streamed call can be refused in its first frames too: HTTP 200, its content
+// type text/event-stream, and a frame carrying {"error":{...}} where a delta
+// belongs — the model's queue says so this way. A caller reads the empty stream
+// as a model with nothing to say. This reads the head of a copy, up to the first
+// frame that answers anything: {refused} the refusal, {pass} the stream with
+// every frame still at its head.
+const PROBE_MAX = 64 * 1024
+// A model that takes its time over its first frame is not a refusal: past this
+// the stream is handed on unprobed, as it came.
+const PROBE_WAIT_MS = 10_000
+
+// SSE lines end in CRLF, LF or CR; an event ends at a blank line, so any two of
+// those in a row separate frames. Matching only "\n\n" made a server that sends
+// CRLF keep the probe reading to PROBE_MAX before handing the stream on.
+const FRAME_END = /\r?\n\r?\n|\r\r/
+
+const payloadsOf = (frame) =>
+  frame
+    .split(/\r\n|\n|\r/)
+    .filter((l) => l.startsWith("data:"))
+    .map((l) => l.slice(5).trim())
+    .filter((p) => p && p !== "[DONE]")
+
+const frameRefusal = (frame) => {
+  for (const p of payloadsOf(frame)) {
+    if (p[0] !== "{") continue
+    let body
+    try {
+      body = JSON.parse(p)
+    } catch {
+      continue
+    }
+    const code = Number(body?.error?.code)
+    if (!Number.isInteger(code) || code < 400 || code > 599) continue
+    const text = JSON.stringify(body)
+    return new Response(text, { status: code, statusText: "", headers: { "content-type": "application/json" } })
+  }
+  return null
+}
+
+const frameAnswers = (frame) => {
+  for (const p of payloadsOf(frame)) {
+    if (p[0] !== "{") continue
+    let body
+    try {
+      body = JSON.parse(p)
+    } catch {
+      continue
+    }
+    if (Array.isArray(body?.choices) || typeof body?.id === "string") return true
+  }
+  return false
+}
+
+export async function streamRefusal(res) {
+  const pass = () => ({ pass: res })
+  if (!res.ok) return pass()
+  if (!/text\/event-stream/i.test(res.headers.get("content-type") ?? "")) return pass()
+  if (!res.body) return pass()
+  const [copy, rest] = res.body.tee()
+  const again = () => new Response(rest, { status: res.status, statusText: res.statusText, headers: res.headers })
+  const reader = copy.getReader()
+  const decoder = new TextDecoder()
+  let timer
+  // read or the wait runs out, whichever comes first; the timer is cleared so a
+  // probe that ends early leaves nothing behind
+  const next = () =>
+    Promise.race([
+      reader.read(),
+      new Promise((r) => {
+        timer = setTimeout(() => r({ timeout: true }), PROBE_WAIT_MS)
+      }),
+    ])
+  const stop = () => {
+    clearTimeout(timer)
+    reader.cancel().catch(() => {})
+  }
+  // A refusal is answered with our own response, so nobody reads the rest of
+  // the stream: cancel it too, or the underlying HTTP body stays buffered
+  // until the garbage collector gets to it.
+  const refuse = (refused) => {
+    stop()
+    rest.cancel().catch(() => {})
+    return { refused }
+  }
+  let scanned = ""
+  try {
+    for (;;) {
+      const step = await next()
+      clearTimeout(timer)
+      if (step.timeout) {
+        stop()
+        return { pass: again() }
+      }
+      const { done, value } = step
+      if (done) {
+        stop()
+        return { pass: again() }
+      }
+      scanned += decoder.decode(value, { stream: true })
+      for (;;) {
+        const end = FRAME_END.exec(scanned)
+        if (!end) break
+        const frame = scanned.slice(0, end.index)
+        scanned = scanned.slice(end.index + end[0].length)
+        const refused = frameRefusal(frame)
+        if (refused) {
+          return refuse(refused)
+        }
+        if (frameAnswers(frame)) {
+          stop()
+          return { pass: again() }
+        }
+      }
+      if (scanned.length > PROBE_MAX) {
+        stop()
+        return { pass: again() }
+      }
+    }
+  } catch {
+    stop()
+    return { pass: again() }
+  }
+}
+
 export function createPlugin({
   fetchImpl = globalThis.fetch,
   listen = listenLoopback,
@@ -555,7 +719,19 @@ export function createPlugin({
     headers.set("x-deveco-task", task || freshId("msg"))
     const res = await fetchImpl(url, { ...init, headers, body })
     if (!model) return res
-    return endsThen(res, () => exitQueue(access, model, session, chatId, task))
+    const seen = await refusalOf(res)
+    // a refused call leaves the queue as a finished one does: DevEco Code's turn
+    // is over either way, and a queue slot kept is the next call's wait
+    if (seen.refused) {
+      exitQueue(access, model, session, chatId, task)
+      return seen.refused
+    }
+    const streamed = await streamRefusal(seen.pass)
+    if (streamed.refused) {
+      exitQueue(access, model, session, chatId, task)
+      return streamed.refused
+    }
+    return endsThen(streamed.pass, () => exitQueue(access, model, session, chatId, task))
   }
 
   const usageOf = async (access) => {

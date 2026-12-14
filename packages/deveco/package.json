@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-deveco-auth",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DevEco Code's built-in models with your HUAWEI ID in OpenCode and magpie: sign-in, the account's model list, chat completions and credits, as DevEco Code sends them. Unofficial.",
   "type": "module",
   "main": "./opencode.mjs",
