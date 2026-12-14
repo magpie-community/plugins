@@ -25,13 +25,15 @@ What DevEco Code asks of an account, this asks too:
 
 - a **mainland China** HUAWEI ID (DevEco Code serves no other region);
 - **real-name verification** done for that HUAWEI ID;
-- DevEco Code's **product agreements accepted** on this computer: install DevEco Code, sign in
-  once and accept them (or run `deveco auth consent`). The plugin reads DevEco Code's own record,
+- DevEco Code's **product agreements accepted**: for the browser sign-in they must be accepted
+  on this computer — install DevEco Code, sign in once and accept them (or run `deveco auth
+  consent`). The plugin reads DevEco Code's own record,
   `$XDG_STATE_HOME/deveco/product-agreement.json` (else `~/.local/state/deveco/…`, on every
-  system), and starts no sign-in without it. DevEco Code used inside DevEco Studio counts too:
-  Studio signs the agreements itself, and its DevEco Code keeps its files in
+  system), and the browser sign-in does not start without it. DevEco Code used inside DevEco
+  Studio counts too: Studio signs the agreements itself, and its DevEco Code keeps its files in
   `<Studio's caches>/DevEcoStudio*/deveco-code/v1` (`~/Library/Caches/Huawei`,
-  `%LOCALAPPDATA%\Huawei`, `~/.cache/Huawei`);
+  `%LOCALAPPDATA%\Huawei`, `~/.cache/Huawei`). The paste-a-JWT method does not read this record,
+  but its JWT must come from an account that has already accepted the agreements;
 - no use from a European time zone, which DevEco Code refuses (`451`).
 
 ## Install
@@ -59,11 +61,12 @@ same ports, don't sign in to both at the same moment.
 
 **Paste a JWT token** is the second sign-in method, for headless or remote machines where the
 browser loopback (`127.0.0.1`) cannot be reached. It takes a JWT token typed by hand — either the
-bare token or the contents of a `JWT.json` — and checks it the same way as the browser sign-in:
-the account must be a mainland China HUAWEI ID with real-name verification, and the JWT must come
-from an account that has **already accepted DevEco Code's product agreements** (see *Who can use
-it* above — the agreement record is still required). It signs in with the same 30-minute access
-token and lasting JWT as the browser method.
+bare token or a JSON object containing `jwtToken` (for example a saved `JWT.json`) — and checks
+it the same way as the browser sign-in: the account must be a mainland China HUAWEI ID with
+real-name verification, and the JWT must come from an account that has **already accepted DevEco
+Code's product agreements**. This method does not read the local agreement record (see *Who can use
+it* above), so it also works on a machine where DevEco Code was never installed. It signs in with
+the same 30-minute access token and lasting JWT as the browser method.
 
 ## Models
 
