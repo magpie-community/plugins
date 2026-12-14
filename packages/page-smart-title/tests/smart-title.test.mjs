@@ -72,6 +72,8 @@ test("skips anonymous, nonlocal, title-generation, disabled and excluded request
     [{}, context("codex", { origin: "gateway-key" })],
     [{}, context("codex", { session: "" })],
     [{}, context("codex", { kind: "subagent" })],
+    [{ client_metadata: { parent_thread_id: "parent" } }, context("codex", { kind: "subagent" })],
+    [{ client_metadata: { thread_id: "parent", parent_thread_id: "parent" } }, context("codex")],
     [{}, context("codex", { options: { enabled: false } })],
     [{}, context("codex", { options: { agents: ["dsh"] } })],
     [{ text: { format: { name: "thread_title" } } }, context("codex")],
@@ -111,23 +113,38 @@ test("tracks pending verification, explicit confirmation and ongoing work", () =
   assert.ok([...deriveTitle({ userText: "修复" + "😀".repeat(90), maxTitleChars: 20 }).title].length <= 20);
 });
 
-test("isolates parent and siblings, including shared IDs across gateway agents", async (t) => {
+test("shared gateway sessions isolate agents, Codex parents and sibling threads", async (t) => {
   const hooks = await fixture(t);
   for (const agent of ["codex", "claude", "opencode", "gemini", "dsh", "cursor"]) {
     const root = context(agent);
     await hooks.onRequest({}, root);
     await hooks.onResponse(verified, root);
-    for (const child of ["worker-private-A", "worker-private-B"]) {
-      const ctx = context(agent, { kind: "subagent", subagentId: child, query: "优化索引读取" });
-      await hooks.onRequest({}, ctx);
-      await hooks.onResponse(tools, ctx);
-    }
+  }
+  for (const thread_id of ["worker-private-A", "worker-private-B"]) {
+    const ctx = context("codex", { kind: "subagent", protocol: "responses", query: "优化索引读取" });
+    const body = { client_metadata: { parent_thread_id: ctx.session, thread_id } };
+    await hooks.onRequest(body, ctx);
+    await hooks.onResponse({ output: [{ type: "function_call" }] }, ctx);
   }
   const rows = await hooks.rows();
-  assert.equal(new Set(rows.map(row => row.key)).size, 18);
-  assert.equal(rows.filter(row => row.kind === "subagent" && row.title === "(进行中) 优化-索引读取").length, 12);
+  assert.equal(new Set(rows.map(row => row.key)).size, 8);
+  assert.equal(rows.filter(row => row.agent === "codex" && row.kind === "subagent" &&
+    row.title === "(进行中) 优化-索引读取").length, 2);
   assert.equal(rows.filter(row => row.kind === "main" && row.status === "已完成").length, 6);
   assert.doesNotMatch(JSON.stringify(rows), /worker-private|same-session-id/);
+});
+
+test("a Claude Code subagent with only kind cannot replace its parent's title", async (t) => {
+  const hooks = await fixture(t);
+  const root = context("claude", { protocol: "anthropic" });
+  await hooks.onRequest({}, root);
+  await hooks.onResponse({ stop_reason: "end_turn", content: [{ type: "text", text: "已修复，测试通过" }] }, root);
+  const before = await hooks.rows();
+  assert.equal(before[0].title, "(已完成) BUG-修复设置页崩溃");
+  const child = context("claude", { protocol: "anthropic", kind: "subagent", query: "检查子任务" });
+  await hooks.onRequest({}, child);
+  await hooks.onResponse({ stop_reason: "tool_use" }, child);
+  assert.deepEqual(await hooks.rows(), before);
 });
 
 test("Codex thread metadata, empty tool continuations and explicit opt-out", async (t) => {
@@ -178,19 +195,59 @@ test("failed checks and tool loops take precedence over optimistic wording", () 
   assert.equal(deriveTitle({ userText: "已解决", previous, phase: "working" }).status, "进行中");
 });
 
-test("bounded snapshot never stores trailing secrets or quoted credential values", async (t) => {
-  const hooks = await fixture(t);
-  const options = { maxTitleChars: 24 };
-  for (const query of ['修复配置 {"password":"private-secret"}', "检查 {'密钥': 'private-secret'}",
-    "修复" + "a".repeat(25) + "private-secret"]) {
-    const ctx = context("claude", { query, options });
+for (const [field, query] of [
+  ["password", '修复配置 {"password":"private-secret"}'],
+  ["密钥", "检查 {'密钥': 'private-secret'}"],
+]) {
+  test("redacts quoted " + field + " even when the full value fits in the title", async (t) => {
+    const hooks = await fixture(t);
+    const ctx = context("claude", { query, options: { maxTitleChars: 100 } });
     await hooks.onRequest({}, ctx);
     await hooks.onResponse(verified, ctx);
-    const rows = await hooks.rows();
-    assert.doesNotMatch(JSON.stringify(rows), /private-secret/);
-    assert.ok([...rows[0].topic].length <= 24);
-    assert.ok([...rows[0].title].length <= 24);
+    const [row] = await hooks.rows();
+    assert.doesNotMatch(JSON.stringify(row), /private-secret/);
+    assert.match(row.topic, /\[凭据\]/);
+    assert.match(row.title, /\[凭据\]/);
+  });
+}
+
+test("the snapshot limits both title and topic independently of redaction", async (t) => {
+  const hooks = await fixture(t);
+  const ctx = context("claude", { query: "修复" + "a".repeat(25) + "trailing-text", options: { maxTitleChars: 24 } });
+  await hooks.onRequest({}, ctx);
+  await hooks.onResponse(verified, ctx);
+  const [row] = await hooks.rows();
+  assert.equal([...row.topic].length, 24);
+  assert.equal([...row.title].length, 24);
+  assert.doesNotMatch(JSON.stringify(row), /trailing-text/);
+});
+
+test("the snapshot replaces Windows and POSIX paths before truncation", async (t) => {
+  const hooks = await fixture(t);
+  for (const path of ["C:\\Users\\private-user\\project", "/home/private-user/project"]) {
+    const ctx = context("codex", { query: "检查 " + path + " 日志", options: { maxTitleChars: 100 } });
+    await hooks.onRequest({}, ctx);
+    await hooks.onResponse(verified, ctx);
+    const [row] = await hooks.rows();
+    assert.equal(row.event, ctx.state.smartTitle.event);
+    assert.equal(row.topic, "检查 [路径] 日志");
+    assert.match(row.title, /检查 \[路径\] 日志/);
+    assert.doesNotMatch(JSON.stringify(row), /private-user/);
   }
+});
+
+test("a Codex compaction prompt leaves an existing session unchanged", async (t) => {
+  const hooks = await fixture(t);
+  const root = context("codex");
+  await hooks.onRequest({}, root);
+  await hooks.onResponse(verified, root);
+  const before = await hooks.rows();
+  const compact = context("codex", {
+    protocol: "responses", query: "You are performing a CONTEXT CHECKPOINT COMPACTION. Summarize the conversation.",
+  });
+  await hooks.onRequest({}, compact);
+  await hooks.onResponse({ status: "completed", output: [] }, compact);
+  assert.deepEqual(await hooks.rows(), before);
 });
 
 test("snapshot escapes inline HTML script boundaries and recovers expired lock files", async (t) => {

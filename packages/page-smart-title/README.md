@@ -20,7 +20,7 @@ Send a request from a local agent through Magpie and open **Smart Title** in the
 ## Scope and privacy
 
 - Supports Chat Completions, Responses, Anthropic Messages and Gemini replies, including streams aggregated by Magpie. Tool calls and failed checks indicate work in progress. Completion and verification labels are estimates.
-- Requires a recognized agent and a stable session ID. Subtasks need their own identifiers. Marked subtasks without a separate ID are skipped. If a client omits all subtask metadata, shared IDs cannot be distinguished.
+- Requires a recognized agent and a stable session ID. **Codex subtasks** appear separately when the request supplies `client_metadata.thread_id` and `client_metadata.parent_thread_id`. Magpie reports `kind: "subagent"` without a subagent ID. Claude Code subtasks carrying only that flag are skipped to protect the parent title. If a client omits all subtask metadata, shared IDs cannot be distinguished.
 - Only local and built-in Magpie key traffic is eligible. Remote forwarding and custom gateway keys are excluded. The page uses no `magpie.read` permissions and makes no network requests.
 - The hook needs a writable plugin directory. It stores a short title, topic, category, progress, agent, task kind, hashed identifier and timestamps in `page/sessions.generated.js`. Titles and topics can contain user text, including sensitive project names. Anyone with access to the page, including signed-in Magpie Web users, may see them. Disable the plugin and delete that file to clear saved history. Changing the filters does not erase previous entries.
 
@@ -28,7 +28,9 @@ Send a request from a local agent through Magpie and open **Smart Title** in the
 
 在 Magpie 侧栏打开「智能标题」，按 Agent、主任务、子任务和进度筛选最近 200 个会话。标题来自用户文字，进度由本地规则估计，无需额外模型调用。插件保留客户端原生标题，可与「会话命名」一起使用。截图展示的是模拟会话。
 
-插件需要经过 Magpie 的本机请求和稳定会话标识。子任务另需可区分的标识。支持本机直连及内置 Magpie 密钥流量，跳过远程转发和自定义网关密钥。仅在页面可见时自动刷新，也可以点「刷新」。
+插件需要经过 Magpie 的本机请求和稳定会话标识。支持本机直连及内置 Magpie 密钥流量，跳过远程转发和自定义网关密钥。仅在页面可见时自动刷新，也可以点「刷新」。
+
+**Codex 子任务**可通过请求中的 `client_metadata.thread_id` 和 `client_metadata.parent_thread_id` 单独显示。Magpie 只标记 `kind: "subagent"`，不提供子任务 ID。Claude Code 子任务若只有这个标记，插件会跳过该请求，避免覆盖主任务标题。
 
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |

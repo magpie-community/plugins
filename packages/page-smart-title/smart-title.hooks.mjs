@@ -18,9 +18,9 @@ function sessionIdentity(ctx, body) {
   const meta = body?.client_metadata;
   const thread = meta?.thread_id;
   const parent = meta?.parent_thread_id || meta?.["x-codex-parent-thread-id"];
-  const sub = ctx.subagentId || ctx.subagent?.id || (typeof ctx.subagent === "string" && ctx.subagent)
-    || meta?.subagent_id || body?.metadata?.subagent_id;
-  const nested = ctx.kind === "subagent" || ctx.subagent === true || sub || parent || meta?.["x-openai-subagent"];
+  // Magpie reports the kind only. Any distinct child ID must come from the request.
+  const sub = meta?.subagent_id || body?.metadata?.subagent_id;
+  const nested = ctx.kind === "subagent" || sub || parent || meta?.["x-openai-subagent"];
   const session = ctx.session || thread || body?.metadata?.session_id;
   if (!validId(session)) return null;
   const slug = agent.toLowerCase();
@@ -29,7 +29,7 @@ function sessionIdentity(ctx, body) {
     if (ctx.options?.includeSubagents === false) return null;
     // Multiple workers can share a parent session. Neither role nor prompt is
     // a stable identity. Never let an ambiguous child update the root row.
-    const child = sub || thread || (parent && session !== parent && session);
+    const child = sub || thread;
     if (!validId(child) || (parent && (!validId(parent) || parent === child))) return null;
     components = [slug, parent || session, "subagent", child];
   }
