@@ -61,6 +61,57 @@ export function registryProblems(source) {
   return problems
 }
 
+// These registry entries explicitly share a channel. A third claimant or a
+// different pair on the same id still conflicts (#2469).
+const sharedChannels = new Map([
+  ["aws-quick", ["magpie-aws-quick", "magpie-aws-quick-native"]],
+  ["scnet", ["magpie-scnet-connect", "magpie-scnet-plus"]],
+])
+
+// One line for each provider id two or more packages claim, whether in
+// registry.json's entries (providers) or among the packages here
+// (declarations: {package, name, providers}, as check.mjs reads each
+// plugin's auth.provider). An id belongs to a package once, so a package
+// may name it both in its entry and in its own source; a second package
+// signing in to it fails, and the line names both. Malformed declarations
+// are ignored: registryProblems reports an entry's own malformed fields,
+// and a package's malformed auth hook is a problem of that package.
+export function providerProblems(source, declarations = []) {
+  let r
+  try {
+    r = JSON.parse(source)
+  } catch {
+    return []
+  }
+  const entries = Array.isArray(r?.plugins) ? r.plugins : []
+  const labels = new Map()
+  const owners = new Map()
+  const add = (packageName, name, providers) => {
+    if (typeof packageName !== "string" || !packageName.trim() || !Array.isArray(providers)) return
+    if (!labels.has(packageName)) labels.set(packageName, text(name) ? name.trim() : packageName)
+    for (const id of providers) {
+      if (!text(id)) continue
+      const key = id.trim()
+      if (!owners.has(key)) owners.set(key, new Set())
+      owners.get(key).add(packageName)
+    }
+  }
+  for (const e of entries) add(e?.package, e?.name, e?.providers)
+  if (Array.isArray(declarations)) {
+    for (const d of declarations) add(d?.package, d?.name, d?.providers)
+  }
+  return [...owners]
+    .filter(([id, pkgs]) => {
+      if (pkgs.size < 2) return false
+      const shared = sharedChannels.get(id)
+      return !shared || pkgs.size !== shared.length || !shared.every((pkg) => pkgs.has(pkg))
+    })
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, pkgs]) => {
+      const who = [...pkgs].sort().map((pkg) => (labels.get(pkg) === pkg ? pkg : `${labels.get(pkg)} (${pkg})`))
+      return `provider id ${JSON.stringify(id)} is claimed by ${who.join(", ")}`    })
+}
+
 // The packages here whose package.json declares an agent (magpie.agent)
 // and whose entry isn't "kind": "agent": magpie lists a package that adds
 // an agent as an agent, a Bun module (main) beside it or not (#737), so its
