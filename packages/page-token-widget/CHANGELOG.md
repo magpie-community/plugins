@@ -1,3 +1,14 @@
+## 0.4.25 · 2026-12-14
+
+The desktop console now shows connection and gateway status alongside the
+authorized device count. Narrow windows put pairing first. Rename subscriptions
+inline and reorder them by dragging or using the arrow keys. Network diagnostics
+and advanced settings expand on demand. Existing iPhones stay paired.
+
+> 桌面控制台顶部显示连接、网关和已授权设备数，窄窗口优先显示配对码。
+> 订阅可行内改名、拖动或用方向键排序，更改自动保存。网络诊断和高级设置
+> 按需展开。手机端脚本未改动，无需重新配对。
+
 ## 0.4.24 · 2026-12-06
 
 The plugin now survives back-to-back Magpie plugin host restarts and graceful

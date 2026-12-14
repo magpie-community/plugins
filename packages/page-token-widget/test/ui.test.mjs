@@ -25,23 +25,32 @@ test('the time left on a pairing code is counted on the page', () => {
   assert.equal(pairingLeft({ pairingExpiresAt: 'nonsense' }, now), 0);
 });
 
-test('the console is a rail and a sheet, and the long lists are folded', async () => {
+test('gateway health distinguishes unread, empty, cached and failed results', async () => {
+  const script = await read('ui/app.js');
+  const listIsOld = script.match(/  const listIsOld = [\s\S]*?\n  \};/)[0];
+  const gatewayStatus = script.match(/  const gatewayStatus = [\s\S]*?\n  \};/)[0];
+  const status = new Function(`${listIsOld}\n${gatewayStatus}\nreturn gatewayStatus;`)();
+  const reading = { observedAt: '2026-01-01', answered: true, named: true, read: true, count: 2 };
+  assert.deepEqual(status({ upstream: 'http://localhost' }), ['neutral', '待读取']);
+  assert.deepEqual(status({ upstreamError: 'invalid', reading }), ['bad', '配置异常']);
+  assert.deepEqual(status({ reading }), ['good', '读取正常']);
+  assert.deepEqual(status({ reading: { ...reading, named: false, empty: true, count: 0 } }), ['good', '暂无订阅']);
+  assert.deepEqual(status({ reading: { ...reading, stale: true } }), ['warn', '数据待更新']);
+  assert.deepEqual(status({ reading: { ...reading, failed: true } }), ['warn', '使用缓存']);
+  assert.deepEqual(status({ reading: { failed: true } }), ['bad', '读取失败']);
+});
+
+test('the console leads with status and keeps the long lists folded', async () => {
   const page = await read('ui/index.html');
   const css = await read('ui/style.css');
-  // One rail with the code, one sheet with everything else. The row of
-  // rounded cards is gone: a machine with a dozen network cards made the
-  // page longer than anybody wanted to scroll.
-  assert.match(page, /<aside class="rail">/);
-  assert.match(page, /<div class="sheet">/);
-  assert.doesNotMatch(page, /class="cards"/);
-  assert.match(css, /grid-template-columns: 296px minmax\(0, 1fr\)/);
+  assert.match(page, /class="card overview"[\s\S]*class="workspace"/);
+  assert.match(page, /<aside class="dock"/);
+  assert.match(page, /<div class="primary-pane">/);
+  assert.match(css, /grid-template-columns: minmax\(0, 1fr\) 348px/);
   assert.match(css, /align-items: start/);
-  // The rail follows the page when it is long.
-  assert.match(css, /\.rail \{\s*position: sticky;/);
-  // One column on a narrow window.
-  assert.match(css, /@media \(max-width: 880px\)/);
-  // The type is smaller than it was.
-  assert.match(css, /font: 13px\/1\.55/);
+  assert.match(css, /@media \(max-width: 959px\)[\s\S]*\.workspace \{ grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(css, /\.pairing \{ order: -1/);
+  assert.match(page, /<details class="card panel" id="network">/);
   // The lists that grow with the machine are folded away, and the lid says
   // how many are in there.
   for (const id of ['peersSummary', 'interfacesSummary', 'bindSummary']) {
@@ -60,7 +69,7 @@ test('every piece of the page the script reaches for is on the page', async () =
   // nothing when it is not there. A rewritten page that drops one name
   // would blank that panel with no test saying so, so every name the
   // script asks for has to be in the page.
-  const names = [...script.matchAll(/(?:element|text|fillFacts)\(\s*'([A-Za-z0-9_-]+)'/g)]
+  const names = [...script.matchAll(/(?:element|text|fillFacts|getButton|getInput|setStatus|saveState)\(\s*'([A-Za-z0-9_-]+)'/g)]
     .map((match) => match[1]);
   assert.ok(names.length >= 30, `only ${names.length} names found in the script`);
   // A few names are not in the page because the script writes them itself
@@ -83,11 +92,17 @@ test('the small widget picker offers the accounts covered by the display selecti
   const subscriptions = ['codex@alpha', 'codex@beta', 'glm'].map(id => ({ id, provider: id.split('@')[0] }));
   const offered = selected => {
     render({ subscriptions, display: { subscriptions: selected } });
-    return list.children.map(row => row.children[0]).filter(input => input.name === 'widget-card' && input.value).map(input => input.value);
+    assert.equal(list.children[0].selected, true);
+    return list.children.map(option => option.value).filter(Boolean);
   };
   assert.deepEqual(offered(['codex']), ['codex@alpha', 'codex@beta']);
   assert.deepEqual(offered(['codex@beta']), ['codex@beta']);
   assert.deepEqual(offered(['*']), ['codex@alpha', 'codex@beta', 'glm']);
+  render({ subscriptions, display: { subscriptions: ['*'], widgetCard: 'codex@beta' }, shown: ['glm'] });
+  assert.deepEqual(list.children.map(option => option.value), ['codex@beta', '', 'glm']);
+  assert.equal(list.children[0].disabled, true);
+  assert.equal(list.children[0].selected, true);
+  assert.equal(list.children[1].selected, false);
 });
 
 test('the parameter of the subscription sits on the right', async () => {
@@ -96,10 +111,10 @@ test('the parameter of the subscription sits on the right', async () => {
   // The row is a flex row: the name takes what is left, the parameter of the
   // small widget is pushed to the right. Both texts give up width instead of
   // pushing the row out of the card.
-  assert.match(css, /\.checks label \{[^}]*display: flex;/);
+  assert.match(css, /\.checks label, \.sub-row \{[^}]*display: flex;/);
   assert.match(css, /\.checks \.param \{[^}]*margin-left: auto;/);
   assert.match(css, /\.checks \.param \{[^}]*text-overflow: ellipsis;/);
-  assert.match(css, /\.checks label \.name \{[^}]*min-width: 0/);
+  assert.match(css, /\.checks label \.name, \.checks \.param \{[^}]*min-width: 0/);
   assert.match(script, /hint\.className = 'tag param'/);
 });
 
@@ -152,7 +167,7 @@ test('the refresh button asks the service for the list of the subscriptions', as
   };
   const refresh = new Function(
     'element', 'saveState', 'saveQueue', 'api', 'current',
-    'renderSubscriptions', 'renderWidgetCard', 'hidden', 'syncHidden', 'safeError',
+    'renderSubscriptions', 'renderWidgetCard', 'hidden', 'syncHidden', 'safeError', 'renderFacts', 'toast',
     `${source[0]}\nreturn refreshSubscriptions;`,
   )(
     () => null,
@@ -165,6 +180,8 @@ test('the refresh button asks the service for the list of the subscriptions', as
     new Set(),
     () => {},
     (message, fallback) => message || fallback,
+    () => {},
+    () => {},
   );
   await refresh();
   assert.deepEqual(calls, ['api/v1/console/subscriptions/refresh']);
@@ -262,7 +279,7 @@ test('a subscription that is turned off is not offered by the small widget', asy
     subscriptions: [{ id: 'codex@example.com', provider: 'codex' }, { id: 'minimax', provider: 'minimax' }],
     display: { subscriptions: ['*'] },
   });
-  const offered = list.children.map(row => row.children[0]).filter(input => input.name === 'widget-card' && input.value).map(input => input.value);
+  const offered = list.children.map(option => option.value).filter(Boolean);
   assert.deepEqual(offered, ['codex@example.com']);
 });
 
@@ -282,7 +299,7 @@ test('the card the phone falls back to is offered by the small widget', async ()
     display: { subscriptions: ['*'] },
     shown: ['minimax'],
   });
-  const offered = list.children.map(row => row.children[0]).filter(input => input.name === 'widget-card' && input.value).map(input => input.value);
+  const offered = list.children.map(option => option.value).filter(Boolean);
   // The card the phone really shows is offered, and the card the phone does
   // not show is not.
   assert.deepEqual(offered, ['minimax']);
@@ -293,8 +310,9 @@ test('a device can be taken off the list', async () => {
   const script = await read('ui/app.js');
   // The console says why there is a token, and that the phone gets one by
   // itself when it scans the code.
-  assert.match(page, /手机自己换到一枚只读的令牌/);
-  assert.match(page, /令牌是每台手机一枚/);
+  assert.match(page, /每台手机独享一枚只读令牌/);
+  assert.match(page, /<details id="revokedGroup" hidden>/);
+  assert.match(script, /device\.revokedAt \? revoked : list/);
   // A row can be deleted, not only revoked.
   assert.match(script, /node\('button', 'danger', '删除'\)/);
   assert.match(script, /action: 'delete'/);
@@ -304,7 +322,7 @@ test('the buttons that sit in a row are smaller', async () => {
   const css = await read('ui/style.css');
   // Only the direct children of a row; the ones inside .actions keep their
   // size.
-  assert.match(css, /\.row > button \{/);
+  assert.match(css, /\.row > button[^{]*\{[^}]*font-size: 12px/);
   // A plain ".row button" would also shrink the buttons in .actions.
   assert.doesNotMatch(css, /\.row button \{/);
 });
@@ -398,19 +416,16 @@ test('the two choices of the widget are two blocks of their own', async () => {
   // card is for the small one only. One list of radios for both of them
   // could not be read: which of the two a choice belonged to was not written
   // down anywhere.
-  assert.match(page, /<h3>显示内容<\/h3>/);
-  assert.match(page, /<h3>小号组件显示哪一张<\/h3>/);
-  assert.match(page, /id="widgetMode" class="checks"/);
-  assert.match(page, /id="widgetCard" class="checks"/);
-  // The two lists are drawn by two renderers, and the radios of the two are
-  // two groups of their own.
+  assert.match(page, /id="modeLabel">显示内容/);
+  assert.match(page, /<label for="widgetCard">小号组件<\/label>/);
+  assert.match(page, /id="widgetMode" class="segments" role="radiogroup"/);
+  assert.match(page, /<select id="widgetCard">/);
   assert.match(script, /const renderWidgetMode = /);
   assert.match(script, /const renderWidgetCard = /);
   assert.match(script, /input\.name = 'widget-mode'/);
-  assert.match(script, /input\.name = field/);
-  // Each block says for itself what it is for.
-  assert.match(script, /三种尺寸的组件下一次刷新就跟着变/);
-  assert.match(script, /小号组件下一次刷新就跟着变/);
+  assert.match(script, /saveOption\(\{ widgetMode: value \}\)/);
+  assert.match(script, /saveOption\(\{ widgetCard: value \}\)/);
+  assert.match(script, /list instanceof HTMLSelectElement\) void apply\(list\.value\)/);
   // The old list of both of them is gone.
   assert.doesNotMatch(page, /id="widgetSettings"/);
   assert.doesNotMatch(script, /renderWidgetSettings/);
@@ -431,11 +446,12 @@ test('a change is saved at once, and the page says what happened', async () => {
   // A change that did not go through is not lost: it is written down, and it
   // can be tried again. This is where the button belongs: on the failure and
   // not on every change.
-  assert.match(script, /saveState\('subNote', 'bad'[^;]*\(\) => \{ void save\(input\); \}\)/);
+  assert.match(script, /saveState\('subNote', 'bad'[^;]*\(\) => \{[\s\S]*?input\.dispatchEvent\(new Event\('change'/);
   assert.match(script, /saveState\('widgetModeNote', 'bad'[^;]*\(\) => \{ void apply\(value\); \}\)/);
   assert.match(script, /node\('button', 'quiet', '重试'\)/);
   // The page says that nothing has to be pressed.
-  assert.match(page, /改完是直接记下的，不用再点哪里/);
+  assert.match(page, /更改自动保存/);
+  assert.match(page, /id="toast" role="status"/);
 });
 
 test('the name of a subscription is saved while it is written', async () => {
@@ -499,12 +515,9 @@ test('the phone page reads smaller on a small screen', async () => {
 test('a wide window uses the space on both sides', async () => {
   const css = await read('ui/style.css');
   const html = await read('ui/index.html');
-  // The page is wider now, and the right half splits in two when there is
-  // room for it.
-  assert.match(css, /max-width:\s*1440px/);
-  assert.match(css, /@media\s*\(min-width:\s*1180px\)/);
-  // The two columns are wrapped, so the grid has two children and not six.
-  assert.match(html, /class="col"/);
+  assert.match(css, /max-width:\s*1240px/);
+  assert.match(css, /@media\s*\(max-width:\s*639px\)/);
+  assert.match(html, /class="workspace"/);
   // A device is one line when there is room: the name, the note and the
   // buttons share it, and the long note gives way instead of pushing the
   // buttons off the row. When even that is not enough the buttons move to a
@@ -520,10 +533,10 @@ test('a row that says a lot does not push the buttons off the card', async () =>
   const css = await read('ui/style.css');
   // The lists are grids. Without a track of its own, a row is as wide as the
   // longest word in it, and the buttons end up outside the card.
-  assert.match(css, /\.checks \{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.checks, \.list \{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(css, /\.list \{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(css, /\.list \.row \{[^}]*min-width:\s*0/);
-  assert.match(css, /\.checks label \{[^}]*min-width:\s*0/);
+  assert.match(css, /\.checks label, \.sub-row \{[^}]*min-width:\s*0/);
 });
 
 test('the actions of a device still reach the service', async () => {
@@ -627,7 +640,7 @@ test('a subscription can be given a name of its own', async () => {
   assert.match(page, /body: JSON\.stringify\(\{ names \}\)/);
   assert.match(page, /delete names\[id\]/);
   // A change of the name must not be taken for a change of the selection.
-  assert.match(page, /if \(event\.target && event\.target\.type === 'text'\) return;/);
+  assert.match(page, /event\.target\.type === 'text'\) return;/);
   assert.match(styles, /\.checks \.sub-name/);
 });
 
@@ -638,7 +651,7 @@ test('the console offers to follow the subscriptions of Magpie', async () => {
   // are followed, so one that is added shows up and one that is removed goes
   // away by itself.
   assert.match(script, /followInput\.value = '\*'/);
-  assert.match(script, /全部订阅（跟着 Magpie 走）/);
+  assert.match(script, /全部订阅 · 跟随 Magpie/);
   // The list that is sent is the whole one when that row is ticked, and the
   // rows below it only decide when it is not. The subscriptions that are
   // written down after the star keep the order the user has given them.

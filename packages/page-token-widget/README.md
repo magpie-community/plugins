@@ -14,7 +14,9 @@ magpie plugin add @magpie-community/page-token-widget
 
 **控制台永远留在本机**：它只听 `127.0.0.1`，尾网里的设备够不到它，伪造 `Host` 头也没有用（见下面的「安全边界」）。
 
-**订阅可以挑，名单可以随时重读**：插件页「显示哪些订阅」的第一行是「全部订阅（跟着 Magpie 走）」，跟着走的时候下面每一行照样能勾、照样能拖——五家订阅只想在手机上留四家（不显示 minimax），勾掉 minimax 就行，这个「关掉」是记住了的：只要它还在 Magpie 里，它就不会自己回来。同一块上面有一个「刷新订阅」按钮，点了立刻重新读一次网关，把「现在有哪些订阅」摆出来，新出现的标一个「新」，不用等定时刷新；网关没答上来时明说「没有读到网关」，并保留上一次读到的名单——不拿旧的冒充新的。
+**桌面控制台**顶部显示连接、网关和已授权设备数。宽屏并排显示组件设置与扫码配对，窄屏优先显示配对码。安装步骤、手动签发令牌、网络诊断和高级设置可按需展开。
+
+**订阅管理**中勾选「全部订阅 · 跟随 Magpie」可自动同步订阅，单独取消勾选的账号会保持隐藏。点铅笔改名，留空恢复默认。拖动把手或聚焦后按 ↑ ↓ 排序。更改自动保存，失败时可重试。点「刷新订阅」立即读取网关，网关无响应时保留原有名单并显示提示。
 
 # @magpie-community/page-token-widget
 
@@ -40,24 +42,19 @@ magpie plugin add @magpie-community/page-token-widget
 - The widget shows the remaining quota of every subscription, the percentage and
   the reset countdown of the 5-hour and the weekly window, today's tokens, the
   last seven days and the ranking per provider.
-- The plugin page chooses which subscriptions the medium and the large widget
-  show, and it can drag them into the order you want. The phone and the widgets
-  follow that order. While the whole list of Magpie is followed you can still untick
-  a subscription: it is hidden, and the hiding is remembered, so (as long as it is still
-  in Magpie) five subscriptions
-  and four of them on the phone (no minimax) is a matter of unticking minimax. A
-  "refresh subscriptions" button reads the gateway again at once and shows which
-  subscriptions there are now, so one that was added in Magpie does not have to
-  wait for the next reading. Every row has a field of its own under it: a name of your
-  own for that subscription, used by the page on the phone and by the widgets.
-  Leave it empty and the name Magpie gives the vendor is used — "Zhipu GLM" and
-  "MiniMax (China)", the names the software shows as well.
-- The plugin page also chooses what the **small** widget shows: the quota that
-  is left or the quota that is used, and which subscription the small widget
-  follows. The settings are two blocks of their own — "what it shows", which
-  every size of the widget follows, and "which card the small one shows" —
-  and every change says below it whether it went through. A widget parameter
-  may still override both, for that one widget.
+- The desktop console shows connection and gateway status and the number of
+  authorized devices. Narrow windows put pairing first. Expand the installation
+  guide, manual token form, diagnostics and advanced settings as needed.
+- Pick subscriptions for medium and large widgets. Following Magpie includes
+  new subscriptions automatically and remembers which accounts you hid.
+  Refresh to query the gateway immediately. If it fails, the previous list stays
+  visible with a warning.
+- Click the pencil to rename an account or clear the field to restore its
+  default name. Drag the handle or focus it and press ↑ or ↓ to reorder.
+  Changes save automatically and can be retried if they fail.
+- Choose remaining or used quota for all widget sizes, the refresh interval
+  and the card for the small widget. A Scriptable parameter can override
+  the display choices for one widget.
 - The service only reads the local API of Magpie. It opens on this computer
   only, the phone comes in through the forwarding of Tailscale, and the token
   stays in the directory of Magpie.

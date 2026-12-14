@@ -9,137 +9,191 @@
   </head>
   <body>
     <main>
-      <div class="layout">
-        <aside class="rail">
-          <h1>iPhone 额度组件</h1>
-          <p class="lead">扫一次码，手机就能自己装好组件。</p>
-
-          <div class="qr"><img id="qr" alt="配对二维码" /></div>
-          <p class="center mono" id="pairingURL">—</p>
-          <p class="countdown" id="pairCountdown"></p>
-          <div class="actions">
-            <button id="copyLink" type="button">复制配对链接</button>
-            <button id="rotate" type="button" class="quiet">重新生成配对码</button>
-            <button id="reconnect" type="button" class="quiet" hidden>重新连接</button>
-          </div>
-          <p class="note" id="pairNote"></p>
-
-          <div class="rail-block">
-            <h2>在 iPhone 上</h2>
-            <ol>
-              <li>手机和电脑连在同一个 Tailscale 里（用自定义地址时，让 iPhone 能访问那个地址就行）。</li>
-              <li>用相机扫上面的二维码，打开配对页。</li>
-              <li>在下载列表里用 Scriptable 打开下载的脚本。</li>
-              <li>长按 iPhone 桌面，添加 Scriptable 小组件，选 UsageWidget。</li>
-            </ol>
-            <p class="note" id="lifetime"></p>
-          </div>
-        </aside>
-
-        <div class="sheet">
-          <!-- Two columns on a wide window: the left one holds what is read
-               often, the right one what is touched rarely. -->
-          <div class="col">
-            <section>
-              <h2>状态</h2>
-              <dl id="facts"></dl>
-            </section>
-
-            <section>
-              <h2>数据更新</h2>
-              <div id="refresh" class="checks inline"></div>
-              <p class="note" id="refreshNote"></p>
-            </section>
-
-            <section>
-              <h2>显示哪些订阅</h2>
-              <div class="actions left">
-                <button type="button" id="refreshSubs" class="quiet">刷新订阅</button>
-              </div>
-              <p class="note" id="subsRefreshNote"></p>
-              <div id="subscriptions" class="checks"></div>
-              <p class="note">
-                这里改的是中号和大号组件里的内容。先点「刷新订阅」，网关现在有哪些订阅就摆出来：勾上的那几家才在手机上显示额度，拖动左边的把手可以换顺序，手机和组件都按这个顺序排。第一行的「全部订阅」是跟着 Magpie 走：在 Magpie 里新增的订阅自动出现，删掉的自动消失；被你取消勾选的那几家会被记住，不会自己回来。改完是直接记下的，不用再点哪里。
-              </p>
-              <p class="note" id="subMode"></p>
-              <p class="note" id="subNote"></p>
-              <p class="note" id="subWarn"></p>
-            </section>
-
-            <section>
-              <h2>小组件</h2>
-              <div class="block">
-                <h3>显示内容</h3>
-                <div id="widgetMode" class="checks"></div>
-                <p class="note state" id="widgetModeNote"></p>
-              </div>
-              <div class="block">
-                <h3>小号组件显示哪一张</h3>
-                <div id="widgetCard" class="checks"></div>
-                <p class="note state" id="widgetCardNote"></p>
-                <p class="note" id="widgetCardWarn"></p>
-              </div>
-              <p class="note">
-                第一块是数字的方向，三种尺寸的组件都跟着它走；第二块只管小号组件，中号和大号组件显示的是上面「显示哪些订阅」里勾出来的那些卡片。不用再去 Scriptable 里敲参数了。手机上那个参数还能临时改一次，改完只影响那一个组件。「跟着第一个有数的」= 今天网关报过数的那一张；网关今天没报这个账号，组件上就只有一个破折号。
-              </p>
-            </section>
-          </div>
-
-          <div class="col">
-            <section>
-              <h2>设备管理</h2>
-              <div id="devices" class="list"></div>
-              <p class="note" id="deviceNote"></p>
-              <p class="note">
-                扫码的时候手机自己换到一枚只读的令牌，服务这边只留它的指纹。令牌是每台手机一枚，所以撤销哪一台就只停哪一台。撤销之后这一行还留在名单里（当作个记录），再点「删除」才把它从名单上划掉；一台自己走掉的手机（组件读到令牌作废、或手机页面按了「断开」）也会把自己的行带走。扫码这条路你一次也不用手抄令牌。
-              </p>
-              <div class="row manual">
-                <input id="manualName" type="text" placeholder="新手机的名字" />
-                <button id="manualToken" type="button">给这台手机一个令牌</button>
-              </div>
-              <p class="note" id="manualNote"></p>
-            </section>
-
-            <section>
-              <h2>网络连接</h2>
-              <div class="row">
-                <input id="external" type="text" placeholder="http://192.168.1.50:3499" />
-                <button id="saveExternal" type="button">保存地址</button>
-              </div>
-              <p class="note" id="externalNote"></p>
-              <div class="actions left">
-                <button id="diagnose" type="button">诊断连接</button>
-                <button id="restoreTailscale" type="button" class="quiet">恢复 Tailscale 默认连接</button>
-              </div>
-              <p class="note" id="diagnoseNote"></p>
-              <p class="note" id="restoreNote"></p>
-
-              <details>
-                <summary id="peersSummary">尾网里的 iPhone</summary>
-                <div id="peers" class="list"></div>
-              </details>
-              <details>
-                <summary id="interfacesSummary">这台电脑的网卡</summary>
-                <div id="interfaces" class="list"></div>
-                <p class="note" id="lanNote"></p>
-              </details>
-              <details>
-                <summary id="bindSummary">手机可以从这里连</summary>
-                <div id="bindList" class="list"></div>
-              </details>
-            </section>
-
-            <section>
-              <details>
-                <summary>高级设置</summary>
-                <dl id="advanced"></dl>
-                <p class="note" id="portNote"></p>
-              </details>
-            </section>
-          </div>
+      <header class="between">
+        <h1>
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 5h4M9 16v-3m3 3V9m3 7v-5"/></svg>
+          iPhone 额度组件
+        </h1>
+        <button id="networkLink" aria-controls="network">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>
+          网络设置
+        </button>
+      </header>
+      <section class="card overview" aria-label="状态概览" aria-live="polite">
+        <div>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0"/><circle cx="12" cy="20" r=".7"/></svg>
+          <div><span id="connectionLabel">连接方式</span><strong class="status" id="connectionState">连接中</strong></div>
         </div>
+        <div>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.5M7 17h.5"/></svg>
+          <div><span>Magpie 网关</span><strong class="status" id="gatewayState">待读取</strong></div>
+        </div>
+        <div>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/></svg>
+          <div><span>已授权设备</span><strong id="deviceCount">—</strong></div>
+        </div>
+      </section>
+      <div id="serviceError" class="alert" role="alert" hidden>
+        <span id="serviceMessage"></span><button id="reconnect">重新连接</button>
       </div>
+      <div class="workspace">
+        <div class="primary-pane">
+          <section class="card config">
+            <div class="between">
+              <h2>组件显示</h2>
+              <details class="help">
+                <summary aria-label="组件显示说明">?</summary>
+                <p>显示内容适用于所有尺寸。智能更新在使用时每分钟刷新，空闲时降频。小号组件可自动选取今天有数据的第一张卡片。Scriptable 参数可单独覆盖该组件的设置。</p>
+              </details>
+            </div>
+            <div class="control">
+              <span id="modeLabel">显示内容</span>
+              <div id="widgetMode" class="segments" role="radiogroup" aria-labelledby="modeLabel"></div>
+            </div>
+            <p id="widgetModeNote" role="status"></p>
+            <div class="control">
+              <span id="refreshLabel">更新频率</span>
+              <div id="refresh" class="segments" role="radiogroup" aria-labelledby="refreshLabel"></div>
+            </div>
+            <p id="refreshNote" role="status"></p>
+            <div class="control">
+              <label for="widgetCard">小号组件</label>
+              <select id="widgetCard"></select>
+            </div>
+            <p id="widgetCardNote" role="status"></p>
+            <p class="warning" id="widgetCardWarn" role="status"></p>
+          </section>
+          <section class="card subscriptions">
+            <div class="between">
+              <h2>订阅管理 <span class="tag" id="subCount"></span></h2>
+              <button id="refreshSubs">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>
+                刷新订阅
+              </button>
+            </div>
+            <div class="between caption">
+              <span>中号和大号组件</span>
+              <span id="subsRefreshNote" role="status"></span>
+            </div>
+            <div id="subscriptions" class="checks"></div>
+            <p id="subWarn" class="warning" role="status"></p>
+            <p id="subNote" role="status"></p>
+            <details class="footnote">
+              <summary>订阅与排序说明</summary>
+              <p id="subMode"></p>
+              <p>取消勾选的账号会保持隐藏。拖动把手或聚焦后按 ↑ ↓ 排序。名称最多 32 个字，留空恢复默认。更改自动保存，组件下次刷新时生效。</p>
+            </details>
+          </section>
+        </div>
+        <aside class="dock" aria-label="配对与设备">
+          <section class="card pairing">
+            <div class="between">
+              <h2>扫码配对</h2>
+              <span class="clock" id="pairCountdown"></span>
+            </div>
+            <div class="pair-body">
+              <div class="qr"><img id="qr" alt="配对二维码" hidden /><span id="qrPlaceholder">正在获取配对码…</span></div>
+              <div class="pair-info">
+                <div id="pairingURL" class="mono"></div>
+                <div class="actions">
+                  <button id="copyLink" class="primary" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>
+                    复制链接
+                  </button>
+                  <button id="rotate" title="重新生成配对码">重新生成</button>
+                </div>
+                <p id="pairNote" role="status"></p>
+              </div>
+            </div>
+            <details class="footnote">
+              <summary>在 iPhone 上安装</summary>
+              <ol>
+                <li>连接同一 Tailscale 网络，或确保自定义地址可访问。</li>
+                <li>用相机扫码，下载组件脚本。</li>
+                <li>在「文件」中用 Scriptable 打开脚本。</li>
+                <li>在桌面添加 Scriptable 组件，选择 UsageWidget。</li>
+              </ol>
+              <p>配对码仅限一次，10 分钟后失效。关闭 Magpie 后，组件保留上次读数。</p>
+            </details>
+          </section>
+          <section class="card devices">
+            <div class="between">
+              <h2>设备管理</h2>
+              <details class="help">
+                <summary aria-label="设备管理说明">?</summary>
+                <p>每台手机独享一枚只读令牌。撤销只影响该设备，记录可单独删除。手机主动断开时会同时移除记录。</p>
+              </details>
+            </div>
+            <div id="devices" class="list"></div>
+            <details id="revokedGroup" hidden>
+              <summary id="revokedSummary">已撤销设备</summary>
+              <div id="revoked" class="list"></div>
+            </details>
+            <p id="deviceNote" role="status"></p>
+            <details class="footnote">
+              <summary>手动签发令牌</summary>
+              <div class="actions">
+                <input id="manualName" type="text" placeholder="设备名称" aria-label="设备名称" />
+                <button id="manualToken" class="primary">生成令牌</button>
+              </div>
+              <div id="issued" hidden>
+                <p>令牌仅显示一次，请妥善保存。</p>
+                <code id="manualValue"></code>
+                <button id="copyToken">复制令牌</button>
+                <button class="quiet" id="dismissToken">关闭</button>
+              </div>
+              <p id="manualNote" role="status"></p>
+            </details>
+          </section>
+        </aside>
+      </div>
+      <details class="card panel" id="network">
+        <summary>网络连接与诊断</summary>
+        <div class="network-grid">
+          <section>
+            <h3><label for="external">自定义地址</label></h3>
+            <div class="actions">
+              <input id="external" type="text" placeholder="http://192.168.1.50:3499" />
+              <button id="saveExternal" class="primary">保存地址</button>
+            </div>
+            <p id="externalNote" role="status"></p>
+            <p class="warning" id="networkWarning"></p>
+            <div class="actions">
+              <button id="diagnose">诊断连接</button>
+              <button id="restoreTailscale">恢复 Tailscale 默认连接</button>
+            </div>
+            <p id="diagnoseNote" role="status"></p>
+            <p id="restoreNote" role="status"></p>
+          </section>
+          <section>
+            <h3>连接详情</h3>
+            <dl id="facts"></dl>
+          </section>
+        </div>
+        <details class="footnote">
+          <summary id="peersSummary">尾网里的 iPhone</summary>
+          <div id="peers" class="list"></div>
+        </details>
+        <details class="footnote">
+          <summary id="interfacesSummary">这台电脑的网卡</summary>
+          <div id="interfaces" class="list"></div>
+          <p id="lanNote"></p>
+        </details>
+        <details class="footnote">
+          <summary id="bindSummary">手机可以从这里连</summary>
+          <div id="bindList" class="list"></div>
+        </details>
+      </details>
+      <details class="card panel">
+        <summary>高级设置</summary>
+        <dl id="advanced"></dl>
+        <p>端口与网关仅供查看。请在 Magpie 插件设置中修改后重启，端口变更后需要重新配对。</p>
+      </details>
     </main>
+    <template id="pencil">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4"/></svg>
+    </template>
+    <div id="toast" role="status"></div>
     <script type="module" src="app.js"></script>
   </body>
 </html>

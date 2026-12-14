@@ -1,7 +1,7 @@
 import { pairingLeft, remainingText } from './timing.mjs';
 
 (() => {
-  const token = document.querySelector('meta[name="service-token"]')?.content || '';
+  const token = document.querySelector('meta[name="service-token"]')?.getAttribute('content') || '';
   let current = null;
   // The saves go one after another. Two that travel at the same time would
   // each carry a list of its own, and the one that is answered last would be
@@ -95,6 +95,16 @@ import { pairingLeft, remainingText } from './timing.mjs';
     return text;
   };
   const element = (id) => document.getElementById(id);
+  const getButton = id => {
+    const target = element(id);
+    if (!(target instanceof HTMLButtonElement)) throw new Error(`缺少按钮 ${id}`);
+    return target;
+  };
+  const getInput = id => {
+    const target = element(id);
+    if (!(target instanceof HTMLInputElement)) throw new Error(`缺少输入框 ${id}`);
+    return target;
+  };
   const text = (id, value) => {
     const node = element(id);
     if (node) node.textContent = value;
@@ -115,10 +125,21 @@ import { pairingLeft, remainingText } from './timing.mjs';
   // The page saves by itself, so the user has to be able to see that it did.
   // Every block that can be changed says what happened to the last change,
   // and when the change did not go through it offers to try again.
+  let toastTimer;
+  const toast = (message) => {
+    clearTimeout(toastTimer);
+    element('toast').replaceChildren(node('span', null, message));
+    toastTimer = setTimeout(() => text('toast', ''), 2200);
+  };
+
   const saveState = (id, tone, message, retry) => {
     const holder = element(id);
     if (!holder) return;
     holder.replaceChildren();
+    if (tone === 'ok') {
+      toast(message);
+      return;
+    }
     holder.append(node('span', 'state ' + tone, message));
     if (retry) {
       const again = node('button', 'quiet', '重试');
@@ -150,25 +171,26 @@ import { pairingLeft, remainingText } from './timing.mjs';
     return response.json();
   };
 
-  const copy = async (value, label) => {
+  const copy = async (value, label, targetId, noteId) => {
     if (!value) return;
+    text(noteId, '');
     try {
       await navigator.clipboard.writeText(value);
-      text('pairNote', `${label}已经复制到剪贴板。`);
+      toast(`${label}已复制`);
     } catch {
       // The Magpie window runs this page in a sandboxed frame, and the
       // clipboard wants a focused document. The text is selected instead,
       // so the copy itself is one shortcut away.
-      const target = element('pairingURL');
+      const target = element(targetId);
       if (target && window.getSelection) {
         const range = document.createRange();
         range.selectNodeContents(target);
         const selection = window.getSelection();
         selection.removeAllRanges();
         selection.addRange(range);
-        text('pairNote', `复制不了，已经帮你选中，按 ⌘C（ctrl+C）复制：${value}`);
+        text(noteId, `已选中${label}，请按 Ctrl+C 或 ⌘C 复制。`);
       } else {
-        text('pairNote', `复制不了，请手动选中：${value}`);
+        text(noteId, `请手动选择并复制${label}。`);
       }
     }
   };
@@ -236,31 +258,65 @@ import { pairingLeft, remainingText } from './timing.mjs';
     }
   };
 
+  const setStatus = (id, tone, message) => {
+    const target = element(id);
+    target.dataset.tone = tone;
+    target.textContent = message;
+  };
+
+  const gatewayStatus = (state) => {
+    const reading = state.reading || {};
+    if (state.upstreamError) return ['bad', '配置异常'];
+    if (reading.failed || listIsOld(reading)) {
+      if (reading.observedAt) return ['warn', '使用缓存'];
+      if (reading.failed || reading.answered) return ['bad', '读取失败'];
+    }
+    if (!reading.observedAt) return ['neutral', '待读取'];
+    if (reading.stale) return ['warn', '数据待更新'];
+    return ['good', reading.empty ? '暂无订阅' : '读取正常'];
+  };
+
   const renderFacts = (state) => {
     const tailnet = state.tailnet || {};
     const forward = state.forward || {};
+    const external = state.external || {};
+    const custom = external.mode && external.mode !== 'tailscale';
+    text('connectionLabel', custom ? ({ https: '自定义 HTTPS', lan: '局域网' }[external.mode] || '自定义地址') : 'Tailscale');
+    if (external.error || external.listenError) setStatus('connectionState', 'bad', '配置异常');
+    else if (custom) setStatus('connectionState', 'neutral', '已配置');
+    else if (!tailnet.connected) setStatus('connectionState', 'bad', tailnet.installed ? '未连接' : '未安装');
+    else if (!forward.ready) setStatus('connectionState', 'warn', '转发未就绪');
+    else setStatus('connectionState', 'good', '已就绪');
+    const [gatewayTone, gatewayMessage] = gatewayStatus(state);
+    setStatus('gatewayState', gatewayTone, gatewayMessage);
+    const indicator = (tone, label) => {
+      const badge = node('span', 'status', label);
+      badge.dataset.tone = tone;
+      return badge;
+    };
     fillFacts('facts', [
       ['服务地址', mono(state.serviceURL || '—')],
       [
         'Tailscale',
-        tailnet.installed
+        indicator(tailnet.connected ? 'good' : custom ? 'neutral' : 'bad', tailnet.installed
           ? tailnet.connected
             ? '已连接'
             : `未连接（${tailnet.backendState || '未知'}）`
-          : '没有安装',
+          : '未安装'),
       ],
       ['尾网地址', mono(tailnet.tailnetIP || '—')],
       ['MagicDNS', mono(tailnet.dnsName || '—')],
       ['本机连接路径', PATH_LABEL[tailnet.path] || PATH_LABEL.unknown],
       [
         '尾网转发',
-        forward.ready ? '已就绪，手机从尾网连进来' : `没有建好：${forward.error || '还不知道原因'}`,
+        custom ? indicator('neutral', '当前使用自定义地址')
+          : forward.ready ? indicator('good', '已就绪') : indicator('warn', forward.error || '未就绪'),
       ],
       [
         '同一网络里的 iPhone',
         tailnet.ios?.length ? tailnet.ios.map((phone) => phone.name).join('、') : '没有看到',
       ],
-      ['Magpie 网关', mono(state.upstream || '—')],
+      ['Magpie 网关', indicator(gatewayTone, `${gatewayMessage} · ${state.upstreamError || state.upstream || '—'}`)],
     ]);
   };
 
@@ -270,34 +326,17 @@ import { pairingLeft, remainingText } from './timing.mjs';
   // this computer.
   const renderOwnNetwork = (state) => {
     const external = state.external || {};
-    const field = element('external');
+    const field = getInput('external');
     if (field && document.activeElement !== field) field.value = external.url || '';
     const note = element('externalNote');
     if (note) {
-      const parts = [];
       const mode = external.mode || 'tailscale';
-      if (mode === 'tailscale') {
-        parts.push('现在的连法：Tailscale。手机从尾网地址连进来。');
-      } else if (mode === 'https') {
-        parts.push(`现在的连法：自己的 HTTPS 地址 ${external.url}。数据是加密的，令牌也走在加密里。`);
-      } else if (mode === 'lan') {
-        parts.push(`现在的连法：自己的内网 ${external.url}。`);
-      } else {
-        parts.push(`现在的连法：自己的地址 ${external.url}。`);
-      }
-      if (external.url && mode !== 'tailscale') {
-        parts.push('留空就用 Tailscale 的地址。');
-      }
-      if (external.listenAddress) {
-        parts.push(`手机那一侧的端口已经在 ${external.listenAddress} 上打开。`);
-      }
-      if (external.error) parts.push(external.error);
-      if (external.listenError) parts.push(external.listenError);
-      if (mode !== 'https') {
-        parts.push('这条路上的数据是明文的 HTTP，令牌就走在里面；iPhone 会问你要「本地网络」的权限。');
-      }
-      parts.push('只有 HTTPS 地址可以随便写域名；明文 HTTP 只认内网地址、Tailscale 地址和本机回环地址。');
-      note.textContent = parts.join(' ');
+      note.textContent = '留空使用 Tailscale。HTTP 仅支持内网、尾网和回环地址，域名请使用 HTTPS。';
+      if (external.listenAddress) note.textContent += ` 当前监听 ${external.listenAddress}。`;
+      text('networkWarning', [
+        external.error || external.listenError,
+        mode !== 'https' && mode !== 'tailscale' ? 'HTTP 会明文传输令牌，请仅在可信网络使用。' : '',
+      ].filter(Boolean).join(' '));
     }
     const list = element('bindList');
     if (!list) return;
@@ -333,13 +372,8 @@ import { pairingLeft, remainingText } from './timing.mjs';
         // The question is answered later, outside this try, so the refusal of
         // the service has to be caught here.
         try {
-          await api('api/v1/console/options', {
-            method: 'POST',
-            body: JSON.stringify({
-              listenAddress: address,
-              externalURL: url,
-            }),
-          });
+          await saveOption({ listenAddress: address, externalURL: url });
+          toast('监听地址已保存');
           await load();
         } catch (error) {
           text('externalNote', error.message || '这个地址没有用。');
@@ -358,16 +392,17 @@ import { pairingLeft, remainingText } from './timing.mjs';
   };
 
   const saveOwnAddress = async () => {
-    const field = element('external');
-    if (!field) return;
+    const field = getInput('external');
+    const button = getButton('saveExternal');
+    button.disabled = true;
     try {
-      await api('api/v1/console/options', {
-        method: 'POST',
-        body: JSON.stringify({ externalURL: field.value.trim() }),
-      });
+      await saveOption({ externalURL: field.value.trim() });
+      toast('连接地址已保存');
       await load();
     } catch (error) {
-      text('externalNote', error.message || '这个地址写不了。');
+      saveState('externalNote', 'bad', error.message || '地址保存失败。', saveOwnAddress);
+    } finally {
+      button.disabled = false;
     }
   };
 
@@ -418,10 +453,10 @@ import { pairingLeft, remainingText } from './timing.mjs';
     const lanNote = element('lanNote');
     if (lanNote) {
       lanNote.textContent = lan.length
-        ? `家里网络上的地址：${lan
+        ? `内网地址（仅供诊断） ${lan
             .map((item) => `${item.name} ${(item.addresses || []).join('、')}`)
-            .join('；')}。这些地址只是给这台电脑做诊断看的，手机不会走它们——手机默认走 Tailscale，流量是端到端加密的。`
-        : '没有找到家里网络上的地址（RFC1918 网段）。手机默认走 Tailscale。';
+            .join('、')}`
+        : '未找到内网地址。';
     }
   };
 
@@ -429,15 +464,18 @@ import { pairingLeft, remainingText } from './timing.mjs';
     const list = element('devices');
     if (!list) return;
     list.replaceChildren();
+    const revoked = element('revoked');
+    revoked.replaceChildren();
     // The phones that are gone are put at the end, so the ones that still
     // work are the first ones to be read.
     const devices = [...(state.devices || [])].sort(
       (one, other) => Number(Boolean(one.revokedAt)) - Number(Boolean(other.revokedAt))
     );
-    if (!devices.length) {
-      list.append(node('p', 'note', '还没有手机配对过。'));
-      return;
-    }
+    const activeCount = devices.filter(device => !device.revokedAt).length;
+    text('deviceCount', `${activeCount} 台`);
+    element('revokedGroup').hidden = devices.length === activeCount;
+    text('revokedSummary', `已撤销设备 · ${devices.length - activeCount}`);
+    if (!activeCount) list.append(node('p', 'note', '暂无已授权设备，扫码即可添加。'));
     for (const device of devices) {
       const row = node('div', device.revokedAt ? 'row device gone' : 'row device');
       const name = node('input');
@@ -446,7 +484,12 @@ import { pairingLeft, remainingText } from './timing.mjs';
       name.setAttribute('aria-label', '设备名称');
       name.setAttribute('size', '12');
       name.className = 'device-name';
-      row.append(name);
+      const info = node('div', 'device-info');
+      const title = node('strong', null, device.name || '未命名设备');
+      title.title = title.textContent;
+      name.hidden = true;
+      info.append(title, name);
+      row.append(info);
       const meta = node('span', 'note');
       // The row is one line, so the date is short: the year is the same for
       // every row and the second is of no use to anybody.
@@ -458,24 +501,46 @@ import { pairingLeft, remainingText } from './timing.mjs';
       ]
         .filter(Boolean)
         .join(' · ');
-      row.append(meta);
+      info.append(meta);
       const actions = node('span', 'actions');
       const rename = node('button', 'quiet', '改名');
       rename.type = 'button';
+      const cancel = node('button', 'quiet', '取消');
+      cancel.hidden = true;
+      const edit = (editing) => {
+        title.hidden = editing;
+        name.hidden = !editing;
+        cancel.hidden = !editing;
+        rename.textContent = editing ? '保存' : '改名';
+        const destructive = actions.querySelector('button.danger');
+        destructive.toggleAttribute('hidden', editing);
+        if (editing) name.select();
+        else name.value = device.name || '';
+      };
+      cancel.addEventListener('click', () => edit(false));
+      name.addEventListener('keydown', event => {
+        if (event.isComposing) return;
+        if (event.key === 'Escape') edit(false);
+        if (event.key === 'Enter') rename.click();
+      });
       rename.addEventListener('click', async () => {
+        if (name.hidden) return edit(true);
+        rename.disabled = true;
         try {
           const result = await api('api/v1/console/device', {
             method: 'POST',
             body: JSON.stringify({ id: device.id, action: 'rename', name: name.value }),
           });
           if (current) current.devices = result.devices;
-          text('deviceNote', '名字改好了。');
+          saveState('deviceNote', 'ok', '设备名称已保存');
           renderDevices(current || {});
         } catch {
-          text('deviceNote', '没有改成功，请再试一次。');
+          saveState('deviceNote', 'bad', '改名失败，请重试。');
+        } finally {
+          rename.disabled = false;
         }
       });
-      actions.append(rename);
+      actions.append(rename, cancel);
       // Revoking stops the phone; the row stays, as a record of it.
       if (!device.revokedAt) {
         const revoke = node('button', 'danger', '撤销');
@@ -484,7 +549,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
           askInRow(
             row,
             actions,
-            `撤销「${device.name}」之后，这台手机上的组件就读不到用量了。`,
+            `撤销「${device.name}」的访问权限？记录将保留。`,
             '撤销',
             async () => {
               try {
@@ -493,7 +558,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
                   body: JSON.stringify({ id: device.id, action: 'revoke' }),
                 });
                 if (current) current.devices = result.devices;
-                text('deviceNote', '已经撤销这一台。别的手机不受影响。');
+                saveState('deviceNote', 'ok', '已撤销设备');
                 renderDevices(current || {});
               } catch {
                 text('deviceNote', '没有撤销成功，请再试一次。');
@@ -512,8 +577,8 @@ import { pairingLeft, remainingText } from './timing.mjs';
           askInRow(
             row,
             actions,
-            `把「${device.name}」这一行从名单里删掉？它已经被撤销了，删掉只是不再占地方。`,
-            '删掉',
+            `删除「${device.name}」的撤销记录？`,
+            '删除',
             async () => {
               try {
                 const result = await api('api/v1/console/device', {
@@ -521,7 +586,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
                   body: JSON.stringify({ id: device.id, action: 'delete' }),
                 });
                 if (current) current.devices = result.devices;
-                text('deviceNote', '已经删掉了。别的手机不受影响。');
+                saveState('deviceNote', 'ok', '已删除记录');
                 renderDevices(current || {});
               } catch (error) {
                 // The server says why it refused; the page says it in the
@@ -539,8 +604,17 @@ import { pairingLeft, remainingText } from './timing.mjs';
         actions.append(remove);
       }
       row.append(actions);
-      list.append(row);
+      (device.revokedAt ? revoked : list).append(row);
     }
+  };
+
+  const saveOption = (patch) => {
+    const send = () => api('api/v1/console/options', {
+      method: 'POST', body: JSON.stringify(patch),
+    });
+    const result = saveQueue.then(send, send);
+    saveQueue = result.catch(() => {});
+    return result;
   };
 
   const renderRefresh = (state) => {
@@ -548,6 +622,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
     if (!box) return;
     box.replaceChildren();
     const chosen = state.refresh?.strategy || 'smart';
+    const short = { smart: '智能', '1m': '1 分钟', '2m': '2 分钟', '5m': '5 分钟' };
     for (const option of state.refresh?.options || []) {
       const label = node('label');
       const input = document.createElement('input');
@@ -555,27 +630,22 @@ import { pairingLeft, remainingText } from './timing.mjs';
       input.name = 'refresh-strategy';
       input.value = option.id;
       input.checked = option.id === chosen;
-      input.addEventListener('change', async () => {
+      const apply = async () => {
+        saveState('refreshNote', 'busy', '保存中…');
         try {
-          const result = await api('api/v1/console/options', {
-            method: 'POST',
-            body: JSON.stringify({ refreshStrategy: option.id }),
-          });
-          if (current) current.refresh = result.refresh;
-          text('refreshNote', `已经换成「${option.label}」，下一次刷新就照新的来，不用重启服务。`);
+          const result = await saveOption({ refreshStrategy: option.id });
+          state.refresh = result.refresh;
+          renderRefresh(state);
+          saveState('refreshNote', 'ok', '更新频率已保存');
         } catch {
-          text('refreshNote', '没有换成功，请再试一次。');
+          renderRefresh(state);
+          saveState('refreshNote', 'bad', '更新频率保存失败', apply);
         }
-      });
-      label.append(input, document.createTextNode(option.label));
+      };
+      input.addEventListener('change', apply);
+      label.append(input, node('span', null, short[option.id] || option.label));
       box.append(label);
     }
-    text(
-      'refreshNote',
-      state.refresh?.strategy === 'smart'
-        ? '智能更新：有人看的时候一分钟一次，没人看的时候慢下来。过期了手机来问，服务会先刷新一次，最多等两三秒。'
-        : `已经换成「${state.refresh?.label || ''}」。`
-    );
   };
 
   const renderAdvanced = (state) => {
@@ -588,13 +658,6 @@ import { pairingLeft, remainingText } from './timing.mjs';
       ['本插件的转发', forward.owned ? mono(`${forward.owned.publishedPort} → ${forward.owned.target}`) : '还没有记录'],
       ['配对记录', `${(state.paired || []).length} 条`],
     ]);
-    text(
-      'portNote',
-      '端口和网关都是 Magpie 启动这个插件时给的参数：插件改不了自己听的端口，也改不了它去读的 Magpie，' +
-        '所以它们在这里只看不改。要换，在 Magpie 的插件设置里改' +
-        '（magpie plugin options @magpie-community/page-token-widget \'{"port":8890,"gatewayURL":"http://127.0.0.1:3500"}\'），' +
-        '改完重启 Magpie；手机那边的地址带着端口，换了端口手机要重新配对一次。'
-    );
   };
 
   // The names the user gives to the subscriptions. They are kept here and not
@@ -606,17 +669,17 @@ import { pairingLeft, remainingText } from './timing.mjs';
     const list = element('subscriptions');
     if (!list) return;
     list.replaceChildren();
-    const chosen = new Set(state.display?.subscriptions || []);
-    const all = chosen.has('*');
+    const all = (state.display?.subscriptions || []).includes('*');
     const items = state.subscriptions || [];
     // The note says which of the two ways is in use, so that a subscription
     // that does not show up is not a mystery.
     const modeNote = following => {
       const mode = element('subMode');
       if (!mode) return;
+      text('subCount', `${list.querySelectorAll('.sub-row input:checked').length} / ${items.length}`);
       mode.textContent = following
-        ? '现在跟着 Magpie 的订阅列表走：在 Magpie 里新增的订阅，下一次刷新就出现；删掉的也自己消失。你手动取消勾选的那几家会被记住，不会自己回来。'
-        : '现在只显示勾上的这几家：在 Magpie 里新增的订阅不会自己出现，要在这里勾上才显示；你手动取消勾选的那几家会被记住，换回「全部订阅」时也不会自己回来。';
+        ? '跟随 Magpie，刷新时自动同步新增和移除的订阅。'
+        : '手动选择模式，新增订阅需要自行勾选。';
     };
     // Every account knows the vendor it belongs to. A vendor that is chosen
     // as a whole stands at the place of its first account.
@@ -719,7 +782,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
         // The first row is the whole list: the subscriptions of Magpie are
         // followed, so one that is added shows up and one that is removed
         // goes away by itself. The rows below it are the ones that are picked.
-        const follow = list.querySelector('input.follow');
+        const follow = followInput;
         // The star says "and everything else", and the subscriptions that are
         // written down after it keep the order the user has given them. When
         // the whole list is followed, every row is written down, the ones
@@ -732,7 +795,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
         // gateway is not known yet — there is nothing to keep, and the choice
         // itself is written down.
         const boxes = [...list.querySelectorAll('input')]
-          .filter(box => !box.classList.contains('follow'));
+          .filter(box => box.type === 'checkbox' && !box.classList.contains('follow'));
         const shown = boxes.filter(box => box.checked).length;
         if (boxes.length && !shown) {
           // Nothing would be left on the widget, so the last one is put back.
@@ -740,7 +803,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
           // A row that was put back is not remembered as one that was turned
           // off.
           if (input && !input.classList.contains('follow')) hidden.delete(input.value);
-          saveState('subNote', 'bad', '至少要留一家订阅，中号和大号组件才有内容。');
+          saveState('subNote', 'bad', '至少要留一家订阅。');
           return;
         }
         saveState('subNote', 'busy', '保存中…');
@@ -797,7 +860,8 @@ import { pairingLeft, remainingText } from './timing.mjs';
             // speak of the way that was left behind.
             modeNote(Boolean(follow && follow.checked));
           }
-          saveState('subNote', 'ok', '已经记下，手机上的组件下一次刷新就会跟着变。');
+          text('subWarn', '');
+          saveState('subNote', 'ok', '订阅已保存');
         } catch (error) {
           // Nothing was written. The rows are not drawn again: the tick that
           // was refused is put back the way the service really keeps it, and
@@ -823,9 +887,13 @@ import { pairingLeft, remainingText } from './timing.mjs';
           // The note says which of the two ways is in use. It is written
           // again here: the way that was refused is not the way that is in
           // use any more.
-          const follow = list.querySelector('input.follow');
           modeNote(Boolean(follow && follow.checked));
-          saveState('subNote', 'bad', safeError(error?.message, '没有存上，请再试一次。'), () => { void save(input); });
+          saveState('subNote', 'bad', safeError(error?.message, '订阅保存失败'), () => {
+            if (input) {
+              input.checked = !input.checked;
+              input.dispatchEvent(new Event('change', { bubbles: true }));
+            } else void save();
+          });
         }
       };
       // The saves wait for one another, so that the one that is answered
@@ -842,22 +910,22 @@ import { pairingLeft, remainingText } from './timing.mjs';
     followInput.className = 'follow';
     followInput.value = '*';
     followInput.checked = all;
-    followRow.append(followInput, node('span', 'name', '全部订阅（跟着 Magpie 走）'));
+    followRow.append(followInput, node('span', 'name', '全部订阅 · 跟随 Magpie'));
     list.append(followRow);
+    if (!ordered.length) list.append(node('p', 'note', '暂无可显示的订阅，请刷新订阅。'));
     for (const subscription of ordered) {
-      // The name the user gives the subscription is his own: it is what the
-      // widget and the phone show for it. It stands under the row, so that
-      // the row itself keeps the order it is dragged into.
       const row = document.createElement('div');
       row.className = 'sub-row';
       const label = document.createElement('label');
       label.className = 'sub';
-      const grip = document.createElement('span');
+      const grip = document.createElement('button');
+      grip.type = 'button';
       grip.className = 'grip';
       grip.textContent = '⠿';
       // The order of the cards is the order the user has given, in both ways
       // of choosing. The handle is therefore always there.
-      grip.title = '拖着换顺序';
+      grip.title = '拖动或按 ↑ ↓ 排序';
+      grip.setAttribute('aria-label', `调整 ${subscription.label || subscription.id} 顺序`);
       grip.draggable = true;
       const input = document.createElement('input');
       input.type = 'checkbox';
@@ -866,11 +934,11 @@ import { pairingLeft, remainingText } from './timing.mjs';
       const name = document.createElement('span');
       name.className = 'name';
       name.textContent = subscription.label || subscription.id;
-      label.append(grip, input, name);
+      label.append(input, name);
       // A subscription that the gateway only just told about is marked, so
       // that the person at the keyboard sees that something is new.
       if (state.newSubscriptions?.has(subscription.id)) {
-        label.append(node('span', 'tag', '新'));
+        label.append(node('span', 'tag new', '新'));
       }
       // The small widget is told which card to show with a parameter. The
       // names it understands are written here, so an old one (an account that
@@ -879,7 +947,8 @@ import { pairingLeft, remainingText } from './timing.mjs';
       if (subscription.account) names.push(subscription.id);
       const hint = document.createElement('span');
       hint.className = 'tag param';
-      hint.textContent = '参数 ' + names.join(' / ');
+      hint.textContent = names.join(' / ');
+      hint.title = `组件参数：${hint.textContent}`;
       label.append(hint);
       // The drag lives on the little handle, so the row itself stays a row:
       // the checkbox keeps working and the text can still be picked. The
@@ -888,6 +957,17 @@ import { pairingLeft, remainingText } from './timing.mjs';
       grip.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
+      });
+      grip.addEventListener('keydown', event => {
+        if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        const up = event.key === 'ArrowUp';
+        const sibling = up ? row.previousElementSibling : row.nextElementSibling;
+        if (!sibling?.classList.contains('sub-row')) return;
+        if (up) sibling.before(row);
+        else sibling.after(row);
+        grip.focus();
+        void save();
       });
       grip.addEventListener('dragstart', event => {
         dragging = row;
@@ -901,15 +981,16 @@ import { pairingLeft, remainingText } from './timing.mjs';
         row.classList.remove('dragging');
         for (const marked of list.querySelectorAll('.over')) marked.classList.remove('over');
       });
-      label.addEventListener('dragover', event => {
+      row.addEventListener('dragover', event => {
+        if (!dragging || dragging === row) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
-        label.classList.add('over');
+        row.classList.add('over');
       });
-      label.addEventListener('dragleave', () => label.classList.remove('over'));
-      label.addEventListener('drop', event => {
+      row.addEventListener('dragleave', () => row.classList.remove('over'));
+      row.addEventListener('drop', event => {
         event.preventDefault();
-        label.classList.remove('over');
+        row.classList.remove('over');
         if (!dragging || dragging === row) return;
         const rows = [...list.querySelectorAll('.sub-row')];
         const from = rows.indexOf(dragging);
@@ -919,6 +1000,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
         // dropped on, or above it.
         if (to > from) rows[to].after(dragging);
         else rows[to].before(dragging);
+        dragging.classList.remove('dragging');
         dragging = null;
         void save();
       });
@@ -929,49 +1011,96 @@ import { pairingLeft, remainingText } from './timing.mjs';
       const stored = (state.display?.names || {})[subscription.id] || '';
       const field = nameFields.get(subscription.id) || { value: stored, saved: stored, timer: 0 };
       nameFields.set(subscription.id, field);
+      if (!stored || stored !== subscription.label) field.original = subscription.label;
+      const edit = node('button', 'quiet edit');
+      edit.type = 'button';
+      const pencil = element('pencil');
+      if (pencil instanceof HTMLTemplateElement) edit.append(pencil.content.cloneNode(true));
+      edit.title = `编辑名称 · ${subscription.id}`;
+      edit.setAttribute('aria-label', edit.title);
       const rename = document.createElement('input');
       rename.type = 'text';
       rename.className = 'sub-name';
       rename.maxLength = 32;
-      rename.placeholder = '自定义名称（留空就用软件里的名字）';
+      rename.placeholder = '留空恢复默认';
+      rename.setAttribute('aria-label', `自定义名称 · ${subscription.id}`);
       rename.title = '手机上显示的名字，留空就用软件里的名字';
       rename.value = field.value;
+      rename.hidden = true;
+      const showName = () => {
+        name.textContent = field.saved || field.original || subscription.id;
+        name.title = `${name.textContent} · ${subscription.id}`;
+      };
+      showName();
+      const editing = active => {
+        rename.hidden = !active;
+        row.classList.toggle('editing', active);
+        if (active) rename.select();
+      };
+      edit.addEventListener('click', () => editing(rename.hidden));
+      rename.addEventListener('blur', event => {
+        if (event.relatedTarget !== edit) editing(false);
+      });
+      rename.addEventListener('keydown', event => {
+        if (event.isComposing) return;
+        if (event.key === 'Escape') {
+          clearTimeout(field.timer);
+          rename.value = field.value = field.pending ?? field.saved;
+        }
+        if (event.key === 'Enter' || event.key === 'Escape') {
+          event.preventDefault();
+          edit.focus();
+          editing(false);
+        }
+      });
       const write = async (value) => {
+        if (value === (field.pending ?? field.saved)) return;
+        field.pending = value;
         saveState('subNote', 'busy', '保存中…');
         try {
           await sendName(subscription.id, value);
-          field.saved = value;
-          saveState('subNote', 'ok', '已经记下，手机上的组件下一次刷新就会跟着变。');
+          field.saved = state.display.names?.[subscription.id] || '';
+          if (!field.saved && !field.original) {
+            const snapshot = await api('api/v1/console/state').catch(() => null);
+            field.original = snapshot?.subscriptions?.find(item => item.id === subscription.id)?.label;
+          }
+          subscription.label = field.saved || field.original || subscription.id;
+          showName();
+          renderWidgetCard(state);
+          saveState('subNote', 'ok', '名称已保存');
         } catch (error) {
           // The reason of the service is told as well: a name that carries the
           // separator of the label, or one that is too long, is refused with a
           // reason, and the person at the keyboard is the one who has to hear
           // it. A message that speaks of the network is not shown.
-          saveState('subNote', 'bad', safeError(error?.message, '没有存下这个名字，请再试一次。'), () => { void write(value); });
+          saveState('subNote', 'bad', safeError(error?.message, '名称保存失败'), () => { void write(field.value.trim()); });
+        } finally {
+          if (field.pending === value) delete field.pending;
         }
       };
       // The wait is short enough not to be in the way and long enough not to
       // send a request for every letter.
-      const schedule = () => {
+      const schedule = event => {
         field.value = rename.value;
         clearTimeout(field.timer);
+        if (event.isComposing) return;
         field.timer = setTimeout(() => {
           const value = String(field.value || '').trim();
-          if (value === field.saved) return;
           void write(value);
         }, 400);
       };
       rename.addEventListener('input', schedule);
+      rename.addEventListener('compositionstart', () => clearTimeout(field.timer));
+      rename.addEventListener('compositionend', schedule);
       // The field that is left is written out at once: the user does not have
       // to wait for the timer to say that the name is taken.
       rename.addEventListener('change', () => {
         clearTimeout(field.timer);
         field.value = rename.value;
         const value = String(field.value || '').trim();
-        if (value === field.saved) return;
         void write(value);
       });
-      row.append(label, rename);
+      row.append(grip, label, rename, edit);
       list.append(row);
     }
     modeNote(all);
@@ -988,7 +1117,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
         return hidden.has(id) || hidden.has(subscription.provider || id);
       });
       warning.textContent = back.length
-        ? `你关掉的「${back.map(subscription => subscription.label || subscription.id).join('、')}」又在手机上出现了：手机上永远至少要留一家可看，勾上别的家以后它就会回去。`
+        ? `暂无其他可用订阅，组件暂时显示「${back.map(subscription => subscription.label || subscription.id).join('、')}」。`
         : '';
     }
     // The list of the subscriptions is read at a certain time. The page says
@@ -1011,16 +1140,16 @@ import { pairingLeft, remainingText } from './timing.mjs';
       // old list is never passed for a new one. A list that was never read is
       // not an old one either: it is an unknown one.
         note.textContent = nothing
-          ? `网关的订阅名单读于 ${when || '刚才'}，网关现在没有可读订阅。`
+          ? `${when} · 暂无订阅`
           : !reading.observedAt
-            ? '还没有读过网关的订阅名单，点上面的按钮读一次。'
+            ? '尚未更新'
             : old
-              ? `这是上一次读到的订阅名单（${when || '时间不详'}），网关这次没有给出新的。点上面的按钮重读一次。`
-              : `网关的订阅名单读于 ${when}，点上面的按钮重读一次。`;
+              ? `缓存于 ${when || '未知时间'}`
+              : `更新于 ${when}`;
     }
     list.onchange = (event) => {
       // The name of a subscription is saved by its own field.
-      if (event.target && event.target.type === 'text') return;
+      if (!(event.target instanceof HTMLInputElement) || event.target.type === 'text') return;
       const input = event.target;
       // A subscription that is not ticked is one the user has turned off. It
       // is written down, so it does not come back by itself, not even when
@@ -1039,8 +1168,8 @@ import { pairingLeft, remainingText } from './timing.mjs';
         }
         // The user has changed something: the answer of a request that is
         // on its way does not overwrite it.
-        hiddenRevision += 1;
       }
+      hiddenRevision += 1;
       void save(input);
     };
   };
@@ -1068,20 +1197,17 @@ import { pairingLeft, remainingText } from './timing.mjs';
       wrapper.append(input, node('span', 'name', label));
       list.append(wrapper);
     };
-    choice('remaining', '剩余：还有多少');
-    choice('used', '已用：用了多少');
+    choice('remaining', '剩余');
+    choice('used', '已用');
     const apply = async (value) => {
       saveState('widgetModeNote', 'busy', '保存中…');
       try {
-        const result = await api('api/v1/console/options', {
-          method: 'POST',
-          body: JSON.stringify({ widgetMode: value }),
-        });
+        const result = await saveOption({ widgetMode: value });
         state.display = result.display;
         // The rows are drawn again, so the radio stands where the service
         // really keeps it.
         renderWidgetMode(state);
-        saveState('widgetModeNote', 'ok', '已经记下，三种尺寸的组件下一次刷新就跟着变。');
+        saveState('widgetModeNote', 'ok', '显示内容已保存');
       } catch {
         saveState('widgetModeNote', 'bad', '没有存上，请再试一次。', () => { void apply(value); });
         // Nothing was saved, so the radio is put back where it was.
@@ -1090,7 +1216,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
     };
     list.onchange = (event) => {
       const input = event.target;
-      if (!input || input.type !== 'radio') return;
+      if (!(input instanceof HTMLInputElement) || input.type !== 'radio') return;
       void apply(input.value);
     };
   };
@@ -1102,13 +1228,14 @@ import { pairingLeft, remainingText } from './timing.mjs';
     const button = element('refreshSubs');
     // The rows are held still while the gateway is read: a tick that is
     // made in between would be taken back by the drawing that follows.
-    const boxes = [...(element('subscriptions')?.querySelectorAll('input') || [])];
+    const list = element('subscriptions');
+    const boxes = [...(list?.querySelectorAll('input') || []), ...(list?.querySelectorAll('button') || [])];
     for (const box of boxes) box.disabled = true;
     // The rows cannot be dragged either: an order that is given in between
     // would be taken back by the drawing that follows.
-    const grips = [...(element('subscriptions')?.querySelectorAll('.grip') || [])];
+    const grips = [...(list?.querySelectorAll('button') || [])].filter(item => item.classList.contains('grip'));
     for (const grip of grips) grip.draggable = false;
-    if (button) button.disabled = true;
+    if (button) button.setAttribute('disabled', '');
     saveState('subsRefreshNote', 'busy', '正在读网关…');
     try {
       // A save that is on its way is waited for: the rows are drawn again
@@ -1125,7 +1252,7 @@ import { pairingLeft, remainingText } from './timing.mjs';
           // The reading failed: the list below is the one that was there.
           // It is not replaced by an empty one, and it is not passed for a
           // new one either.
-          current.reading = { ...(current.reading || {}), stale: true };
+          current.reading = { ...(current.reading || {}), stale: true, failed: true };
         } else {
           current.subscriptions = result.subscriptions || [];
           // The service says which cards the phone is shown. When it does
@@ -1156,24 +1283,25 @@ import { pairingLeft, remainingText } from './timing.mjs';
           renderSubscriptions(current);
           renderWidgetCard(current);
         }
+        renderFacts(current);
       }
       const count = (result.subscriptions || []).length;
       const added = result.added || [];
       if (!result.ok) {
-        saveState('subsRefreshNote', 'bad', `${safeError(result.error, '网关没有给出新的订阅列表。')}下面还是上一次读到的。`, () => { void refreshSubscriptions(); });
+        saveState('subsRefreshNote', 'bad', safeError(result.error, '刷新失败，已保留原列表。'), () => { void refreshSubscriptions(); });
         return;
       }
-      saveState('subsRefreshNote', 'ok', added.length
-        ? `读到了 ${count} 家订阅，新出现了 ${added.length} 家：${added.join('、')}。`
-        : count
-          ? `读到了 ${count} 家订阅，还是这些。`
-          : '网关现在没有可读订阅。');
+      toast(added.length ? `新增 ${added.length} 项订阅` : `已刷新 ${count} 项订阅`);
     } catch {
+      if (current) {
+        current.reading = { ...current.reading, failed: true, stale: true };
+        renderFacts(current);
+      }
       saveState('subsRefreshNote', 'bad', '没有读到网关，请再试一次。', () => { void refreshSubscriptions(); });
     } finally {
       for (const box of boxes) box.disabled = false;
       for (const grip of grips) grip.draggable = true;
-      if (button) button.disabled = false;
+      if (button) button.removeAttribute('disabled');
     }
   };
 
@@ -1182,7 +1310,6 @@ import { pairingLeft, remainingText } from './timing.mjs';
     if (!list) return;
     list.replaceChildren();
     const display = state.display || {};
-    const current = display.widgetCard || '';
     // Only the cards that are really shown are offered: a card that is not
     // projected would leave the small widget saying "not found". The service
     // says which cards those are; when it does not, the list of the display
@@ -1208,95 +1335,73 @@ import { pairingLeft, remainingText } from './timing.mjs';
     // cleared as well when there is nothing to say, so that an old warning
     // does not stay on the page.
     const picked = display.widgetCard || '';
-    const stillThere = (state.subscriptions || []).some(entry => {
-      const id = entry.id || entry.provider;
-      if (!id) return false;
-      if (shown && !shown.includes(id)) return false;
-      return entry.id === picked
-        || entry.provider === picked
-        || String(entry.account || '').toLowerCase() === String(picked).toLowerCase();
-    });
-    if (picked && !stillThere) {
-      text('widgetCardWarn', `小号组件选的那张（${picked}）已经不显示了，手机上会退到第一张有数的卡片。要它回来，就把它勾上。`);
+    const selected = picked && (items.find(entry => entry.id === picked) || items.find(entry =>
+      entry.provider === picked || String(entry.account || '').toLowerCase() === picked.toLowerCase()
+    ));
+    if (picked && !selected) {
+      text('widgetCardWarn', `「${picked}」已隐藏或移除，暂时自动选择。`);
+      const missing = node('option', null, `${picked} · 暂不可用`);
+      missing.value = picked;
+      missing.disabled = true;
+      missing.selected = true;
+      list.append(missing);
     } else {
       text('widgetCardWarn', '');
     }
-    const choice = (field, value, label, hint) => {
-      const wrapper = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'radio';
-      input.name = field;
-      input.value = value;
-      input.checked = value === current;
-      wrapper.append(input, node('span', 'name', label));
-      if (hint) wrapper.append(node('span', 'tag param', hint));
-      list.append(wrapper);
+    const choice = (value, label) => {
+      const option = node('option', null, label);
+      option.value = value;
+      option.selected = value === (selected?.id || picked);
+      list.append(option);
     };
-    choice('widget-card', '', '跟着第一个有数的');
+    choice('', '自动 · 第一张有数据的卡片');
     for (const subscription of items) {
       const id = subscription.id || subscription.provider;
       if (!id) continue;
       // An account the gateway did not report today has no number to show;
       // the widget would only have a dash for it.
-      const hint = subscription.hasToday === false ? id + ' · 今天没数' : id;
-      choice('widget-card', id, subscription.label || id, hint);
+      const label = display.names?.[id] || subscription.label || id;
+      const hint = subscription.hasToday === false ? ' · 今日无数据' : '';
+      choice(id, label + (label === id ? '' : ` · ${id}`) + hint);
     }
     const apply = async (value) => {
       saveState('widgetCardNote', 'busy', '保存中…');
       try {
-        const result = await api('api/v1/console/options', {
-          method: 'POST',
-          body: JSON.stringify({ widgetCard: value }),
-        });
+        const result = await saveOption({ widgetCard: value });
         state.display = result.display;
-        // The rows are drawn again, so the radio stands where the service
-        // really keeps it.
         renderWidgetCard(state);
-        saveState('widgetCardNote', 'ok', '已经记下，小号组件下一次刷新就跟着变。');
+        saveState('widgetCardNote', 'ok', '小号组件已保存');
       } catch {
         saveState('widgetCardNote', 'bad', '没有存上，请再试一次。', () => { void apply(value); });
-        // Nothing was saved, so the radio is put back where it was.
         renderWidgetCard(state);
       }
     };
-    list.onchange = (event) => {
-      const input = event.target;
-      if (!input || input.type !== 'radio') return;
-      void apply(input.value);
+    list.onchange = () => {
+      if (list instanceof HTMLSelectElement) void apply(list.value);
     };
   };
 
   const renderPairing = (state) => {
     const qr = element('qr');
-    if (qr && state.qr) qr.src = state.qr;
-    if (qr && !state.qr) qr.closest('.qr')?.classList.add('empty');
-    // The address is long and the rail is narrow: it is written in two
-    // lines, the address itself and the code behind it.
+    const usable = state.pairingURL && !state.pairingBlocked && pairingLeft(state) > 0;
+    qr.hidden = !usable || !state.qr;
+    if (qr.hidden) qr.removeAttribute('src');
+    else qr.setAttribute('src', state.qr);
+    element('qrPlaceholder').hidden = !qr.hidden;
+    text('qrPlaceholder', state.pairingBlocked ? '配对暂停' : !state.pairingURL ? '暂无可用地址' : '配对码暂不可用');
+    getButton('copyLink').disabled = !usable;
     const url = element('pairingURL');
-    if (url) {
-      url.replaceChildren();
-      const value = state.pairingURL || '';
-      if (!value) {
-        url.textContent = '还没有找到 Tailscale 地址';
-      } else {
-        const cut = value.indexOf('/p/');
-        url.append(node('span', null, cut > 0 ? value.slice(0, cut) : value));
-        if (cut > 0) url.append(node('span', 'code', value.slice(cut)));
-      }
+    url.replaceChildren();
+    if (usable) {
+      const value = state.pairingURL;
+      const cut = value.indexOf('/p/');
+      url.append(node('span', null, cut > 0 ? value.slice(0, cut) : value));
+      if (cut > 0) url.append(node('span', 'code', value.slice(cut)));
     }
-    const blocked = Math.max(0, Math.round((state.pairingBlocked || 0) / 60));
-    text(
-      'pairNote',
-      state.pairingBlocked
-        ? `猜错的次数太多，配对先关上 ${blocked} 分钟。点「重新生成配对码」可以马上再开。`
-        : state.pairingURL
-          ? '配对码只能用一次，十分钟后也会作废。手机装好组件后它会自动失效，再生成一个就能装第二台。'
-          : 'Tailscale 没有连上，或者这台电脑没有尾网地址。手机和电脑要在同一个 Tailscale 里。'
-    );
-    // The time left is written in its own place. The note above is shared by
-    // the copy button and by the errors, and it must not be overwritten every
-    // second.
-    text('pairCountdown', state.pairingBlocked ? '' : remainingText(pairingLeft(state)));
+    text('pairNote', state.pairingBlocked
+      ? `尝试过多，约 ${Math.ceil(state.pairingBlocked / 60)} 分钟后恢复，或重新生成。`
+      : !state.pairingURL ? '请连接 Tailscale 或设置自定义地址。' : '');
+    tickCountdown();
   };
 
   const render = (state) => {
@@ -1308,10 +1413,6 @@ import { pairingLeft, remainingText } from './timing.mjs';
     // subscriptions that were new are not new any more.
     state.newSubscriptions = new Set();
     renderPairing(state);
-    text(
-      'lifetime',
-      '组件随 Magpie 运行：关掉 Magpie 之后，手机上显示的是上一次的结果，重新打开 Magpie 就会更新。'
-    );
     renderFacts(state);
     renderNetwork(state);
     renderOwnNetwork(state);
@@ -1325,29 +1426,36 @@ import { pairingLeft, remainingText } from './timing.mjs';
 
   // A pairing code that has run out is of no use to anybody. A new one is
   // made at once, so the first pairing after the install needs no extra click.
-  const renewPairing = async () => {
-    // The page never came up: ask the service again instead of waiting for
-    // the next tick. The service may only have been busy for a moment.
-    if (!current) {
-      await load();
-      return false;
-    }
-    if (pairingLeft(current) > 0) {
-      // The note counts down on the page itself.
-      renderPairing(current);
-      renderAdvanced(current);
-      return false;
-    }
+  const renewPairing = async (force = false) => {
+    const button = getButton('rotate');
+    if (!current || button.disabled || (!force && pairingLeft(current) > 0)) return;
+    button.disabled = true;
     try {
       const result = await api('api/v1/console/pair', { method: 'POST', body: '{}' });
-      current = result;
-      renderPairing(result);
-      renderAdvanced(result);
-      return true;
+      updateConnection(result);
+      if (force) toast('配对码已更新');
     } catch {
-      text('pairNote', '没能换一个新的配对码，过一会儿再试一次。');
-      return false;
+      text('pairNote', '生成失败，请稍后重试。');
+    } finally {
+      button.disabled = false;
     }
+  };
+
+  const updateConnection = (result) => {
+    const changed = current.pairingURL !== result.pairingURL ||
+      current.pairingExpiresAt !== result.pairingExpiresAt || current.pairingBlocked !== result.pairingBlocked;
+    const devicesChanged = JSON.stringify(current.devices) !== JSON.stringify(result.devices);
+    for (const key of ['pairingURL', 'pairingExpiresAt', 'pairingBlocked', 'qr', 'paired',
+      'tailnet', 'external', 'forward', 'serviceURL', 'reading', 'upstreamError']) {
+      current[key] = result[key];
+    }
+    if (changed) renderPairing(current);
+    if (devicesChanged && !document.querySelector('.devices .ask, .device-name:not([hidden])')) {
+      current.devices = result.devices;
+      renderDevices(current);
+    }
+    renderFacts(current);
+    renderAdvanced(current);
   };
 
   // The page opens itself. When the service is not ready yet, or when the
@@ -1362,11 +1470,13 @@ import { pairingLeft, remainingText } from './timing.mjs';
       clearTimeout(retryTimer);
       retryTimer = 0;
       retryDelay = 3000;
-      element('reconnect')?.setAttribute('hidden', '');
+      element('serviceError').hidden = true;
     } catch (error) {
       const reason = error?.message ? `（${error.message}）` : '';
-      text('pairNote', `这个页面没有连上本机的额度服务${reason}，过一会儿会自己再试。`);
-      element('reconnect')?.removeAttribute('hidden');
+      text('serviceMessage', `本机服务未连接${reason}，正在自动重试。`);
+      element('serviceError').hidden = false;
+      setStatus('connectionState', 'bad', '服务未连接');
+      setStatus('gatewayState', 'neutral', '未知');
       clearTimeout(retryTimer);
       retryTimer = setTimeout(() => { void load(); }, retryDelay);
       // The first tries are close together, later ones are further apart: a
@@ -1377,7 +1487,22 @@ import { pairingLeft, remainingText } from './timing.mjs';
 
   // The page stays open, so the code is looked at now and then. When it has
   // run out, a new one is made without being asked for.
-  setInterval(() => { void renewPairing(); }, 30000);
+  setInterval(async () => {
+    if (!current || document.hidden || retryTimer || getButton('rotate').disabled) return;
+    const previous = current.pairingURL;
+    try {
+      const result = await api('api/v1/console/state');
+      if (previous !== current.pairingURL || getButton('rotate').disabled) return;
+      updateConnection(result);
+      element('serviceError').hidden = true;
+      await renewPairing();
+    } catch {
+      text('serviceMessage', '连接中断，正在自动重试。');
+      element('serviceError').hidden = false;
+      setStatus('connectionState', 'bad', '服务未连接');
+      setStatus('gatewayState', 'neutral', '未知');
+    }
+  }, 30000);
 
   // The time left on the code is counted here, on the page, so the numbers
   // move while the page is open. Nothing is asked of the service, and the
@@ -1385,8 +1510,18 @@ import { pairingLeft, remainingText } from './timing.mjs';
   const tickCountdown = () => {
     if (document.hidden || !current) return;
     const left = pairingLeft(current);
-    // While the door is shut the line stays empty; the note next to it says why.
-    if (!current.pairingBlocked) text('pairCountdown', remainingText(left));
+    const digits = value => String(value).padStart(2, '0');
+    const clock = `${digits(Math.floor(left / 60))}:${digits(left % 60)}`;
+    text('pairCountdown', !current.pairingURL || current.pairingBlocked ? '' : left ? `单次有效 · ${clock}` : '已过期');
+    element('pairCountdown').dataset.tone = left < 60 ? 'warn' : 'normal';
+    if (!left && !getButton('copyLink').disabled) {
+      getButton('copyLink').disabled = true;
+      element('qr').hidden = true;
+      element('qrPlaceholder').hidden = false;
+      text('qrPlaceholder', '配对码已过期');
+      text('pairingURL', '');
+      void renewPairing();
+    }
     const cell = element('pairRemaining');
     if (cell) cell.textContent = remainingText(left);
   };
@@ -1395,14 +1530,21 @@ import { pairingLeft, remainingText } from './timing.mjs';
     if (!document.hidden) tickCountdown();
   });
 
-  element('copyLink')?.addEventListener('click', () => copy(current?.pairingURL, '配对链接'));
+  element('networkLink').addEventListener('click', () => {
+    const panel = element('network');
+    panel.setAttribute('open', '');
+    panel.querySelector('summary').focus();
+    panel.scrollIntoView({ block: 'start' });
+  });
+  element('copyLink')?.addEventListener('click', () => copy(current?.pairingURL, '配对链接', 'pairingURL', 'pairNote'));
   element('reconnect')?.addEventListener('click', () => {
     clearTimeout(retryTimer);
     retryDelay = 3000;
     void load();
   });
   element('manualToken')?.addEventListener('click', async () => {
-    const name = element('manualName')?.value?.trim() || '';
+    const name = getInput('manualName').value.trim();
+    getButton('manualToken').disabled = true;
     try {
       const result = await api('api/v1/console/device', {
         method: 'POST',
@@ -1412,24 +1554,27 @@ import { pairingLeft, remainingText } from './timing.mjs';
       renderDevices(current || {});
       // The token is shown here and nowhere else. The service keeps only its
       // hash, so it cannot be shown a second time.
-      text('manualNote', `给「${result.device.name}」的令牌（只显示这一次，复制后交给那台手机）：${result.token}`);
-      await copy(result.token, '令牌');
+      text('manualValue', result.token);
+      element('issued').hidden = false;
+      await copy(result.token, '令牌', 'manualValue', 'manualNote');
     } catch {
-      text('manualNote', '没有做成，请再试一次。');
+      text('manualNote', '令牌生成失败，请重试。');
+    } finally {
+      getButton('manualToken').disabled = false;
     }
   });
-  element('rotate')?.addEventListener('click', async () => {
-    try {
-      render(await api('api/v1/console/pair', { method: 'POST' }));
-    } catch {
-      text('pairNote', '没有换成新的配对码，请再试一次。');
-    }
+  element('copyToken').addEventListener('click', () => copy(element('manualValue').textContent, '令牌', 'manualValue', 'manualNote'));
+  element('dismissToken').addEventListener('click', () => {
+    element('issued').hidden = true;
+    text('manualValue', '');
+    text('manualNote', '');
   });
+  element('rotate').addEventListener('click', () => renewPairing(true));
   element('saveExternal')?.addEventListener('click', () => { void saveOwnAddress(); });
   element('restoreTailscale')?.addEventListener('click', async () => {
-    const button = element('restoreTailscale');
+    const button = getButton('restoreTailscale');
     if (button) button.disabled = true;
-    text('restoreNote', '正在关掉自己开的端口，让 Tailscale 回来…');
+    text('restoreNote', '正在恢复默认连接…');
     try {
       const result = await api('api/v1/console/network/reset', { method: 'POST', body: '{}' });
       await load();
@@ -1437,8 +1582,8 @@ import { pairingLeft, remainingText } from './timing.mjs';
       text(
         'restoreNote',
         mode === 'tailscale'
-          ? '已经回到 Tailscale：自己填的地址和在内网上开的端口都关掉了，手机从尾网连进来。'
-          : '已经恢复了一部分，请看上面的连接方式。',
+          ? '已恢复 Tailscale 并关闭自定义监听。'
+          : '仅部分恢复，请检查连接方式。',
       );
     } catch (error) {
       text('restoreNote', error.message || '没有恢复成功，请再试一次。');
@@ -1447,10 +1592,11 @@ import { pairingLeft, remainingText } from './timing.mjs';
     }
   });
   element('diagnose')?.addEventListener('click', async () => {
-    text('diagnoseNote', '正在问 Tailscale…');
+    text('diagnoseNote', '正在诊断 Tailscale…');
     try {
       const result = await api('api/v1/console/diagnose', { method: 'POST', body: '{}' });
       if (current) current.tailnet = result.tailnet;
+      renderFacts(current || {});
       renderNetwork(current || {});
       const ping = result.ping || {};
       text(
