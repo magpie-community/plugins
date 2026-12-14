@@ -574,8 +574,8 @@ function ugDevice(a) {
 // chatDevice is the 0.2.71 chat shape (15 digits, 64 hex) made from the
 // account's own device. Login and renewal keep the stored device, and a
 // chat does not use this until a stored 16/32 device was answered 4011.
-// A 1001 on this device goes back to the stored one: the token was issued
-// for that device, and this combination is not known to be accepted. The
+// A 1001 on this device is not a device to stay on: the token was issued
+// for the stored one, and this combination is not known to be accepted. The
 // ids are the same every time, and the stored sign-in is not changed.
 function chatDevice(a, site) {
   if (site?.id !== "trae-cn") return a
@@ -4637,9 +4637,9 @@ const makePlugin = (site) => async ({ client }) => {
   // nothing had been asked before the first of them (refusedLong)
   const askedAt = new Map()
   const refusals = new Map()
-  // a 16/32 auth answered 4011 is asked as chatDevice from then on
-  // (shaped). One whose chatDevice was answered 1001 is not asked that
-  // way again (shapeNo): the token was issued for the stored device.
+  // a 16/32 auth whose derived device has answered a chat (shaped) is
+  // asked as that device from then on. One whose derived device was
+  // answered 1001 is not asked that way again (shapeNo).
   const shaped = new Set()
   const shapeNo = new Set()
   // the chat function whose model list has each model, and the __dev
@@ -5756,29 +5756,33 @@ const makePlugin = (site) => async ({ client }) => {
               fns: for (const fn of [...new Set(fns)]) {
                 tried.push(fn)
                 const sent = chatBody(req, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
-                // the stored device, unless this 16/32 auth was already
-                // answered 4011. A 4011 retries once as chatDevice, and a
-                // 1001 on that device goes back once; it is not asked again.
+                // the stored device, unless its derived device has already
+                // answered a chat. A 4011 retries once as chatDevice. A 1001
+                // on that device is answered as the stored 4011, and is not
+                // asked that way again.
                 let dev = shaped.has(who) ? chatDevice(a, site) : a
                 let triedAlt = false
-                let triedBack = false
+                let storedWhy = null
+                let storedLast = null
                 const flip = (code) => {
                   if (site.id !== "trae-cn" || !oldShape(a)) return false
                   const alt = chatDevice(a, site)
                   if (alt === a) return false
                   if (!triedAlt && dev === a && REFUSED.includes(code) && !shapeNo.has(who)) {
-                    shaped.add(who)
+                    storedWhy = why
+                    storedLast = last
                     dev = alt
                     triedAlt = true
                     return true
                   }
-                  if (!triedBack && dev !== a && lapsedCode(code, site)) {
+                  if (dev !== a && lapsedCode(code, site)) {
                     shaped.delete(who)
                     shapeNo.add(who)
-                    dev = a
-                    triedAlt = true
-                    triedBack = true
-                    return true
+                    if (storedWhy) {
+                      why = storedWhy
+                      last = storedLast
+                    }
+                    return false
                   }
                   return false
                 }
@@ -5843,6 +5847,7 @@ const makePlugin = (site) => async ({ client }) => {
                   }
                   break fns
                 }
+                if (dev !== a) shaped.add(who)
                 fnOf.set(who, fn)
                 refusals.delete(who)
                 const cut = enterpriseModel(entry) ? TRAE_CUT : 0

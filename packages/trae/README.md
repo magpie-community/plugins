@@ -64,8 +64,9 @@ not signed out, so an old auth that still works is not interrupted. Its
 chat is asked with that stored device. After the model host answers it
 4011, the same request is asked once more as a stable 15-digit id and
 64-hex machine id made from it, and later chats of that account use that
-device; a 1001 on it goes back to the stored device and is not asked that
-way again. Signing in again is what changes the device the token was
+device once that answers. A 1001 on it is answered as the stored device's
+4011, and later chats use the stored device and are not asked that way
+again. Signing in again is what changes the device the token was
 issued for. An account refused on every device is unchanged (plugins#2409).
 The daily check-in uses a 15-digit id (the device itself when
 already 15 digits, else one made from it; see Daily check-in).
