@@ -440,10 +440,10 @@
       "package": "magpie-kettu-quotas",
       "name": "Magpie · Kettu用量额度同步",
       "kind": "page",
-      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.5.6/page/icon.svg",
+      "icon": "https://raw.githubusercontent.com/zxn091651/magpie-kettu-quotas/v0.5.7/page/icon.svg",
       "summary": {
-        "en": "Shows quotas and merged usage in Kettu. Unofficial. Automatic prompts only for verified Windows hashes. Unknown builds require a one-time manual opt-in and structural checks. After local confirmation, backs up and modifies app.asar including device sessions. Restore before uninstalling. Periodically reads local gateway logs, Kettu usage and online paired computer summaries. Both phone sync options are off by default. Users may opt in separately to share email-masked quotas or gateway-wide usage summaries (including remote and unattributed calls and, on 0.1.69, matched project folder names) with all paired Kettu App (Android) clients.",
-        "zh": "在 Kettu 显示 Magpie 额度和合并用量。非官方，仅对已验证的 Windows 构建自动提示接入，未知构建需单次手动授权和结构检查。本机确认后备份并修改 app.asar（含设备会话模块），卸载前请还原。定期读取本机网关日志、Kettu 用量库和在线配对电脑的用量汇总。手机两项同步默认关闭。分别开启后，所有已配对的 Kettu App (Android) 可接收遮挡邮箱的额度或全部网关用量汇总（含远程及未归属调用，0.1.69 同步匹配的项目目录名）。"
+        "en": "Shows quotas and merged usage in Kettu. Unofficial. Automatic prompts only for verified Windows hashes. Unknown builds require a one-time manual opt-in and structural checks. After local confirmation, backs up and modifies app.asar including device sessions. Restore before uninstalling. Periodically reads local gateway logs, Kettu usage and online paired computer summaries. Both phone sync options are off by default. Users may opt in separately to share email-masked quotas or gateway-wide usage summaries (including remote and unattributed calls and, on 0.1.69 and 0.1.70, matched project folder names) with all paired Kettu App (Android) clients.",
+        "zh": "在 Kettu 显示 Magpie 额度和合并用量。非官方，仅对已验证的 Windows 构建自动提示接入，未知构建需单次手动授权和结构检查。本机确认后备份并修改 app.asar（含设备会话模块），卸载前请还原。定期读取本机网关日志、Kettu 用量库和在线配对电脑的用量汇总。手机两项同步默认关闭。分别开启后，所有已配对的 Kettu App (Android) 可接收遮挡邮箱的额度或全部网关用量汇总（含远程及未归属调用，0.1.69 和 0.1.70 同步匹配的项目目录名）。"
       }
     },
     {
