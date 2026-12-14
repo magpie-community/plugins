@@ -1,13 +1,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
+import {spawn} from 'node:child_process';
+import {createHash, randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 
 const ID = 'kimi-work';
 const BASE = 'https://agent-gw.kimi.com/coding/v1';
 const MEMBER = 'https://www.kimi.com/apiv2/kimi.gateway.membership.v2.MembershipService/';
 const REFRESH = 'https://auth.kimi.com/api/account.gateway.v1.AuthService/RefreshToken';
 const REFRESH_LEAD = 60000;
+const PROFILE_LOGIN_TIMEOUT_MS = 300000;
+const PROFILE_LOGIN_POLL_MS = 1000;
 // Kimi's desktop builds its Work model menu from this call, not from
 // agent-gw's /models: models plus moreModels, each with the id Work's
 // gateway takes (requestParams.modelId). An account's tier models, K3.1 Pro
@@ -38,6 +42,15 @@ const FAST_ROW = {serviceTiers:['priority']};
 // The same speed as a model to tick and pick by itself: k3d1-agent-fast, which
 // Kimi hears as k3d1-agent with the header.
 const FAST_SUFFIX = '-fast';
+// Work's "Extra Long" context is no model of its own either: a model lists
+// CONTEXT_LENGTH_XL among its contextLengthOptions, and the desktop asks for
+// it with this header, the window as its value (Kimi 3.2.x sends 262144 for
+// Standard). The gateway takes a longer prompt without it too (#698, 277,908
+// tokens), but XL "consumes more credits", so the plain ids stay at Standard
+// and XL is a row of its own to pick: k3d1-agent-xl.
+const CONTEXT_HEADER = 'X-Kimi-Context-Length';
+const STANDARD_CONTEXT = 262144;
+const XL_SUFFIX = '-xl';
 function webHeaders(platform=process.platform) {
   return {'User-Agent':UA,'x-msh-platform':platform==='darwin'?'mac':platform==='win32'?'windows':'web',
     'x-msh-version':DESKTOP_VERSION,'R-Timezone':Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'};
@@ -264,6 +277,7 @@ function moonshotTools(body) {
 function fastIds(rows) {
   const out=new Map();
   for(const [id,row] of Object.entries(rows)) {
+    if(row.xlOf)continue;
     if(row.serviceTiers?.includes('priority'))out.set(id,id);
     if(row.fastOf)out.set(id,row.fastOf);
   }
@@ -289,6 +303,43 @@ function fastSpeed(body,offered) {
   if(tier)delete doc.service_tier;
   doc.model=id;
   return {body:JSON.stringify(doc),fast:true};
+}
+
+// The window XL gives a model, where the list says the account has XL on it
+// (available, as only a signed-in list says), else 0.
+function xlWindow(options,context) {
+  const on=Array.isArray(options)&&options.some(x=>pick(x,'contextLength','context_length')==='CONTEXT_LENGTH_XL'&&pick(x,'available','available')===true);
+  const n=Number(context);
+  return on&&Number.isSafeInteger(n)&&n>STANDARD_CONTEXT?n:0;
+}
+// Each XL row beside its model's: the same row at the XL window. xlOf and
+// xlContext are for xlIds alone, as fastOf is for fastIds.
+function addXl(out,xl) {
+  for(const [id,context] of xl) {
+    const row=out[id],xlId=id+XL_SUFFIX;
+    // A model Kimi itself calls <id>-xl keeps its own row.
+    if(!row||out[xlId])continue;
+    out[xlId]={...row,id:xlId,name:row.name+' XL',api:{...row.api,id:xlId},limit:{...row.limit,context},xlOf:id,xlContext:context};
+  }
+}
+// The XL rows an account has, each with the id Kimi knows it by and its window.
+function xlIds(rows) {
+  const out=new Map();
+  for(const [id,row] of Object.entries(rows))if(row.xlOf&&row.xlContext)out.set(id,{id:row.xlOf,context:row.xlContext});
+  return out;
+}
+const asksXl=body=>typeof body==='string'&&body.includes(XL_SUFFIX+'"');
+// An XL row is asked of Kimi as its model, with the window in the header.
+// Any other request goes as is, with no header: Standard, as the desktop's
+// default (defaultContextLength CONTEXT_LENGTH_L).
+function xlContext(body,offered) {
+  if(!asksXl(body))return {body,context:0};
+  let doc;
+  try{doc=JSON.parse(body);}catch{return {body,context:0};}
+  const xl=isObj(doc)?offered.get(doc.model):undefined;
+  if(!xl)return {body,context:0};
+  doc.model=xl.id;
+  return {body:JSON.stringify(doc),context:xl.context};
 }
 
 // Schema conversion reads the body before fetch; cancellation must cover that
@@ -399,11 +450,76 @@ function readDesktop(file=desktopFile()) {
   } catch {throw Object.assign(expired(),{file});}
 }
 
+const profileIsolationError=()=>Object.assign(Error('Kimi Work 的独立资料目录指向了目录之外的位置，已停止读取以保护当前 Kimi 账号。请在独立 Kimi 窗口的存储设置中把资料目录放回该窗口的资料目录内后重试。'),
+  {code:'kimi_work_profile_isolation'});
+function contained(P,root,target) {
+  const rel=P.relative(root,target);
+  return rel==='' || (rel!=='..'&&!rel.startsWith('..'+P.sep)&&!P.isAbsolute(rel));
+}
+function desktopFileIn(userDataDir,{read=readSmall}={}) {
+  const P=pathOf(userDataDir);
+  if(typeof userDataDir!=='string'||!P.isAbsolute(userDataDir))throw Error('Kimi Work profile path must be absolute.');
+  const root=P.resolve(userDataDir);
+  let share=P.join(root,'daimon-share');
+  try {
+    const pointer=JSON.parse(read(P.join(root,'daimon-storage.json')).replace(/^\uFEFF/,''))?.shareDir;
+    if(typeof pointer==='string'&&pointer.trim()&&P.isAbsolute(pointer))share=P.resolve(pointer);
+  } catch {}
+  if(!contained(P,root,share))throw profileIsolationError();
+  try {
+    if(fs.existsSync(root)&&fs.existsSync(share)) {
+      const realRoot=P.resolve(fs.realpathSync(root)),realShare=P.resolve(fs.realpathSync(share));
+      if(!contained(P,realRoot,realShare))throw profileIsolationError();
+    }
+  } catch(error) {
+    if(error?.code==='kimi_work_profile_isolation')throw error;
+  }
+  return P.join(share,'daimon','config.json');
+}
+function readProfileSession(userDataDir) {
+  return readDesktop(desktopFileIn(userDataDir));
+}
+function magpieDataDir() {
+  const dir=path.dirname(fileURLToPath(import.meta.url)),marker=path.sep+'plugins'+path.sep+'node_modules'+path.sep;
+  const at=dir.lastIndexOf(marker);
+  return at>=0?dir.slice(0,at):path.join(process.env.XDG_CONFIG_HOME||path.join(os.homedir(),'.config'),'magpie');
+}
+function defaultProfileRoot() {
+  return path.join(magpieDataDir(),'kimi-work','profiles');
+}
+function kimiExecutable({platform=process.platform,env=process.env,home=os.homedir()}={}) {
+  const candidates=env.KIMI_DESKTOP_EXECUTABLE?[env.KIMI_DESKTOP_EXECUTABLE]:platform==='darwin'
+    ? ['/Applications/Kimi.app/Contents/MacOS/Kimi',path.join(home,'Applications','Kimi.app','Contents','MacOS','Kimi')]
+    : platform==='win32'
+      ? [path.join(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'Programs','Kimi','Kimi.exe'),
+        path.join(env.ProgramFiles||'C:\\Program Files','Kimi','Kimi.exe')]
+      : [];
+  const executable=candidates.find(f=>typeof f==='string'&&fs.existsSync(f));
+  if(!executable)throw Error('找不到 Kimi 桌面版可执行文件；请安装 Kimi，或设置 KIMI_DESKTOP_EXECUTABLE。');
+  return executable;
+}
+function spawnKimi(args) {
+  const child=spawn(kimiExecutable(),args,{shell:false,stdio:'ignore',detached:process.platform!=='win32'});
+  child.unref();
+  return child;
+}
+function waitFor(ms,signal) {
+  return new Promise((resolve,reject)=>{
+    if(signal?.aborted)return reject(signal.reason||new DOMException('Cancelled','AbortError'));
+    const done=()=>{signal?.removeEventListener('abort',abort);resolve();};
+    const abort=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(signal.reason||new DOMException('Cancelled','AbortError'));};
+    const timer=setTimeout(done,ms);
+    signal?.addEventListener('abort',abort,{once:true});
+  });
+}
+
 function modelRows(payload) {
   if(!Array.isArray(payload?.data)||payload.has_more||payload.data.length>100) throw Error('Kimi Work 模型目录暂不可用。');
-  const out={};
+  const out={},xl=[];
   for(const m of payload.data) {
     if(!isObj(m)||typeof m.id!=='string'||!m.id||m.id.length>256||/[\x00-\x20/]/.test(m.id)) continue;
+    const window=xlWindow(pick(m,'contextLengthOptions','context_length_options'),m.context_length);
+    if(window)xl.push([m.id,window]);
     // One model's effort list in a shape not seen before costs that model
     // its unreadable levels, not the account its whole catalog: a throw
     // here left only the fallback k3-agent listed. Only levels Kimi lists
@@ -417,12 +533,13 @@ function modelRows(payload) {
       api:{id:m.id,url:BASE,npm:'@ai-sdk/openai-compatible'},
       // The server lists the plan's maximum XL context; default to standard
       // context rather than silently asking for a more expensive XL session.
-      limit:{context:Math.min(Number(m.context_length)||262144,262144),output:32768},
+      limit:{context:Math.min(Number(m.context_length)||STANDARD_CONTEXT,STANDARD_CONTEXT),output:32768},
       capabilities:{reasoning:!!m.supports_reasoning,toolcall:true,attachment:!!m.supports_image_in,
         input:{text:true,image:!!m.supports_image_in,video:false,audio:false,pdf:false},output:{text:true}},
       variants};
   }
   if(!Object.keys(out).length)throw Error('Kimi Work 模型目录为空。');
+  addXl(out,xl);
   return out;
 }
 
@@ -434,7 +551,7 @@ function workConfigRows(payload) {
   const list=[...(Array.isArray(pick(payload,'models','models'))?pick(payload,'models','models'):[]),
     ...(Array.isArray(pick(payload,'moreModels','more_models'))?pick(payload,'moreModels','more_models'):[])];
   if(list.length>100)throw Error('Kimi Work 模型目录暂不可用。');
-  const out={},fast=[];
+  const out={},fast=[],xl=[];
   for(const m of list) {
     const rp=pick(m,'requestParams','request_params'),display=pick(m,'display','display');
     const dc=pick(m,'daimonModelConfig','daimon_model_config');
@@ -456,7 +573,9 @@ function workConfigRows(payload) {
     const caps=pick(dc,'capabilities','capabilities');
     const has=c=>Array.isArray(caps)&&caps.includes(c);
     const image=has('image_in'),thinking=has('thinking')||Object.keys(variants).length>0;
-    const max=Number(pick(dc,'maxContextSize','max_context_size'))||262144;
+    const max=Number(pick(dc,'maxContextSize','max_context_size'))||STANDARD_CONTEXT;
+    const window=xlWindow(pick(rp,'contextLengthOptions','context_length_options'),pick(rp,'contextLength','context_length')??max);
+    if(window)xl.push([id,window]);
     const speeds=pick(m,'speedOptions','speed_options');
     // Only the signed-in menu says available: asked without a sign-in it leaves
     // that out, for accounts with the plan and without it alike.
@@ -466,7 +585,7 @@ function workConfigRows(payload) {
       api:{id,url:BASE,npm:'@ai-sdk/openai-compatible'},
       // Standard context, as /models' rows: XL is a header the desktop
       // sends only when the user picks it.
-      limit:{context:Math.min(max,262144),output},
+      limit:{context:Math.min(max,STANDARD_CONTEXT),output},
       capabilities:{reasoning:thinking,toolcall:true,attachment:image,
         input:{text:true,image,video:false,audio:false,pdf:false},output:{text:true}},
       variants};
@@ -478,19 +597,30 @@ function workConfigRows(payload) {
     if(!out[fastId])out[fastId]={...row,id:fastId,name:row.name+' Fast',api:{...row.api,id:fastId},fastOf:id};
     Object.assign(row,FAST_ROW);
   }
+  // After fast: an XL row has the Fast switch its model has, and no -fast-xl.
+  addXl(out,xl);
   return out;
 }
 
-function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platform=process.platform,now=Date.now}={}) {
+function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platform=process.platform,now=Date.now,
+  profileRoot=defaultProfileRoot(),launchKimi=spawnKimi,profileLoginTimeoutMs=PROFILE_LOGIN_TIMEOUT_MS,
+  profileLoginPollMs=PROFILE_LOGIN_POLL_MS}={}) {
   // The account's session: Kimi's own sign-in when the account is the one
   // Kimi is signed in to, else its Work key from Kimi's key store, with no
   // web sign-in (Kimi keeps only the current user's), so its allowance
   // can't be read (#440).
   const current=auth=>{
+    if(sourceOf(auth)==='kimi-work-profile') {
+      const session=readProfileSession(auth.profileDir);
+      if(!uidOfAuth(auth)||session.uid!==uidOfAuth(auth))
+        throw Object.assign(Error('这个 Kimi Work 独立资料目录中的登录账号已变化，请重新添加该账号。'),
+          {signIn:'expired',code:'kimi_work_profile_changed'});
+      return session;
+    }
     const session=readSession();
-    if(auth?.source!=='kimi-work-desktop')throw expired();
-    if(auth.uid===session.uid)return session;
-    const key=typeof auth.uid==='string'?session.keys?.[auth.uid]:undefined;
+    if(sourceOf(auth)!=='kimi-work-desktop')throw expired();
+    if(uidOfAuth(auth)===session.uid)return session;
+    const key=typeof uidOfAuth(auth)==='string'?session.keys?.[uidOfAuth(auth)]:undefined;
     if(!key)throw notHere();
     return {workToken:key,webToken:'',deviceId:session.deviceId,uid:auth.uid,away:true};
   };
@@ -512,7 +642,9 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
   // Remember rotations after a failed host save, by exact input pair rather
   // than uid: a reconnect can have the same uid and independent credentials.
   const renewing=new Map(), renewed=new Map();
-  const valid=auth=>auth?.source==='kimi-work-desktop' && typeof auth.uid==='string' && !!auth.uid;
+  const sourceOf = auth => auth?.source;
+  const uidOfAuth = auth => auth?.uid;
+  const valid=auth=>(sourceOf(auth)==='kimi-work-desktop'||sourceOf(auth)==='kimi-work-profile') && typeof uidOfAuth(auth)==='string' && !!uidOfAuth(auth);
   const hasPair=auth=>valid(auth) && typeof auth.access==='string' && !!auth.access
     && typeof auth.refresh==='string' && !!auth.refresh;
   const credentialKey=auth=>JSON.stringify([auth.uid,auth.access,auth.refresh]);
@@ -605,6 +737,35 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
     offered.set(s.uid,ids);
     return ids;
   }
+  // What each account has XL on, from both lists: read with the models, and
+  // here for an XL request that comes before them.
+  const xlOffered=new Map();
+  async function xlOn(s,auth) {
+    if(!xlOffered.has(s.uid))await listing(s,auth).catch(()=>xlOffered.set(s.uid,new Map()));
+    return xlOffered.get(s.uid);
+  }
+  // Both lists, the desktop's menu first. Either one failing leaves the
+  // other; both failing throws, so the last good list is kept.
+  async function listing(s,auth) {
+    const [cfgList,gw]=await Promise.allSettled([
+      menu(s,auth),
+      jsonRequest(BASE+'/models',s.workToken,undefined,undefined,s.deviceId).then(modelRows)]);
+    const a=cfgList.status==='fulfilled'?cfgList.value:{},b=gw.status==='fulfilled'?gw.value:{};
+    if(cfgList.status==='fulfilled')offered.set(s.uid,fastIds(a));
+    if(gw.status==='rejected'&&!Object.keys(a).length)throw gw.reason;
+    const out={...a};
+    // An id both list keeps /models' row (the gateway's own context and
+    // image flags) under the desktop's name for it.
+    for(const [id,row] of Object.entries(b))out[id]=out[id]?{...row,name:out[id].name,...(out[id].serviceTiers?FAST_ROW:{})}:row;
+    xlOffered.set(s.uid,xlIds(out));
+    return out;
+  }
+  // The other users Kimi has Work keys for on this computer (#440's key
+  // store), as the second sign-in method's choices: the desktop's current
+  // user is the first method's. Read when the method is asked, in its
+  // callback, and when OpenCode 2.x builds its form at load — never with
+  // their keys. null: the desktop's sign-in can't be read at all.
+  const others=()=>{try{const s=readSession();return Object.keys(s.keys??{}).filter(u=>u&&u!==s.uid);}catch{return null;}};
   return {
     config:async cfg=>{
       cfg.provider??={};
@@ -643,7 +804,131 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
           return {type:'success',...pair,source:'kimi-work-desktop',
             accountId:'Kimi Work · '+s.uid.slice(0,6),uid:s.uid};
         },
-      })}],
+      })},
+      // Another account Kimi has a Work key for on this computer is added
+      // without switching the desktop to it: one other user is taken as is,
+      // several are asked for, none says so. It gets no web pair — Kimi
+      // keeps one only for the desktop's current user — so it chats with
+      // its own Work key and reads no membership usage until it is the one
+      // signed in there (#440's reference account).
+      {type:'oauth',label:'添加本机另一个 Kimi Work 账号',
+        prompts:[{type:'select',key:'account',message:'选择要添加的账号（本机 Kimi Work 密钥库中的另一个账号）',
+          condition:()=>(others()?.length??0)>1,
+          get options(){return (others()??[]).map(u=>({label:'Kimi Work · '+u.slice(0,6),value:u}));}}],
+        ask:async inputs=>{
+          if(typeof inputs?.account==='string'&&inputs.account)return null;
+          const c=others();
+          return c&&c.length>1?{type:'select',key:'account',message:'选择要添加的账号（本机 Kimi Work 密钥库中的另一个账号）',
+            options:c.map(u=>({label:'Kimi Work · '+u.slice(0,6),value:u}))}:null;
+        },
+        authorize:async inputs=>{
+          const c=others();
+          if(!c)return {type:'failed',error:'没有可用的本机 Kimi Work 登录，请先打开 Kimi 并登录 Work。'};
+          if(!c.length)return {type:'failed',error:'本机的 Kimi Work 密钥库里没有其他账号。请先在 Kimi 桌面版登录另一个账号并进入一次 Work，再试。'};
+          const uid=typeof inputs?.account==='string'&&inputs.account?inputs.account:c.length===1?c[0]:'';
+          return {url:'',method:'auto',instructions:'把本机密钥库里的另一个 Kimi Work 账号加入 magpie：用它自己的 Work 密钥对话；会员额度在该账号于 Kimi 桌面版登录时才能读取。',
+            callback:async()=>{
+              if(!c.includes(uid))return {type:'failed',error:'请选择一个要添加的本机 Kimi Work 账号。'};
+              let s;
+              try{s=readSession();}
+              catch{return {type:'failed',error:'没有可用的本机 Kimi Work 登录，请先打开 Kimi 并登录 Work。'};}
+              if(uid===s.uid)return {type:'failed',error:'这个账号是 Kimi 桌面版当前登录的账号，请改用「使用本机 Kimi Work 登录」。'};
+              const key=s.keys?.[uid];
+              if(!key)return {type:'failed',error:'这个账号的 Work 密钥已不在本机密钥库。请在 Kimi 桌面版切换到这个账号进入一次 Work 后再添加。'};
+              try{await jsonRequest(BASE+'/models',key,undefined,undefined,s.deviceId);}
+              catch(error){
+                if(error?.status===401)return {type:'failed',error:'这个账号的本机 Work 密钥已失效。请在 Kimi 桌面版切换到这个账号进入一次 Work，Kimi 会换一把新的，然后再添加。'};
+                const why=error?.status?'HTTP '+error.status:error?.name==='TimeoutError'?'超时':error?.cause?.code||error?.message||'未知网络错误';
+                return {type:'failed',error:'已找到这个账号的本机 Work 密钥，但连接 Kimi Work 失败（'+why+'），请检查网络后再试。'};
+              }
+              return {type:'success',access:'',refresh:'',expires:0,source:'kimi-work-desktop',
+                accountId:'Kimi Work · '+uid.slice(0,6),uid};
+            }};
+        }},
+      {type:'oauth',label:'在独立 Kimi 窗口添加账号',authorize:async(_inputs,{signal}={})=>{
+        if(signal?.aborted)return {type:'failed',error:'Kimi Work 独立登录已取消。'};
+        let profileDir;
+        try {
+          if(!path.isAbsolute(profileRoot))throw Error('Magpie profile directory must be absolute.');
+          fs.mkdirSync(profileRoot,{recursive:true,mode:0o700});
+          profileDir=path.join(profileRoot,randomUUID());
+          fs.mkdirSync(profileDir,{mode:0o700});
+        } catch(error) {
+          if(profileDir)fs.rmSync(profileDir,{recursive:true,force:true});
+          return {type:'failed',error:'无法创建 Kimi Work 独立资料目录：'+String(error?.message||error)};
+        }
+        let child;
+        try {child=launchKimi([`--user-data-dir=${profileDir}`]);}
+        catch(error) {
+          fs.rmSync(profileDir,{recursive:true,force:true});
+          return {type:'failed',error:'无法启动 Kimi 独立登录窗口：'+String(error?.message||error)};
+        }
+        if(!child||typeof child.kill!=='function') {
+          fs.rmSync(profileDir,{recursive:true,force:true});
+          return {type:'failed',error:'Kimi 独立登录窗口启动失败：没有可管理的 Kimi 进程。'};
+        }
+        let state='pending',callbackStarted=false,childError;
+        const cleanup=()=>{
+          if(state!=='pending')return;
+          state='failed';
+          clearTimeout(abandoned);
+          try{child.kill('SIGTERM');}catch{}
+          fs.rmSync(profileDir,{recursive:true,force:true});
+        };
+        const abandoned=setTimeout(()=>{if(!callbackStarted)cleanup();},profileLoginTimeoutMs);
+        child.once?.('error',error=>{childError=error;if(!callbackStarted)cleanup();});
+        child.once?.('exit',(code,exitSignal)=>{
+          if(!callbackStarted&&state==='pending') {
+            childError=Error(`Kimi exited (${code??exitSignal??'unknown'}) before sign-in completed.`);
+            cleanup();
+          }
+        });
+        if(state!=='pending')return {type:'failed',error:'Kimi 独立登录窗口未能保持运行，请重试。'};
+        return {url:'',method:'auto',opened:true,
+          instructions:'请在新打开的 Kimi 窗口扫码登录要添加的账号，并进入 Work 一次；回到 Magpie 等待 Work 凭据完成同步。',
+          callback:async(_code,{signal:callbackSignal}={})=>{
+            callbackStarted=true;
+            clearTimeout(abandoned);
+            if(state!=='pending')return {type:'failed',error:'Kimi 独立登录窗口已关闭，请重试。'};
+            const deadline=Date.now()+profileLoginTimeoutMs;
+            try {
+              let s;
+              while(Date.now()<deadline) {
+                callbackSignal?.throwIfAborted();
+                if(childError)throw childError;
+                try{s=readProfileSession(profileDir);}
+                catch(error) {
+                  if(error?.code==='kimi_work_profile_isolation')throw error;
+                  s=undefined;
+                }
+                if(s)break;
+                await waitFor(Math.min(profileLoginPollMs,Math.max(1,deadline-Date.now())),callbackSignal);
+              }
+              if(!s)throw Error('二维码登录超时：请在独立 Kimi 窗口扫码，并进入 Work 后重试。');
+              await jsonRequest(BASE+'/models',s.workToken,undefined,callbackSignal,s.deviceId);
+              const pair=typeof s.webRefresh==='string'&&s.webRefresh
+                ? {access:s.webToken,refresh:s.webRefresh,expires:expiry(s.webToken)}
+                : {access:'',refresh:'',expires:0};
+              state='success';
+              return {type:'success',...pair,source:'kimi-work-profile',profileDir,uid:s.uid,
+                accountId:'Kimi Work · '+s.uid.slice(0,6)};
+            } catch(error) {
+              cleanup();
+              const message=callbackSignal?.aborted
+                ? 'Kimi Work 独立登录已取消。'
+                : error?.status===401
+                  ? 'Kimi Work 拒绝了独立资料目录中的 Work 密钥；请在新 Kimi 窗口确认已进入正确账号的 Work。'
+                  : error?.code==='kimi_work_profile_isolation'||error?.code==='kimi_work_connection_failed'
+                    ? String(error.message||error)
+                    : error?.name==='TimeoutError'
+                      ? '连接 Kimi Work 超时；请检查网络后重试。'
+                      : error?.message?.startsWith('二维码登录超时')||error?.message?.startsWith('Kimi exited')
+                        ? error.message
+                        : 'Kimi Work 独立登录失败：'+String(error?.message||error);
+              return {type:'failed',error:message};
+            }
+          }};
+        }}],
       refreshLead:REFRESH_LEAD,
       async refresh(auth) {
         if(!hasPair(auth))return;
@@ -677,6 +962,9 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
           if(raw!=null&&typeof raw!=='string')body=await bodyText(raw,signal);
           signal?.throwIfAborted();
           if(body!=null)body=moonshotTools(body);
+          const xl=xlContext(body,asksXl(body)?await xlOn(s,auth):new Map());
+          body=xl.body;
+          if(xl.context)headers.set(CONTEXT_HEADER,String(xl.context));
           const speed=fastSpeed(body,asksFast(body)?await fastOffered(s,auth):new Map());
           body=speed.body;
           if(speed.fast)headers.set(SPEED_HEADER,'fast');
@@ -736,24 +1024,11 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
       },
     },
     provider:{id:ID,models:async(provider,{auth}={})=>{
-      if(auth?.source!=='kimi-work-desktop')return provider.models;
-      const s=current(auth);
-      // Both lists, the desktop's menu first. Either one failing leaves the
-      // other; both failing throws, so the last good list is kept.
-      const [cfgList,gw]=await Promise.allSettled([
-        menu(s,auth),
-        jsonRequest(BASE+'/models',s.workToken,undefined,undefined,s.deviceId).then(modelRows)]);
-      const a=cfgList.status==='fulfilled'?cfgList.value:{},b=gw.status==='fulfilled'?gw.value:{};
-      if(cfgList.status==='fulfilled')offered.set(s.uid,fastIds(a));
-      if(gw.status==='rejected'&&!Object.keys(a).length)throw gw.reason;
-      const out={...a};
-      // An id both list keeps /models' row (the gateway's own context and
-      // image flags) under the desktop's name for it.
-      for(const [id,row] of Object.entries(b))out[id]=out[id]?{...row,name:out[id].name,...(out[id].serviceTiers?FAST_ROW:{})}:row;
-      return out;
+      if(sourceOf(auth)!=='kimi-work-desktop'&&sourceOf(auth)!=='kimi-work-profile')return provider.models;
+      return listing(current(auth),auth);
     }},
   };
 }
 
 export default async function KimiWorkProvider(){return createPlugin();}
-export const _internal={createPlugin,fastSpeed,fastIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,desktopFile,shareDir,userDataDir,modelRows,workConfigRows,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};
+export const _internal={createPlugin,fastSpeed,fastIds,xlContext,xlIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,readProfileSession,desktopFile,desktopFileIn,shareDir,userDataDir,modelRows,workConfigRows,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};

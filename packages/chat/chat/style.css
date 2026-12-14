@@ -1067,6 +1067,10 @@ input, textarea { font: inherit; color: inherit; }
 }
 
 #input::placeholder { color: var(--faint); }
+/* 空的时候不让它滚：WebKit 的 scrollHeight 把占位文字算进去，页面缩放不是 100%
+   时一行高的框会处于可滚状态，WKWebView 就把占位文字画两遍、再多出一条横向滚动条
+   （#1946）。打了字就照常滚动。 */
+#input:placeholder-shown { overflow: hidden; }
 
 /* 底部控件整行往下 4px；左边 + 再往左 4px，右边三件往右 4px。
    用 relative 而不是 margin：只挪视觉位置，不把输入框撑高。 */

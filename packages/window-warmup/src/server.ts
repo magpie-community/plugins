@@ -358,14 +358,22 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
     // Chromium 按 URL 匹配所以没事。经 magpie web 转发时 Host 已被改成 127.0.0.1，服务端
     // 也无从得知页面的真实地址，只能放宽到 http/https。脚本仍只认 nonce 与本服务自身，
     // 渲染一律 textContent，放宽 connect-src 不额外打开注入口。
+    // script-src / default-src（style.css、图标走它）同理：sandbox 框架里 WebKit 的 'self' 匹配不上
+    // opaque origin，外置的 app.js 与 style.css 会被拒，页面整片空白。把服务自己的回环源写在
+    // 'self' 旁边；不写 [::1]（CSP 的 host-source 没有 IPv6 字面量，服务也只监听 127.0.0.1）。
+    const own = `http://127.0.0.1:${server.port} http://localhost:${server.port}`;
+    // frame-ancestors 的 * 只匹配 http(s) 等网络 scheme。magpie 的 macOS/Linux 桌面窗口是
+    // wails://localhost，系统 WebKit 拿 * 去比它对不上，整个框架被拦下，侧边栏里的页面一直是空的
+    // （服务只收到对 / 的请求）；Windows 的窗口是 http://wails.localhost，浏览器里是 http(s)，所以都正常。
+    // 在 * 旁边写上 wails:。
     const headers = {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy":
-        `default-src 'self'; script-src 'self' 'nonce-${nonce}'; ` +
-        "connect-src 'self' http: https:; frame-ancestors *",
+        `default-src 'self' ${own}; script-src 'self' ${own} 'nonce-${nonce}'; ` +
+        "connect-src 'self' http: https:; frame-ancestors * wails:",
     };
     // HEAD 只给头不带体（安全头与 GET 一致），语义上不把整页带上
     return new Response(req.method === "HEAD" ? null : html, { headers });

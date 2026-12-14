@@ -15,6 +15,9 @@ export const DEFAULT_CONTEXT = 262_144
 // 让 agent 能请求的输出不被人为放大。
 export const DEFAULT_OUTPUT = 32_768
 
+// 决策模型（SystemOne）：不是聊天接口，只给 magpie 的路由组当 classifier / 决策器用。
+export const DECISION_MODEL_ID = "intern-decision-4b"
+
 // 冷启动兜底清单（登录前 / 两次读取都失败时）。只列官方文档与 live 列表
 // 都确认过的 id；有一个 id 在本仓库的抓包里始终被脱敏，宁缺毋滥，不硬编码。
 // `free` 是文档口径的限时免费（价格 0），运行时以接口价格为准。
@@ -107,7 +110,7 @@ const MODALITIES = ["text", "image", "audio", "video", "pdf"]
  * 平台不支持思考档位，给了也是无效选择器。
  * `free`/`rate` 是 magpie 专有展示字段（模型选择器徽标），OpenCode 忽略。
  */
-export function modelOf({ id, name, context, output, inputs, reasoning, tool, image, free, rate }) {
+export function modelOf({ id, name, context, output, inputs, reasoning, tool, image, free, rate, decides }) {
   const input = inputs?.length ? inputs : ["text"]
   const inputFlags = Object.fromEntries(MODALITIES.map((k) => [k, input.includes(k)]))
   const attach = input.some((k) => k !== "text")
@@ -127,6 +130,7 @@ export function modelOf({ id, name, context, output, inputs, reasoning, tool, im
     },
     ...(free ? { free: true } : {}),
     ...(rate ? { rate } : {}),
+    ...(decides ? { decides: true } : {}),
   }
 }
 
@@ -156,9 +160,15 @@ export function bootModels() {
   return out
 }
 
+/** 决策模型的一条（magpie 的 decides 标记）；价格取公共接口的输入价 200 墨点/1M。 */
+export function decisionModel() {
+  return modelOf({ name: "书生-Decision-4B", context: 8192, inputs: ["text"], rate: 0.2, decides: true })
+}
+
 /** 是否值得列成聊天模型：live 有它，且（有元数据时）它真支持 openai_chat。 */
 export function isChatCandidate(live, meta) {
   if (!live?.id) return false
+  if (live.id === DECISION_MODEL_ID) return false
   if (meta && meta.type === "decision") return false
   if (meta && meta.protocols.size && !meta.protocols.has("openai_chat")) return false
   return true

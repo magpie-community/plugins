@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { assertConsoleSession, cacheRoot, defaultProfile, expandPath, extractConsoleIdentity, safeGoto, validateBillingAccount, validateProfileDirectory, validateProject, withPage } from "./browser.mjs"
+import { CONSOLE_SIGN_IN_REQUIRED, assertConsoleSession, cacheRoot, checkConsoleSession, defaultProfile, expandPath, extractConsoleIdentity, safeGoto, validateBillingAccount, validateProfileDirectory, validateProject, withPage } from "./browser.mjs"
 import { take } from "./lock.mjs"
 import { effectiveAuthMode, resolveProject, validateAccount } from "./credentials.mjs"
 
 const normalize = (value) => String(value ?? "").replace(/\s+/g, " ").trim()
-// Failures that say something about the network at this moment rather than
-// about the account: they are remembered for a minute, not twenty.
 const NETWORK_FAILURE = /ERR_(?:TIMED_OUT|CONNECTION|NETWORK|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|PROXY|TUNNEL|SSL|EMPTY_RESPONSE)|net::ERR_|timed out after|TimeoutError|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up/i
+const CHROME_FAILURE = /^Chrome (?:did not open a page|closed the debugging connection|could not be started|exited \(|was closed)|^Google Cloud page closed/i
+const transientFailure = (failure) => {
+  const message = failure.message ?? failure.error ?? ""
+  return failure.retryDelay !== undefined || failure.name === "TimeoutError" || NETWORK_FAILURE.test(message) || CHROME_FAILURE.test(message)
+}
 const column = (headers, name) => headers.findIndex((h) => normalize(h).toLowerCase() === name)
 // The currencies a credit can be read in. A billing account is read in USD
 // unless billingCurrencies names another one for it: the Console writes yen
@@ -257,7 +260,11 @@ async function readPage(page, options) {
   // account waiting out the whole timeout before its currency was named.
   await page.waitForFunction(() => /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "")
     || [...document.querySelectorAll("tbody tr, [role='row']")].some((row) => row.querySelector("td, [role='gridcell'], [role='cell']") && /\d/.test(row.innerText)), undefined, { timeout: wait(30000) })
-    .catch(() => { throw new Error("Google Cloud Credits table was not found or is empty; the session may be expired, the page may still be loading, or its layout changed") })
+    .catch(async (error) => {
+      // A redirect can replace the Console while the credits table is loading.
+      if (error.name !== "TimeoutError" || !(await checkConsoleSession(page))) throw error
+      throw new Error("Google Cloud Credits table was not found or is empty. The page may still be loading or its layout changed")
+    })
   if (await translated(page)) throw new Error(TRANSLATED)
   const confirmed = await confirmAccount(page, consoleAccount, options.googleSubject)
   const tables = []
@@ -341,40 +348,45 @@ export async function fetchCredits(options = {}) {
   const identity = JSON.stringify(identityParts)
   const digest = createHash("sha256").update(identity).digest("hex").slice(0, 24)
   const file = join(cacheRoot(), "magpie", "gcp-ai", `credits-${digest}.json`)
-  // The cache is what keeps this from opening a browser on every poll, so both
-  // outcomes are kept: a balance for a few minutes, a failure for much longer.
-  // The usual failures — no billing.viewer on the project, a billing account in
-  // another currency, a Console layout change, nobody signed in to the profile
-  // — do not fix themselves between two usage polls, and asking again would
-  // open a browser for an answer that cannot change.
+  // Keep successes and failures under the same account and profile key.
   const ttl = Number(options.ttl ?? process.env.VERTEX_CREDITS_CACHE_TTL ?? 300)
   if (!Number.isFinite(ttl) || ttl < 0) throw new Error("VERTEX_CREDITS_CACHE_TTL must be a nonnegative number of seconds")
-  const cached = async () => {
+  const failureTtl = Number(options.failureTtl ?? process.env.VERTEX_CREDITS_FAILURE_TTL ?? 1200)
+  if (!Number.isFinite(failureTtl) || failureTtl < 0) throw new Error("VERTEX_CREDITS_FAILURE_TTL must be a nonnegative number of seconds")
+  const transientTtl = Number(options.transientTtl ?? process.env.VERTEX_CREDITS_TRANSIENT_TTL ?? 900)
+  if (!Number.isFinite(transientTtl) || transientTtl < 0) throw new Error("VERTEX_CREDITS_TRANSIENT_TTL must be a nonnegative number of seconds")
+  const maxRetryDelay = Math.max(transientTtl, 4 * 3600)
+
+  const readCache = async () => {
     let data
     try {
       data = JSON.parse(await readFile(file, "utf8"))
     } catch {
       return undefined
     }
-    if (data.googleSubject && data.googleSubject !== settings.googleSubject) {
+    if (data?.googleSubject && data.googleSubject !== settings.googleSubject) {
       throw new Error("Cached Google Cloud credits identify a different Google account; refusing to report that balance")
     }
-    const age = Date.now() - Date.parse(data.failedAt ?? data.fetchedAt)
-    if (settings.force || !(age >= 0)) return undefined
-    if (data.failedAt) return age < (transient(data) ? transientTtl : failureTtl) * 1000 ? { ...data, cached: false } : undefined
-    const futureExpiry = !data.runsOutAt || Date.parse(data.runsOutAt) > Date.now()
-    if (age < ttl * 1000 && futureExpiry && data.currency === currencyOf(currencies, data.billingAccount ?? settings.billingAccount) && Number.isFinite(data.remaining) && Number.isFinite(data.original) && Number.isFinite(data.usedPercent)) return { ...data, cached: true }
+    return data
   }
-  const failureTtl = Number(options.failureTtl ?? process.env.VERTEX_CREDITS_FAILURE_TTL ?? 1200)
-  if (!Number.isFinite(failureTtl) || failureTtl < 0) throw new Error("VERTEX_CREDITS_FAILURE_TTL must be a nonnegative number of seconds")
-  // A failure that is about this moment — a network that dropped, a Console
-  // that took too long, a Chrome still starting — is not a property of the
-  // account, so remembering it for twenty minutes is how a single bad minute
-  // becomes twenty minutes of "timed out" on the row. Only the stable answers
-  // (no billing.viewer, an expired session, a layout change) are kept that long.
-  const transientTtl = Number(options.transientTtl ?? process.env.VERTEX_CREDITS_TRANSIENT_TTL ?? 60)
-  if (!Number.isFinite(transientTtl) || transientTtl < 0) throw new Error("VERTEX_CREDITS_TRANSIENT_TTL must be a nonnegative number of seconds")
-  const transient = (data) => NETWORK_FAILURE.test(String(data?.error ?? ""))
+  const cached = (data) => {
+    if (!data || settings.force) return undefined
+    const checkedAt = Date.parse(data.failedAt ?? data.fetchedAt)
+    const age = Date.now() - checkedAt
+    if (data.failedAt) {
+      const signInRequired = data.code === CONSOLE_SIGN_IN_REQUIRED
+      // A successful row sign-in supersedes an earlier Console sign-in failure.
+      if (signInRequired && checkedAt < settings.creditsSignedInAt) return undefined
+      const held = signInRequired && settings.holdConsoleSignIn !== false
+      const retryTtl = transientFailure(data) ? (transientTtl && (data.retryDelay ?? transientTtl)) : failureTtl
+      if (held || (age >= 0 && age < retryTtl * 1000)) {
+        throw Object.assign(new Error(data.error), { code: data.code, remembered: true })
+      }
+      return undefined
+    }
+    const futureExpiry = !data.runsOutAt || Date.parse(data.runsOutAt) > Date.now()
+    if (age >= 0 && age < ttl * 1000 && futureExpiry && data.currency === currencyOf(currencies, data.billingAccount ?? settings.billingAccount) && Number.isFinite(data.remaining) && Number.isFinite(data.original) && Number.isFinite(data.usedPercent)) return { ...data, cached: true }
+  }
   const save = async (data) => {
     const temp = `${file}.${process.pid}.tmp`
     try {
@@ -382,30 +394,29 @@ export async function fetchCredits(options = {}) {
       await rename(temp, file)
     } finally { await rm(temp, { force: true }) }
   }
-  // A cached read that is not `cached: true` is a remembered failure: it is
-  // raised again as the error it was, not returned as a balance of zero.
-  const remembered = (hit) => {
-    if (!hit.failedAt) return hit
-    throw Object.assign(new Error(hit.error), { remembered: true })
-  }
-  const hit = await cached()
-  if (hit) return remembered(hit)
+  const hit = cached(await readCache())
+  if (hit) return hit
   if (pending.has(file)) return pending.get(file)
   const task = (async () => {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    // One read at a time, across processes: magpie asks each account's row
-    // separately, so a process of its own may already be reading. The wait is
-    // the answer — a second read that overlapped would open a second browser
-    // on the same Chrome profile and the two would fight over it.
+    // Re-read under the lock: another host may have just attempted this read.
     const release = await take(file, { busy: "Another process is still refreshing Vertex credits; retry shortly" })
     try {
-      const again = await cached()
-      if (again) return remembered(again)
+      const previous = await readCache()
+      const again = cached(previous)
+      if (again) return again
       let result
       try {
         result = await scrape(settings)
       } catch (error) {
-        await save({ error: error.message, failedAt: new Date().toISOString() })
+        const failure = { error: error.message, failedAt: new Date().toISOString() }
+        if (error.code === CONSOLE_SIGN_IN_REQUIRED) {
+          failure.code = CONSOLE_SIGN_IN_REQUIRED
+        } else if (transientFailure(error)) {
+          const lastDelay = Number.isFinite(previous?.retryDelay) ? previous.retryDelay : 0
+          failure.retryDelay = transientTtl && Math.min(maxRetryDelay, Math.max(transientTtl, lastDelay * 2))
+        }
+        await save(failure)
         throw error
       }
       await save(result)

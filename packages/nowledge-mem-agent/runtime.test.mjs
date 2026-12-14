@@ -2,7 +2,7 @@ import {test,afterEach} from 'bun:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { tmpdir } from 'node:os';
+import { scratch } from './tests/scratch.mjs';
 import { selectionFrom } from './lib/selection.mjs';
 import { runOnce, selectionText } from './lib/runtime.mjs';
 import { withLock, writeJSON, readJSON } from './lib/files.mjs';
@@ -19,7 +19,7 @@ test('Magpie empty parent objects after disconnect are understood',()=>{
 });
 
 test('restore pauses stale selection and sync explicitly resumes it',async()=>{
-  const dir=await fs.mkdtemp(path.join(tmpdir(),'nowledge-runtime-'));
+  const dir=await fs.mkdtemp(path.join(scratch,'nowledge-runtime-'));
   cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
   const config={selectionFile:path.join(dir,'selection.json'),stateFile:path.join(dir,'state.json'),pauseFile:path.join(dir,'paused.json'),statusFile:path.join(dir,'status.json'),apiUrl:'http://127.0.0.1:9'};
   await writeJSON(config.selectionFile,{model:'x',gateway:{baseURL:'http://127.0.0.1:3425/v1',key:'secret'}});
@@ -30,14 +30,14 @@ test('restore pauses stale selection and sync explicitly resumes it',async()=>{
 });
 
 test('lock prevents concurrent processes from owning one journal',async()=>{
-  const dir=await fs.mkdtemp(path.join(tmpdir(),'nowledge-lock-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
+  const dir=await fs.mkdtemp(path.join(scratch,'nowledge-lock-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
   const file=path.join(dir,'state.json');
   await withLock(file,async()=>{await assert.rejects(withLock(file,async()=>{}),/Another/);});
   await withLock(file,async()=>{});
 });
 
 test('private atomic writes and malformed JSON are not mistaken for missing files',async()=>{
-  const dir=await fs.mkdtemp(path.join(tmpdir(),'nowledge-files-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
+  const dir=await fs.mkdtemp(path.join(scratch,'nowledge-files-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
   const file=path.join(dir,'x.json');assert.equal(await selectionText(file),'');
   await writeJSON(file,{a:1});assert.equal((await fs.stat(file)).mode&0o777,0o600);
   await fs.chmod(file,0o644);await selectionText(file);assert.equal((await fs.stat(file)).mode&0o777,0o600);
@@ -64,7 +64,7 @@ test('redirected backend requests fail before contacting the second host',async(
 });
 
 test('polling waits for one unchanged selection before syncing',async()=>{
-  const dir=await fs.mkdtemp(path.join(tmpdir(),'nowledge-clock-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
+  const dir=await fs.mkdtemp(path.join(scratch,'nowledge-clock-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
   const tasks=[],synced=[];let text='first selection';
   const config={selectionFile:path.join(dir,'selection.json'),apiUrl:'http://127.0.0.1:9',pollMs:500};
   const dependencies={settings:async()=>config,selectionText:async()=>text,runOnce:async()=>{synced.push(text);return {status:'connected',conflicts:[]};},setTimeout:(fn,ms)=>{const task={fn,ms,unref(){}};tasks.push(task);return task;},clearTimeout:task=>{task.cancelled=true;},now:()=>0};
@@ -79,7 +79,7 @@ test('polling waits for one unchanged selection before syncing',async()=>{
 });
 
 test('remote API polling backs off while local selection changes still synchronize promptly',async()=>{
-  const dir=await fs.mkdtemp(path.join(tmpdir(),'nowledge-backoff-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
+  const dir=await fs.mkdtemp(path.join(scratch,'nowledge-backoff-'));cleanups.push(()=>fs.rm(dir,{recursive:true,force:true}));
   const tasks=[],synced=[];let clock=0,text='first';
   const config={selectionFile:path.join(dir,'selection.json'),apiUrl:'https://mem.example.test',pollMs:500};
   const deps={settings:async()=>config,selectionText:async()=>text,runOnce:async()=>{synced.push(text);return {status:'connected',conflicts:[]};},setTimeout:fn=>{const timer={fn,unref(){}};tasks.push(timer);return timer;},clearTimeout:()=>{},now:()=>clock};

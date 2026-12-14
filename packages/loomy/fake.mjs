@@ -5,6 +5,8 @@ import { createHash, createHmac } from "node:crypto"
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 const OK = "000000"
+// the start of an mp4: its ftyp box
+export const MP4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31])
 
 // the client's TASK_POINTS registry, key by key (the server knows these and
 // refuses anything else)
@@ -30,6 +32,13 @@ export function fakeLoomy() {
     chatCode: null, // set to {code, desc} to answer the chat 200 with it
     imageCalls: [],
     imageStatus: null, // set to a status to answer it instead of drawing
+    // videos: every call as it came, the tasks by id, and what the next
+    // status read and content read answer
+    videoCalls: [],
+    videoTasks: {},
+    videoStatus: null, // set to a status to answer a start with it
+    videoNext: null, // set to a task's fields for the next status read
+    videoContent: "mp4", // "mp4", "redirect", "redirect-private", or {code, desc} in a 200
     // set to {status, type, body} to answer every gateway path with it before
     // the session is looked at, as a proxy or firewall on the way does
     denied: null,
@@ -50,6 +59,11 @@ export function fakeLoomy() {
       state.chatCode = null
       state.imageCalls = []
       state.imageStatus = null
+      state.videoCalls = []
+      state.videoTasks = {}
+      state.videoStatus = null
+      state.videoNext = null
+      state.videoContent = "mp4"
       state.denied = null
       state.firstLoginCalls = 0
       state.dailyBalance = 3000
@@ -114,6 +128,10 @@ export function fakeLoomy() {
         const d = state.denied
         return new Response(d.body, { status: d.status, headers: { "content-type": d.type ?? "text/html" } })
       }
+      if (url.pathname.startsWith("/cdn/")) {
+        state.videoCalls.push({ method: req.method, path: url.pathname, headers: Object.fromEntries(req.headers) })
+        return new Response(MP4, { headers: { "content-type": "video/mp4" } })
+      }
       const token = req.headers.get("token") ?? ""
       const bearer = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "")
       // a refused session answers HTTP 200 with the business code, as the
@@ -135,6 +153,17 @@ export function fakeLoomy() {
             { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash 0731 (x3.0)", capabilities: { reasoning: true, function_calling: false, vision: true } },
             { id: "glm-5.3-flash", name: "GLM 5.3 Flash(x0.8)", capabilities: { reasoning: false, function_calling: false, vision: true } },
             { id: "plain", name: "No Suffix At All", capabilities: {} },
+            // the image and video models, with the kinds they take and make
+            // as the gateway lists them (#609's reporter: input_modalities
+            // text, image; output_modalities image) and as Loomy 2.0's
+            // client reads them (capabilities.output_modalities first); the
+            // last two in the flat shape /models has answered since 2026-11
+            // ({id, type, name, input_modalities, context_length,
+            // max_output_tokens}, as another client reads the real catalog)
+            { id: "doubao-seedream-5-lite", name: "Seedream 5.0 Lite", capabilities: { input_modalities: ["text", "image"], output_modalities: ["image"] } },
+            { id: "seedance-2-0", name: "Seedance 2.0", capabilities: { input_modalities: ["text", "image"], output_modalities: ["video"] } },
+            { id: "seedance-2-0-fast", type: "video", name: "Seedance 2.0 Fast", input_modalities: ["text", "image"] },
+            { id: "seedance-2-5", type: "video", name: "Seedance 2.5", input_modalities: ["text", "image"] },
           ],
         })
       }
@@ -145,7 +174,7 @@ export function fakeLoomy() {
         const ct = req.headers.get("content-type") ?? ""
         if (!/charset\s*=\s*"?utf-8/i.test(ct)) return json(400, { code: "100009", desc: "content-type must name utf-8" })
         const body = await req.json().catch(() => ({}))
-        state.chatCalls.push({ body })
+        state.chatCalls.push({ body, headers: Object.fromEntries(req.headers) })
         if (state.chatRefusal) return json(400, { error: { message: state.chatRefusal, type: "invalid_request_error" } })
         if (state.chatCode) return json(200, { ...state.chatCode, trace_id: "t", data: {} })
         const reply = body.stream
@@ -165,10 +194,36 @@ export function fakeLoomy() {
       if (url.pathname === "/api/v1/images/generations") {
         const ct = req.headers.get("content-type") ?? ""
         if (!/charset\s*=\s*"?utf-8/i.test(ct)) return json(400, { code: "100009", desc: "content-type must name utf-8" })
-        state.imageCalls.push({ accept: req.headers.get("accept"), token, bearer, body: await req.json().catch(() => null) })
+        state.imageCalls.push({ accept: req.headers.get("accept"), token, bearer, headers: Object.fromEntries(req.headers), body: await req.json().catch(() => null) })
         if (state.imageStatus) return json(state.imageStatus, { error: { message: `refused ${state.imageStatus}` } })
         // the reporter's measured answer, byte for byte (#609)
         return new Response('{"created":1793554989,"data":[{"url":"https://aigc-output-image-...png"}],"points_consumed":110}', { headers: { "content-type": "application/json" } })
+      }
+
+      // a public file the content read redirects to: asked without the
+      // session (the check above is skipped for it)
+      if (url.pathname === "/api/v1/videos") {
+        state.videoCalls.push({ method: req.method, path: url.pathname, headers: Object.fromEntries(req.headers), body: await req.json().catch(() => null) })
+        if (state.videoStatus) return json(state.videoStatus, { error: { message: `refused ${state.videoStatus}`, type: "invalid_request_error" } })
+        const id = `video-${Object.keys(state.videoTasks).length + 1}abc_DEF`
+        const task = { id, object: "video", model: state.videoCalls.at(-1).body?.model, status: "queued", created_at: 1796000000 }
+        state.videoTasks[id] = task
+        return json(200, task)
+      }
+      const vid = /^\/api\/v1\/videos\/([^/]+)(\/content)?$/.exec(url.pathname)
+      if (vid) {
+        state.videoCalls.push({ method: req.method, path: url.pathname, headers: Object.fromEntries(req.headers) })
+        const task = state.videoTasks[vid[1]]
+        if (!task) return json(404, { error: { message: "no such task", type: "not_found" } })
+        if (!vid[2]) {
+          if (state.videoNext) Object.assign(task, state.videoNext)
+          return json(200, task)
+        }
+        const c = state.videoContent
+        if (c === "redirect") return new Response(null, { status: 302, headers: { location: `/cdn/${task.id}.mp4` } })
+        if (c === "redirect-private") return new Response(null, { status: 302, headers: { location: "https://127.0.0.1:3425/v1/models" } })
+        if (c && typeof c === "object") return json(200, { ...c, trace_id: "t", data: {} })
+        return new Response(MP4, { headers: { "content-type": "video/mp4" } })
       }
 
       if (url.pathname === "/api/v1/points/first-login") {

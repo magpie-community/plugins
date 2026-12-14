@@ -2,16 +2,26 @@
   color-scheme: light dark;
   --bg:#f4f6f9; --surface:#ffffff; --text:#13202e; --sub:#64748b;
   --line:#e3e9f0; --ink:#2f63a2; --soft:#ecf3fb; --raw:#b6c2ce;
+  --bad-bg:#f6e3e3; --bad:#a04040;
   --shadow:0 10px 34px rgba(19,32,46,.06);
 }
+/* opened outside magpie: the system's dark */
 @media (prefers-color-scheme: dark){
-  :root{ --bg:#0f151d; --surface:#18212c; --text:#eef3f8; --sub:#9db0c2;
-    --line:#2b3a4a; --ink:#8dbbf5; --soft:#21334a;
-    --raw:#5d738a; --shadow:0 10px 34px rgba(0,0,0,.22); }
+  :root:not([data-theme]){ --bg:#0f151d; --surface:#18212c; --text:#eef3f8; --sub:#9db0c2;
+    --line:#2b3a4a; --ink:#8dbbf5; --soft:#21334a; --raw:#5d738a;
+    --bad-bg:#3d2426; --bad:#e2a2a2; --shadow:0 10px 34px rgba(0,0,0,.22); }
+}
+/* in magpie's window: the bridge sets data-theme and the --magpie-*
+   colours of the window's theme, light or dark, which win */
+:root[data-theme=dark]{ --raw:#5d738a; --bad-bg:#3d2426; --shadow:0 10px 34px rgba(0,0,0,.22); }
+:root[data-theme]{
+  --bg:var(--magpie-bg,#f4f6f9); --surface:var(--magpie-card,#ffffff); --text:var(--magpie-fg,#13202e);
+  --sub:var(--magpie-muted,#64748b); --line:var(--magpie-line,#e3e9f0); --ink:var(--magpie-accent,#2f63a2);
+  --soft:var(--magpie-accent-soft,#ecf3fb); --on-ink:var(--magpie-accent-fg,var(--bg)); --bad:var(--magpie-red,#a04040);
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);
-  font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;
+body{margin:0;padding:0;background:var(--bg);color:var(--text);
+  font:14px/1.6 var(--magpie-font,-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif);
   -webkit-font-smoothing:antialiased}
 main{width:min(840px,calc(100% - 32px));margin:0 auto;padding:26px 0 56px}
 
@@ -24,8 +34,7 @@ main{width:min(840px,calc(100% - 32px));margin:0 auto;padding:26px 0 56px}
 .hero-text p{margin:0;color:var(--sub);font-size:13px}
 .pill{margin-left:auto;background:var(--soft);color:var(--ink);padding:5px 11px;
   border-radius:999px;font-size:12px;white-space:nowrap;flex:none}
-.pill.bad{background:#f6e3e3;color:#a04040}
-@media (prefers-color-scheme: dark){.pill.bad{background:#3d2426;color:#e2a2a2}}
+.pill.bad{background:var(--bad-bg);color:var(--bad)}
 
 /* ── stat cards ───────────────────────────────────── */
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:10px}
@@ -48,7 +57,7 @@ main{width:min(840px,calc(100% - 32px));margin:0 auto;padding:26px 0 56px}
 .note{border-left:3px solid var(--ink)}
 .note p{margin:10px 0 0;color:var(--sub)}
 .note p:last-child{margin-bottom:0}
-code{font:12px ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--soft);
+code{font:12px var(--magpie-code,ui-monospace,SFMono-Regular,Consolas,monospace);background:var(--soft);
   padding:2px 5px;border-radius:4px;color:var(--text)}
 
 /* ── message strip ────────────────────────────────── */
@@ -78,10 +87,10 @@ textarea{width:100%;min-height:120px;resize:vertical;
   font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
 textarea:focus,select:focus,input:focus{outline:2px solid var(--soft);border-color:var(--ink)}
 .actions{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
-button{border:0;border-radius:9px;background:var(--ink);color:var(--bg);padding:9px 16px;
+button{border:0;border-radius:9px;background:var(--ink);color:var(--on-ink,var(--bg));padding:9px 16px;
   font:inherit;font-weight:600;cursor:pointer}
 button.quiet{background:var(--soft);color:var(--ink)}
-#error{color:#a04040;font-size:12px}
+#error{color:var(--bad);font-size:12px}
 
 /* ── live cards ───────────────────────────────────── */
 .live-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}

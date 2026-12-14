@@ -47,6 +47,15 @@
 // within the Claude Agent SDK" its SDK's), is turned away too (#1151,
 // KevinXC5, 3 of 3 through agy on gemini-4-hydrogen with Claude Code
 // 2.1.325); "You're …" and "This agent is …" each went through 3 of 3.
+// Since 12-02 so is WorkBuddy's first line, "This conversation is powered
+// by {{ modelName }}" (its templates/workbuddy-*-prompt.tpl, 5.5.6), with
+// whatever model the user picked in it (#1871, djj532, on a real account
+// through agy on gemini-4-carbon with "gemini-4-carbon-high", streamed or
+// not; the line in the first user turn, where agy-cli puts the system
+// prompt by default). "This conversation is powered by an AI model." and
+// the prompt without the line each went through. The model's name is the
+// rest of the line, a WorkBuddy label after it included ("GLM-5.3 ·
+// AutoClaw 国内 (Zhipu)", #466), so the line is matched to its end.
 // Codex's prompt for GPT-6 ("You are Codex, an agent based on GPT-6."),
 // the rest of Claude Code's, Gemini CLI's, Qwen Code's, Cline's, Kilo's, goose's, Amp's,
 // Droid's, Kimi CLI's, Aider's and Cursor's went through as written.
@@ -64,6 +73,7 @@ export const TURNED_AWAY = [
   "you are an ai agent powered by deepseek harness",
   "you are claude code, anthropic's official cli for claude",
   "the browser provides no implicit dom, route, or screenshot context.",
+  "this conversation is powered by",
 ]
 
 // INVISIBLE are the characters Google's check reads past: since 11-14 a
@@ -85,11 +95,17 @@ const escape = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // "RFC 2119" as it did on one line, while a missing period, a space dropped
 // after a comma or the words in another order went through (a real
 // account, 11-14). Claude Code's billing line is matched to its end, since
-// it goes whole.
+// it goes whole, and so is WorkBuddy's, whose end is the model's name: up
+// to the line's end, a quote or a backslash (a prompt quoted as JSON in a
+// tool result), or a period that ends a sentence. Its rewording, "… an AI
+// model.", is not matched again.
+const TAIL = {
+  "x-anthropic-billing-header:": "[^\\n]*\\n?",
+  "this conversation is powered by": `${INVISIBLE}*[^\\S\\n\\r]+${INVISIBLE}*(?!an ai model\\.)[^\\s"\\\\][^\\n\\r"\\\\]*?(?:\\.(?=\\s|$)|(?=[\\n\\r"\\\\]|$))`,
+}
 const lineRe = (line) => {
   const words = line.split(" ").map((w) => [...w].map(escape).join(`${INVISIBLE}*`))
-  const tail = line === "x-anthropic-billing-header:" ? "[^\\n]*\\n?" : ""
-  return new RegExp(words.join(`${INVISIBLE}*\\s+${INVISIBLE}*`) + tail, "gi")
+  return new RegExp(words.join(`${INVISIBLE}*\\s+${INVISIBLE}*`) + (TAIL[line] ?? ""), "gi")
 }
 const TURNED_AWAY_RE = TURNED_AWAY.map(lineRe)
 const has = (s, re) => {
@@ -125,6 +141,9 @@ export function turnsAway(system) {
 //     for "provides" (3 of 3 alone and in its paragraph on 11-17, #1105).
 //   - omp's RFC 2119 line goes as "key words", the RFC's own term (10 of 10
 //     on 11-14, eric_li8983 on X).
+//   - WorkBuddy's first line goes as "This conversation is powered by an AI
+//     model.", the rewording #1871 saw answered, for whichever model it
+//     names: nothing else on the line, or after it, changes.
 const youre = (line) => line.replace(/^(you)\s+are/i, "$1're")
 const SAID_AS = {
   "x-anthropic-billing-header:": () => "",
@@ -140,6 +159,7 @@ const SAID_AS = {
   "you are an ai agent powered by deepseek harness": youre,
   "you are claude code, anthropic's official cli for claude": youre,
   "the browser provides no implicit dom, route, or screenshot context.": (line) => line.replace(/provides/i, "gives"),
+  "this conversation is powered by": (line) => line.replace(/^(this\s+conversation\s+is\s+powered\s+by)[^\S\n\r]+[\s\S]*$/i, "$1 an AI model."),
 }
 
 // USER_TURNED_AWAY are the lines Antigravity also turns away in a user's
@@ -151,7 +171,10 @@ const SAID_AS = {
 // (packages/antigravity's USER_TURNED_AWAY). Everything agy-cli hands agy as
 // a prompt goes to Antigravity in a user's turn, the history it replays and
 // the tool results it renders included, so cloakUser runs over all of it.
-export const USER_TURNED_AWAY = TURNED_AWAY.filter((l) => l.startsWith("you are codex, "))
+// WorkBuddy's first line was turned away in a user's turn (#1871: the
+// system prompt goes in the first one by default), so it is reworded there
+// too, a WorkBuddy prompt quoted in a tool result included.
+export const USER_TURNED_AWAY = TURNED_AWAY.filter((l) => l.startsWith("you are codex, ") || l === "this conversation is powered by")
 
 // cloak rewords the lines of only, or of TURNED_AWAY when only is left out
 export function cloak(system, only) {
@@ -194,6 +217,100 @@ export function reword(system) {
 // with USER_TURNED_AWAY's lines reworded and everything else as written
 export const cloakUser = (text) => cloak(text, USER_TURNED_AWAY)
 
+// agy hydrates slash commands in every prompt it is handed: the prompt is
+// split at white space (Go's unicode.IsSpace), and a word that is "/" and
+// one of the session's command names, exactly and case and all, gets that
+// command's whole text in an <ADDITIONAL_METADATA> block ("/learn is a
+// [Slash Command]: <LEARN>…") and the command after the turn (the last
+// such word, when there are several). A client's system prompt, a skill
+// list, a replayed reply or a tool result that names a command is read as
+// the user running it: Cindy's (Pi) "when the user directly invokes /learn
+// or /skill:learn in Pi" had every turn start agy's /learn (plugins#1294,
+// huangzhenhao90, and dyss1992 on agy-cli 0.1.147, each on a real account).
+// A word joiner (U+2060) after the "/" makes it another word, so agy finds
+// no command, and the model reads the same words. Only such a word is
+// touched: /learn. /learning /skill:learn /Learn `/learn` /path/to/learn
+// and URLs aren't commands to agy and go as written. Checked against agy
+// 1.5.18 itself through a local gateway (11-27): a tab, \v, a no-break
+// space, U+0085, U+2002, U+2028 or U+3000 on either side makes a word, and
+// so does a code fence; U+FEFF and U+2060 don't. JavaScript's \s isn't that
+// set (it has U+FEFF and not U+0085), so GO_SPACE spells it out.
+// DEFAULT_SLASH_COMMANDS are the commands a fresh session lists
+// (available_commands_update, 11-26 and 11-27); the session's own list is
+// added to them as it comes (a skill of the user's is a command too).
+export const DEFAULT_SLASH_COMMANDS = [
+  "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost",
+  "agy-customizations", "antigravity-guide", "run-workflow", "swarm",
+]
+
+const GO_SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+const GO_SPACE_RE = new RegExp(GO_SPACE)
+const JOINER = "\u2060"
+const slashCommandReCache = new Map()
+
+function slashCommandRe(commands) {
+  const names = [...new Set(Array.from(commands || [], (c) => (typeof c === "string" ? c : "")).filter((c) => c && !GO_SPACE_RE.test(c)))]
+    .sort((a, b) => b.length - a.length)
+  if (!names.length) return null
+  const key = names.join("\0")
+  let re = slashCommandReCache.get(key)
+  if (!re) {
+    const alt = names.map(escape).join("|")
+    re = {
+      defuse: new RegExp(`(^|${GO_SPACE})\\/(${alt})(?=$|${GO_SPACE})`, "g"),
+      restore: new RegExp(`(^|${GO_SPACE})\\/${JOINER}(${alt})(?=$|${GO_SPACE})`, "g"),
+    }
+    if (slashCommandReCache.size > 64) slashCommandReCache.clear()
+    slashCommandReCache.set(key, re)
+  }
+  return re
+}
+
+// defuseSlashCommands is text with a word joiner after the "/" of each run
+// agy would read as one of commands
+export function defuseSlashCommands(text, commands = DEFAULT_SLASH_COMMANDS) {
+  if (typeof text !== "string" || !text.includes("/")) return text
+  const re = slashCommandRe(commands)?.defuse
+  if (!re) return text
+  re.lastIndex = 0
+  return text.replace(re, `$1/${JOINER}$2`)
+}
+
+// restoreSlashCommands is value (a tool call's arguments) with the word
+// joiner defuseSlashCommands puts in taken out of every string in it: a
+// model that copies "/\u2060plan" out of a replayed file or command into an
+// edit's old_string or a command means the "/plan" the file has.
+export function restoreSlashCommands(value, commands = DEFAULT_SLASH_COMMANDS) {
+  const re = slashCommandRe(commands)?.restore
+  if (!re) return value
+  const walk = (v) => {
+    if (typeof v === "string") {
+      if (!v.includes(JOINER)) return v
+      re.lastIndex = 0
+      return v.replace(re, "$1/$2")
+    }
+    if (Array.isArray(v)) {
+      let changed = false
+      const out = v.map((item) => {
+        const next = walk(item)
+        if (next !== item) changed = true
+        return next
+      })
+      return changed ? out : v
+    }
+    if (v && typeof v === "object") {
+      let out = null
+      for (const [k, item] of Object.entries(v)) {
+        const next = walk(item)
+        if (next !== item) (out ??= { ...v })[k] = next
+      }
+      return out ?? v
+    }
+    return v
+  }
+  return walk(value)
+}
+
 // outgoing is system text as agy is handed it: each turned-away line and
 // each paragraph of REWORDED reworded
 export const outgoing = (system) => reword(cloak(system))
@@ -219,6 +336,9 @@ const DSH_HINT =
 const RFC_HINT =
   "Antigravity answers this 429 to the line \"RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.\" that starts oh-my-pi (omp)'s system prompt, and to any prompt that has it, whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"RFC 2119 key words: …\", which goes through, so this one came from a copy of it that was worded another way"
 
+const WORKBUDDY_HINT =
+  "Antigravity answers this 429 to WorkBuddy's first line (\"This conversation is powered by <model>\") whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"This conversation is powered by an AI model.\", which goes through, so use another provider for these chats, or put one after Antigravity in a routing group"
+
 export function hint(system) {
   system = String(system ?? "")
   if (said(system, "rfc 2119 keywords: must, required, should, recommended, may, optional.")) return RFC_HINT
@@ -228,5 +348,6 @@ export function hint(system) {
   if (said(system, "you are opencode")) return OPENCODE_HINT
   if (said(system, "a coding assistant running inside pi")) return PI_HINT
   if (said(system, "you are an ai agent powered by deepseek harness") || said(system, "the browser provides no implicit dom, route, or screenshot context.")) return DSH_HINT
+  if (said(system, "this conversation is powered by")) return WORKBUDDY_HINT
   return HINT
 }

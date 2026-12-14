@@ -619,13 +619,21 @@ function authHeaders(extra) {
   return h;
 }
 
-/* 服务重启过，口令就换了：重新载入一次页面拿新的（只试一次） */
-var reloaded = false;
+/* 服务换了一份（宿主自更新、重启），口令就换了：重新载入一次页面拿新的
+   （plugins#1813）。标记写在地址上：magpie 的沙箱框架是不透明源，sessionStorage
+   会抛错，内存里的标记又随重载清掉，口令一直不认时就会一直重载。由这种重载打开、
+   口令从没被认过的页面不再重载，把错误露出来；口令认过的页面，下次换服务照样恢复。 */
+var tokenTaken = false;
+var reloading = false;
 function reloadForToken(res, data) {
-  if (res.status === 403 && data && data.reload && !reloaded) {
-    reloaded = true;
-    try { location.reload(); } catch (e) { /* 载不了就把错误露出来 */ }
-  }
+  if (!(res.status === 403 && data && data.reload)) return false;
+  if (reloading) return true;
+  var url = new URL(location.href);
+  if (url.searchParams.has("reauth") && !tokenTaken) return false;
+  url.searchParams.set("reauth", String(Date.now()));
+  try { location.replace(url.href); } catch (e) { return false; /* 载不了就把错误露出来 */ }
+  reloading = true;
+  return true;
 }
 
 function api(path, options) {
@@ -645,6 +653,7 @@ function api(path, options) {
         var msg = (data && (data.error || data.message)) || text.slice(0, 240) || ("HTTP " + res.status);
         throw new Error(msg);
       }
+      tokenTaken = true;
       return data;
     });
   });
@@ -691,6 +700,7 @@ async function streamChat(payload, onEvent, signal) {
         throw new Error("请求失败：" + (msg || res.status));
       });
     }
+    tokenTaken = true;
     if (!res.body) throw new Error("浏览器不支持流式读取");
     var reader = res.body.getReader();
     var decoder = new TextDecoder("utf-8");
@@ -2211,6 +2221,22 @@ function autoGrow() {
   input.style.height = Math.min(input.scrollHeight, 180) + "px";
 }
 
+// 输入框的宽度一变（侧栏、设置栏、输入框宽度、窗口），就重新量一次高度：窄的时候
+// 占位文字会折成两行，只按一行高画就会溢出，WebKit 会把它画两遍（#1946）。只看
+// 宽度：高度的变化正是 autoGrow 自己造成的。boot() 每次重试都会调，这里只装一次。
+var growWatch = null;
+function watchGrow() {
+  if (growWatch || typeof ResizeObserver !== "function") return;
+  var lastWidth = 0;
+  growWatch = new ResizeObserver(function (entries) {
+    var width = entries.length ? entries[entries.length - 1].contentRect.width : 0;
+    if (!width || width === lastWidth) return;
+    lastWidth = width;
+    autoGrow();
+  });
+  growWatch.observe($("#dropZone"));
+}
+
 function updateSend() {
   var btn = $("#send");
   var input = $("#input");
@@ -2750,6 +2776,7 @@ function bindUI() {
 function boot() {
   bindUI();
   autoGrow();
+  watchGrow();
   updateSend();
   renderMessages();
 

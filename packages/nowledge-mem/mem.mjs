@@ -6,9 +6,10 @@
 import { createHash } from "node:crypto";
 import "./page/validate.js";
 const validateExplicitOptions = globalThis.__nowledgeMemValidateOptions;
+export const defaultSkipPhrases = globalThis.__nowledgeMemDefaultSkipPhrases;
 
 // Bumped with package.json: Mem's own clients record it on imported Threads.
-export const version = "0.1.6";
+export const version = "0.1.8";
 
 // The only report codes magpie's Plugins page shows; tools turn these into
 // messages, never the service's own text.
@@ -39,6 +40,16 @@ export function resolveOptions(raw = {}, env = process.env) {
     if (typeof skip === "string") skip = skip.split(/[,，\n]/u);
     if (!Array.isArray(skip) || skip.some((name) => typeof name !== "string")) throw new MemFailure("invalid");
     const skipAgents = new Set(skip.map(agentKey).filter(Boolean));
+    // Gateway keys by the id or name magpie's Gateway keys lists, as typed:
+    // a name may be all punctuation or emoji (plugins#1772).
+    let keys = raw.skipKeys ?? [];
+    if (typeof keys === "string") keys = keys.split(/[,，\n]/u);
+    const skipKeys = new Set(keys.map(keyName).filter(Boolean));
+    // Phrases may hold commas, so text splits by line only. Unset means the
+    // defaults; a saved list, even an empty one, is the user's own.
+    let phrases = raw.skipPhrases ?? defaultSkipPhrases;
+    if (typeof phrases === "string") phrases = phrases.split("\n");
+    const skipPhrases = [...new Set(phrases.map((phrase) => phrase.trim().toLowerCase()).filter(Boolean))];
     const captureFilter = raw.captureFilter === undefined ? "off" : raw.captureFilter;
     // The Mem endpoint, as its own clients resolve it: the option, then the
     // portable NMEM_API_URL, then the local desktop default. A URL from the
@@ -86,6 +97,8 @@ export function resolveOptions(raw = {}, env = process.env) {
         agentId: text(raw.agentId),
         hostAgentId: text(raw.hostAgentId),
         skipAgents,
+        skipKeys,
+        skipPhrases,
         recall: raw.recall ?? true,
         contextBundle: raw.contextBundle ?? true,
         capture: raw.capture ?? false,
@@ -105,6 +118,11 @@ export function resolveOptions(raw = {}, env = process.env) {
 // ("claude-code") and the name its pages show ("Claude Code") are one app.
 export function agentKey(name) {
     return String(name ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+// keyName is a gateway key's id or name as skipKeys compares it.
+export function keyName(name) {
+    return String(name ?? "").trim().toLowerCase();
 }
 
 // request sends to the configured Mem only, reads a bounded reply and decodes

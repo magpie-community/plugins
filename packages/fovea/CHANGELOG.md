@@ -2,6 +2,24 @@
 
 本文件记录 fovea 的对外变化。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循语义化版本。
 
+## [0.2.7] — 2026-12-05
+
+### Fixed
+
+- `drop_old_images: false` 在 `saccade` 模式（`auto` / `always`）下不起作用：折叠旧话题时图片照样被换成 `[fovea: prior topic not carried]`（plugins#2037）。现在四种请求格式的折叠路径都和默认模式一样先看这个开关。
+
+## [0.2.6] — 2026-11-29
+
+### Fixed
+
+- 证据页在 magpie 窗口里打开 10 秒后被换成「This page stopped working … didn't answer」：页面从没加载 `_magpie/bridge.js`，也就从没向窗口打招呼（plugins#1722）。现在先加载 bridge、等 `magpie.ready` 再画。
+- 证据页跟随 magpie 的主题：颜色取自 bridge 给的 `--magpie-*` 变量，深浅色按窗口的设置，而不是系统的。
+- 证据页跟随 magpie 的语言：中文（zh、zh-TW）显示中文，其余语言显示英文；窗口切换语言时整页跟着换。
+
+### Changed
+
+- 新增 `page.test.mjs`：页面先加载 bridge、不读任何东西、不联网；等窗口回答之前什么都不画；报告数字、粘贴复验与错误提示按窗口语言显示。
+
 ## [0.2.5] — 2026-11-05
 
 ### Added

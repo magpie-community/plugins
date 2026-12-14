@@ -422,7 +422,22 @@
     let value;
     try { value = await response.json(); } catch { throw Object.assign(new Error(), { code: 'unreachable' }); }
     if (!response.ok) throw Object.assign(new Error(), { code: value.error });
+    tokenTaken = true;
     return value;
+  }
+  // After a host swap (an update, a restart) the service that answers has a
+  // token of its own: with nothing unsaved the page loads itself again once to
+  // take it (plugins#1813). The mark goes in the address, since storage throws
+  // in Magpie's sandboxed frame. A document that such a reload brought and
+  // whose token was never let in keeps the "reopen" message instead of
+  // reloading again; one whose token worked recovers from the next swap.
+  let tokenTaken = false;
+  function reloadForToken() {
+    const url = new URL(location.href);
+    if (url.searchParams.has('reauth') && !tokenTaken) return false;
+    url.searchParams.set('reauth', String(Date.now()));
+    location.replace(url.href);
+    return true;
   }
   async function run(method) {
     if (busy) return;
@@ -434,6 +449,7 @@
       render(value, method === 'GET' ? draft : {});
       tell(text(method === 'POST' ? 'saved' : dirty() ? 'refreshedDraft' : 'refreshed'));
     } catch (error) {
+      if (error.code === 'invalid_session' && !dirty() && reloadForToken()) return;
       tell(localize(Object.hasOwn(errors, error.code) ? errors[error.code] : copy.unknownError) + (dirty() ? text('kept') : ''), true);
     } finally { busy = false; updateControls(); showApplication(); }
   }

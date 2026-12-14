@@ -1,15 +1,18 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import test from "node:test"
+import test from "./serial.mjs"
 import { assertConsoleSession, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, routeAll, withPage } from "../lib/browser.mjs"
 
 // A kept browser is meant to outlive one read; a test that opens several must
 // not leave them running behind it.
 process.env.VERTEX_CHROME_IDLE = "0"
 import { discoverBillingAccount, fetchCredits, usageOf } from "../lib/credits.mjs"
+
+restoreFetchAfterEach()
 
 // Chrome's services run outside routeAll. Deny external name resolution at
 // launch, as one argv value (no shell quotes), for every test browser.

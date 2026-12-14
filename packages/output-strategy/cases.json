@@ -63,11 +63,20 @@
     }
   },
   {
-    "name": "an unsupported Gemini body passes through",
+    "name": "Gemini injects into systemInstruction.parts without changing contents",
     "ctx": { "protocol": "gemini" },
-    "options": { "styles": { "ponytail": true } },
+    "options": { "styles": { "terse-cjk": true } },
     "request": {
       "model": "m",
+      "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }]
+    },
+    "expect_request": {
+      "model": "m",
+      "systemInstruction": {
+        "parts": [
+          { "text": "[Output Strategy]\n以文言简体回答，惜字如金，去赘语虚词。代码、路径、命令、错误、URL、标识符照原样保留，不得改写。\n\nCode blocks, file paths, commands, errors, URLs: keep exact. Security warnings, irreversible action confirmations, multi-step ordered sequences: write normal. Resume terse style after. Active every response until user asks for normal mode." }
+        ]
+      },
       "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }]
     }
   }

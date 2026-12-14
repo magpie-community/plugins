@@ -71,9 +71,18 @@ it, then reads it again:
   CLI already renewed is taken as it is.
 - Grok can turn a token away before its `expires_at`. A request, model
   list or usage read that gets 401 has the CLI renew the token and asks
-  once more with the new one.
+  once more with the new one. `grok models` renews a token only in its
+  last 5 minutes (`GROK_AUTH_EARLY_INVALIDATION_SECS`, 300), so that run
+  is given a minute more than the token has left, which makes the CLI
+  renew it now. A token Grok turns away within a minute or so of being
+  made isn't renewed that way.
 - When the CLI's run leaves the token as it was, the 401 or error says
-  Grok Build couldn't renew the sign-in, with what the CLI said. For Grok
+  Grok Build couldn't renew the sign-in, with what the CLI said. The CLI
+  says it only in its own log (`<home>/logs/unified.jsonl`): a `grok
+  models` whose renewal failed exits 0 with the model list it shows
+  signed out. The plugin reads that run's lines there. A token left as
+  it was that is still good, with nothing failed, isn't a failure: the
+  CLI renews only near the token's end. For Grok
   Build's own home ("Use Grok Build's current sign-in") opening Grok Build
   and sending it a message renews it. For a home of the plugin's (a second
   account, an imported one), opening Grok Build doesn't touch it: add the
@@ -89,13 +98,76 @@ it, then reads it again:
 - A request, model list or usage read turned away waits on the CLI's
   renewal 15 seconds at most. The run goes on, and the next one to ask
   takes what it gave.
-- When the CLI no longer holds a sign-in in that home (`grok logout`),
-  the account has to be signed in again. When it couldn't renew a token
-  that has ended, magpie tries again later.
+- When the CLI no longer holds a sign-in in that home (`grok logout`, or
+  one it cleared after xAI refused it for good), or its run says only a
+  new sign-in helps (`Failed(ManualLogin)`, `needs a new sign-in`,
+  `invalid_grant`, a revoked refresh token), the sign-in has ended: magpie
+  shows the account as one to sign in again, and the CLI isn't run there
+  again until the home holds another token.
+- Any other run that couldn't renew (no network, `Failed(SelfHealing)`) is
+  tried again later, backing off: 1 minute after the first failure, then
+  2, 4 and so on, up to an hour between runs. Whatever asks meanwhile gets
+  the failure already met, without running the CLI. A renewal that works
+  starts the count again.
+- `Failed(SelfHealing)` is xAI's token endpoint failing, or not answering
+  within the ~5 seconds `grok models` waits for it. It passes by itself:
+  it never says to sign in again, and magpie's log gets nothing of it
+  for its first 30 minutes. One that lasts longer is told once, with what
+  the CLI logged. A request on a token past its end still fails, saying
+  why.
+- magpie's log gets what failed once for each state (failing, ended), not
+  on every try. The state is kept in the home (`magpie-renewal.json`,
+  with a hash of the token, never the token), so a plugin update, a
+  restart or a second magpie doesn't tell it again.
 - An `auth.json` that is empty or not JSON is most likely one the CLI is
   writing: it is read again for about half a second, then the last sign-in
   read whole there stands, as the CLI itself keeps its previous one. It is
   never taken as signed out. The plugin takes no `auth.json.lock`.
+
+### Grok Build's unified build
+
+Grok Build can update itself to its unified build, Grok Build 2 (`grok
+2.0.9 (…, public 1.0.100) [unified]`, `agent-host-<version>-<os>-<arch>`
+in `~/.grok/downloads`). That build signs in through Cursor: its
+`grok login` opens a cursor.com sign-in, and what it keeps in `auth.json`
+is a key-bound Cursor session (`cursor::session`) for Cursor's servers,
+which Grok's API (`cli-chat-proxy.grok.com`) doesn't take. Its
+`grok models` exits 0 and leaves the xAI sign-in as it was, so it renews
+nothing magpie reads. The plugin never reads a `cursor::` entry as the
+xAI sign-in.
+
+When the `grok` the plugin finds is the unified build, it renews and signs
+in with the newest native `grok-1.x` build left in `~/.grok/downloads`
+(made for this system, runnable) instead. It knows the unified build by
+the name `grok` links to (`~/.grok/bin/grok → agent-host →
+../downloads/agent-host-…`, or a `GROK_BIN_DIR` link to it), by a
+`grok.exe` that is a copy of it on Windows, or by Grok Build's
+`channel-switch.json` saying it switched that `bin` to `agent-host`. A
+`grok` that links to or copies a native build is run as before, whatever
+that record says.
+
+With no native build left, the failure says so, and how to go back to
+the native build. Grok Build's own way is
+
+```sh
+grok update --legacy-stable
+```
+
+which saves `build = "legacy"` in `~/.grok/config.toml` and keeps it off
+the unified build. Grok Build offers it only on the unified rollout; where
+it isn't offered, put the previous build back
+
+```sh
+curl -fsSL https://x.ai/cli/install.sh | bash -s 1.0.92
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://x.ai/cli/install.ps1))) -Version 1.0.92
+```
+
+then `auto_update = false` in `~/.grok/config.toml` (Grok Build's home,
+`GROK_HOME` if set). The version is the one `channel-switch.json` names
+as the build before the switch.
 
 ## Requests
 
@@ -118,9 +190,10 @@ API (`@ai-sdk/openai`), signed as the CLI signs them:
   on a Responses request, as Grok Build sends them: the proxy then stops a
   reply that repeats itself after ~1K tokens instead of letting it run on.
 - A Responses stream that dies before its first byte (the connection
-  reset, with nothing sent yet) is asked again, up to three times. The
-  retry goes out before the answer is returned, so a 429 or a 401 comes
-  back as itself. Once a byte has arrived, `response.created` and
+  reset, with nothing sent yet) is asked again, with up to three attempts
+  in all. The first try and the retries share one token renewal on 401
+  for a request that can be replayed. A 429 goes back as itself. Once a
+  byte has arrived, `response.created` and
   reasoning included, it is passed on at once. A later cut is not asked
   again and not rewritten: the stream ends, and magpie 0.1.3298 or newer
   closes it as `response.failed` with `created_at` and `sequence_number`.

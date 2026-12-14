@@ -337,3 +337,87 @@ test('a menu that can\'t be read leaves fast off and the request as it is',async
   expect(calls[0].body).toBe(body);
   expect(calls[0].headers.get('X-Kimi-Model-Speed')).toBeNull();
 });
+
+// #698: /coding/v1/models' row as zfsdream96 captured it on an Allegro
+// account (2026-12-08), and the signed-in menu's requestParams of the same
+// shape. Only an XL option said available is offered, as its own row.
+const xlOptions=(available)=>[{contextLength:'CONTEXT_LENGTH_L',displayName:'Standard',available:true},
+  {contextLength:'CONTEXT_LENGTH_XL',displayName:'Extra Long',description:'Up to 1M tokens; consumes more credits',
+    label:'Available for Allegro/Max members and above',...(available===undefined?{}:{available}),minMembershipLevel:'LEVEL_ADVANCED'}];
+const xlModels={data:[
+  {id:'k3d1-agent',display_name:'K3.1',context_length:1000000,defaultContextLength:'CONTEXT_LENGTH_L',contextLengthOptions:xlOptions(true)},
+  {id:'k3-agent',display_name:'K3',context_length:1000000,defaultContextLength:'CONTEXT_LENGTH_L',contextLengthOptions:xlOptions(false)},
+  {id:'k2d8-preview',display_name:'K2.8',context_length:1000000,contextLengthOptions:xlOptions()},
+  {id:'k1-small',display_name:'K1',context_length:262144,contextLengthOptions:xlOptions(true)},
+  {id:'k5-agent',display_name:'K5',context_length:1000000,contextLengthOptions:xlOptions(true)},
+  {id:'k5-agent-xl',display_name:'K5 own XL',context_length:2000000},
+]};
+const xlMenu={models:[
+  {requestParams:{modelId:'k3d1-agent',contextLength:1000000,contextLengthOptions:xlOptions(true),defaultContextLength:'CONTEXT_LENGTH_L'},
+    display:{displayName:'K3.1 Pro'},daimonModelConfig:{maxContextSize:1000000},
+    speedOptions:[{speedValue:'standard',available:true},{speedValue:'fast',available:true}]},
+  {requestParams:{modelId:'k6-agent',contextLengthOptions:xlOptions(true)},daimonModelConfig:{maxContextSize:500000}},
+  {requestParams:{modelId:'k3-agent',contextLength:1000000,contextLengthOptions:xlOptions()},daimonModelConfig:{maxContextSize:1000000}},
+]};
+
+test('an XL context the list says is available is offered as a row of its own at the window the list names',()=>{
+  const rows=I.modelRows(xlModels);
+  expect(rows['k3d1-agent'].limit.context).toBe(262144);
+  expect(rows['k3d1-agent-xl']).toMatchObject({id:'k3d1-agent-xl',name:'K3.1 XL',api:{id:'k3d1-agent-xl',url:I.BASE},
+    limit:{context:1000000,output:32768},xlOf:'k3d1-agent',xlContext:1000000});
+  // Said no, said nothing (as without a sign-in), or no longer than Standard.
+  for(const id of ['k3-agent','k2d8-preview','k1-small'])expect(rows[id+'-xl']).toBeUndefined();
+  // A model Kimi itself calls <id>-xl keeps its own row.
+  expect(rows['k5-agent-xl']).toMatchObject({name:'K5 own XL',limit:{context:262144}});
+  expect(rows['k5-agent-xl'].xlOf).toBeUndefined();
+  expect(Object.fromEntries(I.xlIds(rows))).toEqual({'k3d1-agent-xl':{id:'k3d1-agent',context:1000000}});
+  // The menu: requestParams' window, else the daimon's; the Fast switch kept,
+  // and no -fast-xl.
+  const menu=I.workConfigRows(xlMenu);
+  expect(menu['k3d1-agent-xl']).toMatchObject({name:'K3.1 Pro XL',limit:{context:1000000},serviceTiers:['priority'],xlOf:'k3d1-agent'});
+  expect(menu['k6-agent-xl']).toMatchObject({limit:{context:500000},xlContext:500000});
+  expect(menu['k3-agent-xl']).toBeUndefined();
+  expect(menu['k3d1-agent-fast-xl']).toBeUndefined();
+  expect(Object.fromEntries(I.fastIds(menu))).toEqual({'k3d1-agent':'k3d1-agent','k3d1-agent-fast':'k3d1-agent'});
+  // The signed-out menu fixtures leave available out: no XL anywhere.
+  for(const m of [deskMenu,webMenu,workConfig])expect(Object.keys(I.workConfigRows(m)).filter(id=>id.endsWith('-xl'))).toEqual([]);
+});
+
+test('the XL row goes to Kimi as its model with the window in the header; every other request has no header',async()=>{
+  const calls=[];let lists=0;
+  const p=I.createPlugin({readSession:()=>session,fetchImpl:async(url,init)=>{
+    if(String(url).includes('DescribeKimiWorkConfig')){lists++;return json(xlMenu);}
+    if(String(url).endsWith('/models'))return json(xlModels);
+    calls.push(init);return json({});}});
+  const loader=await p.auth.loader(async()=>account);
+  const send=async body=>{await loader.fetch(I.BASE+'/chat/completions',{method:'POST',body});const c=calls.at(-1);
+    return {body:c.body,context:c.headers.get('X-Kimi-Context-Length'),speed:c.headers.get('X-Kimi-Model-Speed')};};
+  // Before any list is read, as after a restart: both are read for it, once.
+  expect(await send('{"model":"k3d1-agent-xl","stream":true}')).toEqual({body:'{"model":"k3d1-agent","stream":true}',context:'1000000',speed:null});
+  expect(await send('{"model":"k6-agent-xl"}')).toEqual({body:'{"model":"k6-agent"}',context:'500000',speed:null});
+  expect(lists).toBe(1);
+  // XL and Fast together.
+  expect(await send('{"model":"k3d1-agent-xl","service_tier":"priority"}')).toEqual({body:'{"model":"k3d1-agent"}',context:'1000000',speed:'fast'});
+  for(const body of ['{"model":"k3d1-agent"}','{"model":"k3-agent-xl"}','{"model":"k5-agent-xl"}','{"model":"someone-elses-xl"}','{"note":"-xl"}','not json -xl"'])
+    expect(await send(body)).toEqual({body,context:null,speed:null});
+});
+
+test('lists that can\'t be read leave XL off and the request as it is',async()=>{
+  const calls=[];
+  const p=I.createPlugin({readSession:()=>session,fetchImpl:async(url,init)=>{
+    if(String(url).includes('DescribeKimiWorkConfig')||String(url).endsWith('/models'))return new Response('{}',{status:500});
+    calls.push(init);return json({});}});
+  const loader=await p.auth.loader(async()=>account);
+  await loader.fetch(I.BASE+'/chat/completions',{method:'POST',body:'{"model":"k3d1-agent-xl"}'});
+  expect(calls[0].body).toBe('{"model":"k3d1-agent-xl"}');
+  expect(calls[0].headers.get('X-Kimi-Context-Length')).toBeNull();
+});
+
+test('the account\'s model list has the XL rows from both lists, under the menu\'s name',async()=>{
+  const p=I.createPlugin({readSession:()=>session,fetchImpl:async url=>String(url).includes('DescribeKimiWorkConfig')?json(xlMenu):json(xlModels)});
+  const models=await p.provider.models({},{auth:account});
+  expect(models['k3d1-agent-xl']).toMatchObject({name:'K3.1 Pro XL',limit:{context:1000000},serviceTiers:['priority']});
+  expect(models['k6-agent-xl'].limit.context).toBe(500000);
+  expect(models['k3d1-agent'].limit.context).toBe(262144);
+  expect(Object.keys(models).filter(id=>id.endsWith('-xl')).sort()).toEqual(['k3d1-agent-xl','k5-agent-xl','k6-agent-xl']);
+});

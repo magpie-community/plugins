@@ -1,6 +1,10 @@
 :root {
   --bg: var(--magpie-bg, #fff);
   --card: var(--magpie-card, #f6f6f7);
+  /* the toolbar's surface: see-through over the picture magpie draws behind
+     its pages, as magpie's own controls are; the card without one, or on
+     an older magpie (Antony Starr on Discord). The menus stay opaque */
+  --pane: var(--magpie-pane, var(--card));
   --fg: var(--magpie-fg, #1d1d1f);
   --muted: var(--magpie-muted, #6e6e73);
   --line: var(--magpie-line, #e5e5ea);
@@ -10,11 +14,15 @@
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
 body { padding: 16px 20px 32px; font: 13px/1.45 var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif); }
 header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; max-width: 760px; margin: 0 auto; }
-.spans { display: inline-flex; padding: 2px; gap: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 9px; }
+.spans { display: inline-flex; padding: 2px; gap: 2px; background: var(--pane); border: 1px solid var(--line); border-radius: 9px; }
 .spans button { border: 0; background: transparent; border-radius: 7px; padding: 2px 10px; }
 .spans button[aria-checked="true"] { background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
+/* over the picture the thumb is magpie's own segmented control's: the card
+   in light, a white veil in dark */
+html[data-magpie-wall] .spans button[aria-checked="true"] { background: var(--card); }
+html[data-magpie-wall][data-theme="dark"] .spans button[aria-checked="true"] { background: rgba(255, 255, 255, .15); }
 .days, .share { display: flex; align-items: center; gap: 6px; }
-button { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 4px 10px; cursor: default; transition: border-color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+button { font: inherit; color: var(--fg); background: var(--pane); border: 1px solid var(--line); border-radius: 7px; padding: 4px 10px; cursor: default; transition: border-color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
 button:disabled { color: var(--muted); opacity: .6; }
 button:active:not(:disabled) { transform: scale(.97); }
 @media (hover: hover) and (pointer: fine) { button:hover:not(:disabled) { border-color: var(--muted); } }
@@ -33,6 +41,11 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 .status.bad { color: var(--red); }
 main { max-width: 760px; margin: 0 auto; }
 canvas { display: block; width: 100%; height: auto; margin: 0 auto; border-radius: 10px; }
+#card { cursor: zoom-in; }
+/* zoomed in: <main> is a window onto the card, as wide as the column */
+main.zoomed { overflow: auto; overscroll-behavior: contain; }
+main.zoomed #card { max-width: none; cursor: grab; }
+main.zoomed #card.held { cursor: grabbing; }
 @media (prefers-reduced-motion: reduce) { #menu.closing, #menu.opening { transform: none; } button:active:not(:disabled) { transform: none; } }
 
 /* the background menu */

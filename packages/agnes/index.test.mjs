@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import { AgnesPlugin, _internal } from "./index.mjs"
 
 const {
@@ -13,6 +13,8 @@ const {
   revealApiKey,
   revealProfileKey,
   browserArgs,
+  browserName,
+  browserCandidates,
   findBrowser,
   openChromeSession,
   cdpEvaluate,
@@ -76,7 +78,7 @@ describe("config", () => {
 
 describe("sign-in", () => {
   test("keeps the API key for requests and the console token for usage", async () => {
-    const plugin = createPlugin()
+    const plugin = createPlugin({ browserList: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
     expect(await plugin.auth.loader(async () => auth)).toEqual({
       baseURL: BASE,
       apiKey,
@@ -98,6 +100,34 @@ describe("sign-in", () => {
     expect(plugin.auth.methods[3]).toMatchObject({ type: "api", placeholder: "cpk-…" })
     expect(plugin.auth.methods[3].prompts[0]).toMatchObject({ key: "keyProfile" })
     expect(plugin.auth.methods[3].prompts[1]).toMatchObject({ key: "consoleToken" })
+    for (const i of [0, 1, 2]) {
+      expect(plugin.auth.methods[i].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+      expect(plugin.auth.methods[i].prompts[0].options).toEqual([
+        { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+        { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+      ])
+    }
+    // no browser, or exactly one -> no prompt: the host would map an undefined
+    // options list, and with a single option it would only ask for the choice
+    // it already made. The sign-in's own error is the useful message.
+    for (const list of [[], ["/opt/chromium/chrome"]]) {
+      const bare = createPlugin({ browserList: () => list })
+      for (const i of [0, 1, 2]) expect(bare.auth.methods[i].prompts ?? []).toEqual([])
+    }
+  })
+
+  test("the browser sign-in opens the browser the user picked", async () => {
+    const calls = []
+    const plugin = createPlugin({
+      openChrome: async (url, opts) => {
+        calls.push(opts)
+        return fakeBrowserSession()
+      },
+    })
+    await plugin.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    expect(calls).toEqual([{ browser: "/opt/edge/msedge" }])
+    await plugin.auth.methods[0].authorize({})
+    expect(calls[1]).toEqual({ browser: undefined })
   })
 
   test("loads an OAuth account's API key and console token", async () => {
@@ -772,3 +802,164 @@ test.skipIf(!findBrowser() || process.env.AGNES_BROWSER_TEST !== "1")(
   },
   30000,
 )
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    const p = createPlugin({ browserList: () => [chromeA, chromeLink, chromeB] })
+    const methods = p.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods.length).toBeGreaterThan(0)
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("browser select resolves two names of one real binary to the first candidate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-realpath-"))
+  const other = mkdtempSync(join(tmpdir(), "browser-other-"))
+  try {
+    const chromium = join(dir, "chromium")
+    const googleChrome = join(dir, "google-chrome")
+    const edge = join(other, "msedge")
+    writeFileSync(chromium, "")
+    writeFileSync(edge, "")
+    symlinkSync(chromium, googleChrome, "file")
+    expect(_internal.browserName(googleChrome)).toBe("Chrome")
+    expect(_internal.browserName(chromium)).toBe("Chromium")
+    // google-chrome and chromium are one file: one candidate, so no prompt.
+    const one = createPlugin({ browserList: () => [googleChrome, chromium] })
+    expect(one.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")).toEqual([])
+    // With another browser installed, the first name is the one kept.
+    const two = createPlugin({ browserList: () => [googleChrome, chromium, edge] })
+    const methods = two.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome", value: googleChrome, hint: googleChrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test("browserName recognises the four Chromium browsers on every platform's path", () => {
+  const names = {
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome": "Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge": "Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium": "Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser": "Brave",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe": "Edge",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe": "Chrome",
+    "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe": "Brave",
+    "/usr/bin/google-chrome": "Chrome",
+    "/usr/bin/microsoft-edge": "Edge",
+    "/usr/bin/chromium": "Chromium",
+    "/usr/bin/brave-browser": "Brave",
+  }
+  for (const [path, name] of Object.entries(names)) expect(browserName(path)).toBe(name)
+  // a Chromium derivative is not mistaken for Chrome, and keeps a readable stem
+  expect(browserName("/usr/bin/vivaldi-stable")).toBe("vivaldi-stable")
+  expect(browserName("/opt/knowledge/bin/knowledge")).toBe("knowledge")
+})
+
+test("Brave is discovered at all three Windows install scopes", () => {
+  const env = {
+    PROGRAMFILES: "C:\\Program Files",
+    "PROGRAMFILES(X86)": "C:\\Program Files (x86)",
+    LOCALAPPDATA: "C:\\Users\\Ada\\AppData\\Local",
+  }
+  const brave = [
+    win32.join(env.PROGRAMFILES, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    win32.join(env["PROGRAMFILES(X86)"], "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    win32.join(env.LOCALAPPDATA, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates("win32", env, { exists: existsIn(brave) })).toEqual(brave)
+  // an install that is not there never enters the list, and a relative
+  // path is never built from a missing environment variable
+  expect(browserCandidates("win32", env, { exists: existsIn([brave[2]]) })).toEqual([brave[2]])
+  expect(browserCandidates("win32", {}, { exists: () => true })).toEqual([])
+})
+
+test("macOS discovery covers the system and user Brave installs beside Chrome, Edge and Chromium", () => {
+  const env = { HOME: "/Users/ada" }
+  const app = (name) => `/Applications/${name}.app/Contents/MacOS/${name}`
+  const all = [
+    app("Google Chrome"),
+    app("Microsoft Edge"),
+    app("Chromium"),
+    app("Brave Browser"),
+    "/Users/ada/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates("darwin", env, { exists: existsIn(all) })).toEqual(all)
+  const userBrave = "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+  expect(browserCandidates("darwin", env, { exists: existsIn([userBrave]) })).toEqual([userBrave])
+})
+
+test("Linux discovery covers Brave's three packaged locations and nothing that is not installed", () => {
+  const env = { HOME: "/home/ada" }
+  const existsIn = (paths) => (p) => paths.includes(p)
+  const brave = ["/usr/bin/brave-browser", "/usr/bin/brave", "/opt/brave.com/brave/brave"]
+  expect(browserCandidates("linux", env, { exists: existsIn(brave) })).toEqual(brave)
+  expect(browserCandidates("linux", env, { exists: existsIn([]) })).toEqual([])
+  expect(browserCandidates("linux", env, { exists: existsIn(["/usr/bin/firefox"]) })).toEqual([])
+})
+
+test("the browser select asks only when the installed browsers are two or more, Brave included", () => {
+  const env = { HOME: "/home/ada" }
+  const promptsFor = (paths) => {
+    const p = createPlugin({ browserList: () => browserCandidates("linux", env, { exists: (x) => paths.includes(x) }) })
+    return p.auth.methods[0].prompts ?? []
+  }
+  // Brave alone: one browser, no prompt (the host would only offer it again)
+  expect(promptsFor(["/usr/bin/brave-browser"])).toEqual([])
+  expect(promptsFor([])).toEqual([])
+  const two = promptsFor(["/usr/bin/brave-browser", "/usr/bin/google-chrome"])
+  expect(two[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(two[0].options.map((o) => o.label)).toEqual(["Chrome", "Brave"])
+  expect(two[0].options.map((o) => o.value)).toEqual(["/usr/bin/google-chrome", "/usr/bin/brave-browser"])
+  const three = promptsFor(["/usr/bin/brave-browser", "/usr/bin/microsoft-edge", "/usr/bin/google-chrome"])
+  expect(three[0].options.map((o) => o.label)).toEqual(["Chrome", "Edge", "Brave"])
+})
+
+test("two symlinks to one Brave binary count as one browser, so no prompt", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brave-"))
+  try {
+    const brave = join(dir, "brave")
+    const link = join(dir, "brave-browser")
+    writeFileSync(brave, "")
+    symlinkSync(brave, link)
+    const p = createPlugin({ browserList: () => [brave, link] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("Brave's wrapper and its own binary in one install directory count as one browser", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brave-install-"))
+  try {
+    const wrapper = join(dir, "brave-browser")
+    const binary = join(dir, "brave")
+    writeFileSync(wrapper, "")
+    writeFileSync(binary, "")
+    const p = createPlugin({ browserList: () => [wrapper, binary] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

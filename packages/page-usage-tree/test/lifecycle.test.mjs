@@ -48,6 +48,9 @@ test("a second copy of this build reuses the running service", async (t) => {
     port: first.port,
     load: async () => ({ summary: {}, providers: [], accounts: [] }),
   });
+  // A reused copy now goes on to serve the port itself once its holder
+  // leaves, so it holds a server the test must close.
+  t.after(() => second.close());
   assert.equal(second.reused, true);
   assert.equal(second.port, first.port);
   assert.equal(second.token, "");
@@ -57,6 +60,36 @@ test("a second copy of this build reuses the running service", async (t) => {
   assert.equal(body.name, "magpie-usage-tree");
   assert.equal(body.version, version());
   assert.match(body.build, /^[a-f0-9]{16}$/);
+});
+
+test("a reused port is taken over when the copy holding it exits", async (t) => {
+  // magpie's rolling update starts the new host before the old one has let
+  // go. The new host reuses the port; the old host then exits and takes the
+  // port with it, so the copy that reused it must bind it itself.
+  const load = async () => ({ summary: {}, providers: [], accounts: [] });
+  const first = await startServer({ port: 0, load });
+  const port = first.port;
+
+  const second = await startServer({ port, load, takeoverDelayMs: 25 });
+  t.after(() => second.close());
+  assert.equal(second.reused, true);
+
+  // While the holder lives, the port stays its own.
+  assert.equal(await status(port, "/healthz"), 200);
+  await first.close();
+
+  let answered = 0;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      answered = await status(port, "/healthz");
+    } catch {
+      answered = 0;
+    }
+    if (answered === 200) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(answered, 200, "the reused copy bound the port its holder released");
 });
 
 test("another build on the port is reported, never killed", async (t) => {

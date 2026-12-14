@@ -111,6 +111,27 @@ derived value for all of them.
   string. A name is the app's agent as Magpie's Usage page shows it; case,
   spaces and punctuation don't matter, so `Claude Code` and `claude-code` are
   one app. A translator or other one-shot tool behind Magpie goes here (#597).
+  Mem's own requests through Magpie's `nowledge-mem` agent are always left
+  alone, listed or not: saving them feeds Mem back into Mem.
+- `skipKeys`: default empty. Gateway keys this plugin leaves alone, by the id
+  or the name Magpie's Gateway keys list shows; case and surrounding spaces
+  don't matter. A request that came with one gets no recall, Context Bundle or
+  capture. A list or one comma-separated string. Put the key Mem's own model
+  (its memory organising) uses here, so Mem doesn't save its own work back
+  into itself (plugins#1772). Needs Magpie v0.1.5304 or later, which tells
+  hooks the key's id and name (never its secret); an older Magpie tells them
+  nothing, so no request matches.
+- `skipPhrases`: phrases that leave a request alone: no recall and no
+  capture when its system prompt or its last user turn contains one, case
+  aside. A list, or text with one phrase per line (a phrase may hold commas).
+  Unset, it is an agent's automatic title and summary turns:
+  `Reply with only the title.` (OpenCode),
+  `Generate a concise, sentence-case title` and
+  `Describe your most recent action in 3-5 words` (Claude Code), and
+  `Generate a concise title. User prompt:` (Codex). A list you save, an
+  empty one too, replaces them and stays as it is when the plugin updates;
+  the field's reset button brings the defaults back. Only the system prompt
+  and the last user turn are read, so a long history costs nothing.
 - `contextBundle`: default **true**. On a session's first turn, ask Mem for its
   Context Bundle (owner profile, rules and Working Memory) and add its rendered
   markdown. When the bundle is empty, missing or failing, the hook falls back
@@ -280,7 +301,7 @@ saving it re-reads and merges edited fields, but another write between the read
 and write can still be lost. The released bridge can also round integers outside
 JavaScript's exact range, including in unlisted options. Use one editor at a time. It
 declares no reads and saving stores configuration without probing the
-connection or writing Memory. It shows connection, local and remote recall, apps excluded with `skipAgents`, local and remote capture, filtering and advanced options. Its **What is sent** section says
+connection or writing Memory. It shows connection, local and remote recall, apps excluded with `skipAgents`, local and remote capture, filtering, and advanced options (folded until opened, with `skipKeys` and `skipPhrases`). Its **What is sent** section says
 the scope: direct local requests and `magpie-key` from this computer; other
 gateway keys and remote requests require separate `recallRemote` or `captureRemote` opt-ins. It follows Magpie's language (English, Simplified and
 Traditional Chinese, Japanese, German) and theme, and preserves options it does

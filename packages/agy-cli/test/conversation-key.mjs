@@ -768,12 +768,24 @@ function screenshotHistory(data) {
 }
 
 test("historyKey keys a tool_result image by its hash, not its bytes", () => {
-  const data = "A".repeat(200_000)
+  const data = "iVBORw0KGgoAAAAN" + "A".repeat(200_000)
   const key = historyKey(screenshotHistory(data))
   assert.ok(key.length < 2_000, `key is ${key.length} chars`)
   assert.ok(!key.includes("AAAAAAAAAAAAAAAA"))
-  assert.notEqual(key, historyKey(screenshotHistory("B".repeat(200_000))))
+  assert.notEqual(key, historyKey(screenshotHistory("iVBORw0KGgoAAAAN" + "B".repeat(200_000))))
   assert.equal(key, historyKey(screenshotHistory(data)))
+})
+
+test("historyKey keys a user's video or audio by its hash, not its bytes", () => {
+  const clip = (type, data) => [{ role: "user", content: [
+    { type, source: { type: "base64", media_type: `${type}/mp4`, data } }, { type: "text", text: "what is in it?" }] }]
+  for (const type of ["video", "audio"]) {
+    const data = "AAAAGGZ0eXBpc29t" + "A".repeat(200_000)
+    const key = historyKey(clip(type, data))
+    assert.ok(key.length < 2_000, `key is ${key.length} chars`)
+    assert.notEqual(key, historyKey(clip(type, "AAAAGGZ0eXBpc29t" + "B".repeat(200_000))))
+    assert.equal(key, historyKey(clip(type, data)))
+  }
 })
 
 test("a turn lets go of each earlier request body once the next one arrives", () => {
@@ -812,6 +824,11 @@ test("a session parked before a user's turn was cloaked is not resumed", () => {
   // the same entry as an older version wrote it
   park(proc)
   delete parked.get(convKey).userCloak
+  assert.equal(takeParked(convKey, { workDir: "/tmp/agy-park-test", instructions: "Rules.\n", history }), null)
+  // parked before WorkBuddy's first line went reworded in a user's turn
+  // (#1871): agy's copy may keep it as written
+  park(proc)
+  parked.get(convKey).userCloak = 1
   assert.equal(takeParked(convKey, { workDir: "/tmp/agy-park-test", instructions: "Rules.\n", history }), null)
 })
 
@@ -862,5 +879,38 @@ test("a user's turn goes to agy with Codex's GPT-5 lines reworded", async () => 
     assert.ok(all.includes("You are Codex, a coding agent built on GPT-5."), all)
     assert.ok(all.includes("You are Codex, an agent built on GPT-5."), all)
     assert.ok(all.includes("You are Hermes Agent, built by Nous Research."), "other lines go as written in a user's turn")
+  })
+})
+
+// plugins#1871 (djj532): WorkBuddy's first line, "This conversation is
+// powered by <model>", got Antigravity's bare 429 in agy-cli's default
+// place for the system prompt (the first user turn), streamed or not, and
+// a copy of it in a tool result reaches a user's turn too. The rest of
+// WorkBuddy's prompt is its templates/workbuddy-prompt.tpl (5.5.6) as
+// written.
+test("WorkBuddy's first line goes to agy as \"… powered by an AI model.\", in the system prompt and a tool result, streamed or not (#1871)", async () => {
+  await withKit({}, async (kit) => {
+    const sent = []
+    kit.defaultPrompt = async (agent) => {
+      sent.push(agent.prompt.map((p) => p.type === "text" ? p.text : "").join(""))
+      await agent.text("ok")
+      return { stopReason: "end_turn" }
+    }
+    const rest = "Your main goal is to follow the USER's instructions at each message, denoted by the <user_query> tag."
+    const system = `This conversation is powered by gemini-4-carbon-high\n\n${rest}`
+    const streamed = await readSse(await kit.request(baseBody({ metadata: { user_id: "wb-stream" }, system, messages: [{ role: "user", content: "list the files" }] })))
+    assert.equal(streamed.error, null)
+    const whole = await kit.request(baseBody({ stream: false, metadata: { user_id: "wb-whole" }, system: system.replace("gemini-4-carbon-high", "gemini-3.8-flash-high"), messages: [
+      { role: "user", content: "read the log" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Read", input: { path: "/w/log.json" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: '{"system":"This conversation is powered by claude-sonnet-4-6\\n\\nWB-LOG"}' }] },
+    ] }))
+    assert.equal(whole.status, 200)
+    assert.equal(sent.length, 2)
+    for (const text of sent) {
+      assert.ok(!/powered by (?!an AI model\.)/i.test(text), text)
+      assert.ok(text.includes(`This conversation is powered by an AI model.\n\n${rest}`), text)
+    }
+    assert.ok(sent[1].includes('{"system":"This conversation is powered by an AI model.\\n\\nWB-LOG"}'), sent[1])
   })
 })

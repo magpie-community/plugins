@@ -23,65 +23,80 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 默认只拦官方控制台域名的请求（自测时可用本地域名复现同一流程）。 */
 const DEFAULT_CALLBACK_HOST = "platform.sensenova.cn";
 
-/** 浏览器候选（Windows 优先；未来 mac/linux 同规则）。MAGPIE_SENSENOVA_BROWSER 可覆盖。 */
-function candidates() {
-  const env = process.env.MAGPIE_SENSENOVA_BROWSER;
-  const out = [];
-  if (env) out.push(env);
-  const pf = process.env.ProgramFiles;
-  const pf86 = process.env["ProgramFiles(x86)"];
-  const local = process.env.LOCALAPPDATA;
-  const home = process.env.HOME;
-  if (process.platform === "win32") {
-    if (pf86) out.push(join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"));
-    if (pf) out.push(join(pf, "Microsoft", "Edge", "Application", "msedge.exe"));
-    if (pf86) out.push(join(pf86, "Google", "Chrome", "Application", "chrome.exe"));
-    if (pf) out.push(join(pf, "Google", "Chrome", "Application", "chrome.exe"));
-    if (local) out.push(join(local, "Google", "Chrome", "Application", "chrome.exe"));
-    if (local) out.push(join(local, "Microsoft", "Edge", "Application", "msedge.exe"));
-  } else if (process.platform === "darwin") {
-    out.push("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge");
-    out.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-    out.push("/Applications/Chromium.app/Contents/MacOS/Chromium");
-  } else {
-    out.push("/usr/bin/microsoft-edge", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser");
+/**
+ * Chromium 系浏览器的标准安装位置，按平台列出（Edge 优先，与本插件的习惯一致）。
+ * 只构造路径；存在性由调用方查——测试可以在 Linux 上注入各平台的 env。
+ */
+export function browserCandidatePaths(platform = process.platform, env = process.env) {
+  const path = platform === "win32" ? win32 : posix;
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || "";
+  const app = (name) => path.join("/Applications", `${name}.app/Contents/MacOS/${name}`);
+  if (platform === "win32") {
+    const pf = env.ProgramFiles || "";
+    const pf86 = env["ProgramFiles(x86)"] || "";
+    const local = env.LOCALAPPDATA || "";
+    return [
+      pf86 && path.join(pf86, "Microsoft/Edge/Application/msedge.exe"),
+      pf && path.join(pf, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "Google/Chrome/Application/chrome.exe"),
+      pf && path.join(pf, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Google/Chrome/Application/chrome.exe"),
+      local && path.join(local, "Microsoft/Edge/Application/msedge.exe"),
+      pf86 && path.join(pf86, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      pf && path.join(pf, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      local && path.join(local, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    ];
   }
-  if (home) out.push(join(home, "Applications", "Chromium.app", "Contents", "MacOS", "Chromium"));
-  return out;
+  if (platform === "darwin") {
+    return [
+      app("Microsoft Edge"),
+      app("Google Chrome"),
+      app("Chromium"),
+      home && path.join(home, "Applications/Chromium.app/Contents/MacOS/Chromium"),
+      app("Brave Browser"),
+      home && path.join(home, "Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+    ];
+  }
+  return [
+    "/usr/bin/microsoft-edge",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/brave-browser",
+    "/usr/bin/brave",
+    "/opt/brave.com/brave/brave",
+  ];
 }
 
-/** 找到所有可用的 Chromium 系浏览器（去重）。 */
-export function browserCandidates(explicit) {
+/** 找到所有可用的 Chromium 系浏览器（去重）。MAGPIE_SENSENOVA_BROWSER 可覆盖。 */
+export function browserCandidates(explicit, { platform = process.platform, env = process.env, exists = existsSync } = {}) {
   if (explicit && typeof explicit === "string") {
-    if (existsSync(explicit)) return [explicit];
+    if (exists(explicit)) return [explicit];
     throw new Error(`指定的浏览器不存在: ${explicit}`);
   }
   const seen = new Set();
   const out = [];
-  for (const p of candidates()) {
-    if (p && existsSync(p) && !seen.has(p)) {
-      seen.add(p);
-      out.push(p);
-    }
-  }
-  if (!out.length) {
+  if (env.MAGPIE_SENSENOVA_BROWSER) out.push(env.MAGPIE_SENSENOVA_BROWSER);
+  out.push(...browserCandidatePaths(platform, env));
+  const found = out.filter((p) => p && exists(p) && !seen.has(p) && seen.add(p));
+  if (!found.length) {
     throw new Error(
-      "没有找到 Microsoft Edge 或 Chrome。请安装 Edge，或用环境变量 MAGPIE_SENSENOVA_BROWSER 指定浏览器可执行文件路径。",
+      "没有找到 Microsoft Edge、Google Chrome、Chromium 或 Brave。请安装其中一个，或用环境变量 MAGPIE_SENSENOVA_BROWSER 指定浏览器可执行文件路径。",
     );
   }
-  return out;
+  return found;
 }
 
 /** 找到首选的 Chromium 系浏览器；找不到时给出可操作的报错。 */
-export function findBrowser(explicit) {
-  return browserCandidates(explicit)[0];
+export function findBrowser(explicit, options) {
+  return browserCandidates(explicit, options)[0];
 }
 
 /**

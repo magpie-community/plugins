@@ -315,6 +315,7 @@ test("undocumented CONFIG_DIR aliases are ignored while Claude's documented over
     expect(roots).toContain(join(h, "claude-custom", "projects"))
     expect(roots).toContain(join(h, ".qoder", "projects"))
     expect(roots).toContain(join(h, ".workbuddy", "projects"))
+    expect(roots).toContain(join(h, ".workbuddy-ai", "projects"))
   })
 })
 

@@ -1,0 +1,33 @@
+      ▄▀▀▄        Antigravity CLI 1.5.29
+     ▀▀▀▀▀▀       sandbox@example.com
+    ▀▀▀▀▀▀▀▀      /home/user/project
+   ▄▀▀    ▀▀▄
+  ▄▀▀      ▀▀▄
+
+⚠ Eligibility Check
+  ⎿  Eligibility check failed: Verify your account to continue.
+
+     Please verify your account in your browser to continue:
+     https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https://developers.google.com/
+     gemini-code-assist/auth/auth_success_gemini&plt=
+     AKgnsbtVERYLONGTOKEN_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&flowName=GlifWebSignIn
+
+────────────────────────────────────────────────────────────
+> hello
+
+⚠ Eligibility Check
+  ⎿  Eligibility check failed: Verify your account to continue.
+
+     Please verify your account in your browser to continue:
+     https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https://developers.google.com/
+     gemini-code-assist/auth/auth_success_gemini&plt=
+     AKgnsbtVERYLONGTOKEN_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&flowName=GlifWebSignIn
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts

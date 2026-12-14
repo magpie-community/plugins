@@ -68,7 +68,7 @@ Google has no API for promotional credits, so the balance is read from the Cloud
 
 ## FAQ
 
-**No credits shown?** The Chrome sign-in has probably expired. Sign in again.
+**Console session expired on the credits card?** Sign in to Cloud Console with the Chrome profile configured for gcp-ai, then select **Retry credits** on Magpie's Usage page. Vertex requests still use their own gcloud credentials. The credits CLI can retry with `--force`.
 
 **"This browser or app may not be secure"?** Start the sign-in again from the row and use the window that opens. Nothing in it is automated.
 
@@ -134,8 +134,8 @@ These go in the `gcp-ai` provider's `options` or the plugin's options (the provi
 | `VERTEX_CHROME_IDLE` | `30` seconds a kept browser waits before closing; `0` closes it right away |
 | `VERTEX_CHROME_GAP` | `0` seconds between one process closing Chrome and the next opening the profile |
 | `VERTEX_CREDITS_CACHE_TTL` | `300` seconds |
-| `VERTEX_CREDITS_FAILURE_TTL` | `1200` seconds |
-| `VERTEX_CREDITS_TRANSIENT_TTL` | `60` seconds, for network failures |
+| `VERTEX_CREDITS_FAILURE_TTL` | `1200` seconds for other errors, also used for expired sessions on hosts without a retry button |
+| `VERTEX_CREDITS_TRANSIENT_TTL` | `900` seconds before retrying a network or Chrome failure, doubling up to four hours by default |
 | `VERTEX_MODELS_CACHE_TTL` | `21600` seconds (6 hours) |
 
 A machine-wide `CLOUDSDK_CONFIG` is never read. It would point every account at one ADC, and a sign-in there would overwrite credentials the plugin didn't write; the plugin only uses its own `<config>/gcp-ai/adc-<account>` directories.

@@ -803,6 +803,170 @@ test("loader：网关 401 后强制续期并只重试一次", async () => {
   }
 });
 
+// plugins#1909: two processes of magpie's spend one refresh token at once. The
+// broker answers the other one, which saves what it got ~300ms later; this
+// request waits for that save and goes out with theirs, still signed in.
+test("loader：续期被拒为已用时，等另一进程写回并用它的凭证 (plugins#1909)", async () => {
+  const stub = stubFetch({
+    statusBody: VALID_STATUS,
+    chatResponses: [
+      { status: 401, body: "{}" },
+      { status: 200, body: "{}" },
+    ],
+    refreshResponses: [{ status: 400, body: JSON.stringify({ error: "invalid_grant" }) }],
+  });
+  const saved = [];
+  try {
+    const plugin = await AtomCodePlugin(
+      { client: { auth: { set: async (payload) => saved.push(payload) } } },
+      { autoVersion: false },
+    );
+    let stored = { ...AUTH, refresh: "race-refresh", expires: Date.now() + 3600_000 };
+    const theirs = { ...AUTH, access: "their-access", refresh: "their-refresh", expires: Date.now() + 3600_000 };
+    const real = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes("oauth/refresh")) setTimeout(() => { stored = theirs; }, 300);
+      return real(input, init);
+    };
+    const { fetch: patched } = await plugin.auth.loader(async () => stored);
+    const response = await patched(`${GATEWAY}/chat/completions`, { method: "POST", body: "{}" });
+    assert.equal(response.status, 200);
+    const calls = stub.calls.filter((entry) => entry.url.includes("chat/completions"));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].headers.get("authorization"), "Bearer their-access");
+    assert.equal(stub.calls.filter((entry) => entry.url.includes("oauth/refresh")).length, 1);
+    // theirs stands: nothing written over it
+    assert.equal(saved.length, 0);
+  } finally {
+    stub.restore();
+  }
+});
+
+// plugins#1909: a save that fails is tried three times and said in magpie's
+// log; the account's next use saves the renewal, once, while the store still
+// holds the token it spent.
+test("loader：续期结果保存失败时重试三次并记错误，下次使用再保存一次 (plugins#1909)", async () => {
+  const stub = stubFetch({
+    statusBody: VALID_STATUS,
+    refreshResponses: [
+      { body: JSON.stringify({ access_token: "saved-access", refresh_token: "saved-refresh", expires_in: 3600 }) },
+    ],
+  });
+  const logs = [];
+  let busy = true;
+  let tries = 0;
+  const spent = { ...AUTH, refresh: "busy-refresh", expires: Date.now() - 1 };
+  let stored = spent;
+  try {
+    const plugin = await AtomCodePlugin(
+      {
+        client: {
+          auth: {
+            set: async ({ body }) => {
+              tries++;
+              if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'");
+              stored = body;
+            },
+          },
+          app: { log: ({ body }) => logs.push(body) },
+        },
+      },
+      { autoVersion: false },
+    );
+    const { fetch: patched } = await plugin.auth.loader(async () => stored);
+    await patched(`${GATEWAY}/chat/completions`, { method: "POST", body: "{}" });
+    assert.equal(tries, 3);
+    const errors = logs.filter((entry) => entry.level === "error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].service, "atomcode");
+    assert.match(errors[0].message, /EBUSY/);
+    assert.equal(stored, spent);
+
+    // the store works again: the next use saves the renewal, once
+    busy = false;
+    await patched(`${GATEWAY}/chat/completions`, { method: "POST", body: "{}" });
+    assert.equal(tries, 4);
+    assert.equal(stored.access, "saved-access");
+    assert.equal(stored.refresh, "saved-refresh");
+    assert.equal(stored.uid, "u1");
+    await patched(`${GATEWAY}/chat/completions`, { method: "POST", body: "{}" });
+    assert.equal(tries, 4);
+    const calls = stub.calls.filter((entry) => entry.url.includes("chat/completions"));
+    assert.ok(calls.every((entry) => entry.headers.get("authorization") === "Bearer saved-access"));
+    assert.equal(stub.calls.filter((entry) => entry.url.includes("oauth/refresh")).length, 1);
+  } finally {
+    stub.restore();
+  }
+});
+
+// plugins#1909: a renewal whose save failed leaves the spent token in the
+// store, and magpie's auth.refresh may come with it before the next use saves
+// the renewal: refresh hands that renewal over instead of spending the token
+// again.
+test("refresh：续期保存失败后用已花费的 token 刷新，交出那次续期而不再请求 (plugins#1909)", async () => {
+  const stub = stubFetch({
+    statusBody: VALID_STATUS,
+    refreshResponses: [
+      { body: JSON.stringify({ access_token: "kept-access", refresh_token: "kept-refresh", expires_in: 3600 }) },
+      { status: 400, body: JSON.stringify({ error: "invalid_grant" }) },
+    ],
+  });
+  const spent = { ...AUTH, refresh: "spent-refresh", expires: Date.now() - 1 };
+  try {
+    const plugin = await AtomCodePlugin(
+      {
+        client: {
+          auth: { set: async () => { throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'"); } },
+          app: { log: () => {} },
+        },
+      },
+      { autoVersion: false },
+    );
+    const { fetch: patched } = await plugin.auth.loader(async () => spent);
+    await patched(`${GATEWAY}/chat/completions`, { method: "POST", body: "{}" });
+    const got = await plugin.auth.refresh(spent);
+    assert.equal(got.access, "kept-access");
+    assert.equal(got.refresh, "kept-refresh");
+    assert.equal(stub.calls.filter((entry) => entry.url.includes("oauth/refresh")).length, 1);
+  } finally {
+    stub.restore();
+  }
+});
+
+// plugins#1909: the renewal kept that way is renewed in turn, from its own
+// refresh token, once its access is near its end.
+test("refresh：交出的续期快到期时用它的 refresh token 再续 (plugins#1909)", async () => {
+  const stub = stubFetch({
+    statusBody: VALID_STATUS,
+    refreshResponses: [
+      { body: JSON.stringify({ access_token: "short-access", refresh_token: "short-refresh", expires_in: 60 }) },
+      { body: JSON.stringify({ access_token: "next-access", refresh_token: "next-refresh", expires_in: 3600 }) },
+    ],
+  });
+  const spent = { ...AUTH, refresh: "spent-refresh", expires: Date.now() - 1 };
+  try {
+    const plugin = await AtomCodePlugin(
+      {
+        client: {
+          auth: { set: async () => { throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'"); } },
+          app: { log: () => {} },
+        },
+      },
+      { autoVersion: false },
+    );
+    const { fetch: patched } = await plugin.auth.loader(async () => spent);
+    await patched(`${GATEWAY}/chat/completions`, { method: "POST", body: "{}" });
+    const got = await plugin.auth.refresh(spent);
+    assert.equal(got.access, "next-access");
+    const refreshes = stub.calls.filter((entry) => entry.url.includes("oauth/refresh"));
+    assert.equal(refreshes.length, 2);
+    assert.match(String(refreshes[1].body), /short-refresh/);
+    assert.doesNotMatch(String(refreshes[1].body), /spent-refresh/);
+  } finally {
+    stub.restore();
+  }
+});
+
 test("loader：过期且没有 refresh token 时标记重新登录", async () => {
   const stub = stubFetch({ statusBody: VALID_STATUS });
   try {

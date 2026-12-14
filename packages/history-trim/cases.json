@@ -874,5 +874,474 @@
       "model": "m",
       "messages": [{ "role": "user", "content": "                                        a" }, { "role": "assistant", "content": "ok" }]
     }
+  },
+  {
+    "name": "length-inversion guard leaves a tool result slightly over maxToolLength whole",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        { "role": "tool", "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "multi-part Anthropic tool_result enforces total maxToolLength and preserves image parts",
+    "options": {
+      "maxToolLength": 256
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": [
+                { "type": "text", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "abc" } },
+                { "type": "text", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+              ]
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": [
+                { "type": "text", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "abc" } },
+                { "type": "text", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n...[truncated]" }
+              ]
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "truncationMode head-tail keeps head and trailing error at line boundaries",
+    "options": {
+      "maxToolLength": 256,
+      "truncationMode": "head-tail"
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "tool",
+          "content": "HEAD line 1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMIDDLE mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\nERROR: fatal failure at line 42"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "tool",
+          "content": "HEAD line 1: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n...[truncated 321 chars]...\nERROR: fatal failure at line 42"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "truncationMode head-tail never splits surrogate pairs at head or tail",
+    "options": {
+      "maxToolLength": 257,
+      "truncationMode": "head-tail"
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "tool",
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "reading" },
+        {
+          "role": "tool",
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\n...[truncated 146 chars]...\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "preserveToolErrors leaves is_error tool_result whole while cutting normal results",
+    "options": {
+      "maxToolLength": 256,
+      "preserveToolErrors": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_err",
+              "is_error": true,
+              "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_ok",
+              "content": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo"
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": "running" },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_err",
+              "is_error": true,
+              "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "t_ok",
+              "content": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\n...[truncated]"
+            }
+          ]
+        },
+        { "role": "assistant", "content": "done" }
+      ]
+    }
+  },
+  {
+    "name": "developer prompts are left untouched by default and deduplicated when trimDeveloper is true",
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "system", "content": "Rule X" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "user", "content": "hi" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "trimDeveloper deduplicates developer prompts within their role while preserving system prompts",
+    "options": {
+      "trimDeveloper": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "system", "content": "Rule X" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "user", "content": "hi" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        { "role": "system", "content": "Rule X" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "preserveSystemPrompt protects developer messages too when trimDeveloper is true",
+    "options": {
+      "preserveSystemPrompt": true,
+      "trimDeveloper": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "developer", "content": "Rule X\n\n\n\nY" },
+        { "role": "developer", "content": "Rule X\n\n\n\nY" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "foldContentBlocks folds array text blocks while leaving unflagged blocks untouched by default",
+    "options": {
+      "foldContentBlocks": true
+    },
+    "request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            { "type": "text", "text": "a\n\n\n\nb\n   " }
+          ]
+        },
+        { "role": "assistant", "content": "ok" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            { "type": "text", "text": "a\n\nb\n" }
+          ]
+        },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "Anthropic top-level body.system is untouched by default",
+    "request": {
+      "model": "m",
+      "system": "s1\n\n\n\nx",
+      "messages": [
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "trimAnthropicSystem folds whitespace and drops duplicate text blocks in body.system",
+    "options": {
+      "trimAnthropicSystem": true,
+      "foldContentBlocks": true
+    },
+    "request": {
+      "model": "m",
+      "system": [
+        { "type": "text", "text": "s1\n\n\n\nx" },
+        { "type": "text", "text": "s1\n\n\n\nx" }
+      ],
+      "messages": [
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": [
+        { "type": "text", "text": "s1\n\nx" }
+      ],
+      "messages": [
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "Responses API passes unchanged by default",
+    "options": {
+      "maxToolLength": 256
+    },
+    "ctx": {
+      "protocol": "responses"
+    },
+    "request": {
+      "model": "m",
+      "input": [
+        { "type": "message", "role": "user", "content": "hi\n\n\n\nthere" },
+        { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo" },
+        { "type": "function_call", "call_id": "c2", "name": "read", "arguments": "{}" }
+      ]
+    }
+  },
+  {
+    "name": "trimResponses trims history and function_call_output while keeping current turn and instructions whole",
+    "options": {
+      "maxToolLength": 256,
+      "trimResponses": true,
+      "trimDeveloper": true
+    },
+    "ctx": {
+      "protocol": "responses"
+    },
+    "request": {
+      "model": "m",
+      "instructions": "keep\n\n\n\nme",
+      "input": [
+        { "type": "message", "role": "developer", "content": "dev" },
+        { "type": "message", "role": "developer", "content": "dev" },
+        { "type": "message", "role": "user", "content": "hi\n\n\n\nthere" },
+        { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo" },
+        { "type": "function_call", "call_id": "c2", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c2", "output": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp" }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "instructions": "keep\n\n\n\nme",
+      "input": [
+        { "type": "message", "role": "developer", "content": "dev" },
+        { "type": "message", "role": "user", "content": "hi\n\nthere" },
+        { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo\n...[truncated]" },
+        { "type": "function_call", "call_id": "c2", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c2", "output": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp" }
+      ]
+    }
+  },
+  {
+    "name": "Gemini API passes unchanged by default",
+    "options": {
+      "maxToolLength": 256
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "u\n\n\n\n1" }] },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    }
+  },
+  {
+    "name": "trimGemini trims history text and functionResponse while keeping thought parts, systemInstruction and current turn whole",
+    "options": {
+      "maxToolLength": 256,
+      "trimGemini": true
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "systemInstruction": { "parts": [{ "text": "sys\n\n\n\nkeep" }] },
+      "contents": [
+        { "role": "user", "parts": [{ "text": "u\n\n\n\n1" }] },
+        { "role": "model", "parts": [{ "text": "t\n\n\n\n0", "thought": true }, { "text": "m\n\n\n\n1" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f", "response": { "output": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg" } } }] },
+        { "role": "model", "parts": [{ "text": "done" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f2", "response": { "output": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh" } } }] }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "systemInstruction": { "parts": [{ "text": "sys\n\n\n\nkeep" }] },
+      "contents": [
+        { "role": "user", "parts": [{ "text": "u\n\n1" }] },
+        { "role": "model", "parts": [{ "text": "t\n\n\n\n0", "thought": true }, { "text": "m\n\n1" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f", "response": { "output": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\n...[truncated]" } } }] },
+        { "role": "model", "parts": [{ "text": "done" }] },
+        { "role": "user", "parts": [{ "functionResponse": { "name": "f2", "response": { "output": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh" } } }] }
+      ]
+    }
+  },
+  {
+    "name": "trimGemini keeps short response fields like stderr and exit_code whole in head mode",
+    "options": {
+      "maxToolLength": 300,
+      "trimGemini": true
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "run" }] },
+        { "role": "model", "parts": [{ "functionCall": { "name": "sh", "args": {} } }] },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "sh",
+                "response": {
+                  "stdout": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                  "stderr": "fatal: not a git repository",
+                  "exit_code": "128"
+                }
+              }
+            }
+          ]
+        },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "run" }] },
+        { "role": "model", "parts": [{ "functionCall": { "name": "sh", "args": {} } }] },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "sh",
+                "response": {
+                  "stdout": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\n...[truncated]",
+                  "stderr": "fatal: not a git repository",
+                  "exit_code": "128"
+                }
+              }
+            }
+          ]
+        },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    }
+  },
+  {
+    "name": "an unrecognized body without messages, input or contents passes unchanged",
+    "request": {
+      "model": "m",
+      "prompt": "a\n\n\n\nb"
+    }
   }
 ]

@@ -20,8 +20,12 @@ const account = (expires = Date.now() + 3_600_000) => ({
 })
 
 // the open platform with no Token Plan to read: its pages turn away an
-// account they can't sign on
-const noPlatform = () => json({ code: 401 }, 401)
+// account they can't sign on, and account.xiaomi.com keeps it on its
+// sign-in page
+const noPlatform = (u) => (u.host === "account.xiaomi.com" ? new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } }) : json({ code: 401 }, 401))
+
+// the MiMo server sending a browser with no session to Xiaomi's sign-in
+const toSignIn = () => new Response("", { status: 302, headers: { location: "https://account.xiaomi.com/pass/serviceLogin?sid=mimosgp&callback=https%3A%2F%2Fmimo-server-sgp.xiaomimimo.com%2Fapi%2Fsts" } })
 
 async function plugin(auth, serve, platform = noPlatform) {
   const seen = []
@@ -76,7 +80,7 @@ test("the allowance unread leaves the plan alone; a refused sign-in says so", as
   // the session turned away, and the passToken no longer signs it on
   p = await plugin(account(), (path) => {
     if (path === "/api/user/xiaomi/subscription/self") return new Response("", { status: 401 })
-    if (path === "/api/user/xiaomi/me") return new Response("<html>sign in</html>", { status: 200 })
+    if (path === "/api/user/xiaomi/me") return toSignIn()
     return new Response("", { status: 404 })
   })
   expect(await p.usage()).toEqual({ error: "42: the Xiaomi MiMo sign-in has expired — sign in again", signIn: "expired" })
@@ -224,7 +228,8 @@ test("a chat body in bytes has mimo-auto asked as mimo-pro, as a string one does
 
 test("a sign-in Xiaomi no longer takes is magpie's 502 in the built-in's words, marking the account, not a thrown fetch", async () => {
   const { fetch } = await loaderFetch(account(0), (path) => {
-    if (path === "/api/user/xiaomi/me") return new Response("<html>sign in</html>", { status: 200 })
+    if (path === "/api/user/xiaomi/me") return toSignIn()
+    if (path === "/pass/serviceLogin") return new Response("<html>sign in</html>", { status: 200 })
     return new Response("", { status: 401 })
   })
   const res = await fetch(BASE + "/route/chat/completions", { method: "POST", body: JSON.stringify({ model: "mimo-pro", messages: [] }) })
@@ -299,7 +304,7 @@ test("a read that signed the account on again says so, whatever the pages then a
 
 test("the allowance's page refused after the plan's read marks the account", async () => {
   const p = await plugin(account(), (path) => {
-    if (path === "/api/user/xiaomi/me") return new Response("<html>sign in</html>", { status: 200 })
+    if (path === "/api/user/xiaomi/me") return toSignIn()
     if (path === "/api/user/usage") return new Response("", { status: 401 })
     return json(SELF)
   })
