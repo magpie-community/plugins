@@ -1878,6 +1878,11 @@ function statusOf(status, code, msg) {
   // limit" and "Tool call limit exceeded", each a different failure with its
   // own branch below, so it may only veto the transient-503 test (#1290).
   const limit = low.includes("quota") || low.includes("rate limit") || low.includes("usage limit")
+  // Cursor may report a Free plan restriction as resource_exhausted
+  // (#2507). Keep the suggested settings and name the model refusal
+  // so magpie can still try other models on this account.
+  if (!limit && (code === "resource_exhausted" || status === 429) && /^model unavailable on free(?:\s*:|\.?$)/.test(low))
+    return out(403, msg + " — this model is not enabled on the Free plan with these settings")
   // resource_exhausted is also Cursor's code when the model behind it does
   // not answer ("Network Error ... temporary"). OpenCode treats the
   // "usage limit reached" wording as provider.quota and does not retry, so a
