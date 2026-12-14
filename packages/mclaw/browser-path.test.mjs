@@ -1,9 +1,10 @@
 import './nonet.mjs'
+import { MclawAuthPlugin, _internal } from './index.mjs'
 import { existsSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'bun:test'
-import { browserCandidates, requireBrowser, assertBrowserSigninPrerequisites, openMclawBrowser, harvestYunAuth } from './browser.mjs'
+import { browserCandidates, requireBrowser, assertBrowserSigninPrerequisites, openMclawBrowser, startBrowserHarvest, harvestYunAuth } from './browser.mjs'
 
 const clean = (env = {}) => ({
   MCLAW_CHROME_PATH: undefined,
@@ -151,5 +152,68 @@ test.skipIf(!chromium)('MClaw reads an HTTP-only cookie after reopening the same
     expect((await harvestYunAuth(second.browser))?.value).toBe('test-only')
   } finally {
     expect((await second.browser.close()).forced).toBe(false)
+  }
+}, 60000)
+
+async function openSignedIn({ browser, profilePath }) {
+  const opened = await openMclawBrowser({ browser, profilePath, headless: true, args: (process.env.BROWSER_TEST_ARGS ?? '').split(' ').filter(Boolean) })
+  await opened.browser.send('Storage.setCookies', { cookies: [
+    { name: 'authorization', value: 'local-only', domain: 'yun.139.com', path: '/', httpOnly: true, secure: true },
+  ] })
+  return opened
+}
+
+test.skipIf(!chromium)('cancelling an unclaimed sign-in removes its profile even after the cookie arrived', async () => {
+  tmp = mkdtempSync(join(tmpdir(), 'mclaw-abandon-'))
+  const previous = process.env.MCLAW_BROWSER_PROFILE
+  process.env.MCLAW_BROWSER_PROFILE = tmp
+  try {
+    for (const outcome of ['cancelled', 'accepted', 'supplied']) {
+      const session = startBrowserHarvest({
+        browser: chromium,
+        profilePath: outcome === 'supplied' ? join(tmp, 'existing') : undefined,
+        open: openSignedIn,
+      })
+      const result = await session.promise
+      expect(result.cookie.value).toBe('local-only')
+      expect(existsSync(result.profilePath)).toBe(true)
+      if (outcome === 'accepted') await result.close()
+      await session.abort()
+      expect(existsSync(result.profilePath)).toBe(outcome !== 'cancelled')
+    }
+  } finally {
+    if (previous === undefined) delete process.env.MCLAW_BROWSER_PROFILE
+    else process.env.MCLAW_BROWSER_PROFILE = previous
+  }
+}, 60000)
+
+for (const cancel of [false, true]) test.skipIf(!chromium)(`a ${cancel ? 'cancelled' : 'failed'} key request leaves no login profile when the callback returns`, async () => {
+  tmp = mkdtempSync(join(tmpdir(), 'mclaw-key-'))
+  const previous = process.env.MCLAW_BROWSER_PROFILE
+  const host = _internal.HOSTS.openclaw
+  const controller = new AbortController()
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
+    if (cancel) controller.abort()
+    return new Response(null, { status: 503 })
+  } })
+  try {
+    process.env.MCLAW_BROWSER_PROFILE = tmp
+    _internal.HOSTS.openclaw = server.url.origin
+    let harvest
+    const plugin = await MclawAuthPlugin({}, { browserModule: {
+      startBrowserHarvest: options => harvest = startBrowserHarvest({ ...options, browser: chromium, open: openSignedIn }),
+    } })
+    const flow = await plugin.auth.methods[0].authorize()
+    const { profilePath } = await harvest.promise
+    expect(existsSync(profilePath)).toBe(true)
+    const result = await flow.callback(undefined, { signal: controller.signal })
+    expect(result.type).toBe('failed')
+    expect(controller.signal.aborted).toBe(cancel)
+    expect(existsSync(profilePath)).toBe(false)
+  } finally {
+    _internal.HOSTS.openclaw = host
+    server.stop(true)
+    if (previous === undefined) delete process.env.MCLAW_BROWSER_PROFILE
+    else process.env.MCLAW_BROWSER_PROFILE = previous
   }
 }, 60000)

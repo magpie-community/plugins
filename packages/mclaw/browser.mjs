@@ -124,36 +124,41 @@ export async function harvestYunAuth(browser) {
   }
 }
 
-export function startBrowserHarvest({ deadlineMs = 600_000, profilePath = freshSigninProfile(), browser: executable, open = openMclawBrowser } = {}) {
+export function startBrowserHarvest({ deadlineMs = 600_000, profilePath: supplied, browser: executable, open = openMclawBrowser } = {}) {
+  const profilePath = supplied ?? freshSigninProfile()
   const session = { promise: undefined, abort: async () => {} }
   session.promise = (async () => {
-    let aborted = false
+    let phase = 'waiting'
     let opened
     session.abort = async () => {
-      if (aborted) return
-      aborted = true
+      if (phase === 'cancelled' || phase === 'accepted') return
+      const unclaimed = phase === 'harvested'
+      phase = 'cancelled'
       await opened?.close()
+      // Once the cookie promise resolves, cancellation no longer reaches its catch block.
+      if (unclaimed && supplied == null) await rm(profilePath, { recursive: true, force: true, maxRetries: 3 })
     }
     try {
       const { browser, profilePath: used } = await open({
         headless: false, startUrl: 'https://yun.139.com/', profilePath, browser: executable,
       })
       opened = browser
-      if (aborted) throw new Error('登录已取消')
       const deadline = Date.now() + deadlineMs
       for (;;) {
-        if (aborted) throw new Error('登录已取消')
+        if (phase === 'cancelled') throw new Error('登录已取消')
         if (browser.exited) throw new Error('浏览器被关闭，登录中断')
         const cookie = await harvestYunAuth(browser).catch(() => undefined)
+        if (phase === 'cancelled') throw new Error('登录已取消')
         if (cookie?.value) {
-          return { cookie, profilePath: used, close: browser.close }
+          phase = 'harvested'
+          return { cookie, profilePath: used, close: () => { phase = 'accepted'; return browser.close() } }
         }
         if (Date.now() >= deadline) throw timeoutError(`登录超时（${Math.round(deadlineMs / 60000)} 分钟内没有检测到移动云登录）`)
         await sleep(1500)
       }
     } catch (error) {
       await opened?.close()
-      if (error.code !== 'profile_busy') await rm(profilePath, { recursive: true, force: true }).catch(() => {})
+      if (supplied == null && error.code !== 'profile_busy') await rm(profilePath, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
       throw error
     }
   })()
