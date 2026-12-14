@@ -1616,7 +1616,7 @@ test("Brave's wrapper and its own binary in one install directory count as one b
   }
 })
 
-test("the signed-in card opens Google's monthly credit instructions without a daily check-in", async () => {
+test("the signed-in card opens Google's monthly credit instructions independently of the check-in", async () => {
   const { auth } = await plugin({ magpie: { cardActions: true } })
   const account = async () => SIGNED_IN
   const card = await auth.usage(account)
@@ -1631,7 +1631,7 @@ test("the signed-in card opens Google's monthly credit instructions without a da
     messages: { zh: "在 AI Studio 中选择「Claim monthly credits」，保留自动应用选项。" },
     url: "https://aistudio.google.com/docs/google-ai-plans",
   })
-  expect(auth.checkin).toBeUndefined()
+  expect((await auth.checkin(async () => VISITOR)).outcome).toBe("inactive")
 })
 
 test("a credit action cannot be reused after switching to the visitor account", async () => {
