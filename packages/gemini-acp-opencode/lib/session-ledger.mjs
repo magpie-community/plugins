@@ -99,7 +99,7 @@ let prunedAt = 0
 export function ledgerPathOf(env = process.env) {
   if (env.OPENCODE_ACP_STATE_DIR) return path.join(path.resolve(env.OPENCODE_ACP_STATE_DIR), "made-sessions.json")
   if (env.OPENCODE_ACP_ACCOUNTS_DIR) return path.join(path.resolve(env.OPENCODE_ACP_ACCOUNTS_DIR), ".made-sessions.json")
-  return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "magpie-opencode-acp", "made-sessions.json")
+  return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "magpie-google-ai-plan", "made-sessions.json")
 }
 
 function historyTtl(env) {

@@ -121,6 +121,7 @@ describe("lib/accounts.mjs & multi-account CLI helpers", () => {
 
     const dir = accountsDir()
     assert.equal(dir, path.resolve(path.join(tmpRoot, "accounts")))
+    assert.equal(accountsDir({ XDG_STATE_HOME: path.join(tmpRoot, "xdg-state") }), path.join(tmpRoot, "xdg-state", "magpie-google-ai-plan", "accounts"))
 
     const p1 = newProfile()
     const p2 = newProfile()

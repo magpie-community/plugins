@@ -388,49 +388,70 @@ function buildConfigOptions(modelValue, effortValue) {
   return list
 }
 
-let currentModel = "google-ai-plan/gemini-4-neon"
-let currentEffort = "high"
 let sessionCount = 0
-let mcpChild = null
-let mcpSeq = 1
-const mcpWaiters = new Map()
-let mcpBuf = ""
-let latestTools = []
-let cancelWaiter = null
+let serverRpcSeq = 9000
+const sessions = new Map()
+const permWaiters = new Map()
+const clientRpcWaiters = new Map()
 
 function sendAcp(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n")
 }
 
-function mcpRpc(method, params = {}) {
-  if (!mcpChild) return Promise.reject(new Error("MCP server not started"))
-  const id = mcpSeq++
-  return new Promise((resolve, reject) => {
-    mcpWaiters.set(id, { resolve, reject })
-    mcpChild.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
-  })
+function createSessionState(sessionId, cwd = "") {
+  let systemPrompt = ""
+  if (cwd) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.join(cwd, "opencode.json"), "utf8"))
+      if (typeof cfg?.agent?.build?.prompt === "string") {
+        systemPrompt = cfg.agent.build.prompt
+      }
+    } catch {}
+  }
+  const state = {
+    sessionId,
+    cwd,
+    systemPrompt,
+    model: "google-ai-plan/gemini-4-neon",
+    effort: "high",
+    mcpClient: null,
+    latestTools: [],
+    cancelWaiter: null,
+  }
+  sessions.set(sessionId, state)
+  return state
 }
 
-async function refreshMcpTools() {
-  if (!mcpChild) return []
-  const res = await mcpRpc("tools/list", {})
-  latestTools = Array.isArray(res?.tools) ? res.tools : []
-  recordLog({ event: "mcp_tools_list", tools: latestTools.map(t => t.name) })
-  return latestTools
+function getSessionState(sessionId) {
+  return sessions.get(sessionId) || null
 }
 
-async function startMcpServer(serverSpec) {
-  if (!serverSpec) return
+function createStdioMcpClient(serverSpec, onToolsChanged) {
   const env = { ...process.env }
   for (const item of serverSpec.env || []) {
     env[item.name] = item.value
   }
-  mcpChild = spawn(serverSpec.command, serverSpec.args || [], {
+  let mcpSeq = 1
+  const mcpWaiters = new Map()
+  let mcpBuf = ""
+  const child = spawn(serverSpec.command, serverSpec.args || [], {
     env,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   })
-  mcpChild.stdout.on("data", chunk => {
+
+  const rpc = (method, params = {}) => {
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      return Promise.reject(new Error("MCP server not started"))
+    }
+    const id = mcpSeq++
+    return new Promise((resolve, reject) => {
+      mcpWaiters.set(id, { resolve, reject })
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
+    })
+  }
+
+  child.stdout.on("data", chunk => {
     mcpBuf += chunk.toString("utf8")
     let nl
     while ((nl = mcpBuf.indexOf("\n")) >= 0) {
@@ -451,36 +472,200 @@ async function startMcpServer(serverSpec) {
         else w.resolve(msg.result)
       } else if (msg.method === "notifications/tools/list_changed") {
         recordLog({ event: "mcp_tools_list_changed" })
-        void refreshMcpTools()
+        void onToolsChanged()
       }
     }
   })
-  await mcpRpc("initialize", { protocolVersion: "2025-11-25" })
-  mcpChild.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n")
-  await refreshMcpTools()
+
+  child.once("close", () => {
+    for (const [, w] of mcpWaiters) {
+      w.reject(new Error("MCP server closed"))
+    }
+    mcpWaiters.clear()
+  })
+
+  return {
+    transport: "stdio",
+    async init() {
+      await rpc("initialize", { protocolVersion: "2025-11-25" })
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n")
+    },
+    rpc,
+    async stop() {
+      for (const [, w] of mcpWaiters) {
+        w.reject(new Error("MCP server stopped"))
+      }
+      mcpWaiters.clear()
+      if (child.exitCode !== null || child.signalCode !== null) return
+      const closed = new Promise(resolve => child.once("close", resolve))
+      try { child.stdin.end() } catch {}
+      const killTimer = setTimeout(() => {
+        try { child.kill() } catch {}
+      }, 250)
+      try {
+        await closed
+      } finally {
+        clearTimeout(killTimer)
+      }
+    },
+  }
 }
 
-async function stopMcpServer() {
-  if (!mcpChild) return
-  const child = mcpChild
-  mcpChild = null
-  for (const [, w] of mcpWaiters) {
-    w.reject(new Error("MCP server stopped"))
+function createHttpMcpClient(serverSpec, onToolsChanged) {
+  const urlObj = new URL(serverSpec.url)
+  const baseHeaders = {}
+  for (const h of serverSpec.headers || []) {
+    if (h?.name) baseHeaders[h.name] = h.value
   }
-  mcpWaiters.clear()
-  if (child.exitCode !== null || child.signalCode !== null) return
-  const closed = new Promise(resolve => child.once("close", resolve))
-  try {
-    child.stdin.end()
-  } catch {}
-  const killTimer = setTimeout(() => {
-    try { child.kill() } catch {}
-  }, 250)
-  try {
-    await closed
-  } finally {
-    clearTimeout(killTimer)
+  let mcpSeq = 1
+  let mcpSessionId = ""
+  let sseReq = null
+  let sseRes = null
+  let stopped = false
+
+  const httpRequest = (method, body = null, extraHeaders = {}) => new Promise((resolve, reject) => {
+    const payload = body === null ? null : JSON.stringify(body)
+    const headers = {
+      ...baseHeaders,
+      ...(mcpSessionId ? { "mcp-session-id": mcpSessionId } : {}),
+      ...(payload !== null ? {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload, "utf8"),
+      } : {}),
+      ...extraHeaders,
+    }
+    const req = http.request({
+      hostname: urlObj.hostname,
+      port: urlObj.port,
+      path: urlObj.pathname + urlObj.search,
+      method,
+      headers,
+    }, res => {
+      const chunks = []
+      res.on("data", c => chunks.push(c))
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8")
+        resolve({ status: res.statusCode || 0, headers: res.headers, text })
+      })
+    })
+    req.on("error", reject)
+    if (payload !== null) req.write(payload)
+    req.end()
+  })
+
+  const rpc = async (method, params = {}) => {
+    if (stopped) throw new Error("HTTP MCP client stopped")
+    const id = mcpSeq++
+    const res = await httpRequest("POST", { jsonrpc: "2.0", id, method, params })
+    if (res.headers["mcp-session-id"]) {
+      mcpSessionId = String(res.headers["mcp-session-id"])
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`HTTP MCP ${method} failed (${res.status})`)
+    }
+    const parsed = JSON.parse(res.text)
+    if (parsed.error) throw new Error(parsed.error.message || "MCP error")
+    return parsed.result
   }
+
+  const openSse = () => new Promise(resolve => {
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    sseReq = http.request({
+      hostname: urlObj.hostname,
+      port: urlObj.port,
+      path: urlObj.pathname + urlObj.search,
+      method: "GET",
+      headers: {
+        ...baseHeaders,
+        Accept: "text/event-stream",
+        ...(mcpSessionId ? { "mcp-session-id": mcpSessionId } : {}),
+      },
+    }, res => {
+      sseRes = res
+      let buf = ""
+      res.setEncoding("utf8")
+      res.on("data", chunk => {
+        buf += chunk
+        done()
+        let idx
+        while ((idx = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, idx)
+          buf = buf.slice(idx + 2)
+          for (const line of block.split(/\r?\n/)) {
+            if (!line.startsWith("data:")) continue
+            const raw = line.slice(5).trim()
+            if (!raw) continue
+            try {
+              const msg = JSON.parse(raw)
+              if (msg.method === "notifications/tools/list_changed") {
+                recordLog({ event: "mcp_tools_list_changed" })
+                void onToolsChanged()
+              }
+            } catch {}
+          }
+        }
+      })
+      res.on("end", done)
+      res.on("error", done)
+      done()
+    })
+    sseReq.on("error", done)
+    sseReq.end()
+  })
+
+  return {
+    transport: "http",
+    async init() {
+      await rpc("initialize", { protocolVersion: "2025-11-25" })
+      await httpRequest("POST", { jsonrpc: "2.0", method: "notifications/initialized" })
+      await openSse()
+    },
+    rpc,
+    async stop() {
+      if (stopped) return
+      stopped = true
+      try { sseRes?.destroy() } catch {}
+      try { sseReq?.destroy() } catch {}
+      sseRes = null
+      sseReq = null
+      await httpRequest("DELETE").catch(() => {})
+    },
+  }
+}
+
+async function refreshSessionMcpTools(state) {
+  if (!state?.mcpClient) return []
+  const res = await state.mcpClient.rpc("tools/list", {})
+  state.latestTools = Array.isArray(res?.tools) ? res.tools : []
+  recordLog({ event: "mcp_tools_list", sessionId: state.sessionId, tools: state.latestTools.map(t => t.name) })
+  return state.latestTools
+}
+
+async function startSessionMcp(state, serverSpec) {
+  if (!serverSpec) return
+  const onChanged = () => refreshSessionMcpTools(state).catch(() => {})
+  const client = serverSpec.type === "http"
+    ? createHttpMcpClient(serverSpec, onChanged)
+    : createStdioMcpClient(serverSpec, onChanged)
+  state.mcpClient = client
+  await client.init()
+  await refreshSessionMcpTools(state)
+}
+
+async function stopSessionMcp(state) {
+  if (!state?.mcpClient) return
+  const client = state.mcpClient
+  state.mcpClient = null
+  await client.stop().catch(() => {})
+}
+
+async function stopAllSessionMcps() {
+  await Promise.allSettled([...sessions.values()].map(s => stopSessionMcp(s)))
 }
 
 function sendThought(sessionId, text) {
@@ -513,6 +698,7 @@ function sendText(sessionId, text) {
 
 async function handlePrompt(id, params) {
   const sessionId = params.sessionId
+  const state = getSessionState(sessionId) || createSessionState(sessionId)
   const parts = Array.isArray(params.prompt) ? params.prompt : []
   const promptText = parts.map(p => (p.type === "text" ? p.text : `[${p.type}:${p.mimeType || ""}]`)).join("\n")
   const activePromptText = promptText.includes("[Current Turn]\n")
@@ -521,20 +707,31 @@ async function handlePrompt(id, params) {
   recordLog({
     event: "session_prompt",
     sessionId,
-    model: currentModel,
-    effort: currentEffort,
+    model: state.model,
+    effort: state.effort,
     promptText,
     accountEmail: activeCredential()?.value?.metadata?.email || "",
     xdgDataHome: process.env.XDG_DATA_HOME || "",
-    tools: latestTools.map(t => t.name),
+    tools: state.latestTools.map(t => t.name),
+    mcpTransport: state.mcpClient?.transport || "none",
   })
+
+  if (activePromptText.includes("[TEST:ECHO_SYSTEM]")) {
+    sendText(sessionId, `SYS=${state.systemPrompt} SESSION=${sessionId} MODEL=${state.model}`)
+    sendAcp({
+      jsonrpc: "2.0",
+      id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 10 } },
+    })
+    return
+  }
 
   if (activePromptText.includes("[TEST:WHOAMI]")) {
     const cred = activeCredential()
     const email = cred?.value?.metadata?.email || cred?.label || "unknown"
     const sub = cred?.value?.metadata?.sub || ""
     const profile = process.env.XDG_DATA_HOME ? path.basename(path.dirname(process.env.XDG_DATA_HOME)) : "default"
-    sendText(sessionId, `WHOAMI email=${email} sub=${sub} profile=${profile} model=${currentModel}`)
+    sendText(sessionId, `WHOAMI email=${email} sub=${sub} profile=${profile} model=${state.model}`)
     sendAcp({
       jsonrpc: "2.0",
       id,
@@ -547,7 +744,7 @@ async function handlePrompt(id, params) {
   }
 
   if (activePromptText.includes("[TEST:CRASH_PRE_STREAM]")) {
-    await stopMcpServer()
+    await stopAllSessionMcps()
     process.stderr.write("Simulated fatal pre-stream crash\n")
     process.exit(137)
   }
@@ -555,7 +752,7 @@ async function handlePrompt(id, params) {
   if (activePromptText.includes("[TEST:CRASH_MID_STREAM]")) {
     sendText(sessionId, "Partial output before process crash...")
     await new Promise(r => setTimeout(r, 25))
-    await stopMcpServer()
+    await stopAllSessionMcps()
     process.stderr.write("Simulated mid-stream crash\n")
     process.exit(139)
   }
@@ -646,7 +843,7 @@ async function handlePrompt(id, params) {
   if (activePromptText.includes("[TEST:SLOW_CANCEL]") || activePromptText.includes("[TEST:SLOW_HOLD]")) {
     sendText(sessionId, "Starting long task...")
     await new Promise(resolve => {
-      cancelWaiter = resolve
+      state.cancelWaiter = resolve
     })
     sendAcp({
       jsonrpc: "2.0",
@@ -657,11 +854,9 @@ async function handlePrompt(id, params) {
   }
 
   if (activePromptText.includes("[TEST:UNKNOWN_CLIENT_RPC]")) {
-    const rpcId = 8801
-    const waiters = new Map()
-    globalThis.__clientRpcWaiters = waiters
+    const rpcId = ++serverRpcSeq
     const rpcResp = await new Promise(resolve => {
-      waiters.set(rpcId, resolve)
+      clientRpcWaiters.set(rpcId, resolve)
       sendAcp({
         jsonrpc: "2.0",
         id: rpcId,
@@ -678,10 +873,10 @@ async function handlePrompt(id, params) {
     sendThought(sessionId, "Planning parallel tool calls.")
     sendText(sessionId, "Reading two items.")
     const [resA, resB] = await Promise.all([
-      mcpRpc("tools/call", { name: "Read", arguments: { path: "a.png" } }),
-      mcpRpc("tools/call", { name: "Grep", arguments: { pattern: "foo" } }),
+      state.mcpClient.rpc("tools/call", { name: "Read", arguments: { path: "a.png" } }),
+      state.mcpClient.rpc("tools/call", { name: "Grep", arguments: { pattern: "foo" } }),
     ])
-    recordLog({ event: "parallel_tool_results", resA, resB })
+    recordLog({ event: "parallel_tool_results", sessionId, resA, resB })
     const hasImage = Array.isArray(resA?.content) && resA.content.some(c => c.type === "image")
     const combinedText = [
       ...(resA?.content || []).filter(c => c.type === "text").map(c => c.text),
@@ -701,10 +896,10 @@ async function handlePrompt(id, params) {
 
   if (activePromptText.includes("[TEST:STAGGERED_TOOLS]")) {
     sendText(sessionId, "Calling staggered tools.")
-    const p1 = mcpRpc("tools/call", { name: "FirstTool", arguments: { step: 1 } })
+    const p1 = state.mcpClient.rpc("tools/call", { name: "FirstTool", arguments: { step: 1 } })
     // Wait > TOOL_BATCH_WINDOW_MS (30ms) so FirstTool flushes and turn.sse becomes null
     await new Promise(r => setTimeout(r, 70))
-    const p2 = mcpRpc("tools/call", { name: "SecondTool", arguments: { step: 2 } })
+    const p2 = state.mcpClient.rpc("tools/call", { name: "SecondTool", arguments: { step: 2 } })
     const [r1, r2] = await Promise.all([p1, p2])
     const t1 = r1?.content?.[0]?.text || ""
     const t2 = r2?.content?.[0]?.text || ""
@@ -718,14 +913,9 @@ async function handlePrompt(id, params) {
   }
 
   if (activePromptText.includes("[TEST:PERMISSION_CHECK]")) {
-    const permBridgeId = 9001
-    const permBashId = 9002
-    const permColonId = 9003
-    const permEmptyOptsId = 9004
-    const permWaiters = new Map()
-    globalThis.__permWaiters = permWaiters
-    const askPerm = (permId, params) =>
-      new Promise(resolve => {
+    const askPerm = params => {
+      const permId = ++serverRpcSeq
+      return new Promise(resolve => {
         permWaiters.set(permId, resolve)
         sendAcp({
           jsonrpc: "2.0",
@@ -734,29 +924,30 @@ async function handlePrompt(id, params) {
           params: { sessionId, ...params },
         })
       })
+    }
     const [rAllowed, rBash, rColon, rEmpty] = await Promise.all([
-      askPerm(permBridgeId, {
+      askPerm({
         toolCall: { name: "bridge_AllowedTool" },
         options: [
           { optionId: "allow", kind: "allow_once" },
           { optionId: "deny", kind: "reject_once" },
         ],
       }),
-      askPerm(permBashId, {
+      askPerm({
         toolCall: { name: "bash" },
         options: [
           { optionId: "allow", kind: "allow_once" },
           { optionId: "deny", kind: "reject_once" },
         ],
       }),
-      askPerm(permColonId, {
+      askPerm({
         toolCall: { title: "bridge:AllowedTool" },
         options: [
           { optionId: "always", kind: "allow_always" },
           { optionId: "never", kind: "reject_always" },
         ],
       }),
-      askPerm(permEmptyOptsId, {
+      askPerm({
         permission: "unknown_perm",
         options: [],
       }),
@@ -770,10 +961,10 @@ async function handlePrompt(id, params) {
   }
 
   // Default simple response echoing model, effort, tools, and prompt
-  sendThought(sessionId, `Thinking on ${currentModel} at ${currentEffort}.`)
+  sendThought(sessionId, `Thinking on ${state.model} at ${state.effort}.`)
   sendText(
     sessionId,
-    `ECHO model=${currentModel} effort=${currentEffort} tools=[${latestTools.map(t => t.name).join(",")}] prompt=${promptText}`,
+    `ECHO model=${state.model} effort=${state.effort} tools=[${state.latestTools.map(t => t.name).join(",")}] prompt=${promptText}`,
   )
   sendAcp({
     jsonrpc: "2.0",
@@ -786,22 +977,22 @@ async function handlePrompt(id, params) {
 }
 
 async function handleAcpMessage(msg) {
-  if (Object.hasOwn(msg, "id") && !msg.method && globalThis.__permWaiters?.has(msg.id)) {
-    const resolve = globalThis.__permWaiters.get(msg.id)
-    globalThis.__permWaiters.delete(msg.id)
+  if (Object.hasOwn(msg, "id") && !msg.method && permWaiters.has(msg.id)) {
+    const resolve = permWaiters.get(msg.id)
+    permWaiters.delete(msg.id)
     resolve(msg.result)
     return
   }
 
-  if (Object.hasOwn(msg, "id") && !msg.method && globalThis.__clientRpcWaiters?.has(msg.id)) {
-    const resolve = globalThis.__clientRpcWaiters.get(msg.id)
-    globalThis.__clientRpcWaiters.delete(msg.id)
+  if (Object.hasOwn(msg, "id") && !msg.method && clientRpcWaiters.has(msg.id)) {
+    const resolve = clientRpcWaiters.get(msg.id)
+    clientRpcWaiters.delete(msg.id)
     resolve(msg)
     return
   }
 
   switch (msg.method) {
-    case "initialize":
+    case "initialize": {
       if (process.env.MOCK_ACP_CATALOG_FAIL === "1") {
         sendAcp({
           jsonrpc: "2.0",
@@ -810,15 +1001,23 @@ async function handleAcpMessage(msg) {
         })
         return
       }
+      const httpMcp = process.env.MOCK_ACP_HTTP_MCP === "1"
       sendAcp({
         jsonrpc: "2.0",
         id: msg.id,
         result: {
           protocolVersion: 1,
           serverInfo: { name: "mock-opencode-acp", version: "2.5.1" },
+          ...(httpMcp ? {
+            agentCapabilities: {
+              mcpCapabilities: { http: true, sse: false },
+              sessionCapabilities: { close: {}, delete: {} },
+            },
+          } : {}),
         },
       })
       return
+    }
     case "session/new": {
       if (process.env.MOCK_ACP_NO_SESSION_ID === "1") {
         sendAcp({
@@ -853,6 +1052,8 @@ async function handleAcpMessage(msg) {
       }
       sessionCount++
       const sessionId = `sess_mock_${process.pid}_${sessionCount}`
+      const state = createSessionState(sessionId, msg.params?.cwd || "")
+      const firstMcp = Array.isArray(msg.params?.mcpServers) ? msg.params.mcpServers[0] : null
       recordLog({
         event: "session_new",
         sessionId,
@@ -860,6 +1061,7 @@ async function handleAcpMessage(msg) {
         accountEmail: activeCredential()?.value?.metadata?.email || "",
         xdgDataHome: process.env.XDG_DATA_HOME || "",
         mcpCount: Array.isArray(msg.params?.mcpServers) ? msg.params.mcpServers.length : 0,
+        mcpTransport: firstMcp ? (firstMcp.type === "http" ? "http" : "stdio") : "none",
         lightEnv: {
           OPENCODE_DISABLE_FILEWATCHER: process.env.OPENCODE_DISABLE_FILEWATCHER ?? null,
           OPENCODE_DISABLE_MODELS_FETCH: process.env.OPENCODE_DISABLE_MODELS_FETCH ?? null,
@@ -867,8 +1069,8 @@ async function handleAcpMessage(msg) {
           OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS ?? null,
         },
       })
-      if (Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers[0]) {
-        await startMcpServer(msg.params.mcpServers[0])
+      if (firstMcp) {
+        await startSessionMcp(state, firstMcp)
       }
       const startDelayMs = Number(process.env.MOCK_ACP_START_DELAY_MS || 0)
       if (startDelayMs > 0) {
@@ -880,13 +1082,14 @@ async function handleAcpMessage(msg) {
         id: msg.id,
         result: {
           sessionId,
-          configOptions: buildConfigOptions(currentModel, currentEffort),
+          configOptions: buildConfigOptions(state.model, state.effort),
         },
       })
       return
     }
     case "session/set_config_option": {
-      const { configId, value } = msg.params || {}
+      const { sessionId, configId, value } = msg.params || {}
+      const state = getSessionState(sessionId)
       if (
         configId === "model"
         && process.env.MOCK_ACP_FAIL_SET_MODEL
@@ -899,39 +1102,65 @@ async function handleAcpMessage(msg) {
         })
         return
       }
+      const target = state || createSessionState(sessionId || "default")
       if (configId === "model") {
-        currentModel = value
-        currentEffort = "high"
+        target.model = value
+        target.effort = "high"
       } else if (configId === "effort") {
-        currentEffort = value
+        target.effort = value
       }
-      recordLog({ event: "set_config_option", configId, value, currentModel, currentEffort })
+      recordLog({ event: "set_config_option", sessionId, configId, value, currentModel: target.model, currentEffort: target.effort })
       sendAcp({
         jsonrpc: "2.0",
         id: msg.id,
         result: {
-          configOptions: buildConfigOptions(currentModel, currentEffort),
+          configOptions: buildConfigOptions(target.model, target.effort),
         },
       })
       return
     }
     case "session/prompt":
-      void handlePrompt(msg.id, msg.params || {})
+      void handlePrompt(msg.id, msg.params || {}).catch(err => {
+        sendAcp({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32000, message: err?.message || "Prompt failed" },
+        })
+      })
       return
-    case "session/cancel":
-      recordLog({ event: "session_cancel", sessionId: msg.params?.sessionId })
-      if (cancelWaiter && process.env.MOCK_ACP_WEDGED_CANCEL !== "1") {
-        const w = cancelWaiter
-        cancelWaiter = null
+    case "session/cancel": {
+      const sid = msg.params?.sessionId
+      const state = getSessionState(sid)
+      recordLog({ event: "session_cancel", sessionId: sid })
+      if (state?.cancelWaiter && process.env.MOCK_ACP_WEDGED_CANCEL !== "1") {
+        const w = state.cancelWaiter
+        state.cancelWaiter = null
         w()
       }
       sendAcp({ jsonrpc: "2.0", id: msg.id, result: {} })
       return
-    case "session/delete":
-      recordLog({ event: "session_delete", sessionId: msg.params?.sessionId })
-      await stopMcpServer()
+    }
+    case "session/close": {
+      const sid = msg.params?.sessionId
+      const state = getSessionState(sid)
+      recordLog({ event: "session_close", sessionId: sid })
+      if (state) {
+        await stopSessionMcp(state)
+      }
       sendAcp({ jsonrpc: "2.0", id: msg.id, result: {} })
       return
+    }
+    case "session/delete": {
+      const sid = msg.params?.sessionId
+      const state = getSessionState(sid)
+      recordLog({ event: "session_delete", sessionId: sid })
+      if (state) {
+        await stopSessionMcp(state)
+        sessions.delete(sid)
+      }
+      sendAcp({ jsonrpc: "2.0", id: msg.id, result: {} })
+      return
+    }
     default:
       if (Object.hasOwn(msg, "id")) {
         sendAcp({
@@ -957,11 +1186,19 @@ process.stdin.on("data", chunk => {
     } catch {
       continue
     }
-    void handleAcpMessage(msg)
+    void handleAcpMessage(msg).catch(err => {
+      if (Object.hasOwn(msg, "id")) {
+        sendAcp({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32603, message: err?.message || "Internal mock error" },
+        })
+      }
+    })
   }
 })
 
 process.stdin.on("close", async () => {
-  await stopMcpServer()
+  await stopAllSessionMcps()
   process.exit(0)
 })

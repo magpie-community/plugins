@@ -37,7 +37,7 @@ export function accountsDir(env = process.env) {
     return path.resolve(env.OPENCODE_ACP_ACCOUNTS_DIR)
   }
   const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
-  return path.join(base, "magpie-opencode-acp", "accounts")
+  return path.join(base, "magpie-google-ai-plan", "accounts")
 }
 
 export function profileDirOf(profileId, env = process.env) {

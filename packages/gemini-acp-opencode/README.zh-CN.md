@@ -10,9 +10,9 @@
 - **隐私与 Google 无偿服务条款（Unpaid Services Terms）**：在 Google AI Ultra 上发出的请求适用 **Google 无偿服务条款（Unpaid Services Terms）**——Google 会记录提示词、代码与模型回复以改进其模型（包括通过人工审核），而本插件会将各 Agent 的完整对话经由该通道发送。
 - **非官方桥接与账号封禁风险**：虽然请求通过 OpenCode 的 ACP 协议（`opencode acp`）桥接/反向代理发出，但面向第三方 Agent 仍属非官方桥接用法，**不保证不会封号或停用账号**。
 - **凭据、系统代理与后台进程的明文披露**：
-  - **凭据导出与复制**：会对本机已登录的 OpenCode 执行 `opencode auth export google-ai-plan`，并将导出的凭据（含 refresh token 与 DPoP 密钥）复制/导入到 `~/.local/state/magpie-opencode-acp/accounts/` 下的独立隔离 OpenCode 目录。
+  - **凭据导出与复制**：会对本机已登录的 OpenCode 执行 `opencode auth export google-ai-plan`，并将导出的凭据（含 refresh token 与 DPoP 密钥）复制/导入到 `~/.local/state/magpie-google-ai-plan/accounts/` 下的独立隔离 OpenCode 目录。
   - **系统代理读取**：在 Windows 上，若未设置 `HTTPS_PROXY` / `HTTP_PROXY`，会从注册表读取 WinINET 系统代理（可通过 `OPENCODE_ACP_NO_SYSTEM_PROXY=1` 关闭）。
-  - **进程数与内存占用**：默认每个账号最多保留 **3** 个、全局最多保留 **6** 个 `opencode acp` 进程（每个进程约占 300 MB 内存）；空闲满 **5 分钟**后进程会自动停止退出（完全空闲时后台 `opencode` 进程数为 0）；推测性预热待机（standby）**默认关闭**（可通过 `OPENCODE_ACP_STANDBY=1` 显式开启）。
+  - **进程数与内存占用**：每个活跃账号复用 **1 个共享 `opencode acp` 进程**承载多个隔离会话（默认每账号最多 **3** 个热会话、全局最多 **6** 个），并通过进程内 Streamable HTTP MCP 服务（`lib/mcp-http.mjs`）桥接工具（OpenCode 支持 HTTP MCP 时不拉起额外 `mcp-server.mjs` 子进程，否则自动回退到 stdio）。认证探测默认启用 `--standalone`，避免拉起常驻后台的 `opencode serve --service` 守护进程。空闲满 **5 分钟**后会话与共享进程会自动停止退出（完全空闲时后台 `opencode` 进程数为 0）；推测性预热待机（standby）**默认关闭**（可通过 `OPENCODE_ACP_STANDBY=1` 显式开启）。
 
 ## 与 `agy-tui`、`gcp-ai` 及 `gemini-web` 的区别
 
@@ -25,7 +25,7 @@
 
 ## 核心特性
 
-- **多账号隔离目录管理** — 基于 `~/.local/state/magpie-opencode-acp/accounts/<profileId>` 隔离各账号的 OpenCode XDG 运行环境。支持三种接入方式：绑定本机 CLI 登录（执行 `opencode auth export google-ai-plan` 将 refresh token 与 DPoP 密钥复制到隔离备份/目录，防止本机 CLI 切号影响 Magpie）、通过临时 `opencode serve` 发起浏览器 Google OAuth 添加独立 Google AI Ultra 账号，以及批量导入 `opencode auth export google-ai-plan` 导出的 JSON。内置基于 Google `sub` / `profileId` / `email` / `credentialId` 的账号去重（`auth.same`）与默认账号漂移校验。
+- **多账号隔离目录管理** — 基于 `~/.local/state/magpie-google-ai-plan/accounts/<profileId>` 隔离各账号的 OpenCode XDG 运行环境。支持三种接入方式：绑定本机 CLI 登录（执行 `opencode auth export google-ai-plan` 将 refresh token 与 DPoP 密钥复制到隔离备份/目录，防止本机 CLI 切号影响 Magpie）、通过临时 `opencode serve` 发起浏览器 Google OAuth 添加独立 Google AI Ultra 账号，以及批量导入 `opencode auth export google-ai-plan` 导出的 JSON。内置基于 Google `sub` / `profileId` / `email` / `credentialId` 的账号去重（`auth.same`）与默认账号漂移校验。
 - **按账号动态发现模型与思考档位** — 通过探测 `opencode acp` 的 `session/new` 与 `session/set_config_option` 自动发现各账号可用的全部 `google-ai-plan/*` 模型及其支持的思考强度（`minimal`、`low`、`medium`、`high`、`xhigh`），支持按账号独立磁盘缓存（24 小时 TTL）与静态兜底列表。
 - **基于 MCP 的完整客户端工具桥接** — 为每个隔离的 ACP 工作目录自动挂载轻量级 stdio MCP 桥接服务（`mcp-server.mjs`），同时通过权限配置沙箱化禁用 OpenCode 内置工具（`"*": "deny"`、`"bridge*": "allow"`）。当模型触发客户端工具调用时，自动以 `stop_reason: "tool_use"` 暂停 SSE 流，并在客户端返回 `tool_result`（含 base64 图片等多模态内容及 `<system-reminder>` 附加上下文）后无缝续接。
 - **Gemini 兼容的 JSON Schema 清洗** — 递归展开本地 `#/...` `$ref` 引用（含环路检测与深度保护），将 `const` 转为 `enum`，归一化元组 `items`，保证数组具有合法类型化的 `items`，并移除悬空 `required` 字段，避免复杂客户端工具定义触发 Gemini `400` 校验错误。
@@ -85,8 +85,8 @@ magpie plugin on "$env:USERPROFILE\.config\magpie\local-plugins\gemini-acp-openc
 
 在 Magpie 供应商面板点击「添加另一个密钥」或执行 `magpie plugin login google-ai-plan` 时，支持三种多账号接入方式：
 
-1. **使用 Google 登录（优先复用本地 OpenCode）**：优先绑定当前本机已登录的 `opencode` CLI 账号，并执行 `opencode auth export google-ai-plan` 将凭据（含 refresh token 与 DPoP 密钥）复制/导入到 `~/.local/state/magpie-opencode-acp/accounts/` 下的隔离备份目录（`kept*`），即使后续在终端切换或退出本机 CLI 账号也不会影响 Magpie 正常调用。若本机 CLI 尚未登录，会直接拉起浏览器 Google OAuth 完成登录，无需先手动执行 `opencode auth login`。若 Magpie 中已存在另一个默认本机账号，会自动把当前 `google-ai-plan` 凭据导出到独立隔离的 XDG 目录（同一账号重复隔离时原地复用已有目录），避免相互覆盖。
-2. **浏览器登录添加 Google AI 订阅账号**：在全新的隔离 XDG 目录（`~/.local/state/magpie-opencode-acp/accounts/<profileId>`）中启动临时 `opencode serve` 发起浏览器 Google OAuth，自动为 Google 授权链接追加 `prompt=select_account` 方便直接切换账号，并在同一账号重新登录成功后自动清理被替换的旧隔离目录。
+1. **使用 Google 登录（优先复用本地 OpenCode）**：优先绑定当前本机已登录的 `opencode` CLI 账号，并执行 `opencode auth export google-ai-plan` 将凭据（含 refresh token 与 DPoP 密钥）复制/导入到 `~/.local/state/magpie-google-ai-plan/accounts/` 下的隔离备份目录（`kept*`），即使后续在终端切换或退出本机 CLI 账号也不会影响 Magpie 正常调用。若本机 CLI 尚未登录，会直接拉起浏览器 Google OAuth 完成登录，无需先手动执行 `opencode auth login`。若 Magpie 中已存在另一个默认本机账号，会自动把当前 `google-ai-plan` 凭据导出到独立隔离的 XDG 目录（同一账号重复隔离时原地复用已有目录），避免相互覆盖。
+2. **浏览器登录添加 Google AI 订阅账号**：在全新的隔离 XDG 目录（`~/.local/state/magpie-google-ai-plan/accounts/<profileId>`）中启动临时 `opencode serve` 发起浏览器 Google OAuth，自动为 Google 授权链接追加 `prompt=select_account` 方便直接切换账号，并在同一账号重新登录成功后自动清理被替换的旧隔离目录。
 3. **批量 JSON 导入**：在 Magpie 导入入口粘贴或选择 `opencode auth export google-ai-plan`（或 `opencode auth export`）导出的 JSON，插件会自动筛选 `google-ai-plan` 凭据、去重并逐一导入独立隔离目录；重复导入同一账号时自动原地复用原目录更新凭据。
 
 全部登录与导入流程均全链路透传 Magpie 的取消信号（`AbortSignal`），中途取消会立即终止临时 `opencode serve` / CLI 子进程并清理未完成的隔离目录。各账号在运行时完全隔离 XDG 目录、模型目录缓存以及默认 3 槽热会话池（全局默认最多 6 槽，空闲 5 分钟后自动停止退出）。当某一账号返回 `401`（含无可用备份时的本机 CLI 切号漂移检测）、`403` 或 `429`（带 `Retry-After`）时，Magpie 可平滑故障转移至其他可用账号。
@@ -96,19 +96,20 @@ magpie plugin on "$env:USERPROFILE\.config\magpie\local-plugins\gemini-acp-openc
 | 变量名 | 说明 |
 | --- | --- |
 | `OPENCODE_ACP_BIN` / `OPENCODE_BIN` | 可选，显式指定 `opencode` 可执行文件路径（默认自动探测 `PATH`、`~/.opencode/bin`、`pnpm`、`npm` 等常见安装位置）。 |
-| `OPENCODE_ACP_ACCOUNTS_DIR` | 可选，覆盖多账号隔离 XDG 目录根路径（默认为 `$XDG_STATE_HOME/magpie-opencode-acp/accounts` 或 `~/.local/state/magpie-opencode-acp/accounts`）。 |
+| `OPENCODE_ACP_ACCOUNTS_DIR` | 可选，覆盖多账号隔离 XDG 目录根路径（默认为 `$XDG_STATE_HOME/magpie-google-ai-plan/accounts` 或 `~/.local/state/magpie-google-ai-plan/accounts`）。 |
 | `OPENCODE_ACP_CATALOG_CACHE` | 可选，覆盖默认账号的模型目录磁盘缓存 JSON 文件路径（隔离账号各自保存在其目录内的 `catalog.json`）。 |
 | `OPENCODE_ACP_NO_SYSTEM_PROXY` | Windows 下设为 `1` 可禁用在未设置 `HTTPS_PROXY` / `HTTP_PROXY` 时自动继承 WinINET 系统代理（`HKCU\...\Internet Settings`）。 |
 | `OPENCODE_BRIDGE_MCP_TRACE` | 可选，指定 JSONL 文件路径以记录 MCP stdio 调试追踪日志。 |
-| `OPENCODE_ACP_MAX_PROCS` | 每个账号的 ACP 热会话进程上限，正整数，默认 `3`。 |
-| `OPENCODE_ACP_MAX_TOTAL_PROCS` | 所有账号的 ACP 热会话进程上限，正整数，默认 `6`，且不低于单账号上限。 |
+| `OPENCODE_ACP_MCP_TRANSPORT` | MCP 桥接传输方式（`auto`、`http` 或 `stdio`）。默认 `auto`：当 OpenCode CLI 声明 `mcpCapabilities.http` 时自动启用零子进程的进程内 Streamable HTTP MCP（`lib/mcp-http.mjs`），否则自动回退至 `mcp-server.mjs` stdio。 |
+| `OPENCODE_ACP_MAX_PROCS` | 每个账号的 ACP 热会话上限（复用该账号的 1 个共享 `opencode acp` 进程），正整数，默认 `3`。 |
+| `OPENCODE_ACP_MAX_TOTAL_PROCS` | 所有账号的 ACP 热会话上限，正整数，默认 `6`，且不低于单账号上限。 |
 | `OPENCODE_ACP_IDLE_TTL_MS` | 空闲 `opencode acp` 热会话的主动回收超时时间（毫秒，默认 `300000` 即 5 分钟；超时后自动终止进程）。 |
 | `OPENCODE_ACP_STANDBY` | 推测性预热待机（standby）**默认关闭**（不额外占用空闲进程内存）。设为 `1`、`true`、`on` 或 `yes` 可在未达单账号与全局上限时于启动会话后预热 1 个待机进程。 |
 | `OPENCODE_ACP_STANDBY_TTL_MS` | 开启 `OPENCODE_ACP_STANDBY=1` 后，待机进程的存活超时时间（毫秒，默认 `120000` 即 2 分钟）。 |
 | `OPENCODE_ACP_THINKING` | 设为 `0`、`false` 或 `off` 时，响应中省略 ACP 思考片段。 |
 | `OPENCODE_ACP_EFFORT` | 覆盖请求的思考档位，可设为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`none` 或 `off`。 |
 | `OPENCODE_ACP_HISTORY_TTL_MS` | 桥接遗留会话的保留时长，单位为毫秒，默认 24 小时。设为 `0` 可禁用清理。 |
-| `OPENCODE_ACP_STATE_DIR` | `made-sessions.json` 的存放目录。仅设置 `OPENCODE_ACP_ACCOUNTS_DIR` 时使用该目录下的 `.made-sessions.json`。两者均未设置时使用 `$XDG_STATE_HOME/magpie-opencode-acp` 或 `~/.local/state/magpie-opencode-acp`。 |
+| `OPENCODE_ACP_STATE_DIR` | `made-sessions.json` 的存放目录。仅设置 `OPENCODE_ACP_ACCOUNTS_DIR` 时使用该目录下的 `.made-sessions.json`。两者均未设置时使用 `$XDG_STATE_HOME/magpie-google-ai-plan` 或 `~/.local/state/magpie-google-ai-plan`。 |
 | `OPENCODE_ACP_AUTH_CACHE_MS` | 无 `kept*` 隔离备份的旧默认 CLI 账号校验缓存窗口（毫秒，默认 `300000` 即 5 分钟；过期后走 stale-while-revalidate 后台异步刷新，不阻塞请求热路径）。 |
 
 - 拉起的 `opencode` 子进程默认注入轻量启动开关（`OPENCODE_DISABLE_FILEWATCHER=1`、`OPENCODE_DISABLE_MODELS_FETCH=1`、`OPENCODE_DISABLE_AUTOUPDATE=1`、`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`，支持外部环境变量显式覆盖）。纯文本无工具会话按需跳过挂载 `mcp-server.mjs`，若同会话后续轮次新增工具则自动重建带 MCP 的会话并回收旧无-MCP 会话。
@@ -154,6 +155,7 @@ npm run test:live
 | `test/opencode-cli.test.mjs` | ANSI 剥离与认证输出解析、Windows WinINET 系统代理与 `ProxyOverride` 注入、`.cmd` 垫片解析、隔离工作区沙箱、ACP 目录探测与 TTL 缓存、进程树清理 |
 | `test/opencode2.test.mjs` | OpenCode 2.x `defineProviderPlugin` 适配层（`setup` 生命周期、OAuth/API Key 鉴权、令牌续期持久化、模型缓存兜底、`wrapFetch` 请求头改写） |
 | `test/mcp-server.test.mjs` | `mcp-server.mjs` JSON-RPC 2.0 stdio 分帧（>16 MiB 超大帧恢复、重复在途 ID 拦截、`notifications/cancelled`、`watch` 推送、TCP 控制故障处理） |
+| `test/mcp-http.test.mjs` | `lib/mcp-http.mjs` 进程内 Streamable HTTP MCP 服务（Bearer Token 鉴权、JSON-RPC 错误码、并行 `tools/call`、`notifications/cancelled`、断连取消、SSE `notifications/tools/list_changed` 与按会话 `DELETE` 自动关闭） |
 | `test/acp-session.test.mjs` | `OpencodeAcpSession` 生命周期、`classifyAcpError` 错误映射（可故障转移的 `401`/`403`、`429` `Retry-After`）、本机 TCP 控制通道 Token 鉴权、`updateTools` 同步、模型/思考档位切换、`expectedMessages` 一致性、`reapAllSessionsSync` |
 | `test/bridge-mock.test.mjs` | 基于 `test/fixtures/mock-opencode-acp.mjs` 的 `/v1/messages` 与 `/v1/messages/count_tokens` 全链路集成测试（会话复用、主动空闲回收、按需预热待机与进程上限控制、多模型并行探测、同模型 `503 busy` 互斥、启动中止与异常清理、并行/交错/缺失 `tool_result`、权限沙箱、HTTP 错误透传、子进程崩溃恢复、单账号 3 槽/全局 6 槽 LRU 淘汰、浏览器 OAuth / 自动隔离 / 漂移保护 / 批量导入） |
 | `test/tool-schema.test.mjs` | Schema 展开、正则兼容、Gemini 数组项、工具选择 |
@@ -178,11 +180,12 @@ Magpie Gateway ──► magpie-gemini-acp-opencode (index.mjs)
                      ├── lib/history.mjs            (历史匹配和工具轮次恢复)
                      ├── lib/session-ledger.mjs     (遗留会话账簿、进程探测与 Windows 命令处理)
                      ├── lib/opencode-cli.mjs   (CLI 探测、登录与目录检查、跨平台进程树回收)
-                     └── lib/acp-session.mjs    (与 `opencode acp` 的 stdio JSON-RPC + 本机 TCP 控制服务)
+                     ├── lib/mcp-http.mjs       (进程内 Streamable HTTP MCP 服务，默认主传输)
+                     └── lib/acp-session.mjs    (按账号共享 `opencode acp` Worker + 多会话复用)
                            ▲
-                           │  localhost TCP (随机 Token 鉴权的 list / watch / call)
+                           │  本机 HTTP MCP（默认）或 TCP + stdio `mcp-server.mjs`（回退）
                            ▼
-                     mcp-server.mjs (由 `opencode acp` 启动的 stdio MCP Server `bridge`)
+                     opencode acp（每账号 1 个共享进程，HTTP 模式下 0 个额外 MCP 子进程）
 ```
 
 ## 许可证

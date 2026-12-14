@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import fs from "node:fs"
 import { forgetMadeSession, recordMadeSession, scheduleOrphanPrune, windowsTreeKill } from "./session-ledger.mjs"
 import { historyRows, lastAssistantCalls, latestAssistantRunStart, matchesHistory, sameHistory } from "./history.mjs"
 import { randomUUID } from "node:crypto"
@@ -12,6 +13,7 @@ import {
   closestEffort,
   toolResultToMcpContent,
 } from "./anthropic.mjs"
+import { closeAllHttpMcpSync, registerHttpMcpRoute } from "./mcp-http.mjs"
 import {
   createIsolatedWorkspace,
   deleteOrphanSession,
@@ -37,6 +39,7 @@ const MAX_STDERR_CHARS = 16 * 1024
 
 export const activeSessions = new Set()
 export const standbyPool = new Map()
+export const workerPool = new Map()
 
 function appendCappedStderr(chunks, chunk) {
   let text = typeof chunk === "string" ? chunk : chunk.toString("utf8")
@@ -139,6 +142,363 @@ function buildMcpServersSpec(controlPort, controlToken) {
       env: mcpEnv,
     },
   ]
+}
+
+function wantsHttpMcp(worker) {
+  const raw = (process.env.OPENCODE_ACP_MCP_TRANSPORT || "auto").trim().toLowerCase()
+  if (raw === "stdio") return false
+  if (raw === "http") return true
+  return Boolean(worker?.supportsHttpMcp)
+}
+
+function buildHttpMcpServersSpec(httpRoute) {
+  return [
+    {
+      type: "http",
+      name: "bridge",
+      url: httpRoute.url,
+      headers: httpRoute.headers,
+    },
+  ]
+}
+
+async function removeWorkspaceDir(worker, dir) {
+  if (!dir) return
+  await removeDirSafe(dir)
+  if (worker && !worker.dead && fs.existsSync(dir)) {
+    worker.deferDirCleanup(dir)
+  }
+}
+
+async function closeAndDeleteRemoteSession(worker, sessionId, ledgerEntry, recordPromise) {
+  if (!worker || worker.dead || !sessionId) {
+    if (recordPromise) await recordPromise.catch(() => {})
+    return
+  }
+  if (worker.supportsSessionClose) {
+    await Promise.race([
+      worker.rpc("session/close", { sessionId }, { timeoutMs: 1000, allowDead: true }).catch(() => {}),
+      new Promise(r => {
+        const t = setTimeout(r, 1000)
+        t.unref?.()
+      }),
+    ])
+  }
+  await Promise.race([
+    worker.rpc("session/delete", { sessionId }, { timeoutMs: 1500, allowDead: true })
+      .then(async () => {
+        await recordPromise?.catch(() => {})
+        if (ledgerEntry) await forgetMadeSession(ledgerEntry).catch(() => {})
+      })
+      .catch(() => {}),
+    new Promise(r => {
+      const t = setTimeout(r, 1500)
+      t.unref?.()
+    }),
+  ])
+}
+
+class AcpProcess {
+  constructor({ key, cliPath, accountKey, accountEnv }) {
+    this.key = key
+    this.cliPath = cliPath
+    this.accountKey = accountKey
+    this.accountEnv = accountEnv
+
+    this.workerDir = createIsolatedWorkspace("Shared ACP worker")
+    this.deferredDirs = new Set()
+    this.child = spawnOpencode(cliPath, ["acp"], {
+      cwd: this.workerDir,
+      ...(accountEnv ? { env: accountEnv } : {}),
+      accountEnv: false,
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+
+    this.rpcSeq = 1
+    this.rpcWaiters = new Map()
+    this.stdoutBuffer = ""
+    this.stderrChunks = []
+    this.holders = new Set()
+    this.sessions = new Map()
+
+    this.supportsHttpMcp = false
+    this.supportsSessionClose = false
+    this.supportsSessionDelete = false
+
+    this.initPromise = null
+    this.dead = false
+    this.disposing = false
+    this.disposePromise = null
+
+    this.child.stdin?.on("error", () => {})
+    this.child.stdout?.on("data", chunk => this.#onStdout(chunk))
+    this.child.stderr?.on("data", chunk => {
+      appendCappedStderr(this.stderrChunks, chunk)
+    })
+    this.child.on("error", err => this.#onProcessClose(err))
+    this.child.on("close", code => {
+      const detail = this.stderrChunks.join("").trim()
+      this.#onProcessClose(new Error(detail || `opencode acp exited (${code})`))
+    })
+  }
+
+  isAlive() {
+    return !this.dead && !this.disposing && Boolean(this.child && !this.child.killed && this.child.exitCode === null)
+  }
+
+  acquire(holder) {
+    this.holders.add(holder)
+  }
+
+  async release(holder) {
+    this.holders.delete(holder)
+    if (this.holders.size === 0 && !this.disposing) {
+      await this.dispose()
+    }
+  }
+
+  registerSession(sessionId, handler) {
+    if (sessionId) this.sessions.set(sessionId, handler)
+  }
+
+  unregisterSession(sessionId, handler) {
+    if (sessionId && this.sessions.get(sessionId) === handler) {
+      this.sessions.delete(sessionId)
+    }
+  }
+
+  deferDirCleanup(dir) {
+    if (dir) this.deferredDirs.add(dir)
+  }
+
+  ensureReady() {
+    if (this.dead || this.disposing) {
+      return Promise.reject(new Error("opencode acp worker is closed"))
+    }
+    if (!this.initPromise) {
+      this.initPromise = this.rpc("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: "magpie-google-ai-plan", version: "0.1.0" },
+      }).then(result => {
+        const caps = result?.agentCapabilities || {}
+        this.supportsHttpMcp = Boolean(caps.mcpCapabilities?.http)
+        this.supportsSessionClose = Boolean(caps.sessionCapabilities?.close)
+        this.supportsSessionDelete = Boolean(caps.sessionCapabilities?.delete)
+        return result
+      }).catch(err => {
+        if (!this.dead) {
+          this.#onProcessClose(err)
+          void this.dispose()
+        }
+        throw err
+      })
+    }
+    return this.initPromise
+  }
+
+  sendRaw(payload, { allowDead = false } = {}) {
+    if ((!allowDead && this.dead) || !this.child?.stdin?.writable) return false
+    try {
+      this.child.stdin.write(JSON.stringify(payload) + "\n")
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  rpc(method, params, { timeoutMs = RPC_TIMEOUT_MS, allowDead = false } = {}) {
+    if (!allowDead && this.dead) return Promise.reject(new Error("opencode acp session is closed"))
+    const id = this.rpcSeq++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.rpcWaiters.delete(id)
+        reject(new Error(`opencode acp ${method} timed out`))
+      }, timeoutMs)
+      timer.unref?.()
+      this.rpcWaiters.set(id, { resolve, reject, timer })
+      if (!this.sendRaw({ jsonrpc: "2.0", id, method, params }, { allowDead })) {
+        this.rpcWaiters.delete(id)
+        clearTimeout(timer)
+        reject(new Error(`failed to send ${method}`))
+      }
+    })
+  }
+
+  #onStdout(chunk) {
+    this.stdoutBuffer += chunk.toString("utf8")
+    let start = 0
+    let nl
+    while ((nl = this.stdoutBuffer.indexOf("\n", start)) >= 0) {
+      const line = this.stdoutBuffer.slice(start, nl).trim()
+      start = nl + 1
+      if (!line) continue
+      let msg
+      try {
+        msg = JSON.parse(line)
+      } catch {
+        continue
+      }
+      this.#handleIncoming(msg)
+    }
+    this.stdoutBuffer = start < this.stdoutBuffer.length ? this.stdoutBuffer.slice(start) : ""
+  }
+
+  #handleIncoming(msg) {
+    if (Object.hasOwn(msg, "id") && !msg.method) {
+      const w = this.rpcWaiters.get(msg.id)
+      if (!w) return
+      this.rpcWaiters.delete(msg.id)
+      clearTimeout(w.timer)
+      if (msg.error) {
+        const err = new Error(formatRpcError(msg.error))
+        err.rpcCode = msg.error?.code
+        err.rpcData = msg.error?.data
+        w.reject(err)
+      } else {
+        w.resolve(msg.result)
+      }
+      return
+    }
+
+    if (msg.method === "session/update") {
+      const sid = msg.params?.sessionId
+      const target = (sid ? this.sessions.get(sid) : null)
+        || (!sid && this.sessions.size === 1 ? [...this.sessions.values()][0] : null)
+      target?._onSessionUpdate?.(msg.params)
+      return
+    }
+
+    if (msg.method === "session/request_permission" && Object.hasOwn(msg, "id")) {
+      const sid = msg.params?.sessionId
+      const target = (sid ? this.sessions.get(sid) : null)
+        || (!sid && this.sessions.size === 1 ? [...this.sessions.values()][0] : null)
+      if (target && typeof target._onPermissionRequest === "function") {
+        target._onPermissionRequest(msg.id, msg.params)
+      } else {
+        this.sendRaw({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { outcome: { outcome: "cancelled" } },
+        })
+      }
+      return
+    }
+
+    if (Object.hasOwn(msg, "id") && msg.method) {
+      this.sendRaw({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32601, message: `Method not found: ${msg.method}` },
+      })
+    }
+  }
+
+  #onProcessClose(err) {
+    if (this.dead) return
+    this.dead = true
+    this.disposing = true
+    if (workerPool.get(this.key) === this) {
+      workerPool.delete(this.key)
+    }
+    for (const [, w] of this.rpcWaiters) {
+      clearTimeout(w.timer)
+      w.reject(err)
+    }
+    this.rpcWaiters.clear()
+    const holders = [...this.holders]
+    this.holders.clear()
+    this.sessions.clear()
+    for (const holder of holders) {
+      try { holder._onWorkerClosed?.(err) } catch {}
+    }
+    const dir = this.workerDir
+    this.workerDir = null
+    const extraDirs = [...this.deferredDirs]
+    this.deferredDirs.clear()
+    void removeDirSafe(dir)
+    for (const d of extraDirs) void removeDirSafe(d)
+  }
+
+  async dispose() {
+    if (this.disposePromise) return this.disposePromise
+    this.disposing = true
+    if (workerPool.get(this.key) === this) {
+      workerPool.delete(this.key)
+    }
+    this.disposePromise = (async () => {
+      this.dead = true
+      for (const [, w] of this.rpcWaiters) {
+        clearTimeout(w.timer)
+        w.reject(new Error("opencode acp worker stopped"))
+      }
+      this.rpcWaiters.clear()
+      this.sessions.clear()
+      this.holders.clear()
+      const child = this.child
+      this.child = null
+      try { child?.stdin?.end() } catch {}
+      if (child?.pid) await killProcessTree(child.pid)
+      this.stderrChunks.length = 0
+      const dir = this.workerDir
+      this.workerDir = null
+      const extraDirs = [...this.deferredDirs]
+      this.deferredDirs.clear()
+      await removeDirSafe(dir)
+      for (const d of extraDirs) await removeDirSafe(d)
+    })()
+    return this.disposePromise
+  }
+
+  disposeSync({ killChild = true } = {}) {
+    if (workerPool.get(this.key) === this) {
+      workerPool.delete(this.key)
+    }
+    this.disposing = true
+    this.dead = true
+    for (const [, w] of this.rpcWaiters) {
+      clearTimeout(w.timer)
+    }
+    this.rpcWaiters.clear()
+    this.sessions.clear()
+    this.holders.clear()
+    const child = this.child
+    this.child = null
+    try { child?.stdin?.end() } catch {}
+    if (killChild && child?.pid) killProcessTreeSync(child.pid)
+    this.stderrChunks.length = 0
+    removeDirSyncSafe(this.workerDir)
+    this.workerDir = null
+    for (const d of this.deferredDirs) removeDirSyncSafe(d)
+    this.deferredDirs.clear()
+  }
+}
+
+function acquireWorker(cliPath, accountKey, accountEnv, holder) {
+  const key = standbyKey(cliPath, accountKey)
+  let worker = workerPool.get(key)
+  if (worker && worker.isAlive()) {
+    worker.acquire(holder)
+    return worker
+  }
+  worker = new AcpProcess({ key, cliPath, accountKey, accountEnv })
+  worker.acquire(holder)
+  workerPool.set(key, worker)
+  return worker
+}
+
+export async function stopWorkersForAccount(accountKey) {
+  const matching = [...workerPool.values()].filter(w => (w.accountKey || "default") === accountKey)
+  for (const w of matching) {
+    if (workerPool.get(w.key) === w) workerPool.delete(w.key)
+  }
+  await Promise.allSettled(matching.map(w => w.dispose()))
+}
+
+export async function stopAllWorkers() {
+  const workers = [...workerPool.values()]
+  workerPool.clear()
+  await Promise.allSettled(workers.map(w => w.dispose()))
 }
 
 function isSessionHeld(entry) {
@@ -389,32 +749,38 @@ async function disposeStandby(entry) {
   if (standbyPool.get(entry.key) === entry) {
     standbyPool.delete(entry.key)
   }
+  const httpRoute = entry.httpMcpRoute
+  entry.httpMcpRoute = null
+  httpRoute?.close()
   const controlHost = entry.controlHost
   entry.controlHost = null
   closeControlHost(controlHost)
 
-  const deleteFn = entry.deleteSession
-  const child = entry.child
+  const worker = entry.worker
+  const sid = entry.sessionId
+  const ledger = entry.ledgerEntry
+  const recPromise = entry.ledgerRecordPromise
   const dir = entry.workspaceDir
-  entry.deleteSession = null
+  entry.sessionId = null
+  entry.ledgerEntry = null
+  entry.ledgerRecordPromise = null
+  entry.workspaceDir = null
+  entry.worker = null
+  entry.child = null
 
   entry.disposePromise = (async () => {
-    if (entry.sessionId && deleteFn && child && !child.killed && child.exitCode === null) {
-      await deleteFn().catch(() => {})
-    } else if (entry.ledgerRecordPromise) {
-      await entry.ledgerRecordPromise.catch(() => {})
+    if (worker && sid) {
+      worker.unregisterSession(sid, entry)
     }
-    for (const [, w] of entry.rpcWaiters) {
-      clearTimeout(w.timer)
-      w.reject(new Error("Standby disposed"))
+    if (sid && worker && !worker.dead) {
+      await closeAndDeleteRemoteSession(worker, sid, ledger, recPromise)
+    } else if (recPromise) {
+      await recPromise.catch(() => {})
     }
-    entry.rpcWaiters.clear()
-    entry.child = null
-    entry.workspaceDir = null
-    entry.sessionId = null
-    try { child?.stdin?.end() } catch {}
-    if (child?.pid) await killProcessTree(child.pid)
-    await removeDirSafe(dir)
+    if (worker) {
+      await worker.release(entry)
+    }
+    await removeWorkspaceDir(worker, dir)
   })()
   return entry.disposePromise
 }
@@ -429,20 +795,26 @@ function disposeStandbySync(entry, { killChild = true } = {}) {
   if (standbyPool.get(entry.key) === entry) {
     standbyPool.delete(entry.key)
   }
+  const httpRoute = entry.httpMcpRoute
+  entry.httpMcpRoute = null
+  httpRoute?.closeSync()
   const controlHost = entry.controlHost
   entry.controlHost = null
   closeControlHost(controlHost)
-  for (const [, w] of entry.rpcWaiters) {
-    clearTimeout(w.timer)
-  }
-  entry.rpcWaiters.clear()
-  const child = entry.child
+  const worker = entry.worker
+  const sid = entry.sessionId
   const dir = entry.workspaceDir
+  entry.worker = null
   entry.child = null
   entry.workspaceDir = null
   entry.sessionId = null
-  try { child?.stdin?.end() } catch {}
-  if (killChild && child?.pid) killProcessTreeSync(child.pid)
+  if (worker) {
+    if (sid) worker.unregisterSession(sid, entry)
+    worker.holders.delete(entry)
+    if (worker.holders.size === 0) {
+      worker.disposeSync({ killChild })
+    }
+  }
   removeDirSyncSafe(dir)
 }
 
@@ -452,21 +824,18 @@ function createStandbyEntry(cliPath, account, profile = null) {
   const key = standbyKey(cliPath, acctKey)
   const env = account?.dir ? accountEnv(account.dir, process.env) : undefined
   const workspaceDir = createIsolatedWorkspace(prof.instructions, prof.workDir, { model: prof.model })
-  const child = spawnOpencode(cliPath, ["acp"], {
-    cwd: workspaceDir,
-    ...(env ? { env } : {}),
-    accountEnv: false,
-    stdio: ["pipe", "pipe", "pipe"],
-  })
 
   const entry = {
     key,
     cliPath,
     accountKey: acctKey,
     profile: prof,
+    tools: prof.tools,
     claimedProfile: null,
     workspaceDir,
-    child,
+    worker: null,
+    child: null,
+    httpMcpRoute: null,
     controlHost: null,
     sessionId: null,
     configOptions: [],
@@ -475,187 +844,99 @@ function createStandbyEntry(cliPath, account, profile = null) {
     defaultEffort: null,
     ledgerEntry: null,
     ledgerRecordPromise: null,
-    deleteSession: null,
-    rpcSeq: 1,
-    rpcWaiters: new Map(),
-    stdoutBuffer: "",
-    stderrChunks: [],
     ready: false,
     dead: false,
     claimed: false,
     timer: null,
     disposePromise: null,
     readyPromise: null,
-    detachListeners: null,
-  }
-
-  const sendRaw = (payload, { allowDead = false } = {}) => {
-    if ((!allowDead && entry.dead) || !entry.child?.stdin?.writable) return false
-    try {
-      entry.child.stdin.write(JSON.stringify(payload) + "\n")
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  const rpc = (method, params, timeoutMs = RPC_TIMEOUT_MS, { allowDead = false } = {}) => {
-    if (!allowDead && entry.dead) return Promise.reject(new Error("Standby closed"))
-    const id = entry.rpcSeq++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        entry.rpcWaiters.delete(id)
-        reject(new Error(`standby ${method} timed out`))
-      }, timeoutMs)
-      timer.unref?.()
-      entry.rpcWaiters.set(id, { resolve, reject, timer })
-      if (!sendRaw({ jsonrpc: "2.0", id, method, params }, { allowDead })) {
-        entry.rpcWaiters.delete(id)
-        clearTimeout(timer)
-        reject(new Error(`standby failed to send ${method}`))
+    _onWorkerClosed: () => {
+      if (entry.dead) return
+      entry.dead = true
+      if (entry.timer) {
+        clearTimeout(entry.timer)
+        entry.timer = null
       }
-    })
-  }
-
-  entry.deleteSession = async () => {
-    const sid = entry.sessionId
-    const ledger = entry.ledgerEntry
-    const recPromise = entry.ledgerRecordPromise
-    if (!sid) return
-    entry.sessionId = null
-    await Promise.race([
-      rpc("session/delete", { sessionId: sid }, 1500, { allowDead: true })
-        .then(async () => {
-          await recPromise?.catch(() => {})
-          if (ledger) await forgetMadeSession(ledger).catch(() => {})
-        })
-        .catch(() => {}),
-      new Promise(r => {
-        const t = setTimeout(r, 1500)
-        t.unref?.()
-      }),
-    ])
-  }
-
-  const onStdout = chunk => {
-    entry.stdoutBuffer += chunk.toString("utf8")
-    let start = 0
-    let nl
-    while ((nl = entry.stdoutBuffer.indexOf("\n", start)) >= 0) {
-      const line = entry.stdoutBuffer.slice(start, nl).trim()
-      start = nl + 1
-      if (!line) continue
-      let msg
-      try {
-        msg = JSON.parse(line)
-      } catch {
-        continue
+      if (standbyPool.get(entry.key) === entry) {
+        standbyPool.delete(entry.key)
       }
-      if (Object.hasOwn(msg, "id") && !msg.method) {
-        const w = entry.rpcWaiters.get(msg.id)
-        if (!w) continue
-        entry.rpcWaiters.delete(msg.id)
-        clearTimeout(w.timer)
-        if (msg.error) w.reject(new Error(formatRpcError(msg.error)))
-        else w.resolve(msg.result)
-      }
-    }
-    entry.stdoutBuffer = start < entry.stdoutBuffer.length ? entry.stdoutBuffer.slice(start) : ""
+      const httpRoute = entry.httpMcpRoute
+      entry.httpMcpRoute = null
+      httpRoute?.close()
+      const controlHost = entry.controlHost
+      entry.controlHost = null
+      closeControlHost(controlHost)
+      const dir = entry.workspaceDir
+      entry.workspaceDir = null
+      entry.worker = null
+      entry.child = null
+      entry.sessionId = null
+      void removeDirSafe(dir)
+    },
   }
 
-  const onStderr = chunk => {
-    appendCappedStderr(entry.stderrChunks, chunk)
-  }
-
-  const onDead = err => {
-    if (entry.dead) return
-    entry.dead = true
-    if (entry.timer) {
-      clearTimeout(entry.timer)
-      entry.timer = null
-    }
-    if (standbyPool.get(entry.key) === entry) {
-      standbyPool.delete(entry.key)
-    }
-    const controlHost = entry.controlHost
-    entry.controlHost = null
-    closeControlHost(controlHost)
-    for (const [, w] of entry.rpcWaiters) {
-      clearTimeout(w.timer)
-      w.reject(err)
-    }
-    entry.rpcWaiters.clear()
-    const dir = entry.workspaceDir
-    entry.workspaceDir = null
-    entry.child = null
-    entry.sessionId = null
-    void removeDirSafe(dir)
-  }
-
-  const onError = err => onDead(err)
-  const onClose = code => onDead(new Error(entry.stderrChunks.join("").trim() || `standby exited (${code})`))
-
-  child.stdin?.on("error", () => {})
-  child.stdout?.on("data", onStdout)
-  child.stderr?.on("data", onStderr)
-  child.on("error", onError)
-  child.on("close", onClose)
-
-  entry.detachListeners = () => {
-    child.stdout?.removeListener("data", onStdout)
-    child.stderr?.removeListener("data", onStderr)
-    child.removeListener("error", onError)
-    child.removeListener("close", onClose)
-  }
+  const worker = acquireWorker(cliPath, acctKey, env, entry)
+  entry.worker = worker
+  entry.child = worker.child
 
   entry.readyPromise = (async () => {
     try {
-      const initRpc = rpc("initialize", {
-        protocolVersion: 1,
-        clientCapabilities: {},
-        clientInfo: { name: "magpie-opencode-acp", version: "0.1.0" },
-      })
-      let hostReady = Promise.resolve()
-      if (prof.mcpEnabled) {
-        entry.controlHost = createControlHost({ tools: prof.tools })
-        hostReady = startControlServerForHost(entry.controlHost)
-      }
-      await Promise.all([initRpc, hostReady])
-      if (entry.dead) return false
+      await worker.ensureReady()
+      if (entry.dead || worker.dead) return false
 
       // If a mismatched request already claimed this standby before session/new started,
-      // skip the speculative session/new so the caller can immediately reuse the initialized child.
+      // skip the speculative session/new so the caller can immediately reuse the initialized worker.
       if (
         entry.claimed
         && entry.claimedProfile
         && (entry.claimedProfile.instructions !== prof.instructions || entry.claimedProfile.workDir !== prof.workDir)
       ) {
-        if (entry.controlHost) {
-          closeControlHost(entry.controlHost)
-          entry.controlHost = null
-        }
         entry.ready = true
         return true
       }
 
-      const mcpServers = prof.mcpEnabled && entry.controlHost
-        ? buildMcpServersSpec(entry.controlHost.port, entry.controlHost.token)
-        : []
-      const warmed = await rpc("session/new", { cwd: workspaceDir, mcpServers })
-      if (entry.dead) {
+      let mcpServers = []
+      if (prof.mcpEnabled) {
+        if (wantsHttpMcp(worker)) {
+          entry.httpMcpRoute = await registerHttpMcpRoute(entry)
+          if (entry.dead || worker.dead) {
+            entry.httpMcpRoute.close()
+            entry.httpMcpRoute = null
+            return false
+          }
+          mcpServers = buildHttpMcpServersSpec(entry.httpMcpRoute)
+        } else {
+          entry.controlHost = createControlHost({ tools: prof.tools })
+          await startControlServerForHost(entry.controlHost)
+          if (entry.dead || worker.dead) {
+            closeControlHost(entry.controlHost)
+            entry.controlHost = null
+            return false
+          }
+          mcpServers = buildMcpServersSpec(entry.controlHost.port, entry.controlHost.token)
+        }
+      }
+
+      const warmed = await worker.rpc("session/new", { cwd: workspaceDir, mcpServers })
+      if (entry.dead || worker.dead) {
         if (warmed?.sessionId) {
-          entry.sessionId = warmed.sessionId
-          entry.ledgerEntry = {
+          const orphanLedger = {
             profileId: account?.profileId,
             accountDir: account?.dir,
             sessionId: warmed.sessionId,
           }
-          entry.ledgerRecordPromise = recordMadeSession(entry.ledgerEntry).catch(() => {})
+          const recPromise = recordMadeSession(orphanLedger).catch(() => {})
+          if (!worker.dead) {
+            await closeAndDeleteRemoteSession(worker, warmed.sessionId, orphanLedger, recPromise)
+          } else {
+            await recPromise
+          }
         }
         return false
       }
       if (warmed?.sessionId) {
         entry.sessionId = warmed.sessionId
+        worker.registerSession(entry.sessionId, entry)
         entry.configOptions = Array.isArray(warmed.configOptions) ? warmed.configOptions : []
         entry.ledgerEntry = {
           profileId: account?.profileId,
@@ -670,14 +951,14 @@ function createStandbyEntry(cliPath, account, profile = null) {
         entry.defaultEffort = extractDefaultEffort(entry.configOptions)
 
         // Pre-configure model/effort while sitting idle so Tier 1 adoption takes ~0ms in configureModelAndEffort
-        if (!entry.claimed && !entry.dead && (prof.model || prof.effort !== null || !prof.thinkingEnabled)) {
+        if (!entry.claimed && !entry.dead && !worker.dead && (prof.model || prof.effort !== null || !prof.thinkingEnabled)) {
           try {
             if (prof.model && entry.currentModel !== prof.model) {
-              const res = await rpc("session/set_config_option", {
+              const res = await worker.rpc("session/set_config_option", {
                 sessionId: entry.sessionId,
                 configId: "model",
                 value: prof.model,
-              }, 5000)
+              }, { timeoutMs: 5000 })
               if (Array.isArray(res?.configOptions)) {
                 entry.configOptions = res.configOptions
                 const nextEff = entry.configOptions.find(o => o.id === "effort" || o.category === "thought_level")
@@ -686,18 +967,18 @@ function createStandbyEntry(cliPath, account, profile = null) {
               }
               entry.currentModel = prof.model
             }
-            if (!entry.claimed && !entry.dead) {
+            if (!entry.claimed && !entry.dead && !worker.dead) {
               const targetEffort = resolveTargetEffort(entry.configOptions, {
                 thinkingEnabled: prof.thinkingEnabled,
                 effort: prof.effort,
                 defaultEffort: entry.defaultEffort,
               })
               if (targetEffort && entry.currentEffort !== targetEffort) {
-                const res = await rpc("session/set_config_option", {
+                const res = await worker.rpc("session/set_config_option", {
                   sessionId: entry.sessionId,
                   configId: "effort",
                   value: targetEffort,
-                }, 5000)
+                }, { timeoutMs: 5000 })
                 if (Array.isArray(res?.configOptions)) {
                   entry.configOptions = res.configOptions
                 }
@@ -707,7 +988,7 @@ function createStandbyEntry(cliPath, account, profile = null) {
           } catch {}
         }
       }
-      if (entry.dead) return false
+      if (entry.dead || worker.dead) return false
       entry.ready = true
       if (!entry.claimed) {
         entry.timer = setTimeout(() => {
@@ -875,6 +1156,7 @@ export class OpencodeAcpSession {
     this.pendingBgDelete = null
     this.bgDeletes = new Set()
     this.bgDeleteEntries = new Set()
+    this.worker = null
     this.child = null
     this.sessionId = null
     this.configOptions = []
@@ -882,6 +1164,8 @@ export class OpencodeAcpSession {
     this.currentEffort = null
     this.defaultEffort = null
 
+    this.httpMcpRoute = null
+    this.mcpTransport = null
     this.controlHost = null
     this.controlServer = null
     this.controlPort = 0
@@ -889,9 +1173,6 @@ export class OpencodeAcpSession {
     this.watchSockets = new Set()
     this.listWaiters = new Set()
 
-    this.rpcSeq = 1
-    this.rpcWaiters = new Map()
-    this.stdoutBuffer = ""
     this.stderrChunks = []
     this.lastRetryNotice = ""
 
@@ -906,35 +1187,12 @@ export class OpencodeAcpSession {
     activeSessions.add(this)
   }
 
-  #attachChildListeners(child) {
-    child.stdin?.on("error", () => {})
-    child.stdout?.on("data", chunk => this.#onStdout(chunk))
-    child.stderr?.on("data", chunk => {
-      appendCappedStderr(this.stderrChunks, chunk)
-    })
-    child.on("error", err => this.#onProcessClose(err))
-    child.on("close", code => {
-      const detail = this.stderrChunks.join("").trim()
-      this.#onProcessClose(new Error(detail || `opencode acp exited (${code})`))
-    })
-  }
-
   #scheduleBgDelete(bg) {
     if (!bg?.sessionId) return
     const { sessionId, ledgerEntry, recordPromise } = bg
+    const worker = this.worker
     if (ledgerEntry) this.bgDeleteEntries.add(ledgerEntry)
-    const task = Promise.race([
-      this.#rpc("session/delete", { sessionId }, { timeoutMs: 1500 })
-        .then(async () => {
-          await recordPromise?.catch(() => {})
-          if (ledgerEntry) await forgetMadeSession(ledgerEntry).catch(() => {})
-        })
-        .catch(() => {}),
-      new Promise(r => {
-        const t = setTimeout(r, 1500)
-        t.unref?.()
-      }),
-    ]).finally(() => {
+    const task = closeAndDeleteRemoteSession(worker, sessionId, ledgerEntry, recordPromise).finally(() => {
       this.bgDeletes.delete(task)
       if (ledgerEntry) this.bgDeleteEntries.delete(ledgerEntry)
     })
@@ -966,7 +1224,7 @@ export class OpencodeAcpSession {
         await disposeStandby(standby)
         throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
       }
-      if (ready && !standby.dead && standby.child && !standby.child.killed && standby.child.exitCode === null) {
+      if (ready && !standby.dead && standby.worker && standby.worker.isAlive()) {
         const sameContext =
           standby.profile.instructions === this.instructions
           && standby.profile.workDir === this.workDir
@@ -974,23 +1232,22 @@ export class OpencodeAcpSession {
           standby.profile.mcpEnabled === this.mcpEnabled
           || (standby.profile.mcpEnabled && !this.mcpEnabled && this.explicitEnableMcp !== false)
 
-        standby.detachListeners?.()
-        this.child = standby.child
-        this.rpcSeq = standby.rpcSeq
-        this.stderrChunks = standby.stderrChunks
-        const leftoverStdout = standby.stdoutBuffer
+        const worker = standby.worker
+        worker.acquire(this)
+        worker.holders.delete(standby)
+        this.worker = worker
+        this.child = worker.child
+        standby.worker = null
         standby.child = null
-        standby.stdoutBuffer = ""
-        this.#attachChildListeners(this.child)
-        if (leftoverStdout) this.#onStdout(Buffer.from(leftoverStdout, "utf8"))
         adoptedStandby = true
 
         if (sameContext && mcpCompatible && standby.sessionId) {
-          // Tier 1: exact context + compatible MCP -> adopt pre-created workspace, session, and MCP control server (~0.5ms)
+          // Tier 1: exact context + compatible MCP -> adopt pre-created workspace, session, and MCP channel (~0.5ms)
           this.workspaceDir = standby.workspaceDir
           standby.workspaceDir = null
           this.sessionId = standby.sessionId
           standby.sessionId = null
+          worker.registerSession(this.sessionId, this)
           this.configOptions = standby.configOptions
           this.currentModel = standby.currentModel
           this.currentEffort = standby.currentEffort
@@ -1001,9 +1258,21 @@ export class OpencodeAcpSession {
             standby.ledgerEntry = null
             standby.ledgerRecordPromise = null
           }
-          if (standby.profile.mcpEnabled && standby.controlHost) {
+          if (standby.profile.mcpEnabled && standby.httpMcpRoute) {
             const requestedTools = this.tools
             this.mcpEnabled = true
+            this.mcpTransport = "http"
+            this.httpMcpRoute = standby.httpMcpRoute
+            standby.httpMcpRoute = null
+            this.tools = standby.tools
+            this.toolsJson = null
+            this.toolsListResponse = null
+            this.httpMcpRoute.setOwner(this)
+            await this.updateTools(requestedTools)
+          } else if (standby.profile.mcpEnabled && standby.controlHost) {
+            const requestedTools = this.tools
+            this.mcpEnabled = true
+            this.mcpTransport = "stdio"
             this.controlHost = standby.controlHost
             standby.controlHost = null
             this.controlServer = this.controlHost.server
@@ -1020,11 +1289,16 @@ export class OpencodeAcpSession {
           }
           adoptedSession = true
         } else {
+          if (standby.httpMcpRoute) {
+            standby.httpMcpRoute.close()
+            standby.httpMcpRoute = null
+          }
           if (standby.controlHost) {
             closeControlHost(standby.controlHost)
             standby.controlHost = null
           }
           if (standby.sessionId) {
+            worker.unregisterSession(standby.sessionId, standby)
             this.pendingBgDelete = {
               sessionId: standby.sessionId,
               ledgerEntry: standby.ledgerEntry,
@@ -1058,61 +1332,85 @@ export class OpencodeAcpSession {
       return
     }
 
-    if (!reusedWorkspace) {
-      this.workspaceDir = createIsolatedWorkspace(this.instructions, this.workDir, { model: this.initialModel })
-    }
-    if (this.mcpEnabled) {
-      await this.#startControlServer()
-    }
-    if (this.stopping || this.dead) {
-      throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
-    }
-
     if (!adoptedStandby) {
-      this.child = spawnOpencode(this.cliPath, ["acp"], {
+      this.worker = acquireWorker(this.cliPath, this.accountKey, this.accountEnv, this)
+      this.child = this.worker.child
+    }
+
+    try {
+      if (!reusedWorkspace) {
+        this.workspaceDir = createIsolatedWorkspace(this.instructions, this.workDir, { model: this.initialModel })
+      }
+      await this.worker.ensureReady()
+      if (this.stopping || this.dead) {
+        throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
+      }
+
+      let mcpServers = []
+      if (this.mcpEnabled) {
+        if (wantsHttpMcp(this.worker)) {
+          this.httpMcpRoute = await registerHttpMcpRoute(this)
+          this.mcpTransport = "http"
+          mcpServers = buildHttpMcpServersSpec(this.httpMcpRoute)
+        } else {
+          await this.#startControlServer()
+          this.mcpTransport = "stdio"
+          mcpServers = buildMcpServersSpec(this.controlPort, this.controlToken)
+        }
+      }
+      if (this.stopping || this.dead) {
+        throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
+      }
+
+      const created = await this.#rpc("session/new", {
         cwd: this.workspaceDir,
-        ...(this.accountEnv ? { env: this.accountEnv } : {}),
-        accountEnv: false,
-        stdio: ["pipe", "pipe", "pipe"],
+        mcpServers,
       })
-      this.#attachChildListeners(this.child)
 
-      await this.#rpc("initialize", {
-        protocolVersion: 1,
-        clientCapabilities: {},
-        clientInfo: { name: "magpie-opencode-acp", version: "0.1.0" },
+      if (this.pendingBgDelete) {
+        const bg = this.pendingBgDelete
+        this.pendingBgDelete = null
+        this.#scheduleBgDelete(bg)
+      }
+
+      this.sessionId = created?.sessionId
+      this.configOptions = Array.isArray(created?.configOptions) ? created.configOptions : []
+      if (!this.sessionId) {
+        throw new BridgeError(502, "opencode acp did not return a sessionId")
+      }
+      this.ledgerEntry.sessionId = this.sessionId
+      this.ledgerRecordPromise = recordMadeSession(this.ledgerEntry).catch(() => {})
+      if (this.stopping || this.dead) {
+        if (this.worker && !this.worker.dead) {
+          await closeAndDeleteRemoteSession(this.worker, this.sessionId, this.ledgerEntry, this.ledgerRecordPromise)
+        }
+        throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
+      }
+      this.worker.registerSession(this.sessionId, this)
+      scheduleOrphanPrune({
+        held: isSessionHeld,
+        deleteSession: (entry, signal) => deleteOrphanSession(this.cliPath, entry, signal),
       })
+      const modelOpt = this.configOptions.find(o => o.id === "model")
+      if (modelOpt?.currentValue) this.currentModel = modelOpt.currentValue
+      const effortOpt = this.configOptions.find(o => o.id === "effort" || o.category === "thought_level")
+      if (effortOpt?.currentValue) this.currentEffort = String(effortOpt.currentValue).toLowerCase()
+      this.defaultEffort = extractDefaultEffort(this.configOptions)
+    } catch (err) {
+      if (!this.sessionId) {
+        this.#closeControlResources()
+        if (this.pendingBgDelete && this.worker && !this.worker.dead) {
+          const bg = this.pendingBgDelete
+          this.pendingBgDelete = null
+          await closeAndDeleteRemoteSession(this.worker, bg.sessionId, bg.ledgerEntry, bg.recordPromise).catch(() => {})
+        }
+        const worker = this.worker
+        this.worker = null
+        this.child = null
+        if (worker) await worker.release(this)
+      }
+      throw err
     }
-
-    const mcpServers = this.mcpEnabled ? buildMcpServersSpec(this.controlPort, this.controlToken) : []
-
-    const created = await this.#rpc("session/new", {
-      cwd: this.workspaceDir,
-      mcpServers,
-    })
-
-    if (this.pendingBgDelete) {
-      const bg = this.pendingBgDelete
-      this.pendingBgDelete = null
-      this.#scheduleBgDelete(bg)
-    }
-
-    this.sessionId = created?.sessionId
-    this.configOptions = Array.isArray(created?.configOptions) ? created.configOptions : []
-    if (!this.sessionId) {
-      throw new BridgeError(502, "opencode acp did not return a sessionId")
-    }
-    this.ledgerEntry.sessionId = this.sessionId
-    this.ledgerRecordPromise = recordMadeSession(this.ledgerEntry).catch(() => {})
-    scheduleOrphanPrune({
-      held: isSessionHeld,
-      deleteSession: (entry, signal) => deleteOrphanSession(this.cliPath, entry, signal),
-    })
-    const modelOpt = this.configOptions.find(o => o.id === "model")
-    if (modelOpt?.currentValue) this.currentModel = modelOpt.currentValue
-    const effortOpt = this.configOptions.find(o => o.id === "effort" || o.category === "thought_level")
-    if (effortOpt?.currentValue) this.currentEffort = String(effortOpt.currentValue).toLowerCase()
-    this.defaultEffort = extractDefaultEffort(this.configOptions)
   }
 
   async #startControlServer() {
@@ -1148,6 +1446,12 @@ export class OpencodeAcpSession {
     this.tools = newTools
     this.toolsJson = nextJson
     this.toolsListResponse = null
+    if (this.httpMcpRoute) {
+      if (!this.dead) {
+        await this.httpMcpRoute.notifyToolsChanged({ waitMs })
+      }
+      return true
+    }
     if (this.controlHost) {
       this.controlHost.tools = newTools
       this.controlHost.toolsJson = nextJson
@@ -1612,62 +1916,7 @@ export class OpencodeAcpSession {
     return turn.cancelPromise
   }
 
-  #onStdout(chunk) {
-    this.stdoutBuffer += chunk.toString("utf8")
-    let start = 0
-    let nl
-    while ((nl = this.stdoutBuffer.indexOf("\n", start)) >= 0) {
-      const line = this.stdoutBuffer.slice(start, nl).trim()
-      start = nl + 1
-      if (!line) continue
-      let msg
-      try {
-        msg = JSON.parse(line)
-      } catch {
-        continue
-      }
-      this.#handleIncoming(msg)
-    }
-    this.stdoutBuffer = start < this.stdoutBuffer.length ? this.stdoutBuffer.slice(start) : ""
-  }
-
-  #handleIncoming(msg) {
-    if (Object.hasOwn(msg, "id") && !msg.method) {
-      const w = this.rpcWaiters.get(msg.id)
-      if (!w) return
-      this.rpcWaiters.delete(msg.id)
-      clearTimeout(w.timer)
-      if (msg.error) {
-        const err = new Error(formatRpcError(msg.error))
-        err.rpcCode = msg.error?.code
-        err.rpcData = msg.error?.data
-        w.reject(err)
-      } else {
-        w.resolve(msg.result)
-      }
-      return
-    }
-
-    if (msg.method === "session/update") {
-      this.#onSessionUpdate(msg.params)
-      return
-    }
-
-    if (msg.method === "session/request_permission" && Object.hasOwn(msg, "id")) {
-      this.#onPermissionRequest(msg.id, msg.params)
-      return
-    }
-
-    if (Object.hasOwn(msg, "id") && msg.method) {
-      this.#sendRaw({
-        jsonrpc: "2.0",
-        id: msg.id,
-        error: { code: -32601, message: `Method not found: ${msg.method}` },
-      })
-    }
-  }
-
-  #onPermissionRequest(id, params) {
+  _onPermissionRequest(id, params) {
     const toolCall = params?.toolCall || {}
     const rawName = String(toolCall.name || toolCall.title || params?.permission || "")
     const stripped = rawName.replace(/^bridge[_/:]/, "")
@@ -1685,7 +1934,7 @@ export class OpencodeAcpSession {
     })
   }
 
-  #onSessionUpdate(params) {
+  _onSessionUpdate(params) {
     const update = params?.update
     if (!update) return
     const turn = this.turn
@@ -1719,43 +1968,26 @@ export class OpencodeAcpSession {
   }
 
   #sendRaw(payload) {
-    if (this.dead || !this.child?.stdin?.writable) return false
-    try {
-      this.child.stdin.write(JSON.stringify(payload) + "\n")
-      return true
-    } catch {
-      return false
-    }
+    if (this.dead || !this.worker) return false
+    return this.worker.sendRaw(payload)
   }
 
   #rpc(method, params, { timeoutMs = RPC_TIMEOUT_MS } = {}) {
-    if (this.dead) return Promise.reject(new Error("opencode acp session is closed"))
-    const id = this.rpcSeq++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.rpcWaiters.delete(id)
-        reject(new Error(`opencode acp ${method} timed out`))
-      }, timeoutMs)
-      timer.unref?.()
-      this.rpcWaiters.set(id, { resolve, reject, timer })
-      if (!this.#sendRaw({ jsonrpc: "2.0", id, method, params })) {
-        this.rpcWaiters.delete(id)
-        clearTimeout(timer)
-        reject(new Error(`failed to send ${method}`))
-      }
-    })
+    if (this.dead || !this.worker) return Promise.reject(new Error("opencode acp session is closed"))
+    return this.worker.rpc(method, params, { timeoutMs })
+  }
+
+  _onWorkerClosed(err) {
+    this.#onProcessClose(err)
   }
 
   #onProcessClose(err) {
     if (this.dead) return
     this.dead = true
+    this.worker = null
+    this.child = null
     this.pendingBgDelete = null
     this.bgDeleteEntries.clear()
-    for (const [, w] of this.rpcWaiters) {
-      clearTimeout(w.timer)
-      w.reject(err)
-    }
-    this.rpcWaiters.clear()
     if (this.turn && !this.turn.done) {
       this.#finalizeTurnError(this.turn, err)
     }
@@ -1770,6 +2002,11 @@ export class OpencodeAcpSession {
   }
 
   #closeControlResources() {
+    if (this.httpMcpRoute) {
+      const route = this.httpMcpRoute
+      this.httpMcpRoute = null
+      route.close()
+    }
     if (this.controlHost) {
       const host = this.controlHost
       this.controlHost = null
@@ -1818,29 +2055,37 @@ export class OpencodeAcpSession {
       }
       this.turn = null
     }
+    const worker = this.worker
+    if (worker && this.sessionId) {
+      worker.unregisterSession(this.sessionId, this)
+    }
     const pendingBg = this.pendingBgDelete
     this.pendingBgDelete = null
     if (pendingBg) {
-      if (!skipDelete && !this.dead) {
+      if (!skipDelete && !this.dead && worker && !worker.dead) {
         this.#scheduleBgDelete(pendingBg)
       } else if (pendingBg.recordPromise) {
         await pendingBg.recordPromise.catch(() => {})
       }
     }
     const deleteTasks = []
-    if (!skipDelete && this.sessionId && !this.dead) {
-      deleteTasks.push(Promise.race([
-        this.#rpc("session/delete", { sessionId: this.sessionId }, { timeoutMs: 1500 })
-          .then(async () => {
-            await this.ledgerRecordPromise?.catch(() => {})
-            await forgetMadeSession(this.ledgerEntry)
-          })
-          .catch(() => {}),
-        new Promise(r => {
-          const t = setTimeout(r, 1500)
-          t.unref?.()
-        }),
-      ]))
+    if (!skipDelete && this.sessionId && !this.dead && worker && !worker.dead) {
+      deleteTasks.push(
+        closeAndDeleteRemoteSession(worker, this.sessionId, this.ledgerEntry, this.ledgerRecordPromise),
+      )
+    } else if (skipDelete && this.sessionId && !this.dead && worker && !worker.dead && worker.holders.size > 1 && worker.supportsSessionClose) {
+      deleteTasks.push(
+        Promise.race([
+          worker.rpc("session/close", { sessionId: this.sessionId }, { timeoutMs: 1000, allowDead: true }).catch(() => {}),
+          new Promise(r => {
+            const t = setTimeout(r, 1000)
+            t.unref?.()
+          }),
+        ]),
+      )
+      if (this.ledgerRecordPromise) {
+        deleteTasks.push(this.ledgerRecordPromise.catch(() => {}))
+      }
     } else if (this.ledgerRecordPromise) {
       deleteTasks.push(this.ledgerRecordPromise.catch(() => {}))
     }
@@ -1852,22 +2097,24 @@ export class OpencodeAcpSession {
     }
     this.bgDeleteEntries.clear()
     this.dead = true
-    for (const [, w] of this.rpcWaiters) {
-      clearTimeout(w.timer)
-      w.reject(new Error("Session stopped"))
-    }
-    this.rpcWaiters.clear()
     this.#closeControlResources()
-    try { this.child?.stdin?.end() } catch {}
-    if (this.child?.pid) await killProcessTree(this.child.pid)
+    const syntheticChild = !worker ? this.child : null
+    this.worker = null
+    this.child = null
+    if (worker) {
+      await worker.release(this)
+    } else if (syntheticChild?.pid) {
+      try { syntheticChild.stdin?.end() } catch {}
+      await killProcessTree(syntheticChild.pid)
+    }
     this.stderrChunks.length = 0
     activeSessions.delete(this)
     const dir = this.workspaceDir
     const standbyDir = this.standbyWorkspaceDir
     this.workspaceDir = null
     this.standbyWorkspaceDir = null
-    await removeDirSafe(dir)
-    if (standbyDir) await removeDirSafe(standbyDir)
+    await removeWorkspaceDir(worker, dir)
+    if (standbyDir) await removeWorkspaceDir(worker, standbyDir)
   }
 
   stopSync({ killChild = true } = {}) {
@@ -1878,7 +2125,7 @@ export class OpencodeAcpSession {
     }
     this.pendingBgDelete = null
     this.bgDeleteEntries.clear()
-    if (this.dead && !this.workspaceDir && !this.standbyWorkspaceDir) return
+    if (this.dead && !this.workspaceDir && !this.standbyWorkspaceDir && !this.worker && !this.child) return
     this.dead = true
     this.stopping = true
     if (this.turn && !this.turn.done) {
@@ -1887,8 +2134,20 @@ export class OpencodeAcpSession {
       this.turn = null
     }
     this.#closeControlResources()
-    try { this.child?.stdin?.end() } catch {}
-    if (killChild && this.child?.pid) killProcessTreeSync(this.child.pid)
+    const worker = this.worker
+    const syntheticChild = !worker ? this.child : null
+    this.worker = null
+    this.child = null
+    if (worker) {
+      if (this.sessionId) worker.unregisterSession(this.sessionId, this)
+      worker.holders.delete(this)
+      if (worker.holders.size === 0) {
+        worker.disposeSync({ killChild })
+      }
+    } else if (syntheticChild) {
+      try { syntheticChild.stdin?.end() } catch {}
+      if (killChild && syntheticChild.pid) killProcessTreeSync(syntheticChild.pid)
+    }
     this.stderrChunks.length = 0
     activeSessions.delete(this)
     removeDirSyncSafe(this.workspaceDir)
@@ -1901,9 +2160,13 @@ export class OpencodeAcpSession {
 export function reapAllSessionsSync({ platform = process.platform, spawn = spawnSync } = {}) {
   const sessions = [...activeSessions]
   const standbys = [...standbyPool.values()]
+  const workers = [...workerPool.values()]
   standbyPool.clear()
+  workerPool.clear()
+  closeAllHttpMcpSync()
   if (platform === "win32") {
     const pids = [
+      ...workers.map(worker => worker.child?.pid),
       ...sessions.map(session => session.child?.pid),
       ...sessions.map(session => session.pendingStandby?.child?.pid),
       ...standbys.map(entry => entry.child?.pid),
@@ -1915,4 +2178,5 @@ export function reapAllSessionsSync({ platform = process.platform, spawn = spawn
   }
   for (const session of sessions) session.stopSync({ killChild: platform !== "win32" })
   for (const entry of standbys) disposeStandbySync(entry, { killChild: platform !== "win32" })
+  for (const worker of workers) worker.disposeSync({ killChild: platform !== "win32" })
 }

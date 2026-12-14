@@ -99,8 +99,8 @@ export function formatRpcError(rpcError) {
   return parts.join(": ") || "ACP error"
 }
 
-export function resolveCmdShim(shimPath) {
-  if (!shimPath || process.platform !== "win32") return shimPath
+export function resolveCmdShim(shimPath, platform = process.platform) {
+  if (!shimPath || platform !== "win32") return shimPath
   if (!/\.(?:cmd|bat)$/i.test(shimPath)) return shimPath
   let body = ""
   try {
@@ -110,17 +110,43 @@ export function resolveCmdShim(shimPath) {
   }
   const dir = path.dirname(shimPath)
   const dp0 = dir.endsWith(path.sep) ? dir : dir + path.sep
+  const normalizeTarget = raw => {
+    const expanded = raw.replace(/%~dp0[\\/]?/gi, dp0)
+    return path.resolve(path.sep === "/" ? expanded.replace(/\\/g, "/") : expanded)
+  }
   const exeMatches = [...body.matchAll(/"([^"\r\n]*opencode\.exe)"/gi)]
   for (const m of exeMatches) {
-    const candidate = path.resolve(m[1].replace(/%~dp0\\?/gi, dp0))
+    const candidate = normalizeTarget(m[1])
     if (fs.existsSync(candidate)) return candidate
   }
   const unquoted = [...body.matchAll(/([^\s"'\r\n]*opencode\.exe)/gi)]
   for (const m of unquoted) {
-    const candidate = path.resolve(m[1].replace(/%~dp0\\?/gi, dp0))
+    const candidate = normalizeTarget(m[1])
     if (fs.existsSync(candidate)) return candidate
   }
   return shimPath
+}
+
+function isWinUnsupportedShim(filePath) {
+  if (/\.ps1$/i.test(filePath)) return true
+  if (/\.[^\\/]+$/.test(path.basename(filePath))) return false
+  let fd
+  try {
+    fd = fs.openSync(filePath, "r")
+    const buf = Buffer.alloc(64)
+    const n = fs.readSync(fd, buf, 0, buf.length, 0)
+    if (n >= 2 && buf[0] === 0x23 && buf[1] === 0x21) {
+      // Extensionless POSIX shebang script (e.g. pnpm/npm `#!/bin/sh` shim on Windows)
+      return true
+    }
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch {}
+    }
+  }
+  return false
 }
 
 const CLI_CACHE_TTL_MS = 60_000
@@ -142,23 +168,58 @@ function cliCacheKey() {
   ].join("\0")
 }
 
-function pickResolvedCandidate(candidates) {
+function isExistingFile(filePath) {
+  if (!filePath) return false
+  try {
+    return fs.statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+export function pickResolvedCandidate(candidates, platform = process.platform) {
   for (const raw of candidates) {
-    if (!raw || !fs.existsSync(raw)) continue
-    const resolved = resolveCmdShim(raw)
-    if (fs.existsSync(resolved) && !/\.(?:cmd|bat)$/i.test(resolved)) {
+    if (!isExistingFile(raw)) continue
+    if (platform === "win32" && isWinUnsupportedShim(raw)) {
+      const siblingExe = `${raw}.exe`
+      if (isExistingFile(siblingExe)) return siblingExe
+      const siblingCmd = `${raw}.cmd`
+      if (isExistingFile(siblingCmd)) {
+        const resolvedSibling = resolveCmdShim(siblingCmd, platform)
+        if (isExistingFile(resolvedSibling) && !/\.(?:cmd|bat|ps1)$/i.test(resolvedSibling)) {
+          return resolvedSibling
+        }
+      }
+      continue
+    }
+    const resolved = resolveCmdShim(raw, platform)
+    if (isExistingFile(resolved) && (platform !== "win32" || !/\.(?:cmd|bat|ps1)$/i.test(resolved))) {
       return resolved
     }
   }
   for (const raw of candidates) {
-    if (!raw || !fs.existsSync(raw)) continue
-    if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(raw)) {
-      try {
-        const body = fs.readFileSync(raw, "utf8")
-        if (/opencode\.exe/i.test(body) && resolveCmdShim(raw) === raw) {
-          continue
+    if (!isExistingFile(raw)) continue
+    if (platform === "win32") {
+      if (isWinUnsupportedShim(raw)) {
+        const siblingCmd = `${raw}.cmd`
+        if (isExistingFile(siblingCmd)) {
+          try {
+            const body = fs.readFileSync(siblingCmd, "utf8")
+            if (!(/opencode\.exe/i.test(body) && resolveCmdShim(siblingCmd, platform) === siblingCmd)) {
+              return siblingCmd
+            }
+          } catch {}
         }
-      } catch {}
+        continue
+      }
+      if (/\.(?:cmd|bat)$/i.test(raw)) {
+        try {
+          const body = fs.readFileSync(raw, "utf8")
+          if (/opencode\.exe/i.test(body) && resolveCmdShim(raw, platform) === raw) {
+            continue
+          }
+        } catch {}
+      }
     }
     return raw
   }
@@ -229,6 +290,8 @@ export function findOpencodeCli() {
     const home = os.homedir()
     candidates.push(
       path.join(home, ".opencode", "bin", "opencode"),
+      path.join(home, ".local", "bin", "opencode"),
+      path.join(home, ".local", "share", "pnpm", "opencode"),
       "/usr/local/bin/opencode",
       "/opt/homebrew/bin/opencode",
     )
@@ -401,23 +464,78 @@ export function applyLightweightOpencodeEnv(baseEnv = process.env, platform = pr
   return env
 }
 
+const LOOPBACK_NO_PROXY_ENTRIES = ["127.0.0.1", "localhost", "::1"]
+
+export function ensureLoopbackNoProxy(baseEnv = process.env, platform = process.platform) {
+  const env = { ...(baseEnv || process.env) }
+  const existingKeys = platform === "win32"
+    ? Object.keys(env).filter(k => k.toUpperCase() === "NO_PROXY")
+    : ["NO_PROXY", "no_proxy"].filter(k => env[k] !== undefined)
+
+  const seen = new Set()
+  const entries = []
+  let hasWildcard = false
+
+  for (const key of existingKeys) {
+    const raw = String(env[key] ?? "")
+    for (const part of raw.split(",")) {
+      const trimmed = part.trim()
+      if (!trimmed) continue
+      if (trimmed === "*") {
+        hasWildcard = true
+      }
+      const lower = trimmed.toLowerCase()
+      if (!seen.has(lower)) {
+        seen.add(lower)
+        entries.push(trimmed)
+      }
+    }
+  }
+
+  if (!hasWildcard) {
+    for (const host of LOOPBACK_NO_PROXY_ENTRIES) {
+      if (!seen.has(host)) {
+        seen.add(host)
+        entries.push(host)
+      }
+    }
+  }
+
+  const merged = hasWildcard ? "*" : entries.join(",")
+  if (platform === "win32") {
+    if (existingKeys.length > 0) {
+      for (const key of existingKeys) env[key] = merged
+    } else {
+      env.NO_PROXY = merged
+    }
+  } else {
+    env.NO_PROXY = merged
+    env.no_proxy = merged
+  }
+  return env
+}
+
 export function spawnOpencode(cliPath, args, opts = {}) {
   const { accountEnv: useAccountEnv = true, ...restOpts } = opts
   const scopedEnv = useAccountEnv
     ? currentAccountEnv(restOpts.env || process.env)
     : (restOpts.env || process.env)
   const lightEnv = applyLightweightOpencodeEnv(scopedEnv, process.platform)
+  const posixDetached = process.platform !== "win32" && restOpts.detached === undefined ? { detached: true } : {}
   if (/\.(?:mjs|cjs|js)$/i.test(cliPath)) {
+    const scriptEnv = ensureLoopbackNoProxy(lightEnv, process.platform)
     return spawn(process.execPath, [cliPath, ...args], {
+      ...posixDetached,
       ...restOpts,
-      env: lightEnv,
+      env: scriptEnv,
       windowsHide: true,
     })
   }
-  const env = process.platform === "win32" && !hasExplicitProxyConfig(lightEnv)
+  const proxyEnv = process.platform === "win32" && !hasExplicitProxyConfig(lightEnv)
     ? applySystemProxyEnv(lightEnv, detectWinSystemProxy())
     : lightEnv
-  const spawnOpts = { ...restOpts, env }
+  const env = ensureLoopbackNoProxy(proxyEnv, process.platform)
+  const spawnOpts = { ...posixDetached, ...restOpts, env }
   const spec = winCmdSpawnSpec(cliPath, args, process.platform, env)
   return spawn(spec.file, spec.args, { ...spawnOpts, windowsHide: true, ...spec.options })
 }
@@ -558,7 +676,7 @@ function runOpencodeCapture(cliPath, args, { timeoutMs = 10_000, input = null, e
   })
 }
 
-export async function probeAuth(cliPath, { timeoutMs = 10_000, standalone = Boolean(currentAccount()?.dir), signal } = {}) {
+export async function probeAuth(cliPath, { timeoutMs = 10_000, standalone = true, signal } = {}) {
   if (!cliPath) {
     return { signedIn: false, email: "", credentialId: "", accounts: [], entries: [], error: "opencode CLI not found on this machine" }
   }
@@ -574,7 +692,7 @@ export async function probeAuth(cliPath, { timeoutMs = 10_000, standalone = Bool
   if (parsedTextDirect.signedIn) return parsedTextDirect
 
   const combined = `${res.stderr}\n${res.stdout}`
-  if (res.code !== 0 && /unrecognized|unknown flag|invalid.*format|unexpected/i.test(combined)) {
+  if (res.code !== 0 && /unrecognized|unknown (?:flag|option|argument)|invalid.*format|unexpected/i.test(combined)) {
     const fallback = await runOpencodeCapture(cliPath, ["auth", "list"], { timeoutMs, signal })
     if (fallback.error) {
       return { signedIn: false, email: "", credentialId: "", accounts: [], entries: [], error: fallback.error }
@@ -592,7 +710,7 @@ export async function probeAuth(cliPath, { timeoutMs = 10_000, standalone = Bool
   return parsedTextDirect
 }
 
-export async function exportGoogleCredentials(cliPath, { timeoutMs = 15_000, standalone = Boolean(currentAccount()?.dir), signal } = {}) {
+export async function exportGoogleCredentials(cliPath, { timeoutMs = 15_000, standalone = true, signal } = {}) {
   if (!cliPath) return { ok: false, credentials: [], error: "opencode CLI not found on this machine" }
   const args = ["auth", "export", GOOGLE_PLAN_INTEGRATION_ID, ...(standalone ? ["--standalone"] : [])]
   const res = await runOpencodeCapture(cliPath, args, { timeoutMs, signal })
@@ -652,6 +770,9 @@ export async function killProcessTree(pid) {
     return
   }
   try {
+    process.kill(-pid, "SIGKILL")
+  } catch {}
+  try {
     process.kill(pid, "SIGKILL")
   } catch {}
 }
@@ -668,6 +789,9 @@ export function killProcessTreeSync(pid) {
     } catch {}
     return
   }
+  try {
+    process.kill(-pid, "SIGKILL")
+  } catch {}
   try {
     process.kill(pid, "SIGKILL")
   } catch {}
@@ -709,7 +833,7 @@ export function removeDirSyncSafe(dirPath, retries = 6) {
 }
 
 export function createIsolatedWorkspace(systemPrompt = "", callerWorkDir = "", { model = "" } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-opencode-acp-"))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-google-ai-plan-"))
   const config = {
     $schema: "https://opencode.ai/config.json",
     ...(model ? { model } : {}),
@@ -816,7 +940,7 @@ export async function probeAcpCatalog(cliPath, { timeoutMs = 20_000, signal } = 
     await rpc("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: "magpie-opencode-acp", version: "0.1.0" },
+      clientInfo: { name: "magpie-google-ai-plan", version: "0.1.0" },
     })
     const created = await rpc("session/new", { cwd: workDir, mcpServers: [] })
     const sessionId = created.sessionId
@@ -886,7 +1010,7 @@ export function catalogCachePath(profileDir = currentAccount()?.dir) {
   const base = process.platform === "win32"
     ? (process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"))
     : (process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"))
-  return path.join(base, "magpie", "opencode-acp-catalog.json")
+  return path.join(base, "magpie", "google-ai-plan-catalog.json")
 }
 
 export const CATALOG_CACHE_TTL_MS = 24 * 60 * 60 * 1000

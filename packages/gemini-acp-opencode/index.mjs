@@ -47,6 +47,7 @@ import {
   reapAllSessionsSync,
   standbyPool,
   stopAllStandby,
+  stopAllWorkers,
   stopStandbyForAccount,
   takeEvictableStandby,
   warmStandby,
@@ -154,7 +155,7 @@ async function accountOfAuth(getAuth) {
   }
 }
 
-async function resolveProfileAccountInfo(cliPath, { standalone = Boolean(currentAccount()?.dir), signal } = {}) {
+async function resolveProfileAccountInfo(cliPath, { standalone = true, signal } = {}) {
   const authInfo = await probeAuth(cliPath, { standalone, signal })
   let activeCred = null
   let exportedCreds = []
@@ -206,12 +207,12 @@ function startDefaultAuthProbe(cliPath) {
   const controller = new AbortController()
   const { signal } = controller
   const req = inAccount(null, async () => {
-    const authInfo = await probeAuth(cliPath, { standalone: false, signal })
+    const authInfo = await probeAuth(cliPath, { standalone: true, signal })
     let email = authInfo.email || ""
     let sub = ""
     let credentialId = authInfo.credentialId || ""
     if (authInfo.signedIn && !signal.aborted && (authInfo.accounts?.length || 0) > 1) {
-      const exp = await exportGoogleCredentials(cliPath, { standalone: false, signal })
+      const exp = await exportGoogleCredentials(cliPath, { standalone: true, signal })
       if (exp.ok && exp.credentials.length > 0) {
         const active = exp.credentials.find(c => c.active) || exp.credentials[0]
         if (active) {
@@ -852,6 +853,7 @@ export async function resetBridgeStateForTests() {
     await pendingAuthProbe.catch(() => {})
   }
   await stopAllStandby().catch(() => {})
+  await stopAllWorkers().catch(() => {})
   invalidateOpencodeCliCache()
 }
 
@@ -1048,7 +1050,7 @@ async function startBrowserOAuthFlow(cliPath, { isolate = true, selectAccount = 
         : null
       return inAccount(account, async () => {
         if (!profile) invalidateDefaultAuthCache()
-        const info = await resolveProfileAccountInfo(cliPath, { standalone: Boolean(profile), signal: cbSignal })
+        const info = await resolveProfileAccountInfo(cliPath, { standalone: true, signal: cbSignal })
         let models = []
         try {
           models = await probeAcpCatalog(cliPath, { signal: cbSignal })
@@ -1127,7 +1129,7 @@ export async function OpencodeAcpBridgePlugin() {
             }
             return inAccount(null, async () => {
               invalidateDefaultAuthCache()
-              const info = await resolveProfileAccountInfo(cliPath, { standalone: false, signal })
+              const info = await resolveProfileAccountInfo(cliPath, { standalone: true, signal })
               if (signal?.aborted) {
                 return failAutoLogin("Sign-in cancelled.")
               }

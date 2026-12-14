@@ -12,7 +12,8 @@ import pluginDefault, {
   resetBridgeStateForTests,
   resolveModelSpec,
 } from "../index.mjs"
-import { activeSessions, standbyPool } from "../lib/acp-session.mjs"
+import { activeSessions, standbyPool, workerPool } from "../lib/acp-session.mjs"
+import { getHttpMcpStats } from "../lib/mcp-http.mjs"
 import { isKeptProfileId } from "../lib/accounts.mjs"
 import { listCachedAccountCatalogs, removeDirSafe } from "../lib/opencode-cli.mjs"
 import { resetSessionLedgerForTests } from "../lib/session-ledger.mjs"
@@ -2181,12 +2182,15 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(activeSessions.size, 1)
       const firstSession = [...activeSessions][0]
       const firstPid = firstSession.child?.pid
-      assert.ok(firstPid, "first turn cold-started session must have a live child PID")
+      const firstSessionId = firstSession.sessionId
+      assert.ok(firstPid && firstSessionId, "first turn cold-started session must have a live child PID and sessionId")
       assert.equal(standbyPool.size, 1, "spawning under pool cap must replenish a new standby")
       const nextStandby = [...standbyPool.values()][0]
       await nextStandby.readyPromise
       const nextStandbyPid = nextStandby.child?.pid
-      assert.notEqual(nextStandbyPid, firstPid)
+      const nextStandbySessionId = nextStandby.sessionId
+      assert.equal(nextStandbyPid, firstPid, "same-account standby must share the account worker process")
+      assert.notEqual(nextStandbySessionId, firstSessionId, "replenished standby must have its own sessionId")
 
       // Turn 2 adds tools -> upgrades text-only session to MCP-enabled session using replenished standby while stopping old session in parallel
       const tools = [{ name: "Read", description: "Read file", input_schema: { type: "object", properties: { path: { type: "string" } } } }]
@@ -2206,9 +2210,10 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       })
       assert.equal(t2.status, 200)
       assert.equal(activeSessions.size, 1)
-      assert.equal([...activeSessions][0].child?.pid, nextStandbyPid, "MCP upgrade should adopt the replenished standby PID")
+      assert.equal([...activeSessions][0].child?.pid, nextStandbyPid, "MCP upgrade should share the account worker PID")
+      assert.notEqual([...activeSessions][0].sessionId, firstSessionId, "MCP upgrade should create a fresh MCP session")
       const logs = readJsonLines(logFile)
-      assert.ok(logs.some(e => e.event === "session_delete" && e.pid === firstPid), "old session must be deleted before upgrade returns")
+      assert.ok(logs.some(e => e.event === "session_delete" && e.sessionId === firstSessionId), "old session must be deleted before upgrade returns")
 
       await resetBridgeStateForTests()
       await resetSessionLedgerForTests()
@@ -2255,7 +2260,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.ok(warmedPid && warmedSessionId, "replenished standby must have pre-created sessionId")
 
       const newBeforeC2 = readJsonLines(logFile).filter(e => e.event === "session_new" && e.pid === warmedPid).length
-      assert.equal(newBeforeC2, 1, "warmed standby already ran its single session/new while idle")
+      assert.equal(newBeforeC2, 2, "shared worker already ran session/new for conversation 1 and the warmed standby")
 
       // Conversation 2 (different x-magpie-session, same system + tools) hits Tier 1 -> 0 extra session/new RPC, working parallel MCP tool calls!
       const c2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
@@ -2275,12 +2280,20 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       const toolUses = m2.content.filter(b => b.type === "tool_use")
       assert.equal(toolUses.length, 2)
 
-      const newAfterC2 = readJsonLines(logFile).filter(e => e.event === "session_new" && e.pid === warmedPid).length
-      assert.equal(newAfterC2, 1, "Tier 1 hit must not issue a second session/new RPC on the adopted standby")
+      const adoptedC2 = [...activeSessions].find(s => s.sessionId === warmedSessionId)
+      assert.ok(adoptedC2, "Tier 1 hit must adopt the standby sessionId directly")
+      assert.equal(adoptedC2.child?.pid, warmedPid, "Tier 1 hit must remain on the shared account worker PID")
 
-      const adoptedC2 = [...activeSessions].find(s => s.child?.pid === warmedPid)
-      assert.ok(adoptedC2)
-      assert.equal(adoptedC2.sessionId, warmedSessionId, "Tier 1 hit must adopt the standby sessionId directly")
+      const logsAfterC2 = readJsonLines(logFile)
+      assert.equal(
+        logsAfterC2.filter(e => e.event === "session_new" && e.sessionId === warmedSessionId).length,
+        1,
+        "Tier 1 hit must not issue a second session/new RPC for the adopted standby session",
+      )
+      assert.ok(
+        logsAfterC2.some(e => e.event === "session_prompt" && e.sessionId === warmedSessionId && String(e.promptText || "").includes("[TEST:PARALLEL_TOOLS]")),
+        "Tier 1 hit must execute the prompt directly on the adopted standby sessionId",
+      )
 
       // Complete tool_result continuation over persistent mux MCP channel
       const c2Done = await client.fetch("http://google-ai-plan.local/v1/messages", {
@@ -2431,6 +2444,132 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       assert.equal(activeSessions.size, 3)
       assert.equal(standbyPool.size, 0, "at full 3-slot account capacity, standby must not push processes above 3")
     } finally {
+      if (prevStandby === undefined) delete process.env.OPENCODE_ACP_STANDBY
+      else process.env.OPENCODE_ACP_STANDBY = prevStandby
+    }
+  })
+
+  it("runs concurrent isolated conversations, parallel/staggered tools, updateTools, and Tier 1 standby over in-process HTTP MCP inside one shared worker", { timeout: 30_000 }, async () => {
+    const prevHttp = process.env.MOCK_ACP_HTTP_MCP
+    const prevStandby = process.env.OPENCODE_ACP_STANDBY
+    process.env.MOCK_ACP_HTTP_MCP = "1"
+    process.env.OPENCODE_ACP_STANDBY = "1"
+    try {
+      const plugin = await OpencodeAcpBridgePlugin()
+      await plugin.provider.models({}, { refresh: true })
+      if (fs.existsSync(logFile)) fs.unlinkSync(logFile)
+
+      const client = await plugin.auth.loader()
+      const toolsV1 = [
+        { name: "Read", description: "Read file", input_schema: { type: "object", properties: { path: { type: "string" } } } },
+        { name: "Grep", description: "Search", input_schema: { type: "object", properties: { pattern: { type: "string" } } } },
+      ]
+      const toolsV2 = [
+        ...toolsV1,
+        { name: "Bash", description: "Run shell", input_schema: { type: "object", properties: { cmd: { type: "string" } } } },
+      ]
+
+      // 2 concurrent conversations with distinct system prompts share 1 worker PID while staying fully isolated
+      const [sysRespA, sysRespB] = await Promise.all([
+        client.fetch("http://google-ai-plan.local/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-magpie-session": "http-iso-a" },
+          body: JSON.stringify({
+            model: "gemini-4-neon",
+            system: "PROMPT_ONE_ONLY",
+            stream: false,
+            tools: toolsV1,
+            messages: [{ role: "user", content: "[TEST:ECHO_SYSTEM]" }],
+          }),
+        }),
+        client.fetch("http://google-ai-plan.local/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-magpie-session": "http-iso-b" },
+          body: JSON.stringify({
+            model: "gemini-4-neon",
+            system: "PROMPT_TWO_ONLY",
+            stream: false,
+            tools: toolsV1,
+            messages: [{ role: "user", content: "[TEST:ECHO_SYSTEM]" }],
+          }),
+        }),
+      ])
+      assert.equal(sysRespA.status, 200)
+      assert.equal(sysRespB.status, 200)
+      const txtA = (await sysRespA.json()).content.filter(b => b.type === "text").map(b => b.text).join("")
+      const txtB = (await sysRespB.json()).content.filter(b => b.type === "text").map(b => b.text).join("")
+      assert.ok(txtA.includes("SYS=PROMPT_ONE_ONLY"), `expected PROMPT_ONE_ONLY, got: ${txtA}`)
+      assert.ok(txtB.includes("SYS=PROMPT_TWO_ONLY"), `expected PROMPT_TWO_ONLY, got: ${txtB}`)
+      assert.equal(workerPool.size, 1, "both concurrent conversations + standby must share 1 worker process")
+      assert.equal(activeSessions.size, 2)
+      const sharedPid = [...activeSessions][0].child?.pid
+      assert.ok([...activeSessions].every(s => s.child?.pid === sharedPid))
+      assert.ok([...activeSessions].every(s => s.httpMcpRoute && !s.controlServer))
+
+      // Parallel tool call + tool_result continuation + updateTools over HTTP MCP
+      const p1 = await client.fetch("http://google-ai-plan.local/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-magpie-session": "http-iso-a" },
+        body: JSON.stringify({
+          model: "gemini-4-neon",
+          system: "PROMPT_ONE_ONLY",
+          stream: false,
+          tools: toolsV2,
+          messages: [
+            { role: "user", content: "[TEST:ECHO_SYSTEM]" },
+            { role: "assistant", content: [{ type: "text", text: txtA }] },
+            { role: "user", content: "[TEST:PARALLEL_TOOLS]" },
+          ],
+        }),
+      })
+      assert.equal(p1.status, 200)
+      const m1 = await p1.json()
+      assert.equal(m1.stop_reason, "tool_use")
+      const toolUses = m1.content.filter(b => b.type === "tool_use")
+      assert.equal(toolUses.length, 2)
+
+      const p2 = await client.fetch("http://google-ai-plan.local/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-magpie-session": "http-iso-a" },
+        body: JSON.stringify({
+          model: "gemini-4-neon",
+          system: "PROMPT_ONE_ONLY",
+          stream: false,
+          tools: toolsV2,
+          messages: [
+            { role: "user", content: "[TEST:ECHO_SYSTEM]" },
+            { role: "assistant", content: [{ type: "text", text: txtA }] },
+            { role: "user", content: "[TEST:PARALLEL_TOOLS]" },
+            { role: "assistant", content: m1.content },
+            {
+              role: "user",
+              content: toolUses.map(tu => ({
+                type: "tool_result",
+                tool_use_id: tu.id,
+                content: `http-ok-${tu.name}`,
+              })),
+            },
+          ],
+        }),
+      })
+      assert.equal(p2.status, 200)
+      const m2 = await p2.json()
+      assert.equal(m2.stop_reason, "end_turn")
+      assert.ok(m2.content.some(b => b.type === "text" && b.text.includes("http-ok-Read") && b.text.includes("http-ok-Grep")))
+
+      const logs = readJsonLines(logFile)
+      assert.ok(logs.some(e => e.event === "session_new" && e.mcpTransport === "http"), "session/new must mount HTTP MCP")
+      assert.ok(logs.every(e => e.event !== "session_new" || e.mcpTransport !== "stdio"), "no stdio MCP child should spawn when HTTP MCP is supported")
+      assert.ok(logs.some(e => e.event === "mcp_tools_list_changed"), "updateTools must deliver notifications/tools/list_changed over HTTP SSE")
+
+      await resetBridgeStateForTests()
+      await resetSessionLedgerForTests()
+      assert.equal(workerPool.size, 0, "teardown must exit shared worker")
+      assert.equal(getHttpMcpStats().routes, 0, "teardown must close all HTTP MCP routes")
+      assert.equal(getHttpMcpStats().listening, false, "teardown must stop shared HTTP MCP server")
+    } finally {
+      if (prevHttp === undefined) delete process.env.MOCK_ACP_HTTP_MCP
+      else process.env.MOCK_ACP_HTTP_MCP = prevHttp
       if (prevStandby === undefined) delete process.env.OPENCODE_ACP_STANDBY
       else process.env.OPENCODE_ACP_STANDBY = prevStandby
     }

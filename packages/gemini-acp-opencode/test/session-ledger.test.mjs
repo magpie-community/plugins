@@ -33,7 +33,7 @@ test("uses the host state directory first, then accounts, then XDG state", () =>
   delete env.OPENCODE_ACP_STATE_DIR
   assert.equal(ledgerPathOf(env), path.resolve("accounts", ".made-sessions.json"))
   delete env.OPENCODE_ACP_ACCOUNTS_DIR
-  assert.equal(ledgerPathOf(env), path.join("xdg", "magpie-opencode-acp", "made-sessions.json"))
+  assert.equal(ledgerPathOf(env), path.join("xdg", "magpie-google-ai-plan", "made-sessions.json"))
 })
 
 test("records, forgets and prunes expired or dead-owner sessions under a stale lock", async () => {

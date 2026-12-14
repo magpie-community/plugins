@@ -12,6 +12,7 @@ import {
   createIsolatedWorkspace,
   deleteOrphanSession,
   deleteSessionCli,
+  ensureLoopbackNoProxy,
   FALLBACK_MODELS,
   findOpencodeCli,
   formatRpcError,
@@ -21,6 +22,7 @@ import {
   LIGHTWEIGHT_OPENCODE_ENV,
   parseAuthList,
   parseWinSystemProxy,
+  pickResolvedCandidate,
   probeAcpCatalog,
   probeAuth,
   readCachedCatalog,
@@ -205,6 +207,7 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
   it("creates isolated workspaces with strict tool sandboxing and cleans them up safely", { timeout: 30_000 }, async () => {
     const dir = createIsolatedWorkspace("Custom system instructions")
     try {
+      assert.ok(path.basename(dir).startsWith("magpie-google-ai-plan-"))
       const cfgPath = path.join(dir, "opencode.json")
       assert.equal(fs.existsSync(cfgPath), true)
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"))
@@ -260,6 +263,15 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
 
       await withEnv(
         {
+          OPENCODE_ACP_CATALOG_CACHE: null,
+        },
+        async () => {
+          assert.equal(path.basename(catalogCachePath(null)), "google-ai-plan-catalog.json")
+        },
+      )
+
+      await withEnv(
+        {
           OPENCODE_ACP_CATALOG_CACHE: cacheFile,
           MOCK_ACP_SIGNED_OUT: null,
           MOCK_ACP_AUTH_STDERR_FAIL: null,
@@ -269,10 +281,18 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
           assert.equal(catalogCachePath(), cacheFile)
           assert.equal(readCachedCatalog(), null)
 
-          // Signed-in probeAuth
-          const okAuth = await probeAuth(MOCK_ACP_PATH)
+          // Signed-in probeAuth defaults to --standalone to avoid spawning a persistent background opencode service daemon
+          const authLogFile = path.join(dir, "auth-probe.log")
+          const okAuth = await withEnv({ MOCK_ACP_LOG: authLogFile }, () => probeAuth(MOCK_ACP_PATH))
           assert.equal(okAuth.signedIn, true)
           assert.equal(okAuth.email, "test-user@example.com")
+          const authLogs = fs
+            .readFileSync(authLogFile, "utf8")
+            .trim()
+            .split(/\r?\n/)
+            .map(l => JSON.parse(l))
+          assert.equal(authLogs.at(-1)?.event, "auth_list")
+          assert.equal(authLogs.at(-1)?.standalone, true)
 
           // Signed-out probeAuth
           await withEnv({ MOCK_ACP_SIGNED_OUT: "1" }, async () => {
@@ -414,6 +434,62 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
         await removeDirSafe(wsDir)
         await removeDirSafe(wsWithModel)
       }
+    })
+  })
+
+  it("resolves pnpm/npm shims cross-platform (win32 vs linux) and guarantees loopback NO_PROXY entries", async () => {
+    await withTempDir("oc-cross-plat-", async dir => {
+      const binDir = path.join(dir, "pnpm")
+      const exeDir = path.join(binDir, "global", "opencode-windows-x64", "bin")
+      fs.mkdirSync(exeDir, { recursive: true })
+
+      const fakeExe = path.join(exeDir, "opencode.exe")
+      const posixShim = path.join(binDir, "opencode")
+      const cmdShim = path.join(binDir, "opencode.cmd")
+      const ps1Shim = path.join(binDir, "opencode.ps1")
+      const dirNamedOpencode = path.join(dir, "opencode")
+      const customCmd = path.join(dir, "custom.cmd")
+
+      fs.mkdirSync(dirNamedOpencode, { recursive: true })
+      fs.writeFileSync(fakeExe, "MZ-fake-exe")
+      fs.writeFileSync(posixShim, "#!/bin/sh\nexec \"$(dirname \"$0\")/global/opencode-windows-x64/bin/opencode.exe\" \"$@\"\n")
+      fs.writeFileSync(cmdShim, `@ECHO off\r\n"%~dp0\\global\\opencode-windows-x64\\bin\\opencode.exe" %*\r\n`)
+      fs.writeFileSync(ps1Shim, "#!/usr/bin/env pwsh\n")
+      fs.writeFileSync(customCmd, "@ECHO off\r\nnode app.js %*\r\n")
+
+      // Windows: skips directories, skips POSIX #!/bin/sh shim and .ps1, resolves sibling .cmd -> opencode.exe directly
+      assert.equal(pickResolvedCandidate([dirNamedOpencode, posixShim, ps1Shim, cmdShim], "win32"), fakeExe)
+      assert.equal(pickResolvedCandidate([posixShim], "win32"), fakeExe)
+      assert.equal(pickResolvedCandidate([ps1Shim, customCmd], "win32"), customCmd)
+      assert.equal(resolveCmdShim(cmdShim, "win32"), fakeExe)
+
+      // Linux: skips directories, preserves extensionless #!/bin/sh executable, never unwraps .cmd shims
+      assert.equal(pickResolvedCandidate([dirNamedOpencode, posixShim], "linux"), posixShim)
+      assert.equal(resolveCmdShim(cmdShim, "linux"), cmdShim)
+
+      // Cross-platform ensureLoopbackNoProxy
+      const winEmpty = ensureLoopbackNoProxy({}, "win32")
+      assert.equal(winEmpty.NO_PROXY, "127.0.0.1,localhost,::1")
+      assert.equal(winEmpty.no_proxy, undefined)
+
+      const winCased = ensureLoopbackNoProxy({ No_Proxy: "corp.local,LOCALHOST" }, "win32")
+      assert.equal(winCased.No_Proxy, "corp.local,LOCALHOST,127.0.0.1,::1")
+      assert.equal(winCased.NO_PROXY, undefined)
+
+      const winWildcard = ensureLoopbackNoProxy({ NO_PROXY: "*" }, "win32")
+      assert.equal(winWildcard.NO_PROXY, "*")
+
+      const linuxEmpty = ensureLoopbackNoProxy({}, "linux")
+      assert.equal(linuxEmpty.NO_PROXY, "127.0.0.1,localhost,::1")
+      assert.equal(linuxEmpty.no_proxy, "127.0.0.1,localhost,::1")
+
+      const linuxMerged = ensureLoopbackNoProxy({ NO_PROXY: "internal.svc", no_proxy: "10.0.0.1,localhost" }, "linux")
+      assert.equal(linuxMerged.NO_PROXY, "internal.svc,10.0.0.1,localhost,127.0.0.1,::1")
+      assert.equal(linuxMerged.no_proxy, "internal.svc,10.0.0.1,localhost,127.0.0.1,::1")
+
+      const linuxWildcard = ensureLoopbackNoProxy({ no_proxy: "*,foo" }, "linux")
+      assert.equal(linuxWildcard.NO_PROXY, "*")
+      assert.equal(linuxWildcard.no_proxy, "*")
     })
   })
 })

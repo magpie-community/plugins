@@ -18,9 +18,12 @@ import {
   reapAllSessionsSync,
   standbyPool,
   stopAllStandby,
+  stopAllWorkers,
   stopStandbyForAccount,
   warmStandby,
+  workerPool,
 } from "../lib/acp-session.mjs"
+import { getHttpMcpStats } from "../lib/mcp-http.mjs"
 import {
   collectSseResponse,
   MOCK_ACP_PATH,
@@ -738,6 +741,136 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
     }
     assert.equal(session.toolsListResponse, null, "stop() must clear toolsListResponse")
     assert.equal(session.toolsJson, null, "stop() must clear toolsJson")
+  })
+
+  it("multiplexes concurrent same-account sessions inside one shared AcpProcess with isolated system prompts, separates distinct accounts, and cleans up worker on last release", { timeout: 30_000 }, async () => {
+    const profDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-mux-acct-"))
+    const acctOther = { profileId: "acctmux2", dir: profDir }
+    const s1 = new OpencodeAcpSession({
+      cliPath: MOCK_ACP_PATH,
+      convKey: "mux-a",
+      instructions: "SYSTEM_ALPHA",
+      enableMcp: false,
+    })
+    const s2 = new OpencodeAcpSession({
+      cliPath: MOCK_ACP_PATH,
+      convKey: "mux-b",
+      instructions: "SYSTEM_BETA",
+      enableMcp: false,
+    })
+    const sOther = await inAccount(acctOther, () => new OpencodeAcpSession({
+      cliPath: MOCK_ACP_PATH,
+      convKey: "mux-other",
+      instructions: "SYSTEM_OTHER",
+      enableMcp: false,
+    }))
+
+    try {
+      await Promise.all([
+        s1.start(),
+        s2.start(),
+        inAccount(acctOther, () => sOther.start()),
+      ])
+
+      assert.equal(s1.child?.pid, s2.child?.pid, "same-account sessions must share one opencode acp worker process")
+      assert.notEqual(s1.sessionId, s2.sessionId, "shared worker must issue distinct sessionIds")
+      assert.notEqual(s1.child?.pid, sOther.child?.pid, "different accounts must use isolated worker processes")
+      assert.equal(workerPool.size, 2)
+
+      const workerDirShared = s1.worker.workerDir
+      assert.ok(workerDirShared && fs.existsSync(workerDirShared))
+
+      const runEcho = async session => {
+        const sse = makeAnthropicSseController({ model: "gemini-4-neon", inputTokens: 1 })
+        const turn = session.startTurn([{ type: "text", text: "[TEST:ECHO_SYSTEM]" }], [{ role: "user", content: "[TEST:ECHO_SYSTEM]" }], sse)
+        const [parsed] = await Promise.all([
+          collectSseResponse(new Response(sse.stream)),
+          turn.promptPromise,
+        ])
+        return parsed.text
+      }
+
+      const [out1, out2, outOther] = await Promise.all([runEcho(s1), runEcho(s2), runEcho(sOther)])
+      assert.ok(out1.includes("SYS=SYSTEM_ALPHA") && out1.includes(`SESSION=${s1.sessionId}`))
+      assert.ok(out2.includes("SYS=SYSTEM_BETA") && out2.includes(`SESSION=${s2.sessionId}`))
+      assert.ok(outOther.includes("SYS=SYSTEM_OTHER") && outOther.includes(`SESSION=${sOther.sessionId}`))
+
+      // Stopping s1 must keep s2 alive on the same shared worker
+      await s1.stop()
+      assert.equal(s2.dead, false)
+      assert.equal(workerPool.size, 2)
+      const out2After = await runEcho(s2)
+      assert.ok(out2After.includes("SYS=SYSTEM_BETA"))
+
+      // Stopping s2 (last holder for default account) must dispose the shared worker and remove its workerDir
+      await s2.stop()
+      assert.equal(workerPool.size, 1)
+      assert.equal(fs.existsSync(workerDirShared), false, "disposed worker must delete its neutral workerDir")
+
+      await sOther.stop()
+      assert.equal(workerPool.size, 0)
+    } finally {
+      await Promise.allSettled([s1.stop(), s2.stop(), sOther.stop(), stopAllWorkers()])
+      fs.rmSync(profDir, { recursive: true, force: true })
+    }
+  })
+
+  it("auto-selects in-process HTTP MCP when agentCapabilities.mcpCapabilities.http is true and honors OPENCODE_ACP_MCP_TRANSPORT=stdio fallback", { timeout: 30_000 }, async () => {
+    const toolsA = [{ name: "Read", description: "Read file", inputSchema: { type: "object", properties: { path: { type: "string" } } } }]
+    const toolsB = [
+      ...toolsA,
+      { name: "Grep", description: "Search", inputSchema: { type: "object", properties: { pattern: { type: "string" } } } },
+    ]
+
+    await withEnv({ MOCK_ACP_HTTP_MCP: "1", OPENCODE_ACP_MCP_TRANSPORT: null }, async () => {
+      const sHttp = new OpencodeAcpSession({
+        cliPath: MOCK_ACP_PATH,
+        convKey: "http-mcp-auto",
+        tools: toolsA,
+        enableMcp: true,
+      })
+      try {
+        await sHttp.start()
+        assert.equal(sHttp.worker?.supportsHttpMcp, true)
+        assert.ok(sHttp.httpMcpRoute, "HTTP MCP route must be mounted when worker supports HTTP MCP")
+        assert.equal(sHttp.controlServer, null, "TCP stdio controlServer must not be created when using HTTP MCP")
+        assert.equal(getHttpMcpStats().routes, 1)
+
+        // Dynamic updateTools over HTTP MCP SSE notifications/tools/list_changed
+        const synced = await sHttp.updateTools(toolsB, { waitMs: 1500 })
+        assert.equal(synced, true, "updateTools must synchronize over HTTP MCP SSE")
+
+        const sse = makeAnthropicSseController({ model: "gemini-4-neon", inputTokens: 1 })
+        const turn = sHttp.startTurn([{ type: "text", text: "hello http mcp" }], [{ role: "user", content: "hello http mcp" }], sse)
+        const [parsed] = await Promise.all([
+          collectSseResponse(new Response(sse.stream)),
+          turn.promptPromise,
+        ])
+        assert.ok(parsed.text.includes("tools=[Read,Grep]"), `expected updated tools over HTTP MCP, got: ${parsed.text}`)
+      } finally {
+        await sHttp.stop()
+      }
+      assert.equal(getHttpMcpStats().routes, 0)
+      assert.equal(getHttpMcpStats().listening, false)
+    })
+
+    // Forced stdio fallback even when worker advertises HTTP MCP
+    await withEnv({ MOCK_ACP_HTTP_MCP: "1", OPENCODE_ACP_MCP_TRANSPORT: "stdio" }, async () => {
+      const sStdio = new OpencodeAcpSession({
+        cliPath: MOCK_ACP_PATH,
+        convKey: "http-mcp-fallback",
+        tools: toolsA,
+        enableMcp: true,
+      })
+      try {
+        await sStdio.start()
+        assert.equal(sStdio.worker?.supportsHttpMcp, true)
+        assert.equal(sStdio.httpMcpRoute, null, "OPENCODE_ACP_MCP_TRANSPORT=stdio must force stdio transport")
+        assert.ok(sStdio.controlServer, "stdio fallback must mount TCP controlServer")
+      } finally {
+        await sStdio.stop()
+      }
+    })
   })
 
 })
