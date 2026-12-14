@@ -7,6 +7,8 @@
     "index.mjs",
     "gemini.mjs",
     "browser.mjs",
+    "browser-runtime.mjs",
+    "proc.mjs",
     "openai.mjs",
     "prompt.mjs",
     "tool-calls.mjs",
