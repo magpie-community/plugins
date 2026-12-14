@@ -2251,7 +2251,8 @@
         this._takeSpot(rt, spot)
         this._goTo(rt, spot, spot ? laneRoute(spot.route, rt.lane) : dedupeRoute([ENTRY, [ENTRY[0] + 0.25, ENTRY[1]]]))
         if (rt.parts && rt.parts.badge) {
-          rt.parts.badge.material = this._mat(STATUS_COLORS[a.status] || STATUS_COLORS.idle, { emissive: STATUS_COLORS[a.status] || STATUS_COLORS.idle, ei: 0.5 })
+          const c = badgeColor(a)
+          rt.parts.badge.material = this._mat(c, { emissive: c, ei: 0.5 })
         }
       } else {
         const wasLeaving = rt.leaving
@@ -2266,7 +2267,8 @@
           this._goTo(rt, spot, laneRoute(connectRoute([rt.pos.x, rt.pos.z], spot.route), rt.lane || 0))
         }
         if (rt.parts && rt.parts.badge) {
-          rt.parts.badge.material = this._mat(STATUS_COLORS[a.status] || STATUS_COLORS.idle, { emissive: STATUS_COLORS[a.status] || STATUS_COLORS.idle, ei: 0.5 })
+          const c = badgeColor(a)
+          rt.parts.badge.material = this._mat(c, { emissive: c, ei: 0.5 })
         }
       }
     }
@@ -2285,7 +2287,11 @@
 
   const STATUS_COLORS = {
     thinking: "#8b6cf6", executing: "#3b82f6", replying: "#10b981",
-    waiting: "#f59e0b", done: "#22a35a", error: "#ef4444", idle: "#9ca3af",
+    waiting: "#f59e0b", done: "#22a35a", stopped: "#e07a5f", error: "#ef4444", idle: "#9ca3af",
+  }
+  function badgeColor(a) {
+    const k = a?.sub === "stopped" ? "stopped" : a?.idle && a?.status === "done" ? "idle" : a?.status
+    return STATUS_COLORS[k] || STATUS_COLORS.idle
   }
 
   AgentOfficeScene3D.prototype._updateWorkers = function (dt) {

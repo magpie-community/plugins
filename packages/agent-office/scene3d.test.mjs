@@ -424,7 +424,7 @@ describe("THREE renderer path", () => {
     f.scene.setAgents(crowd)
     f.frame(1100)
     expect(f.scene.renderer.workerDrawGroups).toBe(2 + statuses.length)
-    expect(f.scene.renderer.workerDrawGroups).toBeLessThan(10)
+    expect(f.scene.renderer.workerDrawGroups).toBeLessThan(12)
     expect(f.scene.renderer.workerShadowGroups).toBe(1)
     expect(f.scene.renderer.workerInstances).toBe(32 * 19)
     const matrix = new f.T.Matrix4(), color = new f.T.Color()
@@ -469,6 +469,19 @@ describe("THREE renderer path", () => {
     expect(f.scene.anchors().length).toBe(32)
     const projected = new f.T.Vector3(rt.pos.x, 0.95, rt.pos.z).project(f.scene.camera)
     expect(f.scene.hit((projected.x + 1) * f.scene.width / 2, (1 - projected.y) * f.scene.height / 2)).toBeTruthy()
+    f.scene.dispose()
+  })
+
+  test("done, stopped and idle workers carry distinct 3D badge colors (#2444)", () => {
+    const f = requireThree(threeFixture())
+    f.scene.setAgents([
+      { key: "b-done", status: "done", sub: "", idle: false, brand: { color: "#2255ff" } },
+      { key: "b-stop", status: "done", sub: "stopped", idle: true, brand: { color: "#2255ff" } },
+      { key: "b-idle", status: "done", sub: "", idle: true, brand: { color: "#2255ff" } },
+    ])
+    expect(f.scene._map.get("b-done").parts.badge.material.color.getHexString()).toBe(new f.T.Color(S.STATUS_COLORS.done).getHexString())
+    expect(f.scene._map.get("b-stop").parts.badge.material.color.getHexString()).toBe(new f.T.Color(S.STATUS_COLORS.stopped).getHexString())
+    expect(f.scene._map.get("b-idle").parts.badge.material.color.getHexString()).toBe(new f.T.Color(S.STATUS_COLORS.idle).getHexString())
     f.scene.dispose()
   })
 

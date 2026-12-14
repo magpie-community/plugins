@@ -534,9 +534,9 @@
     es: "Español", fr: "Français", de: "Deutsch", pt: "Português",
   }
   Object.defineProperty(TEXT, "zh", { value: TEXT["zh-CN"], enumerable: false })
-  // the six the page draws, in the legend's order
+  // the six core statuses state() returns, and the eight tones the page draws
   const STATUSES = ["thinking", "executing", "replying", "waiting", "done", "error"]
-  const COLORS = { thinking: "#8b6cf6", executing: "#3b82f6", replying: "#10b981", waiting: "#f59e0b", done: "#22a35a", error: "#ef4444", idle: "#9ca3af" }
+  const COLORS = { thinking: "#8b6cf6", executing: "#3b82f6", replying: "#10b981", waiting: "#f59e0b", done: "#22a35a", stopped: "#e07a5f", idle: "#9ca3af", error: "#ef4444" }
   const HIDE = { "1h": 3600e3, "6h": 6 * 3600e3, "24h": 24 * 3600e3, never: Infinity }
   const DEFAULTS = {
     mode: "office", dim: "3d", scene: "office", quality: "medium", demo: false, showDone: true,
@@ -657,6 +657,15 @@
     return { status: "done", sub: "" }
   }
   function status(s, now, opts) { return state(s, now, opts).status }
+
+  // the visual tone of an agent: stopped and idle stay in the Finished
+  // group (status === "done"), but carry their own colors instead of green
+  // so they read apart from finished turns (#2444).
+  function tone(a) {
+    if (a?.sub === "stopped") return "stopped"
+    if (a?.idle && a?.status === "done") return "idle"
+    return a?.status || "done"
+  }
 
   // what the user may clear: an agent not at work. A stuck one (error), a
   // stopped or finished one, and one waiting on a process that may be gone.
@@ -1094,7 +1103,7 @@
     TEXT, LANGS, LANG_NAMES, STATUSES, COLORS, DEFAULTS, HIDE, GROUPS, clearable,
     NOPROGRESS_MS, STUCK_MS, IDLE_MS,
     text, normalizeLang, scriptLang, detectLang, sample, fill, hash, brand,
-    state, status, ago, duration, resume,
+    state, status, tone, ago, duration, resume,
     context, fmtTokens, today, agents, counts, sorted, groups,
     demo, merge, redact, layoutTags,
     ACTIVITY_KINDS, TOOL_KINDS, toolKind, activity, settleActivity,
