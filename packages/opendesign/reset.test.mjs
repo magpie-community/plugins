@@ -13,7 +13,7 @@ import { join } from "node:path"
 
 import { OpenDesignAuthPlugin, _internal } from "./index.mjs"
 
-const { cardsOf, cardToSpend, clearedMessage, giveBack, lockIsLive, readOperation, said, scrub, spendCard, usedBy } = _internal
+const { cardsOf, cardToSpend, cardRows, clearedMessage, giveBack, lockIsLive, readOperation, said, scrub, spendCard, usedBy } = _internal
 
 // chmod does not deny access on Windows, and root reads through it, so the one
 // check that builds a permission failure is skipped there.
@@ -322,6 +322,23 @@ test("a card read that failed reports no count at all, so it cannot look like no
   assert.equal(u.signIn, "kept")
 })
 
+test("a card read refused as a sign-in leaves the allowance and the sign-in as they were", async () => {
+  stub((call) => {
+    if (call.url.endsWith("/api/v1/workspaces/current")) return json(200, { activeWorkspaceId: "w1" })
+    if (call.url.includes("/billing/preflight")) return json(200, { balanceUsd: "0.96", codingPlan: { eligible: true, windows: [] } })
+    if (call.url.endsWith("/api/v1/billing/summary")) return json(200, { membershipTier: "go" })
+    if (call.url.includes("/api/v1/reset-cards")) return json(403, { error: { message: "forbidden" } })
+    return json(404, {})
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  // preflight, the summary and the plan answered with this key, so one
+  // sub-resource refusing is not the sign-in expiring, and the card line is
+  // simply absent — as it is when the read did not happen
+  assert.equal(u.signIn, "kept")
+  assert.equal(u.resets, undefined)
+  assert.equal(u.error, undefined)
+})
+
 test("the page button opens the page and spends nothing", async () => {
   const calls = wire({ cards: [] })
   const hooks = await plugin()
@@ -331,6 +348,33 @@ test("the page button opens the page and spends nothing", async () => {
   assert.equal(calls.length, 0, "no request was made to spend or read anything")
 })
 
+test("the card list names every spendable card, soonest first, with its expiry", async () => {
+  wire({ cards: [card("late", LATER), card("soon", SOON), { id: "undated", state: "issued", sourceLabel: "Grant" }] })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.deepEqual(u.resets.each.map((c) => c.id), ["soon", "late", "undated"])
+  assert.equal(u.resets.count, 3, "an undated card is still a card")
+  assert.equal(u.resets.until, SOON)
+  // the first entry is the card a click would spend, and `until` is its expiry
+  assert.deepEqual(u.resets.each[0], { id: "soon", until: SOON })
+  assert.deepEqual(u.resets.each[2], { id: "undated" })
+})
+
+test("the card list is built from the cards alone", () => {
+  assert.deepEqual(
+    cardRows([
+      { id: "b", expiresAt: LATER },
+      { id: "a", expiresAt: SOON },
+      { id: "undated" },
+    ]),
+    [
+      { id: "a", until: SOON },
+      { id: "b", until: LATER },
+      { id: "undated" },
+    ],
+  )
+  assert.deepEqual(cardRows([]), [])
+  assert.deepEqual(cardRows(null), [])
+})
 // ---- pressing the button ------------------------------------------------------
 
 test("the button spends the soonest card, and says what was cleared", async () => {
