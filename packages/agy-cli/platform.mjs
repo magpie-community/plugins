@@ -88,13 +88,16 @@ export function agySpawnSpec(file, args, platform = process.platform, env = proc
 // AGY_CLI_DISABLE_AUTO_UPDATE (in the parent's environment or the caller's)
 // is kept as written. Only when nobody set it do the plugin's children run
 // with auto-update off, so a pool of ACP processes doesn't update the binary
-// under each other; the user's own `agy` runs keep updating. Work for an
-// account with a home of its own (account.mjs) runs agy in that home.
+// under each other; the user's own `agy` runs keep updating. The host's own
+// MAGPIE_* settings stay with the host: neither agy nor the bridge's hook
+// and MCP server read them. Work for an account with a home of its own
+// (account.mjs) runs agy in that home.
 export function childEnv(parent = process.env, extra = {}, platform = process.platform) {
   const env = {}
   const names = new Map()
   const home = currentHome()
-  for (const source of [parent, extra, home ? accountEnv(home, platform, { ...parent, ...extra }) : null]) {
+  const ownParent = Object.fromEntries(Object.entries(parent || {}).filter(([k]) => !/^MAGPIE_/i.test(k)))
+  for (const source of [ownParent, extra, home ? accountEnv(home, platform, { ...ownParent, ...extra }) : null]) {
     for (const [key, value] of Object.entries(source || {})) {
       if (value === undefined) continue
       // Windows treats env names case-insensitively; keep the caller's PATH.

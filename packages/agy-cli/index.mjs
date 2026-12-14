@@ -13,7 +13,7 @@ import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
 import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, renewalStalled, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
-import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
+import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, stateDir, tokenFile } from "./account.mjs"
 import { IMPORT_FROM, importedAccounts, tokenFileText } from "./import.mjs"
 import { AGY_MANUAL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
 import { documentRefusal, documentText } from "./documents.mjs"
@@ -587,7 +587,7 @@ export function bridgeGeminiDir(env = process.env) {
   if (/^(?:default|0|false|off|no|disabled)$/i.test(named)) return null
   if (named) return path.resolve(named)
   const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
-  return path.join(base, "magpie-agy-bridge", "agy-home")
+  return path.join(stateDir(base), "agy-home")
 }
 
 // geminiDirArgs gives agy the bridge's own folder when its acp lists
@@ -1291,7 +1291,7 @@ async function askOffer(agyPath) {
     const own = await geminiDirArgs(agyPath)
     await quietSummaries(own.quiet)
     const args = ["acp", ...await noDefaultCustomizationsArgs(agyPath), ...await telemetryArgs(agyPath), ...own.args]
-    workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-models-"))
+    workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "agy-models-"))
     child = spawnAgy(agyPath, args, { cwd: workspace, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
     child.on("error", () => conn?.close(new Error("agy acp failed to start")))
     child.on("close", () => conn?.close(new Error("agy acp exited")))
@@ -1545,7 +1545,7 @@ async function searchAsAccount(query, count, email, abort) {
   let timer
   let stop = () => {}
   try {
-    workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-search-"))
+    workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "agy-search-"))
     const hookEnv = await writeDefaultAgentFiles(workspace, { ...SEARCH_AGENT_FILES, geminiDir: path.dirname(agyDir) })
     // agy's log says why it can't sign in: a renewal that never reached
     // Google is no refusal (plugins#2306)
@@ -2523,7 +2523,8 @@ async function ensureShimDir() {
   return shimDirPromise
 }
 
-const SHIM_DIR_PREFIX = "magpie-agy-bridge-bin-"
+const SHIM_DIR_PREFIX = "agy-bridge-bin-"
+const OLD_SHIM_DIR_PREFIX = "magpie-agy-bridge-bin-"
 
 // Where a shim dir is made, in order: the temp folder, then the plugin's own
 // data folder (where it installs agy, so agy runs from there) and its state
@@ -2535,7 +2536,7 @@ function shimParents() {
   return [...new Set([
     os.tmpdir(),
     path.dirname(ownAgyPath(process.env, home)),
-    path.join(state, "magpie-agy-bridge"),
+    stateDir(state),
   ])]
 }
 
@@ -2580,7 +2581,9 @@ async function makeShimDir() {
 async function sweepShimDirs(parent) {
   const names = await fs.promises.readdir(parent).catch(() => [])
   for (const name of names) {
-    const pid = Number(name.startsWith(SHIM_DIR_PREFIX) && /^(\d+)-/.exec(name.slice(SHIM_DIR_PREFIX.length))?.[1])
+    const prefix = name.startsWith(SHIM_DIR_PREFIX) ? SHIM_DIR_PREFIX
+      : name.startsWith(OLD_SHIM_DIR_PREFIX) ? OLD_SHIM_DIR_PREFIX : ""
+    const pid = Number(prefix && /^(\d+)-/.exec(name.slice(prefix.length))?.[1])
     if (!pid || pid === process.pid || processExists(pid)) continue
     await fs.promises.rm(path.join(parent, name), { recursive: true, force: true }).catch(() => {})
   }
@@ -2721,8 +2724,10 @@ function noteShimDir(dir) {
 // (see windowsNcBuild). It is named for the runtime and the server's source, so
 // every session and every later host reuses it. One no host has started for a
 // week is swept. null when the runtime can't build it.
-const WINDOWS_NC_PREFIX = "magpie-agy-bridge-nc-"
-const WINDOWS_NC_BUILD_PREFIX = "magpie-agy-bridge-ncbuild-"
+const WINDOWS_NC_PREFIX = "agy-bridge-nc-"
+const WINDOWS_NC_BUILD_PREFIX = "agy-bridge-ncbuild-"
+const OLD_WINDOWS_NC_PREFIX = "magpie-agy-bridge-nc-"
+const OLD_WINDOWS_NC_BUILD_PREFIX = "magpie-agy-bridge-ncbuild-"
 const WINDOWS_NC_BUILD_TIMEOUT_MS = 120_000
 const NC_BUILD_RETRY_MS = 5 * 60 * 1000
 // Why the last nc.exe build didn't give one, "" when it did; it is named in
@@ -2818,8 +2823,10 @@ async function windowsNcDir() {
 async function sweepWindowsNcDirs(tmp, keep, runtimeKey = "") {
   const now = Date.now()
   for (const name of await fs.promises.readdir(tmp)) {
-    const shared = name.startsWith(WINDOWS_NC_PREFIX) && /^[0-9a-f]{16}$/.test(name.slice(WINDOWS_NC_PREFIX.length))
-    const build = name.startsWith(WINDOWS_NC_BUILD_PREFIX)
+    const ncPrefix = name.startsWith(WINDOWS_NC_PREFIX) ? WINDOWS_NC_PREFIX
+      : name.startsWith(OLD_WINDOWS_NC_PREFIX) ? OLD_WINDOWS_NC_PREFIX : ""
+    const shared = !!ncPrefix && /^[0-9a-f]{16}$/.test(name.slice(ncPrefix.length))
+    const build = name.startsWith(WINDOWS_NC_BUILD_PREFIX) || name.startsWith(OLD_WINDOWS_NC_BUILD_PREFIX)
     if (name === keep || (!shared && !build)) continue
     const file = path.join(tmp, name)
     try {
@@ -3899,7 +3906,7 @@ class Proc {
       }
     }
     if (!this.workspace) {
-      this.workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-"))
+      this.workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "agy-bridge-"))
       fs.writeFileSync(path.join(this.workspace, WORKSPACE_OWNER_FILE), this.workspaceOwner, { mode: 0o600 })
     }
     // Opt-in: AGY_BRIDGE_ALLOW_AGY_TOOLS=1 hands every session/request_permission
@@ -3941,17 +3948,12 @@ class Proc {
         : home ? path.join(home, ".gemini", "antigravity-cli", "conversations")
           : null
     try {
-      const childEnv = { ...process.env }
-      const inheritedPath = process.env.PATH || childEnv.Path || ""
-      for (const key of Object.keys(childEnv)) {
-        if (/^path$/i.test(key) && key !== "PATH") delete childEnv[key]
-      }
+      const inheritedPath = Object.entries(process.env).find(([key]) => /^path$/i.test(key))?.[1] || ""
       this.child = spawnAgy(this.agyPath, args, {
         cwd: this.workspace,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         env: {
-          ...childEnv,
           ...hookEnv,
           PATH: bin + path.delimiter + inheritedPath,
           AGY_BRIDGE_CONTROL_PORT: String(port),
@@ -5745,7 +5747,8 @@ class Proc {
 // starts the tool gate there (keepWorkspace). A folder is now removed only
 // by the agy that claimed it last, checked and moved aside under the state
 // file's lock, which a claim holds too.
-const WORKSPACE_OWNER_FILE = ".magpie-agy-owner"
+const WORKSPACE_OWNER_FILE = ".agy-bridge-owner"
+const OLD_WORKSPACE_OWNER_FILE = ".magpie-agy-owner"
 
 async function claimWorkspace(workspace, owner) {
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -5781,7 +5784,15 @@ function takeWorkspaceLocked(workspace, owner) {
   try {
     held = fs.readFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), "utf8")
   } catch (error) {
-    return error?.code === "ENOENT" && !fs.existsSync(workspace) ? {} : { kept: true }
+    if (error?.code === "ENOENT") {
+      try {
+        held = fs.readFileSync(path.join(workspace, OLD_WORKSPACE_OWNER_FILE), "utf8")
+      } catch (oldError) {
+        return oldError?.code === "ENOENT" && !fs.existsSync(workspace) ? {} : { kept: true }
+      }
+    } else {
+      return { kept: true }
+    }
   }
   if (!owner || held !== owner) return { kept: true }
   const aside = `${workspace}.gone-${randomUUID().slice(0, 8)}`
@@ -6107,7 +6118,7 @@ function digest(value) {
 function sessionStateFile() {
   if (process.env.AGY_BRIDGE_STATE_FILE) return process.env.AGY_BRIDGE_STATE_FILE
   const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
-  return path.join(base, "magpie-agy-bridge", "sessions.json")
+  return path.join(stateDir(base), "sessions.json")
 }
 
 // The sessions the bridge opens are written down (history-gc.mjs) so that
@@ -6505,7 +6516,7 @@ function resumeWorkspace(workspace) {
   if (typeof workspace !== "string" || !path.isAbsolute(workspace)) return null
   const resolved = path.resolve(workspace)
   if (path.dirname(resolved) !== path.resolve(os.tmpdir())) return null
-  return /^magpie-agy-bridge-[A-Za-z0-9]{6}$/.test(path.basename(resolved)) ? resolved : null
+  return /^agy-bridge-[A-Za-z0-9]{6}$/.test(path.basename(resolved)) ? resolved : null
 }
 
 // A rebase entry (parkRebase) is the request's that left the session: the

@@ -3076,7 +3076,7 @@ test("#1166: an agy whose acp --help lists --gemini-dir runs in the bridge's own
       const reply = await readSse(await kit.request(baseBody({ metadata: { user_id: user }, messages: [{ role: "user", content: "hello " + user }] })))
       assert.equal(reply.stopReason, "end_turn")
     }
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
     assert.equal(kit.acpSpawns.length, 2)
     for (const spawn of kit.acpSpawns) {
       const at = spawn.args.indexOf("--gemini-dir")
@@ -3120,7 +3120,7 @@ test("#1591: a file sign-in under ~/.gemini with the app's gateway on runs agy o
     scriptedAgent(kit)
     const reply = await readSse(await kit.request(baseBody({ metadata: { user_id: "file-token-gateway" }, messages: [{ role: "user", content: "hello" }] })))
     assert.equal(reply.stopReason, "end_turn")
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-own")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-own")
     const at = kit.acpSpawns[0].args.indexOf("--gemini-dir")
     assert.ok(at >= 0 && kit.acpSpawns[0].args[at + 1] === own, kit.acpSpawns[0].args.join(" "))
     // the sign-in is agy's own file, read and renewed where it is

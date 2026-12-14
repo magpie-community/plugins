@@ -93,7 +93,7 @@ const write = (folder, buf) => {
 
 test("only the conversations a new agy would resume leave the bridge's summaries file", async () => {
   await withKit({ acpHelp: GEMINI_DIR_HELP }, async (kit) => {
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
     write(own, state(summary("idle-1"), summary("running", { status: 2, notFullyIdle: 1 }), summary("canceling", { status: 3 }),
       summary("busy", { status: 4 }), summary("waiting", { notFullyIdle: 1 }), summary("tasks", { background: 2 }),
       summary("subagents", { subagents: 1 }), summary("unset", { status: 0 }), modTime("idle-1"), modTime("running")))
@@ -115,7 +115,7 @@ test("only the conversations a new agy would resume leave the bridge's summaries
 
 test("the folder 0.1.207 to 0.1.213 put where the summaries file goes is taken away", async () => {
   await withKit({ acpHelp: GEMINI_DIR_HELP }, async (kit) => {
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
     fs.mkdirSync(path.join(own, SUMMARIES), { recursive: true })
     fs.mkdirSync(path.join(own, "antigravity-cli", "conversations"), { recursive: true })
     fs.writeFileSync(path.join(own, "antigravity-cli", "conversations", "c.db"), "a conversation")
@@ -142,7 +142,7 @@ test("a file that isn't one agy wrote, or lists nothing to resume, is left as it
 
 test("another account's agy finds no running conversation in its summaries file either", async () => {
   await withKit({ acpHelp: GEMINI_DIR_HELP }, async (kit) => {
-    const home = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "accountb1")
+    const home = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "accountb1")
     write(path.join(home, ".gemini"), state(summary("idle"), summary("running", { status: 2 })))
     const seen = answer(kit, () => path.join(home, ".gemini"))
     const b = await kit.plugin.auth.loader(async () => ({ type: "oauth", metadata: { agyHome: "accountb1" } }))
@@ -156,7 +156,7 @@ test("another account's agy finds no running conversation in its summaries file 
 
 test("a spare's summaries file is read again when a conversation takes it", async () => {
   await withKit({ acpHelp: GEMINI_DIR_HELP, env: { AGY_BRIDGE_SPARE: "1" } }, async (kit) => {
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
     const seen = answer(kit, () => own)
     await readSse(await kit.request(baseBody({ system: "conversation 1", messages: [{ role: "user", content: "open 1" }] })))
     // wait for the state, never a duration; the cap only bounds a hang

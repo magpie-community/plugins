@@ -373,7 +373,7 @@ After installing, sign in from Magpie; no terminal needed.
    name it, Google is asked once with agy's stored token, see "What it is").
    To add another Google account, click agy-cli's Add another account (or
    Sign in) and pick "Add another Google account". The new account gets an
-   agy home of its own (under `~/.local/state/magpie-agy-bridge/accounts/`),
+   agy home of its own (under `~/.local/state/agy-bridge/accounts/`),
    and agy keeps its sign-in in a file there, leaving the account in the
    system keyring as it is. Each account has its own row and its own usage,
    and is switched and rotated like any provider's accounts.
@@ -497,7 +497,7 @@ reads the same file and goes to that gateway instead of your Google account,
 so `/usage` gets only `groups: []`. Since 0.1.148 every agy the plugin starts
 (turns and usage) gets a folder without the gateway: the bridge's own when
 the sign-in is in the system keyring, and
-`~/.local/state/magpie-agy-bridge/agy-own` when it is a file in `~/.gemini`
+`~/.local/state/agy-bridge/agy-own` when it is a file in `~/.gemini`
 (no keyring, or over SSH). That folder links every entry of `~/.gemini`;
 only `config/config.json` differs, without `gateway` and `models`. Your
 `~/.gemini` is not changed (plugins#1591).
@@ -565,7 +565,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | How long a reclaimed session stays resumable (6 hours) |
 | `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | How long after its last use a session the plugin opened is removed from agy's folder, `conversations/` and `brain/` (48 hours, at least twice the resume time; `0` turns it off; or `magpie plugin options agy-cli '{"history_ttl_ms":0}'`). Only sessions the plugin wrote down in `made-sessions.json` go: never your own agy conversations, a session in use or still resumable, or one written to since (0.1.220, #2024) |
-| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | Where resumable session records are kept |
+| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/agy-bridge/sessions.json` | Where resumable session records are kept |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | After this long, a still-running client tool gets a "still running" reply |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 s / 5 min / 30 min | Limits for process startup, agy silence, and waiting on a client tool result |
 | `AGY_BRIDGE_SESSION_MCP_MS` | 6000 | agy loads a session's MCP servers, the client's tools among them, seconds after the session opens, and gives them 5s. If they miss it, its log says `Failed to preload the session's MCP servers`, and every prompt of that session goes without the client's tools (#2297). A session that declares tools waits, before its first prompt, for agy to log `Preloading N MCP servers of the session`, then this long with no failure. A failed session opens again in a new agy, twice at most, and then the request fails with a 502. If the preload line doesn't come within this time, the session goes on, and that agy isn't waited for again. Neither is an agy whose earlier session had them |

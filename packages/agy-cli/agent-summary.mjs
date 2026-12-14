@@ -302,7 +302,7 @@ function summaryTimeout(env = process.env) {
 export async function runAgentSummary(rewrite, { model, signal, deps }) {
   return runOneshotAgySession({
     label: "agent summary",
-    tempPrefix: "magpie-agy-summary-",
+    tempPrefix: "agy-summary-",
     instructions: SUMMARY_INSTRUCTIONS,
     allowedTools: [],
     model,

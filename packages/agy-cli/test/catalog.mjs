@@ -259,10 +259,10 @@ test("an account of agy's own that agy held once reads its own usage, and sends 
       // agy holds a: a's card reads the keyring, and a is kept
       const first = await kit.plugin.auth.usage(async () => a, {})
       assert.equal(first.error, undefined, JSON.stringify(first))
-      const ids = fs.readdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts"))
+      const ids = fs.readdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts"))
       assert.equal(ids.length, 1)
       assert.match(ids[0], /^own[0-9a-f]{24}$/)
-      const keptFile = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", ids[0], ".gemini", "antigravity-cli", "antigravity-oauth-token")
+      const keptFile = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", ids[0], ".gemini", "antigravity-cli", "antigravity-oauth-token")
       assert.deepEqual(JSON.parse(fs.readFileSync(keptFile, "utf8")), signIn("a@example.com"))
       assert.equal(fs.statSync(keptFile).mode & 0o777, 0o600)
 
@@ -424,7 +424,7 @@ test("out of the login keychain's reach (a LaunchDaemon), an account of agy's ow
       // the window, in the login session: a is read from the keyring, and kept
       const first = await kit.plugin.auth.usage(async () => a, {})
       assert.equal(first.error, undefined, JSON.stringify(first))
-      const accounts = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts")
+      const accounts = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts")
       const keptHome = path.join(accounts, fs.readdirSync(accounts)[0])
 
       // the gateway, as a LaunchDaemon: the login keychain is there, but not searched
@@ -492,7 +492,7 @@ test("an account of agy's own: the first request after a start waits for the key
 // couldn't be told, so it was taken for each account's own: both cards
 // showed one quota to the minute, and every request went out as the banned
 // account (403 ToS) whichever account magpie switched to.
-const KEPT = (env, email) => path.join(env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts",
+const KEPT = (env, email) => path.join(env.XDG_STATE_HOME, "agy-bridge", "accounts",
   "own" + createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 24))
 const signInOf = (email, extra = {}) => ({
   token: { access_token: "ya29." + email, refresh_token: "1//" + email, expiry: "2099-01-01T00:00:00Z", token_type: "Bearer" },
@@ -535,7 +535,7 @@ for (const [shape, unnamed] of UNNAMED) {
       await withKit(options, async (kit) => {
         writeSignIn(KEPT(kit.env, "a@example.com"), signInOf("a@example.com"))
         writeSignIn(KEPT(kit.env, "b@example.com"), signInOf("b@example.com"))
-        const bannedHome = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "915399657c1c4d17")
+        const bannedHome = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "915399657c1c4d17")
         writeSignIn(bannedHome, signInOf("banned@example.com"))
         const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
         const b = { type: "oauth", key: "agy", metadata: { email: "b@example.com" } }
@@ -654,7 +654,7 @@ test("#1599 signed in beside another account of agy's own, an account gets a hom
       assert.match(done.key, /^agy:[0-9a-f]{16}$/)
       const id = done.key.slice(4)
       assert.deepEqual(done.metadata, { email: "b@example.com", agyHome: id })
-      const home = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", id)
+      const home = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", id)
       assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile(home), "utf8")), held)
       if (process.platform !== "win32") assert.equal(fs.statSync(tokenFile(home)).mode & 0o777, 0o600)
       // b's requests run there
@@ -1098,7 +1098,7 @@ test("#1086 重启后第一次 models() 就给上次 agy 列出并开放的目�
       assertClaudeListed(await kit.refresh(), "第一次运行的刷新")
       await warmed(kit)
     })
-    const file = path.join(shared, "state", "magpie-agy-bridge", "models.json")
+    const file = path.join(shared, "state", "agy-bridge", "models.json")
     const saved = fs.readFileSync(file, "utf8")
     assert.match(saved, /claude-sonnet-5-5-high/)
     const entry = Object.values(JSON.parse(saved).byAgy)[0]
@@ -1143,7 +1143,7 @@ test("models.json 之后被写坏：内存里的目录照旧，下次保存不�
     const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
     fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
     const env = { XDG_STATE_HOME: path.join(shared, "state") }
-    const file = path.join(shared, "state", "magpie-agy-bridge", "models.json")
+    const file = path.join(shared, "state", "agy-bridge", "models.json")
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const other = { at: Date.UTC(2026, 10, 4, 11, 0, 0), list: [{ id: "gemini-4-argon-high", name: "Gemini 4 Argon (High)", effort: "high" }] }
     fs.writeFileSync(file, JSON.stringify({ version: 1, byAgy: { [`${agy}#someone-else`]: other } }))
@@ -1369,7 +1369,7 @@ const ORCH_ROWS = [
 
 function gateCommandOf(spawn) {
   const hooks = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))
-  const command = hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  const command = hooks["tool-gate"].PreToolUse[0].hooks[0].command
   if (process.platform === "win32") {
     const wrapper = path.join(spawn.cwd, ".agents", "tool-gate.cmd")
     if (fs.existsSync(wrapper)) return fs.readFileSync(wrapper, "utf8")
@@ -1549,7 +1549,7 @@ test("a family alias doesn't stand in for a model another signed-in account list
       const response = await kit.request(baseBody({ model: "agy-cli/claude-sonnet-5-5", messages: [{ role: "user", content: label }] }))
       return { status: response.status, text: await response.text() }
     }
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
     const data = JSON.parse(fs.readFileSync(file, "utf8"))
     const [own] = Object.keys(data.byAgy)
     const other = {
@@ -1562,7 +1562,7 @@ test("a family alias doesn't stand in for a model another signed-in account list
     const gone = await ask("removed account")
     assert.equal(gone.status, 200, gone.text)
 
-    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
     const spawned = kit.children.size
     const listed = await ask("another account")
     assert.equal(listed.status, 400, listed.text)
@@ -1587,10 +1587,10 @@ test("unaliased models missing from this account fail fast without spawning agy 
     await kit.models()
     await warmed(kit)
     await kit.models()
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
     const data = JSON.parse(fs.readFileSync(file, "utf8"))
     const [own] = Object.keys(data.byAgy)
-    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
     // Peer offered list mirrors real agy (bare + suffixed without effort fields)
     // and also covers suffixed-only offered rows (gemini-4-carbon-high).
     data.byAgy[`${own}#abcdef0123456789`] = {
@@ -1647,10 +1647,10 @@ const PRO_1804 = [
 const PRO_1804_SHORT = PRO_1804.filter(([id]) => !/^gemini-4-(?:neon|carbon)/.test(id))
 
 function seedProPeer(kit) {
-  const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+  const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
   const data = JSON.parse(fs.readFileSync(file, "utf8"))
   const own = Object.keys(data.byAgy).find(key => !key.includes("#"))
-  fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+  fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
   data.byAgy[`${own}#abcdef0123456789`] = {
     at: kit.clock.now(),
     list: PRO_1804.map(([id, name]) => ({ id, name, ...(/-(high|low)$/.exec(id) ? { effort: /-(high|low)$/.exec(id)[1] } : {}) })),
@@ -1780,9 +1780,9 @@ test("unaliased fail-fast uses fresh agy models before ACP probe and does not re
     ],
   }
   const seedPeer = (kit, agyKey) => {
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
     const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, byAgy: {} }
-    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
     data.byAgy[`${agyKey}#abcdef0123456789`] = { ...peerEntry, at: kit.clock.now() }
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, JSON.stringify(data))
@@ -2275,7 +2275,7 @@ test("#1229 每个账号列自己开放的型号，互不覆盖", async () => {
     offeredModels: (home) => /otheracct1$/.test(home) ? OFFERED_ALL.filter(([id]) => id.startsWith("gemini-")) : OFFERED_CLAUDE,
   }, async (kit) => {
     // the other account is signed in in its own home, as agy writes it
-    const token = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
+    const token = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
     fs.mkdirSync(path.dirname(token), { recursive: true })
     fs.writeFileSync(token, JSON.stringify({ token: { access_token: "test-access", refresh_token: "test-refresh", expiry: "0001-01-01T00:00:00Z" } }))
     const own = (ctx) => kit.plugin.provider.models(undefined, ctx)
@@ -2321,7 +2321,7 @@ test("shenggxhz 换到 Ultra 账号后重启：保存的旧目录照旧用、不
       assert.ok(pro["claude-sonnet-4-6"])
       assert.equal(pro["gemini-4-carbon"], undefined)
     })
-    const saved = fs.readFileSync(path.join(shared, "state", "magpie-agy-bridge", "models.json"), "utf8")
+    const saved = fs.readFileSync(path.join(shared, "state", "agy-bridge", "models.json"), "utf8")
     const ultraKit = { agyPath: agy, env, modelsBehavior: { stdout: modelsOutput(ULTRA_ROWS) }, offeredModels: ULTRA_OFFERED }
     await withKit(ultraKit, async (kit) => {
       assert.ok((await kit.models())["claude-sonnet-4-6"])
@@ -2332,7 +2332,7 @@ test("shenggxhz 换到 Ultra 账号后重启：保存的旧目录照旧用、不
       assert.equal(kit.acpSpawns.length, 1)
     })
     // 不刷新：保存的 Pro 开放型号不挡住 Carbon 的请求，它的会话说了就列出
-    fs.writeFileSync(path.join(shared, "state", "magpie-agy-bridge", "models.json"), saved)
+    fs.writeFileSync(path.join(shared, "state", "agy-bridge", "models.json"), saved)
     await withKit(ultraKit, async (kit) => {
       kit.defaultPrompt = async (agent) => {
         await agent.text("ok")
@@ -2480,7 +2480,7 @@ test("#1591 app 接到 magpie 时，额度读的是 Google 账号的，不是 ga
       const usage = await kit.plugin.auth.usage(async () => ({ type: "oauth", key: "agy", metadata: { email: "a@example.com" } }), {})
       assert.equal(usage.error, undefined, JSON.stringify(usage))
       assert.equal(usage.windows.find(w => !w.model)?.used, 25)
-      const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+      const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
       assert.deepEqual(reads.at(-1).slice(0, 4), ["--gemini_dir", own, "-p", "/usage"])
       assert.deepEqual(net.fetched, [], "usage asked Google itself")
       await settle(kit)
@@ -2555,7 +2555,7 @@ test("each account keeps its own catalogRows for usage windows, including cold-s
   const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
   fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
   const stateHome = path.join(shared, "state")
-  const otherToken = path.join(stateHome, "magpie-agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
+  const otherToken = path.join(stateHome, "agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
   fs.mkdirSync(path.dirname(otherToken), { recursive: true })
   fs.writeFileSync(otherToken, JSON.stringify({
     token: { access_token: "ya29.pro", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
