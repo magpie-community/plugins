@@ -11,7 +11,7 @@
 - 失败、超时、未生成完整作品或停止的模型可单独或批量重试。重试使用原轮参数、保留成功结果，不会自动无限重试。
 - 定时巡检可独立选择模型，间隔 1 小时至 7 天；默认关闭。用户保存设置并明确确认后才会定时调用模型。
 - 巡检健康记录保留每个模型最近一次完整的鹈鹕 HTML/SVG 作品。即使后续巡检失败，也保留此前最近的完整作品；不会持久化其他原始模型文本。
-- 默认发送中性的单轮 Chat Completions 请求；可选中性的 Responses 请求。两者都使用固定 `magpie-pelican-bench/0.2.5` User-Agent，不发送 Codex originator/身份标记，也没有自定义 UA 入口；不启动 CLI，不执行本机工具。
+- 默认发送中性的单轮 Chat Completions 请求；可选中性的 Responses 请求。两者都使用固定 `magpie-pelican-bench/0.2.6` User-Agent，不发送 Codex originator/身份标记，也没有自定义 UA 入口；不启动 CLI，不执行本机工具。
 
 ## 安装
 
@@ -49,7 +49,7 @@ Magpie 更新其他插件时可能让新旧插件宿主短暂并存。0.2.3 起�
 | `requestMode` | `"chat"` | `"chat"` 或可选的中性 `"responses"` |
 | `gatewayKeyName` | `""` | 已启用调用密钥的精确名称；留空时采用下述回退规则 |
 
-- 所有网关请求使用固定 Pelican User-Agent `magpie-pelican-bench/0.2.5`，不设置 Codex originator、线程/会话身份头或 `client_metadata`，也不会读旧的 UA 覆盖值。
+- 所有网关请求使用固定 Pelican User-Agent `magpie-pelican-bench/0.2.6`，不设置 Codex originator、线程/会话身份头或 `client_metadata`，也不会读旧的 UA 覆盖值。
 - 每次生成或重试都有独立的 `X-Magpie-Session` 随机值；不会添加客户端身份专用的会话头。
 - Responses SSE/JSON 只提取作品文本并去重最终快照。失败、不完整、拒绝、提前断流均不算成功；缺失增量且乱序的多段文本若无法与最终结果一致核对，会安全报错，不展示重排错误的作品。
 

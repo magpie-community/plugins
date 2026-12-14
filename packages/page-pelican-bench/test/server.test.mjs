@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { request } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createGateway } from "../lib/gateway.mjs";
 import { loopbackFetch } from "../lib/loopback.mjs";
 import { startServer } from "../lib/server.mjs";
 import { DEFAULT_PROMPT } from "../lib/core.mjs";
@@ -9,8 +13,8 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="8"/></svg>';
 const models = [{ id: "mock/one", name: "One", provider: "Mock" }, { id: "mock/two", name: "Two", provider: "Mock" }];
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
-async function fixture(t, generate = async () => ({ text: svg }), listModels = async () => models) {
-  const info = await startServer({ port: 0, gateway: { generate, listModels } });
+async function session(t, gateway) {
+  const info = await startServer({ port: 0, gateway });
   t.after(() => info.close());
   const base = `http://127.0.0.1:${info.port}`;
   const html = await (await loopbackFetch(base)).text();
@@ -21,6 +25,10 @@ async function fixture(t, generate = async () => ({ text: svg }), listModels = a
     ...(data !== undefined ? { method: "POST", body: JSON.stringify(data) } : {}),
   });
   return { base, token, api, info };
+}
+
+async function fixture(t, generate = async () => ({ text: svg }), listModels = async () => models) {
+  return session(t, { generate, listModels });
 }
 
 const options = (overrides = {}) => ({ models: models.map((model) => model.id), prompt: DEFAULT_PROMPT, concurrency: 2, timeoutMs: 600_000, ...overrides });
@@ -136,6 +144,36 @@ test("cancel aborts the active gateway call and leaves queued models unstarted",
   assert.equal(state.running, false);
   assert.ok(state.records.every((record) => record.status === "cancelled"));
   assert.equal(count, 1);
+});
+
+test("an invalid explicit gatewayKeyName returns 400 for /api/models and /api/run without upstream calls", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pelican-lab-name-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "caller-keys.json"), JSON.stringify([{ secret: "other-key", name: "other" }]));
+  let calls = 0;
+  const gatewayFor = (gatewayKeyName) => createGateway({ configDir: dir, env: {}, gatewayKeyName,
+    fetcher: async () => { calls++; throw new Error("upstream must not be called"); } });
+
+  const missing = await session(t, gatewayFor("missing"));
+  const modelsReply = await missing.api("models");
+  assert.equal(modelsReply.status, 400);
+  assert.equal((await modelsReply.json()).error, "指定的 Magpie 调用密钥名不存在、未启用或不唯一；请核对 gatewayKeyName。");
+  const runReply = await missing.api("run", options());
+  assert.equal(runReply.status, 400);
+  assert.equal((await runReply.json()).error, "指定的 Magpie 调用密钥名不存在、未启用或不唯一；请核对 gatewayKeyName。");
+
+  const blank = await session(t, gatewayFor("   "));
+  const blankReply = await blank.api("models");
+  assert.equal(blankReply.status, 400);
+  assert.equal((await blankReply.json()).error, "gatewayKeyName 必须为非空的精确调用密钥名。");
+  assert.equal(calls, 0);
+
+  // Unrelated failures must stay opaque rather than reusing the new 400 path.
+  const broken = await session(t, { listModels: async () => { throw new Error("internal secret detail"); },
+    generate: async () => ({ text: svg }) });
+  const failure = await broken.api("models");
+  assert.equal(failure.status, 500);
+  assert.ok(!(await failure.json()).error.includes("internal secret detail"));
 });
 
 test("validates model membership, limits and prompt before any generation", async (t) => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loopbackFetch } from "./loopback.mjs";
 import { MAX_OUTPUT_CHARS, normalizeModels } from "./core.mjs";
 
-export const PELICAN_USER_AGENT = "magpie-pelican-bench/0.2.5";
+export const PELICAN_USER_AGENT = "magpie-pelican-bench/0.2.6";
 export const PELICAN_INSTRUCTIONS = "Create a self-contained HTML or SVG animation. "
   + "Follow the user's requirements and return the complete document as your final answer. "
   + "This is a single-turn generation task. No terminal, filesystem, network or tools are available.";
@@ -328,6 +328,10 @@ export async function parseResponsesResponse(response, { onText = () => {}, sign
   }
 }
 
+// Only an explicit gatewayKeyName selection failure is a client-fixable 400;
+// every other gateway error stays opaque to the HTTP handler.
+function selectionError(message) { return Object.assign(new Error(message), { status: 400 }); }
+
 export function createGateway({ configDir, env = process.env, fetcher = loopbackFetch, requestMode = "chat", gatewayKeyName } = {}) {
   const mode = normalizeRequestMode(requestMode);
   // Unknown old User-Agent options are deliberately not read or forwarded.
@@ -346,11 +350,11 @@ export function createGateway({ configDir, env = process.env, fetcher = loopback
       const enabled = Array.isArray(keys) ? keys.filter((item) => item && item.disabled !== true && item.enabled !== false) : [];
       if (selectedGatewayKeyName !== undefined && selectedGatewayKeyName !== "") {
         if (typeof selectedGatewayKeyName !== "string" || !selectedGatewayKeyName.trim()) {
-          throw new Error("gatewayKeyName 必须为非空的精确调用密钥名。");
+          throw selectionError("gatewayKeyName 必须为非空的精确调用密钥名。");
         }
         const matches = enabled.filter((item) => item.name === selectedGatewayKeyName);
         if (matches.length !== 1 || typeof matches[0]?.secret !== "string" || !matches[0].secret) {
-          throw new Error("指定的 Magpie 调用密钥名不存在、未启用或不唯一；请核对 gatewayKeyName。");
+          throw selectionError("指定的 Magpie 调用密钥名不存在、未启用或不唯一；请核对 gatewayKeyName。");
         }
         key = matches[0].secret;
       } else {
