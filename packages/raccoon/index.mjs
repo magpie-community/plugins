@@ -6,7 +6,7 @@
 // (read-only; desktopAuthCandidates lists where). Chats are OpenAI-compatible
 // chat completions at /api/web/llm/v2/chat/completions.
 
-import { createHash, randomUUID, randomBytes } from "node:crypto"
+import { createHash, createCipheriv, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir, release } from "node:os"
@@ -575,6 +575,44 @@ function sameAccount(seat, read) {
   if (seat?.accountId) return !!read.name && String(seat.accountId) === String(read.name)
   return true
 }
+
+// ---- Phone + password sign-in ------------------------------------------------
+// The login page encrypts phone and password with AES-CFB using config.publicKey
+// (senseraccoon2023) and base64(IV + ciphertext), no padding.
+const PASSWORD_PUBLIC_KEY = "senseraccoon2023"
+
+function encryptCredential(value, key = PASSWORD_PUBLIC_KEY) {
+  const raw = Buffer.from(String(key), "utf8")
+  if (![16, 24, 32].includes(raw.length)) throw new Error("INVALID_ENCRYPTION_CONFIG")
+  const iv = randomBytes(16)
+  const cipher = createCipheriv(`aes-${raw.length * 8}-cfb`, raw, iv)
+  return Buffer.concat([iv, cipher.update(String(value), "utf8"), cipher.final()]).toString("base64")
+}
+
+function splitPhone(raw) {
+  const text = String(raw ?? "").trim().replace(/[\s-]/g, "")
+  const match = text.match(/^(\+86|\+852|\+853|\+81|\+\d{1,3}?)(\d{6,15})$/)
+  if (match) return { nation: match[1], phone: match[2] }
+  return { nation: "+86", phone: text }
+}
+
+async function passwordSignIn(rawPhone, password) {
+  const { nation, phone } = splitPhone(rawPhone)
+  if (!/^\d{6,15}$/.test(phone)) throw new Error("手机号格式不正确")
+  if (!password) throw new Error("密码不能为空")
+  const res = await fetch(`${mainOrigin()}/api/iam/v1/auth/login/password/phone`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", Origin: mainOrigin(), Referer: `${mainOrigin()}/login` },
+    body: JSON.stringify({ nation_code: nation, phone: encryptCredential(phone), password: encryptCredential(password) }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const payload = await res.json().catch(() => ({}))
+  const data = payload?.data ?? {}
+  const access = stripBearer(data?.access_token)
+  if (!res.ok || !access) throw new Error(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`))
+  return toSuccessAuth(access, stripBearer(data?.refresh_token))
+}
+
 
 // opts.getAuth reads the store again (the request path, usage, checkin): a
 // refresh token Raccoon turned away is then waited on for another process's
@@ -2338,6 +2376,31 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           label: "手动粘贴回调链接或 Token（非短信验证码）",
           authorize: async () => manualSignIn(),
         },
+        {
+          type: "oauth",
+          label: "商汤小浣熊手机号 + 密码（仅本次登录，不保存密码）",
+          prompts: [
+            { type: "text", key: "phone", message: "手机号（可带国家码，如 +86 138...）", placeholder: "+86 13800138000" },
+            { type: "password", key: "password", message: "密码" },
+          ],
+          authorize: async (inputs) => {
+            const phone = String(inputs?.phone ?? "").trim()
+            const password = String(inputs?.password ?? "")
+            return {
+              url: "",
+              instructions: "正在用手机号和密码登录商汤小浣熊…",
+              method: "auto",
+              opened: true,
+              callback: async () => {
+                try {
+                  return await passwordSignIn(phone, password)
+                } catch (e) {
+                  return { type: "failed", error: e?.message ?? String(e) }
+                }
+              },
+            }
+          },
+        },
       ],
     },
   }
@@ -2353,6 +2416,8 @@ export const _internal = {
   sameAccount,
   stripBearer,
   decodeJwtClaims,
+  passwordSignIn,
+  encryptCredential,
   jwtExpiryMs,
   hexIdToDecimal,
   extractUserId,
