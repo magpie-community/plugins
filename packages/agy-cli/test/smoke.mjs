@@ -141,7 +141,7 @@ const agentName = flag("--agent")
 // agy's default agent (default-agent.mjs): the instructions a workspace rule, the tools a hook's
 const workspaceFile = name => { try { return fs.readFileSync(path.join(process.cwd(), name), "utf8") } catch { return "" } }
 const agentConfig = workspaceFile("AGENTS.md")
-const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["magpie-tool-gate"].PreToolUse[0] } catch { return null } })()
+const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["tool-gate"].PreToolUse[0] } catch { return null } })()
 const agentDefinitions = fs.existsSync(path.join(process.cwd(), ".agents", "agents"))
 const agentLog = flag("--log-file")
 const idePort = flag("--ide-mcp-port")
@@ -850,7 +850,7 @@ const legacyModel = "agy-cli/gemini-test-low"
     check("signed in already, adding an account still opens Google's link", /^https:\/\/accounts\.google\.com\//.test(a.url ?? "") && a.method === "code", JSON.stringify(a))
     const login = logs().filter(event => event.type === "login")
     check("adding an account runs agy's own sign-in", login.length === before + 1)
-    const accounts = path.join(xdg, "magpie-agy-bridge", "accounts")
+    const accounts = path.join(xdg, "agy-bridge", "accounts")
     const home = login.at(-1)?.home ?? ""
     check("the added account's agy signs in with a home of its own", path.dirname(home) === accounts, home)
     check("the added account's agy keeps its sign-in in a file there, not the keyring", login.at(-1)?.ssh === "127.0.0.1 0 127.0.0.1 0", login.at(-1)?.ssh)
@@ -903,7 +903,7 @@ const legacyModel = "agy-cli/gemini-test-low"
   const savedState = process.env.XDG_STATE_HOME
   const xdg = path.join(stateDir, "xdg-import")
   process.env.XDG_STATE_HOME = xdg
-  const accounts = path.join(xdg, "magpie-agy-bridge", "accounts")
+  const accounts = path.join(xdg, "agy-bridge", "accounts")
   try {
     check("accounts can be brought in from a file", typeof plugin.auth.import === "function" && /Antigravity/.test(plugin.auth.importFrom) && !!plugin.auth.importFroms?.zh)
     const old = {
@@ -1178,7 +1178,7 @@ for (const [name, system, headers, named] of [
   check(`${name} keeps project customizations outside agy`, stopOf(final) === "end_turn" && !init.args.includes("--add-dir"))
   const told = lastOf("user").text
   check(`${name} identifies where client tools run`, told.includes(JSON.stringify(named)) && told.includes("where every tool runs"), told)
-  check(`${name} keeps agent configuration isolated`, init.cwd !== named && init.cwd.includes("magpie-agy-bridge-"))
+  check(`${name} keeps agent configuration isolated`, init.cwd !== named && init.cwd.includes("agy-bridge-"))
 }
 
 let nativeBody

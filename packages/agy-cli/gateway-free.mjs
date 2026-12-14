@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { stateDir } from "./account.mjs"
 
 // Antigravity's desktop app keeps its gateway in ~/.gemini/config/config.json
 // ({"gateway":{"enabled":true,"url":…}}), and agy reads the same file: an agy
@@ -37,7 +38,7 @@ export function appGatewayOn(home) {
 export function gatewayFreeDir(home, env = process.env, platform = process.platform) {
   const src = path.join(home, ".gemini")
   const base = env.XDG_STATE_HOME || path.join(home, ".local", "state")
-  const dir = path.join(base, "magpie-agy-bridge", "agy-own")
+  const dir = path.join(stateDir(base), "agy-own")
   try {
     fs.mkdirSync(path.join(dir, "config"), { recursive: true, mode: 0o700 })
     linkAll(src, dir, new Set(["config"]), platform)
@@ -166,7 +167,7 @@ export function usageOnlyDir(source, env = process.env, platform = process.platf
   if (!source) return null
   const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
   const id = createHash("sha256").update(path.resolve(source)).digest("hex").slice(0, 16)
-  const dir = path.join(base, "magpie-agy-bridge", "usage", id)
+  const dir = path.join(stateDir(base), "usage", id)
   try {
     fs.mkdirSync(path.join(dir, "antigravity-cli"), { recursive: true, mode: 0o700 })
     placeLink(path.join(source, "config"), path.join(dir, "config"), platform, false)

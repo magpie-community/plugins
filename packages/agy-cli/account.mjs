@@ -24,10 +24,40 @@ export const accountScope = new AsyncLocalStorage()
 
 const HOME_ID = /^[a-z0-9]{8,32}$/
 
+// The plugin's state folder under XDG_STATE_HOME (~/.local/state). agy puts
+// the account's home (accounts/<id>), bridge home (agy-home) and gateway-free
+// home (agy-own) under it in the system instructions it sends Google, so the
+// name says nothing of magpie: before 0.1.258 it was OLD_STATE_DIR. The old
+// folder is moved to the new name on the first stateDir call of a process,
+// before any turn has a path in it; one that can't be moved (Windows, while
+// an agy left from an older plugin still holds a file open in it) is used
+// where it is and moved by a later start.
+export const STATE_DIR = "agy-bridge"
+export const OLD_STATE_DIR = "magpie-agy-bridge"
+const stateDirs = new Map()
+
+export function stateDir(base) {
+  const dir = path.join(base, STATE_DIR)
+  if (stateDirs.has(dir)) return stateDirs.get(dir)
+  const old = path.join(base, OLD_STATE_DIR)
+  let at = dir
+  if (!fs.existsSync(dir) && fs.existsSync(old)) {
+    try {
+      fs.renameSync(old, dir)
+    } catch {
+      if (!fs.existsSync(dir)) at = old
+    }
+  }
+  // the answer holds for the process either way: a folder moved while a
+  // turn has paths in it would lose the turn
+  stateDirs.set(dir, at)
+  return at
+}
+
 // accountsDir is where the other accounts' homes are kept.
 export function accountsDir(env = process.env) {
   const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
-  return path.join(base, "magpie-agy-bridge", "accounts")
+  return path.join(stateDir(base), "accounts")
 }
 
 // homeOf is the folder of the account home id names, or null when id

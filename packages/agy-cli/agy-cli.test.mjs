@@ -70,6 +70,7 @@ for (const [name, mocks] of [
   ["claude-code-sessions.mjs", false],
   ["media-input.mjs", false],
   ["default-agent.mjs", false],
+  ["no-magpie-upstream.mjs", false],
   ["workspace-handoff.mjs", false],
   ["late-after-reply.mjs", false],
   ["restart-resume.mjs", false],

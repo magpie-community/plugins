@@ -511,7 +511,7 @@ else if (version) {
       try { logs = await this.logs() } catch (error) { if (error?.code !== "ENOENT") throw error }
       return [...new Set([...children.map(child => child.pid), ...logs.map(log => log.pid)])]
     },
-    async assertClean() { assert.deepEqual((await fs.readdir(directory)).filter(name => name.startsWith("magpie-agy-usage-")), []) },
+    async assertClean() { assert.deepEqual((await fs.readdir(directory)).filter(name => name.startsWith("agy-usage-")), []) },
   }
 }
 
@@ -563,7 +563,7 @@ test("queries only the structured command in a private, restricted workspace and
     assert.equal(log.agent, "Do not run model prompts or tools.\n")
     assert.equal(log.agentDefinition, false)
     // the tool gate names no tool: whatever a model tried would fail
-    const gate = log.hooks["magpie-tool-gate"].PreToolUse[0]
+    const gate = log.hooks["tool-gate"].PreToolUse[0]
     assert.equal(gate.matcher, "*")
     assert.match(gate.hooks[0].command, /tool-gate\.mjs'?$/)
     assert.equal(log.guard, 1)
@@ -723,7 +723,7 @@ test("usageOnlyDir links the sign-in and settings, no conversation, and follows 
   await fs.writeFile(path.join(cli, "conversation_summaries.db"), "x")
   const env = { XDG_STATE_HOME: path.join(root, "state") }
   const dir = usageOnlyDir(source, env)
-  assert.ok(dir.startsWith(path.join(root, "state", "magpie-agy-bridge", "usage") + path.sep))
+  assert.ok(dir.startsWith(path.join(root, "state", "agy-bridge", "usage") + path.sep))
   assert.equal(usageOnlyDir(source, env), dir)
   assert.notEqual(usageOnlyDir(path.join(root, "other", ".gemini"), env), dir)
   assert.deepEqual((await fs.readdir(path.join(dir, "antigravity-cli"))).sort(), [...USAGE_ONLY_NAMES].sort())
@@ -908,7 +908,7 @@ test("retries locked-directory removal (EBUSY) until it succeeds", async t => {
   }
   assert.equal(result.windows[0].used, 25)
   assert.equal(attempts.length, 3)
-  for (const target of attempts) assert.ok(path.basename(target).startsWith("magpie-agy-usage-"))
+  for (const target of attempts) assert.ok(path.basename(target).startsWith("agy-usage-"))
   await f.assertClean()
 })
 
@@ -931,7 +931,7 @@ test("stops retrying locked-directory removal after four attempts without failin
   }
   assert.equal(attempts, 4)
   const root = path.dirname(f.env.TEST_LOG)
-  for (const name of (await fs.readdir(root)).filter(name => name.startsWith("magpie-agy-usage-"))) {
+  for (const name of (await fs.readdir(root)).filter(name => name.startsWith("agy-usage-"))) {
     await fs.rm(path.join(root, name), { recursive: true, force: true })
   }
   await f.assertClean()

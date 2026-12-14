@@ -76,7 +76,7 @@ test("a search is agy's search_web, its pages read from the step output", async 
     // on agy's default agent: the instructions a rule, search_web the one tool its gate lets through
     assert.match(seen.agent, /^Call search_web once with the user's query, as it is\. Then stop\./)
     assert.equal(seen.agentDefinition, false)
-    assert.match(seen.hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command, /tool-gate\.mjs' 'search_web'$/)
+    assert.match(seen.hooks["tool-gate"].PreToolUse[0].hooks[0].command, /tool-gate\.mjs' 'search_web'$/)
     const spawn = kit.acpSpawns.at(-1)
     assert.equal(spawn.args[0], "acp")
     assert.ok(!spawn.args.includes("--agent"))

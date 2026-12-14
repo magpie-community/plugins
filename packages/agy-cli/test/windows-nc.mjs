@@ -19,7 +19,7 @@ function workDir(kit, name) {
 const BUN = "C:\\Users\\Test\\magpie\\bun.exe"
 const body = (text) => baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: text }] })
 
-const NCBUILD = "magpie-agy-bridge-ncbuild-"
+const NCBUILD = "agy-bridge-ncbuild-"
 
 // A build's dir (and the runtime's ASCII copy) and the older nc dirs are
 // removed without the turn waiting for them (#1608): gone soon, not at
@@ -95,10 +95,10 @@ test("Windows sessions dial a shared nc.exe built once, never nc.cmd", async () 
     assert.equal(builds[0].file, BUN)
     assert.ok(builds[0].args.includes("--windows-hide-console"))
     const dir = agyPathDir(kit, 0)
-    assert.match(path.basename(dir), /^magpie-agy-bridge-nc-[0-9a-f]{16}$/)
+    assert.match(path.basename(dir), /^agy-bridge-nc-[0-9a-f]{16}$/)
     assert.equal(agyPathDir(kit, 1), dir)
     assert.deepEqual(fs.readdirSync(dir).sort(), ["nc.exe", "runtime"])
-    assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-bin-")))
+    assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("agy-bridge-bin-")))
     assert.deepEqual(await gone(kit.tmp, NCBUILD), [])
 
     // A later host with the same runtime and server reuses the exe.
@@ -137,9 +137,9 @@ test("a runtime under a non-ASCII folder builds nc.exe from an ASCII copy", asyn
   try {
     await turn(kit, "hi")
     const [spawn] = kit.acpSpawns
-    assert.equal(spawn.env.MAGPIE_AGY_HOOK_RUNTIME, runtime)
+    assert.equal(spawn.env.AGY_CLI_HOOK_RUNTIME, runtime)
     const batch = fs.readFileSync(path.join(spawn.cwd, ".agents", "tool-gate.cmd"), "utf8")
-    assert.match(batch, /"%MAGPIE_AGY_HOOK_RUNTIME%"/)
+    assert.match(batch, /"%AGY_CLI_HOOK_RUNTIME%"/)
     const builds = buildsOf(kit)
     assert.equal(builds.length, 1)
     assert.notEqual(builds[0].file, runtime)
@@ -147,7 +147,7 @@ test("a runtime under a non-ASCII folder builds nc.exe from an ASCII copy", asyn
     assert.equal(path.basename(builds[0].file), "magpie-bun.exe")
     assert.deepEqual(seen, [{ file: builds[0].file, copied: "MZ fake bun" }])
     const dir = agyPathDir(kit)
-    assert.match(path.basename(dir), /^magpie-agy-bridge-nc-[0-9a-f]{16}$/)
+    assert.match(path.basename(dir), /^agy-bridge-nc-[0-9a-f]{16}$/)
     assert.deepEqual(fs.readdirSync(dir).sort(), ["nc.exe", "runtime"])
     // The copy goes with its build dir.
     const copyDir = path.dirname(builds[0].file)
@@ -178,7 +178,7 @@ test("a new nc.exe build removes this runtime's older nc dirs and keeps others",
   const kit = await windowsKit()
   try {
     const plant = (name, runtime) => {
-      const dir = path.join(kit.tmp, "magpie-agy-bridge-nc-" + name)
+      const dir = path.join(kit.tmp, "agy-bridge-nc-" + name)
       fs.mkdirSync(dir)
       fs.writeFileSync(path.join(dir, "nc.exe"), "MZ old")
       if (runtime) fs.writeFileSync(path.join(dir, "runtime"), runtime)
@@ -205,10 +205,10 @@ test("Windows falls back to nc.cmd when the runtime can't build nc.exe", async (
     try {
       await turn(kit, "hi")
       const dir = agyPathDir(kit)
-      assert.match(path.basename(dir), /^magpie-agy-bridge-bin-/)
+      assert.match(path.basename(dir), /^agy-bridge-bin-/)
       assert.deepEqual(fs.readdirSync(dir), ["nc.cmd"])
       // no nc dir is made, and the failed build's dir goes
-      assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-nc-")))
+      assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("agy-bridge-nc-")))
       assert.deepEqual(await gone(kit.tmp, NCBUILD), [])
     } finally {
       await kit.dispose()

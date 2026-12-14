@@ -716,7 +716,7 @@ async function withUsageWorkspace({
 }, fn) {
   const limit = timeout(timeoutMs)
   const deadline = Date.now() + limit
-  const directory = await fs.mkdtemp(path.join(tempRoot, "magpie-agy-usage-"))
+  const directory = await fs.mkdtemp(path.join(tempRoot, "agy-usage-"))
   let pendingTreeKill = null
   try {
     await fs.chmod(directory, 0o700)
