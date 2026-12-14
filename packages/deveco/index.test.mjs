@@ -533,6 +533,60 @@ describe("chat refusals", () => {
     expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
   })
 
+  test("a first frame refused over CRLF is answered with that status", async () => {
+    const refused = { error: { message: "The model is currently under high demand.", type: "WaitingInLine", code: "429" } }
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () =>
+        // CRLF line endings, and the frame closed by a blank line: "\r\n\r\n\r\n"
+        new Response(`data: ${JSON.stringify(refused)}\r\n\r\n\r\ndata: {"id":"late"}\r\n\r\n`, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    // read as a frame, not scanned past to PROBE_MAX and handed on as an answer
+    expect(res.status).toBe(429)
+    expect((await res.json()).error.type).toBe("WaitingInLine")
+  })
+
+  test("a stream that answers over CRLF keeps every frame", async () => {
+    const frames = [
+      `data: ${JSON.stringify({ id: "chunk-1", choices: [{ index: 0, delta: { content: "he" } }] })}\r\n\r\n`,
+      `data: ${JSON.stringify({ id: "chunk-2", choices: [{ index: 0, delta: { content: "llo" } }] })}\r\n\r\n`,
+      "data: [DONE]\r\n\r\n",
+    ].join("")
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).toContain("chunk-1")
+    expect(text).toContain("chunk-2")
+    expect(text).toContain("[DONE]")
+  })
+
+  test("a refusal cancels the rest of the stream it will not read", async () => {
+    const refused = { error: { message: "The model is currently under high demand.", type: "WaitingInLine", code: "429" } }
+    let cancelled = false
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(refused)}\n\n`))
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        ),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(429)
+    // both branches of the tee are cancelled, so the body is closed at once
+    await new Promise((r) => setTimeout(r, 10))
+    expect(cancelled).toBe(true)
+  })
+
   test("a stream that answers keeps every frame, the probed ones too", async () => {
     const frames = [
       `data: ${JSON.stringify({ id: "chunk-1", choices: [{ index: 0, delta: { content: "he" } }] })}\n\n`,

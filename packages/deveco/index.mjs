@@ -497,9 +497,14 @@ const PROBE_MAX = 64 * 1024
 // the stream is handed on unprobed, as it came.
 const PROBE_WAIT_MS = 10_000
 
+// SSE lines end in CRLF, LF or CR; an event ends at a blank line, so any two of
+// those in a row separate frames. Matching only "\n\n" made a server that sends
+// CRLF keep the probe reading to PROBE_MAX before handing the stream on.
+const FRAME_END = /\r?\n\r?\n|\r\r/
+
 const payloadsOf = (frame) =>
   frame
-    .split("\n")
+    .split(/\r\n|\n|\r/)
     .filter((l) => l.startsWith("data:"))
     .map((l) => l.slice(5).trim())
     .filter((p) => p && p !== "[DONE]")
@@ -558,6 +563,14 @@ export async function streamRefusal(res) {
     clearTimeout(timer)
     reader.cancel().catch(() => {})
   }
+  // A refusal is answered with our own response, so nobody reads the rest of
+  // the stream: cancel it too, or the underlying HTTP body stays buffered
+  // until the garbage collector gets to it.
+  const refuse = (refused) => {
+    stop()
+    rest.cancel().catch(() => {})
+    return { refused }
+  }
   let scanned = ""
   try {
     for (;;) {
@@ -574,14 +587,13 @@ export async function streamRefusal(res) {
       }
       scanned += decoder.decode(value, { stream: true })
       for (;;) {
-        const end = scanned.indexOf("\n\n")
-        if (end < 0) break
-        const frame = scanned.slice(0, end)
-        scanned = scanned.slice(end + 2)
+        const end = FRAME_END.exec(scanned)
+        if (!end) break
+        const frame = scanned.slice(0, end.index)
+        scanned = scanned.slice(end.index + end[0].length)
         const refused = frameRefusal(frame)
         if (refused) {
-          stop()
-          return { refused }
+          return refuse(refused)
         }
         if (frameAnswers(frame)) {
           stop()
