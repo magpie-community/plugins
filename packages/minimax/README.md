@@ -233,6 +233,15 @@ names no model, so the request's model is added to its message
 (`… (2056) (model: MiniMax-M4)`), and magpie rests that model alone, not
 the whole account.
 
+MiniMax's 1008 ("insufficient balance") on a chat is one model's refusal.
+An account without an M Plan gets it for DeepSeek-Flash, while
+MiniMax-M3.1-Flash still answers on the same account. It goes on as a 403
+that says the model isn't available to the account (`model DeepSeek-Flash
+is not available to this MiniMax Code account (MiniMax 1008): …`). magpie
+rests that model alone, and the account's other models are asked as
+before. MiniMax Code's own model list shows DeepSeek-Flash to every
+account, so the plugin lists it too.
+
 ## The international site from mainland China
 
 `minimax-code-global` needs a network outside mainland China. From a
