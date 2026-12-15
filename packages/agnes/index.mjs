@@ -1,4 +1,5 @@
-import { browserCandidates as installed, browserInstallations, browserName, openBrowser } from "./browser-runtime.mjs"
+import { browserCandidates as installed, browserInstallations, browserName, connectCDP, openBrowser, openIsolatedTab } from "./browser-runtime.mjs"
+import { createHash } from "node:crypto"
 import { chmodSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,6 +11,7 @@ const ID = "agnes"
 const BASE = "https://apihub.agnes-ai.com/v1"
 const PLATFORM = "https://platform-backend.agnes-ai.com/api"
 const LOGIN = "https://platform.agnes-ai.com/login?redirect=%2Fsettings%2FapiKeys"
+const CONSOLE_ORIGIN = new URL(LOGIN).origin
 // Agnes's China site (plugins#1858): accounts of its own at platform.agnes-ai.cn
 // (email sign-in only), models at api.agnes-ai.cn, the base URL the China
 // docs (www.agnes-ai.cn/en/docs/overview) name. apihub.agnes-ai.cn is not
@@ -133,6 +135,7 @@ function browserSelectEntries(paths) {
 function createPlugin({
   fetchImpl = globalThis.fetch,
   openChrome = openChromeSession,
+  client, cdpURL = process.env.AGNES_BROWSER_CDP?.trim(),
   // test hook: the browsers this machine has, in place of the real lookup
   browserList,
 } = {}) {
@@ -167,6 +170,42 @@ function createPlugin({
     return { data: body.data }
   }
 
+  const profileKey = (token, profile) => profile === "plan"
+    ? revealApiKey(token, platform) : revealProfileKey(token, profile, platform)
+
+  const recovering = new Map()
+  async function ensureConsole(auth, token, getAuth) {
+    const { browserContextId } = auth.metadata
+    const conn = await connectCDP(cdpURL)
+    let tab, keepContext = false
+    try {
+      const { browserContextIds } = await conn.send("Target.getBrowserContexts")
+      if (browserContextIds.includes(browserContextId)) return true
+      if (!client?.auth?.set || !(await platform("/user/self", token)).data) return false
+      // A valid console token can belong to another user. The original profile key binds it to this account.
+      if (await profileKey(token, keyProfileOf(auth)) !== apiKeyOf(auth)) return false
+      tab = await openIsolatedTab(conn, { createContext: true, url: LOGIN })
+      await tab.waitForURL(url => url.startsWith(CONSOLE_ORIGIN + "/"), { timeout: 10000 })
+      const restored = await tab.evaluate(({ origin, token }) => {
+        if (location.origin !== origin) return false
+        localStorage.setItem("token", token)
+        return true
+      }, { origin: CONSOLE_ORIGIN, token })
+      if (!restored) return false
+      await tab.goto(LOGIN)
+      await tab.waitForURL(url => url.startsWith(CONSOLE_ORIGIN + "/"), { timeout: 10000 })
+      if (await readConsoleToken(tab) !== token) return false
+      const current = await getAuth()
+      if (current?.metadata?.browserContextId !== browserContextId || apiKeyOf(current) !== apiKeyOf(auth) || consoleTokenOf(current) !== token) return false
+      const body = { ...current, metadata: { ...current.metadata, browserContextId: tab.browserContextId } }
+      const saved = await client.auth.set({ path: { id: ID }, body })
+      keepContext = !saved?.error && saved?.data !== false
+      return keepContext
+    } finally {
+      try { await tab?.close({ keepContext }) } finally { await conn.close() }
+    }
+  }
+
   async function usage(getAuth) {
     const auth = await getAuth()
     if (!apiKeyOf(auth)) return {}
@@ -179,6 +218,16 @@ function createPlugin({
           "Agnes plan usage needs the console token from platform.agnes-ai.com; add one to this account",
         signIn: "kept",
       }
+    }
+    const ctx = auth.metadata?.browserContextId
+    if (auth.type === "oauth" && ctx && cdpURL) {
+      let pending = recovering.get(ctx)
+      if (!pending) {
+        const result = ensureConsole(auth, token, getAuth).catch(() => false).finally(() => recovering.delete(ctx))
+        pending = { token, key: apiKeyOf(auth), result }
+        recovering.set(ctx, pending)
+      }
+      if (pending.token !== token || pending.key !== apiKeyOf(auth) || !await pending.result) return { plan: "Agnes API", windows: [], signIn: "kept", error: "Agnes console recovery failed; check AGNES_BROWSER_CDP or sign in again" }
     }
     const profile = keyProfileOf(auth)
     if (profile !== "plan") {
@@ -243,7 +292,7 @@ function createPlugin({
   }
 
   /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Chrome 优先）。 */
-  const browserSelectOptions = (() => {
+  const browserSelectOptions = cdpURL ? undefined : (() => {
     try {
       const list = browserList ? browserList() : browserCandidates()
       if (Array.isArray(list) && list.length) return browserSelectEntries(list)
@@ -263,14 +312,15 @@ function createPlugin({
 
   async function browserAuthorize(profile, chosenBrowser) {
     const browser = typeof chosenBrowser === "string" && chosenBrowser.trim() ? chosenBrowser.trim() : undefined
-    const session = await openChrome(LOGIN, { browser })
+    const session = cdpURL ? await openConsole(cdpURL) : await openChrome(LOGIN, { browser })
     return {
       url: "",
-      instructions:
-        "Sign in to Agnes in the browser window that just opened. Magpie will finish automatically.",
+      instructions: cdpURL ? "Sign in to Agnes in the isolated tab in your external Chromium."
+        : "Sign in to Agnes in the browser window that just opened. Magpie will finish automatically.",
       method: "auto",
       opened: true,
       callback: async () => {
+        let keepContext = false
         try {
           const token = await session.token(5 * 60 * 1000)
           if (!token) {
@@ -282,24 +332,28 @@ function createPlugin({
           const self = await platform("/user/self", token)
           if (self.lapsed) {
             try {
-              await session.evaluate('localStorage.removeItem("token")')
+              if (!cdpURL) await session.evaluate('localStorage.removeItem("token")')
             } catch {}
             return {
               type: "failed",
               error: "Agnes session expired; sign in again",
             }
           }
-          const key =
-            profile === "plan"
-              ? await revealApiKey(token, platform)
-              : await revealProfileKey(token, profile, platform)
+          const key = await profileKey(token, profile)
+          let accountId = profileLabel(profile)
+          if (cdpURL) {
+            if (!self.data || await session.token(2000) !== token) return { type: "failed", error: "Agnes sign-in could not be verified" }
+            accountId += " " + createHash("sha256").update(key).digest("hex").slice(0, 16)
+            keepContext = true
+          }
           return {
             type: "success",
             refresh: "",
             access: key,
             expires: 0,
             consoleToken: token,
-            accountId: profileLabel(profile),
+            accountId,
+            ...(cdpURL ? { metadata: { browserContextId: session.browserContextId } } : {}),
             source: "browser",
             keyProfile: profile,
           }
@@ -309,7 +363,7 @@ function createPlugin({
             error: String(error?.message ?? error).slice(0, 500),
           }
         } finally {
-          await session.close()
+          await session.close({ keepContext })
         }
       },
     }
@@ -524,7 +578,7 @@ function keyBalanceText(subscription, used) {
   return left.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-export const AgnesPlugin = async () => createPlugin()
+export const AgnesPlugin = async ({ client } = {}) => createPlugin({ client })
 export const AgnesCNPlugin = async () => createChinaPlugin()
 export const _internal = {
   createPlugin,
@@ -692,6 +746,29 @@ async function waitForBrowserToken(
   }
   if (lastFatalText) throw new Error(lastFatalText)
   return ""
+}
+
+const readConsoleToken = tab => tab.evaluate(origin => location.origin === origin && localStorage.getItem("token"), CONSOLE_ORIGIN)
+
+async function openConsole(endpoint) {
+  const conn = await connectCDP(endpoint)
+  let tab
+  try {
+    tab = await openIsolatedTab(conn, { createContext: true, url: LOGIN })
+  } catch (error) {
+    await conn.close()
+    throw error
+  }
+  return {
+    browserContextId: tab.browserContextId,
+    token: timeout => waitForBrowserToken(async () => {
+      if (!(await tab.pages()).length) return ""
+      return readConsoleToken(tab)
+    }, timeout, { isActive: () => !tab.exited }),
+    async close({ keepContext }) {
+      try { await tab.close({ keepContext }) } finally { await conn.close() }
+    },
+  }
 }
 
 async function openChromeSession(
