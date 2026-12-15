@@ -7,6 +7,8 @@ const expectNotMatch = (a, b) => _expect(a).not.toMatch(b)
 const expectTruthy = (a) => _expect(a).toBeTruthy()
 
 import { expect as _expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -860,7 +862,9 @@ test.skipIf(!process.env.BROWSER_TEST)("browserSignIn uses transport none and ha
   let site
   try {
     const key = path.join(root, "key.pem"), cert = path.join(root, "cert.pem")
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=bailucode.com",
+    const gitSsl = "C:\\Program Files\\Git\\usr\\bin\\openssl.exe"
+  const openssl = process.env.OPENSSL || (process.platform === "win32" && fs.existsSync(gitSsl) ? gitSsl : "openssl")
+  execFileSync(openssl, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=bailucode.com",
       "-addext", "subjectAltName=DNS:bailucode.com,IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "ignore" })
     const ca = fs.readFileSync(cert)
     let sawLogin = false
@@ -912,3 +916,189 @@ test.skipIf(!process.env.BROWSER_TEST)("browserSignIn uses transport none and ha
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
   }
 }, 30000)
+
+// Chrome's History schema, as far as the probe reads it, kept open in WAL mode
+// and never checkpointed, as Chrome does: the rows live in History-wal only.
+function historyDb(dir) {
+  fs.mkdirSync(path.join(dir, "Default"), { recursive: true })
+  const db = new Database(path.join(dir, "Default", "History"))
+  db.run("PRAGMA journal_mode=WAL")
+  db.run("PRAGMA wal_autocheckpoint=0")
+  db.run("CREATE TABLE IF NOT EXISTS urls (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR)")
+  db.run("CREATE TABLE IF NOT EXISTS visits (id INTEGER PRIMARY KEY, url INTEGER NOT NULL, transition INTEGER DEFAULT 0 NOT NULL)")
+  return {
+    visit(url, title, transition) {
+      const { id } = db.query("INSERT INTO urls (url, title) VALUES (?, ?) RETURNING id").get(url, title)
+      db.run("INSERT INTO visits (url, transition) VALUES (?, ?)", [id, transition])
+    },
+    close: () => db.close(),
+  }
+}
+
+// ui::PageTransition values Chrome writes: LINK/TYPED plus chain qualifiers.
+const CHAIN_START = 0x10000000, CHAIN_END = 0x20000000, SERVER_REDIRECT = 0x80000000 | 0
+
+test("profileShowsPortal sees the account page in History, the one signal Windows lets us read (plugins#2529)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-history-"))
+  try {
+    expectEqual(_internal.profileShowsPortal(dir), false)
+    const h = historyDb(dir)
+    // Signed out: the login page, and /auth/ only as the start of a 302 to it.
+    h.visit("https://bailucode.com/auth/login?return_url=%2Fauth%2F", "登录 - 白鹿通行证", 1 | CHAIN_START | CHAIN_END)
+    h.visit("https://bailucode.com/auth/", "", 0 | CHAIN_START)
+    h.visit("https://bailucode.com/auth/login?return_url=%2Fauth%2F", "登录 - 白鹿通行证", 0 | SERVER_REDIRECT | CHAIN_END)
+    // A Cloudflare challenge served at /auth/ is not the account page yet.
+    h.visit("https://bailucode.com/auth/", "Just a moment...", 0 | CHAIN_START | CHAIN_END)
+    // Another site's /auth/ is not bailucode's.
+    h.visit("https://example.com/auth/", "Account", 1 | CHAIN_START | CHAIN_END)
+    expectEqual(_internal.profileShowsPortal(dir), false)
+    // Signed in: the login page's script sends the window to /auth/, which now answers 200.
+    h.visit("https://bailucode.com/auth/", "白鹿通行证", 0 | 0x40000000 | CHAIN_END)
+    expectEqual(fs.statSync(path.join(dir, "Default", "History-wal")).size > 0, true)
+    expectEqual(_internal.profileShowsPortal(dir), true)
+    // The probe reads a copy; the live files are left as they were.
+    expectSame(fs.readdirSync(path.join(dir, "Default")).sort(), ["History", "History-shm", "History-wal"])
+    h.close()
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("profileShowsPortal follows the portal it is given, by host and path", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-history-"))
+  try {
+    const h = historyDb(dir)
+    h.visit("http://bailucode.com:4567/auth/?from=login", "白鹿通行证", CHAIN_START | CHAIN_END)
+    h.close()
+    expectEqual(_internal.profileShowsPortal(dir), false)
+    expectEqual(_internal.profileShowsPortal(dir, { portal: "http://bailucode.com:4567/auth/" }), true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a History file that is not a database, or is half-written, reads as not signed in", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-history-"))
+  try {
+    fs.mkdirSync(path.join(dir, "Default"), { recursive: true })
+    fs.writeFileSync(path.join(dir, "Default", "History"), "SQLite format 3\0" + "x".repeat(100))
+    expectEqual(_internal.profileShowsPortal(dir), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Processes whose command line names the profile: what the sign-in started.
+function processesWith(dir) {
+  if (process.platform === "win32") {
+    const needle = dir.replace(/'/g, "''")
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${needle}') }).Count`],
+    { encoding: "utf8", windowsHide: true })
+    return Number(out.trim()) || 0
+  }
+  return execFileSync("ps", ["-axww", "-o", "command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(dir)).length
+}
+
+// A self-signed bailucode.com for the browser tests (Chrome never reaches the network).
+function fakeTls(root) {
+  const key = path.join(root, "key.pem"), cert = path.join(root, "cert.pem")
+  const gitSsl = "C:\\Program Files\\Git\\usr\\bin\\openssl.exe"
+  const openssl = process.env.OPENSSL || (process.platform === "win32" && fs.existsSync(gitSsl) ? gitSsl : "openssl")
+  execFileSync(openssl, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=bailucode.com",
+    "-addext", "subjectAltName=DNS:bailucode.com,IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "ignore" })
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) }
+}
+
+// A fake portal whose login page signs itself in: it asks for a session cookie
+// and then sends the window to /auth/, as the real one does after Cap.
+function fakePortal(tls) {
+  return Bun.serve({
+    hostname: "127.0.0.1", port: 0, tls,
+    fetch(req) {
+      const pathname = new URL(req.url).pathname
+      const signedIn = (req.headers.get("cookie") || "").includes("session_token=live-token-2529")
+      if (pathname === "/auth/login") {
+        return new Response(`<!doctype html><title>登录 - 白鹿通行证</title><script>
+          setTimeout(async () => { await fetch("/auth/api/login.php", { method: "POST" }); location.href = "/auth/" }, 300)
+        </script>`, { headers: { "content-type": "text/html; charset=utf-8" } })
+      }
+      if (pathname === "/auth/api/login.php") {
+        return new Response("{}", { headers: { "Set-Cookie": "session_token=live-token-2529; Path=/; Max-Age=3600; Secure; HttpOnly" } })
+      }
+      if (pathname === "/auth/") {
+        if (!signedIn) return new Response(null, { status: 302, headers: { location: "/auth/login" } })
+        return new Response(BOOT_DASHBOARD, { headers: { "content-type": "text/html; charset=utf-8" } })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+}
+
+const browserUnderTest = async () => {
+  const { browserCandidates } = await import("./browser-runtime.mjs")
+  return process.env.BROWSER_TEST === "1" ? browserCandidates()[0] : process.env.BROWSER_TEST
+}
+const loginArgs = (port) => [
+  ...(process.env.BROWSER_TEST_HEADED ? [] : ["--headless=new"]),
+  ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
+  "--no-proxy-server", "--ignore-certificate-errors",
+  `--host-resolver-rules=MAP bailucode.com 127.0.0.1:${port}, MAP * ~NOTFOUND`,
+]
+
+// plugins#2529: nobody closes the window here, so on Windows (where the Cookies
+// file can't be read while Chrome runs) the old sign-in waited out its timeout.
+test.skipIf(!process.env.BROWSER_TEST)("browserSignIn closes its own window once the account page shows, and leaves no process behind (plugins#2529)", async () => {
+  const browser = await browserUnderTest()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-autoclose-"))
+  const tls = fakeTls(root)
+  const site = fakePortal(tls)
+  try {
+    const profile = path.join(root, "profile")
+    const lines = []
+    const started = Date.now()
+    const res = await _internal.browserSignIn({
+      log: (line) => lines.push(line),
+      profileDir: profile,
+      browser,
+      timeoutMs: 90_000,
+      pollMs: 250,
+      settleMs: 500,
+      launchArgs: loginArgs(site.port),
+      headlessArgs: process.platform === "darwin" ? ["--use-mock-keychain"] : [],
+      fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname, site.url), { ...init, tls: { ca: tls.cert } }),
+    })
+    console.log(`signed in and closed after ${Date.now() - started}ms`)
+    expectTruthy(lines.some((line) => line.includes("检测到已登录白鹿通行证")))
+    expectMatch(res.cookie, /session_token=live-token-2529/)
+    expectEqual(res.wallet.code.addonTokens, 42000000)
+    expectEqual(processesWith(profile), 0)
+  } finally {
+    site.stop(true)
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }) } catch {}
+  }
+}, 120_000)
+
+test.skipIf(!process.env.BROWSER_TEST)("a cancelled browser sign-in closes the window it opened (plugins#2529)", async () => {
+  const browser = await browserUnderTest()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-cancel-"))
+  const site = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: fakeTls(root), fetch: () => new Response("<title>登录 - 白鹿通行证</title>", { headers: { "content-type": "text/html" } }) })
+  try {
+    const profile = path.join(root, "profile")
+    const abort = new AbortController()
+    const pending = _internal.browserSignIn({
+      log: () => {}, profileDir: profile, browser, signal: abort.signal,
+      timeoutMs: 60_000, pollMs: 100, launchArgs: loginArgs(site.port),
+    })
+    // Cancel once the window is up.
+    const until = Date.now() + 30_000
+    while (Date.now() < until && processesWith(profile) === 0) await new Promise((r) => setTimeout(r, 200))
+    expectTruthy(processesWith(profile) > 0)
+    abort.abort()
+    await _expect(pending).rejects.toThrow("登录已取消")
+    expectEqual(processesWith(profile), 0)
+  } finally {
+    site.stop(true)
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }) } catch {}
+  }
+}, 90_000)
