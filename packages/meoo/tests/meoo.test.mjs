@@ -692,3 +692,94 @@ test("MEOO_PROJECT_ID 失败：模型目录抛错而不是回退静态表", asyn
     )
   })
 })
+
+test("ensureProjectAk：开云 HTTP 200 但业务 QUOTA_EXCEEDED → 明确报错、不轮询凭证、不重复建项目", async () => {
+  meoo.ensureProjectAk.blockMs = 0
+  meoo.ensureProjectAk.guard?.clear?.()
+  let creates = 0
+  const net = serve([
+    // 具体路径要排在 CLI 前缀前面：/open/v1/cli-compat/projects/<id>/cloud 也含该前缀
+    ["/projects/proj-new/cloud/environment", () => {
+      throw new Error("额度满时不该轮询凭证")
+    }],
+    ["/projects/proj-new/cloud", () =>
+      Response.json({ success: false, errCode: "QUOTA_EXCEEDED", message: "云服务实例数已达上限" })],
+    ["/open/v1/cli-compat/projects", (url, init) => {
+      if (init.method === "POST") {
+        creates += 1
+        return Response.json({ success: true, data: { url_id: "proj-new" } })
+      }
+      return Response.json({ success: true, data: { list: [], total: 0 } })
+    }],
+  ])
+  await assert.rejects(
+    () => meoo.ensureProjectAk({ apiKey: "meoo_ak_x", userId: "u-quota" }, net.fetch),
+    /额度已满/,
+  )
+  assert.ok(!net.calls.some((c) => c.url.includes("/cloud/environment")), "业务失败后不再轮询凭证")
+
+  // 10 分钟内再调用：直接用上次的错误，不再建项目 —— 这就是「一个账号建出上千个项目」的闸。
+  meoo.ensureProjectAk.blockMs = 60_000
+  await assert.rejects(
+    () => meoo.ensureProjectAk({ apiKey: "meoo_ak_x", userId: "u-quota" }, net.fetch),
+    /额度已满/,
+  )
+  assert.equal(creates, 1, "一次失败只允许建一个项目")
+  meoo.ensureProjectAk.blockMs = 0
+  meoo.ensureProjectAk.guard?.clear?.()
+})
+
+test("ensureProjectAk：账号里有冻结项目 → 报「已冻结」，不再新建", async () => {
+  meoo.ensureProjectAk.blockMs = 0
+  meoo.ensureProjectAk.guard?.clear?.()
+  const net = serve([
+    ["/open/v1/cli-compat/projects", (url, init) => {
+      if (init.method === "POST") throw new Error("冻结时不该新建项目")
+      return Response.json({ success: true, data: { list: [
+        usableProject("proj-frozen", { name: "magpie-meoo-u-1", status: "frozen" }),
+      ], total: 1 } })
+    }],
+  ])
+  await assert.rejects(
+    () => meoo.ensureProjectAk({ apiKey: "meoo_ak_x", userId: "u-1" }, net.fetch),
+    /已冻结/,
+  )
+})
+
+test("ensureProjectAk：CLI 只给一页时用网页列表（Cookie）翻出老项目", async () => {
+  meoo.ensureProjectAk.blockMs = 0
+  meoo.ensureProjectAk.guard?.clear?.()
+  const net = serve([
+    ["/projects/proj-legacy/cloud/environment", () =>
+      Response.json({ success: true, data: { meooProjectApiKey: "meoo_project_legacy" } })],
+    ["/api/v1/project/list", () =>
+      Response.json({ success: true, data: {
+        list: [usableProject("proj-legacy")], hasMore: false, nextCursor: null,
+      } })],
+    ["/open/v1/cli-compat/projects", () =>
+      Response.json({ success: true, data: { list: [], total: 150 } })],
+  ])
+  const got = await meoo.ensureProjectAk(
+    { apiKey: "meoo_ak_x", userId: "u-1", cookie: "SESSION=xyz" },
+    net.fetch,
+  )
+  assert.equal(got.project, "proj-legacy")
+  const webCall = net.calls.find((c) => c.url.includes("/api/v1/project/list"))
+  assert.ok(webCall, "超过一页时会读网页列表")
+  assert.ok(webCall.init.headers.Cookie.includes("SESSION=xyz"), "网页列表带 Cookie")
+})
+
+test("modelCatalog：网关 403 是项目 AK 被拒，不是登录失效", async () => {
+  const net = serve([
+    ["/meoo-ai/compatible-mode/v1/models", () =>
+      Response.json(
+        { error: { type: "permission_error", message: "项目不存在或未处于可用状态", code: "SERVICE_AK_PROJECT_NOT_FOUND" } },
+        { status: 403 },
+      )],
+  ])
+  await assert.rejects(
+    () => meoo.modelCatalog("meoo_p_stale", net.fetch),
+    (e) => e.projectAkRejected === true && e.signIn === undefined && e.status === 403 &&
+      e.code === "SERVICE_AK_PROJECT_NOT_FOUND",
+  )
+})
