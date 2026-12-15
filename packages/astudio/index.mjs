@@ -13,7 +13,7 @@
 //   账号面    https://agent.xfyun.cn/xingchen-studio/…（Cookie 会话鉴权）：
 //             points/balance、membership/me、membership/plan-config、points/summary
 //
-// 三种登录方式：①浏览器登录（推荐，可多账号）——弹出全新 profile 的专用浏览器，
+// 三种登录方式：①浏览器登录（推荐，可多账号）——打开独立的浏览器登录页，
 // 用户在里面登录后收割网页会话 Cookie（ssoSessionId + account_id 必需，token 有
 // 则带上），再用桌面端启动时的同款 POST auth/bearer-token 换发模型凭据（JWT，
 // 实测 3 年有效；换发后旧 token 仍可用），accountId 用账号 uid，同一账号的桌面端
@@ -691,7 +691,8 @@ function reasonOf(error) {
     : "本机没有 AStudio 桌面端登录态"
 }
 
-function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
+function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
+  const cdpURL = env.ASTUDIO_BROWSER_CDP?.trim()
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
 
   // 每个模型凭据每进程迁一次；并发的第一批请求共用同一个结果。
@@ -701,6 +702,34 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
     const id = `${uid}\n${key}`
     if (!migrations.has(id)) migrations.set(id, migrateModelCredential(key, uid, { fetchImpl, nowMs: nowMsImpl }))
     return migrations.get(id)
+  }
+
+  const recoveries = new Map()
+  const mismatchedSession = "AStudio 网页会话与账号不匹配，请重新登录"
+  async function sessionFor(auth, getAuth) {
+    const { method, browserContextId, session, uid } = auth.metadata ?? {}
+    if (!browserContextId || method !== "web") return session ?? undefined
+    const identities = [auth.accountId, uidFromModelToken(auth.key), uid].filter(Boolean)
+    if (identities.length && String(identities[0]) !== session?.accountId) return null
+    if (!cdpURL || !session?.ssoSessionId || !session.accountId || !client?.auth?.set) return session
+    if (!identities.length || identities.some(id => String(id) !== session.accountId)) return session
+    const key = JSON.stringify([session.accountId, browserContextId])
+    if (recoveries.has(key)) return recoveries.get(key)
+    const pending = browserModule.recoverSession({
+      cdpURL, browserContextId, session, url: STUDIO_WEB_URL,
+      async save(fresh, id) {
+        const membership = await studioJson("membership/me", { session: fresh, fetchImpl, operation: "会员信息" })
+        if (String(membership?.uid ?? "").trim() !== String(identities[0])) throw new Error("AStudio 账号不匹配")
+        // OpenCode binds auth.set to the active account, which can change during navigation.
+        const current = await getAuth()
+        if (current?.key !== auth.key || current.accountId !== auth.accountId || current.metadata?.browserContextId !== browserContextId) throw new Error("AStudio 登录态已变更")
+        const body = { ...current, metadata: { ...current.metadata, browserContextId: id, session: fresh } }
+        const result = await client.auth.set({ path: { id: ID }, body })
+        if (result?.error) throw result.error
+      },
+    }).catch(() => session).finally(() => recoveries.delete(key))
+    recoveries.set(key, pending)
+    return pending
   }
 
   async function readBalance(session) {
@@ -828,17 +857,11 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
       provider: ID,
       methods: [
         {
-          // 网页登录：浏览器里登一次，插件收割 Cookie（ssoSessionId/account_id/
-          // token）后换发模型凭据。每次登录用全新 profile，不串票；登录收尾后
-          // 连 profile 一起删掉——会话已存进 metadata.session，浏览器目录只是
-          // 第二份凭据副本，留着只会随每次重登无限堆积。accountId 用 uid——
-          // 同一账号用桌面端登录时也是 uid，宿主因此把两路登录归到同一格。
           type: "oauth",
-          label: "浏览器登录（推荐，可多账号）",
+          label: cdpURL ? "浏览器登录（外部 Chromium，可多账号）" : "浏览器登录（推荐，可多账号）",
           async authorize(_inputs, { signal } = {}) {
-            // 先确认本机有 Chrome/Edge：没有就当场报错，别先说「已弹出」再失败。
-            const executable = await browserModule.browserExecutable?.()
-            const harvesting = browserModule.startBrowserHarvest({ executable, deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
+            const executable = cdpURL ? undefined : await browserModule.browserExecutable?.({ env })
+            const harvesting = browserModule.startBrowserHarvest({ executable, cdpURL, deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
             harvesting.promise.catch(() => {})
             let cancellation
             const onAbort = () => cancellation ??= harvesting.abort().catch(() => {})
@@ -851,12 +874,12 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
             return {
               url: "",
               opened: true, // 浏览器已由本插件弹出，宿主不要再开 url
-              instructions: "已弹出专用浏览器窗口：请在里面登录讯飞账号（手机验证码或扫码均可），登录成功后本流程自动继续。",
+              instructions: cdpURL ? "请在外部 Chromium 的独立标签页中登录讯飞账号，登录成功后标签页自动关闭。" : "已弹出专用浏览器窗口：请在里面登录讯飞账号（手机验证码或扫码均可），登录成功后本流程自动继续。",
               method: "auto",
               async callback(_code, { signal: callbackSignal } = {}) {
                 if (callbackSignal?.aborted) onAbort()
                 else if (typeof callbackSignal?.addEventListener === "function") callbackSignal.addEventListener("abort", onAbort, { once: true })
-                let harvested
+                let harvested, keepContext = false
                 try {
                   harvested = await harvesting.promise
                   const membership = await retryTransient(
@@ -868,11 +891,14 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
                   )
                   const uid = String(membership?.uid ?? "").trim()
                   if (!uid) throw new Error("AStudio 账号信息里没有 uid，无法确定账号")
+                  if (cdpURL && uid !== harvested.session.accountId) throw new Error("AStudio 账号与登录会话不匹配")
                   const key = await retryTransient(() => {
                     ensureActive()
                     return exchangeModelToken(harvested.session, fetchImpl)
                   }, sleep)
+                  if (cdpURL && !(await harvested.pages()).length) throw new Error("登录标签页已关闭")
                   ensureActive()
+                  keepContext = !!cdpURL
                   return {
                     type: "success",
                     key,
@@ -881,6 +907,7 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
                       uid,
                       method: "web",
                       source: STUDIO_WEB_URL,
+                      ...(cdpURL ? { browserContextId: harvested.browserContextId } : {}),
                       session: harvested.session,
                     },
                   }
@@ -892,10 +919,8 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
                   callbackSignal?.removeEventListener?.("abort", onAbort)
                   if (cancellation) await cancellation
                   else if (harvested) {
-                    await harvested.close().catch(() => {})
-                    // 会话已收进 metadata.session；浏览器目录是第二份凭据副本，
-                    // 成功失败都不留（否则每次重登都在盘上堆一份）。
-                    await browserModule.removeProfile(harvested.profilePath)
+                    await harvested.close({ keepContext }).catch(() => {})
+                    if (!cdpURL) await browserModule.removeProfile(harvested.profilePath)
                   }
                 }
               },
@@ -1016,7 +1041,8 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
       async usage(getAuth, provider) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
-        const session = auth.metadata?.session
+        const session = await sessionFor(auth, getAuth)
+        if (session === null) return { error: mismatchedSession, signIn: "expired", windows: [] }
         // 账号面鉴权只需 ssoSessionId + account_id（2026-11-06 实测，token 可缺）；
         // account_id 是三种登录方式都有的最小标识。
         if (!session?.accountId) {
@@ -1090,7 +1116,8 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
       async checkin(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
-        const session = auth.metadata?.session
+        const session = await sessionFor(auth, getAuth)
+        if (session === null) throw Object.assign(new Error(mismatchedSession), { signIn: "expired" })
         if (!session?.accountId) {
           return { outcome: "ineligible", message: "该账号只有模型凭据（无网页会话），无法执行每日登录签到" }
         }
@@ -1241,7 +1268,7 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
 
 // 插件是唯一的导出函数；magpie 会把入口导出的每个函数都当插件调用，测试需要的
 // 内部函数按社区约定放在 _internal 对象上。
-export const AStudioPlugin = async () => createPlugin()
+export const AStudioPlugin = async ({ client } = {}) => createPlugin({ client })
 export const _internal = {
   createPlugin,
   rowFromCatalogEntry,
