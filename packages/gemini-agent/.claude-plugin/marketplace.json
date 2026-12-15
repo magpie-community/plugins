@@ -1,0 +1,18 @@
+{
+  "name": "gemini-agent-marketplace",
+  "owner": {
+    "name": "judygirlsuper",
+    "url": "https://github.com/judygirlsuper"
+  },
+  "metadata": {
+    "description": "Zero-popup macOS Gemini.app Task Mode subagent plugin for Magpie Library and Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "gemini-agent",
+      "source": "./",
+      "description": "Strict-background, zero-popup macOS Gemini.app Task Mode subagent engine with MCP server, orchestration skill, and worker subagent.",
+      "version": "0.1.0"
+    }
+  ]
+}

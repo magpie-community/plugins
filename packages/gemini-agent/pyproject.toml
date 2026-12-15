@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gemini-agent"
+version = "0.1.0"
+description = "Strict-background, zero-popup macOS Gemini.app Task Mode subagent engine with local supervisor daemon, SQLite WAL state store, optional Git worktree isolation, and async MCP server."
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+dependencies = []
+
+[project.scripts]
+gemini-agent = "gemini_agent.cli:main"
+gemini-agent-mcp = "gemini_agent.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["gemini_agent*"]

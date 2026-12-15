@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "gemini-agent": {
+      "command": "bash",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/mcp_entry.sh"
+      ]
+    }
+  }
+}

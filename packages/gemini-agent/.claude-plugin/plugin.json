@@ -1,0 +1,20 @@
+{
+  "name": "gemini-agent",
+  "version": "0.1.0",
+  "description": "Strict-background, zero-popup macOS Gemini.app Task Mode subagent engine with local supervisor daemon, SQLite WAL state store, optional Git worktree isolation, and auto @mention local MCP passthrough.",
+  "author": {
+    "name": "judygirlsuper",
+    "url": "https://github.com/judygirlsuper"
+  },
+  "repository": "https://github.com/judygirlsuper/GeminiAgent",
+  "homepage": "https://github.com/judygirlsuper/GeminiAgent",
+  "license": "MIT",
+  "keywords": [
+    "gemini",
+    "macos",
+    "subagent",
+    "mcp",
+    "worktree",
+    "magpie"
+  ]
+}

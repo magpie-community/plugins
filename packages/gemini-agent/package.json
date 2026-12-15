@@ -1,0 +1,48 @@
+{
+  "name": "@magpie-community/tools-gemini-agent",
+  "version": "0.1.0",
+  "description": "Strict-background, zero-popup macOS Gemini.app Task Mode subagent tools for every Magpie agent (local supervisor daemon, SQLite WAL state store, optional Git worktree isolation, and auto @mention local MCP passthrough)",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "magpie_plugin",
+    "gemini_agent",
+    "native",
+    "scripts",
+    "skills",
+    "agents",
+    ".claude-plugin",
+    ".mcp.json",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-tools",
+    "mcp",
+    "opencode",
+    "opencode-plugin",
+    "gemini",
+    "subagent",
+    "macos",
+    "worktree"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/gemini-agent"
+  },
+  "homepage": "https://github.com/judygirlsuper/GeminiAgent",
+  "magpie": {
+    "options": {
+      "allowPreparePool": false
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjYwIiBoZWlnaHQ9IjYwIiByeD0iMTQiIGZpbGw9IiMxMTE4MjciLz4KICA8cGF0aCBkPSJNMzIgMTMgQzM0LjUgMjMuNSA0MC41IDI5LjUgNTEgMzIgQzQwLjUgMzQuNSAzNC41IDQwLjUgMzIgNTEgQzI5LjUgNDAuNSAyMy41IDM0LjUgMTMgMzIgQzIzLjUgMjkuNSAyOS41IDIzLjUgMzIgMTMgWiIgZmlsbD0iIzYwQTVGQSIvPgogIDxjaXJjbGUgY3g9IjQ4IiBjeT0iMTciIHI9IjQiIGZpbGw9IiMzNEQzOTkiLz4KPC9zdmc+Cg=="
+  }
+}
