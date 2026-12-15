@@ -429,6 +429,16 @@ export function findAgy(env = process.env, platform = process.platform) {
   return null
 }
 
+// What the plugin's hooks call to find agy. A test swaps it so the
+// machine's own agy, which findAgy would find on PATH or in /usr/local/bin,
+// is never run (#2581).
+let lookForAgy = () => findAgy()
+export function setAgyLookup(fn) {
+  const was = lookForAgy
+  lookForAgy = fn || (() => findAgy())
+  return was
+}
+
 function run(file, args, { env, timeout = 30_000 } = {}) {
   return new Promise((resolve) => {
     let child
@@ -5291,7 +5301,7 @@ export async function handle(home, input, init = {}) {
     }
     waiting?.close()
   }
-  const agy = findAgy()
+  const agy = lookForAgy()
   if (!agy) return jsonError(503, `agy CLI not found on this machine: ${AGY_MANUAL}`)
   const refusal = await agyRefusal(agy)
   if (refusal) return jsonError(503, refusal)
@@ -5461,7 +5471,7 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
           label: "Sign in with Google",
           labels: { zh: "使用 Google 登录", "zh-TW": "使用 Google 登入", ja: "Google でサインイン" },
           authorize: async () => {
-            const agy = findAgy()
+            const agy = lookForAgy()
             if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
             // an agy too old for this plugin (one before 1.5.0 has no
             // `agy acp --login`) says what to run, not agy's own complaint
@@ -5480,7 +5490,7 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
         const home = homeOfAuth(auth)
         if (!home || !signedIn(home)) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
         await rememberEmail(auth, home)
-        const agy = findAgy()
+        const agy = lookForAgy()
         if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
         const version = await agyVersion(agy)
         if (!agyHasUsageSubcommand(version)) {
@@ -5510,7 +5520,7 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
       models: async (_given, ctx) => {
         const home = homeOfAuth(ctx?.auth)
         if (home) await rememberEmail(ctx?.auth, home)
-        const agy = findAgy()
+        const agy = lookForAgy()
         if (!home || !agy) return {}
         const out = {}
         for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)

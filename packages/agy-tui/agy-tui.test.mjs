@@ -2006,10 +2006,21 @@ test("legacy accounts without metadata.email are backfilled from tokenFile and d
   const client = { auth: { set: async (arg) => { saved.push(arg) } } }
   const prevState = process.env.XDG_STATE_HOME
   const prevAgy = process.env.AGY_PATH
+  const prevPath = process.env.PATH
+  // an agy on PATH stands in for the machine's own one: the test never runs
+  // it, it only finds no agy at all (#2581)
+  const bin = path.join(state, "bin")
+  const marker = path.join(state, "machine-agy-ran")
+  if (process.platform !== "win32") {
+    fs.mkdirSync(bin, { recursive: true })
+    fs.writeFileSync(path.join(bin, "agy"), `#!/bin/sh\necho "$@" >> '${marker}'\nexit 1\n`, { mode: 0o755 })
+    process.env.PATH = `${bin}${path.delimiter}${prevPath ?? ""}`
+  }
   process.env.XDG_STATE_HOME = state
   process.env.AGY_PATH = path.join(state, "no-such-agy")
   try {
     const mod = await import("./index.mjs?email-backfill")
+    mod.setAgyLookup(() => null)
     const hooks = await mod.AgyTuiPlugin({ client })
     const legacyA = { type: "api", key: `agy-tui:${idA}`, metadata: { agyHome: idA } }
     // loader backfills metadata.email while preserving type, key and agyHome
@@ -2036,11 +2047,14 @@ test("legacy accounts without metadata.email are backfilled from tokenFile and d
     expect(hooks.auth.same({ type: "api", key: "agy-tui:0000000000000001", metadata: { agyHome: "0000000000000001", email: "ALICE@EXAMPLE.COM" } }, legacyA)).toBe(true)
     expect(hooks.auth.same(legacyA, { type: "api", key: `agy-tui:${idB}`, metadata: { agyHome: idB } })).toBe(false)
     expect(hooks.auth.same(legacyA, { type: "api", key: "agy-tui:deadbeefdeadbeef", metadata: { agyHome: "deadbeefdeadbeef" } })).toBeUndefined()
+    expect(fs.existsSync(marker)).toBe(false)
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = prevState
     if (prevAgy === undefined) delete process.env.AGY_PATH
     else process.env.AGY_PATH = prevAgy
+    if (prevPath === undefined) delete process.env.PATH
+    else process.env.PATH = prevPath
     fs.rmSync(state, { recursive: true, force: true })
   }
 })
