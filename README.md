@@ -327,6 +327,7 @@ it off puts the config back.
 
 | Package | Agent |
 |---|---|
+| [aemeath](packages/aemeath) | [Aemeath](https://github.com/rushsinging/aemeath): `~/.agents/aemeath.json`, through magpie's OpenAI-compatible gateway; restart aemeath after choosing a model |
 | [chatcut](packages/chatcut) | [ChatCut](https://chatcut.io): a separate Magpie connection in `~/.config/chatcut/magpie.json`, using ChatCut's isolated Codex harness; requires the companion Desktop release |
 | [aider](packages/aider) | [Aider](https://aider.chat): `~/.aider.conf.yml`, through litellm's `openai/` prefix |
 | [nanobot](packages/nanobot) | [nanobot](https://github.com/HKUDS/nanobot): Magpie's model becomes nanobot's default preset, and Library gives it MCP servers and default-workspace skills; restart nanobot after MCP changes |
