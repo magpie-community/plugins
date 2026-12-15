@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { browserCandidates as installed, cleanBrowserEnv, lockProfile, openBrowser } from "../browser-runtime.mjs"
+import { browserCandidates as installed, cleanBrowserEnv, connectCDP, lockProfile, openBrowser, openIsolatedTab } from "../browser-runtime.mjs"
 import { profileHasNewCookie, cookieBaseline } from "./cookieProbe.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -37,6 +37,46 @@ const exclusive = async (fn, cancelled = () => false) => {
     return await fn()
   } finally {
     profileBusy -= 1
+  }
+}
+
+export async function openCdpConsole({ endpoint, url, browserContextId, before }) {
+  const conn = await connectCDP(endpoint, { timeout: 5000 })
+  let tab, created
+  const close = async keepContext => {
+    try {
+      await tab?.close()
+      if (created && !keepContext) await conn.send("Target.disposeBrowserContext", { browserContextId: created })
+    } finally {
+      await conn.close()
+    }
+  }
+  try {
+    if (browserContextId) tab = await openIsolatedTab(conn, { url, browserContextId })
+    if (!tab) {
+      // Seed before opening the page so no debugger needs to attach to the console target.
+      const context = await conn.send("Target.createBrowserContext", { disposeOnDetach: false })
+      created = context.browserContextId
+      if (!created) throw new Error("Chromium returned no isolated browser context")
+      if (browserContextId) {
+        const cookie = { url, name: "uaa-token", value: encodeURIComponent(before), path: "/", secure: url.startsWith("https:") }
+        await conn.send("Storage.setCookies", { browserContextId: created, cookies: [cookie] })
+      }
+      tab = await openIsolatedTab(conn, { url, browserContextId: created })
+      if (!tab) throw new Error("InkStone browser context disappeared")
+    }
+    const host = new URL(url).hostname
+    return {
+      close, pages: tab.pages, browserContextId: tab.browserContextId,
+      async token() {
+        const match = (await tab.cookies()).find(c => c.name === "uaa-token" &&
+          (c.domain === host || c.domain === `.${host}` || c.domain === ".intern-ai.org.cn"))
+        return match?.value ? readUaaToken(`uaa-token=${match.value}`) : ""
+      },
+    }
+  } catch (e) {
+    await close(false)
+    throw e
   }
 }
 
@@ -168,10 +208,10 @@ export async function openSession({ browserPath, profile, url = LOGIN_URL }) {
   }
 }
 
-/** 轮询直到读到 token / 超时。 */
-export async function waitForToken(session, { timeoutMs = 8 * 60_000, pollMs = 750, signal, log = () => {} } = {}) {
+export async function waitForToken(session, { timeoutMs = 8 * 60_000, pollMs = 750, signal, log = () => {}, want = (t) => Boolean(t) } = {}) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (session.browserContextId && !(await session.pages()).length) throw new Error("InkStone login tab closed")
     if (signal?.aborted) throw Object.assign(new Error("the sign-in was cancelled"), { cancelled: true })
     try {
       // 单次读也限死在剩余时间里：CDP 挂死时靠外层超时兜底退出。
@@ -180,7 +220,7 @@ export async function waitForToken(session, { timeoutMs = 8 * 60_000, pollMs = 7
         session.token(),
         sleep(Math.min(left, 15_000)).then(() => ""),
       ])
-      if (token) return token
+      if (token && want(token)) return token
     } catch (e) {
       log(`browser read retry: ${e?.message ?? e}`)
     }
