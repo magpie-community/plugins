@@ -4,6 +4,10 @@ import { onRequest, onResponse, reset } from '../hooks.mjs'
 import { resetEndpointCache } from '../lib/endpoint.mjs'
 import { fakeMemorySQL, workPath } from './helpers.mjs'
 
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 function options(port, extra = {}) {
   return {
     backend: 'app',
@@ -159,4 +163,92 @@ test('MemorySQL 不在线时 fail open', async (t) => {
   const body = { messages: [{ role: 'user', content: 'hello' }] }
   assert.equal(await onRequest(body, c), undefined)
   assert.ok(reports.includes('unavailable'))
+})
+
+test('plugin-complete: 内部请求既不注入也不回写', async (t) => {
+  let contexts = 0
+  let imported = null
+  const fake = await fakeMemorySQL({
+    memory_get_context: () => {
+      contexts++
+      return '# ctx'
+    },
+    memory_import_session: (args) => {
+      imported = args
+      return '{"id":1,"outcome":"imported"}'
+    }
+  })
+  t.after(() => fake.close())
+  reset()
+  resetEndpointCache()
+
+  const c = ctx(fake.port, {
+    session: 'plugin-complete:0f0f0f0f-1111-2222-3333-444444444444',
+    options: options(fake.port, { capture: true })
+  })
+  const body = { messages: [{ role: 'user', content: 'Create a short, descriptive title for this conversation' }] }
+  assert.equal(await onRequest(body, c), undefined)
+  await onResponse({ choices: [{ message: { content: 'Title: demo' } }] }, c)
+  assert.equal(contexts, 0)
+  assert.equal(imported, null)
+})
+
+test('ctx 不带 cwd 时按 session 回客户端会话库补回', async (t) => {
+  let DatabaseSync
+  try {
+    ;({ DatabaseSync } = await import('node:sqlite'))
+  } catch {
+    t.skip('node:sqlite is not available in this runtime')
+    return
+  }
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'msql-home-'))
+  const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  t.after(() => {
+    if (savedHome.HOME === undefined) delete process.env.HOME
+    else process.env.HOME = savedHome.HOME
+    if (savedHome.USERPROFILE === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = savedHome.USERPROFILE
+    try {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    } catch {
+      /* temp dir left for the OS (bun may still hold the sqlite file) */
+    }
+  })
+
+  const sessionId = `pi-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const dir = path.join(home, '.pi-desktop')
+  fs.mkdirSync(dir, { recursive: true })
+  const db = new DatabaseSync(path.join(dir, 'pi.sqlite'))
+  db.exec('CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT)')
+  db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, project_id INTEGER)')
+  db.prepare('INSERT INTO projects (id, path) VALUES (1, ?)').run(workPath('demo'))
+  db.prepare('INSERT INTO sessions (id, project_id) VALUES (?, 1)').run(sessionId)
+  db.close()
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+
+  let imported = null
+  const fake = await fakeMemorySQL({
+    memory_get_context: () => '# ctx',
+    memory_import_session: (args) => {
+      imported = args
+      return '{"id":1,"outcome":"imported"}'
+    }
+  })
+  t.after(() => fake.close())
+  reset()
+  resetEndpointCache()
+
+  const c = ctx(fake.port, {
+    agent: 'pi-desktop',
+    session: sessionId,
+    cwd: undefined,
+    options: options(fake.port, { capture: true })
+  })
+  const body = { messages: [{ role: 'user', content: 'hello' }] }
+  await onRequest(body, c)
+  await onResponse({ choices: [{ message: { content: 'the answer' } }] }, c)
+  assert.ok(imported)
+  assert.equal(imported.agent, 'pi-desktop')
+  assert.equal(imported.cwd, workPath('demo'))
 })
