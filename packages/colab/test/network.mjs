@@ -4,6 +4,7 @@ import https from "node:https"
 import net from "node:net"
 import tls from "node:tls"
 import { syncBuiltinESMExports } from "node:module"
+import { loopback } from "../../../scripts/loopback.mjs"
 
 // Import first: tests never reach Google or Colab. Loopback (including
 // IPv4-mapped 127.0.0.1) is allowed so a fake engine can serve /v1.
@@ -14,14 +15,10 @@ function refuse(kind, target) {
   throw new Error(message)
 }
 
-const V4 = /^127(?:\.(?:\d{1,3})){3}$/
-const local = (host) => {
-  const value = String(host ?? "localhost").replace(/^\[|\]$/g, "").toLowerCase()
-  if (value === "localhost" || value === "::1") return true
-  if (V4.test(value)) return true
-  if (value.startsWith("::ffff:") && V4.test(value.slice(7))) return true
-  return false
-}
+// bun test runs every package's files in one process, so this guard also
+// judges other packages' fetches. scripts/loopback.mjs reads every spelling
+// of loopback, [::ffff:7f00:1] included (plugins#2061).
+const local = loopback
 
 const realFetch = globalThis.fetch
 globalThis.fetch = (input, init) => {
