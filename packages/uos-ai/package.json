@@ -1,0 +1,37 @@
+{
+  "name": "@magpie-community/agent-uos-ai",
+  "version": "0.1.0",
+  "description": "UOS AI (deepin) as a magpie agent: pick a model in its row and magpie's models become UOS AI's own model list",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "uos-ai.agent.js",
+    "index.mjs",
+    "uosai.mjs",
+    "bridge.mjs",
+    "gateway.mjs",
+    "icon.mjs",
+    "assets",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-agent",
+    "uos-ai",
+    "deepin",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/uos-ai"
+  },
+  "engines": {
+    "magpie": ">=0.1.4730"
+  },
+  "magpie": {
+    "name": "UOS AI",
+    "agent": "./uos-ai.agent.js"
+  }
+}
