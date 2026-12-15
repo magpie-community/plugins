@@ -9,7 +9,7 @@ import { createProfile } from "../lib/profiles.mjs"
 import { PRESETS, resolvePreset } from "../lib/models.mjs"
 import {
   ensureEndpoint, ensureTunnel, parseSessions, parseUsage, proxyCommand, shSingleQuote,
-  tunnels, idleTimers, clearIdle, DEFAULT_IDLE_MINUTES, bootstrapSource, engineEnv,
+  tunnels, idleTimers, clearIdle, DEFAULT_IDLE_MINUTES, engineEnv,
 } from "../lib/session.mjs"
 import { fakeCli, fakeEngine } from "./fake.mjs"
 
@@ -223,26 +223,4 @@ test("ensureTunnel fails if ssh exits before the local /v1 answers", async () =>
     error = caught
   }
   expect(error?.code).toBe("runtime_gone")
-})
-
-test("bootstrap selftest points Ollama at MAGPIE_COLAB_PORT and names install sources", async () => {
-  const proc = Bun.spawn(["python3", join(import.meta.dir, "../lib/bootstrap.py")], {
-    env: {
-      ...process.env,
-      MAGPIE_COLAB_SELFTEST: "1",
-      MAGPIE_COLAB_HOST: "127.0.0.1",
-      MAGPIE_COLAB_PORT: "8080",
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const stdout = await new Response(proc.stdout).text()
-  const stderr = await new Response(proc.stderr).text()
-  expect(await proc.exited, stderr).toBe(0)
-  expect(stdout).toContain("OLLAMA_HOST=127.0.0.1:8080")
-  expect(stdout).toContain("llama-cpp-python")
-  expect(stdout).toContain("huggingface-hub")
-  expect(stdout).toContain("abetlen.github.io/llama-cpp-python/whl")
-  expect(stdout).toContain("Qwen/Qwen2.5-1.5B-Instruct-GGUF")
-  expect(bootstrapSource()).toContain('extra_env={"OLLAMA_HOST": ollama_host()}')
 })

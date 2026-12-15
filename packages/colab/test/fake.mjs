@@ -167,7 +167,15 @@ export function fakeCli({
           ? { stdout: "MAGPIE_COLAB_READY 8080\n", stderr: "" }
           : { stdout: "MAGPIE_COLAB_NEED_ENGINE nothing on 8080\n", stderr: "" }
       }
-      if (!bootstrapReady) return { stdout: "MAGPIE_COLAB_NEED_ENGINE install skipped in fixture\n", stderr: "" }
+      if (!bootstrapReady) {
+        // bootstrap.py exits 1, so `colab exec` does too
+        throw Object.assign(new Error("/fake/colab exec failed"), {
+          status: 500,
+          code: "cli",
+          stdout: "MAGPIE_COLAB_NEED_ENGINE install skipped in fixture\n",
+          stderr: "",
+        })
+      }
       return { stdout: "MAGPIE_COLAB_READY 8080\n", stderr: "" }
     },
     async openTunnel() {

@@ -118,14 +118,19 @@ therefore installs, from the VM, only:
 
 | What | From |
 |---|---|
-| `llama-cpp-python` (CUDA wheel when `nvidia-smi` / libcudart is present) | [abetlen CUDA extra-index](https://abetlen.github.io/llama-cpp-python/whl/cu125) (`cu125` / `cu124` / `cu122` / `cu130`), else [PyPI](https://pypi.org/project/llama-cpp-python/) |
-| `huggingface-hub`, `uvicorn`, `starlette`, `sse-starlette`, `fastapi`, `pydantic-settings` | [PyPI](https://pypi.org/) |
+| `llama-cpp-python[server]`, a prebuilt wheel only (`--only-binary=llama-cpp-python`) | [abetlen's wheel index](https://abetlen.github.io/llama-cpp-python/whl/cu130): `cu130` / `cu125` on CUDA 13, `cu125` / `cu124` / `cu122` on CUDA 12, `cpu` on a runtime with no GPU |
+| The server extra's packages (`uvicorn`, `fastapi`, `sse-starlette`, `starlette-context`, `pydantic-settings`, `PyYAML`) that the image lacks | [PyPI](https://pypi.org/) |
+| `huggingface-hub`, if the image lacks it | [PyPI](https://pypi.org/) |
 | Preset GGUF weights | Hugging Face: [Qwen/Qwen2.5-1.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) and [Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF) |
+
+PyPI has only source tarballs of `llama-cpp-python`. Magpie never builds one:
+a build would compile a CPU-only llama.cpp on a billed GPU. When no index has a
+wheel, the bootstrap fails and Magpie stops the runtime that it created.
 
 If `ollama` is already on the VM, Magpie starts `ollama serve` with
 `OLLAMA_HOST=127.0.0.1:8080` so it matches the tunnel, not Ollama's default
-11434. Magpie does not fetch GitHub release binaries of llama.cpp; the CUDA
-wheel is the install path.
+11434. Magpie does not fetch GitHub release binaries of llama.cpp; the
+prebuilt wheel is the install path.
 
 ## Platform
 

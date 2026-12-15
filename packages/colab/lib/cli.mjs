@@ -159,7 +159,10 @@ export function createCli(deps = {}) {
       await colab(profile, ["stop", "-s", name || profile.sessionName])
     },
     async exec(profile, session, code, opts = {}) {
-      return colab(profile, ["exec", "-s", session], { stdin: code, timeoutMs: opts.timeoutMs ?? 10 * 60_000 })
+      const timeoutMs = opts.timeoutMs ?? 10 * 60_000
+      // `colab exec` fails a cell that prints nothing for --timeout seconds
+      // (30 by default). magpie's own deadline is the limit.
+      return colab(profile, ["exec", "-s", session, "--timeout", String(Math.ceil(timeoutMs / 1000))], { stdin: code, timeoutMs })
     },
     spawnLogin(profile, args = []) {
       const bin = gcloudBin ?? which("gcloud", envBase)

@@ -1,10 +1,10 @@
 # Magpie pipes this to `colab exec`. A fresh Colab image has no llama.cpp,
 # vLLM or Ollama (googlecolab/backend-info pip-freeze / apt-list). This
 # script attaches to an already-running OpenAI-compatible server on
-# 127.0.0.1, or installs llama-cpp-python (CUDA wheel from
-# https://abetlen.github.io/llama-cpp-python/whl/…, extras from PyPI) plus
-# huggingface-hub (PyPI), downloads the preset GGUF from Hugging Face, and
-# starts the server bound to 127.0.0.1 only. A public bind is refused.
+# 127.0.0.1, or installs llama-cpp-python[server] from a prebuilt wheel on
+# https://abetlen.github.io/llama-cpp-python/whl/… (its server extras from
+# PyPI), downloads the preset GGUF from Hugging Face, and starts the server
+# bound to 127.0.0.1 only. A public bind is refused.
 from __future__ import annotations
 
 import os
@@ -34,14 +34,6 @@ DEFAULT_HF_REPO = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
 DEFAULT_HF_FILE = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 
 ABETLEN = "https://abetlen.github.io/llama-cpp-python/whl"
-PIP_EXTRAS = [
-    "huggingface-hub>=0.23.0",
-    "uvicorn",
-    "starlette",
-    "sse-starlette",
-    "pydantic-settings",
-    "fastapi",
-]
 
 
 def ready() -> bool:
@@ -90,28 +82,33 @@ def cuda_wheel_indexes() -> list[str]:
 
 
 def pip_install(args: list[str]) -> None:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "--no-cache-dir", *args])
+    # Colab's kernel doesn't show a child process's output, and `colab exec`
+    # gives up on a cell that prints nothing for its --timeout. pip's lines are
+    # printed from here: they are the install log, and they keep the cell
+    # talking.
+    argv = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--progress-bar", "off", *args]
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in proc.stdout:
+        print(line.rstrip(), flush=True)
+    if proc.wait() != 0:
+        raise subprocess.CalledProcessError(proc.returncode, argv)
 
 
 def install_llama_cpp() -> None:
-    extras_ok = False
+    # PyPI has only source tarballs of llama-cpp-python, and its newest one is
+    # newer than any CUDA wheel. pip takes the highest version from any index,
+    # so without --only-binary it would compile a CPU-only llama.cpp on the
+    # billed GPU. The engine comes from a prebuilt wheel or not at all.
     last_error: Exception | None = None
-    for extra in cuda_wheel_indexes():
+    for index in cuda_wheel_indexes() or [f"{ABETLEN}/cpu"]:
+        print("MAGPIE_COLAB_INSTALL", "llama-cpp-python", index, flush=True)
         try:
-            print("MAGPIE_COLAB_INSTALL", "llama-cpp-python", extra, flush=True)
-            pip_install([*PIP_EXTRAS, "llama-cpp-python", "--extra-index-url", extra])
-            extras_ok = True
-            break
+            pip_install(["llama-cpp-python[server]", "--only-binary=llama-cpp-python", "--extra-index-url", index])
+            return
         except (subprocess.CalledProcessError, OSError) as error:
             last_error = error
-            print("MAGPIE_COLAB_INSTALL_RETRY", extra, error, flush=True)
-    if extras_ok:
-        return
-    print("MAGPIE_COLAB_INSTALL", "llama-cpp-python", "pypi", flush=True)
-    try:
-        pip_install([*PIP_EXTRAS, "llama-cpp-python"])
-    except (subprocess.CalledProcessError, OSError) as error:
-        raise RuntimeError(f"pip install llama-cpp-python failed: {last_error or error}") from error
+            print("MAGPIE_COLAB_INSTALL_RETRY", index, error, flush=True)
+    raise RuntimeError(f"no prebuilt llama-cpp-python wheel installed: {last_error}")
 
 
 def hf_shard_pattern(filename: str) -> str | None:
@@ -188,25 +185,7 @@ def start_llama_cpp_module(model_path: str) -> None:
     )
 
 
-def selftest() -> None:
-    repo = HF_REPO or DEFAULT_HF_REPO
-    filename = HF_FILE or DEFAULT_HF_FILE
-    print(
-        "MAGPIE_COLAB_SELFTEST",
-        f"OLLAMA_HOST={ollama_host()}",
-        f"CUDA={' '.join(cuda_wheel_indexes()) or 'pypi'}",
-        f"HF_REPO={repo}",
-        f"HF_FILE={filename}",
-        f"PIP=llama-cpp-python huggingface-hub extra-index-url {ABETLEN}",
-        flush=True,
-    )
-
-
 def main() -> int:
-    if os.environ.get("MAGPIE_COLAB_SELFTEST"):
-        selftest()
-        return 0
-
     if ready():
         print("MAGPIE_COLAB_READY", PORT, flush=True)
         return 0

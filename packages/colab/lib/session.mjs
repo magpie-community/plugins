@@ -12,6 +12,7 @@ const tunnels = new Map()
 
 export const DEFAULT_IDLE_MINUTES = 15
 export const TUNNEL_WAIT_MS = 60_000
+export const BOOTSTRAP_MS = 20 * 60_000
 // Remote OpenAI-compatible listen port on the VM (127.0.0.1 only). Named
 // so scripts/registry.mjs codePorts does not take it for a Magpie listen port.
 export const VM_OPENAI = 8080
@@ -143,7 +144,10 @@ export async function ensureEngine(cli, profile, session, auth = {}) {
     `os.environ['MAGPIE_COLAB_HF_FILE']=${JSON.stringify(hfFile)}`,
     `os.environ['MAGPIE_COLAB_HOST']='127.0.0.1'`,
   ].join("\n")
-  const started = await cli.exec(profile, session, `${envPreamble}\n${bootstrapSource()}`, { timeoutMs: 20 * 60_000 })
+  // `colab exec` exits non-zero when the bootstrap does (and, before
+  // google-colab-cli#293, after sys.exit(0) too). Its output still says why.
+  const started = await cli.exec(profile, session, `${envPreamble}\n${bootstrapSource()}`, { timeoutMs: BOOTSTRAP_MS })
+    .catch((error) => ({ stdout: error.stdout ?? "", stderr: `${error.stderr ?? ""}\n${error.message}` }))
   const text = `${started.stdout}\n${started.stderr}`
   const ready = /MAGPIE_COLAB_READY\s+(\d+)/.exec(text)
   if (ready) return { port: Number(ready[1]), attached: false }
