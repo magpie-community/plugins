@@ -929,8 +929,20 @@ async function fetchLiveModels(auth, http = fetch, client = null) {
     }
   }
   if (!projectAk) return [];
-  const live = await modelCatalog(projectAk, http);
-  return live;
+  try {
+    return await modelCatalog(projectAk, http);
+  } catch (e) {
+    // 项目 AK 被网关拒绝（项目被删/冻结、AK 轮换）：它不是「登录失效」，
+    // 按选择链重新读一次凭证并回写。冻结/额度满会抛带原因的错，交给上层兜底。
+    if (!e?.projectAkRejected || !client?.auth?.set) throw e;
+    const got = await ensureProjectAk({ ...snap, projectAk: "", project: "" }, http);
+    if (!got?.projectAk) throw e;
+    await client.auth.set({
+      path: { id: PROVIDER },
+      body: { ...auth, access: mergeIntoSnapshot(auth, { projectAk: got.projectAk, project: got.project }) },
+    });
+    return await modelCatalog(got.projectAk, http);
+  }
 }
 
 // Cookie / 项目 AK 的后补入口：登录后从面板粘贴整段 Cookie 或项目 AK。
