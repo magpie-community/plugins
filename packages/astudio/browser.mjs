@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { browserCandidates, openBrowser as launch } from "./browser-runtime.mjs"
+import { browserCandidates, connectCDP, openBrowser as launch, openIsolatedTab } from "./browser-runtime.mjs"
 
 const timeoutError = (message) => Object.assign(new Error(message), { name: "TimeoutError" })
 // 超时提示按量级选单位：不足 1 分钟说「45 秒」，别渲染成「0 分钟」。
@@ -93,29 +93,74 @@ export async function harvestAstronSession(browser) {
   }
 }
 
-export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, executable, profilePath = freshSigninProfile(), open = openBrowser, removeProfileImpl = removeProfile } = {}) {
+export async function recoverSession({ cdpURL, browserContextId, session, url, save }) {
+  const connection = await connectCDP(cdpURL, { timeout: 5000 })
+  let tab, keepContext = false
+  try {
+    const { browserContextIds } = await connection.send("Target.getBrowserContexts")
+    if (browserContextIds.includes(browserContextId)) return session
+    tab = await openIsolatedTab(connection, { url: "about:blank", createContext: true })
+    // The saved session has no domain attributes. Restrict replay to the HTTPS Studio host.
+    const cookies = [
+      ["account_id", session.accountId], ["ssoSessionId", session.ssoSessionId],
+      ...(session.token ? [["token", session.token]] : []),
+    ].map(([name, value]) => ({ name, value, url, path: "/", secure: true, httpOnly: true }))
+    await connection.send("Storage.setCookies", { browserContextId: tab.browserContextId, cookies })
+    await tab.goto(url)
+    await tab.waitForURL(current => current === url, { timeout: 5000 })
+    const fresh = (await harvestAstronSession(tab))?.session
+    if (!fresh || fresh.accountId !== session.accountId) return session
+    await save(fresh, tab.browserContextId)
+    keepContext = true
+    return fresh
+  } finally {
+    try { await tab?.close({ keepContext }) } finally { await connection.close() }
+  }
+}
+
+async function openRemote(cdpURL, url) {
+  const connection = await connectCDP(cdpURL, { timeout: 5000 })
+  try {
+    const tab = await openIsolatedTab(connection, { url, createContext: true })
+    return {
+      browserContextId: tab.browserContextId,
+      pages: tab.pages,
+      cookies: tab.cookies,
+      get exited() { return tab.exited },
+      async close(options) {
+        try { await tab.close(options) } finally { await connection.close() }
+      },
+    }
+  } catch (error) {
+    await connection.close()
+    throw error
+  }
+}
+
+export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, executable, cdpURL, profilePath = cdpURL ? undefined : freshSigninProfile(), open = openBrowser, removeProfileImpl = removeProfile } = {}) {
   let aborted = false
   let browser
   let cleaning
   const cleanup = () => cleaning ??= (async () => {
     await browser?.close().catch(() => {})
-    await removeProfileImpl(profilePath)
+    if (!cdpURL) await removeProfileImpl(profilePath)
   })()
   const promise = (async () => {
     try {
-      browser = await open({ executable, startUrl, profilePath })
+      browser = cdpURL ? await openRemote(cdpURL, startUrl) : await open({ executable, startUrl, profilePath })
       const deadline = Date.now() + deadlineMs
       while (!aborted) {
-        if (browser.exited) throw new Error("浏览器被关闭，登录中断")
+        if (browser.exited || (cdpURL && !(await browser.pages()).length)) throw new Error("浏览器被关闭，登录中断")
         const found = await harvestAstronSession(browser)
         if (aborted) break
-        if (found) return { ...found, profilePath, close: browser.close }
+        if (found) return { ...found, profilePath, close: browser.close, browserContextId: browser.browserContextId, pages: browser.pages }
         if (Date.now() >= deadline) throw timeoutError(`登录超时（${durationLabel(deadlineMs)}内没有检测到 AStudio 登录）`)
-        await sleep(1500)
+        await sleep(cdpURL ? 250 : 1500)
       }
       throw new Error("登录已取消")
     } catch (error) {
       if (error.code !== "profile_busy") await cleanup()
+      if (cdpURL && error.code === "cdp_unreachable") throw new Error("无法连接外部 Chromium。请检查 ASTUDIO_BROWSER_CDP 是否为可访问的 HTTP(S) 或 WS(S) 地址，且不含用户名或密码。")
       throw error
     }
   })()
