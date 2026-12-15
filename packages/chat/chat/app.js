@@ -2536,10 +2536,24 @@ function watchGrow() {
   growWatch.observe($("#dropZone"));
 }
 
+/* 告诉 magpie 窗口这一页正在回答：用户去了别的页面时，窗口顶栏亮一个
+   「对话运行中」，点它回到这里（chen 在 Discord）。只在变的时候说一次，
+   页面一打开先说一次（框里的页面重新加载过，窗口不会还当它在忙）；
+   旧版 magpie 不认这个调用，回个错，这里不理。 */
+var toldBusy = null;
+function tellWindowBusy(busy) {
+  if (busy === toldBusy) return;
+  toldBusy = busy;
+  try {
+    if (window.parent && window.parent !== window) window.parent.postMessage({ magpie: 1, method: "busy", params: { busy: busy } }, "*");
+  } catch (err) { /* 不在框架里 */ }
+}
+
 function updateSend() {
   var btn = $("#send");
   var input = $("#input");
   $("#app").classList.toggle("busy", state.busy);
+  tellWindowBusy(Boolean(state.busy));
   btn.disabled = !state.busy && (pendingAttachments > 0 || (!input.value.trim() && !(state.attachments || []).length));
   btn.setAttribute("aria-label", state.busy ? "停止生成" : "发送");
   input.title = state.busy ? "生成中…（Esc 停止）" : "Enter 发送 · Shift+Enter 换行";

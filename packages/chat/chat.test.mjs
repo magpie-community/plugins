@@ -1804,3 +1804,29 @@ test("without ResizeObserver the composer still boots", () => {
   page.ResizeObserver = undefined
   expect(() => page.watchGrow()).not.toThrow()
 })
+
+test("the page tells magpie's window when it starts and stops answering, once each, so the window can show it from its other pages", () => {
+  const app = readFileSync(join(dir, "chat", "app.js"), "utf8")
+  const start = app.indexOf("var toldBusy")
+  const end = app.indexOf("function updateSend")
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const said = []
+  const parent = { postMessage: (m, to) => said.push([m, to]) }
+  const tell = new Function("window", app.slice(start, end) + "\nreturn tellWindowBusy")({ parent })
+  tell(true); tell(true); tell(false); tell(false); tell(true)
+  expect(said.map(([m]) => m.params.busy)).toEqual([true, false, true])
+  expect(said[0]).toEqual([{ magpie: 1, method: "busy", params: { busy: true } }, "*"])
+  // a page loaded again in its frame says it is idle at once, so the window drops a pill from before
+  said.length = 0
+  const fresh = new Function("window", app.slice(start, end) + "\nreturn tellWindowBusy")({ parent })
+  fresh(false); fresh(false)
+  expect(said.map(([m]) => m.params.busy)).toEqual([false])
+  // not framed (opened on its own address): nothing is posted to itself
+  const alone = {}
+  alone.parent = alone
+  alone.postMessage = () => { throw new Error("posted to itself") }
+  new Function("window", app.slice(start, end) + "\nreturn tellWindowBusy")(alone)(true)
+  // every change of busy goes through updateSend, which says it
+  expect(app).toMatch(/function updateSend\(\) \{[^}]*tellWindowBusy\(Boolean\(state\.busy\)\);/)
+})

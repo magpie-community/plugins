@@ -7,7 +7,9 @@
 //     ends it at the gateway;
 //   - back after it ended: the chat is open with the whole reply;
 //   - the service gone mid-turn: the message is kept and the reply says it
-//     was cut off.
+//     was cut off;
+//   - framed, as in magpie's window: the page tells the window when it is
+//     answering and when it is done.
 // Run: NODE_PATH=<playwright's node_modules> node keep-turn.gui.mjs [shots-dir]
 import { createServer } from "node:http"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync } from "node:fs"
@@ -37,6 +39,8 @@ const gw = createServer((req, res) => {
     return res.end(JSON.stringify({ data: [{ id: "fake/model", owned_by: "fake" }] }))
   }
   if (path === "/v1/magpie/mcp") { res.statusCode = 404; return res.end() }
+  // a window of another origin on this computer, as magpie's is, to frame the page in
+  if (path === "/window") { res.setHeader("content-type", "text/html"); return res.end("<!doctype html><body></body>") }
   if (path !== "/v1/chat/completions") { res.statusCode = 404; return res.end() }
   req.resume()
   const turn = { aborted: false, ended: false }
@@ -139,6 +143,28 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
   check(await until(() => turns[0].aborted), name + ": Stop on the page it came back to ends the turn at the gateway")
   check(await until(() => saved()[0]?.messages?.[1]?.stopped === true), name + ": the stopped turn is saved as stopped", saved()[0]?.messages?.[1])
   turns[0].release()
+
+  // 5. framed in magpie's window: the page says when it is answering, so the
+  // window can show it on its other pages
+  clear(); turns.length = 0
+  await page.goto(process.env.MAGPIE_CHAT_GATEWAY + "/window")
+  await page.evaluate((src) => {
+    window.said = []
+    addEventListener("message", (ev) => { if (ev.data?.method === "busy") window.said.push(ev.data.params.busy) })
+    const f = document.createElement("iframe")
+    f.src = src
+    f.style.cssText = "width:900px;height:700px"
+    document.body.append(f)
+  }, url)
+  const frame = await until(() => page.frames().find((f) => f.url().startsWith(url)))
+  await frame.waitForFunction(() => document.querySelector("#version")?.textContent)
+  await frame.fill("#input", "框里的问题")
+  await frame.click("#send")
+  // loaded, it says it is idle once (a pill from before it was loaded goes)
+  check(await until(() => page.evaluate(() => window.said.join() === "false,true")), name + ": framed, the page tells the window it is idle, then answering", await page.evaluate(() => window.said))
+  await until(() => turns.length)
+  turns[0].release()
+  check(await until(() => page.evaluate(() => window.said.join() === "false,true,false")), name + ": and that it is done", await page.evaluate(() => window.said))
 
   check(!errors.length, name + ": no page errors", errors)
   await browser.close()
