@@ -36,6 +36,20 @@ magpie's agent row                      UOS AI's model list
 Because the watcher runs whenever magpie does, there is nothing to press:
 the row behaves as any other agent's does.
 
+### When it syncs
+
+The watcher writes UOS AI's list when the bridge file changes and once when
+the plugin host starts (that is, when magpie starts). It also retries for a
+while after a failure, such as the gateway not being up yet or the database
+being locked. There is **no periodic resync**.
+
+That is deliberate: a model deleted in UOS AI is a real delete, and a
+periodic resync would bring it back. A deletion therefore stays deleted
+until magpie writes the bridge file again (picking a model in the row,
+Disconnect, Reconnect) or magpie restarts. A model added in magpie needs one
+of those to be picked up; UOS AI itself may also need its model page
+reopened before a running window shows the new list.
+
 ## What UOS AI gets
 
 One provider, `openai_compatible`, pointing at magpie's gateway, with:
@@ -45,15 +59,15 @@ One provider, `openai_compatible`, pointing at magpie's gateway, with:
   knows them;
 - text, tool calls, and reasoning, as magpie lists them.
 
-Deleting a model in UOS AI deletes its row for real: this package does not
-add it back. Switching the row off in magpie takes the provider and every
-model this package wrote with it, and leaves the providers you added by
-hand alone.
+Deleting a model in UOS AI deletes its row for real: with no periodic
+resync, this package does not add it back on its own. Switching the row off
+in magpie takes the provider and every model this package wrote with it,
+and leaves the providers you added by hand alone.
 
 ## Requirements
 
-- magpie's gateway running (port 3425, or the `port` in
-  `~/.config/magpie/settings.json`);
+- magpie's gateway running (the bridge file carries its address; 3425 is
+  the usual port);
 - UOS AI installed (it needs UOS AI 3.4.2's tables; checked on that
   version);
 - `sqlite3` on the system (`sudo apt install sqlite3`) — it is what writes

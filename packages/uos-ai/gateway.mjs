@@ -1,60 +1,15 @@
-// gateway.js — find magpie's gateway and read its catalog.
+// gateway.js — read magpie's catalogue from the gateway the bridge names.
 //
-// magpie serves a local gateway at 127.0.0.1:3425, or on the `port` in
-// ~/.config/magpie/settings.json ($XDG_CONFIG_HOME/magpie). GET /api/hello
-// answers {"name":"magpie"} when it is magpie, and GET /v1/models lists
-// what the user has turned on. Both read from magpie's own docs
-// (docs/integrating.md), and neither writes magpie's files.
-
-import { existsSync, readFileSync } from "node:fs"
-import { homedir } from "node:os"
-import path from "node:path"
-
-export const DEFAULT_GATEWAY = 3425
-
-/** magpie's config folder, as magpie itself resolves it. */
-export function magpieConfigDir(env = process.env, home = homedir()) {
-  const xdg = env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.trim()
-  return path.join(xdg || path.join(home, ".config"), "magpie")
-}
-
-/**
- * The gateway's base URL (`http://127.0.0.1:<port>`) and the port. The
- * user's own override wins, then settings.json's `port`, then 3425.
- */
-export function gatewayOf(override, env = process.env, home = homedir()) {
-  if (typeof override === "string" && override.trim()) {
-    const url = override.trim().replace(/\/+$/, "")
-    return { baseURL: url, port: portOf(url) }
-  }
-  const file = path.join(magpieConfigDir(env, home), "settings.json")
-  let port = DEFAULT_GATEWAY
-  if (existsSync(file)) {
-    try {
-      const s = JSON.parse(readFileSync(file, "utf8"))
-      const p = Number(s?.port)
-      if (Number.isInteger(p) && p > 0 && p < 65536) port = p
-    } catch {
-      // An unreadable settings.json is no reason to fail: the default port
-      // is what magpie listens on until the user changes it.
-    }
-  }
-  return { baseURL: `http://127.0.0.1:${port}`, port }
-}
-
-function portOf(url) {
-  try {
-    const u = new URL(url)
-    return Number(u.port) || (u.protocol === "https:" ? 443 : 80)
-  } catch {
-    return 0
-  }
-}
+// magpie serves a local gateway (127.0.0.1:3425 by default) and writes its
+// OpenAI base into the bridge file. GET /api/hello answers {"name":"magpie"}
+// when it is magpie, and GET /v1/models lists what the user has turned on.
+// Both read from magpie's own docs (docs/integrating.md), and neither writes
+// magpie's files.
 
 /**
  * The gateway's root, from either address a caller may hold: the root itself
- * ("http://127.0.0.1:3425", what gatewayOf answers) or the OpenAI base magpie
- * writes into an agent's config ("…:3425/v1", what the bridge file carries).
+ * ("http://127.0.0.1:3425") or the OpenAI base magpie writes into an agent's
+ * config ("…:3425/v1", what the bridge file carries).
  * Without this, a bridge's address would ask for /v1/api/hello and /v1/v1/models.
  */
 export function apiRoot(baseURL) {

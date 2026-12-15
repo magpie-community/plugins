@@ -32,8 +32,10 @@
 // never delete a row we did not write, and every write is recorded so it can
 // be undone.
 
-import { execFileSync } from "node:child_process"
-import { existsSync, copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import { copyFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 
@@ -66,14 +68,69 @@ export function uosAiDbPath(env = process.env, home = homedir()) {
   return path.join(dataHome, "deepin", "uos-ai-assistant", "db", "app")
 }
 
+// All plugins share one Bun plugin host, so nothing here may run sqlite3
+// synchronously: a busy database (UOS AI writing, a lock, a slow disk) would
+// freeze every other provider in the host. These helpers return promises and
+// the functions that use them are async all the way up to bridge.mjs.
+const MAX_SQLITE_OUTPUT = 16 * 1024 * 1024
+
+/**
+ * Run sqlite3 and collect its stdout. `opts.input` is written to stdin.
+ * `opts.env` replaces the process environment when given. A timeout kills
+ * the child and rejects; the error keeps sqlite3's stderr on `.stderr`.
+ */
+function runSqlite(args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("sqlite3", args, {
+      env: opts.env ?? process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    let stdout = ""
+    let stderr = ""
+    let settled = false
+    const finish = (fn, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn(value)
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL")
+      } catch {}
+      finish(reject, Object.assign(new Error(`sqlite3 timed out after ${opts.timeout ?? 8000}ms`), { stderr }))
+    }, opts.timeout ?? 8000)
+    child.stdout.setEncoding("utf8")
+    child.stderr.setEncoding("utf8")
+    child.stdout.on("data", (d) => {
+      if (stdout.length < MAX_SQLITE_OUTPUT) stdout += d
+    })
+    child.stderr.on("data", (d) => {
+      if (stderr.length < MAX_SQLITE_OUTPUT) stderr += d
+    })
+    child.on("error", (e) => {
+      finish(reject, Object.assign(e, { stderr: stderr || e.message }))
+    })
+    child.on("close", (code, signal) => {
+      if (code === 0) finish(resolve, stdout)
+      else {
+        const why = signal ? `killed by ${signal}` : `exited with code ${code}`
+        finish(reject, Object.assign(new Error(stderr.trim() || `sqlite3 ${why}`), { stderr, code, signal }))
+      }
+    })
+    child.stdin.on("error", () => {})
+    if (opts.input != null) child.stdin.end(opts.input)
+    else child.stdin.end()
+  })
+}
+
 /** sqlite3 -json rows out of a read-only query, or an empty list. */
-function query(dbFile, sql) {
+async function query(dbFile, sql) {
   let out
   try {
-    out = execFileSync("sqlite3", ["-readonly", "-json", dbFile, sql], {
-      encoding: "utf8",
+    out = await runSqlite(["-readonly", "-json", dbFile, sql], {
       timeout: 8000,
-      stdio: ["ignore", "pipe", "pipe"],
       // A locked file (UOS AI writing) is retried rather than waited on
       // forever; UOS AI holds the database only for a moment at a time.
       env: { ...process.env, SQLITE_BUSY_TIMEOUT: "3000" },
@@ -94,9 +151,9 @@ function oneLine(s) {
 }
 
 /** Whether sqlite3 is there at all, which every write needs. */
-export function hasSqlite3() {
+export async function hasSqlite3() {
   try {
-    execFileSync("sqlite3", ["--version"], { encoding: "utf8", timeout: 5000, stdio: "ignore" })
+    await runSqlite(["--version"], { timeout: 5000 })
     return true
   } catch {
     return false
@@ -107,22 +164,23 @@ export function hasSqlite3() {
  * What UOS AI has now: whether its database is there, its providers, and
  * the models of the provider we write.
  */
-export function inspect(opts = {}) {
+export async function inspect(opts = {}) {
   const dbFile = opts.dbFile ?? uosAiDbPath()
   const out = {
     dbFile,
     installed: false,
-    sqlite3: hasSqlite3(),
+    sqlite3: false,
     providers: [],
     ourProvider: null,
     ourModels: [],
   }
+  out.sqlite3 = await hasSqlite3()
   if (!existsSync(dbFile)) return out
   out.installed = true
   if (!out.sqlite3) return out
 
-  const providers = query(dbFile, "SELECT id, name, provider, additional FROM provider")
-  const models = query(dbFile, "SELECT id, provider, model FROM models")
+  const providers = await query(dbFile, "SELECT id, name, provider, additional FROM provider")
+  const models = await query(dbFile, "SELECT id, provider, model FROM models")
   out.providers = providers.map((p) => ({ id: p.id, name: p.name, provider: p.provider }))
   out.ourProvider = out.providers.find((p) => p.id === PROVIDER_ID) ?? null
   out.ourModels = models
@@ -151,7 +209,7 @@ function safeJson(s) {
  * thinking levels. UOS AI only knows low/medium/high/xhigh/max, so magpie's
  * "none" and anything outside that set are dropped rather than passed on.
  */
-export function modelRowOf(m, seen = new Set()) {
+export function modelRowOf(m) {
   const modelId = String(m?.id ?? "")
   if (!modelId) return null
   const context = Number(m?.context_window ?? m?.context_length ?? 0)
@@ -179,10 +237,19 @@ export function modelRowOf(m, seen = new Set()) {
   return rows
 }
 
-/** A stable id for a model row, so re-running updates instead of piling up. */
+/**
+ * A stable id for a model row, so re-running updates instead of piling up.
+ *
+ * The readable slug alone is not enough: `openai/gpt-5.4` and
+ * `openai/gpt-5-4` normalize to the same slug, and long ids share a prefix
+ * after the 60-character cut. A short digest of the exact model id keeps
+ * distinct models from overwriting each other's row.
+ */
 export function modelRowId(modelId) {
-  const slug = String(modelId).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60)
-  return `${PROVIDER_ID}:${slug || "model"}`
+  const id = String(modelId)
+  const slug = id.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60)
+  const digest = createHash("sha256").update(id).digest("hex").slice(0, 8)
+  return `${PROVIDER_ID}:${slug || "model"}-${digest}`
 }
 
 /**
@@ -235,14 +302,14 @@ export function writeSql(rows, opts = {}) {
 }
 
 /** Write UOS AI's database, after taking a backup of it. */
-export function apply(rows, opts = {}) {
+export async function apply(rows, opts = {}) {
   const dbFile = opts.dbFile ?? uosAiDbPath()
   if (!existsSync(dbFile)) throw new Error(`UOS AI's database isn't there (${dbFile}); is UOS AI installed?`)
-  if (!hasSqlite3()) throw new Error("sqlite3 isn't installed; install it (sudo apt install sqlite3) and try again")
+  if (!(await hasSqlite3())) throw new Error("sqlite3 isn't installed; install it (sudo apt install sqlite3) and try again")
   const { sql, count } = writeSql(rows, opts)
-  const backup = backupOf(dbFile)
+  const backup = await backupOf(dbFile)
   try {
-    execFileSync("sqlite3", [dbFile], { input: sql, encoding: "utf8", timeout: 15000, stdio: ["pipe", "pipe", "pipe"] })
+    await runSqlite([dbFile], { input: sql, timeout: 15000 })
   } catch (e) {
     const msg = String(e?.stderr ?? e?.message ?? e)
     if (/readonly|unable to open/i.test(msg)) {
@@ -264,7 +331,7 @@ export function apply(rows, opts = {}) {
  * system), the copy goes to the user's home instead of failing the write:
  * a backup somewhere beats no backup at the cost of no write at all.
  */
-export function backupOf(dbFile) {
+export async function backupOf(dbFile) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-")
   const name = `magpie-uos-ai-backup-${stamp}.db`
   const beside = path.join(path.dirname(dbFile), "magpie-backups")
@@ -274,11 +341,11 @@ export function backupOf(dbFile) {
     if (!mkdirp(dir)) continue
     const target = path.join(dir, name)
     try {
-      execFileSync("sqlite3", [dbFile, `VACUUM INTO ${sqlQuote(target)};`], { encoding: "utf8", timeout: 20000, stdio: ["ignore", "pipe", "pipe"] })
+      await runSqlite([dbFile, `VACUUM INTO ${sqlQuote(target)};`], { timeout: 20000 })
     } catch {
       // Fall back to a plain copy; it is a backup, not the record we undo from.
       try {
-        copyFileSync(dbFile, target)
+        await copyFile(dbFile, target)
       } catch {
         continue
       }
@@ -308,32 +375,18 @@ function pruneBackups(dir, keep) {
 }
 
 /** Take back only the rows we wrote: the provider and its models. */
-export function revert(opts = {}) {
+export async function revert(opts = {}) {
   const dbFile = opts.dbFile ?? uosAiDbPath()
   if (!existsSync(dbFile)) throw new Error(`UOS AI's database isn't there (${dbFile})`)
-  if (!hasSqlite3()) throw new Error("sqlite3 isn't installed")
+  if (!(await hasSqlite3())) throw new Error("sqlite3 isn't installed")
   const id = opts.providerId ?? PROVIDER_ID
   const sql = ["PRAGMA busy_timeout=5000;", "BEGIN IMMEDIATE;", `DELETE FROM models WHERE provider = ${sqlQuote(id)};`, `DELETE FROM provider WHERE id = ${sqlQuote(id)};`, "COMMIT;"].join("\n")
   try {
-    execFileSync("sqlite3", [dbFile], { input: sql, encoding: "utf8", timeout: 15000, stdio: ["pipe", "pipe", "pipe"] })
+    await runSqlite([dbFile], { input: sql, timeout: 15000 })
   } catch (e) {
     const msg = String(e?.stderr ?? e?.message ?? e)
     if (/readonly|unable to open/i.test(msg)) throw new Error(`UOS AI 的数据库不可写：${dbFile}（${oneLine(msg)}）`)
     throw new Error(`移除 magpie 模型失败：${oneLine(msg)}`)
   }
   return { removed: true }
-}
-
-/**
- * Whether UOS AI is running. It reads its model list when it starts and when
- * the list changes, so a running UOS AI may need to be restarted (or its
- * model page reopened) before the new models show.
- */
-export function uosAiRunning() {
-  try {
-    const out = execFileSync("pgrep", ["-af", "uos-ai-assistant"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] })
-    return out.split("\n").some((l) => l && !l.startsWith(String(process.pid)))
-  } catch {
-    return false
-  }
 }
