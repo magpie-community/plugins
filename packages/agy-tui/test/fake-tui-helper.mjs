@@ -138,6 +138,7 @@ rl.on("line", (line) => {
     tools = m.tools
     out({ mcp: { command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"] } })
   } else if (m.result) {
+    if (process.env.FAKE_TUI_AFTER_CALL_DROP) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     if (!waiting?.ids.delete(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
     waiting.results.push(m.result)
@@ -502,11 +503,30 @@ rl.on("line", (line) => {
       }, 300)
       return
     }
+    if (process.env.FAKE_TUI_DRIFT_NOTICE) {
+      writeTranscript([asked])
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_DRIFT_NOTICE}\n${"─".repeat(40)} ${BUSY}… ${"─".repeat(30)}` }), 200)
+      return
+    }
+    if (process.env.FAKE_TUI_HANG) {
+      writeTranscript([asked])
+      const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+      let n = 0
+      const spin = () => {
+        out({ screen: `> ${prompt}\n${spinner[n++ % spinner.length]} Generating...\n  ${BUSY}` })
+        setTimeout(spin, 100)
+      }
+      setTimeout(spin, 100)
+      return
+    }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
       const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))
       const planner = { type: "PLANNER_RESPONSE", status: "DONE", step_index: off + 1, content: "Let me look.", tool_calls: calls.map((item) => ({
-        name: `mcp_tools_${item.name}`, args: { ...item.arguments, toolSummary: "looking" },
+        name: `mcp_tools_${item.name}`,
+        args: item.transcriptArgs !== undefined
+          ? item.transcriptArgs
+          : { ...item.arguments, ...(process.env.FAKE_TUI_NO_TRANSCRIPT_SUMMARY ? {} : { toolSummary: "looking" }) },
       })) }
       writeTranscript([asked, planner])
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
@@ -557,6 +577,12 @@ rl.on("line", (line) => {
         results: [],
         go: () => {
           fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(results))
+          if (process.env.FAKE_TUI_AFTER_CALL_NOTICE) {
+            db.close()
+            const footer = process.env.FAKE_TUI_AFTER_CALL_DRIFT ? `${"─".repeat(40)} ${BUSY}…` : `────\n>\n────\n  ${READY}`
+            setTimeout(() => out({ screen: `> ${prompt}\nLet me look.\n\n${process.env.FAKE_TUI_AFTER_CALL_NOTICE}\n${footer}` }), 150)
+            return
+          }
           const answer = "the fake's answer after the tool"
           db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [callStep + 1, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
@@ -619,6 +645,7 @@ rl.on("line", (line) => {
       db.run("INSERT OR REPLACE INTO steps VALUES (?, 15, ?, ?)", [off + 1, i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
       fs.appendFileSync(commits, `${i}\n`)
       out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
+      if (process.env.FAKE_TUI_STREAM_STALL_AT && i === Number(process.env.FAKE_TUI_STREAM_STALL_AT)) return
       if (i < steps && !process.env.FAKE_TUI_STREAM_GATE) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
       if (i < steps) {
         const want = JSON.stringify({ reasoning: thinking, content: text })

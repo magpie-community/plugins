@@ -53,6 +53,8 @@ agy 一步里的多个调用是一个一个执行的，所以客户端拿到一�
 
 - `AGY_PATH`：agy 的路径。
 - `AGY_TUI_TURN_TIMEOUT_MS`：每次模型生成的时间上限，默认 15 分钟。
+- `AGY_TUI_IDLE_TIMEOUT_MS`：某一步长时间没有任何模型进展（无文本、无思考输出、无 transcript 增长或工具调用）时的超时上限，默认 4 分钟（超时返回 504）。
+- `AGY_TUI_STREAM_IDLE_TIMEOUT_MS`：当前步骤已开始流式输出文本或思考后，流中途停滞的超时上限，默认 110 秒（超时返回 504）。
 - `AGY_TUI_PARK_TIMEOUT_MS`：等待工具调用结果的时间上限，默认 1 小时。
 - `AGY_TUI_MAX_PARKED`：所有账号加起来同时等待工具调用结果的轮数上限，默认 32；每一轮占着一个闲置的 agy（约 110 MB）。不是正整数时用默认值。
 - `AGY_TUI_TRACE_RESUME=1`：记录请求 ID、续接结果，以及 agy 会话 ID 或回放原因。

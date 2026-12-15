@@ -53,6 +53,8 @@ agy runs one step's calls one at a time, so while the client has one call, agy m
 
 - `AGY_PATH`: where agy is.
 - `AGY_TUI_TURN_TIMEOUT_MS`: the generation deadline per model step, 15 minutes by default.
+- `AGY_TUI_IDLE_TIMEOUT_MS`: how long a step may run with zero model progress (no text, thinking, transcript growth, or tool call) before failing with 504, 4 minutes by default.
+- `AGY_TUI_STREAM_IDLE_TIMEOUT_MS`: how long an already-streaming step may stall with no new output before failing with 504, 110 seconds by default.
 - `AGY_TUI_PARK_TIMEOUT_MS`: how long a turn waits for a tool result, an hour by default.
 - `AGY_TUI_MAX_PARKED`: how many turns wait for a tool result at once, over every account, 32 by default; each holds an idle agy (about 110 MB). Anything but a positive integer is the default.
 - `AGY_TUI_TRACE_RESUME=1`: log the request ID, continuation outcome, and the agy conversation ID or replay reason.
