@@ -821,7 +821,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow, ch
       // A fresh context has no previous account to switch away from.
       const url = cdpURL ? consentUrl || consoleUrl(undefined) : signInUrl(consentUrl, registered)
       window = openWindow({ profile: options.profile, profileDirectory: options.profileDirectory, url, headless: false, ...(cdpURL ? { cdpURL } : {}), chosenBrowser })
-      const signing = await window
+      signing = await window
       await new Promise((resolve, reject) => {
         const expiry = setTimeout(() => reject(stopped(`Google sign-in did not finish within ${Math.round(limit / 60000)} minutes; start the sign-in again and approve the consent page in the window that opens`)), limit)
         expiry.unref?.()
