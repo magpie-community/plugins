@@ -178,6 +178,17 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
     auth: {
       provider: ID,
       ...(icon ? { icon } : {}),
+      // magpie's settle() hook (OpenCode ignores it): two sign-ins of one
+      // Google subject are one account, whatever email each was saved
+      // under. A sign-in of an account already here renews its row; one
+      // removed in magpie comes back as a row of its own (CryptoSarom on X).
+      // Records saved before the subject was kept are left to magpie's own
+      // match by accountId.
+      same: (a, b) => {
+        const one = typeof a?.googleSubject === "string" ? a.googleSubject : ""
+        const other = typeof b?.googleSubject === "string" ? b.googleSubject : ""
+        return one && other ? one === other : undefined
+      },
       methods: [{
         type: "oauth", label: "Google Cloud ADC / gcloud account (Chrome for credits)",
         // The first account on a machine opens gcloud's consent page directly;
@@ -190,7 +201,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
           const login = await startLogin(options)
           return {
             url: "", method: "auto",
-            instructions: `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
+            instructions: `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so its ADC is renewed with the new credentials and Magpie keeps one account for it: signing in again to an account that is here renews it, and an account removed in Magpie is added again. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
             async callback() {
               try {
                 const identity = await login.result

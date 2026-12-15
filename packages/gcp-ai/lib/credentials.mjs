@@ -565,6 +565,7 @@ export function gcloudDefaultDirectory() {
 export const isGcloudDefault = (directory) => expandPath(directory) === expandPath(gcloudDefaultDirectory())
 
 const ADC_DIRS = "adc-"
+const ADC_FILE = "application_default_credentials.json"
 // 0.1.1 staged unnamed sign-ins in mkdtemp(join(root, "adc-pending-")), which
 // appends six alphanumeric characters with no "-". Every validated email has
 // "@" and therefore produces a "-" after the local-part in adcSlug(account).
@@ -606,33 +607,39 @@ async function adcOwner(options = {}) {
   } catch { return undefined }
 }
 
-// Legacy directories keep their old email names after a rename. Resolve every
-// managed ADC rather than deriving its location from the current email.
-// An unreadable identity is unknown, never proof of a distinct account.
+// The plugin's own directory that already holds an ADC of this Google
+// subject. Legacy directories keep their old email names after a rename, so
+// every managed ADC is resolved rather than deriving its location from the
+// current email. Only a regular directory directly under the root is ever
+// handed back, since a sign-in of the same subject writes into it.
+//
+// A directory here is not an account in magpie: removing an account there
+// tells the plugin nothing, and its ADC stays behind (CryptoSarom on X). So
+// finding one is not a refusal. The sign-in renews that directory's ADC and
+// the host keeps one account per subject (auth.same), whether its row is
+// still there or was removed. An ADC whose subject can't be read (revoked,
+// or left from an account removed long ago) is left as it is and decides
+// nothing; the new ADC goes to a directory of its own.
 async function registeredSubject(subject, root) {
-  let unknown = false
   for (const name of await knownAccounts({ adcRoot: root })) {
     const directory = join(root, `${ADC_DIRS}${name}`)
     const entry = await lstat(directory).catch(() => undefined)
     if (!entry?.isDirectory() || entry.isSymbolicLink()
-      || dirname(await realpath(directory)) !== await realpath(root)) {
-      unknown = true
-      continue
-    }
+      || dirname(await realpath(directory)) !== await realpath(root)) continue
     const owner = await tokenProvider({ authMode: "adc", cloudsdkConfig: directory })()
       .then(identityOf).catch(() => undefined)
     if (owner?.subject === subject) return directory
-    if (!owner?.subject) unknown = true
   }
-  if (unknown) throw stopped("An existing ADC's Google subject could not be confirmed; no new account was added. Restore access to that credential or remove the stale account explicitly, then retry")
 }
 
-async function registeredEmail(account, root) {
+// Whether another Google account (another subject) has an ADC here under
+// this email: then the host's account key needs the subject's suffix.
+async function registeredEmail(account, subject, root) {
   for (const name of await knownAccounts({ adcRoot: root })) {
     const directory = join(root, `${ADC_DIRS}${name}`)
     const owner = await tokenProvider({ authMode: "adc", cloudsdkConfig: directory })()
       .then(identityOf).catch(() => undefined)
-    if (owner?.account?.toLowerCase() === account.toLowerCase()) return true
+    if (owner?.account?.toLowerCase() === account.toLowerCase() && owner.subject !== subject) return true
   }
   return false
 }
@@ -767,6 +774,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
     let accountId
     let googleIdentity
     let releaseRegistration
+    let renewing
     // An existing directory is never removed, even if this run made its ADC.
     // Conversely, an unnamed sign-in gets a unique directory that this run can
     // safely remove or rename without touching another sign-in's files.
@@ -851,12 +859,14 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         // simultaneous logins with different email labels must not both add
         // the same subject. Staging directories are excluded from the scan.
         releaseRegistration = await take(`${root}.registration`, { timeout: limit })
-        const existing = await registeredSubject(googleIdentity.subject, root)
-        if (existing) throw stopped(`${adcEmail} was already signed in (same Google subject), so no new ADC was added. The existing credentials were kept`)
+        // The same subject's directory, when there is one, is renewed below
+        // rather than refused: its account may have been removed in magpie,
+        // which leaves the directory behind (CryptoSarom on X).
+        renewing = await registeredSubject(googleIdentity.subject, root)
         // Magpie also keys the host record by accountId. If another managed
         // ADC currently owns this email under a different subject, keep both
         // accounts distinct with a stable subject-derived suffix.
-        accountId = await registeredEmail(adcEmail, root)
+        accountId = await registeredEmail(adcEmail, googleIdentity.subject, root)
           ? accountKeyFor(adcEmail, googleIdentity.subject) : adcEmail
         if (cancelled) throw stopped("Google sign-in was stopped; no new account was saved")
         // An explicit email is a user-selection constraint, not a dedup key.
@@ -899,9 +909,21 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
       let found
       if (creating) {
         if (cancelled) throw stopped("Google sign-in was stopped; no new account was saved")
-        const own = await availableAdcDirectory(adcEmail, googleIdentity.subject, root)
-        await rename(directory, own)
-        directory = own
+        if (renewing) {
+          // The subject's own directory takes the new ADC in one rename, so a
+          // read of it sees the old file or the new one, never neither. It
+          // was there before this run, so nothing below removes it.
+          await rename(join(directory, ADC_FILE), join(renewing, ADC_FILE))
+          await rm(directory, { recursive: true, force: true })
+          directory = renewing
+          createdDirectory = false
+          login.file = undefined
+          tokenProvider({ authMode: "adc", cloudsdkConfig: renewing }).invalidate()
+        } else {
+          const own = await availableAdcDirectory(adcEmail, googleIdentity.subject, root)
+          await rename(directory, own)
+          directory = own
+        }
       }
       try {
         found = await resolveIdentity({
@@ -916,7 +938,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         if (!creating || error.code !== "VERTEX_PROJECT_REQUIRED") throw error
         // Consent already succeeded. Keep the account and ADC location available
         // even though the host cannot save a complete record without a project;
-        // repeating OAuth would only hit the duplicate-account guard next time.
+        // repeating OAuth would only renew this same ADC.
         return {
           account: adcEmail, authMode: "adc", cloudsdkConfig: directory, creditsSession: "ready",
           ...(googleIdentity?.subject ? { subject: googleIdentity.subject } : {}),

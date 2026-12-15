@@ -72,9 +72,7 @@ Google has no API for promotional credits, so the balance is read from the Cloud
 
 **"This browser or app may not be secure"?** Start the sign-in again from the row and use the window that opens. Nothing in it is automated.
 
-**"Already signed in (same Google subject)"?** Signing in adds an account; it does not refresh one. The new consent and an existing ADC belong to the same Google account, even if the emails differ; the new credentials are removed and the original kept.
-
-**"An existing ADC's Google subject could not be confirmed"?** One of the ADCs already here could not tell Google's `sub` (its token failed, or userinfo did not answer), so a duplicate cannot be ruled out and nothing is added. Restore that credential, or remove the stale account, and retry.
+**Signing in to an account that is already here, or one you removed?** A sign-in whose Google account (`sub`) already has an ADC here renews that ADC, even if the emails differ. Magpie keeps one account per Google account: the sign-in renews its row if the row is there, and adds it again if you removed it. An ADC here whose `sub` can't be read (its token was revoked, or it was left by an account removed long ago) is kept as it is and doesn't stop a sign-in.
 
 **Changed your Google account's email?** Nothing needs to be done. The account stays the same account in Magpie, under the address it was signed in with; its credits are read for the new address and the new address is shown beside it.
 
