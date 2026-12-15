@@ -1,0 +1,41 @@
+{
+  "name": "@magpie-community/opencode-monk-auth",
+  "version": "0.1.0",
+  "description": "Monk (monk.party) for OpenCode and magpie: the subscription's combos and the Monk Pro pay-as-you-go models on its OpenAI-compatible API, with the key's plan and limits on the usage card",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "monk",
+    "monk.party",
+    "openai-compatible"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/monk"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "https://monk.party/favicon.svg",
+    "name": "Monk",
+    "summary": {
+      "en": "Monk (monk.party) with your API key: the subscription's combos and the Monk Pro pay-as-you-go models, with the key's plan, request and token limits and Pro wallet on the card.",
+      "zh": "用你的 API key 接入 Monk（monk.party）：订阅套餐里的四个组合模型，加上 Monk Pro 按量计费模型；卡片显示套餐、请求与 Token 限额和 Pro 钱包余额。"
+    },
+    "maxConcurrency": 4
+  }
+}

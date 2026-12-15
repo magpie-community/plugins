@@ -715,6 +715,8 @@
       "en": "Best Agent (best-agent CLI/TUI) on magpie's Agents page: pick one of magpie's models or routing groups for ~/.best-agent/provider.json with gateway reasoning effort, and switch it off to restore your previous OAuth or API-key setup. Restart running best-agent sessions after switching models.",
       "zh": "把 Best Agent（best-agent CLI/TUI）加到 magpie 的 Agent 页：为 ~/.best-agent/provider.json 选择 magpie 的模型或路由组并支持推理强度调节，关掉即恢复原有的 OAuth 或 API Key 配置。切换模型后重启正在运行的 best-agent 会话生效。"
     }
-  }
+  },
+    { "package": "@magpie-community/opencode-monk-auth", "name": "Monk", "icon": "https://monk.party/favicon.svg", "providers": ["monk"], "community": true,
+      "summary": { "en": "Monk (monk.party) with your API key: the subscription's four combos and the three Monk Pro pay-as-you-go models on its OpenAI-compatible API, with the key's plan, hourly and daily limits, CNY spend and Pro wallet on the card.", "zh": "用你的 API key 接入 Monk（monk.party）：订阅套餐的四个组合模型与 Monk Pro 的三个按量计费模型，走 OpenAI 兼容接口；卡片显示套餐、每小时与每日限额、人民币花费和 Pro 钱包余额。" } }
 ]
 }

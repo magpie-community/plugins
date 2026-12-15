@@ -54,6 +54,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [minimax-design-auth](packages/minimax-design-auth) | MiniMax Design desktop (international): read-only local session reuse or pasted token, live chat + native image/video/speech/ASR models and credit wallet (unofficial) | `minimax-design-global` |
 | [mimo](packages/mimo) | Xiaomi MiMo, with a Xiaomi account | `mimo-app` |
 | [mistral-vibe](packages/mistral-vibe) | A Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe over ACP (`vibe-acp`), with Vibe's browser sign-in or a Vibe key, and the plan's Vibe month on the card | `mistral-vibe` |
+| [monk](packages/monk) | Monk (monk.party) with your API key: the subscription's four combos and the Monk Pro pay-as-you-go models on its OpenAI-compatible API, with the key's plan, hourly and daily limits, CNY spend and Pro wallet on the card | `monk` |
 | [nous](packages/nous) | Nous Portal models, with Nous Portal's device sign-in | `nous-portal` |
 | [openai-decisions](packages/openai-decisions) | OpenAI's native Decisions API as System One for magpie's classifiers and decision groups, with standard API-key sign-in and per-question refusal handling | `openai-decisions` |
 | [opendesign](packages/opendesign) | Open Design Cloud (open-design.ai), with device sign-in, chat models and native Seedance / Wan / MAGI video generation | `opendesign` |
