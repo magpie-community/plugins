@@ -2,7 +2,7 @@
 // (internal/provider/qoder_usage.go), against Qoder's replies as its tests
 // give them (qoder_test.go).
 import { afterEach, expect, test } from "bun:test"
-import { QoderAuthPlugin, _internal } from "./index.mjs"
+import { QoderAuthPlugin, QoderCNAuthPlugin, QoderTeamAuthPlugin, _internal } from "./index.mjs"
 
 const real = globalThis.fetch
 afterEach(() => (globalThis.fetch = real))
@@ -29,16 +29,16 @@ const account = () => ({
   deviceRefresh: "drt-old",
 })
 
-async function plugin(serve) {
+async function plugin(serve, create = QoderAuthPlugin) {
   let auth = account()
   const seen = []
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(String(url))
     seen.push(u.pathname)
-    return serve(u.pathname, init)
+    return serve(u.pathname, init, u.host)
   }
   const client = { auth: { set: async ({ body }) => (auth = body) } }
-  const hooks = await QoderAuthPlugin({ client })
+  const hooks = await create({ client })
   return { usage: () => hooks.auth.usage(async () => auth), seen, auth: () => auth }
 }
 
@@ -87,9 +87,78 @@ test("another failure is Qoder's status", async () => {
   expect(await p.usage()).toEqual({ error: "qoder usage: upstream HTTP 500", signIn: "kept" })
 })
 
-test("an enterprise account has a plan and no windows", async () => {
-  const p = await plugin(() => json({ displayMode: "enterprise" }))
-  expect(await p.usage()).toEqual({ plan: "Enterprise", signIn: "kept" })
+const ENTERPRISE = { displayMode: "enterprise", enterpriseUsage: { detailUrl: "https://example.org/billing", openMode: "web" } }
+const QUOTA = {
+  userId: "u1", userType: "teams", usageType: "credits", isQuotaExceeded: false, expiresAt: 1790812800,
+  userQuota: { total: 0, used: 0, remaining: 0, unit: "credits" },
+  orgResourcePackage: { cap: 1000, used: 45, remaining: 955, unit: "credits" },
+}
+const ORG_MODEL = { key: "org-flash", source: "organization", enable: true, is_free: true, price_factor: 0 }
+
+test("an Enterprise seat reads its shared credits on the rotated device token, counting even a 0× organization model", async () => {
+  const p = await plugin((path, init) => {
+    if (path === "/api/v1/deviceToken/refresh") return json({ token: "dt-new", refresh_token: "drt-new" })
+    if (path === "/sash/api/v2/me/usage") return init.headers.Authorization === "Bearer dt-new" ? json(ENTERPRISE) : json({}, 401)
+    if (path === "/api/v2/quota/usage" && init.headers.Authorization === "Bearer dt-new")
+      return json({ ...QUOTA, isQuotaExceeded: true, orgResourcePackage: { cap: 1000, used: 1000, remaining: 0 } })
+    if (path.endsWith("/model/list")) return json({ byok_enterprise: [ORG_MODEL] })
+    return json({}, 403)
+  })
+  p.auth().machineId = "m1"
+  expect(await p.usage()).toEqual({
+    plan: "Enterprise", signIn: "kept", until: "2026-10-01T00:00:00.000Z",
+    windows: [{ name: "Shared credits", used: 100, display: "1000 / 1000 credits", amount: 1000, limit: 1000, unit: "credits" }],
+  })
+  expect(p.seen).toEqual(["/sash/api/v2/me/usage", "/api/v1/deviceToken/refresh", "/sash/api/v2/me/usage", "/api/v2/quota/usage", "/algo/api/v2/model/list"])
+  expect(p.auth().deviceToken).toBe("dt-new")
+})
+
+test("a PAT seat reads both usage APIs with its job token and spares only the mixed catalog's personal free model", async () => {
+  const reads = []
+  const p = await plugin((path, init, host) => {
+    if (path.endsWith("/model/list")) return json({ app: [{ key: "dfmodel", enable: true, price_factor: 0 }], byok_enterprise: [ORG_MODEL] })
+    reads.push([host + path, init.headers.Authorization])
+    return json(path === "/sash/api/v2/me/usage" ? ENTERPRISE : QUOTA)
+  })
+  Object.assign(p.auth(), { machineId: "m1", deviceToken: undefined, deviceRefresh: undefined, patAuth: true, pat: "pt-example", cardName: "One" })
+  const u = await p.usage()
+  expect(u).toMatchObject({ plan: "Enterprise", signIn: "kept", user: "One" })
+  expect(u.windows).toEqual([{ name: "Shared credits", used: 4.5, display: "45 / 1000 credits", amount: 45, limit: 1000, unit: "credits", notModels: ["dfmodel"] }])
+  expect(reads).toEqual([["openapi.qoder.sh/sash/api/v2/me/usage", "Bearer jt-one"], ["openapi.qoder.sh/api/v2/quota/usage", "Bearer jt-one"]])
+})
+
+test("a missing, refused or mismatched Enterprise quota leaves the plan alone, never spending a refresh or treating userQuota 0 as exhaustion", async () => {
+  for (const reply of [
+    json({}, 401), json({}, 403), json({}, 502), new Response("not json"), null, json(ENTERPRISE),
+    json({ ...QUOTA, userId: "u2" }), json({ ...QUOTA, organizationId: "other" }),
+    json({ ...QUOTA, orgResourcePackage: undefined }), json({ ...QUOTA, orgResourcePackage: { cap: "1000", used: 1 } }),
+  ]) {
+    const p = await plugin((path) => {
+      if (path === "/sash/api/v2/me/usage") return json(ENTERPRISE)
+      if (!reply) throw new Error("offline")
+      return reply
+    })
+    p.auth().orgId = "org-1"
+    expect(await p.usage()).toEqual({ plan: "Enterprise", signIn: "kept" })
+    expect(p.seen).toEqual(["/sash/api/v2/me/usage", "/api/v2/quota/usage"])
+  }
+})
+
+test("an explicit Enterprise usage limit counts even when the shared pool still has credits", async () => {
+  const p = await plugin((path) => {
+    if (path.endsWith("/model/list")) return json({ byok_enterprise: [ORG_MODEL] })
+    return json(path === "/sash/api/v2/me/usage" ? ENTERPRISE : { ...QUOTA, isQuotaExceeded: true })
+  })
+  p.auth().machineId = "m1"
+  expect((await p.usage()).windows.map((w) => [w.name, w.used])).toEqual([["Shared credits", 4.5], ["Usage limit", 100]])
+})
+
+test("CN and Teams Enterprise cards only use their site's account page", async () => {
+  for (const create of [QoderCNAuthPlugin, QoderTeamAuthPlugin]) {
+    const p = await plugin(() => json(ENTERPRISE), create)
+    expect(await p.usage()).toEqual({ plan: "Enterprise", signIn: "kept" })
+    expect(p.seen).toEqual(["/sash/api/v2/me/usage"])
+  }
 })
 
 test("an unknown display mode, or no quota, is an error", async () => {
