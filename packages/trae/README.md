@@ -688,6 +688,11 @@ page the realm bills on:
   (`charge_amount` 0, as the monthly 每月登录赠送 pack and each 签到奖励
   reward are) and it is no paid plan's own pack. A magpie group spending
   free quota first then spends the account first, whatever its plan.
+- **Batches (since 0.2.77):** each live pack is also a row of its own,
+  set aside (`aside: true`), with its `display_desc` as the name, its own
+  end as `runsOutAt`, and what it has left as `runsOut`. The Credits total
+  above still routes the account; the rows are for a page that lists every
+  batch and where it came from.
 
 **Trae CN, an enterprise (SaaS) account** — Trae's enterprise console, which
 bills in yuan rather than in the credits the consumer page counts. The

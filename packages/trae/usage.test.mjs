@@ -23,11 +23,35 @@ test("credits are the packs' limits and what they used", async () => {
   expect(u.user).toBe("Ann")
   expect(u.signIn).toBe("kept")
   expect(u.balance).toBeUndefined() // the window carries the count (yetone/magpie#694)
-  expect(u.windows).toEqual([{ name: "Credits", used: 25, amount: 100, limit: 400, unit: "credits", resetsAt: new Date(4102444800 * 1000).toISOString(), runsOutAt: new Date(4102444800 * 1000).toISOString(), runsOut: 225 }])
+  // each live pack is a row of its own, set aside, so a page can show every
+  // batch and its source; the Credits total above still routes the account
+  expect(u.windows[0]).toEqual({ name: "Credits", used: 25, amount: 100, limit: 400, unit: "credits", resetsAt: new Date(4102444800 * 1000).toISOString(), runsOutAt: new Date(4102444800 * 1000).toISOString(), runsOut: 225 })
+  // the second pack names no end, so only the first has its own row
+  expect(u.windows.slice(1)).toEqual([
+    { name: "Trae credits", display: "225 credits", amount: 0, limit: 0, unit: "credits", aside: true, runsOutAt: new Date(4102444800 * 1000).toISOString(), runsOut: 225 },
+  ])
 })
 
 test("unlimited packs say so", () => {
   expect(_internal.credits({ user_entitlement_pack_list: [{ entitlement_base_info: { quota: { credits_limit: -1 } }, usage: { credits_amount: 3 } }] }).unlimited).toBe(true)
+})
+
+test("the batch rows are the three packs that end soonest", () => {
+  const day = 86400
+  const now = Date.parse("2026-12-15T00:00:00Z")
+  const end = (d) => Math.floor(now / 1000) + d * day
+  const pack = (d, used = 0, name = "") => ({
+    display_desc: name,
+    entitlement_base_info: { quota: { credits_limit: 100 }, end_time: end(d) },
+    usage: { credits_amount: used },
+  })
+  const v = { user_entitlement_pack_list: [pack(9), pack(2), pack(30), pack(5), pack(1)] }
+  expect(_internal.creditBatches(v, now).map((b) => b.at)).toEqual([1, 2, 5].map((d) => new Date(end(d) * 1000).toISOString()))
+  // spent and ended packs are no rows, and a pack with no end names none
+  expect(_internal.creditBatches({ user_entitlement_pack_list: [pack(1, 100), pack(-1), pack(0)] }, now)).toEqual([])
+  // packs of one grant, named and ended alike, are one row
+  expect(_internal.creditBatches({ user_entitlement_pack_list: [pack(1, 10, "签到奖励"), pack(1, 20, "签到奖励")] }, now))
+    .toEqual([{ name: "签到奖励", at: new Date(end(1) * 1000).toISOString(), amount: 170, unit: "credits" }])
 })
 
 test("a 401 reading credits marks the account", async () => {
@@ -444,7 +468,7 @@ test("credits given for nothing mark the window free, a paid plan's never", asyn
   ] }))
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => signedIn())
-  expect(u.windows.length).toBe(1)
+  expect(u.windows.length).toBe(3)
   expect(u.windows[0].free).toBe(true)
   // the same account once its reward is spent
   f.close()

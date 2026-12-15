@@ -21,6 +21,14 @@ const PLAN_NAMES = {
   "Credits": "积分",
   "Personal API key": "个人 API 密钥",
 }
+// These plugins report every live batch as its own display-only window,
+// which the expiring table below lists; the window table keeps the totals.
+const BATCH_PROVIDERS = new Set(["trae-cn", "trae-global", "workbuddy", "workbuddy-ai"])
+// A batch row is one package: it carries its count as display text, with no
+// share of a total, and it is only ever shown in the expiring table.
+function batchRow(w) {
+  return w.aside === true && !!w.runsOutAt && !w.amount && !w.limit && !!w.display
+}
 
 const PROVIDER_NAMES = {
   "raccoon": "商汤小浣熊",
@@ -30,6 +38,16 @@ const PROVIDER_NAMES = {
   "workbuddy-ai": "WorkBuddy AI",
   "sensenova-token-plan": "商汤日日新",
   "intern-inkstone": "书生·端砚",
+}
+// The plugins name their units in English; the page says them in Chinese
+// where it has a word, and leaves the vendor's own spelling otherwise.
+const UNIT_NAMES = {
+  credit: "积分",
+  credits: "积分",
+  token: "Token",
+  tokens: "Token",
+  usd: "美元",
+  cny: "元",
 }
 
 const PROVIDER_ICONS = {}
@@ -56,6 +74,7 @@ const count = (n) => {
 }
 
 const time = (value) => (value ? new Date(value).getTime() : NaN)
+const unitLabel = (unit) => UNIT_NAMES[String(unit ?? "").toLowerCase()] || String(unit ?? "")
 const windowLabel = (name, provider) => {
   const names = provider === "workbuddy" || provider === "workbuddy-ai" ? WORKBUDDY_WINDOW_NAMES : WINDOW_NAMES
   return names[name] || name
@@ -133,7 +152,7 @@ function eventsOf(accounts) {
   for (const a of accounts) {
     const who = accountName(a)
     const provider = a.providerName || a.name || PROVIDER_NAMES[a.provider] || a.provider || ""
-    const details = Array.isArray(a.expiringSoon) && a.expiringSoon.length ? expiryGroupsOf(a)?.rows ?? null : null
+    const details = expiryGroupsOf(a)?.rows ?? null
     for (const w of a.windows || []) {
       const win = windowLabel(w.name || "额度", a.provider)
       if (w.resetsAt) out.push({ at: w.resetsAt, type: "reset", provider, who, win })
@@ -150,16 +169,43 @@ function eventsOf(accounts) {
 }
 
 function expiryGroupsOf(a, now = Date.now()) {
-  const details = Array.isArray(a.expiringSoon) && a.expiringSoon.length ? a.expiringSoon : null
-  const rows = details
-    ? details.map((e) => ({ name: windowLabel(e.name, a.provider), at: e.at, amount: e.amount, unit: e.unit }))
-    : (a.windows || []).map((w) => ({ name: windowLabel(w.name, a.provider), at: w.runsOutAt, amount: w.runsOut, unit: w.unit }))
+  // The provider plugins send each expiring batch as its own aside window;
+  // the totals keep their runsOutAt and would otherwise repeat the soonest
+  // batch. A card with no aside rows falls back to those totals.
+  const all = (a.windows || []).filter((w) => w.runsOutAt)
+  // Trae and WorkBuddy send one window per package; other plugins send
+  // their extra grants as aside windows beside a total, and the rest keep
+  // their totals alone. Each set is used on its own, so a total is never
+  // listed twice beside the batches that make it up.
+  const batches = all.filter(batchRow)
+  const aside = all.filter((w) => w.aside)
+  const rows = (batches.length ? batches : aside.length ? aside : all)
+    .map((w) => ({ name: windowLabel(w.name, a.provider), at: w.runsOutAt, amount: w.runsOut, unit: w.unit }))
   const future = rows.filter((e) => Number.isFinite(time(e.at)) && time(e.at) >= now)
   future.sort((x, y) => time(x.at) - time(y.at))
+  // Trae's own client lists the three batches that end soonest, not
+  // everything inside a window: show the same three here.
+  if (a.provider === "trae-cn" || a.provider === "trae-global") {
+    const nearest = future.slice(0, 3)
+    if (!nearest.length) return null
+    return {
+      within: nearest,
+      later: [],
+      rows: nearest,
+      withinTitle: "最近到期的积分（最多 3 条）",
+      laterTitle: "",
+    }
+  }
   const within = future.filter((e) => time(e.at) <= now + SOON_MS)
   const later = future.filter((e) => time(e.at) > now + SOON_MS).slice(0, 3)
   if (!within.length && !later.length) return null
-  return { within, later, rows: [...within, ...later] }
+  return {
+    within,
+    later,
+    rows: [...within, ...later],
+    withinTitle: `${SOON_DAYS} 天内到期的积分`,
+    laterTitle: "之后最近到期（最多 3 条）",
+  }
 }
 
 function soonestOf(a) {
@@ -204,7 +250,7 @@ function statsHTML(accounts, events) {
     tile("最近重置", nextReset ? cd(nextReset.at) : "—", nextReset ? `${esc(nextReset.who)} · ${esc(nextReset.win)}` : "没有已知重置时间"),
     tile("最近作废", nextExpire ? cd(nextExpire.at) : "—",
       nextExpire
-        ? `${esc(nextExpire.who)} · ${esc(nextExpire.win)}${Number.isFinite(nextExpire.amount) ? ` · 剩 ${count(nextExpire.amount)}${nextExpire.unit ? " " + esc(nextExpire.unit) : ""}` : ""}`
+        ? `${esc(nextExpire.who)} · ${esc(nextExpire.win)}${Number.isFinite(nextExpire.amount) ? ` · 剩 ${count(nextExpire.amount)}${nextExpire.unit ? " " + esc(unitLabel(nextExpire.unit)) : ""}` : ""}`
         : "没有会作废的积分"),
     tile("24 小时内", `${soon}`, soon ? "个到期事件" : "没有到期事件"),
   ].join("")
@@ -213,7 +259,7 @@ function statsHTML(accounts, events) {
 function eventLine(e) {
   const tags = { reset: ["重置", "reset"], expire: ["积分作废", "expire"], until: ["套餐到期", "until"] }
   const [label, cls] = tags[e.type]
-  const amount = e.type === "expire" && Number.isFinite(e.amount) ? ` · 剩 ${count(e.amount)}${e.unit ? " " + esc(e.unit) : ""}` : ""
+  const amount = e.type === "expire" && Number.isFinite(e.amount) ? ` · 剩 ${count(e.amount)}${e.unit ? " " + esc(unitLabel(e.unit)) : ""}` : ""
   const provider = e.provider && e.provider !== e.who ? `<span class="win">${esc(e.provider)}</span>` : ""
   const win = e.win ? windowLabel(e.win, e.provider) : ""
   return `<li class="ev ${cls}">
@@ -242,22 +288,26 @@ function usedCell(w) {
     ${notes.length ? `<span class="note">${notes.join(" · ")}</span>` : ""}`
 }
 
-function windowRow(w, provider) {
+function windowRow(w, provider, detailBelow = false) {
   const reset = w.resetsAt
     ? `${cd(w.resetsAt)}<span class="abs">${fmtAbs(w.resetsAt)}</span>`
     : `<span class="muted">不重置</span>`
 
   let expire = `<span class="muted">—</span>`
-  if (w.runsOutAt) {
+  if (w.runsOutAt && detailBelow) {
+    // The batches below say each date and amount; a total repeating the
+    // soonest of them would read as one more batch.
+    expire = `<span class="muted">见下方明细</span>`
+  } else if (w.runsOutAt) {
     expire = `${cd(w.runsOutAt)}<span class="abs">${fmtAbs(w.runsOutAt)}</span>`
-    if (Number.isFinite(w.runsOut)) expire += `<span class="note">作废 ${count(w.runsOut)}${w.unit ? " " + esc(w.unit) : ""}</span>`
+    if (Number.isFinite(w.runsOut)) expire += `<span class="note">作废 ${count(w.runsOut)}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}</span>`
   }
   if (Number.isFinite(w.outlasts) && w.outlasts > 0) {
-    expire += `<span class="note">重置后保留 ${count(w.outlasts)}${w.unit ? " " + esc(w.unit) : ""}</span>`
+    expire += `<span class="note">重置后保留 ${count(w.outlasts)}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}</span>`
   }
 
   const balance = w.balance !== null && w.balance !== undefined
-    ? `${esc(w.balanceText || count(w.balance))}${w.unit ? " " + esc(w.unit) : ""}`
+    ? `${esc(w.balanceText || count(w.balance))}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}`
     : `<span class="muted">—</span>`
 
   return `<tr>
@@ -276,19 +326,25 @@ function accountCard(a) {
   if (a.until) meta.push(`套餐至 ${fmtAbs(a.until)}`)
   if (a.renew === "auto") meta.push("自动续费")
   if (a.renew === "off") meta.push("不续费")
-  const rows = (a.windows || []).map((w) => windowRow(w, a.provider)).join("") ||
+  const groups = expiryGroupsOf(a)
+  // A batch row is shown once, in the expiring table below; the window
+  // table keeps the totals and the windows that aren't a single batch.
+  const shown = new Set((groups?.rows || []).map((e) => `${e.at}\n${e.amount}`))
+  const windows = (a.windows || []).filter((w) =>
+    !(batchRow(w) && (BATCH_PROVIDERS.has(a.provider) || shown.has(`${w.runsOutAt}\n${w.runsOut}`))))
+  const batchesListed = windows.some((w) => !batchRow(w)) && (a.windows || []).some(batchRow)
+  const rows = windows.map((w) => windowRow(w, a.provider, batchesListed && !batchRow(w))).join("") ||
     `<tr><td colspan="5" class="muted">这个账号没有给出额度窗口</td></tr>`
   const error = a.error ? `<tr><td colspan="5" class="muted">读取失败：${esc(a.error)}</td></tr>` : ""
-  const groups = expiryGroupsOf(a)
   const expiring = groups
     ? `<tbody class="expiring">
-      <tr class="expiring-head"><td colspan="5">${SOON_DAYS} 天内到期的积分</td></tr>
+      <tr class="expiring-head"><td colspan="5">${groups.withinTitle}</td></tr>
       ${groups.within.length
         ? groups.within.map(expiringRow).join("")
-        : `<tr class="expiring-empty"><td colspan="5" class="muted">${SOON_DAYS} 天内无到期</td></tr>`}
+        : `<tr class="expiring-empty"><td colspan="5" class="muted">没有已知的到期积分</td></tr>`}
     </tbody>${groups.later.length
       ? `<tbody class="expiring later">
-        <tr class="expiring-head"><td colspan="5">之后最近到期（最多 3 条）</td></tr>
+        <tr class="expiring-head"><td colspan="5">${groups.laterTitle}</td></tr>
         ${groups.later.map(expiringRow).join("")}
       </tbody>`
       : ""}`
@@ -312,7 +368,7 @@ function accountCard(a) {
 
 function expiringRow(e) {
   const amount = Number.isFinite(e.amount)
-    ? ` · ${count(e.amount)}${e.unit ? " " + esc(e.unit) : ""}`
+    ? ` · ${count(e.amount)}${e.unit ? " " + esc(unitLabel(e.unit)) : ""}`
     : ""
   return `<tr class="expiring-row">
     <td class="win-name">${esc(windowLabel(e.name || "积分", e.provider))}</td>
@@ -397,11 +453,11 @@ function render() {
   app.innerHTML = banner + next + list
 }
 
-async function loadData() {
+async function loadData(force = false) {
   if (loading) return
   loading = true
   try {
-    const response = await fetch("/api/data", {
+    const response = await fetch(force ? "/api/data?refresh=1" : "/api/data", {
       cache: "no-store",
       headers: { "x-page-token": PAGE_KEY },
     })
@@ -434,7 +490,7 @@ function start() {
   setInterval(tick, 1000)
 }
 
-refreshButton.addEventListener("click", loadData)
+refreshButton.addEventListener("click", () => loadData(true))
 sortSelect.addEventListener("change", render)
 onlyExpiring.addEventListener("change", render)
 start()

@@ -37,9 +37,17 @@ test("page files stay local and use no inline script", () => {
 
 test("page reads only its token-protected local API", () => {
   const app = read("app.js")
-  expect(app).toContain('fetch("/api/data"')
+  expect(app).toContain('fetch(force ? "/api/data?refresh=1" : "/api/data"')
   expect(app).toContain('"x-page-token"')
   expect(app).not.toMatch(/\bXMLHttpRequest|WebSocket|sendBeacon|EventSource|importScripts/)
+})
+
+test("service reads the gateway alone: no sign-in, no vendor", () => {
+  const server = readFileSync(join(dir, "server.mjs"), "utf8")
+  expect(server).not.toMatch(/plugin-auth\.json|Cloud-IDE-JWT|api\.trae\.cn|packagesOf|_internal/)
+  expect(server).toContain("/v1/magpie/quotas")
+  // one fetch, to the gateway's quotas: nothing else leaves the machine
+  expect(server.match(/\bfetch\(/g)).toHaveLength(1)
 })
 
 test("service injects a per-start token, refuses it without the header, and sets a CSP", async () => {

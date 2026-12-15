@@ -1,11 +1,12 @@
 // 页面插件的宿主服务：从本机网关读取额度，只在 loopback 上提供页面和 JSON。
 // 页面通过每次启动生成的 token 读取 /api/data；服务端同时检查 Host。
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
+// 本服务只调用 Magpie 网关，不读取登录凭据，也不联系供应商。
+import { randomBytes, timingSafeEqual } from "node:crypto"
 import { createServer } from "node:http"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join, sep } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PAGE_DIR = join(HERE, "page")
@@ -13,21 +14,16 @@ const DEFAULT_PORT = 3518
 const TOKEN_HEADER = "x-page-token"
 const TOKEN_PLACEHOLDER = "__MAGPIE_QUOTA_EXPIRY_KEY__"
 
-// 和 magpie quota 一样：一分钟内查过的读数由网关直接给出，不会重复打厂商
+// 和 magpie quota 一样：一分钟内查过的读数由网关直接给出，不会重复打厂商。
+// 页面上的「刷新」会带 refresh=1，跳过这层缓存。
 const REFRESH_MS = 60_000
 const REQUEST_TIMEOUT_MS = 15_000
-const TRAE_USAGE_URL = "https://api.trae.cn/trae/api/v2/pay/ide_user_ent_usage"
-const TRAE_APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
-const TRAE_CLIENT_VERSION = "0.1.69"
-const TRAE_CLIENT_VERSION_CODE = "20260917"
-const TRAE_DEVICE_BRAND = "ASUS TUF Gaming A15 FA507RM_FA507RM"
-const WORKBUDDY_PACKAGE = "@magpie-community/opencode-workbuddy-auth"
 
 const FALLBACK_PROVIDERS = {
   "trae-cn": { name: "Trae CN", icon: "assets/trae.svg", whiteIcon: true },
   "trae-global": { name: "Trae Global", icon: "assets/trae.svg", whiteIcon: true },
   "workbuddy": { name: "WorkBuddy", icon: "assets/workbuddy.png" },
-  "workbuddy-ai": { name: "WorkBuddy AI", icon: "assets/workbuddy-ai.png" },
+  "workbuddy-ai": { name: "WorkBuddy AI", icon: "assets/workbuddy.png" },
   "sensenova-token-plan": { name: "商汤日日新", icon: "assets/sensenova.png" },
   "agnes": { name: "Agnes", icon: "assets/agnes.png" },
   "agnes-cn": { name: "Agnes 中国站", icon: "assets/agnes.png" },
@@ -36,32 +32,6 @@ const FALLBACK_PROVIDERS = {
 const str = (v) => (typeof v === "string" ? v : "")
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null)
 
-// Trae 的信用窗口同一条 `runsOutAt` 只汇报最早一笔；客户端的用量明细里
-// 还能看到最近几笔。把原始响应里的包列表压成页面要用的批次。
-function traExpiringBatches(q) {
-  const packs = q?.user_entitlement_pack_list
-  if (!Array.isArray(packs)) return []
-  const now = Date.now()
-  const rows = []
-  for (const p of packs) {
-    const info = p?.entitlement_base_info
-    const limit = num(info?.quota?.credits_limit)
-    const used = num(p?.usage?.credits_amount) ?? 0
-    const end = num(info?.end_time)
-    if (!limit || limit < 0 || !end || end * 1000 <= now || used >= limit) continue
-    rows.push({
-      name: str(p?.display_desc || info?.display_desc || "Trae credits"),
-      at: new Date(end * 1000).toISOString(),
-      amount: Math.round((limit - used) * 100) / 100,
-      unit: "credits",
-    })
-  }
-  return rows.sort((a, b) => a.at.localeCompare(b.at))
-}
-
-// Magpie's Trae plugin keeps the signed-in account in plugin-auth.json. The
-// gateway's quota card only carries the earliest batch, so this reads the
-// same credits page as the Trae client for the three batches it lists.
 function magpieConfigDirs() {
   const dirs = []
   if (process.env.MAGPIE_CONFIG_HOME) dirs.push(process.env.MAGPIE_CONFIG_HOME)
@@ -69,117 +39,6 @@ function magpieConfigDirs() {
   dirs.push(join(homedir(), ".config", "magpie"))
   if (process.env.APPDATA) dirs.push(join(process.env.APPDATA, "magpie"))
   return [...new Set(dirs)]
-}
-
-function traeAuthPaths() {
-  const paths = magpieConfigDirs().map((dir) => join(dir, "plugin-auth.json"))
-  return [...new Set(paths)]
-}
-
-async function readProviderAuth(...providers) {
-  for (const path of traeAuthPaths()) {
-    try {
-      const auths = JSON.parse(await readFile(path, "utf8"))
-      for (const provider of providers) {
-        if (auths?.[provider]?.access) return { provider, auth: auths[provider] }
-      }
-    } catch {
-      // another location may hold the current Magpie config
-    }
-  }
-  return null
-}
-
-async function readTraeAuth() {
-  return (await readProviderAuth("trae-cn"))?.auth ?? null
-}
-
-async function readTraeExpiringSoon() {
-  const auth = await readTraeAuth()
-  if (!auth?.access) return []
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    Authorization: `Cloud-IDE-JWT ${auth.access}`,
-    "X-Cloudide-Token": auth.access,
-    "x-ide-token": auth.access,
-    "x-uid": str(auth.uid),
-    "x-app-id": TRAE_APP_ID,
-    "x-device-id": str(auth.deviceId),
-    "x-machine-id": str(auth.machineId),
-    "x-request-id": randomUUID(),
-    "x-app-version": TRAE_CLIENT_VERSION,
-    "x-app-version-code": TRAE_CLIENT_VERSION_CODE,
-    "x-ide-version": TRAE_CLIENT_VERSION,
-    "x-ide-version-code": TRAE_CLIENT_VERSION_CODE,
-    "x-ide-version-type": "stable",
-    "x-device-cpu": "AMD",
-    "x-device-brand": TRAE_DEVICE_BRAND,
-    "x-device-type": "windows",
-    "x-os-version": "Windows 10",
-  }
-  const res = await fetch(TRAE_USAGE_URL, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ require_usage: true, req_source: 0 }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  })
-  if (!res.ok) return []
-  return traExpiringBatches(await res.json())
-}
-
-let workbuddyHelpersPromise = null
-
-async function loadWorkBuddyHelpers() {
-  if (!workbuddyHelpersPromise) {
-    workbuddyHelpersPromise = (async () => {
-      const paths = []
-      try {
-        paths.push(new URL("./index.mjs", import.meta.resolve(WORKBUDDY_PACKAGE)).href)
-      } catch {
-        // the dashboard plugin may be run outside Magpie's plugin tree
-      }
-      for (const dir of magpieConfigDirs()) {
-        paths.push(pathToFileURL(join(dir, "plugins", "node_modules", "@magpie-community", "opencode-workbuddy-auth", "index.mjs")).href)
-      }
-      for (const path of new Set(paths)) {
-        try {
-          const plugin = await import(path)
-          if (plugin?._internal) return plugin._internal
-        } catch {
-          // try the next install location
-        }
-      }
-      return null
-    })()
-  }
-  return workbuddyHelpersPromise
-}
-
-async function readWorkBuddyExpiringSoon() {
-  const got = await readProviderAuth("workbuddy", "workbuddy-ai")
-  if (!got) return []
-  const helpers = await loadWorkBuddyHelpers()
-  const site = helpers?.SITES?.[got.provider]
-  if (!helpers?.packagesOf || !helpers?.endOf || !site) return []
-  const packs = await helpers.packagesOf(site, got.auth)
-  const now = Date.now()
-  const rows = []
-  for (const p of packs) {
-    if (String(p?.CapacityType) === "4") continue
-    const remain = num(Number(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain))
-    const end = helpers.endOf(p)
-    if (!(remain > 0) || !(end > now)) continue
-    const attr = (key) => p?.AccountAttributes?.find((x) => x?.Key === key)?.Value
-    const source = str(attr("grantReason")) || str(attr("grantSource")) || str(p?.PackageName) || str(p?.SubProductName) || "WorkBuddy credits"
-    rows.push({
-      name: source,
-      at: new Date(end).toISOString(),
-      amount: Math.round(remain * 100) / 100,
-      unit: str(p?.CapacityUnit) || "credits",
-    })
-  }
-  return rows.sort((a, b) => a.at.localeCompare(b.at))
 }
 
 async function providerInfoMap() {
@@ -204,8 +63,8 @@ async function providerInfoMap() {
 
   for (const [id, current] of byId) {
     const fallback = FALLBACK_PROVIDERS[id]
-    const icon = await dataUri(current.icon, fallback) || await dataUri(fallback?.icon, fallback)
-    byId.set(id, { name: str(fallback?.name) || current.name, icon })
+    const icon = (await dataUri(current.icon, fallback)) || (await dataUri(fallback?.icon, fallback))
+    byId.set(id, { name: str(fallback?.name) || str(current.name), icon })
   }
   for (const [id, fallback] of Object.entries(FALLBACK_PROVIDERS)) {
     if (byId.has(id)) continue
@@ -308,7 +167,6 @@ function slimQuota(q) {
     readAt: iso(q?.readAt || q?.asOf),
     error: str(q?.error || q?.readError),
     windows: Array.isArray(q?.windows) ? q.windows.map(slimWindow) : [],
-    expiringSoon: [],
   }
 }
 
@@ -331,24 +189,7 @@ async function readQuotas(base) {
   if (!res.ok) throw new Error(`GET /v1/magpie/quotas 返回 ${res.status}`)
   const body = await res.json()
   const list = Array.isArray(body?.data) ? body.data : []
-  const accounts = list.map(slimQuota)
-  if (accounts.some((a) => a.provider === "trae-cn")) {
-    try {
-      const expiringSoon = await readTraeExpiringSoon()
-      for (const a of accounts) if (a.provider === "trae-cn") a.expiringSoon = expiringSoon
-    } catch (e) {
-      console.error("quota-expiry: reading Trae batches:", e)
-    }
-  }
-  if (accounts.some((a) => a.provider === "workbuddy" || a.provider === "workbuddy-ai")) {
-    try {
-      const expiringSoon = await readWorkBuddyExpiringSoon()
-      for (const a of accounts) if (a.provider === "workbuddy" || a.provider === "workbuddy-ai") a.expiringSoon = expiringSoon
-    } catch (e) {
-      console.error("quota-expiry: reading WorkBuddy packages:", e)
-    }
-  }
-  return accounts
+  return list.map(slimQuota)
 }
 
 let lastAccounts = null
@@ -356,8 +197,8 @@ let snapshot = null
 let snapshotAt = 0
 let snapshotPromise = null
 
-async function collectSnapshot() {
-  if (snapshot && Date.now() - snapshotAt < REFRESH_MS) return snapshot
+async function collectSnapshot(force = false) {
+  if (!force && snapshot && Date.now() - snapshotAt < REFRESH_MS) return snapshot
   if (snapshotPromise) return snapshotPromise
   snapshotPromise = (async () => {
     let error = null
@@ -454,13 +295,14 @@ export async function startServer(options = {}) {
       return send(res, 405, "text/plain; charset=utf-8", "method not allowed")
     }
 
-    const path = (req.url || "/").split("?")[0]
+    const url = new URL(req.url || "/", "http://127.0.0.1")
+    const path = url.pathname
     if (path === "/api/data") {
       if (!sameToken(req.headers[TOKEN_HEADER], token)) {
         return send(res, 401, "application/json; charset=utf-8", JSON.stringify({ error: "unauthorized" }))
       }
       try {
-        const data = await collectSnapshot()
+        const data = await collectSnapshot(url.searchParams.get("refresh") === "1")
         return send(res, 200, "application/json; charset=utf-8", JSON.stringify(data))
       } catch (e) {
         return send(res, 500, "application/json; charset=utf-8", JSON.stringify({ error: String(e?.message || e) }))

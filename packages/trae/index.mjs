@@ -259,7 +259,9 @@ const SITES = {
           // credits given for nothing are left: magpie spends this account
           // first in a group that spends free quota first, whatever its plan
           if (c.free) w.free = true
-          out.windows = [w]
+          // each live pack is a row of its own, set aside, so a page can
+          // show every batch and its source; the total above still routes
+          out.windows = [w, ...batchWindows(v)]
         }
         return out
       },
@@ -4687,6 +4689,54 @@ function credits(v, now = Date.now(), plans = []) {
   return { limit, used, unlimited, until: soonest, lapsing, free }
 }
 
+// creditBatches is the three packs that end soonest as rows magpie shows
+// beside the Credits total: the ones Trae's own client lists, so the card
+// stays as short as the IDE's. A pack is counted when it still has credits
+// and has not ended. The Credits window keeps its total and the soonest
+// lapse, as before; these rows let a page show each batch and where it
+// came from without reading the account's sign-in. A pack's end is its
+// own, and its name is Trae's display_desc, else the group it came from.
+const BATCH_ROWS = 3
+
+function creditBatches(v, now = Date.now()) {
+  const byKey = new Map()
+  for (const p of v?.user_entitlement_pack_list ?? []) {
+    const bi = p?.entitlement_base_info ?? {}
+    const limit = Number(bi?.quota?.credits_limit)
+    if (!Number.isFinite(limit) || limit <= 0) continue
+    const used = Number(p?.usage?.credits_amount) || 0
+    const end = whenOf(bi.end_time ?? bi.expire_time ?? p.end_time)
+    const left = limit - Math.max(0, used)
+    if (!(end > now) || !(left > 0)) continue
+    const name = String(p?.display_desc ?? bi?.display_desc ?? p?.group_name ?? "").trim() || "Trae credits"
+    // packs of one grant share a name and an end: they are one row
+    const at = new Date(end).toISOString()
+    const key = `${name}\n${at}`
+    const row = byKey.get(key) ?? { name, at, amount: 0, unit: "credits" }
+    row.amount += left
+    byKey.set(key, row)
+  }
+  return [...byKey.values()]
+    .map((row) => ({ ...row, amount: Math.round(row.amount * 100) / 100 }))
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .slice(0, BATCH_ROWS)
+}
+
+// batchWindows is creditBatches as aside windows. Each is display only:
+// magpie routes by the Credits total above it.
+function batchWindows(v, now = Date.now()) {
+  return creditBatches(v, now).map((b) => ({
+    name: b.name,
+    display: `${b.amount} ${b.unit}`,
+    amount: 0,
+    limit: 0,
+    unit: b.unit,
+    aside: true,
+    runsOutAt: b.at,
+    runsOut: b.amount,
+  }))
+}
+
 const round = (n) => Math.round(n * 100) / 100
 
 // yuan is money as Trae CN's console counts it, in yuan. The consumer
@@ -6219,4 +6269,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, creditBatches, batchWindows, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }

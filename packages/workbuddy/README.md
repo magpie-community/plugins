@@ -612,6 +612,13 @@ client reads. The daily Free Plan slice isn't counted: it ends at the same
 midnight on every account. magpie's smart routing spends the account whose
 credits run out first.
 
+Since 0.2.76 each package with credits left is also a row of its own, set
+aside (`aside: true`): the grant reason WorkBuddy gives (else the package's
+name) as the name, the package's own end as `runsOutAt`, and what it has
+left as `runsOut`. The Credits, Extra credits and Total credits windows
+above still route the account; the rows are display only, so a page can
+list every package and where it came from.
+
 The plan's own credits and the rest are two windows. "Credits" is the
 plan's base credits: what the subscription grants each cycle (Pro monthly
 or yearly, youth, advanced, flagship, the Pro trials, the free plan's

@@ -71,6 +71,30 @@ test("a free WorkBuddy AI account, at its own site and domain", async () => {
   expect(calls[0].headers.get("x-domain")).toBe("www.codebuddy.ai")
 })
 
+test("packages with credits left are display rows of their own", async () => {
+  const day = Date.now() + 3 * 86400_000
+  const soon = Date.now() + 9 * 86400_000
+  serve({
+    "/billing/meter/get-user-resource-summary": () => ok(PAID),
+    "/billing/meter/get-user-resource-paid-packages": () => ok({ Accounts: [
+      { PackageCode: "TCACA_code_009_x", PackageName: "Top-up Credits", CapacityType: 1, CapacityUnit: "credits",
+        CycleCapacityRemainPrecise: "120.5", DeductionEndTime: day, AccountAttributes: [{ Key: "grantReason", Value: "活动赠送" }] },
+      { PackageCode: "TCACA_code_001_PqouKr6QWV", PackageName: "Daily", CapacityType: 1, CapacityUnit: "credits",
+        CycleCapacityRemainPrecise: "80", DeductionEndTime: day },
+      { PackageCode: "TCACA_code_036_x", PackageName: "Add-on", CapacityType: 2, CapacityUnit: "credits",
+        CycleCapacityRemainPrecise: "40", DeductionEndTime: soon },
+    ] }),
+    "/billing/meter/get-user-resource-free-packages": () => ok({ Accounts: [] }),
+  })
+  const auth = { type: "oauth", access: "two-access", refresh: "r", expires: Date.now() + 3600_000, uid: "u2", domain: "" }
+  const u = await usageOf(WorkBuddyAuthPlugin, auth)
+  const batches = u.windows.filter((w) => w.aside && w.limit === 0)
+  expect(batches).toEqual([
+    { name: "活动赠送", display: "120.5 credits", amount: 0, limit: 0, unit: "credits", aside: true, runsOutAt: new Date(day).toISOString(), runsOut: 120.5 },
+    { name: "Add-on", display: "40 credits", amount: 0, limit: 0, unit: "credits", aside: true, runsOutAt: new Date(soon).toISOString(), runsOut: 40 },
+  ])
+})
+
 test("counts and plans as Go says them", () => {
   expect(_internal.usageOf({ IsPaidUser: true, Packages: [{ CycleTotalCapacity: 3300, CycleUsedCapacity: "438.88000002" }, {}] }, "Team"))
     .toEqual({ plan: "Team", windows: [{ name: "Credits", used: (100 * 438.88000002) / 3300, display: "438.88 / 3300", amount: 438.88000002, limit: 3300, unit: "credits" }] })

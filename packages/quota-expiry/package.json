@@ -28,13 +28,12 @@
     "name": "额度到期看板",
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9IjUyIiBoZWlnaHQ9IjUyIiByeD0iMTQiIGZpbGw9IiMwYTdhZmYiIGZpbGwtb3BhY2l0eT0iMC4xMiIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzMiIHI9IjE1IiBzdHJva2U9IiMwYTdhZmYiIHN0cm9rZS13aWR0aD0iNCIvPgogIDxwYXRoIGQ9Ik0zMiAyNHY5bDYgNCIgc3Ryb2tlPSIjMGE3YWZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0yNCAxMmgxNiIgc3Ryb2tlPSIjMGE3YWZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K",
     "summary": {
-      "en": "Every signed-in account's quota reset and credit expiry in one page.",
+      "en": "Every signed-in account's quota reset and credit expiry in one page (Chinese interface).",
       "zh": "一个页面看完所有已登录账户的额度重置时间与积分作废时间。"
     },
     "page": {
       "title": "额度到期",
       "titles": {
-        "en": "Quota expiry",
         "zh": "额度到期"
       },
       "file": "page/boot.html",

@@ -1,13 +1,13 @@
 # 额度到期看板
 
-在 Magpie 窗口里集中查看所有已登录账户的额度重置、积分作废和套餐到期时间。
+在 Magpie 窗口里集中查看所有已登录账户的额度重置、积分作废和套餐到期时间。界面为中文。
 
 ## 功能
 
 - 按账户展示额度窗口、已用比例、重置时间、积分作废时间和余额。
 - 3 天内到期的积分全部展开；3 天之后最多再显示最近 3 条。
 - WorkBuddy 显示积分来源、剩余数量和精确到期时间。
-- Trae CN 优先展示 3 天内到期的积分批次。
+- Trae CN 与 Trae Global 按 Trae 客户端的做法，列出最近到期的 3 个积分批次。
 - 支持最近到期、供应商和已用比例排序。
 - 支持只看存在积分作废时间的账户。
 
@@ -26,11 +26,11 @@ magpie plugin add @magpie-community/page-quota-expiry
 | 数据 | 来源 |
 | --- | --- |
 | 账户、额度窗口、重置和余额 | Magpie 网关 `/v1/magpie/quotas` |
-| Trae CN 积分批次 | 本机已登录的 Trae CN 账户 |
-| WorkBuddy 积分批次 | 已安装的 Magpie WorkBuddy 登录插件 |
+| Trae CN 积分批次 | Magpie 网关，由 Trae 插件把每个未到期批次作为只展示的额度窗口返回 |
+| WorkBuddy 积分批次 | Magpie 网关，由 WorkBuddy 插件把每个未到期积分包作为只展示的额度窗口返回 |
 | 供应商名称和图标 | `plugin-providers.json`，缺失时使用内置图标 |
 
-宿主读取本机现有登录态，仅用于请求对应供应商的额度明细。登录凭据不会进入页面 HTML、页面日志或返回给页面的 JSON。
+宿主只请求 Magpie 网关的 `/v1/magpie/quotas`，不读取任何登录凭据，也不直接联系 Trae 或 WorkBuddy。页面的刷新会跳过服务自身 60 秒的读数缓存；网关仍可能返回一分钟内的缓存读数。
 
 ## 配置
 

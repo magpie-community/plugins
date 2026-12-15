@@ -6102,6 +6102,50 @@ function lapsing(sum, packages, only, site) {
   return out
 }
 
+// packageBatches is every package with credits left as a row magpie shows
+// beside the credits total: its source (WorkBuddy's grant reason or the
+// package's own name), when it lapses, and how much is left. The daily
+// slice is left out, as runsOutOf leaves it out: it ends at the same
+// midnight on every account and tells nothing apart. These rows are
+// display only; the Credits, Extra credits and Total credits windows above
+// still route the account.
+function packageBatches(packages, now = Date.now()) {
+  const byKey = new Map()
+  for (const p of packages ?? []) {
+    if (String(p?.CapacityType) === SLICE || p?.PackageCode === DAILY_CODE) continue
+    const left = capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
+    const end = endOf(p)
+    if (!(left > 0) || !(end > now)) continue
+    const attr = (key) => p?.AccountAttributes?.find((x) => x?.Key === key)?.Value
+    const name = String(attr("grantReason") || attr("grantSource") || p?.PackageName || p?.SubProductName || "").trim() || "WorkBuddy credits"
+    // packages of one grant share a name and an end: they are one row
+    const at = new Date(end).toISOString()
+    const unit = String(p?.CapacityUnit || "credits")
+    const key = `${name}\n${at}\n${unit}`
+    const row = byKey.get(key) ?? { name, at, amount: 0, unit }
+    row.amount += left
+    byKey.set(key, row)
+  }
+  return [...byKey.values()]
+    .map((row) => ({ ...row, amount: Math.round(row.amount * 100) / 100 }))
+    .sort((a, b) => a.at.localeCompare(b.at))
+}
+
+// batchWindows is packageBatches as aside windows: display only, so a page
+// can list each package and where it came from without reading a sign-in.
+function batchWindows(packages, now = Date.now()) {
+  return packageBatches(packages, now).map((b) => ({
+    name: b.name,
+    display: `${b.amount} ${b.unit}`,
+    amount: 0,
+    limit: 0,
+    unit: b.unit,
+    aside: true,
+    runsOutAt: b.at,
+    runsOut: b.amount,
+  }))
+}
+
 // cycleOf is when the plan's credits start again, as WorkBuddy's own client
 // says it (getCurrentPlan's refreshAt): the cycle end of the package the
 // summary names as the subscription (SubscriptionPackageCode), in UTC+8,
@@ -7547,6 +7591,7 @@ function makePlugin(site) {
           if (credits) {
             try {
               const packages = await packagesOf(site, a)
+              out.windows.push(...batchWindows(packages))
               Object.assign(credits, cycleOf(sum, packages) ?? {})
               const ofPlan = planCodes(sum, site)
               if (extra) {
