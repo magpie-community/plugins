@@ -1215,17 +1215,42 @@ function namingModel(text, model) {
   }
 }
 
+// MODEL_UNPAID is MiniMax's 1008 ("insufficient balance (1008)") on a
+// chat: refused for one model while the same account's others answer.
+// MiniMax Code serves DeepSeek-Flash (DeepSeek V4.1 Flash) with an M Plan
+// (Go, Explore, Build or Scale), and an account without one gets 1008 for
+// it while MiniMax-M3.1-Flash still answers (plugins#2534). Its code is in
+// the message, or in the body's own code fields.
+const MODEL_UNPAID = /\(1008\)|"(?:status_)?code"\s*:\s*1008\b/
+
+// modelUnpaid is a 1008 refusal of the request's model, worded as the
+// model not available to the account: 403, its words magpie's for a
+// model the account isn't served (none of a balance, credit or quota,
+// which would rest the whole account), so magpie rests that model alone
+// and the account's other models are asked as before. Before, it went
+// out as a 429 "usage limit reached: insufficient balance (1008)", which
+// read as a rate limit and rested the account with every model on it.
+function modelUnpaid(site, model) {
+  const message = `model ${model} is not available to this ${site.name} account (MiniMax 1008): MiniMax Code serves it with an M Plan (Go, Explore, Build or Scale). The account's other models are not affected.`
+  return { type: "error", error: { type: "permission_error", message } }
+}
+
 // answer is the upstream's answer as magpie reads it: a refusal for running
 // out of credits a 429 (so another account can take over), the sign-in
 // noted as kept, or renewed when this request refreshed it. A plan-limit
-// refusal names the request's model (namingModel).
-async function answer(res, renewed, model) {
+// refusal names the request's model (namingModel); a 1008 is that model's
+// alone (modelUnpaid).
+async function answer(site, res, renewed, model) {
   const headers = new Headers(res.headers)
   headers.set("X-Magpie-Sign-In", renewed && res.ok ? "renewed" : "kept")
   if (res.status !== 402 && res.status !== 403 && res.status !== 429) return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
   const text = namingModel(await res.text(), model)
   headers.delete("content-length")
   headers.delete("content-encoding")
+  if (model && MODEL_UNPAID.test(text)) {
+    headers.set("content-type", "application/json")
+    return new Response(JSON.stringify(modelUnpaid(site, model)), { status: 403, statusText: "Forbidden", headers })
+  }
   if (res.status === 429 || !QUOTA.test(text)) return new Response(text, { status: res.status, statusText: res.statusText, headers })
   let msg = text.trim()
   try {
@@ -1559,7 +1584,7 @@ function makePlugin(site) {
                   headers: init?.headers ?? req?.headers,
                   signal: init?.signal ?? req?.signal,
                 }, { request: mediaRequest, siteId: site.id, account: voiceAccount(a) })
-                if (res) return answer(res, did, requestModel(body))
+                if (res) return answer(site, res, did, requestModel(body))
                 res = await send(a)
                 if (res.status === 401) {
                   // the token was turned away before its end: a newer one
@@ -1578,7 +1603,7 @@ function makePlugin(site) {
                   headers: { "content-type": "application/json", "X-Magpie-Sign-In": did ? "renewed" : "kept" },
                 })
               }
-              return answer(res, did, requestModel(body))
+              return answer(site, res, did, requestModel(body))
             },
           }
         },

@@ -3875,11 +3875,16 @@ async function meter(site, a, path, body = {}) {
 // code says nothing of who answered (plugins#2134).
 const vendorSaid = (e) => typeof e?.status === "number"
 
-// checkinOf claims the account's daily credits. China has the /v2 meter;
-// after the activity status names an active, unchecked day. Transient
-// upstream failures are asked again twice (the bounded retry quota-hub
-// observed on the billing endpoint; callers may shorten the waits for a
-// test).
+// checkinOf claims the account's daily credits through the /v2 meter, on
+// both sites, after the activity status names an active, unchecked day.
+// WorkBuddy AI has the same check-in since its 5.12.5 (2026-12-15,
+// plugins#2538): both builds' desktop (DesktopAccountRepo, billingPrefix
+// /v2) asks /v2/billing/meter/checkin-activity-status, then posts
+// /v2/billing/meter/daily-checkin, on its own endpoint, and 5.12.5 is the
+// first AI build whose product.json has DisableCheckin false (5.12.4's
+// was true). Transient upstream failures are asked again twice (the
+// bounded retry quota-hub observed on the billing endpoint; callers may
+// shorten the waits for a test).
 async function checkinOf(site, a, { waits = [0, 0] } = {}) {
   let status
   try {
@@ -3924,7 +3929,7 @@ async function checkinOf(site, a, { waits = [0, 0] } = {}) {
           } catch {
             throw e
           }
-          return { outcome: "ineligible", message: "WorkBuddy's check-in takes WorkBuddy's own app" }
+          return { outcome: "ineligible", message: `${site.name}'s check-in takes ${site.name}'s own app` }
         }
         if (e?.unreadable) return { outcome: "failed", message: `check-in: ${e.message}` }
         const transient = e?.status >= 500 || e?.code === 10000
@@ -6569,23 +6574,22 @@ function makePlugin(site) {
       refresh: (auth) => refreshed(site, auth),
       // the account's daily check-in: magpie can run it once a day per
       // account, when its WorkBuddy check-in switch is on; the button in
-      // Settings asks right away. China's meter only: the AI build has no
-      // check-in (#47), so the hook stays off its plugin. Errors leave as
+      // Settings asks right away. Both builds: WorkBuddy AI has had the
+      // China build's check-in since 5.12.5 (plugins#2538; before it, #47,
+      // it had none and its plugin no hook). Errors leave as
       // throws, not as failed answers: host.js answers a throwing hook to
       // magpie as an error, whose wbCheckinFailed keeps the offline words
       // and magpie's 1-minute backoff, where a returned failed waits the
       // full 30 minutes (magpie-community/plugins#149). checkinOf returns
       // an outcome only for answers it read and classified.
-      ...(site.ai ? {} : {
-        async checkin(getAuth) {
-          const auth = await getAuth()
-          // an API key reads no credits (see usage), so it has no day to claim
-          if (auth?.type === "api") return { outcome: "ineligible", message: "check-in needs a signed-in account, not an API key" }
-          if (auth?.type !== "oauth" || !(auth.access || auth.source)) return { outcome: "failed", message: "not signed in" }
-          const a = await current(site, client, auth)
-          return await checkinOf(site, a, { waits: [2000, 4000] })
-        },
-      }),
+      async checkin(getAuth) {
+        const auth = await getAuth()
+        // an API key reads no credits (see usage), so it has no day to claim
+        if (auth?.type === "api") return { outcome: "ineligible", message: "check-in needs a signed-in account, not an API key" }
+        if (auth?.type !== "oauth" || !(auth.access || auth.source)) return { outcome: "failed", message: "not signed in" }
+        const a = await current(site, client, auth)
+        return await checkinOf(site, a, { waits: [2000, 4000] })
+      },
       options: [
         {
           key: FREE_ONLY,

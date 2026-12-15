@@ -475,6 +475,153 @@ function uidFromModelToken(key) {
   }
 }
 
+// 桌面端 3.7.3 发给模型网关的每个内置模型请求（model-gateway coordinator 的
+// credentials().connection）带 clientType、studioVersion 两个头，请求体里再放
+// user: <uid>（projectedBody 的 builtinUid，盖过请求自带的）。插件以前只带
+// Bearer，三样都没有（plugins#2535）。
+function modelHeaders() {
+  return { clientType: CLIENT_TYPE, studioVersion: STUDIO_VERSION }
+}
+
+// 网关对账号没有该模型有效订单/额度的回答：HTTP 200 的流里一个 error（或
+// response.failed）事件，"no valid authorization: the account lacks an active
+// order, has insufficient quota, or the order is invalid"（plugins#2535 的原文）。
+// 桌面端 classifyUpstreamError 把 code 或 message 里有这几个字的错误判成
+// insufficient_quota，upstreamErrorStatus 回 429，界面说「当前模型配额已用尽，
+// 请切换其他模型继续使用」。
+const NO_ORDER = /no valid authorization/i
+const NO_ORDER_HINT =
+  "AStudio：这个账号没有该模型的有效订单或额度（桌面端同样报「当前模型配额已用尽，请切换其他模型继续使用」）；限免的 Spark-X2.6-Lite 不受影响，可在 AStudio 积分页查看订单与积分"
+// 流开头最多看这么多字节找那个 error 事件；看到第一个正文事件就原样放行。
+const PEEK_BYTES = 64 * 1024
+
+// noOrderOf 读出一个错误对象里的「无有效订单」拒绝：{ message, code } 或 null。
+function noOrderOf(value) {
+  const v = value && typeof value === "object" ? value : {}
+  const e = typeof v.error === "string" ? { message: v.error } : v.error && typeof v.error === "object" ? v.error : v.response?.error && typeof v.response.error === "object" ? v.response.error : v
+  const message = typeof e.message === "string" ? e.message : ""
+  const code = typeof e.code === "string" || typeof e.code === "number" ? String(e.code) : ""
+  return NO_ORDER.test(message) || NO_ORDER.test(code) ? { message: message || code, code } : null
+}
+
+function noOrderReply(said, res) {
+  const headers = new Headers({ "content-type": "application/json" })
+  const id = res.headers?.get?.("x-request-id")
+  if (id) headers.set("x-request-id", id)
+  const message = `${said.message.trim()} — ${NO_ORDER_HINT}`
+  return new Response(JSON.stringify({ error: { message, type: "insufficient_quota", code: "insufficient_quota", upstream_code: said.code || null } }), {
+    status: 429,
+    statusText: "Too Many Requests",
+    headers,
+  })
+}
+
+// streamVerdict 看已到的完整 SSE 事件：「无有效订单」的 error 给出它，第一个正文
+// 事件（created/in_progress 之外的）给 "pass"，还看不出来给 null。
+function streamVerdict(text) {
+  const events = text.split(/\r?\n\r?\n/)
+  events.pop() // 最后一段可能还没收全
+  for (const event of events) {
+    let name = ""
+    const data = []
+    for (const line of event.split(/\r?\n/)) {
+      if (line.startsWith("event:")) name = line.slice(6).trim()
+      else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
+    }
+    if (!data.length) continue
+    let obj
+    try {
+      obj = JSON.parse(data.join("\n"))
+    } catch {
+      return "pass"
+    }
+    const type = typeof obj?.type === "string" ? obj.type : name
+    if (type === "response.created" || type === "response.in_progress") continue
+    if (type === "error" || type === "response.failed") return noOrderOf(obj) ?? "pass"
+    return "pass"
+  }
+  return null
+}
+
+// modelFetch 发模型请求：/responses 的 JSON 体带上 uid；回答里的「无有效订单」
+// 拒绝（错误体，或流里正文之前的 error 事件）换成桌面端的 429
+// insufficient_quota，其余原样交回。
+function modelFetch(uid, fetchImpl) {
+  return async (input, init = {}) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url ?? String(input)
+    let next = init
+    if (uid && typeof init.body === "string" && /\/responses(?:\?|$)/.test(url)) {
+      try {
+        const body = JSON.parse(init.body)
+        if (body && typeof body === "object" && !Array.isArray(body)) next = { ...init, body: JSON.stringify({ ...body, user: uid }) }
+      } catch {}
+    }
+    const res = await fetchImpl(input, next)
+    if (!res?.body || typeof res.headers?.get !== "function") return res
+    const type = res.headers.get("content-type") ?? ""
+    if (/text\/event-stream/i.test(type) && res.ok) return await peekStream(res)
+    if (res.ok && !/json/i.test(type)) return res
+    if (Number(res.headers.get("content-length")) > PEEK_BYTES) return res
+    const text = await res.text()
+    let said = null
+    try {
+      said = noOrderOf(JSON.parse(text))
+    } catch {
+      if (NO_ORDER.test(text)) said = { message: text.trim().slice(0, 500), code: "" }
+    }
+    if (said) return noOrderReply(said, res)
+    return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+  }
+}
+
+// peekStream 读流的开头，直到能判定：拒绝就换成 429，否则把已读的连同剩下的
+// 原样接上交回（同样的状态与头）。
+async function peekStream(res) {
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  const held = []
+  let text = ""
+  let verdict = null
+  let done = false
+  while (!verdict) {
+    const step = await reader.read()
+    if (step.done) {
+      done = true
+      break
+    }
+    held.push(step.value)
+    text += decoder.decode(step.value, { stream: true })
+    verdict = streamVerdict(text) ?? (text.length > PEEK_BYTES ? "pass" : null)
+  }
+  if (!verdict && done) verdict = streamVerdict(text + "\n\n") ?? "pass"
+  if (verdict !== "pass") {
+    if (!done) await reader.cancel().catch(() => {})
+    return noOrderReply(verdict, res)
+  }
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of held) controller.enqueue(chunk)
+      if (done) controller.close()
+    },
+    async pull(controller) {
+      if (done) return
+      try {
+        const step = await reader.read()
+        if (step.done) {
+          done = true
+          controller.close()
+        } else controller.enqueue(step.value)
+      } catch (error) {
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
+}
+
 // 登录回调里的两次网络读：只有网络/5xx 这类瞬时失败重试，会话失效与确定性
 // 4xx 不重试——用户刚在浏览器里登完，一次抖动不该把整次登录作废。
 async function retryTransient(fn, sleep, attempts = 3, delayMs = 2000) {
@@ -859,8 +1006,10 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
         // uid 以凭据自带的为准（粘贴登录的 uid 是手填的，可能填成了手机号）。
-        await migrateOnce(auth.key, uidFromModelToken(auth.key) || auth.metadata?.uid)
-        return { baseURL: MODEL_GATEWAY_BASE, apiKey: auth.key }
+        const uid = uidFromModelToken(auth.key) || String(auth.metadata?.uid ?? "").trim()
+        await migrateOnce(auth.key, uid)
+        // 请求按桌面端的样子发（modelHeaders、modelFetch），配额拒绝按桌面端的分类回（plugins#2535）。
+        return { baseURL: MODEL_GATEWAY_BASE, apiKey: auth.key, headers: modelHeaders(), fetch: modelFetch(uid, fetchImpl) }
       },
       // 有 Cookie 会话时显示真实积分余额与会员档；只有模型凭据时退回目录
       // 连通性检查。读取均不计费。
@@ -1110,6 +1259,10 @@ export const _internal = {
   exchangeModelToken,
   migrateModelCredential,
   uidFromModelToken,
+  modelFetch,
+  modelHeaders,
+  NO_ORDER_HINT,
+  CLIENT_TYPE,
   BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
