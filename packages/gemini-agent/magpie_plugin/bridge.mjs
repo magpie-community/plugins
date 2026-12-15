@@ -7,20 +7,39 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 export const PACKAGE_ROOT = resolve(HERE, "..")
 
 export const DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+export const STRICT_BACKGROUND_BLOCKED_CODE = 12
+export const APP_UNAVAILABLE_CODE = 11
 
 export const PREPARE_POOL_DISABLED_RESULT = Object.freeze({
   ok: false,
-  code: 15,
+  code: STRICT_BACKGROUND_BLOCKED_CODE,
   error:
     "prepare_pool is disabled by default to preserve strict zero-popup mode. " +
     "Enable plugin option allowPreparePool=true in Magpie, or run " +
     "`python3 -m gemini_agent.cli --json prepare-pool --project <dir> --count 1` manually.",
 })
 
+export class GeminiAgentToolError extends Error {
+  constructor(payload) {
+    const details =
+      payload && typeof payload === "object"
+        ? payload
+        : { ok: false, error: String(payload ?? "GeminiAgent tool failed") }
+    const summary = typeof details.error === "string" && details.error.trim()
+      ? details.error.trim()
+      : "GeminiAgent tool failed"
+    super(`${summary} | ${JSON.stringify(details)}`)
+    this.name = "GeminiAgentToolError"
+    this.code = details.code
+    this.details = details
+  }
+}
+
 export function checkPlatform(platform = process.platform) {
   if (platform !== "darwin") {
     return {
       ok: false,
+      code: APP_UNAVAILABLE_CODE,
       error: "GeminiAgent requires macOS and /Applications/Gemini.app.",
     }
   }
@@ -38,7 +57,12 @@ export function buildCallerId(execCtx, pluginCtx) {
 
 export async function invokeBridge(tool, args, execCtx, pluginCtx, extra = {}) {
   const platformErr = checkPlatform(extra.platform ?? process.platform)
-  if (platformErr) return platformErr
+  if (platformErr) {
+    throw new GeminiAgentToolError(platformErr)
+  }
+  if (execCtx?.abort?.aborted) {
+    throw new Error("GeminiAgent tool call aborted")
+  }
 
   const pythonBin = process.env.GEMINI_AGENT_PYTHON || "python3"
   const callerId = buildCallerId(execCtx, pluginCtx)
@@ -60,7 +84,6 @@ export async function invokeBridge(tool, args, execCtx, pluginCtx, extra = {}) {
       cwd: PACKAGE_ROOT,
       env,
       stdio: ["pipe", "pipe", "pipe"],
-      signal: execCtx?.abort,
     })
 
     const outChunks = []
@@ -69,11 +92,52 @@ export async function invokeBridge(tool, args, execCtx, pluginCtx, extra = {}) {
     let errLen = 0
     let outOverflow = false
     let settled = false
+    let aborted = false
+    let killTimer = null
+
+    const cleanupAbort = () => {
+      if (killTimer !== null) {
+        clearTimeout(killTimer)
+        killTimer = null
+      }
+      if (execCtx?.abort && typeof execCtx.abort.removeEventListener === "function") {
+        execCtx.abort.removeEventListener("abort", onAbort)
+      }
+    }
 
     const finishErr = (err) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       rejectPromise(err)
+    }
+
+    const finishOk = (val) => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      resolvePromise(val)
+    }
+
+    const onAbort = () => {
+      aborted = true
+      try {
+        // Send SIGTERM first so plugin_bridge.py can cancel any newly created daemon task before exiting.
+        child.kill("SIGTERM")
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL")
+        } catch {}
+        finishErr(new Error("GeminiAgent tool call aborted"))
+      }, 1200)
+      if (typeof killTimer.unref === "function") {
+        killTimer.unref()
+      }
+    }
+
+    if (execCtx?.abort && typeof execCtx.abort.addEventListener === "function") {
+      execCtx.abort.addEventListener("abort", onAbort, { once: true })
     }
 
     child.stdout.on("data", (chunk) => {
@@ -89,7 +153,7 @@ export async function invokeBridge(tool, args, execCtx, pluginCtx, extra = {}) {
       if (errLen <= 65536) errChunks.push(chunk)
     })
     child.on("error", (err) => {
-      if (err?.name === "AbortError") {
+      if (aborted || err?.name === "AbortError") {
         finishErr(new Error("GeminiAgent tool call aborted"))
       } else {
         finishErr(new Error(`Failed to launch python3 for GeminiAgent: ${err.message}`))
@@ -97,25 +161,40 @@ export async function invokeBridge(tool, args, execCtx, pluginCtx, extra = {}) {
     })
     child.on("close", (code) => {
       if (settled) return
-      settled = true
+      if (aborted) {
+        finishErr(new Error("GeminiAgent tool call aborted"))
+        return
+      }
       if (outOverflow) {
-        rejectPromise(new Error(`GeminiAgent bridge output exceeded ${DEFAULT_MAX_BYTES} bytes limit`))
+        finishErr(new Error(`GeminiAgent bridge output exceeded ${DEFAULT_MAX_BYTES} bytes limit`))
         return
       }
       const stdout = Buffer.concat(outChunks).toString("utf8").trim()
       const stderr = Buffer.concat(errChunks).toString("utf8").trim()
       if (!stdout) {
-        rejectPromise(new Error(`GeminiAgent bridge exited (${code}) without output${stderr ? `: ${stderr}` : ""}`))
+        finishErr(new Error(`GeminiAgent bridge exited (${code}) without output${stderr ? `: ${stderr}` : ""}`))
         return
       }
+      let envelope
       try {
-        const envelope = JSON.parse(stdout)
-        resolvePromise(envelope?.result ?? envelope)
+        envelope = JSON.parse(stdout)
       } catch (parseErr) {
-        rejectPromise(new Error(`Invalid GeminiAgent bridge JSON: ${parseErr.message}`))
+        finishErr(new Error(`Invalid GeminiAgent bridge JSON: ${parseErr.message}`))
+        return
       }
+      const result = envelope?.result ?? envelope
+      const failed =
+        envelope?.is_error === true ||
+        envelope?.ok === false ||
+        (result && typeof result === "object" && result.ok === false)
+      if (failed) {
+        finishErr(new GeminiAgentToolError(result))
+        return
+      }
+      finishOk(result)
     })
 
+    child.stdin.on("error", () => {})
     child.stdin.end(payload, "utf8")
   })
 }

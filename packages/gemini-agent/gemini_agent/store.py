@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS slots (
     owner_caller_id TEXT NOT NULL DEFAULT '',
     reserved_until REAL NOT NULL DEFAULT 0.0,
     quarantine_reason TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     PRIMARY KEY (account_alias, conv_id)
@@ -141,6 +142,10 @@ class StateStore:
         conn = self._connect()
         try:
             conn.executescript(SCHEMA_SQL)
+            # 平滑迁移旧版数据库：为 slots 表补齐 display_name 列
+            slot_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(slots)").fetchall()}
+            if "display_name" not in slot_cols:
+                conn.execute("ALTER TABLE slots ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
         finally:
             conn.close()
         for suffix in ("", "-wal", "-shm"):
@@ -359,6 +364,7 @@ class StateStore:
 
     @staticmethod
     def _row_to_slot(row: sqlite3.Row) -> SlotRecord:
+        keys = row.keys()
         return SlotRecord(
             account_alias=row["account_alias"],
             conv_id=row["conv_id"],
@@ -373,6 +379,7 @@ class StateStore:
             quarantine_reason=row["quarantine_reason"],
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
+            display_name=(str(row["display_name"] or "") if "display_name" in keys else ""),
         )
 
     def register_slot(
@@ -383,11 +390,13 @@ class StateStore:
         canonical_mount: str,
         canonical_project: str,
         state: SlotState = SlotState.AVAILABLE,
+        display_name: str = "",
         now: Optional[float] = None,
     ) -> SlotRecord:
         ts = time.time() if now is None else now
         cmount = canonical_path(canonical_mount)
         cproj = canonical_path(canonical_project)
+        clean_display = str(display_name or "").strip()
         with self._write_tx() as conn:
             existing = conn.execute(
                 "SELECT * FROM slots WHERE account_alias = ? AND conv_id = ?",
@@ -399,10 +408,10 @@ class StateStore:
                     INSERT INTO slots (
                         account_alias, conv_id, canonical_mount, canonical_project,
                         state, turns, lease_epoch, active_task_id, owner_caller_id,
-                        reserved_until, quarantine_reason, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 0, 1, '', '', 0.0, '', ?, ?)
+                        reserved_until, quarantine_reason, display_name, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, 1, '', '', 0.0, '', ?, ?, ?)
                     """,
-                    (account_alias, conv_id, cmount, cproj, state.value, ts, ts),
+                    (account_alias, conv_id, cmount, cproj, state.value, clean_display, ts, ts),
                 )
             else:
                 cur_state = SlotState(existing["state"])
@@ -413,21 +422,70 @@ class StateStore:
                         f"禁止通过普通注册覆盖状态；如需解除隔离请使用 pool-reset-quarantine"
                     )
                 new_epoch = int(existing["lease_epoch"]) + 1
+                kept_display = clean_display or str(existing["display_name"] or "")
                 conn.execute(
                     """
                     UPDATE slots
                     SET canonical_mount = ?, canonical_project = ?, state = ?,
                         lease_epoch = ?, active_task_id = '', owner_caller_id = '',
-                        reserved_until = 0.0, quarantine_reason = '', updated_at = ?
+                        reserved_until = 0.0, quarantine_reason = '', display_name = ?, updated_at = ?
                     WHERE account_alias = ? AND conv_id = ?
                     """,
-                    (cmount, cproj, state.value, new_epoch, ts, account_alias, conv_id),
+                    (cmount, cproj, state.value, new_epoch, kept_display, ts, account_alias, conv_id),
                 )
             row = conn.execute(
                 "SELECT * FROM slots WHERE account_alias = ? AND conv_id = ?",
                 (account_alias, conv_id),
             ).fetchone()
             return self._row_to_slot(row)
+
+    def update_slot_display_name(
+        self,
+        account_alias: str,
+        conv_id: str,
+        display_name: str,
+        *,
+        now: Optional[float] = None,
+    ) -> Optional[SlotRecord]:
+        ts = time.time() if now is None else now
+        clean_display = str(display_name or "").strip()
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE slots
+                SET display_name = ?, updated_at = ?
+                WHERE account_alias = ? AND conv_id = ?
+                """,
+                (clean_display, ts, account_alias, conv_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM slots WHERE account_alias = ? AND conv_id = ?",
+                (account_alias, conv_id),
+            ).fetchone()
+            return self._row_to_slot(row) if row else None
+
+    def count_project_slots(
+        self,
+        account_alias: str,
+        canonical_project: str,
+        *,
+        include_retired: bool = False,
+    ) -> int:
+        cproj = canonical_path(canonical_project)
+        with self._read_conn() as conn:
+            if include_retired:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM slots WHERE account_alias = ? AND canonical_project = ?",
+                    (account_alias, cproj),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM slots WHERE account_alias = ? AND canonical_project = ? AND state != ?",
+                    (account_alias, cproj, SlotState.RETIRED.value),
+                ).fetchone()
+            return int(row[0]) if row else 0
 
     def list_slots(
         self,

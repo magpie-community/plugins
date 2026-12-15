@@ -1,33 +1,45 @@
-// Cross-platform unit tests for @magpie-community/tools-gemini-agent.
-// Runs cleanly on Linux CI and macOS without touching real HOME or Gemini.app.
+// Cross-platform (macOS + Linux CI) unit tests for GeminiAgent Magpie tools plugin.
+// Compatible with both `bun test` (magpie-community/plugins CI) and `node --test`.
 import assert from "node:assert/strict"
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import * as mod from "./index.mjs"
-import { buildCallerId, checkPlatform, invokeBridge } from "./magpie_plugin/bridge.mjs"
+import {
+  GeminiAgentToolError,
+  STRICT_BACKGROUND_BLOCKED_CODE,
+  buildCallerId,
+  checkPlatform,
+  invokeBridge,
+} from "./magpie_plugin/bridge.mjs"
 
-const ALL_TOOLS = [
-  "submit",
-  "submit_followup",
-  "get_task",
-  "get_result",
-  "cancel",
-  "capabilities",
-  "prepare_pool",
-  "dispatch",
-  "followup",
-  "status",
-]
-
-test("exports only plugin factory function and valid tool schemas", async () => {
-  assert.deepEqual(Object.keys(mod), ["GeminiAgentTools"])
+test("exports only plugin factory function and async-only 55s-safe tool schemas", async () => {
+  const keys = Object.keys(mod)
+  assert.deepEqual(keys, ["GeminiAgentTools"])
   assert.equal(typeof mod.GeminiAgentTools, "function")
 
   const hooks = await mod.GeminiAgentTools({ agent: "claude" })
   assert.equal(typeof hooks.tool, "object")
-  assert.deepEqual(Object.keys(hooks.tool).sort(), [...ALL_TOOLS].sort())
+  const names = Object.keys(hooks.tool)
+  assert.deepEqual(
+    names.sort(),
+    [
+      "cancel",
+      "capabilities",
+      "get_result",
+      "get_task",
+      "prepare_pool",
+      "status",
+      "submit",
+      "submit_followup",
+    ],
+  )
+  // Long-blocking sync wrappers and maintenance-only rename_slot must NOT be exposed to Magpie tools (55s ToolTimeout).
+  assert.equal("dispatch" in hooks.tool, false)
+  assert.equal("followup" in hooks.tool, false)
+  assert.equal("rename_slot" in hooks.tool, false)
+
   for (const [name, tool] of Object.entries(hooks.tool)) {
     assert.match(name, /^[A-Za-z0-9_-]{1,48}$/)
     assert.equal(typeof tool.description, "string")
@@ -35,17 +47,28 @@ test("exports only plugin factory function and valid tool schemas", async () => 
     assert.equal(typeof tool.execute, "function")
     assert.equal(tool.args?.type, "object")
   }
+  assert.match(hooks.tool.submit.description, /Never place API keys/i)
+  assert.match(hooks.tool.get_task.description, /waiting_approval/i)
+  assert.equal(hooks.tool.prepare_pool.args?.properties?.name?.type, "string")
 })
 
-test("prepare_pool is disabled by default to preserve strict zero-popup mode", async () => {
+test("prepare_pool disabled throws GeminiAgentToolError with code 12 (isError: true)", async () => {
   const prev = process.env.GEMINI_AGENT_ALLOW_PREPARE_POOL
   delete process.env.GEMINI_AGENT_ALLOW_PREPARE_POOL
   try {
     const hooks = await mod.GeminiAgentTools({ agent: "codex" }, { allowPreparePool: false })
-    const res = await hooks.tool.prepare_pool.execute({ dir: "/tmp/demo", count: 1 }, { agent: "codex" })
-    assert.equal(res.ok, false)
-    assert.equal(res.code, 15)
-    assert.match(res.error, /allowPreparePool=true/)
+    await assert.rejects(
+      async () => {
+        await hooks.tool.prepare_pool.execute({ dir: "/tmp/nonexistent", count: 1 }, { agent: "codex" })
+      },
+      (err) => {
+        assert.ok(err instanceof GeminiAgentToolError)
+        assert.equal(err.code, STRICT_BACKGROUND_BLOCKED_CODE)
+        assert.equal(err.code, 12)
+        assert.match(err.message, /allowPreparePool=true/)
+        return true
+      },
+    )
   } finally {
     if (prev !== undefined) process.env.GEMINI_AGENT_ALLOW_PREPARE_POOL = prev
   }
@@ -54,63 +77,57 @@ test("prepare_pool is disabled by default to preserve strict zero-popup mode", a
 test("buildCallerId isolates callers and rejects wildcards", () => {
   assert.equal(buildCallerId({ agent: "claude" }, {}), "magpie_claude")
   assert.equal(buildCallerId({ agent: "*" }, {}), "magpie_tools")
-  assert.equal(buildCallerId({}, { agent: "   " }), "magpie_tools")
+  assert.equal(buildCallerId({}, { agent: "  " }), "magpie_tools")
   assert.equal(buildCallerId({ agent: "Cursor/Agent 1" }, {}), "magpie_Cursor_Agent_1")
 })
 
-test("non-macOS platforms fail gracefully without spawning python", async () => {
+test("non-macOS platforms throw GeminiAgentToolError without spawning python", async () => {
   assert.equal(checkPlatform("darwin"), null)
   const linuxErr = checkPlatform("linux")
   assert.equal(linuxErr.ok, false)
   assert.match(linuxErr.error, /macOS/)
 
-  const res = await invokeBridge("capabilities", {}, { agent: "ci" }, {}, { platform: "linux" })
-  assert.equal(res.ok, false)
-  assert.match(res.error, /macOS/)
+  await assert.rejects(
+    async () => {
+      await invokeBridge("capabilities", {}, { agent: "ci" }, {}, { platform: "linux" })
+    },
+    (err) => {
+      assert.ok(err instanceof GeminiAgentToolError)
+      assert.match(err.message, /macOS/)
+      return true
+    },
+  )
 })
 
-test("every tool execute forwards payload cleanly via stub bridge", async () => {
-  const scratch = mkdtempSync(join(tmpdir(), "ga-magpie-stub-"))
-  const stub = join(scratch, "fake-python.sh")
-  writeFileSync(
-    stub,
-    `#!/bin/sh
-cat <<'EOF'
-{"ok":true,"is_error":false,"result":{"ok":true,"stub":true}}
-EOF
-`,
-    "utf8",
+test("bridge surfaces python tool failures as thrown errors and honors AbortSignal", async () => {
+  // Pre-aborted signal rejects immediately without spawning a lingering job.
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(
+    async () => {
+      await invokeBridge("capabilities", {}, { agent: "ci", abort: ac.signal }, {}, { platform: "darwin" })
+    },
+    /aborted/i,
   )
-  chmodSync(stub, 0o755)
-  const prevPy = process.env.GEMINI_AGENT_PYTHON
-  process.env.GEMINI_AGENT_PYTHON = stub
+
+  // Invalid tool argument returned by plugin_bridge.py must throw GeminiAgentToolError (so Magpie sets isError: true).
+  const tmpState = mkdtempSync(join(tmpdir(), "ga-js-bridge-"))
+  const prevState = process.env.GEMINI_AGENT_STATE_DIR
+  process.env.GEMINI_AGENT_STATE_DIR = tmpState
   try {
-    const hooks = await mod.GeminiAgentTools({ agent: "claude" }, { allowPreparePool: true })
-    const sampleArgs = {
-      submit: { dir: "/tmp/proj", brief_text: "read-only check" },
-      submit_followup: { conv_id: "c_1", dir: "/tmp/proj", text: "more details" },
-      get_task: { task_id: "t_1" },
-      get_result: { task_id: "t_1" },
-      cancel: { task_id: "t_1" },
-      capabilities: {},
-      prepare_pool: { dir: "/tmp/proj", count: 1 },
-      dispatch: { dir: "/tmp/proj", brief_text: "sync check" },
-      followup: { conv_id: "c_1", dir: "/tmp/proj", text: "sync followup" },
-      status: { all: false },
-    }
-    for (const name of ALL_TOOLS) {
-      const res = await hooks.tool[name].execute(sampleArgs[name], { agent: "claude" })
-      if (process.platform === "darwin") {
-        assert.equal(res.ok, true, `${name} should succeed via stub on macOS`)
-        assert.equal(res.stub, true)
-      } else {
-        assert.equal(res.ok, false, `${name} should report macOS requirement on non-macOS`)
-        assert.match(res.error, /macOS/)
-      }
-    }
+    await assert.rejects(
+      async () => {
+        await invokeBridge("submit", { dir: "", brief_text: "" }, { agent: "ci" }, {}, { platform: "darwin" })
+      },
+      (err) => {
+        assert.ok(err instanceof Error)
+        assert.match(err.message, /dir|brief_text|ok":false/i)
+        return true
+      },
+    )
   } finally {
-    if (prevPy === undefined) delete process.env.GEMINI_AGENT_PYTHON
-    else process.env.GEMINI_AGENT_PYTHON = prevPy
-    rmSync(scratch, { recursive: true, force: true })
+    if (prevState === undefined) delete process.env.GEMINI_AGENT_STATE_DIR
+    else process.env.GEMINI_AGENT_STATE_DIR = prevState
+    rmSync(tmpState, { recursive: true, force: true })
   }
 })

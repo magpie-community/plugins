@@ -186,6 +186,7 @@ class AgentConfig:
     helper_timeout_sec: float = 45.0
     stop_timeout_sec: float = 18.0  # 大于 Swift 内部默认等待（15s），给 RemyGoal 远端停止同步留足余量
     post_delivery_idle_wait_sec: float = 60.0  # 收到 DONE 后等待 Gemini.app 自然结束最后一句流式收尾的宽限期
+    daemon_idle_timeout_sec: float = 900.0  # 无在途任务且无新连接满 15 分钟后守护进程自动优雅退出（0 表示常驻不自动退出）
 
     @property
     def db_path(self) -> Path:
@@ -232,6 +233,7 @@ class AgentConfig:
         poll_raw = os.environ.get("GEMINI_AGENT_POLL_INTERVAL_SEC", "").strip()
         ax_poll_raw = os.environ.get("GEMINI_AGENT_AX_FALLBACK_POLL_SEC", "").strip()
         post_idle_raw = os.environ.get("GEMINI_AGENT_POST_DELIVERY_IDLE_WAIT_SEC", "").strip()
+        daemon_idle_raw = os.environ.get("GEMINI_AGENT_DAEMON_IDLE_TIMEOUT_SEC", "").strip()
 
         def _f(raw: str, default: float, lo: float, hi: float = 3600.0) -> float:
             if not raw:
@@ -255,6 +257,7 @@ class AgentConfig:
             poll_interval_sec=_f(poll_raw, 1.5, 0.05),
             ax_fallback_poll_sec=_f(ax_poll_raw, 20.0, 0.2),
             post_delivery_idle_wait_sec=_f(post_idle_raw, 60.0, 0.0, 180.0),
+            daemon_idle_timeout_sec=_f(daemon_idle_raw, 900.0, 0.0, 86400.0),
         )
 
 

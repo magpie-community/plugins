@@ -625,3 +625,188 @@ func isInTaskMode(_ mw: AXUIElement) -> Bool {
     }
     return false
 }
+
+/// 清洗并规范化侧边栏会话显示名（去换行/控制字符、压缩空白、限长 64 字符）。
+func sanitizeSlotTitle(_ raw: String) -> String {
+    let scalars = raw.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
+    let collapsed = scalars
+        .components(separatedBy: .whitespacesAndNewlines)
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+    if collapsed.count <= 64 {
+        return collapsed
+    }
+    return String(collapsed.prefix(64)).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// 判断侧边栏 AXDescription 是否已更新为目标标题（兼容尾部状态徽标分隔符，严禁把空格当作分隔符以免误把 `[GA] app #2` 判成 `[GA] app`）。
+func sidebarDescMatchesTitle(_ desc: String, expectedTitle: String) -> Bool {
+    let d = desc.trimmingCharacters(in: .whitespacesAndNewlines)
+    let t = expectedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !d.isEmpty, !t.isEmpty else { return false }
+    if d == t { return true }
+    if d.hasPrefix(t) {
+        let rest = d.dropFirst(t.count).trimmingCharacters(in: .whitespaces)
+        if let first = rest.first, ",，·|\n；;".contains(first) {
+            return true
+        }
+    }
+    return false
+}
+
+/// 仅在 explicit-setup 维护策略下调用：通过侧边栏右键上下文菜单 + Rename AXSheet 精确重命名指定会话。
+/// 失败时务必点击 Cancel 关闭弹窗并安全返回，绝不留下残留对话框！
+func renameConversationExplicit(_ axApp: AXUIElement, convId: String, title: String) -> (ok: Bool, appliedTitle: String?, sidebarDesc: String?, warning: String?) {
+    let cleanTitle = sanitizeSlotTitle(title)
+    guard !cleanTitle.isEmpty else {
+        return (false, nil, nil, "重命名标题不能为空")
+    }
+    let search = findSidebarConversationWithScroll(axApp, convId: convId)
+    defer {
+        if search.scrolled, let origPos = search.scrollBefore, let wEnd = getMainWindow(axApp) {
+            setSidebarScrollPos(wEnd, value: origPos)
+            usleep(kSidebarScrollRestoreUs)
+        }
+    }
+    guard let item = search.item else {
+        return (false, nil, nil, "未在侧边栏找到会话：\(convId)")
+    }
+    if sidebarDescMatchesTitle(item.desc, expectedTitle: cleanTitle) {
+        return (true, cleanTitle, item.desc, nil)
+    }
+
+    // SwiftUI 上下文菜单追踪循环常令 AXShowMenu 阻塞，先设置短超时防止长时间卡顿
+    AXUIElementSetMessagingTimeout(item.element, 0.5)
+    _ = AXUIElementPerformAction(item.element, "AXShowMenu" as CFString)
+
+    func findRenameMenuItem() -> (menu: AXUIElement, item: AXUIElement)? {
+        let wins = axAttr(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let roots: [AXUIElement] = [axApp] + wins
+        for root in roots {
+            if let menu = axFind(root, maxDepth: 10, pred: { el in
+                guard axString(el, kAXRoleAttribute) == "AXMenu" else { return false }
+                let id = axString(el, "AXIdentifier")
+                return id == convId || axFind(el, maxDepth: 3, pred: {
+                    let t = axString($0, kAXTitleAttribute)
+                    return axString($0, kAXRoleAttribute) == "AXMenuItem" && (t == "Rename" || t == "重命名")
+                }) != nil
+            }) {
+                if let mi = axFind(menu, maxDepth: 3, pred: { el in
+                    guard axString(el, kAXRoleAttribute) == "AXMenuItem" else { return false }
+                    let t = axString(el, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let low = t.lowercased()
+                    if low.contains("delete") || t.contains("删除") { return false }
+                    return low == "rename" || t == "重命名" || low.contains("rename") || t.contains("重命名")
+                }) {
+                    return (menu, mi)
+                }
+            }
+        }
+        return nil
+    }
+
+    var foundMenu: (menu: AXUIElement, item: AXUIElement)? = nil
+    _ = waitUntil(timeoutSec: 1.5, intervalMs: 60) {
+        foundMenu = findRenameMenuItem()
+        return foundMenu != nil
+    }
+    guard let renameEntry = foundMenu else {
+        return (false, nil, item.desc, "未能打开侧边栏会话上下文菜单或未找到重命名菜单项")
+    }
+
+    axPress(renameEntry.item)
+
+    func isCancelButton(_ el: AXUIElement) -> Bool {
+        guard axString(el, kAXRoleAttribute) == "AXButton" else { return false }
+        let id = axString(el, "AXIdentifier")
+        if id == "tab_stop_Cancel" { return true }
+        let t = axString(el, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let d = axString(el, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return t == "cancel" || d == "cancel" || t == "取消" || d == "取消"
+    }
+
+    func isConfirmButton(_ el: AXUIElement) -> Bool {
+        guard axString(el, kAXRoleAttribute) == "AXButton" else { return false }
+        if isCancelButton(el) { return false }
+        let id = axString(el, "AXIdentifier")
+        if id == "tab_stop_Confirm" { return true }
+        let t = axString(el, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let d = axString(el, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t.contains("delete") || d.contains("delete") || t.contains("删除") || d.contains("删除") { return false }
+        let allowed: Set<String> = ["confirm", "rename", "ok", "save", "确认", "确定", "重命名", "保存"]
+        return allowed.contains(t) || allowed.contains(d)
+    }
+
+    func findRenameSheet() -> (sheet: AXUIElement, textField: AXUIElement, confirmBtn: AXUIElement, cancelBtn: AXUIElement?)? {
+        guard let mwNow = getMainWindow(axApp) else { return nil }
+        guard let sheet = axFind(mwNow, maxDepth: 6, pred: { axString($0, kAXRoleAttribute) == "AXSheet" }) else {
+            return nil
+        }
+        guard let tf = axFind(sheet, maxDepth: 8, pred: { axString($0, kAXRoleAttribute) == "AXTextField" }),
+              let confirmBtn = axFind(sheet, maxDepth: 8, pred: { isConfirmButton($0) }) else {
+            return nil
+        }
+        // 双重核实这是重命名 Sheet 而非其它对话框（标题或输入框描述含 rename/重命名）
+        let tfDesc = axString(tf, kAXDescriptionAttribute).lowercased()
+        let headingOk = axFind(sheet, maxDepth: 8, pred: { el in
+            let r = axString(el, kAXRoleAttribute)
+            guard r == "AXHeading" || r == "AXStaticText" else { return false }
+            let txt = (axString(el, kAXDescriptionAttribute) + " " + axString(el, kAXValueAttribute) + " " + axString(el, kAXTitleAttribute)).lowercased()
+            return txt.contains("rename") || txt.contains("重命名")
+        }) != nil
+        guard tfDesc.contains("rename") || tfDesc.contains("重命名") || headingOk else {
+            return nil
+        }
+        let cancelBtn = axFind(sheet, maxDepth: 8, pred: { isCancelButton($0) })
+        return (sheet, tf, confirmBtn, cancelBtn)
+    }
+
+    var dialog: (sheet: AXUIElement, textField: AXUIElement, confirmBtn: AXUIElement, cancelBtn: AXUIElement?)? = nil
+    _ = waitUntil(timeoutSec: 2.5, intervalMs: 80) {
+        dialog = findRenameSheet()
+        return dialog != nil
+    }
+    guard let dlg = dialog else {
+        // 若意外弹出了非预期 Sheet，尝试取消清理
+        if let mwNow = getMainWindow(axApp),
+           let anySheet = axFind(mwNow, maxDepth: 6, pred: { axString($0, kAXRoleAttribute) == "AXSheet" }),
+           let cancelBtn = axFind(anySheet, maxDepth: 8, pred: { isCancelButton($0) }) {
+            axPress(cancelBtn)
+        }
+        return (false, nil, item.desc, "点击重命名菜单后未检测到 Rename 输入弹窗")
+    }
+
+    let setErr = AXUIElementSetAttributeValue(dlg.textField, kAXValueAttribute as CFString, cleanTitle as CFTypeRef)
+    usleep(120_000)
+    let readBack = axString(dlg.textField, kAXValueAttribute)
+    guard setErr == .success, readBack == cleanTitle else {
+        if let cancelBtn = dlg.cancelBtn {
+            axPress(cancelBtn)
+        }
+        return (false, nil, item.desc, "写入重命名文本框失败（err=\(setErr.rawValue), readBack=\(readBack)）")
+    }
+
+    axPress(dlg.confirmBtn)
+
+    var latestDesc: String? = nil
+    let updated = waitUntil(timeoutSec: 3.5, intervalMs: 100) {
+        guard let mwNow = getMainWindow(axApp) else { return false }
+        let sheetGone = axFind(mwNow, maxDepth: 6, pred: { axString($0, kAXRoleAttribute) == "AXSheet" }) == nil
+        guard sheetGone else { return false }
+        if let cur = findSidebarConversationById(mwNow, convId: convId) {
+            latestDesc = cur.desc
+            return sidebarDescMatchesTitle(cur.desc, expectedTitle: cleanTitle)
+        }
+        return false
+    }
+    if updated {
+        return (true, cleanTitle, latestDesc, nil)
+    }
+    // 防御性清理：若确认按钮未关闭弹窗则按取消退出
+    if let mwNow = getMainWindow(axApp),
+       let stillSheet = axFind(mwNow, maxDepth: 6, pred: { axString($0, kAXRoleAttribute) == "AXSheet" }),
+       let cancelBtn = axFind(stillSheet, maxDepth: 8, pred: { isCancelButton($0) }) {
+        axPress(cancelBtn)
+    }
+    return (false, nil, latestDesc ?? item.desc, "提交重命名后未在 3.5s 内确认侧边栏标题刷新")
+}

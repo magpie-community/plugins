@@ -8,6 +8,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
@@ -70,6 +71,56 @@ class AXClient:
     def __init__(self, config: AgentConfig):
         self.config = config
 
+    def _target_binary_path(self) -> Path:
+        if self.config.helper_bin_override is not None:
+            return self.config.helper_bin_override
+        return self.config.state_dir / "bin" / "gemini-agent-ax"
+
+    def is_binary_ready(self) -> bool:
+        """零副作用快速检查私有 state_dir 下的原生助手二进制是否已就绪且哈希匹配。"""
+        if self.config.helper_bin_override is not None:
+            return self.config.helper_bin_override.is_file()
+        target = self._target_binary_path()
+        if not target.is_file() or target.is_symlink():
+            return False
+        if not _matches_host_arch(target) or _is_quarantined(target):
+            return False
+        df = target.with_suffix(".sha256")
+        if not df.is_file() or df.is_symlink():
+            return False
+        try:
+            return df.read_text(encoding="utf-8").strip() == compute_native_source_digest()
+        except OSError:
+            return False
+
+    def spawn_background_build(self) -> None:
+        """启动受 flock 单实例锁保护的后台编译进程，防止首次冷模块缓存在 55s 工具超时下中断。"""
+        if self.is_binary_ready():
+            return
+        ensure_private_dir(self.config.state_dir, 0o700)
+        env = os.environ.copy()
+        pkg_root = str(PACKAGE_ROOT)
+        existing_pp = env.get("PYTHONPATH", "")
+        if existing_pp:
+            parts = [p for p in existing_pp.split(os.pathsep) if p]
+            if pkg_root not in parts:
+                env["PYTHONPATH"] = os.pathsep.join([pkg_root, *parts])
+        else:
+            env["PYTHONPATH"] = pkg_root
+        env["GEMINI_AGENT_STATE_DIR"] = str(self.config.state_dir)
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "from gemini_agent.ax_client import AXClient; from gemini_agent.config import AgentConfig; AXClient(AgentConfig.load()).ensure_binary()",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+        )
+
     def ensure_binary(self) -> Path:
         if self.config.helper_bin_override is not None:
             return self.config.helper_bin_override
@@ -77,60 +128,47 @@ class AXClient:
         expected_digest = compute_native_source_digest()
 
         def _up_to_date(target: Path) -> bool:
-            if not target.is_file():
+            if not target.is_file() or target.is_symlink():
                 return False
             if not _matches_host_arch(target):
                 return False
             if _is_quarantined(target):
                 return False
             df = target.with_suffix(".sha256")
-            if df.is_file():
+            if df.is_file() and not df.is_symlink():
                 try:
                     return df.read_text(encoding="utf-8").strip() == expected_digest
                 except OSError:
                     return False
             return False
 
-        # 优先直接复用已是最新版本的默认助手二进制（即使包目录为只读）
-        if _up_to_date(DEFAULT_HELPER_BIN):
-            return DEFAULT_HELPER_BIN
-
-        bin_path = DEFAULT_HELPER_BIN
-        use_private_state_bin = False
-        try:
-            bin_path.parent.mkdir(parents=True, exist_ok=True)
-            if not os.access(str(bin_path.parent), os.W_OK):
-                use_private_state_bin = True
-        except OSError:
-            use_private_state_bin = True
-        if use_private_state_bin:
-            bin_path = self.config.state_dir / "bin" / "gemini-agent-ax"
-            if _up_to_date(bin_path):
-                return bin_path
+        # 安全红线：编译缓存与生成的 Mach-O 二进制一律严格隔离在用户私有 state_dir (0700) 内，
+        # 绝不使用公共 /tmp 模块缓存，也绝不向已安装的包目录写入可执行文件。
+        ensure_private_dir(self.config.state_dir, 0o700)
+        bin_dir = self.config.state_dir / "bin"
+        ensure_private_dir(bin_dir, 0o700)
+        bin_path = bin_dir / "gemini-agent-ax"
+        if _up_to_date(bin_path):
+            return bin_path
 
         digest_file = bin_path.with_suffix(".sha256")
+        mod_cache = self.config.state_dir / "swift-module-cache"
 
         ensure_private_dir(self.config.build_lock_path.parent, 0o700)
         with self.config.build_lock_path.open("a+") as lf:
             fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
-                if _up_to_date(DEFAULT_HELPER_BIN):
-                    return DEFAULT_HELPER_BIN
                 if _up_to_date(bin_path):
                     return bin_path
                 swiftc = shutil.which("swiftc")
                 if not swiftc:
                     raise RuntimeError("未检测到 swiftc，请先安装 Xcode Command Line Tools：xcode-select --install")
-                if use_private_state_bin:
-                    ensure_private_dir(bin_path.parent, 0o700)
-                else:
-                    bin_path.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp_name = tempfile.mkstemp(prefix=".gemini-agent-ax.", suffix=".tmp", dir=str(bin_path.parent))
+                ensure_private_dir(bin_dir, 0o700)
+                ensure_private_dir(mod_cache, 0o700)
+                fd, tmp_name = tempfile.mkstemp(prefix=".gemini-agent-ax.", suffix=".tmp", dir=str(bin_dir))
                 os.close(fd)
                 tmp_bin = Path(tmp_name)
                 try:
-                    mod_cache = Path("/tmp/gemini-agent-swift-module-cache")
-                    mod_cache.mkdir(parents=True, exist_ok=True)
                     src_files = [str(NATIVE_DIR / name) for name in SWIFT_SOURCES]
                     res = subprocess.run(
                         [
@@ -148,13 +186,14 @@ class AXClient:
                         ],
                         capture_output=True,
                         text=True,
-                        timeout=120,
+                        timeout=300,
                     )
                     if res.returncode != 0:
                         raise RuntimeError(f"编译 gemini-agent-ax 失败：\n{(res.stderr or res.stdout).strip()}")
-                    os.chmod(tmp_bin, 0o755)
+                    os.chmod(tmp_bin, 0o700)
                     os.replace(str(tmp_bin), str(bin_path))
                     digest_file.write_text(expected_digest + "\n", encoding="utf-8")
+                    os.chmod(digest_file, 0o600)
                 finally:
                     if tmp_bin.exists():
                         try:
@@ -316,17 +355,45 @@ class AXClient:
             timeout_sec=max(self.config.stop_timeout_sec, wait_sec + 3.0),
         )
 
-    def prepare_slot(self, *, mount_dir: str, project_dir: str) -> tuple[int, dict[str, Any]]:
-        """显式建槽维护接口：唯一允许传 explicit-setup 策略的入口。"""
-        return self.invoke(
-            [
-                "prepare-slot",
-                "--policy",
-                RunPolicy.EXPLICIT_SETUP.value,
-                "--mount-dir",
-                mount_dir,
-                "--project-dir",
-                project_dir,
-            ],
-            timeout_sec=60.0,
-        )
+    def prepare_slot(
+        self,
+        *,
+        mount_dir: str,
+        project_dir: str,
+        slot_name: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        """显式建槽维护接口：允许传 explicit-setup 策略并可选指定槽位显示名称。"""
+        args = [
+            "prepare-slot",
+            "--policy",
+            RunPolicy.EXPLICIT_SETUP.value,
+            "--mount-dir",
+            mount_dir,
+            "--project-dir",
+            project_dir,
+        ]
+        clean_name = str(slot_name or "").strip()
+        if clean_name:
+            args.extend(["--name", clean_name])
+        return self.invoke(args, timeout_sec=60.0)
+
+    def rename_slot(
+        self,
+        *,
+        conv_id: str,
+        name: str,
+        expected_account: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        """显式维护接口：重命名指定槽位在 Gemini.app 侧边栏中的显示标题（仅 explicit-setup）。"""
+        args = [
+            "rename-slot",
+            "--policy",
+            RunPolicy.EXPLICIT_SETUP.value,
+            "--conv-id",
+            conv_id,
+            "--name",
+            name,
+        ]
+        if expected_account:
+            args.extend(["--expected-account", expected_account])
+        return self.invoke(args, timeout_sec=30.0)

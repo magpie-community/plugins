@@ -72,6 +72,9 @@ struct JSONResult: Codable {
     var stop_button_state: String? // present | absent | uncertain | unprobed
     var account_verified: Bool?
     var sidebar_desc: String?
+    var display_name: String?
+    var renamed: Bool?
+    var rename_warning: String?
 
     var submission_state: String? // confirmed | pending_send | submission_unknown | failed
     var draft_protected: Bool?

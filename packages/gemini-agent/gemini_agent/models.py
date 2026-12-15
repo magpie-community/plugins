@@ -125,6 +125,7 @@ class SlotRecord:
     quarantine_reason: str = ""
     created_at: float = 0.0
     updated_at: float = 0.0
+    display_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

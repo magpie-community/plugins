@@ -1,6 +1,12 @@
 // GeminiAgent tools plugin for Magpie: strict-background, zero-popup macOS Gemini.app
 // Task Mode subagent tools exposed to every Magpie-connected agent via /mcp/magpie/tools.
-import { PREPARE_POOL_DISABLED_RESULT, invokeBridge } from "./magpie_plugin/bridge.mjs"
+// All exposed tools follow an async task_id contract designed to finish well within
+// Magpie's 55s ToolTimeout without leaving orphaned background tasks.
+import {
+  GeminiAgentToolError,
+  PREPARE_POOL_DISABLED_RESULT,
+  invokeBridge,
+} from "./magpie_plugin/bridge.mjs"
 
 const defineTool = (pluginCtx, name, description, args) => ({
   description,
@@ -19,13 +25,13 @@ export const GeminiAgentTools = async (ctx = {}, options = {}) => {
       submit: defineTool(
         ctx,
         "submit",
-        "Preferred async dispatch: submit a new Task Mode job to macOS Gemini.app (strict-background, zero-popup) managed by the local supervisor daemon and return task_id immediately. Use isolation='none' for read-only analysis (instruct no edits) and isolation='worktree' for isolated Git edits. Never place API keys, passwords, private keys, or secrets in brief_text. If code=13 with slot_status='no_slots', the folder is authorized and only needs one initial slot; if code=13 without slot_status, ask the user to authorize the folder in Gemini.app.",
+        "Async dispatch: submit a new Task Mode job to macOS Gemini.app (strict-background, zero-popup) managed by the local supervisor daemon and return task_id immediately (poll progress with get_task and fetch output with get_result). Use isolation='none' for read-only analysis (instruct no edits) and isolation='worktree' for isolated Git edits. Never place API keys, passwords, private keys, or secrets in brief_text. If code=13 with slot_status='no_slots', the folder is authorized and only needs one initial slot; if code=13 without slot_status, ask the user to authorize the folder in Gemini.app.",
         {
           type: "object",
           properties: {
             dir: { type: "string", description: "Absolute path to the target project directory." },
             brief_text: { type: "string", description: "Full task brief written to the out-of-band IPC file (never include credentials or secrets)." },
-            timeout_minutes: { type: "number", description: "Total timeout in minutes (0.1..60, default 15)." },
+            timeout_minutes: { type: "number", description: "Total background task timeout in minutes (0.1..60, default 15)." },
             isolation: {
               type: "string",
               enum: ["none", "worktree"],
@@ -41,14 +47,14 @@ export const GeminiAgentTools = async (ctx = {}, options = {}) => {
       submit_followup: defineTool(
         ctx,
         "submit_followup",
-        "Preferred async follow-up: continue an existing project conversation (conv_id) without cold-starting a new slot, returning task_id immediately. Never include secrets or credentials in text.",
+        "Async follow-up: continue an existing project conversation (conv_id) without cold-starting a new slot, returning task_id immediately. Never include secrets or credentials in text.",
         {
           type: "object",
           properties: {
             conv_id: { type: "string", description: "Existing conversation ID returned by an earlier task." },
             dir: { type: "string", description: "Absolute path to the target project directory." },
             text: { type: "string", description: "Follow-up task instructions (never include secrets)." },
-            timeout_minutes: { type: "number", description: "Total timeout in minutes (0.1..60, default 15)." },
+            timeout_minutes: { type: "number", description: "Total background task timeout in minutes (0.1..60, default 15)." },
             reserve_minutes: { type: "number", description: "Minutes to reserve the slot after completion (0..60, default 0)." },
           },
           required: ["conv_id", "dir", "text"],
@@ -57,7 +63,7 @@ export const GeminiAgentTools = async (ctx = {}, options = {}) => {
       get_task: defineTool(
         ctx,
         "get_task",
-        "Inspect a task's live state, leased conv_id, waiting_tool_name, and audit events. If state='waiting_approval', stop and ask the user to approve or reject waiting_tool_name in Gemini.app (do not retry or weaken manual approval).",
+        "Inspect a task's live state, leased conv_id, slot_name, waiting_tool_name, and audit events. If state='waiting_approval', stop and ask the user to approve or reject waiting_tool_name in Gemini.app (do not retry or weaken manual approval).",
         {
           type: "object",
           properties: {
@@ -96,7 +102,7 @@ export const GeminiAgentTools = async (ctx = {}, options = {}) => {
       capabilities: defineTool(
         ctx,
         "capabilities",
-        "Read-only environment diagnostics: strict-background zero-popup policy, Accessibility permission, Gemini.app window/sidebar state, anti-abuse guardrails, and observer health.",
+        "Read-only environment diagnostics (runs in-process without spawning a persistent daemon when idle): strict-background zero-popup policy, Accessibility permission, Gemini.app window/sidebar state, anti-abuse guardrails, and observer health.",
         {
           type: "object",
           properties: {},
@@ -104,56 +110,23 @@ export const GeminiAgentTools = async (ctx = {}, options = {}) => {
       ),
       prepare_pool: {
         description:
-          "[Disabled by default; requires plugin option allowPreparePool=true] Explicitly initialize background conversation slot(s) for an already-authorized folder in Gemini.app by briefly opening its folder menu. Call ONLY after submit returns code=13 with slot_status='no_slots'.",
+          "[Disabled by default; requires plugin option allowPreparePool=true] Explicitly initialize 1 background conversation slot for an already-authorized folder in Gemini.app by briefly opening its folder menu (bounded within Magpie's 55s tool timeout). Call ONLY after submit returns code=13 with slot_status='no_slots'.",
         args: {
           type: "object",
           properties: {
             dir: { type: "string", description: "Absolute path to the already-authorized project directory." },
-            count: { type: "integer", description: "Number of background slots to initialize (1..4, default 1)." },
+            count: { type: "integer", description: "Number of background slots to initialize in one call (1, default 1)." },
+            name: { type: "string", description: "Optional custom sidebar display name (defaults to '[GA] <project>')." },
           },
           required: ["dir"],
         },
         async execute(input, execCtx) {
           if (!allowPreparePool()) {
-            return { ...PREPARE_POOL_DISABLED_RESULT }
+            throw new GeminiAgentToolError(PREPARE_POOL_DISABLED_RESULT)
           }
           return await invokeBridge("prepare_pool", input, execCtx, ctx, { allowPreparePool: true })
         },
       },
-      dispatch: defineTool(
-        ctx,
-        "dispatch",
-        "Synchronous blocking wrapper: submit a new task and wait until terminal state. Prefer async submit + get_task + get_result for long tasks to avoid client/Magpie tool call timeouts. Never include secrets in brief_text.",
-        {
-          type: "object",
-          properties: {
-            dir: { type: "string", description: "Absolute path to the target project directory." },
-            brief_text: { type: "string", description: "Full task brief (never include secrets)." },
-            timeout: { type: "number", description: "Timeout in minutes (0.1..60, default 15)." },
-            isolation: {
-              type: "string",
-              enum: ["none", "worktree"],
-              description: "Use 'none' for read-only analysis or 'worktree' for isolated edits (default 'none').",
-            },
-          },
-          required: ["dir", "brief_text"],
-        },
-      ),
-      followup: defineTool(
-        ctx,
-        "followup",
-        "Synchronous blocking follow-up in an existing conversation (conv_id). Prefer async submit_followup for long tasks to avoid tool call timeouts. Never include secrets in text.",
-        {
-          type: "object",
-          properties: {
-            conv_id: { type: "string", description: "Existing conversation ID." },
-            dir: { type: "string", description: "Absolute path to the target project directory." },
-            text: { type: "string", description: "Follow-up prompt text (never include secrets)." },
-            timeout: { type: "number", description: "Timeout in minutes (0.1..60, default 15)." },
-          },
-          required: ["conv_id", "dir", "text"],
-        },
-      ),
       status: defineTool(
         ctx,
         "status",

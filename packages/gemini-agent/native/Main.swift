@@ -222,6 +222,29 @@ func dispatchCommand() -> JSONResult {
             failures.append("dup_basename_false_positive")
         }
 
+        // 7. 槽位标题清洗与侧边栏标题精确匹配（防止 `[GA] app #2` 误匹配 `[GA] app`）
+        if sanitizeSlotTitle("  [GA]   demo\n\tapp  ") != "[GA] demo app" {
+            failures.append("sanitize_slot_title_whitespace")
+        }
+        if sanitizeSlotTitle(String(repeating: "a", count: 80)).count != 64 {
+            failures.append("sanitize_slot_title_truncate")
+        }
+        if !sidebarDescMatchesTitle("[GA] demo", expectedTitle: "[GA] demo") {
+            failures.append("sidebar_title_exact")
+        }
+        if !sidebarDescMatchesTitle("[GA] demo, 未读", expectedTitle: "[GA] demo") {
+            failures.append("sidebar_title_comma_badge")
+        }
+        if !sidebarDescMatchesTitle("[GA] demo · 进行中", expectedTitle: "[GA] demo") {
+            failures.append("sidebar_title_dot_badge")
+        }
+        if sidebarDescMatchesTitle("[GA] demo #2", expectedTitle: "[GA] demo") {
+            failures.append("sidebar_title_reject_numbered_suffix")
+        }
+        if sidebarDescMatchesTitle("[GA] demo extra", expectedTitle: "[GA] demo") {
+            failures.append("sidebar_title_reject_space_suffix")
+        }
+
         let passed = failures.isEmpty
         return JSONResult(
             ok: passed,
@@ -234,14 +257,25 @@ func dispatchCommand() -> JSONResult {
 
     let policy = parsePolicy()
 
-    // 原生层硬边界：除显式维护命令 prepare-slot 外，一律禁止 --policy explicit-setup！
-    if cmd != "prepare-slot" && policy == .explicitSetup {
+    // 原生层硬边界：
+    // 1) 除显式维护命令 prepare-slot 与 rename-slot 外，一律禁止 --policy explicit-setup；
+    // 2) prepare-slot 与 rename-slot 属于显式维护命令，在 strict-background 策略下一律前置硬拒（早于 TCC 探针）。
+    if cmd != "prepare-slot" && cmd != "rename-slot" && policy == .explicitSetup {
         return JSONResult(
             ok: false,
             code: HelperExitCode.strictBackgroundBlocked.rawValue,
             policy: policy.rawValue,
-            error: "子命令 \(cmd) 禁止使用 explicit-setup 策略（仅 prepare-slot 允许）",
+            error: "子命令 \(cmd) 禁止使用 explicit-setup 策略（仅 prepare-slot 与 rename-slot 允许）",
             submission_state: cmd == "send" ? SubmissionOutcomeState.preSendFailed.rawValue : nil,
+            elapsed_ms: elapsedMs()
+        )
+    }
+    if (cmd == "prepare-slot" || cmd == "rename-slot") && policy != .explicitSetup {
+        return JSONResult(
+            ok: false,
+            code: HelperExitCode.strictBackgroundBlocked.rawValue,
+            policy: policy.rawValue,
+            error: "\(cmd) 会操作侧边栏/菜单或重命名弹窗，strict-background 策略下禁止执行；必须显式传 --policy explicit-setup",
             elapsed_ms: elapsedMs()
         )
     }
@@ -968,7 +1002,12 @@ func dispatchCommand() -> JSONResult {
             return JSONResult(ok: false, code: HelperExitCode.unmountedOrNoSlot.rawValue, policy: policy.rawValue, error: bindRes.error, desktop_restored: restored, restore_steps: restoreSteps, elapsed_ms: elapsedMs())
         }
 
-        let initPrompt = "[gemini-agent-slot] 初始化项目专属槽位（project=\(projCanonical), mount=\(mountCanonical)），请只回复 OK，不要修改任何文件。"
+        let requestedNameRaw = parseFlagValue("--name") ?? ""
+        let defaultProjName = URL(fileURLWithPath: projCanonical).lastPathComponent
+        let targetSlotName = sanitizeSlotTitle(
+            requestedNameRaw.isEmpty ? "[GA] \(defaultProjName.isEmpty ? "project" : defaultProjName)" : requestedNameRaw
+        )
+        let initPrompt = "\(targetSlotName) 专属后台任务槽位初始化（project=\(projCanonical), mount=\(mountCanonical)），请只回复 OK，不要修改任何文件。"
         let sub = submitPromptStrict(axApp, convId: "", prompt: initPrompt, skipPostWait: false)
         guard sub.state == .confirmed else {
             return JSONResult(ok: false, code: sub.code.rawValue, policy: policy.rawValue, error: sub.error ?? "槽位初始化发送未确认", submission_state: sub.state.rawValue, desktop_restored: restored, restore_steps: restoreSteps, elapsed_ms: elapsedMs())
@@ -1033,6 +1072,14 @@ func dispatchCommand() -> JSONResult {
             )
         }
 
+        // 在同一次 explicit-setup 维护窗口内尝试精确重命名侧边栏会话；若 UI 改版失败则安全降级不阻断建槽！
+        let renameSnap = captureDesktopSnapshot(app: app, mw: mw)
+        let renameRes = renameConversationExplicit(axApp, convId: newConvId, title: targetSlotName)
+        let renameRestore = restoreDesktopSnapshot(renameSnap, app: app, axApp: axApp)
+        let allRestoreSteps = restoreSteps + renameRestore
+        let fallbackDesc = (renameRes.sidebarDesc ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalDisplayName = renameRes.ok ? (renameRes.appliedTitle ?? targetSlotName) : fallbackDesc
+
         return JSONResult(
             ok: true,
             code: 0,
@@ -1044,6 +1091,110 @@ func dispatchCommand() -> JSONResult {
             target_dir: projCanonical,
             conv_id: newConvId,
             conv_found: true,
+            sidebar_desc: renameRes.sidebarDesc,
+            display_name: finalDisplayName,
+            renamed: renameRes.ok,
+            rename_warning: renameRes.warning,
+            desktop_restored: restored || !renameRestore.isEmpty,
+            restore_steps: allRestoreSteps,
+            elapsed_ms: elapsedMs()
+        )
+    }
+
+    // MARK: - rename-slot (Explicit Maintenance Only — Refused Under strict-background!)
+
+    if cmd == "rename-slot" {
+        guard policy == .explicitSetup else {
+            return JSONResult(
+                ok: false,
+                code: HelperExitCode.strictBackgroundBlocked.rawValue,
+                policy: policy.rawValue,
+                error: "rename-slot 会操作侧边栏上下文菜单与重命名弹窗，strict-background 策略下禁止执行；必须显式传 --policy explicit-setup",
+                elapsed_ms: elapsedMs()
+            )
+        }
+        guard let convId = parseFlagValue("--conv-id"), !convId.isEmpty,
+              let rawName = parseFlagValue("--name"), !rawName.isEmpty else {
+            return JSONResult(ok: false, code: HelperExitCode.invalidArgs.rawValue, error: "rename-slot 需要 --conv-id 与 --name")
+        }
+        let cleanName = sanitizeSlotTitle(rawName)
+        guard !cleanName.isEmpty else {
+            return JSONResult(ok: false, code: HelperExitCode.invalidArgs.rawValue, error: "rename-slot 的 --name 清洗后不能为空")
+        }
+        let expectedAcct = parseFlagValue("--expected-account") ?? ""
+        let acct = resolveAccountAndConnectedFolders()
+        if !expectedAcct.isEmpty {
+            if acct.state == .ambiguousOrMissing || !matchesExpectedAccount(expectedAcct, actualAccount: acct.alias) {
+                return JSONResult(
+                    ok: false,
+                    code: HelperExitCode.accountAmbiguous.rawValue,
+                    policy: policy.rawValue,
+                    error: "活跃账号与槽位所属账号不一致（期望 \(expectedAcct)，实际 \(acct.alias ?? "unknown")）",
+                    account_state: acct.state.rawValue,
+                    active_user_alias: acct.alias,
+                    conv_id: convId,
+                    account_verified: false,
+                    elapsed_ms: elapsedMs()
+                )
+            }
+        }
+        let appRes = resolveGeminiApp(policy: .explicitSetup)
+        guard let app = appRes.app else {
+            return JSONResult(ok: false, code: appRes.code.rawValue, policy: policy.rawValue, error: appRes.error, elapsed_ms: elapsedMs())
+        }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        let winRes = resolveMainWindow(axApp, app: app, policy: .explicitSetup)
+        guard let mw = winRes.window else {
+            return JSONResult(ok: false, code: winRes.code.rawValue, policy: policy.rawValue, error: winRes.error, elapsed_ms: elapsedMs())
+        }
+        let sbRes = checkOrEnsureSidebarVisible(axApp, policy: .explicitSetup)
+        guard sbRes.ok else {
+            return JSONResult(ok: false, code: sbRes.code.rawValue, policy: policy.rawValue, error: sbRes.error, elapsed_ms: elapsedMs())
+        }
+
+        let snap = captureDesktopSnapshot(app: app, mw: mw)
+        var restoreSteps: [String] = []
+        var restored = false
+        func restoreOnce() {
+            if !restored {
+                restoreSteps = restoreDesktopSnapshot(snap, app: app, axApp: axApp)
+                restored = true
+            }
+        }
+        defer { restoreOnce() }
+
+        let renameRes = renameConversationExplicit(axApp, convId: convId, title: cleanName)
+        restoreOnce()
+        guard renameRes.ok else {
+            return JSONResult(
+                ok: false,
+                code: HelperExitCode.slotUnhealthy.rawValue,
+                policy: policy.rawValue,
+                error: renameRes.warning ?? "重命名会话失败",
+                account_state: acct.state.rawValue,
+                active_user_alias: acct.alias,
+                conv_id: convId,
+                sidebar_desc: renameRes.sidebarDesc,
+                renamed: false,
+                rename_warning: renameRes.warning,
+                desktop_restored: restored,
+                restore_steps: restoreSteps,
+                elapsed_ms: elapsedMs()
+            )
+        }
+        return JSONResult(
+            ok: true,
+            code: 0,
+            policy: policy.rawValue,
+            message: "slot_renamed",
+            account_state: acct.state.rawValue,
+            active_user_alias: acct.alias,
+            conv_id: convId,
+            conv_found: true,
+            account_verified: !expectedAcct.isEmpty ? true : nil,
+            sidebar_desc: renameRes.sidebarDesc,
+            display_name: renameRes.appliedTitle ?? cleanName,
+            renamed: true,
             desktop_restored: restored,
             restore_steps: restoreSteps,
             elapsed_ms: elapsedMs()

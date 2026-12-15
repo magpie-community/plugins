@@ -77,6 +77,31 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
 
+def sanitize_slot_name(raw: str) -> str:
+    """清洗并规范化侧边栏槽位显示名（去控制字符/换行、压缩空白、限长 64 字符）。"""
+    cleaned = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(raw or ""))
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) <= 64:
+        return collapsed
+    return collapsed[:64].strip()
+
+
+def format_default_slot_name(project_dir: str, index: int = 1, custom_base: str = "") -> str:
+    """生成项目槽位的标准侧边栏会话名称：
+    - 未指定 custom_base 时默认使用 `[GA] <项目名>`，第 2 个起自动追加 ` #<index>`；
+    - 指定 custom_base 时第 1 个保持原样，批量建槽（index >= 2）自动追加 ` #<index>`。
+    """
+    base = sanitize_slot_name(custom_base)
+    if not base:
+        proj_name = Path(canonical_path(project_dir)).name or "project"
+        base = sanitize_slot_name(f"[GA] {proj_name}")
+    if index <= 1:
+        return base
+    suffix = f" #{index}"
+    max_base = max(1, 64 - len(suffix))
+    return f"{base[:max_base].rstrip()}{suffix}"
+
+
 class TaskScheduler:
     """运行在本地托管守护进程内的唯一调度器。
 
@@ -534,6 +559,7 @@ class TaskScheduler:
             record.ipc_inside_repo = bundle.ipc_inside_repo
             record.metadata.update(
                 {
+                    "slot_name": slot.display_name,
                     "worktree_warnings": (wt_session.warnings if wt_session else []),
                     "worktree_dev_ino": (list(wt_session.worktree_dev_ino) if (wt_session and wt_session.worktree_dev_ino) else None),
                     "ipc_chain_dev_inos": [[d, i] for d, i in bundle.chain_dev_inos],
@@ -707,6 +733,7 @@ class TaskScheduler:
             "task_id": task_id,
             "attempt_id": attempt_id,
             "conv_id": slot.conv_id,
+            "slot_name": slot.display_name,
             "state": TaskState.QUEUED.value,
             "ipc_dir": str(bundle.attempt_dir),
             "ipc_inside_repo": bundle.ipc_inside_repo,
@@ -1590,6 +1617,13 @@ class TaskScheduler:
             "conv_id": (final_rec.conv_id if final_rec else rec.conv_id),
         }
 
+    def _resolve_task_slot_name(self, rec: TaskRecord) -> str:
+        if rec.account_alias and rec.conv_id:
+            slot = self.store.get_slot(rec.account_alias, rec.conv_id)
+            if slot is not None and slot.display_name:
+                return slot.display_name
+        return str(rec.metadata.get("slot_name") or "")
+
     def get_task_view(self, task_id: str, *, caller_id: str) -> dict[str, Any]:
         if caller_id == "*":
             return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "禁止使用通配符 caller_id='*'"}
@@ -1598,12 +1632,21 @@ class TaskScheduler:
             return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"任务不存在：{task_id}"}
         if rec.caller_id != caller_id:
             return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "无权访问其他调用者的任务"}
-        return {
+        slot_name = self._resolve_task_slot_name(rec)
+        task_dict = rec.to_dict()
+        task_dict["slot_name"] = slot_name
+        out: dict[str, Any] = {
             "ok": True,
             "code": 0,
-            "task": rec.to_dict(),
+            "slot_name": slot_name,
+            "task": task_dict,
             "events": self.store.list_events(task_id, limit=50),
         }
+        if rec.state == TaskState.WAITING_APPROVAL:
+            label = f"「{slot_name}」（{rec.conv_id}）" if slot_name else rec.conv_id
+            tool_hint = rec.waiting_tool_name or "待确认工具"
+            out["approval_hint"] = f"请在 Gemini.app 侧边栏打开会话 {label} 审批工具：{tool_hint}"
+        return out
 
     async def get_result_page_async(
         self,
@@ -1690,11 +1733,13 @@ class TaskScheduler:
                 "error": f"结果快照完整性校验失败：{exc}",
             }
 
+        slot_name = self._resolve_task_slot_name(rec)
         out: dict[str, Any] = {
             "ok": True,
             "code": 0,
             "task_id": rec.task_id,
             "conv_id": rec.conv_id,
+            "slot_name": slot_name,
             "state": rec.state.value,
             "protocol_delivered": rec.protocol_delivered,
             "quality_passed": rec.quality_passed,
@@ -1726,8 +1771,8 @@ class TaskScheduler:
                 }
         return out
 
-    async def prepare_pool(self, *, project_dir: str, count: int = 1) -> dict[str, Any]:
-        """显式维护操作：为指定项目预建专属槽位（唯一使用 explicit-setup 的路径）。"""
+    async def prepare_pool(self, *, project_dir: str, count: int = 1, name: str = "") -> dict[str, Any]:
+        """显式维护操作：为指定项目预建专属槽位并命名（仅在 explicit-setup 下执行）。"""
         cproj = canonical_path(project_dir)
         if not Path(cproj).is_dir():
             return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"项目目录不存在：{cproj}"}
@@ -1742,8 +1787,35 @@ class TaskScheduler:
         cmount = canonical_path(str(data_m.get("mount_dir") or ""))
         created: list[dict[str, Any]] = []
         n = max(1, min(5, int(count)))
-        for _ in range(n):
-            rc_p, data_p = await self._run_ax(self.ax.prepare_slot, mount_dir=cmount, project_dir=cproj)
+
+        existing_slots = [
+            s for s in self.store.list_slots(account_alias=acct, canonical_project=cproj)
+            if s.state != SlotState.RETIRED
+        ]
+        used_names = {s.display_name for s in existing_slots if s.display_name}
+        next_seq = len(existing_slots) + 1
+        custom_base = sanitize_slot_name(name)
+
+        prep_params = inspect.signature(self.ax.prepare_slot).parameters
+        supports_slot_name = "slot_name" in prep_params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in prep_params.values()
+        )
+
+        for i in range(n):
+            if custom_base:
+                target_name = format_default_slot_name(cproj, index=(i + 1 if n > 1 else 1), custom_base=custom_base)
+            else:
+                target_name = format_default_slot_name(cproj, index=next_seq)
+                while target_name in used_names:
+                    next_seq += 1
+                    target_name = format_default_slot_name(cproj, index=next_seq)
+                next_seq += 1
+            used_names.add(target_name)
+
+            prep_kwargs: dict[str, Any] = {"mount_dir": cmount, "project_dir": cproj}
+            if supports_slot_name:
+                prep_kwargs["slot_name"] = target_name
+            rc_p, data_p = await self._run_ax(self.ax.prepare_slot, **prep_kwargs)
             cid = str(data_p.get("conv_id") or "")
             raw_cands = data_p.get("candidate_conv_ids")
             cand_ids = [str(x) for x in raw_cands if str(x)] if isinstance(raw_cands, list) else []
@@ -1771,15 +1843,117 @@ class TaskScheduler:
                     "quarantined_conv_ids": quarantined_ids,
                     "created": created,
                 }
+
+            renamed_flag = data_p.get("renamed")
+            rename_warning = str(data_p.get("rename_warning") or "")
+            raw_display = sanitize_slot_name(str(data_p.get("display_name") or ""))
+            if renamed_flag is False:
+                # 若原生重命名降级失败，如实记录侧边栏标题（或留空），绝不误报未生效的标题
+                effective_name = raw_display
+            else:
+                effective_name = raw_display or target_name
+
             slot = self.store.register_slot(
                 account_alias=acct,
                 conv_id=cid,
                 canonical_mount=cmount,
                 canonical_project=cproj,
                 state=SlotState.AVAILABLE,
+                display_name=effective_name,
             )
-            created.append(slot.to_dict())
+            entry = slot.to_dict()
+            if renamed_flag is not None:
+                entry["renamed"] = bool(renamed_flag)
+            if rename_warning:
+                entry["rename_warning"] = rename_warning
+            created.append(entry)
         return {"ok": True, "code": 0, "account_alias": acct, "mount_dir": cmount, "project_dir": cproj, "created": created}
+
+    async def rename_slot(
+        self,
+        *,
+        conv_id: str,
+        name: str,
+        account_alias: str = "",
+    ) -> dict[str, Any]:
+        """显式维护操作：重命名槽位池中的指定会话（严格拒绝改名正在执行的在途槽位）。"""
+        cid = str(conv_id or "").strip()
+        clean_name = sanitize_slot_name(name)
+        if not cid:
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "conv_id 不能为空"}
+        if not clean_name:
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "新名称清洗后不能为空"}
+
+        loop = asyncio.get_running_loop()
+        async with self._get_ax_lock():
+            acct = str(account_alias or "").strip()
+            if not acct:
+                rc_chk, data_chk = await loop.run_in_executor(self._ax_executor, self.ax.check)
+                if rc_chk != 0 or not data_chk.get("ok"):
+                    return {
+                        "ok": False,
+                        "code": int(data_chk.get("code") or rc_chk or ExitCode.ACCOUNT_AMBIGUOUS),
+                        "error": str(data_chk.get("error") or "无法确定当前活跃账号"),
+                    }
+                acct = str(data_chk.get("active_user_alias") or "").strip()
+                if not acct:
+                    return {
+                        "ok": False,
+                        "code": int(ExitCode.ACCOUNT_AMBIGUOUS),
+                        "error": "未能唯一确定当前活跃账号，请显式指定 --account",
+                    }
+
+            slot = self.store.get_slot(acct, cid)
+            if slot is None:
+                return {
+                    "ok": False,
+                    "code": int(ExitCode.UNMOUNTED_OR_NO_SLOT),
+                    "error": f"账号 {acct} 的槽位池中未找到会话：{cid}",
+                    "account_alias": acct,
+                    "conv_id": cid,
+                }
+            if slot.state in {SlotState.LEASED, SlotState.INITIALIZING} or slot.active_task_id:
+                return {
+                    "ok": False,
+                    "code": int(ExitCode.RATE_LIMITED),
+                    "error": f"槽位 {cid} 当前处于 {slot.state.value}（active_task_id={slot.active_task_id or 'none'}），禁止对正在执行任务的槽位重命名",
+                    "account_alias": acct,
+                    "conv_id": cid,
+                    "slot_state": slot.state.value,
+                }
+
+            rc_r, data_r = await loop.run_in_executor(
+                self._ax_executor,
+                lambda: self.ax.rename_slot(
+                    conv_id=cid,
+                    name=clean_name,
+                    expected_account=acct,
+                ),
+            )
+
+        if rc_r != 0 or not data_r.get("ok"):
+            return {
+                "ok": False,
+                "code": int(data_r.get("code") or rc_r or ExitCode.SLOT_UNHEALTHY_OR_QUARANTINED),
+                "error": str(data_r.get("error") or data_r.get("rename_warning") or "重命名槽位失败"),
+                "account_alias": acct,
+                "conv_id": cid,
+                "renamed": False,
+                "sidebar_desc": data_r.get("sidebar_desc"),
+            }
+
+        final_name = sanitize_slot_name(str(data_r.get("display_name") or "")) or clean_name
+        updated = self.store.update_slot_display_name(acct, cid, final_name)
+        return {
+            "ok": True,
+            "code": 0,
+            "account_alias": acct,
+            "conv_id": cid,
+            "display_name": final_name,
+            "renamed": True,
+            "sidebar_desc": data_r.get("sidebar_desc"),
+            "slot": (updated.to_dict() if updated else slot.to_dict()),
+        }
 
     async def doctor(self) -> dict[str, Any]:
         """纯只读环境体检（不触碰 Gemini.app UI，不改任何配置，也不干扰运行任务的日志游标）。"""

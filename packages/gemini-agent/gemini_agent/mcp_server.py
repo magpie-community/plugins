@@ -421,8 +421,26 @@ class AsyncMcpServer:
             return _tool_result(resp, is_error=not bool(resp.get("ok")))
 
         if name == "capabilities":
-            doc = await self.client.call("doctor", {})
-            gs = await self.client.call("guardrails_status", {})
+            doc: Optional[dict[str, Any]] = None
+            guardrails_snap: Optional[dict[str, Any]] = None
+            ping = await self.client.ping(timeout_sec=1.0)
+            if ping is not None:
+                try:
+                    doc = await self.client.call("doctor", {}, auto_start=False)
+                    gs = await self.client.call("guardrails_status", {}, auto_start=False)
+                    guardrails_snap = gs.get("guardrails")
+                except Exception:
+                    doc = None
+            if doc is None:
+                # 纯只读体检绝不拉起常驻守护进程：无活跃 Daemon 时直接在进程内只读探测并释放线程池
+                from gemini_agent.scheduler import TaskScheduler
+
+                sched = TaskScheduler(self.config)
+                try:
+                    doc = await sched.doctor()
+                    guardrails_snap = sched.store.check_guardrails(self.config.guardrails).snapshot
+                finally:
+                    await sched.shutdown()
             return _tool_result(
                 {
                     "ok": True,
@@ -430,7 +448,7 @@ class AsyncMcpServer:
                     "policy": "strict-background",
                     "tool_approval_default": "manual",
                     "caller_id": self.caller_id,
-                    "guardrails": gs.get("guardrails"),
+                    "guardrails": guardrails_snap,
                     "doctor": doc,
                 },
                 is_error=False,
@@ -504,6 +522,7 @@ class AsyncMcpServer:
                                     "ok": False,
                                     "task_id": tid,
                                     "conv_id": task.get("conv_id") or sub.get("conv_id"),
+                                    "slot_name": task.get("slot_name") or sub.get("slot_name") or "",
                                     "state": st,
                                     "exit_code": res_page.get("code") or 1,
                                     "error": res_page.get("error") or "读取冻结结果快照失败",
@@ -515,6 +534,7 @@ class AsyncMcpServer:
                             "ok": st in ("completed", "partial"),
                             "task_id": tid,
                             "conv_id": task.get("conv_id") or sub.get("conv_id"),
+                            "slot_name": task.get("slot_name") or sub.get("slot_name") or "",
                             "state": st,
                             "exit_code": task.get("exit_code"),
                             "error": task.get("error"),

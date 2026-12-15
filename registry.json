@@ -712,8 +712,8 @@
     "community": true,
     "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/gemini-agent/magpie_plugin/icon.svg",
     "summary": {
-      "en": "Strict-background, zero-popup macOS Gemini.app Task Mode subagent tools for every agent: local supervisor daemon, SQLite WAL state store, optional Git worktree write isolation, and automatic @mention local MCP passthrough. Requires macOS and Gemini.app; manual tool approval and allowPreparePool=false by default.",
-      "zh": "为所有 Agent 提供纯后台、零弹窗的 macOS Gemini.app 任务模式子代理工具：本地守护进程托管、SQLite WAL 状态机、可选 Git worktree 写隔离及自定义本地 MCP 自动 @mention 透传。需 macOS 与 Gemini.app；默认人工工具审批且 allowPreparePool=false。"
+      "en": "Strict-background, zero-popup macOS Gemini.app Task Mode subagent tools for every agent: on-demand local supervisor daemon (auto-exits when idle), SQLite WAL state store, optional Git worktree write isolation, and automatic @mention local MCP passthrough. Requires macOS and Gemini.app; manual tool approval and allowPreparePool=false by default.",
+      "zh": "为所有 Agent 提供纯后台、零弹窗的 macOS Gemini.app 任务模式子代理工具：按需拉起且闲置自动退出的本地守护进程、SQLite WAL 状态机、可选 Git worktree 写隔离及自定义本地 MCP 自动 @mention 透传。需 macOS 与 Gemini.app；默认人工工具审批且 allowPreparePool=false。"
     }
   }
 ]

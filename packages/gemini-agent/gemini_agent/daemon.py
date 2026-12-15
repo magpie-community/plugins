@@ -68,6 +68,9 @@ class SupervisorDaemon:
         self._stop_event_loop: Optional[asyncio.AbstractEventLoop] = None
         self._lock_file: Optional[TextIO] = None
         self._bound_sock_stat: Optional[tuple[int, int]] = None
+        self._last_activity_mono: float = time.monotonic()
+        self._active_rpc_clients: int = 0
+        self._idle_watch_task: Optional[asyncio.Task[None]] = None
 
     def _get_stop_event(self) -> asyncio.Event:
         loop = asyncio.get_running_loop()
@@ -160,6 +163,13 @@ class SupervisorDaemon:
                 mode=0o600,
                 private_parent=True,
             )
+            self._last_activity_mono = time.monotonic()
+            idle_sec = float(getattr(self.config, "daemon_idle_timeout_sec", 900.0) or 0.0)
+            if idle_sec > 0.0:
+                self._idle_watch_task = asyncio.create_task(
+                    self._idle_watchdog_loop(),
+                    name="daemon-idle-watchdog",
+                )
         except BaseException:
             if self._server is not None:
                 self._server.close()
@@ -185,7 +195,55 @@ class SupervisorDaemon:
         finally:
             await self.stop()
 
+    def _is_idle(self) -> bool:
+        if self._active_rpc_clients > 0:
+            return False
+        if (
+            self.scheduler._running_coros
+            or self.scheduler._inflight_submits
+            or self.scheduler._orphan_cleanup_tasks
+        ):
+            return False
+        try:
+            active_tasks = self.scheduler.store.list_tasks(
+                caller_id=None,
+                allow_all_callers=True,
+                include_terminal=False,
+                limit=1,
+            )
+            if active_tasks:
+                return False
+        except Exception:
+            return False
+        return True
+
+    async def _idle_watchdog_loop(self) -> None:
+        timeout_sec = float(getattr(self.config, "daemon_idle_timeout_sec", 900.0) or 0.0)
+        if timeout_sec <= 0.0:
+            return
+        check_interval = min(5.0, max(0.05, timeout_sec / 4.0))
+        stop_ev = self._get_stop_event()
+        while not stop_ev.is_set():
+            try:
+                await asyncio.wait_for(stop_ev.wait(), timeout=check_interval)
+                return
+            except asyncio.TimeoutError:
+                pass
+            if not self._is_idle():
+                self._last_activity_mono = time.monotonic()
+                continue
+            if (time.monotonic() - self._last_activity_mono) >= timeout_sec:
+                stop_ev.set()
+                return
+
     async def stop(self) -> None:
+        if self._idle_watch_task is not None:
+            self._idle_watch_task.cancel()
+            try:
+                await self._idle_watch_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._idle_watch_task = None
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -210,6 +268,8 @@ class SupervisorDaemon:
         self._release_instance_lock()
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._active_rpc_clients += 1
+        self._last_activity_mono = time.monotonic()
         try:
             while True:
                 try:
@@ -221,6 +281,7 @@ class SupervisorDaemon:
                     break
                 if not raw:
                     break
+                self._last_activity_mono = time.monotonic()
                 try:
                     req = _strict_json_loads(raw.decode("utf-8"))
                     if not isinstance(req, dict):
@@ -229,11 +290,14 @@ class SupervisorDaemon:
                     resp = {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"无效请求：{exc}"}
                 else:
                     resp = await self._dispatch_rpc(req)
+                self._last_activity_mono = time.monotonic()
                 writer.write((json.dumps(resp, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
                 await writer.drain()
         except (ConnectionResetError, BrokenPipeError):
             pass
         finally:
+            self._active_rpc_clients = max(0, self._active_rpc_clients - 1)
+            self._last_activity_mono = time.monotonic()
             writer.close()
             try:
                 await writer.wait_closed()
@@ -330,6 +394,14 @@ class SupervisorDaemon:
                 return await self.scheduler.prepare_pool(
                     project_dir=str(params.get("project_dir") or ""),
                     count=int(params.get("count") or 1),
+                    name=str(params.get("name") or ""),
+                )
+
+            if method == "rename_slot":
+                return await self.scheduler.rename_slot(
+                    conv_id=str(params.get("conv_id") or ""),
+                    name=str(params.get("name") or ""),
+                    account_alias=str(params.get("account_alias") or ""),
                 )
 
             if method == "pool_status":
@@ -411,6 +483,7 @@ class DaemonClient:
         else:
             env["PYTHONPATH"] = pkg_root
         env["GEMINI_AGENT_STATE_DIR"] = str(self.config.state_dir)
+        env["GEMINI_AGENT_DAEMON_IDLE_TIMEOUT_SEC"] = str(self.config.daemon_idle_timeout_sec)
         if self.config.helper_bin_override is not None:
             env["GEMINI_AGENT_HELPER_BIN"] = str(self.config.helper_bin_override)
         # 脱离当前进程会话独立常驻，防止 MCP stdio 关闭时被 SIGTERM/SIGHUP 连带杀掉
