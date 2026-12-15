@@ -93,6 +93,13 @@ test("packages with credits left are display rows of their own", async () => {
     { name: "活动赠送", display: "120.5 credits", amount: 0, limit: 0, unit: "credits", aside: true, runsOutAt: new Date(day).toISOString(), runsOut: 120.5 },
     { name: "Add-on", display: "40 credits", amount: 0, limit: 0, unit: "credits", aside: true, runsOutAt: new Date(soon).toISOString(), runsOut: 40 },
   ])
+  // a run of check-ins goes out as its three soonest, not a dozen rows
+  const many = Date.now() + 86400_000
+  const rows = Array.from({ length: 8 }, (_, i) => ({
+    PackageCode: "TCACA_code_007_x", PackageName: "Buddy 加油站签到", CapacityType: 1, CapacityUnit: "credits",
+    CycleCapacityRemainPrecise: "100", DeductionEndTime: many + i * 86400_000,
+  }))
+  expect(_internal.packageBatches(rows)).toHaveLength(3)
 })
 
 test("counts and plans as Go says them", () => {
