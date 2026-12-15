@@ -690,49 +690,62 @@ async function streamChat(payload, onEvent, signal) {
     credentials: "omit",
     cache: "no-store",
     signal: signal
+  }).then(function (res) { return readEvents(res, onEvent); });
+}
+
+/* 回到页面时接上还在跑的那一轮：服务从头重放这轮发过的事件，再接着送。
+   这轮已经结束（或服务换过一份、不知道它）时 resolve(false)。 */
+function attachTurn(id, onEvent, signal) {
+  return fetch("api/chat/attach?id=" + encodeURIComponent(id), {
+    headers: authHeaders(), credentials: "omit", cache: "no-store", signal: signal
   }).then(function (res) {
-    if (!res.ok) {
-      return res.text().then(function (text) {
-        var msg = text.slice(0, 300);
-        var parsed = null;
-        try { parsed = JSON.parse(text); msg = parsed.error || msg; } catch (e) { /* 原样 */ }
-        reloadForToken(res, parsed);
-        throw new Error("请求失败：" + (msg || res.status));
-      });
-    }
-    tokenTaken = true;
-    if (!res.body) throw new Error("浏览器不支持流式读取");
-    var reader = res.body.getReader();
-    var decoder = new TextDecoder("utf-8");
-    var buffer = "";
-    function pump(block) {
-      var evt = parseEventBlock(block);
-      if (evt) onEvent(evt);
-    }
-    function drain() {
-      var idx;
-      while ((idx = buffer.search(/\r?\n\r?\n/)) >= 0) {
-        var block = buffer.slice(0, idx);
-        var rest = buffer.slice(idx);
-        var sep = /^\r?\n\r?\n/.exec(rest);
-        buffer = rest.slice(sep ? sep[0].length : 2);
-        if (block.trim()) pump(block);
-      }
-    }
-    function loop() {
-      return reader.read().then(function (chunk) {
-        if (chunk.done) {
-          buffer += decoder.decode();
-          if (buffer.trim()) pump(buffer);
-          return;
-        }
-        buffer += decoder.decode(chunk.value, { stream: true });
-        drain();
-        return loop();
-      });
-    }
-    return loop();
+    if (res.status === 404) return false;
+    return readEvents(res, onEvent).then(function () { return true; });
   });
+}
+
+function readEvents(res, onEvent) {
+  if (!res.ok) {
+    return res.text().then(function (text) {
+      var msg = text.slice(0, 300);
+      var parsed = null;
+      try { parsed = JSON.parse(text); msg = parsed.error || msg; } catch (e) { /* 原样 */ }
+      reloadForToken(res, parsed);
+      throw new Error("请求失败：" + (msg || res.status));
+    });
+  }
+  tokenTaken = true;
+  if (!res.body) throw new Error("浏览器不支持流式读取");
+  var reader = res.body.getReader();
+  var decoder = new TextDecoder("utf-8");
+  var buffer = "";
+  function pump(block) {
+    var evt = parseEventBlock(block);
+    if (evt) onEvent(evt);
+  }
+  function drain() {
+    var idx;
+    while ((idx = buffer.search(/\r?\n\r?\n/)) >= 0) {
+      var block = buffer.slice(0, idx);
+      var rest = buffer.slice(idx);
+      var sep = /^\r?\n\r?\n/.exec(rest);
+      buffer = rest.slice(sep ? sep[0].length : 2);
+      if (block.trim()) pump(block);
+    }
+  }
+  function loop() {
+    return reader.read().then(function (chunk) {
+      if (chunk.done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) pump(buffer);
+        return;
+      }
+      buffer += decoder.decode(chunk.value, { stream: true });
+      drain();
+      return loop();
+    });
+  }
+  return loop();
 }
 
 /* ================= 设置 ================= */
@@ -1768,12 +1781,82 @@ function openConversation(id) {
     state.messages = (conv.messages || []).map(normalizeMessage);
     renderMessages();
     renderSessions();
+    var last = state.messages[state.messages.length - 1];
+    if (last && last.role === "assistant" && last.running && last.turn) resumeTurn(conv.id, last);
     scrollBottom(true);
   }).catch(function (err) {
     if (request === conversationRequest) toast("打开对话失败：" + err.message, true);
   }).finally(function () {
     if (request === conversationRequest) conversationRequest = null;
   });
+}
+
+/* 这份对话的最后一条回复还在跑（发出后页面离开过）：接上服务那边的这一轮，
+   重放已经发出的部分，再接着收；停止键照旧能停它。服务已经不知道这一轮
+   （刚答完写了盘，或者服务中途重启过），就再读一次盘：答完了显示整条，
+   没答完就标成中断，不让它凭空消失，也不一直转圈。 */
+function resumeTurn(convId, msg) {
+  var id = msg.turn;
+  var fresh = {
+    role: "assistant", content: "", reasoning: "", toolCalls: [], usage: null, ms: 0, error: "",
+    model: msg.model, stopped: false, streamStartedAt: 0, burstMode: false, running: true, turn: id
+  };
+  var at = state.messages.indexOf(msg);
+  if (at < 0) return;
+  state.messages[at] = fresh;
+  var messages = state.messages;
+  var box = $("#stream");
+  var refs = buildTurn(fresh, false);
+  if (box.lastChild) box.replaceChild(refs.root, box.lastChild); else box.appendChild(refs.root);
+  state.busy = true;
+  state.stopped = false;
+  state.clientId = id;
+  state.abort = new AbortController();
+  updateSend();
+  forageBegin(refs);
+  var mine = function () { return state.messages === messages && state.clientId === id; };
+  attachTurn(id, function (evt) { if (mine()) handleEvent(evt, refs); }, state.abort.signal).then(function (live) {
+    if (!mine()) return;
+    if (live) { finish(refs); return; }
+    return api("api/conversations/" + encodeURIComponent(convId)).then(function (conv) {
+      if (!mine()) return;
+      var saved = null;
+      (conv && conv.messages || []).forEach(function (m) { if (m && m.role === "assistant" && m.turn === id) saved = m; });
+      if (saved && !saved.running) {
+        state.messages[at] = normalizeMessage(saved);
+        forageClearTimers();
+        state.busy = false;
+        state.abort = null;
+        updateSend();
+        renderMessages();
+        scrollBottom(true);
+        return;
+      }
+      fresh.error = "回复中断了：对话服务在它答完之前停了（magpie 或插件重启过）。可以再发一次。";
+      refs.err.textContent = fresh.error;
+      refs.err.hidden = false;
+      finish(refs);
+    });
+  }).catch(function (err) {
+    if (!mine()) return;
+    if (err && (err.name === "AbortError" || state.stopped)) fresh.stopped = true;
+    else {
+      fresh.error = "请求出错：" + (err && err.message ? err.message : String(err));
+      refs.err.textContent = fresh.error;
+      refs.err.hidden = false;
+    }
+    finish(refs);
+  });
+}
+
+/* 页面打开时还有在跑的轮次（发出后离开过页面）：打开它所在的对话并接上 */
+function resumeRunning() {
+  return api("api/chat/running").then(function (data) {
+    var items = ((data && data.items) || []).slice();
+    if (!items.length || state.busy || state.messages.length || state.convId || conversationRequest) return;
+    items.sort(function (a, b) { return (b.started || 0) - (a.started || 0); });
+    return openConversation(items[0].convId);
+  }).catch(function () { /* 旧服务没有这个接口：照旧打开空白的新对话 */ });
 }
 
 function normalizeMessage(m) {
@@ -1799,7 +1882,9 @@ function normalizeMessage(m) {
     ms: Number(m.ms || 0),
     // 这一轮"从按下发送到回答完"的耗时，重新打开对话时底部那行要显示它
     forageMs: Number(m.forageMs || 0),
-    error: ""
+    error: String(m.error || ""),
+    running: Boolean(m.running),
+    turn: String(m.turn || "")
   };
 }
 
@@ -1844,6 +1929,10 @@ function persistConversation() {
         usage: m.usage || undefined,
         model: m.model || undefined,
         stopped: m.stopped || undefined,
+        error: m.error || undefined,
+        // 这一轮还在跑：页面离开也照样跑完，由服务把回复写回这条（见 lib/server.mjs startTurn）
+        running: m.running || undefined,
+        turn: m.turn || undefined,
         ms: m.ms || 0,
         forageMs: m.forageMs || 0
       };
@@ -2522,7 +2611,9 @@ function send() {
     // 这一轮第一次收到文字的时刻，用来判断"一次性输出"时该用多快的流速
     streamStartedAt: 0,
     // 是否正处于"一次给一大段"的加速播放状态
-    burstMode: false
+    burstMode: false,
+    running: true,
+    turn: ""
   };
   state.messages.push(userMsg, asstMsg);
 
@@ -2550,9 +2641,13 @@ function send() {
   state.busy = true;
   state.stopped = false;
   state.clientId = uid("c");
+  asstMsg.turn = state.clientId;
   state.abort = new AbortController();
   updateSend();
   scrollBottom(true);
+  // 发出去之前先存：这条消息和「还在回答」的回复都在盘上了，页面这时离开、
+  // 回来，对话都在；回复由服务跑完写进来（chen 在 Discord：思考时切走，新对话整个没了）
+  var kept = persistConversation();
 
   var payload = {
     messages: state.messages.slice(0, -1),
@@ -2562,13 +2657,14 @@ function send() {
     temperature: Number(state.settings.temperature),
     maxTokens: Number(state.settings.maxTokens) || 0,
     useTools: wantsTools(state.settings),
-    clientId: state.clientId
+    clientId: state.clientId,
+    convId: state.convId
   };
   var started = Date.now();
   forageBegin(refs); // 开始计时：从按下发送到这一轮结束，显示在这条回复的底部
 
   // 服务端按存下来的设置挑 MCP 服务器：刚拨的开关还在 320ms 的防抖里没存，先存了再发
-  var saved = saveTimer ? flushSettings() : Promise.resolve();
+  var saved = Promise.all([saveTimer ? flushSettings() : Promise.resolve(), kept]);
   saved.then(function () { return streamChat(payload, function (evt) { handleEvent(evt, refs); }, state.abort.signal); })
     .then(function () {
       if (!asstMsg.ms) asstMsg.ms = Date.now() - started;
@@ -2766,6 +2862,7 @@ function forageEnd(refs, ok, stopped) {
 }
 
 function finish(refs) {
+  if (refs.msg) refs.msg.running = false;
   state.busy = false;
   state.abort = null;
   state.stopped = false;
@@ -3005,7 +3102,7 @@ function boot() {
     $("#version").textContent = "v" + (data.version || "0.1.0");
     if (data.error) toast("网关异常：" + data.error, true);
     else if (!state.models.length) toast("网关没有返回模型，检查 magpie 是否在运行", true);
-    return loadConversations();
+    return loadConversations().then(resumeRunning);
   }).catch(function (err) {
     // 界面先画出来了，只是数据还没到 —— 服务可能还在起（宿主刚被拉起、
     // 或者端口还被上一个进程占着）。这里自动等一会儿再试，别弹个红字就完事。

@@ -307,6 +307,8 @@ test.each([
     renderMessages = () => globalThis.opened.resolve();
     handleEvent = (event, refs) => { if (event.type === "delta") refs.msg.content += event.text; };
     finish = refs => {
+      // as finish() does: the reply is no longer running, or reopening the chat attaches to it
+      refs.msg.running = false;
       state.busy = false;
       if (refs.msg.error) globalThis.finished.reject(new Error(refs.msg.error));
       else persistConversation().then(() => globalThis.finished.resolve());
@@ -462,7 +464,10 @@ test.each(["saved", "lost"])("overlapping saves use one record in order after a 
 
 test.each(["new", "blank", "send", "other", "delete", "delete-target", "rename"])("a late conversation read cannot replace a newer %s action", async action => {
   const page = attachmentPage(`
-    api = (path, options) => (path.endsWith("/late") || path.endsWith("/original")) && !options ? globalThis.loading.promise : globalThis.other.promise;
+    api = (path, options) => (path.endsWith("/late") || path.endsWith("/original")) && !options ? globalThis.loading.promise
+      // send saves the chat before it streams (a page left mid-answer keeps it): that save answers at once
+      : path === "api/conversations" && options && options.method === "POST" ? Promise.resolve(null)
+      : globalThis.other.promise;
     el = () => globalThis.renameInput;
     buildTurn = msg => ({ msg, root: {}, err: {} });
     autoGrow = forageBegin = () => {};
@@ -986,6 +991,165 @@ test.each(["stopped", "error"])("an interrupted %s round keeps completed history
   expect(page.warnings).toEqual([])
 })
 
+// ---------- a turn goes on when its page goes (chen on Discord) ----------
+// A first message in a new chat, the page left while the model still thinks,
+// and back: the chat and the reply were both gone. The service cut the
+// gateway's request when the page's stream closed, and the page saved the
+// chat only once the reply was in.
+
+// a gateway reply held before its first token, as a model thinking
+function heldReply() {
+  const held = { aborted: false }
+  held.gate = new Promise((r) => (held.release = r))
+  chatReply = () => new Response(new ReadableStream({
+    async start(c) {
+      await held.gate
+      if (held.aborted) return
+      const enc = new TextEncoder()
+      c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "想好了：" } }] })}\n\n`))
+      c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "甲乙丙" }, finish_reason: "stop" }] })}\n\n`))
+      c.enqueue(enc.encode("data: [DONE]\n\n"))
+      c.close()
+    },
+    cancel() { held.aborted = true },
+  }), { headers: { "content-type": "text/event-stream" } })
+  return held
+}
+
+// a chat request whose page can go away: resolves once its stream has begun
+function openChat(body) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method: "POST", path: "/api/chat",
+      headers: { host: `127.0.0.1:${port}`, ...json, origin: "null", "x-magpie-chat-token": token } }, (res) => resolve({ req, res }))
+    req.on("error", reject)
+    req.end(JSON.stringify(body))
+  })
+}
+
+// a page attaching to a running turn: resolves once the service listens for it
+// (its headers go out as it starts listening), with the whole body to come
+function attach(id) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method: "GET", path: "/api/chat/attach?id=" + id,
+      headers: { host: `127.0.0.1:${port}`, "x-magpie-chat-token": token } }, (res) => {
+      let data = ""
+      res.setEncoding("utf8")
+      const body = new Promise((done) => { res.on("data", (c) => (data += c)); res.on("end", () => done(data)) })
+      resolve({ status: res.statusCode, body })
+    })
+    req.on("error", reject)
+    req.end()
+  })
+}
+
+const waitFor = async (fn, ms = 5000) => {
+  const end = Date.now() + ms
+  for (;;) {
+    const v = await fn()
+    if (v || Date.now() > end) return v
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+async function keptChat(clientId) {
+  const h = { ...json, "x-magpie-chat-token": token }
+  // what the page saves before it sends: the message and a reply still running
+  const conv = JSON.parse((await raw("POST", "/api/conversations", h, { messages: [
+    { role: "user", content: "帮我想三个名字" },
+    { role: "assistant", content: "", running: true, turn: clientId },
+  ] })).body)
+  const read = async () => JSON.parse((await raw("GET", "/api/conversations/" + conv.id, h)).body)
+  return { conv, read, h }
+}
+
+test("a turn whose page goes away runs to its end at the gateway, and its reply is written into the chat", async () => {
+  const held = heldReply()
+  try {
+    const { conv, read, h } = await keptChat("c_gone")
+    const { req } = await openChat({ ...chatBody, clientId: "c_gone", convId: conv.id })
+    req.destroy() // the page goes, before the first token
+    const running = JSON.parse((await raw("GET", "/api/chat/running", h)).body).items
+    expect(running.map((t) => [t.id, t.convId])).toEqual([["c_gone", conv.id]])
+    await new Promise((r) => setTimeout(r, 100))
+    expect(held.aborted).toBe(false)
+    held.release()
+    const reply = await waitFor(async () => { const m = (await read()).messages[1]; return m.content ? m : null })
+    expect(reply).toMatchObject({ role: "assistant", content: "想好了：甲乙丙", model: "fake/model", turn: "c_gone" })
+    expect(reply.running).toBeUndefined()
+    expect((await read()).messages[0]).toMatchObject({ role: "user", content: "帮我想三个名字" })
+    expect(JSON.parse((await raw("GET", "/api/chat/running", h)).body).items).toEqual([])
+    expect((await raw("GET", "/api/chat/attach?id=c_gone", h)).status).toBe(404)
+  } finally {
+    held.release()
+    chatReply = null
+  }
+})
+
+test("a page that comes back gets the turn from its start, and its Stop still ends it", async () => {
+  const held = heldReply()
+  try {
+    const { conv, read, h } = await keptChat("c_back")
+    const { req } = await openChat({ ...chatBody, clientId: "c_back", convId: conv.id })
+    req.destroy()
+    // back, and the reply comes in: every event, from the start
+    const attached = await attach("c_back")
+    expect(attached.status).toBe(200)
+    held.release()
+    const events = (await attached.body).split("\n\n").filter(Boolean).map((b) => JSON.parse(b.split("\n").find((l) => l.startsWith("data: ")).slice(6)))
+    expect(events[0]).toMatchObject({ type: "start", model: "fake/model" }) // sent before the page came back
+    expect(events.filter((e) => e.type === "delta").map((e) => e.text).join("")).toBe("想好了：甲乙丙")
+    expect(events.at(-1).type).toBe("done")
+    // the reply is on disk before the page's stream ends, so the page's own save comes after it
+    expect((await read()).messages[1].content).toBe("想好了：甲乙丙")
+  } finally {
+    held.release()
+    chatReply = null
+  }
+  const held2 = heldReply()
+  try {
+    const { conv, read, h } = await keptChat("c_stop")
+    const { req } = await openChat({ ...chatBody, clientId: "c_stop", convId: conv.id })
+    req.destroy()
+    const attached = await attach("c_stop")
+    expect(attached.status).toBe(200)
+    expect(JSON.parse((await raw("POST", "/api/chat/stop", h, { clientId: "c_stop" })).body).ok).toBe(true)
+    expect(await waitFor(() => held2.aborted)).toBe(true)
+    expect(await attached.body).toContain('"stopped":true')
+    expect(await waitFor(async () => (await read()).messages[1].stopped)).toBe(true)
+  } finally {
+    held2.release()
+    chatReply = null
+  }
+})
+
+test("a turn with nowhere to keep its reply (no chat id) still ends when its page goes", async () => {
+  const held = heldReply()
+  try {
+    const { req } = await openChat({ ...chatBody, clientId: "c_nochat" })
+    req.destroy()
+    expect(await waitFor(() => held.aborted)).toBe(true)
+  } finally {
+    held.release()
+    chatReply = null
+  }
+})
+
+test("the service never writes back a chat that was deleted while its turn ran", async () => {
+  const held = heldReply()
+  try {
+    const { conv, h } = await keptChat("c_deleted")
+    const { req } = await openChat({ ...chatBody, clientId: "c_deleted", convId: conv.id })
+    req.destroy()
+    expect((await raw("DELETE", "/api/conversations/" + conv.id, h)).status).toBe(200)
+    held.release()
+    await waitFor(async () => !JSON.parse((await raw("GET", "/api/chat/running", h)).body).items.length)
+    expect(existsSync(join(cfg, "magpie-chat", "conversations", conv.id + ".json"))).toBe(false)
+  } finally {
+    held.release()
+    chatReply = null
+  }
+})
+
 test("conversations save and list with the token", async () => {
   const h = { ...json, origin: "null", "x-magpie-chat-token": token }
   const saved = JSON.parse((await raw("POST", "/api/conversations", h, { title: "t", messages: [{ role: "user", content: "x" }] })).body)
@@ -1337,7 +1501,8 @@ test("the chat UI asks for tools when mcpAll is on with nothing ticked, and flus
   expect(wantsTools({ mcp: [], mcpAll: false })).toBe(false)
   expect(app).toContain("useTools: wantsTools(state.settings)")
   // the server picks servers from the saved settings, so a switch flipped just before sending is saved first
-  expect(app).toMatch(/var saved = saveTimer \? flushSettings\(\) : Promise\.resolve\(\);\s*saved\.then\(function \(\) \{ return streamChat\(/)
+  // (and the chat with this message in it is saved first too, so leaving mid-answer keeps it)
+  expect(app).toMatch(/var saved = Promise\.all\(\[saveTimer \? flushSettings\(\) : Promise\.resolve\(\), kept\]\);\s*saved\.then\(function \(\) \{ return streamChat\(/)
   const html = readFileSync(join(dir, "chat", "index.html"), "utf8")
   expect(html).toMatch(/id="mcpAll"[^>]*role="switch"/)
   expect(html).not.toContain("<select")
