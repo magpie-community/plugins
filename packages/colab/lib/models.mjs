@@ -105,3 +105,11 @@ export function resolvePreset(modelId, overrides = {}) {
     hfFile: hfFile || (engine === "attached" ? "" : fallback.hfFile || ""),
   }
 }
+
+// The runtime preset a model id runs on. `session-current`, a live id or no
+// id runs on `fallback` when that is a runtime preset, else on t4-small.
+export function runtimePreset(model, fallback) {
+  const runs = (id) => typeof id === "string" && id !== "session-current" && Object.hasOwn(PRESETS, id)
+  if (runs(model)) return model
+  return runs(fallback) ? fallback : DEFAULT_PRESET
+}

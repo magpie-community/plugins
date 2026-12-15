@@ -5,13 +5,17 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ColabAuthPlugin, createPlugin, _internal } from "../index.mjs"
 import { fakeCli, fakeEngine, LOGIN_URL } from "./fake.mjs"
-import { seedModels } from "../lib/models.mjs"
+import { PRESETS, seedModels } from "../lib/models.mjs"
+import { endpoints, idleTimers } from "../lib/session.mjs"
 
 const dirs = []
 const engines = []
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
   for (const engine of engines.splice(0)) await engine.close()
+  for (const timer of idleTimers.values()) clearTimeout(timer)
+  idleTimers.clear()
+  endpoints.clear()
 })
 
 async function fixture() {
@@ -173,4 +177,53 @@ test("settings() for l4-mid is the preset GPU and shard GGUF, not an empty model
   expect(s.modelFile).toBe("Qwen/Qwen2.5-7B-Instruct-GGUF")
   expect(s.hfFile).toBe("qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf")
   expect(_internal.settings({}, {}).hfFile).toBe("qwen2.5-1.5b-instruct-q4_k_m.gguf")
+})
+
+async function signedIn(extra = {}) {
+  const f = await fixture()
+  const got = await (await f.plugin.auth.methods[0].authorize({ profile: "gpu1" })).callback("ok-code")
+  const loaded = await f.plugin.auth.loader(async () => ({ ...got, ...extra }))
+  const chat = (model) => loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+  })
+  return { ...f, chat }
+}
+
+const ops = (cli, op) => cli.calls.filter((c) => c.op === op)
+const bootstraps = (cli) => cli.execStdin.filter((code) => code.includes("MAGPIE_COLAB_HF_FILE"))
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+test("two first requests at once bring up one runtime", async () => {
+  const { cli, chat } = await signedIn()
+  const answers = await Promise.all([chat("t4-small"), chat("t4-small")])
+  expect(answers.map((res) => res.status)).toEqual([200, 200])
+  expect(ops(cli, "new")).toHaveLength(1)
+  expect(bootstraps(cli)).toHaveLength(1)
+})
+
+test("l4-mid after t4-small gets its own L4 runtime, and session-current stays on the last one", async () => {
+  const { cli, chat } = await signedIn()
+  for (const model of ["t4-small", "l4-mid", "session-current", "t4-small"]) {
+    expect((await chat(model)).status).toBe(200)
+  }
+  expect(ops(cli, "new").map((c) => [c.session.split("-").slice(-2).join("-"), c.gpu])).toEqual([["t4-small", "T4"], ["l4-mid", "L4"]])
+  const boots = bootstraps(cli)
+  expect(boots).toHaveLength(2)
+  expect(boots[0]).toContain(JSON.stringify(PRESETS["t4-small"].hfFile))
+  expect(boots[1]).toContain(JSON.stringify(PRESETS["l4-mid"].hfFile))
+})
+
+test("requests push the idle stop back; after it the next request brings up a new runtime", async () => {
+  const { cli, chat } = await signedIn({ idleStopMinutes: 0.01 }) // 600 ms
+  for (let i = 0; i < 6; i++) {
+    expect((await chat("t4-small")).status).toBe(200)
+    await wait(150)
+  }
+  expect(ops(cli, "stop")).toHaveLength(0)
+  await wait(1000)
+  expect(ops(cli, "stop")).toHaveLength(1)
+  expect((await chat("t4-small")).status).toBe(200)
+  expect(ops(cli, "new")).toHaveLength(2)
 })

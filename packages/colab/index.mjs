@@ -9,9 +9,9 @@ import { mkdir } from "node:fs/promises"
 import { createCli, colabError } from "./lib/cli.mjs"
 import { startAdcLogin, adcLooksPresent } from "./lib/login.mjs"
 import { openaiBase, loopbackUrl, sameLoopbackOrigin, loopbackHost } from "./lib/loopback.mjs"
-import { seedModels, mergeModels, liveIds, resolvePreset, PRESETS } from "./lib/models.mjs"
+import { seedModels, mergeModels, liveIds, resolvePreset, runtimePreset } from "./lib/models.mjs"
 import { createProfile, platformSupported, unsupportedPlatformMessage, validateProfileName } from "./lib/profiles.mjs"
-import { ensureEndpoint, parseUsage, DEFAULT_IDLE_MINUTES } from "./lib/session.mjs"
+import { ensureEndpoint, cachedEndpoint, forgetEndpoint, parseUsage, DEFAULT_IDLE_MINUTES } from "./lib/session.mjs"
 
 const ID = "colab"
 const NPM = "@ai-sdk/openai-compatible"
@@ -35,7 +35,6 @@ function settings(provider = {}, auth = {}, model) {
     engine: auth.engine || options.engine || process.env.MAGPIE_COLAB_ENGINE || preset.engine,
     idleStopMinutes: auth.idleStopMinutes ?? options.idleStopMinutes ?? Number(process.env.MAGPIE_COLAB_IDLE_MINUTES || DEFAULT_IDLE_MINUTES),
     baseURL: auth.baseURL || options.baseURL,
-    sessionName: auth.sessionName,
     model: asked,
     modelFile: preset.modelFile,
     hfRepo: preset.hfRepo,
@@ -70,7 +69,7 @@ export function createPlugin(deps = {}) {
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch
   const cli = deps.cli ?? createCli(deps)
   let configured = {}
-  const endpoints = new Map()
+  const current = new Map() // profile dir → the preset its last request ran on
 
   async function liveModels(baseURL) {
     const res = await fetchImpl(`${baseURL}/models`, {
@@ -86,22 +85,21 @@ export function createPlugin(deps = {}) {
     }
   }
 
-  async function endpointFor(auth, provider, { model } = {}) {
-    const s = settings(provider, auth, model)
-    const profile = profileOf(auth, provider)
-    const key = profile.slug
-    if (s.engine === "attached" && s.baseURL) {
-      const baseURL = openaiBase(s.baseURL)
-      endpoints.set(key, { baseURL, model: s.model, gpu: s.gpu })
-      return baseURL
-    }
-    const cached = endpoints.get(key)
-    if (cached?.baseURL && !(model && PRESETS[model] && cached.model && cached.model !== model)) {
-      return cached.baseURL
-    }
-    const record = { ...auth, ...s }
-    const baseURL = await ensureEndpoint(cli, profile, record)
-    endpoints.set(key, { baseURL, model: s.model, gpu: s.gpu })
+  function attachedBase(auth, provider) {
+    const s = settings(provider, auth)
+    return s.engine === "attached" && s.baseURL ? openaiBase(s.baseURL) : undefined
+  }
+
+  // A preset id picks its own runtime. Any other id (session-current, an id
+  // the live /v1 listed) runs on the profile's last runtime.
+  function presetFor(profile, auth, provider, model) {
+    const options = provider?.options ?? {}
+    return runtimePreset(model, current.get(profile.dir) ?? auth.model ?? options.model)
+  }
+
+  async function endpointFor(auth, provider, profile, preset) {
+    const baseURL = await ensureEndpoint(cli, profile, { ...auth, ...settings(provider, auth, preset) })
+    current.set(profile.dir, preset)
     return baseURL
   }
 
@@ -120,10 +118,11 @@ export function createPlugin(deps = {}) {
         const auth = context?.auth
         if (!auth) return provider?.models ?? seedModels()
         try {
-          if (auth.engine !== "attached" && !endpoints.has(profileOf(auth, provider ?? configured).slug)) {
-            return provider?.models ?? seedModels()
-          }
-          const baseURL = await endpointFor(auth, provider ?? configured)
+          const using = provider ?? configured
+          const profile = profileOf(auth, using)
+          // Listing models neither starts a runtime nor delays its idle stop.
+          const baseURL = attachedBase(auth, using) ?? cachedEndpoint(profile, presetFor(profile, auth, using))
+          if (!baseURL) return provider?.models ?? seedModels()
           const live = await liveModels(baseURL)
           if (!live) return provider?.models ?? seedModels()
           return mergeModels(live, provider?.models ?? {})
@@ -172,8 +171,6 @@ export function createPlugin(deps = {}) {
                   colabConfig: profile.sessionsFile,
                   authMode: "adc",
                   source: "google-colab-cli",
-                  gpu: settings(configured).gpu,
-                  engine: settings(configured).engine,
                   idleStopMinutes: settings(configured).idleStopMinutes,
                 }),
               }
@@ -199,8 +196,6 @@ export function createPlugin(deps = {}) {
                   colabConfig: profile.sessionsFile,
                   authMode: "adc",
                   source: "google-colab-cli",
-                  gpu: settings(configured).gpu,
-                  engine: settings(configured).engine,
                   idleStopMinutes: settings(configured).idleStopMinutes,
                 }
               },
@@ -268,8 +263,9 @@ export function createPlugin(deps = {}) {
       async loader(getAuth, provider = configured) {
         const auth = await getAuth()
         if (!auth) return {}
-        const attached = auth.engine === "attached" || settings(provider, auth).engine === "attached"
-        let baseURL = attached ? await endpointFor(auth, provider) : (endpoints.get(profileOf(auth, provider).slug)?.baseURL || "http://127.0.0.1/v1")
+        const profile = profileOf(auth, provider)
+        const attached = attachedBase(auth, provider)
+        let baseURL = attached ?? cachedEndpoint(profile, presetFor(profile, auth, provider)) ?? "http://127.0.0.1/v1"
         return {
           baseURL,
           apiKey: PLACEHOLDER_KEY,
@@ -278,13 +274,8 @@ export function createPlugin(deps = {}) {
             if (!loopbackHost(new URL(asked.url).hostname)) {
               throw colabError("Refusing to send a Colab inference request outside 127.0.0.1", { status: 403, code: "not_loopback" })
             }
-            const model = await modelFromRequest(asked)
-            try {
-              baseURL = await endpointFor(auth, provider, { model })
-            } catch (error) {
-              endpoints.delete(profileOf(auth, provider).slug)
-              throw error
-            }
+            const preset = presetFor(profile, auth, provider, await modelFromRequest(asked))
+            baseURL = attached ?? await endpointFor(auth, provider, profile, preset)
             const dest = rewriteLoopback(asked, baseURL)
             if (!sameLoopbackOrigin(dest, baseURL)) {
               throw colabError("Refusing to send a Colab inference request outside 127.0.0.1", { status: 403, code: "not_loopback" })
@@ -296,7 +287,7 @@ export function createPlugin(deps = {}) {
             try {
               return await fetchImpl(new Request(dest, asked))
             } catch (error) {
-              endpoints.delete(profileOf(auth, provider).slug)
+              if (!attached) forgetEndpoint(profile, preset)
               throw colabError(error.message || "Colab tunnel closed", { status: 409, code: "runtime_gone" })
             }
           },

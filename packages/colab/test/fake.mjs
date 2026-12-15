@@ -100,6 +100,7 @@ export function fakeCli({
   engine,
   engineUp = false,
   bootstrapReady = true,
+  bootstrapMs = 0,
 } = {}) {
   const calls = []
   const sessions = new Map()
@@ -144,7 +145,10 @@ export function fakeCli({
     async sessions(profile) {
       calls.push({ op: "sessions", profile: profile.name, cloudsdkConfig: profile.cloudsdkConfig })
       const list = [...(sessions.get(profile.slug) ?? [])]
-      return list.length ? list.map((n) => `${n}  RUNNING  T4`).join("\n") + "\n" : "No active sessions.\n"
+      // google-colab-cli's own lines (commands/session.py _format_session_line)
+      return list.length
+        ? list.map((n) => `[${n}] gpu-t4-s-fake | Hardware: NVIDIA T4 | Shape: Standard | Variant: GPU`).join("\n") + "\n"
+        : "[colab] No active sessions found on server.\n"
     },
     async createSession(profile, { gpu, name } = {}) {
       const session = name || profile.sessionName
@@ -167,6 +171,7 @@ export function fakeCli({
           ? { stdout: "MAGPIE_COLAB_READY 8080\n", stderr: "" }
           : { stdout: "MAGPIE_COLAB_NEED_ENGINE nothing on 8080\n", stderr: "" }
       }
+      await new Promise((resolve) => setTimeout(resolve, bootstrapMs))
       if (!bootstrapReady) {
         // bootstrap.py exits 1, so `colab exec` does too
         throw Object.assign(new Error("/fake/colab exec failed"), {

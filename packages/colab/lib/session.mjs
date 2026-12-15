@@ -4,9 +4,11 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { openaiBase, loopbackUrl } from "./loopback.mjs"
 import { colabError } from "./cli.mjs"
-import { resolvePreset } from "./models.mjs"
+import { resolvePreset, runtimePreset } from "./models.mjs"
 
 const BOOTSTRAP = join(dirname(fileURLToPath(import.meta.url)), "bootstrap.py")
+// One entry per runtime, keyed by runtimeKey(profile, session).
+const endpoints = new Map() // { up: Promise of the local /v1, baseURL once it is up }
 const idleTimers = new Map()
 const tunnels = new Map()
 
@@ -17,16 +19,16 @@ export const BOOTSTRAP_MS = 20 * 60_000
 // so scripts/registry.mjs codePorts does not take it for a Magpie listen port.
 export const VM_OPENAI = 8080
 
+// `colab sessions` prints `[name] endpoint | Hardware: … | Variant: …` for
+// each runtime (`[?]` for one this store has no name for), or
+// `[colab] No active sessions found on server.`
 export function parseSessions(text) {
-  const names = new Set()
+  const names = []
   for (const line of String(text).split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed || /^no active/i.test(trimmed)) continue
-    if (/^(name|session|id)\b/i.test(trimmed) || /^-+$/.test(trimmed)) continue
-    const token = trimmed.split(/\s+/)[0]
-    if (token && !/^https?:/i.test(token)) names.add(token)
+    const name = /^\[([^\]]+)\]\s.*\|\s*Hardware:/.exec(line.trim())?.[1]
+    if (name) names.push(name)
   }
-  return [...names]
+  return names
 }
 
 export function parseUsage(text) {
@@ -78,13 +80,19 @@ export function proxyCommand({ colabBin, sessionsFile, session }) {
   return `${shSingleQuote(colabBin)} --auth adc --config ${shSingleQuote(sessionsFile)} ssh --proxy-mode -s ${shSingleQuote(session)}`
 }
 
-function sessionAlive(listing, name) {
-  return parseSessions(listing).includes(name)
+// One runtime per profile and preset, so l4-mid never lands on the T4 that
+// t4-small started. `colab sessions` lists it under this name, so a restarted
+// magpie finds it again.
+export function runtimeSession(profile, preset) {
+  return `${profile.sessionName}-${runtimePreset(preset)}`
 }
 
-export async function ensureRuntime(cli, profile, auth = {}) {
-  if (auth.engine === "attached" && auth.baseURL) return { session: null, attached: true, created: false }
-  const name = auth.sessionName || profile.sessionName
+function runtimeKey(profile, session) {
+  return `${profile.dir}:${session}`
+}
+
+// "created" when this call ran `colab new`, "existing" when the runtime was up.
+export async function ensureRuntime(cli, profile, session, auth = {}) {
   const gpu = resolvePreset(auth.model, auth).gpu
   let listing
   try {
@@ -92,21 +100,19 @@ export async function ensureRuntime(cli, profile, auth = {}) {
   } catch (error) {
     throw colabError(error.message || "colab sessions failed", { status: error.status ?? 503, code: error.code ?? "runtime_gone" })
   }
-  if (!sessionAlive(listing, name)) {
-    try {
-      await cli.createSession(profile, { gpu, name })
-    } catch (error) {
-      const quota = /quota|503|resource.?exhausted|rate.?limit/i.test(`${error.message}\n${error.stderr ?? ""}`)
-      throw colabError(quota
-        ? "Colab had no GPU/runtime for this account (quota or 503). Magpie can fail this account over to the next."
-        : (error.message || "colab new failed"), {
-        status: quota ? 503 : (error.status ?? 500),
-        code: quota ? "gpu_quota" : "runtime_gone",
-      })
-    }
-    return { session: name, attached: false, created: true }
+  if (parseSessions(listing).includes(session)) return "existing"
+  try {
+    await cli.createSession(profile, { gpu, name: session })
+  } catch (error) {
+    const quota = /quota|503|resource.?exhausted|rate.?limit/i.test(`${error.message}\n${error.stderr ?? ""}`)
+    throw colabError(quota
+      ? "Colab had no GPU/runtime for this account (quota or 503). Magpie can fail this account over to the next."
+      : (error.message || "colab new failed"), {
+      status: quota ? 503 : (error.status ?? 500),
+      code: quota ? "gpu_quota" : "runtime_gone",
+    })
   }
-  return { session: name, attached: false, created: false }
+  return "created"
 }
 
 export function engineEnv(auth = {}) {
@@ -164,12 +170,8 @@ function tunnelLive(entry) {
   return true
 }
 
-function tunnelKey(profile, session) {
-  return `${profile.slug}:${session}`
-}
-
 function dropTunnel(profile, session) {
-  const key = tunnelKey(profile, session)
+  const key = runtimeKey(profile, session)
   const entry = tunnels.get(key)
   entry?.child?.kill?.()
   tunnels.delete(key)
@@ -201,7 +203,7 @@ export async function ensureTunnel(cli, profile, session, remotePort, auth = {})
   if (auth.baseURL) return openaiBase(auth.baseURL)
   if (typeof cli.openTunnel === "function") return openaiBase(await cli.openTunnel({ profile, session, remotePort, auth }))
   const colabBin = cli.colabBin ?? "colab"
-  const key = tunnelKey(profile, session)
+  const key = runtimeKey(profile, session)
   const existing = tunnels.get(key)
   if (tunnelLive(existing)) {
     if (existing.ready) await existing.ready
@@ -246,52 +248,83 @@ export async function ensureTunnel(cli, profile, session, remotePort, auth = {})
   return url
 }
 
+// The idle stop counts from the last request. It stops the runtime and
+// forgets its endpoint, so the next request brings up a new one.
 export function touchIdle(cli, profile, auth, session) {
   const minutes = Number(auth.idleStopMinutes)
   const idle = Number.isFinite(minutes) ? minutes : DEFAULT_IDLE_MINUTES
   if (idle <= 0 || auth.engine === "attached" || !session) return
-  const key = profile.slug
-  const prev = idleTimers.get(key)
-  if (prev) clearTimeout(prev)
+  const key = runtimeKey(profile, session)
+  clearTimeout(idleTimers.get(key))
   const timer = setTimeout(() => {
     idleTimers.delete(key)
-    const tun = tunnels.get(`${profile.slug}:${session}`)
-    tun?.child?.kill?.()
-    tunnels.delete(`${profile.slug}:${session}`)
+    endpoints.delete(key)
+    dropTunnel(profile, session)
     cli.stopSession(profile, session).catch(() => {})
   }, idle * 60_000)
   timer.unref?.()
   idleTimers.set(key, timer)
 }
 
-export function clearIdle(profile) {
-  const timer = idleTimers.get(profile.slug)
-  if (timer) clearTimeout(timer)
-  idleTimers.delete(profile.slug)
+export function clearIdle(profile, session) {
+  const key = runtimeKey(profile, session)
+  clearTimeout(idleTimers.get(key))
+  idleTimers.delete(key)
 }
 
-export async function ensureEndpoint(cli, profile, auth = {}) {
-  if (auth.engine === "attached" && auth.baseURL) {
-    loopbackUrl(auth.baseURL, { what: "attached endpoint" })
-    return openaiBase(auth.baseURL)
-  }
+async function bringUp(cli, profile, session, auth) {
+  // Installing an engine and downloading weights can take minutes. That is
+  // not idle time, so the idle stop waits until the endpoint is up.
+  clearIdle(profile, session)
   let runtime
   try {
-    runtime = await ensureRuntime(cli, profile, auth)
-    if (runtime.attached && auth.baseURL) return openaiBase(auth.baseURL)
-    if (!runtime.attached) touchIdle(cli, profile, auth, runtime.session)
-    const engine = await ensureEngine(cli, profile, runtime.session, auth)
-    const baseURL = await ensureTunnel(cli, profile, runtime.session, engine.port, auth)
-    touchIdle(cli, profile, auth, runtime.session)
-    return baseURL
+    runtime = await ensureRuntime(cli, profile, session, auth)
+    const engine = await ensureEngine(cli, profile, session, auth)
+    return await ensureTunnel(cli, profile, session, engine.port, auth)
   } catch (error) {
-    if (runtime?.created && runtime.session) {
-      clearIdle(profile)
-      dropTunnel(profile, runtime.session)
-      await cli.stopSession(profile, runtime.session).catch(() => {})
+    if (runtime === "created") {
+      // Nothing else knows about the VM this call started.
+      dropTunnel(profile, session)
+      await cli.stopSession(profile, session).catch(() => {})
+    } else if (runtime === "existing") {
+      touchIdle(cli, profile, auth, session)
     }
     throw error
   }
 }
 
-export { idleTimers, tunnels }
+// auth.model is the preset (index.mjs settles it). Requests that arrive while
+// that runtime comes up wait for the same bring-up: a second `colab new -s`
+// would start another VM and leave the first one running unseen.
+export async function ensureEndpoint(cli, profile, auth = {}) {
+  if (auth.engine === "attached" && auth.baseURL) {
+    loopbackUrl(auth.baseURL, { what: "attached endpoint" })
+    return openaiBase(auth.baseURL)
+  }
+  const session = runtimeSession(profile, auth.model)
+  const key = runtimeKey(profile, session)
+  let entry = endpoints.get(key)
+  if (!entry) {
+    entry = { up: bringUp(cli, profile, session, auth) }
+    endpoints.set(key, entry)
+    entry.up.then((baseURL) => { entry.baseURL = baseURL }, () => {
+      if (endpoints.get(key) === entry) endpoints.delete(key)
+    })
+  }
+  const baseURL = await entry.up
+  touchIdle(cli, profile, auth, session)
+  return baseURL
+}
+
+// The local /v1 of a runtime that is already up, without starting one or
+// pushing back its idle stop.
+export function cachedEndpoint(profile, preset) {
+  return endpoints.get(runtimeKey(profile, runtimeSession(profile, preset)))?.baseURL
+}
+
+// A request found the tunnel closed, so the next one checks the runtime again.
+export function forgetEndpoint(profile, preset) {
+  endpoints.delete(runtimeKey(profile, runtimeSession(profile, preset)))
+}
+
+export { endpoints, idleTimers, tunnels }

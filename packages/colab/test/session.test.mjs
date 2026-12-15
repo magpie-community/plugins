@@ -9,7 +9,7 @@ import { createProfile } from "../lib/profiles.mjs"
 import { PRESETS, resolvePreset } from "../lib/models.mjs"
 import {
   ensureEndpoint, ensureTunnel, parseSessions, parseUsage, proxyCommand, shSingleQuote,
-  tunnels, idleTimers, clearIdle, DEFAULT_IDLE_MINUTES, engineEnv,
+  tunnels, idleTimers, endpoints, runtimeSession, DEFAULT_IDLE_MINUTES, engineEnv,
 } from "../lib/session.mjs"
 import { fakeCli, fakeEngine } from "./fake.mjs"
 
@@ -22,12 +22,17 @@ afterEach(async () => {
     tunnels.get(key)?.child?.kill?.()
     tunnels.delete(key)
   }
-  for (const slug of [...idleTimers.keys()]) clearIdle({ slug })
+  for (const timer of idleTimers.values()) clearTimeout(timer)
+  idleTimers.clear()
+  endpoints.clear()
 })
 
-test("parseSessions skips banners", () => {
-  expect(parseSessions("No active sessions.\n")).toEqual([])
-  expect(parseSessions("magpie-work  RUNNING  T4\nmagpie-home  RUNNING  L4\n")).toEqual(["magpie-work", "magpie-home"])
+test("parseSessions reads the names google-colab-cli prints", () => {
+  expect(parseSessions("[colab] No active sessions found on server.\n")).toEqual([])
+  expect(parseSessions(
+    "[magpie-work-t4-small] gpu-t4-s-1a2b | Hardware: NVIDIA T4 | Shape: Standard | Variant: GPU\n" +
+    "[?] gpu-l4-s-3c4d | Hardware: NVIDIA L4 | Shape: Standard | Variant: GPU\n",
+  )).toEqual(["magpie-work-t4-small", "?"])
 })
 
 test("parseUsage reads CU remaining and rate", () => {
@@ -91,7 +96,7 @@ test("ensureTunnel quotes a spaced colab binary and profile root for ProxyComman
     expect(option).toContain("Google Colab")
     expect(option.includes(`--config ${profile.sessionsFile}`)).toBe(false)
   } finally {
-    const key = `${profile.slug}:${profile.sessionName}`
+    const key = `${profile.dir}:${profile.sessionName}`
     tunnels.get(key)?.child?.kill?.()
     tunnels.delete(key)
   }
@@ -162,7 +167,7 @@ test("ensureEndpoint stops a runtime it created when the engine never comes up",
   expect(error?.code).toBe("engine_missing")
   expect(error?.status).toBe(503)
   expect(cli.calls.some((c) => c.op === "new")).toBe(true)
-  expect(cli.calls.some((c) => c.op === "stop" && c.session === profile.sessionName)).toBe(true)
+  expect(cli.calls.some((c) => c.op === "stop" && c.session === runtimeSession(profile, "t4-small"))).toBe(true)
   expect(idleTimers.size).toBe(0)
 })
 
@@ -223,4 +228,49 @@ test("ensureTunnel fails if ssh exits before the local /v1 answers", async () =>
     error = caught
   }
   expect(error?.code).toBe("runtime_gone")
+})
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function workProfile() {
+  const root = await mkdtemp(join(tmpdir(), "magpie-colab-"))
+  dirs.push(root)
+  return createProfile({ name: "work", root })
+}
+
+test("a runtime that colab sessions lists is reused, not created again", async () => {
+  const profile = await workProfile()
+  const engine = await fakeEngine()
+  engines.push(engine)
+  const cli = fakeCli({ engine, engineUp: true })
+  await cli.createSession(profile, { name: runtimeSession(profile, "t4-small") })
+  cli.calls.length = 0
+  expect(await ensureEndpoint(cli, profile, { model: "t4-small" })).toBe(engine.baseURL)
+  expect(cli.calls.map((c) => c.op)).toEqual(["sessions", "exec"])
+  expect(cli.execStdin.some((code) => code.includes("MAGPIE_COLAB_HF_FILE"))).toBe(false)
+})
+
+test("the idle stop waits out a long bootstrap, then stops the runtime", async () => {
+  const profile = await workProfile()
+  const engine = await fakeEngine()
+  engines.push(engine)
+  const cli = fakeCli({ engine, bootstrapMs: 600 })
+  const auth = { model: "t4-small", idleStopMinutes: 0.005 } // 300 ms
+  expect(await ensureEndpoint(cli, profile, auth)).toBe(engine.baseURL)
+  expect(cli.calls.filter((c) => c.op === "stop")).toHaveLength(0)
+  await wait(700)
+  expect(cli.calls.filter((c) => c.op === "stop").map((c) => c.session)).toEqual([runtimeSession(profile, "t4-small")])
+  await ensureEndpoint(cli, profile, auth)
+  expect(cli.calls.filter((c) => c.op === "new")).toHaveLength(2)
+})
+
+test("a failed bring-up on a runtime that was already up leaves it to the idle stop", async () => {
+  const profile = await workProfile()
+  const cli = fakeCli({ bootstrapReady: false })
+  await cli.createSession(profile, { name: runtimeSession(profile, "t4-small") })
+  cli.calls.length = 0
+  const error = await ensureEndpoint(cli, profile, { model: "t4-small" }).catch((caught) => caught)
+  expect(error.code).toBe("engine_missing")
+  expect(cli.calls.some((c) => c.op === "new" || c.op === "stop")).toBe(false)
+  expect(idleTimers.size).toBe(1)
 })

@@ -81,35 +81,44 @@ not on `PATH`.
 
 ## Session lifecycle
 
-On the first chat (and when the local endpoint is down):
+Each preset has its own runtime, `magpie-<profile>-<preset>`
+(`magpie-<profile>-t4-small` on a T4, `magpie-<profile>-l4-mid` on an L4). On
+the first chat for a preset (and when its local endpoint is down):
 
-1. Create or attach `magpie-<profile>` (`colab sessions` / `colab new --gpu T4|L4|…`).
-   The model id chooses the GPU (`t4-small` → T4, `l4-mid` → L4).
+1. Attach the runtime if `colab sessions` lists it, else create it
+   (`colab new -s magpie-<profile>-<preset> --gpu T4|L4`). Requests that
+   arrive while it comes up wait for that one runtime; they never start a
+   second.
 2. Probe `127.0.0.1:8080/v1` on the VM. A stock Colab image has no engine, so
    Magpie **installs** one (see [What the runtime downloads](#what-the-runtime-downloads))
-   and starts it **bound to 127.0.0.1 only**.
+   and starts it **bound to 127.0.0.1 only**. The install log comes back
+   through `colab exec`.
 3. Open an SSH tunnel and wait until local `127.0.0.1:<port>/v1/models` answers
-   (the Colab proxy takes a few seconds). A live tunnel is reused; a failed
-   start stops the runtime this call created.
+   (the Colab proxy takes a few seconds). A live tunnel is reused. If any step
+   fails, Magpie runs `colab stop` on a runtime that this attempt created.
 4. Stream `/v1/chat/completions` through Magpie (`@ai-sdk/openai-compatible`).
 
-An idle runtime is stopped after **15 minutes** with no requests (`colab stop`).
-Set `idleStopMinutes: 0` in the provider options (or
-`MAGPIE_COLAB_IDLE_MINUTES=0`) to leave it up. Attached local gateways are never
-auto-stopped.
+A runtime is stopped (`colab stop`) after **15 minutes** with no requests.
+The idle time counts from the last request, and the install and download in
+step 2 do not count as idle. The next request after the stop brings up a new
+runtime. Set `idleStopMinutes: 0` in the provider options (or
+`MAGPIE_COLAB_IDLE_MINUTES=0`) to leave runtimes up. Attached local gateways are
+never auto-stopped.
 
 ## Models
 
 The list follows the **session**, not models.dev. Asking for a preset selects
-its GPU and the GGUF Magpie should load (`llama-server -m` / `llama_cpp.server
---model` need a file, not a Hugging Face repo id):
+its runtime, its GPU and the GGUF Magpie loads (`llama_cpp.server --model`
+needs a file, not a Hugging Face repo id):
 
-- `session-current` — whatever the local `/v1/models` already serves
 - `t4-small` — T4, `Qwen/Qwen2.5-1.5B-Instruct-GGUF` file
   `qwen2.5-1.5b-instruct-q4_k_m.gguf`
 - `l4-mid` — L4, `Qwen/Qwen2.5-7B-Instruct-GGUF` shard
   `qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf` (and its `00002` sibling)
-- plus every id the live endpoint currently reports
+- `session-current` — the runtime of the profile's last request (`t4-small`
+  when there is none yet)
+- plus every id the live endpoint currently reports, served by that same
+  runtime
 
 ## What the runtime downloads
 
