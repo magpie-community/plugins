@@ -19,7 +19,9 @@ Upstream repository: [judygirlsuper/GeminiAgent](https://github.com/judygirlsupe
   ```sh
   magpie plugin options @magpie-community/tools-gemini-agent '{"allowPreparePool": true}'
   ```
-- **55s-safe async contract**: exposes only fast async tools (`submit` / `submit_followup` returning `task_id` immediately, paired with `get_task` and `get_result`) so calls never hit Magpie's 55s `ToolTimeout` or leave unreferenced background tasks. On abort (`execCtx.abort`), any newly created in-flight submission is automatically cancelled.
+- **55s-safe async contract (`wait_seconds` 0..30s)**: exposes only bounded-return tools (`submit` / `submit_followup` / `get_task` / `get_result` / `cancel` / `capabilities` / `status` / `manage_pool` / opt-in `prepare_pool`) so calls never hit Magpie's 55s `ToolTimeout` or leave unreferenced background tasks. Passing optional `wait_seconds` (0..30) returns quick answers inline in one call while smoothly falling back to an async `task_id` if still running. On external abort (`execCtx.abort`), any newly admitted submission is automatically cancelled via `submitted_ev`.
+- **`autoPrepareSlot` option (`false` by default)**: when explicitly enabled together with `allowPreparePool` or on its own (`'{"autoPrepareSlot": true}'`), an already-authorized folder with `slot_status='no_slots'` automatically initializes 1 background slot once on `submit` (never opens OS folder-authorization dialogs on unauthorized folders).
+- **Clear cold-build diagnostics**: missing Xcode CLT (`swiftc`) is detected without triggering macOS CLT install popups (`<1s` fast-fail); first-run background compilation writes atomic status to private `state_dir/build-status.json`.
 - **Private `0700` build & state confinement**: both the `swiftc` module cache (`state_dir/swift-module-cache`) and compiled Mach-O helper (`state_dir/bin/gemini-agent-ax`), along with SQLite WAL state and `0600` Unix socket, live strictly inside `~/Library/Application Support/gemini-agent/state` (`0700`) — never in `/tmp` or inside the installed package directory.
 - **In-process read-only diagnostics & idle auto-exit daemon**: `capabilities` runs in-process without spawning a persistent daemon when idle, and the on-demand `SupervisorDaemon` exits automatically after 15 minutes of inactivity once all tasks finish.
 - **Per-agent caller isolation**: derives `caller_id` from Magpie's `ctx.agent` so tasks submitted by one agent cannot be read or cancelled by another.
@@ -30,13 +32,14 @@ Upstream repository: [judygirlsuper/GeminiAgent](https://github.com/judygirlsupe
 
 | Tool | Description |
 |---|---|
-| `submit` | Async task submission; returns `task_id` immediately |
-| `submit_followup` | Async follow-up on an existing `conv_id` |
-| `get_task` | Live task state, leased `conv_id`, `slot_name`, `waiting_tool_name`, and audit events |
+| `submit` | Async task submission; optional `wait_seconds` (0..30s) returns quick results inline or falls back cleanly to `task_id` |
+| `submit_followup` | Async follow-up on an existing `conv_id` with optional `wait_seconds` (0..30s) |
+| `get_task` | Live task state, leased `conv_id`, `slot_name`, `waiting_tool_name`, and audit events (supports `wait_seconds` 0..30s long-poll) |
 | `get_result` | Paginated immutable snapshot output (`result.md`) and optional worktree patch |
 | `cancel` | Cancel an active task and attempt orderly stop (quarantines slot if unverified) |
-| `capabilities` | Read-only environment, guardrails, and observer diagnostics (does not spawn daemon) |
-| `status` | List active / historical tasks owned by the calling agent |
+| `capabilities` | Read-only environment checklist (`ready`, `checks`, `next_steps`), guardrails, slots summary, and observer diagnostics (does not spawn daemon) |
+| `manage_pool` | Zero-CLI slot listing, unquarantine, circuit-breaker reset, and opt-in slot renaming (`allowPreparePool: true`) |
+| `status` | List active / historical tasks owned by the calling agent (includes `recent_terminal_tasks` when idle) |
 | `prepare_pool` | Opt-in (`allowPreparePool: true`) single-slot background initializer (`[GA] <project>`) for already-authorized folders |
 
 ## Install
@@ -44,6 +47,12 @@ Upstream repository: [judygirlsuper/GeminiAgent](https://github.com/judygirlsupe
 ```sh
 magpie plugin add @magpie-community/tools-gemini-agent
 magpie plugin
+
+# Connect Magpie's /mcp/magpie/tools endpoint to Claude Code (one-time)
+claude mcp add -s user --transport http magpie-tools http://127.0.0.1:3425/mcp/magpie/tools
+
+# Optional: allow one-click or automatic single-slot initialization for authorized folders
+magpie plugin options @magpie-community/tools-gemini-agent '{"allowPreparePool": true, "autoPrepareSlot": true}'
 ```
 
 On non-macOS platforms, tools load cleanly and surface a clear macOS requirement error (`isError: true`) without spawning subprocesses.

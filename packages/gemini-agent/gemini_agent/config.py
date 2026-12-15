@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ from typing import Any, Optional
 from gemini_agent.models import ToolApprovalMode
 
 
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STATE_DIR = Path.home() / "Library" / "Application Support" / "gemini-agent" / "state"
 DEFAULT_GEMINI_APP_PATH = Path("/Applications/Gemini.app")
 DEFAULT_DIAGNOSTIC_LOG_DIR = Path.home() / "Library" / "Caches" / "com.google.GeminiMacOS" / "Logs"
@@ -49,6 +51,13 @@ def canonical_path(raw: str | Path) -> str:
     """统一规范化绝对路径，解析 ~ 与符号链接。"""
     p = Path(str(raw).strip()).expanduser()
     return os.path.realpath(str(p))
+
+
+def format_cli_command(*cli_args: str) -> str:
+    """生成可在任意工作目录直接复制执行的 CLI 命令（自动带入当前包根目录 PYTHONPATH）。"""
+    pkg_quoted = shlex.quote(str(PACKAGE_ROOT))
+    tail = " ".join(shlex.quote(str(a)) for a in cli_args)
+    return f"PYTHONPATH={pkg_quoted} python3 -m gemini_agent.cli {tail}".strip()
 
 
 def ensure_private_dir(path: Path, mode: int = 0o700) -> Path:
@@ -120,7 +129,7 @@ class GuardrailConfig:
     max_tasks_per_hour: int = 20
     max_tasks_per_day: int = 80
     circuit_breaker_failure_streak: int = 3
-    slot_max_turns: int = 10
+    slot_max_turns: int = 25
     default_timeout_sec: float = 900.0
     max_timeout_sec: float = 3600.0
     default_reserve_sec: float = 0.0  # 默认任务结束不长占槽位，需追问时显式传 reserve_sec
@@ -158,7 +167,7 @@ class GuardrailConfig:
             max_tasks_per_hour=_int("GEMINI_AGENT_MAX_PER_HOUR", 20, 1, 1000),
             max_tasks_per_day=_int("GEMINI_AGENT_MAX_PER_DAY", 80, 1, 5000),
             circuit_breaker_failure_streak=_int("GEMINI_AGENT_CIRCUIT_STREAK", 3, 1, 100),
-            slot_max_turns=_int("GEMINI_AGENT_SLOT_MAX_TURNS", 10, 1, 200),
+            slot_max_turns=_int("GEMINI_AGENT_SLOT_MAX_TURNS", 25, 1, 200),
             default_timeout_sec=_float("GEMINI_AGENT_DEFAULT_TIMEOUT_SEC", 900.0, 5.0, 7200.0),
             max_timeout_sec=_float("GEMINI_AGENT_MAX_TIMEOUT_SEC", 3600.0, 10.0, 14400.0),
             default_reserve_sec=_float("GEMINI_AGENT_DEFAULT_RESERVE_SEC", 0.0, 0.0, 3600.0),

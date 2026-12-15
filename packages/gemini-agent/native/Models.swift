@@ -47,6 +47,7 @@ struct JSONResult: Codable {
     var ax_error_code: Int32?
 
     var trusted: Bool?
+    var host_app: String?
     var gemini_installed: Bool?
     var gemini_running: Bool?
     var main_window_available: Bool?

@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Optional
 
-from gemini_agent.config import AgentConfig, ensure_private_dir
+from gemini_agent.config import AgentConfig, atomic_write_bytes, ensure_private_dir
 from gemini_agent.models import ExitCode, RunPolicy
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +29,32 @@ SWIFT_SOURCES = (
     "PolicyAndConfirm.swift",
     "Main.swift",
 )
+
+_MACOS_TOOLCHAIN_SWIFTC_CANDIDATES = (
+    "/var/db/xcode_select_link/usr/bin/swiftc",
+    "/Library/Developer/CommandLineTools/usr/bin/swiftc",
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc",
+    "/Applications/Xcode.app/Contents/Developer/usr/bin/swiftc",
+)
+
+
+def resolve_working_swiftc() -> Optional[str]:
+    """解析真正可用的 swiftc 路径（避免未安装 Xcode CLT 时 /usr/bin/swiftc xcselect 占位桩假阳性并触发系统弹窗）。"""
+    swiftc = shutil.which("swiftc")
+    if not swiftc:
+        return None
+    if sys.platform != "darwin" or os.path.normpath(swiftc) != "/usr/bin/swiftc":
+        return swiftc
+    dev_dir = os.environ.get("DEVELOPER_DIR", "").strip()
+    if dev_dir:
+        cand = Path(dev_dir) / "usr" / "bin" / "swiftc"
+        cand_tc = Path(dev_dir) / "Toolchains" / "XcodeDefault.xctoolchain" / "usr" / "bin" / "swiftc"
+        if cand.is_file() or cand_tc.is_file():
+            return swiftc
+    for raw_cand in _MACOS_TOOLCHAIN_SWIFTC_CANDIDATES:
+        if os.path.isfile(raw_cand):
+            return swiftc
+    return None
 
 
 def compute_native_source_digest() -> str:
@@ -70,11 +97,89 @@ class AXClient:
 
     def __init__(self, config: AgentConfig):
         self.config = config
+        self._bg_proc: Optional[subprocess.Popen[bytes]] = None
 
     def _target_binary_path(self) -> Path:
         if self.config.helper_bin_override is not None:
             return self.config.helper_bin_override
         return self.config.state_dir / "bin" / "gemini-agent-ax"
+
+    def _build_status_path(self) -> Path:
+        return self.config.state_dir / "build-status.json"
+
+    def _write_build_status(
+        self,
+        state: str,
+        *,
+        error: str = "",
+        reason: str = "",
+        pid: Optional[int] = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "state": state,
+            "updated_at": round(time.time(), 3),
+        }
+        if state == "building":
+            payload["started_at"] = payload["updated_at"]
+        if pid is not None:
+            payload["pid"] = int(pid)
+        if reason:
+            payload["reason"] = reason
+        if error:
+            payload["error"] = error
+        try:
+            atomic_write_bytes(
+                self._build_status_path(),
+                (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"),
+                mode=0o600,
+                private_parent=True,
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_pid_alive(pid: Any) -> bool:
+        if not isinstance(pid, int) or pid <= 1:
+            return False
+        # 若该 PID 是当前进程的直接子进程且已退出，非阻塞回收其僵尸态并立即判定为已终止
+        try:
+            wpid, _ = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                return False
+        except ChildProcessError:
+            pass
+        except OSError:
+            pass
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+    def read_build_status(self) -> Optional[dict[str, Any]]:
+        """只读读取私有 state_dir 下的原生助手编译状态（顺带回收本实例持有的已退出后台编译子进程）。"""
+        if self._bg_proc is not None:
+            try:
+                self._bg_proc.poll()
+            except Exception:
+                pass
+        p = self._build_status_path()
+        if not p.is_file() or p.is_symlink():
+            return None
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        if data.get("state") == "building":
+            if "pid" in data:
+                data["process_alive"] = self._is_pid_alive(data.get("pid"))
+            elif self._bg_proc is not None:
+                data["process_alive"] = self._bg_proc.poll() is None
+        return data
 
     def is_binary_ready(self) -> bool:
         """零副作用快速检查私有 state_dir 下的原生助手二进制是否已就绪且哈希匹配。"""
@@ -93,11 +198,24 @@ class AXClient:
         except OSError:
             return False
 
-    def spawn_background_build(self) -> None:
+    def spawn_background_build(self) -> dict[str, Any]:
         """启动受 flock 单实例锁保护的后台编译进程，防止首次冷模块缓存在 55s 工具超时下中断。"""
         if self.is_binary_ready():
-            return
+            return {"started": False, "ready": True}
+        if not resolve_working_swiftc():
+            msg = "Xcode Command Line Tools (swiftc) not found. Install it by running: xcode-select --install"
+            self._write_build_status("failed", reason="missing_swiftc", error=msg)
+            return {"started": False, "ready": False, "failed": True, "reason": "missing_swiftc", "error": msg}
+
+        cur_status = self.read_build_status()
+        if cur_status and cur_status.get("state") == "building":
+            started_at = float(cur_status.get("started_at") or cur_status.get("updated_at") or 0.0)
+            if cur_status.get("process_alive") is True and (time.time() - started_at) < 310.0:
+                return {"started": True, "ready": False, "already_running": True, "pid": cur_status.get("pid")}
+
         ensure_private_dir(self.config.state_dir, 0o700)
+        # 必须在 Popen 之前写入初始 building 状态，由子进程接管更新 pid/ready/failed，绝不在 Popen 之后覆盖子进程状态！
+        self._write_build_status("building")
         env = os.environ.copy()
         pkg_root = str(PACKAGE_ROOT)
         existing_pp = env.get("PYTHONPATH", "")
@@ -108,18 +226,28 @@ class AXClient:
         else:
             env["PYTHONPATH"] = pkg_root
         env["GEMINI_AGENT_STATE_DIR"] = str(self.config.state_dir)
-        subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "from gemini_agent.ax_client import AXClient; from gemini_agent.config import AgentConfig; AXClient(AgentConfig.load()).ensure_binary()",
-            ],
+        bg_code = (
+            "import os; "
+            "from gemini_agent.ax_client import AXClient; "
+            "from gemini_agent.config import AgentConfig; "
+            "ax = AXClient(AgentConfig.load()); "
+            "\ntry:\n"
+            "    ax._write_build_status('building', pid=os.getpid())\n"
+            "    ax.ensure_binary()\n"
+            "except Exception as exc:\n"
+            "    ax._write_build_status('failed', reason='compile_failed', error=str(exc), pid=os.getpid())\n"
+            "    raise\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", bg_code],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
             env=env,
         )
+        self._bg_proc = proc
+        return {"started": True, "ready": False, "pid": proc.pid}
 
     def ensure_binary(self) -> Path:
         if self.config.helper_bin_override is not None:
@@ -159,10 +287,14 @@ class AXClient:
             fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
                 if _up_to_date(bin_path):
+                    self._write_build_status("ready")
                     return bin_path
-                swiftc = shutil.which("swiftc")
+                swiftc = resolve_working_swiftc()
                 if not swiftc:
-                    raise RuntimeError("未检测到 swiftc，请先安装 Xcode Command Line Tools：xcode-select --install")
+                    msg = "Xcode Command Line Tools (swiftc) not found. Install it by running: xcode-select --install"
+                    self._write_build_status("failed", reason="missing_swiftc", error=msg)
+                    raise RuntimeError(msg)
+                self._write_build_status("building", pid=os.getpid())
                 ensure_private_dir(bin_dir, 0o700)
                 ensure_private_dir(mod_cache, 0o700)
                 fd, tmp_name = tempfile.mkstemp(prefix=".gemini-agent-ax.", suffix=".tmp", dir=str(bin_dir))
@@ -189,11 +321,19 @@ class AXClient:
                         timeout=300,
                     )
                     if res.returncode != 0:
-                        raise RuntimeError(f"编译 gemini-agent-ax 失败：\n{(res.stderr or res.stdout).strip()}")
+                        detail = (res.stderr or res.stdout).strip()
+                        msg = f"Failed to compile gemini-agent-ax:\n{detail}"
+                        self._write_build_status("failed", reason="compile_failed", error=msg)
+                        raise RuntimeError(msg)
                     os.chmod(tmp_bin, 0o700)
                     os.replace(str(tmp_bin), str(bin_path))
-                    digest_file.write_text(expected_digest + "\n", encoding="utf-8")
-                    os.chmod(digest_file, 0o600)
+                    atomic_write_bytes(
+                        digest_file,
+                        (expected_digest + "\n").encode("utf-8"),
+                        mode=0o600,
+                        private_parent=True,
+                    )
+                    self._write_build_status("ready")
                 finally:
                     if tmp_bin.exists():
                         try:
@@ -236,13 +376,13 @@ class AXClient:
                 "ok": False,
                 "code": int(ExitCode.TIMEOUT),
                 "timeout": True,
-                "error": f"gemini-agent-ax {args[0] if args else ''} 超时（>{eff_timeout:.1f}s）",
+                "error": f"gemini-agent-ax {args[0] if args else ''} timed out (>{eff_timeout:.1f}s)",
             }
         except OSError as exc:
             return int(ExitCode.HELPER_BUILD_OR_EXEC_ERROR), {
                 "ok": False,
                 "code": int(ExitCode.HELPER_BUILD_OR_EXEC_ERROR),
-                "error": f"执行 gemini-agent-ax 失败：{exc}",
+                "error": f"Failed to execute gemini-agent-ax: {exc}",
             }
 
         raw = (res.stdout or "").strip()
@@ -261,7 +401,7 @@ class AXClient:
             data = {
                 "ok": res.returncode == 0,
                 "code": res.returncode,
-                "error": (res.stderr or raw or f"helper 异常退出（code={res.returncode}）").strip(),
+                "error": (res.stderr or raw or f"Native helper exited unexpectedly (code={res.returncode}).").strip(),
             }
         return res.returncode, data
 

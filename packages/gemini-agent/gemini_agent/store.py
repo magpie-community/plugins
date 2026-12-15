@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from gemini_agent.config import GuardrailConfig, canonical_path, ensure_private_dir
+from gemini_agent.config import GuardrailConfig, canonical_path, ensure_private_dir, format_cli_command
 from gemini_agent.models import (
     ExitCode,
     GuardrailDecision,
@@ -241,16 +241,20 @@ class StateStore:
         }
 
         if gs["circuit_open"]:
+            reset_cmd = format_cli_command("guardrails", "reset", "--json")
             return GuardrailDecision(
                 allowed=False,
-                reason=f"安全熔断器已打开：{gs['circuit_reason'] or '连续异常'}（请排查后运行 gemini-agent guardrails reset）",
+                reason=(
+                    f"Safety circuit breaker is open ({gs['circuit_reason'] or 'consecutive failures'}). "
+                    f"Call manage_pool(action='reset_circuit') or run `{reset_cmd}` after investigating."
+                ),
                 exit_code=ExitCode.CIRCUIT_OPEN,
                 snapshot=snap,
             )
         if active_count >= guardrails.max_concurrent_tasks:
             return GuardrailDecision(
                 allowed=False,
-                reason=f"已达到全局并发上限 ({active_count}/{guardrails.max_concurrent_tasks})",
+                reason=f"Global concurrency limit reached ({active_count}/{guardrails.max_concurrent_tasks}).",
                 exit_code=ExitCode.RATE_LIMITED,
                 retry_after_sec=2.0,
                 snapshot=snap,
@@ -258,7 +262,10 @@ class StateStore:
         if hour_count >= guardrails.max_tasks_per_hour:
             return GuardrailDecision(
                 allowed=False,
-                reason=f"已达到每小时安全软上限 ({hour_count}/{guardrails.max_tasks_per_hour})，为保护账号暂缓派发",
+                reason=(
+                    f"Hourly anti-abuse soft limit reached ({hour_count}/{guardrails.max_tasks_per_hour}); "
+                    "pausing dispatch to protect your Gemini account."
+                ),
                 exit_code=ExitCode.RATE_LIMITED,
                 retry_after_sec=60.0,
                 snapshot=snap,
@@ -266,7 +273,10 @@ class StateStore:
         if day_count >= guardrails.max_tasks_per_day:
             return GuardrailDecision(
                 allowed=False,
-                reason=f"已达到每日安全软上限 ({day_count}/{guardrails.max_tasks_per_day})，为保护账号今日停派",
+                reason=(
+                    f"Daily anti-abuse soft limit reached ({day_count}/{guardrails.max_tasks_per_day}); "
+                    "pausing dispatch for today to protect your Gemini account."
+                ),
                 exit_code=ExitCode.RATE_LIMITED,
                 retry_after_sec=300.0,
                 snapshot=snap,
@@ -277,7 +287,10 @@ class StateStore:
             wait = round(guardrails.min_dispatch_interval_sec - elapsed, 2)
             return GuardrailDecision(
                 allowed=False,
-                reason=f"投递冷却中，请等待 {wait:.1f}s（最小间隔 {guardrails.min_dispatch_interval_sec:.1f}s）",
+                reason=(
+                    f"Dispatch cooldown active; retry in {wait:.1f}s "
+                    f"(min interval {guardrails.min_dispatch_interval_sec:.1f}s)."
+                ),
                 exit_code=ExitCode.RATE_LIMITED,
                 retry_after_sec=wait,
                 snapshot=snap,

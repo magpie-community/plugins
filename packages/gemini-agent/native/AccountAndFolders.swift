@@ -144,7 +144,7 @@ func resolveAccountAndConnectedFolders() -> AccountFolderContext {
             state: .ambiguousOrMissing,
             alias: nil,
             connectedFolders: [],
-            error: "无法读取 Gemini 偏好设置与当前激活账号，已拒绝派发（严禁跨账号回退）"
+            error: "Unable to read Gemini.app preferences or active account; refusing dispatch without cross-account fallback"
         )
     }
 
@@ -182,7 +182,7 @@ func resolveAccountAndConnectedFolders() -> AccountFolderContext {
         state: .ambiguousOrMissing,
         alias: nil,
         connectedFolders: [],
-        error: "无法确定当前激活账号（检测到 \(aliasKeys.count) 个账号书签域），拒绝合并多账号目录"
+        error: "Unable to determine active Gemini.app account (\(aliasKeys.count) account bookmark domains found); refusing to merge multi-account folders"
     )
 }
 

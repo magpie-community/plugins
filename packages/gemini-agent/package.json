@@ -32,7 +32,8 @@
   "homepage": "https://github.com/judygirlsuper/GeminiAgent",
   "magpie": {
     "options": {
-      "allowPreparePool": false
+      "allowPreparePool": false,
+      "autoPrepareSlot": false
     },
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjYwIiBoZWlnaHQ9IjYwIiByeD0iMTQiIGZpbGw9IiMxMTE4MjciLz4KICA8cGF0aCBkPSJNMzIgMTMgQzM0LjUgMjMuNSA0MC41IDI5LjUgNTEgMzIgQzQwLjUgMzQuNSAzNC41IDQwLjUgMzIgNTEgQzI5LjUgNDAuNSAyMy41IDM0LjUgMTMgMzIgQzIzLjUgMjkuNSAyOS41IDIzLjUgMzIgMTMgWiIgZmlsbD0iIzYwQTVGQSIvPgogIDxjaXJjbGUgY3g9IjQ4IiBjeT0iMTciIHI9IjQiIGZpbGw9IiMzNEQzOTkiLz4KPC9zdmc+Cg=="
   }

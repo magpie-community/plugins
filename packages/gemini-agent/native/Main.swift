@@ -1,11 +1,79 @@
 import Cocoa
 import ApplicationServices
+import Darwin
 import Foundation
 
 // MARK: - CLI Argument Parsing Helpers
 
 let cliArgs = Array(CommandLine.arguments.dropFirst())
 let tStart = CFAbsoluteTimeGetCurrent()
+
+func sanitizeHostAppEnvHint(_ raw: String?) -> String {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+        return ""
+    }
+    let base = URL(fileURLWithPath: s).lastPathComponent
+    let cleaned = String(base.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7F })
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty || cleaned.lowercased().hasPrefix("python") {
+        return ""
+    }
+    return String(cleaned.prefix(64))
+}
+
+func detectResponsibleHostApp(envHint: String? = ProcessInfo.processInfo.environment["GEMINI_AGENT_HOST_APP"]) -> String {
+    var curPid = getppid()
+    var outermostApp = ""
+    var fallbackProc = ""
+    for _ in 0..<14 {
+        if curPid <= 1 { break }
+        var matchedApp = ""
+        if let app = NSRunningApplication(processIdentifier: curPid),
+           let url = app.bundleURL, url.pathExtension == "app" {
+            matchedApp = url.lastPathComponent
+        }
+        var pathBuf = [CChar](repeating: 0, count: 4096)
+        let len = proc_pidpath(curPid, &pathBuf, UInt32(pathBuf.count))
+        if len > 0 {
+            let p = String(cString: pathBuf)
+            if matchedApp.isEmpty, let r = p.range(of: ".app/") {
+                let appPath = String(p[..<r.lowerBound]) + ".app"
+                matchedApp = URL(fileURLWithPath: appPath).lastPathComponent
+            }
+            if fallbackProc.isEmpty {
+                fallbackProc = URL(fileURLWithPath: p).lastPathComponent
+            }
+        }
+        if !matchedApp.isEmpty && !matchedApp.lowercased().hasPrefix("python") {
+            // 沿进程树向上持续取最外层 .app（跳过 Python.framework/Resources/Python.app），精准命中最外层宿主如 Magpie.app
+            outermostApp = matchedApp
+        } else if !matchedApp.isEmpty && outermostApp.isEmpty {
+            outermostApp = matchedApp
+        }
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, curPid]
+        var kp = kinfo_proc()
+        var kpSize = MemoryLayout<kinfo_proc>.size
+        if sysctl(&mib, 4, &kp, &kpSize, nil, 0) != 0 || kpSize == 0 {
+            break
+        }
+        let nextPid = kp.kp_eproc.e_ppid
+        if nextPid == curPid || nextPid <= 1 { break }
+        curPid = nextPid
+    }
+    if !outermostApp.isEmpty && !outermostApp.lowercased().hasPrefix("python") {
+        return outermostApp
+    }
+    // 若常驻守护进程已通过 start_new_session 脱离会话被 PID 1 收养（父链仅剩 Python.app），回退至启动时记录的宿主提示
+    let hint = sanitizeHostAppEnvHint(envHint)
+    if !hint.isEmpty { return hint }
+    if !outermostApp.isEmpty { return outermostApp }
+    return fallbackProc.isEmpty ? "Host App (e.g. Magpie.app / Terminal)" : fallbackProc
+}
+
+func missingAccessibilityMessage(hostApp: String) -> String {
+    let helperPath = CommandLine.arguments.first ?? "gemini-agent-ax"
+    return "macOS Accessibility permission is required: enable \(hostApp) in System Settings -> Privacy & Security -> Accessibility (if it still fails after enabling, restart \(hostApp) or also allow \(helperPath)). Quick command: open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\""
+}
 
 func elapsedMs() -> Double {
     return ((CFAbsoluteTimeGetCurrent() - tStart) * 10000.0).rounded() / 10.0
@@ -244,6 +312,15 @@ func dispatchCommand() -> JSONResult {
         if sidebarDescMatchesTitle("[GA] demo extra", expectedTitle: "[GA] demo") {
             failures.append("sidebar_title_reject_space_suffix")
         }
+        if detectResponsibleHostApp().isEmpty {
+            failures.append("host_app_detect_empty")
+        }
+        if sanitizeHostAppEnvHint("/Applications/Magpie.app") != "Magpie.app" {
+            failures.append("host_app_env_hint_parse")
+        }
+        if !sanitizeHostAppEnvHint("Python.app").isEmpty {
+            failures.append("host_app_env_hint_skip_python")
+        }
 
         let passed = failures.isEmpty
         return JSONResult(
@@ -265,7 +342,7 @@ func dispatchCommand() -> JSONResult {
             ok: false,
             code: HelperExitCode.strictBackgroundBlocked.rawValue,
             policy: policy.rawValue,
-            error: "子命令 \(cmd) 禁止使用 explicit-setup 策略（仅 prepare-slot 与 rename-slot 允许）",
+            error: "Subcommand \(cmd) does not allow explicit-setup policy (only prepare-slot and rename-slot are permitted)",
             submission_state: cmd == "send" ? SubmissionOutcomeState.preSendFailed.rawValue : nil,
             elapsed_ms: elapsedMs()
         )
@@ -275,7 +352,7 @@ func dispatchCommand() -> JSONResult {
             ok: false,
             code: HelperExitCode.strictBackgroundBlocked.rawValue,
             policy: policy.rawValue,
-            error: "\(cmd) 会操作侧边栏/菜单或重命名弹窗，strict-background 策略下禁止执行；必须显式传 --policy explicit-setup",
+            error: "\(cmd) opens sidebar/folder menus and is blocked under strict-background policy; pass --policy explicit-setup explicitly",
             elapsed_ms: elapsedMs()
         )
     }
@@ -284,7 +361,7 @@ func dispatchCommand() -> JSONResult {
 
     if cmd == "resolve-mount" {
         guard let targetDir = parseFlagValue("--dir"), !targetDir.isEmpty else {
-            return JSONResult(ok: false, code: HelperExitCode.invalidArgs.rawValue, error: "resolve-mount 需要 --dir")
+            return JSONResult(ok: false, code: HelperExitCode.invalidArgs.rawValue, error: "resolve-mount requires --dir")
         }
         let absDir = canonicalPath(targetDir)
         let acct = resolveAccountAndConnectedFolders()
@@ -292,7 +369,7 @@ func dispatchCommand() -> JSONResult {
             return JSONResult(
                 ok: false,
                 code: HelperExitCode.accountAmbiguous.rawValue,
-                error: acct.error ?? "无法唯一确定当前账号",
+                error: acct.error ?? "Unable to uniquely identify active Gemini.app account",
                 account_state: acct.state.rawValue,
                 active_user_alias: acct.alias,
                 connected_folders: [],
@@ -305,7 +382,7 @@ func dispatchCommand() -> JSONResult {
             return JSONResult(
                 ok: true,
                 code: 0,
-                message: mode == "exact" ? "目标目录已直接连接" : "命中已授权父目录：\(best)",
+                message: mode == "exact" ? "Target directory is directly authorized" : "Matched authorized parent folder: \(best)",
                 account_state: acct.state.rawValue,
                 active_user_alias: acct.alias,
                 connected_folders: acct.connectedFolders,
@@ -318,7 +395,7 @@ func dispatchCommand() -> JSONResult {
         return JSONResult(
             ok: false,
             code: HelperExitCode.unmountedOrNoSlot.rawValue,
-            error: "目标目录 \(absDir) 不在当前账号（\(acct.alias ?? "unknown")）的已连接文件夹内",
+            error: "Target directory \(absDir) is not authorized in Gemini.app for active account (\(acct.alias ?? "unknown")). Please connect this folder (or a parent folder) in Gemini.app first.",
             account_state: acct.state.rawValue,
             active_user_alias: acct.alias,
             connected_folders: acct.connectedFolders,
@@ -351,11 +428,13 @@ func dispatchCommand() -> JSONResult {
             }
         }
         if !trusted {
+            let hostApp = detectResponsibleHostApp()
             return JSONResult(
                 ok: false,
                 code: HelperExitCode.missingAccessibility.rawValue,
-                error: "缺少 macOS 辅助功能权限（请授权宿主应用与 gemini-agent-ax）",
+                error: missingAccessibilityMessage(hostApp: hostApp),
                 trusted: false,
+                host_app: hostApp,
                 gemini_installed: installed,
                 gemini_running: running,
                 account_state: acct.state.rawValue,
@@ -364,13 +443,15 @@ func dispatchCommand() -> JSONResult {
                 elapsed_ms: elapsedMs()
             )
         }
+        let hostApp = detectResponsibleHostApp()
         let ok = installed && acct.state != .ambiguousOrMissing
         return JSONResult(
             ok: ok,
             code: ok ? 0 : (installed ? HelperExitCode.accountAmbiguous.rawValue : HelperExitCode.appUnavailable.rawValue),
-            message: ok ? "环境与辅助功能权限就绪" : (acct.error ?? "未安装 Gemini.app"),
-            error: ok ? nil : (acct.error ?? "未安装 Gemini.app"),
+            message: ok ? "Environment and Accessibility permission ready" : (acct.error ?? "Gemini.app is not installed at /Applications/Gemini.app"),
+            error: ok ? nil : (acct.error ?? "Gemini.app is not installed at /Applications/Gemini.app"),
             trusted: true,
+            host_app: hostApp,
             gemini_installed: installed,
             gemini_running: running,
             main_window_available: hasWindow,
@@ -383,11 +464,13 @@ func dispatchCommand() -> JSONResult {
     }
 
     if !trusted {
+        let hostApp = detectResponsibleHostApp()
         return JSONResult(
             ok: false,
             code: HelperExitCode.missingAccessibility.rawValue,
-            error: "缺少 macOS 辅助功能权限",
+            error: missingAccessibilityMessage(hostApp: hostApp),
             trusted: false,
+            host_app: hostApp,
             submission_state: cmd == "send" ? SubmissionOutcomeState.preSendFailed.rawValue : nil,
             elapsed_ms: elapsedMs()
         )

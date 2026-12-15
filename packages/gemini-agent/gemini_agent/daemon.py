@@ -275,7 +275,7 @@ class SupervisorDaemon:
                 try:
                     raw = await reader.readline()
                 except ValueError as exc:
-                    resp = {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"消息超长或读取失败：{exc}"}
+                    resp = {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"IPC message too large or read failed: {exc}"}
                     writer.write((json.dumps(resp, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
                     await writer.drain()
                     break
@@ -285,9 +285,9 @@ class SupervisorDaemon:
                 try:
                     req = _strict_json_loads(raw.decode("utf-8"))
                     if not isinstance(req, dict):
-                        raise ValueError("请求必须为 JSON 对象")
+                        raise ValueError("Request must be a JSON object.")
                 except Exception as exc:
-                    resp = {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"无效请求：{exc}"}
+                    resp = {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Invalid RPC request: {exc}"}
                 else:
                     resp = await self._dispatch_rpc(req)
                 self._last_activity_mono = time.monotonic()
@@ -312,10 +312,10 @@ class SupervisorDaemon:
         elif isinstance(raw_params, dict):
             params = raw_params
         else:
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "params 必须为对象或 null"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "params must be an object or null."}
         caller_id = str(params.get("caller_id") or "default").strip() or "default"
         if caller_id == "*":
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "普通请求禁止使用通配符 caller_id='*'"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Wildcard caller_id='*' is forbidden."}
 
         try:
             if method == "ping":
@@ -330,7 +330,7 @@ class SupervisorDaemon:
                 try:
                     iso = IsolationMode(iso_raw)
                 except ValueError:
-                    return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"无效 isolation：{iso_raw}"}
+                    return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Invalid isolation mode: {iso_raw}"}
                 return await self.scheduler.submit_task(
                     project_dir=str(params.get("project_dir") or ""),
                     brief_text=str(params.get("brief_text") or ""),
@@ -347,10 +347,18 @@ class SupervisorDaemon:
 
             if method == "wait_task":
                 tid = str(params.get("task_id") or "")
-                rec = await self.scheduler.wait_task(tid, caller_id=caller_id)
+                raw_to = params.get("timeout_sec")
+                wait_to = float(raw_to) if raw_to is not None else None
+                stop_on_wait = bool(params.get("stop_on_waiting_approval", False))
+                rec = await self.scheduler.wait_task(
+                    tid,
+                    caller_id=caller_id,
+                    timeout_sec=wait_to,
+                    stop_on_waiting_approval=stop_on_wait,
+                )
                 if rec is None:
-                    return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"任务不存在或无权限：{tid}"}
-                return {"ok": True, "code": 0, "task": rec.to_dict()}
+                    return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Task not found or permission denied: {tid}"}
+                return {"ok": True, "code": 0, "completed": rec.state.is_terminal, "task": rec.to_dict()}
 
             if method == "get_task":
                 return self.scheduler.get_task_view(str(params.get("task_id") or ""), caller_id=caller_id)
@@ -417,7 +425,12 @@ class SupervisorDaemon:
                     str(params.get("account_alias") or ""),
                     str(params.get("conv_id") or ""),
                 )
-                return {"ok": ok, "code": 0 if ok else int(ExitCode.INVALID_ARGS), "message": "已解除隔离" if ok else "未找到可解除隔离的槽位"}
+                return {
+                    "ok": ok,
+                    "code": 0 if ok else int(ExitCode.INVALID_ARGS),
+                    "message": "Slot unquarantined and marked available." if ok else "No matching quarantined slot found.",
+                    **({} if ok else {"error": "No matching quarantined slot found."}),
+                }
 
             if method == "policy_get":
                 pol = self.scheduler.policy_store.get_policy(str(params.get("project_dir") or ""))
@@ -439,18 +452,62 @@ class SupervisorDaemon:
 
             if method == "guardrails_reset":
                 self.scheduler.store.reset_circuit_breaker()
-                return {"ok": True, "code": 0, "message": "安全熔断器已重置"}
+                return {"ok": True, "code": 0, "message": "Safety circuit breaker reset."}
 
             if method == "doctor":
                 res = await self.scheduler.doctor()
                 res["code"] = 0 if res.get("ok") else 1
                 return res
 
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"未知 RPC 方法：{method}"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Unknown RPC method: {method}"}
         except ValueError as exc:
             return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": str(exc)}
         except Exception as exc:
-            return {"ok": False, "code": int(ExitCode.INTERNAL_ERROR), "error": f"守护进程执行异常：{exc}"}
+            return {"ok": False, "code": int(ExitCode.INTERNAL_ERROR), "error": f"Daemon execution error: {exc}"}
+
+
+def _detect_outermost_host_app() -> str:
+    """在拉起脱离会话的后台 Daemon 前记录当前责任宿主 .app 名称，防止 Daemon 被 PID 1 收养后退化为 Python.app。"""
+    existing = os.environ.get("GEMINI_AGENT_HOST_APP", "").strip()
+    if existing and not existing.lower().startswith("python"):
+        return existing
+    if sys.platform != "darwin":
+        return ""
+    try:
+        res = subprocess.run(
+            ["/bin/ps", "-ax", "-o", "pid=,ppid=,comm="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if res.returncode != 0:
+            return ""
+        table: dict[int, tuple[int, str]] = {}
+        for line in res.stdout.splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) == 3:
+                try:
+                    table[int(parts[0])] = (int(parts[1]), parts[2])
+                except ValueError:
+                    pass
+        cur = os.getppid()
+        outer = ""
+        for _ in range(16):
+            info = table.get(cur)
+            if not info or cur <= 1:
+                break
+            ppid, comm = info
+            idx = comm.find(".app/")
+            if idx != -1:
+                app_name = Path(comm[: idx + 4]).name
+                if app_name and not app_name.lower().startswith("python"):
+                    outer = app_name
+            if ppid == cur or ppid <= 1:
+                break
+            cur = ppid
+        return outer
+    except Exception:
+        return ""
 
 
 class DaemonClient:
@@ -484,6 +541,9 @@ class DaemonClient:
             env["PYTHONPATH"] = pkg_root
         env["GEMINI_AGENT_STATE_DIR"] = str(self.config.state_dir)
         env["GEMINI_AGENT_DAEMON_IDLE_TIMEOUT_SEC"] = str(self.config.daemon_idle_timeout_sec)
+        host_app_hint = _detect_outermost_host_app()
+        if host_app_hint:
+            env["GEMINI_AGENT_HOST_APP"] = host_app_hint
         if self.config.helper_bin_override is not None:
             env["GEMINI_AGENT_HELPER_BIN"] = str(self.config.helper_bin_override)
         # 脱离当前进程会话独立常驻，防止 MCP stdio 关闭时被 SIGTERM/SIGHUP 连带杀掉
@@ -500,7 +560,7 @@ class DaemonClient:
             if await self.ping(timeout_sec=1.0) is not None:
                 return
             await asyncio.sleep(0.1)
-        raise RuntimeError(f"未能启动本地任务托管进程（socket={self.config.socket_path}）")
+        raise RuntimeError(f"Failed to start local supervisor daemon (socket={self.config.socket_path})")
 
     async def call(
         self,

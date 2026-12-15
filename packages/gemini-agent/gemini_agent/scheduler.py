@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import inspect
+import shutil
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from gemini_agent.ax_client import AXClient
-from gemini_agent.config import AgentConfig, PolicyStore, canonical_path
+from gemini_agent.ax_client import AXClient, resolve_working_swiftc
+from gemini_agent.config import AgentConfig, PolicyStore, canonical_path, format_cli_command
 from gemini_agent.models import (
     ConversationBadge,
     ExitCode,
@@ -59,6 +60,196 @@ def _parse_dev_ino_pair(raw: Any) -> Optional[tuple[int, int]]:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def evaluate_ax_check_result(rc_chk: int, data_chk: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """共享的 AX 运行态预检判定（供 MCP 停机态预检与 Scheduler 入队前预检复用，杜绝漂移）。"""
+    if data_chk.get("trusted") is False:
+        return {
+            "ok": False,
+            "code": int(ExitCode.MISSING_ACCESSIBILITY),
+            "error": str(
+                data_chk.get("error")
+                or "macOS Accessibility permission is required for the host app in System Settings -> Privacy & Security -> Accessibility."
+            ),
+            "host_app": data_chk.get("host_app"),
+            "remediation_command": 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"',
+        }
+    if data_chk.get("gemini_installed") is False:
+        return {
+            "ok": False,
+            "code": int(ExitCode.APP_UNAVAILABLE),
+            "error": str(data_chk.get("error") or "/Applications/Gemini.app is not installed."),
+        }
+    if data_chk.get("gemini_running") is False:
+        return {
+            "ok": False,
+            "code": int(ExitCode.APP_UNAVAILABLE),
+            "error": (
+                "Gemini.app is not running (strict-background mode never auto-launches apps). "
+                "Please open Gemini.app and keep its main window and left sidebar visible."
+            ),
+        }
+    if data_chk.get("main_window_available") is False:
+        return {
+            "ok": False,
+            "code": int(ExitCode.APP_UNAVAILABLE),
+            "error": "Gemini.app main window is unavailable. Please open a Gemini.app window (it can stay in the background).",
+        }
+    if data_chk.get("sidebar_visible") is False:
+        return {
+            "ok": False,
+            "code": int(ExitCode.STRICT_BACKGROUND_BLOCKED),
+            "error": (
+                "Gemini.app left sidebar is collapsed (strict-background mode never auto-expands UI). "
+                "Please expand the left sidebar in Gemini.app."
+            ),
+        }
+    if rc_chk != 0 or not data_chk.get("ok"):
+        return {
+            "ok": False,
+            "code": int(data_chk.get("code") or rc_chk or ExitCode.APP_UNAVAILABLE),
+            "error": str(data_chk.get("error") or "Gemini.app environment preflight failed."),
+            "host_app": data_chk.get("host_app"),
+        }
+    return None
+
+
+def build_no_slots_error(cproj: str) -> dict[str, Any]:
+    prep_cmd = format_cli_command("prepare-pool", "--project", cproj, "--count", "1", "--json")
+    return {
+        "ok": False,
+        "code": int(ExitCode.UNMOUNTED_OR_NO_SLOT),
+        "slot_status": "no_slots",
+        "remediation_command": prep_cmd,
+        "error": (
+            f"Project {cproj} has no dedicated background conversation slot yet "
+            "(strict-background mode never opens folder menus automatically). "
+            "Enable Magpie plugin option allowPreparePool=true and call prepare_pool (or enable autoPrepareSlot=true), "
+            f"or run manually: {prep_cmd}"
+        ),
+    }
+
+
+def build_all_retired_or_quarantined_error(cproj: str) -> dict[str, Any]:
+    pool_cmd = format_cli_command("pool-status", "--json")
+    return {
+        "ok": False,
+        "code": int(ExitCode.SLOT_UNHEALTHY_OR_QUARANTINED),
+        "slot_status": "all_retired_or_quarantined",
+        "remediation_command": pool_cmd,
+        "error": (
+            f"All slots for project {cproj} are retired or quarantined. "
+            "Call manage_pool(action='list', dir=...) to inspect and unquarantine, or prepare a new slot "
+            f"(CLI: {pool_cmd})."
+        ),
+    }
+
+
+def evaluate_slot_preflight(
+    store: Optional[StateStore],
+    *,
+    account_alias: str,
+    canonical_project: str,
+    max_turns: int,
+    conv_id: str = "",
+    caller_id: str = "",
+) -> Optional[dict[str, Any]]:
+    """无副作用槽位池预检（覆盖新任务与 submit_followup 追问两种路径）。"""
+    cproj = canonical_path(canonical_project)
+    if conv_id:
+        if store is None:
+            return {
+                "ok": False,
+                "code": int(ExitCode.UNMOUNTED_OR_NO_SLOT),
+                "slot_status": "not_found",
+                "error": f"Follow-up conversation {conv_id} was not found in the slot pool.",
+            }
+        slot = store.get_slot(account_alias, conv_id)
+        if slot is None:
+            return {
+                "ok": False,
+                "code": int(ExitCode.UNMOUNTED_OR_NO_SLOT),
+                "slot_status": "not_found",
+                "error": f"Follow-up conversation {conv_id} was not found for active account {account_alias}.",
+            }
+        if slot.canonical_project != cproj:
+            return {
+                "ok": False,
+                "code": int(ExitCode.CALLER_FORBIDDEN),
+                "slot_status": "project_mismatch",
+                "error": f"Follow-up conversation {conv_id} belongs to project {slot.canonical_project}, not {cproj}.",
+            }
+        if slot.state == SlotState.QUARANTINED:
+            return {
+                "ok": False,
+                "code": int(ExitCode.SLOT_UNHEALTHY_OR_QUARANTINED),
+                "slot_status": "quarantined",
+                "error": (
+                    f"Follow-up conversation {conv_id} is quarantined ({slot.quarantine_reason or 'previous error'}). "
+                    f"Inspect and call manage_pool(action='unquarantine', conv_id='{conv_id}') before retrying."
+                ),
+            }
+        if slot.state == SlotState.RETIRED or (slot.state == SlotState.AVAILABLE and slot.turns >= max_turns):
+            return {
+                "ok": False,
+                "code": int(ExitCode.SLOT_UNHEALTHY_OR_QUARANTINED),
+                "slot_status": "retired",
+                "error": f"Follow-up conversation {conv_id} reached its turn limit ({slot.turns}/{max_turns}) and is retired; start a new slot via submit/prepare_pool.",
+            }
+        now_ts = time.time()
+        if (
+            slot.state == SlotState.RESERVED
+            and slot.reserved_until > now_ts
+            and slot.owner_caller_id
+            and caller_id
+            and slot.owner_caller_id != caller_id
+        ):
+            return {
+                "ok": False,
+                "code": int(ExitCode.CALLER_FORBIDDEN),
+                "slot_status": "caller_forbidden",
+                "error": f"Follow-up conversation {conv_id} is currently reserved by another caller.",
+            }
+        if slot.state in {SlotState.LEASED, SlotState.INITIALIZING, SlotState.UNKNOWN}:
+            return {
+                "ok": False,
+                "code": int(ExitCode.RATE_LIMITED),
+                "slot_status": "busy",
+                "error": f"Follow-up conversation {conv_id} is currently busy ({slot.state.value}); retry shortly.",
+            }
+        return None
+
+    existing = store.list_slots(account_alias=account_alias, canonical_project=cproj) if store is not None else []
+    if not existing:
+        return build_no_slots_error(cproj)
+    now_ts = time.time()
+    has_immediate = any(
+        (s.state == SlotState.AVAILABLE and s.turns < max_turns)
+        or (s.state == SlotState.RESERVED and s.reserved_until <= now_ts and s.turns < max_turns)
+        for s in existing
+    )
+    if has_immediate:
+        return None
+    # 若存在残留 LEASED/INITIALIZING/UNKNOWN，允许拉起 Daemon 触发 startup() 孤儿恢复对账
+    has_orphan_lease = any(
+        s.state in {SlotState.LEASED, SlotState.INITIALIZING, SlotState.UNKNOWN}
+        for s in existing
+    )
+    if has_orphan_lease:
+        return None
+    has_active_reservation = any(
+        s.state == SlotState.RESERVED and s.reserved_until > now_ts and s.turns < max_turns
+        for s in existing
+    )
+    if has_active_reservation:
+        return {
+            "ok": False,
+            "code": int(ExitCode.RATE_LIMITED),
+            "slot_status": "all_busy",
+            "error": f"All background slots for project {cproj} are currently reserved for follow-ups; retry shortly.",
+        }
+    return build_all_retired_or_quarantined_error(cproj)
 
 
 def _parse_dev_ino_chain(raw: Any) -> Optional[tuple[tuple[int, int], ...]]:
@@ -379,12 +570,12 @@ class TaskScheduler:
         enable_quality_gate: bool = False,
     ) -> dict[str, Any]:
         if not brief_text or not brief_text.strip():
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "brief_text 不能为空"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "brief_text must not be empty."}
         if caller_id == "*":
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "禁止使用通配符 caller_id='*'"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Wildcard caller_id='*' is forbidden."}
         cproj = canonical_path(project_dir)
         if not Path(cproj).is_dir():
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"项目目录不存在：{cproj}"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Project directory does not exist: {cproj}"}
 
         eff_timeout = min(
             self.config.guardrails.max_timeout_sec,
@@ -412,7 +603,10 @@ class TaskScheduler:
             return {
                 "ok": False,
                 "code": int(data_mount.get("code") or rc_mount or ExitCode.UNMOUNTED_OR_NO_SLOT),
-                "error": str(data_mount.get("error") or "目标目录未授权或账号不明"),
+                "error": str(
+                    data_mount.get("error")
+                    or f"Project directory {cproj} is not authorized in Gemini.app or active account is ambiguous."
+                ),
                 "account_state": data_mount.get("account_state"),
             }
         account_alias = str(data_mount.get("active_user_alias") or "")
@@ -421,8 +615,14 @@ class TaskScheduler:
             return {
                 "ok": False,
                 "code": int(ExitCode.ACCOUNT_AMBIGUOUS),
-                "error": "未能唯一确认激活账号或授权根目录",
+                "error": "Unable to uniquely identify active Gemini.app account or authorized root folder.",
             }
+
+        # 2.5. 快速运行态预检（入队前验证 TCC 辅助功能权限与 Gemini.app 窗口/侧栏状态，绝不把注定秒败的任务排入队列或错报 queued）
+        rc_chk, data_chk = await self._run_ax(self.ax.check)
+        ax_preflight_err = evaluate_ax_check_result(rc_chk, data_chk)
+        if ax_preflight_err is not None:
+            return ax_preflight_err
 
         task_id = _new_id("task")
         attempt_id = _new_id("att")
@@ -471,25 +671,19 @@ class TaskScheduler:
                 return {
                     "ok": False,
                     "code": int(code_map.get(admit_status, ExitCode.SLOT_UNHEALTHY_OR_QUARANTINED)),
-                    "error": f"追问槽位 {followup_conv_id} 不可用：{admit_status}",
+                    "error": f"Follow-up slot {followup_conv_id} is unavailable: {admit_status}.",
                     "slot_status": admit_status,
                 }
             if admit_status == "no_slots":
-                msg = (
-                    f"项目 {cproj} 尚无专属后台槽位（strict-background 严禁自动弹窗建槽）。"
-                    f"请先显式运行：gemini-agent prepare-pool --project {cproj} --count 1"
-                )
-                code = ExitCode.UNMOUNTED_OR_NO_SLOT
-            elif admit_status == "all_busy":
-                msg = f"项目 {cproj} 的专属槽位当前全部忙碌或处于追问保留期，请稍后重试"
-                code = ExitCode.RATE_LIMITED
-            else:
-                msg = (
-                    f"项目 {cproj} 的槽位均已达到轮数上限(retired)或处于异常隔离态(quarantined)，"
-                    f"请运行 gemini-agent pool-status 查看并显式补槽或解除隔离"
-                )
-                code = ExitCode.SLOT_UNHEALTHY_OR_QUARANTINED
-            return {"ok": False, "code": int(code), "error": msg, "slot_status": admit_status}
+                return build_no_slots_error(cproj)
+            if admit_status == "all_busy":
+                return {
+                    "ok": False,
+                    "code": int(ExitCode.RATE_LIMITED),
+                    "error": f"All background slots for project {cproj} are currently busy or reserved; retry shortly.",
+                    "slot_status": admit_status,
+                }
+            return build_all_retired_or_quarantined_error(cproj)
 
         # 4 & 5. 准入后统一托管 Worktree 创建、IPC 准备、入库与协程挂载：
         # 无论遭遇普通异常还是协程 CancelledError，一律等待已启动的后台 I/O 结算，
@@ -1561,37 +1755,74 @@ class TaskScheduler:
 
     # ---------- 查询 / 分页 / 取消 / 维护 / 体检 ----------
 
-    async def wait_task(self, task_id: str, *, caller_id: str, poll_sec: float = 0.2) -> Optional[TaskRecord]:
+    async def wait_task(
+        self,
+        task_id: str,
+        *,
+        caller_id: str,
+        poll_sec: float = 0.2,
+        timeout_sec: Optional[float] = None,
+        stop_on_waiting_approval: bool = False,
+    ) -> Optional[TaskRecord]:
         if caller_id == "*":
             return None
         # 先验证归属权限再等待，避免无权限调用者借 wait_task 探测其他 caller 任务
         initial = self.store.get_task(task_id, caller_id=caller_id)
         if initial is None:
             return None
+        if initial.state.is_terminal:
+            return initial
+        if stop_on_waiting_approval and initial.state == TaskState.WAITING_APPROVAL:
+            return initial
+
+        eff_poll = max(0.05, float(poll_sec))
+        deadline: Optional[float] = (
+            (time.monotonic() + max(0.0, float(timeout_sec))) if timeout_sec is not None else None
+        )
+
+        # 未设等待上限且不早退 waiting_approval 时，直接挂接在途协程零轮询开销
         coro = self._running_coros.get(task_id)
-        if coro is not None:
+        if coro is not None and deadline is None and not stop_on_waiting_approval:
             try:
                 await asyncio.shield(coro)
             except Exception:
                 pass
-        else:
-            while True:
-                rec = self.store.get_task(task_id, caller_id=caller_id)
-                if rec is None or rec.state.is_terminal:
+            return self.store.get_task(task_id, caller_id=caller_id)
+
+        while True:
+            rec = self.store.get_task(task_id, caller_id=caller_id)
+            if rec is None or rec.state.is_terminal:
+                return rec
+            if stop_on_waiting_approval and rec.state == TaskState.WAITING_APPROVAL:
+                return rec
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
                     return rec
-                await asyncio.sleep(poll_sec)
-        return self.store.get_task(task_id, caller_id=caller_id)
+                sleep_s = min(eff_poll, remaining)
+            else:
+                sleep_s = eff_poll
+            coro_now = self._running_coros.get(task_id)
+            if coro_now is not None and not coro_now.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(coro_now), timeout=sleep_s)
+                    return self.store.get_task(task_id, caller_id=caller_id)
+                except asyncio.TimeoutError:
+                    continue
+                except Exception:
+                    return self.store.get_task(task_id, caller_id=caller_id)
+            await asyncio.sleep(sleep_s)
 
     async def cancel_task(self, task_id: str, *, caller_id: str) -> dict[str, Any]:
         if caller_id == "*":
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "禁止使用通配符 caller_id='*'"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Wildcard caller_id='*' is forbidden."}
         rec = self.store.get_task(task_id, allow_all_callers=True)
         if rec is None:
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"任务不存在：{task_id}"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Task not found: {task_id}"}
         if rec.caller_id != caller_id:
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "无权取消其他调用者的任务"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Permission denied: cannot cancel another caller's task."}
         if rec.state.is_terminal:
-            return {"ok": True, "code": 0, "task_id": task_id, "state": rec.state.value, "message": "任务已结束"}
+            return {"ok": True, "code": 0, "task_id": task_id, "state": rec.state.value, "message": "Task already finished."}
 
         ev = self._cancel_events.get(task_id)
         if ev is not None:
@@ -1606,7 +1837,7 @@ class TaskScheduler:
                         "code": int(ExitCode.TIMEOUT),
                         "task_id": task_id,
                         "state": rec.state.value,
-                        "error": "已发出取消请求，停止确认超时，请稍后复查",
+                        "error": "Cancellation requested, but stop confirmation timed out; re-check status shortly.",
                     }
         final_rec = self.store.get_task(task_id, allow_all_callers=True)
         return {
@@ -1626,12 +1857,12 @@ class TaskScheduler:
 
     def get_task_view(self, task_id: str, *, caller_id: str) -> dict[str, Any]:
         if caller_id == "*":
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "禁止使用通配符 caller_id='*'"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Wildcard caller_id='*' is forbidden."}
         rec = self.store.get_task(task_id, allow_all_callers=True)
         if rec is None:
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"任务不存在：{task_id}"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Task not found: {task_id}"}
         if rec.caller_id != caller_id:
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "无权访问其他调用者的任务"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Permission denied: cannot inspect another caller's task."}
         slot_name = self._resolve_task_slot_name(rec)
         task_dict = rec.to_dict()
         task_dict["slot_name"] = slot_name
@@ -1643,9 +1874,9 @@ class TaskScheduler:
             "events": self.store.list_events(task_id, limit=50),
         }
         if rec.state == TaskState.WAITING_APPROVAL:
-            label = f"「{slot_name}」（{rec.conv_id}）" if slot_name else rec.conv_id
-            tool_hint = rec.waiting_tool_name or "待确认工具"
-            out["approval_hint"] = f"请在 Gemini.app 侧边栏打开会话 {label} 审批工具：{tool_hint}"
+            label = f"'{slot_name}' ({rec.conv_id})" if slot_name else rec.conv_id
+            tool_hint = rec.waiting_tool_name or "pending tool"
+            out["approval_hint"] = f"Open conversation {label} in Gemini.app to approve or reject tool: {tool_hint}"
         return out
 
     async def get_result_page_async(
@@ -1680,18 +1911,18 @@ class TaskScheduler:
         patch_offset_chars: Optional[int] = None,
     ) -> dict[str, Any]:
         if caller_id == "*":
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "禁止使用通配符 caller_id='*'"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Wildcard caller_id='*' is forbidden."}
         rec = self.store.get_task(task_id, allow_all_callers=True)
         if rec is None:
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"任务不存在：{task_id}"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": f"Task not found: {task_id}"}
         if rec.caller_id != caller_id:
-            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "无权读取其他调用者的任务结果"}
+            return {"ok": False, "code": int(ExitCode.CALLER_FORBIDDEN), "error": "Permission denied: cannot read another caller's task result."}
         if not rec.state.is_terminal:
             return {
                 "ok": False,
                 "code": int(ExitCode.RATE_LIMITED),
                 "state": rec.state.value,
-                "error": f"任务尚未冻结快照（当前状态：{rec.state.value}），请待终态后分页读取",
+                "error": f"Task result snapshot is not ready yet (current state: {rec.state.value}); wait until terminal state.",
             }
         # 若结果/补丁快照落盘阶段失败（metadata 记录 snapshot_freeze_error 且无快照路径），绝不返回 ok=True！
         if not rec.result_snapshot_path:
@@ -1880,9 +2111,9 @@ class TaskScheduler:
         cid = str(conv_id or "").strip()
         clean_name = sanitize_slot_name(name)
         if not cid:
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "conv_id 不能为空"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "conv_id must not be empty."}
         if not clean_name:
-            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "新名称清洗后不能为空"}
+            return {"ok": False, "code": int(ExitCode.INVALID_ARGS), "error": "New slot name is empty after sanitization."}
 
         loop = asyncio.get_running_loop()
         async with self._get_ax_lock():
@@ -1893,14 +2124,14 @@ class TaskScheduler:
                     return {
                         "ok": False,
                         "code": int(data_chk.get("code") or rc_chk or ExitCode.ACCOUNT_AMBIGUOUS),
-                        "error": str(data_chk.get("error") or "无法确定当前活跃账号"),
+                        "error": str(data_chk.get("error") or "Unable to determine active Gemini.app account."),
                     }
                 acct = str(data_chk.get("active_user_alias") or "").strip()
                 if not acct:
                     return {
                         "ok": False,
                         "code": int(ExitCode.ACCOUNT_AMBIGUOUS),
-                        "error": "未能唯一确定当前活跃账号，请显式指定 --account",
+                        "error": "Unable to uniquely identify active Gemini.app account; specify account_alias explicitly.",
                     }
 
             slot = self.store.get_slot(acct, cid)
@@ -1908,7 +2139,7 @@ class TaskScheduler:
                 return {
                     "ok": False,
                     "code": int(ExitCode.UNMOUNTED_OR_NO_SLOT),
-                    "error": f"账号 {acct} 的槽位池中未找到会话：{cid}",
+                    "error": f"Conversation {cid} was not found in slot pool for account {acct}.",
                     "account_alias": acct,
                     "conv_id": cid,
                 }
@@ -1916,7 +2147,7 @@ class TaskScheduler:
                 return {
                     "ok": False,
                     "code": int(ExitCode.RATE_LIMITED),
-                    "error": f"槽位 {cid} 当前处于 {slot.state.value}（active_task_id={slot.active_task_id or 'none'}），禁止对正在执行任务的槽位重命名",
+                    "error": f"Slot {cid} is currently {slot.state.value} (active_task_id={slot.active_task_id or 'none'}); cannot rename an active slot.",
                     "account_alias": acct,
                     "conv_id": cid,
                     "slot_state": slot.state.value,
@@ -1968,11 +2199,29 @@ class TaskScheduler:
         log_probe = await self._run_io(DiagnosticLogObserver(self.config.diagnostic_log_dir).prime_to_tail)
         settings_probe = await self._run_io(inspect_app_settings_readonly, self.config.app_settings_store)
         local_mcp_probe = await self._run_io(inspect_local_mcp_servers_readonly, self.config.local_mcp_store)
-        slots = [s.to_dict() for s in self.store.list_slots()]
+        raw_slots = self.store.list_slots()
+        slots_by_state: dict[str, int] = {}
+        slots_summary: list[dict[str, Any]] = []
+        for s in raw_slots:
+            st_val = s.state.value
+            slots_by_state[st_val] = slots_by_state.get(st_val, 0) + 1
+            entry: dict[str, Any] = {
+                "account_alias": s.account_alias,
+                "conv_id": s.conv_id,
+                "display_name": s.display_name,
+                "canonical_project": s.canonical_project,
+                "state": st_val,
+                "turns": s.turns,
+            }
+            if s.quarantine_reason:
+                entry["quarantine_reason"] = s.quarantine_reason
+            slots_summary.append(entry)
         guardrail_snap = self.store.check_guardrails(self.config.guardrails).snapshot
+        swiftc_path = resolve_working_swiftc() or ""
         return {
             "ok": bool(sql_ok and rc_chk == 0 and data_chk.get("ok")),
             "sqlite": {"ok": sql_ok, "version": sql_ver},
+            "swiftc": {"ok": bool(swiftc_path), "path": swiftc_path},
             "ax_helper": data_chk,
             "observers": {
                 "diagnostic_log": log_probe,
@@ -1981,6 +2230,8 @@ class TaskScheduler:
                 "local_mcp_servers": local_mcp_probe,
             },
             "guardrails": guardrail_snap,
-            "slots_count": len(slots),
+            "slots_count": len(raw_slots),
+            "slots_by_state": slots_by_state,
+            "slots_summary": slots_summary,
             "state_dir": str(self.config.state_dir),
         }
