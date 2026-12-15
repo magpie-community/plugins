@@ -14,7 +14,7 @@ magpie plugin add /path/to/gestwork-magpie-plugin
 magpie plugin add github:DuskLin/gestwork-magpie-plugin
 ```
 
-安装后打开 **Magpie → Agent**，找到 **GestaWorks**。插件通过旧版 Hong 的 `~/.hong` 数据目录检测安装；新版 Keel 会保留它指向 `~/.keel` 的兼容链接，因此新旧版本都可识别。不需要安装或使用 `keel` CLI。
+安装后打开 **Magpie → Agent**，找到 **GestaWorks**。`~/.hong` 和 `~/.keel` 只要有一个是目录即可：可以只有其中一个，两个都在，或者其中一个是指向另一个的符号链接。Magpie 本身只探测 `~/.hong`；只有 `~/.keel` 时，插件会放一个未接入的连接文件，让这一行仍然出现。不需要安装或使用 `keel` CLI。
 
 ## 使用
 
@@ -102,7 +102,7 @@ magpie plugin options gestwork-magpie-plugin '{
 
 **Agent 行显示 not detected**
 
-确认桌面 App 已至少启动一次，并存在 `~/.hong` 数据目录（新版通常链接到 `~/.keel`）。插件不依赖 Keel CLI。
+确认桌面 App 已至少启动一次，并且 `~/.hong` 或 `~/.keel` 至少有一个是目录。插件不依赖 Keel CLI。若只有 `~/.keel`，重新打开插件页后再看 Agent 行。
 
 **模型已选择，但 Keel 没有变化**
 

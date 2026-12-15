@@ -108,6 +108,10 @@ Get-Content -Wait "$HOME\.config\magpie\agy-native\daemon.log"
 
 **Google 模型的请求**：经本地端点转发给 Google，请求体不做改动（连接上的差异见[需要注意什么](#需要注意什么)里的账号风险），端点不记录内容。
 
+从 0.1.15 起，插件开启时，`generateContent` 和 `streamGenerateContent` 返回的 `usageMetadata` 会计入 magpie 的用量。选择 `agy-native`，再筛选 `reported`，就能看到这些请求。magpie 按自己的价目估算金额，不扣网关 key 的预算。没有用量数据时跳过，上报失败只记日志，不会重发生成请求。
+
+端点向 magpie 上报时间、耗时、状态码、模型、推理档位、请求类型、token 数和去重用的请求 ID（缺失时用请求体的 SHA-256 摘要）。不发送提示词、回复正文或 Google 令牌。上报接口若拒收 `kind` 或 `wire`，端点会省略相应字段，用 `req` 代替 `wire` 保存原始模型 ID。此时若没有 `kind`，仍可在 `daemon.log` 查看请求类型。
+
 **仍会发给 Google 的内容**：下面两种情况来自 Antigravity 自身，和本插件无关。
 
 - 同一个会话里切回 Google 模型时，整段历史（包括 magpie 模型的回合）都会发给 Google。

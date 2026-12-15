@@ -20,11 +20,16 @@ sidebar.
 
 ## Use
 
-The toolbar has four buttons:
+The toolbar has a browser picker and three buttons:
 
-- **打开网页** — hands `https://myaccount.google.com/` to Windows, which opens it in
-  whatever program handles https (with none set, Windows asks which one). The
-  link is `AGSWITCH_OPEN_URL` when that is set.
+- **浏览器** — a list of the browsers installed here (Edge, Chrome, Firefox, …)
+  with the one that opens https links right now selected. Pick another and it is
+  asked to take the job over. Windows has not let a program set this
+  association silently since Windows 8 (the choice sits in `UserChoice` behind a
+  signature only the shell can make — Chrome's, Edge's and Firefox's own "make
+  default" only reach Settings too), so the page says plainly whether the switch
+  happened or whether it opened Windows' **默认应用** page, where one click
+  finishes it.
 - **打码** — masks every account name on the page (`as•••t@gmail.com`), the
   current account included. The choice is remembered, so a screenshot taken
   afterwards is masked too. Click again to show the names again.
@@ -182,6 +187,7 @@ server.mjs         HTTP API, account scan, usage read, static UI
 server/agy.mjs     finding, starting and stopping the agy CLI
 server/usage.mjs   the quota read: command choice, isolation, refusal wording
 server/screenshot.ps1  the 截图 button: window picture into Downloads
+server/browsers.ps1   which browser opens https, and switching it
 web/index.html     account list and in-page confirmation
 page/              magpie-hosted launcher (sandboxed frame)
 server/switch.ps1  credential swap, app restart and verification
@@ -216,7 +222,7 @@ These environment variables override paths for testing or a non-default layout:
 `AGSWITCH_ACCOUNTS_ROOT`, `AGSWITCH_APP_STORAGE`, `AGSWITCH_AGY_TOKEN`,
 `AGSWITCH_DAEMON`, `AGSWITCH_APP_EXE`, `AGSWITCH_AGY`, `AGSWITCH_CRED_TARGET`,
 `AGSWITCH_CRED_USER`; `AGSWITCH_USAGE_TIMEOUT_MS` bounds one account's usage
-read (default 60000), and `AGSWITCH_OPEN_URL` is what 「打开网页」 opens.
+read (default 60000).
 
 ## License
 

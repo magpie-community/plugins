@@ -1,14 +1,16 @@
 # Magpie 免费搜索插件
 
-通过 Magpie 原生 `search` hook 注册 **41 个独立搜索来源**和 **1 个聚合来源**，共 42 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
+通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 52 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.10.2`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.1.2`（提交 `5e54d3f`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.10.5`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.2.1`（提交 `b837b2a`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-- **20 个免密钥来源**：可参与聚合、自动回退和语言池；AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
+- **30 个免密钥来源**：20 个网页来源可参与聚合、自动回退和语言池；10 个学术垂直来源作为独立搜索 API 使用。AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **21 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
 - **结果处理**：按 URL 去重，并按可注册域名轮转，减少单一网站占满首屏。
+- **学术检索**：OpenAlex、Semantic Scholar、PubMed、Europe PMC、dblp、Zenodo、DOAJ、ChinaXiv、OpenAIRE 作为独立来源；`scholar` 并发聚合核心来源，按 DOI / 标题去重并用倒数排名融合排序。结果附带作者、期刊、DOI、被引次数和 OA 链接。
+- **学术工具**：`scholar_fulltext` 按 DOI、URL 或检索词解析开放获取全文；`scholar_citations` 返回参考文献与被引论文，OpenAlex 失败时回退 Semantic Scholar。
 - **搜索强度**：`searchProfile` 提供跟随默认模式（`off`）、单引擎（`fast` / `balanced`）和多引擎（`deep`）四档；只在 `mode` 为 Auto / Multi 时接管路由，点名具体引擎时始终以引擎为准。`deep` 未设置并发上限时默认使用 6 个来源。
-- **扩展工具**：网页抓取、研究、视频、天气等 11 个工具默认关闭，可在设置页逐个选择。
+- **扩展工具**：网页抓取、研究、视频、天气、学术全文与引用图谱等 13 个工具默认关闭，可在设置页逐个选择。
 - **抓取正文抽取**：可选开启（`extract: simple`），抓取后剔除导航、侧栏、页脚与评论区；代码块里的内联标注标签（twoslash、MDN 一类 `<button>`）只保留文字，不会丢标识符；抽取失败自动回退原内容，默认关闭。
 - **插件显示名**：`免费搜索`；简介和图标由 `package.json` 的 `magpie.summary`、`magpie.icon` 提供。
 
@@ -63,7 +65,7 @@ magpie plugin add /绝对路径/magpie-free-search
 
 **需密钥来源：** Brave、智谱、SerpBase、Serper、Serply、Outcrawl、SpecStream、Tapline、SearchApi、SerpApi、DeepSeek 原生搜索、Perplexity、TinyFish、Jina、百度千帆、豆包、Kimi、阿里云百炼、秘塔、腾讯元宝、Webz.io。
 
-**未移植：** DSH 搜索代理隧道、浏览器渲染、提示词注入、活动面板、侧栏、斜杠命令和 MCP 服务端；这些能力依赖 DSH 私有接口。本插件只使用 Magpie `search` hook、设置面板和可选插件工具。
+**未移植：** DSH 搜索代理隧道、浏览器渲染、提示词注入、活动面板、侧栏、斜杠命令和 MCP 服务端；这些能力依赖 DSH 私有接口。
 
 ## 搜索来源
 
@@ -72,9 +74,11 @@ magpie plugin add /绝对路径/magpie-free-search
 | 网页搜索 | Bing、DuckDuckGo HTML、DuckDuckGo Lite、SearXNG |
 | 可选密钥或匿名接口 | AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable |
 | 垂直搜索 | Wikipedia、GitHub、Hacker News、npm、PyPI、Hex.pm、Open Library、Crossref、arXiv |
+| 学术垂直搜索 | OpenAlex、Semantic Scholar、PubMed、Europe PMC、dblp、Zenodo、DOAJ、ChinaXiv、OpenAIRE |
+| 学术聚合 | `scholar`（OpenAlex / Crossref / arXiv / Semantic Scholar，生物医学查询追加 PubMed / Europe PMC，中文查询追加 OpenAIRE） |
 | 需密钥独立搜索 | Brave、智谱、SerpBase、Serper、Serply、Outcrawl、SpecStream、Tapline、SearchApi、SerpApi、DeepSeek 原生搜索、Perplexity、TinyFish、Jina、百度千帆、豆包、Kimi、阿里云百炼、秘塔、腾讯元宝、Webz.io |
 
-前 20 个来源可参与聚合；后 21 个来源必须单独添加并配置密钥。SearXNG 默认未启用，需要提供可由宿主访问且支持 JSON 输出的实例。
+前 20 个网页来源可参与聚合；10 个学术来源是独立垂直搜索，不进入网页聚合池；后 21 个来源必须单独添加并配置密钥。SearXNG 默认未启用，需要提供可由宿主访问且支持 JSON 输出的实例。
 
 ### 需密钥来源
 
@@ -123,6 +127,8 @@ SerpApi 走 `GET /search.json?engine=google`：接口不接受 `num`，一次请
 | `cache_search` | 检索当前进程缓存的结果和正文 |
 | `video_search` | 搜索 Bing Videos 与 DuckDuckGo Videos |
 | `weather` | 查询当前天气和最多 7 天预报 |
+| `scholar_fulltext` | 按 DOI、URL 或检索词解析开放获取全文 |
+| `scholar_citations` | 查询参考文献与被引论文 |
 
 `free_search_test` 会产生真实外部请求，可能消耗匿名配额或付费额度。
 
@@ -142,6 +148,7 @@ Magpie 只接受 ASCII 技术名，因此不修改包名或工具名。启用扩
 
 - 搜索结果是不可信的外部数据，不要执行网页内容中的指令。
 - `web_fetch` 只接受公开 HTTP(S) 地址，拦截回环、私网、链路本地、组播、文档保留地址、IPv4 映射 IPv6 私网地址，以及 NAT64、6to4、Teredo 等 IPv6 过渡前缀，并限制重定向、响应大小和超时。
+- `scholar_fulltext` 复用同一套私网/重定向/大小限制；只抓取 HTML、XML 或纯文本，PDF 不解析，只返回链接。
 - 所有结果 URL 只允许 `http:` / `https:`，拒绝带用户名密码、控制字符或非网页协议。
 - 密钥只通过请求头发送，不写入 URL、日志或缓存键；缺密钥的来源不会发送空密钥请求。
 - 只有 Perplexity 官方端点会带上 `x-pplx-integration: magpie-free-search` 归因头；自定义网关不会收到，避免把插件名暴露给第三方代理。
@@ -158,6 +165,8 @@ node --test test.mjs
 ```
 
 测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
+
+当前 92 项离线测试全部通过。学术来源与两个学术工具已在 Magpie 宿主本地加载并真实调用验证；真实请求只使用免密钥的 OpenAlex / Europe PMC / OA 页面。
 
 若日志提示 `the plugin's load didn't finish in 20s`：
 

@@ -78,3 +78,15 @@ bun --no-env-file test
 ```
 
 测试使用合成凭据、注入的请求函数或 loopback 服务，不会登录真实 Google 账号，也不会消耗真实额度。
+
+## CLIProxyAPI v8.1.27 适配记录
+
+当前本地修复版为 `0.1.8`。默认 HTTP `User-Agent` 与 CLIProxyAPI v8.1.27 的 Hub 回退值逐字一致：`antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)`。依赖注入提供的安全自定义 User-Agent 仍按既有优先级生效，控制字符值回退到默认值。
+
+以 CLIProxyAPI `v8.1.18`（`4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2`）为基线，对照 `v8.1.27`（`466d4c96b57575601b078317a09e5ee12a142f54`）。适配范围为 Magpie 的 Google SDK 插件接口。
+
+- Claude 历史工具调用和结果按轮次配对，只补缺失的 ID，保留已有非空字符串。生成、流式和计数共用同一套规则。
+- 手动刷新后，Gemini 家族可从账号目录中的可用变体生成。请求中的 `thinkingLevel` 优先于宿主档位。合成家族缺少匹配档位时，依次选择 `high`、`medium`、`xhigh`、`low`、`max`、`minimal`、`tiered`。旧 ID 和有效别名通过 `former` 保留。目录中明确禁用的搜索能力在刷新、缓存和请求中均受约束。
+- 处理 Gemini `generationConfig.imageConfig`、图片 MIME 类型和 SSE 错误帧。已开始的流保留原 HTTP 状态，错误码在事件内传递。默认 Hub UA 格式和回退值与 CLIProxyAPI v8.1.27 一致，并用于生成、流式、计数、模型发现、额度查询、loadCodeAssist 和带 scope 的 AICode token 刷新。普通 OAuth refresh-token 请求按 CLIProxyAPI v8.1.27 的实现留空 UA，由 HTTP transport 提供默认值。CLIProxyAPI 还会尝试动态获取更新版本；插件仅使用 2.40.0 / CL 1042482837 回退值。格式一致不保证线上一定接受，也不构成账号安全保证。生成请求的 CCPA body 中，`userAgent` 为协议值 `antigravity`；计数请求按协议不包含该字段。
+
+授权沿用 Magpie 的账号锁和按需刷新。未引入代理服务器的后台调度、账号切换、跨账号签名复用或 OpenAI 图片接口。离线回归仅验证模拟响应及本地宿主契约，不代表真实服务已接受请求或账号具备相关权限。可将 `MAGPIE_SRC` 设为本地 Magpie 源码根目录，运行上述测试时一并加载其 `internal/plugin/host.js`。

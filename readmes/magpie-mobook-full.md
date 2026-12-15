@@ -29,7 +29,7 @@ background runner that joins and completes the growth-plan task list, and the `m
 | Speech | `mobook-tts` (Doubao Seed-Audio 1.0) on `/v1/audio/speech`; `/v1/audio/transcriptions` through Tencent realtime ASR |
 | Usage card | ink-drop usage over non-expired batches with the nearest expiry, recharge/gift pools, recording minutes + points, activity-map streak + makeup cards |
 | Check-in | daily check-in; the activity map is checked first, so the punch-in conversation only runs when today is not active yet (can be switched off); auto-claims the 7/14/28-day streak (连续活跃) rewards the server marks claimable |
-| Heartbeat | posts the same /collab-notify/heartbeat the site collaboration panel sends — the first time the plugin sees a signed-in account (loader / model list / usage card / check-in), then every 60 s per account — online status only (no conversations, no ink drops); option `heartbeat` (on by default) |
+| Heartbeat | posts the same /collab-notify/heartbeat the site collaboration panel sends, **off by default** (option `heartbeat`); one bounded run per daily check-in — 10 beats a minute apart — online status only (no conversations, no ink drops) |
 | Agent tools **(full build only)** | `mobook_task_status` (read-only) and `mobook_tasks` (background runner, easiest-first, human-like waits, JSONL log) — the growth-plan task automation this variant adds |
 
 ## Install
@@ -169,23 +169,23 @@ conversation.
 
 ## Collaboration heartbeat
 
-While the plugin host is running the plugin posts the same heartbeat the site's collaboration panel sends
-when it is open: `POST /collab-notify/heartbeat`. It reports online status only — no conversations, no
-ink drops.
+`POST /collab-notify/heartbeat` — the same heartbeat the site's collaboration panel sends when it
+opens. It is **off by default** and is no longer an always-on timer: when enabled, the plugin fires one
+bounded run **when you check in**. It reports online status only — no conversations, no ink drops.
 
-- **When it starts** — the first time the plugin sees a signed-in account through the loader, the model
-  list, the usage card or the check-in, it posts one heartbeat immediately and then every 60 s, one timer
-  per account. If you turn the option on later, the account registers at the next such event.
-- **How to turn it off** — option `heartbeat` under Settings › Plugins › Options (on by default). The
-  switch is read on every beat: after turning it off the timer keeps running but sends nothing; turning
-  it back on resumes with the next beat.
-- **Failures and expiry** — an ordinary failure silently skips that beat; an expired sign-in stops that
-  account's timer, and it resumes automatically after the next sign-in.
-- The timer is `unref()`ed, so it never keeps the host process alive. What the server does with the
-  heartbeat is not verified by the plugin. This heartbeat has nothing to do with the runner's
-  `run.heartbeat` liveness file.
-- **OpenCode 2.x** has no plugin-options UI, so the heartbeat is always on there; it starts at the first
-  model list or the first chat request, and after an expiry it resumes the next time that account is used.
+- **When it runs** — only from the daily check-in. One run per account per day, so clicking check-in
+  again the same day does not start a second run.
+- **Cadence** — the first beat goes out immediately after the check-in completes, then once a minute
+  for 10 beats in total (about 10 minutes).
+- **How to turn it on / off** — option `heartbeat` under Settings › Plugins › Options, **off by
+  default**. Turn it on to have the check-in send the burst; turn it off and the check-in sends nothing.
+- **Failures and expiry** — an ordinary failure silently skips that beat; an expired sign-in stops the
+  whole run.
+- The run is fire-and-forget on `unref()`ed timers, so it never blocks the check-in or keeps the host
+  process alive. What the server does with the heartbeat is not verified by the plugin; it runs around
+  the check-in so a normal check-in is submitted while the account looks online and is not rejected as
+  invalid. This heartbeat has nothing to do with the runner's `run.heartbeat` liveness file.
+- **OpenCode 2.x** has no plugin-options UI, so the heartbeat is off there and cannot be turned on.
 
 Check-in starts **two independent threads**: the flow above and the growth-plan runner (background, it
 never blocks the check-in). The runner reads the task list first: when everything is claimed it records
@@ -296,7 +296,7 @@ bun test   # 160 tests
 | 语音 | `mobook-tts`（Doubao Seed-Audio 1.0）走 `/v1/audio/speech`；转写走腾讯实时 ASR |
 | 用量卡 | 未过期额度的墨滴用量 + 最近到期、充值/礼包合并行、录音时长与积分、活跃地图 |
 | 签到 | 每日签到；先查活跃地图，今天还没活跃才发打卡对话（可关）；自动领取成长中心「活跃地图」的 7 / 14 / 28 天连续活跃奖励（只领服务端标成可领的档） |
-| 心跳 | 发的是官网协作面板同一条 /collab-notify/heartbeat：插件第一次在 loader / 取模型 / 用量卡 / 签到里见到已登录账号时立刻发一次，之后每 60 秒一次（每账号一个定时器），只上报在线状态（不产生对话、不花墨滴）；选项 heartbeat 默认开启 |
+| 心跳 | 发的是官网协作面板同一条 /collab-notify/heartbeat，**默认关闭**（选项 heartbeat）；只在每次打卡时触发一轮：10 拍、每分钟一拍，只上报在线状态（不产生对话、不花墨滴） |
 | 智能体工具（仅完整版） | `mobook_task_status`（只读）、`mobook_tasks`（后台跑、从易到难、拟人等待、JSONL 日志）——完整版多出来的成长计划任务自动化 |
 
 ### 安装
@@ -400,18 +400,17 @@ runner 启动时先读任务清单：已经全部领取就写 `done.json` 并直
 
 ### 协作通知心跳
 
-插件宿主运行期间，插件发的是官网协作面板打开时同一条心跳：`POST /collab-notify/heartbeat`。
-只上报在线状态——不产生对话、不花墨滴。
+`POST /collab-notify/heartbeat` —— 与官网协作面板打开时发送的是同一条心跳。它**默认关闭**，也不再是
+常驻定时器；开启后只在**打卡**时触发一次限时任务。只上报在线状态——不产生对话、不花墨滴。
 
-- **什么时候开始**：插件第一次在 loader、取模型、用量卡或签到里见到已登录账号时立刻发一次，
-  之后每 60 秒一次，每个账号一个定时器。中途才打开开关的，要等下一次这类事件才登记。
-- **怎么关**：设置 › 插件 › 选项里的 `heartbeat`（默认开启）。开关每一拍都会查一次：关掉后定时器
-  保留但不再发请求；重新打开即从下一拍恢复。
-- **失败与过期**：普通失败静默跳过这一拍；登录态过期会停掉该账号的定时器，重新登录后自动恢复。
-- 定时器 `unref()`，不会吊住宿主进程。服务端拿心跳做什么插件未核实。这条心跳与 runner 的
+- **什么时候跑**：只在每日打卡时触发；每个账号每天只跑一次，同一天重复打卡不会起第二轮。
+- **节奏**：打卡完成后立刻发第一拍，之后每分钟一拍，共 10 拍（约 10 分钟）。
+- **怎么开关**：设置 › 插件 › 选项里的 `heartbeat`，**默认关闭**；开启后打卡会发这一轮，关着时打卡不发。
+- **失败与过期**：普通失败静默跳过这一拍；登录态过期会停掉整轮。
+- 任务用 `unref()` 的定时器 fire-and-forget，不阻塞打卡，也不会吊住宿主进程。服务端拿心跳做什么插件
+  未核实；它跟着打卡发，是为了让正常签到在账号显示在线时提交，避免被判为不合规。这条心跳与 runner 的
   `run.heartbeat` 判活文件无关。
-- **OpenCode 2.x** 没有插件选项界面：心跳默认开启且无法关闭；第一次取模型或第一次对话请求才开始；
-  expired 停掉后，再次使用该账号时恢复。
+- **OpenCode 2.x** 没有插件选项界面：心跳在那边默认关闭且无法开启。
 
 ### 成长计划任务（智能体工具）
 

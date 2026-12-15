@@ -1,44 +1,70 @@
+<img src="./auto-health.svg" width="96" height="96" alt="Auto Health">
+
 # Auto Health (`middleware-auto-health`)
 
 **Stall-aware, quota-evicting weighted routing middleware for [Magpie AI Gateway](https://github.com/yetone/magpie).**
 
-面向 Magpie AI 网关的 **Auto Health** 路由中间件：自动踢出无余额 / 无积分 / 额度耗尽账号直到恢复积分，融合断流分级健康衰减、成功快速回血与首字延迟（TTFT）加权路由。
+面向 Magpie AI 网关的 **Auto Health** 路由中间件：自动降级无余额 / 无积分 / 额度耗尽账号直到恢复积分，融合断流分级健康衰减、成功快速回血与首字延迟（TTFT）加权路由。
+
+---
+
+## Architecture / 运行模型
+
+Magpie isolates middleware JS runtimes: `strategies` and `onUsage` share one dedicated persistent runtime, while request-scoped hooks (`onRequest` / `onAccount` / `onResponse` / `onEvent`) run in per-request pooled runtimes with unshared module state.
+
+- **Only `strategies['weight-health']` and `onUsage` are exported.** All cross-request health state lives in the persistent strategy runtime, so what `onUsage` writes is always visible to the strategy and never depends on request-runtime globals.
+- **Enforcement is by seat ordering, not `{ skip }`.** Demoted seats (circuit open, exhausted, waiting for a probe) are returned after healthy seats. Magpie's gateway only calls the strategy when a group has at least two candidates, so a single-candidate group is left untouched.
+- **State is per seat, never per provider.** Each seat key keeps its own penalty, EWMA TTFT, exhaustion and circuit state; a healthy seat's success never resets another seat's failure count.
+- **State is in-memory per strategy runtime** and resets when the plugin/runtime restarts.
+
+### Seat identification / 座位标识
+
+Official Magpie seat keys are used:
+
+- Subscription own account: `providerID`
+- Other account: `providerID@<account>`
+- API key: `providerID` (single key) or `providerID#<keyId>` (multiple keys)
+
+`onUsage` rows are matched to observed seats using official `provider`, `providerAccount` and `providerKeyId` fields (exact match first, then case-insensitive suffix match, then plain own-account / single-key seat, else canonical `provider@account` / `provider#keyId`). Usage that arrives before the strategy first sees the seats is adopted onto the plain seat once it is observed.
 
 ---
 
 ## Features / 核心特性
 
-### 1. Zero-Balance & Exhausted Quota Eviction / 无余额与额度耗尽自动踢出
-- **Scoped strictly to `weight-health` groups / 精准作用域**：仅对选用 `auto-health/weight-health` 策略的路由分组生效，绝不干扰其他分组或直连单个供应商的请求。
-- **Dual-channel detection / 双通道判定**：
-  - **Live quota channel（实时额度通道）**：当 `seat.known === true` 且 `seat.used >= exhaustedThreshold`（默认 `99.5%`），或 `seat.resting === true` 时，通过 `onAccount` 返回 `{ skip: true }` 直接踢出路由；一旦签到、充值或周期重置刷新出新积分（`used < exhaustedThreshold` 且不再 `resting`），立即自动恢复。
-  - **Error detection channel（报错识别通道）**：针对无实时额度的供应商，通过 `onResponse` / `onUsage` 捕获 `HTTP 402` 或错误体中的无余额 / 无积分 / 额度耗尽关键词（如 `insufficient_quota`、`insufficient_balance`、`out of credits`、`arrearage`、`余额不足`、`积分不足`、`额度已耗尽` 等）立即踢出；在冷却期（默认 `60` 分钟）或次日 `00:05 (UTC+8)` 签到重置后放行 **1 次半开试探**，成功 `200` 即恢复，仍失败则继续踢出。
-- **Fail Fast on total exhaustion / 全员耗尽快速失败**：若分组内所有候选账号均已耗尽，全部踢出并立即返回错误，避免向空账号反复发请求超时。
+### 1. Zero-Balance & Exhausted Quota Eviction / 无余额与额度耗尽自动降级
+
+- **Scoped strictly to `weight-health` groups / 精准作用域**：仅对选用 `auto-health/weight-health` 策略的路由分组生效，不干扰其他分组。
+- **Host quota channel（宿主实时额度通道）**：当 `seat.known === true` 且 `seat.used >= exhaustedThreshold`（默认 `99.5%`），或 `seat.resting === true` 时，该座位被置于队尾（host-blocked）；直到宿主上报额度恢复（`used < exhaustedThreshold` 且不再 `resting`）才重新参与正常排序。宿主额度是权威来源，不会被 `200` 用量行或冷却时间试探清除。
+- **Error channel（报错识别通道）**：通过 `onUsage` 捕获 `HTTP 402` 立即标记耗尽（官方 `rejected` 网关拒绝行会被忽略）。冷却期默认为 `probeCooldownMin`（默认 `60` 分钟），上限为次日 `00:05 (UTC+8)`。冷却到期后仅放行 **1 次半开试探**；只有该试探请求自己的成功 `200` 行（请求开始时间落在试探启动前 2 秒至后 100 毫秒的窗口内）才会恢复座位，迟到、并发或陈旧的用量行不会误恢复。试探失败则重新进入冷却；若此时熔断器也在试探，则直接重开熔断。
 
 ### 2. Stall-Aware Health Scoring / 断流与故障分级评分
-- **Exact two-level isolation / 精确双层隔离**：严格按 `provider/model` 与 `provider` 精确匹配，杜绝子串误杀（例如 `workbuddy` 故障不会连坐 `workbuddy-ai`）。
-- **Graded fault penalties / 分级惩罚**：
+
+- **Graded fault penalties / 分级惩罚**（使用官方 `usageRow` 字段 `status`、`ms`、`output`、`reasoning`、`ttftMs`）：
 
 | Signal / 响应情况 | Classification / 判定 | Penalty / 惩罚分 |
 |---|---|---|
 | `400 / 404 / 422` (client error) | Ignored / 忽略（不罚上游） | `0` |
 | `499` with `ms < 2500` (user cancel) | Ignored / 忽略（用户主动取消） | `0` |
-| `499` with `ms >= 2500`, `out = 0` | Stall / 首字卡死断流 | `+1.6` |
-| `499` with `ms >= 2500`, `out > 0` | Stream drop / 中途断流 | `+1.0` |
-| `200` with `out = 0 && reasoning = 0` | Empty reply / 假成功空包 | `+0.8` |
+| `499` with `ms >= 2500`, `output = 0` | Stall / 首字卡死断流 | `+1.6` |
+| `499` with `ms >= 2500`, `output > 0` | Stream drop / 中途断流 | `+1.0` |
+| `200` with `output <= 0 && reasoning <= 0` | Empty reply / 假成功空包 | `+0.8` |
 | `429` | Rate limit / 限流降权 | `+1.8` |
-| `5xx` or `0` | Upstream failure / 服务异常或断连 | `+2.0` |
-| `401 / 403` | Auth invalid / 凭证或令牌失效 | `+2.5` |
+| `5xx` or `0` / non-finite | Upstream failure / 服务异常或断连 | `+2.0` |
+| `401 / 403` | Auth invalid / 凭证或令牌失效 | `+2.5`（立即熔断） |
+| `402` | Payment required / 无余额 | `+3.0`（立即耗尽并熔断） |
 
-- **Exponential decay & fast recovery / 指数衰减 + 快速回血**：惩罚分按半衰期（默认 `3` 分钟）随时间指数衰减；正常 `200` 响应立即将惩罚分 `× 0.4`，恢复后秒级回血。
+- **Exponential decay & fast recovery / 指数衰减 + 快速回血**：惩罚分按半衰期（默认 `3` 分钟）随时间指数衰减；该座位自身的正常 `200` 响应将惩罚分 `× 0.4`，且只影响该座位。
 
 ### 3. Temporary Fault Circuit Breaker / 连续故障临时熔断与自恢复
-- **Breaks sticky session affinity on bad upstreams / 破除坏节点会话粘连**：当同一上游连续触发 `circuitThreshold`（默认 `2`）次断流（`499`）、`5xx`、假成功空包或鉴权错误时，立即打开临时熔断器并通过 `onAccount` 返回 `{ skip: true }` 踢出当前路由，强制秒切到下一个健康成员。
-- **Half-open auto-recovery / 冷却后半开试探自恢复**：初始冷却 `circuitCooldownMin`（默认 `3` 分钟，连续试探失败指数退避至 `6m → 12m`，上限 `15m`），到期后仅放行 **1 次试探请求**，返回正常 `200` 立刻闭合熔断恢复路由；若全组有余额成员均临时熔断，自动放行最早到期的那一个兜底，避免全组锁死。
+
+- **Per-seat breaker / 每座位独立熔断**：同一座位连续触发 `circuitThreshold`（默认 `2`）次断流、`5xx`、假成功空包、限流或鉴权错误时，该座位进入冷却并排到健康座位之后；`401/403/402` 立即触发。同因由在 `1.5s` 内的重复上报会去重，不会重复累加退避次数。
+- **Half-open probe / 冷却后半开试探**：冷却时间 `circuitCooldownMin × 2^(trips-1)`（默认 `3m → 6m → 12m`，上限 `15m`）。到期后仅提升该座位为 **1 次试探请求**；只有试探请求自身的成功 `200` 行（同样受请求开始时间窗口约束）才闭合熔断，迟到或并发的成功行不会误恢复；试探失败会重新打开熔断。
+- **Fail-open when everything is cooling / 全员冷却兜底**：若没有健康或等待中的座位，自动提升最早到期的冷却座位兜底，避免全组锁死；被宿主额度阻塞的座位仍排在最后。
 
 ### 4. EWMA TTFT Weighting & Relative Normalization / 首字速度加权与全员保序
-- Tracks per-channel TTFT with EWMA (`α = 0.25`) and applies a gentle speed multiplier (`0.65x ~ 1.25x`, baseline `4000ms`), respecting configured manual weights while favoring faster, steadier routes.
-- Subtracts the minimum pool penalty during total outages so weight ratios remain intact instead of collapsing to uniform random.
+
+- Tracks per-seat TTFT with EWMA (`α = 0.25`) and applies a speed multiplier `clamp((ttftBaseMs / ttft)^0.75, 0.25, 1.5)`, baseline `4000ms`; responses with `ttft > 3 × ttftBaseMs` also receive a latency-guard penalty.
+- Weighted random ordering respects configured seat `weight`; penalty is normalized relative to the healthiest active seat so weight ratios remain intact instead of collapsing to uniform random.
 
 ---
 
@@ -78,12 +104,21 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `exhaustedThreshold` | `number` | `99.5` | Quota `used` percentage threshold at or above which an account is evicted / 实时额度已用百分比达到该值即踢出 |
-| `probeCooldownMin` | `number` | `60` | Cooldown minutes before a single half-open probe for error-evicted accounts / 报错踢出后的半开试探冷却时间（分钟） |
+| `exhaustedThreshold` | `number` | `99.5` | Quota `used` percentage threshold at or above which a seat is host-blocked / 实时额度已用百分比达到该值即降级 |
+| `probeCooldownMin` | `number` | `60` | Cooldown minutes before a single half-open probe for error-exhausted seats / 报错耗尽后的半开试探冷却时间（分钟） |
 | `halfLifeMin` | `number` | `3` | Half-life in minutes for exponential fault penalty decay / 健康惩罚分指数衰减半衰期（分钟） |
 | `ttftBaseMs` | `number` | `4000` | Baseline TTFT in milliseconds for speed weighting / 首字延迟速度调权基准（毫秒） |
-| `circuitThreshold` | `number` | `2` | Consecutive faults before tripping temporary circuit breaker (`0` disables) / 连续几次断流或故障触发临时熔断（`0` 为关闭） |
+| `circuitThreshold` | `number` | `2` | Consecutive faults before tripping the per-seat circuit breaker (`0` disables) / 连续几次故障触发临时熔断（`0` 为关闭） |
 | `circuitCooldownMin` | `number` | `3` | Initial circuit-breaker cooldown minutes before a single half-open probe (exponentially backs off up to 15m) / 临时熔断初始冷却分钟数（试探仍失败则指数退避，上限 15 分钟） |
+
+---
+
+## Limitations / 已知限制
+
+- **No request-body or SSE-stream inspection.** Because request hooks run in isolated per-request runtimes and cannot share state with the strategy runtime, classification relies solely on official `usageRow` fields delivered to `onUsage`.
+- **`onUsage` delivery is asynchronous** through Magpie's bounded queue; under extreme bursts rows may be dropped, so health updates are best-effort and eventually consistent.
+- **Single-candidate groups** are not routed through the strategy by Magpie, so demotion ordering cannot affect them.
+- **In-memory state** is lost on plugin/runtime restart.
 
 ---
 
@@ -92,6 +127,8 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 ```bash
 npm test
 ```
+
+The suite imports a fresh module instance per test (simulating Magpie's isolated runtimes) and uses official seat and usage-row shapes.
 
 ## Observing Logs / 查看运行日志
 

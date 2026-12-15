@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="banner.png" width="100%" alt="magpie-sparkdash — Your DGX Spark fleet, with live load in magpie">
+<img src=".github/social-preview/social-preview.png" width="100%" alt="magpie-sparkdash — Live overflow routing for DGX Spark">
 
 # magpie-sparkdash
 
@@ -17,7 +17,7 @@ magpie stops standing in an engine's queue when other clients have filled it.
 [![release](https://img.shields.io/github/v/release/G36maid/magpie-sparkdash?style=flat-square)](https://github.com/G36maid/magpie-sparkdash/releases)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![sparkDash](https://img.shields.io/badge/sparkDash-%E2%89%A52.31-orange?style=flat-square)](https://github.com/MiaAI-Lab/sparkDash)
-[![magpie](https://img.shields.io/badge/magpie-plugin-8A2BE2?style=flat-square)](https://usemagpie.ai/docs/plugins)
+[![magpie](https://img.shields.io/badge/magpie-community%20plugin-8A2BE2?style=flat-square)](https://github.com/magpie-community/plugins)
 [![tests](https://img.shields.io/badge/tests-75%20checks-success?style=flat-square)](test/)
 
 </div>
@@ -44,15 +44,24 @@ would without the plugin (fail-open).
 
 ## Quick start
 
+### GUI *(recommended)*
+
+`magpie-sparkdash` is listed in [magpie's community plugins](https://github.com/magpie-community/plugins):
+
+1. Open magpie → **Providers → Add provider**, search for **`magpie-sparkdash`**, and install it.
+2. Sign in with your **sparkDash URL** (plus an optional **Engine URL** when the dash's addresses aren't directly reachable).
+3. Turn on **Busy models last** in magpie's Settings (`"busyLoad": 50` is a good default) and pick `sparkdash/<model>` in an agent or a routing group.
+
+Installing from npm lets magpie keep the plugin **automatically updated** — you can also check and update it directly in the GUI.
+
+### CLI
+
 ```bash
-magpie plugin add github:G36maid/magpie-sparkdash    # or a local path
-magpie plugin login magpie-sparkdash                 # asks for your sparkDash,
-                                                    #   plus an engine URL when the
-                                                    #   dash's addresses don't work
+magpie plugin add magpie-sparkdash          # from npm (supports automatic updates)
+magpie plugin login magpie-sparkdash        # asks for your sparkDash URL (+ optional engine URL)
 ```
 
-Then turn on **Busy models last** in magpie's Settings (`"busyLoad": 50` is a
-good default) and pick `sparkdash/<model>` in an agent or a routing group.
+For development or unreleased commits, you can still install from GitHub (`magpie plugin add github:G36maid/magpie-sparkdash`) or a local path, though npm is recommended for automatic updates.
 
 > **⚠️ Trust** — the dash decides what your fleet looks like and where prompts
 > go whenever the engine field is empty. Point the plugin only at a dash you

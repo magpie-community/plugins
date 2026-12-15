@@ -1,105 +1,43 @@
 # magpie-newapi-checkin
 
-Magpie 的 NewAPI 多站点管理插件。它是一张站点管理中心，但**每个站点仍对应一个独立的 Magpie 原生 custom provider**，使用各自的 `providerId`、API key、模型列表和路由组成员，不把多个站点合并到同一个 provider。
+插件 ID 为 `newapi-checkin`；每个已配置的 NewAPI 站点会在 Magpie 中注册一个**独立 provider**，独立登录、配置、模型目录、请求路由、额度和签到。没有聚合型 NewAPI 总 provider；同名模型只在各站自己的 provider 下出现，不合并为跨站列表。
 
-## 能力
+插件 ID 保持 `newapi-checkin`。旧数据仍在 `<Magpie config>/newapi-checkin/`；无需换包名或原地重写旧 provider 配置。
 
-- **站点登记与 CRUD**：安全保存管理凭据、路由 API key、用户 ID、签到/路由开关、限时额度设置、代理和签到时段。改 URL、用户 ID 或 provider ID 必须用新站点登记，避免原地改绑。
-- **每站独立路由 provider**：计划 / 手动 ensure / 自动 ensure；校验 `/api/user/self` 身份与配置的 `userId`，只通过 Magpie CLI 创建、关停和更新 provider。绝不直接重写 `providers.json`。
-- **安全 key 同步**：优先使用显式配置的推理 `apiKey`；否则只读取已有 token 列表/reveal。当前 key 仍对应启用 token 时不动；没有明确唯一 key 时拒绝自动写入。`accessToken`（含 `nap_` 系统令牌）绝不会被当成推理 key。
-- **签到与余额**：每日签到先 GET 状态，只有收到成功且明确“今日未签”状态才 POST；支持 Turnstile 求解服务。读取账号余额、签到奖励及结果历史。
-- **临时额度**：每 5 分钟识别 `grants` 与 NewAPI `active_bonus/latest_bonus`。仅在 `routeEnabled: true` 且新鲜额度达到阈值时控制其专属 provider；不碰路由组、权重或顺序，不覆盖用户手动开启的豁免状态。
-- **公告**：读取公开 `/api/notice`，建立初始基线并对变化去重保存。公告按不可信文本展示，绝不执行 HTML/脚本。
-- **只读 MCP 工具**：脱敏列出站点及其 provider、签到、额度状态。
+## 登录与旧站接入
 
-## 安全边界
+- **站点账号 + 密码**：按站点要求加密登录；密码只用于当次交换，不保存在 Magpie auth、插件配置、备份或日志中。
+- **AT + 用户 ID**：在该站点 provider 中以已配置站点地址和用户 ID 登录，不能把它改绑到别的站点/用户。两种方式都会核对身份，并从本站已有启用模型令牌中同步推理 key。
+- 首次登录有多个启用令牌时，必须填已有令牌 ID；重新登录会优先沿用本站该账号上次已核验的 token ID，并再次确认它仍启用且归属相同用户。插件只读取现有令牌，不创建 token、不改令牌组、不改绑旧 provider key。
+- 对已有 19 个站点，可从 Magpie 的 **Import accounts from a file** 挑选 manager 生成的无凭据站点清单。已登录的站点账号会被保留；其余站点只导入本地引用，不复制管理 AT 或模型 key，之后须在各站 provider 中单独登录。缺少唯一 key、身份冲突或旧绑定不明时 fail closed。
+- 若旧 `newapi` provider 下**恰有一个**可与配置站点唯一匹配的登录，那个站点暂时保留 provider ID `newapi`（显示站点自己的名字），以保持旧路由组前缀仍指向同一站点；其他站点以自己的站点 ID 注册。旧聚合登录已落在多个站点或身份对不上时，插件拒绝自动分配，不猜测路由归属。
 
-- 不创建或删除 NewAPI 站点侧的 API token。
-- 不发送聊天、completion 或“测活”请求。新增 provider 时，Magpie 会读取其 `/v1/models` 模型目录；这是显式 provider ensure 的目录刷新，不是合成模型请求。
-- NewAPI 返回的阿里云/其他 JavaScript 风控页**不会被执行**。若管理接口要求浏览器验证，签到/查询会报告需要人工处理；不会尝试逃逸或模拟浏览器。
-- 账号配置、API key、访问令牌及求解器密钥写入权限为 `0600` 的 `accounts.json`；工具结果、状态、公告和日志不回显凭据。
-- `providerId` 绑定、站点 URL 或用户 ID 冲突时 fail closed。创建操作先写 pending journal，超时后必须先 reconcile；不会盲目重复创建或自动启用未确认 provider。
-- 启用临时额度 provider 时只操作插件自身登记管理权的开关。站点 management `proxy` **只代理插件管理请求**；若模型流量也需代理，先在 Magpie 原生 provider 设置中配置，插件不会把带认证信息的代理 URL 透传到 CLI 参数。
+## 每账号用量与路由
 
-## 配置
+每个站点 provider 的账号卡单独展示本站余额、累计用量、签到状态及奖励、临时额度/到期时间和模型目录。模型返回裸 ID，由 Magpie 使用该站点 provider 前缀（例如 `newapi/deepseek` 或 `caroline/deepseek`），不同 provider 之间的相同裸 ID 互不合并。
 
-路径：`<magpie config>/newapi-checkin/accounts.json`。老版本配置继续原位使用，`state.json`、`history.json`、`claims/` 和站点 ID 不迁移。
+推理加载器会验证模型确实在当前站点成功目录内，重新确认站点、用户、key 和临时额度，拒绝跨站模型、跨站 URL、额外端点和未绑定 key；请求中的入站授权头、Cookie 和 user ID 不透传。目录缓存、登录、配置和请求均按站点 provider 隔离；目录获取失败时显式返回空目录。模型目录和推理请求沿用该 Magpie provider 的订阅代理；旧站配置中的站点 proxy 也按站点隔离。
 
-```json
-{
-  "schedule": { "time": "00:05", "timeZone": "Asia/Shanghai" },
-  "solver": { "enabled": true, "baseUrl": "https://solver.example", "apiKey": "…", "timeoutSeconds": 60 },
-  "accounts": [
-    {
-      "name": "Example",
-      "siteUrl": "https://api.example.com",
-      "userId": "123",
-      "accessToken": "…",
-      "apiKey": "sk-…",
-      "providerId": "example",
-      "enabled": true,
-      "checkinEnabled": true,
-      "routeEnabled": true,
-      "noticeEnabled": true,
-      "tempQuota": false,
-      "proxy": "http://user:***@proxy.example:8080"
-    }
-  ]
-}
-```
+签到读取沿用旧站点日历、全局/站点时区、claim 和调度锁；Magpie 原生签到与旧调度共享账本，防止重复 POST。签到状态未知、身份不符或站点需要浏览器验证时 fail-closed。明确关闭签到的账号、anyrouter 域名一律不自动签到，只显示手动签到状态。
 
-- `accessToken` 用于管理 API（签到、余额、token 列表、身份校验）。`apiKey` 是可选的**模型推理 key**；不提供时插件尝试从站点已有启用 token 中安全选取。
-- `routeEnabled` 与 `checkinEnabled` 独立。通过 `newapi_site_add` 添加的站默认 `routeEnabled: true`。为兼容旧配置，原有账号没有 `routeEnabled` 时视为 **unmanaged**：升级不会静默新增 provider 或改变路由；用户可在工具中显式设为 `true`。
-- `tokenId` 在站点有多个启用 token 时可指定一个已有 token。指定项无效或无法 reveal 时不修改 provider key。
-- `proxy` 仅用于本插件直接访问站点 API；它不能自动成为 Magpie provider 的模型代理。
-- `tempQuotaMinUsd` 默认 `$0.50`；`quotaPerUsd` 默认 `500000`。限时额度以站点批次到期时间为准。
-- `checkinTime` 可按站点设置签到时刻，如 `"08:00"`；`checkinTimeZone` 可覆盖全局时区。
-- `dryRun: true` 禁止签到、求解器、provider 写入与额度开关。
+## 兼容、安全与回退
 
-## MCP 管理工具
+- 保留插件 ID `newapi-checkin` 和 `<Magpie config>/newapi-checkin/` 数据目录、全部既有站点、签到历史、旧 provider 和路由组；插件注册不改写 `providers.json`。
+- 旧自建 provider ID 与新插件 provider 冲突时由 Magpie 自身的订阅 ID 规则分离（常见显示为 `<site>-plugin`），旧 provider 不会被覆盖。只有聚合 `newapi` 登录身份唯一匹配时才保留原 provider ID 作为该站兼容别名。
+- 更新前核对登录身份、key 所属模型令牌与旧 provider 的站点 URL、user ID、入口、授权 key。任一证据不匹配时不开路由，要求重新登录验证。
+- 登录产生的凭据只由 Magpie 原生锁保存；旧管理凭据仍按原来的 `0600 accounts.json` 存储。插件状态和历史不保存任何密钥。
+- 不复用管理 AT 作为推理 key，不自动新建、删除或更改绑任何 NewAPI token 或独立旧 provider；旧站 manager 的自建 provider 同步默认不启用新站，不直接编辑 Magpie 的 `providers.json`。
+- 旧 custom provider 的后台 key 同步只有在 token 明确带有与站点用户一致的 `user_id`、且现存 key 能唯一对应本站 token 时才允许；现存 key 不同、token 归属缺失/不符或候选不唯一时 fail closed，绝不自动改绑。
+- 网站 WAF/2FA 不会被脚本求解或绕过；需要时转为人工确认。
+- 不发合成模型请求、做端点测活或执行自动路由写入。旧配置里的临时额度 provider/route-tuner 保持原样。
 
-插件会通过 Magpie 的 plugin-tools MCP 暴露以下工具：
-
-| 工具 | 作用 |
-|---|---|
-| `newapi_sites` | 脱敏站点与 provider 总览 |
-| `newapi_site_add` | 添加站点并立即安全计划/ensure 独立 provider |
-| `newapi_site_update` | 修改站点设置；重要凭据或路由开关变化时重新 ensure |
-| `newapi_site_remove` | 需 `confirm=true`；只注销管理账号，不删 native provider、keys、路由或历史 |
-| `newapi_provider` | `plan`、`ensure`、`reconcile`；reconcile 始终保持 off，后续需显式 ensure |
-| `newapi_checkin` | 单站立即补签，已有确定结果不重复领取 |
-| `newapi_refresh` | 只读刷新签到状态与余额 |
-| `newapi_notices` / `newapi_notices_read` | 读取公告文本/变化并标记已读 |
-
-新增 provider 需同时满足：管理身份匹配、provider ID 空闲、推理 key 明确、站点绑定无冲突。新 provider 先关闭，写入并回读 key，再启用模型目录刷新；刷新和配置成功后才按路由/临时额度策略开启。异常进入可审查的 pending 状态。
-
-## 手动运维入口
-
-在 Magpie 容器里运行：
+## 本地开发与验证
 
 ```sh
-magpie-bun manager.mjs status
-magpie-bun manager.mjs checkin <providerId|--all>
-magpie-bun manager.mjs refresh <providerId|--all>
-magpie-bun manager.mjs history 20
+npm test
+npm run test:bun
+npm pack --dry-run
+node test/host-integration.mjs /path/to/magpie/internal/plugin/host.js
 ```
 
-补签不看签到时段、不耗自动重试预算、不改 provider 或临时额度开关。`run-now` 文件可触发一轮状态/签到同步。
-
-## 安装与更新
-
-保留已有插件 spec、状态目录与站点数据，不需要迁移包名：
-
-```sh
-magpie plugin add github:wyf9661/magpie-newapi-checkin
-```
-
-若已安装，Magpie 的插件更新机制按该插件的 `autoUpdate` 配置更新。管理 provider 仍使用原生 Magpie CLI 和写入锁；本插件只写自己的 `newapi-checkin/` 目录。
-
-## 开发验证
-
-```sh
-node --test test/*.test.mjs
-```
-
-回归测试覆盖签到 fail-closed、bonus/grants 额度摘要、配置安全、provider 绑定与创建 journal、路由开关归属、pending reconcile、公告基线/去重和脱敏结果。
+隔离 RPC 测试使用模拟站点，仅验证 Magpie 插件宿主从单个包注册多个站点 provider、旧唯一站点 ID 保留、两种登录、分站用量/签到和按 provider dispatch；不访问真实站点。模块在插件启动时读取最多 100 个配置站点（有界 hook slots）；新增站点后需重新加载 Magpie 插件宿主，才能出现在“添加供应商”中。

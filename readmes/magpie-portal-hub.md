@@ -2,7 +2,7 @@
   <img src="assets/portal-hub.png" width="128" alt="Portal Hub · 鹊枢 logo">
 </p>
 
-# Portal Hub · 鹊枢
+<h1 align="center">Portal Hub · 鹊枢</h1>
 
 **把本机 Magpie 网关安全地交给手机、外部 Agent 和第三方 OpenAI 兼容客户端。**
 
@@ -10,10 +10,12 @@ Portal Hub 是 Magpie 的一个**供应商类型插件**。它不提供模型，
 
 ---
 
-![License](https://img.shields.io/badge/license-MIT-blue)
-[![npm](https://img.shields.io/npm/v/magpie-portal-hub.svg)](https://www.npmjs.com/package/magpie-portal-hub)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Node%20%7C%20Bun-lightgrey)
-![Magpie](https://img.shields.io/badge/Magpie-provider%20plugin-6e6e73)
+<p align="center">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="License">
+  <a href="https://www.npmjs.com/package/magpie-portal-hub"><img src="https://img.shields.io/npm/v/magpie-portal-hub.svg" alt="npm"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Node%20%7C%20Bun-lightgrey" alt="Platform">
+  <img src="https://img.shields.io/badge/Magpie-provider%20plugin-6e6e73" alt="Magpie">
+</p>
 
 > 徽章说明：本项目尚无 CI workflow，因此**不提供构建状态徽章**；npm 徽章取自 registry，License 徽章指向仓库根目录的 `LICENSE`（MIT）。
 

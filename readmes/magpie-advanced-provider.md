@@ -113,6 +113,8 @@ magpie models
 - “JSON 源码”页可编辑完整配置（严格 JSON，不支持注释）。
 - 保存后写入插件 options，需要重新加载插件生效。`Ctrl+S` 也可保存。
 
+编辑器由插件宿主提供，只监听 `127.0.0.1:37461`；桌面版直连，Magpie Web 通过自己的页面服务代理访问。配置仍由 Magpie 保存。端口冲突时，在宿主的插件选项中保留其他内容，增加顶层 `"pagePort": 37462`，重新加载插件并从 Magpie 重开配置页。也可按上面的 CLI 命令导入修改后的完整 JSON。接受 1–65535 的整数或十进制整数字符串；无效值使用 37461。端口被占用时请先解决冲突再打开页面，插件仍可注册供应商。
+
 ## 配置
 
 供应商配置写在 `providers`。`global` 设置所有供应商共用的选项，`templates` 定义可复用模板，provider 通过 `templates: ["模板 ID", ...]` 引用。
@@ -131,6 +133,8 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `balance` | 余额查询方式：`openai`（默认）、`sub2api`、`newapi`、`anyrouter`、`none`。 |
 | `balance_key` | 账号级余额查询凭据。OpenAI / Sub2API 留空时使用账号 API key。 |
 | `checkin` | 供应商签到配置。省略或 `false` 关闭；凭据写在账号的 `cred`。 |
+| `advancedAutoCheckin` | 默认 `false`，使用 Magpie 原生签到。设为 `true` 改由插件后台签到。 |
+| `checkinCron` | 高级模式的五段 Cron，默认 `5 0 * * *`（宿主本地时间每天 00:05）。 |
 | `models` | 模型列表与别名。省略时从上游获取；模型对象可用 `keys` 指定可用账号。 |
 | `maxMessages` | 消息数超过该值时压缩。`0` 或省略关闭。 |
 | `contextWindowPrompt` | 节约上下文提示词。`true` 使用内置文本，也可填自定义字符串；`{n}` 替换为 `maxMessages`。仅在 `maxMessages > 0` 时生效。 |
@@ -147,8 +151,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true`。仅自签名证书的开发环境设为 `false`。 |
 | `icon` | 供应商图标 URL 或路径。省略时自动探测站点图标。 |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭。 |
-| `diagnostics` | 记录请求与压缩诊断，默认关闭。日志位于 `stateDir/diagnostics.jsonl`。 |
-| `diagnosticsRetentionHours` | 诊断日志保留小时数，默认 `24`，范围 `1`–`8760`。 |
+| `diagnostics` | 默认关闭。开启后在 Magpie 日志中搜索 `[magpie-advanced-provider]` 查看请求结构、缓存命中、压缩结果、耗时和失败类别。日志由 Magpie 统一清理，不记录正文或凭据。 |
 
 - 默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
 - `responses` 和 `chat` 供应商可提供生图模型。将模型输出模态设为 `image`（`modalities.output` 设为 `["image"]`），再在 Magpie「设置 → 模型 → 生图模型」中选择。
@@ -189,15 +192,20 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 ### 供应商签到
 
-配置 `checkin` 后注册 Magpie 原生签到。可用 `magpie accounts checkin` 手动签到；自动签到需在 Magpie 设置中启用。
+配置 `checkin` 并为至少一个账号填写 `cred` 后，默认注册 Magpie 原生签到。可用 `magpie accounts checkin` 手动签到；自动签到需在 Magpie 设置中启用。当前账号未填写 `cred` 时返回 `ineligible`。`checkin: false` 关闭两种签到方式。
 
-供应商共用一个签到入口，按当前账号的 `cred` 执行。同一供应商有账号填写 `cred` 时注册签到；未填写 `cred` 的账号不发起请求，返回 `ineligible`。`checkin` 省略或设为 `false` 关闭；供应商设为 `false` 可关闭继承的签到。
+设 `advancedAutoCheckin: true` 后，插件后台按账号执行签到，Magpie 的手动和自动签到入口均关闭。仅处理有 `cred` 的账号，密钥池使用池级 `cred`，每池执行一次。`advancedAutoCheckin` 和 `checkinCron` 分别按全局、引用顺序中的模板、供应商继承；设为 `false` 恢复原生模式，只填 Cron 不会开启高级模式。
+
+配置页仅在当前层开启或继承开启高级自动签到时显示「签到 Cron」。点击分钟、小时、日期、月份或星期可多选时间，也可直接编辑表达式。清空表达式恢复继承值或默认值。关闭高级自动签到会保留已有表达式。
+
+`checkinCron` 按宿主本地时间填写分、时、日、月、周（周日为 0 或 7），支持数字、`*`、列表、范围和步长（如 `*/15`、`1-5/2`）。日和周都不以 `*` 开头时任一匹配即可，否则两者都要匹配。默认每天 00:05；`5 0,12 * * *` 每天 00:05 和 12:05 各执行一次。仅在插件宿主运行期间检查当前分钟，错过不补，失败不重试，返回的 `until` 不改变计划。不同宿主共享 `stateDir/checkin-schedule/` 中的分钟记录，先记录再签到；中断后该分钟也会跳过。
 
 内置预设：
 
 | 预设 | `preset` | `cred` 填写 |
 | --- | --- | --- |
 | Xingchi（星驰） | `xingchi` | 网页 refresh token |
+| Keyruo | `keyruo` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
 | AgentRouter | `agentrouter-account` | JSON `{"username":"…","secret":"…"}` |
 | AnyRouter | `anyrouter` | JSON `{"username":"…","secret":"…"}` |
 | apikey.casa | `apikey-casa` | 网页 refresh token |
@@ -220,6 +228,44 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 - AgentRouter 与 AnyRouter 使用站点账号和口令登录。AnyRouter 固定使用 `anyrouter.top`。口令明文保存在配置中，请勿提交到版本库。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
 - 旧版 `checkin.credential` / `checkin.credentials` 会自动迁移到账号的 `cred`。配置页检测到旧字段时会显示“迁移签到并保存”按钮。
+
+#### Keyruo 签到兑换
+
+在账号或密钥池外层选择已登录的 Telegram 账号，另填 Keyruo 网页 refresh token。例如：
+
+```json
+{
+  "baseURL": "https://keyruo.com/v1",
+  "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
+  "checkin": { "type": "preset", "preset": "keyruo", "timeoutMs": 30000 }
+}
+```
+
+预设核对 `@keyruobot` 的机器人 ID `9043183295`，发送 `/checkin`，只从新回复提取单个兑换码，固定向 `https://keyruo.com` 兑换。已签到但未返回兑换码时，请核对网页兑换记录。兑换结果不明时不重发，请从机器人对话取码并核对后手动兑换。
+
+#### Telegram Accounts
+
+Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
+
+```json
+{
+  "telegramAccounts": {
+    "apiId": 12345,
+    "apiHash": "0123456789abcdef0123456789abcdef",
+    "accounts": ["personal", "work"]
+  }
+}
+```
+
+1. 在 [my.telegram.org](https://my.telegram.org) 创建应用，将 API ID（1–2147483647 的整数）和 API Hash（32 个十六进制字符）填入「全局设置 → Telegram Accounts」。添加至少一个不重复的账号 ID；用小写字母、数字、`_` 和 `-`，以字母或数字开头。ID 是引用名，不是手机号。
+2. 保存配置并重新加载插件。若页面已失效，请从 Magpie 重开。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
+3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
+
+扫码登录和 Telegram 签到自动使用 Magpie 传给插件的全局代理（HTTP、HTTPS 或 SOCKS5）。请在 Magpie 的全局代理设置中配置，而非插件下载代理 `pluginProxy`。宿主未提供代理时直连；代理配置无效或连接失败时不会改为直连。
+
+**请保护宿主及访问链路。** API Hash 在配置和 JSON 源码中可见。远程明文 HTTP 会暴露配置、二维码及两步验证密码，请仅在可信网络使用并优先启用 HTTPS。只在自己控制的宿主扫码。登录会话以明文私有文件保存在宿主的 `$XDG_STATE_HOME/magpie-autocompact/_telegram/`（默认 `~/.local/state/magpie-autocompact/_telegram/`），独立于供应商 `stateDir`。迁移机器后重新扫码，勿将会话或密码写入配置。
+
+会话按应用凭据与账号 ID 的组合隔离。改名、删除或更换应用只切断引用，恢复原组合可复用会话；请自行更新对应的 `telegramAccount` 或自定义签到的 `cred`。如需删除文件，先点击「清除本机登录」。要撤销远端授权，请在 Telegram 的设备管理中终止会话。
 
 #### 自定义签到代码
 
@@ -258,6 +304,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `baseURL` / `baseURLs` | 首个 API 地址和全部地址。 |
 | `key` / `keys` | 首个推理密钥和密钥池。 |
 | `credential` | 当前账号绑定的 `cred`，省略为 `""`。 |
+| `telegram` | 仅匹配全局账号时提供，包含下列四个异步方法；`credential` 保留原文。 |
 | `headers` | 固定请求头及首个密钥的认证信息。 |
 | `signal` | 超时或结束时取消的 `AbortSignal`。 |
 | `fetch(input, init)` | 发起请求。默认不带认证，需要时传 `headers: ctx.headers`。 |
@@ -267,8 +314,25 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 - `ctx.fetch` 的相对地址基于首个 API 根路径，`/` 开头基于站点根目录。
 - `ctx.fetch` 不跟随重定向，不自动重试；使用全局 `fetch` 时请传入 `ctx.signal`。
 - `timeoutMs` 默认 `15000`，最小 `100`，不支持 `0`。超时和异常会返回安全的 `failed` 结果。
-- 超时只取消异步等待和 `ctx.fetch`，无法中断同步死循环。
+- 总超时包括同账号排队、连接、等待回复和脚本执行。超时取消异步等待、`ctx.fetch` 和 Telegram 操作，无法中断同步死循环。不同 Telegram 账号可并行。
 - 多个重叠的签到调用会合并为一次执行。
+
+`ctx.telegram` 只提供以下操作；不会把客户端、授权或回调数据交给脚本。**脚本仍有宿主进程权限**，可以访问本机文件和网络。消息格式为 `{ id, text, out, buttons }`，`out` 表示本人发送，`buttons` 只含按行分组的回调按钮文字。
+
+- `sendMessage(peer, text)` 发送非空纯文本并返回消息，不解析格式或展开链接。
+- `getMessages(peer, limit = 10)` 从新到旧读取 1–100 条消息。
+- `waitForReply(peer, afterId)` 从正整数消息 ID 之后立即查找，再每秒轮询，返回该对话第一条非本人消息，无需对方引用原消息。
+- `clickButton(peer, messageId, text)` 重新读取指定消息，只点击唯一精确匹配的回调按钮，返回应答文字或空字符串。链接、分享、密码验证或无应答均失败。发送和点击不自动重试。
+
+例如账号使用 `"key": { "key": "example-key", "cred": "personal" }`。以下为 `code` 函数体；请按实际站点替换对话名和明确的成功文本。不要把消息正文返回给宿主。
+
+```js
+if (!ctx.telegram) return { outcome: "failed", message: "未绑定 Telegram 账号" };
+const peer = "@example_checkin_bot";
+const sent = await ctx.telegram.sendMessage(peer, "/checkin");
+const reply = await ctx.telegram.waitForReply(peer, sent.id);
+return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome: "failed" };
+```
 
 返回 `{ outcome, credit?, streak?, message?, until? }`：
 
@@ -327,29 +391,26 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 ## 开发
 
-环境要求：Node.js 22.13+ 和 npm。TypeScript 源码位于 `src/`，`npm run build` 编译插件和页面。配置页源码在 `page/index.html`、`page/style.css` 和 `src/page/`。
+开发环境要求：Node.js 22.13+ 和 npm。Magpie 的 Bun 宿主直接加载 `src/autocompact.provider.ts`，配置页服务按需将 `src/page/` 下的脚本转换为浏览器可执行的 JavaScript。静态启动页和离线模型目录位于 `page/`。
 
-本地编译并安装：
+本地安装：
 
 ```powershell
 git clone https://github.com/originalFactor/magpie-advanced-provider.git
 Set-Location magpie-advanced-provider
 npm ci
-npm run build
 magpie plugin add "$PWD"
 ```
 
-更新源码后重新运行 `npm run build`；依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
+更新源码后重启插件宿主；依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
 
 常用命令：
 
 ```sh
 npm ci
-npm run build
 npm run typecheck
 npm test
 npm pack
-npm run clean
 ```
 
 - `npm run update:catalog` 更新离线模型目录。
@@ -357,12 +418,20 @@ npm run clean
   - `--images-only`：同一供应商的生图与文本模型。
   - `--fallback-only`：多地址与密钥 fallback。
   - `--checkin-only`：供应商签到。
-- 新增签到预设：在 `src/presets/<id>/` 添加 `preset.json` 和 `index.ts`，参考 [OmniAI](src/presets/omniai/index.ts)，再运行 `npm run build`。
-- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 会构建并测试。推送与 `package.json` 版本一致的标签后发布到 npm；首次发布使用本地 `npm publish`。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 会检查类型、测试并打包源码。推送与 `package.json` 版本一致的标签后发布到 npm；首次发布使用本地 `npm publish`。
+
+### 安装和更新签到预设
+
+在插件安装目录的 `presets/<id>/` 放入 `preset.json` 和入口文件 `index.ts`，参考 [OmniAI](presets/omniai/)。增删或修改后重启插件宿主，重新打开配置页即可，无需重新编译。只安装可信来源的预设：入口以宿主权限运行。
+
+- 宿主启动时读取声明，配置页使用同一份清单。目录名与 `id` 必须一致，使用小写字母、数字和单个连字符分段。声明无效或缺少入口的预设会被跳过并记录警告。未安装的 ID 会报配置错误。
+- 按 `order`、`id` 升序排列，优先选第一个 `default: true` 的预设，否则选列表首项。没有可用预设时仍可使用自定义签到。
+- `name`、`description`、`ui.hint` 和 `credential` 控制页面说明与输入方式。`credential.mode` 为 `token` 或 `login`，`credential.scope: "account"` 将密钥池的输入框放在池外层。`login` 可设 `credential.validateLogin: true` 在保存时检查用户名和口令。`telegram: true` 启用独立的 Telegram 账号选择，`baseURLs` 可限定首个 API 根地址。
+- 入口默认导出带 `run(ctx)` 的对象，仅在签到时加载。可使用 [签到 SDK](src/lib/checkin/sdk.ts) 的 `definePreset` 或 `definePanelPreset`。TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。
 
 ## 参与贡献
 
-欢迎通过 [Issues](https://github.com/originalFactor/magpie-advanced-provider/issues) 报告问题或提出建议，也欢迎提交 Pull Request。本地编译安装与开发命令见[开发](#开发)。
+欢迎通过 [Issues](https://github.com/originalFactor/magpie-advanced-provider/issues) 报告问题或提出建议，也欢迎提交 Pull Request。本地安装与开发命令见[开发](#开发)。
 
 1. Fork 本仓库并创建功能分支。
 2. 修改代码，为行为变化补充测试，并同步配置示例和文档。

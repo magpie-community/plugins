@@ -27,10 +27,10 @@ magpie plugin add ./plugins-local/route-tuner
 score = 收缩后的成功率^eq × 延迟 × 余额^eb × 价格^ep      （临期额度再乘 boost）
 weight = clamp(maxWeight × (score/组内最高分)^gamma, minWeight, maxWeight)
 
-未测试成员使用 `minWeight` 探针；已经失败的成员使用 `restingWeight`。低余额是权重上限，不会把失败成员提升为正常权重。
+未测试成员使用 `minWeight` 探针；已经失败的成员从 `restingWeight` 起步，随连续成功回升。低余额是权重上限，不会把失败成员提升为正常权重。
 ```
 
-默认 `minWeight=8, maxRatio=3, gamma=0.6` → 健康成员最高 24，未测试成员 8，已失败成员 4；健康成员之间最多约 1:3。
+默认 `minWeight=8, maxRatio=3, gamma=0.6` → 健康成员最高 24，未测试成员 8，已失败成员 4 起步（见下方「健康判定与恢复」）；健康成员之间最多约 1:3。
 
 ## 闭环校正
 
@@ -49,10 +49,31 @@ correction = clamp((目标份额 / 实际份额)^strength, 0.8, 1.25)   # streng
   只信 magpie 自己的标注——按 `magpie provider` 的模型名单判会误伤：那份输出会截断
   （`… 4 more`）、会过期、站点随时加模型。
 - **未测试成员**：权重 `minWeight`（默认 8），用自然业务流量积累证据，不额外发送合成提示。
-- **已有失败记录且无成功 / 已降级成员**：权重 `restingWeight`（默认 4）。
+- **已有失败记录且无成功 / 已降级成员**：权重从 `restingWeight`（默认 4）起步，每连续成功一次按 `recoverySuccesses` 线性回升，最多到 `minWeight`；连续成功达到 `recoverySuccesses` 即解除降级、回到正常打分。
 - **成功次数不足 `warmupSuccesses`（默认 3）**：最高 `minWeight × warmupMaxRatio`（默认 16），闭环后也守住上限。
 - **余额小于 `lowBalanceUsd`（默认 $1）**：只将权重封顶到 `minWeight`，不会提升失败成员。
 - 保留原健康阈值；余额多不能把故障站变成健康站。
+
+## 健康判定与恢复
+
+`degraded` 需要 `calls >= health.minSamples`（默认 5），且满足下面任一条：
+
+- 窗口内衰减成功率 `< health.minSuccessRate`（默认 0.75）；
+- 连续失败 `>= health.failureStreak`（默认 3），**且最后一次失败发生在 `health.streakWindowMinutes`（默认 60 分钟）以内**——一次出口抖动/节点故障不会把站点按住整个窗口。
+
+解除降级（任一）：
+
+- 连续成功 `>= health.recoverySuccesses`（默认 3）——证明已经恢复，不用等旧失败滑出窗口；
+- 旧失败随时间滑出 `windowHours` 窗口。
+
+降级期间的探针权重不是固定的：从 `restingWeight` 起步，按 `连续成功次数 / recoverySuccesses` 线性回升到 `minWeight`（默认 4 → 5 → 7 → 8），避免“权重低 → 样本少 → 一直证明不了自己恢复”的死循环。
+
+## 目录不完整保护
+
+插件宿主重启后，插件提供的 provider 可能短暂缺席，`magpie groups` 读到的成员会变少，而 `group set` 会把这份短名单落盘。因此：
+
+- 宿主加载后首轮等 45s 再跑（不抢在 provider 就绪前算权重）；
+- 某组突然少了上次应用过权重的成员时，本轮先不写（记在 `state.json` 的 `shrinkWatch`），下一轮还在才当真删除。
 
 ## 和 newapi-checkin 的分工
 
@@ -86,6 +107,7 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "lowBalanceUsd": 1,       // 低于此值只封顶权重
   "warmupSuccesses": 3,     // 成功证据不足时限制最高权重
   "warmupMaxRatio": 2,
+  "health": { "minSamples": 5, "minSuccessRate": 0.75, "failureStreak": 3, "streakWindowMinutes": 60, "recoverySuccesses": 3 },
   "gamma": 0.6,             // 分数压缩指数，越小越平
   "hysteresis": 2,          // 权重抖动小于它就重写
   "stays": "turn",          // turn 一轮一换 / session 整段会话不换 / off 每次重选 / auto 缓存优先
