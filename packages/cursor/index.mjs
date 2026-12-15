@@ -586,7 +586,10 @@ async function openReadOnly(file) {
   } catch (e) {
     if (typeof Bun !== "undefined") throw e
   }
-  if (bun) return new bun.Database(file, { readonly: true })
+  // Bun's own SQLite on Linux and Windows reads a file: name as a URI only
+  // when SQLITE_OPEN_URI is passed (as packages/agy-cli does); a plain path
+  // is read as a path either way.
+  if (bun) return new bun.Database(file, bun.constants.SQLITE_OPEN_READONLY | bun.constants.SQLITE_OPEN_URI)
   // Joined at run time so that a Bun without node:sqlite never resolves it
   // while loading this file (as packages/codearts does).
   const nodeSqlite = ["node", "sqlite"].join(":")
@@ -606,7 +609,7 @@ async function openReadOnly(file) {
 // the app's locks.
 async function editorValue(file, key) {
   let name = file
-  if (!(await exists(file + "-wal")) && (await walMode(file))) name = pathToFileURL(file).href + "?immutable=1"
+  if (!(await exists(file + "-wal")) && (await walMode(file))) name = immutableURI(file)
   let db
   let stmt
   try {
@@ -624,6 +627,15 @@ async function editorValue(file, key) {
       db?.close()
     } catch {}
   }
+}
+
+// immutableURI names file as a read-only, lock-free SQLite URI. A Windows
+// share path (\\server\...) goes straight after "file:", percent-encoded,
+// since SQLite refuses a URI authority and pathToFileURL makes one.
+function immutableURI(file) {
+  if (GOOS === "windows" && file.startsWith("\\\\"))
+    return `file:${file.replace(/[%?# ]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"))}?immutable=1`
+  return pathToFileURL(file).href + "?immutable=1"
 }
 
 // walMode says whether a SQLite file's header puts it in WAL mode (its
