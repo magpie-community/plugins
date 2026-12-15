@@ -703,7 +703,7 @@ function chooseProject({ projects, who, options = {} }) {
 
 // Which Google account this sign-in serves.
 //
-// Signing in is the one thing a browser this plugin drives cannot do: Google
+// Local sign-in uses an ordinary Chrome window because Google
 // refuses a sign-in from a browser that has a DevTools client attached ("This
 // browser or app may not be secure"), and every way of driving Chrome — a
 // debugging port, a debugging pipe — is such a client. Hiding the marks it is
@@ -735,11 +735,13 @@ function signInUrl(consentUrl, known) {
 
 export async function startLogin(options = {}, openWindow = openSignInWindow) {
   const wanted = authMode(options)
+  const { cdpURL } = options
   const limit = Number(options.loginTimeout) > 0 ? Number(options.loginTimeout) : loginTimeout
   // Snapshot existing ADC accounts before this run writes credentials, so its
   // own ADC cannot make a newly approved account look like an existing one.
   const registered = await knownAccounts(options)
-  let window
+  let window, signing
+  let committed = false
   let login
   let finished = false
   let cancelled = false
@@ -756,7 +758,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         await login.done.catch(() => {})
       }
       const opened = await Promise.resolve(window).catch(() => undefined)
-      if (opened) await opened.close().catch(() => {})
+      if (opened) await opened.close({ discard: !committed }).catch(() => {})
     })()
     return closing
   }
@@ -787,7 +789,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
     // read-only import, including recovery after consent succeeded but project
     // selection failed. It neither adds another ADC nor needs another consent
     // window; the host can save its project once the caller supplies it.
-    if (pinned && wanted !== "gcloud") {
+    if (pinned && wanted !== "gcloud" && !cdpURL) {
       const found = await resolveIdentity({ ...options, authMode: "adc" })
       const owner = await identityOf(await tokenProvider(found)())
       if (!owner?.subject) throw stopped("The existing ADC was kept, but its Google subject could not be confirmed; no account was recorded")
@@ -812,12 +814,10 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         await login.done
         throw stopped("gcloud did not provide a consent page; no new account was added. Start the sign-in again")
       }
-      // One undriven Chrome opens directly on AddSession with gcloud's consent
-      // URL. Its window stays open until ADC is saved and read; only then does
-      // this plugin close it. It is closed below, in this block's finally, on
-      // every path out of the sign-in.
-      window = openWindow({ profile: options.profile, profileDirectory: options.profileDirectory, url: signInUrl(consentUrl, registered), headless: false })
-      const signing = await window
+      // A fresh context has no previous account to switch away from.
+      const url = cdpURL ? consentUrl || consoleUrl(undefined) : signInUrl(consentUrl, registered)
+      window = openWindow({ profile: options.profile, profileDirectory: options.profileDirectory, url, headless: false, ...(cdpURL ? { cdpURL } : {}) })
+      signing = await window
       await new Promise((resolve, reject) => {
         const expiry = setTimeout(() => reject(stopped(`Google sign-in did not finish within ${Math.round(limit / 60000)} minutes; start the sign-in again and approve the consent page in the window that opens`)), limit)
         expiry.unref?.()
@@ -831,10 +831,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
     // which every return and failure below goes through. The other closer is
     // the caller (close), on a cancellation or its timeout.
     try {
-      if (creating && chromeError) {
-        await discard()
-        throw chromeError
-      }
+      if ((creating || cdpURL) && chromeError) throw chromeError
       if (creating) {
         // A successful gcloud exit is not proof of a new ADC: login.file is set
         // only when there was no file before this run. Reapproving an existing
@@ -906,8 +903,10 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
           throw failure
         }
       }
-      let found
+      let found, cdpSession
       if (creating) {
+        // Reject a foreign Console session before replacing an existing subject's ADC.
+        if (cdpURL) cdpSession = await signing.save(googleIdentity)
         if (cancelled) throw stopped("Google sign-in was stopped; no new account was saved")
         if (renewing) {
           // The subject's own directory takes the new ADC in one rename, so a
@@ -932,6 +931,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
           // resolver rather than guessed at from Console or gcloud.
           ...(project ? { project } : {}),
           ...(creating ? { authMode: "adc", account: adcEmail } : {}),
+          ...(pinned && wanted !== "gcloud" ? { authMode: "adc" } : {}),
           ...(directory ? { cloudsdkConfig: directory } : {}),
         })
       } catch (error) {
@@ -954,6 +954,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         googleIdentity = await identityOf(token)
         if (!googleIdentity?.subject) throw stopped("The Google subject could not be confirmed; no account was recorded")
         owner ??= found.authMode === "adc" ? googleIdentity?.account : undefined
+        if (cdpURL) cdpSession = await signing.save({ account: googleIdentity.account || owner, subject: googleIdentity.subject })
       }
       const identity = {
         ...found,
@@ -962,7 +963,9 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         ...(googleIdentity?.subject ? { subject: googleIdentity.subject } : {}),
       }
       if (chromeError) return { ...identity, creditsSession: "unavailable", warning: chromeError.message }
-      return { ...identity, creditsSession: "ready" }
+      if (cdpURL && (cancelled || !cdpSession)) throw stopped("External Console sign-in did not finish; retry")
+      committed = true
+      return { ...identity, creditsSession: "ready", ...(cdpSession ? { cdpSession } : {}) }
     } catch (error) {
       // This run owns only its staged/new ADC. Every identity, duplicate,
       // cancellation or storage failure leaves pre-existing ADCs untouched.
