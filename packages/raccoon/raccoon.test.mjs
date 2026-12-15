@@ -44,19 +44,46 @@ afterEach(() => {
   _internal.unsaved.clear()
 })
 
+// The fake listens below the common default range of ports handed out for
+// ":0". Under load, a client connection's local port and the next fake's
+// listening port overlapped, and the check-in's setting_info read failed to
+// connect (plugins#2473). Keeping the fake below those defaults leaves the
+// client's source ports to the OS.
+const FAKE_PORT_FIRST = 20000
+const FAKE_PORT_LAST = 30000
+let fakePortNext = FAKE_PORT_FIRST + Math.floor(Math.random() * (FAKE_PORT_LAST - FAKE_PORT_FIRST))
+
+function nextFakePort() {
+  const port = fakePortNext
+  fakePortNext = port + 1 >= FAKE_PORT_LAST ? FAKE_PORT_FIRST : port + 1
+  return port
+}
+
 function startServer(routes) {
-  server = Bun.serve({
-    port: 0,
-    async fetch(req) {
-      const u = new URL(req.url)
-      const key = `${req.method} ${u.pathname}`
-      const handler = routes[key] || routes[u.pathname]
-      if (!handler) return new Response(JSON.stringify({ code: 404, message: "not found" }), { status: 404 })
-      return handler(req, u)
-    },
-  })
-  process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
-  return server
+  let refusal
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const port = nextFakePort()
+    try {
+      server = Bun.serve({
+        port,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          const u = new URL(req.url)
+          const key = `${req.method} ${u.pathname}`
+          const handler = routes[key] || routes[u.pathname]
+          if (!handler) return new Response(JSON.stringify({ code: 404, message: "not found" }), { status: 404 })
+          return handler(req, u)
+        },
+      })
+    } catch (e) {
+      refusal = e
+      if (e?.code !== "EADDRINUSE") throw e
+      continue
+    }
+    process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
+    return server
+  }
+  throw new Error(`the fake server found no free loopback port: ${refusal?.message ?? refusal}`)
 }
 
 test("decodes JWT claims and converts hex user id to decimal", () => {
@@ -2834,6 +2861,25 @@ function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted =
 }
 
 const claimable = () => ({ enabled: true, status: "claimable", business_date_timestamp: Date.now() })
+
+// plugins#2473: a fake's listening port and a client's local port overlapped
+// under load, and the check-in's setting_info read failed to connect. The fake
+// now stays below the common default ":0" ranges and answers on its own port.
+test("the check-in fake avoids the ports ':0' hands out, and answers there (plugins#2473)", async () => {
+  // below the common default start of the ":0" range
+  const ephemeralFirst = 32768
+  for (let round = 0; round < 5; round++) {
+    const calls = raccoon2211Server({ claim: claimable(), bills: () => [] })
+    const port = server.port
+    expect(port).toBeGreaterThanOrEqual(1024)
+    expect(port).toBeLessThan(ephemeralFirst)
+    const res = await fetch(`http://127.0.0.1:${port}/api/web/office/v3/setting_info`)
+    expect(res.status).toBe(200)
+    // the request reached this instance, not one still shutting down
+    expect(calls.all).toEqual(["GET /api/web/office/v3/setting_info"])
+    server.stop(true)
+  }
+})
 
 test("credits waiting to be claimed read captcha, with where to claim them, and are never claimed (plugins #2211)", async () => {
   const today = _internal.beijingTodayKey()
