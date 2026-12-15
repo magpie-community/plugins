@@ -326,13 +326,17 @@ function windowRow(w, provider, detailBelow = false) {
   const balance = w.balance !== null && w.balance !== undefined
     ? `<span class="balance">${esc(w.balanceText || count(w.balance))}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}</span>`
     : `<span class="muted">—</span>`
+  // 重置后仍保留的额度：写在余额下面，说明这笔不会随重置消失。
+  const kept = Number.isFinite(w.outlasts) && w.outlasts > 0
+    ? `<span class="note">重置后保留 ${count(w.outlasts)}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}</span>`
+    : ""
 
   return `<tr>
     <td class="win-name">${esc(windowLabel(w.name || "额度", provider))}</td>
     <td class="used">${usedCell(w)}</td>
     <td class="rel">${reset}</td>
     <td class="rel">${expire}</td>
-    <td class="num">${balance}</td>
+    <td class="num">${balance}${kept}</td>
   </tr>`
 }
 
