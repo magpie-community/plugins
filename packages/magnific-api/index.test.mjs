@@ -80,6 +80,7 @@ describe("plugin", () => {
     // A stand-in for api.magnific.com: tasks named by the prompt's first word.
     server = Bun.serve({
       port: 0,
+      hostname: "127.0.0.1",
       async fetch(req) {
         const url = new URL(req.url)
         if (url.pathname.startsWith("/files/")) return new Response("BYTES:" + url.pathname, { headers: { "content-type": url.pathname.endsWith("mp4") ? "video/mp4" : "image/png" } })
@@ -195,6 +196,7 @@ describe("native magpie models", () => {
   beforeAll(async () => {
     server = Bun.serve({
       port: 0,
+      hostname: "127.0.0.1",
       async fetch(req) {
         const url = new URL(req.url)
         if (url.pathname.startsWith("/files/")) return new Response("BYTES:" + url.pathname, { headers: { "content-type": "video/mp4" } })

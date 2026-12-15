@@ -87,6 +87,7 @@ const files = new Map()
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     fetch(req) {
       const url = new URL(req.url)
       if (url.pathname.startsWith("/manifests/")) {

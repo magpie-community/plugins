@@ -21,6 +21,7 @@ beforeAll(() => {
   if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const who = req.headers.get("authorization") ?? ""
       const path = new URL(req.url).pathname

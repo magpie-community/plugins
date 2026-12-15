@@ -447,9 +447,10 @@ test("锁被占但持有者并未在服务（pid 被复用）→ 接管陈旧锁
 test("alreadyServing 只认带本插件标记头的响应", async () => {
   const marker = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     fetch: () => new Response("x", { headers: { "x-window-warmup": "1" } }),
   });
-  const plain = Bun.serve({ port: 0, fetch: () => new Response("x") });
+  const plain = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("x") });
   try {
     expect(await alreadyServing(marker.port ?? 0)).toBe(true);
     expect(await alreadyServing(plain.port ?? 0)).toBe(false);
