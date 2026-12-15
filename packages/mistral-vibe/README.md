@@ -8,7 +8,7 @@
 
 1. 在 magpie 的「插件」页安装 Mistral Vibe。
 2. 在「提供方」里添加 Mistral Vibe，点「使用 Mistral 登录」，在浏览器里登录并选工作区。也可以粘贴在 console.mistral.ai 上生成的 Vibe 密钥。
-3. 本机没有 `vibe-acp` 时，登录会自动把 Mistral 发布的 vibe-acp 3.2.0 装到插件自己的目录。已经用 `uv tool install mistral-vibe` 装过的，会优先用那一份。
+3. 本机没有 3.2.0 及以上版本的 `vibe-acp` 时，插件会自动把 Mistral 发布的 vibe-acp 3.2.0 装到插件自己的目录；已经用 `uv tool install mistral-vibe` 装过 3.2.0 及以上版本的，会优先用那一份。
 
 账号卡片显示套餐本月的 Vibe 额度。
 
