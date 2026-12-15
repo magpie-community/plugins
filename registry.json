@@ -722,8 +722,8 @@
     "kind": "tools",
     "community": true,
     "summary": {
-      "en": "Probe which advertised models actually answer: one tiny real completion per model on magpie's own gateway (or any OpenAI-compatible one), classified healthy/dead/quota_blocked/auth/error with latency, before real traffic finds the dead ones.",
-      "zh": "实测网关宣称在册的模型哪些真的能答：对 magpie 自身网关（或任意 OpenAI 兼容网关）的每个模型发一个极小真实请求，分类为 healthy/dead/quota_blocked/auth/error 并给出延迟，在真实流量撞上死模型之前先验一遍。"
+      "en": "Probe which advertised models actually answer: one tiny real completion per model on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency, before real traffic finds the dead ones.",
+      "zh": "实测网关宣称在册的模型哪些真的能答：对 magpie 自身本地网关的每个模型发一个极小真实请求，分类为 healthy/dead/quota_blocked/auth/error 并给出延迟，在真实流量撞上死模型之前先验一遍。"
     }
   }
 ]
