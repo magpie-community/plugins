@@ -146,7 +146,7 @@ test("the account signed in again is sent as any other", async () => {
   expect(of(calls, "/v2/chat/completions").length).toBe(1)
 })
 
-test("a refresh token refused without a request's 401 (renewed ahead) isn't spent again, and the chat still goes", async () => {
+test("a refresh token refused ahead marks the sign-in and answers it signed out, unsent", async () => {
   // a sign-in two days old is renewed ahead of a request (AGED_MS)
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url")
   const iat = Math.floor(Date.now() / 1000) - 2 * 86400
@@ -155,11 +155,18 @@ test("a refresh token refused without a request's 401 (renewed ahead) isn't spen
   if (!_internal.ahead(aged())) throw new Error("the fixture isn't renewed ahead")
   const calls = serve({ good: [jwt], refresh: revoked })
   const res = await ask(aged())
-  expect(res.status).toBe(200)
+  // the sign-in is gone even though its access token still had time: the
+  // account is marked, and no chat is sent on the dead sign-in
+  expect(res.status).toBe(401)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  expect((await res.json()).error.message).toContain("it refused the refresh token too (refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401))")
   expect(of(calls, REFRESH).length).toBe(1)
-  _internal.aheadHeld.clear()
+  expect(of(calls, "/v2/chat/completions").length).toBe(0)
+  expect(_internal.aheadHeld.has("workbuddy\nr1")).toBe(false)
+  // no wait asks the dead token again: the next request is answered unsent
   const again = await ask(aged())
-  expect(again.status).toBe(200)
+  expect(again.status).toBe(401)
+  expect(again.headers.get("X-Magpie-Sign-In")).toBe("expired")
   expect(of(calls, REFRESH).length).toBe(1)
-  expect(of(calls, "/v2/chat/completions").length).toBe(2)
+  expect(of(calls, "/v2/chat/completions").length).toBe(0)
 })
