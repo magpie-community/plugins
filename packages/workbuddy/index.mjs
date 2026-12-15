@@ -148,6 +148,18 @@ const SITES = {
 const VERSION_TEXT = /^\d+\.\d+\.\d+$/
 const APP_BUNDLE = "/Applications/WorkBuddy.app"
 
+// newerVersion says candidate is a strictly newer three-part numeric
+// version than fallback: each part compared as a number, never as text
+// ("5.13.1" is newer than "5.9.0"). false when either isn't a version or
+// candidate isn't newer.
+function newerVersion(candidate, fallback) {
+  if (!VERSION_TEXT.test(candidate ?? "") || !VERSION_TEXT.test(fallback ?? "")) return false
+  const a = candidate.split(".").map(Number)
+  const b = fallback.split(".").map(Number)
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]
+  return false
+}
+
 // installedClient is the WorkBuddy desktop at root as this Mac has it: the
 // app's CFBundleShortVersionString and its bundled CLI's
 // (@genie/agent-cli) package.json version. {} where it isn't, isn't macOS,
@@ -169,15 +181,20 @@ function installedClient(root = APP_BUNDLE, platform = process.platform) {
 }
 
 // clientVersionOf is site's app and CLI version: its own explicit override
-// first, then the WorkBuddy installed here (the China build's), then the
-// version the site names. The AI build has no local probe.
+// first, then the WorkBuddy installed here (the China build's) when it is
+// newer than the version the site names, else the version the site names.
+// The AI build has no local probe.
 function clientVersionOf(site, env = process.env, local = installedClient()) {
   const ai = site.id === "workbuddy-ai"
   const names = ai ? ["WORKBUDDY_AI_APP_VERSION", "WORKBUDDY_AI_CLI_VERSION"] : ["WORKBUDDY_APP_VERSION", "WORKBUDDY_CLI_VERSION"]
   const picked = (name, fallback, key) => {
     const forced = typeof env[name] === "string" ? env[name].trim() : ""
     if (VERSION_TEXT.test(forced)) return forced
-    return (!ai && local[key]) || fallback
+    const installed = !ai ? local[key] : ""
+    // only a newer installed app is taken: an older one would ask as a
+    // client WorkBuddy has moved past (before 5.8.0 it even hides the
+    // enterprise WeChat sign-in)
+    return newerVersion(installed, fallback) ? installed : fallback
   }
   return { app: picked(names[0], site.app, "app"), cli: picked(names[1], site.cli, "cli") }
 }
@@ -539,15 +556,16 @@ function spend(site, a, save, key) {
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
+      // a refusal is recorded (refusedOnce) by the caller only after it
+      // has confirmed the store's sign-in didn't advance meanwhile: with no
+      // lock another process may be saving the renewal it already spent
+      // this token for (plugins#1909).
       const got = await call(at(site, a), "POST", "/v2/plugin/auth/token/refresh", {
         "X-Refresh-Token": a.refresh,
         "X-Auth-Refresh-Source": "plugin",
         "X-Domain": domainOf(site, a),
         ...enterpriseHeaders(a),
-      }, {}).catch((e) => {
-        if (refreshRefused(e)) refusedOnce(site, a, e)
-        throw e
-      })
+      }, {})
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       renewed.set(key, { next, at: Date.now() })
@@ -647,12 +665,36 @@ function unsavedFor(site, a) {
   return next && { next, keys }
 }
 
+// withUnsaved is a with the renewal its save failed merged in: the tokens
+// live in this process while the store still holds the spent ones it
+// replaced. Desktop's sign-ins have none.
+function withUnsaved(site, client, a) {
+  if (!client || a?.source === "desktop") return a
+  const unsaved = unsavedFor(site, a)
+  return unsaved ? merged(a, unsaved.next) : a
+}
+
+// savedElsewhere is a browser sign-in another process saved meanwhile, read
+// again through getAuth: now, or over the settle waits when survey is true
+// for a save still being written (plugins#1909). not are access tokens it
+// can't be: the request's first one and the one already tried. null when
+// none is there.
+async function savedElsewhere(getAuth, not, survey = false) {
+  if (typeof getAuth !== "function") return null
+  for (const ms of survey ? [0, ..._internal.settleMs] : [0]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => null)
+    if (now?.type === "oauth" && now.source !== "desktop" && now.access && !not.includes(now.access)) return now
+  }
+  return null
+}
+
 // fresh is the sign-in with an access token that isn't about to end:
 // refreshed (and saved) when it is, or when it comes near the end of a
 // long-lived sign-in's life (ahead). A refresh that fails, or a refresh
 // token that has ended, leaves the access token there is. Its failures
 // are worded as the built-in's (wbFresh), "WorkBuddy" on both sites.
-async function fresh(site, client, a) {
+async function fresh(site, client, a, getAuth) {
   // a renewal whose save failed: gone on with, and saved now, the store
   // still holding the token it spent
   const unsaved = client && a?.source !== "desktop" ? unsavedFor(site, a) : undefined
@@ -662,11 +704,16 @@ async function fresh(site, client, a) {
   }
   const early = !stale(a)
   const key = aheadKey(site, a)
-  // WorkBuddy said this sign-in is gone (refusedSignIn): no wait, no spent
-  // refresh token, and no request: the account is signed out until signed
-  // in again
+  // WorkBuddy said this sign-in is gone (refusedSignIn): no spent refresh
+  // token, and no request. Before it is held against the account, the
+  // store is read again (waiting for a save in progress): another process
+  // may have saved a newer sign-in since the refusal.
   const known = refusedSignIn(site, a)
-  if (known) throw Object.assign(new Error(`WorkBuddy token refresh: ${known}`), { signIn: "expired", known: true, why: known })
+  if (known) {
+    const saved = await savedElsewhere(getAuth, [a.access], true)
+    if (saved) return await fresh(site, client, saved, getAuth)
+    throw Object.assign(new Error(`WorkBuddy token refresh: ${known}`), { signIn: "expired", known: true, why: known })
+  }
   if (early && !ahead(a)) return a
   if (early && aheadWaiting(key)) return a
   if (!refreshable(a)) {
@@ -683,10 +730,16 @@ async function fresh(site, client, a) {
     return next
   } catch (e) {
     if (signInGone(e) && a.source !== "desktop") {
-      // WorkBuddy's word that the sign-in can't come back: it is marked
-      // (refusedOnce), so no wait asks the dead token again and its next
-      // request is answered signed out unsent. A desktop sign-in is the
-      // app's: its file is read again, and it is never marked.
+      // WorkBuddy's word that the sign-in can't come back. Without a lock
+      // another process may have spent the same refresh token and be
+      // saving what it got (plugins#1909): read the store again before
+      // marking it gone, and go on with the renewal it saved.
+      const saved = await savedElsewhere(getAuth, [a.access], true)
+      if (saved) return await fresh(site, client, saved, getAuth)
+      // it is marked (refusedOnce), so no wait asks the dead token again and
+      // its next request is answered signed out unsent. A desktop sign-in is
+      // the app's: its file is read again, and it is never marked.
+      refusedOnce(site, a, e)
       await goneSaid(site, client, e, early)
       throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: refusedWhy(e) })
     }
@@ -732,24 +785,27 @@ async function goneSaid(site, client, e, early) {
 // magpie saves them itself.
 async function refreshed(site, auth) {
   if (auth?.type !== "oauth" || auth.source === "desktop" || !auth.access || !auth.refresh) return undefined
-  // WorkBuddy said this sign-in is gone: magpie is told so (signIn), rather
-  // than trying the dead refresh token
-  const known = refusedSignIn(site, auth)
-  if (known) throw Object.assign(new Error(`WorkBuddy token refresh: ${known}`), { signIn: "expired" })
   // a refresh token that has ended is said plainly, never as signIn
   // "expired": the built-in never marked a WorkBuddy account
   // a renewal whose save failed, the store still holding the token it
   // spent (plugins#1909): given as it is, or renewed from its own token
-  // when near its end. magpie saves what this gives.
+  // when near its end. magpie saves what this gives. It is taken before
+  // refusedSignIn: auth may hold the spent tokens it replaced while the
+  // kept renewal's tokens are live.
   const unsaved = unsavedFor(site, auth)
   let next = unsaved && merged(auth, unsaved.next)
   if (unsaved) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+  // WorkBuddy said this sign-in is gone: magpie is told so (signIn), rather
+  // than trying the dead refresh token
+  const known = refusedSignIn(site, next ?? auth)
+  if (known) throw Object.assign(new Error(`WorkBuddy token refresh: ${known}`), { signIn: "expired" })
   if (!next || (next.expires && next.expires - Date.now() <= LEAD_MS)) {
     const a = next ?? auth
     if (!refreshable(a)) throw new Error("this WorkBuddy account is signed out; sign in again")
     try {
       next = await renew(site, a)
     } catch (e) {
+      if (refreshRefused(e)) refusedOnce(site, a, e)
       if (signInGone(e)) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
       if (e?.bare) throw e
       throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
@@ -3733,8 +3789,14 @@ async function importSignIns(site, texts) {
       try {
         const other = otherSite(site, a)
         if (other) throw new Error(`this is a ${other} sign-in; import it under ${other}`)
-        if (refreshable(a)) a = await renew(site, a)
-        else if (!a.access || stale(a)) throw new Error(`the sign-in has ended; sign in to ${site.name} again where it came from`)
+        if (refreshable(a)) {
+          try {
+            a = await renew(site, a)
+          } catch (e) {
+            if (refreshRefused(e)) refusedOnce(site, a, e)
+            throw e
+          }
+        } else if (!a.access || stale(a)) throw new Error(`the sign-in has ended; sign in to ${site.name} again where it came from`)
         let who = got.who
         if (!who?.uid) {
           const list = await call(at(site, a), "GET", "/v2/plugin/accounts", { Authorization: "Bearer " + a.access, "X-Domain": domainOf(site, a), ...enterpriseHeaders(a) })
@@ -3762,8 +3824,8 @@ const desktopHeld = new Map()
 
 // current is the sign-in a stored auth names, fresh: WorkBuddy desktop's,
 // read where it keeps it, or one kept here.
-async function current(site, client, auth) {
-  if (auth?.source !== "desktop") return fresh(site, client, auth)
+async function current(site, client, auth, getAuth) {
+  if (auth?.source !== "desktop") return fresh(site, client, auth, getAuth)
   const d = readDesktop(site)
   if (!d) throw new Error(notDesktop(site))
   const k = site.id + "|" + d.uid
@@ -3960,14 +4022,7 @@ async function reissued(site, client, getAuth, a, began) {
   // settle: WorkBuddy has just turned the refresh token away as spent, so a
   // save another process of magpie's is making of what it got is waited
   // for (SETTLE_MS) before the sign-in is taken as gone (plugins#1909)
-  const newer = async (settle = false) => {
-    for (const ms of settle ? [0, ..._internal.settleMs] : [0]) {
-      if (ms) await sleep(ms)
-      const now = await getAuth().catch(() => null)
-      if (now?.type === "oauth" && now.source !== "desktop" && now.access && now.access !== began && now.access !== a.access) return now
-    }
-    return null
-  }
+  const newer = (settle = false) => savedElsewhere(getAuth, [began, a.access], settle)
   const saved = await newer()
   if (saved) return { a: saved }
   if (!refreshable(a)) return { why: a.refresh ? "its refresh token has ended" : "there is no refresh token to renew it with", kind: "nothing to renew with" }
@@ -3980,7 +4035,9 @@ async function reissued(site, client, getAuth, a, began) {
       // one refused before has been waited for already
       const saved = await newer(!e.known)
       if (saved) return { a: saved }
+      // confirmed not saved by another process: record the refusal now
       const why = `it refused the refresh token too (${e.said ?? e.message})`
+      refusedOnce(site, a, e)
       const k = refusedKey(site, a.refresh)
       if (refusedRefresh.has(k)) refusedRefresh.set(k, { ...refusedRefresh.get(k), access: a.access, why })
       return { why, kind: "refresh refused" }
@@ -6803,12 +6860,14 @@ function makePlugin(site) {
         if (auth?.type === "api") return { outcome: "ineligible", message: "check-in needs a signed-in account, not an API key" }
         if (auth?.type !== "oauth" || !(auth.access || auth.source)) return { outcome: "failed", message: "not signed in" }
         // WorkBuddy said this sign-in is gone: no check-in request until it
-        // is signed in again
-        const known = refusedSignIn(site, auth)
-        if (known) return { outcome: "ineligible", message: refusedText(site, auth, known) }
+        // is signed in again. A renewal whose save failed is read first: its
+        // live tokens stand, not the spent stored ones it replaced.
+        const seen = withUnsaved(site, client, auth)
+        const known = refusedSignIn(site, seen)
+        if (known) return { outcome: "ineligible", message: refusedText(site, seen, known) }
         let a
         try {
-          a = await current(site, client, auth)
+          a = await current(site, client, auth, getAuth)
         } catch (e) {
           if (e?.signIn === "expired") return { outcome: "ineligible", message: refusedText(site, auth, e?.why ?? e?.message ?? String(e)) }
           throw e
@@ -6864,12 +6923,15 @@ function makePlugin(site) {
             if (stored?.type !== "oauth" && !keyed) throw new Error(`${site.name} isn't signed in`)
             // a sign-in WorkBuddy said is gone is answered unsent, so magpie
             // takes the account out of its rotations and polls: no chat of
-            // megabytes, no dead refresh token spent again
-            const known = keyed ? undefined : refusedSignIn(site, stored)
-            if (known) return signedOut(site, stored, known, true)
+            // megabytes, no dead refresh token spent again. A renewal whose
+            // save failed is read first: its live tokens stand, not the
+            // spent stored ones it replaced.
+            const seen = keyed ? stored : withUnsaved(site, client, stored)
+            const known = keyed ? undefined : refusedSignIn(site, seen)
+            if (known) return signedOut(site, seen, known, true)
             let a
             try {
-              a = keyed ?? (await current(site, client, stored))
+              a = keyed ?? (await current(site, client, stored, getAuth))
             } catch (e) {
               if (e?.signIn !== "expired") throw e
               return signedOut(site, stored, e?.why ?? (e?.said ? `it refused the refresh token too (${e.said})` : (e?.message ?? String(e))), stored?.source !== "desktop")
@@ -7138,11 +7200,13 @@ function makePlugin(site) {
         if (auth?.type !== "oauth" || !(auth.access || auth.source)) return { error: "not signed in", signIn: "kept" }
         // WorkBuddy said this sign-in is gone: its card says so unsent, and
         // magpie takes the account out of its polls until it is signed in
-        // again. A sign-in saved since (other tokens) isn't held by it.
-        const known = refusedSignIn(site, auth)
-        if (known) return { error: refusedText(site, auth, known), signIn: "expired" }
+        // again. A sign-in saved since (other tokens) isn't held by it; a
+        // renewal whose save failed is read first, its live tokens standing.
+        const seen = withUnsaved(site, client, auth)
+        const known = refusedSignIn(site, seen)
+        if (known) return { error: refusedText(site, seen, known), signIn: "expired" }
         try {
-          let a = await current(site, client, auth)
+          let a = await current(site, client, auth, getAuth)
           // the meter has no /v2 prefix, on either site
           const SUMMARY = "/billing/meter/get-user-resource-summary"
           // a 401 is answered as a chat's is: once, by a sign-in with

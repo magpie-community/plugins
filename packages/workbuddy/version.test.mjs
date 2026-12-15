@@ -106,6 +106,27 @@ test("an explicit version wins over the installed app, which wins over the defau
   })
 })
 
+test("an installed older app or CLI never lowers the version asked as", () => {
+  const site = SITES.workbuddy
+  expect(clientVersionOf(site, {}, { app: "5.6.0", cli: "2.150.0" })).toEqual({ app: "5.13.1", cli: "2.185.0" })
+  // numeric comparison: 5.9.0 is older than 5.13.1, though "5.9" sorts after "5.1"
+  expect(clientVersionOf(site, {}, { app: "5.9.0", cli: "2.99.0" })).toEqual({ app: "5.13.1", cli: "2.185.0" })
+  expect(clientVersionOf(site, {}, { app: "5.13.0", cli: "2.184.9" })).toEqual({ app: "5.13.1", cli: "2.185.0" })
+})
+
+test("an installed newer app or CLI is taken, and an explicit version can force any version", () => {
+  const site = SITES.workbuddy
+  expect(clientVersionOf(site, {}, { app: "5.14.0", cli: "2.190.0" })).toEqual({ app: "5.14.0", cli: "2.190.0" })
+  expect(clientVersionOf(site, { WORKBUDDY_APP_VERSION: "5.6.0", WORKBUDDY_CLI_VERSION: "2.150.0" }, { app: "5.14.0", cli: "2.190.0" })).toEqual({
+    app: "5.6.0",
+    cli: "2.150.0",
+  })
+  expect(clientVersionOf(SITES["workbuddy-ai"], { WORKBUDDY_AI_APP_VERSION: "5.6.0", WORKBUDDY_AI_CLI_VERSION: "2.150.0" }, {})).toEqual({
+    app: "5.6.0",
+    cli: "2.150.0",
+  })
+})
+
 test("WorkBuddy AI has its own pair and never reads the China app's version", () => {
   const ai = SITES["workbuddy-ai"]
   expect(clientVersionOf(ai, {}, { app: "6.0.1", cli: "3.1.4" })).toEqual({ app: "5.12.4", cli: "2.181.0" })

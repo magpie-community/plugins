@@ -232,6 +232,116 @@ test("the mark survives a restart, and the restarted plugin asks nothing", async
   expect(of(calls, CHAT_PATH).length).toBe(1)
 })
 
+test("a kept live renewal is recovered before a refused stored token, on every path", async () => {
+  const site = SITE()
+  const setup = (uid) => {
+    const old = signedIn(uid)
+    const live = signedIn(uid, { access: `live-${uid}`, refresh: `live-${uid}-r` })
+    _internal.keepInvalid(site, old, "refresh token revoked")
+    _internal.refusedRefresh.set(`workbuddy\n${old.refresh}`, {
+      e: { message: "refresh token revoked", code: 12153, status: 401 },
+      access: old.access,
+      why: "it refused the refresh token too (refresh token revoked)",
+    })
+    _internal.unsavedSignIns.set(`workbuddy\n${old.refresh}`, live)
+    return { old, live }
+  }
+  // auth.refresh gives the kept renewal
+  {
+    const { old, live } = setup("unsaved-refresh")
+    const calls = serve()
+    const hooks = await WorkBuddyAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const got = await hooks.auth.refresh(old)
+    expect(got).toMatchObject({ access: live.access, refresh: live.refresh })
+    expect(of(calls, REFRESH).length).toBe(0)
+  }
+  // a chat uses the kept renewal
+  {
+    const { old, live } = setup("unsaved-fetch")
+    const calls = serve()
+    const res = await ask(old)
+    expect(res.status).toBe(200)
+    expect(of(calls, CHAT_PATH).map((c) => c.headers.get("authorization"))).toEqual([`Bearer ${live.access}`])
+  }
+  // usage reads with the kept renewal
+  {
+    const { old, live } = setup("unsaved-usage")
+    const calls = serve({ meter: (token) => (token === live.access ? ok({ IsPaidUser: false, Packages: [] }) : invalidToken()) })
+    const hooks = await WorkBuddyAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await hooks.auth.usage(async () => old)
+    expect(out.signIn).not.toBe("expired")
+    const meters = of(calls, SUMMARY)
+    expect(meters.length).toBeGreaterThan(0)
+    expect(meters[0].headers.get("authorization")).toBe(`Bearer ${live.access}`)
+  }
+  // check-in asks with the kept renewal
+  {
+    const { old, live } = setup("unsaved-checkin")
+    const calls = []
+    globalThis.fetch = async (url, init) => {
+      const u = new URL(String(url))
+      const headers = new Headers(init?.headers)
+      calls.push({ path: u.pathname, headers })
+      if (u.pathname === "/v2/billing/meter/checkin-activity-status") return ok({ active: true, todayCheckedIn: false })
+      if (u.pathname === "/v2/billing/meter/daily-checkin") return ok()
+      return new Response("", { status: 404 })
+    }
+    const hooks = await WorkBuddyAuthPlugin({ client: { auth: { set: async () => {} } } })
+    expect(await hooks.auth.checkin(async () => old)).toEqual({ outcome: "claimed" })
+    expect(calls.map((c) => c.path)).toEqual(["/v2/billing/meter/checkin-activity-status", "/v2/billing/meter/daily-checkin"])
+    expect(calls[0].headers.get("authorization")).toBe(`Bearer ${live.access}`)
+  }
+})
+
+test("with no lock, a refusal whose tokens another process saved meanwhile recovers without an invalid mark", async () => {
+  const uid = "settled-recovery"
+  const old = signedIn(uid, { access: "old-access", refresh: "old-refresh", expires: Date.now() + 1000 })
+  const live = signedIn(uid, { access: "live-access", refresh: "live-refresh" })
+  let attempted = false
+  let rotated = false
+  const stored = async () => {
+    if (!attempted) return old
+    if (rotated) return live
+    // the other process saves its renewal just after this first re-read
+    rotated = true
+    return old
+  }
+  let calls
+  calls = serve({
+    refresh: () => {
+      attempted = true
+      return revoked12153()
+    },
+  })
+  const res = await ask(old, { stored })
+  expect(res.status).toBe(200)
+  expect(res.headers.get("X-Magpie-Sign-In")).not.toBe("expired")
+  expect(of(calls, CHAT_PATH).map((c) => c.headers.get("authorization"))).toEqual([`Bearer ${live.access}`])
+  expect(of(calls, REFRESH).length).toBe(1)
+  expect(_internal.invalidAt(SITE(), old)).toBeUndefined()
+  expect({ ...stateOf().sites.workbuddy.invalid }[_internal.invalidKey(old)]).toBeUndefined()
+})
+
+test("with no lock, a refusal whose stored sign-in never advances is marked and isolated", async () => {
+  const uid = "settled-gone"
+  const old = signedIn(uid, { access: "gone-old-access", refresh: "gone-old-refresh", expires: Date.now() + 1000 })
+  const calls = serve({ refresh: revoked12153 })
+  const res = await ask(old, { stored: async () => old })
+  expect(res.status).toBe(401)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  expect(of(calls, REFRESH).length).toBe(1)
+  expect(of(calls, CHAT_PATH).length).toBe(0)
+  const held = stateOf().sites.workbuddy.invalid[_internal.invalidKey(old)]
+  expect(held).toMatchObject({ reason: expect.stringContaining("refresh token revoked"), tokens: expect.stringMatching(/^[0-9a-f]{64}$/) })
+  expect(_internal.invalidAt(SITE(), old)).toBeTruthy()
+  // isolated: the next request asks nothing
+  const quiet = serve({ chat: () => { throw new Error("a marked account was asked") } })
+  const again = await ask(old)
+  expect(again.status).toBe(401)
+  expect(again.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  expect(quiet).toHaveLength(0)
+})
+
 test("an old state file keeps what it holds, and invalid entries that aren't objects are ignored", () => {
   const oldFile = join(dir, "old-state.json")
   const salt = "0123456789abcdef0123456789abcdef"
