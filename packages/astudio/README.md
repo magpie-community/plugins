@@ -73,7 +73,8 @@ AStudio 有「每日登录积分」：账号面 `client-popups/pending` 里的 `
 
 ## 协议与上游
 
-- 模型调用：`POST https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1/responses`（OpenAI Responses，`Authorization: Bearer`）——与 AStudio 桌面端写进 acode 内核的 `base_url` / `wire_api` 完全一致。
+- 模型调用：`POST https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1/responses`（OpenAI Responses，`Authorization: Bearer`）——与 AStudio 桌面端写进 acode 内核的 `base_url` / `wire_api` 完全一致。照桌面端 3.7.3 的请求，另带 `clientType` / `studioVersion` 头，请求体带 `user: <uid>`（#2535）。
+- 网关以 200 开流、流里报 `no valid authorization: the account lacks an active order, has insufficient quota, or the order is invalid` 时，插件照桌面端的分类回 429 `insufficient_quota`（桌面端提示「当前模型配额已用尽，请切换其他模型继续使用」）：这是账号对该模型没有有效订单或额度，不是凭据坏了（#2535）。
 - 模型目录：`GET https://astronstudio-api-volces-prod.xf-yun.com/api/v1/model-manager/models`。
 - 账号面：`https://agent.xfyun.cn/xingchen-studio/`（`points/balance`、`membership/me`、`membership/plan-config`、`points/summary`、`client-popups/pending`、`client-popups/complete`，Cookie 会话鉴权 + `clientType` / `studioVersion` 身份头）。
 
