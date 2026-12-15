@@ -683,7 +683,7 @@
     {
       "package": "magpie-privacy-cn",
       "name": "Silencer",
-      "kind": "middleware",
+      "kind": "privacy",
       "icon": "https://raw.githubusercontent.com/liuarui/magpie-privacy-cn/main/icon.svg",
       "summary": {
         "en": "Offline, deterministic privacy model for Magpie's Settings › Privacy: adds mainland China Unified Social Credit Codes, vehicle plates, resident ID numbers, landlines and email addresses with a Chinese local part. No weights, no network, no state. It replaces the selected local model; set its weights path to the empty directory shipped in the package, then enable it in Settings › Privacy. Requires Magpie v0.1.4753+; Magpie's own ID rule usually wins for resident IDs.",
