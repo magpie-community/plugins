@@ -219,16 +219,25 @@ for (const transport of ['none', 'port', 'pipe']) test(`a ${transport} sign-in s
   t.after(() => server.close())
   const config = { browser, profile, headless: true, args: extraArgs }
   const window = await openBrowser({ ...config, transport, url: `http://127.0.0.1:${server.address().port}/signin` })
-  let timer
+  // The browser ends with the test, a timed-out one too.
+  t.after(() => window.close())
+  // A none window returns at spawn, so this wait holds the browser's whole
+  // start-up, and the first real launch in a fresh HOME can take over 15s on
+  // CI (#2572). Wait for the redirect or the browser's exit; the test's own
+  // timeout bounds the rest.
+  const exited = new Promise((_, reject) => {
+    const gone = () => reject(new Error('Chromium exited before the sign-in redirect'))
+    if (window.exited) gone()
+    else window.child.once('exit', gone)
+  })
+  exited.catch(() => {}) // closing the window below settles it too
   try {
-    assert.equal(await Promise.race([received.promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Sign-in redirect timed out')), 15000)
-    })]), 'login=local')
+    assert.equal(await Promise.race([received.promise, exited]), 'login=local')
   } finally {
-    clearTimeout(timer)
     assert.equal((await window.close()).forced, false)
   }
   const reader = await openBrowser({ ...config, transport: 'pipe' })
+  t.after(() => reader.close())
   try {
     const login = (await reader.cookies()).find(c => c.name === 'login' && c.domain === '127.0.0.1')
     assert.equal(login?.value, 'local')
