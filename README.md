@@ -134,6 +134,7 @@ These give tools to every agent magpie connects. magpie serves them on its MCP s
 | [search1api](packages/search1api) | Web search, news, agentic search, page retrieval, sitemaps and trends, with Search1API OAuth or an API key |
 | [specstream](packages/specstream) | `web_search` (live web answers with the source page of each value) and `extract` (page text from up to 20 URLs a call), with a SpecStream API key; also listed under Web search |
 | [calc](packages/calc) | `eval` exact arithmetic in fractions, `convert` units (data, time, length, mass, angle, temperature), `date` calendar date math across time zones and DST. No network, no key |
+| [modellens](packages/modellens) | `probe` checks which advertised models actually answer: one tiny real completion per model on magpie's own gateway (or any OpenAI-compatible one), classified healthy/dead/quota_blocked/auth/error with latency |
 
 ```sh
 magpie plugin add @magpie-community/tools-<name>
