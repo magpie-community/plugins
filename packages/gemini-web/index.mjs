@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
-import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
+import { GeminiError, KNOWN, MODELS, Session, safeFetch } from "./gemini.mjs"
 import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
 import { TOOL_LIMIT_CORRECTION, flatten, toolsOn } from "./prompt.mjs"
@@ -59,7 +59,7 @@ function cdpConfig(address) {
 }
 
 export function createPlugin({
-  client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList,
+  client, fetchImpl = safeFetch, newId, browser = { signIn, renew, profileRoot }, browserList,
   cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || "").trim(),
   defaultBrowser, magpie, credits,
 } = {}) {

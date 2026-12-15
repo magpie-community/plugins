@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { join } from "node:path"
-import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, noModels, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
+import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, noModels, outcome, pageTokens, parseModels, safeFetch, slug } from "./gemini.mjs"
 import { browserArgs, browserCandidates, googleCookies, onGemini, profileRoot, renew, signIn } from "./browser.mjs"
 const B = { signIn, renew }
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
@@ -1842,4 +1842,72 @@ test("invalid route or malformed JSON body returns 404 or 400", async () => {
   const { fetch: call } = await p.auth.loader(async () => SIGNED_IN)
   expect((await call(I.BASE + "/models", { method: "GET" })).status).toBe(404)
   expect((await call(I.BASE + "/chat/completions", { method: "POST", body: "{not json" })).status).toBe(400)
+})
+
+test("safeFetch retries Node's header overflow through node:http and keeps other fetch errors", async () => {
+  const big = "a".repeat(40_000)
+  let posted = null
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/ok": () => new Response("normal"),
+      "/big": {
+        GET: () => new Response("hello", { headers: { "x-big": big } }),
+        POST: async (req) => {
+          posted = { cookie: req.headers.get("cookie"), body: await req.text(), length: req.headers.get("content-length") }
+          const headers = new Headers()
+          headers.append("set-cookie", "one=1; Path=/")
+          headers.append("set-cookie", "two=2; Path=/")
+          return new Response(streamOf(["one", "two"]), { status: 201, headers })
+        },
+      },
+      "/redirect": () => new Response(null, { status: 302, headers: { location: "https://example.com/next" } }),
+    },
+  })
+  const overflow = async () => {
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("Headers Overflow Error"), { name: "HeadersOverflowError", code: "UND_ERR_HEADERS_OVERFLOW" }),
+    })
+  }
+  try {
+    const url = (path) => new URL(path, server.url).href
+    // a working native fetch is left alone
+    expect(await (await safeFetch(url("/ok"), {}, globalThis.fetch)).text()).toBe("normal")
+
+    // the overflow is retried with node:http, headers above 16 KiB included
+    const bigRes = await safeFetch(url("/big"), {}, overflow)
+    expect(bigRes.status).toBe(200)
+    expect(bigRes.ok).toBe(true)
+    expect(bigRes.headers.get("x-big")).toBe(big)
+    expect(await bigRes.text()).toBe("hello")
+
+    // request headers/body and response cookies/chunks survive the fallback
+    const postRes = await safeFetch(url("/big"), { method: "POST", headers: { cookie: "psid=abc" }, body: new URLSearchParams({ f: "req" }) }, overflow)
+    expect(postRes.status).toBe(201)
+    expect(postRes.ok).toBe(true)
+    expect(postRes.headers.getSetCookie()).toEqual(["one=1; Path=/", "two=2; Path=/"])
+    expect(posted).toEqual({ cookie: "psid=abc", body: "f=req", length: "5" })
+    let chunks = ""
+    for await (const chunk of postRes.body) chunks += new TextDecoder().decode(chunk)
+    expect(chunks).toBe("onetwo")
+
+    // redirects stay manual when asked, as fetch does
+    const moved = await safeFetch(url("/redirect"), { redirect: "manual" }, overflow)
+    expect(moved.status).toBe(302)
+    expect(moved.headers.get("location")).toBe("https://example.com/next")
+
+    // an already aborted signal rejects with its reason
+    const aborted = new AbortController()
+    aborted.abort(Object.assign(new Error("timed out"), { name: "TimeoutError" }))
+    await expect(safeFetch(url("/ok"), { signal: aborted.signal }, overflow)).rejects.toMatchObject({ name: "TimeoutError", message: "timed out" })
+
+    // other network errors are not retried
+    const refused = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) })
+    await expect(safeFetch(url("/ok"), {}, async () => { throw refused })).rejects.toBe(refused)
+
+    expect(new Session({ cookies: COOKIES }).fetch).toBe(safeFetch)
+  } finally {
+    server.stop(true)
+  }
 })

@@ -1,7 +1,121 @@
+import { request as httpRequest } from "node:http"
+import { request as httpsRequest } from "node:https"
+
 export const APP = "https://gemini.google.com"
 const GENERATE = APP + "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 const BATCH = APP + "/_/BardChatUi/data/batchexecute"
 const ROTATE = "https://accounts.google.com/RotateCookies"
+
+// Node's fetch (undici) rejects response headers over 16 KiB. gemini.google.com/app
+// currently sends ~31 KiB of CSP headers, which fails hosts running on Node
+// (OpenChamber's embedded OpenCode server). Keep the runtime's fetch for normal
+// requests and retry only that error through node:http(s) with a larger limit.
+function isHeadersOverflow(error) {
+  for (let cause = error, depth = 0; cause && depth < 6; cause = cause.cause, depth++) {
+    if (cause.code === "UND_ERR_HEADERS_OVERFLOW" || cause.name === "HeadersOverflowError" || /Headers Overflow/i.test(cause.message ?? "")) return true
+  }
+  return false
+}
+
+function abortReason(signal) {
+  const reason = signal?.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(typeof reason === "string" ? reason : "This operation was aborted")
+  error.name = reason?.name || "AbortError"
+  return error
+}
+
+function nodeRequestFetch(input, init = {}) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+    const headers = {}
+    const source = init.headers
+    if (source) {
+      if (typeof source.forEach === "function" && typeof source.get === "function") source.forEach((value, name) => { headers[String(name).toLowerCase()] = String(value) })
+      else if (Array.isArray(source)) for (const [name, value] of source) headers[String(name).toLowerCase()] = String(value)
+      else for (const [name, value] of Object.entries(source)) if (value !== undefined) headers[name.toLowerCase()] = String(value)
+    }
+    const signal = init.signal
+    if (signal?.aborted) return reject(abortReason(signal))
+    let body = init.body
+    if (body instanceof URLSearchParams) body = body.toString()
+    if (typeof body === "string") body = Buffer.from(body, "utf8")
+    else if (body instanceof Uint8Array && !Buffer.isBuffer(body)) body = Buffer.from(body)
+    if (body !== undefined) {
+      if (!Buffer.isBuffer(body)) return reject(new TypeError("Unsupported request body"))
+      if (headers["content-length"] === undefined) headers["content-length"] = String(body.length)
+    }
+    let response
+    let onAbort
+    const send = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, { method: (init.method || "GET").toUpperCase(), headers, maxHeaderSize: 128 * 1024 }, (res) => {
+      response = res
+      res.on("error", () => {})
+      const clear = () => signal?.removeEventListener?.("abort", onAbort)
+      res.once("end", clear)
+      res.once("close", clear)
+      if (signal?.aborted) return onAbort()
+      const values = new Map()
+      for (let i = 0; i < res.rawHeaders.length; i += 2) {
+        const name = res.rawHeaders[i].toLowerCase(), value = res.rawHeaders[i + 1]
+        if (!values.has(name)) values.set(name, [])
+        values.get(name).push(value)
+      }
+      const responseHeaders = {
+        get(name) {
+          const list = values.get(String(name).toLowerCase())
+          return list ? list.join(", ") : null
+        },
+        getSetCookie() {
+          return values.get("set-cookie") ? [...values.get("set-cookie")] : []
+        },
+      }
+      let consumed = false
+      const readAll = async () => {
+        if (consumed) return Buffer.alloc(0)
+        consumed = true
+        const chunks = []
+        for await (const chunk of res) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        return Buffer.concat(chunks)
+      }
+      resolve({
+        status: res.statusCode ?? 0,
+        statusText: res.statusMessage ?? "",
+        ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300,
+        url: url.href,
+        headers: responseHeaders,
+        body: res,
+        async text() { return (await readAll()).toString("utf8") },
+        async json() { return JSON.parse((await readAll()).toString("utf8")) },
+      })
+    })
+    if (signal) {
+      onAbort = () => {
+        const error = abortReason(signal)
+        send.destroy(error)
+        response?.destroy(error)
+        reject(error)
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
+    send.on("error", (error) => {
+      signal?.removeEventListener?.("abort", onAbort)
+      reject(error)
+    })
+    if (body !== undefined) send.write(body)
+    send.end()
+  })
+}
+
+export async function safeFetch(input, init = {}, nativeFetch = globalThis.fetch) {
+  if (typeof nativeFetch === "function") {
+    try {
+      return await nativeFetch(input, init)
+    } catch (error) {
+      if (!isHeadersOverflow(error)) throw error
+    }
+  }
+  return nodeRequestFetch(input, init)
+}
 
 export const userAgent = (platform = process.platform) => {
   const os = platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : platform === "win32" ? "Windows NT 10.0; Win64; x64" : "X11; Linux x86_64"
@@ -151,7 +265,7 @@ const waitFor = (p, signal) => {
 }
 
 export class Session {
-  constructor({ cookies = null, fetchImpl = globalThis.fetch, renew = null, onCookies = null, now = Date.now, platform = process.platform } = {}) {
+  constructor({ cookies = null, fetchImpl = safeFetch, renew = null, onCookies = null, now = Date.now, platform = process.platform } = {}) {
     Object.assign(this, { cookies: cookies ? { ...cookies } : null, fetch: fetchImpl, renewProfile: renew, onCookies, now, ua: userAgent(platform), tok: null, tokAt: 0, reading: null, rotatedAt: now(), renewing: null, forgetting: new Set() })
   }
   get signedIn() { return !!this.cookies }
