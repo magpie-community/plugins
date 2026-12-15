@@ -623,22 +623,19 @@ async function cloudProjectAk(fetchImpl, ak, project, name) {
 
 // ── Cookie 登录（网页会话 → 全套凭证一步到位）────────────────────────
 
-// 网页 Cookie 验身份 + 建个人 AK（meoo2api 实测：POST /api/v1/user/api-keys）。
-// Cookie 本身就是签到凭据 —— 一次粘贴，登录/调模型/签到三件事全就位。
-export async function loginByCookie(cookie, fetchImpl = fetch) {
+export async function webIdentity(cookie, fetchImpl) {
   const jar = String(cookie || "").trim();
   if (!jar) throw new MeooError("没有输入 Cookie");
   const webHeaders = { Cookie: jar, Referer: `${ORIGIN}/`, Accept: "application/json", "User-Agent": UA };
 
-  // 1) 验身份（GET /api/v1/user/me）。⚠ 未登录时上游也回 200，但
-  //    data 为 null 并给 redirectUrl —— data 非空才算登录态。
+  // Meoo also returns HTTP 200 for signed-out sessions, with null data and a redirect URL.
   const meRes = await fetchImpl(`${ORIGIN}/api/v1/user/me`, {
     headers: webHeaders, redirect: "error", signal: AbortSignal.timeout(20_000),
   });
   if (meRes.status === 401 || meRes.status === 403) throw expired("Cookie 无效或已过期（未登录态）");
   if (meRes.status >= 300 && meRes.status < 400) throw expired("Cookie 无效（被重定向到登录页）");
   const meBody = await readJson(meRes, cookieSecrets(jar));
-  if (!meRes.ok) throw new MeooError(`身份验证失败: HTTP ${meRes.status}`, { status: meRes.status });
+  if (!meRes.ok || meBody?.success === false) throw new MeooError(`身份验证失败: HTTP ${meRes.status}`, { status: meRes.status });
   const me = meBody?.data ?? {};
   const redirectUrl = String(meBody?.redirectUrl || "");
   const userId = String(me?.userId || me?.id || me?.user_id || "");
@@ -648,7 +645,13 @@ export async function loginByCookie(cookie, fetchImpl = fetch) {
     throw new MeooError("Cookie 有效但响应里没有 userId（页面结构变了？）");
   }
 
-  // 2) 建个人 AK（有了它 magpie 才能查积分/读身份/开项目；模型走项目 AK）。
+  return { userId, username };
+}
+
+export async function loginByCookie(cookie, fetchImpl = fetch) {
+  const jar = String(cookie || "").trim();
+  const { userId, username } = await webIdentity(jar, fetchImpl);
+  const webHeaders = { Cookie: jar, Referer: `${ORIGIN}/`, Accept: "application/json", "User-Agent": UA };
   //    scopes 必须给全量词表（meoo2api 的 AllScopes）—— 传 ["all"] 会建出
   //    缺 cli.compat 的残废 AK，查积分/开项目全部 403 insufficient_scope。
   const keyRes = await fetchImpl(`${ORIGIN}/api/v1/user/api-keys`, {

@@ -57,7 +57,6 @@ import { createUsageCache } from "./src/usage-cache.mjs"
 import { rewriteRefusal } from "./src/status.mjs"
 import { uidOf } from "./src/credential.mjs"
 import { MAX_BODY_BYTES, isChatCompletionUrl, shrinkBodyText } from "./src/body-shrink.mjs"
-import { recoverCheckinCookie } from "./src/checkin-cookie.mjs"
 
 // ── 配置 ──────────────────────────────────────────────────────────────
 
@@ -161,6 +160,7 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
   // 宿主判定：magpie 会传 _ctx.magpie（插件选项入口）；OpenCode 的入参没有它。
   // 受控浏览器登录带 opened:true（magpie 专用），OpenCode 侧不暴露，避免双开浏览器。
   const inMagpie = Boolean(_ctx?.magpie)
+  const cdpURL = process.env.MEOO_BROWSER_CDP?.trim()
   // 同一 refresh_token 的并发续期合并成一次，成功后 60 秒内回放结果。
   // 键必须是凭据身份（refresh_token），不能用 provider id —— 同渠道多账号会串结果。
   const refreshLock = createRefreshLock({ replayMs: 60_000 })
@@ -279,60 +279,32 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
         async authorize() {
           return {
             url: `${BASE}/`,
-            instructions:
-              "在打开的浏览器里登录 Meoo（手机号/支付宝等），登录成功后本窗口自动继续。" +
-              "Cookie 会自动取回并完成全部登录；若自动开浏览器失败，改用「粘贴」方式。",
+            instructions: cdpURL
+              ? "请在已连接的 Chromium 隔离标签页中登录 Meoo。若连接失败，请检查 MEOO_BROWSER_CDP。"
+              : "在打开的浏览器里登录 Meoo（手机号/支付宝等），登录成功后本窗口自动继续。若自动开浏览器失败，改用「粘贴」方式。",
             method: "auto",
-            // true = 插件自己开了受控浏览器（chromiumLogin 会 spawn Chrome），
-            // magpie 不要再用系统默认浏览器打开 url —— 否则 Chrome + Safari 双开。
             opened: true,
-
             async callback(_input, { signal } = {}) {
               const { findBrowser, chromiumLogin } = await import("./src/browser-login.mjs");
-              const browser = findBrowser();
-              if (!browser) {
+              const browser = cdpURL ? null : findBrowser();
+              if (!cdpURL && !browser) {
                 return { type: "failed", error: "没有找到 Chrome/Edge 等 Chromium 浏览器；请用「粘贴」方式手动给 Cookie" };
               }
-              // 登录态不看 cookie 名字（埋点 cookie 打开页面就有，猜名字会误判，
-              // user/me 未登录也是 200 + data:null）——直接打 user/me 验证，
-              // data 非空才是真登录。每秒试一次，直到用户在窗口里完成登录。
-              let lastCookie = "";
-              const grabbed = await chromiumLogin({
-                browser,
-                url: `${BASE}/`,
-                cookieNames: [], // 收所有非空 Cookie（埋点也带上，登录接口要整套）
-                timeoutMs: 5 * 60_000,
-                signal,
-                until: async (cookies, found) => {
-                  const header = Object.entries(found).map(([k, v]) => `${k}=${v}`).join("; ");
-                  if (!header || header === lastCookie) return false; // 没变化就不打接口
-                  lastCookie = header;
-                  try {
-                    const res = await fetch(`${BASE}/api/v1/user/me`, {
-                      headers: { Cookie: header, Referer: `${BASE}/`, Accept: "application/json" },
-                      signal: AbortSignal.timeout(8000),
-                    });
-                    const body = await res.json().catch(() => null);
-                    return Boolean(body?.data); // data 非空 = 已登录
-                  } catch {
-                    return false;
-                  }
-                },
-              });
-              const cookieHeader = grabbed.cookie;
-              const t = await loginByCookie(cookieHeader, http);
-              // 项目 AK 一起开通（失败不挡登录）
-              let extra = {};
-              if (t.apiKey) {
-                try {
-                  const got = await ensureProjectAk({ apiKey: t.apiKey, userId: t.userId }, http);
-                  extra = { projectAk: got.projectAk, project: got.project };
-                } catch (e) {
-                  const failed = failedForExplicitProject(e);
-                  if (failed) return failed;
-                }
+              let lastCookie;
+              try {
+                return await chromiumLogin({
+                  browser, cdpURL, url: `${BASE}/`, signal,
+                  until: async (_cookies, _found, header) => {
+                    if (header === lastCookie) return false;
+                    lastCookie = header;
+                    await webIdentity(header, http);
+                    return true;
+                  },
+                  finish: cookie => cookieAccount(cookie, http),
+                });
+              } catch (e) {
+                return { type: "failed", error: String(e?.message ?? e) };
               }
-              return { ...accountFrom(t, { cookie: cookieHeader, ...extra }), type: "success" };
             },
           };
         },
@@ -355,23 +327,7 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
         async authorize(inputs) {
           const jar = String(inputs?.cookie || "").trim();
           if (!jar) return { type: "failed", error: "没有输入 Cookie" };
-          let t;
-          try {
-            t = await loginByCookie(jar, http);
-          } catch (e) {
-            return { type: "failed", error: String(e?.message ?? e) };
-          }
-          let extra = {};
-          if (t.apiKey) {
-            try {
-              const got = await ensureProjectAk({ apiKey: t.apiKey, userId: t.userId }, http);
-              extra = { projectAk: got.projectAk, project: got.project };
-            } catch (e) {
-              const failed = failedForExplicitProject(e);
-              if (failed) return failed;
-            }
-          }
-          return { ...accountFrom(t, { cookie: t.cookie, ...extra }), type: "success" };
+          return cookieAccount(jar, http);
         },
       },
 
@@ -645,7 +601,7 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
       const key = `${provider?.id || PROVIDER}\n${account}`
       return checkinLock.run(key, async () => {
         try {
-          const r = await doCheckin(auth, http, _ctx?.client ?? null)
+          const r = await doCheckin(auth, http, _ctx?.client ?? null, cdpURL, getAuth)
 
           // 厂商没有签到功能（Meoo：没有网页 Cookie 就是这种，说明写进 message）
           if (!r.supported) {
@@ -747,7 +703,7 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
 //   · projectAk  项目 AK（调模型）；设备授权流程里尝试自动开通，失败可后补
 // 账号身份：userId 优先，退到 apiKey 指纹（uidOf 已按 access 全文哈希）。
 
-import { MeooError, dailyLogin, defaultProjectOf, deviceSessionCreate, deviceSessionPoll, ensureProjectAk, expired, identity, loginByCookie, loginPageUrl, modelCatalog, pointGrants, points } from "./src/meoo.mjs"
+import { MeooError, dailyLogin, defaultProjectOf, deviceSessionCreate, deviceSessionPoll, ensureProjectAk, expired, identity, loginByCookie, loginPageUrl, webIdentity, modelCatalog, pointGrants, points } from "./src/meoo.mjs"
 
 // access 字段是 JSON 文本 → 解析；坏了返回 null（调用方报 needsLogin）。
 function snapshotOf(auth) {
@@ -791,6 +747,26 @@ async function startLoginFlow(http = fetch) {
     }
   })();
   return flow;
+}
+
+async function cookieAccount(jar, http) {
+  let t;
+  try {
+    t = await loginByCookie(jar, http);
+  } catch (e) {
+    return { type: "failed", error: String(e?.message ?? e) };
+  }
+  let extra = {};
+  if (t.apiKey) {
+    try {
+      const got = await ensureProjectAk({ apiKey: t.apiKey, userId: t.userId }, http);
+      extra = { projectAk: got.projectAk, project: got.project };
+    } catch (e) {
+      const failed = failedForExplicitProject(e);
+      if (failed) return failed;
+    }
+  }
+  return { ...accountFrom(t, { cookie: t.cookie, ...extra }), type: "success" };
 }
 
 // access 快照 → magpie 账号字段的公共部分。
@@ -875,74 +851,45 @@ async function fetchUsage(auth, http = fetch) {
 
 // ── 签到：每日登录积分（网页 Cookie）────────────────────────────────
 
-async function doCheckin(auth, http = fetch, client = null) {
-  const snap = snapshotOf(auth);
-  if (!snap) throw expired();
-
-  // 没有 Cookie 时先尝试找回：本仓库版本会只读扫本机浏览器，社区包按上游审查
-  // 要求该入口为空实现（recoverCheckinCookie 返回 null）。只认 user_id === 当前 uid。
-  let working = snap;
-  if (!working.cookie) {
-    const got = await recoverWebCookie(working, http, client, auth);
-    if (got) working = { ...working, cookie: got.cookie };
-  }
-
-  try {
-    const r = await dailyLogin(working, http);
-    if (r.unsupported) {
-      return {
-        supported: false,
-        message: working.cookie
-          ? "该账号没有可用的网页 Cookie"
-          : "该账号没有网页 Cookie（设备授权拿不到它）—— 请用「浏览器登录」或手动粘贴 Cookie",
-      };
+async function cdpCheckin(auth, snap, http, client, cdpURL, getAuth) {
+  if (auth.uid && auth.uid !== snap.userId) throw expired();
+  const { checkinWithBrowser } = await import("./src/checkin-cookie.mjs");
+  const options = { cdpURL, browserContextId: auth.metadata.browserContextId, url: `${BASE}/`, snap, http };
+  return checkinWithBrowser(options, async (cookie, browserContextId) => {
+    if (!client?.auth?.set) throw expired("无法保存 Meoo 浏览器会话，请重新登录");
+    const current = await getAuth();
+    if (current?.access !== auth.access || current.accountId !== auth.accountId || current.metadata?.browserContextId !== options.browserContextId) {
+      throw expired("Meoo 登录账号已切换，请重试");
     }
-    if (r.already) {
-      return { supported: true, alreadyToday: true, ...(r.balanceAfter != null ? { balance: r.balanceAfter } : {}) };
-    }
-    if (r.granted) {
-      return { supported: true, granted: true, credit: r.amount ?? 0, ...(r.balanceAfter != null ? { balance: r.balanceAfter } : {}) };
-    }
-    // 上游既没发也没说已领 —— 按未开放处理，不硬凑成功。
-    return { supported: true, granted: false, message: "上游未发放今日积分（也没有已领标记）" };
-  } catch (e) {
-    // 已保存的 Cookie 失效（401 / 重定向登录页）：再从本机浏览器找一次新会话，
-    // 换到不同的 Cookie 就重试一轮；找不到或还是失败才把错误抛给调用方。
-    if (e instanceof MeooError && e.signIn && working.cookie) {
-      const got = await recoverWebCookie(working, http, client, auth);
-      if (got && got.cookie !== working.cookie) {
-        const retry = await dailyLogin({ ...working, cookie: got.cookie }, http);
-        if (retry.already) {
-          return { supported: true, alreadyToday: true, ...(retry.balanceAfter != null ? { balance: retry.balanceAfter } : {}) };
-        }
-        if (retry.granted) {
-          return { supported: true, granted: true, credit: retry.amount ?? 0, ...(retry.balanceAfter != null ? { balance: retry.balanceAfter } : {}) };
-        }
-        return { supported: true, granted: false, message: "上游未发放今日积分（也没有已领标记）" };
-      }
-    }
-    throw e;
-  }
+    const saved = await client.auth.set({
+      path: { id: PROVIDER },
+      body: { ...current, access: mergeIntoSnapshot(current, { cookie }), metadata: { ...current.metadata, browserContextId } },
+    });
+    if (saved?.error || saved?.data === false) throw expired("无法保存 Meoo 浏览器会话，请重新登录");
+  });
 }
 
-/**
- * 从本机浏览器找回 web Cookie，并（可选）写回 magpie 的账号记录。
- * 找不到返回 null —— 不把「没找到」当成错误，签到会给出可操作的提示。
- */
-async function recoverWebCookie(snap, http, client, auth) {
-  try {
-    const got = await recoverCheckinCookie({ uid: snap.userId, fetchImpl: http, origin: BASE });
-    if (!got) return null;
-    if (client?.auth?.set) {
-      await client.auth.set({
-        path: { id: PROVIDER },
-        body: { ...auth, access: mergeIntoSnapshot(auth, { cookie: got.cookie }) },
-      });
-    }
-    return got;
-  } catch {
-    return null;
+async function doCheckin(auth, http, client, cdpURL, getAuth) {
+  const snap = snapshotOf(auth);
+  if (!snap) throw expired();
+  const r = auth.metadata?.browserContextId
+    ? await cdpCheckin(auth, snap, http, client, cdpURL, getAuth)
+    : await dailyLogin(snap, http);
+  if (r.unsupported) {
+    return {
+      supported: false,
+      message: snap.cookie
+        ? "该账号没有可用的网页 Cookie"
+        : "该账号没有网页 Cookie（设备授权拿不到它）—— 请用「浏览器登录」或手动粘贴 Cookie",
+    };
   }
+  if (r.already) {
+    return { supported: true, alreadyToday: true, ...(r.balanceAfter != null ? { balance: r.balanceAfter } : {}) };
+  }
+  if (r.granted) {
+    return { supported: true, granted: true, credit: r.amount ?? 0, ...(r.balanceAfter != null ? { balance: r.balanceAfter } : {}) };
+  }
+  return { supported: true, granted: false, message: "上游未发放今日积分（也没有已领标记）" };
 }
 
 // ── 模型目录（项目 AK；没有就用静态表）──────────────────────────────
