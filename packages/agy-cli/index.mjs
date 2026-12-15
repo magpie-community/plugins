@@ -9648,12 +9648,17 @@ function emptyObjectIsOpen(node) {
 // Sanitize JSON Schema constructs that agy's ACP -> Google Code Assist translator
 // converts into invalid Schema protos (e.g. union types leaving stale array/object
 // keywords, or non-string/empty enum entries producing `enum[0]: cannot be empty`).
+const SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"])
+const normalizeSchemaType = (item) => typeof item === "string" && SCHEMA_TYPES.has(item.toLowerCase()) ? item.toLowerCase() : item
+
 function sanitizeInputSchema(schema) {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema
   const out = { ...schema }
 
-  if (Array.isArray(out.type)) {
-    const types = out.type.filter((item) => typeof item === "string")
+  if (typeof out.type === "string") {
+    out.type = normalizeSchemaType(out.type)
+  } else if (Array.isArray(out.type)) {
+    const types = out.type.filter((item) => typeof item === "string").map(normalizeSchemaType)
     const nullable = types.includes("null")
     const nonNull = types.filter((item) => item !== "null")
     if (nonNull.length > 1) {
@@ -9666,6 +9671,8 @@ function sanitizeInputSchema(schema) {
       appendSchemaHint(out, `Accepts types: ${types.join(" | ")}`)
     } else if (nonNull.length === 1) {
       out.type = nullable ? [nonNull[0], "null"] : nonNull[0]
+    } else if (nullable) {
+      out.type = ["null"]
     }
   }
 
