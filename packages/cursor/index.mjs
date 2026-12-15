@@ -2,11 +2,13 @@
 // API cursor-agent talks to. Ported from magpie's built-in Cursor account
 // (internal/provider/cursor*.go, internal/gateway/cursor.go).
 //
-// An account is a Cursor access token, got one of three ways:
+// An account is a Cursor access token, got one of four ways:
 // - the sign-in cursor-agent does (cursor.com/loginDeepControl with a PKCE
 //   challenge, then /auth/poll until the browser has signed in);
 // - the token cursor-agent itself keeps (the Mac keychain, else its
 //   auth.json), read each time and never written;
+// - the token the Cursor editor keeps (its state.vscdb), read each time
+//   and never written;
 // - a Cursor API key, exchanged for a token as the CLI does with
 //   CURSOR_API_KEY.
 //
@@ -38,7 +40,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
 import { open as openFile, readFile, stat, readdir, realpath, writeFile, mkdir, rename } from "node:fs/promises"
 import { homedir, platform, tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, posix, win32 } from "node:path"
+import { pathToFileURL } from "node:url"
 
 const ID = "cursor"
 const API = "https://api2.cursor.sh"
@@ -52,6 +55,7 @@ const SECONDARY_LIST_MS = 20_000 // GetUsableModels & scope:3 catalog timeout (k
 const CALL = "CallDynamicTool" // how the model calls an MCP tool
 const NO_RESULT = "Tool use was interrupted and did not produce a result."
 const CLI_MARK = "cursor-agent" // an oauth sign-in's refresh when the token is cursor-agent's own
+const EDITOR_MARK = "cursor-editor" // an oauth sign-in's refresh when the token is the Cursor editor's own
 
 const GOOS = { win32: "windows" }[platform()] ?? platform()
 const EMPTY = Buffer.alloc(0)
@@ -450,6 +454,7 @@ async function tokenOf(auth) {
   if (auth?.type === "api" && auth.key) return keyToken(auth.key)
   if (auth?.type !== "oauth") throw new AuthError("Cursor isn't signed in")
   if (auth.refresh === CLI_MARK) return cliTokenNow()
+  if (auth.refresh === EDITOR_MARK) return editorTokenNow(auth)
   const exp = auth.expires || expiry(auth.access)
   if (!auth.access) throw new AuthError("Cursor isn't signed in")
   // Cursor's sign-in has nothing to renew it with: cursor-agent itself
@@ -528,6 +533,218 @@ async function cliSignIn() {
       const who = await whoIs(tok)
       if (!who.email) return { type: "failed", error: "Cursor couldn't say which account is signed in" }
       return { type: "success", access: "", refresh: CLI_MARK, expires: 0, accountId: who.email, ...(who.plan ? { plan: who.plan } : {}) }
+    },
+  }
+}
+
+// ---- the Cursor editor ------------------------------------------------------------
+//
+// The Cursor editor (the desktop app, VS Code-based) keeps its sign-in in
+// its application storage: `state.vscdb`, a SQLite database in
+// `<user data>/User/globalStorage`, table ItemTable, key
+// `cursorAuth/accessToken` (beside cursorAuth/refreshToken and
+// cursorAuth/cachedEmail). Measured in Cursor 3.12.6's own code: its
+// authenticationService stores the tokens there in application scope, and
+// its storage opens the file in WAL mode. It signs in the way cursor-agent
+// does (cursor.com/loginDeepControl, then api2's /auth/poll), so the token
+// is the same kind.
+//
+// The file is the editor's. It is opened read-only where it is (a copy
+// would be costly: Cursor keeps its chats in the same file, which grows to
+// gigabytes), asked for the one key and closed. Nothing is written to it.
+// A read that fails (busy, locked, not a database) is unknown: the last
+// token read well stands while it lasts, and the account keeps its sign-in.
+//
+// The plugin never renews the editor's token itself. The editor does: when
+// it starts, and while it runs once the token has less than 1272 hours (53
+// days) of its two months left, it asks /oauth/token and stores the
+// answer's access_token as both of its tokens. Whether a token stays good
+// once another client has spent it on a renewal is not something Cursor
+// says, and spending it to find out could sign the editor out. So a
+// sign-in from the editor is renewed by reading the file again, and one
+// that has run out asks for Cursor to be opened once.
+
+/** Where the Cursor editor keeps `state.vscdb` on `goos`; "" when there is no place to look. */
+function editorStateFile(goos = GOOS, env = process.env, home = homedir()) {
+  const tail = ["Cursor", "User", "globalStorage", "state.vscdb"]
+  if (goos === "windows") {
+    const appData = env?.APPDATA?.trim() || (home ? win32.join(home, "AppData", "Roaming") : "")
+    return appData ? win32.join(appData, ...tail) : ""
+  }
+  if (goos === "darwin") return home ? posix.join(home, "Library", "Application Support", ...tail) : ""
+  // XDG: a relative XDG_CONFIG_HOME is ignored
+  const xdg = env?.XDG_CONFIG_HOME?.trim()
+  const config = xdg && posix.isAbsolute(xdg) ? xdg : home ? posix.join(home, ".config") : ""
+  return config ? posix.join(config, ...tail) : ""
+}
+
+/** Open a SQLite file (a path or a file: URI) read-only, with Bun's driver or Node's. */
+async function openReadOnly(file) {
+  let bun
+  try {
+    bun = await import("bun:sqlite")
+  } catch (e) {
+    if (typeof Bun !== "undefined") throw e
+  }
+  if (bun) return new bun.Database(file, { readonly: true })
+  // Joined at run time so that a Bun without node:sqlite never resolves it
+  // while loading this file (as packages/codearts does).
+  const nodeSqlite = ["node", "sqlite"].join(":")
+  const { DatabaseSync } = await import(nodeSqlite)
+  return new DatabaseSync(file, { readOnly: true })
+}
+
+// editorValue is ItemTable's value for key in file, read-only. Cursor's
+// database is in WAL mode, and a WAL database with no -wal beside it (Cursor
+// closed it cleanly) has everything in the file itself, but a read-only
+// open of it either fails (SQLITE_CANTOPEN) or makes an empty -wal and -shm
+// beside it, depending on the SQLite. So such a file is opened as
+// immutable, which reads it without locks and makes nothing. A WAL write
+// goes to the -wal first, so an app that starts meanwhile doesn't change
+// what is read. A file with a -wal is opened read-only as it is, which
+// reads what the -wal holds; a file in rollback mode too, which honours
+// the app's locks.
+async function editorValue(file, key) {
+  let name = file
+  if (!(await exists(file + "-wal")) && (await walMode(file))) name = pathToFileURL(file).href + "?immutable=1"
+  let db
+  let stmt
+  try {
+    db = await openReadOnly(name)
+    db.exec(`PRAGMA busy_timeout = ${EDITOR_BUSY_MS}`)
+    stmt = db.prepare("SELECT value FROM ItemTable WHERE key = ?")
+    return stmt.get(key)?.value
+  } finally {
+    // finalized before the close: Bun's close leaves the file open while a
+    // statement lives
+    try {
+      stmt?.finalize?.()
+    } catch {}
+    try {
+      db?.close()
+    } catch {}
+  }
+}
+
+// walMode says whether a SQLite file's header puts it in WAL mode (its
+// read and write versions, bytes 18 and 19, are 2).
+async function walMode(file) {
+  let fh
+  try {
+    fh = await openFile(file, "r")
+    const head = Buffer.alloc(20)
+    const { bytesRead } = await fh.read(head, 0, 20, 0)
+    return bytesRead === 20 && head.subarray(0, 16).toString("latin1") === "SQLite format 3\0" && head[18] === 2 && head[19] === 2
+  } catch {
+    return false
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
+const EDITOR_TOKEN_KEY = "cursorAuth/accessToken"
+const EDITOR_BUSY_MS = 200 // how long a read waits for a lock the editor holds
+
+/**
+ * The editor's sign-in in `file`: `{ state: "ok", tok }`, `{ state: "none",
+ * reason }` when it has none (no file, signed out), or `{ state: "unknown",
+ * reason }` when it couldn't be read. Never throws; never writes.
+ */
+async function readEditorState(file) {
+  if (!file) return { state: "none", reason: "there is no place to look for the Cursor app on this system" }
+  try {
+    const st = await stat(file)
+    if (!st.isFile()) return { state: "unknown", reason: "its state.vscdb is not a file" }
+  } catch (e) {
+    return e?.code === "ENOENT" ? { state: "none", reason: "the Cursor app isn't installed or hasn't signed in" } : { state: "unknown", reason: "its state.vscdb could not be read" }
+  }
+  try {
+    const v = await editorValue(file, EDITOR_TOKEN_KEY)
+    const tok = (typeof v === "string" ? v : v instanceof Uint8Array ? new TextDecoder().decode(v) : "").trim()
+    if (!tok) return { state: "none", reason: "the Cursor app isn't signed in" }
+    // the editor stores a JWT; anything else is not a sign-in read well
+    if (tok.split(".").length !== 3) return { state: "unknown", reason: "its stored sign-in could not be read" }
+    return { state: "ok", tok }
+  } catch {
+    return { state: "unknown", reason: "its state.vscdb could not be read" }
+  }
+}
+
+// editor is the editor's sign-in as read last: read again after TOKEN_TTL,
+// or at once when fresh; good is the last read that gave a token.
+const editor = { file: () => editorStateFile(), now: () => Date.now(), at: 0, got: null, good: null, busy: null }
+
+function editorRead(fresh = false) {
+  const go = async () => {
+    const file = editor.file()
+    if (!fresh && editor.got && editor.got.file === file && editor.now() - editor.at < TOKEN_TTL) return editor.got
+    const got = { ...(await readEditorState(file)), file }
+    editor.got = got
+    editor.at = editor.now()
+    if (got.state === "ok") editor.good = got
+    return got
+  }
+  const p = (editor.busy ?? Promise.resolve()).then(go, go)
+  editor.busy = p.catch(() => {})
+  return p
+}
+
+// editorTokenNow is the token of an account signed in from the editor: the
+// editor's token as it is now, while it is still the account's (the same
+// subject as the token it signed in with). A token the editor has let run
+// out, or no longer has, is taken from cursor-agent's sign-in when that is
+// the same account (one email signed in both ways is one account); else the
+// user is told to open Cursor. An unreadable file keeps the last good token.
+async function editorTokenNow(auth) {
+  const sub = tokenSub(auth.access)
+  const mine = (t) => !!t && (!sub || tokenSub(t) === sub)
+  const live = (t) => {
+    const e = expiry(t)
+    return !e || e > Date.now()
+  }
+  const agents = async () => {
+    if (!sub) return ""
+    const t = await cliToken()
+    return mine(t) && live(t) ? t : ""
+  }
+  const got = await editorRead()
+  if (got.state === "ok") {
+    if (mine(got.tok) && live(got.tok)) return got.tok
+    const t = await agents()
+    if (t) return t
+    if (!mine(got.tok))
+      throw new AuthError(`the Cursor app on this machine is signed in to another account now; sign in to ${auth.accountId || "this account"} there, or sign in another way from magpie's Providers page`)
+    throw new AuthError("the Cursor app's sign-in has run out; open Cursor on this machine once so it renews it, then try again")
+  }
+  if (got.state === "none") {
+    const t = await agents()
+    if (t) return t
+    throw new AuthError(`${got.reason}; open Cursor on this machine and sign in, or sign in another way from magpie's Providers page`)
+  }
+  for (const t of [editor.good?.tok, auth.access]) if (mine(t) && live(t)) return t
+  const t = await agents()
+  if (t) return t
+  throw Object.assign(new Error(`the Cursor app's sign-in couldn't be read just now (${got.reason}); try again`), { status: 503 })
+}
+
+// editorSignIn takes the account the Cursor editor is signed in to; its
+// token is read each time from the editor's state.vscdb.
+async function editorSignIn() {
+  return {
+    url: "",
+    instructions: "Uses the account the Cursor app on this machine is signed in to.",
+    method: "auto",
+    async callback() {
+      const got = await editorRead(true)
+      if (got.state === "none") return { type: "failed", error: `${got.reason}: open Cursor and sign in there` }
+      if (got.state === "unknown") return { type: "failed", error: `couldn't read the Cursor app's sign-in (${got.reason}); try again` }
+      const exp = expiry(got.tok)
+      if (exp && exp <= Date.now()) return { type: "failed", error: "the Cursor app's sign-in has run out: open Cursor once so it renews it, then try again" }
+      const who = await whoIs(got.tok)
+      if (!who.email) return { type: "failed", error: "Cursor couldn't say which account is signed in" }
+      // the token it signed in with names the account (its subject) and is
+      // the last good one while the file can't be read
+      return { type: "success", access: got.tok, refresh: EDITOR_MARK, expires: 0, accountId: who.email, ...(who.plan ? { plan: who.plan } : {}) }
     },
   }
 }
@@ -4356,6 +4573,7 @@ export async function CursorAuthPlugin(input) {
       },
       methods: [
         { type: "oauth", label: "Cursor (browser)", authorize: browserSignIn },
+        { type: "oauth", label: "Cursor desktop app's sign-in", authorize: editorSignIn },
         { type: "oauth", label: "cursor-agent's sign-in", authorize: cliSignIn },
         { type: "api", label: "Cursor API key (cursor.com/dashboard → Integrations)" },
       ],
@@ -4471,4 +4689,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { editor, editorRead, editorStateFile, editorTokenNow, readEditorState, tokenOf, EDITOR_MARK, cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
