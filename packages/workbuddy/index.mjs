@@ -6408,6 +6408,28 @@ async function liveModels(site, a) {
       if (typeof d?.id === "string" && d.id.startsWith("custom:") && !seen.has(d.id)) add(d.id, d)
     }
   }
+  // An enterprise account's own models also come from the console:
+  // WorkBuddy's desktop client reads
+  // GET /console/enterprises/<enterpriseId>/config/models and merges its
+  // entries ("custom:<name>|<name>") with the plan's models (plugins#1015).
+  // /v3/config does not carry them for every enterprise, so reading only it
+  // left these models unlisted. A failure here keeps the plan's models.
+  if (cli && typeof a?.enterpriseId === "string" && a.enterpriseId.trim()) {
+    try {
+      const headers = new Headers()
+      sign(site, a, headers)
+      headers.set("Accept", "application/json")
+      const url = `${endpointOf(site, a)}/console/enterprises/${encodeURIComponent(a.enterpriseId.trim())}/config/models`
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(5000) })
+      const env = await res.json().catch(() => ({}))
+      const list = res.ok && !env?.code && Array.isArray(env?.data) ? env.data : []
+      for (const d of list) {
+        if (typeof d?.id === "string" && d.id.startsWith("custom:") && !seen.has(d.id)) add(d.id, d)
+      }
+    } catch {
+      // no enterprise model list: the plan's models still stand
+    }
+  }
   // tell apart models the config names alike: deepseek-v4.1-flash and
   // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash". The bare name
   // goes to the model whose id the others' start with, whatever the
