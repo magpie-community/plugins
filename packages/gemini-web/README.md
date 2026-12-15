@@ -171,9 +171,12 @@ the container. Never expose the CDP port to a public interface.
   Closing that tab cancels sign-in immediately. Default remote timeout is 20
   minutes (`GEMINI_WEB_LOGIN_TIMEOUT_MIN`, 1–60).
 - If the external Chromium process restarts, its in-memory `BrowserContext` IDs
-  are lost; silent renewal refuses to fall back to the default context and asks
-  you to sign in again in Magpie. Unsetting `GEMINI_WEB_BROWSER_CDP` never
-  launches a local browser for a CDP account.
+  are lost; silent renewal brings the account's saved cookies into a fresh
+  isolated one and recovers on its own, never falling back to the default
+  context. Recovery fails and asks you to sign in again only when the saved
+  session is no longer accepted (expired, or a device-bound session the new
+  context cannot reuse). Unsetting `GEMINI_WEB_BROWSER_CDP` never launches a
+  local browser for a CDP account.
 
 ## Settings
 
@@ -205,7 +208,7 @@ the container. Never expose the CDP port to a public interface.
   ```sh
   docker compose -f packages/gemini-web/docker/compose.yaml up -d
   ```
-- 每次 CDP 登录都会创建独立的 `BrowserContext`（`Target.createBrowserContext`），绝不读取默认上下文的登录态，且仅跟踪本次创建的登录标签页（关闭即取消，默认等待 20 分钟，可通过 `GEMINI_WEB_LOGIN_TIMEOUT_MIN` 设为 1–60 分钟）。外部 Chromium 重启后原上下文会消失，静默续期不会回退读取默认上下文，届时需在 Magpie 中重新登录；取消 `GEMINI_WEB_BROWSER_CDP` 后也不会对 CDP 账号误开本地浏览器。
+- 每次 CDP 登录都会创建独立的 `BrowserContext`（`Target.createBrowserContext`），绝不读取默认上下文的登录态，且仅跟踪本次创建的登录标签页（关闭即取消，默认等待 20 分钟，可通过 `GEMINI_WEB_LOGIN_TIMEOUT_MIN` 设为 1–60 分钟）。外部 Chromium 重启后原上下文会消失，静默续期会把账号已保存的 Cookie 注入一个新的独立上下文中自动恢复登录，绝不回退读取默认上下文；仅当已保存的会话不再被 Google 接受（已过期，或新上下文无法复用的设备绑定会话）时恢复失败，才需在 Magpie 中重新登录。取消 `GEMINI_WEB_BROWSER_CDP` 后也不会对 CDP 账号误开本地浏览器。
 
 - **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。装了两个及以上浏览器时先问用哪个，首项是“自动选择”（继续跟随默认配置和默认浏览器）；选择具体浏览器会随账号保存，并用于该账号的续期。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌读一次后留着，不会每次请求都去取；过了 15 分钟仍照用（最多六小时），同时在后台重新读 `/app`，所以停了一阵后的请求不用等页面；Google 不认的令牌会换新的再发一次。同时需要页面的请求和模型列表共用一次读取。没有本地后端、没有文件上传、没有重试等待。

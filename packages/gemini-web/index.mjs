@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
-import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
+import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, profileRoot, recoveredContext, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
 import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
 import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
@@ -84,7 +84,12 @@ export function createPlugin({
     if (!s) {
       // Keep CDP accounts bound to CDP and local accounts bound to local profiles so env changes never cross modes.
       const renewFn = !cookies ? null
-        : ctxId ? (remote.cdp ? () => browser.renew("", { before: s.cookies ?? {}, cdpURL: remote.cdp, browserContextId: ctxId }) : null)
+        : ctxId ? (remote.cdp ? () => browser.renew("", { before: s.cookies ?? {}, cdpURL: remote.cdp, browserContextId: auth?.metadata?.browserContextId || ctxId }).then((fresh) => {
+          // A restart recovery moved the session into a new BrowserContext; point the metadata at it so onCookies persists and next renewal reuses it.
+          const newId = fresh?.[recoveredContext]
+          if (newId) auth.metadata = { ...(auth?.metadata ?? {}), browserContextId: newId }
+          return fresh
+        }) : null)
         : (!remote.cdp && auth?.refresh ? async () => {
           const pinned = auth?.metadata?.browser
           // A pick that was uninstalled cannot silently fall back to another browser for this profile.

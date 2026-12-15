@@ -85,11 +85,13 @@ async function connectCdpSession(endpoint, url, { browserContextId = "", createC
     throw e
   }
   if (!tab) { await conn.close(); return null }
+  const cookies = async () => googleCookies(await tab.cookies())
   return {
     browserContextId: tab.browserContextId,
     get exited() { return tab.exited },
     startupError: "",
-    cookies: async () => googleCookies(await tab.cookies()),
+    cookies,
+    setCookies: (list) => conn.send("Storage.setCookies", { browserContextId: tab.browserContextId, cookies: list }),
     pages: () => tab.pages(),
     async close({ keepContext = false } = {}) {
       try { await tab.close({ keepContext }) } finally { await conn.close() }
@@ -166,9 +168,66 @@ export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settl
   } finally { await b.close({ keepContext: succeeded }) }
 }
 
+// Saved cookies have no attributes, so reconstruct them as Google sets them
+// for a signed-in gemini.google.com session. __Secure-*/__Host-* cookies
+// require the Secure attribute; the rest of Google's session cookies are
+// httpOnly on the google.com domain.
+const savedCookiesToCdp = (saved) => Object.entries(saved)
+  .filter(([name, value]) => typeof name === "string" && typeof value === "string" && name)
+  .map(([name, value]) => ({
+    name, value,
+    domain: ".google.com", path: "/",
+    secure: name.startsWith("__Secure-") || name.startsWith("__Host-"),
+    httpOnly: true, sameSite: "Lax",
+    expires: Math.floor(Date.now() / 1000) + 400 * 86400,
+  }))
+
+// Run after an external Chromium restart, which loses its in-memory
+// BrowserContexts. A fresh isolated context gets the account's saved cookies
+// injected and the app reloaded so Google can rotate __Secure-1PSIDTS; the
+// result is accepted only when the context's effective session still belongs
+// to this account (a complete session whose __Secure-1PSID matches the saved
+// one). Anything else disposes the context, so renewal falls back to today's
+// sign-in-again. This guard is the single enforcement point: recovery never
+// falls back to the default context, and never adopts a foreign or partial
+// saved session.
+async function recoverRestart(cdpURL, saved, { timeout = 20_000, poll = 700 } = {}) {
+  if (!saved || typeof saved["__Secure-1PSID"] !== "string") return null
+  let b
+  try { b = await connectCdpSession(cdpURL, GEMINI, { createContext: true }) } catch { return null }
+  if (!b) return null
+  const dispose = async () => { try { await b.close() } catch {} return null }
+  try {
+    await b.setCookies(savedCookiesToCdp(saved))
+    let read = null
+    // Bounded wait for the app to take the injected session (Google rotates __Secure-1PSIDTS).
+    for (const end = Date.now() + timeout; Date.now() < end && !b.exited; await sleep(poll)) {
+      read = await b.cookies().catch(() => null)
+      if (hasSession(read) && read["__Secure-1PSID"] === saved["__Secure-1PSID"] && read["__Secure-1PSIDTS"] !== saved["__Secure-1PSIDTS"]) break
+    }
+    read = read ?? (await b.cookies().catch(() => null))
+    if (!hasSession(read) || read["__Secure-1PSID"] !== saved["__Secure-1PSID"]) return dispose()
+    await b.close({ keepContext: true })
+    return buildRecovery({ contextId: b.browserContextId, cookies: read })
+  } catch { return dispose() }
+}
+
+// Carries the replacement BrowserContext on the recovered cookie bundle. The
+// property is non-enumerable so a `{ ...cookies, ...fresh }` merge in
+// gemini.mjs never leaks it into the cookie set.
+export const recoveredContext = Symbol("gemini-web.recoveredBrowserContextId")
+function buildRecovery({ contextId, cookies }) {
+  const result = { ...cookies }
+  Object.defineProperty(result, recoveredContext, { value: contextId })
+  return result
+}
+
 export async function renew(profile, { before = {}, timeout = 20_000, poll = 700, opener = open, browser, cdpURL = "", browserContextId = "" } = {}) {
   if (!cdpURL && (!profile || !existsSync(profile))) return null
   const b = cdpURL ? await connectCdpSession(cdpURL, GEMINI, { browserContextId }) : await opener(profile, GEMINI, { headless: true, browser })
+  // A context that no longer exists (external Chromium restarted) is recovered
+  // in a fresh isolated context carrying this account's saved cookies.
+  if (!b && cdpURL && browserContextId) return recoverRestart(cdpURL, before, { timeout, poll })
   if (!b) return null
   const sameAccount = (c) => !before["__Secure-1PSID"] || c["__Secure-1PSID"] === before["__Secure-1PSID"]
   try {
