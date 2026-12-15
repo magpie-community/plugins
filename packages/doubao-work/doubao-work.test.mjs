@@ -895,8 +895,11 @@ test("App says at once that a copy the user opened keeps it from starting", asyn
     const bin = path.join(dir, "app")
     fs.writeFileSync(bin, "")
     const spawned = []
+    // the single-instance rule is macOS's: Windows keeps a copy per profile,
+    // so a copy the user opened there doesn't keep this one from starting
+    // (#1117). Pinned, or this waits out the whole timeout on a Windows host.
     const mk = (others) =>
-      new App({ binary: bin, dataDir: dir, owns, others: () => others, spawn: (...a) => { spawned.push(a); return { unref() {} } }, fetchImpl: async () => { throw Error("refused") } })
+      new App({ binary: bin, dataDir: dir, owns, platform: "darwin", others: () => others, spawn: (...a) => { spawned.push(a); return { unref() {} } }, fetchImpl: async () => { throw Error("refused") } })
     await expect(mk([bin]).start({ timeout: 60000 })).rejects.toMatchObject({ code: "app_busy" })
     await expect(mk([`${bin} --type=gpu --user-data-dir=/elsewhere`]).start({ timeout: 60000 })).rejects.toMatchObject({ code: "app_busy" })
     expect(spawned.length).toBe(0)
@@ -1062,7 +1065,10 @@ test("the plugin lists the models models.json has, not only the built-in ones", 
 })
 
 test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP errors", async () => {
-  const fail = (e) => I.createPlugin({ doubao: { ask: async () => { throw e } } })
+  // a 503's words name the app, and the default picker finds that name with
+  // a synchronous probe of this machine: the picker is injected here (#2461)
+  const pick = () => ({ app: { name: "豆包工作（测试）" } })
+  const fail = (e) => I.createPlugin({ pick, doubao: { ask: async () => { throw e } } })
   const out = await fail(Object.assign(Error("signed out"), { signIn: "expired" })).auth.loader(async () => ({}))
   await expect(out.fetch(req({ model: "auto", messages: [] }))).rejects.toMatchObject({ signIn: "expired" })
   const missing = await fail(Object.assign(Error("not installed"), { code: "app_missing" })).auth.loader(async () => ({}))
@@ -1070,7 +1076,9 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const busy = await fail(Object.assign(Error("busy"), { code: "app_busy" })).auth.loader(async () => ({}))
   const rb = await busy.fetch(req({ model: "auto", messages: [] }))
   expect(rb.status).toBe(503)
-  expect((await rb.json()).error.message).toContain("退出豆包")
+  const bm = (await rb.json()).error.message
+  expect(bm).toContain("退出豆包")
+  expect(bm).toContain("豆包工作（测试）")
   // a copy this version did not start: its TCC subject is unknown, so say
   // to quit it (⌘Q) instead of passing the bare message on
   const stale = await fail(Object.assign(Error("stale"), { code: "app_stale" })).auth.loader(async () => ({}))
@@ -1079,6 +1087,7 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const sm = (await rs.json()).error.message
   expect(sm).toContain("不是本版本启动的")
   expect(sm).toContain("⌘Q")
+  expect(sm).toContain("豆包工作（测试）")
   const paid = await fail(Object.assign(Error("upgrade"), { code: "doubao_upgrade", status: 403 })).auth.loader(async () => ({}))
   const r = await paid.fetch(req({ model: "auto", messages: [] }))
   expect(r.status).toBe(403)
