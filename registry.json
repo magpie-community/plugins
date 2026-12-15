@@ -715,6 +715,13 @@
       "en": "Best Agent (best-agent CLI/TUI) on magpie's Agents page: pick one of magpie's models or routing groups for ~/.best-agent/provider.json with gateway reasoning effort, and switch it off to restore your previous OAuth or API-key setup. Restart running best-agent sessions after switching models.",
       "zh": "把 Best Agent（best-agent CLI/TUI）加到 magpie 的 Agent 页：为 ~/.best-agent/provider.json 选择 magpie 的模型或路由组并支持推理强度调节，关掉即恢复原有的 OAuth 或 API Key 配置。切换模型后重启正在运行的 best-agent 会话生效。"
     }
-  }
+  },
+    { "package": "@sterra-mind/magpie-pollinations", "name": "Pollinations", "community": true,
+      "icon": "https://pollinations.ai/favicon.ico", "providers": ["pollinations"],
+      "summary": {
+        "en": "Pollinations provider: sign in with an sk_ secret key or a device code from your Pollinations account, then use live OpenAI-compatible text models on gen.pollinations.ai (publisher/model ids such as openai/gpt-5.4-nano). Shows the Pollen wallet split between reward and purchased credit, reads account and key usage, and shows quest status read-only. A free badge appears only when the vendor declares zero price for input, output and cached input.",
+        "zh": "Pollinations 供应商插件：用 sk_ 密钥或设备码登录 Pollinations 账号，调用 gen.pollinations.ai 的实时 OpenAI 兼容文本模型（模型 ID 采用 publisher/model 形式，例如 openai/gpt-5.4-nano）。显示 Pollen 钱包中的任务奖励与已购额度，读取账号和密钥用量，并只读展示任务状态。只有上游把输入、输出和缓存输入价格都标为 0 时才显示免费徽标。"
+      }
+    }
 ]
 }
