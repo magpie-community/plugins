@@ -75,6 +75,74 @@ test("the listing carries each model's limits, input kinds and effort tiers", as
   expect(models["glm-5.2"].capabilities.input.image).toBe(false)
 })
 
+// plugins#2595 (cybergy0162): the row SenseNova's live catalogue gives for its
+// U1.6 Lite, as the report quotes it, byte for byte. Its images API draws
+// with it (a PNG); the record said text, so it was listed as a chat model.
+const U16_ROW = JSON.parse(
+  '{"id":"sensenova-u1.6-lite","input_modalities":["text","image"],"output_modalities":["image"],"businesses":["tokenplan","metered"]}',
+)
+
+// a listing in magpie, where image models are listed for its Drawers
+async function magpiePlugin() {
+  return SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } }, magpie: { option: () => undefined } })
+}
+
+test("an image model is listed in magpie as giving images, not text (plugins#2595)", async () => {
+  f = fakeSenseNova()
+  serve({ data: [...CATALOGUE.data, U16_ROW] }, ["glm-5.2", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite"])
+  const p = await magpiePlugin()
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  const u = models["sensenova-u1.6-lite"]
+  expect(u).toBeDefined()
+  expect(u.modalities).toEqual({ input: ["text", "image"], output: ["image"] })
+  // what magpie's host reads first (host.js hooked): the capabilities' word
+  expect(u.capabilities.output).toEqual({ text: false, image: true })
+  expect(u.capabilities.input).toEqual({ text: true, image: true })
+  // the images API takes no tools
+  expect(u.tool_call).toBe(false)
+  expect(u.capabilities.toolcall).toBe(false)
+  expect(u.reasoning).toBe(false)
+  expect(u.variants).toBeUndefined()
+})
+
+test("a chat model's record is what it was before plugins#2595", async () => {
+  f = fakeSenseNova()
+  serve({ data: [...CATALOGUE.data, U16_ROW] }, ["glm-5.2", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite"])
+  const p = await magpiePlugin()
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  // the whole record, as 0.3.3 gave it
+  expect(models["glm-5.2"]).toEqual({
+    id: "glm-5.2",
+    name: "glm-5.2",
+    limit: { context: 1048576, output: 131072 },
+    reasoning: true,
+    tool_call: true,
+    modalities: { input: ["text"], output: ["text"] },
+    capabilities: { reasoning: true, toolcall: true, attachment: false, input: { text: true, image: false }, output: { text: true } },
+    variants: { none: { reasoningEffort: "none" }, low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } },
+  })
+  expect(models["sensenova-6.8-flash-lite"].modalities).toEqual({ input: ["text", "image"], output: ["text"] })
+  expect(models["sensenova-6.8-flash-lite"].capabilities.output).toEqual({ text: true })
+})
+
+test("modelOf gives what the row says it gives, text when it says nothing", () => {
+  const draws = _internal.modelOf({ id: U16_ROW.id, input_modalities: U16_ROW.input_modalities, output_modalities: U16_ROW.output_modalities })
+  expect(draws.modalities.output).toEqual(["image"])
+  expect(draws.capabilities.output).toEqual({ text: false, image: true })
+  // nothing said, an empty list, or only kinds no record names: text, as before
+  for (const output_modalities of [undefined, [], ["decisions"]]) {
+    const m = _internal.modelOf({ id: "x", output_modalities })
+    expect(m.modalities.output).toEqual(["text"])
+    expect(m.capabilities.output).toEqual({ text: true })
+    expect(m.capabilities.toolcall).toBe(true)
+  }
+  // a model that gives both stays a chat model that also draws
+  const both = _internal.modelOf({ id: "y", output_modalities: ["text", "image"], supported_features: ["tools"] })
+  expect(both.modalities.output).toEqual(["text", "image"])
+  expect(both.capabilities.output).toEqual({ text: true, image: true })
+  expect(both.tool_call).toBe(true)
+})
+
 test("a model the catalogue says doesn't reason gets no effort tiers", () => {
   // the gate is the catalogue's own supported_features, not a hand-kept table:
   // a model that stops reasoning stops offering tiers, with nothing to update

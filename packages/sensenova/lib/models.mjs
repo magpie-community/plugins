@@ -140,6 +140,8 @@ const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : undefined);
 const bool = (v) => (typeof v === "boolean" ? v : v === "true" ? true : v === "false" ? false : undefined);
 const unique = (xs) => [...new Set(xs)];
+/** The output kinds a model record says yes or no to (OpenCode's capabilities.output). */
+const OUTPUT_KINDS = ["text", "image", "audio", "video", "pdf"];
 
 const known = (id) => CHAT_MODELS.find((m) => m.id === id);
 const imageModel = (id) => IMAGE_MODELS.find((m) => m.id === id);
@@ -486,19 +488,28 @@ export function modelOf(row) {
   const features = Array.isArray(r.supported_features) ? r.supported_features : [];
   const reasoning = r.reasoning !== undefined ? r.reasoning === true : features.includes("reasoning");
   const image = Array.isArray(r.input_modalities) ? r.input_modalities.includes("image") : false;
+  // What it gives, as the catalogue row says: sensenova-u1.6-lite's is
+  // ["image"], and a record that said text listed a drawing model as a chat
+  // model (plugins#2595). A row that says nothing gives text, as before.
+  const said = unique((list(r.output_modalities) ?? []).filter((k) => OUTPUT_KINDS.includes(k)));
+  const outputs = said.length ? said : ["text"];
+  const draws = !outputs.includes("text");
   const out = {
     id: r.id,
     name: r.name || r.id,
     limit: { context: r.context ?? 0, output: r.output ?? 0 },
     reasoning,
-    tool_call: features.includes("tools"),
-    modalities: { input: image ? ["text", "image"] : ["text"], output: ["text"] },
+    tool_call: draws ? false : features.includes("tools"),
+    modalities: { input: image ? ["text", "image"] : ["text"], output: outputs },
     capabilities: {
       reasoning,
-      toolcall: true,
+      // a drawing model is asked at the images API, which takes no tools
+      toolcall: !draws,
       attachment: image,
       input: { text: true, image },
-      output: { text: true },
+      // each kind said, text's yes or no always: {text: true} for a chat
+      // model as before, {text: false, image: true} for a drawing one
+      output: { text: !draws, ...Object.fromEntries(outputs.filter((k) => k !== "text").map((k) => [k, true])) },
     },
     ...(reasoning ? { variants: variantsOf({ id: r.id, reasoning: true }) } : {}),
   };
