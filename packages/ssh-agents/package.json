@@ -1,0 +1,62 @@
+{
+  "name": "@magpie-community/page-ssh-agents",
+  "version": "0.1.0",
+  "description": "Magpie page + agent plugin: auto-discover agents on SSH servers and expose them on Magpie's Agents page like WSL",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "ssh",
+    "agents",
+    "wsl"
+  ],
+  "files": [
+    "index.mjs",
+    "lib",
+    "assets",
+    "page",
+    "ui",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "main": "index.mjs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/ssh-agents"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/ssh-agents",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "magpie": {
+    "name": "SSH Agents",
+    "summary": {
+      "en": "Auto-discover agents on SSH servers and expose them on Magpie's Agents page like WSL",
+      "zh": "自动发现 SSH 服务器上的 agent，并像 WSL 一样显示在 Magpie 的 Agents 页面"
+    },
+    "page": {
+      "title": "SSH Agents",
+      "titles": {
+        "zh": "SSH 远端 Agent",
+        "zh-TW": "SSH 遠端 Agent"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3489,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 3489
+    },
+    "permissions": []
+  }
+}

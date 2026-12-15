@@ -704,6 +704,17 @@
   },
   { "package": "@magpie-community/agent-aemeath", "name": "aemeath", "kind": "agent", "community": true,
     "icon": "https://raw.githubusercontent.com/rushsinging/aemeath/main/docs/visual/aemeath-icon-circle.png",
-    "summary": { "en": "aemeath (Rust-native terminal agent) on magpie's Agents page: pick a magpie model and the plugin writes models.default and models.providers.Magpie into ~/.agents/aemeath.json; switching it off restores your configuration.", "zh": "把 aemeath（Rust 原生的终端 agent）加到 magpie 的 Agent 页：选择 magpie 模型后，插件把 models.default 与 models.providers.Magpie 写入 ~/.agents/aemeath.json；关闭开关即恢复原有配置。" } }
+    "summary": { "en": "aemeath (Rust-native terminal agent) on magpie's Agents page: pick a magpie model and the plugin writes models.default and models.providers.Magpie into ~/.agents/aemeath.json; switching it off restores your configuration.", "zh": "把 aemeath（Rust 原生的终端 agent）加到 magpie 的 Agent 页：选择 magpie 模型后，插件把 models.default 与 models.providers.Magpie 写入 ~/.agents/aemeath.json；关闭开关即恢复原有配置。" } },
+  {
+    "package": "@magpie-community/page-ssh-agents",
+    "name": "SSH Agents",
+    "kind": "page",
+    "community": true,
+    "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/ssh-agents/page/icon.svg",
+    "summary": {
+      "en": "Discover coding agents on your SSH servers (Claude Code, Codex, OpenCode, Grok Build, DeepSeek Harness) and expose each as an agent on Magpie's Agents page like WSL, with automatically generated agent packages and model sync. Discovery is read-only; picking a model in Magpie syncs the config to the server through Magpie's own agent-config generator, with backups and restore. Runs a local service on 127.0.0.1:3489 guarded by a per-install token, Host/Origin checks and a nonce CSP; registers generated agent packages in plugins.json and writes remote configs only after you pick a model.",
+      "zh": "自动发现 SSH 服务器上的 coding agent（Claude Code、Codex、OpenCode、Grok Build、DeepSeek Harness），并像 WSL 一样把它们显示在 Magpie 的 Agents 页面，自动生成 agent 插件包并同步模型。探测只读；在 Magpie 中选择模型后才会通过 Magpie 自己的 agent-config 生成器把配置同步到服务器，并自动备份与恢复。本地服务只监听 127.0.0.1:3489，使用按安装生成的令牌、Host/Origin 校验与 nonce CSP；会把生成的 agent 包登记到 plugins.json，且只在选择模型后才写入远端配置。"
+    }
+  }
 ]
 }
