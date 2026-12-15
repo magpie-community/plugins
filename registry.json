@@ -715,6 +715,9 @@
       "en": "Best Agent (best-agent CLI/TUI) on magpie's Agents page: pick one of magpie's models or routing groups for ~/.best-agent/provider.json with gateway reasoning effort, and switch it off to restore your previous OAuth or API-key setup. Restart running best-agent sessions after switching models.",
       "zh": "把 Best Agent（best-agent CLI/TUI）加到 magpie 的 Agent 页：为 ~/.best-agent/provider.json 选择 magpie 的模型或路由组并支持推理强度调节，关掉即恢复原有的 OAuth 或 API Key 配置。切换模型后重启正在运行的 best-agent 会话生效。"
     }
-  }
+  },
+  { "package": "magpie-bohr", "name": "Bohrium SciX", "providers": ["bohr"],
+    "icon": "https://raw.githubusercontent.com/aqiu817/magpie-bohr/5a6535ab328ad4b1125addcbece485cdb03ad7d2/icon.svg",
+    "summary": { "en": "Bohrium SciX (玻尔·科学空间, DP Technology's first-party AI-for-science platform with its own accounts, photon billing and desktop app) in magpie: DeepSeek V4/GLM-5/Kimi K3/Qwen4 via the Sigma LLM gateway with your Bohrium login — auto-read from the desktop app, a browser sign-in flow, or a pasted token; photon balance in usage; daily-task check-in claims your community tasks.", "zh": "把玻尔·科学空间（DP Technology 官方 AI for Science 平台，自有账号体系、光子计费与桌面客户端）接入 magpie：DeepSeek V4 / GLM-5 / Kimi K3 / Qwen4 走 Sigma LLM 网关，用玻尔账号登录态——桌面端自动读取、浏览器登录回流、粘贴 Token 三种方式；用量页显示光子余额；签到钩子领取社区每日任务。" } }
 ]
 }
