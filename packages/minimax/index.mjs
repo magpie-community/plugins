@@ -567,7 +567,7 @@ async function accountCall(site, path, opts, what) {
   }
   if (res.status === 401 || res.status === 403) throw new AccountRefused(`${what}: the sign-in was refused (HTTP ${res.status})`, res.status)
   const read = await replyText(res)
-  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}: ${saidIn(read, opts?.access)}`), { status: res.status })
+  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}: ${saidIn(read, opts?.access)}`), { status: res.status, codes: replyCodes(read) })
   if (read.text === undefined) throw new Error(`${what}: ${saidIn(read, opts?.access)}`)
   let env
   try {
@@ -632,6 +632,31 @@ function saidIn(read, access) {
     .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
   if (!out) return "an empty reply"
   return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out
+}
+
+// replyCodes collects any non-zero JSON error codes in a reply body as
+// strings, matching the same fields saidIn reads.
+function replyCodes(read) {
+  const out = new Set()
+  if (typeof read?.text !== "string") return out
+  let j
+  try {
+    j = obj(JSON.parse(read.text.trim()))
+  } catch {}
+  if (!j) return out
+  const add = (v) => {
+    if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+    if (typeof v !== "string") return
+    v = v.trim()
+    if (v && v !== "0") out.add(v)
+  }
+  add(j.code)
+  add(j.error_code)
+  add(j.status_code)
+  add(obj(j.error)?.code)
+  add(obj(j.base_resp)?.status_code)
+  add(obj(j.statusInfo)?.code)
+  return out
 }
 
 // identity is who the account is: its MiniMax user id, email and name.
@@ -1068,6 +1093,32 @@ async function checkinCall(site, access, userID, path, body, what) {
   return accountCall(site, path, opts, what)
 }
 
+// MiniMax Code (Global) made daily check-in subscribers-only and answers
+// GET /minimax-cloud/api/v1/signin/status with HTTP 500 + code 1406011050
+// for accounts without an active paid plan (plugins#2450, #2326).
+const GLOBAL_CHECKIN_PAID_CODE = "1406011050"
+const GLOBAL_CHECKIN_PAID_MSG = "MiniMax Code (Global) daily check-in requires an active paid plan (code 1406011050)"
+
+// hasPaidPlan asks coding_plan/remains whether the account holds an active
+// Token Plan: true when active model_remains come back, false on 2062 (no
+// active token plan subscription), undefined when the endpoint can't say.
+async function hasPaidPlan(site, access) {
+  try {
+    const res = await siteFetch(site, site.platform + "/v1/api/openplatform/coding_plan/remains", {
+      headers: { Accept: "application/json", Authorization: "Bearer " + access },
+      signal: AbortSignal.timeout(CONSOLE_MS),
+    }, "M Plan")
+    if (!res.ok) return undefined
+    const body = obj(await res.json())
+    const code = num(body?.base_resp?.status_code)
+    if (code === 2062) return false
+    if ((!code || code === 0) && Array.isArray(body?.model_remains) && body.model_remains.length > 0) return true
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
 // checkinOf reads the panel and claims today: claimed (checked in now,
 // credit = the points it paid), done (already today), inactive (the day
 // hasn't started, or the panel has none), ineligible (the day isn't
@@ -1075,7 +1126,17 @@ async function checkinCall(site, access, userID, path, body, what) {
 // including today.
 async function checkinOf(site, access, userID) {
   if (!String(userID ?? "").trim()) userID = (await identity(site, access)).realUserID
-  const panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
+  let panel
+  try {
+    panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
+  } catch (e) {
+    if (site.id === "minimax-code-global" && e?.status === 500 && e?.codes?.has(GLOBAL_CHECKIN_PAID_CODE)) {
+      if ((await hasPaidPlan(site, access)) !== true) {
+        return { outcome: "ineligible", message: GLOBAL_CHECKIN_PAID_MSG }
+      }
+    }
+    throw e
+  }
   const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
   if (!days?.length) throw new Error("check-in status: no panel in the reply")
   const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))

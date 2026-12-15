@@ -400,3 +400,66 @@ test("saidIn reads a reply it couldn't read as unknown", () => {
   expect(_internal.saidIn({ text: JSON.stringify({ error: { message: "quota", code: "E1" } }) })).toBe("error quota; code E1")
   expect(_internal.saidIn({ text: JSON.stringify({ data: { a: 1 } }) })).toBe('{"data":{"a":1}}')
 })
+
+// plugins#2450 (Maple-COS, Tray2499, gpboyer2): MiniMax Code (Global) made
+// daily check-in subscribers-only, answering HTTP 500 with code 1406011050
+// for free accounts (coding_plan/remains answers 2062).
+test("Global free account 500/1406011050 is ineligible with a clear reason", async () => {
+  for (const body of [
+    { message: "Something went wrong. Please try again later.", code: 1406011050 },
+    { base_resp: { status_code: 1406011050, status_msg: "Something went wrong. Please try again later." } },
+    { statusInfo: { code: 1406011050, message: "Something went wrong. Please try again later." } },
+  ]) {
+    f?.close()
+    f = fakeMiniMax()
+    f.route("GET " + STATUS, () => json(body, 500))
+    f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({ base_resp: { status_code: 2062, status_msg: "no active token plan subscription" } }))
+    const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+    const out = await plugin.auth.checkin(async () => auth)
+    expect(out).toEqual({
+      outcome: "ineligible",
+      message: "MiniMax Code (Global) daily check-in requires an active paid plan (code 1406011050)",
+    })
+    expect(f.seen.filter((r) => r.path === CLAIM)).toHaveLength(0)
+  }
+})
+
+test("Global 500/1406011050 when plan endpoint is unavailable is still ineligible", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ message: "Something went wrong. Please try again later.", code: 1406011050 }, 500))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const out = await plugin.auth.checkin(async () => auth)
+  expect(out.outcome).toBe("ineligible")
+  expect(out.message).toContain("active paid plan")
+  expect(out.message).toContain("1406011050")
+})
+
+test("Global paid account 500/1406011050 stays failed so retries continue", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ message: "Something went wrong. Please try again later.", code: 1406011050 }, 500))
+  f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({
+    base_resp: { status_code: 0 },
+    model_remains: [{ model_name: "general", current_interval_status: 1, current_interval_remaining_percent: 80 }],
+  }))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const out = await plugin.auth.checkin(async () => auth)
+  expect(out.outcome).toBe("failed")
+  expect(out.message).toBe("check-in status: HTTP 500: Something went wrong. Please try again later.; code 1406011050")
+})
+
+test("Global other 500 and China 500/1406011050 stay failed without probing the plan", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ error: "internal error", code: 50001 }, 500))
+  const globalPlugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const gOut = await globalPlugin.auth.checkin(async () => auth)
+  expect(gOut.outcome).toBe("failed")
+  expect(f.seen.filter((r) => r.path === "/v1/api/openplatform/coding_plan/remains")).toHaveLength(0)
+
+  f.close()
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ message: "Something went wrong. Please try again later.", code: 1406011050 }, 500))
+  const cnOut = await checkin()
+  expect(cnOut.outcome).toBe("failed")
+  expect(cnOut.message).toContain("1406011050")
+  expect(f.seen.filter((r) => r.path === "/v1/api/openplatform/coding_plan/remains")).toHaveLength(0)
+})
