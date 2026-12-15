@@ -82,10 +82,9 @@ def cuda_wheel_indexes() -> list[str]:
 
 
 def pip_install(args: list[str]) -> None:
-    # Colab's kernel doesn't show a child process's output, and `colab exec`
-    # gives up on a cell that prints nothing for its --timeout. pip's lines are
-    # printed from here: they are the install log, and they keep the cell
-    # talking.
+    # A kernel forwards a child process's output only when ipykernel's
+    # capture_fd_output is on. pip's lines are printed from here, so the
+    # install log always comes back through `colab exec`.
     argv = [sys.executable, "-m", "pip", "install", "--no-cache-dir", "--progress-bar", "off", *args]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     for line in proc.stdout:
