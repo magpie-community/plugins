@@ -1967,12 +1967,15 @@ export function mcpConfig(mcp, tools) {
 // starts with it and the prompt carries it on; `messages` is the request's
 // whole chat, which the conversation is kept under when the turn answers.
 function raceAbort(promise, signal) {
-  if (!signal) return promise
+  // it waits for what `await` would: a value that isn't a promise (a kept
+  // conversation's `ready` read back from the file before it had one,
+  // plugins#2589) is one already settled
+  if (!signal) return Promise.resolve(promise)
   if (signal.aborted) return Promise.reject(new Failure(499, "the request was cancelled"))
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(new Failure(499, "the request was cancelled"))
     signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(
+    Promise.resolve(promise).then(
       (value) => { signal.removeEventListener("abort", onAbort); resolve(value) },
       (error) => { signal.removeEventListener("abort", onAbort); reject(error) },
     )
@@ -4454,7 +4457,8 @@ function keptOf(home) {
       const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
       // a lent checkpoint whose snapshot is gone has nothing to give
       if (e.lent === true && !hasSnapshot(home, e.id)) continue
-      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
+      // no agy of this process has had it: nothing to wait for (plugins#2589)
+      list.set(e.key, { id: e.id, ready: Promise.resolve(), replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
       // never another turn's answer
       claimed.add(e.id)
     }

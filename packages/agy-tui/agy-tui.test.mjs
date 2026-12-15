@@ -5319,7 +5319,8 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const sayAfter = async (answer, messages) => {
         set("FAKE_TUI_ANSWER", answer)
         fs.rmSync(record, { force: true })
-        const res = await restarted.handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }) })
+        // a live signal, as the plugin host gives every request (plugins#2589)
+        const res = await restarted.handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }), signal: new AbortController().signal })
         expect(res.status).toBe(200)
         return (await res.json()).choices[0].message
       }
@@ -5963,6 +5964,35 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`long-${i}`))).toBe(true)
       for (let i = 0; i < 8; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(false)
       for (let i = 8; i < 32; i++) expect(fs.existsSync(dir(`short-${i}`))).toBe(true)
+    }, 30_000)
+
+    // plugins#2589 (banyudu): an entry read back from the file had no
+    // `ready`, and with the request's live signal lent() raced it as a
+    // promise: "undefined is not an object (evaluating 'promise.then')", a
+    // 502 for every chat carried on after a restart
+    test("plugins#2589: after a restart, a kept chat and a lent checkpoint read from the file carry on under a live signal", async () => {
+      const other = path.join(state, "agy-tui", "accounts", "2589258925892589")
+      const brain = (id) => path.join(other, ".gemini", "antigravity-cli", "brain", id)
+      const first = [{ role: "user", content: "one" }]
+      const lentFirst = [{ role: "user", content: "lent one" }]
+      for (const id of ["synthetic-chat", "synthetic-lent"]) fs.mkdirSync(brain(id), { recursive: true })
+      fs.writeFileSync(path.join(brain("synthetic-lent"), "marker"), "v1")
+      expect(takeSnapshot(other, "synthetic-lent")).toBe(true)
+      // saved as a process before the restart saved it
+      saveKept(other, new Map([
+        [chatKey(first), { id: "synthetic-chat", at: Date.now(), ...keptReplies(["two"]) }],
+        [chatKey(lentFirst), { id: "synthetic-lent", at: Date.now(), lent: true, ...keptReplies(["lent two"]) }],
+      ]))
+      const signal = new AbortController().signal
+      const turn = await carriedOn(other, [...first, { role: "assistant", content: "two" }, { role: "user", content: "three" }], { agy: "fake", tools: [], signal })
+      expect(turn?.id).toBe("synthetic-chat")
+      expect(turn.prompt).toBe("three")
+      turn.release()
+      const back = await carriedOn(other, [...lentFirst, { role: "assistant", content: "lent two" }, { role: "user", content: "lent three" }], { agy: "fake", tools: [], signal })
+      expect(back?.id).toBe("synthetic-lent")
+      expect(fs.readFileSync(path.join(brain("synthetic-lent"), "marker"), "utf8")).toBe("v1")
+      back.release()
+      await settled()
     }, 30_000)
   })
 
