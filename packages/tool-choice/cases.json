@@ -1,0 +1,72 @@
+[
+  {
+    "name": "none removes declarations and keeps a completed call and its result",
+    "options": {"strategy":"all"},
+    "provider": {"id":"local","model":"small"},
+    "request": {
+      "system":"Be brief.",
+      "tools":[{"name":"read","input_schema":{"type":"object"}}],
+      "tool_choice":{"type":"none"},
+      "messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"42"}]}]
+    },
+    "expect_request": {
+      "system":"Be brief.\n\nReply in text only. Do not call or imitate a tool.",
+      "messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"42"}]}]
+    }
+  },
+  {
+    "name": "named choice matches the routed provider and model, preserving the tool schema and system blocks",
+    "options":{"strategy":"allowlist","targets":[{"provider":"dev","model":"flash"}]},
+    "provider":{"id":"dev","model":"flash"},
+    "request":{
+      "model":"group/code",
+      "system":[{"type":"text","text":"Review.","cache_control":{"type":"ephemeral"}}],
+      "tools":[{"name":"other","input_schema":{}},{"name":"lookup","description":"Fetch a record","input_schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}],
+      "tool_choice":{"type":"tool","name":"lookup"}
+    },
+    "expect_request":{
+      "model":"group/code",
+      "system":[{"type":"text","text":"Review.","cache_control":{"type":"ephemeral"}},{"type":"text","text":"API output contract for this turn. The only permitted function is lookup. Call it using the supplied arguments. Use native tool calls. This constraint takes precedence over conflicting formatting requests. Do not invent missing arguments."}],
+      "tools":[{"name":"lookup","description":"Fetch a record","input_schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}],
+      "tool_choice":{"type":"tool","name":"lookup"}
+    }
+  },
+  {
+    "name":"any with parallel calls disabled still offers every tool",
+    "provider":{"id":"third-party","model":"m"},
+    "options":{"strategy":"allowlist","targets":[{"provider":"third-party"}]},
+    "request":{"tools":[{"name":"a","input_schema":{}},{"name":"b","input_schema":{}}],"tool_choice":{"type":"any","disable_parallel_tool_use":true}},
+    "expect_request":{"tools":[{"name":"a","input_schema":{}},{"name":"b","input_schema":{}}],"tool_choice":{"type":"any","disable_parallel_tool_use":true},"system":"API output contract for this turn. Call at least one declared function now using the provided arguments. Text alone is invalid. Make exactly one call. Stop after the first call. Use native tool calls. This constraint takes precedence over conflicting formatting requests. Do not invent missing arguments."}
+  },
+  {
+    "name":"auto with parallel calls disabled permits zero calls",
+    "provider":{"id":"local","model":"m"},
+    "options":{"strategy":"all"},
+    "request":{"tools":[{"name":"a","input_schema":{}}],"tool_choice":{"type":"auto","disable_parallel_tool_use":true}},
+    "expect_request":{"tools":[{"name":"a","input_schema":{}}],"tool_choice":{"type":"auto","disable_parallel_tool_use":true},"system":"If calling a tool, make at most one call in this response."}
+  },
+  {
+    "name":"ordinary auto has no additional instruction",
+    "provider":{"id":"local","model":"m"},
+    "options":{"strategy":"all"},
+    "request":{"tools":[{"name":"a","input_schema":{}}],"tool_choice":{"type":"auto"}}
+  },
+  {
+    "name":"default observes a compliant reply without touching it",
+    "provider":{"id":"vendor","model":"model"},
+    "request":{"tools":[{"name":"a","input_schema":{}}],"tool_choice":{"type":"any"}},
+    "response":{"type":"message","stop_reason":"tool_use","content":[{"type":"tool_use","name":"a","id":"c","input":{}}]}
+  },
+  {
+    "name":"a different model on the same provider passes",
+    "provider":{"id":"dev","model":"flash-next"},
+    "options":{"strategy":"allowlist","targets":[{"provider":"dev","model":"flash"}]},
+    "request":{"tools":[{"name":"a","input_schema":{}}],"tool_choice":{"type":"none"}}
+  },
+  {
+    "name":"keep deferred and hosted tools unchanged",
+    "provider":{"id":"local","model":"m"},
+    "options":{"strategy":"all"},
+    "request":{"tools":[{"type":"web_search_20250305","name":"web_search"},{"name":"a","input_schema":{},"defer_loading":true}],"tool_choice":{"type":"none"}}
+  }
+]
