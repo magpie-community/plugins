@@ -82,9 +82,35 @@ export function createPlugin({
     let s = sessions.get(key)
     if (s && s.storedAccess !== auth?.access && s.writtenAccess !== auth?.access) s = null
     if (!s) {
+      let metadata = auth?.metadata
+      // auth.set replaces the whole entry, so the context and cookies must be saved together.
+      const save = async (c, nextMetadata) => {
+        const access = JSON.stringify({ cookies: c })
+        if (s.writtenAccess === access && nextMetadata === metadata) return
+        const body = { type: "oauth", access, refresh: auth?.refresh ?? "", expires: 0, accountId: auth?.accountId }
+        if (nextMetadata) body.metadata = nextMetadata
+        const result = await client?.auth?.set?.({ path: { id: ID }, body })
+        if (result?.error) throw result.error
+        s.writtenAccess = access
+      }
+      const renewCdp = () => browser.renew("", {
+        before: s.cookies, cdpURL: remote.cdp, browserContextId: metadata.browserContextId,
+        onRecovered: async (fresh, browserContextId) => {
+          const page = await signedIn(fresh, fetchImpl)
+          if (!page || (auth.accountId?.includes("@") && page.email.toLowerCase() !== auth.accountId.toLowerCase())) return false
+          const next = { ...metadata, browserContextId }
+          await save({ ...s.cookies, ...fresh }, next)
+          if (!auth.accountId && !auth.refresh) {
+            sessions.delete(metadata.browserContextId)
+            sessions.set(browserContextId, s)
+          }
+          metadata = next
+          return true
+        },
+      })
       // Keep CDP accounts bound to CDP and local accounts bound to local profiles so env changes never cross modes.
       const renewFn = !cookies ? null
-        : ctxId ? (remote.cdp ? () => browser.renew("", { before: s.cookies ?? {}, cdpURL: remote.cdp, browserContextId: ctxId }) : null)
+        : ctxId ? (remote.cdp ? renewCdp : null)
         : (!remote.cdp && auth?.refresh ? async () => {
           const pinned = auth?.metadata?.browser
           // A pick that was uninstalled cannot silently fall back to another browser for this profile.
@@ -96,11 +122,7 @@ export function createPlugin({
         } : null)
       s = new Session({
         cookies, fetchImpl, renew: renewFn,
-        onCookies: (c) => {
-          const access = JSON.stringify({ cookies: c }); s.writtenAccess = access
-          // Preserve metadata (browser / browserContextId) because auth.set replaces the stored entry wholesale.
-          client?.auth?.set?.({ path: { id: ID }, body: { type: "oauth", access, refresh: auth?.refresh ?? "", expires: 0, accountId: auth?.accountId, ...(auth?.metadata ? { metadata: auth.metadata } : {}) } })?.catch?.(() => {})
-        },
+        onCookies: (c) => save(c, metadata).catch(() => {}),
       })
       s.storedAccess = auth?.access; sessions.set(key, s)
     }
