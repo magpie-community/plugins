@@ -1599,6 +1599,9 @@ test("the empty composer can't scroll, and it measures itself again when its wid
 
   const page = attachmentPage("autoGrow = () => { globalThis.grows++ };")
   page.grows = 0
+  const frames = []
+  page.requestAnimationFrame = fn => frames.push(fn)
+  const nextFrame = () => frames.splice(0).forEach(fn => fn())
   const watchers = []
   page.ResizeObserver = function (fn) {
     const w = { fn, observed: [] }
@@ -1611,13 +1614,23 @@ test("the empty composer can't scroll, and it measures itself again when its wid
   expect(watchers).toHaveLength(1)
   expect(watchers[0].observed).toEqual([page.document.querySelector("#dropZone")])
   const resize = (width, height) => watchers[0].fn([{ contentRect: { width, height } }])
+  // plugins#2546: a height set inside the observer's callback resizes
+  // #dropZone in the same frame, and the browser reports a ResizeObserver
+  // loop. The composer is measured in the next frame instead.
   resize(640, 60)
+  expect(page.grows).toBe(0)
+  nextFrame()
   expect(page.grows).toBe(1)
   // its own growth changes only the height: no loop
   resize(640, 92)
+  nextFrame()
   expect(page.grows).toBe(1)
   // a narrower composer (settings panel opened, composer width set) wraps the placeholder
   resize(360, 92)
+  // widths that change again before the frame are measured once
+  resize(320, 92)
+  expect(frames).toHaveLength(1)
+  nextFrame()
   expect(page.grows).toBe(2)
 })
 
