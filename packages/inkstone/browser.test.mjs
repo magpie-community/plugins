@@ -1,17 +1,17 @@
-// The browser helpers that can be tested without launching a browser: the
-// cookie parse, JWT expiry, argv, and the profile location.
 import "./nonet.mjs"
+import { browserArgs, openBrowser } from "./browser-runtime.mjs"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, win32 } from "node:path"
 import { expect, test } from "bun:test"
 import { _internal as I } from "./index.mjs"
 import {
-  browserArgs,
+  browserOptions,
   browserCandidates,
   installSessionProfile,
   jwtExp,
   oneOffProfileDir,
+  openSession,
   profileDir,
   readUaaToken,
   requireBrowser,
@@ -84,19 +84,15 @@ test("waitForToken's single read has its own timeout, the account never waits 8 
 })
 
 test("headless renewal gets its own argv and the profile is per platform", () => {
-  const headless = browserArgs("C:\\profile", 0, "https://discovery.intern-ai.org.cn/token-plan/home", {
-    headless: true,
-  })
-  expect(headless[0]).toBe("--headless=new")
+  const options = { browser: "chrome", profile: "C:\\profile", url: "https://discovery.intern-ai.org.cn/token-plan/home" }
+  const headless = browserArgs(browserOptions({ ...options, login: false }))
+  expect(headless).toContain("--headless=new")
   expect(headless).toContain("--user-data-dir=C:\\profile")
   expect(headless).toContain("--remote-debugging-port=0")
   // the visible login window carries no debugging port: the console's
   // CAPTCHA must see an ordinary browser, not an automation session
-  const visible = browserArgs("C:\\profile", 0, "https://discovery.intern-ai.org.cn/token-plan/home", {
-    cdp: false,
-    login: true,
-  })
-  expect(visible.some((a) => a.startsWith("--remote-debugging-port"))).toBe(false)
+  const visible = browserArgs(browserOptions({ ...options, login: true }))
+  expect(visible.some((a) => a.startsWith("--remote-debugging-"))).toBe(false)
   expect(visible).toContain("--window-size=1100,800")
   // join() on the expected side too: the separator is the test host's, not win32's
   expect(profileDir({ LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }, "win32")).toBe(
@@ -276,3 +272,33 @@ test("Linux discovery covers Brave's three packaged locations and nothing that i
   expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn([]) })).toEqual([])
   expect(browserCandidates(undefined, { platform: "linux", env: {}, exists: existsIn(["/usr/bin/firefox"]) })).toEqual([])
 })
+
+const chromium = process.env.BROWSER_TEST
+test.skipIf(!chromium)("InkStone reads the console's HTTP-only cookie after reopening a profile in Chromium", async () => {
+  const browser = ["1", "true"].includes(chromium) ? requireBrowser() : chromium
+  const profile = mkdtempSync(join(tmpdir(), "inkstone-cookie-"))
+  const { promise: loaded, resolve } = Promise.withResolvers()
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { resolve(); return new Response("ok") } })
+  try {
+    const seed = await openBrowser({ browser, profile, headless: true })
+    try {
+      const cookie = { name: "uaa-token", path: "/", httpOnly: true, secure: true, expires: Date.now() / 1000 + 300 }
+      await seed.send("Storage.setCookies", { cookies: [
+        { ...cookie, domain: "otherintern-ai.org.cn", value: "wrong-domain" },
+        { ...cookie, domain: ".intern-ai.org.cn", value: "session%2Btest" },
+      ] })
+    } finally {
+      await seed.close()
+    }
+    const session = await openSession({ browserPath: `"${browser}"`, profile, url: server.url.href })
+    try {
+      await loaded
+      expect(await session.token()).toBe("session+test")
+    } finally {
+      await session.close()
+    }
+  } finally {
+    server.stop(true)
+    rmSync(profile, { recursive: true, force: true })
+  }
+}, 30_000)

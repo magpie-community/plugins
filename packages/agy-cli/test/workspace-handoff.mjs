@@ -1,7 +1,7 @@
 // agy runs a session's PreToolUse hook (.agents/hooks.json, the tool gate)
 // in the folder that holds hooks.json, the session's workspace. With that
 // folder gone, agy can't start the hook at all: every tool call then fails
-// with "jsonhook__magpie-tool-gate_PreToolUse_0_0: fork/exec /bin/sh: no
+// with "jsonhook__tool-gate_PreToolUse_0_0: fork/exec /bin/sh: no
 // such file or directory" (Go's error for a missing working directory) and
 // the session can't use a tool again (aodlaodl261224 on X).
 //
@@ -142,7 +142,7 @@ test("a resume under a persistently busy lock uses a separate workspace", async 
     const step = await readSse(await old.request(body))
     assert.equal(step.stopReason, "tool_use")
     const entry = stateEntries(file).find((item) => item.midTurn)
-    const ownerFile = path.join(entry.workspace, ".magpie-agy-owner")
+    const ownerFile = path.join(entry.workspace, ".agy-bridge-owner")
     const owner = fs.readFileSync(ownerFile, "utf8")
     const unlock = holdStateLock(file)
     try {
@@ -164,7 +164,7 @@ test("the workspace ownership marker contains no control credential", async () =
     assert.equal((await readSse(await old.request(baseBody()))).stopReason, "end_turn")
     const { cwd, env } = old.acpSpawns[0]
     assert.ok(env.AGY_BRIDGE_TOKEN)
-    const owner = fs.readFileSync(path.join(cwd, ".magpie-agy-owner"), "utf8")
+    const owner = fs.readFileSync(path.join(cwd, ".agy-bridge-owner"), "utf8")
     assert.ok(owner.trim())
     assert.equal(owner.includes(env.AGY_BRIDGE_TOKEN), false)
   })

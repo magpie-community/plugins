@@ -608,13 +608,28 @@ test("usageFromStatistics maps credit metrics to windows with real numbers", () 
   })
   assert.equal(usage.plan, "企业版")
   assert.equal(usage.signIn, "kept")
-  // The package total is listed first, then the buckets, all with display
+  // The buckets are listed first, then the package total, all with display
   // numbers; only the total may pause the account, the buckets are aside.
   assert.deepEqual(usage.windows, [
-    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
     { name: "基础积分包", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits", aside: true },
     { name: "按需积分包", used: 0, display: "0 / 2.0万", amount: 0, limit: 20000, unit: "credits", aside: true },
+    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
   ])
+})
+
+test("usageFromStatistics puts the total after the buckets and before the free pool, whatever order the vendor lists", () => {
+  const usage = x.usageFromStatistics(
+    {
+      metrics: [
+        { name: "usageTotalPackageCredit", package_credit_amount: 5000, package_credit_remain: 4100 },
+        { name: "usageBasicPackageCredit", package_credit_amount: 4000, package_credit_remain: 3100 },
+        { name: "usageBonusPackageCredit", package_credit_amount: 1000, package_credit_remain: 1000 },
+      ],
+    },
+    { result: { daily_token_limit: 10_000_000, daily_tokens_used: 0 } },
+  )
+  // two buckets on the card's first row, the total on the next
+  assert.deepEqual(usage.windows.map((w) => w.name), ["基础积分包", "赠送积分包", "总积分", "免费额度"])
 })
 
 test("usageFromStatistics adds the free daily pool as an aside window for the free models", () => {
@@ -640,7 +655,7 @@ test("usageFromStatistics: the monthly buckets reset at end_date, expiring credi
       { name: "usageBonusPackageCredit", package_credit_amount: 6000, package_credit_remain: 6000, package_credit_expiring_amount: 1000 },
     ],
   })
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   const reset = new Date(Date.parse("2026-10-31T16:00:00Z")).toISOString()
   assert.equal(total.resetsAt, reset)
   assert.equal(basic.resetsAt, reset)
@@ -833,7 +848,7 @@ test("usage with the vendor's batches: the plan's end is the reset, the grants' 
   }
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "unused.json") })
   const usage = await plugin.auth.usage(async () => makeAuth(cred))
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   // To the second, from the plan's batch, not end_date's day.
   assert.equal(total.resetsAt, iso(planEnd))
   assert.equal(basic.resetsAt, iso(planEnd))
@@ -2107,6 +2122,78 @@ test("a 401 with no renewal to try, or a refresh token STS refuses, still marks 
   }
 })
 
+// A stale-token 403 is a chat-path exception to the ordinary 403 rule: the
+// body reaches the same STS renewal as a stale 401/400, with the three outcomes
+// the chat path documents.
+const STALE_403 = '{"error_code":"APIG.0301","error_msg":"verify ak sk signature fail"}'
+
+test("a stale-token 403 renews through STS, resends once and keeps the sign-in", async () => {
+  const cred = await makeCred()
+  let renewals = 0
+  let chats = 0
+  const authz = []
+  const fetcher = async (url, init) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      renewals += 1
+      return new Response(stsBody(`AK${renewals + 1}`, `R${renewals + 1}`), { status: 200 })
+    }
+    authz.push(new Headers(init.headers).get("authorization"))
+    chats += 1
+    return chats === 1 ? new Response(STALE_403, { status: 403 }) : sseResponse(okStream)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: { auth: { set: async () => true } } }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get("x-magpie-sign-in"), null)
+  assert.match(authz[0], /Access=AK,/)
+  assert.match(authz[1], /Access=AK2,/)
+  assert.equal(renewals, 1, "renewed once, not again")
+  assert.equal(chats, 2, "resent once, not in a loop")
+})
+
+test("a stale-token 403 whose refresh token STS refuses marks the sign-in expired", async () => {
+  const cred = await makeCred()
+  let renewals = 0
+  let chats = 0
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      renewals += 1
+      return new Response(JSON.stringify({ error: "invalid_grant", error_description: "refresh token has been used" }), { status: 400 })
+    }
+    chats += 1
+    return new Response(STALE_403, { status: 403 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 401)
+  assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
+  assert.equal(renewals, 1, "STS was tried once")
+  assert.equal(chats, 1, "the refused request was not retried")
+})
+
+test("a temporary STS failure on a stale-token 403 keeps the sign-in", async () => {
+  const cred = await makeCred()
+  let renewals = 0
+  let chats = 0
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      renewals += 1
+      return new Response("", { status: 503 })
+    }
+    chats += 1
+    return new Response(STALE_403, { status: 403 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 503)
+  assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal(renewals, 1, "STS was tried once")
+  assert.equal(chats, 1, "the request was not retried")
+})
+
 // yanyjb1 (plugins#1900): Huawei's WAF answers these bytes, as a 403, to a
 // request whose user-agent is `magpie/<version>` (also `opencode/1.18.22`,
 // `ureq/3.1.2`), and passes no user-agent, `curl/8.5.0` or the vendor's own.
@@ -3006,6 +3093,19 @@ test("checkin claims and confirms the daily benefit the way the IDE does", async
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 1)
 })
 
+test("a check-in found in already says what the day's campaigns give", async () => {
+  const cred = await makeCred()
+  // claimed in the CodeArts IDE before magpie asked: nothing to claim, and
+  // the card still says what the day gave
+  const { fetcher, calls } = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: 100 }) })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  assert.deepEqual(await plugin.auth.checkin(async () => makeAuth(cred)), { outcome: "done", credit: 100, message: "今天已领取" })
+  assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 0)
+  // a list that names no amount says none
+  const bare = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: undefined }) })
+  assert.deepEqual(await x.dailyCheckin(cred, bare.fetcher), { outcome: "done", message: "今天已领取" })
+})
+
 test("checkin claims both daily check-ins, and leaves a contest's one-time sign-up gift alone", async () => {
   const cred = await makeCred()
   const items = [
@@ -3046,7 +3146,7 @@ test("checkin claims both daily check-ins, and leaves a contest's one-time sign-
   )
 
   // Later the same day: both are in, and neither is claimed again.
-  assert.equal((await x.dailyCheckin(cred, fetcher)).outcome, "done")
+  assert.deepEqual(await x.dailyCheckin(cred, fetcher), { outcome: "done", credit: 1100, message: "今天已领取" })
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 2)
 })
 

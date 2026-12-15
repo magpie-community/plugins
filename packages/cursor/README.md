@@ -103,6 +103,9 @@ plugin's `fetch` answers them on Cursor's agent API:
   usage limit, 400 for a prompt too long, 403 for a region refusal. A
   temporary upstream failure is a 503 so clients retry it; a message
   that names a real quota or rate limit stays a 429.
+  "Model unavailable on Free" returns 403 with Cursor's suggested
+  settings, even when Cursor reports it as resource_exhausted. Other
+  models on the same account can still be used.
   Cursor's explicit "The provider refused to serve this request based on
   the content" is a 400 request refusal even when Cursor labels it
   unauthenticated. Its message is kept without a sign-in hint; the
@@ -348,6 +351,12 @@ A chat request picks its variant from the same list without waiting for it
 when it needn't: a list past its 10 minutes is used while a new one is
 asked for, requests at once share one ask, and after an ask fails requests
 go without the list for 5 minutes instead of each waiting for it again.
+If `GetUsableModels` or the `scope: 3` catalog fails (20 s timeout) and
+would drop models from an earlier fuller list — or leave only Auto entries
+on a fresh start — the model-list fetch fails instead of overwriting the
+cached list so magpie keeps the prior list intact rather than delisting
+user picks; explicit `refresh: true` fetches and partial lists bypass the
+10-minute cache (0.2.85).
 
 ## Usage
 

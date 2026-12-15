@@ -904,3 +904,24 @@ test("plugins#1332 open objects with empty or missing properties allow additiona
   assert.equal(open(true), true)
   assert.equal(open(false), false)
 })
+
+test("uppercase Gemini JSON Schema types normalize to lowercase in scalar and union positions", () => {
+  const schema = fullPipeline({
+    type: "OBJECT",
+    properties: {
+      CommandLine: { type: "STRING" },
+      WaitMsBeforeAsync: { type: "INTEGER" },
+      OptionalTag: { type: ["STRING", "NULL"] },
+      Items: { type: "ARRAY", items: { type: "BOOLEAN" } },
+      Count: { type: "NUMBER" },
+    },
+    required: ["CommandLine"],
+  })
+  assert.equal(schema.type, "object")
+  assert.equal(schema.properties.CommandLine.type, "string")
+  assert.equal(schema.properties.WaitMsBeforeAsync.type, "integer")
+  assert.deepEqual(schema.properties.OptionalTag.type, ["string", "null"])
+  assert.equal(schema.properties.Items.type, "array")
+  assert.equal(schema.properties.Items.items.type, "boolean")
+  assert.equal(schema.properties.Count.type, "number")
+})

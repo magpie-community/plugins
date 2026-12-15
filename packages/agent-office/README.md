@@ -65,7 +65,8 @@ bun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天�
 | Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（+ `conversation_summaries.db`） |
 | Pi · omp | `~/.pi/agent/sessions/*/*.jsonl`, `~/.omp/agent/sessions/*/*.jsonl`（含子 Agent `*/*/*.jsonl`），以及 `~/.omp/profiles/*/agent/sessions` |
 | Grok Build | `~/.grok/sessions/*/*/updates.jsonl` + `summary.json` |
-| Qoder · WorkBuddy · CodeBuddy | 各自的 `projects/*/*.jsonl`（Claude Code 格式） |
+| Qoder | `~/.qoder/projects/*/*.jsonl`, `~/.qoder-cn/projects/*/*.jsonl`（Claude Code 格式） |
+| WorkBuddy · CodeBuddy | `~/.workbuddy/projects/*/*.jsonl`（海外版 WorkBuddy AI 为 `~/.workbuddy-ai`）, `~/.codebuddy/projects/*/*.jsonl`（Claude Code 的目录与标题，消息和工具调用是 OpenAI Agents 格式） |
 | Cursor（编辑器 · CLI） | `~/.cursor/projects/*/agent-transcripts/*/*.jsonl`；有 `chats/*/*/meta.json` 的是 Cursor CLI，其余是编辑器 |
 
 `*_HOME` / `*_CONFIG_DIR` 覆盖变量都支持（`agy` 支持 `AGY_APP_DATA_DIR` / `AGY_HOME`）。Claude 子 Agent、omp 子 Agent、Kimi 子 Agent、Grok 子 Agent、agy 子 Agent 会标为子 Agent，并带父会话；OMP profiles 带 profile 名。其他 Agent（OpenCode 等）在通过 magpie 的模型工作时，仍会由异步网关钩子看到。
@@ -133,7 +134,7 @@ bun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天�
 | `scene` | `office`、`station`、`cafe`、`castle`、`pirate`、`graveyard`、`library`、`cyberlab`、`greenhouse`、`arctic`、`rainynight` |
 | `quality` | `low`、`medium`、`high`（3D 阴影与 DPR） |
 | `showDone` | 保留已完成的 Agent |
-| `hideAfter` | 完成后多久离开：`1h`、`6h`、`24h`、`never` |
+| `hideAfter` | 完成后多久离开办公室：`1h`、`6h`、`24h`、`never`；列表不受影响，保留读到的全部会话 |
 | `text` | 保留提问、回复和最近对话（`false`：只留状态与工具名） |
 | `agents` | 只显示这些 Agent；空数组为全部 |
 | `showSub` / `showIdle` | 显示子 Agent / 摸鱼 Agent |

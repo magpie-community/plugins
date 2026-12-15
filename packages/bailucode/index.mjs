@@ -20,16 +20,20 @@
 // This plugin reads that page with a session you keep on disk, and reports the
 // key's state when it has none.
 
+import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
+import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
-import { execFile, spawn } from "node:child_process"
+import { browserCandidates, connectCDP, openBrowser, openIsolatedTab } from "./browser-runtime.mjs"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
 const BASE = "https://bailucode.com/openapi/v1"
 const KEY_PAGE = "https://bailucode.com/api_platform/#api-keys"
 const PORTAL = "https://bailucode.com/auth/"
+const LOGIN = `${PORTAL}login?return_url=%2Fauth%2F`
 // The UA and the package's version are the same number.
 const VERSION = (() => {
   try {
@@ -211,6 +215,35 @@ function extractJson(text, marker) {
 }
 
 const fmtNum = (value) => (Number(value) || 0).toLocaleString("en-US")
+// Matches welcome.js credits(): round to 0.1, omit .0 on integers.
+const fmtCredits = (value) => {
+  const rounded = Math.round((Number(value) || 0) * 10) / 10
+  return rounded.toLocaleString("en-US", {
+    minimumFractionDigits: Math.abs(rounded % 1) >= 0.05 ? 1 : 0,
+    maximumFractionDigits: 1,
+  })
+}
+
+// Since 2026-12-14 (v=202612140002), /auth/ embeds its boot JSON inside
+// <script id="wl-boot-data" type="application/json"> with { version,
+// tokensPerCredit, state }. Older pages embedded `var S = {...}` inline
+// with a fixed 1,000 tokens/credit rate. Accept both.
+function extractBoot(html) {
+  if (typeof html === "string") {
+    const match = html.match(/<script\b[^>]*\bid=(["'])wl-boot-data\1[^>]*>([\s\S]*?)<\/script>/i)
+    if (match) {
+      try {
+        const boot = JSON.parse(match[2].trim())
+        if (boot && typeof boot === "object" && boot.state && typeof boot.state === "object" && !Array.isArray(boot.state)) {
+          const rate = numberOr(boot.tokensPerCredit)
+          return { wallet: boot.state, tokensPerCredit: rate > 0 ? rate : 1000 }
+        }
+      } catch {}
+    }
+  }
+  const legacy = extractJson(html, "var S = ")
+  return legacy ? { wallet: legacy, tokensPerCredit: 1000 } : null
+}
 const fmtCN = (value) => {
   const n = Number(value) || 0
   // the portal truncates: 318,500,000 reads "3.18 亿", not "3.19"
@@ -246,29 +279,33 @@ const numberOr = (value) => {
 // windows, as magpie draws them: used is a percentage, display is the line.
 // A row whose source fields are absent is left out: an unknown balance must
 // not read as an empty one.
-function quotaWindows(S, html, now = new Date()) {
+function quotaWindows(S, html, now = new Date(), tokensPerCredit) {
   const windows = []
   const code = S?.code ?? {}
   const api = S?.api ?? {}
+  const perCredit = numberOr(tokensPerCredit ?? S?.tokensPerCredit)
+  const divisor = perCredit > 0 ? perCredit : 1000
 
   const planRemain = numberOr(code.planRemain)
   const planQuota = numberOr(code.planQuota)
   const addonTokens = numberOr(code.addonTokens)
   if (planRemain !== undefined && planQuota !== undefined) {
-    const addonCredits = (addonTokens ?? 0) / 1000 // 1,000 tokens = 1 credit
+    const addonCredits = (addonTokens ?? 0) / divisor
     const creditsLeft = planRemain + addonCredits
     windows.push({
       name: "白鹿编码",
       used: planQuota > 0 ? Math.max(0, Math.min(100, ((planQuota - planRemain) / planQuota) * 100)) : 0,
       amount: creditsLeft,
       limit: planQuota + addonCredits,
-      display: `${fmtNum(creditsLeft)} Credits`,
+      display: `${fmtCredits(creditsLeft)} Credits`,
       unit: "credits",
     })
   }
 
   const usedEff = numberOr(api.usedEff ?? api.used)
-  const quotaEff = numberOr(api.quotaEff ?? api.quota)
+  const rawQuota = numberOr(api.quota)
+  const addonRem = numberOr(api.addonRem) ?? 0
+  const quotaEff = numberOr(api.quotaEff) ?? (rawQuota !== undefined && usedEff !== undefined ? Math.max(rawQuota, usedEff) + addonRem : rawQuota)
   if (usedEff !== undefined && quotaEff !== undefined && quotaEff > 0) {
     const reset = resetsAtFrom(html, now)
     windows.push({
@@ -303,18 +340,10 @@ function quotaWindows(S, html, now = new Date()) {
 // Only bailucode.com's own cookies; the string is what the portal expects.
 const cookieHeader = (cookies) =>
   (Array.isArray(cookies) ? cookies : [])
-    .filter((c) => c && c.name && c.value && String(c.domain || "").replace(/^\./, "").endsWith("bailucode.com"))
+    .filter((c) => c && c.name && c.value && /(^|\.)bailucode\.com$/i.test(c.domain))
     .map((c) => `${c.name}=${c.value}`)
     .join("; ")
 
-// The user's own browser comes first: the plugin option `browser` or
-// BAILUCODE_CHROME_PATH, either the executable or the folder it sits in (a
-// portable Chrome++ lives wherever it was unpacked, D:\…\Chrome++_beta\Chrome).
-// Then, on Windows, the default browser for http when it is Chrome, Edge or
-// Chromium: a portable one registers itself there and nowhere else. Then the
-// usual install paths.
-const BROWSER_FILES = ["chrome.exe", "msedge.exe", "chromium.exe", "chrome", "chromium"]
-const DEFAULT_BROWSER = /^(chrome|msedge|chromium)\.exe$/i
 const NO_BROWSER = "找不到 Chrome 或 Edge。便携版或装在别处的浏览器：在插件页 BAILU（白鹿）的「选项」里填 {\"browser\": \"chrome.exe 的完整路径\"}，或设环境变量 BAILUCODE_CHROME_PATH，再登录一次"
 
 const statOf = (file) => {
@@ -326,140 +355,23 @@ const statOf = (file) => {
   }
 }
 
-// The registry's open command for the default http handler. The output is
-// UTF-8 so a path like D:\普通软件\… arrives whole on a Chinese Windows.
-const DEFAULT_BROWSER_PROBE = String.raw`
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$choice = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue
-if ($choice.ProgId) {
-  $command = Get-ItemProperty ('Registry::HKEY_CLASSES_ROOT\' + $choice.ProgId + '\shell\open\command') -ErrorAction SilentlyContinue
-  if ($command -and $command.'(default)') { $command.'(default)' }
-}
-`
-
-const windowsDefaultBrowser = () =>
-  new Promise((resolve) => {
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", DEFAULT_BROWSER_PROBE],
-      { encoding: "utf8", timeout: 15000, windowsHide: true },
-      (error, stdout) => resolve(error ? null : String(stdout || "").trim() || null),
-    )
-  })
-
-// `"D:\…\chrome.exe" --single-argument %1` → the executable.
-function executableFromCommand(command) {
-  const text = String(command ?? "").trim()
-  const quoted = /^"([^"]+\.exe)"/i.exec(text)
-  if (quoted) return quoted[1]
-  return /^(.+?\.exe)(?:\s|$)/i.exec(text)?.[1]?.trim() || null
-}
-
-async function browserExecutables({ browser, platform = process.platform, env = process.env, stat = statOf, defaultBrowser = windowsDefaultBrowser } = {}) {
-  const p = platform === "win32" ? path.win32 : path.posix
-  const chosen = [browser, env.BAILUCODE_CHROME_PATH]
-    .map((v) => (typeof v === "string" ? v.trim().replace(/^"(.*)"$/, "$1").trim() : ""))
+async function browserExecutables({ browser, platform = process.platform, env = process.env, stat = statOf, defaultBrowser } = {}) {
+  const explicit = [browser, env.BAILUCODE_CHROME_PATH]
+    .map(v => typeof v === "string" ? v.trim().replace(/^"(.*)"$/, "$1").trim() : "")
     .find(Boolean)
-  if (chosen) {
-    const kind = stat(chosen)
-    if (kind === "file") return [chosen]
-    if (kind === "dir") {
-      const inside = BROWSER_FILES.map((name) => p.join(chosen, name))
-      if (/\.app$/i.test(chosen)) inside.push(p.join(chosen, "Contents", "MacOS", p.basename(chosen).replace(/\.app$/i, "")))
-      const found = inside.find((file) => stat(file) === "file")
-      if (found) return [found]
-      throw new Error(`设置的浏览器文件夹里没有 chrome.exe 或 msedge.exe：${chosen}`)
-    }
-    throw new Error(`设置的浏览器路径不存在：${chosen}`)
-  }
-
-  const found = []
-  if (platform === "win32") {
-    const fromDefault = executableFromCommand(await defaultBrowser())
-    if (fromDefault && DEFAULT_BROWSER.test(p.basename(fromDefault))) found.push(fromDefault)
-    const roots = [env["PROGRAMFILES"], env["PROGRAMFILES(X86)"], env.LOCALAPPDATA].filter(Boolean)
-    for (const root of roots) {
-      found.push(p.join(root, "Google", "Chrome", "Application", "chrome.exe"))
-      found.push(p.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
-    }
-  } else {
-    found.push("/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-  }
-  return [...new Set(found)].filter((file) => stat(file) === "file")
-}
-
-// Chrome++ (version.dll and chrome++.ini beside chrome.exe) starts Chrome a
-// second time with --portable and exits, so the browser the plugin started is
-// gone and the one left on screen is never closed. Given --portable itself it
-// runs in place.
-function browserArgs(executable, { dir, url, platform = process.platform, stat = statOf }) {
-  const p = platform === "win32" ? path.win32 : path.posix
-  const portable = ["chrome++.ini", "version.dll"].some((marker) => stat(p.join(p.dirname(executable), marker)) === "file")
-  return [
-    ...(portable ? ["--portable"] : []),
-    `--user-data-dir=${dir}`,
-    "--remote-debugging-port=0",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-features=Translate",
-    "--start-maximized",
-    "--new-window",
-    url,
-  ]
-}
-
-// Chrome writes "<port>\n<websocket path>" into the profile once it listens.
-const parseDevToolsPort = (text) => {
-  const port = Number(String(text || "").split(/\r?\n/)[0])
-  return Number.isInteger(port) && port > 0 ? port : null
-}
-
-async function cdpSession(port, timeoutMs = 20000) {
-  const deadline = Date.now() + timeoutMs
-  let target = null
-  while (Date.now() < deadline) {
-    try {
-      const list = await (await fetchImplGlobal(`http://127.0.0.1:${port}/json/list`)).json()
-      target = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl)
-      if (target) break
-    } catch {}
-    await new Promise((r) => setTimeout(r, 500))
-  }
-  if (!target) throw new Error("浏览器没有就绪（找不到调试目标）")
-
-  const ws = new WebSocket(target.webSocketDebuggerUrl)
-  let id = 0
-  const pending = new Map()
-  ws.addEventListener("message", (event) => {
-    const msg = JSON.parse(event.data)
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id)(msg)
-      pending.delete(msg.id)
-    }
+  const paths = browserCandidates({
+    explicit, platform, env, exists: file => stat(file) === "file",
+    defaultBrowser: !explicit && platform === "win32" ? await defaultBrowser?.() : undefined,
   })
-  await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve)
-    ws.addEventListener("error", () => reject(new Error("连不上浏览器的调试端口")))
-  })
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const myId = ++id
-      pending.set(myId, (msg) => (msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)))
-      ws.send(JSON.stringify({ id: myId, method, params }))
-    })
-  return {
-    send,
-    close: () => {
-      try {
-        ws.close()
-      } catch {}
-    },
-  }
+  if (!explicit || paths.length) return paths
+  if (stat(explicit) === "dir") throw new Error(`设置的浏览器文件夹里没有 chrome.exe 或 msedge.exe：${explicit}`)
+  throw new Error(`设置的浏览器路径不存在：${explicit}`)
 }
 
 const fetchImplGlobal = (...args) => globalThis.fetch(...args)
 
-// The signed-in dashboard page, read-only. `var S = {...}` is its wallet.
+// The signed-in dashboard page, read-only. Reads <script id="wl-boot-data">
+// (since v=202612140002) or legacy `var S = {...}`.
 async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
   const res = await fetchImpl(PORTAL, {
     method: "GET",
@@ -491,99 +403,283 @@ async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
     throw new Error(`门户返回 HTTP ${res.status}${said ? `：${said}` : ""}`)
   }
   const html = await res.text()
-  const wallet = extractJson(html, "var S = ")
-  if (!wallet) {
+  const parsed = extractBoot(html)
+  if (!parsed) {
     const error = new Error("门户页面里没有额度数据（页面可能改版，或会话只读到了登录页）")
     error.expired = /id="email"|发送验证码/.test(html)
     throw error
   }
-  const email = typeof wallet.seed === "string" && wallet.seed.includes("@") ? wallet.seed : wallet?.pw?.email
-  return { wallet, html, email }
+  const { wallet, tokensPerCredit } = parsed
+  const email = [wallet.seed, wallet?.pw?.email, wallet?.profile?.email].find((v) => typeof v === "string" && v.includes("@"))
+  return { wallet, html, email, tokensPerCredit }
 }
 
-// Opens the portal in a throwaway Chrome profile, waits for the person to
-// finish the email sign-in there, and hands back the session cookie the
-// browser then holds. Nothing is typed by the plugin.
-async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, browser, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
+const CHROMIUM_EPOCH_OFFSET_MS = 11644473600000
+const requireFromHere = createRequire(import.meta.url)
+
+function readSqliteCookies(dbPath) {
+  try {
+    const { Database } = requireFromHere("bun:sqlite")
+    const db = new Database(dbPath, { readonly: true })
+    try {
+      return db.query("SELECT host_key, name, expires_utc FROM cookies").all()
+    } finally {
+      db.close()
+    }
+  } catch {}
+  try {
+    const { DatabaseSync } = requireFromHere("node:sqlite")
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      return db.prepare("SELECT host_key, name, expires_utc FROM cookies").all()
+    } finally {
+      db.close()
+    }
+  } catch {}
+  return []
+}
+
+// Inspects the throwaway profile's Cookies SQLite (copying inside the profile
+// dir first so Chrome's write lock is never held) for a non-expired
+// bailucode.com session_token row. Used off Windows so macOS/Linux sign-ins
+// finish automatically without requiring Cmd+Q.
+function profileHasSessionCookie(profile, { sqliteOpen = readSqliteCookies, nowMs = Date.now() } = {}) {
+  const candidates = [path.join(profile, "Default", "Network", "Cookies"), path.join(profile, "Default", "Cookies")]
+  const db = candidates.find((p) => statOf(p) === "file")
+  if (!db) return false
+  const tmp = path.join(profile, `.bailu-cookie-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`)
+  try {
+    fs.copyFileSync(db, tmp)
+    for (const suffix of ["-wal", "-shm"]) {
+      if (statOf(db + suffix) === "file") {
+        try { fs.copyFileSync(db + suffix, tmp + suffix) } catch {}
+      }
+    }
+    const rows = sqliteOpen(tmp)
+    return Array.isArray(rows) && rows.some((r) => {
+      if (!/(^|\.)bailucode\.com$/i.test(String(r?.host_key ?? ""))) return false
+      if (!/^(__Host-|__Secure-)?session_token$/i.test(String(r?.name ?? ""))) return false
+      const expires = Number(r?.expires_utc ?? 0)
+      return !expires || expires / 1000 - CHROMIUM_EPOCH_OFFSET_MS > nowMs
+    })
+  } catch {
+    return false
+  } finally {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try { fs.rmSync(tmp + suffix, { force: true }) } catch {}
+    }
+  }
+}
+
+async function closeWindowsLogin(child) {
+  if (process.platform !== "win32" || !child?.pid || child.exitCode !== null || child.signalCode !== null) return
+  try {
+    spawnSync(
+      "powershell",
+      ["-NoProfile", "-Command", `(Get-Process -Id ${Number(child.pid)} -ErrorAction SilentlyContinue).CloseMainWindow()`],
+      { stdio: "ignore", windowsHide: true, timeout: 10_000 },
+    )
+  } catch {}
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    await new Promise((r) => setTimeout(r, 250))
+  }
+}
+
+// Opens the portal in a throwaway Chrome profile with NO debugging port so Cap
+// human verification passes in ordinary Chrome (plugins#2529). Once the user
+// closes the window (or session_token is flushed to the profile off Windows),
+// a brief headless pass on the same profile reads the HttpOnly cookies and
+// verifies them against /auth/.
+async function browserSignIn({
+  log,
+  timeoutMs = 5 * 60_000,
+  profileDir,
+  browser,
+  url = LOGIN,
+  fetchImpl = fetchImplGlobal,
+  signal,
+  launchArgs = [],
+  headlessArgs = [],
+  cookieProbe = process.platform === "win32" ? null : profileHasSessionCookie,
+  pollMs = 500,
+  settleMs = 1500,
+} = {}) {
   const executables = await browserExecutables({ browser })
   if (!executables.length) throw new Error(NO_BROWSER)
-  // One throwaway profile per sign-in: reusing a fixed directory would keep
-// the previous account's cookies and sign the next person straight into it.
-const owned = !profileDir
-const dir = profileDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "magpie-bailucode-browser-"))
-fs.mkdirSync(dir, { recursive: true })
-  for (const file of ["DevToolsActivePort", "SingletonLock"]) {
-    try {
-      fs.rmSync(path.join(dir, file), { force: true })
-    } catch {}
-  }
-
-  let child = null
-  let cdp = null
-  const closeBrowser = async () => {
-    try {
-      cdp?.close()
-    } catch {}
-    try {
-      child?.kill()
-    } catch {}
-    await new Promise((r) => setTimeout(r, 300))
-  }
-
+  // A shared profile would silently sign the next account in as the last one.
+  const dir = profileDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "magpie-bailucode-browser-"))
+  let loginHandle
+  let readerHandle
   try {
-    log(`用这个浏览器登录：${executables[0]}`)
-    child = spawn(executables[0], browserArgs(executables[0], { dir, url }), {
-      stdio: "ignore",
-      detached: false,
+    log(`用这个浏览器登录（无调试端口模式，以通过人机验证）：${executables[0]}`)
+    loginHandle = await openBrowser({
+      browser: executables[0],
+      profile: dir,
+      url,
+      transport: "none",
+      args: ["--disable-features=Translate", "--start-maximized", ...launchArgs],
     })
-    child.on("error", (error) => log(`浏览器启动失败：${error.message}`))
-
-    const portFile = path.join(dir, "DevToolsActivePort")
-    const deadline = Date.now() + 30_000
-    let port = null
-    while (Date.now() < deadline && !port) {
-      try {
-        port = parseDevToolsPort(fs.readFileSync(portFile, "utf8"))
-      } catch {}
-      if (!port) await new Promise((r) => setTimeout(r, 300))
-    }
-    if (!port) throw new Error("浏览器没有给出调试端口")
-
-    cdp = await cdpSession(port)
-    await cdp.send("Network.enable")
-
     const until = Date.now() + timeoutMs
-    let lastNote = ""
+    let finishedBy = ""
+    let lastLogBucket = 0
     while (Date.now() < until) {
-      const { cookies } = await cdp.send("Network.getAllCookies")
-      const header = cookieHeader(cookies)
-      if (header) {
-        const reachable = await portalWallet(header).catch((error) => ({ error }))
-        if (reachable && !reachable.error) {
-          log("浏览器登录完成，已拿到通行证会话")
-          return { cookie: header, wallet: reachable.wallet, html: reachable.html }
-        }
-        const note = reachable?.error?.cloudflare ? "浏览器还在过 Cloudflare 验证" : reachable?.error?.message || ""
-        if (note && note !== lastNote) {
-          lastNote = note
-          log(`还在等登录完成：${note}`)
-        }
+      if (signal?.aborted) throw new Error("登录已取消")
+      if (loginHandle.exited) {
+        finishedBy = "closed"
+        break
+      }
+      if (typeof cookieProbe === "function" && cookieProbe(dir)) {
+        finishedBy = "cookie"
+        log("检测到白鹿通行证会话已写入，正在收尾并读取 Cookie")
+        if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs))
+        break
       }
       const waited = Math.round((timeoutMs - (until - Date.now())) / 1000)
-      if (waited > 0 && waited % 20 < 2) {
-        const here = await cdp.send("Runtime.evaluate", { expression: "location.href", returnByValue: true }).catch(() => null)
-        log(`等了 ${waited}s，浏览器停在 ${here?.result?.value || "?"}`)
+      const bucket = Math.floor(waited / 20)
+      if (bucket > lastLogBucket) {
+        lastLogBucket = bucket
+        log(`等了 ${waited}s，请在浏览器里完成登录，看到账户页后关闭该窗口`)
       }
-      await new Promise((r) => setTimeout(r, 2000))
+      await new Promise((r) => setTimeout(r, pollMs))
     }
-    throw new Error("等待登录超时（5 分钟）")
+    if (!finishedBy) throw new Error("等待登录超时（5 分钟）")
+    try {
+      if (!loginHandle.exited && process.platform === "win32") await closeWindowsLogin(loginHandle.child)
+    } finally {
+      await loginHandle.close().catch(() => {})
+      loginHandle = null
+    }
+    if (signal?.aborted) throw new Error("登录已取消")
+
+    let lastError
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        readerHandle = await openBrowser({
+          browser: executables[0],
+          profile: dir,
+          url: "about:blank",
+          headless: true,
+          transport: "port",
+          args: ["--disable-background-networking", "--disable-component-update", ...headlessArgs],
+        })
+        const header = cookieHeader(await readerHandle.cookies())
+        await readerHandle.close()
+        readerHandle = null
+        if (!header) {
+          const err = new Error("登录窗口已关闭，未获取到白鹿通行证 Cookie（请先完成登录再关闭窗口）")
+          err.noCookie = true
+          throw err
+        }
+        const reachable = await portalWallet(header, fetchImpl)
+        log("浏览器登录完成，已拿到通行证会话")
+        return { cookie: header, wallet: reachable.wallet, html: reachable.html, tokensPerCredit: reachable.tokensPerCredit }
+      } catch (error) {
+        lastError = error
+        await readerHandle?.close().catch(() => {})
+        readerHandle = null
+        if (attempt === 1 && !error?.expired && !error?.cloudflare && !error?.noCookie) {
+          log(`读取登录 Cookie 失败，准备重试：${error?.message || error}`)
+          await new Promise((r) => setTimeout(r, 1200))
+          continue
+        }
+        if (error?.expired) {
+          throw new Error("登录窗口已关闭，但未检测到已登录的白鹿通行证会话（请先完成登录看到账户页后再关闭窗口）")
+        }
+        throw error
+      }
+    }
+    throw lastError
   } finally {
-    await closeBrowser()
-    if (owned) {
+    await loginHandle?.close().catch(() => {})
+    await readerHandle?.close().catch(() => {})
+    if (!profileDir) {
       try {
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
       } catch {}
     }
+  }
+}
+
+function portalCookies(cookies) {
+  return cookies.filter(c => /^\.?bailucode\.com$/i.test(c.domain) && c.name && c.value && !c.partitionKey)
+    .map(({ name, value, domain, path, secure, httpOnly, sameSite, expires }) => ({
+      name, value, domain, path, secure, httpOnly, sameSite, ...(expires > 0 ? { expires } : {}),
+    }))
+}
+
+const emailOf = email => typeof email === "string" && /^[^\s@]+@[^\s@]+$/.test(email) ? email.toLowerCase() : ""
+const keyOf = auth => auth?.type === "api" ? auth.key : auth?.type === "oauth" ? auth.access : null
+
+const cdpScope = auth => createHash("sha256").update(JSON.stringify([
+  auth.metadata?.browserContextId, auth.accountId, auth.access, auth.refresh,
+])).digest("hex")
+
+async function cdpSignIn(endpoint, timeoutMs, fetchImpl, takeKey) {
+  const conn = await connectCDP(endpoint, { timeout: 5000 })
+  let tab, keepContext = false
+  try {
+    tab = await openIsolatedTab(conn, { url: LOGIN, createContext: true })
+    for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await new Promise(r => setTimeout(r, 500))) {
+      if (!(await tab.pages()).length) throw new Error("登录窗口已关闭")
+      const cookies = portalCookies(await tab.cookies())
+      if (!cookies.length) continue
+      const jar = cookieHeader(cookies)
+      const page = await portalWallet(jar, fetchImpl).catch(() => null)
+      if (!page) continue
+      const accountId = emailOf(page.email)
+      if (!accountId) throw new Error("白鹿通行证没有返回账号邮箱")
+      if (!(await tab.pages()).length) throw new Error("登录窗口已关闭")
+      const access = await takeKey(jar).catch(() => { throw new Error("无法从白鹿门户获取 API key，请检查账号权限后重试。") })
+      if (!(await tab.pages()).length) throw new Error("登录窗口已关闭")
+      keepContext = true
+      return { type: "success", access, refresh: JSON.stringify(cookies), expires: 0, accountId,
+        metadata: { browserContextId: tab.browserContextId } }
+    }
+    throw new Error("等待白鹿通行证登录超时")
+  } finally {
+    try { await tab?.close({ keepContext }) } finally { await conn.close() }
+  }
+}
+
+async function cdpWallet(endpoint, auth, getAuth, fetchImpl, client) {
+  const id = auth.metadata?.browserContextId
+  const expected = emailOf(auth.accountId)
+  if (!endpoint || !id || !expected) throw new Error("缺少 CDP 登录信息")
+  const conn = await connectCDP(endpoint, { timeout: 5000 })
+  let tab, keepContext = false
+  try {
+    const { browserContextIds } = await conn.send("Target.getBrowserContexts")
+    if (!browserContextIds.includes(id)) {
+      const saved = portalCookies(JSON.parse(auth.refresh))
+      if (!saved.length || !client?.auth?.set) throw new Error("无法恢复通行证会话")
+      tab = await openIsolatedTab(conn, { url: "about:blank", createContext: true })
+      await conn.send("Storage.setCookies", {
+        browserContextId: tab.browserContextId,
+        // A Domain attribute turns a host-only cookie into a domain cookie and invalidates __Host- cookies.
+        cookies: saved.map(({ domain, ...c }) => domain.startsWith(".") ? { ...c, domain } : { ...c, url: PORTAL }),
+      })
+      await tab.goto(PORTAL)
+    }
+    const browserContextId = tab?.browserContextId ?? id
+    const cookies = portalCookies((await conn.send("Storage.getCookies", { browserContextId })).cookies)
+    const jar = cookieHeader(cookies)
+    if (!jar) throw new Error("通行证会话已过期")
+    const page = await portalWallet(jar, fetchImpl)
+    if (emailOf(page.email) !== expected) throw new Error("白鹿通行证账号不匹配")
+    if (tab) {
+      const current = await getAuth()
+      if (current?.metadata?.browserContextId !== id || current.accountId !== auth.accountId ||
+          current.access !== auth.access || current.refresh !== auth.refresh) throw new Error("白鹿通行证账号已切换")
+      const body = { ...auth, refresh: JSON.stringify(cookies), metadata: { ...auth.metadata, browserContextId } }
+      const result = await client.auth.set({ path: { id: PROVIDER }, body })
+      if (result?.error || result?.data === false) throw new Error("无法保存通行证会话")
+      keepContext = true
+    }
+    return { ...page, jar }
+  } finally {
+    try { await tab?.close({ keepContext }) } finally { await conn.close() }
   }
 }
 
@@ -679,6 +775,21 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
   const fetchImpl = typeof options.fetch === "function" ? options.fetch : (...args) => globalThis.fetch(...args)
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
   const usageCache = new Map()
+  const pendingWallets = new Map()
+  const cdp = (process.env.BAILUCODE_BROWSER_CDP || "").trim()
+
+  async function takeKey(jar) {
+    const found = await portalKeys(jar, fetchImpl)
+    if (found.error) throw found.error
+    const key = workingKey(found.keys)?.api_key_full
+    if (key) {
+      log("门户里已有可用 key，直接复用")
+      return key
+    }
+    const created = await portalCreateKey(jar, "magpie", fetchImpl)
+    log("门户里没有可用 key，已新建一枚 magpie key")
+    return created
+  }
 
   const metaOf = (auth) => auth?.metadata ?? {}
   const baseOf = (auth) => normalizeBase(metaOf(auth).baseURL || options.baseURL || auth?.baseURL || BASE)
@@ -712,12 +823,21 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     return modelIds(body)
   }
 
-  // The 白鹿通行证 session belongs to the account it was signed in on: the
-  // browser route stores it in that account's own metadata. A file or an env
-  // var is read only when the user names it, so two accounts never trade one
-  // machine's session (and a pasted key never shows someone else's wallet).
+  async function walletFor(auth, getAuth, session) {
+    if (auth.type !== "oauth") return { ...await portalWallet(session, fetchImpl), jar: session }
+    const scope = cdpScope(auth)
+    if (!pendingWallets.has(scope)) {
+      const pending = cdpWallet(cdp, auth, getAuth, fetchImpl, client)
+        .catch(() => { throw new Error("无法验证白鹿通行证会话，请检查 BAILUCODE_BROWSER_CDP 并重新登录。") })
+        .finally(() => pendingWallets.delete(scope))
+      pendingWallets.set(scope, pending)
+    }
+    return pendingWallets.get(scope)
+  }
+
   function readSession(auth) {
     if (options.session === false) return null
+    if (auth.type === "oauth") return auth.refresh
     const kept = auth?.metadata?.session
     if (typeof kept === "string" && kept.trim()) return kept.trim()
     if (typeof options.session === "string" && options.session.trim()) return options.session.trim()
@@ -733,9 +853,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     return null
   }
 
-  // Only when the user asked for a file. The browser route keeps its session
-  // in the account's metadata; the files it used to write are what let two
-  // accounts read one wallet.
+  // A default session file would make unrelated accounts share a wallet.
   function saveSession(cookie) {
     if (typeof options.sessionFile !== "string" || !options.sessionFile.trim()) return
     const file = options.sessionFile
@@ -752,8 +870,9 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     provider: PROVIDER,
     async loader(getAuth) {
       const auth = await getAuth()
-      if (auth?.type !== "api" || !auth.key) return {}
-      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth) }
+      const apiKey = keyOf(auth)
+      if (!apiKey) return {}
+      return { baseURL: baseOf(auth), apiKey, headers: headersOf(auth) }
     },
     methods: [
       {
@@ -781,30 +900,21 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       {
         type: "oauth",
         label: "浏览器登录白鹿通行证（自动取 key + 显示额度）",
-        // magpie 的 oauth 约定：authorize 先交回一个会话（url/instructions/callback），
-        // 真正的等待与取 key 都在 callback 里完成，最后答 { type: "success", key }。
         authorize: async () => ({
-          url: `${PORTAL}login?return_url=%2Fauth%2F`,
-          instructions: "在打开的浏览器里用邮箱验证码登录，插件会自己接住并取回你的 API key",
+          url: cdp ? "" : LOGIN,
+          instructions: cdp
+            ? "请在外部 Chromium 的独立标签页中登录白鹿通行证。"
+            : "在打开的浏览器里完成人机验证并登录白鹿通行证；看到账户页后关闭该窗口（或等待自动继续），插件会自动取回 API key",
           method: "auto",
           opened: true,
-          callback: async () => {
-            // 浏览器登录永远是浏览器登录：插件级 {"session"} / BAILUCODE_SESSION /
-            // sessionFile 属于配置它的那个账号，不能拿来给新账号发 key（复核 point 1）。
-            let jar = null
-            if (!jar) {
-              const opened = await signInWithBrowser({ log, browser: options.browser, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
-              jar = opened.cookie
+          callback: async (_code, { signal } = {}) => {
+            const timeoutMs = Number(options.loginTimeoutMs) || 5 * 60_000
+            if (cdp) {
+              try { return await cdpSignIn(cdp, timeoutMs, fetchImpl, takeKey) }
+              catch (error) { return { type: "failed", error: `BAILUCODE_BROWSER_CDP 登录失败：${error.message}` } }
             }
-            const found = await portalKeys(jar, fetchImpl)
-            if (found.error) throw found.error
-            let key = workingKey(found.keys)?.api_key_full
-            if (key) {
-              log("门户里已有可用 key，直接复用")
-            } else {
-              key = await portalCreateKey(jar, "magpie", fetchImpl)
-              log("门户里没有可用 key，已新建一枚 magpie key")
-            }
+            const { cookie: jar } = await signInWithBrowser({ log, browser: options.browser, timeoutMs, fetchImpl, signal })
+            const key = await takeKey(jar)
             saveSession(jar)
             return { type: "success", key, metadata: { browser: "chrome", session: jar } }
           },
@@ -814,19 +924,19 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     // magpie 的卡片：有通行证会话就报额度，没有就只报 key 是否被网关接受。
     async usage(getAuth) {
       const auth = await getAuth()
-      if (auth?.type !== "api" || !auth.key) return null
+      const key = keyOf(auth)
+      if (!key) return null
       const base = baseOf(auth)
-      const key = String(auth.key)
       const session = readSession(auth)
-      const scope = `${base}|${key.slice(-8)}|${session ? "session" : "key"}`
+      const scope = `${base}|${auth.type === "oauth" ? cdpScope(auth) : key.slice(-8)}|${session ? "session" : "key"}`
       const hit = usageCache.get(scope)
       if (hit && Date.now() - hit.at < USAGE_TTL) return hit.value
 
       let value
       if (session) {
         try {
-          const { wallet, html, email } = await portalWallet(session, fetchImpl)
-          const windows = quotaWindows(wallet, html)
+          const { wallet, html, email, tokensPerCredit } = await walletFor(auth, getAuth, session)
+          const windows = quotaWindows(wallet, html, new Date(), tokensPerCredit)
           value = {
             plan: "白鹿通行证",
             windows,
@@ -850,10 +960,11 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
               ? { plan: "白鹿通行证", error: CLOUDFLARE_HINT }
               : { plan: "白鹿通行证", error: error?.message || "读不到门户额度" }
           log(`BAILU: quota failed — ${error?.message || error}`)
+          if (auth.type === "oauth") return value
         }
       } else {
         try {
-          const ids = await listModels(base, auth.key, headersOf(auth))
+          const ids = await listModels(base, key, headersOf(auth))
           value = { plan: "BAILU Open Platform", windows: [], ...(ids.length ? {} : { error: "key 看不到任何模型" }) }
           log(`BAILU: key accepted, ${ids.length} model(s) visible`)
         } catch (error) {
@@ -873,13 +984,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     // 另有 credit / streak / message / until（厂商自己的一天什么时候翻）。
     async checkin(getAuth) {
       const auth = await getAuth()
-      if (auth?.type !== "api" || !auth.key) return { outcome: "ineligible", message: "还没有登录" }
-      const jar = readSession(auth)
-      if (!jar) return { outcome: "ineligible", message: "没有通行证会话：先走一次「浏览器登录」" }
+      if (!keyOf(auth)) return { outcome: "ineligible", message: "还没有登录" }
+      const session = readSession(auth)
+      if (!session) return { outcome: "ineligible", message: "没有通行证会话：先走一次「浏览器登录」" }
       const midnight = nextPortalMidnight()
-      let wallet
+      let wallet, jar
       try {
-        wallet = (await portalWallet(jar, fetchImpl)).wallet
+        ;({ wallet, jar } = await walletFor(auth, getAuth, session))
       } catch (error) {
         return { outcome: "failed", message: error?.message || "读不到门户", until: midnight }
       }
@@ -958,9 +1069,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       async models(provider, { auth } = {}) {
         const base = baseOf(auth) || provider?.api || BASE
         const npm = npmOf(auth)
-        if (auth?.type === "api" && auth.key) {
+        const key = keyOf(auth)
+        if (key) {
           try {
-            const found = await listModels(base, auth.key, headersOf(auth))
+            const found = await listModels(base, key, headersOf(auth))
             if (found.length) return Object.fromEntries(found.map((model) => modelEntry(model, base, npm)))
             log("BAILU: the key's model list came back empty; keeping the known list")
           } catch (error) {
@@ -1009,15 +1121,16 @@ export const _internal = {
   modelIds,
   protocolOf,
   extractJson,
+  extractBoot,
   quotaWindows,
   resetsAtFrom,
   fmtCN,
+  fmtCredits,
   cookieHeader,
+  profileHasSessionCookie,
   workingKey,
-  parseDevToolsPort,
+  browserSignIn,
   browserExecutables,
-  browserArgs,
-  executableFromCommand,
   NO_BROWSER,
   SESSION_CANDIDATES,
 }

@@ -44,19 +44,46 @@ afterEach(() => {
   _internal.unsaved.clear()
 })
 
+// The fake listens below the common default range of ports handed out for
+// ":0". Under load, a client connection's local port and the next fake's
+// listening port overlapped, and the check-in's setting_info read failed to
+// connect (plugins#2473). Keeping the fake below those defaults leaves the
+// client's source ports to the OS.
+const FAKE_PORT_FIRST = 20000
+const FAKE_PORT_LAST = 30000
+let fakePortNext = FAKE_PORT_FIRST + Math.floor(Math.random() * (FAKE_PORT_LAST - FAKE_PORT_FIRST))
+
+function nextFakePort() {
+  const port = fakePortNext
+  fakePortNext = port + 1 >= FAKE_PORT_LAST ? FAKE_PORT_FIRST : port + 1
+  return port
+}
+
 function startServer(routes) {
-  server = Bun.serve({
-    port: 0,
-    async fetch(req) {
-      const u = new URL(req.url)
-      const key = `${req.method} ${u.pathname}`
-      const handler = routes[key] || routes[u.pathname]
-      if (!handler) return new Response(JSON.stringify({ code: 404, message: "not found" }), { status: 404 })
-      return handler(req, u)
-    },
-  })
-  process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
-  return server
+  let refusal
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const port = nextFakePort()
+    try {
+      server = Bun.serve({
+        port,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          const u = new URL(req.url)
+          const key = `${req.method} ${u.pathname}`
+          const handler = routes[key] || routes[u.pathname]
+          if (!handler) return new Response(JSON.stringify({ code: 404, message: "not found" }), { status: 404 })
+          return handler(req, u)
+        },
+      })
+    } catch (e) {
+      refusal = e
+      if (e?.code !== "EADDRINUSE") throw e
+      continue
+    }
+    process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
+    return server
+  }
+  throw new Error(`the fake server found no free loopback port: ${refusal?.message ?? refusal}`)
 }
 
 test("decodes JWT claims and converts hex user id to decimal", () => {
@@ -976,6 +1003,11 @@ test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (ma
         ? new Response(sse, { headers: { "content-type": "text/event-stream" } })
         : Response.json({ choices: [{ message: { content: "2" } }] })
     },
+    "POST /api/web/llm/v2/models": async (req) => {
+      rawBody = await req.text()
+      seen = JSON.parse(rawBody)
+      return Response.json({ data: [] })
+    },
   })
   const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
   const cases = [
@@ -1036,6 +1068,12 @@ test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (ma
     expect(seen.messages[0].reasoning).toBeUndefined()
     expect(seen.messages[0].reasoning_content).toEqual("x")
   }
+  // the rewrite is scoped to chat-completions: the same model on another
+  // path reaches fetch with its body untouched.
+  const otherPath = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+  const otherBody = JSON.stringify({ model: "sn-sensenova-6-8-flash", messages: [otherPath] })
+  await loader.fetch(`${loader.baseURL}/models`, { method: "POST", body: otherBody })
+  expect(seen).toEqual(JSON.parse(otherBody))
 })
 
 test("a relative URL input bypasses the optional rewrite safely and reaches fetch unchanged", async () => {
@@ -1187,6 +1225,103 @@ test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839
   expect(res.status).toBe(429)
   expect(res.headers.get("retry-after")).toBeNull()
   expect(await res.text()).toBe(body)
+})
+
+test("a 200109 restriction with a non-JSON or credential-echoing body strips HTML tags, masks tokens and caps length (#2400)", async () => {
+  const opaqueAccess = "rac_opaque_access_token_987654"
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": () =>
+      new Response(
+        `<html><body><h1>受限 [200109]</h1><p>token=${opaqueAccess} ${otherJwt} Bearer secretBearer888 ${"长".repeat(260)}</p></body></html>`,
+        { status: 429, headers: { "content-type": "text/html" } },
+      ),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: opaqueAccess, expires: Date.now() + 3600_000 }))
+  const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+  expect(res.status).toBe(429)
+  const { error } = await res.json()
+  expect(error.code).toBe(200109)
+  expect(error.message).toContain("受限 [200109]")
+  expect(error.message).toContain("Bearer …")
+  expect(error.message).not.toContain(opaqueAccess)
+  expect(error.message).not.toContain("eyJzdWIi")
+  expect(error.message).not.toContain("secretBearer888")
+  expect(error.message).not.toMatch(/<[a-z/]/i)
+  expect(error.message.length).toBeLessThanOrEqual(240)
+  server.stop(true)
+  server = null
+})
+
+test("a 200109 restriction masks URL-encoded, HTML-entity and \\/-escaped tokens, including across the cut (#2400)", async () => {
+  const b64Access = "Zq9+fK3/xYw7mN2pQ8rT5v=="
+  const encoded = encodeURIComponent(b64Access)
+  const cases = [
+    `${"x".repeat(155)} [200109] cb?access_token=${encoded} tail`,
+    `<html><body><h1>受限 [200109]</h1><p>Zq9&#43;fK3&#x2F;xYw7mN2pQ8rT5v&#61;&#61;</p></body></html>`,
+    `受限 [200109] {"callback":"https:\\/\\/x\\/Zq9+fK3\\/xYw7mN2pQ8rT5v=="}`,
+  ]
+  for (const body of cases) {
+    startServer({
+      "POST /api/web/llm/v2/chat/completions": () =>
+        new Response(body, { status: 429, headers: { "content-type": "text/html" } }),
+    })
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: b64Access, expires: Date.now() + 3600_000 }))
+    const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+    })
+    const { error } = await res.json()
+    expect(error.code).toBe(200109)
+    expect(error.message).not.toContain("Zq9")
+    expect(error.message).not.toContain("xYw7")
+    server.stop(true)
+    server = null
+  }
+})
+
+test("vendorSaid masks echoed credentials in JSON failure messages on refresh and API reads (#2400)", async () => {
+  const b64Refresh = "Zq9+fK3/xYw7mN2pQ8rT5v=="
+  const b64Access = "Ac8+gL4/yZx8nO3qR9sU6w=="
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")
+  const expiredTok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) - 60 })
+  startServer({
+    "POST /api/web/auth/v1/refresh": () =>
+      Response.json(
+        { code: 100002, message: "params_invalid_error", details: `rejected ${b64Refresh} and ${otherJwt}` },
+        { status: 400 },
+      ),
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 500, message: `balance failed for ${b64Access}` }, { status: 500 }),
+    "GET /api/web/office/v3/setting_info": () =>
+      Response.json({ code: 500, message: `setting failed for ${b64Access}` }, { status: 500 }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u1 = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: expiredTok,
+    refresh: b64Refresh,
+    expires: Date.now() - 60_000,
+  }))
+  expect(u1.error).toContain("rejected")
+  expect(u1.error).not.toContain("Zq9")
+  expect(u1.error).not.toContain("eyJzdWIi")
+
+  const u2 = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: b64Access,
+    refresh: "rt-unused",
+    expires: Date.now() + 3600_000,
+  }))
+  expect(u2.error).toContain("balance failed for")
+  expect(u2.error).not.toContain("Ac8")
+  server.stop(true)
+  server = null
 })
 
 test("a chat goes with the desktop client's headers, not the agent's (plugins#2290)", async () => {
@@ -2727,6 +2862,25 @@ function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted =
 
 const claimable = () => ({ enabled: true, status: "claimable", business_date_timestamp: Date.now() })
 
+// plugins#2473: a fake's listening port and a client's local port overlapped
+// under load, and the check-in's setting_info read failed to connect. The fake
+// now stays below the common default ":0" ranges and answers on its own port.
+test("the check-in fake avoids the ports ':0' hands out, and answers there (plugins#2473)", async () => {
+  // below the common default start of the ":0" range
+  const ephemeralFirst = 32768
+  for (let round = 0; round < 5; round++) {
+    const calls = raccoon2211Server({ claim: claimable(), bills: () => [] })
+    const port = server.port
+    expect(port).toBeGreaterThanOrEqual(1024)
+    expect(port).toBeLessThan(ephemeralFirst)
+    const res = await fetch(`http://127.0.0.1:${port}/api/web/office/v3/setting_info`)
+    expect(res.status).toBe(200)
+    // the request reached this instance, not one still shutting down
+    expect(calls.all).toEqual(["GET /api/web/office/v3/setting_info"])
+    server.stop(true)
+  }
+})
+
 test("credits waiting to be claimed read captcha, with where to claim them, and are never claimed (plugins #2211)", async () => {
   const today = _internal.beijingTodayKey()
   const yesterday = beijingDayBefore(today)
@@ -2738,7 +2892,7 @@ test("credits waiting to be claimed read captcha, with where to claim them, and 
   expect(r.message).toContain("待领取")
   expect(r.message).toContain("24:00")
   expect(r.message).toContain("资源用量 › 积分明细")
-  expect(r.message).toContain("https://xiaohuanxiong.com/work")
+  expect(r.message).toContain("https://www.xiaohuanxiong.com/work")
   expect(r.message).not.toContain("已签到")
   expect(calls.claimAsked).toEqual([])
 })
@@ -2823,7 +2977,7 @@ test("credits waiting to be claimed put a button on the card that opens Raccoon'
   // the click: Raccoon's own page, opened in the browser, and no request
   const sent = calls.all.length
   const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
-  expect(r.url).toBe("https://xiaohuanxiong.com/work")
+  expect(r.url).toBe("https://www.xiaohuanxiong.com/work")
   expect(r.messages.zh).toContain("领取积分")
   expect(r.message).toContain("browser")
   expect(calls.all.length).toBe(sent)
@@ -2864,4 +3018,18 @@ test("no claim button for a magpie without card buttons, credits claimed, or a d
   _internal.claimWaiting.clear()
   raccoon2211Server({ claim: claimable(), bills: () => [] })
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+})
+
+test("the site is www.xiaohuanxiong.com, which a WAF serves where it turns the bare domain away (plugins#2429)", async () => {
+  delete process.env.RACCOON_MAIN_SITE_URL
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const config = {}
+  await hooks.config(config)
+  expect(config.provider.raccoon.api).toBe("https://www.xiaohuanxiong.com/api/web/llm/v2")
+  expect(_internal.CLAIM_PAGE).toBe("https://www.xiaohuanxiong.com/work")
+  // the override still wins
+  process.env.RACCOON_MAIN_SITE_URL = "https://xiaohuanxiong.com/"
+  const again = {}
+  await hooks.config(again)
+  expect(again.provider.raccoon.api).toBe("https://xiaohuanxiong.com/api/web/llm/v2")
 })

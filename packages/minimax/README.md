@@ -233,6 +233,15 @@ names no model, so the request's model is added to its message
 (`… (2056) (model: MiniMax-M4)`), and magpie rests that model alone, not
 the whole account.
 
+MiniMax's 1008 ("insufficient balance") on a chat is one model's refusal.
+An account without an M Plan gets it for DeepSeek-Flash, while
+MiniMax-M3.1-Flash still answers on the same account. It goes on as a 403
+that says the model isn't available to the account (`model DeepSeek-Flash
+is not available to this MiniMax Code account (MiniMax 1008): …`). magpie
+rests that model alone, and the account's other models are asked as
+before. MiniMax Code's own model list shows DeepSeek-Flash to every
+account, so the plugin lists it too.
+
 ## The international site from mainland China
 
 `minimax-code-global` needs a network outside mainland China. From a
@@ -281,6 +290,13 @@ M4 is given 1,048,536 and 262,144: on MiniMax Code's endpoint an input of
 1,048,536 tokens is answered and one of 1,048,546 is refused, and
 max_tokens of 262,144 is accepted where 262,145 is refused. Its config
 declares 400,000/128,000 and offers 1,000,000 at higher usage.
+
+Where the config offers a longer window than the one it gives
+(`context_window_options`), magpie is told it as the most the model's
+window may be raised to (`maxContext`): DeepSeek-Flash is told 400K, as
+MiniMax Code's picker defaults to, and can be raised to 1M in magpie,
+which MiniMax Code bills at higher usage. M4's measured window is already
+above its 1M option.
 
 Variants map to what MiniMax Code sends:
 - a level is adaptive thinking at that effort, which becomes

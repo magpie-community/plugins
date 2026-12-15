@@ -121,3 +121,9 @@ test("Brave's wrapper and its own binary in one install directory count as one b
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("SenseNova prefers its own configured browser over system browsers", () => {
+  const env = { MAGPIE_SENSENOVA_BROWSER: process.execPath }
+  const available = browserCandidates(undefined, { env })
+  expect(available[0]).toBe(process.execPath)
+})

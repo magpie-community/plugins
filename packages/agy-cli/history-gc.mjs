@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { randomBytes } from "node:crypto"
 import { processExists } from "./proc.mjs"
+import { OLD_STATE_DIR, STATE_DIR } from "./account.mjs"
 
 // agy keeps every session it opens on disk, in its folder's
 // antigravity-cli/conversations/<id>.pb and antigravity-cli/brain/<id>/,
@@ -235,6 +236,15 @@ export async function removeSessionFiles(agyDir, id, cutoff) {
   return removed ? "removed" : links ? "kept" : "gone"
 }
 
+function movedStateDir(file, agyDir) {
+  if (typeof file !== "string" || typeof agyDir !== "string") return agyDir
+  const folder = path.dirname(path.resolve(file))
+  if (path.basename(folder) !== STATE_DIR) return agyDir
+  const oldPrefix = path.join(path.dirname(folder), OLD_STATE_DIR) + path.sep
+  if (!agyDir.startsWith(oldPrefix) || fs.existsSync(agyDir)) return agyDir
+  return path.join(folder, agyDir.slice(oldPrefix.length))
+}
+
 // pruneHistory removes the sessions the bridge opened that were last used
 // over ttlMs ago and that held() (the ids an agy of the bridge holds and
 // the parked ones; it throws when it can't tell) doesn't name. At most
@@ -259,7 +269,7 @@ export async function pruneHistory({ file, ttlMs, held, now, minGapMs = HOUR_MS 
     for (const [id, entry] of Object.entries(made.sessions)) {
       const at = Number(entry?.at)
       if (!Number.isFinite(at) || at > cutoff || keep.has(id)) continue
-      const how = await removeSessionFiles(entry.dir, id, cutoff)
+      const how = await removeSessionFiles(movedStateDir(file, entry.dir), id, cutoff)
       if (how === "kept") kept.push(id)
       else removed.push({ id, at })
     }

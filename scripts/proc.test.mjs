@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { processAlive, processExists, processProbe, processStatus, processZombie } from "./proc.mjs";
+import { browserTargets } from "./sync-browser.mjs";
 import { procTargets } from "./sync-proc.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -89,30 +90,32 @@ test("non-Linux platforms do not require procfs", () => {
 });
 
 test("runtime proc copies match the canonical implementation", () => {
-  assert.equal(procTargets.length, 17);
+  const importers = {
+    "agent-console": ["index.mjs", "daemon/src/util/proc.ts"],
+    "agent-office": ["lib/scan.mjs", "lib/jump.mjs"],
+    "agy-cli": ["index.mjs"],
+    deepzora: ["bridge.mjs"],
+    "gcp-ai": ["lib/lock.mjs"],
+    gumloop: ["gumloop.mjs"],
+    goanyapi: ["src/auth.ts"],
+    "kimi-desktop": ["adapter.mjs"],
+    nanobot: ["runtime.mjs", "bridge.mjs"],
+    "nowledge-mem-agent": ["lib/files.mjs"],
+    "page-harnessweight": ["harnessweight.hooks.mjs"],
+    "reasonix-desktop": ["bridge.mjs"],
+    "respire-memory": ["lock.mjs"],
+    search1api: ["src/auth.ts"],
+    "window-warmup": ["src/store.ts"],
+  };
+  for (const path of browserTargets) {
+    const [, name, ...parts] = path.split("/");
+    (importers[name] ??= []).push(parts.join("/"));
+  }
+  assert.equal(procTargets.length, Object.keys(importers).length);
   for (const relative of procTargets) {
     const target = `${root}${relative}`;
     assert.deepEqual(readFileSync(target, "utf8"), canonical, relative);
     const name = relative.split("/")[1];
-    const importers = {
-      "agent-console": ["index.mjs", "daemon/src/util/proc.ts"],
-      "agent-office": ["lib/scan.mjs", "lib/jump.mjs"],
-      "agy-cli": ["index.mjs"],
-      astudio: ["browser.mjs"],
-      deepzora: ["bridge.mjs"],
-      "gcp-ai": ["lib/lock.mjs"],
-      gumloop: ["gumloop.mjs"],
-      goanyapi: ["src/auth.ts"],
-      "kimi-desktop": ["adapter.mjs"],
-      mclaw: ["browser.mjs"],
-      nanobot: ["runtime.mjs", "bridge.mjs"],
-      "nowledge-mem-agent": ["lib/files.mjs"],
-      "page-harnessweight": ["harnessweight.hooks.mjs"],
-      "reasonix-desktop": ["bridge.mjs"],
-      "respire-memory": ["lock.mjs"],
-      search1api: ["src/auth.ts"],
-      "window-warmup": ["src/store.ts"],
-    };
     for (const importer of importers[name]) {
       assert.match(
         readFileSync(`${root}packages/${name}/${importer}`, "utf8"),

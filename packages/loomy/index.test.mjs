@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach, setSystemTime } from "bun:test"
 import { LoomyAuthPlugin, _internal } from "./index.mjs"
 import { fakeLoomy } from "./fake.mjs"
 
@@ -15,11 +15,13 @@ beforeAll(async () => {
   fake = fakeLoomy()
   process.env.LOOMY_POINTS_BASE_URL = fake.gatewayUrl
   process.env.LOOMY_XFYUN_BASE_URL = fake.accountUrl
+  process.env.LOOMY_WEB_BASE_URL = fake.webUrl
 })
 
 afterAll(() => {
   fake.account.stop(true)
   fake.gateway.stop(true)
+  fake.web.stop(true)
 })
 
 beforeEach(async () => {
@@ -131,10 +133,13 @@ describe("a 401 or 403 from something on the way", () => {
   })
 
   test("a check-in fails, it doesn't say the sign-in expired", async () => {
-    fake.state.denied = waf(403)
+    saved.webSession = fake.state.webSession
+    fake.state.checkInReply = waf(403)
     const result = await plugin.auth.checkin(getAuth)
     expect(result.outcome).toBe("failed")
     expect(result.message).toContain("HTTP 403")
+    expect(result.message).toContain("Access denied")
+    expect(result.signIn).toBeUndefined()
   })
 })
 
@@ -718,69 +723,180 @@ describe("videos (Sun QAQ on Discord)", () => {
   })
 })
 
-describe("checkin", () => {
-  test("the day's first call claims the grant, a repeat is done", async () => {
-    // the daily wallet moves 3000 → 5000 on the day's first call: claimed
+describe("checkin (plugins#2489)", () => {
+  const withWeb = () => (saved = { ...saved, webSession: fake.state.webSession })
+  const sent = () => fake.state.checkInCalls.map((c) => JSON.parse(c.body))
+
+  test("checks in on the website with the cookie and Beijing's day", async () => {
+    withWeb()
     const result = await plugin.auth.checkin(getAuth)
-    expect(result.outcome).toBe("claimed")
-    expect(result.credit).toBe(2000)
+    expect(fake.state.checkInCalls).toHaveLength(1)
+    const call = fake.state.checkInCalls[0]
+    expect(call.method).toBe("POST")
+    expect(call.path).toBe("/api/workspace/points/daily-check-in")
+    expect(call.headers.cookie).toBe("loomy_web_session=web-sess-1")
+    expect(call.headers["content-type"]).toBe("application/json")
+    // the gateway session never goes to the website
+    expect(call.headers.token).toBeUndefined()
+    expect(call.headers.authorization).toBeUndefined()
+    const today = _internal.businessDate()
+    expect(sent()).toEqual([{ businessDate: today }])
+    expect(fake.state.checkedIn[today]).toBe(true)
+    // confirmed for the day by the vendor's own reply, with what it said
+    expect(result.outcome).toBe("done")
+    expect(result.message).toContain(today)
     expect(result.message).toContain("5000")
-    expect(fake.state.firstLoginCalls).toBe(1)
-    // the endpoint answers success on a repeat too, but the wallet is flat:
-    // done, not a second claim
+    expect(result.until).toBe(new Date(Date.parse(`${today}T16:00:00Z`)).toISOString())
+    // the old gateway press, whose success credited nothing, isn't sent
+    expect(fake.state.firstLoginCalls).toBe(0)
+  })
+
+  // the reply names the day's state: a repeat answers the same claimed /
+  // 5000 / the day, so it is the day confirmed again, never a second grant
+  test("a repeat is done, not a new claim", async () => {
+    withWeb()
+    const first = await plugin.auth.checkin(getAuth)
     const again = await plugin.auth.checkin(getAuth)
-    expect(again.outcome).toBe("done")
-    expect(again.credit).toBeUndefined()
-    expect(fake.state.firstLoginCalls).toBe(2)
-  })
-
-  test("a refused session says the sign-in expired", async () => {
-    saved = { type: "oauth", access: "gone", expires: 0 }
-    await expect(plugin.auth.checkin(getAuth)).rejects.toThrow(/失效/)
-  })
-
-  test("a failed pre-read is failed, not silently done", async () => {
-    const realFetch = globalThis.fetch
-    globalThis.fetch = (input, init) => {
-      const url = typeof input === "string" ? input : String(input?.url ?? input)
-      // fail only the records read; the first-login POST still goes through
-      if (String(url).includes("/api/v2/points/records")) return new Response("boom", { status: 502 })
-      return realFetch(input, init)
+    expect(fake.state.checkInCalls).toHaveLength(2)
+    for (const r of [first, again]) {
+      expect(r.outcome).toBe("done")
+      expect(r.credit).toBeUndefined()
     }
-    try {
+    expect(again.message).toBe(first.message)
+  })
+
+  // the issue's case: the gateway answers first-login with success while
+  // its records hold nothing earned today and the day's debits come from
+  // the permanent wallet. An account without the website cookie fails
+  // saying what it lacks, and sends nothing
+  test("no website session: failed, nothing sent, never 「已签到」", async () => {
+    const earned = await (
+      await fetch(`${fake.gatewayUrl}/api/v1/points/records?recordType=earned`, { headers: { token: saved.access, Authorization: `Bearer ${saved.access}` } })
+    ).json()
+    expect(earned.data.list.every((r) => r.dailyCycleDate === "2026-12-13")).toBe(true)
+    const debits = await (await fetch(`${fake.gatewayUrl}/api/v1/points/records`, { headers: { token: saved.access, Authorization: `Bearer ${saved.access}` } })).json()
+    expect(debits.data.list[0]).toMatchObject({ consumeSource: "permanent", dailyCycleDate: "" })
+    for (const webSession of [undefined, "", "   ", "a b; c"]) {
+      saved = { ...saved, webSession }
       const result = await plugin.auth.checkin(getAuth)
       expect(result.outcome).toBe("failed")
-      expect(result.message).toContain("无法读取签到前余额")
-      expect(fake.state.firstLoginCalls).toBe(0)
-    } finally {
-      globalThis.fetch = realFetch
+      expect(result.message).toContain("loomy_web_session")
+      expect(result.message).not.toContain("已签到")
+    }
+    expect(fake.state.checkInCalls).toHaveLength(0)
+    expect(fake.state.firstLoginCalls).toBe(0)
+  })
+
+  test("a website that refuses the cookie fails and keeps the sign-in", async () => {
+    saved = { ...saved, webSession: "stale" }
+    const result = await plugin.auth.checkin(getAuth)
+    expect(result.outcome).toBe("failed")
+    expect(result.message).toContain("HTTP 401")
+    expect(result.message).toContain("loomy_web_session")
+    expect(result.signIn).toBeUndefined()
+  })
+
+  // the reporter's bytes: {} with the cookie is 400 INVALID_REQUEST; the
+  // plugin always sends businessDate, so this is the vendor changing its mind
+  test("a 400 INVALID_REQUEST says so, not done", async () => {
+    withWeb()
+    fake.state.checkInReply = { status: 400, body: JSON.stringify({ success: false, error: { code: "INVALID_REQUEST" } }) }
+    const result = await plugin.auth.checkin(getAuth)
+    expect(result.outcome).toBe("failed")
+    expect(result.message).toContain("HTTP 400")
+    expect(result.message).toContain("INVALID_REQUEST")
+  })
+
+  test("a 200 that doesn't confirm today is not done", async () => {
+    withWeb()
+    const today = _internal.businessDate()
+    const replies = [
+      { success: false, data: { dailyCheckIn: { status: "claimed", amount: 5000, businessDate: today } } },
+      { success: true },
+      { success: true, data: { dailyCheckIn: { status: "available", amount: 5000, businessDate: today } } },
+      { success: true, data: { dailyCheckIn: { status: "claimed", amount: 5000, businessDate: "2026-12-13" } } },
+      { code: "000000", desc: "ok", data: { dailyBalance: 5000 } },
+    ]
+    for (const body of replies) {
+      fake.state.checkInReply = { status: 200, body: JSON.stringify(body) }
+      const result = await plugin.auth.checkin(getAuth)
+      expect(result.outcome).toBe("failed")
+      expect(result.message).toContain("未确认")
     }
   })
 
-  // a reply that fails says what its body said, not only the status
-  // (plugins#2342): a JSON body's message field, and the words of one that
-  // isn't JSON
-  test("a failed refresh says what the reply's body said", async () => {
-    const realFetch = globalThis.fetch
-    const answers = [
-      ['{"code":500,"message":"points gateway overloaded"}', "points gateway overloaded"],
-      ["<html><body><p>upstream timed out</p></body></html>", "upstream timed out"],
-    ]
-    try {
-      for (const [body, said] of answers) {
-        fake.state.reset()
-        globalThis.fetch = (input, init) => {
-          const url = typeof input === "string" ? input : String(input?.url ?? input)
-          if (String(url).includes("/api/v1/points/first-login")) return new Response(body, { status: 502 })
-          return realFetch(input, init)
-        }
-        const result = await plugin.auth.checkin(getAuth)
-        expect(result.outcome).toBe("failed")
-        expect(result.message).toContain(`每日积分刷新失败：Loomy 接口返回 HTTP 502：${said}`)
-      }
-    } finally {
-      globalThis.fetch = realFetch
+  test("a login redirect is a stale cookie, not a check-in", async () => {
+    withWeb()
+    fake.state.checkInReply = { status: 302, type: "text/html", body: "" }
+    const result = await plugin.auth.checkin(getAuth)
+    expect(result.outcome).toBe("failed")
+    expect(result.message).toContain("HTTP 302")
+  })
+
+  test("a pasted Cookie header or name=value is cut to the value", () => {
+    expect(_internal.webSessionOf("abc123")).toBe("abc123")
+    expect(_internal.webSessionOf("loomy_web_session=abc123")).toBe("abc123")
+    expect(_internal.webSessionOf("x=1; loomy_web_session=abc123; y=2")).toBe("abc123")
+    expect(_internal.webSessionOf("x=1; y=2")).toBe("")
+    expect(_internal.webSessionOf("abc\r\n123")).toBe("")
+  })
+
+  test("a signed-out account throws", async () => {
+    saved = { type: "oauth", access: "", webSession: fake.state.webSession }
+    await expect(plugin.auth.checkin(getAuth)).rejects.toThrow(/未登录/)
+  })
+})
+
+// Beijing's day from the instant, in whatever zone the machine is in (the
+// suite runs under TZ=UTC, Pacific/Kiritimati and Pacific/Pago_Pago)
+describe("businessDate is Beijing's day", () => {
+  afterEach(() => setSystemTime())
+
+  test("the day turns at 16:00 UTC", () => {
+    expect(_internal.businessDate(Date.parse("2026-12-14T15:59:59.999Z"))).toBe("2026-12-14")
+    expect(_internal.businessDate(Date.parse("2026-12-14T16:00:00.000Z"))).toBe("2026-12-15")
+    expect(_internal.businessDate(Date.parse("2026-12-13T16:00:00.000Z"))).toBe("2026-12-14")
+    // a year's turn
+    expect(_internal.businessDate(Date.parse("2026-12-31T16:00:00.000Z"))).toBe("2027-01-01")
+  })
+
+  test("the check-in sends Beijing's day on each side of its midnight", async () => {
+    saved = { ...saved, webSession: fake.state.webSession }
+    for (const [at, day] of [
+      ["2026-12-14T15:59:59.000Z", "2026-12-14"],
+      ["2026-12-14T16:00:01.000Z", "2026-12-15"],
+      // 08:00 UTC-11 on 12-13 is already the 14th in Beijing
+      ["2026-12-13T19:00:00.000Z", "2026-12-14"],
+      // 23:00 UTC+14 on 12-14 is still the 14th in Beijing
+      ["2026-12-14T09:00:00.000Z", "2026-12-14"],
+    ]) {
+      setSystemTime(new Date(at))
+      const result = await plugin.auth.checkin(getAuth)
+      expect(JSON.parse(fake.state.checkInCalls.at(-1).body)).toEqual({ businessDate: day })
+      expect(result.outcome).toBe("done")
+      expect(result.message).toContain(day)
     }
+  })
+})
+
+describe("sign-in keeps the website session (plugins#2489)", () => {
+  test("SMS and paste keep it; left empty, the account has none", async () => {
+    const sms = plugin.auth.methods.find((m) => m.label.includes("SMS"))
+    const paste = plugin.auth.methods.find((m) => m.label.includes("Paste"))
+    for (const m of [sms, paste]) {
+      const p = m.prompts.find((x) => x.key === "webSession")
+      expect(p.type).toBe("password")
+      expect(p.required).toBe(false)
+      expect(p.validate("")).toBeUndefined()
+      expect(p.validate("loomy_web_session=w1")).toBeUndefined()
+      expect(p.validate("a b")).toBeString()
+    }
+    const flow = await sms.authorize({ phone: "13800138000", webSession: "loomy_web_session=w1" })
+    expect((await flow.callback("123456")).webSession).toBe("w1")
+    const bare = await sms.authorize({ phone: "13800138000" })
+    expect("webSession" in (await bare.callback("123456"))).toBe(false)
+    expect((await (await paste.authorize({ session: "s", webSession: "w2" })).callback()).webSession).toBe("w2")
+    expect(await paste.authorize({ session: "s", webSession: "a b; c" })).toMatchObject({ type: "failed" })
   })
 })
 

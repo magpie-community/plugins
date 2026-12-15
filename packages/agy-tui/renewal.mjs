@@ -3,8 +3,7 @@
 // and RENEWAL_STALLED of packages/agy-cli/usage.mjs's (each package is
 // published alone): a change to one goes to the other. cannotRenew and
 // stalledRenewal are this copy's own.
-import fs from "node:fs"
-import path from "node:path"
+import { readTokenText } from "./account.mjs"
 
 // renewalStalled is whether agy's output, its diagnostic log lines
 // included, says agy's renewal of its stored sign-in never got Google's
@@ -40,7 +39,7 @@ export const RENEWAL_STALLED = "agy couldn't renew its Google sign-in: the renew
 // parseStored "unknown").
 export function cannotRenew(home) {
   let stored
-  try { stored = JSON.parse(fs.readFileSync(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8")) } catch { return false }
+  try { stored = JSON.parse(readTokenText(home)) } catch { return false }
   const token = stored?.token
   if (!token || typeof token !== "object") return false
   return !(typeof token.refresh_token === "string" && token.refresh_token !== "")

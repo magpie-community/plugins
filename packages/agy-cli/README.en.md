@@ -8,6 +8,56 @@ an `agy` process.
 **[中文 → README.md](README.md)** · Provenance, licensing and migration notes:
 [NOTICE.md](NOTICE.md)
 
+## Clients that rewrite history
+
+A client that may replace its own earlier turns — folding them into a summary,
+compacting, or editing them — declares it with `x-client-history: rewrite`, and
+sends `x-magpie-session` with a stable id of its own for the conversation,
+distinct from every other independent conversation. Both headers go on every
+request of that conversation: a request without the declaration is keyed by its
+opening again, and gets a session of its own. Without a session id there is
+nothing that names the conversation across a rewrite, so the declaration
+changes nothing.
+
+Magpie hands a plugin only the client headers a provider lists in its
+`passHeaders`: `X-Magpie-*` is the prefix Magpie sets itself and, like auth and
+connection headers, can never be listed. The Web UI does not offer the field for
+plugin-backed providers yet, so add it by hand to the `agy-cli` provider in
+`~/.config/magpie/providers.json`:
+
+```json
+{ "passHeaders": ["X-Client-History"] }
+```
+
+(or through the UI once it offers the field). Without it the header arrives
+empty, and the plugin behaves as before, keyed by its opening.
+
+It comes with one obligation: rewrite history only between turns, never while a
+tool result is still on its way. Ordinary edits are fine, and rewriting a turn
+whose results were already delivered is what this is for.
+
+With the declaration, the session id replaces the opening message in the
+process key, so a rewritten opening keeps the conversation's agy. On an
+incompatible history between turns, a compatible idle agy opens a new ACP
+session in its existing workspace: the bridge logs `reason=history_replay` and
+sends the client's current transcript, subject to the usual replay limits, so
+the rewritten turns stay out of agy's context.
+
+The limits are agy's own. An evicted process, or one whose instructions, tools
+or model changed, cannot be reused, and the conversation starts on a new one. A
+reused workspace does not guarantee a cache hit.
+
+A fold the client makes keeps the live agy session only while that session is
+well under the model's window: once its last answer read more than half of
+what the window leaves after the model's output (229,376 tokens for Gemini 4
+Neon), the fold opens a new session with the client's transcript, so a client
+that folds near its limit gets the room it made (0.1.259, plugins#2490;
+before, agy's session kept every folded turn and a client that folds at 85%
+folded on every turn). Message-reducing folds mid tool turn, rebase resumes
+across a fold, and back-to-back folds on consecutive turns (e.g. a client with
+a lower custom threshold) also start a new session instead of looping, while
+in-place tool-result clearing (#2205) still keeps the live session (0.1.260).
+
 ## What it is
 
 The plugin runs as a Magpie provider. A client sends an Anthropic Messages
@@ -334,7 +384,7 @@ After installing, sign in from Magpie; no terminal needed.
    name it, Google is asked once with agy's stored token, see "What it is").
    To add another Google account, click agy-cli's Add another account (or
    Sign in) and pick "Add another Google account". The new account gets an
-   agy home of its own (under `~/.local/state/magpie-agy-bridge/accounts/`),
+   agy home of its own (under `~/.local/state/agy-bridge/accounts/`),
    and agy keeps its sign-in in a file there, leaving the account in the
    system keyring as it is. Each account has its own row and its own usage,
    and is switched and rotated like any provider's accounts.
@@ -458,7 +508,7 @@ reads the same file and goes to that gateway instead of your Google account,
 so `/usage` gets only `groups: []`. Since 0.1.148 every agy the plugin starts
 (turns and usage) gets a folder without the gateway: the bridge's own when
 the sign-in is in the system keyring, and
-`~/.local/state/magpie-agy-bridge/agy-own` when it is a file in `~/.gemini`
+`~/.local/state/agy-bridge/agy-own` when it is a file in `~/.gemini`
 (no keyring, or over SSH). That folder links every entry of `~/.gemini`;
 only `config/config.json` differs, without `gateway` and `models`. Your
 `~/.gemini` is not changed (plugins#1591).
@@ -526,7 +576,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | How long a reclaimed session stays resumable (6 hours) |
 | `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | How long after its last use a session the plugin opened is removed from agy's folder, `conversations/` and `brain/` (48 hours, at least twice the resume time; `0` turns it off; or `magpie plugin options agy-cli '{"history_ttl_ms":0}'`). Only sessions the plugin wrote down in `made-sessions.json` go: never your own agy conversations, a session in use or still resumable, or one written to since (0.1.220, #2024) |
-| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | Where resumable session records are kept |
+| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/agy-bridge/sessions.json` | Where resumable session records are kept |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | After this long, a still-running client tool gets a "still running" reply |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 s / 5 min / 30 min | Limits for process startup, agy silence, and waiting on a client tool result |
 | `AGY_BRIDGE_SESSION_MCP_MS` | 6000 | agy loads a session's MCP servers, the client's tools among them, seconds after the session opens, and gives them 5s. If they miss it, its log says `Failed to preload the session's MCP servers`, and every prompt of that session goes without the client's tools (#2297). A session that declares tools waits, before its first prompt, for agy to log `Preloading N MCP servers of the session`, then this long with no failure. A failed session opens again in a new agy, twice at most, and then the request fails with a 502. If the preload line doesn't come within this time, the session goes on, and that agy isn't waited for again. Neither is an agy whose earlier session had them |

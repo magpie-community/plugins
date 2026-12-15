@@ -1533,7 +1533,12 @@ function isOverInferHubLimit(bytes, codeOrText) {
   return bytes > INFERHUB_BODY_LIMIT && /InferHub\.001001005\b/.test(String(codeOrText ?? ""))
 }
 
-/** A 401/400 that only means the temporary AK/SK/security-token went stale. */
+/**
+ * Whether an error BODY says the temporary AK/SK/security token went stale.
+ * This reads the body only; the HTTP status is decided by the caller. The chat
+ * path sends a matching 401, 400 or even 403 through STS renewal, while other
+ * request paths renew only on a 401.
+ */
 function isStaleCredential(text) {
   return /APIG\.0(301|307|602)|security token has expired|verify ak sk signature fail/i.test(String(text ?? ""))
 }
@@ -2064,9 +2069,10 @@ function gatewayRefusedResponse(text) {
  * - `TM.00001041` (a 400, or a 200's first event) is retried, re-signed, until
  *   a session frees or the budget runs out — then a 429, which magpie fails
  *   over on;
- * - a stale credential (401, `APIG.0602`) is renewed once and the request sent
- *   again; when STS turns the renewal away for good, a 401 marks the sign-in,
- *   and when it only fails for now, a 503 keeps it;
+ * - a stale credential (HTTP 401, or a body carrying stale-token words such
+ *   as `APIG.0602` — including on a 403) is renewed once and the request sent
+ *   again; STS turning the refresh token down for good marks the sign-in
+ *   expired, while a temporary renewal failure is a 503 that keeps it;
  * - `benefit not found` on a day not yet claimed claims it and sends again;
  *   otherwise the model goes as the account's builtin one, if it has it;
  * - a 200 carrying only an error (a spent quota, an unknown model) becomes a
@@ -2591,7 +2597,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       const again = await dailyCampaigns(cred, fetcher)
       const seen = again.items?.find((it) => sameCampaign(it, item))
       if (isClaimedToday(seen) && seen.status !== "CLAIMED") {
-        results.push({ outcome: "done", message: "今天已领取" })
+        results.push(doneOutcome(seen, credit))
         continue
       }
       kept.push(leftHere)
@@ -2599,7 +2605,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       continue
     }
     if (isClaimedToday(item)) {
-      results.push({ outcome: "done", message: "今天已领取" })
+      results.push(doneOutcome(item, credit))
       continue
     }
     if (!item.claimable) {
@@ -2617,7 +2623,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       const again = await dailyCampaigns(cred, fetcher)
       const seen = again.items?.find((it) => sameCampaign(it, item))
       if (isClaimedToday(seen)) {
-        results.push({ outcome: "done", message: "今天已领取" })
+        results.push(doneOutcome(seen, credit))
         continue
       }
       if (isIneligibleClaim(claimed)) {
@@ -2657,7 +2663,11 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
     credit = claimed.reduce((sum, result) => sum + (result.credit ?? 0), 0)
     message = credit > 0 ? `+${credit} 积分` : "已领取"
   } else if (done.length > 0) {
+    // In already (the IDE, the CodeArts Desktop, or magpie before), so the
+    // card can still say what the day's check-in gave (Dark_Modest on
+    // Discord): each campaign's own listed amount.
     outcome = "done"
+    credit = done.reduce((sum, result) => sum + (result.credit ?? 0), 0)
     message = "今天已领取"
   } else {
     outcome = "ineligible"
@@ -2670,6 +2680,12 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
   if (kept.length === 1) answer.unconfirmed = kept[0]
   else if (kept.length > 1) answer.unconfirmed = kept
   return answer
+}
+
+/** A daily campaign found in already today, with what its list says it gives. */
+function doneOutcome(item, credit) {
+  const got = num(item?.benefitAmount) || credit
+  return { outcome: "done", ...(got > 0 ? { credit: got } : {}), message: "今天已领取" }
 }
 
 /** The outcome of a check-in that went through, with the grant the ledger keeps. */
@@ -3097,10 +3113,12 @@ function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now
     }
   }
 
-  // Keep the package total on top, then the per-bucket breakdown, then the
-  // separate free pool.
+  // The per-bucket breakdown first, then the package total, then the
+  // separate free pool: two buckets fill the card's first row and the total
+  // the next, as WorkBuddy's Credits, Extra credits and Total credits do
+  // (Dark_Modest on Discord).
   const totalLabel = CREDIT_METRIC_LABELS[TOTAL_CREDIT_METRIC]
-  windows.sort((a, b) => (a.name === totalLabel ? -1 : b.name === totalLabel ? 1 : 0))
+  windows.sort((a, b) => (a.name === totalLabel ? 1 : b.name === totalLabel ? -1 : 0))
 
   // A plan metered in tokens (`is_token_package`, the international
   // station's Free plan, #998): each metric's `usage_token_num` of its

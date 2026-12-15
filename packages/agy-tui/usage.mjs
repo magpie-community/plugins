@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { inAccount } from "./account.mjs"
+import { inAccount, readTokenText } from "./account.mjs"
 import { storeCatalogRows } from "./model-ids.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { agyRefusal, commandFailure, parseUsageReport, UsageError, VERIFY_ADVICE } from "./usage-report.mjs"
@@ -129,7 +129,7 @@ export function settled(home) {
 }
 
 async function fetchUsage(agy, home, { env, list, timeoutMs }) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "magpie-agy-tui-usage-"))
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "agy-usage-"))
   try {
     // agy is run where nothing opens a browser, as agy-cli runs it: a
     // sign-in it asks for is the account's to do again in magpie
@@ -203,7 +203,7 @@ function answered(result) {
 // when it ends can't be read
 function renewDue(home, now = Date.now()) {
   try {
-    const at = Date.parse(JSON.parse(fs.readFileSync(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8"))?.token?.expiry ?? "")
+    const at = Date.parse(JSON.parse(readTokenText(home))?.token?.expiry ?? "")
     return !(at > 0) || at - now < USAGE_DIR_RENEW_MS
   } catch {
     return true
@@ -218,21 +218,23 @@ function renewDue(home, now = Date.now()) {
 // own is linked again on the next read, and one whose source is gone is
 // taken away. The token file is never copied: where it can't be linked
 // (Windows without the privilege) there is no such folder, null, and the
-// read runs in the account's folder.
-export const USAGE_ONLY_NAMES = ["antigravity-oauth-token", "settings.json", "installation_id", "jetski_state.pbtxt"]
-const TOKEN_NAME = "antigravity-oauth-token"
+// read runs in the account's folder. agy 1.5.30's unified sign-in and its
+// flag (account.mjs tokenFiles) are linked beside it.
+export const USAGE_ONLY_NAMES = ["antigravity-oauth-token", "antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session",
+  "settings.json", "installation_id", "jetski_state.pbtxt"]
+const TOKEN_NAMES = ["antigravity-oauth-token", "antigravity-oauth-token-unified"]
 
 export function usageOnlyDir(home, platform = process.platform) {
   if (!home) return null
   const source = path.join(home, ".gemini")
   const id = createHash("sha256").update(path.resolve(home)).digest("hex").slice(0, 16)
-  // magpie-agy-tui/usage/<id>, beside magpie-agy-tui/accounts
+  // <state>/usage/<id>, beside <state>/accounts (index.mjs stateDir)
   const dir = path.join(path.dirname(path.dirname(path.resolve(home))), "usage", id)
   try {
     fs.mkdirSync(path.join(dir, "antigravity-cli"), { recursive: true, mode: 0o700 })
     placeLink(path.join(source, "config"), path.join(dir, "config"), platform, false)
     for (const name of USAGE_ONLY_NAMES) {
-      placeLink(path.join(source, "antigravity-cli", name), path.join(dir, "antigravity-cli", name), platform, name !== TOKEN_NAME)
+      placeLink(path.join(source, "antigravity-cli", name), path.join(dir, "antigravity-cli", name), platform, !TOKEN_NAMES.includes(name))
     }
   } catch {
     return null

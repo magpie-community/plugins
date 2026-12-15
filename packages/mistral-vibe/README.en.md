@@ -8,7 +8,7 @@ Requests are made by Mistral's own Vibe over ACP (`vibe-acp`); the plugin never 
 
 1. Install Mistral Vibe from magpie's Plugins page.
 2. Add Mistral Vibe under Providers and choose Sign in with Mistral, then sign in and pick the workspace in your browser. Or paste a Vibe key made on console.mistral.ai.
-3. If this computer has no `vibe-acp`, signing in installs Mistral's release build of vibe-acp 3.2.0 into the plugin's own folder. One installed with `uv tool install mistral-vibe` is used first.
+3. If this computer has no `vibe-acp` 3.2.0 or newer, the plugin installs Mistral's release build of vibe-acp 3.2.0 into its own folder. One 3.2.0 or newer installed with `uv tool install mistral-vibe` is used first.
 
 The account's card shows the plan's Vibe month.
 
@@ -19,4 +19,4 @@ The account's card shows the plan's Vibe month.
 - The agent's tools reach Vibe as an MCP server. Vibe asks before it runs each one; the plugin hands that question back to the agent as a `tool_use` and goes on with the same turn once the result comes.
 - Vibe makes no conversation titles, keeps no session log, and sends Mistral none of its usage and tool events (Vibe's own telemetry opt-out).
 - Vibe adds no "Co-Authored-By: Mistral Vibe" to commits (its `include_commit_signature` is off): the agent's own settings decide how its commits are signed.
-- Models: the ones your account's Vibe model catalog offers (DeepSeek V4.1 Flash and GLM 5.3 among them, as the plan allows); read when the account is listed, so they are there right after signing in. Mistral Medium 3.5 and Mistral Large 4 when the catalog can't be read, or has nothing this plugin can run.
+- Models: the ones your account's Vibe model catalog offers (DeepSeek V4.1 Flash and GLM 5.3 among them, as the plan allows); read when the account is listed, so they are there right after signing in. Mistral Medium 3.5 and Mistral Large 4 when the catalog can't be read, or has nothing this plugin can run. After a conversation, only the models the `vibe-acp` in use offers are listed (for one, when Mistral hides some of the catalog from the account), until the catalog changes.

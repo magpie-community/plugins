@@ -6,6 +6,46 @@ OpenCode、Claude Code 等客户端经由 Magpie 调用 agy 向本插件开放�
 
 **[English → README.en.md](README.en.md)** ｜ 来源、版权与迁移说明见 [NOTICE.md](NOTICE.md)
 
+## 会改写历史的客户端
+
+客户端可以把前面几轮回复折叠成摘要、压缩或改写。愿意这样做的客户端用
+`x-client-history: rewrite` 声明，同时发 `x-magpie-session`，给这个会话一个自己的固定
+id，每个互不相干的会话各有一个。这两个头要随该会话的每一次请求一起发：少了声明的那次请求
+又会按它的开场消息归键，另起一个会话；没有会话 id 时，改写前后没有任何东西能指明是同一个
+会话，声明也就不起作用。
+
+要让这个声明到达插件，得先在 provider 上把 `X-Client-History` 列进 `passHeaders`：
+Magpie 只透传 provider 的 `passHeaders` 里列出的客户端请求头，`X-Magpie-*` 是 Magpie 自己
+设置的头，和认证、连接相关的头一样，永远不会列进去。Web UI 目前还没有给插件 provider 提供
+这个字段，所以手工改 `~/.config/magpie/providers.json`，在 id 为 `agy-cli` 的 provider
+上加上：
+
+```json
+{ "passHeaders": ["X-Client-History"] }
+```
+
+（UI 有这一项以后，在那里加也可以。）少了这一项，声明到不了插件，插件读到的头是空的，于是
+按没有声明处理，照旧用开场消息归键。
+
+声明带来一个义务：只在轮次之间改写历史，工具结果还在返回途中时不要改写。普通编辑不受影响，
+结果已经交付的轮次被改写，正是这个特性要处理的情形。
+
+带上声明后，会话 id 取代开场消息进入进程键，所以开场被改写后仍然是同一个 agy。轮次之间
+历史对不上时，一个兼容的空闲 agy 会在它现有的工作目录里新开 ACP 会话：插件记下
+`reason=history_replay`，把客户端当前的对话重放进新会话（同样的重放上限照旧生效），
+被改写掉的轮次因此不留在 agy 的上下文里。
+
+限制来自 agy 这一侧：进程被回收，或者指令、工具、模型有变化，都无法复用，会话会在新进程上
+开始；工作目录被复用也不保证缓存命中。
+
+客户端折叠上下文后，只有在 agy 会话离模型窗口还远时才继续用这个活着的会话：上一次回答读到的
+token 一旦超过窗口减去模型输出上限后的一半（Gemini 4 Neon 是 229,376），折叠就会开新会话、
+重放客户端当前的对话，客户端在接近上限时折叠腾出的空间才真正腾出来（0.1.259 起，
+plugins#2490；之前 agy 的会话保留所有被折叠的轮次，在 85% 时折叠的客户端每一轮都会再折叠）。
+工具回合中途减少消息数的折叠、支持 `session/resume` 时的 rebase 恢复，以及连续两轮紧接着
+再次折叠（例如自定义了更低阈值的客户端）同样会开新会话，而原地清空旧工具结果（`#2205`）仍
+保持原会话（0.1.260）。
+
 ## 这是什么
 
 插件以 Magpie provider 的形式运行。客户端发来 Anthropic Messages 格式的请求，插件把它
@@ -60,7 +100,7 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
 
 - 工具桥接依赖 agy 调用 `nc` 的方式。插件要求 agy 1.5.19 或更新版本，握手报告更低版本时会报错并提示升级。
 - 这个 `nc` 只对插件启动的 agy 进程生效，但对这些进程来说，它替换了 agy 运行的所有 `nc`。
-- 这个 `nc` 写在临时目录（`TMPDIR`，否则 `/tmp`）下一个只属于本进程的新文件夹里。临时目录挂载为 `noexec`（加固过的 `/tmp`、Docker 的 `--tmpfs`）时 agy 运行不了它，插件就改写到自己的数据目录（`$XDG_DATA_HOME/magpie-agy-cli`，否则 `~/.local/share/magpie-agy-cli`），再不行写到状态目录（`$XDG_STATE_HOME/magpie-agy-bridge`，否则 `~/.local/state/magpie-agy-bridge`）。哪里都运行不了时，带工具的请求立刻以 501 `tools_not_loaded` 失败并说明原因，不带工具的请求照常回答；把 `TMPDIR` 设为允许执行程序的目录再启动 magpie 即可（#2135）。
+- 这个 `nc` 写在临时目录（`TMPDIR`，否则 `/tmp`）下一个只属于本进程的新文件夹里。临时目录挂载为 `noexec`（加固过的 `/tmp`、Docker 的 `--tmpfs`）时 agy 运行不了它，插件就改写到自己的数据目录（`$XDG_DATA_HOME/magpie-agy-cli`，否则 `~/.local/share/magpie-agy-cli`），再不行写到状态目录（`$XDG_STATE_HOME/agy-bridge`，否则 `~/.local/state/agy-bridge`）。哪里都运行不了时，带工具的请求立刻以 501 `tools_not_loaded` 失败并说明原因，不带工具的请求照常回答；把 `TMPDIR` 设为允许执行程序的目录再启动 magpie 即可（#2135）。
 - 客户端的每个工具都带 `_meta: {"antigravity/alwaysLoad": true}` 列出。不带的话，agy 会把较大的工具改为按需加载，不放进模型的函数列表，模型就用不到它们（#989）。
 - 模型一次请求多个工具时，agy 也是一个一个发出的：每个桥接工具调用前，agy 都会先跑一遍自己的安全检查（`sir_flash_lite`，约 1.3–2.6 秒），等上一个工具的结果回来才发下一个。所以客户端看到的是一连串只带一个 `tool_use` 的回复（用量里记成 0 token 的请求），每多一个工具多等约 2 秒。这是 agy 自己的行为，插件这边没有开关能改；插件也不会把工具改成 agy 内置工具的名字来绕过这个检查（#1193）。
 
@@ -203,7 +243,7 @@ magpie plugin add @magpie-community/opencode-agy-cli-auth
    存的 Google 邮箱命名（从钥匙串里读这一项；登录里没写邮箱时，用 agy 存的令牌问一次 Google，
    见「这是什么」）。
    要再加一个 Google 账号，点 agy-cli 的 Add another account（或 Sign in），选「添加另一个
-   Google 账号」。新账号有自己的 agy 主目录（`~/.local/state/magpie-agy-bridge/accounts/`
+   Google 账号」。新账号有自己的 agy 主目录（`~/.local/state/agy-bridge/accounts/`
    下），它的登录保存在那个目录里的文件中，不动系统钥匙串里原来那个账号。每个账号单独一行，
    用量分开显示，可以像其他 provider 的账号一样切换和轮换。
    这样的账号运行 agy 时 HOME 是它自己的主目录，但 mise、asdf、volta、rustup/cargo、pyenv、
@@ -285,7 +325,7 @@ Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gatew
 接管了 Antigravity），agy 读同一个文件，会走网关而不是你的 Google 账号，`/usage` 只得到
 `groups: []`。从 0.1.148 起，插件启动的每个 agy（对话和额度）都用不带网关的目录：登录在系统钥匙串里时
 用 bridge 自己的目录；登录在 `~/.gemini` 的文件里时（没有钥匙串，或在 SSH 里）用
-`~/.local/state/magpie-agy-bridge/agy-own`，它链接 `~/.gemini` 的每一项，只有 `config/config.json`
+`~/.local/state/agy-bridge/agy-own`，它链接 `~/.gemini` 的每一项，只有 `config/config.json`
 去掉了 `gateway` 和 `models`。你的 `~/.gemini` 不会被改动（plugins#1591）。
 
 agy 的访问令牌已到期或两分钟内到期（有刷新令牌）时，插件不为额度运行 agy：agy 续期失败时
@@ -337,7 +377,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_PRECHECK_CANCEL` | 开启 | 设为 `0` 时，安全初筛限流并改交复审后，本轮继续运行 |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | 回收后的会话可续接的时长（6 小时） |
 | `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | 插件自己开的 agy 会话在最后一次使用多久后从 agy 文件夹的 `conversations/` 和 `brain/` 删除（48 小时，至少是续接时长的两倍；`0` 关闭；也可用 `magpie plugin options agy-cli '{"history_ttl_ms":0}'`）。只删插件记在 `made-sessions.json` 里的会话，不删你自己在 agy 里的对话、正在用或还能续接的会话，也不删这段时间后又写过的会话（0.1.220 起，#2024） |
-| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | 会话状态文件路径 |
+| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/agy-bridge/sessions.json` | 会话状态文件路径 |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | 工具运行超过该时间仍未结束时，先返回 "still running" |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 秒 / 5 分钟 / 30 分钟 | 进程启动、agy 无输出、等待客户端工具结果的超时 |
 | `AGY_BRIDGE_SESSION_MCP_MS` | 6000 | agy 在会话打开几秒后才加载会话的 MCP 服务器（客户端的工具也在其中），只给 5 秒。超时的话日志里会有 `Failed to preload the session's MCP servers`，这个会话的每条提示词都看不到客户端的工具（#2297）。带工具的会话发第一条提示词前，先等 agy 在日志里写出 `Preloading N MCP servers of the session`，再等这么久没有失败。失败的会话换一个新的 agy 重开，最多两次，仍失败就返回 502。这么久都没等到这一行就照常继续，这个 agy 之后不再等；之前的会话已加载成功的 agy 也不再等 |

@@ -169,6 +169,16 @@ function limits(id, context, output) {
   }
 }
 
+// mostOf is the longest window a model's config offers above the one it
+// gives (m.most, from context_window_options), as magpie's maxContext:
+// DeepSeek-Flash is 400,000 and offers 1,000,000 at higher usage, so magpie
+// tells agents 400K until the user raises the window, and lets them raise
+// it to 1M (CryptoSarom on X). A verified window at or above it (M4's
+// 1,048,536) leaves none.
+function mostOf(m, limit) {
+  return Number.isInteger(m.most) && m.most > limit.context ? { maxContext: m.most } : {}
+}
+
 // MiniMax Code's own list, for when the live one can't be had.
 // thinking: "switchable" (on or off), "forced_on" (always on, at an effort)
 // inputs: what its modalities.input says the model takes (#985)
@@ -232,6 +242,7 @@ function configModels(magpie) {
 
 function modelOf(site, provider, m, magpie) {
   const inputs = inputsOf(m, magpie)
+  const limit = limits(m.id, m.context, m.output)
   return {
     id: m.id,
     providerID: provider.id,
@@ -241,7 +252,8 @@ function modelOf(site, provider, m, magpie) {
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: limits(m.id, m.context, m.output),
+    limit,
+    ...mostOf(m, limit),
     capabilities: {
       temperature: true,
       reasoning: reasons(m),
@@ -275,10 +287,16 @@ function parseModels(body) {
     const mode = str(d.thinking_config, "mode")
     const efforts = (d.thinking?.effortOptions ?? d.thinking?.effort_options ?? d.effort_options ?? [])
       .filter((e) => typeof e === "string" && e && e !== "default" && e !== "none")
+    // the windows MiniMax Code's picker offers (400K and 1M, the longer at
+    // higher usage), under the names mcode reads them by
+    const options = d.context_window_options ?? d.contextWindowOptions ?? d.context_options
+    const most = Math.max(0, ...(Array.isArray(options) ? options : []).map(num).filter((n) => Number.isInteger(n) && n > 0))
+    const context = num(d.limit?.context) ?? 0
     out.push({
       id,
       name: str(d, "name") ?? id,
-      context: num(d.limit?.context) ?? 0,
+      context,
+      ...(most > context ? { most } : {}),
       output: num(d.limit?.output) ?? 0,
       inputs: ["text", ...input.filter((k) => k !== "text")],
       ...(typeof d.attachment === "boolean" ? { attachment: d.attachment } : {}),
@@ -567,7 +585,7 @@ async function accountCall(site, path, opts, what) {
   }
   if (res.status === 401 || res.status === 403) throw new AccountRefused(`${what}: the sign-in was refused (HTTP ${res.status})`, res.status)
   const read = await replyText(res)
-  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}: ${saidIn(read, opts?.access)}`), { status: res.status })
+  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}: ${saidIn(read, opts?.access)}`), { status: res.status, codes: replyCodes(read) })
   if (read.text === undefined) throw new Error(`${what}: ${saidIn(read, opts?.access)}`)
   let env
   try {
@@ -632,6 +650,31 @@ function saidIn(read, access) {
     .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
   if (!out) return "an empty reply"
   return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out
+}
+
+// replyCodes collects any non-zero JSON error codes in a reply body as
+// strings, matching the same fields saidIn reads.
+function replyCodes(read) {
+  const out = new Set()
+  if (typeof read?.text !== "string") return out
+  let j
+  try {
+    j = obj(JSON.parse(read.text.trim()))
+  } catch {}
+  if (!j) return out
+  const add = (v) => {
+    if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+    if (typeof v !== "string") return
+    v = v.trim()
+    if (v && v !== "0") out.add(v)
+  }
+  add(j.code)
+  add(j.error_code)
+  add(j.status_code)
+  add(obj(j.error)?.code)
+  add(obj(j.base_resp)?.status_code)
+  add(obj(j.statusInfo)?.code)
+  return out
 }
 
 // identity is who the account is: its MiniMax user id, email and name.
@@ -1090,6 +1133,32 @@ async function checkinCall(site, access, userID, path, body, what) {
   return accountCall(site, path, opts, what)
 }
 
+// MiniMax Code (Global) made daily check-in subscribers-only and answers
+// GET /minimax-cloud/api/v1/signin/status with HTTP 500 + code 1406011050
+// for accounts without an active paid plan (plugins#2450, #2326).
+const GLOBAL_CHECKIN_PAID_CODE = "1406011050"
+const GLOBAL_CHECKIN_PAID_MSG = "MiniMax Code (Global) daily check-in requires an active paid plan (code 1406011050)"
+
+// hasPaidPlan asks coding_plan/remains whether the account holds an active
+// Token Plan: true when active model_remains come back, false on 2062 (no
+// active token plan subscription), undefined when the endpoint can't say.
+async function hasPaidPlan(site, access) {
+  try {
+    const res = await siteFetch(site, site.platform + "/v1/api/openplatform/coding_plan/remains", {
+      headers: { Accept: "application/json", Authorization: "Bearer " + access },
+      signal: AbortSignal.timeout(CONSOLE_MS),
+    }, "M Plan")
+    if (!res.ok) return undefined
+    const body = obj(await res.json())
+    const code = num(body?.base_resp?.status_code)
+    if (code === 2062) return false
+    if ((!code || code === 0) && Array.isArray(body?.model_remains) && body.model_remains.length > 0) return true
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
 // checkinOf reads the panel and claims today: claimed (checked in now,
 // credit = the points it paid), done (already today), inactive (the day
 // hasn't started, or the panel has none), ineligible (the day isn't
@@ -1097,7 +1166,17 @@ async function checkinCall(site, access, userID, path, body, what) {
 // including today.
 async function checkinOf(site, access, userID) {
   if (!String(userID ?? "").trim()) userID = (await identity(site, access)).realUserID
-  const panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
+  let panel
+  try {
+    panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
+  } catch (e) {
+    if (site.id === "minimax-code-global" && e?.status === 500 && e?.codes?.has(GLOBAL_CHECKIN_PAID_CODE)) {
+      if ((await hasPaidPlan(site, access)) !== true) {
+        return { outcome: "ineligible", message: GLOBAL_CHECKIN_PAID_MSG }
+      }
+    }
+    throw e
+  }
   const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
   if (!days?.length) throw new Error("check-in status: no panel in the reply")
   const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))
@@ -1176,17 +1255,42 @@ function namingModel(text, model) {
   }
 }
 
+// MODEL_UNPAID is MiniMax's 1008 ("insufficient balance (1008)") on a
+// chat: refused for one model while the same account's others answer.
+// MiniMax Code serves DeepSeek-Flash (DeepSeek V4.1 Flash) with an M Plan
+// (Go, Explore, Build or Scale), and an account without one gets 1008 for
+// it while MiniMax-M3.1-Flash still answers (plugins#2534). Its code is in
+// the message, or in the body's own code fields.
+const MODEL_UNPAID = /\(1008\)|"(?:status_)?code"\s*:\s*1008\b/
+
+// modelUnpaid is a 1008 refusal of the request's model, worded as the
+// model not available to the account: 403, its words magpie's for a
+// model the account isn't served (none of a balance, credit or quota,
+// which would rest the whole account), so magpie rests that model alone
+// and the account's other models are asked as before. Before, it went
+// out as a 429 "usage limit reached: insufficient balance (1008)", which
+// read as a rate limit and rested the account with every model on it.
+function modelUnpaid(site, model) {
+  const message = `model ${model} is not available to this ${site.name} account (MiniMax 1008): MiniMax Code serves it with an M Plan (Go, Explore, Build or Scale). The account's other models are not affected.`
+  return { type: "error", error: { type: "permission_error", message } }
+}
+
 // answer is the upstream's answer as magpie reads it: a refusal for running
 // out of credits a 429 (so another account can take over), the sign-in
 // noted as kept, or renewed when this request refreshed it. A plan-limit
-// refusal names the request's model (namingModel).
-async function answer(res, renewed, model) {
+// refusal names the request's model (namingModel); a 1008 is that model's
+// alone (modelUnpaid).
+async function answer(site, res, renewed, model) {
   const headers = new Headers(res.headers)
   headers.set("X-Magpie-Sign-In", renewed && res.ok ? "renewed" : "kept")
   if (res.status !== 402 && res.status !== 403 && res.status !== 429) return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
   const text = namingModel(await res.text(), model)
   headers.delete("content-length")
   headers.delete("content-encoding")
+  if (model && MODEL_UNPAID.test(text)) {
+    headers.set("content-type", "application/json")
+    return new Response(JSON.stringify(modelUnpaid(site, model)), { status: 403, statusText: "Forbidden", headers })
+  }
   if (res.status === 429 || !QUOTA.test(text)) return new Response(text, { status: res.status, statusText: res.statusText, headers })
   let msg = text.trim()
   try {
@@ -1520,7 +1624,7 @@ function makePlugin(site) {
                   headers: init?.headers ?? req?.headers,
                   signal: init?.signal ?? req?.signal,
                 }, { request: mediaRequest, siteId: site.id, account: voiceAccount(a) })
-                if (res) return answer(res, did, requestModel(body))
+                if (res) return answer(site, res, did, requestModel(body))
                 res = await send(a)
                 if (res.status === 401) {
                   // the token was turned away before its end: a newer one
@@ -1539,7 +1643,7 @@ function makePlugin(site) {
                   headers: { "content-type": "application/json", "X-Magpie-Sign-In": did ? "renewed" : "kept" },
                 })
               }
-              return answer(res, did, requestModel(body))
+              return answer(site, res, did, requestModel(body))
             },
           }
         },

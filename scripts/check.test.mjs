@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { agentKindProblems, codePorts, declaredPorts, portProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
+import { agentKindProblems, codePorts, declaredPorts, portProblems, providerProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
 const spawnTimeout = 30_000
 
@@ -11,23 +11,29 @@ const spawnTimeout = 30_000
 // real plugin, credential file or network client.
 const okRegistry = JSON.stringify({ version: 1, plugins: [{ package: "fixture", name: "Fixture", community: true, summary: { en: "A fixture.", zh: "示例。" } }] })
 
-function check(source, registry = okRegistry, pkg = { main: "index.mjs" }, files = {}) {
+function checkRepo(registry, packages) {
   const dir = mkdtempSync(join(tmpdir(), "magpie-check-test-"))
   try {
     mkdirSync(join(dir, "scripts"))
-    mkdirSync(join(dir, "packages", "fixture"), { recursive: true })
     copyFileSync(new URL("./check.mjs", import.meta.url), join(dir, "scripts", "check.mjs"))
     copyFileSync(new URL("./registry.mjs", import.meta.url), join(dir, "scripts", "registry.mjs"))
     copyFileSync(new URL("./opencode2.mjs", import.meta.url), join(dir, "scripts", "opencode2.mjs"))
     if (registry !== null) writeFileSync(join(dir, "registry.json"), registry)
-    writeFileSync(join(dir, "packages", "fixture", "package.json"), JSON.stringify({ name: "fixture", ...pkg }))
-    for (const [f, body] of Object.entries(files)) writeFileSync(join(dir, "packages", "fixture", f), body)
-    writeFileSync(join(dir, "packages", "fixture", "index.mjs"), source)
+    for (const [folder, { source, pkg = { main: "index.mjs" }, files = {} }] of Object.entries(packages)) {
+      mkdirSync(join(dir, "packages", folder), { recursive: true })
+      writeFileSync(join(dir, "packages", folder, "package.json"), JSON.stringify({ name: folder, ...pkg }))
+      for (const [f, body] of Object.entries(files)) writeFileSync(join(dir, "packages", folder, f), body)
+      writeFileSync(join(dir, "packages", folder, "index.mjs"), source)
+    }
     const result = Bun.spawnSync([process.execPath, join(dir, "scripts", "check.mjs")])
     return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+function check(source, registry = okRegistry, pkg = { main: "index.mjs" }, files = {}) {
+  return checkRepo(registry, { fixture: { source, pkg, files } })
 }
 
 const tool = `{search: {description: "Search the web", args: {type: "object"}, execute() {}}}`
@@ -138,6 +144,17 @@ test("check requires a loader for a quota-only provider", () => {
   expect(result.code).toBe(1)
   expect(result.output).toContain("auth.loader")
 }, spawnTimeout)
+
+test("only the existing pairs sharing a provider channel are allowed", () => {
+  const source = readFileSync(new URL("../registry.json", import.meta.url), "utf8")
+  expect(providerProblems(source)).toEqual([])
+  for (const id of ["aws-quick", "scnet"]) {
+    const extra = { package: "third", providers: [id] }
+    expect(providerProblems(source, [extra])).toHaveLength(1)
+    const original = JSON.parse(source).plugins.find((entry) => entry.providers?.includes(id))
+    expect(providerProblems(JSON.stringify({ plugins: [original, extra] }))).toHaveLength(1)
+  }
+})
 
 test("check passes this repository's own registry.json", () => {
   expect(registryProblems(readFileSync(new URL("../registry.json", import.meta.url), "utf8"))).toEqual([])
@@ -252,7 +269,7 @@ test("registry entries are held to what magpie's market reads", () => {
   const base = { package: "@magpie-community/opencode-acme-auth", name: "Acme", community: true, providers: ["acme"], summary: { en: "Acme.", zh: "Acme。" } }
   const of = (...plugins) => registryProblems(JSON.stringify({ version: 1, plugins }))
   expect(of(base, { ...base, package: "tools-x", kind: "tools", providers: undefined })).toEqual([])
-  for (const kind of ["middleware", "hooks", "agent", "tools", "page"]) expect(of({ ...base, kind })).toEqual([])
+  for (const kind of ["middleware", "hooks", "agent", "tools", "page", "privacy"]) expect(of({ ...base, kind })).toEqual([])
   const cases = [
     [{ ...base, package: "Acme" }, "not an npm package name"],
     [{ ...base, package: "@scope" }, "not an npm package name"],
@@ -278,6 +295,62 @@ test("registry entries are held to what magpie's market reads", () => {
   expect(registryProblems(JSON.stringify({ version: 2, plugins: [base] }))).toEqual(["version 2, not 1"])
   expect(registryProblems("[]")).toEqual(["registry.json is not an object"])
 })
+
+// a provider id belongs to its package, named in its registry entry, in
+// its own auth hook, or both; a second package claiming it is a clash
+// (plugins#2469)
+test("two packages on one provider id fail with both names, a shared owner does not (#2469)", () => {
+  const entry = (pkg, name, providers) => ({ package: pkg, name, providers, community: true, summary: { en: "A plugin.", zh: "一个插件。" } })
+  const reg = (...plugins) => JSON.stringify({ version: 1, plugins })
+  const deveco = entry("@magpie-community/opencode-deveco-auth", "DevEco Code", ["deveco"])
+  const acme = entry("@magpie-community/opencode-acme-auth", "Acme", ["acme"])
+  const declared = (e, providers = e.providers) => ({ package: e.package, name: e.name, providers })
+
+  // the same package may name its id in its registry entry and its auth hook
+  expect(providerProblems(reg(deveco), [declared(deveco)])).toEqual([])
+  // one package may own several ids, in either source
+  const codearts = entry("@magpie-community/opencode-codearts-auth", "CodeArts / OfficeAce", ["codearts", "officeace"])
+  expect(providerProblems(reg(codearts), [declared(codearts, ["officeace", "codearts"])])).toEqual([])
+
+  // two distinct registry entries
+  const [registryClash] = providerProblems(reg(deveco, { ...acme, name: "Another DevEco", providers: ["deveco"] }), [])
+  expect(registryClash).toContain('"deveco"')
+  expect(registryClash).toContain("DevEco Code")
+  expect(registryClash).toContain("Another DevEco")
+
+  // one package's entry and another package's auth hook
+  const [hookClash] = providerProblems(reg(deveco, acme), [declared(acme, ["deveco"])])
+  expect(hookClash).toContain('"deveco"')
+  expect(hookClash).toContain("DevEco Code")
+  expect(hookClash).toContain("Acme")
+
+  // malformed text and fields are left to registryProblems, or ignored
+  expect(providerProblems("{not json", [declared(deveco)])).toEqual([])
+  expect(providerProblems("[]", [declared(deveco)])).toEqual([])
+  expect(providerProblems(reg({ ...deveco, providers: "deveco" }), [{ package: acme.package, providers: {} }, { package: deveco.package, providers: ["deveco", null, 3, ""] }])).toEqual([])
+  expect(providerProblems(reg(deveco), { package: acme.package, providers: ["deveco"] })).toEqual([])
+})
+
+test("check fails a provider id two packages declare, naming both (#2469)", () => {
+  const entry = (pkg, name, providers) => ({ package: pkg, name, providers, community: true, summary: { en: "A plugin.", zh: "一个插件。" } })
+  const deveco = entry("@magpie-community/opencode-deveco-auth", "DevEco Code", ["deveco"])
+  const other = entry("@magpie-community/opencode-other-auth", "Other", ["other"])
+  const registry = JSON.stringify({ version: 1, plugins: [deveco, other] })
+  const signIn = (id) => `export const Plugin = async () => ({
+    auth: {provider: "${id}", methods: [{type: "api", label: "API key"}]},
+    tool: ${tool},
+    config: async (cfg) => { cfg.provider["${id}"] = {name: "${id}", models: {}} }
+  })`
+  const result = checkRepo(registry, {
+    deveco: { pkg: { name: deveco.package, main: "index.mjs" }, source: signIn("deveco") },
+    other: { pkg: { name: other.package, main: "index.mjs" }, source: signIn("deveco") },
+  })
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("✗ registry.json")
+  expect(result.output).toContain('"deveco"')
+  expect(result.output).toContain("DevEco Code")
+  expect(result.output).toContain("Other")
+}, spawnTimeout)
 
 // a model provider as the packages were before plugins#657: named 1.x
 // exports and nothing OpenCode 2.x can load

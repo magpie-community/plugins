@@ -62,13 +62,21 @@
  *   metadata，续期 = headless 复开该账号自己的 profile，网页应用自己刷新
  *   会话后重新收割（收割的票会校验是不是这个账号的）。见 browser.mjs。
  *
+ *   MCLAW_BROWSER_CDP (an http(s)/ws(s) endpoint) moves sign-in and renewal to a remote
+ *   Chromium: one dedicated BrowserContext per account, never the default context, no
+ *   local profile. After a restart the saved ticket rebuilds the context; a new id is
+ *   stored only after both the identity and the server checks pass.
+ *
  * Options (magpie plugin options mclaw '{"…"}'):
  *   { "base": "https://ai.yun.139.com/api/llm/102001" }
  *   环境变量：MCLAW_CHROME_PATH（Chrome 路径）、MCLAW_BROWSER_PROFILE（登录
- *   profile 目录的根，每个账号是它下面的一个子目录）
- *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates
+ *   profile 目录的根，每个账号是它下面的一个子目录）、MCLAW_BROWSER_CDP
+ *   （远端 Chromium 的 CDP 地址；设置后新登录不再启动本机浏览器）
+ *   测试缝：options.signinPrerequisites（预检函数）、options.browserCandidates、
+ *   options.browserDiscovery（选择列表的发现函数）
  */
 import { createHash, randomUUID } from 'node:crypto'
+import { browserInstallations, browserName } from './browser-runtime.mjs'
 import * as browserDefault from './browser.mjs'
 
 const PROVIDER = 'mclaw'
@@ -368,15 +376,22 @@ async function fetchRecords(vipCookie) {
   return json?.data?.aiTokenConsumptionRecordList ?? []
 }
 
-/** 从 Basic 票里解出掩码手机号（mobile:/pc: 前缀均可），解不出返回空。 */
-function nameFromAppAuth(appAuth) {
+/** Full phone number from a Basic ticket (mobile:/pc: alike), or undefined.
+ *  Renewal compares it because the masked number cannot tell apart accounts sharing
+ *  the first three and last four digits. */
+function phoneFromAppAuth(appAuth) {
   try {
     const raw = Buffer.from(appAuth.replace(/^Basic\s+/i, ''), 'base64').toString('utf8')
-    const phone = raw.match(/(?:mobile|pc):(\d{11})/)?.[1]
-    return phone ? `${phone.slice(0, 3)}****${phone.slice(7)}` : undefined
+    return raw.match(/(?:mobile|pc):(\d{11})/)?.[1]
   } catch {
     return undefined
   }
+}
+
+/** 从 Basic 票里解出掩码手机号（mobile:/pc: 前缀均可），解不出返回空。 */
+function nameFromAppAuth(appAuth) {
+  const phone = phoneFromAppAuth(appAuth)
+  return phone ? `${phone.slice(0, 3)}****${phone.slice(7)}` : undefined
 }
 
 /** 记录里的 endTime（"2026-11-11 15:20:47"，北京时间）→ ms。 */
@@ -774,32 +789,126 @@ async function accountModels(provider, { auth } = {}) {
   return Object.keys(models).length ? models : provider.models
 }
 
+/** 自动选择哨兵：选择它表示"照旧自动探测"，绝不写进 metadata.browser，
+ *  也绝不作为可执行文件路径传给 Runtime。 */
+export const AUTO_BROWSER = '__mclaw_auto__'
+
+export { browserName }
+export function browserSelectEntries(paths) {
+  const choices = paths.filter(path => path !== AUTO_BROWSER && browserDefault.isExecutableFile(path))
+  return browserInstallations(choices, { numberFirst: false }).map(({ path, label }) => ({ label, value: path, hint: path }))
+}
+
+/** 与登录预检同一条发现规则：共享 Runtime 的 browserCandidates()（含 Windows
+ *  默认浏览器）；测试可注入 candidates 列表，绝不回退到探测本机。 */
+export function discoverBrowsers({ candidates, platform = process.platform, env = process.env, defaultBrowser } = {}) {
+  const paths = Array.isArray(candidates) ? [...candidates] : (() => {
+    try {
+      return browserDefault.installedBrowserCandidates({ platform, env, ...(defaultBrowser !== undefined ? { defaultBrowser } : {}) })
+    } catch { return [] }
+  })()
+  // 显式给出默认浏览器命令（测试缝）时，把它放进发现结果的最前面，
+  // 与共享 Runtime 在真实 Windows 上的行为一致（Chrome++ portable 也在此）。
+  if (typeof defaultBrowser === 'string' && defaultBrowser.trim()) {
+    const match = /^(?:"([^"]+\.exe)"|(.+?\.exe))(?:\s|$)/i.exec(defaultBrowser.trim())
+    const path = (match?.[1] ?? match?.[2] ?? '').trim()
+    if (path) paths.unshift(path)
+  }
+  return [...new Set(paths.filter(p => typeof p === 'string' && p))]
+}
+
 // ---------------------------------------------------------------- plugin
 
-export const MclawAuthPlugin = async (_input, options) => {
+export const MclawAuthPlugin = async (input, options) => {
   const base = String(options?.base ?? DEFAULT_BASE).replace(/\/+$/, '')
   activeBase = base
   // 测试缝：fake browser 从 options.browserModule 进（宿主不会传）。
   const browser = options?.browserModule ?? browserDefault
+  // Explicit remote Chromium (MCLAW_BROWSER_CDP): new sign-ins use an isolated remote
+  // BrowserContext and never launch a local browser. Unset keeps the existing flow.
+  const remote = browser.cdpConfig?.((options?.signinEnv ?? process.env).MCLAW_BROWSER_CDP) ?? { cdp: '' }
+  // 哪些宿主会在插件 setup 阶段就读 prompts：只有本包的 OpenCode 2.x 适配器
+  // （packages/*/opencode2.mjs）——它在 integration.transform 注册时同步读
+  // m.prompts（OpenCode 的 State.transform 注册即执行）。Magpie 与 OpenCode 1.x
+  // 都只在用户打开登录时才读 OAuth method 的 prompts。2.x 没有异步表单接口，
+  // prompts 又是同步 getter，所以对 2.x 适配器这条路径不能跑 Windows 默认浏览器
+  // 的注册表探测（execFileSync PowerShell，timeout 15000）：那会同步阻塞
+  // 插件加载最多 15 秒，即使没人登录。
+  //   - Magpie / OpenCode 1.x / 其它懒读宿主：完整发现，选择框含系统默认浏览器
+  //     与 Chrome++ portable。
+  //   - OpenCode 2.x 适配器（唯一会 setup 期同步读 prompts 的宿主）：选择框只列
+  //     固定安装路径上的浏览器（静态候选，不探测注册表）；Auto 与 authorize 的
+  //     预检仍做完整发现，所以默认浏览器/Chrome++ portable 仍能用于登录，只是
+  //     启动时无法把它作为一个具体选项列出来。
+  //   判定用适配器特有的入参形状：它传 project:{}（无 id）、serverUrl:undefined、
+  //   没有 magpie 命名空间。Magpie 传 project.id==='magpie'，1.x 传带 id 的
+  //   project 与真实 serverUrl，单测传 {}（没有 project 键）都落回懒发现口径，
+  //   不改变任何其它消费方的既有行为。
+  const hostReadsPromptsAtSetup = Boolean(input) && 'project' in input &&
+    input.project && typeof input.project === 'object' && input.project.id === undefined &&
+    input.serverUrl === undefined && !input.magpie
+  // 浏览器选择 prompt：与登录预检使用同一条发现规则（共享 Runtime 的
+  // browserCandidates，含 Windows 默认浏览器 / Chrome++ portable）。
+  // MCLAW_CHROME_PATH 是权威配置：设置它时不出选择框，也不让选择覆盖它。
+  // 注入 browserModule 的测试绝不探测真实主机：没有显式候选就是空列表。
+  let cachedPrompts
+  let promptComputed = false
+  let cachedDiscoveries = 0
+  const browserPrompts = () => {
+    if (!promptComputed) {
+      promptComputed = true
+      // No local browser to pick in CDP mode; a malformed endpoint is reported by authorize.
+      if (remote.cdp || remote.error) return undefined
+      const signinEnv = options?.signinEnv ?? process.env
+      const authorityOverride = typeof signinEnv.MCLAW_CHROME_PATH === 'string' && signinEnv.MCLAW_CHROME_PATH.trim()
+      cachedPrompts = (() => {
+        cachedDiscoveries++
+        // defaultBrowser === undefined 是共享 Runtime 里唯一会触发注册表
+        // 探测的取值；显式 null 表示「不要探测」，静态候选照常返回。
+        const defaultBrowser = options?.defaultBrowser !== undefined
+          ? options.defaultBrowser
+          : (hostReadsPromptsAtSetup ? null : undefined)
+        const discovered = authorityOverride ? [] : (options?.browserDiscovery ?? discoverBrowsers)({
+          candidates: options?.browserCandidates ?? (options?.browserModule ? [] : undefined),
+          platform: options?.signinPlatform ?? process.platform,
+          env: signinEnv,
+          defaultBrowser,
+        })
+        const concreteOptions = browserSelectEntries(discovered)
+        const browserSelectOptions = concreteOptions.length
+          ? [{ label: '自动选择（使用默认配置和浏览器自动检测）', value: AUTO_BROWSER, hint: '' }, ...concreteOptions]
+          : undefined
+        return !authorityOverride && concreteOptions.length >= 2
+          ? [{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions }]
+          : undefined
+      })()
+    }
+    return cachedPrompts
+  }
   // 登录前的浏览器/图形界面预检（宿主不会传，测试可注入）。失败要发生在
   // authorize 里、返回 opened:true 之前——不能先宣称窗口已弹出再在 callback 里
   // 报错。fake browser 不带预检时整个跳过，不碰本机真实环境。
   // signinEnv / signinPlatform 是测试缝：让「找不到浏览器」与「无 DISPLAY」两条
   // 预检各自可确定性触发，不受测试机（如无头 Linux CI）环境影响。
-  const signinPrerequisites = options?.signinPrerequisites
-    ?? (options?.browserCandidates !== undefined || options?.signinEnv !== undefined || options?.signinPlatform !== undefined
-      ? () => browserDefault.assertBrowserSigninPrerequisites({
-        ...(options?.signinPlatform !== undefined ? { platform: options.signinPlatform } : {}),
-        ...(options?.signinEnv !== undefined ? { env: options.signinEnv } : {}),
-        ...(options?.browserCandidates !== undefined ? { candidates: options.browserCandidates } : {}),
-      })
-      : undefined)
-    ?? (options?.browserModule ? undefined : (pre) => browserDefault.assertBrowserSigninPrerequisites(pre))
+  const signinPrerequisites = remote.cdp || remote.error
+    ? undefined
+    : options?.signinPrerequisites
+      ?? (options?.browserCandidates !== undefined || options?.signinEnv !== undefined || options?.signinPlatform !== undefined
+        ? ({ explicit } = {}) => browserDefault.assertBrowserSigninPrerequisites({
+          ...(options?.signinPlatform !== undefined ? { platform: options.signinPlatform } : {}),
+          ...(options?.signinEnv !== undefined ? { env: options.signinEnv } : {}),
+          ...(options?.browserCandidates !== undefined ? { candidates: options.browserCandidates } : {}),
+          ...(typeof explicit === 'string' && explicit.trim() ? { explicit: explicit.trim() } : {}),
+        })
+        : undefined)
+      ?? (options?.browserModule ? undefined : (pre) => browserDefault.assertBrowserSigninPrerequisites(pre))
   // 宿主取消登录（callback 没被调）后的收尾时限：到点关浏览器、放 profile 锁，
   // 不然锁被宿主 pid 占着，后续登录/续期全要等 LOCK_TIMEOUT。
   const signinAbortMs = Number(options?.signinAbortMs) > 0 ? Number(options.signinAbortMs) : 300_000
+  const renewing = new Map()
 
   return {
+    [promptDiscoveryCount]: () => cachedDiscoveries,
     // 未登录也能看到的供应商与静态模型目录。
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -820,9 +929,10 @@ export const MclawAuthPlugin = async (_input, options) => {
         {
           type: 'oauth',
           label: '浏览器登录（登录一次，凭证全自动）',
-          // 没有 prompts：登录全程只有「在弹出的 Chrome 里登录」一个动作。
-          // llm key 由 apikey/get v1 自动取；vip 会话由 SSO 换票链自动维持
-          // （0.5.0 前老账号手动粘过的 metadata.vipCookie 仍优先、失效自动换新）。
+          // 装了多个 Chromium 内核浏览器时多一个选择框，选出的可执行文件
+          // 会一路带到 harvest 与 metadata。llm key 由 apikey/get v1 自动取；vip 会话由 SSO 换票链
+          // 自动维持（0.5.0 前老账号手动粘过的 metadata.vipCookie 仍优先、失效自动换新）。
+          get prompts() { return browserPrompts() },
 
           // 流程：宿主契约要求 authorize 立即返回 { url, opened, instructions,
           // method, callback }（参照 sensenova/joycode），Chrome 由 authorize 弹出、
@@ -835,41 +945,58 @@ export const MclawAuthPlugin = async (_input, options) => {
           // metadata }，到期前宿主调 refresh 钩子 headless 续期（复开该账号
           // 自己的 profile）。
           async authorize(inputs = {}, { signal } = {}) {
+            // 选择框的返回值：自动哨兵 = 照旧自动发现；具体路径 = 用户显式
+            // 选中；空 = 没弹选择框（老行为）。哨兵绝不作为可执行文件。
+            const picked = typeof inputs?.browser === 'string' ? inputs.browser.trim() : ''
+            const explicitPick = picked && picked !== AUTO_BROWSER ? picked : undefined
+            if (remote.error) return { type: 'failed', error: remote.error }
             // 预检先于任何副作用：没有图形界面（Linux 无 DISPLAY/WAYLAND）或找不到
             // Chromium 内核浏览器时，直接在这里失败。参照 inkstone 0.1.1 的
             // 修法——「窗口已弹出」这类话绝不能先说出去再在 callback 里报错
-            // （magpie-community/plugins#825）。
-            try {
-              if (typeof signinPrerequisites === 'function') await signinPrerequisites()
-            } catch (error) {
-              return { type: 'failed', error: error?.message ?? String(error) }
+            // （magpie-community/plugins#825）。预检返回真正可用的浏览器路径：
+            // 显式选择优先，否则自动发现；自动发现的路径只用于本次启动，
+            // 绝不钉进账号——否则用户日后改 MCLAW_CHROME_PATH 会被旧路径挡住。
+            // CDP mode starts no local browser and needs no local graphical session.
+            let resolvedBrowser
+            if (!remote.cdp) {
+              try {
+                if (typeof signinPrerequisites === 'function') resolvedBrowser = await signinPrerequisites({ explicit: explicitPick })
+              } catch (error) {
+                return { type: 'failed', error: error?.message ?? String(error) }
+              }
             }
-            // 不 await：Chrome 立即弹出；若宿主取消（callback 没被调），定时器
-            // 到点 abort——关浏览器、放 profile 锁；挂个空 catch 免得 abort 后
-            // 的拒绝刷 unhandled rejection。
-            const harvesting = browser.startBrowserHarvest()
+            const browserForLogin = typeof resolvedBrowser === 'string' && resolvedBrowser.trim() ? resolvedBrowser : explicitPick
+            // Do not await: the Chrome window or remote login tab opens immediately. If the
+            // host cancels (callback never arrives), abort closes the window/profile lock or
+            // the remote context. The empty catch avoids an unhandled rejection after abort.
+            const harvesting = remote.cdp
+              ? browser.startCdpHarvest({ cdpURL: remote.cdp })
+              : browser.startBrowserHarvest({ browser: browserForLogin })
             harvesting.promise.catch(() => {})
-            const cleanup = setTimeout(() => { harvesting.abort().catch(() => {}) }, signinAbortMs)
-            // magpie 式取消：宿主在 authorize 之后立刻调 callback(undefined, { signal })，
-            // 用户关掉面板/登录超时就 abort 这个 signal。两个入口都接上它——abort
-            // 一到立即收尾（关浏览器、放锁、删孤儿 profile），不等到 10 分钟 deadline。
-            const onAbort = () => { harvesting.abort().catch(() => {}) }
+            // The abort event and the callback must wait for the same profile deletion.
+            let cancellation
+            const onAbort = () => cancellation ??= harvesting.abort().catch(() => {})
+            const cleanup = setTimeout(onAbort, signinAbortMs)
             if (signal?.aborted) onAbort()
             else if (typeof signal?.addEventListener === 'function') signal.addEventListener('abort', onAbort, { once: true })
             return {
               url: '',
-              opened: true, // Chrome 已由本插件弹出，宿主不要再开 url
-              instructions: '已弹出专用浏览器窗口：请在里面登录移动云（yun.139.com，网页支持验证码、密码、扫码等多种方式）。登录成功后本流程自动检测并继续，窗口由插件自己关闭，你不需要手动关窗。',
+              // The login window / tab is already open; the host must not open url.
+              opened: true,
+              instructions: remote.cdp
+                ? '已在 MCLAW_BROWSER_CDP 指定的 Chromium 里打开隔离登录标签页：请在里面登录移动云（yun.139.com，网页支持验证码、密码、扫码等多种方式）。登录成功后本流程自动检测并继续，标签页由插件自己关闭，你不需要手动关窗。'
+                : '已弹出专用浏览器窗口：请在里面登录移动云（yun.139.com，网页支持验证码、密码、扫码等多种方式）。登录成功后本流程自动检测并继续，窗口由插件自己关闭，你不需要手动关窗。',
               method: 'auto',
               async callback(_code, { signal: callbackSignal } = {}) {
                 clearTimeout(cleanup)
                 if (callbackSignal?.aborted) onAbort()
                 else if (typeof callbackSignal?.addEventListener === 'function') callbackSignal.addEventListener('abort', onAbort, { once: true })
-                let release, close
+                let release, close, accepted = false
                 try {
-                  const { cookie, profilePath, release: r, close: c } = await harvesting.promise
+                  const { cookie, profilePath, browserContextId, pages, release: r, close: c } = await harvesting.promise
                   release = r
                   close = c
+                  if (cancellation) return { type: 'failed', error: '登录已取消' }
                   const token = cookie.value
                   const expires = basicExpiryMs(token) ?? (cookie.expiresMs || undefined)
                   // 票校验 + 自动取 key（顺带拿到倍率表，缓存给 models 用）
@@ -885,15 +1012,32 @@ export const MclawAuthPlugin = async (_input, options) => {
                   if (!apiKey) {
                     return { type: 'failed', error: '登录成功但 llm key 自动获取失败（网络抖动），请重新登录重试' }
                   }
-                  const metadata = { apiKey, profile: profilePath }
+                  if (cancellation) return { type: 'failed', error: '登录已取消' }
+                  if (remote.cdp && (!browserContextId || !(await pages()).length || !phoneFromAppAuth(token))) {
+                    return { type: 'failed', error: '远端 Chromium 没有返回本账号的 BrowserContext，请重试' }
+                  }
+                  // A CDP account stores only the context id and masked phone number: the ticket
+                  // stays in access and the loader fetches the llm key on demand, so no credential
+                  // is copied into metadata.
+                  const metadata = remote.cdp ? { browserContextId } : { apiKey, profile: profilePath }
+                  // 只钉用户显式选中的具体浏览器；自动发现/MCLAW_CHROME_PATH/
+                  // 系统默认解析出来的路径不钉死，日后改配置或换浏览器才生效。
+                  if (explicitPick && !remote.cdp) metadata.browser = explicitPick
                   const email = nameFromAppAuth(token)
                   if (email) metadata.email = email
+                  accepted = true
                   return { type: 'success', refresh: 'browser', access: token, expires, metadata }
                 } catch (error) {
                   return { type: 'failed', error: error?.message ?? String(error) }
                 } finally {
-                  await close?.().catch(() => {})
-                  await release?.()
+                  signal?.removeEventListener?.('abort', onAbort)
+                  callbackSignal?.removeEventListener?.('abort', onAbort)
+                  if (accepted) {
+                    await close?.().catch(() => {})
+                    await release?.()
+                  } else {
+                    await onAbort()
+                  }
                 }
               },
             }
@@ -903,9 +1047,19 @@ export const MclawAuthPlugin = async (_input, options) => {
 
       // 每个账号请求所带的凭证。chat key 两种存储形态都认：
       // api 型在 auth.key，oauth 型（浏览器登录自动获取的）在 metadata.apiKey。
+      // CDP accounts keep no key in metadata; the loader exchanges the saved ticket on
+      // demand (five-minute cache).
       loader: async (getAuth) => {
         const auth = await getAuth()
-        const key = String(auth?.type === 'oauth' ? auth?.metadata?.apiKey : auth?.key ?? '').trim()
+        let key
+        if (auth?.type === 'oauth' && auth?.metadata?.browserContextId) {
+          const appAuth = appAuthOf(auth)
+          if (appAuth) key = await llmKeyAndRates(appAuth).then(data => data?.apikey).catch(() => undefined)
+          key ||= auth?.metadata?.apiKey
+        } else {
+          key = auth?.type === 'oauth' ? auth?.metadata?.apiKey : auth?.key
+        }
+        key = String(key ?? '').trim()
         if (!key) return {}
         return {
           baseURL: `${base}/v1`,
@@ -989,15 +1143,52 @@ export const MclawAuthPlugin = async (_input, options) => {
         }
       },
 
-      // 浏览器登录账号（refresh === 'browser'）的自动续期：headless 复开该账号
-      // 自己的 profile（metadata.profile；0.5.0 前的老账号退回老共享目录，收割
-      // 成功后把目录钉进 metadata），网页应用自己刷新会话后重新收割
-      // authorization Cookie；票换了就顺手刷新 metadata.apiKey。到期前
-      // refreshLead 触发；其他形态原样返回。
+      // Browser-sign-in renewal. A CDP account only uses its own BrowserContext and
+      // rebuilds it from the saved ticket after a remote restart; a local account reopens
+      // its own profile headlessly (metadata.profile; pre-0.5.0 accounts fall back to the
+      // old shared directory and pin it after a successful harvest). The page refreshes the
+      // session, the plugin harvests the authorization cookie again; refreshLead triggers
+      // before expiry; other auth shapes are returned unchanged.
       refreshLead: 3 * 24 * 3600e3,
       async refresh(auth) {
         if (auth?.refresh !== 'browser' || !auth?.access) return {}
-        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile })
+        const contextId = typeof auth?.metadata?.browserContextId === 'string' && auth.metadata.browserContextId.trim()
+          ? auth.metadata.browserContextId.trim()
+          : undefined
+        if (contextId) {
+          if (!remote.cdp) {
+            throw expired(remote.error || '此账号通过 MCLAW_BROWSER_CDP 登录，当前未设置该变量；请恢复原远端 Chromium 地址后重试，或重新登录。')
+          }
+          const savedWho = phoneFromAppAuth(auth.access)
+          if (!savedWho) throw expired('账号保存的登录票无法解析出手机号，请重新登录')
+          const scope = createHash('sha256').update(JSON.stringify([contextId, auth.access, auth.metadata.email])).digest('hex')
+          if (!renewing.has(scope)) {
+            const pending = browser.browserCdpRefreshHarvest({
+              cdpURL: remote.cdp, browserContextId: contextId, access: auth.access,
+              async verify(cookie, browserContextId) {
+                const token = cookie.value
+                const name = nameFromAppAuth(token)
+                if (phoneFromAppAuth(token) !== savedWho || (auth.metadata.email && name !== auth.metadata.email)) {
+                  throw expired('续期会话与原账号不匹配，请重新登录')
+                }
+                await fetchLlmKeyAndRates(token, llmChannelId())
+                const expires = basicExpiryMs(token) ?? (cookie.expiresMs || auth.expires)
+                return { access: token, expires, metadata: { ...auth.metadata, browserContextId } }
+              },
+            }).finally(() => renewing.delete(scope))
+            renewing.set(scope, pending)
+          }
+          return renewing.get(scope)
+        }
+        const pinned = typeof auth?.metadata?.browser === 'string' && auth.metadata.browser.trim() ? auth.metadata.browser.trim() : undefined
+        if (pinned) {
+          try {
+            await browserDefault.validateBrowserExecutable(pinned)
+          } catch {
+            throw Object.assign(new Error(`续期浏览器不可用：${pinned}。请重新登录并在选择框里选一个本机可用的浏览器（不同厂商或版本的浏览器不保证能打开同一个 profile）。`), { signIn: 'expired' })
+          }
+        }
+        const { cookie, profilePath } = await browser.browserRefreshHarvest({ profilePath: auth?.metadata?.profile, browser: pinned })
         const token = cookie.value
         // 收割到的票必须是这个账号的：最后一个登录的是别的账号时绝不能
         // 张冠李戴（B 的票 + B 的 key 存到 A 名下）。
@@ -1020,8 +1211,11 @@ export const MclawAuthPlugin = async (_input, options) => {
 }
 
 // 测试面（node --test / bun test）。除插件本身外不要导出别的函数。
+const promptDiscoveryCount = Symbol.for('mclaw.promptDiscoveryCount')
 export const _internal = {
-  MODELS, appHeaders, visionByCode, nameFromAppAuth, endTimeMs, basicExpiryMs,
+  browserName, browserSelectEntries, discoverBrowsers, AUTO_BROWSER,
+  promptDiscoveryCount: (plugin) => plugin?.[promptDiscoveryCount],
+  MODELS, appHeaders, visionByCode, nameFromAppAuth, phoneFromAppAuth, endTimeMs, basicExpiryMs,
   appAuthOf, llmChannelId, cycleStartMs, normalizeChatResponse, accountModels, HOSTS,
   resetSsoState, resetModelCache,
 }

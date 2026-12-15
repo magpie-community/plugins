@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs"
+import { browserInstallations, browserName } from "./browser-runtime.mjs"
 /**
  * SenseNova (SenseTime 日日新) Token Plan for OpenCode and magpie.
  *
@@ -12,7 +12,7 @@ import { realpathSync } from "node:fs"
  * existing account keeps its models and groups.
  */
 
-import { browserCandidates, startLoginCapture } from "./lib/browser.mjs";
+import { browserCandidates, cdpConfig, startCdpCapture, startLoginCapture } from "./lib/browser.mjs";
 import { guardFetch, reasoningAliasFetch } from "./lib/context-guard.mjs";
 import { seal, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
@@ -49,6 +49,7 @@ const EARLY_MS = 10 * 60 * 1000;
 const NPM = "@ai-sdk/openai-compatible";
 const DEFAULT_QUOTA_TTL_MS = 60_000;
 const DEFAULT_LOGIN_TIMEOUT_MS = 8 * 60 * 1000;
+const RECOVERY_TIMEOUT_MS = 20_000;
 const FALLBACK_TOKEN_LIFETIME_MS = 3 * 3600 * 1000;
 
 const PROTOCOLS = {
@@ -122,6 +123,8 @@ export function guardCovers(modelId, enabled) {
 
 /** The browser method needs a Chromium and, on Linux, a display. */
 function browserAvailable() {
+  // A connected browser may be remote: its display and binaries are not this machine's.
+  if (cdpConfig(process.env.SENSENOVA_BROWSER_CDP).cdp) return true;
   if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
   try {
     return browserCandidates().length > 0;
@@ -130,52 +133,20 @@ function browserAvailable() {
   }
 }
 
-/** The browser's display name for a select prompt: Chrome/Edge/Chromium/Brave. */
-function browserName(path) {
-  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
-  const stem = base.replace(/\.exe$/i, "")
-  // macOS names the executable after the app ("Microsoft Edge"), Windows uses
-  // msedge.exe: match both, and keep "knowledge" from reading as Edge.
-  const lower = stem.toLowerCase()
-  if (lower === "msedge" || /(^|[^a-z])edge([^a-z]|$)/.test(lower)) return "Edge"
-  if (lower.includes("chromium")) return "Chromium"
-  if (lower.includes("brave")) return "Brave"
-  if (lower.includes("chrome")) return "Chrome"
-  return stem
+function platformSession(cookies) {
+  const hosts = [ENDPOINTS.console, ENDPOINTS.iam, ENDPOINTS.token, ENDPOINTS.jwks, ENDPOINTS.api]
+    .map(url => new URL(url).hostname);
+  return cookies.filter(c => {
+    if (!c?.domain || c.partitionKey) return false;
+    const host = c.domain.replace(/^\./, "");
+    return hosts.some(h => h === host || (c.domain.startsWith(".") && h.endsWith(c.domain)));
+  }).map(({ name, value, domain, path, secure, httpOnly, sameSite, expires }) => ({
+    name, value, domain, path, secure, httpOnly, sameSite, ...(expires > 0 ? { expires } : {}),
+  }));
 }
 
-/** Select options: realpath-deduplicate, then label by browser name (suffix collisions). */
 function browserSelectEntries(paths) {
-  const seen = new Set()
-  const installs = new Set()
-  const entries = []
-  for (const p of paths) {
-    let real = p
-    try { real = realpathSync(p) } catch {}
-    const key = real || p
-    if (seen.has(key)) continue
-    seen.add(key)
-    const label = browserName(p)
-    // One install can have more than one entry point (Brave's /usr/bin
-    // wrapper and its own binary in /opt/brave.com/brave): the same browser
-    // in the same directory is one choice, not two same-named ones.
-    const cut = Math.max(real.lastIndexOf("/"), real.lastIndexOf("\\"))
-    const install = `${label}\u0000${cut >= 0 ? real.slice(0, cut) : real}`
-    if (installs.has(install)) continue
-    installs.add(install)
-    entries.push({ value: p, hint: p, label })
-  }
-  const counts = new Map()
-  for (const e of entries) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
-  const used = new Map()
-  for (const e of entries) {
-    if ((counts.get(e.label) ?? 0) > 1) {
-      const n = (used.get(e.label) ?? 0) + 1
-      used.set(e.label, n)
-      e.label = e.label + " " + n
-    }
-  }
-  return entries
+  return browserInstallations(paths).map(({ path, label }) => ({ value: path, hint: path, label }))
 }
 
 export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {}) {
@@ -184,12 +155,15 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       ? options.baseURL.trim().replace(/\/+$/, "")
       : ENDPOINTS.api;
   const browserPath = typeof options.browser === "string" && options.browser.trim() ? options.browser.trim() : undefined;
+  // Explicit only: an unset variable keeps the local one-off browser.
+  const remote = cdpConfig(process.env.SENSENOVA_BROWSER_CDP);
   const browserList = typeof options.browserCandidates === "function" ? options.browserCandidates : undefined;
   /** 用户通过 select prompt 选的浏览器优先；没选就用 options.browser / 机器默认。 */
   const browserPathOf = (chosen) =>
     typeof chosen === "string" && chosen.trim() ? chosen.trim() : browserPath;
   /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Edge 优先）。 */
   const browserSelectOptions = (() => {
+    if (remote.cdp) return undefined;
     try {
       const list = browserList ? browserList() : browserCandidates();
       if (Array.isArray(list) && list.length) return browserSelectEntries(list);
@@ -256,7 +230,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     for (let i = 0; i < 3; i++) {
       if (i) await sleep(100 * i);
       try {
-        await client.auth.set({ path: { id: PROVIDER_ID }, body });
+        const saved = await client.auth.set({ path: { id: PROVIDER_ID }, body });
+        if (saved?.error || saved?.data === false) throw new Error("auth storage declined the write");
         return true;
       } catch (e) {
         why = e;
@@ -439,6 +414,61 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         return { error: `${cleanDetail(e2?.message ?? e2)}; sign in again`, signIn: "expired" };
       }
       return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
+    }
+  };
+
+  const recovering = new Map();
+  const recoverBrowserSession = async (stored) => {
+    const contextId = stored.metadata.browserContextId;
+    const cookies = platformSession(JSON.parse(await unseal(stored.browserSession)));
+    if (!cookies.length) return null;
+    const pkce = createPkce();
+    const session = await startCdpCapture({
+      cdpURL: remote.cdp,
+      browserContextId: contextId,
+      cookies,
+      authorizeUrl: buildAuthorizeUrl({ ...pkce, prompt: "" }),
+      expectedState: pkce.state,
+      timeoutMs: Math.min(loginTimeoutMs, RECOVERY_TIMEOUT_MS),
+      log: (message) => log("info", `sensenova: ${message}`),
+    });
+    if (!session) return null;
+    let keep = false;
+    try {
+      const { code, state } = await session.result;
+      const tokens = await exchangeCode({ code, verifier: pkce.verifier, state });
+      if (!tokens?.access_token) throw new Error("the token response has no access_token");
+      const { username, uid } = identityFromTokens(tokens);
+      const expected = stored.uid || stored.username || stored.accountId;
+      if (!expected || (stored.uid ? uid : username) !== expected) {
+        throw new Error("the recovered session belongs to another account");
+      }
+      await fetchPoolUsage(tokens.access_token);
+      const next = {
+        ...stored,
+        access: await seal(tokens.access_token, { log }),
+        refresh: await seal(tokens.refresh_token || (await unseal(stored.refresh)), { log }),
+        expires: Date.now() + lifetimeOf(tokens.expires_in),
+        metadata: { ...stored.metadata, browserContextId: session.browserContextId },
+      };
+      const rotated = platformSession(await session.cookies());
+      if (rotated.length) next.browserSession = await seal(JSON.stringify(rotated), { log });
+      if (!(await save(next))) throw new Error("the recovered session could not be saved");
+      keep = true;
+      // A host that persists the refresh result replaces the entry: the new
+      // context id and session material must travel with the tokens.
+      return {
+        access: next.access,
+        refresh: next.refresh,
+        expires: next.expires,
+        metadata: next.metadata,
+        ...(next.browserSession ? { browserSession: next.browserSession } : {}),
+      };
+    } catch (e) {
+      log("warn", `sensenova: browser recovery failed (${cleanDetail(e?.message ?? e)}); using the saved tokens`);
+      return null;
+    } finally {
+      await session.close({ keepContext: keep });
     }
   };
 
@@ -652,6 +682,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           prompts: browserPrompt,
           async authorize(inputs) {
             // through _internal so a test can stand in for the browser
+            if (remote.error) throw new Error(remote.error);
             if (!_internal.browserAvailable()) {
               throw new Error(
                 "No Chromium browser was found (or no display is available). Use the account password method or an API key instead.",
@@ -663,26 +694,29 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               authorizeUrl,
               expectedState: pkce.state,
               timeoutMs: loginTimeoutMs,
-              browserPath: browserPathOf(inputs?.browser),
+              cdpURL: remote.cdp,
+              browserPath: remote.cdp ? undefined : browserPathOf(inputs?.browser),
               log: (message) => log("info", `sensenova: ${message}`),
             });
             return {
               url: "",
               opened: true,
-              instructions:
-                "A one-off browser window is open. Sign in to the SenseNova console there (password, SMS code or QR code); " +
-                "the plugin captures the redirect and creates an API key named magpie-* on this account (it may reuse or delete older keys it created).",
+              instructions: remote.cdp
+                ? "An isolated login tab is open in the connected Chromium. Sign in to the SenseNova console there (password, SMS code or QR code); " +
+                  "the plugin captures the redirect and creates an API key named magpie-* on this account (it may reuse or delete older keys it created)."
+                : "A one-off browser window is open. Sign in to the SenseNova console there (password, SMS code or QR code); " +
+                  "the plugin captures the redirect and creates an API key named magpie-* on this account (it may reuse or delete older keys it created).",
               method: "auto",
               async callback() {
+                let keep = false;
                 try {
                   const { code, state } = await session.result;
                   const tokens = await exchangeCode({ code, verifier: pkce.verifier, state });
                   if (!tokens?.access_token) throw new Error("the token response has no access_token");
                   if (!tokens?.refresh_token) throw new Error("the token response has no refresh_token (offline scope missing)");
                   const { username, uid } = identityFromTokens(tokens);
-                  // the same id the account is saved under, so two records of
-                  // one account share their key prefix even without a username
-                  const accountId = username || uid || `sensenova-${keyFingerprint(tokens.refresh_token)}`;
+                  // Display names can collide even when the issuer assigns distinct subjects.
+                  const accountId = (remote.cdp && uid) || username || uid || `sensenova-${keyFingerprint(tokens.refresh_token)}`;
                   let apiKey = "";
                   if (createKeyOn()) {
                     apiKey = await ensureKey(tokens.access_token, accountId, {
@@ -691,7 +725,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                       log,
                     });
                   }
-                  return {
+                  const material = remote.cdp ? platformSession(await session.cookies()) : [];
+                  const browserSession = material.length ? await seal(JSON.stringify(material), { log }) : "";
+                  const metadata = remote.cdp && session.browserContextId
+                    ? { browserContextId: session.browserContextId }
+                    : {};
+                  const result = {
                     type: "success",
                     accountId,
                     uid,
@@ -700,12 +739,16 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                     access: await seal(tokens.access_token, { log }),
                     expires: Date.now() + lifetimeOf(tokens.expires_in),
                     ...(apiKey ? { apiKey: await seal(apiKey, { log }) } : {}),
+                    ...(browserSession ? { browserSession } : {}),
+                    ...(Object.keys(metadata).length ? { metadata } : {}),
                     tokenHost: "browser",
                   };
+                  keep = true;
+                  return result;
                 } catch (e) {
                   return { type: "failed", error: cleanDetail(e?.message ?? e) };
                 } finally {
-                  await session.close();
+                  await session.close({ keepContext: keep });
                 }
               },
             };
@@ -865,6 +908,18 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         if (kept?.access && kept.expires - Date.now() > EARLY_MS) {
           unsaved.delete(stored.refresh);
           return { access: kept.access, refresh: kept.refresh, expires: kept.expires };
+        }
+        let recovered;
+        if (remote.cdp && stored.tokenHost === "browser" && stored.metadata?.browserContextId && stored.browserSession) {
+          const scope = JSON.stringify([stored.metadata.browserContextId, stored.uid, stored.accountId, stored.refresh]);
+          if (!recovering.has(scope)) {
+            recovering.set(scope, recoverBrowserSession(stored).catch(() => null).finally(() => recovering.delete(scope)));
+          }
+          recovered = await recovering.get(scope);
+        }
+        if (recovered) {
+          unsaved.delete(stored.refresh);
+          return recovered;
         }
         const auth = kept?.refresh ? { ...stored, ...kept } : stored;
         let refreshToken = "";

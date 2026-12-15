@@ -57,7 +57,7 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
   const state = path.join(tmp, "state")
   const id = "abcdef0123456789"
   const other = "0123456789abcdef"
-  const homeOf = (i) => path.join(state, "magpie-agy-tui", "accounts", i)
+  const homeOf = (i) => path.join(state, "agy-tui", "accounts", i)
   const log = path.join(tmp, "runs")
   const out = path.join(tmp, "out")
   const err = path.join(tmp, "err")

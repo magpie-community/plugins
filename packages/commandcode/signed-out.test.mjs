@@ -28,7 +28,7 @@ function serve(replies, whoami) {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
     seen.push(path)
-    if (path === "/alpha/whoami") return whoami()
+    if (path === "/v1/whoami") return whoami()
     return replies[path]?.() ?? new Response("", { status: 404 })
   }
   return seen
@@ -38,7 +38,7 @@ const me = () => Response.json({ user: { userName: "me" } })
 const api = { type: "api", key: "revoked-key", metadata: { email: "me", plan: "Pro", planId: "individual-pro" } }
 
 test("usage: a key Command Code refuses everywhere is signed out, in magpie's words", async () => {
-  serve({ "/alpha/billing/credits": refused, "/alpha/billing/subscriptions": refused }, refused)
+  serve({ "/v1/billing/credits": refused, "/v1/billing/subscriptions": refused }, refused)
   const u = await (await CommandCodePlugin()).auth.usage(async () => api)
   expect(u).toEqual({ signIn: "expired", error: "Command Code's sign-in has expired; sign in again", windows: [] })
   // magpie's signInGone (internal/provider/plugin_usage.go) reads it so
@@ -46,19 +46,19 @@ test("usage: a key Command Code refuses everywhere is signed out, in magpie's wo
 })
 
 test("usage: credits refused while whoami takes the key keeps the account", async () => {
-  serve({ "/alpha/billing/credits": () => new Response("", { status: 403 }) }, me)
+  serve({ "/v1/billing/credits": () => new Response("", { status: 403 }) }, me)
   const u = await (await CommandCodePlugin()).auth.usage(async () => api)
   expect(u.signIn).toBe("kept")
   expect(u.error).toBe("Forbidden")
 })
 
 test("usage: whoami failing another way (a 500) keeps the account", async () => {
-  serve({ "/alpha/billing/credits": refused }, () => new Response("", { status: 500 }))
+  serve({ "/v1/billing/credits": refused }, () => new Response("", { status: 500 }))
   expect((await (await CommandCodePlugin()).auth.usage(async () => api)).signIn).toBe("kept")
 })
 
 test("usage: a clean read takes the mark off, as the CLI signed in again", async () => {
-  serve({ "/alpha/billing/credits": () => Response.json({ credits: { monthlyCredits: 10 } }) }, me)
+  serve({ "/v1/billing/credits": () => Response.json({ credits: { monthlyCredits: 10 } }) }, me)
   expect((await (await CommandCodePlugin()).auth.usage(async () => api)).signIn).toBe("renewed")
 })
 
@@ -81,7 +81,7 @@ test("a request: the Provider API's 401 for a key whoami refuses says expired, t
 })
 
 test("a request: Go's 401 for a key whoami refuses says expired", async () => {
-  const r = await ask("Go", "/alpha/generate", refused, refused)
+  const r = await ask("Go", "/v1/generate", refused, refused)
   expect(r).toMatchObject({ status: 401, signIn: "expired" })
 })
 
@@ -94,11 +94,11 @@ test("a request: a model the plan lacks (403) keeps the account, and whoami isn'
   const body = JSON.stringify({ error: { message: "MODEL_NOT_IN_PLAN: Claude Opus 5.5 available in Provider and above plans" } })
   const r = await ask("Pro", "/provider/v1/chat/completions", () => new Response(body, { status: 403 }), refused)
   expect(r).toMatchObject({ status: 403, signIn: "kept" })
-  expect(r.seen).not.toContain("/alpha/whoami")
+  expect(r.seen).not.toContain("/v1/whoami")
 })
 
 test("a request that goes through keeps the account, and whoami isn't asked", async () => {
   const r = await ask("Pro", "/provider/v1/chat/completions", () => Response.json({}), refused)
   expect(r).toMatchObject({ status: 200, signIn: "kept" })
-  expect(r.seen).not.toContain("/alpha/whoami")
+  expect(r.seen).not.toContain("/v1/whoami")
 })

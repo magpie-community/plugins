@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { Worker } from "node:worker_threads"
 import { copyStore } from "./live.mjs"
 import { asWal } from "./seed.mjs"
 
@@ -131,4 +132,36 @@ export function sweepSnapshots(home, ids) {
     if (ids.has(name)) continue
     try { fs.rmSync(path.join(home, SNAPSHOTS, name), { recursive: true, force: true }) } catch {}
   }
+}
+
+function runSnapshotWorker(op, home, id, fallback) {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    let worker
+    try {
+      worker = new Worker(new URL("./snapshot-worker.mjs", import.meta.url), {
+        workerData: { op, home, id },
+      })
+    } catch {
+      finish(fallback())
+      return
+    }
+    worker.unref?.()
+    worker.once("message", finish)
+    worker.once("error", () => finish(op === "stage" ? null : false))
+    worker.once("exit", () => finish(op === "stage" ? null : false))
+  })
+}
+
+export function takeSnapshotOffThread(home, id) {
+  return runSnapshotWorker("take", home, id, () => takeSnapshot(home, id))
+}
+
+export function stageSnapshotOffThread(home, id) {
+  return runSnapshotWorker("stage", home, id, () => stageSnapshot(home, id))
 }

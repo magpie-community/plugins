@@ -1168,16 +1168,32 @@ async function cardsOf(controlKey, tab, { signal } = {}) {
     .filter((c) => !c.expiresAt || Date.parse(c.expiresAt) > now)
 }
 
-// cardToSpend is the card a click spends: the one that runs out first, so none
-// that lasts longer goes before it. A card whose expiry can't be read goes
-// last, never first — an unreadable date is not evidence of an early one.
-function cardToSpend(cards) {
+// cardsSoonestFirst is the cards by expiry, with the one that runs out first at
+// the front, so the card a click spends and the list the card shows agree. A
+// card whose expiry can't be read goes last, never first — an unreadable date
+// is not evidence of an early one.
+function cardsSoonestFirst(cards) {
   const at = (c) => {
     const t = Date.parse(c?.expiresAt ?? "")
     return Number.isFinite(t) ? t : Infinity
   }
-  return [...(cards ?? [])].sort((a, b) => at(a) - at(b))[0] ?? null
+  return [...(cards ?? [])].sort((a, b) => at(a) - at(b))
 }
+
+// cardToSpend is the card a click spends: the one that runs out first, so none
+// that lasts longer goes before it.
+function cardToSpend(cards) {
+  return cardsSoonestFirst(cards)[0] ?? null
+}
+
+// cardRows is the card list magpie draws, in the same order a click spends
+// from: the card's id, so a click can name the one the reader picked, and when
+// it runs out. A card with no readable expiry keeps its id and no date, and
+// nothing is invented here.
+const cardRows = (cards) => cardsSoonestFirst(cards).map((c) => ({
+  id: c.id,
+  ...(c.expiresAt && { until: c.expiresAt }),
+}))
 
 // spendCard asks the control plane to spend one card at the workspace whose
 // windows it clears, at the operation id it was given. Only an answer that
@@ -1631,10 +1647,23 @@ export const OpenDesignAuthPlugin = async (input) => {
       // than shown nothing at all. A reading that failed reports nothing here,
       // so the line is absent rather than a made-up zero — the two cases must
       // not look the same.
+      //
+      // A card read that fails leaves this line out rather than turning it into
+      // a refusal: the allowance, the balance and the plan were read with the
+      // same key and answered, so one sub-resource refusing is not the sign-in
+      // expiring. `resets` absent keeps its old meaning — the read did not
+      // happen — and is never a made-up "0 resets".
       const cards = await cardsOf(controlKey, "available", { signal }).catch(() => null)
+      const first = cardToSpend(cards)
       if (cards) {
-        const first = cardToSpend(cards)
-        out.resets = { count: cards.length, ...(first?.expiresAt && { until: first.expiresAt }) }
+        // `count` is the spendable cards and nothing else: a card still on its
+        // way is not here, and counting it would tell a reader to spend one
+        // that does not exist
+        out.resets = {
+          count: cards.length,
+          ...(first?.expiresAt && { until: first.expiresAt }),
+          each: cardRows(cards),
+        }
       }
       // the page button is offered whether or not the card read worked: it
       // spends nothing, and a read that failed is exactly when a reader wants
@@ -1655,7 +1684,6 @@ export const OpenDesignAuthPlugin = async (input) => {
         out.error = scrub(String(e?.message ?? e)).slice(0, 300)
       }
       if (cardActions) {
-        const first = cardToSpend(cards)
         const use = carried
           ? { id: settleActionId(carried), label: SETTLE_LABEL, confirm: SETTLE }
           : first
@@ -1665,7 +1693,7 @@ export const OpenDesignAuthPlugin = async (input) => {
       }
       return out
     } catch (e) {
-      return { windows: [], error: `Open Design usage: ${scrub(String(e?.message ?? e))}`, signIn: "kept", ...(cardActions ? { actions: [{ id: HELP, label: HELP_LABEL }] } : {}) }
+      return { windows: [], error: `Open Design usage: ${scrub(String(e?.message ?? e))}`, signIn: e?.signIn === "expired" ? "expired" : "kept", ...(cardActions ? { actions: [{ id: HELP, label: HELP_LABEL }] } : {}) }
     }
   }
 
@@ -2033,4 +2061,4 @@ export const OpenDesignAuthPlugin = async (input) => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { accountIdsOf, authOf, chatShaped, chooseWorkspace, deviceSignIn, pinOf, pinned, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, chatShaped, chooseWorkspace, deviceSignIn, pinOf, pinned, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, cardsSoonestFirst, cardRows, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }

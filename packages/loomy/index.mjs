@@ -4,8 +4,8 @@
 // Signs in with a Loomy account (SMS code or a pasted session), forwards
 // chat completions, image generations and videos to its OpenAI-compatible
 // model gateway, lists its models,
-// reads its two point wallets, and presses its daily first-login grant (the
-// 每日赠送积分 refresh). Request shapes are ported from aimod-cc/agent2api
+// reads its two point wallets, and checks in for the day's grant (每日签到)
+// on the website with its session cookie, when the account has one. Request shapes are ported from aimod-cc/agent2api
 // (MIT), providers/loomy, rewritten for magpie's plugin API.
 
 import { createHash, createHmac, randomUUID } from "node:crypto"
@@ -29,6 +29,12 @@ const accessKeyId = () => env("LOOMY_XFYUN_ACCESS_KEY_ID", "2thryby66wxi53sk")
 const accessKeySecret = () => env("LOOMY_XFYUN_ACCESS_KEY_SECRET", "zsak6eadrbawz683wf5r3m2snrwj868r")
 const appId = () => env("LOOMY_XFYUN_APP_ID", "GM3LOOMY")
 const modelBase = () => `${integrationBase()}/api/v1`
+// the Loomy website (loomy.xunfei.cn): the daily check-in that credits the
+// day's grant lives here, behind the website's own session cookie,
+// loomy_web_session (plugins#2489). The gateway session above is not that
+// cookie, and the reporter found no endpoint that trades one for the other
+// (401/404), so the account keeps the cookie the user pastes beside it
+const webBase = () => env("LOOMY_WEB_BASE_URL", "https://loomy.xunfei.cn")
 
 // business codes (agent2api client.rs): 000000 ok; 020002/100002 sign-in gone
 const OK = "000000"
@@ -139,6 +145,38 @@ const codeOf = (payload) => String(payload?.code ?? "").trim()
 const messageOf = (payload) => String(payload?.desc ?? payload?.message ?? "").trim()
 
 const beijingMidnight = () => Math.floor((Date.now() + 8 * 3600e3) / 86400e3) * 86400e3 + 86400e3 - 8 * 3600e3
+
+// the vendor's business day, YYYY-MM-DD in Asia/Shanghai (UTC+8 all year),
+// as the check-in's businessDate: worked from the instant, never from the
+// machine's own zone, so a computer in UTC or UTC-11 asks for Beijing's day
+const businessDate = (now = Date.now()) => new Date(now + 8 * 3600e3).toISOString().slice(0, 10)
+
+// the website session as kept: the value of the loomy_web_session cookie. A
+// paste of `loomy_web_session=…` or of a whole Cookie header is cut to that
+// value; anything that can't sit in a Cookie header is no session ("")
+function webSessionOf(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s) return ""
+  const named = /(?:^|;\s*)loomy_web_session=([^;]*)/.exec(s)
+  const v = (named ? named[1] : s).trim()
+  if (!v || /[\s;,"\\\x00-\x1f\x7f]/.test(v)) return ""
+  return v
+}
+
+// what a refused check-in's reply said: its error code and message as
+// fields, else the first ~200 characters of its body
+function webSaid(payload, text) {
+  const e = payload?.error
+  const words = [typeof e === "string" ? e : e?.code, e?.message, payload?.code, payload?.message, payload?.msg]
+    .filter((x) => (typeof x === "string" && x.trim()) || typeof x === "number")
+    .map((x) => String(x).trim())
+  if (words.length) return [...new Set(words)].join(" ")
+  const said = String(text ?? "").replace(/\s+/g, " ").trim()
+  return said.length > 200 ? said.slice(0, 200).trimEnd() + "…" : said
+}
+
+const NO_WEB_SESSION =
+  "未签到：Loomy 的每日签到要用网页会话 loomy_web_session，这个账号没有。请在 loomy.xunfei.cn 网页登录，从浏览器 Cookie 复制 loomy_web_session 的值，重新登录这个账号时填入（客户端登录的 session 不能代替它）"
 
 // totalOf is the account's whole credits as the window routing reads: the
 // daily wallet (spent of its limit when the vendor tells the pair, else only
@@ -816,16 +854,36 @@ function publicHttps(href) {
 
 // ── the plugin ─────────────────────────────────────────────────────────────
 
+// the website session, asked beside either sign-in and kept on the account
+// for the daily check-in alone (chat, draws and points use the gateway
+// session). Optional: an account without it signs in and chats as before,
+// and its check-in says what it lacks instead of claiming one (plugins#2489)
+const WEB_SESSION_PROMPT = {
+  type: "password",
+  key: "webSession",
+  message: "网页会话 loomy_web_session（可选，每日签到要用：loomy.xunfei.cn 网页登录后从浏览器 Cookie 复制）",
+  required: false,
+  validate: (v) => (!String(v ?? "").trim() || webSessionOf(v) ? undefined : "这不像 loomy_web_session 的值：只填 Cookie 里它的值"),
+}
+function webSessionInput(inputs) {
+  const raw = String(inputs?.webSession ?? "").trim()
+  if (!raw) return { session: "" }
+  const session = webSessionOf(raw)
+  return session ? { session } : { error: "这不像 loomy_web_session 的值：只填 Cookie 里它的值" }
+}
+
 export async function LoomyAuthPlugin({ client } = {}) {
   const methods = []
 
   methods.push({
     type: "oauth",
     label: "短信验证码登录（SMS sign-in）",
-    prompts: [{ type: "text", key: "phone", message: "手机号（中国大陆 11 位）", validate: (v) => (normalizePhone(v) ? undefined : "请填写 11 位中国大陆手机号") }],
+    prompts: [{ type: "text", key: "phone", message: "手机号（中国大陆 11 位）", validate: (v) => (normalizePhone(v) ? undefined : "请填写 11 位中国大陆手机号") }, WEB_SESSION_PROMPT],
     authorize: async (inputs) => {
       const phone = normalizePhone(inputs?.phone)
       if (!phone) return { type: "failed", error: "请填写 11 位中国大陆手机号" }
+      const web = webSessionInput(inputs)
+      if (web.error) return { type: "failed", error: web.error }
       // send the code now; the code the user pastes next completes it
       let msgid
       try {
@@ -867,6 +925,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
               ...(userId ? { uid: userId } : {}),
               userId,
               source: "sms",
+              ...(web.session ? { webSession: web.session } : {}),
             }
           } catch (e) {
             return { type: "failed", error: String(e?.message ?? e) }
@@ -878,13 +937,15 @@ export async function LoomyAuthPlugin({ client } = {}) {
   methods.push({
     type: "oauth",
     label: "手动粘贴 session（Paste token）",
-    prompts: [{ type: "text", key: "session", message: "session（token 头的值，14 天有效）", validate: (v) => (v && v.trim() ? undefined : "必填") }],
+    prompts: [{ type: "text", key: "session", message: "session（token 头的值，14 天有效）", validate: (v) => (v && v.trim() ? undefined : "必填") }, WEB_SESSION_PROMPT],
     // an oauth authorize() hands back {url, method, instructions, callback}
     // and the host finishes the sign-in by calling callback() — returning
     // the account directly leaves the host on a callback that doesn't exist
     authorize: async (inputs) => {
       const session = String(inputs?.session ?? "").trim()
       if (!session) return { type: "failed", error: "session 必填" }
+      const web = webSessionInput(inputs)
+      if (web.error) return { type: "failed", error: web.error }
       return {
         url: "",
         instructions: "已取到粘贴的 session，确认即完成登录。",
@@ -892,7 +953,15 @@ export async function LoomyAuthPlugin({ client } = {}) {
         // each pasted session its own name: magpie's host keeps one account
         // per name, so one name for every paste put a second pasted account
         // over the first, and signing one in again dropped another
-        callback: async () => ({ type: "success", refresh: "", access: session, expires: 0, accountId: pastedName(session), source: "manual" }),
+        callback: async () => ({
+          type: "success",
+          refresh: "",
+          access: session,
+          expires: 0,
+          accountId: pastedName(session),
+          source: "manual",
+          ...(web.session ? { webSession: web.session } : {}),
+        }),
       }
     },
   })
@@ -1174,43 +1243,61 @@ export async function LoomyAuthPlugin({ client } = {}) {
           return { error: String(e?.message ?? e), signIn: "kept" }
         }
       },
-      // the daily grant: the first login of the vendor's day refreshes the
-      // daily wallet; the same call pressed here keeps it refreshed for an
-      // account that isn't logging in (agent2api checkin.rs). The endpoint
-      // answers success whether it granted or not, so claimed vs done is
-      // decided by the daily balance around the call: up means the day's
-      // grant landed, flat means it was already in (or carries no daily
-      // wallet) — "done", with the refreshed balance in the message either way
+      // the daily check-in (plugins#2489, AyzRuoshui): the website's
+      // POST /api/workspace/points/daily-check-in with the loomy_web_session
+      // cookie and {"businessDate":"YYYY-MM-DD"} in Beijing's day is what
+      // credits the day's grant. The gateway's /api/v1/points/first-login
+      // this pressed before answers success on every call and credits
+      // nothing, so its success was shown as 「已签到」 while the day's
+      // credits never came; it is no longer sent. Without the cookie nothing
+      // is sent and the check-in fails saying so.
+      //
+      // The reply names the day's state, not what this call did: a repeat
+      // answers the same {"status":"claimed","amount":5000,...} and moves no
+      // balance. So a confirmed day is "done" (in for today), never
+      // "claimed" with a credit this call can't be shown to have given
       async checkin(getAuth) {
         const a = await getAuth()
         if (a?.type !== "oauth" || !a.access) throw new SignedOut("Loomy：未登录")
-        const readDaily = async () => {
-          const rec = await tokenRequest("GET", "/api/v2/points/records?pageNo=1&pageSize=1&direction=debit&granularity=chat", a.access)
-          return toNum(rec?.data?.data?.dailyBalance ?? rec?.data?.dailyBalance)
-        }
-        let before
+        const cookie = webSessionOf(a.webSession)
+        if (!cookie) return { outcome: "failed", message: NO_WEB_SESSION }
+        const date = businessDate()
+        let res
         try {
-          before = await readDaily()
+          res = await fetch(`${webBase()}/api/workspace/points/daily-check-in`, {
+            method: "POST",
+            headers: { Cookie: `loomy_web_session=${cookie}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ businessDate: date }),
+            // a login page's redirect is an answer, not the check-in
+            redirect: "manual",
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+          })
         } catch (e) {
-          if (e?.signIn === "expired" || e instanceof SignedOut) throw expired("Loomy 登录态已失效，无法刷新每日积分（请重新登录）")
-          // without the pre-read there is no honest claimed/done verdict —
-          // say failed with the reason rather than "already done"
-          return { outcome: "failed", message: `无法读取签到前余额，未执行每日刷新：${e?.message ?? e}` }
+          return { outcome: "failed", message: `每日签到请求失败：${e?.message ?? e}` }
         }
-        let payload
+        const text = await res.text().catch(() => "")
+        let payload = null
         try {
-          payload = await tokenRequest("POST", "/api/v1/points/first-login", a.access, {})
-        } catch (e) {
-          if (e?.signIn === "expired" || e instanceof SignedOut) throw expired("Loomy 登录态已失效，无法刷新每日积分（请重新登录）")
-          return { outcome: "failed", message: `每日积分刷新失败：${e?.message ?? e}` }
+          payload = JSON.parse(text)
+        } catch {}
+        const said = webSaid(payload, text)
+        // the website's cookie ending says nothing of the gateway session
+        // chat runs on, so it leaves the sign-in as it is
+        if (res.status === 401 || (res.status >= 300 && res.status < 400))
+          return {
+            outcome: "failed",
+            message: `未签到：Loomy 网页签到返回 HTTP ${res.status}，网页会话 loomy_web_session 多半已失效，请在网页重新登录后，重新登录这个账号时填入新的值${said ? `（${said}）` : ""}`,
+          }
+        if (!res.ok) return { outcome: "failed", message: `未签到：Loomy 网页签到返回 HTTP ${res.status}${said ? `：${said}` : ""}` }
+        const day = payload?.data?.dailyCheckIn
+        if (payload?.success !== true || day?.status !== "claimed" || day?.businessDate !== date)
+          return { outcome: "failed", message: `未确认今日（${date}）签到：Loomy 回答 ${text.replace(/\s+/g, " ").trim().slice(0, 200) || "空"}` }
+        const amount = toNum(day.amount)
+        return {
+          outcome: "done",
+          message: `今日（${date}）签到已确认${amount != null ? `：每日赠送 ${amount} 积分` : ""}`,
+          ...(typeof day.resetsAt === "string" && day.resetsAt ? { until: day.resetsAt } : {}),
         }
-        const code = codeOf(payload)
-        if (AUTH_CODES.has(code)) throw expired("Loomy 登录态已失效，无法刷新每日积分（请重新登录）")
-        if (code !== OK) return { outcome: "failed", message: `每日积分刷新失败：${messageOf(payload) || `code=${code}`}` }
-        const after = toNum(payload?.data?.dailyBalance ?? payload?.data?.data?.dailyBalance) ?? (await readDaily().catch(() => null))
-        const dailyMsg = after != null ? `每日赠送积分已刷新（当前 ${after}）` : "每日赠送积分已刷新"
-        if (before != null && after != null && after > before) return { outcome: "claimed", credit: after - before, message: `${dailyMsg}；今日首登奖励 +${after - before}` }
-        return { outcome: "done", message: dailyMsg }
       },
       methods,
     },
@@ -1291,6 +1378,8 @@ export const _internal = {
   makeBase,
   toNum,
   beijingMidnight,
+  businessDate,
+  webSessionOf,
   totalOf,
   deviceId,
   clientHeaders,

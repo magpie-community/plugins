@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.17 · 2026-12-15
+
+### Fixed
+
+- **Slow WorkBuddy / CodeBuddy / Qoder desktop tasks no longer flip to Stopped after 10 seconds.** Desktop and IDE runs write transcripts under `projects/` without creating a per-session `<pid>.json` under `sessions/`. Previously, any stale `<pid>.json` left behind by an earlier CLI run made the scanner treat every other quiet mid-turn session (e.g. a slow local model thinking for more than 10 seconds) as aborted. Those sources now only mark a session aborted when a process file for that specific session has a dead PID or disappears, while Claude Code keeps its strict check. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+
+## 0.3.15 · 2026-12-13
+
+### Fixed
+
+- **The list keeps finished tasks.** "Leave the office after" (6 hours unless set) took a finished agent out of the list as well as the office, so a task finished this morning or yesterday was gone from both, although the plugin reads the last two days. The list now shows every session the plugin read, finished ones included; the office still lets them leave after the set time. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+- **WorkBuddy AI's tasks show.** The overseas build keeps its sessions in `~/.workbuddy-ai`, which was not read; its tasks now show beside WorkBuddy's ([#2452](https://github.com/magpie-community/plugins/issues/2452)).
+
+## 0.3.14 · 2026-12-13
+
+### Fixed
+
+- **WorkBuddy and CodeBuddy show what they are doing.** Their session files keep Claude Code's folders and title records but write each message and tool call as an OpenAI Agents item (`message`, `reasoning`, `function_call`, `function_call_result`), which the Claude reader passed over, so every WorkBuddy task read as done while it ran. Now a task that is thinking, running a tool, finished, stopped or failed shows as such, with the prompt from `<user_query>`, the model, the running tool's line and today's tokens. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+
 ## 0.3.13 · 2026-12-12
 
 ### Fixed

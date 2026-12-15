@@ -36,7 +36,7 @@ async function listed({ list = LIST, zdr = false, auth = { type: "api", key: "k"
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
     if (path === "/provider/v1/models") return new Response(list, { status: 200 })
-    if (path === "/alpha/billing/subscriptions" && auth.metadata?.plan === "Go")
+    if (path === "/v1/billing/subscriptions" && auth.metadata?.plan === "Go")
       return Response.json({ success: true, data: { planId: "individual-go-monthly", status: "active" } })
     return new Response("", { status: 503 })
   }
@@ -87,7 +87,7 @@ test("under Zero Data Retention no model is marked: Command Code refuses the too
   for (const id of RESPONSES) expect(ms[id].also).toBeUndefined()
 })
 
-test("a Go account's models aren't marked: every one goes to /alpha/generate", async () => {
+test("a Go account's models aren't marked: every one goes to /v1/generate", async () => {
   const ms = await listed({ list: data("models.json"), auth: { type: "api", key: "go-key", metadata: { plan: "Go" } } })
   expect(Object.keys(ms)).toContain("gpt-6-luna")
   expect(marked(ms)).toEqual([])

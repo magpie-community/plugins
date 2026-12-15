@@ -24,6 +24,7 @@ for (const [name, mocks] of [
   ["usage.mjs", true],
   ["signin.mjs", false],
   ["catalog.mjs", false],
+  ["degraded-session.mjs", false],
   ["step-usage.mjs", false],
   ["tool-schema.mjs", false],
   ["tool-summary.mjs", false],
@@ -34,8 +35,10 @@ for (const [name, mocks] of [
   ["dropped-step.mjs", false],
   ["rebase-resume.mjs", false],
   ["repeat-batch.mjs", false],
+  ["compaction-loop.mjs", false],
   ["unmatched-results.mjs", false],
   ["conversation-key.mjs", false],
+  ["history-rewrite.mjs", false],
   ["windows-nc.mjs", false],
   ["spare.mjs", false],
   ["account-scope.mjs", false],
@@ -68,6 +71,7 @@ for (const [name, mocks] of [
   ["claude-code-sessions.mjs", false],
   ["media-input.mjs", false],
   ["default-agent.mjs", false],
+  ["no-magpie-upstream.mjs", false],
   ["workspace-handoff.mjs", false],
   ["late-after-reply.mjs", false],
   ["restart-resume.mjs", false],
@@ -78,6 +82,7 @@ for (const [name, mocks] of [
   ["history-gc.mjs", false],
   ["shim-noexec.mjs", false],
   ["owed-usage.mjs", false],
+  ["unified.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests

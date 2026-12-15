@@ -49,10 +49,23 @@
 // VIBE_HOME/model_catalog_cache.json VIBE_BRIDGE_STUB_CATALOG_MS later,
 // with no config_option_update unless VIBE_BRIDGE_STUB_CATALOG_NOTIFY is
 // set. From then on its models are offered instead of the built-in ones.
+//
+// With VIBE_BRIDGE_STUB_MEDIUM_ONLY set it reads no catalog in VIBE_HOME
+// and offers Mistral Medium 3.5 alone, as the vibe-acp in gandli's error
+// did (one set by VIBE_ACP_PATH that is older, or one whose catalog Mistral
+// filters for the account).
+//
+// A model it doesn't have is refused as Vibe refuses it
+// (vibe/app_server/_config_write.py, raised to ACP as InvalidRequestError).
 import fs from "node:fs"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
+
+if (process.argv.includes("--version")) {
+  process.stdout.write(`vibe-acp ${process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0"}\n`)
+  process.exit(0)
+}
 
 const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
 const log = (entry) => {
@@ -70,10 +83,11 @@ const ask = (method, params) => new Promise((resolve) => {
 })
 const update = (sessionId, u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } })
 
+const OLD = !!process.env.VIBE_BRIDGE_STUB_MEDIUM_ONLY
 const MODELS = [
   { value: "mistral-medium-3.5", name: "Mistral Medium 3.5", description: "mistral-vibe-cli-latest", _meta: { thinking_levels: ["off", "high"] } },
   { value: "mistral-large-4-0", name: "Mistral Large 4", description: "mistral-large-4-0", _meta: { thinking_levels: ["low", "medium", "high"] } },
-]
+].filter((m) => !OLD || m.value === "mistral-medium-3.5")
 
 // The account's catalog, as Vibe keeps it (keyed_json_cache.py), under
 // the key's principal (sha256, 32 hex digits).
@@ -83,6 +97,7 @@ const principal = createHash("sha256").update(process.env.MISTRAL_API_KEY || "")
 let catalog = null // the catalog's models as model options, once there is one
 let aliases = new Map() // a catalog alias → its model's id
 function loadCatalog() {
+  if (OLD) return
   try {
     const payload = JSON.parse(fs.readFileSync(CACHE, "utf8"))[principal]?.payload
     if (!payload) return
@@ -96,7 +111,7 @@ function loadCatalog() {
 loadCatalog()
 let fetching = false
 function fetchCatalog(sessionId) {
-  if (!CATALOG || catalog || fetching) return
+  if (OLD || !CATALOG || catalog || fetching) return
   fetching = true
   setTimeout(() => {
     let entries = {}
@@ -320,7 +335,7 @@ function handle(m) {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: false }, sessionCapabilities: { list: {}, fork: {}, close: {} } },
         authMethods: [{ id: "browser-auth", name: "Sign in" }],
-        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: "3.2.0" },
+        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0" },
       } })
     case "session/new": {
       if (process.env.MISTRAL_API_KEY === "exit-key") process.exit(3)
@@ -341,7 +356,10 @@ function handle(m) {
       if (p.configId === "model") {
         // the app server resolves the name, a catalog alias included
         const model = models().find((x) => x.value === (aliases.get(p.value) ?? p.value))
-        if (!model) return send({ jsonrpc: "2.0", id: m.id, error: { code: -31002, message: `invalid model ${p.value}` } })
+        if (!model) {
+          const available = models().map((x) => x.value).sort().join(", ")
+          return send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: `Unknown model: ${p.value}. Available: ${available}` } })
+        }
         s.model = model.value
         if (!model._meta.thinking_levels.includes(s.thinking)) s.thinking = model._meta.thinking_levels.at(-1)
       } else if (p.configId === "thinking") s.thinking = p.value

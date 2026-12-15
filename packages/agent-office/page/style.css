@@ -9,7 +9,7 @@
   --font: var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif);
   --mono: var(--magpie-code, ui-monospace, SFMono-Regular, Menlo, monospace);
   --sheet: var(--card);
-  --think: #8b6cf6; --exec: #3b82f6; --reply: #10b981; --wait: #f59e0b; --done: #22a35a; --err: #ef4444;
+  --think: #8b6cf6; --exec: #3b82f6; --reply: #10b981; --wait: #f59e0b; --done: #22a35a; --stopped: #e07a5f; --idle: #9ca3af; --err: #ef4444;
 }
 [data-theme="dark"] { --faint: var(--magpie-faint, #56565f); --sheet: #1c1c1f; }
 * { box-sizing: border-box; }
@@ -105,7 +105,7 @@ canvas[hidden] { display: none; }
 .ps { display: flex; align-items: center; gap: 7px; margin: 8px 0; font-weight: 700; }
 .ps .pi { width: 16px; text-align: center; }
 .ps .pn { margin-left: auto; color: #9ca3af; font-weight: 500; font-size: 12px; }
-.ps.done { color: var(--done); } .ps.error { color: var(--err); } .ps.waiting { color: var(--wait); }
+.ps.done { color: var(--done); } .ps.stopped { color: var(--stopped); } .ps.idle { color: var(--idle); } .ps.error { color: var(--err); } .ps.waiting { color: var(--wait); }
 .ps.thinking { color: var(--think); } .ps.executing { color: var(--exec); } .ps.replying { color: var(--reply); }
 .pq { margin: 6px 0; color: #374151; overflow-wrap: anywhere; }
 .pstep { margin: 6px 0; padding: 6px 9px; border-radius: 8px; background: #f3f4f6; color: #374151; font: 12px/1.45 var(--mono); overflow-wrap: anywhere; }

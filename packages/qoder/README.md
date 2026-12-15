@@ -6,7 +6,7 @@ accounts exist only on their own:
 
 | Provider id | Site | Accounts | Plugin export |
 |---|---|---|---|
-| `qoder` | qoder.com (international) | Google, GitHub or email | `QoderAuthPlugin` |
+| `qoder` | qoder.com (international) | Personal and [Enterprise](#qodercom-enterprise) accounts, with Google, GitHub or email | `QoderAuthPlugin` |
 | `qoder-cn` | qoder.cn ([Qoder CN](#qoder-cn)) | Alibaba Cloud or phone number | `QoderCNAuthPlugin` |
 | `qoder-team` | qoder.com.cn ([Qoder Teams](#qoder-teams)) | a Teams member: phone, email or the organization's SSO | `QoderTeamAuthPlugin` |
 | `qwenwork` | gateway.qwenwork.cn ([QwenWork](#qwenwork-千问办公)) | phone number or email | `QwenWorkAuthPlugin` |
@@ -66,9 +66,9 @@ Refreshing:
   models and usage need it; magpie saves the new pair. OpenCode doesn't
   call that hook: there the job token is refreshed 5 minutes before it runs
   out, before a request, and the new pair is saved straight away.
-- Only one refresh runs at a time. A request that reads the sign-in before
-  magpie saved a renewal uses the renewed pair, and a renewal handed a pair
-  a request already spent gives what that request got.
+- Only one refresh runs at a time per account. A request that reads the
+  sign-in before magpie saved a renewal uses the renewed pair, and a renewal
+  handed a pair a request already spent gives what that request got.
 - A job token's end is what Qoder says: `expire_time` or `expires_at` (a
   date, or an epoch in seconds or milliseconds), then `expires_in`
   (milliseconds), then a day.
@@ -77,13 +77,15 @@ Refreshing:
   or another process renewed it meanwhile, else after one refresh, under the
   same lock. A token renewed less than 5 minutes ago and refused again isn't
   renewed again; the refusal is the answer.
-- A model Qoder serves that the account's listing has off or leaves out is
+- A subscription model the account's listing has off or leaves out is
   asked for the same way: the job token is renewed once (or the pair saved
   since is used) and the list read again, before the request is answered
   `unknown or disabled model`. On a job token Qoder no longer honours in
   full, the listing can have only the free models on (#484). The same
-  5-minute rule holds, and an id Qoder has never served is said unknown at
-  once, with no renewal.
+  5-minute rule holds. On a listing with organization models, only a
+  subscription model explicitly listed off triggers this check. A free-only
+  view on qoder.com can hide the whole organization catalog, so a first
+  chat with a saved key checks that view once, just as the model list does.
 - The account's model list (what magpie and its agents see) is read the
   same way (since 0.2.52): a listing with every model that costs credits
   off and the free ones on, which is what Qoder CN answers a caller it
@@ -229,7 +231,9 @@ itself.
 | What Qoder says | What the request returns |
 |---|---|
 | A refused sign-in (no code, or code 105) | 401 |
+| The qoder.com account or organization changed during a retry | 409; refresh the model list and select a model for the current account |
 | A quota (codes 110, 112–119, 122) | 429 |
+| An upstream model quota (Qoder 101400 with `upstream_code: insufficient_quota`) | 429 with the upstream message and `insufficient_quota`; the sign-in is kept |
 | A used-up allowance in words with a 401 or 403 ("Daily allowance exhausted…", since 0.2.95, #2332) | 429 with Qoder's words; the sign-in kept and not renewed |
 | A model's free use for the day spent, Qoder offering to go on with Credits (codes 145, 146; since 0.2.96, #2332) | 429 with Qoder's words. With the provider's **Continue with Credits** switch on (off unless you turn it on), the request is sent once more with `Cosy-Paid-Confirmed: true`, as Qoder's Continue does, and that request can spend Credits; asked again, 429. Qoder and Qoder CN |
 | A model the account's listing has off while its usage says no credits are left (since 0.2.64, #880) | 429 usage limit reached, with the credits used and the model; a model off with credits left, or whose usage can't be read, stays 400 `unknown or disabled model`, and an id Qoder never served is that 400 at once |
@@ -242,6 +246,44 @@ itself.
 | A failure after the answer has started | The stream ends with an error |
 
 ## Models
+
+### Qoder.com Enterprise
+
+Since 0.2.104, **Qoder** (`qoder`) lists both personal and Enterprise
+models. Run `magpie provider refresh qoder` with your existing sign-in,
+then select the organization's model. A saved personal ID such as `dfmodel`
+can differ from the organization's key even when both entries are called
+DeepSeek-Flash.
+
+The plugin appends the enabled `organization` entries in `byok_enterprise`
+to `app` and `chat`, which can both be empty. A key already in either scene
+keeps that scene's settings. Each request uses the selected key, source and
+format, plus `enterprise_model_id` when the entry supplies it. An empty
+list clears old picks from the catalog; a failed read keeps the last list
+for that sign-in when available.
+
+Device and PAT sign-ins keep the organization ID and name from user info
+to separate cached catalogs. Existing sign-ins pick them up at the next
+regular token renewal. If a chat renewal finds a different organization,
+refresh the list and select a model again. The account ID stays the same.
+
+Run `magpie quota refresh qoder` to see **Shared credits**. The Enterprise
+usage page returns a link, so the plugin reads `/api/v2/quota/usage` with
+the same sign-in. `orgResourcePackage` gives the shared allowance even when
+`userQuota` is zero. If the extra read fails, the card still shows the
+Enterprise plan.
+
+magpie counts organization models against this allowance even when Qoder
+marks them `is_free`. On a mixed account, [free personal models](#free-models-when-the-credits-run-out)
+can still run after the credits are spent.
+
+magpie shows the organization's reference rate beside each model. The
+plugin prefers `price_factor` or `priceFactor`, then an active discount,
+then the badge in the description (`【0.4X】` or `[0.4X]`). These rates
+refresh with the model list. The Usage page shows the actual credits Qoder
+reports for each request.
+
+### Model names and capabilities
 
 Chat responses report the display name from the same model-list entry
 used to build the request, in both JSON completions and every SSE chunk
@@ -795,11 +837,10 @@ on a used-up account, or on a free account's "0 credits left". A list that
 can't be read leaves every model counted. QwenWork reads its usage
 elsewhere and is not changed.
 
-## Not here
+## In magpie
 
-- Qoder's usage and quota display.
-- Several accounts at once.
-- magpie's web-search stand-in.
+magpie displays the usage and quotas the plugin reports, routes requests
+across accounts and provides its own web-search stand-in.
 
 ## Credits
 

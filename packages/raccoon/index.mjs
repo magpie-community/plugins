@@ -6,7 +6,7 @@
 // (read-only; desktopAuthCandidates lists where). Chats are OpenAI-compatible
 // chat completions at /api/web/llm/v2/chat/completions.
 
-import { createHash, randomUUID, randomBytes } from "node:crypto"
+import { createHash, createCipheriv, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir, release } from "node:os"
@@ -21,7 +21,12 @@ const FLASH68_RACCOON_IDS = new Set([
 const PROVIDER_NAME = "商汤小浣熊"
 const NPM = "@ai-sdk/openai-compatible"
 
-const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || "https://xiaohuanxiong.com").replace(/\/+$/, "")
+// www, not the bare domain: on some networks Volcengine's WAF in front of
+// both turns away every request whose Host is the bare xiaohuanxiong.com
+// (403, empty body) while www, the same service at the same address, is
+// served (plugins#2429). RACCOON_MAIN_SITE_URL still overrides it.
+const SITE = "https://www.xiaohuanxiong.com"
+const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || SITE).replace(/\/+$/, "")
 const authBase = () => (process.env.RACCOON_AUTH_API_BASE || `${mainOrigin()}/api/web/auth/v1`).replace(/\/+$/, "")
 const llmBase = () => (process.env.RACCOON_LLM_BASE_URL || `${mainOrigin()}/api/web/llm/v2`).replace(/\/+$/, "")
 
@@ -250,6 +255,93 @@ function vendorErrorText(payload, fallback) {
 // (plugins#2342). "" for an empty body and for one that is JSON, which read
 // as before.
 const SAID_MAX = 200
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  bsol: "\\",
+  percnt: "%",
+  colon: ":",
+  semi: ";",
+  comma: ",",
+  period: ".",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+  tilde: "~",
+  quest: "?",
+  num: "#",
+}
+
+function decodeHtmlOnce(text) {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (full, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    return HTML_ENTITIES[named.toLowerCase()] ?? full
+  })
+}
+
+function decodeHtmlEntities(text) {
+  const s = String(text ?? "")
+  if (!s.includes("&")) return s
+  const once = decodeHtmlOnce(s)
+  return once.includes("&") ? decodeHtmlOnce(once) : once
+}
+
+function secretForms(secret) {
+  const bases = new Set()
+  const s = String(secret ?? "").trim()
+  if (s.length >= 8) bases.add(s)
+  if (/%[0-9a-f]{2}/i.test(s)) {
+    try {
+      const dec = decodeURIComponent(s).trim()
+      if (dec.length >= 8) bases.add(dec)
+    } catch {}
+  }
+  const forms = new Set()
+  for (const base of bases) {
+    const jsonEsc = JSON.stringify(base).slice(1, -1)
+    const uriComp = encodeURIComponent(base)
+    const uri = encodeURI(base)
+    for (const f of [
+      base,
+      base.replaceAll("/", "\\/"),
+      jsonEsc,
+      jsonEsc.replaceAll("/", "\\/"),
+      uriComp,
+      uriComp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+      uriComp.replaceAll("%20", "+"),
+      uri,
+      uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+    ]) {
+      if (f.length >= 8) forms.add(f)
+    }
+  }
+  return [...forms].sort((a, b) => b.length - a.length)
+}
+
+function maskSaid(text, secret, max = SAID_MAX) {
+  let said = decodeHtmlEntities(text).replace(/\s+/g, " ").trim()
+  if (!said) return ""
+  for (const form of secretForms(secret)) said = said.replaceAll(form, "…")
+  said = said
+    .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
+    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+  return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
+}
+
 function replySaid(text, secret) {
   const raw = String(text ?? "").trim()
   if (!raw) return ""
@@ -258,20 +350,15 @@ function replySaid(text, secret) {
     return ""
   } catch {}
   const head = raw.slice(0, 16384) // a page's start is enough for its first words
-  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
-    .replace(/\s+/g, " ")
-    .trim()
-  if (secret && String(secret).length >= 8) said = said.split(String(secret)).join("…")
-  said = said
-    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
-    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
-  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+  const plain = /^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head
+  return maskSaid(plain, secret)
 }
 
 // vendorSaid is vendorErrorText's words, and what the reply's body says when
 // it has none of them.
 function vendorSaid(payload, fallback, text, secret) {
-  const said = vendorErrorText(payload, fallback)
+  const fromJson = vendorErrorText(payload, "")
+  const said = fromJson ? maskSaid(fromJson, secret) : fallback
   const more = replySaid(text, secret)
   return more ? `${said}：${more}` : said
 }
@@ -370,7 +457,8 @@ async function callRefreshApi(refreshToken) {
   const data = payload?.data ?? {}
   const access = stripBearer(data?.access_token)
   if (!access) {
-    const msg = vendorErrorText(payload, "未返回新 Token")
+    const fromJson = vendorErrorText(payload, "")
+    const msg = (fromJson ? maskSaid(fromJson, refreshToken) : "") || "未返回新 Token"
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     err.signIn = "expired"
     throw err
@@ -487,6 +575,66 @@ function sameAccount(seat, read) {
   if (seat?.accountId) return !!read.name && String(seat.accountId) === String(read.name)
   return true
 }
+
+// ---- Phone + password sign-in ------------------------------------------------
+// The login page encrypts phone and password with AES-CFB using config.publicKey
+// (senseraccoon2023) and base64(IV + ciphertext), no padding.
+const PASSWORD_PUBLIC_KEY = "senseraccoon2023"
+
+function encryptCredential(value, key = PASSWORD_PUBLIC_KEY) {
+  const raw = Buffer.from(String(key), "utf8")
+  if (![16, 24, 32].includes(raw.length)) throw new Error("INVALID_ENCRYPTION_CONFIG")
+  const iv = randomBytes(16)
+  const cipher = createCipheriv(`aes-${raw.length * 8}-cfb`, raw, iv)
+  return Buffer.concat([iv, cipher.update(String(value), "utf8"), cipher.final()]).toString("base64")
+}
+
+// The nation codes the password endpoint takes: the login page's own
+// regions list (中国大陆 / 中国香港 / 中国澳门 / 日本), and nothing else —
+// every other code answers COMMON_NATION_CODE_UNSUPPORTED. Longest first,
+// so +852 is read as +852 and not +85.
+const NATION_CODES = ["+852", "+853", "+86", "+81"]
+const DEFAULT_NATION = "+86"
+
+// Splits what a person types into the code the vendor wants and the number
+// after it. A listed code is taken as a whole; a number with no + is the
+// mainland's. Any other code is reported rather than truncated to its first
+// digit — "+44…" used to split as +4 and "+886…" as +8, which the endpoint
+// then refused as an unsupported nation code while naming a code the person
+// never typed.
+function splitPhone(raw) {
+  const text = String(raw ?? "").trim().replace(/[\s-]/g, "")
+  if (!text.startsWith("+")) {
+    if (!/^\d{6,15}$/.test(text)) throw new Error("手机号格式不正确")
+    return { nation: DEFAULT_NATION, phone: text }
+  }
+  for (const code of NATION_CODES) {
+    if (!text.startsWith(code)) continue
+    const phone = text.slice(code.length)
+    if (!/^\d{6,15}$/.test(phone)) throw new Error("手机号格式不正确")
+    return { nation: code, phone }
+  }
+  // The typed code is not guessed: a greedy +\d{1,3} would read +16505551234
+  // as +165. The number as typed is what the message shows.
+  throw new Error(`商汤小浣熊的密码登录只支持 ${NATION_CODES.join(" / ")}，不支持 ${text}`)
+}
+
+async function passwordSignIn(rawPhone, password) {
+  const { nation, phone } = splitPhone(rawPhone)
+  if (!password) throw new Error("密码不能为空")
+  const res = await fetch(`${mainOrigin()}/api/iam/v1/auth/login/password/phone`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", Origin: mainOrigin(), Referer: `${mainOrigin()}/login` },
+    body: JSON.stringify({ nation_code: nation, phone: encryptCredential(phone), password: encryptCredential(password) }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const payload = await res.json().catch(() => ({}))
+  const data = payload?.data ?? {}
+  const access = stripBearer(data?.access_token)
+  if (!res.ok || !access) throw new Error(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`))
+  return toSuccessAuth(access, stripBearer(data?.refresh_token))
+}
+
 
 // opts.getAuth reads the store again (the request path, usage, checkin): a
 // refresh token Raccoon turned away is then waited on for another process's
@@ -902,7 +1050,7 @@ function restrictedSaid(payload, text) {
 // 200109, and null for any other answer, which goes on as it came. Only a
 // 429's body is read here: it is the status the restriction comes with,
 // and any other answer, a stream above all, is left unread.
-async function restrictedAnswer(res, signInState) {
+async function restrictedAnswer(res, signInState, secret) {
   if (res.status !== 429) return null
   let text = ""
   try {
@@ -916,7 +1064,8 @@ async function restrictedAnswer(res, signInState) {
   } catch {}
   if (!restrictedSaid(payload, text)) return null
   res.body?.cancel().catch(() => {})
-  const said = vendorErrorText(payload, "") || text.trim().slice(0, 500) || "商汤小浣熊已临时限制这个账号"
+  const fromJson = vendorErrorText(payload, "")
+  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "商汤小浣熊已临时限制这个账号"
   const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
   const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
   return new Response(
@@ -1478,11 +1627,11 @@ async function grantBillsToday(token, today) {
 // needs a human to answer that captcha, so the plugin never claims: it
 // says the credits wait, and where.
 const DAILY_CLAIM_HINT =
-  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://www.xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
 
 // CLAIM_PAGE is where the day's credits are claimed: Raccoon's web app,
 // whose sidebar opens the day's claim card on its own while they wait.
-const CLAIM_PAGE = "https://xiaohuanxiong.com/work"
+const CLAIM_PAGE = `${SITE}/work`
 
 // CLAIM_ACTION is the card's button while the day's credits wait (plugins
 // #2290): a click opens CLAIM_PAGE in the user's own browser, where
@@ -2066,12 +2215,16 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
-            // magpie#7668: direct probes showed SenseNova 6.8 Flash rejects
+            // magpie#7668: direct probes saw SenseNova 6.8 Flash reject
             // a replayed `reasoning` alias on stream and non-stream chat, with
-            // equal/different values, and on any message role. Magpie core
-            // keeps `reasoning_content` and drops only `reasoning`, so the
-            // reasoning text survives. Exact ids measured with that 400; an
-            // id-parts test would also match never-measured ids.
+            // equal/different values, and on any message role — but that is
+            // what the probes saw, not what this code does. Only an assistant
+            // turn carrying both `reasoning` and `reasoning_content` is
+            // rewritten below; a lone `reasoning` is real reasoning text and
+            // is left intact, and user/tool turns are never touched. Magpie
+            // core keeps `reasoning_content` and drops only `reasoning`, so
+            // the reasoning text survives. Exact ids measured with that 400;
+            // an id-parts test would also match never-measured ids.
             const modelName = String(requestedModel).split("/").pop() || ""
             const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
             let chatPath = false
@@ -2158,7 +2311,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
-            const restricted = await restrictedAnswer(res, signInState)
+            const restricted = await restrictedAnswer(res, signInState, a?.access)
             if (restricted) return restricted
             return rewriteSseModel(res, requestedModel, signInState)
           },
@@ -2245,6 +2398,31 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           label: "手动粘贴回调链接或 Token（非短信验证码）",
           authorize: async () => manualSignIn(),
         },
+        {
+          type: "oauth",
+          label: "商汤小浣熊手机号 + 密码（仅本次登录，不保存密码）",
+          prompts: [
+            { type: "text", key: "phone", message: "手机号（可带国家码，如 +86 138...）", placeholder: "+86 13800138000" },
+            { type: "password", key: "password", message: "密码" },
+          ],
+          authorize: async (inputs) => {
+            const phone = String(inputs?.phone ?? "").trim()
+            const password = String(inputs?.password ?? "")
+            return {
+              url: "",
+              instructions: "正在用手机号和密码登录商汤小浣熊…",
+              method: "auto",
+              opened: true,
+              callback: async () => {
+                try {
+                  return await passwordSignIn(phone, password)
+                } catch (e) {
+                  return { type: "failed", error: e?.message ?? String(e) }
+                }
+              },
+            }
+          },
+        },
       ],
     },
   }
@@ -2260,6 +2438,9 @@ export const _internal = {
   sameAccount,
   stripBearer,
   decodeJwtClaims,
+  passwordSignIn,
+  encryptCredential,
+  splitPhone,
   jwtExpiryMs,
   hexIdToDecimal,
   extractUserId,
@@ -2283,6 +2464,8 @@ export const _internal = {
   clientChatHeaders,
   clientPlatform,
   desktopOnboardingSettled,
+  maskSaid,
+  replySaid,
   renewed,
   renewing,
 }

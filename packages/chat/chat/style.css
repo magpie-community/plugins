@@ -487,6 +487,115 @@ input, textarea { font: inherit; color: inherit; }
 .pop-model { width: 300px; max-height: 380px; }
 .pop-effort { width: 180px; }
 
+/* ---------- 模型菜单：筛选框 + 左边供应商栏 + 模型列表 ----------
+   高度由 app.js 的 positionPop 定（打开时全部模型的高度，最多 420px），滚的是列表 */
+#modelPop.mp {
+  width: min(420px, calc(100vw - 16px));
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform-origin: bottom right;
+  animation: mp-in 180ms cubic-bezier(.23, 1, .32, 1);
+}
+@keyframes mp-in {
+  from { opacity: 0; transform: translateY(4px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes mp-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #modelPop.mp { animation-name: mp-fade; }
+}
+
+.mp-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  height: 38px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-2);
+  color: var(--faint);
+}
+.mp-search svg { flex: none; }
+.mp-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--fg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.mp-search input::placeholder { color: var(--faint); }
+
+.mp-body { display: flex; flex: 1 1 auto; min-height: 0; }
+
+.mp-rail {
+  flex: none;
+  width: 42px;
+  padding: 4px 5px;
+  border-right: 1px solid var(--line-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.mp-rail::-webkit-scrollbar { width: 0; height: 0; }
+.mp-rail-item {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms cubic-bezier(.23, 1, .32, 1);
+}
+.mp-rail-item:hover { background: var(--pill); color: var(--fg); }
+.mp-rail-item.on { background: var(--sel); color: var(--fg); }
+.mp-rail-item:active { transform: scale(.97); }
+.mp-rail-item .model-logo { width: 15px; height: 15px; opacity: .85; }
+.mp-rail-item img { width: 16px; height: 16px; border-radius: 4px; object-fit: cover; }
+.mp-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  background: var(--pill-hover);
+  color: var(--fg-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+.mp-rail-sep { flex: none; width: 18px; height: 1px; margin: 3px 0; background: var(--line-2); }
+
+.mp-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* 列表里高亮跟着光标（键盘或鼠标）走；已选的那行靠 ✓ 和字重认，不另外占一块底色 */
+.mp-list .pop-item:hover, .mp-list .pop-item.sel { background: none; }
+.mp-list .pop-item.cur { background: var(--sel); }
+.mp-empty { padding: 10px 8px; font-size: 12px; color: var(--faint); }
+
 /* 设置 popover */
 .pop.settings {
   width: min(320px, calc(100vw - 32px));

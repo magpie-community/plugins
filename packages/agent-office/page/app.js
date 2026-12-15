@@ -88,8 +88,9 @@
     if (typeof scene2 !== "undefined") scene2.lang = lang
   }
 
+  const LEGEND_TONES = ["thinking", "executing", "replying", "waiting", "done", "stopped", "idle", "error"]
   function statusLegend() {
-    $("statusLegend").replaceChildren(...M.STATUSES.map((s) => {
+    $("statusLegend").replaceChildren(...LEGEND_TONES.map((s) => {
       const e = el("span", "lg")
       const dot = el("i")
       dot.style.background = M.COLORS[s]
@@ -207,14 +208,15 @@
       $("tags").append(e)
       tags.set(a.key, e)
     }
-    const sig = [a.brand.icon, a.brand.name, a.title, a.status, a.sub].join("|")
+    const tone = M.tone(a)
+    const sig = [a.brand.icon, a.brand.name, a.title, tone, a.sub].join("|")
     if (e.dataset.sig !== sig) {
       e.dataset.sig = sig
       const name = el("span", "tn", a.title)
       const dot = el("i", "td")
-      dot.style.background = M.COLORS[a.status]
+      dot.style.background = M.COLORS[tone]
       e.replaceChildren(I.mark(a.brand, 15), name, dot)
-      e.dataset.status = a.status
+      e.dataset.status = tone
       e._w = 0 // measured again on the next frame
       e._h = 0
     }
@@ -410,7 +412,7 @@
     }))
   }
 
-  const ICON = { done: "✓", error: "!", waiting: "?", thinking: "…", executing: "⟳", replying: "✎" }
+  const ICON = { done: "✓", stopped: "■", idle: "–", error: "!", waiting: "?", thinking: "…", executing: "⟳", replying: "✎" }
   let copiedTimer = 0 // the copy button's "Copied", for copyCommand
   function fillPanel(a) {
     const w = t()
@@ -422,8 +424,9 @@
     setText(P.agent, a.brand.name)
     setText(P.when, M.ago(Date.now() - a.at, lang))
     setText(P.title, a.title)
-    P.status.className = "ps " + a.status
-    setText(P.stIcon, ICON[a.status] || "")
+    const tone = M.tone(a)
+    P.status.className = "ps " + tone
+    setText(P.stIcon, ICON[tone] || "")
     setText(P.stText, label(a))
     const more = a.sub === "noprog" || a.sub === "stuck" ? M.duration(Date.now() - a.at, lang)
       : a.status === "executing" && a.since > 3000 ? M.fill(w.ran, M.duration(a.since, lang))
@@ -645,7 +648,7 @@
       : a.status === "waiting" || a.status === "done" || a.status === "error" ? a.error || a.reply || a.step || a.query
         : a.step || a.query
     set(r.sub, sub)
-    r.badge.style.setProperty("--c", M.COLORS[a.status])
+    r.badge.style.setProperty("--c", M.COLORS[M.tone(a)])
     set(r.badge, label(a))
     set(r.dir, a.project)
     set(r.model, a.model)
@@ -711,7 +714,7 @@
     btn.setAttribute("aria-pressed", String(view.side))
     $("railCount").textContent = state.list.length
     const groups = M.groups(state.list)
-    const sig = JSON.stringify([lang, state.showText, groups.map(g => [g.key, g.list.map(a => [a.key, a.title, label(a), a.status, a.at])])])
+    const sig = JSON.stringify([lang, state.showText, groups.map(g => [g.key, g.list.map(a => [a.key, a.title, label(a), M.tone(a), a.at])])])
     if (sig === railSig) return
     railSig = sig
     const kids = []
@@ -726,7 +729,7 @@
         row.append(I.mark(a.brand, 15))
         row.append(el("span", "rn", a.title || a.project || a.brand.name))
         const st = el("span", "rs", label(a))
-        st.style.color = M.COLORS[a.status]
+        st.style.color = M.COLORS[M.tone(a)]
         row.append(st)
         row.title = `${a.brand.name} · ${label(a)}`
         row.addEventListener("click", (e) => { e.stopPropagation(); open(a.key) })

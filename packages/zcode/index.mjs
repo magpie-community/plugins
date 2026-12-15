@@ -152,7 +152,11 @@ async function call(method, url, { auth, body, headers, device, signal } = {}) {
     throw err
   }
   if (!env || typeof env !== "object") throw new ZError("not JSON", res.status)
-  if (code && code !== "0" && code !== "200") throw new ZError(env.msg || `error ${code}`, res.status)
+  if (code && code !== "0" && code !== "200") {
+    const err = new ZError(env.msg || `error ${code}`, res.status)
+    err.envCode = Number(code) || 0 // the envelope's code, under an HTTP 200: BigModel's 404 for a route it doesn't have
+    throw err
+  }
   return env.data ?? null
 }
 
@@ -466,6 +470,18 @@ const CODING_PLAN_SCENE = 1
 // stopped reading the secret in 4.0 (docs/model-provider-project-access-token.md:
 // "删除 Copy Secret"): it trades the key's id for a short-lived project
 // token (projectToken) each time, and so does this, then.
+// copyUnserved says the site answered a key's copy and gave no secret on
+// purpose: refused (403 「请求地址不允许访问」, 12-03) or a route it no longer
+// has (「接口不存在: /v1/organization/…」, caowuli on Discord, 12-12), as an
+// HTTP 404 or a 404 in the envelope. ZCode 4.0 never asks the copy
+// (docs/model-provider-project-access-token.md T03: "第一方 OAuth 路径不再调用"),
+// so either way the key's project token serves it.
+const copyUnserved = (e) => e instanceof ZError && [e.status, e.envCode].some((c) => c === 403 || c === 404)
+// keyGone says a key's project token was refused because the key is gone:
+// a 404, as HTTP or in the envelope, which is all ZCode drops a key's id
+// for ("仅明确不存在才废弃 ID", project-access-token-client.ts).
+const keyGone = (e) => e?.status === 404 || e?.envCode === 404
+
 class CopyRefused extends Error {
   constructor(apiKeyId, message) {
     super(message)
@@ -526,7 +542,7 @@ async function projectKey(site, keys, auth, headers, want) {
     try {
       secret = first((await call("GET", `${keys}/copy/${encodeURIComponent(id)}`, { auth, headers }))?.secretKey)
     } catch (e) {
-      if (e?.status === 403) throw new CopyRefused(id, `${name} API key: ${e.message}`)
+      if (copyUnserved(e)) throw new CopyRefused(id, `${name} API key: ${e.message}`)
       throw new Error(`${name} API key: ${e.message}`)
     }
   }
@@ -2394,13 +2410,34 @@ function readJSON(path) {
 // ZCode linked to it, kept in oauth:linked_bigmodel while it is bound to
 // the signed-in user (oauthCredentialRepo's materialFromSnapshot). The
 // China sign-in's own token is never a business token.
+// profileId is the user id of a sign-in's user_info, read as ZCode reads it
+// (parseStoredUserProfile in zai-org/ZCode
+// packages/services/src/oauth/repo/oauthCredentialRepo.ts): its id when it
+// is ZCode's own profile (id, username and displayName), else, for Z.ai's
+// sign-ins (zai, zai_cn), Z.ai's user as the site gave it, whose id is
+// user_id. ZCode 4.0 on keeps the latter (commitSession saves rawProfile),
+// so reading id alone found no one, and the China sign-in's linked BigModel
+// account was never taken (caowuli on Discord, 12-12).
+function profileId(text, fam) {
+  let u
+  try {
+    u = JSON.parse(text ?? "null")
+  } catch {
+    return ""
+  }
+  if (!u || typeof u !== "object") return ""
+  if (typeof u.id === "string" && typeof u.username === "string" && typeof u.displayName === "string") return u.id
+  if ((fam === "zai" || fam === "zai_cn") && typeof u.user_id === "string") return u.user_id
+  return ""
+}
+
 function familyToken(store, key, fam) {
   const active = first(decrypt(key, store["oauth:active_provider"]))
   if (fam === "bigmodel" && active === "zai_cn") {
     let linked, me
     try {
       linked = JSON.parse(decrypt(key, store["oauth:linked_bigmodel"]) ?? "null")
-      me = String(JSON.parse(decrypt(key, store["oauth:zai_cn:user_info"]) ?? "{}")?.id ?? "")
+      me = profileId(decrypt(key, store["oauth:zai_cn:user_info"]), "zai_cn")
     } catch {}
     const token = first(linked?.accessToken)
     if (token && me && String(linked?.userId ?? "") === me) return { token, ids: [first(linked?.customerId), me].filter(Boolean) }
@@ -2409,7 +2446,7 @@ function familyToken(store, key, fam) {
   const token = first(decrypt(key, store[`oauth:${fam}:access_token`]))
   let me = ""
   try {
-    me = String(JSON.parse(decrypt(key, store[`oauth:${fam}:user_info`]) ?? "{}")?.id ?? "")
+    me = profileId(decrypt(key, store[`oauth:${fam}:user_info`]), fam)
   } catch {}
   return { token, ids: me ? [me] : [] }
 }
@@ -2521,8 +2558,8 @@ function ownLocation(store, key) {
 // located gives a sign-in that has only ZCode's key location (ownLocation)
 // its key: the secret of the key it names, read as ZCode lists the
 // project's keys (BigModel's token bare, Z.ai's as a Bearer). Nothing is
-// made: a location whose key is gone (404) leaves the sign-in keyless, as
-// before; any other failure is said. A key read is kept for the token, and
+// made: a location whose key is gone (its project token answers 404)
+// leaves the sign-in keyless, as before; any other failure is said. A key read is kept for the token, and
 // the last key read for the location (lastKeys) serves while a read can't
 // reach Z.ai, so a network that drops one read keeps the plan's key; an
 // answer that refused the read (a 401, a 500) is said as before. The read
@@ -2533,7 +2570,8 @@ function ownLocation(store, key) {
 // (wallAnswer): it is the network, not the sign-in, so it says nothing of
 // signing in again.
 //
-// A location whose secret the site refuses (403, CopyRefused), or one a
+// A location whose secret the site refuses or no longer copies (403, or
+// 404 「接口不存在」: copyUnserved, CopyRefused), or one a
 // sign-in here kept for that (loc.pat), gets the key's project token
 // instead (projectToken), as ZCode 4.0 does for every key: kept until two
 // minutes before it ends, and while a renewal can't reach the site, the
@@ -2559,8 +2597,10 @@ async function located(s) {
         const secret = first((await call("GET", `${keysURL(l.origin, l.org, l.project)}/copy/${encodeURIComponent(l.apiKeyId)}`, { auth, signal }))?.secretKey)
         got = secret ? { key: `${l.apiKeyId}.${secret}` } : { err: new Error("no secret for the key") }
       } catch (e) {
-        if (e?.status === 403) copyRefused.add(at)
-        else got = e?.status === 404 ? { key: "" } : { err: e }
+        // a copy refused or gone: the key's project token, whose own 404
+        // says whether the key is gone
+        if (copyUnserved(e)) copyRefused.add(at)
+        else got = { err: e }
       }
       if (got?.err && unreached(got.err) && lastKeys.get(at)) got.key = lastKeys.get(at)
       else if (got && !got.err) lastKeys.set(at, got.key)
@@ -2569,7 +2609,7 @@ async function located(s) {
       try {
         got = await projectToken(l.origin, l.org, l.project, l.apiKeyId, tok, signal)
       } catch (e) {
-        got = e?.status === 404 ? { key: "" } : { err: e }
+        got = keyGone(e) ? { key: "" } : { err: e }
         // a renewal that never reached the site: the token it renews, to its end
         if (unreached(e) && was?.exp > Date.now()) got = { key: was.key, exp: was.exp, renew: Math.min(was.exp, Date.now() + 5_000) }
       }
