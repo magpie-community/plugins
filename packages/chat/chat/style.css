@@ -459,6 +459,11 @@ input, textarea { font: inherit; color: inherit; }
   mask-size: contain;
 }
 .turn-label .model-logo { width: 13px; height: 13px; opacity: .7; }
+/* magpie「服务商」页上的彩色图标：照原样画，不裁不着色 */
+.prov-pic { flex: none; width: 15px; height: 15px; object-fit: contain; }
+.mp-rail-item img.prov-pic { width: 16px; height: 16px; border-radius: 0; object-fit: contain; }
+.pill-ico .prov-pic { width: 14px; height: 14px; }
+.turn-label img.prov-pic { border-radius: 0; object-fit: contain; }
 .pop-item .model-logo { margin-right: -2px; }
 
 .pop-item {

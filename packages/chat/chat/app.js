@@ -811,7 +811,7 @@ function renderPills() {
   var ico = $("#modelIco");
   while (ico.firstChild) ico.removeChild(ico.firstChild);
   if (hasModel) {
-    var logo = modelLogo(modelBrandIcon(model.id, model.provider));
+    var logo = modelLogo(modelBrandIcon(model.id, model.provider)) || windowLogo(providerKey(model));
     if (logo) { ico.appendChild(logo); ico.hidden = false; }
     else ico.hidden = true;
   } else {
@@ -865,7 +865,7 @@ var GLYPH_FIND = "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.6 10.6L14 14";
 
 // 供应商：模型 id 里 "/" 前面那段（路由组是 group），没有就归到「其他」
 function providerKey(m) { return (m && m.provider) || ""; }
-function providerName(key) { return key === "group" ? "路由组" : key || "其他"; }
+function providerName(key) { return key === "group" ? "路由组" : (key && windowProviders[key] && windowProviders[key].name) || key || "其他"; }
 
 // 模型列表里出现过的供应商，按第一次出现的顺序
 function modelProviders() {
@@ -877,10 +877,57 @@ function modelProviders() {
   return seen;
 }
 
-// 供应商的图标：认得出品牌就用插件自带的单色图标，不然用 magpie 给的供应商图标，
-// 都没有就是首字母
+/* magpie 窗口里的供应商：名字和 magpie「服务商」页上那个图标（providers:list，
+   data: 图片）。图标只能问窗口要：内置图标编在 magpie 身上，插件服务读不到，
+   以前一律画成首字母（chen 在 Discord，Docker 里的 magpie 网页）。
+   不在框里、旧版 magpie 没给图标，就照旧往下退。 */
+var windowProviders = {};
+var PROVIDERS_ASK = "page-chat-providers";
+function askWindowProviders() {
+  if (!window.parent || window.parent === window) return;
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== window.parent) return;
+    var m = ev.data;
+    if (!m || m.magpie !== 1 || m.id !== PROVIDERS_ASK || !Array.isArray(m.result)) return;
+    var got = {};
+    m.result.forEach(function (p) {
+      if (!p || typeof p.id !== "string") return;
+      var ic = p.icon && typeof p.icon.src === "string" && /^data:image\/(svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(p.icon.src) ? p.icon : null;
+      got[p.id] = { name: typeof p.name === "string" ? p.name : "", icon: ic };
+    });
+    windowProviders = got;
+    // 图标到得比模型晚时，已经画上的按钮、菜单、消息标签再画一次
+    if (state.models && state.models.length) {
+      renderPills();
+      if (state.pop === "modelPop") openPop("modelPop", $("#modelBtn"));
+      // 正在回答时不整页重画（会断了流式更新），只换在跑的那几条的标签
+      if (state.busy) state.liveRefs.forEach(function (refs) { updateLabel(refs); });
+      else renderMessages();
+    }
+  });
+  try { window.parent.postMessage({ magpie: 1, id: PROVIDERS_ASK, method: "read", params: { name: "providers:list" } }, "*"); } catch (err) { /* 不在框里 */ }
+}
+
+// magpie 给这个供应商的图标：单色的用 mask 跟着文字色，彩色的照原样画
+function windowLogo(key) {
+  var ic = key && windowProviders[key] && windowProviders[key].icon;
+  if (!ic) return null;
+  if (!ic.mono) return el("img", { class: "prov-pic", src: ic.src, alt: "", "aria-hidden": "true" });
+  var s = el("span", { class: "model-logo prov-logo", "aria-hidden": "true" });
+  var url = 'url("' + ic.src + '")';
+  try {
+    s.style.webkitMaskImage = url;
+    s.style.maskImage = url;
+  } catch (e) { /* 老浏览器没有 mask 就不显示 */ }
+  return s;
+}
+
+// 供应商的图标：magpie「服务商」页上的那个；没有就认品牌用插件自带的单色图标，
+// 再不然用插件服务给的图标，都没有才是首字母
 function providerIcon(key) {
   if (key === "group") return glyph(GLYPH_ROUTE, 16);
+  var own = windowLogo(key);
+  if (own) return own;
   var logo = modelLogo(modelBrandIcon("", key));
   if (logo) return logo;
   var hit = (state.models || []).find(function (m) { return providerKey(m) === key && m.icon; });
@@ -1014,7 +1061,7 @@ function renderModelList(fresh) {
       class: "pop-item" + (cur ? " sel" : ""), type: "button", role: "option", id: "mp-opt-" + i,
       "aria-selected": cur ? "true" : "false", title: m.id, tabindex: "-1"
     },
-      modelLogo(modelBrandIcon(m.id, m.provider)),
+      modelLogo(modelBrandIcon(m.id, m.provider)) || windowLogo(providerKey(m)),
       el("span", { class: "v", text: modelLabel(m) }),
       el("span", { class: "n", text: [m.provider || "", m.reasoning ? "可思考" : ""].filter(Boolean).join(" · ") || m.id }),
       cur ? el("span", { class: "check", text: "✓" }) : null
@@ -2116,6 +2163,14 @@ function turnLabelFor(msg) {
   return cur ? modelLabel(cur) : "助手";
 }
 
+// 一条回复的供应商：模型在列表里就用列表的，不然取模型 id 斜杠前那段
+function providerOf(msg) {
+  var id = msg && msg.model;
+  var hit = id ? (state.models || []).find(function (m) { return m.id === id; }) : currentModel();
+  if (hit) return providerKey(hit);
+  return id && id.indexOf("/") > 0 ? id.slice(0, id.indexOf("/")) : "";
+}
+
 function modelIconFor(msg) {
   var id = msg && msg.model;
   var hit = id ? (state.models || []).find(function (m) { return m.id === id; }) : currentModel();
@@ -2302,7 +2357,7 @@ function updateLabel(refs) {
   while (label.firstChild) label.removeChild(label.firstChild);
   if (msg.role === "user") return;
   var hit = (state.models || []).find(function (m) { return m.id === msg.model; }) || currentModel();
-  var logo = modelLogo(modelBrandIcon(msg, hit && hit.provider));
+  var logo = modelLogo(modelBrandIcon(msg, hit && hit.provider)) || windowLogo(providerOf(msg));
   if (logo) {
     label.appendChild(logo);
   } else {
@@ -3095,6 +3150,7 @@ function bindUI() {
 /* ================= 启动 ================= */
 
 function boot() {
+  askWindowProviders();
   bindUI();
   autoGrow();
   watchGrow();

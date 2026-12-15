@@ -56,6 +56,9 @@
         "option": "port"
       }
     },
+    "permissions": [
+      "providers:list"
+    ],
     "options": {
       "port": 3477
     }
