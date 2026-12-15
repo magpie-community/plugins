@@ -181,6 +181,7 @@ test("publishes a declarative moejs agent package with matching inline SVG icons
 
   expect(pkg.name).toBe("@magpie-community/agent-best-agent")
   expect(pkg.magpie.agent).toBe("./best-agent.agent.js")
+  expect(svg).not.toMatch(/<filter\b|<feGaussianBlur\b|<text\b/)
   expect(pkg.magpie.icon).toBe(expectedUri)
   expect(agent.icon).toBe(expectedUri)
   expect(pkg).not.toHaveProperty("main")
