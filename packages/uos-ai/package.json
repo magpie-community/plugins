@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/agent-uos-ai",
-  "version": "0.1.0",
-  "description": "UOS AI (deepin) as a magpie agent: pick a model in its row and magpie's models become UOS AI's own model list",
+  "version": "0.1.1",
+  "description": "Bring magpie's models into UOS AI (deepin's assistant): magpie's enabled models appear in UOS AI's own model list, ready to use",
   "type": "module",
   "main": "./index.mjs",
   "files": [

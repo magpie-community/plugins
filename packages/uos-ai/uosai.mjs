@@ -16,8 +16,12 @@
 // built by ModelsTable::createModel:
 //
 //   {"arch": 1, "ability": 5, "model_id": "deepseek/deepseek-flash",
-//    "name": "DeepSeek", "config": {"context_window": 1048576,
+//    "name": "deepseek/deepseek-flash", "config": {"context_window": 1048576,
 //                                   "reasoning_effort": ["low", "high"]}}
+//
+// `name` is the model id, not a display name: two providers can offer a model
+// under the same friendly name, and the id is what tells them apart in UOS
+// AI's list.
 //
 // `arch` 1 is a language model (ModelArch::MaLanguage); `ability` is a bit
 // set (ModelAbility): text 1, image 2, tool call 4, reasoning 8, preserved
@@ -208,6 +212,10 @@ function safeJson(s) {
  * model added in magpie shows up in UOS AI with the right context size and
  * thinking levels. UOS AI only knows low/medium/high/xhigh/max, so magpie's
  * "none" and anything outside that set are dropped rather than passed on.
+ *
+ * The row is named by the model id, never by magpie's display name: provider
+ * A and provider B can both call a model "GPT-5.4", and the id is what stays
+ * unambiguous in UOS AI's list.
  */
 export function modelRowOf(m) {
   const modelId = String(m?.id ?? "")
@@ -225,12 +233,11 @@ export function modelRowOf(m) {
   if (Number.isFinite(context) && context > 0) config.context_window = Math.trunc(context)
   if (levels.length) config.reasoning_effort = [...new Set(levels)]
 
-  const name = String(m?.display_name ?? "").trim() || modelId
   const rows = {
     arch: ARCH_LANGUAGE,
     ability,
     model_id: modelId,
-    name,
+    name: modelId,
     config,
   }
   if (!Object.keys(config).length) delete rows.config

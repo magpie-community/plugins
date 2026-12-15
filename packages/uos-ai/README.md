@@ -1,93 +1,76 @@
 # UOS AI on magpie
 
-[UOS AI](https://www.deepin.org/) (deepin's assistant) as an agent magpie
-connects: pick one of magpie's models in its row on the Agents page, and
-magpie's models become the ones UOS AI offers in its own model list.
+[简体中文](README.zh-CN.md)
 
-Switching the row off, or removing the plugin, takes them out again.
+[UOS AI](https://www.deepin.org/) is deepin's assistant. This plugin adds the
+models you have enabled in [magpie](https://usemagpie.ai) to UOS AI's own model
+list, under a `magpie` provider. Connect the row once; there is no gateway
+address or API key to enter.
+
+## Install
+
+Find **UOS AI** under **Plugins → Discover → Agents** in magpie, or run:
 
 ```sh
 magpie plugin add @magpie-community/agent-uos-ai
 ```
 
-## What it does
+## Connect UOS AI
 
-UOS AI keeps its models in a SQLite database, not in a config file, so the
-file magpie writes for an agent is a bridge that this package turns into
-UOS AI's list:
+1. In magpie, enable at least one model.
+2. Open **Agents**, then connect the **UOS AI** row by choosing a model for it.
+   This choice sets up the connection. UOS AI gets every model enabled in
+   magpie; choose the chat model in UOS AI itself.
+3. Open UOS AI's model page. The `magpie` provider lists those models.
 
-```
-magpie's agent row                      UOS AI's model list
- (pick a model, switch off, ...)         ~/.local/share/deepin/uos-ai-assistant/db/app
-        │                                          ▲
-        │ writes                                │ this package writes
-        ▼                                          │
-  external-models/magpie-bridge.json  ───── watcher ─────┘
-```
+Models usually appear within a few seconds. If the page was already open,
+reopen it to see them.
 
-- `uos-ai.agent.js` is magpie's agent module: the row, its picture, and the
-  three keys magpie writes when a model is picked — the gateway's OpenAI
-  base, the key magpie keeps for this agent, and the model.
-- `index.mjs` is the Bun part. It watches that file and writes UOS AI's
-  `provider` and `models` rows to match, reading the model list from
-  magpie's own `GET /v1/models` so a model added in magpie shows up with no
-  further step.
+## Models and capabilities
 
-Because the watcher runs whenever magpie does, there is nothing to press:
-the row behaves as any other agent's does.
+- A provider named `magpie`, using the OpenAI-compatible API, with the gateway
+  address and API key already filled in.
+- Each enabled magpie model is listed by its exact model ID (for example
+  `deepseek/deepseek-flash`), not by its display name. This keeps models with
+  the same display name from different providers distinct.
+- The context window, reasoning levels, and capabilities that magpie reports
+  (text, image input, tool calls, and reasoning) are filled in; anything UOS AI
+  does not support is left out.
+- Your own providers and their credentials stay as they are. Turning the
+  **UOS AI** row off removes the `magpie` provider and its models; providers
+  you added yourself stay.
 
-### When it syncs
+## Keeping the list current
 
-The watcher writes UOS AI's list when the bridge file changes and once when
-the plugin host starts (that is, when magpie starts). It also retries for a
-while after a failure, such as the gateway not being up yet or the database
-being locked. There is **no periodic resync**.
+The list is updated when the connection changes and when magpie starts. It does
+not refresh periodically.
 
-That is deliberate: a model deleted in UOS AI is a real delete, and a
-periodic resync would bring it back. A deletion therefore stays deleted
-until magpie writes the bridge file again (picking a model in the row,
-Disconnect, Reconnect) or magpie restarts. A model added in magpie needs one
-of those to be picked up; UOS AI itself may also need its model page
-reopened before a running window shows the new list.
-
-## What UOS AI gets
-
-One provider, `openai_compatible`, pointing at magpie's gateway, with:
-
-- one model per model magpie has turned on, named as magpie names it;
-- its context window, and the reasoning levels magpie reports, where UOS AI
-  knows them;
-- text, tool calls, and reasoning, as magpie lists them.
-
-Deleting a model in UOS AI deletes its row for real: with no periodic
-resync, this package does not add it back on its own. Switching the row off
-in magpie takes the provider and every model this package wrote with it,
-and leaves the providers you added by hand alone.
+- After changing which models are enabled in magpie, toggle the **UOS AI** row
+  off and on, or restart magpie. Reopen UOS AI's model page if it was open.
+- A model deleted in UOS AI stays deleted until the connection changes or
+  magpie restarts.
 
 ## Requirements
 
-- magpie's gateway running (the bridge file carries its address; 3425 is
-  the usual port);
-- UOS AI installed (it needs UOS AI 3.4.2's tables; checked on that
-  version);
-- `sqlite3` on the system (`sudo apt install sqlite3`) — it is what writes
-  UOS AI's database.
+- magpie 0.1.4730 or newer, with its gateway running (3425 by default)
+- UOS AI installed (tested with 3.4.2)
+- `sqlite3` installed (`sudo apt install sqlite3`)
 
-The database is backed up before each write, into `magpie-backups/` beside
-it, keeping the last 10.
+## Data and backups
 
-## Writing another app's database
+When the plugin syncs UOS AI's model list, it backs up the model database first
+and keeps the 10 most recent copies. Backups go to `magpie-backups/` beside the
+database, or to `~/.local/share/magpie/uosai-backups/` if that folder can't be
+written.
 
-Worth saying plainly, since a plugin writing another application's
-database is not nothing: UOS AI has no config file and no D-Bus method for
-adding a model, so this is the only way in that does not patch UOS AI. The
-rows written are the ones UOS AI's own settings UI writes, through the
-same columns, in one transaction, after a backup. If a later UOS AI
-version changes those tables, the write fails loudly rather than
-corrupting anything.
+## Troubleshooting
 
-Nothing is written on a computer without UOS AI: the watcher does not
-start, and the file magpie writes is not made.
+- **No `magpie` provider in UOS AI.** Check that the **UOS AI** row is
+  connected, that magpie has at least one model enabled, and that the
+  requirements above are met. Then reopen UOS AI's model page.
+- **Models are missing or out of date.** Toggle the **UOS AI** row off and on,
+  or restart magpie, then reopen UOS AI's model page.
+- **Check the log.** Open magpie's **Plugins** page to see the plugin's log.
 
 ## License
 
