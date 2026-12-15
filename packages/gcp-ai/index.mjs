@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises"
-import { CONSOLE_SIGN_IN_REQUIRED, cdpEndpoint, defaultProfile, validateProject } from "./lib/browser.mjs"
+import { CONSOLE_SIGN_IN_REQUIRED, browserCandidates, cdpEndpoint, chromeExecutable, defaultProfile, validateProject } from "./lib/browser.mjs"
+import { browserInstallations, isExecutableFile } from "./lib/browser-runtime.mjs"
 import { resolveIdentity, startLogin, tokenProvider, identityOf } from "./lib/credentials.mjs"
 import { consoleAccountFor, fetchCredits, usageOf } from "./lib/credits.mjs"
 import { hardenRequest } from "./lib/history.mjs"
@@ -22,7 +23,7 @@ const RETRY_CREDITS = { id: "retry-credits", label: "Retry credits" }
 // a machine-wide variable would point all of them at one account's project.
 // An environment variable is the last resort, for a machine with no account
 // record yet (a first sign-in).
-function settings(provider = {}, auth = {}) {
+export function settings(provider = {}, auth = {}) {
   auth ??= {}
   const options = provider.options ?? {}
   const env = process.env
@@ -31,6 +32,9 @@ function settings(provider = {}, auth = {}) {
     location: auth.location || options.location || env.GOOGLE_VERTEX_LOCATION || "global",
     billingAccount: auth.billingAccount || options.billingAccount || env.VERTEX_BILLING_ACCOUNT,
     profile: auth.profile || options.profile || env.VERTEX_CHROME_PROFILE || defaultProfile(),
+    // An explicitly selected browser is saved on the account record and used
+    // by later credit reads; automatic discovery stays dynamic (#2488).
+    chosenBrowser: auth.chosenBrowser || options.chosenBrowser,
     // A Chrome profile directory inside that profile ("Default", "Profile 1"),
     // pinned so Chrome's last-used profile doesn't decide whose session a
     // read uses; profileDirectories picks one per credential account.
@@ -134,8 +138,32 @@ function endorse(identity, location, owner) {
   return key
 }
 
+// Browser selection uses the shared Runtime for discovery, executable checks
+// and labels. Candidates are injected by tests; nothing probes the host until
+// the prompt is first read.
+function makeBrowserPrompt(candidates) {
+  let cached
+  return () => {
+    if (cached !== undefined) return cached
+    let options = []
+    try {
+      const paths = candidates()
+      options = browserInstallations(paths.filter((path) => isExecutableFile(path))).map(({ path, label }) => ({
+        label, value: path, hint: path,
+      }))
+    } catch {
+      options = []
+    }
+    cached = options.length >= 2
+      ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options }]
+      : []
+    return cached
+  }
+}
+
 export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => {
   const client = input.client
+  const browserPrompt = makeBrowserPrompt(pluginOptions.browserCandidates ?? (() => browserCandidates()))
   let configured = {}
   const canRetryCredits = input.magpie?.cardActions === true
   const hooks = {
@@ -191,22 +219,32 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
         return one && other ? one === other : undefined
       },
       methods: [{
-        type: "oauth", label: "Google Cloud ADC / gcloud account (Chrome for credits)",
+        type: "oauth", label: "Google Cloud ADC / gcloud account (browser for credits)",
+        get prompts() { return browserPrompt() },
         // The first account on a machine opens gcloud's consent page directly;
         // a later one opens Google's add-account page first so the account can
         // be picked. Both continue in the same window, and gcloud's exit tells
         // the plugin when to close it; the person never closes it themselves.
-        async authorize() {
+        async authorize(inputs = {}) {
           const options = settings(configured)
           options.profileDirectory ??= pluginOptions.profileDirectory
           let cdpURL
           try { cdpURL = cdpEndpoint() } catch (error) {
             return { url: "", method: "auto", instructions: error.message, callback: async () => ({ type: "failed", error: error.message }) }
           }
-          const login = await startLogin({ ...options, cdpURL })
+          const chosen = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
+          // Validate an explicit pick before opening a window: a bad path gets
+          // its own actionable error instead of falling back to auto-discovery.
+          // With one installed browser there is no prompt; resolve it here so
+          // the launch and the account record both name that executable. An
+          // external Chromium endpoint has no local executable to pick.
+          const resolveBrowser = pluginOptions.browserExecutable ?? chromeExecutable
+          const executable = chosen && !cdpURL ? await resolveBrowser(chosen) : undefined
+          const performLogin = pluginOptions.startLogin ?? startLogin
+          const login = await performLogin({ ...options, cdpURL }, undefined, executable)
           return {
             url: "", method: "auto",
-            instructions: cdpURL ? "Sign in to Google in the dedicated external Chromium tab within ten minutes. Leave it open until verification finishes. GCP AI saves this account’s Google session cookies privately to restore Console credits after browser restarts." : `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so its ADC is renewed with the new credentials and Magpie keeps one account for it: signing in again to an account that is here renews it, and an account removed in Magpie is added again. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
+            instructions: cdpURL ? "Sign in to Google in the dedicated external Chromium tab within ten minutes. Leave it open until verification finishes. GCP AI saves this account’s Google session cookies privately to restore Console credits after browser restarts." : `The browser you selected opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so its ADC is renewed with the new credentials and Magpie keeps one account for it: signing in again to an account that is here renews it, and an account removed in Magpie is added again. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
             async callback() {
               try {
                 const identity = await login.result
@@ -218,7 +256,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
                 // the hooks that were closed over before the sign-in still
                 // resolve to the project and profile it used.
                 configured = { ...configured, options: { ...(configured.options ?? {}), ...options } }
-                const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), creditsSession: identity.creditsSession }
+                const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), ...(chosen ? { chosenBrowser: executable } : {}), creditsSession: identity.creditsSession }
                 if (identity.creditsSession === "ready") record.creditsSignedInAt = Date.now()
                 // Each account's ADC lives in its own directory: without this
                 // the next sign-in would resolve against another account's.

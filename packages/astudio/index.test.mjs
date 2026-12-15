@@ -4,6 +4,8 @@ import { AStudioPlugin, _internal } from "./index.mjs"
 import * as astroBrowser from "./browser.mjs"
 import { browserArgs, browserCandidates, windowsBrowserPath } from "./browser-runtime.mjs"
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import * as fsSync from "node:fs"
+import { EventEmitter } from "node:events"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -1380,11 +1382,12 @@ test("module export is a plugin factory", async () => {
 
 // 假浏览器模块：startBrowserHarvest 立刻给出一个收割结果，removeProfile 记账。
 function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSessionId: "sso-web" }, profilePath = "C:/tmp/astudio-profile" } = {}) {
-  const calls = { started: 0, closed: 0, removed: [] }
+  const calls = { started: 0, closed: 0, removed: [], harvestOptions: [] }
   return {
     calls,
-    startBrowserHarvest() {
+    startBrowserHarvest(options = {}) {
       calls.started++
+      calls.harvestOptions.push(options)
       return {
         promise: Promise.resolve({
           session,
@@ -1414,7 +1417,7 @@ test("web login is the recommended oauth method, listed first", () => {
   assert.equal(method.type, "oauth")
   assert.match(method.label, /推荐/)
   assert.match(method.label, /多账号/)
-  assert.equal(method.prompts, undefined)
+  // A browser select prompt may be present; deterministic cases are below.
   assert.equal(plugin.auth.methods[0], method)
 })
 
@@ -2030,5 +2033,180 @@ test("AStudio reads HttpOnly cookies from the login window and removes its profi
     await harvest?.abort()
     server.close()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+
+// ---------------------------------------------------------------- PR #1432 browser selection
+
+// A deterministic pair of installed-browser files: two distinct real files
+// mean the select prompt must be shown, with names as labels and paths as
+// values/hints. Discovery is injected; no host browser is consulted.
+function browserFixture() {
+  const first = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-a-"))
+  const second = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-b-"))
+  return { first, second }
+}
+
+test("browser select shows distinct installed browsers by name, path in hint", () => {
+  const { first, second } = browserFixture()
+  try {
+    const chrome = join(first, "chrome")
+    const edge = join(second, "msedge")
+    fsSync.writeFileSync(chrome, "")
+    fsSync.writeFileSync(edge, "")
+    const plugin = createPlugin({ browserCandidatesImpl: () => [chrome, edge] })
+    const prompts = webMethod(plugin).prompts
+    const select = prompts.find((prompt) => prompt.type === "select" && prompt.key === "browser")
+    assert.ok(select, "two installed browsers must produce a select prompt")
+    assert.deepEqual(select.options, [
+      { label: "Chrome", value: chrome, hint: chrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+    assert.notEqual(select.options[0].label, select.options[0].value)
+  } finally {
+    fsSync.rmSync(first, { recursive: true, force: true })
+    fsSync.rmSync(second, { recursive: true, force: true })
+  }
+})
+
+test("browser select is omitted with zero or one installed browser", () => {
+  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-one-"))
+  try {
+    const chrome = join(dir, "chrome")
+    fsSync.writeFileSync(chrome, "")
+    for (const list of [[], [join(dir, "missing")], [chrome]]) {
+      const plugin = createPlugin({ browserCandidatesImpl: () => list })
+      const prompts = webMethod(plugin).prompts
+      assert.equal(prompts.some((prompt) => prompt.type === "select"), false, JSON.stringify(list))
+    }
+  } finally {
+    fsSync.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("browser select deduplicates symlinks before counting them", () => {
+  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-link-"))
+  try {
+    const chrome = join(dir, "chrome")
+    const link = join(dir, "google-chrome")
+    fsSync.writeFileSync(chrome, "")
+    fsSync.symlinkSync(chrome, link)
+    const plugin = createPlugin({ browserCandidatesImpl: () => [chrome, link] })
+    assert.equal(webMethod(plugin).prompts.some((prompt) => prompt.type === "select"), false)
+  } finally {
+    fsSync.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("two installs of the same browser get distinct labels", () => {
+  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-same-"))
+  try {
+    const a = join(dir, "a", "chrome")
+    const b = join(dir, "b", "chrome")
+    fsSync.mkdirSync(join(dir, "a"))
+    fsSync.mkdirSync(join(dir, "b"))
+    fsSync.writeFileSync(a, "")
+    fsSync.writeFileSync(b, "")
+    const plugin = createPlugin({ browserCandidatesImpl: () => [a, b] })
+    const select = webMethod(plugin).prompts.find((prompt) => prompt.type === "select")
+    assert.deepEqual(select.options.map((option) => option.label), ["Chrome 1", "Chrome 2"])
+  } finally {
+    fsSync.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the selected browser reaches the harvest and the shared Runtime spawn", { timeout: 15000 }, async () => {
+  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-spawn-"))
+  try {
+    const edge = join(dir, "msedge")
+    fsSync.writeFileSync(edge, "")
+    const seen = []
+    const browser = {
+      ...fakeBrowser(),
+      browserExecutable: async (options) => {
+        seen.push(options)
+        return options?.executable || edge
+      },
+    }
+    const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
+    const flow = await webMethod(plugin).authorize({ browser: edge })
+    assert.equal(seen[0].executable, edge)
+    assert.equal(browser.calls.harvestOptions[0].executable, edge)
+
+    // The same executable reaches the shared Runtime's spawn through the real
+    // production openBrowser (no stubbed launcher). A recording spawn is the
+    // narrowest seam that proves the actual boundary.
+    const spawned = []
+    const recordingSpawn = (executable, args) => {
+      spawned.push({ executable, args })
+      const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+      const child = Object.assign(new EventEmitter(), {
+        pid: 4242, exitCode: null, signalCode: null,
+        stdio: [null, null, stream(), stream(), stream()], kill: () => true,
+      })
+      queueMicrotask(() => child.emit("spawn"))
+      return child
+    }
+    await Promise.race([
+      astroBrowser.openBrowser({
+        profilePath: join(dir, "profile"),
+        executable: edge,
+        runtimeOptions: { spawnProcess: recordingSpawn, lockRoot: join(dir, "locks"), lockTimeout: 0 },
+      }).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 400)),
+    ])
+    assert.equal(spawned.length, 1)
+    assert.equal(spawned[0].executable, edge)
+    assert.ok(spawned[0].args.includes("--remote-debugging-pipe"))
+    assert.ok(spawned[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(spawned[0].args))
+    // Do not await callback(): the fake harvest's token exchange is unrelated
+    // to this launch-boundary assertion and keeps its own timer.
+    void flow
+  } finally {
+    fsSync.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the resolved single-browser executable is handed to the harvest", async () => {
+  const edge = "/opt/microsoft-edge/msedge"
+  const seen = []
+  const browser = {
+    ...fakeBrowser(),
+    browserExecutable: async (options) => { seen.push(options); return edge },
+  }
+  const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
+  await webMethod(plugin).authorize({})
+  assert.equal(seen[0].executable, undefined)
+  assert.equal(browser.calls.harvestOptions?.[0]?.executable, edge)
+})
+
+test("an invalid explicit browser fails before the harvest starts", async () => {
+  const browser = {
+    ...fakeBrowser(),
+    browserExecutable: async (options) => {
+      if (options?.executable) throw new Error(`你选择的浏览器不存在或不可执行：${options.executable}`)
+      return process.execPath
+    },
+  }
+  const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
+  await assert.rejects(() => webMethod(plugin).authorize({ browser: "/no/such/edge" }), /不存在或不可执行/)
+  assert.equal(browser.calls.started, 0)
+})
+
+test("browserExecutable validates an explicit path and keeps it ahead of the environment", async () => {
+  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-exe-"))
+  try {
+    const edge = join(dir, "msedge")
+    fsSync.writeFileSync(edge, "#!/bin/sh")
+    fsSync.chmodSync(edge, 0o755)
+    const resolved = astroBrowser.browserExecutable({ executable: edge, env: {} })
+    assert.equal(resolved, edge)
+    await assert.rejects(
+      async () => astroBrowser.browserExecutable({ executable: join(dir, "missing"), env: {} }),
+      /不存在或不可执行/,
+    )
+  } finally {
+    fsSync.rmSync(dir, { recursive: true, force: true })
   }
 })
