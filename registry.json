@@ -689,6 +689,16 @@
         "en": "Offline, deterministic privacy model for Magpie's Settings › Privacy: adds mainland China Unified Social Credit Codes, vehicle plates, resident ID numbers, landlines and email addresses with a Chinese local part. No weights, no network, no state. It replaces the selected local model; set its weights path to the empty directory shipped in the package, then enable it in Settings › Privacy. Requires Magpie v0.1.4753+; Magpie's own ID rule usually wins for resident IDs.",
         "zh": "Magpie 设置 › 隐私 中的离线确定性本地脱敏模型：补充中国大陆统一社会信用代码、车牌、居民身份证号、座机和含中文的邮箱。无权重、不联网、无状态。它会替换当前选中的本地模型；先在 Options 中把 weights 路径设为包内自带的空目录，再到 Settings › Privacy 启用。需要 Magpie v0.1.4753+；身份证通常由 Magpie 内置规则优先生效。"
       }
+    },
+    {
+      "package": "@magpie-community/agent-uos-ai",
+      "name": "UOS AI",
+      "kind": "agent",
+      "summary": {
+        "en": "UOS AI (deepin) as an agent: pick one of magpie's models in its row and they become UOS AI's own models, written to its model list. Deleting one in UOS AI removes it; switching the row off takes them all out.",
+        "zh": "把 UOS AI（deepin 助手）接成 magpie 的 agent：在它那一行选一个 magpie 模型，magpie 的模型就出现在 UOS AI 自己的模型列表里。在 UOS AI 里删掉某个模型是真删；关掉那一行则全部移除。"
+      },
+      "community": true
     }
   ]
 }
