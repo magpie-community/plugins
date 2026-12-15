@@ -825,32 +825,217 @@ function renderPills() {
   $("#settingsToggle").classList.toggle("set", custom);
 }
 
+/* ---------- 模型菜单：顶上一个筛选框，左边一列供应商，右边是模型 ----------
+   模型一多（几十个）整列翻着找太慢：打字马上筛，↑↓ 移动、回车选、Esc 关；
+   左边的供应商图标把列表收窄到一家，最上面的「全部模型」是默认。 */
+
+var SVG_NS = "http://www.w3.org/2000/svg";
+function glyph(d, size) {
+  var s = document.createElementNS(SVG_NS, "svg");
+  s.setAttribute("viewBox", "0 0 16 16");
+  s.setAttribute("width", String(size || 15));
+  s.setAttribute("height", String(size || 15));
+  s.setAttribute("aria-hidden", "true");
+  var p = document.createElementNS(SVG_NS, "path");
+  p.setAttribute("d", d);
+  p.setAttribute("fill", "none");
+  p.setAttribute("stroke", "currentColor");
+  p.setAttribute("stroke-width", "1.4");
+  p.setAttribute("stroke-linecap", "round");
+  p.setAttribute("stroke-linejoin", "round");
+  s.appendChild(p);
+  return s;
+}
+var GLYPH_ALL = "M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z";
+var GLYPH_ROUTE = "M2.5 8h4M6.5 8l3-4h4M6.5 8l3 4h4M9.5 8h4";
+var GLYPH_FIND = "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.6 10.6L14 14";
+
+// 供应商：模型 id 里 "/" 前面那段（路由组是 group），没有就归到「其他」
+function providerKey(m) { return (m && m.provider) || ""; }
+function providerName(key) { return key === "group" ? "路由组" : key || "其他"; }
+
+// 模型列表里出现过的供应商，按第一次出现的顺序
+function modelProviders() {
+  var seen = [];
+  (state.models || []).forEach(function (m) {
+    var k = providerKey(m);
+    if (seen.indexOf(k) < 0) seen.push(k);
+  });
+  return seen;
+}
+
+// 供应商的图标：认得出品牌就用插件自带的单色图标，不然用 magpie 给的供应商图标，
+// 都没有就是首字母
+function providerIcon(key) {
+  if (key === "group") return glyph(GLYPH_ROUTE, 16);
+  var logo = modelLogo(modelBrandIcon("", key));
+  if (logo) return logo;
+  var hit = (state.models || []).find(function (m) { return providerKey(m) === key && m.icon; });
+  if (hit) return el("img", { src: hit.icon, alt: "" });
+  return el("span", { class: "mp-letter", text: providerName(key).slice(0, 1).toUpperCase() });
+}
+
+// 当前筛选条件下的模型：每个词都要在名字、id 或供应商里出现；
+// 有查询时名字（或 id 去掉供应商的那段）开头对上的排前面，其余照网关给的顺序
+function pickerItems() {
+  var mp = state.mp;
+  var q = mp.q.trim().toLowerCase();
+  var words = q.split(/\s+/).filter(Boolean);
+  var out = [];
+  (state.models || []).forEach(function (m, i) {
+    if (mp.group !== null && providerKey(m) !== mp.group) return;
+    var name = modelLabel(m).toLowerCase();
+    var id = String(m.id || "").toLowerCase();
+    var hay = name + " " + id + " " + String(m.owner || "").toLowerCase();
+    for (var w = 0; w < words.length; w++) if (hay.indexOf(words[w]) < 0) return;
+    var tail = id.slice(id.indexOf("/") + 1);
+    var score = !q ? 0 : name.indexOf(q) === 0 || tail.indexOf(q) === 0 ? 3 : name.indexOf(q) >= 0 ? 2 : id.indexOf(q) >= 0 ? 1 : 0;
+    out.push({ m: m, i: i, s: score });
+  });
+  if (q) out.sort(function (a, b) { return b.s - a.s || a.i - b.i; });
+  return out.map(function (x) { return x.m; });
+}
+
+function pickModel(m) {
+  state.settings.model = m.id;
+  var efforts = m.efforts || [];
+  if (state.settings.effort && efforts.indexOf(state.settings.effort) < 0) state.settings.effort = "";
+  patchSettings({ model: state.settings.model, effort: state.settings.effort });
+  renderPills();
+  closePop();
+}
+
+function coarsePointer() {
+  return Boolean(window.matchMedia && matchMedia("(pointer: coarse)").matches);
+}
+
 function renderModelPop() {
   var box = $("#modelPop");
   while (box.firstChild) box.removeChild(box.firstChild);
+  box.classList.remove("mp");
+  state.mp = null;
   if (!state.models.length) {
     box.appendChild(el("div", { class: "set-empty", text: "网关没有返回模型" }));
     return;
   }
-  state.models.forEach(function (m) {
+  state.mp = { q: "", group: null, cursor: 0, items: [] };
+  box.classList.add("mp");
+
+  var q = el("input", {
+    id: "modelQ", type: "text", placeholder: "筛选模型名称或 ID…", autocomplete: "off", spellcheck: "false",
+    role: "combobox", "aria-label": "筛选模型", "aria-controls": "modelList", "aria-expanded": "true", "aria-autocomplete": "list"
+  });
+  q.addEventListener("input", function () {
+    state.mp.q = q.value;
+    renderModelList(true);
+  });
+  q.addEventListener("keydown", function (e) {
+    if (e.isComposing || e.keyCode === 229) return; // 输入法还在拼字
+    var down = e.key === "ArrowDown" || (e.ctrlKey && e.key === "n");
+    var up = e.key === "ArrowUp" || (e.ctrlKey && e.key === "p");
+    if (down || up) { e.preventDefault(); moveModelCursor(down ? 1 : -1); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      var m = state.mp.items[state.mp.cursor];
+      if (m) { pickModel(m); $("#input").focus(); }
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closePop();
+      $("#modelBtn").focus();
+    }
+  });
+  box.appendChild(el("div", { class: "mp-search" }, glyph(GLYPH_FIND, 14), q));
+
+  var body = el("div", { class: "mp-body" });
+  var providers = modelProviders();
+  // 只有一家供应商时左栏没什么可选的，就不放
+  if (providers.length > 1) {
+    var rail = el("div", { class: "mp-rail", id: "modelRail", role: "group", "aria-label": "供应商" });
+    var add = function (key, name, icon) {
+      var b = el("button", { class: "mp-rail-item", type: "button", title: name, "aria-label": name, "aria-pressed": "false" }, icon);
+      b._key = key;
+      b.addEventListener("click", function () {
+        if (state.mp.group !== key) {
+          state.mp.group = key;
+          renderModelList(true);
+        }
+        if (!coarsePointer()) q.focus();
+      });
+      rail.appendChild(b);
+    };
+    add(null, "全部模型", glyph(GLYPH_ALL, 15));
+    rail.appendChild(el("span", { class: "mp-rail-sep", "aria-hidden": "true" }));
+    providers.forEach(function (key) { add(key, providerName(key), providerIcon(key)); });
+    body.appendChild(rail);
+  }
+  body.appendChild(el("div", { class: "mp-list", id: "modelList", role: "listbox", "aria-label": "模型" }));
+  box.appendChild(body);
+  renderModelList(false);
+}
+
+// 重画右边的模型列：fresh（筛选或换了供应商）时光标回到第一行、列表回到顶；
+// 刚打开时光标停在已选的模型上
+function renderModelList(fresh) {
+  var mp = state.mp;
+  var list = $("#modelList");
+  if (!mp || !list) return;
+  mp.items = pickerItems();
+  var at = fresh ? -1 : mp.items.findIndex(function (m) { return m.id === state.settings.model; });
+  mp.cursor = Math.max(0, at);
+  while (list.firstChild) list.removeChild(list.firstChild);
+  $$("#modelRail .mp-rail-item").forEach(function (b) {
+    var on = b._key === mp.group;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  if (!mp.items.length) {
+    list.appendChild(el("div", { class: "mp-empty", text: "没有匹配的模型" }));
+    $("#modelQ").removeAttribute("aria-activedescendant");
+    return;
+  }
+  mp.items.forEach(function (m, i) {
     var cur = m.id === state.settings.model;
     // 每个模型左边一个品牌图标（OpenAI / Claude / DeepSeek…）
-    var item = el("button", { class: "pop-item" + (cur ? " sel" : ""), type: "button", role: "menuitem", title: m.id },
+    var item = el("button", {
+      class: "pop-item" + (cur ? " sel" : ""), type: "button", role: "option", id: "mp-opt-" + i,
+      "aria-selected": cur ? "true" : "false", title: m.id, tabindex: "-1"
+    },
       modelLogo(modelBrandIcon(m.id, m.provider)),
       el("span", { class: "v", text: modelLabel(m) }),
       el("span", { class: "n", text: [m.provider || "", m.reasoning ? "可思考" : ""].filter(Boolean).join(" · ") || m.id }),
-      cur ? el("span", { class: "check", text: "\u2713" }) : null
+      cur ? el("span", { class: "check", text: "✓" }) : null
     );
-    item.addEventListener("click", function () {
-      state.settings.model = m.id;
-      var efforts = m.efforts || [];
-      if (state.settings.effort && efforts.indexOf(state.settings.effort) < 0) state.settings.effort = "";
-      patchSettings({ model: state.settings.model, effort: state.settings.effort });
-      renderPills();
-      closePop();
-    });
-    box.appendChild(item);
+    item.addEventListener("click", function () { pickModel(m); });
+    // 鼠标真的动了才跟着换光标；列表滚动时从指针下面滑过的行不算
+    item.addEventListener("mousemove", function () { if (mp.cursor !== i) setModelCursor(i, false); });
+    list.appendChild(item);
   });
+  if (fresh) list.scrollTop = 0;
+  setModelCursor(mp.cursor, false);
+}
+
+function setModelCursor(i, reveal) {
+  state.mp.cursor = i;
+  var rows = $$("#modelList .pop-item");
+  rows.forEach(function (r, j) { r.classList.toggle("cur", j === i); });
+  var row = rows[i];
+  if (row) $("#modelQ").setAttribute("aria-activedescendant", row.id);
+  if (row && reveal) revealRow($("#modelList"), row, false);
+}
+
+// 把一行滚进视野（只在列表自己里面滚，不动页面）；center 时放到中间
+function revealRow(list, row, center) {
+  var top = row.offsetTop, bottom = top + row.offsetHeight;
+  if (center) { list.scrollTop = Math.max(0, top - (list.clientHeight - row.offsetHeight) / 2); return; }
+  if (top < list.scrollTop) list.scrollTop = top - 4;
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + 4;
+}
+
+function moveModelCursor(d) {
+  var n = state.mp.items.length;
+  if (!n) return;
+  setModelCursor((state.mp.cursor + d + n) % n, true);
 }
 
 function renderEffortPop() {
@@ -904,20 +1089,33 @@ function positionPop(pop, btn) {
   // 被页面框裁掉，最前面的模型滚不到。不留 220px 的下限，窗口矮就矮着，菜单自己滚。
   var pad = 8, gap = 6;
   pop.style.maxHeight = "";
+  pop.style.height = "";
   var natural = pop.scrollHeight + 2;
+  // 模型菜单（筛选框 + 供应商栏 + 列表）高度定在打开时全部模型的高度（最多 420px），
+  // 筛选、换供应商时不跟着缩，免得菜单在手底下跳；滚的是里面的列表
+  var fixed = pop.classList.contains("mp");
+  if (fixed) {
+    if (!state.mpNatural) state.mpNatural = Math.min(natural, 420);
+    natural = state.mpNatural;
+  }
   var above = host.top - gap - pad;
   var below = innerHeight - r.bottom - gap - pad;
+  var room;
   if (natural > above && below > above) {
     // 上面放不下、下面更宽裕：从按钮下面往下展开
     pop.style.top = Math.round(r.bottom - host.top + gap) + "px";
     pop.style.bottom = "auto";
-    pop.style.maxHeight = Math.max(0, Math.floor(below)) + "px";
+    room = Math.max(0, Math.floor(below));
   } else {
     pop.style.bottom = "calc(100% + " + gap + "px)";
     pop.style.top = "auto";
-    pop.style.maxHeight = Math.max(0, Math.floor(above)) + "px";
+    room = Math.max(0, Math.floor(above));
   }
+  pop.style.maxHeight = room + "px";
+  if (fixed) pop.style.height = Math.min(natural, room) + "px";
 }
+
+var POP_BTN = { modelPop: "#modelBtn", effortPop: "#effortBtn" };
 
 function openPop(id, btn) {
   closePop();
@@ -928,20 +1126,26 @@ function openPop(id, btn) {
   btn.classList.add("on");
   btn.setAttribute("aria-expanded", "true");
   state.pop = id;
+  state.mpNatural = 0;
   positionPop(pop, btn);
+  if (id === "modelPop" && state.mp) {
+    var cur = $("#modelList .pop-item.cur");
+    if (cur) revealRow($("#modelList"), cur, true);
+    // 触屏上先不弹键盘，留出地方翻列表；要筛再点输入框
+    if (!coarsePointer()) $("#modelQ").focus();
+  }
 }
 
 function closePop() {
   if (!state.pop) return;
   var pop = $("#" + state.pop);
   if (pop) pop.hidden = true;
-  $$(".pill").forEach(function (b) {
-    if (b.dataset.pop === state.pop) {
-      b.classList.remove("on");
-      b.setAttribute("aria-expanded", "false");
-    }
-  });
+  var btn = (POP_BTN[state.pop] && $(POP_BTN[state.pop]));
+  if (btn) btn.setAttribute("aria-expanded", "false");
   state.pop = "";
+  state.mp = null;
+  // 打开时按钮被点亮（.on）；关上后按选没选重新算，别一直亮着
+  renderPills();
 }
 
 function bindPopTriggers() {
@@ -974,7 +1178,7 @@ function bindPopTriggers() {
   });
   window.addEventListener("resize", function () {
     if (!state.pop) return;
-    var btn = $('[data-pop="' + state.pop + '"]');
+    var btn = (POP_BTN[state.pop] && $(POP_BTN[state.pop]));
     var pop = $("#" + state.pop);
     if (btn && pop) positionPop(pop, btn);
   });
