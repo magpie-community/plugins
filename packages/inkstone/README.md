@@ -36,6 +36,12 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 >
 > 不读、不动你日常浏览器的任何数据：Edge/Chrome 136+ 禁止在默认用户目录上开调试端口，而且把真实 profile 从别的路径打开会清掉端砚登录态。插件的专用 profile 是唯一可行且安全的地方。
 
+### 外部 Chromium（CDP）
+
+在宿主进程设置 `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` 后，两种浏览器登录方式都会在专用 Chromium 中为每个账号打开隔离标签页。插件不使用默认上下文。调试端口请绑定回环地址，跨主机连接请使用 SSH 隧道。支持 HTTP(S) 和 WS(S) 地址，地址中不得包含用户名或密码。
+
+启用 `keep_sign_in` 后，控制台令牌临近过期时，插件在该账号的上下文中续期。Chromium 重启后，插件在新上下文中恢复已保存的 `uaa-token`，再打开控制台。只有令牌更新且 `users/validate` 确认账号身份匹配时，才保存令牌和新上下文 ID。失败时插件清理新上下文；旧令牌过期后请重新登录。取消设置该变量不会为 CDP 账号启动本机浏览器。
+
 账号的 Key 上限是 10 把，所以本插件建的 Key 名字是
 `ink-<host>-<account>-<random>`（18 字符），清理只碰这个前缀，**手动建的 Key
 永远不动**；默认保留最新两把、并始终保留本次登录创建的那把。
@@ -169,6 +175,8 @@ magpie plugin add @magpie-community/opencode-inkstone-auth
 插件不把 token 写到任何其他地方；这个 profile 只用于登录/续期，删掉它只是
 退出登录态，不影响 auth.json 里的 Key。
 
+CDP 登录不创建本机浏览器配置。账号仍保存 API Key 和 `uaaToken`，`metadata.browserContextId` 只记录隔离上下文 ID。
+
 ## OpenCode 2.x
 
 OpenCode 2.x 没有 `auth.usage` / `auth.refresh` / `auth.checkin`：额度卡片、静默续期和每日签到只在 magpie 里可用；Chat 模型在 2.x 照常可用（预检与改写随 loader 的 fetch 一样生效）。
@@ -220,6 +228,12 @@ deleted and an expired token needs a manual sign-in. A renewal that fails
 opens no browser for that account for 15 minutes, then twice as long after
 each failure in a row, up to 4 hours; one that finds the SSO session gone
 stops until the account signs in again or a new token is pasted.
+
+### External Chromium (CDP)
+
+Set `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` to use a dedicated external Chromium for both browser sign-in methods. Keep the debugging port on loopback or use an SSH tunnel. The endpoint may use HTTP(S) or WS(S) without embedded credentials. Each account uses an isolated tab and context. The plugin leaves the default context alone.
+
+With `keep_sign_in` enabled, renewal runs when the console token nears expiry. After Chromium restarts, the plugin restores the saved `uaa-token` in a new context before opening the console. It saves the new context ID and token only after the token changes and `users/validate` confirms the original account. On failure it discards the new context. Sign in again if the old token expires. Unsetting the endpoint never launches a local browser for these accounts.
 
 The platform caps the pictures of one request. The sizes and formats are the
 earlier (2026-11) observations, which agreed across six models — the free
