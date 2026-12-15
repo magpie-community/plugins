@@ -269,7 +269,7 @@ test("registry entries are held to what magpie's market reads", () => {
   const base = { package: "@magpie-community/opencode-acme-auth", name: "Acme", community: true, providers: ["acme"], summary: { en: "Acme.", zh: "Acme。" } }
   const of = (...plugins) => registryProblems(JSON.stringify({ version: 1, plugins }))
   expect(of(base, { ...base, package: "tools-x", kind: "tools", providers: undefined })).toEqual([])
-  for (const kind of ["middleware", "hooks", "agent", "tools", "page"]) expect(of({ ...base, kind })).toEqual([])
+  for (const kind of ["middleware", "hooks", "agent", "tools", "page", "privacy"]) expect(of({ ...base, kind })).toEqual([])
   const cases = [
     [{ ...base, package: "Acme" }, "not an npm package name"],
     [{ ...base, package: "@scope" }, "not an npm package name"],

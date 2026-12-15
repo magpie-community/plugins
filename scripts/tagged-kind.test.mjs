@@ -39,3 +39,11 @@ test("a page with main needs the magpie-page keyword", () => {
   const page = { main: "server/index.mjs", magpie: { page: { file: "page/index.html" } } }
   expect(kindOf(page)).toBe("")
 })
+
+test("a privacy model without a module is kind privacy and needs no JS entry", () => {
+  const priv = { magpie: { privacyModels: { command: "./bin/serve", args: ["--stdio"] } } }
+  expect(kindOf(priv)).toBe("privacy")
+  expect(entryOf(priv, "privacy", true)).toBe("")
+  expect(entryOf(priv, "privacy", false)).toBe("")
+  expect(kindOf({ main: "index.mjs", magpie: priv.magpie })).toBe("")
+})

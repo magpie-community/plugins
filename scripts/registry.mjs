@@ -12,7 +12,7 @@ import { join } from "node:path"
 
 const pkgName = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
 // a provider's entry has none; plugins.js's kindOf knows these others
-export const kinds = ["middleware", "hooks", "agent", "tools", "page"]
+export const kinds = ["middleware", "hooks", "agent", "tools", "page", "privacy"]
 const fields = ["package", "name", "icon", "providers", "community", "replaces", "kind", "summary"]
 const languages = ["en", "zh"]
 // magpie fetches the list at most this big (fetchJSONFaithful's limit)
