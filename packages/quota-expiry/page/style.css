@@ -210,7 +210,8 @@ h1 {
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(560px, 100%), 1fr));
+  /* 账户卡片一列排下来：两列时高度不同会留下大片空白，窄窗口还会横向滚动 */
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 14px;
 }
@@ -295,24 +296,29 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 td.used { min-width: 104px; }
 
-/* 窗口表：宽度给已用和余额，时间列自己换行，不留横向滚动 */
-/* 列宽按内容定；表格不超过卡片，窄屏时在卡片内横向滚动 */
-.windows { table-layout: auto; min-width: 620px; }
-.windows th, .windows td { white-space: nowrap; }
+/* 窗口表：固定列宽，文字在格子里换行，常规宽度下不出现横向滚动 */
+.windows { table-layout: fixed; width: 100%; min-width: 0; }
+.windows th:nth-child(1) { width: 20%; }
+.windows th:nth-child(2) { width: 22%; }
+.windows th:nth-child(3) { width: 20%; }
+.windows th:nth-child(4) { width: 20%; }
+.windows th:nth-child(5) { width: 18%; }
 /* 已用列里的说明（"剩 9662.98 / 10000 · 2026-12-30 到期"）可以折行 */
 .windows td.used { white-space: normal; max-width: 190px; }
 .windows td.used .used-text { white-space: nowrap; }
+.windows td.used .used-text.text { white-space: normal; overflow-wrap: anywhere; }
 /* 跨列的一行说明（读取失败的原因）跟着卡片宽度折行 */
-.windows td[colspan] { white-space: normal; overflow-wrap: anywhere; min-width: 620px; }
+.windows td[colspan] { white-space: normal; overflow-wrap: anywhere; }
 .windows th, .windows td { padding: 9px 12px; }
 .windows th:first-child, .windows td:first-child { padding-left: 16px; }
 .windows th:last-child, .windows td:last-child { padding-right: 16px; }
-.windows td.win-name { white-space: normal; min-width: 92px; }
+.windows td.win-name { white-space: normal; }
+.windows td.rel { white-space: normal; }
 .windows td.used { width: 118px; }
 
 /* 数字、单位和短标签都不拆行；只有长说明允许折行 */
 .num, .balance, .badge, .tag, .provider, .kind { white-space: nowrap; }
-.note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.note { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 
 /* 时间两行：日期一行、时分秒一行，列窄也不会把日期拆开 */
 .abs { white-space: nowrap; }
@@ -327,12 +333,12 @@ td.used { min-width: 104px; }
 
 .expiry .table-wrap { overflow-x: auto; }
 
-.expiry-table { table-layout: fixed; min-width: 620px; width: 100%; }
+.expiry-table { table-layout: fixed; width: 100%; min-width: 0; }
 .expiry-table th:nth-child(1), .expiry-table td.src { width: 34%; }
 .expiry-table th:nth-child(2), .expiry-table td.when { width: 34%; }
 .expiry-table th.num, .expiry-table td.num { width: 18%; }
 .expiry-table th.status, .expiry-table td.status { width: 14%; }
-.expiry-table .group td { min-width: 620px; }
+.expiry-table .group td { min-width: 0; }
 
 .expiry-table th, .expiry-table td { padding: 10px 16px; }
 
@@ -416,9 +422,10 @@ td.used { min-width: 104px; }
   body { padding: 16px 12px 24px; }
   th, td { padding: 8px 10px; }
   /* 窄屏：表格在卡片内横向滚动，不把卡片撑出屏幕 */
-  .windows { min-width: 620px; }
+  .windows { min-width: 560px; }
   .windows td.used { width: 96px; }
-  .expiry-table { min-width: 620px; }
+  .windows td.used .note { display: none; }
+  .expiry-table { min-width: 560px; }
   .expiry-table th, .expiry-table td { padding: 8px 10px; }
   .when { margin-left: 0; text-align: left; }
 }

@@ -296,7 +296,7 @@ function usedCell(w) {
   if (wallet) return `<span class="used-text">—</span>`
   // A text-only window ("50 RPM · 2,000,000 TPM") has no share to draw;
   // the vendor's own words are the whole reading.
-  if (w.text && w.display) return `<span class="used-text muted">${esc(w.display)}</span>`
+  if (w.text && w.display) return `<span class="used-text muted text">${esc(w.display)}</span>`
   if (!Number.isFinite(w.used)) return `<span class="used-text">—</span>`
 
   const pct = Math.min(100, Math.max(0, w.used))
