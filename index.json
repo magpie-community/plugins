@@ -7899,6 +7899,46 @@
       "latest": "0.1.2",
       "readme": "# @magpie-community/middleware-think-tags\n\nA model's thinking, where its reply's text is, as [magpie](https://usemagpie.ai) gateway middleware. It either takes thinking out of the text, or puts it in (New API's `thinking_to_content`).\n\nInstall it from magpie's **Plugins › Discover**, or with `magpie plugin add @magpie-community/middleware-think-tags`. Set its options under **Plugins › Installed › Options**, or with `magpie plugin options think-tags '<json>'`.\n\n## Options\n\n```json\n{ \"mode\": \"strip\" }\n```\n\n**`strip`** (the default). Some models (open reasoning models served by vLLM, Ollama and many relays) write their thinking into the reply as `<think>…</think>`, `<thinking>…</thinking>` or `<thought>…</thought>`. This mode takes that block out, so an agent doesn't keep it in its history and send it back every turn.\n\n- Only a block at the start of the text is taken out, and it ends at its own close tag. A tag the model writes later, in code for example, stays.\n- A close tag inside the block in Markdown code (`` `</think>` ``, or a fenced block) is part of the thinking, an example written out, not its end.\n- A tag split across streamed chunks is still found.\n- It works on Anthropic, Chat and Responses replies, streamed or whole.\n\n**`to_content`**. A Chat reply's `reasoning_content` (or `reasoning`) is put into its text as `<think>…</think>`, for a client that shows only the text.\n\n- This mode works on Chat replies only. An Anthropic thinking block carries a signature, and turned into text it would fail the next turn.\n- It changes what the agent keeps and sends back, so it suits a chat client better than a coding agent.\n\n中文：`strip` 去掉回复开头模型写出的 `<think>…</think>`、`<thinking>…</thinking>` 或 `<thought>…</thought>`；`to_content` 把 Chat 回复的 reasoning_content 放进正文（New API 的 thinking_to_content）。\n"
     },
+    "@magpie-community/middleware-tool-choice": {
+      "versions": {
+        "0.1.0": {
+          "file": "tgz/magpie-community-middleware-tool-choice-0.1.0.tgz",
+          "integrity": "sha512-b0i/qBTozgsbknb7nSVuW+qsVvfVlFuScNFrvPX/xkRibYqAq8xBBR0LxTmqpmBzJeLr87l5iKxgHpzt+ex+9w==",
+          "time": "2026-12-15T04:28:38.651Z",
+          "manifest": {
+            "name": "@magpie-community/middleware-tool-choice",
+            "version": "0.1.0",
+            "description": "Help Anthropic Messages providers follow explicit tool choices by narrowing the offered tools and appending a turn instruction",
+            "type": "module",
+            "files": [
+              "tool-choice.middleware.js",
+              "README.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-middleware",
+              "tool-choice",
+              "claude-code",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/tool-choice"
+            },
+            "magpie": {
+              "middleware": "./tool-choice.middleware.js",
+              "options": {
+                "strategy": "auto"
+              }
+            }
+          }
+        }
+      },
+      "latest": "0.1.0",
+      "readme": "# @magpie-community/middleware-tool-choice\n\nSome providers accept Anthropic Messages requests with `tool_choice` and\nreturn HTTP 200 even when the model ignores the choice. For example, a\nclient asks for only `lookup` and gets a call to `write`. This middleware\nhelps the model follow the choice on subsequent requests. It can also\napply from the first request on routes you select.\n\n**Keep tool permissions and argument checks in the client.** A model can\nstill ignore a hint. The middleware never changes a reply, executes a\ntool, or asks the provider for another generation. A missed call reaches\nthe client unchanged, including the first miss in automatic mode.\n\n## Use\n\n```sh\nmagpie plugin add @magpie-community/middleware-tool-choice\n```\n\nBy default the plugin observes ordinary JSON replies and named SSE events\nfor explicit choices. Set **Options** on the plugin row, or use the CLI.\nFor example, to assist every matching request to one provider and one\nspecific model on a second provider, use their actual Magpie IDs:\n\n```sh\nmagpie plugin options tool-choice '{\"strategy\":\"allowlist\",\"targets\":[{\"provider\":\"ollama-cloud\"},{\"provider\":\"my-relay\",\"model\":\"my-model\"}]}'\n```\n\n| Strategy | When the plugin assists |\n| --- | --- |\n| `auto` (default) | After observing a missed choice in the same gateway JS runtime |\n| `allowlist` | Immediately on the listed providers, optionally limited to an exact model ID per entry. An empty list matches nothing |\n| `all` | Immediately on every eligible route |\n\nThe plugin matches the provider and model selected on each routing attempt,\nincluding fallback. No provider is built in. To return to automatic mode,\nset `{\"strategy\":\"auto\"}`. To stop all processing, disable the plugin.\n\n## What goes upstream\n\nThe client protocol must be **Anthropic Messages**. Only requests with a\nnonempty list of ordinary custom tools are eligible. The plugin appends\nan instruction to the system text or block list, keeping existing blocks,\ncache markers, messages and tool results. Changes can affect prompt cache hits.\n\n| Client choice | Assistance |\n| --- | --- |\n| `none` | Ask for text only. Remove the declarations and choice if there is no tool history |\n| `tool` | Ask for the named tool. Offer only that tool if there is no tool history |\n| `any` | Keep every tool and ask for at least one native call |\n| `disable_parallel_tool_use: true` | Ask for exactly one call with `tool` or `any`, at most one with `auto` |\n\nIf any message contains a `tool_use` or `tool_result` block, the plugin\nkeeps all declarations and the original choice. Some providers validate\npast calls against these declarations. Only the system instruction changes.\n\nMissing or ordinary `auto` choices pass through unchanged. The plugin also\nskips hosted or deferred tools, duplicate or unknown target names, and\nother client protocols. Unlike [Fix Tool Args](../fix-tool-args), it does\nnot repair argument JSON. If the body contains a number outside the JS\nsafe integer range, the plugin skips rewriting to avoid rounding that\nnumber. Use strings for large IDs throughout the tool pipeline.\n\n## How automatic mode learns\n\nA completed message with `end_turn` or `tool_use` can teach the plugin\nthat a required call was missing, a tool was forbidden or undeclared,\nthe named choice was missed, or multiple calls violated the single-call\nconstraint. Stream observation counts tool starts and waits for\n`message_stop`. It skips token deltas, errors, refusals and truncated\nstreams. Streams with only `data:` lines and no SSE `event:` names pass\nthrough without teaching automatic mode. No extra probe requests are sent.\n\nThe plugin keeps up to 128 hints for ten minutes each, keyed by provider\nID, model ID, protocol, choice type and single-call flag. The cache holds\nno prompts, tool names, arguments or replies. Hints are shared across\nclients using the same route in that runtime. Magpie pools runtimes, so\nanother request may use a different cache, and a restart or garbage\ncollection can discard hints early. Use `allowlist` for predictable\nfirst-request behavior. The gateway still incurs its normal middleware\nhook and JSON parsing costs. This plugin does not hold a stream for review.\n\n## Test\n\nFrom the repository root, run `HOME=$(mktemp -d) bun test packages/tool-choice`.\nThe fixtures use the community middleware harness. No account is needed.\n"
+    },
     "@magpie-community/middleware-word-guard": {
       "versions": {
         "0.1.1": {
