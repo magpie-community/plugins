@@ -15,6 +15,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { bareName, clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
+import { readTokenText, signedIn } from "./account.mjs"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, isEligibilityRefusal, VERIFY_ADVICE, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
@@ -291,7 +292,7 @@ export function storedEmail(home) {
   if (!home) return ""
   let raw
   try {
-    raw = fs.readFileSync(tokenFile(home), "utf8")
+    raw = readTokenText(home)
   } catch {
     return ""
   }
@@ -5143,7 +5144,7 @@ export async function handle(home, input, init = {}) {
   }
   const scope = caller || session || subagent ? sha(JSON.stringify([caller, session, subagent])) : ""
   if (!home) return jsonError(401, "agy-tui: no account; sign in again", { "X-Magpie-Sign-In": "expired" })
-  if (!fs.existsSync(tokenFile(home))) return jsonError(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
+  if (!signedIn(home)) return jsonError(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
   const model = String(body.model ?? "")
   // the level of a model listed with its levels as variants, as the
   // agent asked (efforts.mjs); a level's own id is run as it is
@@ -5477,7 +5478,7 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
       usage: async (getAuth, _provider, { signal } = {}) => {
         const auth = typeof getAuth === "function" ? await getAuth() : getAuth
         const home = homeOfAuth(auth)
-        if (!home || !fs.existsSync(tokenFile(home))) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
+        if (!home || !signedIn(home)) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
         await rememberEmail(auth, home)
         const agy = findAgy()
         if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }

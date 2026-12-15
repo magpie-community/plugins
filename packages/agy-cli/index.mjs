@@ -13,7 +13,7 @@ import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
 import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, renewalStalled, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
-import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, stateDir, tokenFile } from "./account.mjs"
+import { accountsDir, currentHome, dropHome, hasTokenFile, homeIdOfAuth, homeOf, inAccount, newHome, stateDir, tokenFile } from "./account.mjs"
 import { IMPORT_FROM, importedAccounts, tokenFileText } from "./import.mjs"
 import { AGY_MANUAL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
 import { documentRefusal, documentText } from "./documents.mjs"
@@ -597,11 +597,8 @@ export function bridgeGeminiDir(env = process.env) {
 // folder of the bridge's own would have no sign-in (plugins#1165): then agy
 // stays on its own, unless AGY_BRIDGE_GEMINI_DIR names one.
 export function fileSignIn(home = os.homedir()) {
-  try {
-    return fs.statSync(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")).isFile()
-  } catch {
-    return false
-  }
+  // agy 1.5.30's unified sign-in is a file beside it (plugins#2578)
+  return hasTokenFile(home)
 }
 
 // A new agy, on its first session, resumes every conversation that
