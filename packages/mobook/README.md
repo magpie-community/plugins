@@ -167,7 +167,7 @@ reports it as already done instead of failing.
 ## Tests
 
 ```
-bun test   # 70 tests
+bun test
 ```
 
 ## 中文
@@ -293,5 +293,5 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 ### 测试
 
 ```
-bun test   # 70 个用例，约 2 秒
+bun test
 ```

@@ -188,14 +188,14 @@ test('credOf 解包 OpenCode 2.x metadata.v1 并保留 API Key 和 desktop scope
   const cred = credOf({
     type: 'oauth', access: 'outer-token', refresh: '', expires: 99,
     metadata: { v1: {
-      type: 'oauth', access: 'saved-token', expires: 123, uid: '83594',
-      metadata: { tk: 'saved-token', uid: '83594', apiKey: 'api-key-test', botToken: 'bot-token-test', orgId: 1000, appId: 200, platform: 'desktop', agentId: 13 },
+      type: 'oauth', access: 'saved-token', expires: 123, uid: '31415',
+      metadata: { tk: 'saved-token', uid: '31415', apiKey: 'api-key-fixture-a', botToken: 'bot-token-fixture-a', orgId: 1000, appId: 200, platform: 'desktop', agentId: 13 },
     } },
   })
   assert.equal(cred.tk, 'saved-token')
-  assert.equal(cred.apiKey, 'api-key-test')
-  assert.equal(cred.uid, '83594')
-  assert.equal(cred.botToken, 'bot-token-test')
+  assert.equal(cred.apiKey, 'api-key-fixture-a')
+  assert.equal(cred.uid, '31415')
+  assert.equal(cred.botToken, 'bot-token-fixture-a')
   assert.equal(cred.appId, 200)
   assert.equal(cred.agentId, 13)
   assert.equal(cred.orgId, 1000)
@@ -386,12 +386,12 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     '/user/verifyConfig': { code: 0, success: true, data: { captchaEnable: false } },
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puSMS', userId: 6810 } },
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0,
       success: true,
       data: {
-        openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
+        openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
         defaultModel: 'booksgpt',
         userId: 6810,
         status: 1,
@@ -420,13 +420,13 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     assert.equal(out.type, 'success')
     assert.equal(out.access, 'puSMS')
     assert.equal(out.uid, '6810')
-    assert.equal(out.accountId, 'LGZA8759')
+    assert.equal(out.accountId, 'test-account-a')
     assert.equal(out.metadata.tk, 'puSMS')
     // 请求作用域保持 web(40)：不提交渠道，也不换作用域
     assert.equal(out.metadata.appId, 40)
     assert.equal(out.metadata.platform, 'web')
     // 账号级 API Key：手机号登录也能走原生网关 / 图片 / TTS / ASR
-    assert.equal(out.metadata.apiKey, 'dcg-sms-key')
+    assert.equal(out.metadata.apiKey, 'dcg-fixture-1')
     assert.equal(out.metadata.apiKeyBaseUrl, 'https://model-gateway.shuwenda.com/v1')
     // 登录按客户端发起：/user/login 带 deviceToken 且桌面作用域
     const loginCall = calls.find((c) => c.path === '/user/login')
@@ -465,7 +465,7 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
   const { fetchImpl, calls } = mockFetch({
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puSMS2', userId: 6810 } },
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getBotListV3': (body) => body._appId === appIdForApi(110)
       ? (body.deviceId
         ? { code: 0, success: true, data: [{ id: 9001, token: 'btk_new', name: body.botName, appId: appIdForApi(110) }] }
@@ -473,7 +473,7 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
       : { code: 0, success: true, data: [{ id: 1, token: 'btk_web', name: 'web', appId: 40 }] },
     '/organization/getApiKeyConfigDetail': {
       code: 0, success: true,
-      data: { openClawProviders: { apiKey: 'dcg-new', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'm', userId: 6810, status: 1 },
+      data: { openClawProviders: { apiKey: 'dcg-fixture-2', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'm', userId: 6810, status: 1 },
     },
   })
   const original = globalThis.fetch
@@ -817,11 +817,11 @@ test('readClientState 读 mobook.json 与 .credentials.yaml', async () => {
     account: { wsUrl: 'wss://x/ws', botToken: 'btk_test', userId: '6810', appId: '110', domainId: '1000' },
     hardware: { fingerprint: 'a'.repeat(64), fingerprintVersion: 'hardware-v1', uuid: 'uuid-1', sn: 'sn-1' },
   }), 'utf8')
-  await fsp.writeFile(pathMod.join(dir, '.credentials.yaml'), 'version: 1\nrefs:\n  MOBOOK_API_KEY: dcg-test-key\n', 'utf8')
+  await fsp.writeFile(pathMod.join(dir, '.credentials.yaml'), 'version: 1\nrefs:\n  MOBOOK_API_KEY: dcg-fixture-3\n', 'utf8')
   const state = await readClientState({ home: dir })
   assert.equal(state.hardware.fingerprint, 'a'.repeat(64))
   assert.equal(state.hardware.fingerprintVersion, 'hardware-v1')
-  assert.equal(state.apiKey, 'dcg-test-key')
+  assert.equal(state.apiKey, 'dcg-fixture-3')
   assert.equal(state.botToken, 'btk_test')
   assert.equal(state.uid, '6810')
   assert.equal(state.appId, 110)
@@ -846,13 +846,13 @@ test('gatewayFetch 把 /images/generations 转到墨宝 v3 并改写尺寸', asy
     seen.push({ url: String(url), body: JSON.parse(String(init.body)), auth: init.headers.authorization })
     return new Response(JSON.stringify({ model: 'doubao-seedream', data: [{ url: 'https://img.example/x.jpeg' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const cred = { apiKey: 'dcg-key' }
+  const cred = { apiKey: 'dcg-fixture-4' }
   const res = await gatewayFetch(cred, 'https://model-gateway.shuwenda.com/v1/images/generations', { method: 'POST', body: JSON.stringify({ prompt: '一只猫', size: '1024x1024' }) }, { fetchImpl })
   const payload = await res.json()
   assert.match(seen[0].url, /\/v3\/images\/generations$/)
   assert.equal(seen[0].body.size, '1K')
   assert.equal(seen[0].body.prompt, '一只猫')
-  assert.equal(seen[0].auth, 'Bearer dcg-key')
+  assert.equal(seen[0].auth, 'Bearer dcg-fixture-4')
   assert.equal(payload.data[0].url, 'https://img.example/x.jpeg')
 })
 
@@ -872,7 +872,7 @@ test('gatewayFetch 也能接只有 prompt 的画图请求', async () => {
     seen.push({ url: String(url), body: JSON.parse(String(init.body)) })
     return new Response(JSON.stringify({ model: 'doubao-seedream', data: [{ url: 'https://img.example/y.jpeg' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const res = await gatewayFetch({ apiKey: 'dcg-key' }, 'https://model-gateway.shuwenda.com/v1/chat/completions', { method: 'POST', body: JSON.stringify({ prompt: '一只猫' }) }, { fetchImpl })
+  const res = await gatewayFetch({ apiKey: 'dcg-fixture-4' }, 'https://model-gateway.shuwenda.com/v1/chat/completions', { method: 'POST', body: JSON.stringify({ prompt: '一只猫' }) }, { fetchImpl })
   const payload = await res.json()
   assert.match(seen[0].url, /\/v3\/images\/generations$/)
   assert.equal(payload.data[0].url, 'https://img.example/y.jpeg')
@@ -885,7 +885,7 @@ test('speak 走 /v3/tts/create 并解出 MP3', async () => {
     seen.push({ url: String(url), body: JSON.parse(String(init.body)), auth: init.headers.authorization })
     return new Response(JSON.stringify({ audio: mp3.toString('base64'), duration: 1.2 }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const out = await speak({ apiKey: 'dcg-key' }, { text: '你好', voice: 'v1' }, { fetchImpl })
+  const out = await speak({ apiKey: 'dcg-fixture-4' }, { text: '你好', voice: 'v1' }, { fetchImpl })
   assert.equal(seen[0].url, 'https://model-gateway.shuwenda.com/v3/tts/create')
   assert.equal(seen[0].body.model, 'seed-audio-1.0')
   assert.equal(seen[0].body.text_prompt, '你好')
@@ -906,10 +906,10 @@ test('speechModels 声明一个语音合成模型', () => {
 test('gatewayFetch 把 /audio/speech 转成 TTS，转写失败时给出解码错误', async () => {
   const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x64])
   const fetchImpl = async () => new Response(JSON.stringify({ audio: mp3.toString('base64') }), { status: 200, headers: { 'content-type': 'application/json' } })
-  const res = await gatewayFetch({ apiKey: 'dcg-key' }, 'https://model-gateway.shuwenda.com/v1/audio/speech', { method: 'POST', body: JSON.stringify({ model: 'mobook/mobook-tts', input: '你好' }) }, { fetchImpl })
+  const res = await gatewayFetch({ apiKey: 'dcg-fixture-4' }, 'https://model-gateway.shuwenda.com/v1/audio/speech', { method: 'POST', body: JSON.stringify({ model: 'mobook/mobook-tts', input: '你好' }) }, { fetchImpl })
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('content-type'), 'audio/mpeg')
-  const asr = await gatewayFetch({ apiKey: 'dcg-key' }, 'https://model-gateway.shuwenda.com/v1/audio/transcriptions', { method: 'POST', body: 'not-audio' }, { fetchImpl })
+  const asr = await gatewayFetch({ apiKey: 'dcg-fixture-4' }, 'https://model-gateway.shuwenda.com/v1/audio/transcriptions', { method: 'POST', body: 'not-audio' }, { fetchImpl })
   assert.equal(asr.status, 502)
   assert.match((await asr.json()).error.message, /音频解码失败/)
 })
@@ -1011,7 +1011,7 @@ test('网关改写模型名时不沿用上游的头部：content-length/content-
     '/v1/chat/completions': { model: 'deepseek-flash', choices: [{ delta: { content: '你好' } }] },
   })
   const res = await gatewayFetch(
-    { tk: 'pu', uid: '1', apiKey: 'dcg-x' },
+    { tk: 'pu', uid: '1', apiKey: 'dcg-fixture-5' },
     'https://model-gateway.shuwenda.com/v1/chat/completions',
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'mobook/deepseek-v4-flash', messages: [{ role: 'user', content: 'hi' }] }) },
     { fetchImpl },
@@ -1043,7 +1043,7 @@ test('fetchApiKeyConfig 取账号级 key，且请求不带 deviceId', async () =
       code: 0,
       success: true,
       data: {
-        openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
+        openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
         defaultModel: 'booksgpt',
         userId: 6810,
         status: 1,
@@ -1051,7 +1051,7 @@ test('fetchApiKeyConfig 取账号级 key，且请求不带 deviceId', async () =
     },
   })
   const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '6810' }, { fetchImpl })
-  assert.equal(cfg.apiKey, 'dcg-sms-key')
+  assert.equal(cfg.apiKey, 'dcg-fixture-1')
   assert.equal(cfg.baseUrl, 'https://model-gateway.shuwenda.com/v1')
   assert.equal(cfg.defaultModel, 'booksgpt')
   assert.equal(cfg.models.length, 1)
@@ -1066,11 +1066,11 @@ test('fetchApiKeyConfig：网页作用域没 key 时换桌面作用域（200/210
     seen.push({ appId: body._appId, platform: init.headers.platform, deviceId: body.deviceId })
     const data = body._appId === 40
       ? { openClawProviders: {}, status: -1 }
-      : { openClawProviders: { apiKey: 'dcg-desktop-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] }, defaultModel: 'booksgpt', userId: 83594, status: 1 }
+      : { openClawProviders: { apiKey: 'dcg-fixture-6', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] }, defaultModel: 'booksgpt', userId: 31415, status: 1 }
     return new Response(JSON.stringify({ code: 0, success: true, data }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '83594' }, { fetchImpl })
-  assert.equal(cfg.apiKey, 'dcg-desktop-key')
+  const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '31415' }, { fetchImpl })
+  assert.equal(cfg.apiKey, 'dcg-fixture-6')
   assert.equal(seen.length, 2)
   assert.equal(seen[0].appId, 40)
   assert.equal(seen[1].appId, process.platform === 'darwin' ? 210 : 200)
@@ -1081,24 +1081,24 @@ test('fetchApiKeyConfig：网页作用域没 key 时换桌面作用域（200/210
 test('windowsClientName：DESKTOP-<MD5(用户名) 前 7 位>，每个用户唯一且固定', () => {
   // 中间 7 位就是 MD5(uid) 的前 7 位大写十六进制
   const expect = (uid) => 'DESKTOP-' + createHash('md5').update(uid, 'utf8').digest('hex').toUpperCase().slice(0, 7)
-  for (const uid of ['83594', '6810', '12345678901']) {
+  for (const uid of ['31415', '6810', '12345678901']) {
     assert.equal(windowsClientName(uid), expect(uid))
     assert.match(windowsClientName(uid), /^DESKTOP-[0-9A-F]{7}$/)
   }
   // 同一个用户永远同一个名字；不同用户不同
-  assert.equal(windowsClientName('83594'), windowsClientName('83594'))
-  assert.notEqual(windowsClientName('83594'), windowsClientName('6810'))
-  // 已知值：83594 → DESKTOP-5E06574
-  assert.equal(windowsClientName('83594'), 'DESKTOP-5E06574')
+  assert.equal(windowsClientName('31415'), windowsClientName('31415'))
+  assert.notEqual(windowsClientName('31415'), windowsClientName('6810'))
+  // 已知值：31415 → DESKTOP-FD80C4B
+  assert.equal(windowsClientName('31415'), 'DESKTOP-FD80C4B')
 })
 
 test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
   const { fetchImpl } = mockFetch({
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0,
       success: true,
-      data: { openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
+      data: { openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
     },
   })
   const original = globalThis.fetch
@@ -1115,9 +1115,9 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
     const out = await stage.callback()
     assert.equal(out.type, 'success')
     assert.equal(out.access, 'puPASTE')
-    assert.equal(out.accountId, 'LGZA8759')
+    assert.equal(out.accountId, 'test-account-a')
     assert.equal(out.uid, '6810')
-    assert.equal(out.metadata.apiKey, 'dcg-sms-key')
+    assert.equal(out.metadata.apiKey, 'dcg-fixture-1')
     // web Cookie 账号请求作用域必须是 40，不能兜底成桌面 200
     assert.equal(out.metadata.appId, 40)
     assert.equal(out.metadata.platform, 'web')
@@ -1129,10 +1129,10 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
 
 test('粘贴 Cookie：先打开墨宝登录页，再由 callback 粘回 Cookie 完成登录', async () => {
   const { fetchImpl } = mockFetch({
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0, success: true,
-      data: { openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
+      data: { openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
     },
     '/organization/getBotListV3': { code: 0, success: true, data: [] },
   })
@@ -1374,14 +1374,14 @@ test('缺 API Key 时：画图请求先自动补取 key，再重试并走原生�
     cred,
     'https://api-gateway.shuwenda.com/modelgw/v1/images/generations',
     { method: 'POST', body: JSON.stringify({ prompt: '一只猫', size: '1024x1024' }) },
-    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-lazy' }) },
+    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-fixture-7' }) },
   )
   assert.equal(res.status, 200)
   assert.equal((await res.json()).data[0].url, 'https://img.example/z.jpeg')
-  assert.equal(cred.apiKey, 'dcg-lazy', '补到的 key 写回凭据，后续请求不再补')
+  assert.equal(cred.apiKey, 'dcg-fixture-7', '补到的 key 写回凭据，后续请求不再补')
   assert.ok(events.some((e) => e.path === '/organization/getApiKeyConfigDetail'), '先取了 key')
   const media = events.find((e) => e.path === '/v3/images/generations')
-  assert.match(String(media.auth), /Bearer dcg-lazy/)
+  assert.match(String(media.auth), /Bearer dcg-fixture-7/)
 })
 
 test('缺 API Key 时：带图片的对话先补取 key，再走原生网关', async () => {
@@ -1391,11 +1391,11 @@ test('缺 API Key 时：带图片的对话先补取 key，再走原生网关', a
     cred,
     'https://api-gateway.shuwenda.com/modelgw/v1/chat/completions',
     { method: 'POST', body: JSON.stringify({ model: 'eco', messages: [{ role: 'user', content: [{ type: 'text', text: '看这张图' }, { type: 'image_url', image_url: { url: 'https://x/y.png' } }] }] }) },
-    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-lazy2', chatReply: '图里有只猫' }) },
+    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-fixture-8', chatReply: '图里有只猫' }) },
   )
   assert.equal(res.status, 200)
   assert.equal((await res.json()).choices[0].message.content, '图里有只猫')
-  assert.equal(cred.apiKey, 'dcg-lazy2')
+  assert.equal(cred.apiKey, 'dcg-fixture-8')
   assert.ok(events.some((e) => e.path === '/v1/chat/completions'), '重试时走了原生网关')
 })
 
