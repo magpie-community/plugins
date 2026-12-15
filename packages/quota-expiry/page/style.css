@@ -210,7 +210,8 @@ h1 {
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(560px, 100%), 1fr));
+  align-items: start;
   gap: 14px;
 }
 
@@ -220,7 +221,13 @@ h1 {
   background: var(--card);
   overflow: hidden;
   min-width: 0;
+  /* 同一行的卡片等高，底部对齐，扫视时不会一高一低 */
+  display: flex;
+  flex-direction: column;
 }
+
+.card .table-wrap { flex: none; min-width: 0; max-width: 100%; }
+.card .expiry { margin-top: auto; min-width: 0; max-width: 100%; }
 
 .card > header {
   display: flex;
@@ -264,7 +271,7 @@ table {
 }
 
 th, td {
-  padding: 10px 16px;
+  padding: 9px 16px;
   text-align: left;
   vertical-align: top;
   border-bottom: 1px solid var(--line-soft);
@@ -286,19 +293,79 @@ td .abs { display: block; color: var(--muted); font-size: 11.5px; }
 td .note { display: block; color: var(--muted); font-size: 11.5px; }
 td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-td.used { min-width: 110px; }
+td.used { min-width: 104px; }
 
-tbody.expiring { border-top: 1px solid var(--line); }
+/* 窗口表：宽度给已用和余额，时间列自己换行，不留横向滚动 */
+/* 列宽按内容定；表格不超过卡片，窄屏时在卡片内横向滚动 */
+.windows { table-layout: auto; min-width: 620px; }
+.windows th, .windows td { white-space: nowrap; }
+/* 已用列里的说明（"剩 9662.98 / 10000 · 2026-12-30 到期"）可以折行 */
+.windows td.used { white-space: normal; max-width: 190px; }
+.windows td.used .used-text { white-space: nowrap; }
+/* 跨列的一行说明（读取失败的原因）跟着卡片宽度折行 */
+.windows td[colspan] { white-space: normal; overflow-wrap: anywhere; min-width: 620px; }
+.windows th, .windows td { padding: 9px 12px; }
+.windows th:first-child, .windows td:first-child { padding-left: 16px; }
+.windows th:last-child, .windows td:last-child { padding-right: 16px; }
+.windows td.win-name { white-space: normal; min-width: 92px; }
+.windows td.used { width: 118px; }
 
-.expiring-head td {
+/* 数字、单位和短标签都不拆行；只有长说明允许折行 */
+.num, .balance, .badge, .tag, .provider, .kind { white-space: nowrap; }
+.note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* 时间两行：日期一行、时分秒一行，列窄也不会把日期拆开 */
+.abs { white-space: nowrap; }
+.abs .date, .abs .clock { display: block; }
+.abs .clock { font-variant-numeric: tabular-nums; }
+
+/* 到期明细：单独一张表，来源 / 时间 / 剩余 / 状态 */
+.expiry {
+  border-top: 1px solid var(--line);
+  background: color-mix(in oklab, var(--magpie-fg, #1d1d1f) 3%, transparent);
+}
+
+.expiry .table-wrap { overflow-x: auto; }
+
+.expiry-table { table-layout: fixed; min-width: 620px; width: 100%; }
+.expiry-table th:nth-child(1), .expiry-table td.src { width: 34%; }
+.expiry-table th:nth-child(2), .expiry-table td.when { width: 34%; }
+.expiry-table th.num, .expiry-table td.num { width: 18%; }
+.expiry-table th.status, .expiry-table td.status { width: 14%; }
+.expiry-table .group td { min-width: 620px; }
+
+.expiry-table th, .expiry-table td { padding: 10px 16px; }
+
+.expiry-table .group td {
+  padding: 8px 16px 4px;
   color: var(--muted);
   font-size: 11.5px;
   font-weight: 600;
+  letter-spacing: 0.02em;
+  border-bottom: 0;
+}
+
+.expiry-table .group + .expiring-row td { border-top: 1px solid var(--line-soft); }
+
+.expiring-row .src { font-weight: 550; overflow-wrap: anywhere; }
+.expiring-row .when { white-space: nowrap; }
+.expiring-row .cd { display: block; font-weight: 550; }
+.expiring-row .abs { color: var(--muted); font-size: 11.5px; }
+.expiring-row td.num { text-align: right; }
+.expiring-row td.status { text-align: right; }
+
+.badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in oklab, var(--warn) 55%, transparent);
+  border-radius: 999px;
+  color: var(--warn);
+  font-size: 11.5px;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
-.expiring-row td.rel { color: var(--muted); }
-.expiring-row .cd { font-weight: 550; }
+.expiring-empty td { color: var(--muted); font-size: 12.5px; }
 
 .meter {
   height: 6px;
@@ -348,7 +415,11 @@ tbody.expiring { border-top: 1px solid var(--line); }
 @media (max-width: 720px) {
   body { padding: 16px 12px 24px; }
   th, td { padding: 8px 10px; }
-  th:nth-child(5), td:nth-child(5) { display: none; }
+  /* 窄屏：表格在卡片内横向滚动，不把卡片撑出屏幕 */
+  .windows { min-width: 620px; }
+  .windows td.used { width: 96px; }
+  .expiry-table { min-width: 620px; }
+  .expiry-table th, .expiry-table td { padding: 8px 10px; }
   .when { margin-left: 0; text-align: left; }
 }
 

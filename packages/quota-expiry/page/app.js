@@ -91,6 +91,23 @@ function fmtAbs(value) {
   })
 }
 
+// fmtWhen is the same moment in two short lines, "2026/12/19" and
+// "00:00:44", so a column of them stays narrow and still lines up. With
+// short, the year is left out ("12/19"): the countdown beside it says how
+// far off it is, and a window table has four columns to fit.
+function fmtWhen(value, short = false) {
+  if (!value) return ""
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ""
+  const opts = short
+    ? { month: "2-digit", day: "2-digit" }
+    : { year: "numeric", month: "2-digit", day: "2-digit" }
+  return {
+    day: d.toLocaleDateString("zh-CN", opts),
+    time: d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }),
+  }
+}
+
 function fmtRel(value) {
   const t = time(value)
   if (!Number.isFinite(t)) return ""
@@ -121,6 +138,14 @@ function urgency(value) {
 
 function cd(value) {
   return `<span class="cd ${urgency(value)}" data-at="${esc(value)}">${fmtRel(value)}</span>`
+}
+
+// stamp is a moment as two lines: the date, then the clock. It keeps the
+// narrow time columns from breaking a date across lines.
+function stamp(value, extra = "", short = false) {
+  const when = fmtWhen(value, short)
+  if (!when) return ""
+  return `<span class="abs"><span class="date">${esc(when.day)}</span><span class="clock">${esc(when.time)}${extra}</span></span>`
 }
 
 function kindLabel(kind) {
@@ -169,22 +194,16 @@ function eventsOf(accounts) {
 }
 
 function expiryGroupsOf(a, now = Date.now()) {
-  // The provider plugins send each expiring batch as its own aside window;
-  // the totals keep their runsOutAt and would otherwise repeat the soonest
-  // batch. A card with no aside rows falls back to those totals.
+  // 插件把每个到期批次写成一个 aside 窗口；汇总窗口也带着最早的 runsOutAt，
+  // 一起列会把同一批积分说两遍。有批次时只列批次，没有时退回汇总。
   const all = (a.windows || []).filter((w) => w.runsOutAt)
-  // Trae and WorkBuddy send one window per package; other plugins send
-  // their extra grants as aside windows beside a total, and the rest keep
-  // their totals alone. Each set is used on its own, so a total is never
-  // listed twice beside the batches that make it up.
   const batches = all.filter(batchRow)
   const aside = all.filter((w) => w.aside)
   const rows = (batches.length ? batches : aside.length ? aside : all)
     .map((w) => ({ name: windowLabel(w.name, a.provider), at: w.runsOutAt, amount: w.runsOut, unit: w.unit }))
   const future = rows.filter((e) => Number.isFinite(time(e.at)) && time(e.at) >= now)
   future.sort((x, y) => time(x.at) - time(y.at))
-  // Trae's own client lists the three batches that end soonest, not
-  // everything inside a window: show the same three here.
+  // Trae 客户端只列最近到期的 3 个积分包，这里照做。
   if (a.provider === "trae-cn" || a.provider === "trae-global") {
     const nearest = future.slice(0, 3)
     if (!nearest.length) return null
@@ -275,6 +294,9 @@ function usedCell(w) {
   const wallet = w.balance !== null && w.balance !== undefined && !w.amount && !w.limit
   if (w.unlimited) return `<span class="used-text">无限</span>`
   if (wallet) return `<span class="used-text">—</span>`
+  // A text-only window ("50 RPM · 2,000,000 TPM") has no share to draw;
+  // the vendor's own words are the whole reading.
+  if (w.text && w.display) return `<span class="used-text muted">${esc(w.display)}</span>`
   if (!Number.isFinite(w.used)) return `<span class="used-text">—</span>`
 
   const pct = Math.min(100, Math.max(0, w.used))
@@ -290,24 +312,19 @@ function usedCell(w) {
 
 function windowRow(w, provider, detailBelow = false) {
   const reset = w.resetsAt
-    ? `${cd(w.resetsAt)}<span class="abs">${fmtAbs(w.resetsAt)}</span>`
+    ? `${cd(w.resetsAt)}${stamp(w.resetsAt, "", true)}`
     : `<span class="muted">不重置</span>`
 
   let expire = `<span class="muted">—</span>`
   if (w.runsOutAt && detailBelow) {
-    // The batches below say each date and amount; a total repeating the
-    // soonest of them would read as one more batch.
+    // 每个批次已经在下面逐条列出，汇总再写一次最早的日期会像多出一笔。
     expire = `<span class="muted">见下方明细</span>`
   } else if (w.runsOutAt) {
-    expire = `${cd(w.runsOutAt)}<span class="abs">${fmtAbs(w.runsOutAt)}</span>`
-    if (Number.isFinite(w.runsOut)) expire += `<span class="note">作废 ${count(w.runsOut)}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}</span>`
-  }
-  if (Number.isFinite(w.outlasts) && w.outlasts > 0) {
-    expire += `<span class="note">重置后保留 ${count(w.outlasts)}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}</span>`
+    expire = `${cd(w.runsOutAt)}${stamp(w.runsOutAt, "", true)}`
   }
 
   const balance = w.balance !== null && w.balance !== undefined
-    ? `${esc(w.balanceText || count(w.balance))}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}`
+    ? `<span class="balance">${esc(w.balanceText || count(w.balance))}${w.unit ? " " + esc(unitLabel(w.unit)) : ""}</span>`
     : `<span class="muted">—</span>`
 
   return `<tr>
@@ -327,8 +344,7 @@ function accountCard(a) {
   if (a.renew === "auto") meta.push("自动续费")
   if (a.renew === "off") meta.push("不续费")
   const groups = expiryGroupsOf(a)
-  // A batch row is shown once, in the expiring table below; the window
-  // table keeps the totals and the windows that aren't a single batch.
+  // 批次只在下面的到期表里出现一次；窗口表保留汇总和不属于批次的窗口。
   const shown = new Set((groups?.rows || []).map((e) => `${e.at}\n${e.amount}`))
   const windows = (a.windows || []).filter((w) =>
     !(batchRow(w) && (BATCH_PROVIDERS.has(a.provider) || shown.has(`${w.runsOutAt}\n${w.runsOut}`))))
@@ -336,19 +352,7 @@ function accountCard(a) {
   const rows = windows.map((w) => windowRow(w, a.provider, batchesListed && !batchRow(w))).join("") ||
     `<tr><td colspan="5" class="muted">这个账号没有给出额度窗口</td></tr>`
   const error = a.error ? `<tr><td colspan="5" class="muted">读取失败：${esc(a.error)}</td></tr>` : ""
-  const expiring = groups
-    ? `<tbody class="expiring">
-      <tr class="expiring-head"><td colspan="5">${groups.withinTitle}</td></tr>
-      ${groups.within.length
-        ? groups.within.map(expiringRow).join("")
-        : `<tr class="expiring-empty"><td colspan="5" class="muted">没有已知的到期积分</td></tr>`}
-    </tbody>${groups.later.length
-      ? `<tbody class="expiring later">
-        <tr class="expiring-head"><td colspan="5">${groups.laterTitle}</td></tr>
-        ${groups.later.map(expiringRow).join("")}
-      </tbody>`
-      : ""}`
-    : ""
+  const expiring = groups ? expiryTable(groups) : ""
   return `<article class="card">
     <header>
       ${providerMark(a)}
@@ -357,23 +361,46 @@ function accountCard(a) {
       <span class="meta">${meta.join(" · ")}</span>
     </header>
     <div class="table-wrap">
-      <table>
+      <table class="windows">
         <thead><tr><th>窗口</th><th>已用</th><th>重置</th><th>积分作废</th><th>余额</th></tr></thead>
         <tbody>${rows}${error}</tbody>
-        ${expiring}
       </table>
     </div>
+    ${expiring}
   </article>`
+}
+
+// expiryTable is the batches in a table of their own: a source, the moment
+// it lapses, what is left and one short status. The window table's last
+// column is too narrow for "作废" (it was set one character to a line), and
+// the counts read better lined up than folded into a time cell.
+function expiryTable(groups) {
+  const body = (title, rows) => `<tbody>
+    <tr class="group"><td colspan="4">${esc(title)}</td></tr>
+    ${rows.length
+      ? rows.map(expiringRow).join("")
+      : `<tr class="expiring-empty"><td colspan="4" class="muted">没有已知的到期积分</td></tr>`}
+  </tbody>`
+  return `<section class="expiry">
+    <div class="table-wrap">
+      <table class="expiry-table">
+        <thead><tr><th>来源</th><th>到期时间</th><th class="num">剩余</th><th class="status">状态</th></tr></thead>
+        ${body(groups.withinTitle, groups.within)}
+        ${groups.later.length ? body(groups.laterTitle, groups.later) : ""}
+      </table>
+    </div>
+  </section>`
 }
 
 function expiringRow(e) {
   const amount = Number.isFinite(e.amount)
-    ? ` · ${count(e.amount)}${e.unit ? " " + esc(unitLabel(e.unit)) : ""}`
-    : ""
+    ? `${count(e.amount)}${e.unit ? " " + esc(unitLabel(e.unit)) : ""}`
+    : `<span class="muted">—</span>`
   return `<tr class="expiring-row">
-    <td class="win-name">${esc(windowLabel(e.name || "积分", e.provider))}</td>
-    <td colspan="3" class="rel">${cd(e.at)}<span class="abs">${fmtAbs(e.at)}${amount}</span></td>
-    <td class="muted">作废</td>
+    <td class="src">${esc(windowLabel(e.name || "积分", e.provider))}</td>
+    <td class="when">${cd(e.at)}${stamp(e.at)}</td>
+    <td class="num">${amount}</td>
+    <td class="status"><span class="badge">作废</span></td>
   </tr>`
 }
 
