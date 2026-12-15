@@ -1,0 +1,52 @@
+{
+  "name": "@magpie-community/opencode-meoo-agent-auth",
+  "version": "0.1.0",
+  "description": "Meoo (秒悟) Agent provider for magpie / OpenCode: API-key sign-in, text-only chat through a private Meoo project, Free-plan model filter, points card and cookie check-in.",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE",
+    "test/"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "meoo",
+    "秒悟",
+    "agent"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/meoo-agent"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/meoo-agent#readme",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "magpie": {
+    "name": "秒悟 Meoo Agent",
+    "icon": "https://gw.alicdn.com/imgextra/i4/O1CN01MxUXzS1xYRjMwA2la_!!6000000006455-2-tps-184-184.png",
+    "summary": {
+      "en": "Meoo Agent by API key: text-only chat via Meoo's Agent OpenAPI and a private gateway project; no tool calls. Free plan shows only usable models, runs queue one at a time, optional web-Cookie daily check-in. Alternative to 秒悟 Meoo, which uses the OpenAI-compatible gateway.",
+      "zh": "凭 Meoo API 密钥接入 Agent OpenAPI：经专属项目做纯文本对话（无工具调用），Free 自动隐藏付费模型、请求串行排队，可绑网页 Cookie 每日签到。区别于走 OpenAI 兼容网关的「秒悟 Meoo」。"
+    },
+    "maxConcurrency": 1
+  }
+}
