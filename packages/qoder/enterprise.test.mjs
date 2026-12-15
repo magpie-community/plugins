@@ -180,10 +180,47 @@ test("a failed list keeps only this sign-in's last successful catalog, even when
   expect(Object.keys(await f.list())).toContain(personal.key)
 })
 
+const freeView = { app: [{ ...personal, price_factor: 0 }, { key: "fast", price_factor: 0.8, enable: false }] }
+
+test("a cold chat recovers a saved organization key hidden by the free view", async () => {
+  for (const orgId of [undefined, user.organization_id]) {
+    const f = await fixture()
+    f.auth.orgId = orgId
+    f.listing = freeView
+    f.onRefresh = () => {
+      f.listing = listing
+      return Response.json({ token: "jt2", refresh_token: "jrt2", expires_in: 3_600_000 })
+    }
+    expect((await f.ask(flash.key)).status).toBe(200)
+    expect(f.saved).toHaveLength(1)
+    expect(f.chats).toHaveLength(1)
+    expect(f.chats[0].body.model_config).toMatchObject({ key: flash.key, source: "organization" })
+  }
+})
+
+test("a confirmed free view doesn't keep renewing for a missing organization key", async () => {
+  const f = await fixture()
+  f.auth.orgId = user.organization_id
+  f.listing = freeView
+  expect((await f.ask(flash.key)).status).toBe(400)
+  expect(f.saved).toHaveLength(1)
+  const now = Date.now
+  try {
+    Date.now = () => now() + 10 * 60_000
+    expect((await f.ask(flash.key)).status).toBe(400)
+    expect(Object.keys(await f.list())).toEqual([personal.key])
+  } finally {
+    Date.now = now
+  }
+  expect(f.requests.filter((p) => p.endsWith("/jobToken/refresh"))).toHaveLength(1)
+  expect(f.chats).toHaveLength(0)
+})
+
 for (const via of ["listing", "chat"]) test(`a free view during ${via} never displaces the enterprise catalog if the renewed token's listing fails`, async () => {
   const f = await fixture()
+  f.auth.orgId = user.organization_id
   const first = await f.list()
-  f.listing = { app: [{ ...personal, price_factor: 0 }, { key: "fast", price_factor: 0.8, enable: false }] }
+  f.listing = freeView
   f.onRefresh = () => {
     f.listing = new Response("offline", { status: 503 })
     return Response.json({ token: "jt2", refresh_token: "jrt2", expires_in: 3_600_000 })
@@ -217,6 +254,29 @@ test("a 105 cannot replay the conversation under a replacement sign-in", async (
   expect((await f.ask(flash.key)).status).toBe(409)
   expect(f.chats).toHaveLength(1)
   expect(f.saved).toHaveLength(0)
+})
+
+test("a chat renewal notices an organization change before replaying a 105", async () => {
+  const f = await fixture()
+  f.auth.orgId = "old-org"
+  f.replies.push(sse({ code: "105", message: "Login expired" }, 403))
+  expect((await f.ask(flash.key)).status).toBe(409)
+  expect(f.saved[0]).toMatchObject({ access: "jt2", orgId: user.organization_id })
+  expect(f.requests.filter((p) => p.endsWith("/userinfo"))).toHaveLength(1)
+  f.listing = { byok_enterprise: [kimi] }
+  expect((await f.ask(flash.key)).status).toBe(400)
+  expect(f.chats).toHaveLength(1)
+})
+
+test("a request renewing a due token retires the previous organization's cached keys", async () => {
+  const f = await fixture()
+  f.auth.orgId = "old-org"
+  await f.list()
+  f.auth.expires = 0
+  f.listing = { byok_enterprise: [kimi] }
+  expect((await f.ask(flash.key)).status).toBe(400)
+  expect(f.saved[0]).toMatchObject({ access: "jt2", orgId: user.organization_id })
+  expect(f.chats).toHaveLength(0)
 })
 
 test("a renewed token waits for its organization before using a private catalog, without holding another account", async () => {

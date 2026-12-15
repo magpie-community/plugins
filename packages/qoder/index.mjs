@@ -3111,7 +3111,7 @@ function maskPhone(raw) {
  * `accountId` is the identity and never changes.
  *
  * The same read supplies the organization for qoder.com's catalog, including
- * for sign-ins saved before it was kept. No extra read on listings or chats.
+ * for sign-ins saved before it was kept. Only renewals need this read.
  */
 async function refreshedNames(site, cred) {
   const key = String(cred.access ?? "")
@@ -4126,15 +4126,28 @@ const makePlugin = (site) => async (input) => {
   // renew spends a's chat refresh token, under the lock: the fields it
   // changes, recorded in spent. A PAT account whose job refresh has lapsed
   // exchanges the PAT again: the PAT lasts a year, the refresh two days.
-  const renew = async (a) => {
+  const renew = async (a, forCard = false) => {
     const s = siteOf(site, a)
     // a Lingma 1.0 account: the token Qoder CN IDE's worker renewed
     if (a.lingma) return lingmaRenew(s, a)
+    // A request can renew a token before magpie's refresh hook does. Read
+    // membership under the same lock and publish it with the new pair, so
+    // a retry sees a change of organization. A PAT exchange already read it.
+    const finish = async (pair, exchanged) => {
+      const checkOrg = s.enterpriseModels && (a.orgId || a.orgName || listings.get(listingKey(a))?.some((m) => m.source === "organization"))
+      if (forCard || checkOrg || exchanged) {
+        const info = exchanged ?? await refreshedNames(s, { ...a, ...pair })
+        Object.assign(pair, organizationChanges(a, exchanged ?? info.organization))
+        if (forCard && info.phoneLabel) pair.phoneLabel = info.phoneLabel
+        if (forCard && info.cardName) pair.cardName = info.cardName
+      }
+      return spend(a.refresh, pair)
+    }
     if (a.deviceChat) {
       // the device token is the chat token: renewed as a device token,
       // both pairs being the one pair
       const dt = await refreshDevice(s, a.refresh, true, a)
-      return spend(a.refresh, { access: dt.token, refresh: dt.refresh, expires: dt.expires, deviceToken: dt.token, deviceRefresh: dt.refresh })
+      return finish({ access: dt.token, refresh: dt.refresh, expires: dt.expires, deviceToken: dt.token, deviceRefresh: dt.refresh })
     }
     let jt
     try {
@@ -4151,9 +4164,9 @@ const makePlugin = (site) => async (input) => {
         throw new SignInGone(`${site.name} refused the PAT — sign in again with a new one`, true)
       }
       if (s.enterpriseModels && String(ex.uid) !== String(a.uid)) throw new SignInGone(`${site.name} PAT identifies another account — sign in again`, true)
-      return spend(a.refresh, { access: ex.access, refresh: ex.refresh, expires: ex.expires, ...organizationChanges(a, ex) })
+      return finish({ access: ex.access, refresh: ex.refresh, expires: ex.expires }, ex)
     }
-    return spend(a.refresh, { access: jt.token, refresh: jt.refresh_token, expires: expiresAt(jt) })
+    return finish({ access: jt.token, refresh: jt.refresh_token, expires: expiresAt(jt) })
   }
   // the accounts fresh renewed: the built-in took the lapse mark off on a
   // renewed job token (qoderPersist), whatever the request then met
@@ -4657,9 +4670,11 @@ const makePlugin = (site) => async (input) => {
       // again. On an enterprise qoder.com account (plugins#484) the listing
       // had only the free dfmodel and qfmodel on while the job token was
       // stale, and every other model was answered 400 here, before a chat
-      // could be refused and renew it. An id Qoder has never served is said
-      // unknown at once, with no renewal spent on it.
-      if (!m && getAuth && (ms.off.has(chat.model) || (ms.renewMissing && served.has(chat.model)))) {
+      // could be refused and renew it. The free view can hide the entire
+      // organization catalog, including a saved key on the first chat. As
+      // in provider.models, check that view once, without sharing the key.
+      const hidden = site.enterpriseModels && ms.freeView && !stillFree.has(cred.access)
+      if (!m && getAuth && (ms.off.has(chat.model) || (ms.renewMissing && (served.has(chat.model) || hidden)))) {
         // Off because the credits are used up (plugins#880): on an
         // international personal_professional_trial account Qoder's listing
         // had dfmodel off once the 800 credits were spent, and on again
@@ -4687,6 +4702,7 @@ const makePlugin = (site) => async (input) => {
           if (switched(next)) return changedAccount()
           cred = asked.cred = next
           ms = await readModels(cred)
+          if (ms.freeView) stillFree.add(cred.access)
           m = listed(ms)
         }
       }
@@ -5002,20 +5018,14 @@ const makePlugin = (site) => async (input) => {
           if (a.access !== auth.access && a.expires - Date.now() > RENEW_LEAD) return changed(auth, a)
           let got
           try {
-            got = await renew(a)
+            got = await renew(a, true)
           } catch (e) {
             if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
             throw e
           }
-          // Read only this account's site. Publish the membership and
-          // token together, including to requests following spent before
-          // magpie has saved the hook's answer.
-          const next = { ...a, ...got }
-          const { phoneLabel, cardName, organization } = await refreshedNames(siteOf(site, next), next)
-          Object.assign(got, organizationChanges(next, organization))
           const fields = changed(auth, { ...a, ...got })
-          if (phoneLabel) fields.phoneLabel = phoneLabel
-          if (cardName) fields.cardName = cardName
+          if (got.phoneLabel) fields.phoneLabel = got.phoneLabel
+          if (got.cardName) fields.cardName = got.cardName
           return fields
         })
         // handed to magpie, which saves what this gives (plugins#1909)

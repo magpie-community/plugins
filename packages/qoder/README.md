@@ -82,9 +82,10 @@ Refreshing:
   since is used) and the list read again, before the request is answered
   `unknown or disabled model`. On a job token Qoder no longer honours in
   full, the listing can have only the free models on (#484). The same
-  5-minute rule holds, and an id Qoder has never served is said unknown at
-  once, with no renewal. On a listing with organization models, only a
-  subscription model explicitly listed off triggers this check.
+  5-minute rule holds. On a listing with organization models, only a
+  subscription model explicitly listed off triggers this check. A free-only
+  view on qoder.com can hide the whole organization catalog, so a first
+  chat with a saved key checks that view once, just as the model list does.
 - The account's model list (what magpie and its agents see) is read the
   same way (since 0.2.52): a listing with every model that costs credits
   off and the free ones on, which is what Qoder CN answers a caller it
@@ -262,8 +263,9 @@ list clears old picks from the catalog; a failed read keeps the last list
 for that sign-in when available.
 
 Device and PAT sign-ins keep the organization ID and name from user info
-to separate cached catalogs. On an existing sign-in, magpie picks them up
-at the next regular token renewal. The account ID stays the same.
+to separate cached catalogs. Existing sign-ins pick them up at the next
+regular token renewal. If a chat renewal finds a different organization,
+refresh the list and select a model again. The account ID stays the same.
 
 Run `magpie quota refresh qoder` to see **Shared credits**. The Enterprise
 usage page returns a link, so the plugin reads `/api/v2/quota/usage` with
