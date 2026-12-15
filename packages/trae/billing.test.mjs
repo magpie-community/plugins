@@ -101,16 +101,16 @@ test("a commercial record that cannot be read leaves the answer alone", async ()
 test("a record that never answers does not hold the answer's end", async () => {
   f = fakeTrae()
   f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]]))
-  // one that never answers: the read has a timeout of its own, and a stream's
-  // end waits for it only a little
+  // one that never answers: each read has a timeout of its own, and a
+  // stream's end waits for them no longer than its wait
   f.route("POST /api/v1/commercial/get_session_usage", () => new Promise(() => {}))
   const at = Date.now()
   const usage = await usageOf(await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }))
   const took = Date.now() - at
   expect(usage.credit).toBeUndefined()
   expect(usage.magpie_cache_unknown).toBe(true)
-  expect(took).toBeLessThan(2000)
-})
+  expect(took).toBeLessThan(_internal.BILLING_WAIT.stream + 1500)
+}, 15000)
 
 // A record that lands on the second read after the answer (about 150 ms,
 // well inside a stream's wait). Until it moves past the last reading it
@@ -449,3 +449,115 @@ test("a stream emits keepalive comments while waiting for billing settlement", a
     _internal.tune.keepEvery = was
   }
 })
+
+// plugins#2565, after 0.2.75: what the wait still missed. These call
+// turnBilling as a turn of one account would, against the fake record.
+const site = () => _internal.SITES["trae-cn"]
+let acct = 0
+const account = () => ({ token: "jwt-1", uid: "u-gap-" + ++acct })
+const halfFirst = { user_usage_group_by_session: { credits_float: 0, extra_info: { cache_read_token: 0, input_token: 12000, output_token: 300 } } }
+
+// The list of pauses ended the reads at about 2.7 s of any wait, however long:
+// the last pause repeats now, so a record settling at 2.8 s is read.
+test("the reads go on to the end of the wait, past the list of pauses", async () => {
+  const a = account()
+  let from = 0
+  f = fakeTrae()
+  f.route("POST /api/v1/commercial/get_session_usage", () => json(record(from && Date.now() - from >= 2800 ? 2 : 1)))
+  await _internal.turnBilling(a, site(), "ses_gap_long", { usage: ZERO_CACHE, wait: 400 })
+  from = Date.now()
+  const share = await _internal.turnBilling(a, site(), "ses_gap_long", { usage: ZERO_CACHE, wait: 4500 })
+  expect(share?.cacheRead).toBe(4096)
+  expect(share?.credits).toBeCloseTo(0.12, 6)
+}, 15000)
+
+// With real read times the pauses add up past the wait and the last read was
+// asked at about 2.2 s of 3: the last read is kept for the wait's end now.
+test("with slow reads the last one is still asked near the end of the wait", async () => {
+  const a = account()
+  let from = 0
+  f = fakeTrae()
+  f.route("POST /api/v1/commercial/get_session_usage", async () => {
+    await new Promise((r) => setTimeout(r, 100))
+    return json(record(from && Date.now() - from >= 2500 ? 2 : 1))
+  })
+  await _internal.turnBilling(a, site(), "ses_gap_slow", { usage: ZERO_CACHE, wait: 400 })
+  from = Date.now()
+  const share = await _internal.turnBilling(a, site(), "ses_gap_slow", { usage: ZERO_CACHE })
+  expect(share?.cacheRead).toBe(4096)
+  expect(share?.credits).toBeCloseTo(0.12, 6)
+}, 15000)
+
+// One read that timed out ended the turn's reads: a single slow answer is not
+// a record that won't settle, and the next read, inside the wait, gets it.
+test("a read that timed out is asked again within the wait", async () => {
+  const a = account()
+  let reads = 0
+  f = fakeTrae()
+  f.route("POST /api/v1/commercial/get_session_usage", () => {
+    reads++
+    if (reads === 2) return new Promise(() => {}) // this turn's first read hangs
+    return json(record(reads === 1 ? 1 : 2))
+  })
+  await _internal.turnBilling(a, site(), "ses_gap_hang", { usage: ZERO_CACHE, wait: 400 })
+  const share = await _internal.turnBilling(a, site(), "ses_gap_hang", { usage: ZERO_CACHE })
+  expect(reads).toBeGreaterThanOrEqual(3)
+  expect(share?.cacheRead).toBe(4096)
+  expect(share?.credits).toBeCloseTo(0.12, 6)
+}, 15000)
+
+// A first turn whose record is still half-written when the wait is over
+// reports nothing, and is the baseline: the next turn's share is taken from
+// it, its own and what was still to come of the first one.
+test("a first turn still half-written at the wait's end is the baseline", async () => {
+  const a = account()
+  const reads = [halfFirst]
+  f = fakeTrae()
+  f.route("POST /api/v1/commercial/get_session_usage", () => json(reads.at(-1)))
+  expect(await _internal.turnBilling(a, site(), "ses_gap_first", { usage: ZERO_CACHE, wait: 400 })).toBeNull()
+  reads.push(record(2))
+  const second = await _internal.turnBilling(a, site(), "ses_gap_first", { usage: ZERO_CACHE, wait: 400 })
+  expect(second?.cacheRead).toBe(8192)
+  expect(second?.credits).toBeCloseTo(0.24, 6)
+})
+
+// The quiet was checked once a keepEvery, from the stream's start, so a
+// comment came up to two keepEvery after the finish, and a 3 s billing wait
+// could have none. It is checked a few times a keepEvery now. The finish
+// comes 0.3 s into the stream and the usage frame about 2.7 s after it: the
+// old check's first comment was at 3.6 s into the stream, after the usage
+// frame; the new one is by 2.25 s after the finish.
+test("a stream waiting on billing has a keepalive soon after keepEvery of quiet", async () => {
+  const was = _internal.tune.keepEvery
+  _internal.tune.keepEvery = 1800
+  try {
+    f = fakeTrae()
+    const ev = (e, d) => new TextEncoder().encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`)
+    f.route("POST /api/agent/v3/llm_utils_chat", () => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(ev("output", { response: "ok" }))
+        setTimeout(() => {
+          c.enqueue(ev("token_usage", ZERO_CACHE))
+          c.enqueue(ev("done", { finish_reason: "stop" }))
+          c.close()
+        }, 300)
+      },
+    }), { status: 200, headers: { "content-type": "text/event-stream" } }))
+    let from = 0
+    // settled 2 s after the first read: the usage frame goes about 2.7 s
+    // after the finish
+    f.route("POST /api/v1/commercial/get_session_usage", () => {
+      from ||= Date.now()
+      return json(Date.now() - from >= 2000 ? record(1) : { user_usage_group_by_session: {} })
+    })
+    const raw = await (await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session: "ses_gap_keep" })).text()
+    const finish = raw.indexOf('"finish_reason":"stop"')
+    const kept = raw.indexOf(": keepalive\n\n", finish)
+    expect(finish).toBeGreaterThan(0)
+    expect(kept).toBeGreaterThan(finish)
+    expect(raw.indexOf('"usage":', kept)).toBeGreaterThan(kept)
+    expect((await usageOf(new Response(raw))).credit).toBe(0.12)
+  } finally {
+    _internal.tune.keepEvery = was
+  }
+}, 15000)
