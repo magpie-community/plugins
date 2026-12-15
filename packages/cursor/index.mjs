@@ -36,7 +36,7 @@ import { gunzipSync } from "node:zlib"
 import { Duplex } from "node:stream"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
-import { readFile, stat, readdir, realpath, writeFile, mkdir, rename } from "node:fs/promises"
+import { open as openFile, readFile, stat, readdir, realpath, writeFile, mkdir, rename } from "node:fs/promises"
 import { homedir, platform, tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 
@@ -68,25 +68,69 @@ function run(file, args, { timeout = 10_000, env } = {}) {
   })
 }
 
-// cursorExecutable finds the cursor-agent CLI, or Cursor's `agent` by that
-// name.
-async function cursorExecutable() {
-  const dirs = (process.env.PATH ?? "").split(GOOS === "windows" ? ";" : ":").filter(Boolean)
-  for (const name of ["cursor-agent", "agent"]) {
-    for (const d of dirs) {
-      const p = join(d, GOOS === "windows" ? name + ".exe" : name)
-      if (!(await exists(p))) continue
-      if (name === "cursor-agent") return p
-      if ((await realpath(p).catch(() => "")).includes("cursor-agent")) return p
-    }
+const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/
+
+// Cursor CLI switched to the Grok Build 2.x channel (`cursor-agent update
+// --channel grok`) points cursor-agent / agent at ~/.grok/bin/agent-host
+// (or on Windows, a .cmd naming agent-host.exe). Running it as cursor-agent
+// fails token refresh because Grok's host keeps no Cursor sign-in (#2555).
+async function isGrokAgentHost(p) {
+  const real = await realpath(p).catch(() => p)
+  if (basename(real).toLowerCase().startsWith("agent-host")) return true
+  let fh
+  try {
+    fh = await openFile(p, "r")
+    const buf = Buffer.alloc(8192)
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+    const head = buf.subarray(0, bytesRead)
+    if (!head.includes(0) && head.toString("utf8").toLowerCase().includes("agent-host")) return true
+  } catch {
+  } finally {
+    await fh?.close().catch(() => {})
   }
-  const home = homedir()
-  for (const p of [join(home, ".local", "bin", "cursor-agent"), "/usr/local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent"])
-    if (await exists(p)) return p
-  return ""
+  return false
 }
 
-const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/
+// cursorExecutable finds the cursor-agent CLI, or Cursor's `agent` by that
+// name, skipping any shim or link that Cursor's grok channel redirected to
+// Grok Build's agent-host (#2555).
+async function cursorExecutable({ env = process.env, home = homedir(), os = GOOS } = {}) {
+  const exts = os === "windows" ? [".exe", ".cmd"] : [""]
+  const dirs = (env.PATH ?? "").split(os === "windows" ? ";" : ":").filter(Boolean)
+  for (const name of ["cursor-agent", "agent"]) {
+    for (const d of dirs) {
+      for (const ext of exts) {
+        const p = join(d, name + ext)
+        if (!(await exists(p))) continue
+        if (await isGrokAgentHost(p)) continue
+        if (name === "cursor-agent") return p
+        if ((await realpath(p).catch(() => "")).includes("cursor-agent")) return p
+      }
+    }
+  }
+  const fixed = os === "windows"
+    ? (env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "cursor-agent", "cursor-agent.exe"), join(env.LOCALAPPDATA, "cursor-agent", "cursor-agent.cmd")] : [])
+    : [join(home, ".local", "bin", "cursor-agent"), "/usr/local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent"]
+  for (const p of fixed) {
+    if ((await exists(p)) && !(await isGrokAgentHost(p))) return p
+  }
+  const versionRoots = [join(home, ".local", "share", "cursor-agent", "versions")]
+  if (os === "windows" && env.LOCALAPPDATA) versionRoots.push(join(env.LOCALAPPDATA, "cursor-agent", "versions"))
+  const found = []
+  for (const dir of versionRoots) {
+    for (const n of await readdir(dir).catch(() => [])) {
+      if (VERSION_RE.test(n)) found.push({ ver: n, dir })
+    }
+  }
+  found.sort((a, b) => (a.ver < b.ver ? 1 : a.ver > b.ver ? -1 : 0))
+  for (const { ver, dir } of found) {
+    for (const ext of exts) {
+      const p = join(dir, ver, "cursor-agent" + ext)
+      if ((await exists(p)) && !(await isGrokAgentHost(p))) return p
+    }
+  }
+  return ""
+}
 
 // clientVersion is the cursor-agent the API is told it is talking to,
 // "cli-<version>": the installed one, as the API turns away a version it no
@@ -4427,4 +4471,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
