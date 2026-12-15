@@ -206,9 +206,9 @@ test("a record that lands after the wait is not reported as this turn's 0", asyn
   })
   f.route("POST /api/v1/commercial/get_session_usage", () => {
     reads++
-    // turn 1's charge is in the record by its own read; turn 2's only after
-    // its wait, which the fifth read is past
-    return json(record(reads <= 4 ? 1 : turns))
+    // turn 1's charge is in the record by its own read; turn 2's never lands
+    // during turn 2's wait, and turn 3's read sees all three turns
+    return json(record(turns === 2 ? 1 : turns))
   })
   const session = "ses_late2"
   const turn = () => ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session })
@@ -288,4 +288,164 @@ test("a record Trae refuses is asked for once", async () => {
   expect(reads).toBe(1)
   expect(usage.credit).toBeUndefined()
   expect(usage.magpie_cache_unknown).toBe(true)
+})
+
+// plugins#2565: a commercial record that settles >1 s after the answer ends
+// (4th read, ~1 s in) still backfills on both stream and body paths.
+for (const stream of [false, true]) {
+  test(`a record settling past 1 s still backfills (${stream ? "streamed" : "one body"})`, async () => {
+    f = fakeTrae()
+    let turns = 0
+    let asks = 0
+    f.route("POST /api/agent/v3/llm_utils_chat", () => {
+      turns++
+      asks = 0
+      return sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]])
+    })
+    f.route("POST /api/v1/commercial/get_session_usage", () => {
+      asks++
+      // turn 1 settles at once; turn 2 settles on its 4th read (~1000 ms in)
+      const settled = turns === 1 ? 1 : asks >= 4 ? 2 : 1
+      return json(record(settled))
+    })
+    const session = `ses_slow_${stream}`
+    const turn = () => ask({ model: "glm-5", stream, messages: [{ role: "user", content: "hi" }] }, { session })
+    const first = await usageOf(await turn())
+    expect(first.credit).toBe(0.12)
+    const second = await usageOf(await turn())
+    expect(second.credit).toBe(0.12)
+    expect(second.prompt_tokens_details.cached_tokens).toBe(4096)
+    expect(second.magpie_cache_unknown).toBeUndefined()
+  })
+}
+
+// plugins#2565: input_token can grow before cache_read_token and credits land.
+// A half-settled record must not advance the baseline or report cached_tokens=0;
+// once settled on a later poll (or on the next turn) the real cache is reported.
+test("a half-settled record (input grew, cache/credits unchanged) does not dirty the baseline", async () => {
+  f = fakeTrae()
+  let turns = 0
+  let asks = 0
+  f.route("POST /api/agent/v3/llm_utils_chat", () => {
+    turns++
+    asks = 0
+    return sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]])
+  })
+  f.route("POST /api/v1/commercial/get_session_usage", () => {
+    asks++
+    if (turns === 1) return json(record(1))
+    if (turns === 2) {
+      // input/output grew, but cache_read_token and credits are still at turn 1
+      return json({
+        user_usage_group_by_session: {
+          credits_float: 0,
+          credits_by_source: { trae: "0.12000" },
+          extra_info: { cache_read_token: 4096, input_token: 24000, output_token: 600 },
+        },
+      })
+    }
+    return json(record(3))
+  })
+  const session = "ses_half_settled"
+  const turn = () => ask({ model: "glm-5", stream: false, messages: [{ role: "user", content: "hi" }] }, { session })
+  const first = await usageOf(await turn())
+  expect(first.credit).toBe(0.12)
+  expect(first.prompt_tokens_details.cached_tokens).toBe(4096)
+  // turn 2 timed out while half-settled: stays unknown, never false cached_tokens=0
+  const second = await usageOf(await turn())
+  expect(second.credit).toBeUndefined()
+  expect(second.prompt_tokens_details?.cached_tokens).toBeUndefined()
+  expect(second.magpie_cache_unknown).toBe(true)
+  // turn 3 settles: baseline stayed at turn 1 so both turns' cache & credits come through
+  const third = await usageOf(await turn())
+  expect(third.credit).toBe(0.24)
+  expect(third.prompt_tokens_details.cached_tokens).toBe(8192)
+  expect(third.magpie_cache_unknown).toBeUndefined()
+})
+
+// plugins#2565: a half-settled first turn (input present, cache and credits 0)
+// keeps polling until cache/credits land instead of freezing a false 0.
+test("a half-settled first turn waits for cache or credits before accepting", async () => {
+  f = fakeTrae()
+  let asks = 0
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]]))
+  f.route("POST /api/v1/commercial/get_session_usage", () => {
+    asks++
+    if (asks === 1) {
+      return json({
+        user_usage_group_by_session: {
+          credits_float: 0,
+          extra_info: { cache_read_token: 0, input_token: 12000, output_token: 300 },
+        },
+      })
+    }
+    return json(record(1))
+  })
+  const first = await usageOf(await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session: "ses_half_first" }))
+  expect(asks).toBe(2)
+  expect(first.credit).toBe(0.12)
+  expect(first.prompt_tokens_details.cached_tokens).toBe(4096)
+  expect(first.magpie_cache_unknown).toBeUndefined()
+})
+
+// plugins#2565: when multiple unsettled turns pile up in the session record,
+// clamp the carried cached_tokens share to this turn's prompt_tokens while
+// keeping the settled credits intact.
+test("a multi-turn cache pile-up is clamped to this turn's prompt_tokens", async () => {
+  f = fakeTrae()
+  let turns = 0
+  const SMALL = { prompt_tokens: 6299, completion_tokens: 100, total_tokens: 6399, cache_read_input_tokens: 0 }
+  f.route("POST /api/agent/v3/llm_utils_chat", () => {
+    turns++
+    return sse([["output", { response: "ok" }], ["token_usage", SMALL], ["done", { finish_reason: "stop" }]])
+  })
+  f.route("POST /api/v1/commercial/get_session_usage", () => {
+    if (turns === 1) {
+      return json({
+        user_usage_group_by_session: {
+          credits_by_source: { trae: "0.10000" },
+          extra_info: { cache_read_token: 4000, input_token: 6299, output_token: 100 },
+        },
+      })
+    }
+    // 4 turns of cache landed at once (+25136 cache on a 6299-token prompt)
+    return json({
+      user_usage_group_by_session: {
+        credits_by_source: { trae: "0.50000" },
+        extra_info: { cache_read_token: 4000 + 25136, input_token: 6299 * 5, output_token: 500 },
+      },
+    })
+  })
+  const session = "ses_clamp"
+  const turn = () => ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session })
+  const first = await usageOf(await turn())
+  expect(first.prompt_tokens_details.cached_tokens).toBe(4000)
+  const second = await usageOf(await turn())
+  expect(second.credit).toBe(0.4)
+  expect(second.prompt_tokens_details.cached_tokens).toBe(6299)
+  expect(second.magpie_cache_unknown).toBeUndefined()
+})
+
+// plugins#2565: while a stream waits for commercial billing settlement, keep
+// the SSE connection alive with : keepalive comments at tune.keepEvery.
+test("a stream emits keepalive comments while waiting for billing settlement", async () => {
+  const was = _internal.tune.keepEvery
+  _internal.tune.keepEvery = 60
+  try {
+    f = fakeTrae()
+    let asks = 0
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]]))
+    f.route("POST /api/v1/commercial/get_session_usage", () => {
+      asks++
+      return json(asks >= 3 ? record(1) : { user_usage_group_by_session: {} })
+    })
+    const res = await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] }, { session: "ses_keepalive" })
+    const raw = await res.text()
+    expect(raw).toContain(": keepalive\n\n")
+    const usage = raw.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).filter((x) => x.usage).at(-1)?.usage
+    expect(usage.credit).toBe(0.12)
+    expect(usage.prompt_tokens_details.cached_tokens).toBe(4096)
+  } finally {
+    _internal.tune.keepEvery = was
+  }
 })

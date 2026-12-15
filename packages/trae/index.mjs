@@ -2521,13 +2521,11 @@ function tokensOf(u) {
 const BILLING_PATH = "/api/v1/commercial/get_session_usage"
 // BILLING_TIMEOUT is the longest one read may take: no answer is held by a
 // connection that hangs. BILLING_WAIT is how long an answer's end waits for
-// the record at all: a stream's is short, because a settled record arrives
-// with the answer and a stream's end must not be held back for it; a body's
-// is the longer one, since nothing closes early there. BILLING_SETTLE is how
-// long a record still being written is asked again, within that wait.
-const BILLING_TIMEOUT = 2000
-const BILLING_WAIT = { stream: 400, body: 2500 }
-const BILLING_SETTLE = [150, 300, 600]
+// the record to settle (plugins#2565: commercial records frequently land >1 s
+// after the answer ends). BILLING_SETTLE is the retry schedule within that wait.
+const BILLING_TIMEOUT = 1500
+const BILLING_WAIT = { stream: 3000, body: 3000 }
+const BILLING_SETTLE = [150, 300, 550, 800, 900]
 const BILLING_KEPT = 512 // conversations whose last reading is remembered
 const BILLING_CREDITS = ["credits_float", "creditsFloat", "credits_consumed", "consumed_credits", "credit_cost", "credits_cost", "amount_float", "amountFloat"]
 const numOrNull = (v) => {
@@ -2543,7 +2541,11 @@ const readings = new Map()
 // signalWithTimeout is signal, plus one abort of its own after ms.
 function signalWithTimeout(signal, ms) {
   const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), ms)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctl.abort()
+  }, ms)
   const onAbort = () => ctl.abort()
   if (signal) {
     if (signal.aborted) ctl.abort()
@@ -2551,6 +2553,9 @@ function signalWithTimeout(signal, ms) {
   }
   return {
     signal: ctl.signal,
+    get timedOut() {
+      return timedOut
+    },
     done() {
       clearTimeout(timer)
       signal?.removeEventListener?.("abort", onAbort)
@@ -2597,7 +2602,9 @@ async function recordOf(a, site, session, signal, budget) {
     if ((credits || 0) > 0 || (input || 0) > 0 || (output || 0) > 0 || (cacheRead || 0) > 0) return { credits, cacheRead, input, output }
     return null
   } catch {
-    return null
+    // a hanging endpoint that timed out (or a cancelled caller) won't settle
+    // on another ask within this turn's wait
+    return t.timedOut || signal?.aborted ? false : null
   } finally {
     t.done()
   }
@@ -2640,36 +2647,47 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
   const key = (a.uid || a.accountId || "") + "|" + session
   const before = readings.get(key) ?? null
   const saw = before ? total(before) : null
+  // Trae's commercial record updates fields asynchronously: input_token can
+  // grow before cache_read_token and credits land (plugins#2565). Accepting
+  // an input-only record advances the baseline and freezes a false cached=0,
+  // so require cacheRead or credits to have moved before calling it settled.
+  const settled = (r) =>
+    before
+      ? (r.cacheRead ?? 0) > (before.cacheRead ?? 0) || (r.credits ?? 0) > (before.credits ?? 0)
+      : (r.cacheRead ?? 0) > 0 || (r.credits ?? 0) > 0
   const deadline = Date.now() + wait
   let record = null
   for (let attempt = 0; ; attempt++) {
     record = await recordOf(a, site, session, signal, deadline - Date.now())
-    if (record === false) return null // a record Trae refused: asking again will not settle it
-    if (record && (saw === null || total(record) > saw)) break // this turn's charge is in it
-    if (record && total(record) < saw) {
+    if (record === false) return null // a record Trae refused or that timed out: asking again will not settle it
+    if (record && saw !== null && total(record) < saw) {
       // its books went back: another record (a new period, a reset), not
       // this turn's share. It becomes the baseline, and this turn reports
       // nothing of Trae's.
       remember(key, record)
       return null
     }
+    if (record && (saw === null || total(record) > saw) && settled(record)) break // this turn's charge is in it
     const pause = BILLING_SETTLE[attempt]
     if (!pause || Date.now() + pause >= deadline) break
     await new Promise((r) => setTimeout(r, pause))
   }
   if (traeDebug()) console.error(`trae debug: billing ${String(session).slice(0, 8)} ${record ? `in=${record.input} out=${record.output} cache=${record.cacheRead} credits=${record.credits}` : "no settled record"}${before ? " (a baseline is held)" : ""}`)
-  if (!record || (saw !== null && total(record) <= saw)) return null // never moved: keep the old baseline
+  if (!record || (saw !== null && total(record) <= saw) || !settled(record)) return null // never settled: keep the old baseline
   remember(key, record)
+  const asked = Number(usage?.prompt_tokens) || 0
+  const clampCache = (n) => (n == null ? null : asked > 0 ? Math.min(n, asked) : n)
   if (!before) {
     // no baseline for this conversation: a record that holds only this turn's
     // own prompt and reply is this turn's charge - a conversation this plugin
     // has not read before, or one whose session names the turn (a caller that
     // names no conversation) - and is reported as it is. One that holds more
     // is the conversation's, and is only the baseline of the turns after it.
-    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: record.cacheRead } : null
+    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
   }
   const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))
-  return { credits: share(record.credits, before.credits), cacheRead: share(record.cacheRead, before.cacheRead) }
+  const cacheRead = record.cacheRead == null ? null : clampCache(share(record.cacheRead, before.cacheRead))
+  return { credits: share(record.credits, before.credits), cacheRead }
 }
 
 let callSeq = 0
@@ -4212,9 +4230,10 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
         quietFrom = Date.now()
         if (!gone) ctl.enqueue(b)
       }
-      // an enterprise model's reply may be asked on (continued): the
-      // stream is kept alive while the next ask waits (tune.keepEvery)
-      keep = cut > 0 ? setInterval(() => {
+      // an enterprise model's reply may be asked on (continued), or a turn's
+      // end may wait for commercial billing to settle (plugins#2565): keep
+      // the stream alive while waiting (tune.keepEvery)
+      keep = cut > 0 || billing ? setInterval(() => {
         if (!gone && Date.now() - quietFrom >= tune.keepEvery) put(enc.encode(": keepalive\n\n"))
       }, tune.keepEvery) : null
       const putCall = (c) => {
