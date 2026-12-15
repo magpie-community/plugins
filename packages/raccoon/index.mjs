@@ -589,16 +589,38 @@ function encryptCredential(value, key = PASSWORD_PUBLIC_KEY) {
   return Buffer.concat([iv, cipher.update(String(value), "utf8"), cipher.final()]).toString("base64")
 }
 
+// The nation codes the password endpoint takes: the login page's own
+// regions list (中国大陆 / 中国香港 / 中国澳门 / 日本), and nothing else —
+// every other code answers COMMON_NATION_CODE_UNSUPPORTED. Longest first,
+// so +852 is read as +852 and not +85.
+const NATION_CODES = ["+852", "+853", "+86", "+81"]
+const DEFAULT_NATION = "+86"
+
+// Splits what a person types into the code the vendor wants and the number
+// after it. A listed code is taken as a whole; a number with no + is the
+// mainland's. Any other code is reported rather than truncated to its first
+// digit — "+44…" used to split as +4 and "+886…" as +8, which the endpoint
+// then refused as an unsupported nation code while naming a code the person
+// never typed.
 function splitPhone(raw) {
   const text = String(raw ?? "").trim().replace(/[\s-]/g, "")
-  const match = text.match(/^(\+86|\+852|\+853|\+81|\+\d{1,3}?)(\d{6,15})$/)
-  if (match) return { nation: match[1], phone: match[2] }
-  return { nation: "+86", phone: text }
+  if (!text.startsWith("+")) {
+    if (!/^\d{6,15}$/.test(text)) throw new Error("手机号格式不正确")
+    return { nation: DEFAULT_NATION, phone: text }
+  }
+  for (const code of NATION_CODES) {
+    if (!text.startsWith(code)) continue
+    const phone = text.slice(code.length)
+    if (!/^\d{6,15}$/.test(phone)) throw new Error("手机号格式不正确")
+    return { nation: code, phone }
+  }
+  // The typed code is not guessed: a greedy +\d{1,3} would read +16505551234
+  // as +165. The number as typed is what the message shows.
+  throw new Error(`商汤小浣熊的密码登录只支持 ${NATION_CODES.join(" / ")}，不支持 ${text}`)
 }
 
 async function passwordSignIn(rawPhone, password) {
   const { nation, phone } = splitPhone(rawPhone)
-  if (!/^\d{6,15}$/.test(phone)) throw new Error("手机号格式不正确")
   if (!password) throw new Error("密码不能为空")
   const res = await fetch(`${mainOrigin()}/api/iam/v1/auth/login/password/phone`, {
     method: "POST",
@@ -2418,6 +2440,7 @@ export const _internal = {
   decodeJwtClaims,
   passwordSignIn,
   encryptCredential,
+  splitPhone,
   jwtExpiryMs,
   hexIdToDecimal,
   extractUserId,
