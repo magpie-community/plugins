@@ -165,11 +165,15 @@ export function sources() {
     { agent: "kimi", kind: "kimi", root: join(kimi, "sessions"), depth: 4, match: (n) => n === "wire.jsonl", meta: (p) => join(dirname(dirname(dirname(p))), "state.json") },
     { agent: "grok", kind: "grok", root: join(grok, "sessions"), depth: 2, match: (n) => n === "updates.jsonl", meta: (p) => join(dirname(p), "summary.json"), usage: (p) => join(dirname(p), "usage.json") },
     { agent: "copilot", kind: "copilot", root: join(copilot, "session-state"), depth: 1, match: (n) => n === "events.jsonl" },
-    { agent: "qoder", kind: "claude", root: join(qoder, "projects"), depth: 1, match: jsonl, live: join(qoder, "sessions") },
-    { agent: "qoder-cn", kind: "claude", root: join(qodercn, "projects"), depth: 1, match: jsonl, live: join(qodercn, "sessions") },
-    { agent: "workbuddy", kind: "claude", root: join(workbuddy, "projects"), depth: 1, match: jsonl, live: join(workbuddy, "sessions") },
-    { agent: "workbuddy", kind: "claude", root: join(workbuddyAi, "projects"), depth: 1, match: jsonl, live: join(workbuddyAi, "sessions") },
-    { agent: "codebuddy", kind: "claude", root: join(codebuddy, "projects"), depth: 1, match: jsonl, live: join(codebuddy, "sessions") },
+    // Desktop / IDE builds of Qoder, WorkBuddy and CodeBuddy write transcripts
+    // under projects/ without writing a <pid>.json into sessions/; stale CLI
+    // process files left in sessions/ must not mark those running sessions
+    // aborted after GONE_AFTER (#2444).
+    { agent: "qoder", kind: "claude", root: join(qoder, "projects"), depth: 1, match: jsonl, live: join(qoder, "sessions"), livePartial: true },
+    { agent: "qoder-cn", kind: "claude", root: join(qodercn, "projects"), depth: 1, match: jsonl, live: join(qodercn, "sessions"), livePartial: true },
+    { agent: "workbuddy", kind: "claude", root: join(workbuddy, "projects"), depth: 1, match: jsonl, live: join(workbuddy, "sessions"), livePartial: true },
+    { agent: "workbuddy", kind: "claude", root: join(workbuddyAi, "projects"), depth: 1, match: jsonl, live: join(workbuddyAi, "sessions"), livePartial: true },
+    { agent: "codebuddy", kind: "claude", root: join(codebuddy, "projects"), depth: 1, match: jsonl, live: join(codebuddy, "sessions"), livePartial: true },
     // Cursor: the editor's chats ("cursor-app") and cursor-agent's ("cursor",
     // told by its meta.json) both write projects/<slug>/agent-transcripts/
     { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 3, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === n.slice(0, -6) && basename(dirname(dirname(p))) === "agent-transcripts", meta: cursorMeta },
@@ -371,9 +375,9 @@ const pidAlive = processExists
 // held one, an empty folder means no process runs.
 export function createProcesses() {
   const dirs = new Map()
-  function running(dir) {
+  function read(dir) {
     let d = dirs.get(dir)
-    if (!d) { d = { kept: false, files: new Map() }; dirs.set(dir, d) }
+    if (!d) { d = { kept: false, files: new Map(), seenIds: new Set() }; dirs.set(dir, d) }
     let names
     try { names = readdirSync(dir) } catch { return null }
     const seen = new Set()
@@ -392,15 +396,21 @@ export function createProcesses() {
         f = { mtime: st.mtimeMs, pid: Number(j.pid), id: String(j.sessionId || ""), here }
         d.files.set(n, f)
       }
-      if (f.id && Number.isInteger(f.pid) && f.pid > 0) d.kept = true
+      if (f.id && Number.isInteger(f.pid) && f.pid > 0) {
+        d.kept = true
+        d.seenIds.add(f.id)
+      }
     }
     for (const n of d.files.keys()) if (!seen.has(n)) d.files.delete(n)
     if (!d.kept) return null
-    const ids = new Set()
-    for (const f of d.files.values()) if (f.id && (!f.here || pidAlive(f.pid))) ids.add(f.id)
-    return ids
+    const alive = new Set()
+    for (const f of d.files.values()) if (f.id && (!f.here || pidAlive(f.pid))) alive.add(f.id)
+    return { alive, seen: d.seenIds }
   }
-  return { running }
+  return {
+    read,
+    running(dir) { return read(dir)?.alive ?? null },
+  }
 }
 
 function readerFor(kind, agent, src = {}) {
@@ -669,9 +679,12 @@ export function createScanner(opts = {}) {
         }
       }
       if (f.src.live && MIDTURN.has(s.phase) && now - f.mtime >= GONE_AFTER) {
-        if (!running.has(f.src.live)) running.set(f.src.live, procs.running(f.src.live))
-        const ids = running.get(f.src.live)
-        if (ids && !ids.has(s.id)) { out.push({ ...s, phase: "aborted", pending: [], gone: true }); continue }
+        if (!running.has(f.src.live)) running.set(f.src.live, procs.read(f.src.live))
+        const state = running.get(f.src.live)
+        if (state && !state.alive.has(s.id) && (!f.src.livePartial || state.seen.has(s.id))) {
+          out.push({ ...s, phase: "aborted", pending: [], gone: true })
+          continue
+        }
       }
       if (f.src.kind === "cursor" && s.agent === "cursor-app" && !s.cursorEnds && s.cursorLast === "text" && s.phase === "thinking" && now - f.mtime >= CURSOR_QUIET) {
         out.push({ ...s, phase: "done" })
