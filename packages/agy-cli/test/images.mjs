@@ -83,9 +83,9 @@ test("/images/generations 通过隔离 agy 会话生图并在结束后清理临�
       assert.ok(!spawn.args.includes("--add-dir"))
       assert.ok(!fs.existsSync(path.join(agent.cwd, ".agents", "agents")))
       assert.match(fs.readFileSync(path.join(agent.cwd, "AGENTS.md"), "utf8"), /built-in image generation capability/)
-      const gate = JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+      const gate = JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
       assert.match(gate, /tool-gate\.mjs' 'generate_image' 'invoke_subagent' 'view_file' 'read_file'$/)
-      const written = writeBrainImage(kit, agent, "magpie_generated_1.jpg", OUT_JPEG)
+      const written = writeBrainImage(kit, agent, "generated_image_1.jpg", OUT_JPEG)
       capturedBrain = written.dir
       await agent.text("Generated image.")
       return { stopReason: "end_turn", usage: { inputTokens: 1200, cachedReadTokens: 800, outputTokens: 45 } }
@@ -145,7 +145,7 @@ test("/images/edits 支持 multipart/form-data 多参考图改图、魔数识别
       const denyShell = await agent.requestPermission({ title: "Run run_command?", rawInput: { CommandLine: "echo fake" } })
       assert.equal(denyShell.result.outcome.optionId, "deny")
 
-      writeBrainImage(kit, agent, "magpie_generated_edit.png", PNG_BYTES)
+      writeBrainImage(kit, agent, "generated_image_edit.png", PNG_BYTES)
       writeBrainImage(kit, agent, "view_file_reference.jpg", JPEG_BYTES)
       const later = new Date(Date.now() + 60000)
       fs.utimesSync(path.join(brainDirOf(kit, agent), "view_file_reference.jpg"), later, later)
@@ -175,7 +175,7 @@ test("/images/edits 支持 multipart/form-data 多参考图改图、魔数识别
 test("/images/edits 支持 JSON data URL 与 n>1 并行生成，以及多账号 HOME 隔离", async () => {
   const otherAuth = { type: "oauth", metadata: { agyHome: "imgacct2" } }
   await withKit(async (kit) => {
-    const acctHome = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "imgacct2")
+    const acctHome = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "imgacct2")
     const token = path.join(acctHome, ".gemini", "antigravity-cli", "antigravity-oauth-token")
     fs.mkdirSync(path.dirname(token), { recursive: true })
     fs.writeFileSync(token, JSON.stringify({ token: { access_token: "a", refresh_token: "r", expiry: "0001-01-01T00:00:00Z" } }))
@@ -183,7 +183,7 @@ test("/images/edits 支持 JSON data URL 与 n>1 并行生成，以及多账号 
     let seenHomes = []
     kit.defaultPrompt = async (agent) => {
       seenHomes.push(agent.env.HOME)
-      writeBrainImage(kit, agent, `magpie_generated_${agent.index}.jpg`, OUT_JPEG)
+      writeBrainImage(kit, agent, `generated_image_${agent.index}.jpg`, OUT_JPEG)
       return { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10 } }
     }
 
@@ -261,7 +261,7 @@ test("/images/edits 未出图且 brain 仅含参考图副本时返回 502，不�
     assert.equal(res.status, 502)
     assert.match(await res.text(), /Antigravity returned no generated image/)
 
-    // 2. brain 只有无 magpie_generated 前缀的 viewed 副本（哪怕字节已重新编码）-> 502
+    // 2. brain 只有无 generated_image 前缀的 viewed 副本（哪怕字节已重新编码）-> 502
     kit.defaultPrompt = async (agent) => {
       writeBrainImage(kit, agent, "view_file_reencoded.jpg", OUT_JPEG)
       await agent.text("Sorry, generate_image failed.")
@@ -275,9 +275,9 @@ test("/images/edits 未出图且 brain 仅含参考图副本时返回 502，不�
     assert.equal(res.status, 502)
     assert.match(await res.text(), /Antigravity returned no generated image/)
 
-    // 3. 即使文件名带 magpie_generated 前缀，若字节与参考图完全相同也拒绝 -> 502
+    // 3. 即使文件名带 generated_image 前缀，若字节与参考图完全相同也拒绝 -> 502
     kit.defaultPrompt = async (agent) => {
-      writeBrainImage(kit, agent, "magpie_generated_unchanged.png", PNG_BYTES)
+      writeBrainImage(kit, agent, "generated_image_unchanged.png", PNG_BYTES)
       return { stopReason: "end_turn" }
     }
     res = await kit.fetch(EDITS_URL, {
@@ -415,6 +415,45 @@ test("参数校验与上游错误码映射：缺图、超 3 张、mask、坏图�
 
   // 9b. 冷启动首次请求遇 agy session/new Authentication required -> 401 + X-Magpie-Sign-In: expired
   await withKit({ sessionNewError: { code: -32000, message: "Authentication required" } }, async (kit) => {
+    const res = await kit.fetch(EDITS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "edit", image: PNG_BYTES.toString("base64") }),
+    })
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("X-Magpie-Sign-In"), "expired")
+  })
+
+  // 9c. agy 的续期没到 Google（502 / keyring 超时，TODD257 plugins#2304 的原样日志）：
+  // 不是登录失效 -> 503 + X-Magpie-Sign-In: kept，可重试
+  for (const log of [
+    [
+      "keyringAuth: loaded token, expiry=... expired=true",
+      'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+      'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+      "Silent sign-in failed; session requests fail with auth_required until the client signs in.",
+    ],
+    ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"],
+  ]) {
+    const sessionNewLog = log.map((line, i) => `W1209 10:41:0${i}.123456     502 auth.go:9${i}] ${line}\n`).join("")
+    await withKit({ sessionNewError: { code: -32000, message: "Authentication required" }, sessionNewLog }, async (kit) => {
+      const res = await kit.fetch(EDITS_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "edit", image: PNG_BYTES.toString("base64") }),
+      })
+      assert.equal(res.status, 503, log.join("\n"))
+      assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.match(await res.text(), /didn't reach Google/)
+    })
+  }
+
+  // 9d. 同样的日志里有 Google 自己的拒绝（invalid_grant）-> 仍是 401 + expired
+  await withKit({
+    sessionNewError: { code: -32000, message: "Authentication required" },
+    sessionNewLog: 'W1209 10:41:00.123456     502 auth.go:90] keyringAuth: timed out after 10s, skipping keyring auth\n' +
+      'W1209 10:41:01.123456     502 auth.go:91] token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."\n',
+  }, async (kit) => {
     const res = await kit.fetch(EDITS_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

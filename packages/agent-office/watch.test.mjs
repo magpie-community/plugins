@@ -113,7 +113,7 @@ test("due: every tick while read, else once in five minutes, and at once on a cl
   expect(due(0, -Infinity, false, 300_000)).toBe(true)
 })
 
-test("the host reads the session files while live.js is read, and not while it isn't", () => {
+test("the host reads the session files while live.js is read, and not while it isn't", async () => {
   const root = tmp()
   const home = join(root, "home")
   const pkgDir = join(root, "pkg")
@@ -164,10 +164,12 @@ test("the host reads the session files while live.js is read, and not while it i
     out.peekReading = ids()
     console.log(JSON.stringify(out))
   `
-  const r = Bun.spawnSync({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe" })
-  expect(new TextDecoder().decode(r.stderr)).toBe("")
-  expect(r.exitCode).toBe(0)
-  const out = JSON.parse(new TextDecoder().decode(r.stdout).trim())
+  // A cold Bun can take longer than the default test timeout (#2459, #2460).
+  const child = Bun.spawn({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe", timeout: 15_000, killSignal: "SIGKILL" })
+  const [exitCode, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()])
+  expect(stderr).toBe("")
+  expect(exitCode, stderr).toBe(0)
+  const out = JSON.parse(stdout.trim())
   // a disk without access times reads every tick: s2 and s3 at once
   const atimes = createReadWatch(live)
   atimes.seen()
@@ -176,4 +178,4 @@ test("the host reads the session files while live.js is read, and not while it i
     return
   }
   expect(out).toEqual({ first: "s1", unread: "s1", read: "s1,s2", unreadAgain: "s1,s2", idle: "s1,s2,s3", peekUnread: "s1,s2,s3", peekRead: "s1,s2,s3,s4", peekReading: "s1,s2,s3,s4" })
-})
+}, 20_000)

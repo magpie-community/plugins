@@ -106,3 +106,111 @@ test("the rewritten stream sets no content-length", async () => {
   expect(res.headers.get("content-length")).toBeNull()
   expect(res.headers.get("content-type")).toContain("event-stream")
 })
+
+test("createAnswerExtractor scales linearly with and without tools in 7-character frames (#2414)", () => {
+  const unit = 'Prose with `code`, {"key": "ls {x}"}, {"action": "SAVE", "content": "ok"} and a < b.\n'
+  const spec = _internal.toolsOf({
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "exec_command",
+          parameters: {
+            type: "object",
+            properties: { cmd: { type: "string" }, workdir: { type: "string" } },
+            required: ["cmd"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "apply_patch",
+          parameters: {
+            type: "object",
+            properties: { input: { type: "string" } },
+            required: ["input"],
+          },
+        },
+      },
+    ],
+  })
+
+  const runOnce = (chars, toolSpec) => {
+    const reply = unit.repeat(Math.ceil(chars / unit.length)).slice(0, chars)
+    const ex = _internal.createAnswerExtractor(toolSpec)
+    let out = ""
+    const t0 = performance.now()
+    for (let i = 0; i < reply.length; i += 7) {
+      out += ex.push(reply.slice(i, i + 7))
+    }
+    out += ex.finish()
+    const elapsed = performance.now() - t0
+    expect(out).toBe(reply)
+    expect(ex.textCall()).toBe("")
+    expect(ex.calls()).toEqual([])
+    return elapsed
+  }
+
+  // Warm up JIT before measuring size-doubling ratios.
+  runOnce(8_000, null)
+  runOnce(8_000, spec)
+
+  const medianTime = (chars, toolSpec) => {
+    const samples = [
+      runOnce(chars, toolSpec),
+      runOnce(chars, toolSpec),
+      runOnce(chars, toolSpec),
+      runOnce(chars, toolSpec),
+      runOnce(chars, toolSpec),
+    ].sort((a, b) => a - b)
+    return samples[2]
+  }
+
+  for (const toolSpec of [null, spec]) {
+    const t20k = Math.max(medianTime(20_000, toolSpec), 0.5)
+    const t40k = medianTime(40_000, toolSpec)
+    // Quadratic growth doubles to ~4x; linear growth stays ~2x (bounded under 3.1x).
+    expect(t40k / t20k).toBeLessThan(3.1)
+  }
+
+  // Verify full 200K-character replies once linearity is established.
+  runOnce(200_000, null)
+  runOnce(200_000, spec)
+})
+
+test("doubled closing fences strip trailing completion and ask envelopes cleanly (#2414)", () => {
+  const completion =
+    'Here is the summary.\n```json\n{"action": "completion", "ph_1": "--", "taskCompletion": "Done."}\n```\n```'
+  const ask =
+    'Which file?\n```json\n{"action": "ask", "question": "Which file?", "options": ["a.js", "b.js"]}\n```\n```'
+
+  const streamIn7 = (text) => {
+    const ex = _internal.createAnswerExtractor()
+    let out = ""
+    for (let i = 0; i < text.length; i += 7) out += ex.push(text.slice(i, i + 7))
+    out += ex.finish()
+    return out
+  }
+
+  expect(streamIn7(completion)).toBe("Here is the summary.\n")
+  expect(_internal.answerOf(completion)).toBe("Here is the summary.\n")
+
+  const expectedAsk = "Which file?\nWhich file?\n\n- a.js\n- b.js"
+  expect(streamIn7(ask)).toBe(expectedAsk)
+  expect(_internal.answerOf(ask)).toBe(expectedAsk)
+})
+
+test("lines holding only CR or Unicode blanks wait like spaces for JSON tool-call hold (#2414)", () => {
+  const tail = " execute the plan step by step with enough trailing characters past the 48-char envelope tail.\n"
+  for (const blank of ["\r", "\u00a0", "\u3000"]) {
+    const reply = `${blank}\n<${tail}`
+    const ex = _internal.createAnswerExtractor()
+    const pushed = []
+    for (let i = 0; i < reply.length; i += 7) pushed.push(ex.push(reply.slice(i, i + 7)))
+    // Frame 6 brings total length to 49 (wantEnd = 1, exposing `blank` alone on line 0):
+    // jsonCallHold holds all `\s`, so frame 6 must stay "" rather than releasing `blank` early.
+    expect(pushed[6]).toBe("")
+    expect(pushed.join("") + ex.finish()).toBe(reply)
+  }
+})

@@ -424,7 +424,7 @@ describe("THREE renderer path", () => {
     f.scene.setAgents(crowd)
     f.frame(1100)
     expect(f.scene.renderer.workerDrawGroups).toBe(2 + statuses.length)
-    expect(f.scene.renderer.workerDrawGroups).toBeLessThan(10)
+    expect(f.scene.renderer.workerDrawGroups).toBeLessThan(12)
     expect(f.scene.renderer.workerShadowGroups).toBe(1)
     expect(f.scene.renderer.workerInstances).toBe(32 * 19)
     const matrix = new f.T.Matrix4(), color = new f.T.Color()
@@ -469,6 +469,19 @@ describe("THREE renderer path", () => {
     expect(f.scene.anchors().length).toBe(32)
     const projected = new f.T.Vector3(rt.pos.x, 0.95, rt.pos.z).project(f.scene.camera)
     expect(f.scene.hit((projected.x + 1) * f.scene.width / 2, (1 - projected.y) * f.scene.height / 2)).toBeTruthy()
+    f.scene.dispose()
+  })
+
+  test("done, stopped and idle workers carry distinct 3D badge colors (#2444)", () => {
+    const f = requireThree(threeFixture())
+    f.scene.setAgents([
+      { key: "b-done", status: "done", sub: "", idle: false, brand: { color: "#2255ff" } },
+      { key: "b-stop", status: "done", sub: "stopped", idle: true, brand: { color: "#2255ff" } },
+      { key: "b-idle", status: "done", sub: "", idle: true, brand: { color: "#2255ff" } },
+    ])
+    expect(f.scene._map.get("b-done").parts.badge.material.color.getHexString()).toBe(new f.T.Color(S.STATUS_COLORS.done).getHexString())
+    expect(f.scene._map.get("b-stop").parts.badge.material.color.getHexString()).toBe(new f.T.Color(S.STATUS_COLORS.stopped).getHexString())
+    expect(f.scene._map.get("b-idle").parts.badge.material.color.getHexString()).toBe(new f.T.Color(S.STATUS_COLORS.idle).getHexString())
     f.scene.dispose()
   })
 
@@ -626,6 +639,123 @@ describe("THREE renderer path", () => {
     f.canvas.emit("pointercancel", pointer(1, -10000))
     expect(f.scene._pointers.size).toBe(0)
     expect(f.scene._drag).toBeNull()
+    f.scene.dispose()
+  })
+})
+
+describe("activity stations", () => {
+  const KINDS = ["shell", "read", "web", "think", "reply"]
+
+  test("every station has spots in the room, off its prop, reached by clear routes", () => {
+    expect(S.STATION_KINDS).toEqual(KINDS)
+    for (const kind of KINDS) {
+      const spots = S.SPOTS[kind]
+      expect(spots.length, kind).toBeGreaterThan(1)
+      const [bx, bz, bw, bd] = S.STATION_PROPS[kind].box
+      for (const spot of spots) {
+        expect(spot.kind).toBe(kind)
+        expect(spot.x > 0.3 && spot.x < 15.7 && spot.z > 0.3 && spot.z < 11.7).toBe(true)
+        expect(spot.x > bx && spot.x < bx + bw && spot.z > bz && spot.z < bz + bd, `${spot.id} inside its prop`).toBe(false)
+        const hit = S.routeBlocked(spot.route)
+        expect(hit, `${spot.id} blocked at ${hit && hit.x.toFixed(2)},${hit && hit.z.toFixed(2)}`).toBeNull()
+        expect(S.routeBlocked(S.exitRoute([spot.x, spot.z])), `${spot.id} way out`).toBeNull()
+      }
+    }
+    // from any desk to any station and back, without cutting through a prop
+    for (const desk of S.SPOTS.desk) for (const kind of KINDS) for (const spot of S.SPOTS[kind]) {
+      expect(S.routeBlocked(S.connectRoute([desk.x, desk.z], spot.route)), `${desk.id} → ${spot.id}`).toBeNull()
+      expect(S.routeBlocked(S.connectRoute([spot.x, spot.z], desk.route)), `${spot.id} → ${desk.id}`).toBeNull()
+    }
+  })
+
+  test("a working worker's activity picks its station; other states keep theirs", () => {
+    expect(S.spotKindFor({ status: "executing", activity: "shell" })).toBe("shell")
+    expect(S.spotKindFor({ status: "thinking", activity: "think" })).toBe("think")
+    expect(S.spotKindFor({ status: "replying", activity: "reply" })).toBe("reply")
+    expect(S.spotKindFor({ status: "executing", activity: "edit" })).toBe("desk")
+    expect(S.spotKindFor({ status: "executing", activity: "desk" })).toBe("desk")
+    expect(S.spotKindFor({ status: "executing" })).toBe("desk")
+    expect(S.spotKindFor({ status: "waiting", activity: "shell" })).toBe("zone")
+    expect(S.spotKindFor({ status: "error", activity: "shell" })).toBe("error")
+  })
+
+  test("every scene builds a prop for every station", () => {
+    const f = requireThree(threeFixture())
+    for (const id of S.SCENE_IDS) {
+      f.scene.setScene(id)
+      const stations = f.scene.env.getObjectByName("stations")
+      expect(stations, id).toBeTruthy()
+      for (const kind of KINDS) {
+        const part = stations.getObjectByName("station:" + kind)
+        const own = part.userData.prop
+        // a theme that has the prop already uses its own: its bookshelf, its whiteboard
+        const group = own ? f.scene.env.getObjectByName("props:" + own) : part
+        let meshes = 0
+        group.traverse((o) => { if (o.isMesh && o.visible) meshes++ })
+        expect(meshes, `${id} ${kind}`).toBeGreaterThan(1)
+      }
+    }
+    f.scene.dispose()
+  })
+
+  const walk = (f, steps = 600) => { for (let i = 0; i < steps; i++) f.scene._updateWorkers(0.05) }
+
+  test("workers walk to their station, keep their desk, and walk back to it", () => {
+    const f = requireThree(threeFixture())
+    const agents = KINDS.map((k, i) => ({ key: "w" + i, status: k === "think" ? "thinking" : k === "reply" ? "replying" : "executing", activity: k }))
+    f.scene.setAgents(agents)
+    walk(f)
+    for (const [i, k] of KINDS.entries()) {
+      const rt = f.scene._map.get("w" + i)
+      expect(rt.spot.kind).toBe(k)
+      expect(rt.mode).not.toBe("walk")
+      expect(Math.hypot(rt.pos.x - rt.spot.x, rt.pos.z - rt.spot.z)).toBeLessThan(0.05)
+    }
+    const rt = f.scene._map.get("w0")
+    const home = rt.home
+    expect(home.kind).toBe("desk")
+    expect(f.scene._taken.get(home.id)).toBe("w0")
+    // the shell is done and it edits: back to the same desk, on foot
+    f.scene.setAgents(agents.map((a, i) => (i ? a : { ...a, activity: "edit" })))
+    expect(rt.spot).toBe(home)
+    expect(rt.mode).toBe("walk")
+    walk(f)
+    expect(Math.hypot(rt.pos.x - home.x, rt.pos.z - home.z)).toBeLessThan(0.05)
+    // a worker that finishes gives its desk up
+    f.scene.setAgents(agents.map((a, i) => (i ? a : { ...a, status: "done", activity: null })))
+    expect(rt.spot.kind).not.toBe("desk")
+    expect(f.scene._taken.get(home.id)).toBeUndefined()
+    f.scene.dispose()
+  })
+
+  test("a full station sends the rest to their own desks", () => {
+    const f = requireThree(threeFixture())
+    const n = S.SPOTS.web.length + 2
+    f.scene.setAgents(Array.from({ length: n }, (_, i) => ({ key: "web" + i, status: "executing", activity: "web" })))
+    const kinds = [...f.scene._map.values()].map((rt) => rt.spot.kind)
+    expect(kinds.filter((k) => k === "web").length).toBe(S.SPOTS.web.length)
+    expect(kinds.filter((k) => k === "desk").length).toBe(2)
+    const taken = [...f.scene._taken.keys()]
+    expect(new Set(taken).size).toBe(taken.length)
+    f.scene.dispose()
+  })
+
+  test("with reduced motion a worker is cut to its station without walking", () => {
+    const f = requireThree(threeFixture())
+    f.scene.reducedMotion = true
+    f.scene.setAgents([{ key: "r", status: "executing", activity: "edit" }])
+    const rt = f.scene._map.get("r")
+    expect(rt.mode).not.toBe("walk")
+    expect(Math.hypot(rt.pos.x - rt.spot.x, rt.pos.z - rt.spot.z)).toBeLessThan(1e-6)
+    f.scene.setAgents([{ key: "r", status: "executing", activity: "read" }])
+    expect(rt.spot.kind).toBe("read")
+    expect(rt.mode).not.toBe("walk")
+    expect(Math.hypot(rt.pos.x - rt.spot.x, rt.pos.z - rt.spot.z)).toBeLessThan(1e-6)
+    // hidden for a moment, then back
+    expect(f.scene._hiddenWorker(rt)).toBe(true)
+    f.frame(1000); f.frame(1300)
+    f.scene._anim += 0.2
+    expect(f.scene._hiddenWorker(rt)).toBe(false)
     f.scene.dispose()
   })
 })

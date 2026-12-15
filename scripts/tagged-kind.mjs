@@ -8,7 +8,9 @@
 // read (#1200).
 // 3: a page with its own module is a page only when its keywords include
 // magpie-page; a page without its own module remains a page as before.
-export const READ = 3
+// 4: a local masking model (magpie.privacyModels) without a module of its
+// own is kind "privacy".
+export const READ = 4
 
 export const named = (e) => !!e && (typeof e !== "object" || Object.keys(e).length > 0)
 
@@ -42,6 +44,7 @@ export function kindOf(pj) {
   if (said(mg.agent)) return "agent"
   if (said(mg.page?.file) && (!r || (Array.isArray(pj.keywords) && pj.keywords.some((k) => typeof k === "string" && k.trim().toLowerCase() === "magpie-page")))) return "page"
   if (!r && said(mg.hooks)) return "hooks"
+  if (!r && said(mg.privacyModels?.command)) return "privacy"
   return ""
 }
 
@@ -55,6 +58,7 @@ export function entryOf(pj, kind, git) {
     if (kind === "agent") return mg.agent
     if (kind === "page") return mg.page?.file
     if (kind === "hooks") return mg.hooks
+    if (kind === "privacy") return ""
   }
   return git ? pkgEntry(pj.exports, pj.main) : pkgEntry(null, "")
 }

@@ -12,6 +12,7 @@
 // its own, and each step's fields.)
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
+import { Worker } from "node:worker_threads"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -67,6 +68,7 @@ function loadOpener() {
         return {
           exec: (sql) => db.exec(sql),
           run: (sql, ...args) => db.prepare(sql).run(...args),
+          stmt: (sql) => { const s = db.prepare(sql); return (...args) => s.run(...args) },
           all: (sql, ...args) => db.prepare(sql).all(...args),
           // Finalize prepared statements so the database file is released immediately.
           close: () => db.close(true),
@@ -83,6 +85,7 @@ function loadOpener() {
         return {
           exec: (sql) => db.exec(sql),
           run: (sql, ...args) => db.prepare(sql).run(...args),
+          stmt: (sql) => { const s = db.prepare(sql); return (...args) => s.run(...args) },
           all: (sql, ...args) => db.prepare(sql).all(...args),
           close: () => db.close(),
         }
@@ -230,6 +233,186 @@ export function mendStores(home) {
   return [...ids]
 }
 
+const DEFAULT_VACUUM_MIN_BYTES = 16 * 1024 * 1024
+// VACUUM rewrites the whole store, so only when at least this share of its
+// pages are free (a real freelist, not one a few deletes left)
+const DEFAULT_VACUUM_MIN_RATIO = 0.25
+const DEFAULT_PRUNE_CHUNK = 100
+
+// pruneSummaryStore drops conversations whose files are already gone (and not
+// in keepIds) from agy's conversation_summaries.db (including its FTS5 search
+// index), and optionally prunes cache/conversation_metadata.json and
+// cache/last_conversations.json (cleanCache, init-only to avoid racing live
+// agy writes) or compacts the DB (compact, timer-only and rate-limited per
+// home): FTS5's optimize only when rows went (this pass, or `dirty`: earlier
+// passes since the last compact), and VACUUM only when at least
+// vacuumMinRatio of the pages, and vacuumMinBytes, are free. Dead IDs are
+// deleted in short chunked transactions via a temp table so conversations_fts
+// is scanned once per chunk rather than once per ID. It is synchronous: the
+// plugin runs it on a worker thread (summary-worker.mjs), never on the
+// request path's event loop.
+export function pruneSummaryStore(
+  home,
+  keepIds = new Set(),
+  { deleteRows = true, compact = false, dirty = false, cleanCache = false, vacuumMinBytes = DEFAULT_VACUUM_MIN_BYTES, vacuumMinRatio = DEFAULT_VACUUM_MIN_RATIO, chunkSize = DEFAULT_PRUNE_CHUNK } = {},
+) {
+  const ac = path.join(home, ".gemini", "antigravity-cli")
+  const live = new Set(keepIds)
+  try {
+    for (const name of fs.readdirSync(path.join(ac, "conversations"))) {
+      if (name.endsWith(".db")) live.add(name.slice(0, -3))
+    }
+  } catch {}
+  try {
+    for (const name of fs.readdirSync(path.join(ac, "brain"))) live.add(name)
+  } catch {}
+
+  let removed = 0
+  let optimized = false
+  let vacuumed = false
+  const dbFile = path.join(ac, "conversation_summaries.db")
+  const open = (deleteRows || compact) ? loadOpener() : null
+  if (open && fs.existsSync(dbFile)) {
+    let db
+    try {
+      db = open(dbFile)
+      db.exec("PRAGMA busy_timeout = 2000")
+      let hasFts = false
+      let hasParents = false
+      const dead = new Set()
+      if (deleteRows) {
+        try {
+          for (const row of db.all("SELECT conversation_id FROM conversation_summaries")) {
+            const id = String(row.conversation_id ?? "")
+            if (id && !live.has(id)) dead.add(id)
+          }
+        } catch {}
+        try {
+          for (const row of db.all("SELECT DISTINCT conversation_id FROM conversations_fts")) {
+            hasFts = true
+            const id = String(row.conversation_id ?? "")
+            if (id && !live.has(id)) dead.add(id)
+          }
+        } catch {}
+        try {
+          for (const row of db.all("SELECT conversation_id FROM conversation_parents")) {
+            hasParents = true
+            const id = String(row.conversation_id ?? "")
+            if (id && !live.has(id)) dead.add(id)
+          }
+        } catch {}
+      } else if (compact) {
+        try { db.all("SELECT 1 FROM conversations_fts LIMIT 1"); hasFts = true } catch {}
+      }
+
+      if (dead.size > 0) {
+        const deadList = [...dead]
+        const step = Math.max(1, Math.floor(chunkSize) || DEFAULT_PRUNE_CHUNK)
+        db.exec("CREATE TEMP TABLE IF NOT EXISTS _dead (id TEXT PRIMARY KEY)")
+        const insDead = db.stmt("INSERT OR IGNORE INTO temp._dead (id) VALUES (?)")
+        const delSummary = (() => { try { return db.stmt("DELETE FROM conversation_summaries WHERE conversation_id IN (SELECT id FROM temp._dead)") } catch { return null } })()
+        const delParent = hasParents ? (() => { try { return db.stmt("DELETE FROM conversation_parents WHERE conversation_id IN (SELECT id FROM temp._dead) OR parent_id IN (SELECT id FROM temp._dead)") } catch { return null } })() : null
+        const delFts = hasFts ? (() => { try { return db.stmt("DELETE FROM conversations_fts WHERE rowid IN (SELECT rowid FROM conversations_fts WHERE conversation_id IN (SELECT id FROM temp._dead))") } catch { return null } })() : null
+        for (let i = 0; i < deadList.length; i += step) {
+          const slice = deadList.slice(i, i + step)
+          db.exec("BEGIN")
+          try {
+            db.exec("DELETE FROM temp._dead")
+            for (const id of slice) insDead(id)
+            if (delSummary) delSummary()
+            if (delParent) delParent()
+            if (delFts) delFts()
+            db.exec("COMMIT")
+            removed += slice.length
+          } catch (err) {
+            try { db.exec("ROLLBACK") } catch {}
+            throw err
+          }
+        }
+        try { db.exec("DROP TABLE IF EXISTS temp._dead") } catch {}
+        try { db.exec("PRAGMA wal_checkpoint(PASSIVE)") } catch {}
+      }
+
+      if (compact && vacuumMinBytes >= 0) {
+        if (hasFts && (removed > 0 || dirty)) {
+          try {
+            db.exec("INSERT INTO conversations_fts(conversations_fts) VALUES('optimize')")
+            optimized = true
+          } catch {}
+        }
+        try {
+          const pageSize = Number(db.all("PRAGMA page_size")[0]?.page_size ?? 0)
+          const pageCount = Number(db.all("PRAGMA page_count")[0]?.page_count ?? 0)
+          const freePages = Number(db.all("PRAGMA freelist_count")[0]?.freelist_count ?? 0)
+          if (freePages > 0 && pageCount > 0 && freePages / pageCount >= vacuumMinRatio && pageSize * freePages >= vacuumMinBytes) {
+            db.exec("VACUUM")
+            try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)") } catch {}
+            vacuumed = true
+          }
+        } catch {}
+      }
+    } catch {} finally {
+      try { db?.close() } catch {}
+    }
+  }
+
+  if (cleanCache) {
+    const metaFile = path.join(ac, "cache", "conversation_metadata.json")
+    let meta = null
+    try { meta = JSON.parse(fs.readFileSync(metaFile, "utf8")) } catch {}
+    const listed = meta?.conversations && typeof meta.conversations === "object" ? meta.conversations : null
+    if (listed) {
+      let changed = false
+      for (const id of Object.keys(listed)) {
+        if (!live.has(id)) {
+          delete listed[id]
+          changed = true
+        }
+      }
+      if (changed) writeJSON(metaFile, meta)
+    }
+
+    const lastFile = path.join(ac, "cache", "last_conversations.json")
+    let last = null
+    try { last = JSON.parse(fs.readFileSync(lastFile, "utf8")) } catch {}
+    if (last && typeof last === "object") {
+      const entries = Object.entries(last)
+      const kept = entries.filter(([, id]) => live.has(String(id ?? "")))
+      if (kept.length !== entries.length) writeJSON(lastFile, Object.fromEntries(kept))
+    }
+  }
+
+  return { removed, optimized, vacuumed }
+}
+
+// pruneSummaryStoreOffThread runs pruneSummaryStore in summary-worker.mjs so
+// synchronous SQLite deletes, FTS5 optimize, and VACUUM never stall the plugin
+// host's event loop.
+export function pruneSummaryStoreOffThread(home, keepIds = new Set(), options = {}) {
+  const empty = { removed: 0, optimized: false, vacuumed: false }
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (res) => {
+      if (settled) return
+      settled = true
+      resolve(res && typeof res === "object" ? { removed: Number(res.removed) || 0, optimized: Boolean(res.optimized), vacuumed: Boolean(res.vacuumed) } : empty)
+    }
+    let worker
+    try {
+      worker = new Worker(new URL("./summary-worker.mjs", import.meta.url), {
+        workerData: { home, keepIds: [...keepIds], options },
+      })
+    } catch {
+      finish(empty)
+      return
+    }
+    worker.unref?.()
+    worker.once("message", finish)
+    worker.once("error", () => finish(empty))
+    worker.once("exit", () => finish(empty))
+  })
+}
+
 // asWal puts a store this plugin wrote (a copy, never agy's own) in WAL
 // mode, as agy keeps its stores, and leaves it closed with nothing beside
 // it: whether it could.
@@ -291,6 +474,21 @@ export function resumed(home, id, since) {
 export const EXPERIMENTS = "Experiments refreshed after login"
 export const EXPERIMENTS_FAILED = "Failed to refresh experiments"
 
+const LOG_HEAD_BYTES = 64 * 1024
+const logScanCache = new WeakMap()
+
+function readSlice(file, start, length) {
+  let fd
+  try {
+    fd = fs.openSync(file, "r")
+    const buf = Buffer.allocUnsafe(length)
+    const n = fs.readSync(fd, buf, 0, length, start)
+    return buf.subarray(0, n).toString("utf8")
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd) } catch {}
+  }
+}
+
 // experimented is whether agy, started in ws, says in its log that it has
 // its experiments, or that it couldn't fetch them: its log is one not among
 // `before` (the log folder's names as it started) that names ws as its
@@ -300,17 +498,90 @@ export const EXPERIMENTS_FAILED = "Failed to refresh experiments"
 // the path before it otherwise than it is given here (a drive letter's
 // case, a short name, the slashes on Windows).
 export function experimented(home, ws, before) {
+  return ownLogs(home, ws, before, { match: (text) => text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED) })
+}
+
+// turnLog is the text of agy's own log of the turn started in ws (as
+// experimented finds it), its last `max` characters, or "": what agy said while
+// it ran, its renewal of the sign-in among it (plugins#2305)
+export function turnLog(home, ws, before, max = 256 * 1024) {
+  return ownLogs(home, ws, before, { max }).map((text) => text.length > max ? text.slice(-max) : text).join("\n")
+}
+
+// ownLogs is the text of each log agy, started in ws, wrote: one not among
+// `before` that names ws as its workspace. Caches per-`before` file ownership
+// so polling experimented() under concurrent turns never re-reads other
+// terminals' multi-megabyte logs on every tick. When `match` is given, returns
+// a boolean and caches positive matches so repeated calls stay idempotent.
+function ownLogs(home, ws, before, { max = Infinity, match = null } = {}) {
   const dir = path.join(home, ".gemini", "antigravity-cli", "log")
   const base = ws.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const named = new RegExp(`workspaceDirs=\\[(?:[^\\]\\n]*[\\\\/])?${base}\\]`)
   let names = []
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return false }
-  for (const name of names) {
-    let text
-    try { text = fs.readFileSync(path.join(dir, name), "utf8") } catch { continue }
-    if (named.test(text) && (text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED))) return true
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return match ? false : [] }
+  let seen = before && typeof before === "object" ? logScanCache.get(before) : null
+  if (!seen && before && typeof before === "object") {
+    seen = new Map()
+    logScanCache.set(before, seen)
   }
-  return false
+  const out = []
+  for (const name of names) {
+    const file = path.join(dir, name)
+    let st
+    try { st = fs.statSync(file) } catch { continue }
+    const cacheKey = `${ws}\0${name}`
+    let entry = seen?.get(cacheKey)
+    if (entry?.mine === false) continue
+    if (match && entry?.mine === true && entry.matched) return true
+    if (entry && entry.mine === null && entry.size === st.size) continue
+    let head = null
+    let headFull = false
+    if (!entry || entry.mine !== true) {
+      const headLen = Math.min(st.size, LOG_HEAD_BYTES)
+      try { head = headLen ? readSlice(file, 0, headLen) : "" } catch { continue }
+      headFull = headLen === st.size
+      if (named.test(head)) {
+        entry = { mine: true, size: st.size, checkedSize: -1, matched: false }
+      } else if (/workspaceDirs=\[[^\]]+\]/.test(head)) {
+        seen?.set(cacheKey, { mine: false, size: st.size, checkedSize: st.size, matched: false })
+        continue
+      } else if (st.size > headLen) {
+        let full
+        try { full = fs.readFileSync(file, "utf8") } catch { continue }
+        if (named.test(full)) {
+          entry = { mine: true, size: st.size, checkedSize: -1, matched: false }
+          head = full
+          headFull = true
+        } else {
+          seen?.set(cacheKey, { mine: /workspaceDirs=\[[^\]]+\]/.test(full) ? false : null, size: st.size, checkedSize: st.size, matched: false })
+          continue
+        }
+      } else {
+        seen?.set(cacheKey, { mine: null, size: st.size, checkedSize: st.size, matched: false })
+        continue
+      }
+      seen?.set(cacheKey, entry)
+    }
+    if (match && entry.checkedSize === st.size) continue
+    let text
+    if (head !== null && headFull && st.size <= max) {
+      text = head
+    } else if (Number.isFinite(max) && st.size > max) {
+      try { text = readSlice(file, Math.max(0, st.size - max), max) } catch { continue }
+    } else {
+      try { text = fs.readFileSync(file, "utf8") } catch { continue }
+    }
+    if (match) {
+      entry.checkedSize = st.size
+      if (match(text)) {
+        entry.matched = true
+        return true
+      }
+      continue
+    }
+    out.push(text)
+  }
+  return match ? false : out
 }
 
 // chunks cuts text into pieces of at most max bytes, at a line's end where

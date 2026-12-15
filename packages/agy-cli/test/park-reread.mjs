@@ -9,7 +9,7 @@ import { baseBody, createBridgeKit, readSse } from "./testkit.mjs"
 // An update can leave both hosts serving requests with the same parked index.
 async function withSharedState(fn) {
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-park-reread-"))
-  const stateFile = path.join(shared, "magpie-agy-bridge", "sessions.json")
+  const stateFile = path.join(shared, "agy-bridge", "sessions.json")
   const kits = []
   const start = async ({ env, ...options } = {}) => {
     const kit = await createBridgeKit({ agentVersion: "1.5.19", sessionResume: true, ...options,

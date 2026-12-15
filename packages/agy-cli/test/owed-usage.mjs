@@ -170,3 +170,19 @@ test("#2136: with no step store, a left tool turn whose agy stopped books agy's 
     assert.deepEqual(plain(reply.usage.magpie_deferred), COUNTED)
   })
 })
+
+// plugins#1917: the test above with AGY_BRIDGE_OWED_CARRY=0
+test("#1917: with AGY_BRIDGE_OWED_CARRY=0 what a stopped agy owed goes with no later response", { timeout: TEST_TIMEOUT }, async () => {
+  await withKit({ AGY_BRIDGE_STEP_USAGE: "0", AGY_BRIDGE_OWED_CARRY: "0" }, async (kit) => {
+    await leftOnToolCall(kit, { afterNote: {}, usage: RAW })
+    // old code: agy's count for the left turn, as magpie_deferred
+    const reply = await next(kit, null, "same model")
+    assert.equal(reply.usage.magpie_deferred, undefined)
+    // it is in the plugin's log, and booked nowhere
+    const owedRow = kit.rows.find((row) => row.action === "model_usage" && row.owed)
+    assert.ok(owedRow, "no model_usage row for the left turn")
+    assert.equal(owedRow.reason, "agy_stopped")
+    assert.equal(owedRow.carried, false)
+    assert.deepEqual([owedRow.input_tokens, owedRow.cache_read_tokens, owedRow.cache_write_tokens, owedRow.output_tokens], [10_000, 50_000, 0, 400])
+  })
+})

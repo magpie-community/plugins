@@ -2,20 +2,19 @@
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { browserTargets } from "./sync-browser.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const source = "scripts/proc.mjs";
-export const procTargets = [
+const standalone = [
   "packages/agent-console/lib/proc.mjs",
   "packages/agent-office/lib/proc.mjs",
   "packages/agy-cli/proc.mjs",
-  "packages/astudio/proc.mjs",
   "packages/deepzora/proc.mjs",
   "packages/gcp-ai/lib/proc.mjs",
   "packages/gumloop/proc.mjs",
   "packages/goanyapi/src/proc.mjs",
   "packages/kimi-desktop/proc.mjs",
-  "packages/mclaw/proc.mjs",
   "packages/nanobot/proc.mjs",
   "packages/nowledge-mem-agent/lib/proc.mjs",
   "packages/page-harnessweight/lib/proc.mjs",
@@ -24,6 +23,11 @@ export const procTargets = [
   "packages/search1api/src/proc.mjs",
   "packages/window-warmup/src/proc.mjs",
 ];
+
+export const procTargets = [...new Set([
+  ...standalone,
+  ...browserTargets.map(path => path.replace(/browser-runtime\.mjs$/, "proc.mjs")),
+])];
 
 const check = process.argv.includes("--check");
 const bytes = readFileSync(resolve(root, source));

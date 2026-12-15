@@ -786,6 +786,52 @@ export const STOP = js(`
 // account's (see checkinOf's complete).
 export const OWN_QUERY = js(`return !!commonQueryOwn();`)
 
+// QUOTA_PATH is the plan's allowance endpoint: the app's 订阅 view asks it.
+export const QUOTA_PATH = "/alice/commerce/sale/subscription/quota/summary/"
+
+// SESSION is what the app's own page can hand over before it closes: the
+// query its /alice/ calls carried (commonQueryOwn: runtime_version, aid,
+// device_id — the values the page can't build alone), its user agent, and the
+// Chromium hints its requests carry (sec-ch-ua*), so a replay is not a client
+// wearing a copied UA and nothing else. With QUOTA/ALICE's own shapes, the
+// cookies are the only other thing a call needs (see #keep and replayOf).
+export const SESSION = js(`return {
+  query: commonQueryOwn(),
+  ua: navigator.userAgent,
+  uaData: navigator.userAgentData ? {
+    brands: navigator.userAgentData.brands,
+    mobile: navigator.userAgentData.mobile,
+    platform: navigator.userAgentData.platform,
+  } : null,
+};`)
+
+// SIGN_IN is the cookie /alice/ is signed by, and the only one kept: on the
+// account this was read from, a jar of 25 (ttwid, sid_tt, the passport
+// tokens, Lark's SSO pair, …) answers the allowance and the check-in exactly
+// as sessionid alone does. Keeping more would be keeping a sign-in nobody
+// needs.
+export const SIGN_IN = ["sessionid"]
+
+// onlySignIn is what a jar or a kept cookie is reduced to: the sign-in, in
+// the order the source had it.
+export const onlySignIn = (cookie) => String(cookie ?? "")
+  .split(/;\s*/)
+  .map((p) => p.trim())
+  .filter((p) => SIGN_IN.includes(p.split("=")[0]))
+  .join("; ")
+
+// SESSION_AGE is how long a kept session is used: past it the cookies may be
+// stale (Doubao rotates them on its own) and the query's runtime_version is
+// older than the app, so a window is asked for again instead.
+export const SESSION_AGE = 7 * 24 * 60 * 60 * 1000
+
+// replayGone says Doubao refused the kept session itself (not the call), so
+// the file it came from must not be sent again. A refused sign-in is 401/403,
+// and — the way this vendor says it — 200 with code 710012001 (登录已过期),
+// which an HTTP status alone would keep replaying every poll for a week.
+export const replayGone = (got) =>
+  got?.status === 401 || got?.status === 403 || String(got?.body?.code ?? "") === "710012001"
+
 // QUOTA asks the app's own page for the plan's allowance, the way the
 // page's 订阅 view does (its cookies sign the call). The body is the app's
 // own (product_line membership); with the app's query beside it Doubao also
@@ -801,7 +847,7 @@ export const QUOTA = js(`
     return { status: r.status, body: j };
   };
   const query = commonQuery();
-  const path = "https://www.doubao.com/alice/commerce/sale/subscription/quota/summary/";
+  const path = "https://www.doubao.com" + ${JSON.stringify(QUOTA_PATH)};
   try {
     let got = query ? await read(path + "?" + query) : null;
     if (!got || !got.body || got.body.code !== 0) got = await read(path);
@@ -820,9 +866,82 @@ export const ALICE = (path, body) => js(`
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch {}
-    return { status: r.status, body: j };
+    return { status: r.status, body: j, text: t };
   } catch (e) { return { error: String(e && e.message || e) }; }
 `)
+
+// CLIENT_HINTS are the sec-ch-ua headers the app's own Chromium puts on its
+// /alice/ calls, built from what the page read (SESSION's uaData) so an app
+// update moves them with it instead of leaving a frozen version behind.
+const clientHints = (d) => {
+  const brands = Array.isArray(d?.brands) ? d.brands.filter((b) => b?.brand && b?.version) : []
+  if (!brands.length) return {}
+  return {
+    "sec-ch-ua": brands.map((b) => `"${b.brand}";v="${b.version}"`).join(", "),
+    "sec-ch-ua-mobile": d.mobile ? "?1" : "?0",
+    "sec-ch-ua-platform": `"${d.platform ?? ""}"`,
+  }
+}
+
+// replayOf posts to Doubao's /alice/ paths from the plugin's own process
+// instead of from the app's page, with the query and the cookies the page had
+// when it was last open (SESSION, #keep): /alice/ is signed by the account's
+// cookies and the query carries no msToken or a_bogus (commonQueryOwn strips
+// both), so a kept session still asks as this account does after the window
+// closes. That is what lets 额度 and 签到 be read with no window open — the
+// app itself always made these calls without opening anything. The headers
+// are the app's own, header for header (its /alice/ POSTs carry accept,
+// agw-js-conv, the launch referer and the Chromium hints, and send no origin),
+// so Doubao sees the client it saw before and not a new one with a copy of the
+// user agent. It answers {status, body, text} or, when nothing answered, {error}, as
+// ALICE.
+export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) => {
+  const { query = "", cookie = "", ua = "", uaData = null } = session ?? {}
+  try {
+    const r = await fetchImpl("https://www.doubao.com" + path + (query ? "?" + query : ""), {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/plain, */*",
+        "content-type": "application/json",
+        "agw-js-conv": "str",
+        referer: "chrome://doubao-chat/",
+        ...(cookie ? { cookie } : {}),
+        ...(ua ? { "user-agent": ua } : {}),
+        ...clientHints(uaData),
+      },
+      body: JSON.stringify(body),
+    })
+    const t = await r.text()
+    const secrets = []
+    for (const pair of String(cookie ?? "").split(";")) {
+      const separator = pair.indexOf("=")
+      if (separator < 0) continue
+      const value = pair.slice(separator + 1).trim()
+      if (value.length >= 8) secrets.push(value)
+    }
+    const mask = (text) => {
+      for (const secret of secrets) text = text.split(secret).join("…")
+      return text
+    }
+    let j = null
+    try {
+      j = JSON.parse(t, (_, value) => typeof value === "string" ? mask(value) : value)
+    } catch {}
+    return { status: r.status, body: j, text: mask(t) }
+  } catch (e) { return { error: String(e && e.message || e) }; }
+}
+
+// quotaReplay asks quota/summary the way QUOTA does, from here: with the kept
+// query first (Doubao answers the amounts to it), and the bare path as the
+// fallback for a query Doubao won't take.
+export async function quotaReplay(session, fetchImpl = fetch) {
+  const body = { product_line: "membership" }
+  if (session?.query) {
+    const got = await replayOf(session, fetchImpl)(QUOTA_PATH, body)
+    if (got?.body?.code === 0) return got
+  }
+  return replayOf({ ...session, query: "" }, fetchImpl)(QUOTA_PATH, body)
+}
 
 // Doubao's daily check-in (签到) has two surfaces, both read from the app's
 // own bundle (UgCampaignApiService). Which one an account gets is Doubao's,
@@ -859,13 +978,45 @@ const REWARD_FAILED = 4
 
 const words = (info) => [info?.title, info?.content].map((s) => String(s ?? "").trim()).filter(Boolean).join("，")
 
+// saidText keeps the first ~200 characters of a reply's words,
+// whitespace collapsed and an HTML page's tags dropped, with
+// token-like runs masked. It is the reply alone; no header, cookie or query
+// of the request goes in (plugins#2342).
+const SAID_MAX = 200
+function saidText(text) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+    .replace(/\s+/g, " ")
+    .trim()
+  said = said
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+function saidBody(b) {
+  const said = [b.msg, b.message, b.error_description, typeof b.error === "string" ? b.error : b.error?.message ?? b.error?.msg]
+    .find((v) => typeof v === "string" && v.trim())
+  return saidText(said)
+}
+
 // refusal is a reply that isn't Doubao's yes, as magpie's outcome: codes 0
-// and 200 (or none) are the page's yes.
+// and 200 (or none) are the page's yes, but only on a 2xx.
 function refusal(read, what) {
   if (read?.error) throw new DoubaoError(`${what}没有回复：${read.error}`, "doubao_network")
   if (read?.status === 401 || read?.status === 403) return { outcome: "failed", message: "豆包登录已过期，请重新登录豆包工作窗口。" }
   const b = read?.body
-  if (!b || typeof b !== "object") return { outcome: "failed", message: `${what}的回复不是 JSON（HTTP ${read?.status ?? "?"}）` }
+  if (!b || typeof b !== "object") {
+    const said = saidText(read?.text)
+    return { outcome: "failed", message: `${what}的回复不是 JSON（HTTP ${read?.status ?? "?"}）${said ? `：${said}` : ""}` }
+  }
+  // A failed HTTP reply can still carry Doubao's success code (plugins#2342).
+  if (read?.status < 200 || read?.status >= 300) {
+    const said = saidBody(b)
+    return { outcome: "failed", message: `${what}失败：HTTP ${read.status}${said ? `：${said}` : ""}` }
+  }
   if (b.code != null && !["0", "200"].includes(String(b.code))) {
     // the app's own query missing is Doubao's 系统错误: said as what it is,
     // not as the account having nothing
@@ -900,6 +1051,48 @@ export function signinOf(read) {
   return task.daily_checkin && typeof task.daily_checkin === "object" ? task.daily_checkin : {}
 }
 
+// REPORT_GRACE caps the press report: it is instrumentation beside the press,
+// and a report the page never answers must not hold a check-in that landed.
+const REPORT_GRACE = 2000
+
+// CHECKIN_CALL_TIMEOUT is the ceiling on each of a check-in's calls: a reply
+// that never comes is a failed check-in, not a card that never loads.
+export const CHECKIN_CALL_TIMEOUT = 15000
+
+// bounded runs p with a deadline of its own, as the check-in's calls go
+// through a page that can stop answering halfway (a navigation, a renderer
+// busy with a long task) while the caller's own timeout is magpie's, not the
+// call's.
+function bounded(p, ms) {
+  if (!(ms > 0)) return p
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(
+      () => reject(Object.assign(Error(`豆包签到没有在 ${Math.round(ms / 1000)} 秒内答复`), { code: "doubao_timeout", status: 504 })),
+      ms,
+    )
+    p.then(
+      (v) => { clearTimeout(t); resolve(v) },
+      (e) => { clearTimeout(t); reject(e) },
+    )
+  })
+}
+
+// awaitOr waits for p, and stops waiting at once when signal aborts — without
+// cancelling p. A check-in is shared between the client that asked for it and
+// the next one, so the client going away ends its own wait only.
+function awaitOr(p, signal) {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(signal.reason ?? Error("aborted"))
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason ?? Error("aborted"))
+    signal.addEventListener("abort", stop, { once: true })
+    p.then(
+      (v) => { signal.removeEventListener("abort", stop); resolve(v) },
+      (e) => { signal.removeEventListener("abort", stop); reject(e) },
+    )
+  })
+}
+
 // pressCheckIn presses the app's 签到 (landing/checkin) and says the reply as
 // magpie's outcome. The press report beside it (landing/report) is the landing
 // page's own instrumentation — event_type user_operate, biz_event_name
@@ -910,7 +1103,7 @@ export function signinOf(read) {
 async function pressCheckIn(call, newId, { card, report = true } = {}) {
   // the page reports the press beside the check-in and doesn't wait for it
   const pressed = report
-    ? call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }).catch(() => {})
+    ? bounded(call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }), REPORT_GRACE).catch(() => {})
     : Promise.resolve()
   let got
   try {
@@ -937,17 +1130,20 @@ async function pressCheckIn(call, newId, { card, report = true } = {}) {
 }
 
 // checkinOf checks the account in the way the app's own 签到 button does,
-// through call(path, body) ({status, body} or {error}), and says it as
+// through call(path, body) ({status, body, text} or {error}), and says it as
 // magpie's check-in outcome. `complete` says the query the calls carried was
 // the app's own (commonQueryOwn): the campaign detail answers for this account
 // only to one that has runtime_version, so a detail read with a query built
 // without it is not a "this account has no 签到" — it is a read that told
 // nothing, and it is said as a failure to try again rather than as `inactive`.
 // A request nothing answered is thrown.
-export async function checkinOf(call, { newId = randomUUID, complete = true } = {}) {
+export async function checkinOf(call, { newId = randomUUID, complete = true, timeout = CHECKIN_CALL_TIMEOUT } = {}) {
+  // every call of a check-in goes through the same deadline: the detail, the
+  // landing page read and the press itself
+  const ask = (p, b) => bounded(call(p, b), timeout)
   // the app's own 每日签到 task first: one read says whether Doubao gives this
   // account one today and whether it is already in
-  const detail = await call(DETAIL, { campaign_group_code: CHECKIN_GROUP })
+  const detail = await ask(DETAIL, { campaign_group_code: CHECKIN_GROUP })
   const trouble = refusal(detail, "读取豆包签到")
   const signin = trouble ? null : signinOf(detail)
   if (signin) {
@@ -962,7 +1158,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
         message: "今日已签到" + (said.length ? `（${said.join("，")}）` : ""),
       }
     }
-    const got = await pressCheckIn(call, newId, { report: false })
+    const got = await pressCheckIn(ask, newId, { report: false })
     // the reply of a press that landed names no amount when Doubao already
     // handed the day's reward out: the task's own reward is the day's
     if (got.outcome === "claimed") {
@@ -972,7 +1168,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
     return got
   }
   // the accounts Doubao still shows the growth campaign's landing page to
-  const landing = await call(LANDING, {})
+  const landing = await ask(LANDING, {})
   const no = refusal(landing, "读取豆包签到")
   if (no) return no
   const d = landing.body.data ?? {}
@@ -987,7 +1183,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
     if (!complete) return { outcome: "failed", message: "豆包工作的页面还没有发出自己的请求，这次读到的可能不是这个账号的活动：稍后再试。" }
     return { outcome: "inactive", message: "豆包今天没有给这个账号签到入口（签到由豆包按账号推送）。" }
   }
-  const got = await pressCheckIn(call, newId, { card: offer.card })
+  const got = await pressCheckIn(ask, newId, { card: offer.card })
   if (got.outcome === "claimed" && !got.message && words(d.complete_page_info)) got.message = words(d.complete_page_info)
   return got
 }
@@ -1197,16 +1393,20 @@ export class Doubao {
   // settle is how long the mode button must keep naming something other
   // than the cloud, after the message is sent and while no message of the
   // task says where it runs, before the task counts as gone from 云电脑.
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000 } = {}) {
+  constructor({ app, openPage = Page.open, poll = 150, pollMax = 900, evalTimeout = 15000, checkinTtl = 60000, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, idle, total, fresh, queryWait, settle })
+    Object.assign(this, { openPage, poll, pollMax, evalTimeout, checkinTtl, idle, total, fresh, sessionAge, queryWait, settle, fetch })
+    this.checkinResult = null
+    this.checkinUntil = 0
+    this.checkinFlight = null
     this.missAt = 0
     this.readAt = 0
     this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
+    this.sessionFile = this.app?.dataDir ? path.join(this.app.dataDir, "replay.json") : ""
     this.table = null
     this.tableAt = 0
     this.page = null
@@ -1327,33 +1527,149 @@ export class Doubao {
     return !!lookup(this.modelList(), model)
   }
 
-  // quota reads the plan's allowance through the app's page, from a
-  // window already open only: a usage read never brings Doubao up
-  // (#1117), it says the window is closed instead.
+  // #kept is the session the app's page handed over the last time it was
+  // open: the query and the cookie a read-outside-the-window asks with. A
+  // file without either is no session (an older one, or a half-written one),
+  // and neither is one older than sessionAge: its cookies and its query are
+  // the ones the app had weeks ago. Whatever the file holds, only the
+  // sign-in cookie is used (a file kept before it was reduced still has 25).
+  #kept() {
+    try {
+      const d = JSON.parse(fs.readFileSync(this.sessionFile, "utf8"))
+      const cookie = onlySignIn(d?.cookie)
+      if (cookie && d?.query && typeof d.at === "number" && Date.now() - d.at <= this.sessionAge) return { ...d, cookie }
+    } catch {}
+    return null
+  }
+
+  // #drop forgets the kept session: Doubao refused it (401/403) or it went
+  // stale, so sending it again would only ask a second time with a session
+  // that is known not to work.
+  #drop() {
+    try { fs.unlinkSync(this.sessionFile) } catch {}
+  }
+
+  // #keep writes down what the open page can give, so a quota read or a
+  // check-in still asks as this account after the window closes. A page that
+  // has made no call of its own has no query yet (commonQueryOwn is ""), and
+  // a session without one is not kept: replaying it would lift a check-in's
+  // `complete` for nothing. Only the sign-in cookie is kept (SIGN_IN), and the
+  // file is written where only this user can read it (0o600) through a temp
+  // file and a rename, as models.json is.
+  async #keep(page) {
+    if (!this.sessionFile) return
+    try {
+      const s = await page.eval(SESSION)
+      if (!s?.query) return
+      const { cookies = [] } = await page.call("Network.getCookies", { urls: ["https://www.doubao.com/"] })
+      const cookie = onlySignIn(cookies
+        .filter((c) => String(c?.domain ?? "").endsWith("doubao.com"))
+        .map((c) => `${c.name}=${c.value}`)
+        .join("; "))
+      if (!cookie) return
+      fs.mkdirSync(path.dirname(this.sessionFile), { recursive: true })
+      const tmp = this.sessionFile + ".tmp"
+      // a tmp left by a crashed write would keep its own mode through the
+      // rename, so it goes first, and "wx" keeps anything else from writing
+      // into ours between the two calls
+      fs.rmSync(tmp, { force: true })
+      fs.writeFileSync(tmp, JSON.stringify({ query: s.query, cookie, ua: s.ua ?? "", uaData: s.uaData ?? null, at: Date.now() }), { mode: 0o600, flag: "wx" })
+      fs.renameSync(tmp, this.sessionFile)
+    } catch {}
+  }
+
+  // #window is the app's chat page, or the error a read that needs one would
+  // raise when no window is open — kept so that a read with nothing to
+  // replay from still says what it always said.
+  async #window(signal) {
+    if (this.page && !this.page.closed) return { page: this.page }
+    if (!this.app?.start) return { error: new DoubaoError("没有找到豆包。", "app_missing") }
+    if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) return { error: new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin") }
+    try { return { page: await this.connect(signal, { launch: false }) } } catch (error) { return { error } }
+  }
+
+  // quota reads the plan's allowance through the app's page, from a window
+  // already open only: a usage read never brings Doubao up (#1117). With the
+  // window closed it asks from here with the kept session (replayOf), so the
+  // allowance of an app nobody opened is still this account's. A session
+  // Doubao turns down is dropped, so it is not sent on every later poll.
   async quota({ signal } = {}) {
-    if (!(this.page && !this.page.closed)) {
-      if (!this.app?.start) throw new DoubaoError("没有找到豆包。", "app_missing")
-      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin")
+    const { page, error } = await this.#window(signal)
+    if (page) {
+      const read = await page.eval(QUOTA)
+      await this.#keep(page)
+      return read
     }
-    const page = await this.connect(signal, { launch: false })
-    return page.eval(QUOTA)
+    const kept = this.#kept()
+    if (kept) {
+      const got = await quotaReplay(kept, this.fetch)
+      if (replayGone(got)) this.#drop()
+      return got
+    }
+    throw error
   }
 
   // checkin presses Doubao's daily 签到 through the app's page, from a
   // window already open only, as quota reads: a check-in never brings
-  // Doubao up (#1117).
+  // Doubao up (#1117). With the window closed it presses it from here (as a
+  // closed window's own `complete` session, the page having made a call of
+  // its own when the session was kept).
+  //
+  // A check-in is asked once at a time, and a day that is in is remembered for
+  // checkinTtl: magpie's panel and a second window ask the same question, and
+  // the press is idempotent but the two reads around it are requests Doubao
+  // did not need. Only a day that is in is remembered — a failure is not, so
+  // it can be tried again at once. The shared run carries no caller's signal:
+  // a press already sent is not cut in half by the client that asked for it
+  // going away, and its calls have a deadline of their own
+  // (CHECKIN_CALL_TIMEOUT).
   async checkin({ signal } = {}) {
-    if (!(this.page && !this.page.closed)) {
-      if (!this.app?.start) throw new DoubaoError("没有找到豆包。", "app_missing")
-      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin")
+    if (this.checkinUntil > Date.now()) return this.checkinResult
+    if (!this.checkinFlight) {
+      const run = this.#checkinOnce()
+        .then((got) => {
+          if (got?.outcome === "claimed" || got?.outcome === "done") {
+            this.checkinResult = got
+            this.checkinUntil = Date.now() + this.checkinTtl
+          }
+          return got
+        })
+        .finally(() => { this.checkinFlight = null })
+      // a run no caller is waiting on any more has still to answer: its
+      // rejection is the caller's to see, not the process's
+      run.catch(() => {})
+      this.checkinFlight = run
     }
-    const page = await this.connect(signal, { launch: false })
-    // a window that has only just opened has made no call of its own yet, and
-    // the query the page can build alone lacks runtime_version, which the
-    // campaign's detail needs to answer for this account: wait a moment for
-    // the app's first call, and say `complete` when there was one
-    const complete = await this.#ownQuery(page, signal)
-    return checkinOf((p, body) => page.eval(ALICE(p, body)), { complete })
+    return awaitOr(this.checkinFlight, signal)
+  }
+
+  // #checkinOnce is one check-in: through the app's page when the window is
+  // open, from the kept session when it is not.
+  async #checkinOnce({ signal } = {}) {
+    const { page, error } = await this.#window(signal)
+    if (page) {
+      // a window that has only just opened has made no call of its own yet, and
+      // the query the page can build alone lacks runtime_version, which the
+      // campaign's detail needs to answer for this account: wait a moment for
+      // the app's first call, and say `complete` when there was one
+      const complete = await this.#ownQuery(page, signal)
+      const got = await checkinOf((p, body) => page.eval(ALICE(p, body)), { complete })
+      await this.#keep(page)
+      return got
+    }
+    const kept = this.#kept()
+    if (kept) {
+      // a refusal anywhere in the check-in (the detail's or the press's) drops
+      // a session Doubao no longer takes, even when checkinOf raises on it
+      let gone = false
+      const call = async (p, b) => {
+        const got = await replayOf(kept, this.fetch)(p, b)
+        if (replayGone(got)) gone = true
+        return got
+      }
+      try { return await checkinOf(call, {}) } finally { if (gone) this.#drop() }
+    }
+    throw error
   }
 
   // #ownQuery waits up to queryWait for the page to make a call of its own
@@ -1497,9 +1813,29 @@ export class Doubao {
     let changed = Date.now()
     const start = Date.now()
     let away = 0
+    // a page that is navigating, or a renderer busy with a long task, answers
+    // no read for a moment: that is not the end of the reply, so the read is
+    // tried again — with the reply's own deadlines still counting, and with a
+    // slower poll while it keeps failing, so a reloading page is not hammered
+    let wait = this.poll
     for (let sent = false; ; ) {
-      await sleep(this.poll, signal)
-      const r = await page.eval(READ)
+      await sleep(wait, signal)
+      let r
+      try {
+        r = await page.eval(READ, { signal, timeout: this.evalTimeout })
+      } catch (e) {
+        if (signal?.aborted) throw e
+        wait = Math.min(this.pollMax, Math.max(this.poll, wait * 2))
+        if (Date.now() - changed > this.idle) throw new DoubaoError("豆包的回复停了三分钟。", "doubao_timeout", { status: 504 })
+        if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
+        continue
+      }
+      if (!r || typeof r !== "object") {
+        wait = Math.min(this.pollMax, Math.max(this.poll, wait * 2))
+        if (Date.now() - changed > this.idle) throw new DoubaoError("豆包的回复停了三分钟。", "doubao_timeout", { status: 504 })
+        if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
+        continue
+      }
       const runtime = r.runtime || ""
       if (runtime || !sent || !local(r.mode)) away = 0
       else away ||= Date.now()
@@ -1521,6 +1857,12 @@ export class Doubao {
       if (!last || r.text !== last.text || r.reasoning !== last.reasoning || r.images?.length !== last.images?.length) {
         changed = Date.now()
         onUpdate(r)
+        // a reply that is growing is read as fast as the page renders it
+        wait = this.poll
+      } else {
+        // a reply that has gone quiet is read less often: a poll costs a DevTools
+        // round trip, and waiting costs nothing
+        wait = Math.min(this.pollMax, Math.max(this.poll, Math.round(wait * 1.5)))
       }
       last = r
       if (r.finished) {

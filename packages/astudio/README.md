@@ -26,7 +26,7 @@ same daily points balance.
 
 三种方式（登录时选一种）：
 
-1. **浏览器登录（推荐，可多账号）**——弹出的浏览器里登录讯飞账号（手机验证码或扫码），插件收割网页会话 Cookie（`ssoSessionId` + `account_id` 必需，`token` 有则一并带上），再调桌面端启动时的同款 `POST auth/bearer-token` 换发模型凭据（JWT，实测 3 年有效；换发后旧 token 仍可用）。不装桌面端也能用。每次登录用全新浏览器 profile，绝不带旧票；登录收尾后连 profile 一起删掉（会话已进账号 metadata，浏览器目录不留第二份凭据）。网页会话 Cookie 过期后积分/签到会提示重新登录（重新走一次浏览器登录即可；模型凭据是 3 年 JWT，聊天不受影响）。Windows 会优先使用系统默认浏览器的注册路径，也会识别 Chrome++ portable 并自动加 `--portable`；也可用 `ASTUDIO_CHROME_PATH` 指到可执行文件。profile 根目录是 `<配置目录>/magpie/astudio-browser-profiles`——Windows 为 `%APPDATA%`、macOS/Linux 为 `~/.config`（`XDG_CONFIG_HOME` 可改），`ASTUDIO_BROWSER_PROFILE` 可整体覆盖；登录收尾即删。
+1. **浏览器登录（推荐，可多账号）**——弹出的浏览器里登录讯飞账号（手机验证码或扫码），插件收割网页会话 Cookie（`ssoSessionId` + `account_id` 必需，`token` 有则一并带上），再调桌面端启动时的同款 `POST auth/bearer-token` 换发模型凭据（JWT，实测 3 年有效；换发后旧 token 仍可用）。不装桌面端也能用。默认在本机为每次登录创建临时浏览器配置目录，登录结束后删除。需要使用外部 Chromium 时，参见下方的 CDP 配置。网页会话 Cookie 过期后积分/签到会提示重新登录（重新走一次浏览器登录即可；模型凭据是 3 年 JWT，聊天不受影响）。Windows 会优先使用系统默认浏览器的注册路径，也会识别 Chrome++ portable 并自动加 `--portable`；也可用 `ASTUDIO_CHROME_PATH` 指到可执行文件。profile 根目录是 `<配置目录>/magpie/astudio-browser-profiles`——Windows 为 `%APPDATA%`、macOS/Linux 为 `~/.config`（`XDG_CONFIG_HOME` 可改），`ASTUDIO_BROWSER_PROFILE` 可整体覆盖；登录收尾即删。
 2. **读取 AStudio 桌面端登录态**——本机装有 AStudio 桌面版并登录过即可，插件自动从它的数据目录读出模型凭据与网页会话（积分/签到用），不用填任何东西。没装/没登录时这一步会给出 [AStudio 官网](https://agent.xfyun.cn/) 链接并自动等待：装好登录后自动完成，不用回来点按钮。本机已有数据但读不出来（会话不是有效 JSON、没有凭据、账号被封禁）会直接说明原因，登录/修好后同样自动完成。数据目录按以下顺序查找：
    - `ASTUDIO_HOME`（或 `SYNARA_HOME`）环境变量指定的目录；
    - Windows 注册表 `HKCU\Software\AStudioStorage` 的 `Production/Canary/DevelopmentDataRoot`；
@@ -34,7 +34,29 @@ same daily points balance.
    - 目标文件：`<数据根>/userdata/astron-session.json`（其次 `<数据根>/runtime/acode-home/config.toml`，该方式无网页会话，积分/签到不可用）。
 3. **粘贴 modelBearerToken**——从 `astron-session.json` 的 `modelBearerToken`（或 `config.toml` 的 `experimental_bearer_token`）复制粘贴；可选填账号面 `accountId` 与网页会话 `token`（两者齐才能用积分/签到，另有 `ssoSessionId`/uid 可选）。
 
-每个 AStudio 账号登录一次即得 magpie 账号池里的一格：签到、用量、模型调用都按账号各算各的，网关在账号间故障切换。同一账号用浏览器登录和桌面端登录会归到同一格（`accountId` 都是 uid）。凭据保存在 magpie 的 `plugin-auth.json`（权限 600），不上传。
+每个 AStudio 账号登录一次即得 magpie 账号池里的一格：签到、用量、模型调用都按账号各算各的，网关在账号间故障切换。同一账号用浏览器登录和桌面端登录会归到同一格（`accountId` 都是 uid）。magpie 将凭据保存在 `plugin-auth.json`（权限 600）中。
+
+**新计费迁移**：桌面端 3.6.0 起，每次换发或刷新模型凭据后都会 `POST …/billing-migration/api/migration/start`（`Authorization: Bearer <模型凭据>`、`Idempotency-Key`、`{"user_id": uid}`），把账号迁到新计费。插件此前照 3.5.5 实现，缺这一步；#990 与 12-10 的报告都是积分页有余额、模型网关却答 429「Astron points exhausted」，与此吻合（未用真实账号证实）。插件在每个凭据第一次用于模型请求前做同一步（每进程一次，uid 取自凭据 JWT），5 秒内尽力而为，失败不挡请求。
+
+### 外部 Chromium 登录与恢复（可选）
+
+仅连接受信任的专用 Chromium。能访问调试端口的人可以控制浏览器并读取会话，请将端口限制在回环地址或受保护的网络内。
+
+在运行 magpie 或 OpenCode 的进程环境中设置 `ASTUDIO_BROWSER_CDP=http://127.0.0.1:9222`，然后选择“浏览器登录”。也可使用 HTTPS、WS 或 WSS 地址，地址中不得包含用户名或密码。建议使用固定的 HTTP(S) 地址，浏览器重启后插件可重新发现 WebSocket 地址。
+
+在外部 Chromium 的新标签页中登录讯飞账号。每个账号使用独立的 `BrowserContext`，插件不读写默认上下文。登录成功后插件关闭标签页并保留该上下文。取消登录或登录失败时，插件删除本次创建的上下文。
+
+Chromium 重启后，下次查询用量或签到时，插件会把该账号已保存的网页会话写入新的独立上下文。只有 `membership/me` 返回的 UID 与保存的账号身份一致，插件才会将新上下文 ID 和会话一起写回。验证或写入失败时，插件删除新上下文，继续使用原会话。移除配置或端点不可用时，CDP 账号也只使用已保存的会话，不会启动本机浏览器。会话过期后需重新登录。模型调用仍使用模型凭据。
+
+### External Chromium sign-in and recovery (optional)
+
+Use a dedicated Chromium instance you trust. Anyone with access to its debugging port can control the browser and read sessions. Keep the port on loopback or a protected network.
+
+Set `ASTUDIO_BROWSER_CDP=http://127.0.0.1:9222` in the environment of magpie or OpenCode. HTTPS, WS and WSS also work. Omit usernames and passwords from the URL. A stable HTTP(S) endpoint lets the plugin discover the new WebSocket address after a restart.
+
+Choose browser sign-in and sign in to iFLYTEK in the new Chromium tab. Each account gets a separate `BrowserContext`. The plugin leaves the default context untouched. It closes the tab on success and discards the new context on cancellation or failure.
+
+After Chromium restarts, the next usage check or daily check-in restores that account’s saved web session in a new context. The plugin saves the context ID and session together only if the UID from `membership/me` matches the saved account. If verification or storage fails, the plugin discards the new context and uses the previous session. If the endpoint is unavailable or unset, CDP accounts keep using the saved session without launching a local browser. Sign in again when the session expires. Model requests still use the model token.
 
 ## 模型
 
@@ -61,7 +83,7 @@ AStudio 有「每日登录积分」：账号面 `client-popups/pending` 里的 `
 
 插件为此提供 magpie 的 `auth.checkin`，**先读当日获得流水**（`points/details?direction=CREDIT`，与网页后台「获得明细」同源，时间窗口按北京时间算）：有 `GRANT` 且 reason 为「每日登录赠送」的入账即已发放——此时**零写**，连弹窗都不读。流水为空才去 pending 里精确筛选 `componentType === "DAILY_REWARD_DIALOG"`、`popupId` 为正整数、`instanceKey` 非空的条目，只对这一条 `POST client-popups/complete`（带桌面端 `clientType` / `studioVersion` 身份头；缺 `clientType` 会被服务端以 `11001001` 拒绝），再以流水认定结果：出现 GRANT 行记 `claimed`；流水尚未出现时按 800ms 间隔再读（最多 4 次、约 3.2s，出现即收工），仍未出现就报 `failed`，**不拿余额差或弹窗文案当证据**。没有待领取弹窗则记 `inactive`。下载奖励、新人礼包、引导等非每日奖励弹窗一律不碰。
 
-整个过程只用已保存的网页会话 Cookie，**不启动 AStudio 客户端、不启动浏览器、不发送模型对话**。签到需要账号带网页会话（浏览器登录与桌面端登录态方式默认有）；会话过期会提示重新登录。
+签到使用已保存的网页会话 Cookie，不启动 AStudio 客户端或本机浏览器，也不发送模型对话。配置了 CDP 的账号会先检查外部 Chromium 中的上下文，必要时恢复会话。签到需要账号带网页会话（浏览器登录与桌面端登录态方式默认有）；会话过期会提示重新登录。
 
 **实测记录（2026-11-09）**：两个 magpie 保存的账号（一个来自桌面端登录态、一个来自浏览器登录）当日 `points/details` 均为空、pending 各有 1 条 `DAILY_REWARD_DIALOG`；只发一次 `client-popups/complete` 后 2 秒内都出现 `GRANT 每日登录赠送 100`（余额 7900→8000、1100→1200），pending 清空。全程未启动 AStudio 客户端、浏览器或模型对话。仅验证了当天单次领取，跨日/重复领取等边界未宣称已验收。
 
@@ -71,7 +93,8 @@ AStudio 有「每日登录积分」：账号面 `client-popups/pending` 里的 `
 
 ## 协议与上游
 
-- 模型调用：`POST https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1/responses`（OpenAI Responses，`Authorization: Bearer`）——与 AStudio 桌面端写进 acode 内核的 `base_url` / `wire_api` 完全一致。
+- 模型调用：`POST https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1/responses`（OpenAI Responses，`Authorization: Bearer`）——与 AStudio 桌面端写进 acode 内核的 `base_url` / `wire_api` 完全一致。照桌面端 3.7.3 的请求，另带 `clientType` / `studioVersion` 头，请求体带 `user: <uid>`（#2535）。
+- 网关以 200 开流、流里报 `no valid authorization: the account lacks an active order, has insufficient quota, or the order is invalid` 时，插件照桌面端的分类回 429 `insufficient_quota`（桌面端提示「当前模型配额已用尽，请切换其他模型继续使用」）：通常是账号对该模型没有有效订单或额度。但如果所有模型（包括限免的 Spark-X2.6-Lite）都这样报，就是这份凭据的问题，用「读取 AStudio 桌面端登录态」重新添加账号即可（#2535 的报告人就是这样调通的），提示里也会这样说。
 - 模型目录：`GET https://astronstudio-api-volces-prod.xf-yun.com/api/v1/model-manager/models`。
 - 账号面：`https://agent.xfyun.cn/xingchen-studio/`（`points/balance`、`membership/me`、`membership/plan-config`、`points/summary`、`client-popups/pending`、`client-popups/complete`，Cookie 会话鉴权 + `clientType` / `studioVersion` 身份头）。
 
@@ -93,3 +116,5 @@ magpie provider test astudio spark-x2.6-4b  # 限免模型，验收一发
 npm test          # = node --test
 # 或 bun test
 ```
+
+设置 `BROWSER_TEST` 为 Chromium 可执行文件路径可运行真实浏览器测试。CDP 测试使用 OpenSSL 生成临时证书，在回环地址提供登录页和账号接口，无需真实账号。

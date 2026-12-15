@@ -25,8 +25,8 @@ async function usage(sub, credits) {
   _internal.subsSeen.clear() // a plan read is kept ten minutes
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return Response.json(sub)
-    if (path === "/alpha/billing/credits") return Response.json(credits)
+    if (path === "/v1/billing/subscriptions") return Response.json(sub)
+    if (path === "/v1/billing/credits") return Response.json(credits)
     return new Response("", { status: 404 })
   }
   const hooks = await CommandCodePlugin()

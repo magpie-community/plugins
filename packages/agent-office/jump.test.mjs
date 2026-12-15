@@ -234,7 +234,7 @@ test("page/model.js preserves session target metadata and target fields match pa
   expect(buttons.join(" ")).not.toContain("undefined")
 })
 
-test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/live.js and never throws", () => {
+test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/live.js and never throws", async () => {
   const root = mkdtempSync(join(tmpdir(), "agent-office-host-probe-"))
   try {
     const home = join(root, "home")
@@ -262,9 +262,11 @@ test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/liv
       h.stop();
       console.log(JSON.stringify({ count: snap.sessions.length, id: snap.sessions[0]?.session }));
     `
-    const r = Bun.spawnSync({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe" })
-    expect(r.exitCode).toBe(0)
-    const out = JSON.parse(new TextDecoder().decode(r.stdout).trim())
+    // A cold Bun can take longer than the default test timeout (#2459, #2460).
+    const child = Bun.spawn({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe", timeout: 15_000, killSignal: "SIGKILL" })
+    const [exitCode, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()])
+    expect(exitCode, stderr).toBe(0)
+    const out = JSON.parse(stdout.trim())
     expect(out).toEqual({ count: 1, id: "s1" })
     const livePath = join(pkgDir, "page", "live.js")
     expect(existsSync(livePath)).toBe(true)
@@ -273,7 +275,7 @@ test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/liv
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-})
+}, 20_000)
 
 test("magpie host restart on options.set executes a fresh jumpRequest once and never touches plugins.json", () => {
   if (process.platform !== "darwin") return

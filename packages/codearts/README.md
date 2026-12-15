@@ -189,6 +189,21 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   `TM.00000001` ("网络繁忙，请稍后重试"), so from 2026-12-03 every chat through magpie failed. That `403`
   turns the request away, not the account: it comes back as a `503` that keeps the sign-in, and
   magpie asks the next account or member.
+- **A 403 is not necessarily a signed-out account.** Only the codes CodeArts
+  Agent itself treats as a missing or expired token mark the sign-in as expired:
+  `APIG.0613` and `DEV.00000001` through `DEV.00000003`. Every other ordinary 403 keeps
+  the sign-in (`NOT_IN_WHITELIST`), including the authorisation, free-time and
+  no-project codes `TM.00001005`, `TM.00001021`, `TM.00020025` and
+  `TM.00020007`. The WAF's `TM.00000001` (or any response whose text contains
+  `网络繁忙`) becomes a 503 and keeps the sign-in. On the chat path a
+  stale-token 403 (`APIG.0301`, `APIG.0307`, `APIG.0602`, "security token has
+  expired" or "verify ak sk signature fail") is renewed through STS first: a
+  successful renewal sends the request again once; an STS-confirmed dead sign-in
+  marks it expired, and a temporary renewal failure is a 503 that keeps it.
+  Ordinary 403s (authorisation, free-time, no-project codes) still never renew.
+  The content-safety refusal
+  (`InferHub.ModelArts.81011.403`) is handled separately, as a
+  `400 content_filter` (above).
 
 ## Usage and check-in
 
@@ -215,7 +230,9 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   same list; a contest's one-time sign-up gift is left to the user. A contest check-in the
   account has not signed up for is not claimable, so it is skipped and the ordinary one is still
   claimed. The dates are the vendor list's own (`extra.endTime`), not hardcoded here, so the
-  campaign stops being claimed when it ends. Turn on
+  campaign stops being claimed when it ends. An account already checked in today (in the IDE,
+  say) is answered `done` with the day's campaigns' listed amounts (`benefitAmount`) as its
+  `credit`, so the card still says what the day gave. Turn on
   *Auto check-in* for CodeArts under **Settings → Usage → Plugins**.
 
 ## OfficeAce (the second provider)
@@ -387,6 +404,16 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   不是账号，同一账号下一次请求照常回答。0.3.30 起它不论放在 200 里还是带别的状态码，都换算为错误类型
   `content_filter` 的 `400`（附码道原话和错误码），magpie 会交给路由组的下一个成员，不让账号休息；
   其中的 `.403` 不会触发续期，也不会把登录标为过期。
+- **403 不都是登录失效**：只有码道客户端自己当作 token 缺失或过期的错误码
+  `APIG.0613`、`DEV.00000001`～`DEV.00000003` 会把登录标为失效；其他普通 403
+  （鉴权、免费时长、无项目，例如 `TM.00001005`、`TM.00001021`、`TM.00020025`、
+  `TM.00020007`）保留登录（`NOT_IN_WHITELIST`）。WAF 的 `TM.00000001`（或正文含
+  `网络繁忙`）换算为保留登录的 503。聊天路径上，带临时凭据失效信息的 403
+  （`APIG.0301`、`APIG.0307`、`APIG.0602`、`security token has expired`、
+  `verify ak sk signature fail`）会先走 STS 续期：续期成功则重发一次；STS 明确
+  判定 refresh token 永久失效才标记登录失效；STS 暂时不可用或暂时失败则是保留
+  登录的 503。普通权限 403 不会触发续期。内容审核拒绝
+  （`InferHub.ModelArts.81011.403`）另按 `400 content_filter` 处理（见上）。
   0.3.32 起（#1900）每个请求都带码道客户端自己对话时的 user-agent `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4`
   （取自 CodeArts Agent 26.11.200 的 agent kernel），不再带调用方的：华为的 WAF 对 `magpie/<版本>` 一律回
   `403 TM.00000001`「网络繁忙，请稍后重试」。这个 `403` 拒绝的是请求而不是账号，换算为保留登录的 `503`，
@@ -398,7 +425,8 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   活动列表里标题为签到/每日（`签到` / `每日`）的每一个可领活动都会领取：普通每日签到和赛事附带的
   每日签到（例如小红书 Skill 创新赛的每日 1000 积分，2026-11-11–12-05）是同一列表里的不同活动，赛事的一次性报名礼
   留给用户自己领；没报名该赛事的账号，赛事签到不可领，会被跳过，普通每日签到仍照常领取，
-  日期取自服务端活动列表的 `extra.endTime`，代码里没有写死，活动结束后自然不再领取，
+  日期取自服务端活动列表的 `extra.endTime`，代码里没有写死，活动结束后自然不再领取；
+  当天已在客户端等处领过的，返回 `done` 并带上活动列表里写的当日积分（`benefitAmount`），卡片照样显示领到多少，
   在 **设置 → 用量 → Plugins** 打开「每日自动签到」即可。
 - **OfficeAce（第二个供应商）**：officeace 卡片提供与 CodeArts 卡片相同的「华为云登录」，账号体系是同一套：
   码道的 STS 三元组能签 OfficeAce 的订阅接口（V11-HMAC）并通过它的 CLAW 权限校验，反之 OfficeAce 的三元组也能签

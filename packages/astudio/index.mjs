@@ -13,7 +13,7 @@
 //   账号面    https://agent.xfyun.cn/xingchen-studio/…（Cookie 会话鉴权）：
 //             points/balance、membership/me、membership/plan-config、points/summary
 //
-// 三种登录方式：①浏览器登录（推荐，可多账号）——弹出全新 profile 的专用浏览器，
+// 三种登录方式：①浏览器登录（推荐，可多账号）——打开独立的浏览器登录页，
 // 用户在里面登录后收割网页会话 Cookie（ssoSessionId + account_id 必需，token 有
 // 则带上），再用桌面端启动时的同款 POST auth/bearer-token 换发模型凭据（JWT，
 // 实测 3 年有效；换发后旧 token 仍可用），accountId 用账号 uid，同一账号的桌面端
@@ -39,6 +39,10 @@ const ID = "astudio"
 // 云端地址（来自桌面端 resolveAstronRuntimeProfile 的 production 分支）。
 const MODEL_GATEWAY_BASE = "https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1"
 const MODEL_MANAGER_URL = "https://astronstudio-api-volces-prod.xf-yun.com/api/v1/model-manager/models"
+// 桌面端 3.6.0 起（3.5.5 没有）每次换发/刷新模型凭据后都调这一步，把该 uid
+// 迁到新计费：runtime profile 的 modelCredentialMigrationUrl（production）。
+const BILLING_MIGRATION_URL = "https://astronstudio-api-volces-prod.xf-yun.com/billing-migration/api/migration/start"
+const MIGRATION_TIMEOUT_MS = 5000
 const STUDIO_API_BASE = "https://agent.xfyun.cn/xingchen-studio/"
 // agent.xfyun.cn 的账号面接口要求桌面端身份：只带 Cookie 会被拒（code 11001001）。
 // clientType 是必需头且校验合法枚举（21/22 通过、99/缺失被拒）；studioVersion 桌面端也带，实测值不参与校验。
@@ -315,6 +319,38 @@ function buildCookieHeader(session) {
   return parts.join("; ")
 }
 
+// maskSaid 把应答里像令牌的一串打码（会话值、JWT、Bearer 值），只留应答自己的
+// 话：请求里的 Cookie、头、凭据一个都不该从失败消息里漏出去（plugins#2342）。
+function maskSaid(said, session) {
+  let out = String(said ?? "")
+  for (const v of [session?.token, session?.ssoSessionId, session?.accountId]) {
+    if (typeof v === "string" && v.length >= 8) out = out.split(v).join("…")
+  }
+  return out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+}
+
+// fieldSaid 是 JSON 应答里 desc 之外的话（message、msg）：空白折叠、打码、约 200
+// 字封顶。空串表示应答没有可说的一句话。
+const SAID_MAX = 200
+function fieldSaid(value, session) {
+  if (typeof value !== "string") return ""
+  const said = maskSaid(value.replace(/\s+/g, " ").trim(), session)
+  if (!said) return ""
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+// textSaid 是不是 JSON 的应答正文开头约 200 字：HTML 页面去掉标签、空白折叠、
+// 打码。空 body 一律返回空串——那种情况的消息和以前一字不差。
+function textSaid(raw, session) {
+  const head = String(raw ?? "").trim().slice(0, 16384) // 一页的开头足够取出它前几句话
+  if (!head) return ""
+  const said = maskSaid((/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim(), session)
+  if (!said) return ""
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
 // studioJson 调账号面接口；信封 flag:true&&code:0 视为成功并返回 data，
 // 401/403（含 code 80000 登录异常）抛带 signIn:"expired" 的错。
 async function studioJson(path, { session, fetchImpl, method = "GET", body, operation = path }) {
@@ -339,18 +375,41 @@ async function studioJson(path, { session, fetchImpl, method = "GET", body, oper
   if (res.status === 401 || res.status === 403) {
     throw Object.assign(new Error(`AStudio 会话已失效（HTTP ${res.status}），请重新登录 AStudio`), { signIn: "expired" })
   }
-  let payload
+  // body 只读一次：先取文本再自己解析——不是 JSON 的应答要留下正文开头的话
+  // （plugins#2342），而 json() 读完就没了。
+  let raw = null
   try {
-    payload = await res.json()
+    raw = typeof res.text === "function" ? await res.text() : null
   } catch {
-    throw new Error(`${operation} 返回的不是 JSON（HTTP ${res.status}）`)
+    raw = null
+  }
+  let payload
+  let parsed = false
+  if (raw === null) {
+    try {
+      payload = await res.json()
+      parsed = true
+    } catch {}
+  } else {
+    try {
+      payload = JSON.parse(raw)
+      parsed = true
+    } catch {}
+  }
+  if (!parsed) {
+    const said = textSaid(raw, session)
+    throw new Error(`${operation} 返回的不是 JSON（HTTP ${res.status}${said ? `：${said}` : ""}）`)
   }
   const envelope = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
   if (!res.ok || (envelope.flag === false || (envelope.code !== undefined && envelope.code !== 0))) {
     if (envelope.code === 80000 || /重新登录/.test(String(envelope.desc ?? ""))) {
       throw Object.assign(new Error(`AStudio 会话已失效，请重新登录 AStudio`), { signIn: "expired" })
     }
-    throw Object.assign(new Error(`${operation} 失败（HTTP ${res.status}${envelope.desc ? `：${envelope.desc}` : ""}）`), {
+    // desc 优先、照旧原样；它没有时才补 message / msg（以前这两个字段被丢掉，
+    // 失败的签到在卡片和 magpie 日志里只剩一个状态码）。登录失效的判定仍只看
+    // code 80000 与 desc，一个字都没改。
+    const said = envelope.desc ? String(envelope.desc) : fieldSaid(envelope.message ?? envelope.msg, session)
+    throw Object.assign(new Error(`${operation} 失败（HTTP ${res.status}${said ? `：${said}` : ""}）`), {
       transient: res.status >= 500,
     })
   }
@@ -370,6 +429,199 @@ async function exchangeModelToken(session, fetchImpl) {
   const token = data?.modelBearerToken
   if (typeof token !== "string" || !token) throw new Error("换发模型凭据失败：返回里没有 modelBearerToken")
   return token
+}
+
+// 新计费迁移：桌面端 migrateModelCredential 的等价实现。没迁过的账号，积分页
+// 显示有余额，模型网关却答 429 astron_points_exhausted（#990、煮酒 12-10）。
+// 尽力而为：5 秒内最多 5 次，只重试 408/425/429/5xx 与网络错，其余直接收手；
+// 从不抛错，迁移失败不挡登录也不挡请求。Idempotency-Key 每轮一个，重试共用。
+async function migrateModelCredential(key, uid, { fetchImpl, nowMs = () => Date.now(), timeoutMs = MIGRATION_TIMEOUT_MS } = {}) {
+  if (!key || !uid) return false
+  const deadline = nowMs() + timeoutMs
+  const init = {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${key}`,
+      "Idempotency-Key": globalThis.crypto.randomUUID(),
+    },
+    body: JSON.stringify({ user_id: String(uid) }),
+    redirect: "error",
+  }
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const remaining = deadline - nowMs()
+    if (remaining <= 0) return false
+    try {
+      const res = await fetchImpl(BILLING_MIGRATION_URL, { ...init, signal: AbortSignal.timeout(remaining) })
+      await res.text?.().catch(() => {})
+      if (res.ok) return true
+      if (res.status !== 408 && res.status !== 425 && res.status !== 429 && res.status < 500) return false
+    } catch {}
+  }
+  return false
+}
+
+// 模型凭据是 HS256 JWT，载荷带 uid（迁移要的就是它）；不是 JWT 时返回空串。
+function uidFromModelToken(key) {
+  try {
+    const part = String(key).split(".")[1]
+    if (!part) return ""
+    const claims = JSON.parse(Buffer.from(part, "base64url").toString("utf8"))
+    const uid = claims?.uid ?? claims?.user_id ?? claims?.sub
+    return uid === undefined || uid === null ? "" : String(uid)
+  } catch {
+    return ""
+  }
+}
+
+// 桌面端 3.7.3 发给模型网关的每个内置模型请求（model-gateway coordinator 的
+// credentials().connection）带 clientType、studioVersion 两个头，请求体里再放
+// user: <uid>（projectedBody 的 builtinUid，盖过请求自带的）。插件以前只带
+// Bearer，三样都没有（plugins#2535）。
+function modelHeaders() {
+  return { clientType: CLIENT_TYPE, studioVersion: STUDIO_VERSION }
+}
+
+// 网关对账号没有该模型有效订单/额度的回答：HTTP 200 的流里一个 error（或
+// response.failed）事件，"no valid authorization: the account lacks an active
+// order, has insufficient quota, or the order is invalid"（plugins#2535 的原文）。
+// 桌面端 classifyUpstreamError 把 code 或 message 里有这几个字的错误判成
+// insufficient_quota，upstreamErrorStatus 回 429，界面说「当前模型配额已用尽，
+// 请切换其他模型继续使用」。
+const NO_ORDER = /no valid authorization/i
+// 但报告人的账号所有模型都这样报，换成桌面端登录态重新添加同一个账号就通了
+// （#2535），所以这句话也可能是凭据的问题：提示里把这条路一并说出来。
+const NO_ORDER_HINT =
+  "AStudio：这个账号没有该模型的有效订单或额度（桌面端同样报「当前模型配额已用尽，请切换其他模型继续使用」），可在 AStudio 积分页查看订单与积分。如果限免的 Spark-X2.6-Lite 也这样报，多半是这份凭据的问题：用「读取 AStudio 桌面端登录态」重新添加这个账号"
+// 流开头最多看这么多字节找那个 error 事件；看到第一个正文事件就原样放行。
+const PEEK_BYTES = 64 * 1024
+
+// noOrderOf 读出一个错误对象里的「无有效订单」拒绝：{ message, code } 或 null。
+function noOrderOf(value) {
+  const v = value && typeof value === "object" ? value : {}
+  const e = typeof v.error === "string" ? { message: v.error } : v.error && typeof v.error === "object" ? v.error : v.response?.error && typeof v.response.error === "object" ? v.response.error : v
+  const message = typeof e.message === "string" ? e.message : ""
+  const code = typeof e.code === "string" || typeof e.code === "number" ? String(e.code) : ""
+  return NO_ORDER.test(message) || NO_ORDER.test(code) ? { message: message || code, code } : null
+}
+
+function noOrderReply(said, res) {
+  const headers = new Headers({ "content-type": "application/json" })
+  const id = res.headers?.get?.("x-request-id")
+  if (id) headers.set("x-request-id", id)
+  const message = `${said.message.trim()} — ${NO_ORDER_HINT}`
+  return new Response(JSON.stringify({ error: { message, type: "insufficient_quota", code: "insufficient_quota", upstream_code: said.code || null } }), {
+    status: 429,
+    statusText: "Too Many Requests",
+    headers,
+  })
+}
+
+// streamVerdict 看已到的完整 SSE 事件：「无有效订单」的 error 给出它，第一个正文
+// 事件（created/in_progress 之外的）给 "pass"，还看不出来给 null。
+function streamVerdict(text) {
+  const events = text.split(/\r?\n\r?\n/)
+  events.pop() // 最后一段可能还没收全
+  for (const event of events) {
+    let name = ""
+    const data = []
+    for (const line of event.split(/\r?\n/)) {
+      if (line.startsWith("event:")) name = line.slice(6).trim()
+      else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
+    }
+    if (!data.length) continue
+    let obj
+    try {
+      obj = JSON.parse(data.join("\n"))
+    } catch {
+      return "pass"
+    }
+    const type = typeof obj?.type === "string" ? obj.type : name
+    if (type === "response.created" || type === "response.in_progress") continue
+    if (type === "error" || type === "response.failed") return noOrderOf(obj) ?? "pass"
+    return "pass"
+  }
+  return null
+}
+
+// modelFetch 发模型请求：/responses 的 JSON 体带上 uid；回答里的「无有效订单」
+// 拒绝（错误体，或流里正文之前的 error 事件）换成桌面端的 429
+// insufficient_quota，其余原样交回。
+function modelFetch(uid, fetchImpl) {
+  return async (input, init = {}) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url ?? String(input)
+    let next = init
+    if (uid && typeof init.body === "string" && /\/responses(?:\?|$)/.test(url)) {
+      try {
+        const body = JSON.parse(init.body)
+        if (body && typeof body === "object" && !Array.isArray(body)) next = { ...init, body: JSON.stringify({ ...body, user: uid }) }
+      } catch {}
+    }
+    const res = await fetchImpl(input, next)
+    if (!res?.body || typeof res.headers?.get !== "function") return res
+    const type = res.headers.get("content-type") ?? ""
+    if (/text\/event-stream/i.test(type) && res.ok) return await peekStream(res)
+    if (res.ok && !/json/i.test(type)) return res
+    if (Number(res.headers.get("content-length")) > PEEK_BYTES) return res
+    const text = await res.text()
+    let said = null
+    try {
+      said = noOrderOf(JSON.parse(text))
+    } catch {
+      if (NO_ORDER.test(text)) said = { message: text.trim().slice(0, 500), code: "" }
+    }
+    if (said) return noOrderReply(said, res)
+    return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+  }
+}
+
+// peekStream 读流的开头，直到能判定：拒绝就换成 429，否则把已读的连同剩下的
+// 原样接上交回（同样的状态与头）。
+async function peekStream(res) {
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  const held = []
+  let text = ""
+  let verdict = null
+  let done = false
+  while (!verdict) {
+    const step = await reader.read()
+    if (step.done) {
+      done = true
+      break
+    }
+    held.push(step.value)
+    text += decoder.decode(step.value, { stream: true })
+    verdict = streamVerdict(text) ?? (text.length > PEEK_BYTES ? "pass" : null)
+  }
+  if (!verdict && done) verdict = streamVerdict(text + "\n\n") ?? "pass"
+  if (verdict !== "pass") {
+    if (!done) await reader.cancel().catch(() => {})
+    return noOrderReply(verdict, res)
+  }
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of held) controller.enqueue(chunk)
+      if (done) controller.close()
+    },
+    async pull(controller) {
+      if (done) return
+      try {
+        const step = await reader.read()
+        if (step.done) {
+          done = true
+          controller.close()
+        } else controller.enqueue(step.value)
+      } catch (error) {
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
 }
 
 // 登录回调里的两次网络读：只有网络/5xx 这类瞬时失败重试，会话失效与确定性
@@ -441,8 +693,46 @@ function reasonOf(error) {
     : "本机没有 AStudio 桌面端登录态"
 }
 
-function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
+function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
+  const cdpURL = env.ASTUDIO_BROWSER_CDP?.trim()
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+
+  // 每个模型凭据每进程迁一次；并发的第一批请求共用同一个结果。
+  const migrations = new Map()
+  function migrateOnce(key, uid) {
+    if (!uid) return Promise.resolve(false)
+    const id = `${uid}\n${key}`
+    if (!migrations.has(id)) migrations.set(id, migrateModelCredential(key, uid, { fetchImpl, nowMs: nowMsImpl }))
+    return migrations.get(id)
+  }
+
+  const recoveries = new Map()
+  const mismatchedSession = "AStudio 网页会话与账号不匹配，请重新登录"
+  async function sessionFor(auth, getAuth) {
+    const { method, browserContextId, session, uid } = auth.metadata ?? {}
+    if (!browserContextId || method !== "web") return session ?? undefined
+    const identities = [auth.accountId, uidFromModelToken(auth.key), uid].filter(Boolean)
+    if (identities.length && String(identities[0]) !== session?.accountId) return null
+    if (!cdpURL || !session?.ssoSessionId || !session.accountId || !client?.auth?.set) return session
+    if (!identities.length || identities.some(id => String(id) !== session.accountId)) return session
+    const key = JSON.stringify([session.accountId, browserContextId])
+    if (recoveries.has(key)) return recoveries.get(key)
+    const pending = browserModule.recoverSession({
+      cdpURL, browserContextId, session, url: STUDIO_WEB_URL,
+      async save(fresh, id) {
+        const membership = await studioJson("membership/me", { session: fresh, fetchImpl, operation: "会员信息" })
+        if (String(membership?.uid ?? "").trim() !== String(identities[0])) throw new Error("AStudio 账号不匹配")
+        // OpenCode binds auth.set to the active account, which can change during navigation.
+        const current = await getAuth()
+        if (current?.key !== auth.key || current.accountId !== auth.accountId || current.metadata?.browserContextId !== browserContextId) throw new Error("AStudio 登录态已变更")
+        const body = { ...current, metadata: { ...current.metadata, browserContextId: id, session: fresh } }
+        const result = await client.auth.set({ path: { id: ID }, body })
+        if (result?.error) throw result.error
+      },
+    }).catch(() => session).finally(() => recoveries.delete(key))
+    recoveries.set(key, pending)
+    return pending
+  }
 
   async function readBalance(session) {
     return await studioJson("points/balance", { session, fetchImpl, operation: "积分余额" })
@@ -569,42 +859,48 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
       provider: ID,
       methods: [
         {
-          // 网页登录：浏览器里登一次，插件收割 Cookie（ssoSessionId/account_id/
-          // token）后换发模型凭据。每次登录用全新 profile，不串票；登录收尾后
-          // 连 profile 一起删掉——会话已存进 metadata.session，浏览器目录只是
-          // 第二份凭据副本，留着只会随每次重登无限堆积。accountId 用 uid——
-          // 同一账号用桌面端登录时也是 uid，宿主因此把两路登录归到同一格。
           type: "oauth",
-          label: "浏览器登录（推荐，可多账号）",
+          label: cdpURL ? "浏览器登录（外部 Chromium，可多账号）" : "浏览器登录（推荐，可多账号）",
           async authorize(_inputs, { signal } = {}) {
-            // 先确认本机有 Chrome/Edge：没有就当场报错，别先说「已弹出」再失败。
-            await browserModule.browserExecutable?.()
-            const harvesting = browserModule.startBrowserHarvest({ deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
+            const executable = cdpURL ? undefined : await browserModule.browserExecutable?.({ env })
+            const harvesting = browserModule.startBrowserHarvest({ executable, cdpURL, deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
             harvesting.promise.catch(() => {})
-            const cleanup = setTimeout(() => { harvesting.abort().catch(() => {}) }, WEB_SIGNIN_WAIT_MS)
+            let cancellation
+            const onAbort = () => cancellation ??= harvesting.abort().catch(() => {})
+            const ensureActive = () => { if (cancellation) throw new Error("登录已取消") }
+            const cleanup = setTimeout(onAbort, WEB_SIGNIN_WAIT_MS)
             // 别让这个兜底定时器拖住宿主的事件循环（测试里变成 5 分钟不退出）。
             cleanup.unref?.()
-            const onAbort = () => { harvesting.abort().catch(() => {}) }
             if (signal?.aborted) onAbort()
             else if (typeof signal?.addEventListener === "function") signal.addEventListener("abort", onAbort, { once: true })
             return {
               url: "",
               opened: true, // 浏览器已由本插件弹出，宿主不要再开 url
-              instructions: "已弹出专用浏览器窗口：请在里面登录讯飞账号（手机验证码或扫码均可），登录成功后本流程自动继续。",
+              instructions: cdpURL ? "请在外部 Chromium 的独立标签页中登录讯飞账号，登录成功后标签页自动关闭。" : "已弹出专用浏览器窗口：请在里面登录讯飞账号（手机验证码或扫码均可），登录成功后本流程自动继续。",
               method: "auto",
               async callback(_code, { signal: callbackSignal } = {}) {
                 if (callbackSignal?.aborted) onAbort()
                 else if (typeof callbackSignal?.addEventListener === "function") callbackSignal.addEventListener("abort", onAbort, { once: true })
-                let harvested
+                let harvested, keepContext = false
                 try {
                   harvested = await harvesting.promise
                   const membership = await retryTransient(
-                    () => studioJson("membership/me", { session: harvested.session, fetchImpl, operation: "会员信息" }),
+                    () => {
+                      ensureActive()
+                      return studioJson("membership/me", { session: harvested.session, fetchImpl, operation: "会员信息" })
+                    },
                     sleep,
                   )
                   const uid = String(membership?.uid ?? "").trim()
                   if (!uid) throw new Error("AStudio 账号信息里没有 uid，无法确定账号")
-                  const key = await retryTransient(() => exchangeModelToken(harvested.session, fetchImpl), sleep)
+                  if (cdpURL && uid !== harvested.session.accountId) throw new Error("AStudio 账号与登录会话不匹配")
+                  const key = await retryTransient(() => {
+                    ensureActive()
+                    return exchangeModelToken(harvested.session, fetchImpl)
+                  }, sleep)
+                  if (cdpURL && !(await harvested.pages()).length) throw new Error("登录标签页已关闭")
+                  ensureActive()
+                  keepContext = !!cdpURL
                   return {
                     type: "success",
                     key,
@@ -613,6 +909,7 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
                       uid,
                       method: "web",
                       source: STUDIO_WEB_URL,
+                      ...(cdpURL ? { browserContextId: harvested.browserContextId } : {}),
                       session: harvested.session,
                     },
                   }
@@ -622,12 +919,10 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
                   clearTimeout(cleanup)
                   signal?.removeEventListener?.("abort", onAbort)
                   callbackSignal?.removeEventListener?.("abort", onAbort)
-                  if (harvested) {
-                    await harvested.close().catch(() => {})
-                    await harvested.release()
-                    // 会话已收进 metadata.session；浏览器目录是第二份凭据副本，
-                    // 成功失败都不留（否则每次重登都在盘上堆一份）。
-                    await browserModule.removeProfile(harvested.profilePath)
+                  if (cancellation) await cancellation
+                  else if (harvested) {
+                    await harvested.close({ keepContext }).catch(() => {})
+                    if (!cdpURL) await browserModule.removeProfile(harvested.profilePath)
                   }
                 }
               },
@@ -731,19 +1026,25 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           },
         },
       ],
-      // @ai-sdk/openai 把 apiKey 发成 Authorization: Bearer <key>，与桌面端内核
-      // 对 model-gateway 的调用完全一致，无需自定义头。
+      // @ai-sdk/openai 把 apiKey 发成 Authorization: Bearer <key>。第一次用某个
+      // 凭据前先跑一遍新计费迁移（每个凭据每进程一次），与桌面端换发凭据后的
+      // 那一步相同；之前登录的账号也因此在升级后迁上。
       async loader(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
-        return { baseURL: MODEL_GATEWAY_BASE, apiKey: auth.key }
+        // uid 以凭据自带的为准（粘贴登录的 uid 是手填的，可能填成了手机号）。
+        const uid = uidFromModelToken(auth.key) || String(auth.metadata?.uid ?? "").trim()
+        await migrateOnce(auth.key, uid)
+        // 请求按桌面端的样子发（modelHeaders、modelFetch），配额拒绝按桌面端的分类回（plugins#2535）。
+        return { baseURL: MODEL_GATEWAY_BASE, apiKey: auth.key, headers: modelHeaders(), fetch: modelFetch(uid, fetchImpl) }
       },
       // 有 Cookie 会话时显示真实积分余额与会员档；只有模型凭据时退回目录
       // 连通性检查。读取均不计费。
       async usage(getAuth, provider) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
-        const session = auth.metadata?.session
+        const session = await sessionFor(auth, getAuth)
+        if (session === null) return { error: mismatchedSession, signIn: "expired", windows: [] }
         // 账号面鉴权只需 ssoSessionId + account_id（2026-11-06 实测，token 可缺）；
         // account_id 是三种登录方式都有的最小标识。
         if (!session?.accountId) {
@@ -817,7 +1118,8 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
       async checkin(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
-        const session = auth.metadata?.session
+        const session = await sessionFor(auth, getAuth)
+        if (session === null) throw Object.assign(new Error(mismatchedSession), { signIn: "expired" })
         if (!session?.accountId) {
           return { outcome: "ineligible", message: "该账号只有模型凭据（无网页会话），无法执行每日登录签到" }
         }
@@ -968,7 +1270,7 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
 
 // 插件是唯一的导出函数；magpie 会把入口导出的每个函数都当插件调用，测试需要的
 // 内部函数按社区约定放在 _internal 对象上。
-export const AStudioPlugin = async () => createPlugin()
+export const AStudioPlugin = async ({ client } = {}) => createPlugin({ client })
 export const _internal = {
   createPlugin,
   rowFromCatalogEntry,
@@ -984,6 +1286,13 @@ export const _internal = {
   buildCookieHeader,
   studioJson,
   exchangeModelToken,
+  migrateModelCredential,
+  uidFromModelToken,
+  modelFetch,
+  modelHeaders,
+  NO_ORDER_HINT,
+  CLIENT_TYPE,
+  BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
   STUDIO_API_BASE,

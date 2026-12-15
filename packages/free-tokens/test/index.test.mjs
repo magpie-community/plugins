@@ -26,7 +26,7 @@ test("refresh failure writes error marker, returns null", async () => {
   const out = path.join(tmp(), "data.js");
   const p = await refresh({}, { configDir: () => dir, readLocal: () => ({ providers: [], checkin: {} }), fetchFreeTokens: async () => { throw new Error("boom"); }, dataPath: out });
   assert.strictEqual(p, null);
-  assert.match(fs.readFileSync(out, "utf8"), /error: true/);
+  assert.equal(readData(out).error, true);
 });
 test("refresh default dataPath via env", async () => {
   const dir = tmp();
@@ -44,7 +44,7 @@ test("default server covers defaults (no network)", async () => {
   try {
     const r = await pkg.server({ directory: path.join(home, "work") });
     assert.deepEqual(r, {});
-    assert.match(fs.readFileSync(out, "utf8"), /error: true/);
+    assert.equal(readData(out).error, true);
   } finally {
     globalThis.fetch = of;
     for (const k of Object.keys(oldEnv)) { if (oldEnv[k] === undefined) delete process.env[k]; else process.env[k] = oldEnv[k]; }
@@ -52,7 +52,8 @@ test("default server covers defaults (no network)", async () => {
 });
 
 const REAL = fs.readFileSync(fileURLToPath(new URL("./fixtures/free-tokens.md", import.meta.url)), "utf8");
-const readData = (f) => { const t = fs.readFileSync(f, "utf8"); return JSON.parse(t.slice(t.indexOf("=") + 1).trim().replace(/;$/, "")); };
+// data.js is run by the page as a classic script, so it is read here the same way
+const readData = (f) => { const w = {}; new Function("window", fs.readFileSync(f, "utf8"))(w); return w.__FREE_TOKENS__; };
 
 test("real md through refresh: deals in all three tiers", async () => {
   const dir = tmp();
@@ -115,6 +116,33 @@ test("a corrupt or empty last copy is not used", async () => {
     fs.writeFileSync(lastPath(dir), bad);
     const p = await refresh({}, { configDir: () => dir, readLocal: () => ({ providers: [], checkin: {} }), fetchFreeTokens: async () => { throw new Error("down"); }, dataPath: out });
     assert.strictEqual(p, null);
-    assert.match(fs.readFileSync(out, "utf8"), /error: true/);
+    assert.equal(readData(out).error, true);
   }
+});
+
+// AIHOT 2026-12-09 对本插件 UA 的原样回复（#2260）
+const BLOCKED = '{"error":"blocked","code":567,"requestId":"3409190917032102342","help":"https://aihot.news/agent?tab=api#agent-api-recovery"}';
+test("a 567 with no last read tells the page it was blocked, with AIHOT's requestId (#2260)", async () => {
+  const dir = tmp();
+  const out = path.join(tmp(), "data.js");
+  const fake = async () => ({ ok: false, status: 567, statusText: "Unknown Status", text: async () => BLOCKED });
+  const p = await refresh({}, { configDir: () => dir, readLocal: () => ({ providers: [], checkin: {} }), fetchFreeTokens: () => fetchFreeTokens(fake), dataPath: out });
+  assert.strictEqual(p, null);
+  const d = readData(out);
+  assert.equal(d.error, true);
+  assert.equal(d.status, 567);
+  assert.equal(d.requestId, "3409190917032102342");
+  const msg = globalThis.FTView.unavailableText(d);
+  assert.match(msg, /AIHOT 拦下了这个插件的请求（567，requestId 3409190917032102342）/);
+  assert.match(msg, /https:\/\/aihot\.news\/free-tokens/);
+  assert.ok(!/稍后重试/.test(msg), "a block is not something a retry gets past");
+});
+test("a network failure with no last read still says AIHOT can't be reached", async () => {
+  const dir = tmp();
+  const out = path.join(tmp(), "data.js");
+  await refresh({}, { configDir: () => dir, readLocal: () => ({ providers: [], checkin: {} }), fetchFreeTokens: async () => { throw new TypeError("fetch failed"); }, dataPath: out });
+  const d = readData(out);
+  assert.equal(d.error, true);
+  assert.equal(d.status, undefined);
+  assert.equal(globalThis.FTView.unavailableText(d), "数据源暂不可用（AIHOT 无法访问）。稍后重试。");
 });

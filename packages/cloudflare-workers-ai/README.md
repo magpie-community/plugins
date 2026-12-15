@@ -22,7 +22,7 @@ and a daily Neurons allowance row in `magpie quota`.
 | magpie | 0.1.1110 or later, or OpenCode 1.x |
 
 No zones need to be selected on the token. Free and Paid plans both get
-**10,000 Neurons/day** free; eight frontier models need Workers Paid or prepaid
+**10,000 Neurons/day** free; nine frontier models need Workers Paid or prepaid
 AI Gateway credits (flagged below).
 
 The quota card shows the daily free allowance as a count and a Used / Left
@@ -83,7 +83,7 @@ then `opencode auth login` → Cloudflare Workers AI (same two fields).
 
 ## Paid-only models
 
-Eight models are gated by Cloudflare behind Workers Paid or prepaid AI Gateway
+Nine models are gated by Cloudflare behind Workers Paid or prepaid AI Gateway
 credits and are flagged **(Paid)** in the name — that is exactly how the
 model picker renders it:
 
@@ -91,7 +91,8 @@ model picker renders it:
 `@cf/moonshotai/kimi-k2.7-code`, `@cf/zai-org/glm-5.2`, `@cf/zai-org/glm-5.3`,
 `@cf/zai-org/glm-5.3-flash`, `@cf/deepseek-ai/deepseek-v4-flash-0731`,
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017`,
-`@cf/deepseek-ai/deepseek-v4-pro-0813`
+`@cf/deepseek-ai/deepseek-v4-pro-0813`,
+`@cf/thinkingmachines/inkling-2-small`
 
 Everything else counts only against the shared 10,000 Neurons/day allowance
 (billed on a Paid account past it), so no model carries a free badge by design.

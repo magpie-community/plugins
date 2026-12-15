@@ -143,7 +143,11 @@ async function openDB(path, readonly) {
   } catch (e) {
     if (typeof Bun !== "undefined") throw e
   }
-  const { DatabaseSync } = await import("node:sqlite")
+  // The name is joined at run time: a Bun without node:sqlite (1.3.9)
+  // resolves a literal import() in a file it runs as its entry point, even
+  // one it never reaches, and fails to load the file (plugins#2374).
+  const nodeSqlite = ["node", "sqlite"].join(":")
+  const { DatabaseSync } = await import(nodeSqlite)
   return new DatabaseSync(path, { readOnly: readonly })
 }
 

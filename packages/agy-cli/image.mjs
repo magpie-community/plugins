@@ -5,7 +5,7 @@ import { OneshotAgyError, runOneshotAgySession } from "./oneshot-acp.mjs"
 export const IMAGE_MODEL_ID = "gemini-3.1-flash-image"
 export const IMAGE_MODEL_NAME = "Gemini 3.1 Flash Image"
 const IMAGE_NPM = "@ai-sdk/openai-compatible"
-const IMAGE_OUTPUT_PREFIX = "magpie_generated"
+const IMAGE_OUTPUT_PREFIX = "generated_image"
 const MAX_REFERENCE_IMAGES = 3
 const MAX_DRAWINGS = 4
 const MAX_REFERENCE_BYTES = 32 * 1024 * 1024
@@ -493,7 +493,7 @@ function sameBytes(a, b) {
   return Buffer.compare(a, b) === 0
 }
 
-// Prefer outputs matching the requested ImageName prefix (magpie_generated) so
+// Prefer outputs matching the requested ImageName prefix (generated_image) so
 // a copied reference image or view_file artifact in brain/ cannot win by mtime.
 // When references are present (/images/edits), never return a file whose bytes
 // match a reference image and never fall back to unprefixed files, since a
@@ -520,7 +520,7 @@ function configuredImageTimeout() {
 async function runOneImageAgy(parsed, deps, signal) {
   return runOneshotAgySession({
     label: "image generation",
-    tempPrefix: "magpie-agy-image-",
+    tempPrefix: "agy-image-",
     instructions: IMAGE_INSTRUCTIONS,
     allowedTools: IMAGE_TOOLS,
     driverEnvVar: "AGY_BRIDGE_IMAGE_DRIVER",

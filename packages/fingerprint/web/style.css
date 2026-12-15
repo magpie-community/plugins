@@ -84,12 +84,11 @@ textarea:focus-visible {
   color: var(--muted);
   line-height: 1;
 }
+/* At the end of <body>, placed from its trigger (AppMenu.tsx, place): the
+   panels clip what overflows them, and the cards beside one draw over it. */
 .app-menu-list {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: 100%;
+  position: fixed;
+  z-index: 1000;
   max-height: 280px;
   overflow: auto;
   padding: 4px;
@@ -111,6 +110,12 @@ textarea:focus-visible {
   color: var(--fg);
   text-align: left;
   cursor: pointer;
+}
+.app-menu-list > button > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .app-menu-list > button:hover,
 .app-menu-list > button:focus-visible,

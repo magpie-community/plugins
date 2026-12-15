@@ -1,3 +1,4 @@
+import { browserInstallations, browserName } from "./browser-runtime.mjs"
 /**
  * 书生·端砚 TokenPlan for OpenCode and magpie.
  *
@@ -32,6 +33,9 @@ import { cardOf } from "./lib/quota.mjs"
 import { ensureKey, pruneKeys } from "./lib/keys.mjs"
 import { precheckImages, rewriteBodyChanged, rewriteBodyObj, translateError } from "./lib/preflight.mjs"
 import {
+  browserCandidates,
+  openCdpConsole,
+  waitForToken,
   jwtExp,
   readUaaToken,
   requireBrowser,
@@ -171,6 +175,10 @@ function maskUser(value) {
   return s
 }
 
+function browserSelectEntries(paths) {
+  return browserInstallations(paths).map(({ path, label }) => ({ value: path, hint: path, label }))
+}
+
 export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) {
   // The three switches live in the provider editor (auth.options below) and
   // are read at the moment they matter — sign-in reads create/prune, renewal
@@ -201,6 +209,9 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   // test hooks: the silent renewal in place of the headless browser, and the
   // clock the renewal holds are timed by
   const renewSessionFn = typeof options.renewSession === "function" ? options.renewSession : renewSession
+  const signInWithBrowserFn = typeof options.signInWithBrowser === "function" ? options.signInWithBrowser : signInWithBrowser
+  const endpoint = process.env.INKSTONE_BROWSER_CDP?.trim()
+  const consoleURL = `${ENDPOINTS.console}/token-plan/home`
   const now = typeof options.now === "function" ? options.now : Date.now
 
   const log = (level, message) => {
@@ -258,15 +269,17 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   const save = async (auth) => {
     if (typeof client?.auth?.set !== "function") return false
     try {
-      await client.auth.set({ path: { id: PROVIDER_ID }, body: auth })
-      return true
+      const result = await client.auth.set({ path: { id: PROVIDER_ID }, body: auth })
+      return !result?.error && result?.data !== false
     } catch {
       return false
     }
   }
 
   // 桶键用凭据指纹而不是显示名：两个账号可能同名，凭据不会。
-  const bucketOf = (auth) => fingerprint(apiKeyOf(auth) || uaaTokenOf(auth) || JSON.stringify(auth))
+  const bucketOf = (auth) => auth.metadata?.browserContextId
+    ? fingerprint(JSON.stringify([auth.accountId, auth.metadata.browserContextId, uaaTokenOf(auth)]))
+    : fingerprint(apiKeyOf(auth) || uaaTokenOf(auth) || JSON.stringify(auth))
   /** The account's hold, while it holds: none once its console token changed. */
   const holdOf = (auth) => {
     const bucket = bucketOf(auth)
@@ -298,12 +311,42 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
       : `inkstone: silent renewal failed; the next one waits ${Math.round(wait / 60_000)} min`)
   }
 
+  // Display names and pasted model keys can be shared by unrelated console users.
+  const consoleId = data => {
+    const user = firstNonEmpty(data?.uid, data?.user_id, data?.id, data?.phone, data?.email)
+    if (!user || user.includes("*")) throw new Error("InkStone did not confirm the console identity")
+    return `inkstone-${fingerprint(user)}`
+  }
+
+  async function renewCdp(auth, getAuth, before) {
+    const browserContextId = auth.metadata.browserContextId
+    if (!endpoint || !browserContextId || !before || !auth.accountId) return ""
+    let session, keep = false
+    try {
+      session = await openCdpConsole({ endpoint, browserContextId, before, url: consoleURL })
+      const token = await waitForToken(session, { timeoutMs: Math.min(loginTimeoutMs, 20000), want: t => t !== before })
+      const { data } = await usersValidate(token)
+      if (consoleId(data) !== auth.accountId) return ""
+      const current = await getAuth()
+      if (current?.accountId !== auth.accountId || current.metadata?.browserContextId !== browserContextId ||
+          apiKeyOf(current) !== apiKeyOf(auth) || uaaTokenOf(current) !== before) return ""
+      const next = putToken({ ...current, metadata: { ...current.metadata, browserContextId: session.browserContextId } }, token)
+      if (!await save(next)) return ""
+      keep = true
+      return token
+    } catch {
+      return ""
+    } finally {
+      await session?.close(keep).catch(() => {})
+    }
+  }
+
   /**
    * 静默续期（单飞，按账号分桶）：保留的 SSO 会话还在，就换一张新的 uaa-token。
    * 失败后按账号退避，会话没了就停到重新登录（AlanWang1027713 on X：会话
    * 过期后每次额度刷新都开一次 headless 浏览器，40 分钟 23 次）。
    */
-  const renew = async (auth) => {
+  const renew = async (auth, getAuth) => {
     if (!keepSignInOn()) return ""
     const bucket = bucketOf(auth)
     const inflight = renewing.get(bucket)
@@ -313,7 +356,13 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     const sign = uaaTokenOf(auth)
     const flight = (async () => {
       try {
-        const { token, reason } = await renewSessionFn({ browserPath, log })
+        if (auth.metadata?.browserContextId != null) {
+          const token = await renewCdp(auth, getAuth, sign)
+          if (token) held.delete(bucket)
+          else hold(auth, sign, "failed")
+          return token
+        }
+        const { token, reason } = await renewSessionFn({ browserPath: auth?.metadata?.browser || browserPath, log })
         if (!token) {
           // no profile or a sign-in in progress opened no browser: nothing to hold
           if (reason !== "no-profile" && reason !== "busy") hold(auth, sign, reason === "gone" ? "gone" : "failed")
@@ -338,7 +387,18 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             holder?.data?.name, holder?.data?.username, holder?.data?.nickname, holder?.data?.phone, holder?.data?.email,
           )
           if (holderName && holderName !== expecting) {
-            log("warn", "inkstone: the renewed session belongs to a different account, skipping")
+            // 串号归因：续期 profile 服务「最后一次浏览器登录」的账号。
+            //   · 本账号也是浏览器登录的 → 它的会话被后来的登录顶掉了；
+            //   · 本账号是粘贴 token 的（source:"manual"）→ 它从来没有
+            //     浏览器会话，续期天然拿不到它的 token。
+            // 恢复路径都是重新浏览器登录该账号（窗口是干净的一次性 profile）。
+            const how = auth?.source === "manual" || auth?.metadata?.source === "manual"
+              ? `this account was signed in by paste and has no browser session of its own`
+              : `the shared browser profile now holds the other account's sign-in`
+            log(
+              "warn",
+              `inkstone: the renewed session belongs to ${holderName}, not ${expecting} — ${how}; sign in again for this account`,
+            )
             hold(auth, sign, "gone")
             return ""
           }
@@ -358,12 +418,12 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     return flight
   }
 
-  const ensureFreshToken = async (auth) => {
+  const ensureFreshToken = async (auth, getAuth) => {
     const token = uaaTokenOf(auth)
     if (!token) return ""
     if (tokenFresh(token, EARLY_MS, now())) return token
     log("info", "inkstone: console token is near expiry; renewing silently")
-    return (await renew(auth)) || token
+    return (await renew(auth, getAuth)) || token
   }
 
   const sessionExpired = () => ({
@@ -374,7 +434,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   })
 
   const readQuota = async (getAuth, auth, depth = 0) => {
-    let token = await ensureFreshToken(auth)
+    let token = await ensureFreshToken(auth, getAuth)
     if (!token) {
       return {
         plan: "墨点计划 (Token Plan)",
@@ -413,7 +473,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           const fresh = await getAuth()
           const next = uaaTokenOf(fresh)
           if (next && next !== token) return await readQuota(getAuth, fresh, depth + 1)
-          const renewed = await renew(auth)
+          const renewed = await renew(auth, getAuth)
           if (renewed && renewed !== token) return await readQuota(getAuth, putToken(structuredClone(auth), renewed), depth + 1)
         }
         return sessionExpired()
@@ -450,73 +510,109 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   }
 
   /**
-   * 两个浏览器登录方式共用的 authorize：display 与候选浏览器的预检、
-   * 开窗指令、回调里的建 Key。差别只在粘贴的 Key（零提示方式为空）。
+   * 浏览器选择 prompt 的 options：本机真实存在的浏览器（Edge 优先），
+   * 测试注入的 browserList 优先；一个都没有就退回机器默认查找。
    */
-  const browserAuthorize = (pasted) => {
-    if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+  const browserSelectOptions = endpoint ? undefined : (() => {
+    try {
+      const list = browserList ? browserList() : browserCandidates()
+      if (Array.isArray(list) && list.length) {
+        return browserSelectEntries(list)
+      }
+    } catch {
+      /* fall through to machine default */
+    }
+    return undefined
+  })()
+
+  // One browser -> no prompt: the host draws a button per option and would
+  // only offer the single choice again. Two or more -> the user picks which
+  // one; none -> the host would map an undefined options list, and
+  // authorize's "none is installed" error is the message worth showing.
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
+
+  /**
+   * 两个浏览器登录方式共用的 authorize：display 与候选浏览器的预检、
+   * 开窗指令、回调里的建 Key。差别只在粘贴的 Key（第一个方式为空）。
+   */
+  const browserAuthorize = (pasted, chosenBrowser) => {
+    const exe = typeof chosenBrowser === "string" && chosenBrowser.trim() ? chosenBrowser.trim() : browserPath
+    if (!endpoint && process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
       return {
         type: "failed",
         error:
           'The browser sign-in needs a display, and this machine has none. Sign in with "API key only", or with "API key + console token" to also get the ink-credit card.',
       }
     }
-    try {
-      // an empty list fails here, before the host is told a window opened
-      requireBrowser(browserPath, browserList ? { candidates: browserList } : undefined)
-    } catch (e) {
-      return { type: "failed", error: cleanDetail(e?.message ?? e) }
+    if (!endpoint) {
+      try {
+        // an empty list fails here, before the host is told a window opened
+        requireBrowser(exe, browserList ? { candidates: browserList } : undefined)
+      } catch (e) {
+        return { type: "failed", error: cleanDetail(e?.message ?? e) }
+      }
     }
     // The browser work runs in the callback: the host's authorize call
     // has a short deadline, while a sign-in can take minutes.
     return {
       url: "",
       opened: true,
-      instructions:
-        process.platform === "win32"
+      instructions: endpoint
+        ? "请在外部 Chromium 的独立标签页中登录 InkStone 控制台。验证通过后标签页会自动关闭。"
+        : process.platform === "win32"
           ? "A browser window opens on the InkStone console. Sign in there (password, SMS or QR code); the plugin reads the completed sign-in by itself and closes the window. You do not need to close it. After the sign-in the plugin creates an ink-* API key on your account — the plaintext is shown once, and the plugin keeps it for you."
           : "A browser window opens on the InkStone console. Sign in there (password, SMS or QR code); the plugin watches the profile's cookie store and closes the window itself within about half a minute of the console session landing (Chrome writes cookies to disk on a timer) — you can leave the window open. After the sign-in the plugin creates an ink-* API key on your account — the plaintext is shown once, and the plugin keeps it for you.",
       method: "auto",
       async callback(_code, { signal } = {}) {
-        let token = ""
+        let token, session, keep = false
         try {
-          token = await signInWithBrowser({
-            browserPath,
-            keepSignIn: keepSignInOn(),
-            timeoutMs: loginTimeoutMs,
-            waitForLogin: typeof waitForLogin === "function" ? waitForLogin : undefined,
-            signal,
-            log,
-          })
-        } catch (e) {
-          if (e?.cancelled) return { type: "failed", error: "the sign-in was cancelled" }
-          return { type: "failed", error: cleanDetail(`InkStone sign-in: ${e?.message ?? e}`) }
-        }
-        try {
+          if (endpoint) {
+            session = await openCdpConsole({ endpoint, url: consoleURL })
+            token = await waitForToken(session, { timeoutMs: loginTimeoutMs, signal })
+          } else {
+            token = await signInWithBrowserFn({
+              browserPath: exe,
+              keepSignIn: keepSignInOn(),
+              timeoutMs: loginTimeoutMs,
+              waitForLogin: typeof waitForLogin === "function" ? waitForLogin : undefined,
+              signal,
+              log,
+            })
+          }
           const user = await usersValidate(token).catch(() => null)
           const data = user?.data ?? {}
           const username = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email)
-          // 如果账号段读不出，拿 token 的指纹兜底：保证两账号前缀永远不撞。
-          const accountIdent = username || `anon-${fingerprint(token).slice(0, 8)}`
+          const accountIdent = session ? consoleId(data) : username || `anon-${fingerprint(token).slice(0, 8)}`
           const apiKey = await ensureKey(token, accountIdent, {
             apiKey: pasted,
             create: createKeyOn(),
             prune: pruneOn(),
             log,
           })
-          return {
+          const result = {
             type: "success",
             access: apiKey,
             refresh: "",
             expires: 0,
             apiKey,
             uaaToken: token,
-            accountId: username || `inkstone-${fingerprint(apiKey)}`,
+            accountId: session ? accountIdent : username || `inkstone-${fingerprint(apiKey)}`,
             username,
             source: "browser",
           }
+          if (session) {
+            if (signal?.aborted || !(await session.pages()).length) return { type: "failed", error: "the sign-in was cancelled" }
+            result.metadata = { browserContextId: session.browserContextId }
+            keep = keepSignInOn()
+          } else if (exe) result.metadata = { browser: exe }
+          return result
         } catch (e) {
+          if (e?.cancelled) return { type: "failed", error: "the sign-in was cancelled" }
           return { type: "failed", error: cleanDetail(`InkStone sign-in: ${e?.message ?? e}`) }
+        } finally {
+          await session?.close(keep).catch(() => {})
         }
       },
     }
@@ -635,21 +731,23 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           type: "oauth",
           label: "Browser sign-in (ink credits + creates an API key)",
           /**
-           * 零提示：点一下直接开窗，登录后自动建 ink-* Key。与 sensenova、
-           * cursor、cline 的浏览器登录同款——生态惯例是浏览器登录不问问题。
+           * 选一个本机浏览器来登录（Edge 优先）；第二个浏览器方式也会问。
+           * 两个方式都保留：第一个登录后自动建 Key，第二个可粘贴已有 Key。
            */
-          authorize() {
-            return browserAuthorize("")
+          prompts: browserPrompt,
+          authorize(inputs) {
+            return browserAuthorize("", inputs?.browser)
           },
         },
         {
           type: "oauth",
           label: "Browser sign-in + reuse an existing API key",
           /**
-           * 浏览器登录前可粘贴已有 Key（留空则自动新建）。唯一一个先问
-           * 一句再开窗的浏览器方式；不想被问就用上一个。
+           * 浏览器登录前可粘贴已有 Key（留空则自动新建）。两个浏览器方式
+           * 都会先问用哪个浏览器；这个多问一个可选的 Key。
            */
           prompts: [
+            ...browserPrompt,
             {
               type: "password",
               key: "apiKey",
@@ -663,7 +761,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             },
           ],
           authorize(inputs) {
-            return browserAuthorize(normalizeApiKey(inputs?.apiKey))
+            return browserAuthorize(normalizeApiKey(inputs?.apiKey), inputs?.browser)
           },
         },
         {
@@ -739,6 +837,15 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
               const data = user?.data ?? {}
               const accountId = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email, `inkstone-${fingerprint(key)}`)
               const username = firstNonEmpty(data.name, data.username)
+              // 粘贴的 token 没有浏览器 SSO 会话：续期 profile 不被这个账号
+              // 认领（那需要真实登录），它也不会有静默续期——续期 profile
+              // 里装的是「最后一次浏览器登录」的账号，这个账号的续期核对会
+              // 如实读到别人并 hold(gone)。token 本身 20 天有效，到期重登。
+              // 这里把话说在前头，别让用户以为粘贴完就能自动续。
+              log(
+                "info",
+                `inkstone: ${username || accountId} signed in by paste — no browser session, no silent renewal for this account; the token works until it expires${username ? " (the renewal profile still serves the last browser sign-in)" : ""}`,
+              )
               return {
                 type: "success",
                 key,
@@ -773,8 +880,12 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
       async checkin(getAuth) {
         const auth = await getAuth?.()
         if (!auth) return { outcome: "failed", message: "sign in again" }
-        const token = await ensureFreshToken(auth)
+        const token = await ensureFreshToken(auth, getAuth)
         if (!token) return { outcome: "failed", message: "sign in again" }
+        // Renewal can fall back to the old token while it is still valid (#2472).
+        if (!tokenFresh(token, 0, now())) {
+          return { outcome: "failed", message: "InkStone console session expired. Sign in again to claim free credits." }
+        }
         try {
           const res = await freeGrant(token)
           // 控制台前端明确检查 has_received：为 true 表示已领到。
@@ -807,5 +918,6 @@ export const _internal = {
   ENDPOINTS,
   PROVIDER_ID,
   NPM,
+  browserName,
 }
 

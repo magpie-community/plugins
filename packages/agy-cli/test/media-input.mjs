@@ -31,7 +31,7 @@ const workspaceOf = (kit, entry) => kit.acpSpawns[entry.spawn].cwd
 // the tools the session's tool gate lets through (agy's default agent:
 // default-agent.mjs), as its hook command names them
 const agentTools = (kit, entry) => {
-  const command = JSON.parse(fs.readFileSync(path.join(workspaceOf(kit, entry), ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  const command = JSON.parse(fs.readFileSync(path.join(workspaceOf(kit, entry), ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
   return command.slice(command.indexOf("tool-gate.mjs'") + "tool-gate.mjs'".length).trim().replace(/'/g, "")
 }
 const NO_MEDIA = "mcp_ide-tools_*"
@@ -167,7 +167,7 @@ test("a session parked by a host from before video resumes for a conversation wi
     const first = prompts(kit).at(-1)
     for (const proc of [...kit.module.__agyTestAllProcs]) await proc.stop()
     // the old host parked the conversation's last turn: its entry has no media
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "sessions.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "sessions.json")
     const state = JSON.parse(fs.readFileSync(file, "utf8"))
     for (const entry of state.entries) { delete entry.media; entry.at++ }
     fs.writeFileSync(file, JSON.stringify(state))

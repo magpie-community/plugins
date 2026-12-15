@@ -4489,6 +4489,57 @@ test("0.2.30: a CN card whose acceleration host is down is read and claimed on a
   expect(up2.cards().map((s) => s.host)).toEqual(["autoglm-api.autoglm.ai"])
 })
 
+// plugins#2342: 失败的签到以前只剩状态。最后一份回复说了什么要上卡，回复里
+// 回显的 token 必须打码；正文读不出来时要说「读不出来」，不能当成空回复。
+test("plugins#2342: a failed check-in carries the HTTP status and the last reply's own words", async () => {
+  const auth = claimAuth("card-said")
+  const up = cardUpstream({
+    complete: () => new Response('{"message":"风控拦截"}', { status: 500 }),
+    card: () => new Response(`{"message":"服务暂不可用（会话 ${auth.access}，Bearer plainvalue）"}`, { status: 502 }),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => auth)
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("签到接口无响应（HTTP 500：风控拦截）")
+  expect(r.message).toContain("连续签到卡片无响应（HTTP 502：服务暂不可用")
+  expect(r.message).toContain("Bearer …")
+  expect(r.message).not.toContain("plainvalue")
+  expect(r.message).not.toContain(auth.access)
+
+  // 正文读不出来：说清是读不出来，而不是空回复
+  const up2 = cardUpstream({
+    card: () => ({ status: 502, ok: false, text: async () => { throw new Error("socket hang up") } }),
+  })
+  const r2 = await withUpstream(up2, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-unreadable"))
+  })
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("连续签到卡片无响应（HTTP 502：回复读不出来（socket hang up））")
+})
+
+// plugins#2342: 页面标签不进消息，长正文在 200 字处截断；回复里一个不是本账号
+// access token 的 JWT 也要打码（access token 自己是 JWT，上一条的打码先挡住了它）。
+test("plugins#2342: an HTML reply loses its tags and is cut short, and a JWT of its own is masked", async () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhYmMifQ", "c2lnbmF0dXJl"].join(".")
+  const run = (card) => withUpstream(cardUpstream({ card }), async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-page"))
+  })
+  const page = await run(() => new Response(`<html><body><h1>502 Bad Gateway</h1><p>${"x".repeat(300)}</p></body></html>`, { status: 502 }))
+  expect(page.outcome).toBe("failed")
+  expect(page.message).toContain("连续签到卡片无响应（HTTP 502：502 Bad Gateway ")
+  expect(page.message).not.toContain("<")
+  expect(page.message).toMatch(/x{180}…/)
+  expect(page.message).not.toContain("x".repeat(201))
+  const token = await run(() => new Response(`{"message":"refused ${jwt}"}`, { status: 503 }))
+  expect(token.outcome).toBe("failed")
+  expect(token.message).toContain("连续签到卡片无响应（HTTP 503：refused ")
+  expect(token.message).not.toContain("eyJzdWIiOiJhYmMifQ")
+})
+
 test("0.2.30: a round retried after a token refresh never claims the card a second time", async () => {
   const freshAccess = claimJwt("card-renew-fresh")
   let stage = "old"

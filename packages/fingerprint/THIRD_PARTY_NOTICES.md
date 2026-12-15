@@ -145,4 +145,5 @@ are copied unchanged from the npm `lmfpd-sdk@0.2.0` package, published from
 of the upstream declarations. Its runtime bundle includes `fzstd`; both MIT
 notices are preserved above. The SDK is vendored so repository tests and plugin
 installation require no dependency installation. The reference bank is fetched
-only on explicit download or an uncached run, or supplied locally with `bankSource`.
+only on explicit download, or on a run with no snapshot or one last checked over a
+day ago, or supplied locally with `bankSource`.

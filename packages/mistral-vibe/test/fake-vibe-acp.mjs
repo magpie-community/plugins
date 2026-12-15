@@ -9,6 +9,9 @@
 //   TOOL <name> <json>    call tools.mcp_host.<name>(json) through the MCP
 //                         server in VIBE_MCP_SERVERS, asking first, and
 //                         answer "RESULT: <the tool's text>"
+//   ON_REPLAY TOOL <name> <json>
+//                         in an earlier message, call this tool when a
+//                         new prompt replays that message with a tool result
 //   ASKBASH               ask to run bash, and answer what was chosen
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW                  wait for session/cancel
@@ -46,10 +49,23 @@
 // VIBE_HOME/model_catalog_cache.json VIBE_BRIDGE_STUB_CATALOG_MS later,
 // with no config_option_update unless VIBE_BRIDGE_STUB_CATALOG_NOTIFY is
 // set. From then on its models are offered instead of the built-in ones.
+//
+// With VIBE_BRIDGE_STUB_MEDIUM_ONLY set it reads no catalog in VIBE_HOME
+// and offers Mistral Medium 3.5 alone, as the vibe-acp in gandli's error
+// did (one set by VIBE_ACP_PATH that is older, or one whose catalog Mistral
+// filters for the account).
+//
+// A model it doesn't have is refused as Vibe refuses it
+// (vibe/app_server/_config_write.py, raised to ACP as InvalidRequestError).
 import fs from "node:fs"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
+
+if (process.argv.includes("--version")) {
+  process.stdout.write(`vibe-acp ${process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0"}\n`)
+  process.exit(0)
+}
 
 const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
 const log = (entry) => {
@@ -67,10 +83,11 @@ const ask = (method, params) => new Promise((resolve) => {
 })
 const update = (sessionId, u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } })
 
+const OLD = !!process.env.VIBE_BRIDGE_STUB_MEDIUM_ONLY
 const MODELS = [
   { value: "mistral-medium-3.5", name: "Mistral Medium 3.5", description: "mistral-vibe-cli-latest", _meta: { thinking_levels: ["off", "high"] } },
   { value: "mistral-large-4-0", name: "Mistral Large 4", description: "mistral-large-4-0", _meta: { thinking_levels: ["low", "medium", "high"] } },
-]
+].filter((m) => !OLD || m.value === "mistral-medium-3.5")
 
 // The account's catalog, as Vibe keeps it (keyed_json_cache.py), under
 // the key's principal (sha256, 32 hex digits).
@@ -80,6 +97,7 @@ const principal = createHash("sha256").update(process.env.MISTRAL_API_KEY || "")
 let catalog = null // the catalog's models as model options, once there is one
 let aliases = new Map() // a catalog alias → its model's id
 function loadCatalog() {
+  if (OLD) return
   try {
     const payload = JSON.parse(fs.readFileSync(CACHE, "utf8"))[principal]?.payload
     if (!payload) return
@@ -93,7 +111,7 @@ function loadCatalog() {
 loadCatalog()
 let fetching = false
 function fetchCatalog(sessionId) {
-  if (!CATALOG || catalog || fetching) return
+  if (OLD || !CATALOG || catalog || fetching) return
   fetching = true
   setTimeout(() => {
     let entries = {}
@@ -223,11 +241,48 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `bash: ${answer.outcome?.optionId ?? answer.outcome?.outcome}` } })
     return done()
   }
-  const m = /^TOOL (\S+) (.*)$/.exec(last)
+  // TWO name {a} {b} ms: one program that runs two calls at once, the
+  // second's notice coming ms after the first's (Promise.all over a
+  // runtime slower to reach its second call than the bridge's batch)
+  const two = /^TWO (\S+) (\{[^}]*\}) (\{[^}]*\}) (\d+)$/.exec(last)
+  if (two) {
+    const server = startMcp()
+    await server.ready
+    const safe = two[1].replace(/[^A-Za-z0-9_$]/g, "_")
+    const runId = "effect-" + randomUUID()
+    update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: "two" }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })
+    step(1000, 20, 600)
+    meter()
+    const one = async (args, wait) => {
+      if (wait) await new Promise((r) => setTimeout(r, wait))
+      const callId = "effect-" + randomUUID()
+      update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: callId, title: `mcp_host.${safe}`, kind: "other", status: "in_progress", rawInput: JSON.parse(args), _meta: { tool_name: `mcp_host.${safe}`, effect_kind: "tool" } })
+      const answer = await ask("session/request_permission", { sessionId: p.sessionId, toolCall: { toolCallId: callId }, options: OPTIONS })
+      log({ kind: "permission", tool: safe, answer })
+      if (answer.outcome?.optionId !== "allow_once") return "DENIED"
+      const r = await server.call("tools/call", { name: safe, arguments: JSON.parse(args) })
+      const out = (r.result?.content || []).map((c) => c.type === "text" ? c.text : `[${c.type}]`).join("")
+      log({ kind: "tool-result", tool: safe, result: r.result })
+      return out + (r.result?.isError ? " (error)" : "")
+    }
+    const outs = await Promise.all([one(two[2], 0), one(two[3], Number(two[4]))])
+    update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `RESULTS: ${outs.join(" | ")}` } })
+    return done([1100, 4, 1000])
+  }
+  // A replay includes the client's result. Follow the earlier instruction
+  // instead of repeating the tool call that produced that result.
+  const tool = /^\[tool result \(/m.test(text)
+    ? /^ON_REPLAY (TOOL .+)$/m.exec(text)?.[1] ?? last
+    : last
+  const m = /^TOOL (\S+) (.*)$/.exec(tool)
   if (m) {
     const server = startMcp()
     await server.ready
     const safe = m[1].replace(/[^A-Za-z0-9_$]/g, "_")
+    if (!server.tools.some((t) => t.name === safe)) {
+      update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `TOOL NOT LISTED: ${safe}` } })
+      return done()
+    }
     const args = JSON.parse(m[2])
     const runId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: `return await tools.mcp_host.${safe}(${m[2]})` }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })
@@ -280,7 +335,7 @@ function handle(m) {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: false }, sessionCapabilities: { list: {}, fork: {}, close: {} } },
         authMethods: [{ id: "browser-auth", name: "Sign in" }],
-        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: "3.2.0" },
+        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0" },
       } })
     case "session/new": {
       if (process.env.MISTRAL_API_KEY === "exit-key") process.exit(3)
@@ -301,7 +356,10 @@ function handle(m) {
       if (p.configId === "model") {
         // the app server resolves the name, a catalog alias included
         const model = models().find((x) => x.value === (aliases.get(p.value) ?? p.value))
-        if (!model) return send({ jsonrpc: "2.0", id: m.id, error: { code: -31002, message: `invalid model ${p.value}` } })
+        if (!model) {
+          const available = models().map((x) => x.value).sort().join(", ")
+          return send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: `Unknown model: ${p.value}. Available: ${available}` } })
+        }
         s.model = model.value
         if (!model._meta.thinking_levels.includes(s.thinking)) s.thinking = model._meta.thinking_levels.at(-1)
       } else if (p.configId === "thinking") s.thinking = p.value

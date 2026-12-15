@@ -88,3 +88,25 @@ test("只对 chat/completions 路径瘦身", () => {
   assert.equal(isChatCompletionUrl("https://api.meoo.host/meoo-ai/compatible-mode/v1/chat/completions"), true)
   assert.equal(isChatCompletionUrl("https://api.meoo.host/meoo-ai/compatible-mode/v1/models"), false)
 })
+test("tool 结果延伸到末尾时，不丢发起它的 assistant（避免孤儿 tool）", () => {
+  const body = {
+    messages: [
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "c1", type: "function", function: { name: "shell", arguments: "{}" } }],
+      },
+      { role: "tool", tool_call_id: "c1", content: "x".repeat(MAX_BODY_BYTES) },
+      { role: "tool", tool_call_id: "c1", content: "y".repeat(MAX_BODY_BYTES) },
+    ],
+  }
+  const out = shrinkChatBody(body, 1000)
+  assert.ok(out.messages.some((m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length))
+  for (const m of out.messages) {
+    if (m.role !== "tool") continue
+    const owner = out.messages.some(
+      (x) => x.role === "assistant" && Array.isArray(x.tool_calls) && x.tool_calls.some((t) => t.id === m.tool_call_id),
+    )
+    assert.ok(owner)
+  }
+})

@@ -504,7 +504,7 @@ export function createJumper(opts = {}) {
   function readLiveFiles() {
     const home = homeDir()
     const bySession = new Map()
-    for (const d of [".claude", ".qoder", ".qoder-cn", ".workbuddy", ".codebuddy"]) {
+    for (const d of [".claude", ".qoder", ".qoder-cn", ".workbuddy", ".workbuddy-ai", ".codebuddy"]) {
       const dir = join(home, d, "sessions")
       if (!existsSync(dir)) continue
       let names = []

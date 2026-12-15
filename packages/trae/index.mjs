@@ -94,6 +94,17 @@ const SITES = {
     // deepseek-v4.1-flash.
     clientVersion: "0.1.69",
     clientVersionCode: "20260917",
+    // the Trae CN IDE the list is asked as a second time, for the models
+    // Trae lists only to a 3.4.x IDE: on one Free account on 2026-12-09
+    // (plugins#2241, surge-me), the same batch_get_detail_param with only
+    // the four version headers changed listed 88 models as SOLO 0.1.69 and
+    // 101 as this IDE, the extra ones (Kuka-T, deepseek-v4.1-flash-350K to
+    // -500K, glm-5.3_advisor, search_agent_dpsk_v4.1_flash) all in
+    // solo_agent, and nothing SOLO's list had left out. A chat with such a
+    // model as SOLO answered 4001 on every function, as this IDE 200 (and a
+    // place in Trae's queue), so it is asked as the IDE that lists it. Every
+    // model SOLO lists keeps SOLO's identity.
+    ideClient: { version: "3.4.30", code: "20261201" },
     pluginVersion: "2.3.24254",
     brand: "ASUS TUF Gaming A15 FA507RM_FA507RM",
     // the IDE's chat functions: the classic IDE's agent, then SOLO's Work
@@ -245,6 +256,9 @@ const SITES = {
           const w = { name: "Credits", used: Math.max(0, Math.min(100, (c.used / c.limit) * 100)), amount: round(c.used), limit: round(c.limit), unit: "credits" }
           if (c.until) w.resetsAt = new Date(c.until).toISOString()
           if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+          // credits given for nothing are left: magpie spends this account
+          // first in a group that spends free quota first, whatever its plan
+          if (c.free) w.free = true
           out.windows = [w]
         }
         return out
@@ -332,7 +346,6 @@ const SITES = {
     regionOf: (s) => String(s?.region ?? s?.aiRegion ?? s?.Region ?? s?.AIRegion ?? "").trim(),
     // the international deployment also answers these
     lapsed: [1001, "1001", 20101, "20101", 401, "401"],
-    quota: [4008, "4008", 1005, "1005", 4011, "4011"],
     // where usage is asked, and which page it is (Global: the dollar
     // billing's entitlements)
     usage: {
@@ -466,7 +479,25 @@ function accountOf(info) {
 const SIGN_IN_TIMEOUT = 10 * 60 * 1000
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is renewed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
+// REFRESH_LEAD_MS: a sign-in whose refresh token is this close to its own end
+// is renewed before a request, though its access token may still have days
+// left. A lapse exactly at the JWT's 14-day end fits a refresh token that ends
+// sooner, and it fits just as well a refresh token another client's renewal
+// ended (which only shows when magpie first renews at the JWT's end). So the
+// refresh token's end is read and kept, and a request renews before it when it
+// falls first; once shipped, a reporter's stored refreshExpiresAt against the
+// JWT's exp settles which it was (plugins#2247). Renewing while the token still
+// lives gives a fresh pair, and its end moves ahead — but a token that lives
+// under this lead renews at half its life (refreshLead), not on every request.
+const REFRESH_LEAD_MS = 24 * 3600 * 1000
 const DAY = 24 * 3600 * 1000
+// leadFromLife is the lead a renewal earns: never more than half the refresh
+// token's own life, so a token that lives under REFRESH_LEAD_MS renews at its
+// halfway point, not on every request (each renewal signs Trae's other clients
+// out). It is kept with the sign-in (refreshLead) so every process reads it: a
+// new process, or a second one, that only saw the full day would renew a
+// short-lived token once more on its first request.
+const leadFromLife = (life) => (life > 0 ? Math.min(REFRESH_LEAD_MS, Math.floor(life / 2)) : REFRESH_LEAD_MS)
 // REREAD_MS is how long a list read keeps its answer before a request that
 // wants levels may read the list again: it holds whether the read produced an
 // entry for the model or not, so a list answering badly (or one that doesn't
@@ -495,15 +526,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // device is the machine an account signs in from, made once at sign-in and
 // named to trae.cn's authorization page, then sent with every request: a
 // fresh one each time is what the relays saw requests dropped for. Trae
-// CN's id has the shape its clients' have, 16 digits: the device service
-// gives the IDE a 15- or 16-digit one (iCubeAuthInfo://icube-dc:<id>, see
-// clientDevice), and Trae CN answers a check-in claim on a 19-digit id
-// 9074 where the same account and token on a 16-digit one are taken
-// (magpie-community/plugins#194). The check-in no longer goes on it: since
-// plugins#709 Trae CN refuses 16 digits there too, and ugDevice makes the
-// claim's 15-digit id. Trae's global site keeps the 19 digits it was signed
-// in with: nothing says its ids are shaped otherwise.
-const newDevice = (site) => ({ deviceId: digits(site?.id === "trae-cn" ? 16 : 19), machineId: randomBytes(16).toString("hex"), ...newDeviceKey() })
+// CN's clients register a 15-digit device id and a 64-hex machine id; a
+// self-generated device of that shape is let through, while the 16-digit id
+// and 32-hex machine id this made since 0.2.16 (19/32 before) were turned
+// away by the model host with 4011 (shown as 429) on the same account that
+// the official app could use (2026-12-11: a fresh 15/64 sign-in answered
+// llm_utils_chat 200). The shape isn't all that decides: on another
+// account a fresh 15/64 sign-in was answered 4011 too, as was every other
+// device tried, while the app answered (plugins#2409), and a 16/32 auth
+// on one machine kept working beside one refused (#2358). The check-in's
+// 15-digit ugDevice is this device when it is already 15 digits, else one
+// made from it. Trae's global site keeps
+// the 19 digits and 32 hex it was signed in with: nothing says its ids are
+// shaped otherwise.
+const newDevice = (site) => ({
+  deviceId: digits(site?.id === "trae-cn" ? 15 : 19),
+  machineId: randomBytes(site?.id === "trae-cn" ? 32 : 16).toString("hex"),
+  ...newDeviceKey(),
+})
 
 // ugDevice is the device id a Trae CN account's check-in goes on when this
 // machine's client isn't signed in as it: its own when that is already 15
@@ -521,16 +561,36 @@ const newDevice = (site) => ({ deviceId: digits(site?.id === "trae-cn" ? 16 : 19
 // digit is never 0 (a 0 would make it 14 digits as a number): it is the
 // account's own device in the shape Trae CN takes, not a new device to get
 // past a refusal, and a 9095 (this device is in for today) on it stays the
-// day's answer. The chat's pages and the renewal keep the device the
-// account signed in with (16 digits since 0.2.16, 19 before): nothing
-// measured says they want another, and the device is bound into the
-// renewed JWT.
+// day's answer. The renewal keeps the device the account signed in with:
+// it is bound into the renewed JWT.
 function ugDevice(a) {
   const id = String(a.deviceId ?? "")
   if (/^\d{15}$/.test(id)) return id
   if (!id && !a.uid) return id
   const n = BigInt("0x" + createHash("sha256").update(`trae-cn-device\0${id}\0${a.uid ?? ""}`).digest("hex").slice(0, 30))
   return String(100_000_000_000_000n + (n % 900_000_000_000_000n))
+}
+
+// chatDevice is the 0.2.71 chat shape (15 digits, 64 hex) made from the
+// account's own device. Login and renewal keep the stored device, and a
+// chat does not use this until a stored 16/32 device was answered 4011.
+// A 1001 on this device is not a device to stay on: the token was issued
+// for the stored one, and this combination is not known to be accepted. The
+// ids are the same every time, and the stored sign-in is not changed.
+function chatDevice(a, site) {
+  if (site?.id !== "trae-cn") return a
+  const deviceId = ugDevice(a)
+  if (!/^\d{15}$/.test(deviceId)) return a
+  const mid = String(a.machineId ?? "")
+  const machineId = /^[0-9a-f]{64}$/i.test(mid) ? mid : createHash("sha256").update(`trae-cn-machine\0${mid}\0${a.uid ?? ""}`).digest("hex")
+  if (deviceId === a.deviceId && machineId === a.machineId) return a
+  return { ...a, deviceId, machineId }
+}
+
+// oldShape is a sign-in stored as the 16-digit id and 32-hex machine id
+// 0.2.71 stopped making. Only that shape is ever asked as chatDevice.
+function oldShape(a) {
+  return /^\d{16}$/.test(String(a.deviceId ?? "")) && /^[0-9a-f]{32}$/i.test(String(a.machineId ?? ""))
 }
 
 // newDeviceKey is the device's key pair, an ECDSA P-256 one as the clients
@@ -555,6 +615,14 @@ function whenOf(v) {
   const n = Number(v)
   if (!Number.isFinite(n) || n <= 0) return 0
   return n < 1e11 ? n * 1000 : n
+}
+// endOf reads a refresh token's end the way a renewal's answer names it: a
+// value not in the future (1, now - 60s, a clock that ran ahead) is unknown,
+// 0, like a missing or malformed one — never an end already past, which would
+// make every request renew.
+function endOf(v) {
+  const t = whenOf(v)
+  return t > Date.now() ? t : 0
 }
 
 // jwtExp is a JWT's exp, in ms, 0 when it has none
@@ -588,6 +656,18 @@ function toAuth(s, site) {
     access: s.token,
     refresh: s.refresh,
     expires: s.expires || jwtExp(s.token) || Date.now() + DAY,
+    // the refresh token's own end, when the sign-in names one: read and kept,
+    // so a request renews before it when it falls first (refreshLead), not
+    // only before the access token's
+    ...(s.refreshExpiresAt ? { refreshExpiresAt: s.refreshExpiresAt } : {}),
+    // the lead that end earns, kept so every process renews it at the same
+    // point, not only the one that renewed it last
+    ...(s.refreshLead ? { refreshLead: s.refreshLead } : {}),
+    // the refresh token's end was already renewed for, and a renewal keeps the
+    // same token without moving the end (a device-bound one): not due again.
+    // Written as false when it cleared, so a merge over an older sign-in
+    // doesn't keep a stale true
+    refreshEndSettled: !!s.refreshEndSettled,
     accountId: s.name || s.uid,
     uid: s.uid,
     clientId: s.clientId || site.clientId,
@@ -613,6 +693,9 @@ function fromAuth(auth, site) {
     token: auth.access,
     refresh: auth.refresh ?? "",
     expires: Number(auth.expires) || 0,
+    refreshExpiresAt: Number(auth.refreshExpiresAt) || 0,
+    refreshLead: Number(auth.refreshLead) || 0,
+    refreshEndSettled: auth.refreshEndSettled === true,
     uid: String(auth.uid ?? ""),
     name: String(auth.accountId ?? ""),
     clientId: auth.clientId || site.clientId,
@@ -671,13 +754,60 @@ function errorOf(v) {
 const CN_LAPSED = [1001, "1001", 401, "401"]
 const lapsedCode = (code, site) => (site?.lapsed ?? CN_LAPSED).includes(code)
 const lapsedWords = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i
-const CN_QUOTA = [4008, "4008", 1005, "1005"]
-const quotaCode = (code, site) => (site?.quota ?? CN_QUOTA).includes(code)
+// quota: Trae refused for now, which goes out as a 429. 4008 is a quota
+// used up, 1005 a plan's refusal, and 4011 worded as a rate limit ("your
+// requests have exceeded the rate limit. Please wait and try again
+// later."), which both realms answer: Trae CN's went out as a 502
+// (orange27 on Discord, whose account still got it after 15 minutes and
+// ~10 calls that day, while the Trae CN app answered, so it may be a
+// refusal of this request and not a real limit; the cause isn't known).
+// Its words are passed on as Trae wrote them, so magpie reads a rate limit
+// (a short rest) and not a plan used up.
+const QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"]
+const quotaCode = (code) => QUOTA.includes(code)
+
+// Trae CN's 4011 reads as a rate limit, but it is often not one: accounts
+// were answered 4011 on every request for hours and days, a brand-new
+// account on its very first request, across a fresh sign-in, every device
+// shape, model and function, while Trae's own app answered on the same
+// account in the same minute (plugins#2409, #2358, #2204). What decides it
+// isn't known. So an account's 4011s are counted here, and once they have
+// gone on with nothing answered between for REFUSED_LONG, or the first of
+// them came after REFUSED_LONG with nothing asked, the error says so, and
+// what others found, instead of "try again later", and asks to be left
+// REFUSED_REST: magpie's few quick retries of a rate limit only spend
+// requests on it. Before then it is Trae's words with the code: a short
+// limit is not ruled out. Trae Global's 4011 has no such reports and is
+// left as it was.
+const REFUSED = [4011, "4011"]
+const REFUSED_LONG = 30 * 60_000
+const REFUSED_REST = 30 * 60_000
+// span is a while as the error says it: minutes, then hours, then days
+const span = (ms) => {
+  const m = Math.round(ms / 60_000)
+  if (m < 120) return `${m} minutes`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h} hours` : `${Math.round(h / 24)} days`
+}
+function refusedLong(site, message, run, now) {
+  const since = now - run.since
+  const saw = since >= REFUSED_LONG
+    ? `every request from this account for ${span(since)} was answered`
+    : `this account's first request in ${span(run.idle)}, and every one since, was answered`
+  return errorResponse(
+    429,
+    `${site.realm}: ${saw} 4011 ("${message}"), so this isn't a short rate limit and waiting a few minutes won't clear it. ` +
+      `Others who met it found Trae's own app still worked on the same account, and that signing in again didn't help (plugins#2409): ` +
+      `Trae CN may be refusing this account's requests from outside its app. Use the account in Trae's app, or another account, meanwhile.`,
+    null,
+    { "Retry-After": String(REFUSED_REST / 1000) },
+  )
+}
 const quotaWords = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
 // errorResponse is an OpenAI-style error, as the agent reads one
-const errorResponse = (status, message, signIn) => {
-  const headers = { "content-type": "application/json" }
+const errorResponse = (status, message, signIn, more = {}) => {
+  const headers = { "content-type": "application/json", ...more }
   if (signIn) headers["X-Magpie-Sign-In"] = signIn
   return new Response(JSON.stringify({ error: { message, type: status === 429 ? "rate_limit_error" : "api_error", code: null } }), { status, headers })
 }
@@ -709,6 +839,10 @@ async function exchange(refresh, clientId, site, host = site.hosts.auth) {
       token,
       refresh: r.RefreshToken ?? r.refreshToken ?? refresh,
       expires: whenOf(r.TokenExpireAt ?? r.tokenExpireAt) || jwtExp(token),
+      // the refresh token's own end, when the answer names one: read and kept,
+      // so a request renews before it when it falls first (refreshLead)
+      refreshExpiresAt: endOf(r.RefreshExpireAt ?? r.refreshExpireAt),
+      refreshLead: leadFromLife(endOf(r.RefreshExpireAt ?? r.refreshExpireAt) - Date.now()),
       clientId: r.ClientID ?? r.clientId ?? clientId,
       uid: String(info.UserID ?? info.userId ?? r.UserID ?? ""),
       name: String(info.ScreenName ?? info.screenName ?? ""),
@@ -786,10 +920,22 @@ async function boundExchange(a, site, host = site.hosts.auth) {
     const r = v.Result ?? v.result ?? {}
     const token = r.Token ?? r.token ?? ""
     if (res.ok && token) {
+      const refresh = r.RefreshToken ?? r.refreshToken ?? a.refresh
       return {
         token,
-        refresh: r.RefreshToken ?? r.refreshToken ?? a.refresh,
+        refresh,
         expires: whenOf(r.TokenExpireAt ?? r.tokenExpireAt) || jwtExp(token),
+        // the refresh token's own end: what the answer names, else — only
+        // when the same refresh token is kept (a device-bound renewal) — the
+        // one it had. A new token with no end named has an unknown one, never
+        // the old (ended) token's, which would renew on every request.
+        refreshExpiresAt: endOf(r.RefreshExpireAt ?? r.refreshExpireAt) || (refresh === a.refresh ? a.refreshExpiresAt || 0 : 0),
+        // the lead that end earns; a kept refresh token keeps the lead it had
+        refreshLead: endOf(r.RefreshExpireAt ?? r.refreshExpireAt)
+          ? leadFromLife(endOf(r.RefreshExpireAt ?? r.refreshExpireAt) - Date.now())
+          : refresh === a.refresh
+            ? a.refreshLead || 0
+            : 0,
         devicePublicKey: d.devicePublicKey,
         devicePrivateKey: d.devicePrivateKey,
       }
@@ -834,10 +980,18 @@ async function signedIn(q, device, site, { enterprise = false } = {}) {
   // (bare or not: namedHost), the first that is a Trae host
   const named = [q.get("host"), info.Host, ...(enterprise ? [q.get("consoleHost"), site.consoleHost] : [])]
   const host = named.map((h) => traeHost(namedHost(h))).find(Boolean) ?? ""
+  const namedEnd = endOf(jwt.RefreshExpireAt ?? jwt.refreshExpireAt ?? q.get("refreshExpireAt"))
   let s = {
     token: jwt.Token ?? jwt.token ?? "",
     refresh: jwt.RefreshToken ?? jwt.refreshToken ?? q.get("refreshToken") ?? "",
     expires: whenOf(jwt.TokenExpireAt ?? jwt.tokenExpireAt),
+    // the refresh token's own end, as the callback names it (the console's
+    // page sends refreshExpireAt in seconds): read and kept, so a request
+    // can renew before it when it falls first (refreshLead)
+    refreshExpiresAt: namedEnd,
+    // the lead that end earns, kept with the sign-in so every process renews
+    // it at the same point; a fresh sign-in has no end settled yet
+    ...(namedEnd ? { refreshLead: leadFromLife(namedEnd - Date.now()) } : {}),
     clientId: jwt.ClientID ?? jwt.clientId ?? q.get("clientId") ?? site.clientId,
     uid: String(info.UserID ?? info.userId ?? q.get("userId") ?? ""),
     name: String(info.ScreenName ?? info.screenName ?? ""),
@@ -963,8 +1117,223 @@ async function browserSignIn(site, { enterprise = false } = {}) {
 
 // ---- requests ---------------------------------------------------------------------
 
-// headers are the IDE's, for the account and its device
-function ideHeaders(a, site, extra = {}) {
+// An ask that never becomes an answer is asked again: the request didn't
+// reach Trae (fetch threw — no route, a reset, a socket closed under it),
+// Trae's edge answered with its own gateway's 502/503/504, or the answer's
+// stream stayed quiet through streamHead before writing one event. None of
+// the three says anything about the account or the model; all three come and
+// go on Trae's side, so the same ask a moment later is the answer.
+//
+// An ask whose stream wrote its first event is never asked again. From there
+// the agent is reading one answer: a second copy is that answer twice (and a
+// turn Trae bills twice), and half a reply followed by a whole one is worse
+// than the break. A break after that point is the turn's own — openai writes
+// the error into the stream and ends it.
+//
+// The retried ask is the same request, session_id and all (see conversation),
+// so Trae reads the attempts as one conversation and not as several. That is
+// why it is asked again rather than started over: a fresh session_id per
+// attempt is what Trae's usage detail shows as extra rows, and what its rate
+// limit counts against the account.
+//
+// The waits grow, and carry a little jitter so two agents that met one edge's
+// failure don't come back on the same millisecond.
+const ASK_TRIES = 3
+const ASK_WAITS = [400, 1200]
+function askTries() {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_ASK_TRIES ?? "", 10)
+  return Number.isFinite(n) && n >= 1 ? n : ASK_TRIES
+}
+function askWait(attempt) {
+  return ASK_WAITS[Math.min(attempt - 1, ASK_WAITS.length - 1)] + Math.floor(Math.random() * 200)
+}
+// a failed ask of this one is Trae's own edge, not a word about the model
+const gatewayFailed = (status) => status === 502 || status === 503 || status === 504
+
+// pause is a wait a cancel cuts short, and one that doesn't hold the process
+// open: an agent that went away must not be answered a moment later
+function pause(signal, ms) {
+  return new Promise((done, no) => {
+    if (signal?.aborted) return no(signal.reason ?? new Error("aborted"))
+    let timer
+    const stop = () => {
+      clearTimeout(timer)
+      no(signal.reason ?? new Error("aborted"))
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", stop)
+      done()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener?.("abort", stop, { once: true })
+  })
+}
+
+// streamHead is how long Trae may take to write an answer's first event, and
+// streamIdle how long it may then stay quiet between events. A body that
+// stays open with nothing in it is a turn that never ends: the host waits on
+// a response whose stream never closes, and nothing here asked again. The
+// first wait is the wide one: a model that reasons for minutes before writing
+// its first event is answered, not cut. The quiet one bounds a stream that
+// started and then stopped, which is what a dead socket looks like.
+//
+// 0 turns a wait off, and an answer is then read to its own end as before.
+const streamHead = () => {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_STREAM_HEAD_MS ?? "", 10)
+  return Number.isFinite(n) && n >= 0 ? n : 300_000
+}
+const streamIdle = () => {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_STREAM_IDLE_MS ?? "", 10)
+  return Number.isFinite(n) && n >= 0 ? n : 120_000
+}
+
+// quiet is a stream Trae left silent past one of those waits. The read is
+// given up (sse's cancel lets the connection go) and the turn is told which
+// wait ran out, so a stall reads as a stall and not as the model's error.
+class Quiet extends Error {
+  constructor(phase, ms) {
+    super(`${phase === "head" ? "no answer started" : "the answer stopped"}: nothing from Trae for ${Math.round(ms / 1000)}s`)
+    this.name = "Quiet"
+    this.phase = phase
+    this.ms = ms
+  }
+}
+
+// readWithin is one read of a body, given up after ms. The read itself can't
+// be timed — it is a promise on the socket — so the wait races it and the
+// caller's cancel is what settles the read (it comes back done). 0 reads
+// with no wait at all.
+function readWithin(reader, ms, phase) {
+  if (!ms) return reader.read()
+  let timer
+  const over = new Promise((_, no) => {
+    timer = setTimeout(() => no(new Quiet(phase, ms)), ms)
+    timer.unref?.()
+  })
+  return Promise.race([reader.read(), over]).finally(() => clearTimeout(timer))
+}
+
+// until is the ask's own signal, plus one abort after ms. The fetch's own
+// wait needs it: a request Trae's edge accepts but doesn't answer with
+// headers is silent in the same way a stalled body is, and no read of the
+// stream can see it, those reads starting only once the headers are in.
+// Every ask is held to it, a continuation round's (more) included.
+function until(signal, ms, phase) {
+  if (!ms) return { signal, reason: () => null, done() {}, dispose() {} }
+  const ctl = new AbortController()
+  let reason = null
+  const timer = setTimeout(() => {
+    reason = new Quiet(phase, ms)
+    ctl.abort(reason)
+  }, ms)
+  timer.unref?.()
+  const stop = () => ctl.abort(signal.reason)
+  if (signal) {
+    if (signal.aborted) ctl.abort(signal.reason)
+    else signal.addEventListener("abort", stop, { once: true })
+  }
+  return {
+    signal: ctl.signal,
+    reason: () => reason,
+    // done: the wait is over and this attempt's body is kept, so the link
+    // stays — the agent cancelling the turn still aborts this fetch, which is
+    // what lets Trae's connection go. Unbinding it here was exactly how a
+    // cancelled answer kept its socket open.
+    done() {
+      clearTimeout(timer)
+    },
+    // dispose: this attempt is thrown away, so nothing should reach it. The
+    // timer and the listener both go: leaving the listener behind put one
+    // more on the request's signal for every retried attempt.
+    dispose() {
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", stop)
+    },
+  }
+}
+
+// askTrae is one llm_utils_chat ask, asked again as askTries allows (see
+// above). {res} is the answer as Trae gave it; {res, it, held, done} is one
+// whose stream started, its first events already read. open turns a body into
+// the parts this plugin reads, so a stream that never wrote anything can be
+// asked again; without it the answer comes back as it is.
+async function askTrae(url, init, { signal, tries = askTries(), open = null, note = "" } = {}) {
+  const say = (what) => {
+    if (traeDebug()) console.error(`trae debug: request ${note} ${what}`)
+  }
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt >= tries
+    // the answer has to start before streamHead is out: the headers, and the
+    // first event with them. A continuation round (more) is held to it too:
+    // open is off there, and its body is only read once the headers are in,
+    // so a header that never comes would otherwise wait forever
+    const began = until(signal, streamHead(), "head")
+    let res
+    try {
+      res = await fetch(url, { ...init, signal: began.signal })
+    } catch (e) {
+      // the agent's own cancel is the agent's, not a failure to ask again
+      const why = began.reason() ?? e
+      began.dispose()
+      if (signal?.aborted || last) throw why
+      say(`didn't become an answer (${why?.message ?? why}); asking again in ${askWait(attempt)}ms`)
+      await pause(signal, askWait(attempt))
+      continue
+    }
+    if (gatewayFailed(res.status) && !last) {
+      say(`answered ${res.status}; asking again in ${askWait(attempt)}ms`)
+      began.dispose()
+      res.body?.cancel?.().catch(() => {})
+      await pause(signal, askWait(attempt))
+      continue
+    }
+    if (!open || !res.ok) {
+      began.done()
+      return { res }
+    }
+    const ct = res.headers.get("content-type") ?? ""
+    // an answer that isn't a stream is an error in a 200: the caller reads it
+    if (!ct.includes("event-stream") && ct.includes("json")) {
+      began.done()
+      return { res }
+    }
+    // the headers are in, so the wait for them is over. Leaving began's timer
+    // running through first() would abort a body that already started: an
+    // early token_usage is followed by the answer after streamHead but inside
+    // streamIdle, and the stale head timer would cut it and call it a head
+    // stall. sse's own readWithin owns the head -> idle move from here, and
+    // done() keeps the outer signal attached (dispose() below drops it).
+    began.done()
+    const it = open(res.body)[Symbol.asyncIterator]()
+    try {
+      const { held, done } = await first(it)
+      return { res, it, held, done }
+    } catch (e) {
+      // only a stream that wrote nothing at all is asked again. A Quiet here
+      // is that only in its head phase: an idle one means first had already
+      // read past an event (a token_usage), so Trae had begun the answer and
+      // a second ask would be that answer twice. Anything after the first
+      // event is the turn's own: openai ends the stream with the error.
+      began.dispose()
+      if (!(e instanceof Quiet) || e.phase !== "head" || signal?.aborted || last) {
+        it.return?.()
+        res.body?.cancel?.().catch(() => {})
+        throw e
+      }
+      say(`kept quiet for ${Math.round(e.ms / 1000)}s before any event; asking again`)
+      it.return?.()
+      res.body?.cancel?.().catch(() => {})
+      await pause(signal, askWait(attempt))
+    }
+  }
+}
+
+// headers are the IDE's, for the account and its device. client is the
+// client named instead of the site's own ({version, code}: site.ideClient
+// for a model only the IDE's list has)
+function ideHeaders(a, site, extra = {}, client = null) {
+  const version = client?.version ?? site.clientVersion
+  const code = client?.code ?? site.clientVersionCode
   return {
     "Content-Type": "application/json",
     Authorization: `Cloud-IDE-JWT ${a.token}`,
@@ -975,10 +1344,10 @@ function ideHeaders(a, site, extra = {}) {
     "x-device-id": a.deviceId,
     "x-machine-id": a.machineId,
     "x-request-id": randomUUID(),
-    "x-app-version": site.clientVersion,
-    "x-app-version-code": site.clientVersionCode,
-    "x-ide-version": site.clientVersion,
-    "x-ide-version-code": site.clientVersionCode,
+    "x-app-version": version,
+    "x-app-version-code": code,
+    "x-ide-version": version,
+    "x-ide-version-code": code,
     "x-ide-version-type": "stable",
     "x-device-cpu": "AMD",
     "x-device-brand": site.brand,
@@ -2015,10 +2384,16 @@ async function* debugEnd(rid, parts, limit, cut) {
   }
 }
 
-// sse reads Trae's events: {event, data} for each, data parsed when JSON
+// sse reads Trae's events: {event, data} for each, data parsed when JSON.
+// A read Trae leaves silent is given up after streamHead at the start and
+// streamIdle between events (readWithin): a body that stays open with
+// nothing in it would otherwise be a turn that never ends.
 async function* sse(stream) {
   const reader = stream.getReader()
   const dec = new TextDecoder()
+  const head = streamHead()
+  const idle = streamIdle()
+  let started = false
   let buf = ""
   let event = ""
   let data = []
@@ -2035,8 +2410,9 @@ async function* sse(stream) {
   }
   try {
     for (;;) {
-      const { value, done } = await reader.read()
+      const { value, done } = await readWithin(reader, started ? idle : head, started ? "idle" : "head")
       if (done) break
+      started = true
       buf += dec.decode(value, { stream: true })
       let i
       while ((i = buf.indexOf("\n")) >= 0) {
@@ -2145,13 +2521,16 @@ function tokensOf(u) {
 const BILLING_PATH = "/api/v1/commercial/get_session_usage"
 // BILLING_TIMEOUT is the longest one read may take: no answer is held by a
 // connection that hangs. BILLING_WAIT is how long an answer's end waits for
-// the record at all: a stream's is short, because a settled record arrives
-// with the answer and a stream's end must not be held back for it; a body's
-// is the longer one, since nothing closes early there. BILLING_SETTLE is how
-// long a record still being written is asked again, within that wait.
-const BILLING_TIMEOUT = 2000
-const BILLING_WAIT = { stream: 400, body: 2500 }
-const BILLING_SETTLE = [150, 300, 600]
+// the record to settle (plugins#2565: commercial records frequently land >1 s
+// after the answer ends). BILLING_SETTLE is the pauses between reads within
+// that wait; its last one repeats until the wait is over, so the reads cover
+// the whole wait whatever the reads cost (0.2.75's list ended them at about
+// 2.6 s with real read times). BILLING_LAST is kept free of the wait for the
+// last read, so it is not asked just before the deadline and cut off by it.
+const BILLING_TIMEOUT = 1500
+const BILLING_WAIT = { stream: 3000, body: 3000 }
+const BILLING_SETTLE = [150, 300, 550, 800, 900]
+const BILLING_LAST = 250
 const BILLING_KEPT = 512 // conversations whose last reading is remembered
 const BILLING_CREDITS = ["credits_float", "creditsFloat", "credits_consumed", "consumed_credits", "credit_cost", "credits_cost", "amount_float", "amountFloat"]
 const numOrNull = (v) => {
@@ -2167,7 +2546,11 @@ const readings = new Map()
 // signalWithTimeout is signal, plus one abort of its own after ms.
 function signalWithTimeout(signal, ms) {
   const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), ms)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctl.abort()
+  }, ms)
   const onAbort = () => ctl.abort()
   if (signal) {
     if (signal.aborted) ctl.abort()
@@ -2175,6 +2558,9 @@ function signalWithTimeout(signal, ms) {
   }
   return {
     signal: ctl.signal,
+    get timedOut() {
+      return timedOut
+    },
     done() {
       clearTimeout(timer)
       signal?.removeEventListener?.("abort", onAbort)
@@ -2221,7 +2607,10 @@ async function recordOf(a, site, session, signal, budget) {
     if ((credits || 0) > 0 || (input || 0) > 0 || (output || 0) > 0 || (cacheRead || 0) > 0) return { credits, cacheRead, input, output }
     return null
   } catch {
-    return null
+    // a cancelled caller wants no more reads. A read that timed out is asked
+    // again while the wait lasts: one slow answer is not a record that won't
+    // settle, and the wait bounds what a hanging endpoint costs either way
+    return signal?.aborted ? false : null
   } finally {
     t.done()
   }
@@ -2264,36 +2653,60 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
   const key = (a.uid || a.accountId || "") + "|" + session
   const before = readings.get(key) ?? null
   const saw = before ? total(before) : null
+  // Trae's commercial record updates fields asynchronously: input_token can
+  // grow before cache_read_token and credits land (plugins#2565). Accepting
+  // an input-only record advances the baseline and freezes a false cached=0,
+  // so require cacheRead or credits to have moved before calling it settled.
+  // With no baseline, a record that isn't this turn's own charge (a
+  // conversation this plugin hasn't read) reports nothing either way: it is
+  // only the baseline, and is taken at once rather than waited on.
+  const settled = (r) =>
+    before
+      ? (r.cacheRead ?? 0) > (before.cacheRead ?? 0) || (r.credits ?? 0) > (before.credits ?? 0)
+      : (r.cacheRead ?? 0) > 0 || (r.credits ?? 0) > 0 || !ownCharge(r, usage)
+  const moved = (r) => r && (saw === null || total(r) > saw)
   const deadline = Date.now() + wait
   let record = null
   for (let attempt = 0; ; attempt++) {
     record = await recordOf(a, site, session, signal, deadline - Date.now())
-    if (record === false) return null // a record Trae refused: asking again will not settle it
-    if (record && (saw === null || total(record) > saw)) break // this turn's charge is in it
-    if (record && total(record) < saw) {
+    if (record === false) return null // a record Trae refused, or a cancelled turn: asking again will not settle it
+    if (record && saw !== null && total(record) < saw) {
       // its books went back: another record (a new period, a reset), not
       // this turn's share. It becomes the baseline, and this turn reports
       // nothing of Trae's.
       remember(key, record)
       return null
     }
-    const pause = BILLING_SETTLE[attempt]
-    if (!pause || Date.now() + pause >= deadline) break
-    await new Promise((r) => setTimeout(r, pause))
+    if (moved(record) && settled(record)) break // this turn's charge is in it
+    const left = deadline - Date.now() - BILLING_LAST
+    if (left <= 0 || signal?.aborted) break
+    await new Promise((r) => setTimeout(r, Math.min(left, BILLING_SETTLE[Math.min(attempt, BILLING_SETTLE.length - 1)])))
   }
-  if (traeDebug()) console.error(`trae debug: billing ${String(session).slice(0, 8)} ${record ? `in=${record.input} out=${record.output} cache=${record.cacheRead} credits=${record.credits}` : "no settled record"}${before ? " (a baseline is held)" : ""}`)
-  if (!record || (saw !== null && total(record) <= saw)) return null // never moved: keep the old baseline
+  const whole = moved(record) && settled(record)
+  if (traeDebug()) console.error(`trae debug: billing ${String(session).slice(0, 8)} ${record ? `in=${record.input} out=${record.output} cache=${record.cacheRead} credits=${record.credits}${whole ? "" : " (not settled)"}` : "no settled record"}${before ? " (a baseline is held)" : ""}`)
+  if (!whole) {
+    // never settled. Against a baseline, the baseline stays: the next turn's
+    // share takes this one's. With none, a record that moved but is still
+    // half-written becomes the baseline, so the next turn has one to take
+    // its share from (what is still to come of this turn goes into it), and
+    // this turn reports nothing.
+    if (saw === null && moved(record)) remember(key, record)
+    return null
+  }
   remember(key, record)
+  const asked = Number(usage?.prompt_tokens) || 0
+  const clampCache = (n) => (n == null ? null : asked > 0 ? Math.min(n, asked) : n)
   if (!before) {
     // no baseline for this conversation: a record that holds only this turn's
     // own prompt and reply is this turn's charge - a conversation this plugin
     // has not read before, or one whose session names the turn (a caller that
     // names no conversation) - and is reported as it is. One that holds more
     // is the conversation's, and is only the baseline of the turns after it.
-    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: record.cacheRead } : null
+    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
   }
   const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))
-  return { credits: share(record.credits, before.credits), cacheRead: share(record.cacheRead, before.cacheRead) }
+  const cacheRead = record.cacheRead == null ? null : clampCache(share(record.cacheRead, before.cacheRead))
+  return { credits: share(record.credits, before.credits), cacheRead }
 }
 
 let callSeq = 0
@@ -3281,8 +3694,16 @@ class NativeCalls {
     if (c.index !== null && o.index === null) o.index = c.index
     const prev = o.arguments
     const next = c.arguments
-    if (!next || prev.startsWith(next)) return // nothing new
-    if (next.startsWith(prev) || done(prev)) o.arguments = next // the arguments so far
+    if (!next) return // nothing new
+    // a piece can be a start of what came before, or all of it: `{"`
+    // opening an array's first object after `{"steps": [`, `***` opening a
+    // patch's second line, `*` after `*`, as gpt-6-luna and
+    // deepseek-v4.1-flash stream them (plugins#2348: `[{"title":` arrived as
+    // `[title":`). Only an earlier snapshot of the call is nothing new: one
+    // that opens with its first key whole, comes after the arguments are
+    // whole, or is all of them again and longer than a piece is
+    if (prev.startsWith(next) && (done(prev) || sameFirstKey(prev, next) || (next === prev && next.length >= 8))) return
+    if ((next !== prev && next.startsWith(prev)) || done(prev)) o.arguments = next // the arguments so far
     else if (resent(prev, next)) o.arguments = next // the whole call again, written apart (plugins#24)
     else o.arguments = prev + next // a piece
   }
@@ -3336,10 +3757,19 @@ function nameArgs(native, fromName) {
 // prev and it joined don't make whole; a piece that is a value of its own
 // (12, "ls", {}) doesn't open with prev's first key.
 function resent(prev, next) {
-  const key = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
   if (!next.trimStart().startsWith("{") || !done(next) || done(prev + next)) return false
-  const k = key(prev)
-  return k !== undefined && k === key(next)
+  return sameFirstKey(prev, next)
+}
+
+// firstKey is the first key a call's arguments open with, once it is whole
+const firstKey = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
+
+// sameFirstKey says next opens with prev's first key, whole: a snapshot of
+// the same call, not a piece of it (a piece that opens an object, `{"`, has
+// no key yet)
+function sameFirstKey(prev, next) {
+  const k = firstKey(prev)
+  return k !== undefined && k === firstKey(next)
 }
 
 // done says arguments are a whole JSON value already
@@ -3739,7 +4169,7 @@ function failure(site, status, code, message, ctx = "") {
   if (status === 401 || lapsedCode(code, site) || (status === 403 && lapsedWords.test(message))) {
     return errorResponse(401, `${site.realm}'s sign-in has expired (${message}); sign in again`, "expired")
   }
-  if (status === 429 || quotaCode(code, site) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
+  if (status === 429 || quotaCode(code) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
   return errorResponse(status >= 400 ? status : 502, `${site.realm}: ${message}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`)
 }
 
@@ -3819,11 +4249,15 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
         quietFrom = Date.now()
         if (!gone) ctl.enqueue(b)
       }
-      // an enterprise model's reply may be asked on (continued): the
-      // stream is kept alive while the next ask waits (tune.keepEvery)
-      keep = cut > 0 ? setInterval(() => {
+      // an enterprise model's reply may be asked on (continued), or a turn's
+      // end may wait for commercial billing to settle (plugins#2565): keep
+      // the stream alive while waiting (tune.keepEvery)
+      // The quiet is checked a few times a keepEvery, so a comment comes soon
+      // after keepEvery of it, not up to twice that: a 3 s billing wait then
+      // always has one in it
+      keep = cut > 0 || billing ? setInterval(() => {
         if (!gone && Date.now() - quietFrom >= tune.keepEvery) put(enc.encode(": keepalive\n\n"))
-      }, tune.keepEvery) : null
+      }, Math.max(10, Math.floor(tune.keepEvery / 4))) : null
       const putCall = (c) => {
         sent.push(c)
         put(chunk({ tool_calls: [{ index: calls++, id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } }] }))
@@ -4215,12 +4649,21 @@ const effortOf = (levels, effort) => {
 // the soonest end of a pack that still has credits left and has not ended:
 // a spent daily pack or one already past its end changes nothing on the
 // account, so it does not name the date the credits turn over (#718, #1157).
-function credits(v, now = Date.now()) {
+//
+// free is whether a pack that still has credits left and has not ended was
+// given for nothing: Trae charged nothing for it (charge_amount 0, as the
+// monthly 每月登录赠送 pack and each 签到奖励 reward are, #718) and it is no
+// paid plan's own pack (plans: the realm's [product_type, identity] table,
+// identity 0 being Free). A paid plan's pack is never counted free, so an
+// answer that left charge_amount at 0 on one can't make a paid account free.
+function credits(v, now = Date.now(), plans = []) {
   let limit = 0
   let used = 0
   let unlimited = false
   let soonest = 0
   let lapsing = 0
+  let free = false
+  const paid = new Set((Array.isArray(plans) ? plans : []).filter(([, id]) => id !== 0).map(([type]) => type))
   for (const p of v?.user_entitlement_pack_list ?? []) {
     const bi = p?.entitlement_base_info ?? {}
     const l = Number(bi?.quota?.credits_limit)
@@ -4232,6 +4675,7 @@ function credits(v, now = Date.now()) {
     const end = whenOf(bi.end_time ?? bi.expire_time ?? p.end_time)
     const left = l === -1 || (l > 0 && u < l)
     if (!(end && end > now && left)) continue
+    if (l > 0 && bi.charge_amount !== undefined && bi.charge_amount !== null && Number(bi.charge_amount) === 0 && !paid.has(Number(bi.product_type))) free = true
     // what a finite pack has left is lost at its end, whether or not a
     // new pack follows: lapsing is the credits that go at the soonest end
     // (#718: a TraeCode CN account's sign-in rewards are 31-day packs of
@@ -4240,7 +4684,7 @@ function credits(v, now = Date.now()) {
     if (!soonest || end < soonest) (soonest = end), (lapsing = rest)
     else if (end === soonest) lapsing += rest
   }
-  return { limit, used, unlimited, until: soonest, lapsing }
+  return { limit, used, unlimited, until: soonest, lapsing, free }
 }
 
 const round = (n) => Math.round(n * 100) / 100
@@ -4441,8 +4885,22 @@ const makePlugin = (site) => async ({ client }) => {
   // that one rather than spending the token again
   const renewing = new Map()
   const renewed = new Map()
+  // refresh tokens Trae refused in an early renewal (due only for their own
+  // end) whose JWT still had life: not tried again, so each request doesn't
+  // spend one; the sign-in prompt is left to the JWT's own end, as main did.
+  const refreshRefused = new Set()
   // the chat function that served each account last
   const fnOf = new Map()
+  // when each account's last chat was asked, and its run of Trae CN 4011s
+  // with nothing answered between: {since, idle}, idle being how long
+  // nothing had been asked before the first of them (refusedLong)
+  const askedAt = new Map()
+  const refusals = new Map()
+  // a 16/32 auth whose derived device has answered a chat (shaped) is
+  // asked as that device from then on. One whose derived device was
+  // answered 1001 is not asked that way again (shapeNo).
+  const shaped = new Set()
+  const shapeNo = new Set()
   // the chat function whose model list has each model, and the __dev
   // model it names there
   const listedBy = new Map()
@@ -4461,6 +4919,10 @@ const makePlugin = (site) => async ({ client }) => {
   const listedAs = new WeakMap()
   const idOf = (m) => listedAs.get(m) ?? String(m.config_name)
   const twins = new Map()
+  // the client each model the list last read is asked as, when it isn't the
+  // site's own: site.ideClient for a model only the IDE's list has
+  // (plugins#2241)
+  const clientOf = new Map()
   // when each account's list was last read, and what that read returned:
   // {at, p, done, expired}. A read that answered, failed or hung all leave
   // their stamp, so a list that fails or leaves the model out costs one read
@@ -4679,7 +5141,15 @@ const makePlugin = (site) => async ({ client }) => {
     if (!r) {
       r = (async () => {
         const x = await renewal(a, site)
-        const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, clientId: x.clientId || a.clientId, renewed: true }
+        // a device-bound renewal keeps the refresh token and its end can't
+        // move: once it was renewed for that end, the end is not due again for
+        // that token, or every request would renew and spend a rotating token.
+        // Kept with the sign-in (refreshEndSettled), so a second process or a
+        // restart reads it too. Only a known end that didn't move later counts
+        // (an unknown one has nothing to settle); a new token clears it.
+        const sameToken = x.refresh === a.refresh
+        const movedLater = (x.refreshExpiresAt || 0) > (a.refreshExpiresAt || 0)
+        const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, refreshExpiresAt: x.refreshExpiresAt || 0, refreshLead: x.refreshLead || 0, refreshEndSettled: sameToken && !!x.refreshExpiresAt && !movedLater, clientId: x.clientId || a.clientId, renewed: true }
         if (x.devicePrivateKey) Object.assign(got, { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey })
         renewed.set(a.uid || a.name, { was: a.refresh, got })
         if (keep && (await saveRenewal(toAuth(got, site))) === false) {
@@ -4723,7 +5193,15 @@ const makePlugin = (site) => async ({ client }) => {
     // a renewal the sign-in doesn't hold yet. A device-bound one keeps the
     // refresh token, so the token tells it, and it is renewed in its turn
     if (newerHere(a)) a = { ...renewed.get(a.uid || a.name).got, renewed: false }
-    if (!a.expires || a.expires - Date.now() > EARLY_MS || !a.refresh) return a
+    // a renewal is due near the access token's end (EARLY_MS), or near the
+    // refresh token's own end (refreshLead, kept with the sign-in: at most
+    // REFRESH_LEAD_MS and never more than half the life the last renewal
+    // gave): the latter is read and kept, and a request renews before it when
+    // it falls first. A token that lives under the lead renews at its halfway
+    // point, not on every request
+    const dueAccess = !!a.expires && a.expires - Date.now() <= EARLY_MS
+    const dueRefresh = !!a.refreshExpiresAt && a.refreshExpiresAt - Date.now() <= (a.refreshLead || REFRESH_LEAD_MS) && !a.refreshEndSettled && !refreshRefused.has(a.refresh)
+    if (!a.refresh || (!dueAccess && !dueRefresh)) return a
     try {
       return await renew(a, true)
     } catch (e) {
@@ -4733,6 +5211,15 @@ const makePlugin = (site) => async ({ client }) => {
       if (e instanceof Expired && !snapshot && again < 3) {
         const refused = [...spent, a.refresh, stored.refresh].filter(Boolean)
         if (await storedNewer(getAuth, refused)) return fresh(getAuth, { spent: refused, again: again + 1 })
+      }
+      // a renewal that was due only for the refresh token's end, refused while
+      // the JWT still has life: the JWT is served as main did, and the refused
+      // token isn't spent again on every request — the sign-in prompt is left
+      // to the JWT's own end. A renewal due for the JWT's own end is a real
+      // lapse, as before.
+      if (e instanceof Expired && !dueAccess && a.expires > Date.now()) {
+        refreshRefused.add(a.refresh)
+        return a
       }
       // a hiccup: the token in hand may still do
       if (!(e instanceof Expired) && a.expires > Date.now()) return a
@@ -4746,19 +5233,50 @@ const makePlugin = (site) => async ({ client }) => {
     const a = fromAuth(auth, site)
     if (!a || !a.refresh) return undefined
     const last = renewed.get(a.uid || a.name)
-    // a device key made for the account is kept with the sign-in
+    // a device key made for the account is kept with the sign-in. The
+    // refresh-token end is always sent, 0 when the renewal named none:
+    // magpie merges what refresh gives over the stored sign-in
+    // (`{ ...was, ...fields }`), so leaving it out would keep the old,
+    // ended value and renew again at the next request
     const out = (s) => ({
       access: s.token,
       refresh: s.refresh,
       expires: s.expires,
+      refreshExpiresAt: s.refreshExpiresAt || 0,
+      // the lead kept with the sign-in, so every process renews at the same
+      // point; always sent for the same merge reason
+      refreshLead: s.refreshLead || 0,
+      // whether that end was already renewed for. Always sent for the same
+      // merge reason: left out, a settled `true` would survive on a new token
+      // magpie's own renewal got, and that token's end would never be renewed
+      // for — the account signed out at it though the JWT still lives
+      refreshEndSettled: !!s.refreshEndSettled,
       ...(s.devicePrivateKey && s.devicePrivateKey !== a.devicePrivateKey ? { devicePublicKey: s.devicePublicKey, devicePrivateKey: s.devicePrivateKey } : {}),
     })
+    // near: a token this close to its own end is renewed in its turn. A
+    // refresh-token end of 0 is unknown, not ended: only a known one counts.
+    // The refresh-token lead is the one kept with the sign-in (refreshLead),
+    // so a token that lives under REFRESH_LEAD_MS isn't renewed again the
+    // moment it is got; one Trae refused early isn't tried again.
+    const near = (s) => (s.expires || 0) - Date.now() <= LEAD_MS || (!!s.refreshExpiresAt && s.refreshExpiresAt - Date.now() <= (s.refreshLead || REFRESH_LEAD_MS) && !s.refreshEndSettled && !refreshRefused.has(s.refresh))
     if (newerHere(a)) {
       // a renewal whose save failed is handed to magpie here, which saves
       // what refresh gives (plugins#1909); renewed in its turn, from its own
       // refresh token, when its token is near its end too
       unsaved.delete(a.refresh)
-      if (last.got.refresh && (last.got.expires || 0) - Date.now() <= LEAD_MS) return out(await renew({ ...last.got, renewed: false }, false))
+      if (last.got.refresh && near(last.got)) {
+        try {
+          return out(await renew({ ...last.got, renewed: false }, false))
+        } catch (e) {
+          // the kept renewal's own token refused while its JWT still has life:
+          // handed over as it is, the prompt left to the JWT's own end
+          if (e instanceof Expired && (last.got.expires || 0) > Date.now()) {
+            refreshRefused.add(last.got.refresh)
+            return out(last.got)
+          }
+          throw e
+        }
+      }
       return out(last.got)
     }
     return out(await renew(a, false))
@@ -4772,8 +5290,8 @@ const makePlugin = (site) => async ({ client }) => {
   }
 
   // post asks one of Trae's JSON pages with the account
-  const post = async (a, url, body) => {
-    const res = await fetch(url, { method: "POST", headers: ideHeaders(a, site, { Accept: "application/json" }), body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
+  const post = async (a, url, body, client = null) => {
+    const res = await fetch(url, { method: "POST", headers: ideHeaders(a, site, { Accept: "application/json" }, client), body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
     const text = await res.text()
     return { status: res.status, text, v: parseJSON(text) }
   }
@@ -5029,7 +5547,7 @@ const makePlugin = (site) => async ({ client }) => {
     const e = errorOf(r.v)
     if (r.status === 401 || lapsedCode(e.code, site)) return { error: `${a.name || a.uid}: ${site.realm}'s sign-in has expired — sign in again`, signIn: "expired" }
     if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: `${site.realm} ${site.usage.label}: ${e.message || statusLine(r.status)}`, signIn, user: a.name }
-    return site.usage.read(r.v, a, signIn, { credits, round, statusLine })
+    return site.usage.read(r.v, a, signIn, { credits: (v, now) => credits(v, now, site.plans), round, statusLine })
   }
 
   // batchLists is every chat function's model list in one ask, as TRAE
@@ -5037,11 +5555,12 @@ const makePlugin = (site) => async ({ client }) => {
   // null when Trae answers it with no lists, or with lists that hold no
   // entry: the one-at-a-time lists are asked then, as for no batch at all
   // (plugins#1928).
-  const batchLists = async (a) => {
+  // client names another client than the site's own (site.ideClient).
+  const batchLists = async (a, client = null) => {
     const r = await post(a, hostOf(a) + "/api/ide/v1/batch_get_detail_param", {
       functions: site.functions, agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
       mode_type: 0, access_type: 0, ab_force_vids: "", ab_autotest_advanced_mode: 0, show_custom_model: true,
-    })
+    }, client)
     if (r.status === 401 || lapsedCode(errorOf(r.v).code, site)) throw new Expired(`${site.realm}'s sign-in has expired; sign in again`)
     if (r.status !== 200) throw new Error(`${site.realm} models: ${statusLine(r.status)}`)
     const groups = r.v.function_configs ?? r.v.data?.function_configs
@@ -5084,11 +5603,20 @@ const makePlugin = (site) => async ({ client }) => {
   // carries the lists (plugins#1928), so a batch that timed out or came
   // back cut short fell through to lists that are always empty, and the
   // account was handed the short fallback list as its own.
+  //
+  // A site with an ideClient (Trae CN) asks the batch as that IDE too, at
+  // the same time, and adds the entries of every model none of its own
+  // lists has: Trae lists some models only to a 3.4.x IDE (plugins#2241).
+  // Such a model is asked as the IDE (clientOf). That ask failing, or
+  // giving nothing, costs only those models. An enterprise seat's console
+  // was not measured, so a seat asks as before.
   const liveModels = async (a) => {
     let lists = null
     let why = null
+    const mine = batchLists(a)
+    const ide = site.ideClient && !isEnterprise(a, site) ? batchLists(a, site.ideClient).catch(() => null) : Promise.resolve(null)
     try {
-      lists = await batchLists(a)
+      lists = await mine
     } catch (e) {
       if (e instanceof Expired) throw e
       why = e
@@ -5103,6 +5631,19 @@ const makePlugin = (site) => async ({ client }) => {
         if (g.status === "fulfilled") lists[site.functions[i]] = g.value
       })
       if (!Object.values(lists).some((l) => l.length)) throw new Error(`${site.realm} models: no list had a model (${why?.message ?? "batch_get_detail_param gave none"}; get_detail_param empty)`)
+    }
+    // the models only the IDE's lists have, by config_name: added to the
+    // function that lists them there
+    const ideOnly = new Set()
+    const ideLists = await ide
+    if (ideLists) {
+      const own = new Set(Object.values(lists).flatMap((l) => l.map((m) => String(m.config_name))))
+      for (const fn of site.functions) {
+        const extra = (ideLists[fn] ?? []).filter((m) => !own.has(String(m.config_name)))
+        if (!extra.length) continue
+        lists[fn] = [...(lists[fn] ?? []), ...extra]
+        for (const m of extra) ideOnly.add(String(m.config_name))
+      }
     }
     // a function can give a model another's name: chat_v3 calls
     // deepseek-v4.1-flash "DeepSeek-V4-Flash 正式版", as it does
@@ -5165,8 +5706,10 @@ const makePlugin = (site) => async ({ client }) => {
       }
     }
     twins.clear()
+    clientOf.clear()
     for (const [id, { m, fn }] of out) {
       listedAs.set(m, id)
+      if (ideOnly.has(String(m.config_name))) clientOf.set(id, site.ideClient)
       if (id !== String(m.config_name)) twins.set(String(m.config_name), id)
       listedBy.set(id, fn)
       liveEntry.set(id, m)
@@ -5375,11 +5918,16 @@ const makePlugin = (site) => async ({ client }) => {
             const signIn = a.renewed ? "renewed" : "kept"
             const who = a.uid || a.name
             // a twin id asked before the list was read here: Trae knows it by
-            // no name, so the list is read (once per REREAD_MS) for its entry
+            // no name, so the list is read (once per REREAD_MS) for its entry.
+            // So is a model the site's fallback list doesn't name, on a site
+            // with an ideClient: only the list tells a model Trae lists to
+            // the IDE alone, which Trae answers 4001 when asked as SOLO
+            // (plugins#2241)
             {
               const asked = String(req.model)
               const base = asked.endsWith(MAX) ? asked.slice(0, -MAX.length) : asked
-              if (base.includes(TWIN) && !liveEntry.has(base)) await readList(a)
+              const ide = site.ideClient && !isEnterprise(a, site) && !site.models?.[base]
+              if ((base.includes(TWIN) || ide) && !liveEntry.has(base)) await readList(a)
             }
             // the function that lists the model first, then the one that
             // served this account last, then the rest
@@ -5400,6 +5948,9 @@ const makePlugin = (site) => async ({ client }) => {
             // a model the list hasn't said of is sent its images: the agent
             // sends them only to a model it was told takes them
             const base = max?.base ?? String(req.model)
+            // a model only the IDE's list has is asked as that IDE
+            // (clientOf; read for above)
+            const askAs = clientOf.get(base) ?? null
             const sees = sight.get(base) ?? (site.models[base]?.modalities?.input?.includes("image") ?? true)
             // the levels the base model takes, from the entry its lists gave
             // it: what the request's effort is sent as, and left out when the
@@ -5455,20 +6006,58 @@ const makePlugin = (site) => async ({ client }) => {
                 return out
               }
             }
+            const askedFrom = Date.now()
+            const askedBefore = askedAt.get(who)
+            askedAt.set(who, askedFrom)
             for (let round = 0; round < 2; round++) {
               const host = hostOf(a)
               let refused = false
-              for (const fn of [...new Set(fns)]) {
+              fns: for (const fn of [...new Set(fns)]) {
                 tried.push(fn)
                 const sent = chatBody(req, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
+                // the stored device, unless its derived device has already
+                // answered a chat. A 4011 retries once as chatDevice. A 1001
+                // on that device is answered as the stored 4011, and is not
+                // asked that way again.
+                let dev = shaped.has(who) ? chatDevice(a, site) : a
+                let triedAlt = false
+                let storedWhy = null
+                let storedLast = null
+                const flip = (code) => {
+                  if (site.id !== "trae-cn" || !oldShape(a)) return false
+                  const alt = chatDevice(a, site)
+                  if (alt === a) return false
+                  if (!triedAlt && dev === a && REFUSED.includes(code) && !shapeNo.has(who)) {
+                    storedWhy = why
+                    storedLast = last
+                    dev = alt
+                    triedAlt = true
+                    return true
+                  }
+                  if (dev !== a && lapsedCode(code, site)) {
+                    shaped.delete(who)
+                    shapeNo.add(who)
+                    if (storedWhy) {
+                      why = storedWhy
+                      last = storedLast
+                    }
+                    return false
+                  }
+                  return false
+                }
+                device: for (;;) {
                 const rid = randomUUID()
                 debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
-                const res = await fetch(host + "/api/agent/v3/llm_utils_chat", {
+                // an ask that never became an answer throws, as one that never
+                // reached Trae always has: the turn is not told a model failed
+                // when the way to it did
+                const ask = await askTrae(host + "/api/agent/v3/llm_utils_chat", {
                   method: "POST",
-                  headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": rid }),
+                  headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
                   body: JSON.stringify(sent),
                   signal: ac.signal,
-                })
+                }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
+                const res = ask.res
                 if (traeDebug()) console.error(`trae debug: request ${rid} answered ${res.status} ${res.headers.get("content-type") ?? ""}`)
                 if (!res.ok) {
                   const text = await res.text()
@@ -5476,9 +6065,10 @@ const makePlugin = (site) => async ({ client }) => {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
                   why = keptRefusal(why, { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
                   last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break }
-                  if (res.status === 400 && wrongFunction(e.code)) continue
-                  break
+                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                  if (res.status === 400 && wrongFunction(e.code)) continue fns
+                  if (flip(e.code)) continue device
+                  break fns
                 }
                 const ct = res.headers.get("content-type") ?? ""
                 if (!ct.includes("event-stream") && ct.includes("json")) {
@@ -5488,12 +6078,13 @@ const makePlugin = (site) => async ({ client }) => {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
                   why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
                   last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break }
-                  if (wrongFunction(e.code)) continue
-                  break
+                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                  if (wrongFunction(e.code)) continue fns
+                  if (flip(e.code)) continue device
+                  break fns
                 }
-                const it = parts(sse(res.body), Array.isArray(req.tools) ? req.tools : [])[Symbol.asyncIterator]()
-                const { held, done } = await first(it)
+                const it = ask.it
+                const { held, done } = ask
                 const err = held.find((p) => p.error)
                 if (err) {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
@@ -5503,18 +6094,25 @@ const makePlugin = (site) => async ({ client }) => {
                     it.return?.()
                     res.body.cancel?.().catch(() => {})
                     refused = true
-                    break
+                    break fns
                   }
                   if (wrongFunction(err.code)) {
                     // another function may take it: this answer's read goes
                     // with the function it came from, not left hanging
                     it.return?.()
                     res.body.cancel?.().catch(() => {})
-                    continue
+                    continue fns
                   }
-                  break
+                  if (flip(err.code)) {
+                    it.return?.()
+                    res.body.cancel?.().catch(() => {})
+                    continue device
+                  }
+                  break fns
                 }
+                if (dev !== a) shaped.add(who)
                 fnOf.set(who, fn)
+                refusals.delete(who)
                 const cut = enterpriseModel(entry) ? TRAE_CUT : 0
                 const answer = done ? held : chain(held, it)
                 const got = traeDebug() ? debugEnd(rid, answer, sent.max_tokens || 0, cut) : answer
@@ -5537,12 +6135,17 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
-                  const r = await fetch(host + "/api/agent/v3/llm_utils_chat", {
+                  // a next ask is asked again when it never became an answer,
+                  // as the first one is: nothing has been read of it yet, and
+                  // the stream is kept alive while it waits (tune.keepEvery).
+                  // open is left off: this answer's own stream reads its first
+                  // event, while the request holds the header wait (askTrae)
+                  const r = (await askTrae(host + "/api/agent/v3/llm_utils_chat", {
                     method: "POST",
-                    headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": id }),
+                    headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
                     body: JSON.stringify(body),
                     signal: ac.signal,
-                  })
+                  }, { signal: ac.signal, note: id })).res
                   if (traeDebug()) console.error(`trae debug: request ${id} answered ${r.status} ${r.headers.get("content-type") ?? ""} round=${round} wait_ms=${Date.now() - asked}`)
                   if (!r.ok || !(r.headers.get("content-type") ?? "").includes("event-stream")) {
                     r.body?.cancel?.().catch(() => {})
@@ -5558,6 +6161,7 @@ const makePlugin = (site) => async ({ client }) => {
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 out.headers.set("X-Magpie-Sign-In", signIn)
                 return out
+                }
               }
               if (!refused) break
               consoleRefused.add(who)
@@ -5577,6 +6181,20 @@ const makePlugin = (site) => async ({ client }) => {
               last = errorResponse(403, `${site.realm}: the model ${req.model} is not available to this account's plan${planSays(owner, base, entry, identity)} (code ${why.code}, plan ${why.plan}); ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`)
             }
             else if (why && last.status !== 401 && last.status !== 429) last = failure(site, why.status, why.code, why.message, await askedOf(a, base, entry, [...new Set(tried)], why.host))
+            else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code)) {
+              // Trae CN's 4011: Trae's words and its code, until the run
+              // of them shows it isn't a short limit (refusedLong)
+              const now = Date.now()
+              let run = refusals.get(who)
+              if (!run) {
+                run = { since: askedFrom, idle: askedBefore == null ? 0 : askedFrom - askedBefore }
+                refusals.set(who, run)
+              }
+              const message = why.message || statusLine(why.status)
+              last = now - run.since >= REFUSED_LONG || run.idle >= REFUSED_LONG
+                ? refusedLong(site, message, run, now)
+                : errorResponse(429, `${site.realm}: ${message} (code ${why.code})`)
+            }
             if (!last.headers.has("X-Magpie-Sign-In")) last.headers.set("X-Magpie-Sign-In", signIn)
             return last
           },
@@ -5601,4 +6219,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }

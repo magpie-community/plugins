@@ -120,10 +120,12 @@ test("e2e: page, static assets, same-origin API, aggregation, hide/restore, CORS
   assert.ok(html.includes(`window.__PAGE_KEY__=${JSON.stringify(service.key)}`), "page must receive the service key");
   assert.match(html, /(?:src|href)="app\.js"/);
   assert.match(html, /(?:src|href)="style\.css"/);
+  assert.match(html, /(?:src|href)="channel-logos\.js"/);
   assert.doesNotMatch(html, /(?:src|href)="\//, "Magpie mobile/webview must use relative asset paths");
 
   for (const [asset, type] of [
     ["app.js", /text\/javascript/],
+    ["channel-logos.js", /text\/javascript/],
     ["style.css", /text\/css/],
     ["icon.svg", /image\/svg\+xml/],
   ]) {

@@ -97,7 +97,7 @@ function searchesThenAnswers(kit, seen = {}) {
 }
 
 function gate(seen) {
-  return seen.hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  return seen.hooks["tool-gate"].PreToolUse[0].hooks[0].command
 }
 
 test("the provider says it searches only to a magpie that never picks it to search by itself", async () => {
@@ -749,7 +749,7 @@ test("a client's web_fetch without its search is no search session: the page com
         const dir = path.join(stepsOf(spawn, agent.sessionId), "2")
         fs.mkdirSync(dir, { recursive: true })
         fs.writeFileSync(path.join(dir, "output.txt"), "saved")
-        const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+        const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
         decision = JSON.parse(spawnSync("sh", ["-c", command], {
           input: JSON.stringify({ hookEventName: "PreToolUse", conversationId: agent.sessionId, toolCall: { name: "read_file", args: { Path: path.join(dir, "output.txt") } } }),
           encoding: "utf8",
@@ -782,7 +782,7 @@ test("a native search session's hook opens that session's saved tool output for 
         fs.mkdirSync(path.dirname(file), { recursive: true })
         fs.writeFileSync(file, "saved")
       }
-      const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+      const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
       const ask = (file) => JSON.parse(spawnSync("sh", ["-c", command], {
         input: JSON.stringify({ hookEventName: "PreToolUse", conversationId: agent.sessionId, toolCall: { name: "read_file", args: { Path: file, StartLine: 1, EndLine: 800 } } }),
         encoding: "utf8",

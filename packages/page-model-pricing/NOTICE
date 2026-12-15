@@ -1,3 +1,5 @@
 Magpie Model Pricing Page Plugin
 
 This plugin reads Magpie's own local configuration files (plugin-providers.json and providers.json) plus a plugin-owned hidden-model list, and optionally asks the local Magpie gateway (http://127.0.0.1:3425/v1/models) which models it currently serves, then renders the resulting channel/model pricing, capability and route-group data inside a Magpie page. It does not include Magpie source code or third-party model pricing data.
+
+Bundled channel marks are the property of their respective owners. They are sourced from the vendors' public websites, the Cline project repository, or Magpie's installed provider-icon catalog, and are included only to identify the corresponding channels.

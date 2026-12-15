@@ -361,12 +361,12 @@ for (const reclaimed of [false, true]) {
         await holder.release()
       }
 
-      const newOwner = path.join(entry.workspace, ".magpie-agy-owner")
+      const newOwner = path.join(entry.workspace, ".agy-bridge-owner")
       if (reclaimed) fs.writeFileSync(newOwner, "another host now owns the directory")
       for (const kit of [old, fresh]) {
         for (const proc of [...kit.module.__agyTestAllProcs]) await proc.stop()
       }
-      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => /^magpie-agy-bridge-(?!bin)/.test(name)),
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => /^agy-bridge-(?!bin)/.test(name)),
         reclaimed ? [path.basename(entry.workspace)] : [])
       if (reclaimed) assert.equal(fs.readFileSync(newOwner, "utf8"), "another host now owns the directory")
     })

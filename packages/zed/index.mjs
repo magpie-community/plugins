@@ -24,6 +24,7 @@
 // fetch below wraps it, and turns Zed's lines back into that provider's own
 // server-sent events.
 
+import { breakToolRefLoops } from "./ref-loops.mjs"
 import crypto from "node:crypto"
 import http from "node:http"
 
@@ -795,7 +796,12 @@ function providerRequest(wire, req, model) {
       delete req.sessionId
       req.model = "models/" + model
       geminiEnums(req)
-      return { req }
+      // a tool schema whose $refs loop through required fields (Codex's
+      // request_environment_input) is answered 400 "ref loops are only
+      // supported if they include optional or nullable property values" by
+      // Google for the whole request: such loops are broken (ref-loops.mjs,
+      // plugins#2183)
+      return { req: breakToolRefLoops(req).body }
     }
   }
 }
