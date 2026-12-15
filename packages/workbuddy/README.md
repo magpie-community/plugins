@@ -125,7 +125,11 @@ the plugin and isn't routed.
 
 An enterprise's own models (`custom:<name>|<name>`) are listed after the
 plan's, as WorkBuddy's own client lists them, with their context, output,
-images and efforts; the id goes to WorkBuddy as it is. Before 0.2.28 they
+images and efforts; the id goes to WorkBuddy as it is. The client reads
+them from `GET /console/enterprises/{enterpriseId}/config/models`, not
+`/v3/config`, which does not carry them for every enterprise; the plugin
+asks the console's list too and appends their `custom:` entries. A
+failure there leaves the plan's models as they are. Before 0.2.28 they
 were left out of the list.
 
 Which account a browser sign-in gives is chosen on WorkBuddy's own sign-in
