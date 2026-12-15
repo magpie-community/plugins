@@ -1,11 +1,12 @@
 import { test, expect } from "bun:test"
 import fs from "node:fs"
+import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { join } from "node:path"
 import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, noModels, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
-import { browserArgs, browserCandidates, googleCookies, onGemini, profileRoot, recoveredContext, renew, signIn } from "./browser.mjs"
+import { browserArgs, browserCandidates, googleCookies, onGemini, profileRoot, renew, signIn } from "./browser.mjs"
 const B = { signIn, renew }
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
 import { TOOL_LIMIT_CORRECTION, flatten } from "./prompt.mjs"
@@ -498,19 +499,6 @@ test("signed out: the cookies are rotated, then the profile renews them, then it
   await expect(new Session({ cookies: COOKIES, fetchImpl: dead, renew: async () => null }).ask("ping")).rejects.toMatchObject({ signIn: true, status: 401 })
 })
 
-test("renewal merging a recovered bundle keeps the replacement-context marker private", async () => {
-  // A restart recovery returns cookies carrying a non-enumerable replacement
-  // BrowserContext; the merge into the session must not leak it into cookies.
-  const bundle = { "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts-fresh" }
-  Object.defineProperty(bundle, recoveredContext, { value: "ctx-2" })
-  const onCookies = []
-  const s = new Session({ cookies: COOKIES, fetchImpl: fakeGoogle({ rotate: 401 }), renew: async () => bundle, onCookies: (c) => onCookies.push(c) })
-  await s.renew(AbortSignal.timeout(2000))
-  expect(s.cookies).toMatchObject({ "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts-fresh" })
-  expect(s.cookies[recoveredContext]).toBeUndefined()
-  expect(Object.getOwnPropertySymbols(s.cookies).includes(recoveredContext)).toBe(false)
-})
-
 test("RotateCookies is sent only the session pair", async () => {
   const g = fakeGoogle({ setCookie: ["__Secure-1PSIDTS=ts3; Domain=.google.com"] })
   const s = new Session({ cookies: COOKIES, fetchImpl: g })
@@ -999,13 +987,15 @@ const realBrowser = typeof process.env.BROWSER_TEST === "string" && process.env.
   ? process.env.BROWSER_TEST
   : browserCandidates()[0]
 const runRealBrowser = !!process.env.BROWSER_TEST && !!realBrowser
-test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches accounts, cancels on close, scopes renewal, and serves recorded replies", async () => {
+test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches accounts, cancels on close, renews both after restart, and rejects foreign sessions", async () => {
   const { openBrowser } = await import("./browser-runtime.mjs")
   const { connectCDP } = await import("./browser.mjs")
   const dir = mkdtempSync(join(tmpdir(), "gemini-real-cdp-"))
   // Throwaway test profile only: macOS Chrome blocks Storage.setCookies on an unreachable sandbox login keychain without --use-mock-keychain.
   const extraArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : []
-  const runtime = await openBrowser({ browser: realBrowser, profile: dir, transport: "port", headless: true, url: "about:blank", args: extraArgs, timeout: 30_000 })
+  const launch = (args) => openBrowser({ browser: realBrowser, profile: dir, headless: true, args: [...extraArgs, "--no-proxy-server", ...args], timeout: 30_000 })
+  let runtime = await launch(["--host-resolver-rules=MAP * ~NOTFOUND"])
+  let site, requireRotation = false, rejectNext = false
   let signedOutPage = false
   let beforeReply
   const seenCookies = []
@@ -1017,6 +1007,7 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
         await beforeReply?.()
         if (signedOutPage) return new Response(PAGE(""))
         const cookie = req.headers.get("cookie") ?? ""
+        if (requireRotation && !cookie.includes("__Secure-1PSIDTS=fresh-")) return new Response(PAGE(""))
         const who = cookie.includes("psid-a") ? "a@example.com" : cookie.includes("psid-b") ? "b@example.com" : "someone@example.com"
         return new Response(`<html><script>WIZ_global_data = {"SNlM0e":"AJvLN6Mtoken","cfb2h":"boq_assistant-bard-web-server_20261117.06_p0","FdrFJe":"-4096","oPEP7c":"${who}"};</script></html>`)
       },
@@ -1026,6 +1017,7 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
       },
       "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": {
         POST: (req) => {
+          if (rejectNext) { rejectNext = false; return new Response(null, { status: 401 }) }
           seenCookies.push(req.headers.get("cookie") ?? "")
           return new Response(PONG)
         },
@@ -1057,6 +1049,9 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
       cookies: [
         { name: "__Secure-1PSID", value: psid, domain: ".google.com", path: "/", secure: true },
         { name: "__Secure-1PSIDTS", value: ts, domain: ".google.com", path: "/", secure: true },
+        { name: "__Host-GAPS", value: "host-only", url: "https://gemini.google.com/", path: "/", secure: true, httpOnly: true },
+        { name: "SAPISID", value: "script-readable", domain: ".google.com", path: "/", secure: true },
+        { name: "__Secure-1PAPISID", value: "script-readable", domain: ".google.com", path: "/", secure: true },
       ],
     })
     if (closeDuringRead) beforeReply = async () => {
@@ -1073,11 +1068,10 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
     const saved = await pending
     return { saved, tab }
   }
-  let cdpURL = ""
+  const endpoint = () => "http://127.0.0.1:" + fs.readFileSync(join(dir, "DevToolsActivePort"), "utf8").split(/\r?\n/)[0]
   try {
-    const [port] = fs.readFileSync(join(dir, "DevToolsActivePort"), "utf8").trim().split(/\r?\n/)
-    cdpURL = `http://127.0.0.1:${port}`
-    const ctl = await connectCDP(cdpURL, { timeout: 30_000 })
+    let cdpURL = endpoint()
+    let ctl = await connectCDP(cdpURL, { timeout: 30_000 })
     try {
       // Seed default context with another account's cookies and an unrelated Gemini tab.
       await ctl.send("Storage.setCookies", {
@@ -1145,7 +1139,6 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
       expect(interrupted.saved.error).toContain("关闭")
       expect((await ctl.send("Target.getBrowserContexts")).browserContextIds).not.toContain(interrupted.tab.browserContextId)
 
-      // Renewal reads only the account's own BrowserContext, rejects mismatched account cookies, and refuses missing contexts.
       await ctl.send("Storage.setCookies", {
         browserContextId: a.saved.metadata.browserContextId,
         cookies: [{ name: "__Secure-1PSIDTS", value: "ts-a2", domain: ".google.com", path: "/", secure: true }],
@@ -1154,11 +1147,6 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
       expect(renewedA).toMatchObject({ "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a2" })
       expect(await renew("", { before: { "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" }, cdpURL, browserContextId: b.saved.metadata.browserContextId, poll: 20, timeout: 250 })).toBe(null)
       expect(await renew("", { before: { "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" }, cdpURL, poll: 20, timeout: 250 })).toBe(null)
-      // A context that no longer exists (a restart) is recovered in a fresh one with the account's own saved cookies.
-      const missing = await renew("", { before: { "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" }, cdpURL, browserContextId: "nonexistent", poll: 20, timeout: 250 })
-      expect(missing).toMatchObject({ "__Secure-1PSID": "psid-a" })
-      expect(missing[Symbol("gemini-web.recoveredBrowserContextId")]).toBeTruthy
-
       // Unsetting GEMINI_WEB_BROWSER_CDP never launches a local browser for a CDP account.
       signedOutPage = true
       const prevBrowserEnv = process.env.GEMINI_WEB_BROWSER
@@ -1173,99 +1161,118 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
         if (prevBrowserEnv === undefined) delete process.env.GEMINI_WEB_BROWSER
         else process.env.GEMINI_WEB_BROWSER = prevBrowserEnv
       }
+
+      await ctl.close()
+      expect((await runtime.close()).forced).toBe(false)
+      const key = join(dir, "key.pem"), cert = join(dir, "cert.pem")
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=gemini.google.com", "-keyout", key, "-out", cert], { stdio: "ignore" })
+      const navigations = []
+      site = Bun.serve({
+        hostname: "127.0.0.1", port: 0, tls: { key: fs.readFileSync(key), cert: fs.readFileSync(cert) },
+        fetch(req) {
+          if (new URL(req.url).pathname !== "/app") return new Response(null, { status: 204 })
+          const cookie = req.headers.get("cookie") ?? ""
+          const id = /__Secure-1PSID=psid-([ab])(?:;|$)/.exec(cookie)?.[1]
+          if (cookie.includes("__Secure-1PSID=default-psid")) return new Response(PAGE(""))
+          navigations.push(cookie)
+          if (cookie.includes("__Secure-1PSIDTS=switched")) {
+            const headers = new Headers()
+            headers.append("Set-Cookie", "__Secure-1PSID=psid-b; Domain=.google.com; Path=/; Secure; HttpOnly")
+            headers.append("Set-Cookie", "__Secure-1PSIDTS=fresh-b; Domain=.google.com; Path=/; Secure; HttpOnly")
+            return new Response(PAGE(), { headers })
+          }
+          if (!id || !cookie.includes(`__Secure-1PSIDTS=ts-${id}1`)) return new Response(PAGE(""))
+          return new Response(PAGE(), { headers: { "Set-Cookie": `__Secure-1PSIDTS=fresh-${id}; Domain=.google.com; Path=/; Secure; HttpOnly` } })
+        },
+      })
+      runtime = await launch(["--ignore-certificate-errors", `--host-resolver-rules=MAP gemini.google.com 127.0.0.1:${site.port}, MAP * ~NOTFOUND`])
+      cdpURL = endpoint()
+      ctl = await connectCDP(cdpURL)
+      const contexts = async () => (await ctl.send("Target.getBrowserContexts")).browserContextIds.sort()
+      expect(await contexts()).toEqual([])
+      await ctl.send("Storage.setCookies", { cookies: [
+        { name: "__Secure-1PSID", value: "default-psid", domain: ".google.com", secure: true },
+        { name: "__Secure-1PSIDTS", value: "default-ts", domain: ".google.com", secure: true },
+      ] })
+      const unrelated = await ctl.send("Target.createTarget", { url: "https://gemini.google.com/app" })
+      signedOutPage = false
+      requireRotation = true
+      const stored = join(dir, "auth.json")
+      const resumed = I.createPlugin({
+        cdpURL, fetchImpl: localFetch,
+        client: { auth: { set: async ({ body }) => writeFileSync(stored, JSON.stringify(body)) } },
+        browser: { profileRoot, signIn, renew: (p, opts) => renew(p, { ...opts, poll: 20, timeout: 1500 }) },
+      })
+      const ask = async (account) => {
+        const loader = await resumed.auth.loader(async () => account)
+        return loader.fetch(I.BASE + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-auto", messages: [{ role: "user", content: "ping" }] }) })
+      }
+      const accountA = (cookies) => ({ ...a.saved, access: JSON.stringify({ cookies }) })
+      const switched = accountA({ ...cookiesOf(a.saved), "__Secure-1PSIDTS": "switched" })
+      // Without an accountId only the PSID guard can reject a complete, rotated foreign session.
+      await expect(ask({ ...switched, accountId: undefined })).rejects.toMatchObject({ signIn: "expired" })
+      expect(navigations.at(-1)).toContain("__Secure-1PSIDTS=switched")
+      expect(await contexts()).toEqual([])
+      for (const cookies of [
+        cookiesOf(b.saved),
+        { ...cookiesOf(a.saved), "__Secure-1PSIDTS": "expired" },
+        { "__Secure-1PSID": "psid-a" },
+        { ...cookiesOf(a.saved), "invalid;name": "invalid" },
+      ]) {
+        await expect(ask(accountA(cookies))).rejects.toMatchObject({ signIn: "expired" })
+        expect(await contexts()).toEqual([])
+      }
+      expect(fs.existsSync(stored)).toBe(false)
+      fs.mkdirSync(stored)
+      await expect(ask(a.saved)).rejects.toMatchObject({ signIn: "expired" })
+      expect(await contexts()).toEqual([])
+      fs.rmdirSync(stored)
+      const ids = []
+      for (const [account, id] of [[a.saved, "a"], [{ ...b.saved, accountId: undefined }, "b"]]) {
+        const result = await ask(account)
+        expect(navigations.at(-1)).toContain(`__Secure-1PSID=psid-${id}`)
+        expect(navigations.at(-1)).toContain(`__Secure-1PSIDTS=ts-${id}1`)
+        expect(result.status).toBe(200)
+        expect(seenCookies.at(-1)).toContain(`__Secure-1PSIDTS=fresh-${id}`)
+        const saved = JSON.parse(fs.readFileSync(stored, "utf8"))
+        expect(saved.accountId).toBe(account.accountId)
+        expect(cookiesOf(saved)).toMatchObject({ "__Secure-1PSID": `psid-${id}`, "__Secure-1PSIDTS": `fresh-${id}` })
+        const { browserContextId } = saved.metadata
+        expect(browserContextId).toBeTruthy()
+        expect(browserContextId).not.toBe(account.metadata.browserContextId)
+        ids.push(browserContextId)
+        expect(await contexts()).toEqual(ids.sort())
+        const jar = (await ctl.send("Storage.getCookies", { browserContextId })).cookies
+        expect(googleCookies(jar)).toMatchObject(cookiesOf(saved))
+        expect(jar).toContainEqual(expect.objectContaining({ name: "__Host-GAPS", domain: "gemini.google.com", secure: true, path: "/" }))
+        for (const name of ["SAPISID", "__Secure-1PAPISID"]) expect(jar.find(c => c.name === name)).toMatchObject({ secure: true, httpOnly: false })
+        const psid = jar.find(c => c.name === "__Secure-1PSID")
+        expect(psid).toMatchObject({ domain: ".google.com", path: "/", secure: true, httpOnly: true })
+        expect(psid.expires).toBeGreaterThan(Date.now() / 1000)
+
+        // The next request can use the cached tokens even when the auth entry has no accountId.
+        signedOutPage = true
+        expect((await ask(saved)).status).toBe(200)
+        signedOutPage = false
+        await ctl.send("Storage.setCookies", { browserContextId, cookies: [
+          { name: "__Secure-1PSIDTS", value: `fresh-next-${id}`, domain: ".google.com", path: "/", secure: true, httpOnly: true },
+        ] })
+        rejectNext = true
+        expect((await ask(saved)).status).toBe(200)
+        expect(seenCookies.at(-1)).toContain(`__Secure-1PSIDTS=fresh-next-${id}`)
+        expect(JSON.parse(fs.readFileSync(stored, "utf8")).metadata.browserContextId).toBe(browserContextId)
+        expect(await contexts()).toEqual(ids)
+      }
+      expect((await ctl.send("Target.getTargetInfo", unrelated)).targetInfo.url).toBe("https://gemini.google.com/app")
+      expect(googleCookies(await runtime.cookies())).toMatchObject({ "__Secure-1PSID": "default-psid", "__Secure-1PSIDTS": "default-ts" })
     } finally {
       await ctl.close()
     }
   } finally {
+    site?.stop(true)
     httpServer.stop(true)
     const closed = await runtime.close()
     rmSync(dir, { recursive: true, force: true })
-    expect(closed.forced).toBe(false)
-  }
-}, 60_000)
-
-test.skipIf(!runRealBrowser)("real Chromium CDP silently recovers both accounts after a restart, ignores the default context, and rejects corrupted saved cookies", async () => {
-  const { openBrowser } = await import("./browser-runtime.mjs")
-  const { connectCDP } = await import("./browser.mjs")
-  const cookie = (psid, ts) => [
-    { name: "__Secure-1PSID", value: psid, domain: ".google.com", path: "/", secure: true, httpOnly: true },
-    { name: "__Secure-1PSIDTS", value: ts, domain: ".google.com", path: "/", secure: true, httpOnly: true },
-  ]
-  const ctxFor = async (ctl, cookies) => {
-    const { browserContextId } = await ctl.send("Target.createBrowserContext", { disposeOnDetach: false })
-    await ctl.send("Storage.setCookies", { browserContextId, cookies })
-    return browserContextId
-  }
-  const contexts = async (ctl) => (await ctl.send("Target.getBrowserContexts")).browserContextIds ?? []
-  const extraArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : []
-  // First Chromium instance: two accounts each in their own isolated context.
-  const dir1 = mkdtempSync(join(tmpdir(), "gemini-restart-1-"))
-  const runtime1 = await openBrowser({ browser: realBrowser, profile: dir1, transport: "port", headless: true, url: "about:blank", args: extraArgs, timeout: 30_000 })
-  let ctl1
-  try {
-    const [port1] = fs.readFileSync(join(dir1, "DevToolsActivePort"), "utf8").trim().split(/\r?\n/)
-    ctl1 = await connectCDP(`http://127.0.0.1:${port1}`, { timeout: 30_000 })
-    const ctxA = await ctxFor(ctl1, cookie("psid-a", "ts-a1"))
-    const ctxB = await ctxFor(ctl1, cookie("psid-b", "ts-b1"))
-    const savedA = { "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" }
-    const savedB = { "__Secure-1PSID": "psid-b", "__Secure-1PSIDTS": "ts-b1" }
-    // The restart: a brand-new Chromium with none of the old BrowserContexts.
-    const dir2 = mkdtempSync(join(tmpdir(), "gemini-restart-2-"))
-    const runtime2 = await openBrowser({ browser: realBrowser, profile: dir2, transport: "port", headless: true, url: "about:blank", args: extraArgs, timeout: 30_000 })
-    try {
-      const [port2] = fs.readFileSync(join(dir2, "DevToolsActivePort"), "utf8").trim().split(/\r?\n/)
-      const cdpURL = `http://127.0.0.1:${port2}`
-      const ctl2 = await connectCDP(cdpURL, { timeout: 30_000 })
-      try {
-        // Unrelated account in the default context, plus an unrelated Gemini tab there.
-        await ctl2.send("Storage.setCookies", {
-          cookies: [{ name: "__Secure-1PSID", value: "default-psid", domain: ".google.com", path: "/", secure: true }],
-        })
-        await ctl2.send("Target.createTarget", { url: "https://gemini.google.com/app" })
-
-        // Both accounts renew silently, each into its own fresh context carrying its own cookies.
-        const ra = await renew("", { before: savedA, cdpURL, browserContextId: ctxA, poll: 20, timeout: 3000 })
-        expect(ra).toMatchObject({ "__Secure-1PSID": "psid-a" })
-        expect(ra[recoveredContext]).toBeTruthy()
-        expect(ra[recoveredContext]).not.toBe(ctxA)
-        const rb = await renew("", { before: savedB, cdpURL, browserContextId: ctxB, poll: 20, timeout: 3000 })
-        expect(rb).toMatchObject({ "__Secure-1PSID": "psid-b" })
-        expect(rb[recoveredContext]).toBeTruthy()
-        // Each account is recovered into its own BrowserContext, never a shared or the default one.
-        expect(rb[recoveredContext]).not.toBe(ra[recoveredContext])
-        const after = await contexts(ctl2)
-        expect(after).toContain(ra[recoveredContext])
-        expect(after).toContain(rb[recoveredContext])
-        // The recovered contexts hold their own account's session, never the default context's unrelated one.
-        const aCookies = (await ctl2.send("Storage.getCookies", { browserContextId: ra[recoveredContext] })).cookies ?? []
-        expect(aCookies.find((c) => c.name === "__Secure-1PSID")?.value).toBe("psid-a")
-        const bCookies = (await ctl2.send("Storage.getCookies", { browserContextId: rb[recoveredContext] })).cookies ?? []
-        expect(bCookies.find((c) => c.name === "__Secure-1PSID")?.value).toBe("psid-b")
-
-        // Renewal against the recovered context reuses it instead of recovering again.
-        const again = await renew("", { before: savedA, cdpURL, browserContextId: ra[recoveredContext], poll: 20, timeout: 3000 })
-        expect(again).toMatchObject({ "__Secure-1PSID": "psid-a" })
-        expect(again[recoveredContext]).toBeUndefined()
-
-        // A corrupted partial session (an account's psid without its __Secure-1PSIDTS) is not adopted: renewal falls back to signed-out.
-        expect(await renew("", { before: { "__Secure-1PSID": "psid-a" }, cdpURL, browserContextId: ctxA, poll: 20, timeout: 300 }).then((r) => r ?? null)).toBe(null)
-        // A foreign psid (another account's, without its own full session) under this account's stale context is likewise rejected.
-        expect(await renew("", { before: { "__Secure-1PSID": "psid-b" }, cdpURL, browserContextId: ctxA, poll: 20, timeout: 300 })).toBe(null)
-        expect(await renew("", { before: {}, cdpURL, browserContextId: ctxA, poll: 20, timeout: 300 })).toBe(null)
-
-        // A context-less CDP renewal cannot invent a context: still signed-out.
-        expect(await renew("", { before: savedA, cdpURL, poll: 20, timeout: 300 })).toBe(null)
-      } finally {
-        await ctl2.close()
-        rmSync(dir2, { recursive: true, force: true })
-      }
-    } finally {
-      await runtime2.close()
-    }
-  } finally {
-    await ctl1.close()
-    const closed = await runtime1.close()
-    rmSync(dir1, { recursive: true, force: true })
     expect(closed.forced).toBe(false)
   }
 }, 60_000)
