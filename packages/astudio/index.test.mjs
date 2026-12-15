@@ -12,6 +12,7 @@ import { join } from "node:path"
 
 const {
   createPlugin,
+  browserPromptCandidates,
   rowFromCatalogEntry,
   bootstrapRows,
   readDesktopCredential,
@@ -2055,6 +2056,8 @@ test("browser select shows distinct installed browsers by name, path in hint", (
     const edge = join(second, "msedge")
     fsSync.writeFileSync(chrome, "")
     fsSync.writeFileSync(edge, "")
+    fsSync.chmodSync(chrome, 0o755)
+    fsSync.chmodSync(edge, 0o755)
     const plugin = createPlugin({ browserCandidatesImpl: () => [chrome, edge] })
     const prompts = webMethod(plugin).prompts
     const select = prompts.find((prompt) => prompt.type === "select" && prompt.key === "browser")
@@ -2070,12 +2073,61 @@ test("browser select shows distinct installed browsers by name, path in hint", (
   }
 })
 
+test("ASTUDIO_CHROME_PATH joins a multi-browser candidate list", async () => {
+  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-envpath-"))
+  try {
+    const custom = join(dir, "custom", "chrome")
+    const edge = join(dir, "edge", "msedge")
+    fsSync.mkdirSync(join(dir, "custom")); fsSync.mkdirSync(join(dir, "edge"))
+    for (const file of [custom, edge]) {
+      fsSync.writeFileSync(file, "#!/bin/sh")
+      fsSync.chmodSync(file, 0o755)
+    }
+    const env = { ...process.env, ASTUDIO_CHROME_PATH: custom }
+    const plugin = createPlugin({
+      env,
+      // Only the env path and this Edge fixture exist; production discovery
+      // composes them via `preferred`, so removing it makes this test red.
+      browserCandidatesImpl: () => browserPromptCandidates({
+        env, exists: (p) => p === custom || p === edge, paths: [edge],
+      }),
+      browserModule: {
+        ...fakeBrowser(),
+        browserExecutable: async (options) => options?.executable || custom,
+      },
+    })
+    // Production discovery adds the env path as preferred before candidates.
+    // Preferred puts the env path first; the injected host discovery below
+    // supplies Edge, matching how createPlugin composes its candidates.
+    const discovered = browserPromptCandidates({
+      env, exists: (p) => p === custom || p === edge, paths: [edge],
+    })
+    const select = webMethod(plugin).prompts.find((p) => p.type === "select")
+    assert.ok(select)
+    assert.equal(select.options.length, 2)
+    assert.ok(select.options.some((o) => o.value === custom), "the custom path must be offered")
+    assert.ok(select.options.some((o) => o.value === edge), "the discovered browser must remain offered")
+    // An explicit pick still wins over the environment at launch.
+    const flow = await webMethod(plugin).authorize({ browser: edge })
+    assert.equal(flow.url, "")
+  } finally {
+    fsSync.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("browser select is omitted with zero or one installed browser", () => {
   const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-one-"))
   try {
     const chrome = join(dir, "chrome")
     fsSync.writeFileSync(chrome, "")
-    for (const list of [[], [join(dir, "missing")], [chrome]]) {
+    fsSync.chmodSync(chrome, 0o755)
+    const notExecutable = join(dir, "noexec")
+    const notExecutable2 = join(dir, "msedge-noexec")
+    fsSync.writeFileSync(notExecutable, "")
+    fsSync.writeFileSync(notExecutable2, "")
+    fsSync.chmodSync(notExecutable, 0o644)
+    fsSync.chmodSync(notExecutable2, 0o644)
+    for (const list of [[], [join(dir, "missing")], [notExecutable], [notExecutable, notExecutable2], [chrome]]) {
       const plugin = createPlugin({ browserCandidatesImpl: () => list })
       const prompts = webMethod(plugin).prompts
       assert.equal(prompts.some((prompt) => prompt.type === "select"), false, JSON.stringify(list))
@@ -2091,6 +2143,7 @@ test("browser select deduplicates symlinks before counting them", () => {
     const chrome = join(dir, "chrome")
     const link = join(dir, "google-chrome")
     fsSync.writeFileSync(chrome, "")
+    fsSync.chmodSync(chrome, 0o755)
     fsSync.symlinkSync(chrome, link)
     const plugin = createPlugin({ browserCandidatesImpl: () => [chrome, link] })
     assert.equal(webMethod(plugin).prompts.some((prompt) => prompt.type === "select"), false)
@@ -2108,6 +2161,8 @@ test("two installs of the same browser get distinct labels", () => {
     fsSync.mkdirSync(join(dir, "b"))
     fsSync.writeFileSync(a, "")
     fsSync.writeFileSync(b, "")
+    fsSync.chmodSync(a, 0o755)
+    fsSync.chmodSync(b, 0o755)
     const plugin = createPlugin({ browserCandidatesImpl: () => [a, b] })
     const select = webMethod(plugin).prompts.find((prompt) => prompt.type === "select")
     assert.deepEqual(select.options.map((option) => option.label), ["Chrome 1", "Chrome 2"])
@@ -2116,53 +2171,81 @@ test("two installs of the same browser get distinct labels", () => {
   }
 })
 
-test("the selected browser reaches the harvest and the shared Runtime spawn", { timeout: 15000 }, async () => {
-  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-spawn-"))
+// A CDP-speaking child double: every request gets a JSON reply on the pipe,
+// Browser.close and kill both emit exit, so no pending timer or profile lock
+// is left behind.
+function cdpSpawn(calls) {
+  const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+  return (executable, args, options) => {
+    calls.push({ executable, args, options })
+    const toChild = stream(), fromChild = stream()
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4242, exitCode: null, signalCode: null,
+      stdio: [null, null, stream(), toChild, fromChild],
+      kill: () => { child.exitCode = 0; queueMicrotask(() => child.emit("exit", 0)); return true },
+    })
+    toChild.write = (raw) => {
+      const message = JSON.parse(String(raw).replace(/ $/, ""))
+      // The Runtime reads CDP replies from fd 4 (fromChild).
+      const result = message.method === "Storage.getCookies" ? { cookies: [] } : {}
+      fromChild.emit("data", JSON.stringify({ id: message.id, result }) + " ")
+      if (message.method === "Browser.close") child.kill()
+    }
+    queueMicrotask(() => child.emit("spawn"))
+    return child
+  }
+}
+
+test("the selected browser reaches the real harvest, openBrowser and Runtime spawn", { timeout: 20000 }, async () => {
+  const dir = fsSync.mkdtempSync(join(tmpdir(), "astudio-browser-chain-"))
   try {
     const edge = join(dir, "msedge")
-    fsSync.writeFileSync(edge, "")
-    const seen = []
-    const browser = {
-      ...fakeBrowser(),
-      browserExecutable: async (options) => {
-        seen.push(options)
-        return options?.executable || edge
-      },
-    }
-    const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
-    const flow = await webMethod(plugin).authorize({ browser: edge })
-    assert.equal(seen[0].executable, edge)
-    assert.equal(browser.calls.harvestOptions[0].executable, edge)
+    fsSync.writeFileSync(edge, "#!/bin/sh")
+    fsSync.chmodSync(edge, 0o755)
 
-    // The same executable reaches the shared Runtime's spawn through the real
-    // production openBrowser (no stubbed launcher). A recording spawn is the
-    // narrowest seam that proves the actual boundary.
+    // Real browser module: real browserExecutable, real startBrowserHarvest,
+    // real openBrowser. Only the final Runtime spawn is recorded.
     const spawned = []
-    const recordingSpawn = (executable, args) => {
-      spawned.push({ executable, args })
-      const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
-      const child = Object.assign(new EventEmitter(), {
-        pid: 4242, exitCode: null, signalCode: null,
-        stdio: [null, null, stream(), stream(), stream()], kill: () => true,
-      })
-      queueMicrotask(() => child.emit("spawn"))
-      return child
+    const openCalls = []
+    const browserModule = {
+      browserExecutable: astroBrowser.browserExecutable,
+      startBrowserHarvest: astroBrowser.startBrowserHarvest,
+      removeProfile: astroBrowser.removeProfile,
     }
-    await Promise.race([
-      astroBrowser.openBrowser({
+    // The real startBrowserHarvest, with an injected `open` that is the real
+    // openBrowser plus a recording Runtime spawn. authorize() supplies the
+    // executable; the whole chain is production code except CDP transport.
+    browserModule.startBrowserHarvest = (options) => {
+      openCalls.push(options)
+      return astroBrowser.startBrowserHarvest({
+        ...options,
+        deadlineMs: 0,
         profilePath: join(dir, "profile"),
-        executable: edge,
-        runtimeOptions: { spawnProcess: recordingSpawn, lockRoot: join(dir, "locks"), lockTimeout: 0 },
-      }).catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 400)),
-    ])
+        open: (openOptions) => {
+          return astroBrowser.openBrowser({
+            ...openOptions,
+            runtimeOptions: { spawnProcess: cdpSpawn(spawned), lockRoot: join(dir, "locks"), lockTimeout: 0 },
+          })
+        },
+        removeProfileImpl: async () => {},
+      })
+    }
+    const plugin = createPlugin({ fetchImpl: webFetch(), browserModule })
+    const flow = await webMethod(plugin).authorize({ browser: edge })
+    // authorize returns immediately after the harvest starts; wait for its
+    // (expected) timeout through the callback so no work is left pending.
+    const result = await flow.callback()
+    assert.equal(result.type, "failed")
+    assert.match(result.error, /登录超时/)
+
+    assert.equal(openCalls.length, 1)
+    assert.equal(openCalls[0].executable, edge)
     assert.equal(spawned.length, 1)
     assert.equal(spawned[0].executable, edge)
     assert.ok(spawned[0].args.includes("--remote-debugging-pipe"))
     assert.ok(spawned[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(spawned[0].args))
-    // Do not await callback(): the fake harvest's token exchange is unrelated
-    // to this launch-boundary assertion and keeps its own timer.
-    void flow
+    // The harvest promise settled through the real close path; no pending
+    // browser or profile lock is left by the timeout.
   } finally {
     fsSync.rmSync(dir, { recursive: true, force: true })
   }

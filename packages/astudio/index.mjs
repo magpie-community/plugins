@@ -700,6 +700,16 @@ function reasonOf(error) {
 // Runtime; none of it is duplicated here. The candidate resolver is injected
 // by tests; production uses the shared Runtime with no host probing until
 // the prompt is first read.
+// Prompt candidates: the configured path is preferred, while ordinary
+// discovery still runs, so a custom browser joins the list instead of hiding
+// the others. `exists`/`paths` are test seams; production uses the Runtime.
+export function browserPromptCandidates({ env = process.env, platform = process.platform, exists, paths } = {}) {
+  const visible = exists ? { exists } : {}
+  const explicit = browserCandidates({ explicit: env.ASTUDIO_CHROME_PATH, platform, env, ...visible })
+  const discovered = paths ?? browserCandidates({ platform, env, ...visible })
+  return [...new Set([...explicit, ...discovered])]
+}
+
 function makeBrowserPrompt(candidates) {
   let cached
   return () => {
@@ -720,9 +730,9 @@ function makeBrowserPrompt(candidates) {
   }
 }
 
-function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault, browserCandidatesImpl } = {}) {
+function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault, browserCandidatesImpl, browserExistsImpl } = {}) {
   const cdpURL = env.ASTUDIO_BROWSER_CDP?.trim()
-  const browserPrompt = makeBrowserPrompt(browserCandidatesImpl ?? (() => browserCandidates({ platform: process.platform, env })))
+  const browserPrompt = makeBrowserPrompt(browserCandidatesImpl ?? (() => browserPromptCandidates({ env, platform: process.platform, exists: browserExistsImpl })))
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
 
   // 每个模型凭据每进程迁一次；并发的第一批请求共用同一个结果。
@@ -1312,6 +1322,7 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
 export const AStudioPlugin = async ({ client } = {}) => createPlugin({ client })
 export const _internal = {
   createPlugin,
+  browserPromptCandidates,
   rowFromCatalogEntry,
   bootstrapRows,
   readDesktopCredential,

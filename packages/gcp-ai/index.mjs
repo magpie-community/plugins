@@ -161,9 +161,18 @@ function makeBrowserPrompt(candidates) {
   }
 }
 
+// Prompt candidates: a configured VERTEX_CHROME_PATH is preferred but does
+// not hide other installed browsers. `exists`/`paths` are test seams.
+export function browserPromptCandidates({ env = process.env, exists, paths } = {}) {
+  const visible = exists ? { exists } : {}
+  const preferred = browserCandidates({ explicit: env.VERTEX_CHROME_PATH, ...visible })
+  const discovered = paths ?? browserCandidates(visible)
+  return [...new Set([...preferred, ...discovered])]
+}
+
 export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => {
   const client = input.client
-  const browserPrompt = makeBrowserPrompt(pluginOptions.browserCandidates ?? (() => browserCandidates()))
+  const browserPrompt = makeBrowserPrompt(pluginOptions.browserCandidates ?? (() => browserPromptCandidates({ exists: pluginOptions.browserExists })))
   let configured = {}
   const canRetryCredits = input.magpie?.cardActions === true
   const hooks = {

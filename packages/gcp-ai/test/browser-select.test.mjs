@@ -5,10 +5,10 @@ import { EventEmitter } from "node:events"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import plugin, { settings } from "../index.mjs"
+import plugin, { browserPromptCandidates, settings } from "../index.mjs"
 import { browserReadOptions } from "../lib/credits.mjs"
 import {
-  chromeExecutable, closeKeptBrowsers, openBrowser, withPage,
+  browserCandidates, chromeExecutable, closeKeptBrowsers, openBrowser, withPage,
 } from "../lib/browser.mjs"
 import { openBrowser as runtimeOpen } from "../lib/browser-runtime.mjs"
 import { startLogin } from "../lib/credentials.mjs"
@@ -40,6 +40,7 @@ test("browser select shows installed browsers by name, path in hint", async () =
   try {
     const chrome = join(a, "chrome"), edge = join(b, "msedge")
     writeFileSync(chrome, ""); writeFileSync(edge, "")
+    chmodSync(chrome, 0o755); chmodSync(edge, 0o755)
     const hooks = await plugin({}, { browserCandidates: () => [chrome, edge] })
     const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select" && p.key === "browser")
     assert.ok(select)
@@ -50,12 +51,54 @@ test("browser select shows installed browsers by name, path in hint", async () =
   } finally { rmSync(a, { recursive: true, force: true }); rmSync(b, { recursive: true, force: true }) }
 })
 
+test("VERTEX_CHROME_PATH joins a multi-browser candidate list", async () => {
+  const dir = temp()
+  try {
+    const custom = join(dir, "custom", "chrome")
+    const edge = join(dir, "edge", "msedge")
+    mkdirSync(join(dir, "custom"), { recursive: true })
+    mkdirSync(join(dir, "edge"), { recursive: true })
+    for (const file of [custom, edge]) {
+      writeFileSync(file, "#!/bin/sh"); chmodSync(file, 0o755)
+    }
+    const previous = process.env.VERTEX_CHROME_PATH
+    process.env.VERTEX_CHROME_PATH = custom
+    try {
+      // Only these two files exist; production composes preferred + discovery.
+      const discovered = browserPromptCandidates({
+        exists: (p) => p === custom || p === edge, paths: [edge],
+      })
+      assert.ok(discovered.includes(custom), "the custom path must be preferred")
+      assert.ok(discovered.includes(edge), "the discovered browser must remain")
+      const hooks = await plugin({}, {
+        browserCandidates: () => browserPromptCandidates({
+          exists: (p) => p === custom || p === edge, paths: [edge],
+        }),
+      })
+      const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select")
+      assert.ok(select)
+      assert.ok(select.options.some((o) => o.value === custom))
+      assert.ok(select.options.some((o) => o.value === edge))
+    } finally {
+      if (previous === undefined) delete process.env.VERTEX_CHROME_PATH
+      else process.env.VERTEX_CHROME_PATH = previous
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test("browser select is omitted with zero or one installed browser", async () => {
   const dir = temp()
   try {
     const chrome = join(dir, "chrome")
     writeFileSync(chrome, "")
-    for (const list of [[], [join(dir, "missing")], [chrome]]) {
+    chmodSync(chrome, 0o755)
+    const notExecutable = join(dir, "noexec")
+    const notExecutable2 = join(dir, "msedge-noexec")
+    writeFileSync(notExecutable, "")
+    writeFileSync(notExecutable2, "")
+    chmodSync(notExecutable, 0o644)
+    chmodSync(notExecutable2, 0o644)
+    for (const list of [[], [join(dir, "missing")], [notExecutable], [notExecutable, notExecutable2], [chrome]]) {
       const hooks = await plugin({}, { browserCandidates: () => list })
       assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select"), false, JSON.stringify(list))
     }
@@ -66,7 +109,7 @@ test("browser select deduplicates links before counting", async () => {
   const dir = temp()
   try {
     const chrome = join(dir, "chrome"), link = join(dir, "google-chrome")
-    writeFileSync(chrome, ""); symlinkSync(chrome, link)
+    writeFileSync(chrome, ""); chmodSync(chrome, 0o755); symlinkSync(chrome, link)
     const hooks = await plugin({}, { browserCandidates: () => [chrome, link] })
     assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select"), false)
   } finally { rmSync(dir, { recursive: true, force: true }) }
@@ -78,6 +121,7 @@ test("two installs of the same browser get distinct labels", async () => {
     const a = join(dir, "a", "chrome"), b = join(dir, "b", "chrome")
     mkdirSync(join(dir, "a"), { recursive: true }); mkdirSync(join(dir, "b"), { recursive: true })
     writeFileSync(a, ""); writeFileSync(b, "")
+    chmodSync(a, 0o755); chmodSync(b, 0o755)
     const hooks = await plugin({}, { browserCandidates: () => [a, b] })
     const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select")
     assert.deepEqual(select.options.map((o) => o.label), ["Chrome 1", "Chrome 2"])
