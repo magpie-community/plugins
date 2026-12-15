@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 
 export type AppMenuOption = { value: string; label: string };
 
@@ -10,6 +11,42 @@ type AppMenuProps = {
   onChange: (value: string) => void;
   disabled?: boolean;
 };
+
+const GAP = 4;
+const EDGE = 8;
+const TALLEST = 280;
+
+/**
+ * Places an open list against its trigger, in the window's coordinates. The
+ * list lives at the end of <body>, so no card that clips its overflow (the
+ * panels round their corners that way) cuts it, and it draws above the cards
+ * beside it. It opens below the trigger, or above when there is more room
+ * there, aligns its left edge with the trigger's, or its right edge when the
+ * window ends first, and scrolls inside itself when neither side has room.
+ */
+function place(trigger: HTMLElement, list: HTMLElement) {
+  const r = trigger.getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  const height = document.documentElement.clientHeight;
+  list.style.fontSize = getComputedStyle(trigger).fontSize;
+  list.style.minWidth = `${Math.round(r.width)}px`;
+  list.style.maxWidth = `${Math.max(0, width - EDGE * 2)}px`;
+  list.style.maxHeight = `${TALLEST}px`;
+  // measured at the window's left edge, where nothing narrows it
+  list.style.left = '0px';
+  list.style.top = '0px';
+  const w = list.offsetWidth;
+  const h = list.offsetHeight;
+  const below = height - r.bottom - GAP - EDGE;
+  const above = r.top - GAP - EDGE;
+  const up = h > below && above > below;
+  const tall = Math.max(0, Math.min(h, up ? above : below));
+  list.style.maxHeight = `${tall}px`;
+  const left = r.left + w > width - EDGE ? r.right - w : r.left;
+  list.style.left = `${Math.round(Math.max(EDGE, Math.min(left, width - EDGE - w)))}px`;
+  list.style.top = `${Math.round(up ? r.top - GAP - tall : r.bottom + GAP)}px`;
+  list.dataset.side = up ? 'top' : 'bottom';
+}
 
 /** A Magpie-style listbox trigger, with native keyboard semantics. */
 export function AppMenu({ label, value, options, onChange, disabled = false }: AppMenuProps) {
@@ -26,14 +63,35 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
   const [active, setActive] = useState(selected);
 
   useEffect(() => setActive(selected), [selected]);
+  const labels = options.map((option) => option.label).join('\n');
+  useLayoutEffect(() => {
+    if (open && button.current && list.current) place(button.current, list.current);
+  }, [open, labels]);
   useEffect(() => {
-    if (open) list.current?.focus();
+    // the list sits in the window's coordinates: focusing it scrolls nothing
+    if (open) list.current?.focus({ preventScroll: true });
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
+    const follow = (event: Event) => {
+      if (event.target instanceof Node && list.current?.contains(event.target)) return;
+      if (button.current && list.current) place(button.current, list.current);
+    };
+    addEventListener('resize', follow);
+    document.addEventListener('scroll', follow, true);
+    return () => {
+      removeEventListener('resize', follow);
+      document.removeEventListener('scroll', follow, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const inside = (node: EventTarget | null) =>
+      node instanceof Node && !!(root.current?.contains(node) || list.current?.contains(node));
     const closeOutside = (event: MouseEvent | PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+      if (!inside(event.target)) setOpen(false);
     };
     document.addEventListener('pointerdown', closeOutside);
     return () => document.removeEventListener('pointerdown', closeOutside);
@@ -116,7 +174,8 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
           ⌄
         </span>
       </button>
-      <div
+      {createPortal(
+        <div
         id={listId}
         ref={list}
         className="app-menu-list"
@@ -127,7 +186,8 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
         hidden={!open}
         onKeyDown={onListKeyDown}
         onBlur={(event) => {
-          if (!root.current?.contains(event.relatedTarget as Node)) setOpen(false);
+          const next = event.relatedTarget as Node | null;
+          if (!root.current?.contains(next) && !list.current?.contains(next)) setOpen(false);
         }}
       >
         {options.map((option, index) => (
@@ -148,7 +208,9 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
             {option.value === value && <span aria-hidden="true">✓</span>}
           </button>
         ))}
-      </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
