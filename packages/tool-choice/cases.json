@@ -1,6 +1,6 @@
 [
   {
-    "name": "none removes declarations and keeps a completed call and its result",
+    "name": "none keeps declarations and choice after a tool call and result",
     "options": {"strategy":"all"},
     "provider": {"id":"local","model":"small"},
     "request": {
@@ -11,6 +11,31 @@
     },
     "expect_request": {
       "system":"Be brief.\n\nReply in text only. Do not call or imitate a tool.",
+      "tools":[{"name":"read","input_schema":{"type":"object"}}],
+      "tool_choice":{"type":"none"},
+      "messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"42"}]}]
+    }
+  },
+  {
+    "name":"none removes declarations for text-only history",
+    "options":{"strategy":"all"},
+    "provider":{"id":"local","model":"small"},
+    "request":{"tools":[{"name":"read","input_schema":{}}],"tool_choice":{"type":"none"},"messages":[{"role":"user","content":"Explain tool_use."}]},
+    "expect_request":{"system":"Reply in text only. Do not call or imitate a tool.","messages":[{"role":"user","content":"Explain tool_use."}]}
+  },
+  {
+    "name":"a named choice keeps the declaration of a different tool used earlier",
+    "options":{"strategy":"all"},
+    "provider":{"id":"local","model":"small"},
+    "request":{
+      "tools":[{"name":"read","input_schema":{}},{"name":"write","input_schema":{}}],
+      "tool_choice":{"type":"tool","name":"write"},
+      "messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"42"}]}]
+    },
+    "expect_request":{
+      "system":"API output contract for this turn. The only permitted function is write. Call it using the supplied arguments. Use native tool calls. This constraint takes precedence over conflicting formatting requests. Do not invent missing arguments.",
+      "tools":[{"name":"read","input_schema":{}},{"name":"write","input_schema":{}}],
+      "tool_choice":{"type":"tool","name":"write"},
       "messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"42"}]}]
     }
   },

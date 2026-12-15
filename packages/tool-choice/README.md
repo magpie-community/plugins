@@ -45,10 +45,14 @@ cache markers, messages and tool results. Changes can affect prompt cache hits.
 
 | Client choice | Assistance |
 | --- | --- |
-| `none` | Remove the current tool declarations and choice. Ask for text only |
-| `tool` | Offer only the named tool, keeping its schema and the original choice |
+| `none` | Ask for text only. Remove the declarations and choice if there is no tool history |
+| `tool` | Ask for the named tool. Offer only that tool if there is no tool history |
 | `any` | Keep every tool and ask for at least one native call |
 | `disable_parallel_tool_use: true` | Ask for exactly one call with `tool` or `any`, at most one with `auto` |
+
+If any message contains a `tool_use` or `tool_result` block, the plugin
+keeps all declarations and the original choice. Some providers validate
+past calls against these declarations. Only the system instruction changes.
 
 Missing or ordinary `auto` choices pass through unchanged. The plugin also
 skips hosted or deferred tools, duplicate or unknown target names, and
@@ -64,7 +68,8 @@ that a required call was missing, a tool was forbidden or undeclared,
 the named choice was missed, or multiple calls violated the single-call
 constraint. Stream observation counts tool starts and waits for
 `message_stop`. It skips token deltas, errors, refusals and truncated
-streams. No extra probe requests are sent.
+streams. Streams with only `data:` lines and no SSE `event:` names pass
+through without teaching automatic mode. No extra probe requests are sent.
 
 The plugin keeps up to 128 hints for ten minutes each, keyed by provider
 ID, model ID, protocol, choice type and single-call flag. The cache holds

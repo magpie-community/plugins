@@ -34,17 +34,26 @@ function customTools(tools) {
   return names
 }
 
+// A provider may validate earlier calls and results against this turn's
+// declarations. A result alone carries an ID but no tool name.
+function hasToolHistory(messages) {
+  return Array.isArray(messages) && messages.some(m => Array.isArray(m?.content) &&
+    m.content.some(b => b?.type === "tool_use" || b?.type === "tool_result"))
+}
+
 function assist(body, choice) {
   if (unsafeNumber(body)) return
   let note
   switch (choice.type) {
     case "none":
-      delete body.tools
-      delete body.tool_choice
+      if (!hasToolHistory(body.messages)) {
+        delete body.tools
+        delete body.tool_choice
+      }
       note = "Reply in text only. Do not call or imitate a tool."
       break
     case "tool":
-      body.tools = body.tools.filter(t => t.name === choice.name)
+      if (!hasToolHistory(body.messages)) body.tools = body.tools.filter(t => t.name === choice.name)
       note = "The only permitted function is " + choice.name + ". Call it using the supplied arguments."
       break
     case "any":

@@ -48,6 +48,28 @@ test("learns from complete streams only, never drops or edits a response", async
   expect((await run(mod, c)).request.tools).toBeUndefined()
 })
 
+test("learned assistance keeps all declarations for either kind of tool history", async () => {
+  for (const choice of [none, named]) {
+    const c = sample("history", choice)
+    await run(mod, { ...c, events: stream("write") })
+    for (const prior of [
+      { role: "assistant", content: [call("write")] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "call_write", content: "ok" }] },
+    ]) {
+      const request = { ...c.request, messages: [prior, { role: "user", content: "Continue" }] }
+      const got = await run(mod, { ...c, request })
+      expect(got.request).toEqual({ ...request, system: expect.any(String) })
+    }
+  }
+})
+
+test("data-only streams pass through without teaching auto mode", async () => {
+  const c = sample("unnamed", none)
+  const events = stream("read").map(({ data }) => ({ data }))
+  expect((await run(mod, { ...c, events })).events).toEqual(events.map(e => e.data))
+  expect((await run(mod, c)).request).toEqual(c.request)
+})
+
 test("missing required calls, unknown names and multiple calls are separate misses", async () => {
   for (const [id, choice, names] of [
     ["missing", any, []], ["unknown", any, ["other"]],
