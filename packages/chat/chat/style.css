@@ -500,7 +500,7 @@ input, textarea { font: inherit; color: inherit; }
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transform-origin: bottom right;
+  transform-origin: bottom left;
   animation: mp-in 180ms cubic-bezier(.23, 1, .32, 1);
 }
 @keyframes mp-in {

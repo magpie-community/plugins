@@ -1128,21 +1128,31 @@ function renderEffortPop() {
 
 /* ================= popover ================= */
 
-// popover 现在长在输入框里（按钮在底部），所以一律向上弹，
-// 横向贴着按钮右缘对齐、夹在输入区的左右边距里。
+// popover 长在输入框里（按钮在底部），所以一律向上弹。横向左缘对齐按钮左缘，
+// 像从按钮里长出来（chen 在 Discord：模型菜单和底部的模型按钮没对齐）：
+// 右边放不下就先把菜单收窄（不窄过 MENU_MIN），还放不下才往左挪，
+// 始终留在对话区（.main）里、离边 8px。模型按钮离输入框右缘只有 230–250px
+// （名字短、没有图标时最近），所以下限取 220：除了手机那么窄，菜单都能对齐按钮。
+var MENU_MIN = 220;
 function positionPop(pop, btn) {
   var host = $(".composer").getBoundingClientRect();
+  var area = $(".main").getBoundingClientRect();
   var r = btn.getBoundingClientRect();
   pop.style.left = "";
   pop.style.right = "";
   pop.style.top = "";
   pop.style.bottom = "";
+  pop.style.width = "";
 
+  var edge = 8;
   var width = pop.offsetWidth;
-  var left = r.right - host.left - width;
-  if (left < 8) left = r.left - host.left;
-  left = Math.max(8, Math.min(left, host.width - width - 8));
-  pop.style.left = Math.round(left) + "px";
+  var space = area.right - edge - r.left;
+  if (width > space && space >= Math.min(MENU_MIN, width)) width = Math.floor(space);
+  else if (width > area.width - 2 * edge) width = Math.floor(area.width - 2 * edge);
+  if (width !== pop.offsetWidth) pop.style.width = width + "px";
+  var left = r.left - host.left;
+  left = Math.max(area.left + edge - host.left, Math.min(left, area.right - edge - width - host.left));
+  pop.style.left = left + "px";
 
   // 菜单的下缘贴着输入区上缘（bottom: 100% + 6px），所以上面能有多高要从输入区算，
   // 不是从按钮算：按钮在输入区里面，从它算会多出一截，菜单顶部就伸出窗口、
@@ -1173,6 +1183,8 @@ function positionPop(pop, btn) {
   }
   pop.style.maxHeight = room + "px";
   if (fixed) pop.style.height = Math.min(natural, room) + "px";
+  // 从按钮那一角长出来：往上弹是下缘，往下弹是上缘
+  pop.style.transformOrigin = Math.round(r.left + r.width / 2 - host.left - left) + "px " + (pop.style.top === "auto" ? "100%" : "0");
 }
 
 var POP_BTN = { modelPop: "#modelBtn", effortPop: "#effortBtn" };

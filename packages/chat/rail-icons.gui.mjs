@@ -1,4 +1,4 @@
-// The model menu's provider rail as magpie's web UI serves it (chen on Discord, magpie in
+// The model menu as magpie's web UI serves it (chen on Discord, magpie in
 // Docker opened in a browser): the page is proxied under the window's own
 // origin at /_magpie/service/<token>/, sandboxed to allow-scripts, and
 // framed by the window. Drives the real page and the real service in
@@ -6,7 +6,10 @@
 //   - the provider rail draws the logo magpie's Providers page draws, which
 //     the window hands over (providers:list), and a letter only for a
 //     provider with none; the composer's chip does too for a model of no
-//     known brand.
+//     known brand;
+//   - the menu that pops up from the composer's model chip has its left
+//     edge at the chip's left edge, wide and narrow, and grows from it; on
+//     a phone it stays inside the page.
 // Run: NODE_PATH=<playwright's node_modules> node rail-icons.gui.mjs [shots-dir]
 import { createServer, request } from "node:http"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -125,6 +128,14 @@ const rail = (f) => f.evaluate(async () => {
   return out
 })
 
+// the menu's box against the chip's, in the frame
+const boxes = (f, btn, pop) => f.evaluate(([btn, pop]) => {
+  const b = document.querySelector(btn).getBoundingClientRect()
+  const p = document.querySelector(pop).getBoundingClientRect()
+  const m = document.querySelector(".main").getBoundingClientRect()
+  return { chip: Math.round(b.left * 10) / 10, menu: Math.round(p.left * 10) / 10, right: p.right, mainLeft: m.left, mainRight: m.right, width: p.width, origin: getComputedStyle(document.querySelector(pop)).transformOrigin, chipMid: b.left + b.width / 2 - p.left }
+}, [btn, pop])
+
 for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
   const browser = await engine.launch()
   for (const [layout, width] of [["wide", 1280], ["narrow", 720], ["phone", 390]]) {
@@ -150,8 +161,30 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       check(got.Bare === "letter", tag + " a provider with no logo keeps its letter", got)
       check(got.wb === "letter", tag + " a provider the window doesn't list keeps its letter", got)
     }
+    // the menu grows from the chip: its left edge at the chip's left edge
+    await f.waitForTimeout(250) // past its opening scale
+    const m = await boxes(f, "#modelBtn", "#modelPop")
+    if (layout === "phone") {
+      check(m.menu >= m.mainLeft + 8 - 0.5 && m.right <= m.mainRight - 8 + 0.5, tag + " the menu stays inside the page", m)
+    } else {
+      check(Math.abs(m.menu - m.chip) <= 1, tag + " the menu's left edge is the chip's", m)
+      check(m.right <= m.mainRight - 8 + 0.5, tag + " and it stays inside the page", m)
+      check(Math.abs(parseFloat(m.origin) - m.chipMid) <= 1, tag + " it grows from the chip", m)
+    }
     if (shots) await page.screenshot({ path: join(shots, `${name}-${layout}-menu.png`) })
     await f.click("#modelBtn")
+    // the effort menu, from its own chip
+    if (layout !== "phone") {
+      await f.evaluate(() => { document.querySelector("#effortBtn").disabled = false })
+      await f.click("#effortBtn")
+      await f.waitForSelector("#effortPop:not([hidden])")
+      await f.waitForTimeout(250) // past its opening scale
+      const e = await boxes(f, "#effortBtn", "#effortPop")
+      // the effort chip is the last one: at a narrow width its menu, as wide as
+      // it needs, moves left the pixel or two the page's edge asks for
+      const near = layout === "wide" ? 1 : 4
+      check(Math.abs(e.menu - e.chip) <= near && e.right <= e.mainRight - 8 + 0.5, tag + " the effort menu's left edge is its chip's" + (near > 1 ? " (within 4px)" : ""), e)
+    }
     check(!errors.length, tag + " no page errors", errors)
     await page.close()
   }
