@@ -527,6 +527,13 @@ describe("held under what agy takes in one message", () => {
     expect(contextOf("claude-sonnet-4-6")).toBe(250_000)
     expect(contextOf("gpt-oss-120b-medium")).toBe(131_072)
   })
+  test("Gemini 4 Neon says agy's 512K, as agy-cli does, so the agent compacts before agy has to (#2576)", () => {
+    expect(contextOf("gemini-4-neon")).toBe(524_288)
+    for (const e of ["low", "medium", "high", "xhigh"]) expect(contextOf(`gemini-4-neon-${e}`)).toBe(524_288)
+    expect(modelEntry({ id: "gemini-4-neon", name: "Gemini 4 Neon", variants: ["low", "high", "xhigh"], former: ["gemini-4-neon-low", "gemini-4-neon-high"] }).limit).toEqual({ context: 524_288, output: 65_536 })
+    expect(contextOf("gemini-4-argon-high")).toBe(1_048_576)
+    expect(contextOf("gemini-4-hydrogen")).toBe(1_048_576)
+  })
 })
 
 // a protobuf message's fields, each a list of its values (a number, or the

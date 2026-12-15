@@ -192,7 +192,14 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     written — it holds the earlier turns already — so it is read again within
     the wait; a turn whose record never moves reports nothing, no `credit`
     and no `cached_tokens`, rather than a false 0, and the next turn's share
-    then covers both. Its `credits_by_source` (a string, where `credits_float` rounds
+    then covers both. A record that moved is not settled either until its
+    cache read or its credits moved too: Trae writes a turn's tokens first
+    and its cache read and charge a moment later, and a record read between
+    the two gave the turn a false `cached_tokens: 0` and became the baseline
+    (plugins#2565, 0.2.75). One still half-written when the wait is over
+    reports nothing and leaves the baseline as it was; a conversation's first
+    turn, which has none, takes it as the baseline (0.2.76). A share's cache
+    read is no more than the prompt of the turn reporting it. Its `credits_by_source` (a string, where `credits_float` rounds
     a small charge to 0) goes on the response as `usage.credit` (and
     `usage.credits`): magpie's ledger reads the singular `credit`, as kiro
     reports it (yetone/magpie#4328), and its
@@ -203,10 +210,14 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     one realm that has one: Trae Global's commercial host is not known
     (`api5-normal.trae.ai` does not resolve), so its turns read no settlement
     at all rather than ask a host that never answers. A read has a
-    timeout of its own (2 s), and an answer's end waits for it only as long
-    as its wait allows: 400 ms for a stream, whose end must not be held back
-    by a record that settles slowly, and 2.5 s for a body, which closes
-    nothing early. An enterprise model asked at its own endpoint (0.2.53) is
+    timeout of its own (1.5 s), and is asked again after one while the wait
+    lasts (0.2.76). An answer's end waits for the record 3 s at most, for a
+    stream and a body alike, since Trae settles a turn a second or more after
+    it ends (0.2.75; it was 400 ms for a stream). The reads go on to the end
+    of the wait, with the last one kept for it (0.2.76), and stop as soon as
+    the record settles. A stream's answer and its finish are out before the
+    wait: only its usage frame and `[DONE]` wait, and the stream is sent an
+    SSE `: keepalive` comment after 2 seconds of quiet while they do. An enterprise model asked at its own endpoint (0.2.53) is
     the tenant's own service, which Trae books nothing for: its usage is that
     endpoint's own, and no settlement is read.
     Two requests of one conversation in flight together (a title asked

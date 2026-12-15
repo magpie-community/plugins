@@ -57,7 +57,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [nous](packages/nous) | Nous Portal models, with Nous Portal's device sign-in | `nous-portal` |
 | [openai-decisions](packages/openai-decisions) | OpenAI's native Decisions API as System One for magpie's classifiers and decision groups, with standard API-key sign-in and per-question refusal handling | `openai-decisions` |
 | [opendesign](packages/opendesign) | Open Design Cloud (open-design.ai), with device sign-in, chat models and native Seedance / Wan / MAGI video generation | `opendesign` |
-| [qoder](packages/qoder) | Qoder subscription (qoder.com), with Qoder's device sign-in | `qoder` |
+| [qoder](packages/qoder) | Qoder personal and Enterprise models (qoder.com), with device or PAT sign-in | `qoder` |
 | [qoder](packages/qoder) | Qoder CN subscription (qoder.cn), with Qoder CN's device sign-in | `qoder-cn` |
 | [qoder](packages/qoder) | Qoder CN Teams (qoder.com.cn), with Qoder CN's device sign-in and the organization kept on the account | `qoder-team` |
 | [qwen-token-plan-cookie](packages/qwen-token-plan-cookie) | Qwen Token Plan (Cookie): read-only usage from a user-pasted console Cookie instead of the built-in CLI device authorization, beside API-key text models on Chat and Anthropic Messages; it does not take over the built-in provider or select models | `qwen-token-plan-cookie` |
@@ -93,6 +93,7 @@ These packages aren't OpenCode plugins. magpie runs them in its gateway, on the 
 | [think-tags](packages/think-tags) | Take a leading `<think>`, `<thinking>` or `<thought>` block out of a reply's text, or put a Chat reply's `reasoning_content` into it (`thinking_to_content`) |
 | [empty-reply](packages/empty-reply) | Drop the end of a reply that has reasoning but no text, so Claude Code and Codex retry instead of stopping |
 | [tool-choice](packages/tool-choice) | Help providers that ignore Anthropic Messages `tool_choice` by narrowing the tools and adding an instruction on matching requests |
+| [tool-summary](packages/tool-summary) | Restore a missing `toolSummary` on OpenAI Chat tool calls when the caller's tool schema requires it (such as Antigravity's `run_command`) and an upstream relay drops it |
 | [antigravity-cloak](packages/antigravity-cloak) | Claude Code and Claude Desktop on Antigravity: break the words Antigravity turns their system prompt away for, in what Antigravity alone is sent |
 | [codex-history](packages/codex-history) | Opt-in Responses history compatibility after switching providers: remove historical ciphertext and optional item IDs while preserving readable content and tool-call pairing |
 | [history-trim](packages/history-trim) | Send a request's history smaller: fold a run of blank lines, drop a system prompt written twice and a message repeated right after itself, and cut a past tool result longer than `maxToolLength` at a word boundary |
@@ -352,6 +353,7 @@ it off puts the config back.
 | [finch](packages/finch) | [Finch](https://finchwork.app/): Magpie's chosen model written into Finch's supported external-model integration file (`~/.finch/config/integrations/magpie.json`), which Finch imports and syncs on the file change with no restart |
 | [reeve](packages/reeve) | [Reeve](https://github.com/MokitaStark/reeve-releases): `~/.config/reeve/models.json`, with automatic model sync, cache pricing, and local fallback |
 | [freehand](packages/agent-freehand) | [FreeHand](https://github.com/microsoft/FreeHand): `~/.freehand/config.json` through its `gateway` route; Library gives it instructions and skills; restart freehand after a change |
+| [best-agent](packages/agent-best-agent) | [Best Agent](https://github.com/Simon-He95/best-agent-releases): `~/.best-agent/provider.json` through magpie's OpenAI-compatible gateway, preserving and restoring previous OAuth or API-key settings; restart best-agent after choosing a model |
 
 ```sh
 magpie plugin add @magpie-community/agent-<name>

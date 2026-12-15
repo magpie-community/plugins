@@ -88,6 +88,27 @@ test('续期收割到别人的票 → 拒写（expired），绝不张冠李戴',
   expect(caught?.message).toContain(PHONE_B)
 })
 
+test('CDP 账号在没有 MCLAW_BROWSER_CDP 时不回退到本机浏览器', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinEnv: {} })
+  const auth = { type: 'oauth', refresh: 'browser', access: TICKET_A, expires: 0, metadata: { email: PHONE_A, browserContextId: 'ctx-a' } }
+  let caught
+  try { await plugin.auth.refresh(auth) } catch (error) { caught = error }
+  expect(caught?.signIn).toBe('expired')
+  expect(fb.state.refreshes).toBe(0)
+})
+
+test('设置 MCLAW_BROWSER_CDP 后，本机账号仍按原 profile 续期', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinEnv: { MCLAW_BROWSER_CDP: 'http://127.0.0.1:1' } })
+  const auth = { type: 'oauth', refresh: 'browser', access: TICKET_A, expires: 0, metadata: { apiKey: 'na-a', email: PHONE_A, profile: 'profile-of-A' } }
+  const out = await plugin.auth.refresh(auth)
+  expect(fb.state.refreshProfiles).toEqual(['profile-of-A'])
+  expect(out.metadata.profile).toBe('profile-of-A')
+})
+
 test('0.5.0 前的老账号（metadata 无 profile）：退回老共享目录续期，成功后钉进 metadata', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_B })

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.17 · 2026-12-15
+
+### Fixed
+
+- **Slow WorkBuddy / CodeBuddy / Qoder desktop tasks no longer flip to Stopped after 10 seconds.** Desktop and IDE runs write transcripts under `projects/` without creating a per-session `<pid>.json` under `sessions/`. Previously, any stale `<pid>.json` left behind by an earlier CLI run made the scanner treat every other quiet mid-turn session (e.g. a slow local model thinking for more than 10 seconds) as aborted. Those sources now only mark a session aborted when a process file for that specific session has a dead PID or disappears, while Claude Code keeps its strict check. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+
 ## 0.3.15 · 2026-12-13
 
 ### Fixed

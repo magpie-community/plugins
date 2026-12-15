@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, posix, win32 } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { browserCandidates as runtimeCandidates, browserName, openBrowser } from "../browser-runtime.mjs"
+import { browserCandidates as runtimeCandidates, browserName, connectCDP, openBrowser, openIsolatedTab } from "../browser-runtime.mjs"
 
 const WIN_EXES = [
   "chrome.exe",
@@ -123,11 +123,65 @@ export function selectCookies(cookies, names) {
   return { header: Object.entries(found).map(([k, v]) => `${k}=${v}`).join("; "), found }
 }
 
-export async function chromiumLogin({ browser, url, cookieNames = [], timeoutMs = 5 * 60_000, signal, until, headless = false }) {
-  if (!browser?.path) throw new Error("没有可用的 Chromium 浏览器")
+export async function siteCookies(tab, url) {
+  const { cookies } = await tab.send("Network.getCookies", { urls: [url] })
+  return cookies
+}
+
+export async function withCdpTab(endpoint, url, browserContextId, run) {
+  const conn = await connectCDP(endpoint, { timeout: 5000 }).catch(() => {
+    throw new Error("无法连接 Chromium，请检查 MEOO_BROWSER_CDP。请使用不含用户名和密码的 HTTP(S) 或 WS(S) 浏览器端点。")
+  })
+  let tab, keepContext = false
+  try {
+    if (browserContextId) tab = await openIsolatedTab(conn, { url, browserContextId })
+    tab ??= await openIsolatedTab(conn, { url, createContext: true })
+    const result = await run(tab, conn)
+    keepContext = true
+    return result
+  } finally {
+    try { await tab?.close({ keepContext }) } finally { await conn.close() }
+  }
+}
+
+async function waitForLogin(handle, { url, cookieNames, signal, until }, deadline) {
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error("登录已取消")
+    if (handle.exited || (handle.browserContextId && !(await handle.pages()).length)) throw new Error("浏览器被关闭，登录中断")
+    const cookies = handle.browserContextId ? await siteCookies(handle, url) : await handle.cookies().catch(() => [])
+    const { header, found } = selectCookies(cookies, cookieNames)
+    let ok = cookieNames.length === 0
+      ? header.length > 0
+      : cookieNames.every((n) => found[n])
+    if (ok && typeof until === "function") {
+      try {
+        ok = (await until(cookies, found, header)) !== false
+      } catch {
+        ok = false
+      }
+    }
+    if (signal?.aborted) throw new Error("登录已取消")
+    if (ok) return { cookie: header, found }
+    await sleep(Math.min(1000, deadline - Date.now()))
+  }
+  throw new Error(`登录超时：没有拿到 ${cookieNames.join(" / ")}`)
+}
+
+export async function chromiumLogin({ browser, url, cookieNames = [], timeoutMs = 5 * 60_000, signal, until, headless = false, cdpURL, finish }) {
   if (signal?.aborted) throw new Error("登录已取消")
-  const profile = await mkdtemp(join(tmpdir(), "magpie-login-"))
   const deadline = Date.now() + timeoutMs
+  const options = { url, cookieNames, signal, until }
+  if (cdpURL) {
+    return withCdpTab(cdpURL, url, null, async tab => {
+      const { cookie } = await waitForLogin(tab, options, deadline)
+      const result = await finish(cookie)
+      if (signal?.aborted || !(await tab.pages()).length) throw new Error("登录已取消")
+      if (result.type === "failed") throw new Error(result.error)
+      return { ...result, metadata: { browserContextId: tab.browserContextId } }
+    })
+  }
+  if (!browser?.path) throw new Error("没有可用的 Chromium 浏览器")
+  const profile = await mkdtemp(join(tmpdir(), "magpie-login-"))
   let handle
   try {
     handle = await openBrowser({
@@ -135,28 +189,8 @@ export async function chromiumLogin({ browser, url, cookieNames = [], timeoutMs 
       args: ["--disable-extensions", "--disable-background-networking"],
       timeout: Math.min(timeoutMs, 30_000),
     })
-    while (Date.now() < deadline) {
-      if (signal?.aborted) throw new Error("登录已取消")
-      if (handle.exited) throw new Error("浏览器被关闭，登录中断")
-      const cookies = await handle.cookies().catch(() => [])
-      const { header, found } = selectCookies(cookies, cookieNames)
-      // until(cookies, found) 是可选的登录态判据，支持同步与 async（比如打
-      // user/me 验证）。判定为 false 就继续等 —— 「cookie 存在」不等于「已登录」。
-      let ok = cookieNames.length === 0
-        ? header.length > 0
-        : cookieNames.every((n) => found[n])
-      if (ok && typeof until === "function") {
-        try {
-          ok = (await until(cookies, found)) !== false
-        } catch {
-          ok = false
-        }
-      }
-      if (signal?.aborted) throw new Error("登录已取消")
-      if (ok) return { cookie: header, found, browser: browser.name }
-      await sleep(Math.min(1000, deadline - Date.now()))
-    }
-    throw new Error(`登录超时：没有拿到 ${cookieNames.join(" / ")}`)
+    const login = await waitForLogin(handle, options, deadline)
+    return finish ? finish(login.cookie) : { ...login, browser: browser.name }
   } finally {
     await handle?.close()
     await rm(profile, { recursive: true, force: true, maxRetries: 3 })

@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process"
-import { createHash } from "node:crypto"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { browserCandidates, openBrowser as launchBrowser } from "./browser-runtime.mjs"
+import { browserCandidates, connectCDP, openIsolatedTab, openBrowser as launchBrowser } from "./browser-runtime.mjs"
 import { apart, take, wanted } from "./lock.mjs"
 
 // The user's home as the environment states it. os.homedir() is the fallback,
@@ -328,8 +328,9 @@ async function launchChrome({ profile, profileDirectory, transport, headless, ur
   }
 }
 
-// Google sign-in must run in an ordinary window without a debugging transport.
-export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false } = {}) {
+// Local Google sign-in must run in an ordinary window without a debugging transport.
+export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false, cdpURL } = {}) {
+  if (cdpURL) return openCdpLogin(cdpURL, url)
   profile = expandPath(profile)
   const { browser, close, ended, executable, pinned } = await launchChrome({
     profile, profileDirectory, transport: "none", headless, url, javaScriptEnabled: true, launchArgs: [],
@@ -530,4 +531,138 @@ export function validateBillingAccount(value) {
     throw new Error("Invalid billing account ID; expected XXXXXX-XXXXXX-XXXXXX")
   }
   return value
+}
+
+const consoleOrigin = "https://console.cloud.google.com"
+const sessionFile = id => join(configRoot(), "gcp-ai", "console", `${id}.json`)
+const cdpOrigin = endpoint => createHash("sha256").update(new URL(endpoint).origin).digest("hex")
+
+// Only Google sign-in cookies from this dedicated context can travel across restarts.
+function sessionCookies(cookies) {
+  return cookies.filter(c => c.domain === ".google.com" && c.path === "/" && !c.partitionKey
+    && /^(?:SID|HSID|SSID|APISID|SAPISID|SIDCC|__Secure-[13]P(?:SID|SIDTS|SIDCC|APISID))$/.test(c.name)
+    && c.value && (c.session || c.expires === undefined || c.expires > Date.now() / 1000))
+    .map(({ name, value, domain, path, secure, httpOnly, sameSite, expires, session }) =>
+      ({ name, value, domain, path, secure, httpOnly, sameSite, ...(session ? {} : { expires }) }))
+}
+
+async function saveSession(id, session) {
+  const file = sessionFile(id)
+  await mkdir(join(configRoot(), "gcp-ai", "console"), { recursive: true, mode: 0o700 })
+  const temp = `${file}.${randomUUID()}`
+  try {
+    await writeFile(temp, JSON.stringify(session), { mode: 0o600, flag: "wx" })
+    await rename(temp, file)
+  } finally { await rm(temp, { force: true }) }
+}
+
+async function verifyConsole(page, { account, subject }) {
+  await page.send("Network.setCacheDisabled", { cacheDisabled: true })
+  await page.send("Network.setBypassServiceWorker", { bypass: true })
+  await safeGoto(page, `${consoleOrigin}/?hl=en&authuser=${encodeURIComponent(account)}`)
+  await assertConsoleSession(page)
+  const identity = await extractConsoleIdentity(page)
+  if (!subject || identity.conflict || identity.subject !== subject) throw new Error("Cloud Console did not confirm the signed-in Google subject")
+  if (!await page.evaluate(() => performance.getEntriesByType("navigation")[0]?.responseStatus === 200)) {
+    throw new Error("Cloud Console did not accept the browser session")
+  }
+}
+
+export function cdpEndpoint() {
+  const endpoint = process.env.GCP_AI_BROWSER_CDP?.trim()
+  if (!endpoint) return ""
+  const url = URL.canParse(endpoint) && new URL(endpoint)
+  if (!url || !["http:", "https:", "ws:", "wss:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("GCP_AI_BROWSER_CDP requires an HTTP(S) or WS(S) browser endpoint without credentials")
+  }
+  return url.href
+}
+
+const signedIn = cookies => cookies.some(c => c.name === "__Secure-1PSID" && c.secure && c.httpOnly)
+
+function requireSession(cookies) {
+  const saved = sessionCookies(cookies)
+  if (!signedIn(saved)) throw new Error("Google did not provide a Console session")
+  return saved
+}
+
+// Different projects can refresh the same login concurrently under separate credits cache locks.
+export async function withCdpPage({ cdpSession, endpoint, consoleAccount, googleSubject, checkAuth }, use) {
+  if (typeof cdpSession !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cdpSession)) throw new Error("Invalid external Console session; sign in again")
+  const file = sessionFile(cdpSession)
+  const release = await take(file)
+  let connection, tab, keepContext = false
+  try {
+    const record = await readFile(file, "utf8").then(JSON.parse).catch(() => null)
+    if (!record?.browserContextId || typeof record.browserContextId !== "string" || !Array.isArray(record.cookies)) throw new Error("Missing external Console session; sign in again")
+    if (!googleSubject || record.subject !== googleSubject) throw new Error("Saved Console session belongs to a different Google subject")
+    if (record.origin !== cdpOrigin(endpoint)) throw new Error("GCP_AI_BROWSER_CDP has changed; sign in again")
+    connection = await connectCDP(endpoint)
+    tab = await openIsolatedTab(connection, { url: "about:blank", browserContextId: record.browserContextId })
+    const recovering = !tab
+    if (recovering) {
+      const cookies = requireSession(record.cookies)
+      tab = await openIsolatedTab(connection, { url: "about:blank", createContext: true })
+      await connection.send("Storage.setCookies", { browserContextId: tab.browserContextId, cookies })
+    }
+    const page = consolePage(tab, connection)
+    if (recovering) await verifyConsole(page, { account: consoleAccount, subject: googleSubject })
+    const credits = await use(page)
+    if (credits.googleSubject !== googleSubject) throw new Error("Cloud Console credits did not confirm the Google subject")
+    const cookies = requireSession(await tab.cookies())
+    await checkAuth?.()
+    await saveSession(cdpSession, { ...record, browserContextId: tab.browserContextId, cookies })
+    keepContext = true
+    return credits
+  } catch (error) {
+    if (error.code === CONSOLE_SIGN_IN_REQUIRED) throw Object.assign(new Error("External Console session expired. Sign in again with GCP_AI_BROWSER_CDP set."), { code: CONSOLE_SIGN_IN_REQUIRED })
+    throw error
+  } finally {
+    await tab?.close({ keepContext }).catch(() => {})
+    connection?.close()
+    await release()
+  }
+}
+
+async function openCdpLogin(endpoint, url) {
+  const connection = await connectCDP(endpoint)
+  let tab, savedId
+  try { tab = await openIsolatedTab(connection, { url, createContext: true }) }
+  catch (error) { connection.close(); throw error }
+  return {
+    // Only a new ADC has a gcloud callback. Other sign-ins return directly to Console.
+    get ended() {
+      return (async () => {
+        while (!tab.exited) {
+          const [current] = await tab.pages()
+          if (current === undefined) break
+          if (current.startsWith(`${consoleOrigin}/`) && signedIn(sessionCookies(await tab.cookies()))) return
+          await sleep(500)
+        }
+        throw new Error("The external Google sign-in tab was closed")
+      })()
+    },
+    async save(identity) {
+      const { browserContextId } = tab
+      const probe = await openIsolatedTab(connection, { url: "about:blank", browserContextId })
+      if (!probe) throw new Error("The external Google sign-in context was closed")
+      try { await verifyConsole(consolePage(probe, connection), identity) } finally { await probe.close() }
+      if (!(await tab.pages()).length) throw new Error("The external Google sign-in tab was closed")
+      const cookies = requireSession(await tab.cookies())
+      const id = randomUUID()
+      await saveSession(id, { origin: cdpOrigin(endpoint), subject: identity.subject, browserContextId, cookies })
+      if (tab.exited) {
+        await rm(sessionFile(id), { force: true })
+        throw new Error("The external Google sign-in tab was closed")
+      }
+      savedId = id
+      return id
+    },
+    async close({ discard = false } = {}) {
+      try {
+        await tab.close({ keepContext: Boolean(savedId) && !discard })
+        if (savedId && discard) await rm(sessionFile(savedId), { force: true })
+      } finally { connection.close() }
+    },
+  }
 }

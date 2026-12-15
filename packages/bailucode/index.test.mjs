@@ -758,3 +758,157 @@ test("the browser option reaches the sign-in, and the not-found error says where
   expectMatch(_internal.NO_BROWSER, /"browser"/)
   expectMatch(_internal.NO_BROWSER, /BAILUCODE_CHROME_PATH/)
 })
+
+
+// ---- plugins#2529: wl-boot-data + tokensPerCredit + transport: "none" ----------
+
+const BOOT_DASHBOARD = `<!doctype html><html><body>
+  <script id="wl-boot-data" type="application/json">
+    {
+      "version": "202612140002",
+      "tokensPerCredit": 3000,
+      "state": {
+        "seed": "seed-not-email",
+        "code": { "planRemain": 0, "planQuota": 0, "addonTokens": 42000000 },
+        "api": { "ok": true, "quota": 155000000, "used": 0, "addonRem": 42000000, "addonCons": 0, "usedEff": 0, "quotaEff": 197000000 },
+        "packs": [{ "id": "anthropic", "q": 5000000, "u": 0 }],
+        "claims": [
+          { "id": "checkin", "title": "白鹿编码签到", "sub": "+3,500 Credits · 签到额度", "reward": 10500000, "purpose": "checkin", "claimed": true, "pack": null }
+        ],
+        "pw": { "email": "", "captcha": false },
+        "profile": { "name": "Test", "email": "member@example.com" }
+      }
+    }
+  </script>
+  <script src="/auth/assets/welcome.js?v=202612140002"></script>
+</body></html>`
+
+test("extractBoot and usage read wl-boot-data with tokensPerCredit 3000 (plugins#2529)", async () => {
+  const boot = _internal.extractBoot(BOOT_DASHBOARD)
+  expectTruthy(boot)
+  expectEqual(boot.tokensPerCredit, 3000)
+  expectEqual(boot.wallet.code.addonTokens, 42000000)
+
+  const fetch = mockFetch(() => response(BOOT_DASHBOARD, 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "session_token=abc; PHPSESSID=def" })
+  const usage = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(usage.plan, "白鹿通行证")
+  expectEqual(usage.user, "member@example.com")
+  expectEqual(usage.windows.length, 3)
+
+  const [code, api, pack] = usage.windows
+  expectEqual(code.name, "白鹿编码")
+  expectEqual(code.amount, 14000)
+  expectEqual(code.limit, 14000)
+  expectEqual(code.display, "14,000 Credits")
+
+  expectEqual(api.name, "API 平台")
+  expectEqual(api.limit, 197000000)
+  expectEqual(api.display, "0 / 1.97 亿 Tokens")
+
+  expectEqual(pack.name, "Anthropic 协议 定向")
+  expectEqual(pack.display, "剩 500 万 / 共 500 万 Tokens")
+
+  const checkin = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(checkin.outcome, "done")
+})
+
+test("quotaWindows formats fractional credits and computes quotaEff when omitted", () => {
+  const windows = quotaWindows(
+    { code: { planRemain: 0, planQuota: 0, addonTokens: 1000 }, api: { quota: 155000000, used: 0, addonRem: 42000000 } },
+    "",
+    new Date(),
+    3000,
+  )
+  expectEqual(windows[0].display, "0.3 Credits")
+  expectEqual(windows[1].limit, 197000000)
+  expectEqual(windows[1].display, "0 / 1.97 亿 Tokens")
+})
+
+test("profileHasSessionCookie detects unexpired bailucode session_token only", async () => {
+  const { Database } = await import("bun:sqlite")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-probe-"))
+  try {
+    const defDir = path.join(dir, "Default")
+    fs.mkdirSync(defDir, { recursive: true })
+    const dbPath = path.join(defDir, "Cookies")
+    const db = new Database(dbPath)
+    db.run("CREATE TABLE cookies (host_key TEXT, name TEXT, expires_utc INTEGER)")
+    // Pre-login PHPSESSID and unrelated domain must not trigger completion.
+    db.run("INSERT INTO cookies VALUES ('bailucode.com', 'PHPSESSID', 0)")
+    db.run("INSERT INTO cookies VALUES ('other.example', 'session_token', 0)")
+    // Expired session_token must not trigger completion.
+    db.run("INSERT INTO cookies VALUES ('.bailucode.com', 'session_token', 1)")
+    db.close()
+    expectEqual(_internal.profileHasSessionCookie(dir), false)
+
+    const db2 = new Database(dbPath)
+    const futureUs = (Date.now() + 3600_000 + 11644473600000) * 1000
+    db2.run("INSERT INTO cookies VALUES ('bailucode.com', '__Host-session_token', ?)", [futureUs])
+    db2.close()
+    expectEqual(_internal.profileHasSessionCookie(dir), true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(!process.env.BROWSER_TEST)("browserSignIn uses transport none and harvests wl-boot-data cookies via headless pass (plugins#2529)", async () => {
+  const { execFileSync } = await import("node:child_process")
+  const { browserCandidates } = await import("./browser-runtime.mjs")
+  const browser = process.env.BROWSER_TEST === "1" ? browserCandidates()[0] : process.env.BROWSER_TEST
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-none-signin-"))
+  let site
+  try {
+    const key = path.join(root, "key.pem"), cert = path.join(root, "cert.pem")
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=bailucode.com",
+      "-addext", "subjectAltName=DNS:bailucode.com,IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "ignore" })
+    const ca = fs.readFileSync(cert)
+    let sawLogin = false
+    site = Bun.serve({
+      hostname: "127.0.0.1", port: 0, tls: { key: fs.readFileSync(key), cert: ca },
+      fetch(req) {
+        const pathname = new URL(req.url).pathname
+        if (pathname === "/auth/login") {
+          sawLogin = true
+          return new Response("ok", {
+            headers: { "Set-Cookie": "__Host-session_token=live-token-2529; Path=/; Max-Age=3600; Secure; HttpOnly" },
+          })
+        }
+        if (pathname === "/auth/") {
+          if (!(req.headers.get("cookie") || "").includes("__Host-session_token=live-token-2529")) {
+            return new Response(null, { status: 302, headers: { location: "/auth/login" } })
+          }
+          return new Response(BOOT_DASHBOARD, { headers: { "content-type": "text/html; charset=utf-8" } })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    const profile = path.join(root, "profile")
+    const mockKeychain = process.platform === "darwin" ? ["--use-mock-keychain"] : []
+    let sawDevToolsPort = false
+    const res = await _internal.browserSignIn({
+      log: () => {},
+      profileDir: profile,
+      browser,
+      url: "https://bailucode.com/auth/login",
+      timeoutMs: 15_000,
+      pollMs: 100,
+      settleMs: 500,
+      launchArgs: ["--headless=new", ...mockKeychain, "--no-proxy-server", "--ignore-certificate-errors",
+        `--host-resolver-rules=MAP bailucode.com 127.0.0.1:${site.port}, MAP * ~NOTFOUND`],
+      headlessArgs: mockKeychain,
+      cookieProbe: (dir) => {
+        if (fs.existsSync(path.join(dir, "DevToolsActivePort"))) sawDevToolsPort = true
+        return sawLogin
+      },
+      fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname, site.url), { ...init, tls: { ca } }),
+    })
+    expectEqual(sawDevToolsPort, false)
+    expectMatch(res.cookie, /__Host-session_token=live-token-2529/)
+    expectEqual(res.tokensPerCredit, 3000)
+    expectEqual(res.wallet.code.addonTokens, 42000000)
+  } finally {
+    site?.stop(true)
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 30000)

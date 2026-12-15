@@ -856,6 +856,10 @@ export function contextOf(id) {
   if (/^claude-(?:opus|sonnet)-4-6(?:-thinking)?$/i.test(family)) return 250_000
   if (/^claude-/i.test(family)) return 1_000_000
   if (/^gpt-oss-120b$/i.test(family)) return 131_072
+  // Gemini 4 Neon takes 512K in agy (agy-cli's table since #2359). Said
+  // as 1M, an agent let a chat run to 555K before compacting it, past
+  // what agy holds, and those calls read nothing from the cache (#2576)
+  if (/^gemini-4-neon$/i.test(family)) return 524_288
   return CONTEXT
 }
 const bytes = (s) => Buffer.byteLength(s)

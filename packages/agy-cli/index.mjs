@@ -3185,12 +3185,20 @@ class Turn {
     step.usage = usage
     const booked = bookedOf(usage)
     for (const key of COUNT_KEYS) this.booked[key] += Math.max(0, booked[key] - (step.carried?.[key] || 0))
-    if (final) this.finalSettled = true
+    if (final) {
+      if (!this.finalSettled) this.proc.turnSeq++
+      this.finalSettled = true
+    }
     this.emittedOutputTokens = tokenCount(this.emittedOutputTokens + usage.output_tokens)
     if (!final) this.toolResponseCount++
     const total = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
-    // what the client now reads as this session's context (foldOverfull)
-    if (total > 0) this.proc.toldWindow = total
+    // what the client now reads as this session's context (foldOverfull); an
+    // unmeasured mid-turn step estimate never lowers a prior measured window
+    if (total > 0) {
+      this.proc.toldWindow = step.usageKind === "bounded_step_estimate"
+        ? Math.max(tokenCount(this.proc.toldWindow), total)
+        : total
+    }
     const estimate = this.stepInputEstimates[step.estimateIndex] || step.inputEstimate
     // A response sharing an earlier generation reports that generation's
     // window as read, not a prompt of its own: it teaches neither the
@@ -3728,6 +3736,10 @@ class Proc {
     this.nativeWindow = undefined
     // The session's latest window as the client was told it (foldOverfull)
     this.toldWindow = undefined
+    // Settled-turn sequence and the turn at which a client fold last reused
+    // this live session (foldLooping)
+    this.turnSeq = 0
+    this.foldReusedAtTurn = null
     this.omittedHistoryTokens = 0
     this.stepUsageTrusted = true
     // Turns that ended here whose final response never settled: the next
@@ -3861,6 +3873,8 @@ class Proc {
     this.lastCacheRatio = undefined
     this.nativeWindow = undefined
     this.toldWindow = undefined
+    this.turnSeq = 0
+    this.foldReusedAtTurn = null
     // agy's store is the session's (sessionDbPath): a generation an
     // earlier conversation left unread lands in its own session's store,
     // never the new one's, so its distrust (settleUsage) ends with it.
@@ -4602,71 +4616,11 @@ class Proc {
   }
 
   matchesHistory(messages) {
-    if (this.historyInvalid) return false
-    if (this.expectedMessages == null) return !this.turn && !this.hasSentFirstTurn
-    if (sameHistory(this.expectedMessages, messages)) return true
-    // The history of a conversation that opened as this one did and left
-    // its key to it is that conversation's, not this one's masked another
-    // way: every tolerance below would take a reply that differs only by an
-    // id of a key's form (sess-abcdefgh, sess-qrstuvwx) for one key
-    // re-shaped, and go on in the other conversation's session (plugins#1757).
-    if (this.siblingHistories.length && this.siblingHistories.includes(historyDigest(messages))) return false
-    // magpie's masking can mask a text the session already has differently
-    // on a later request: the local model that missed it under load (the
-    // rules masked it alone) reads it for a later one, and a value in an
-    // earlier message becomes a {{KIND_xxxxxxxx}} placeholder. The history
-    // is the same one, so the session holds (yetone/magpie#7223).
-    if (sameHistoryUpToMasking(this.expectedMessages, messages)) return true
-    // A proxy between the client and magpie (billion-context's nudge) can
-    // add text after a step's tool results for one request; the client never
-    // had it, so the next request's history goes on without it
-    // (yetone/magpie#7223).
-    if (droppedOneRequestText(this.expectedMessages, messages)) return true
-    // A client can hoist the images a tool returned (and their captions)
-    // into the tool result's user row for one request, then store the row
-    // without them (plugins#1556, OMP in #1447). agy saw them once, as that
-    // request had them; the rest of the history is the session's own.
-    if (droppedHoistedToolImages(this.expectedMessages, messages)) return true
-    // A hook between the client and agy (magpie's gateway hooks) can add a
-    // whole <system-reminder> or <system_message> to a plain user turn for
-    // one request (plugins#1556).
-    if (droppedOneRequestReminder(this.expectedMessages, messages)) return true
-    // Gemini CLI collapses older tool results in place once its history is
-    // large: a long output to its first 2 KiB and a notice of what it left
-    // out, images taken out (plugins#2276). agy holds them whole.
-    if (collapsedOlderToolOutputs(this.expectedMessages, messages)) return true
-    // Clients such as Claude Code canonicalize tool_use.input when they
-    // persist history (e.g. filling default replace_all: false). The live
-    // session still has the model-issued arguments. historyKey already
-    // ordinalizes tool ids, so this loose path (reached only after an exact
-    // historyKey miss) requires the raw tool_use id+name sequence to line
-    // up before ignoring input values. An exact match can still succeed if
-    // only ids changed and inputs did not.
-    if (sameToolUseIdentities(this.expectedMessages, messages)) {
-      const expectedStripped = stripToolUseInputs(this.expectedMessages)
-      const actualStripped = stripToolUseInputs(messages)
-      if (sameHistory(expectedStripped, actualStripped) ||
-        sameHistoryUpToMasking(expectedStripped, actualStripped)) return true
-    }
-    // magpie's image-slim swaps an earlier image for its placeholder text; agy
-    // has that image already, so the history it has is otherwise as it was.
-    if (sameHistoryUpToImages(this.expectedMessages, messages)) return true
-    // Clients such as Kelivo store only the assistant's final text and omit
-    // server_tool_use / web_search_tool_result / web_fetch_tool_result blocks
-    // that this live session already produced; gated on a session that
-    // searches with agy's own search_web, or one that had a hosted tool (a
-    // client's own web_fetch).
-    if ((this.search || this.serverToolsSeen) && sameHistoryUpToServerTools(this.expectedMessages, messages)) return true
-    // A client that compacts its own context (billion-context in DeepSeek
-    // Harness) folds earlier messages into a summary the live session never
-    // saw. agy still holds those messages whole, so the session holds as long
-    // as everything after the client's summary is what the session has
-    // (plugins#1401: each fold dropped the session and replayed ~10 KB).
-    // A fold is the client asking for a smaller context, though: a session
-    // already near the window goes on reporting all of it, and the client
-    // folds again on every turn (plugins#2490). That one starts over from
-    // the folded history instead.
-    return compactedEarlierHistory(this.expectedMessages, messages) && !this.foldOverfull()
+    return Boolean(historyMatchKind(this, messages))
+  }
+
+  sessionWindow() {
+    return Math.max(tokenCount(this.toldWindow), tokenCount(this.nativeWindow?.context))
   }
 
   // The window this session last reported to the client (or agy measured),
@@ -4678,12 +4632,29 @@ class Proc {
   // Neon session reported 446,643 of 524,288 after every fold (plugins#2490).
   // null when the session is under it, or either number is unknown.
   foldOverfull() {
-    const window = Math.max(tokenCount(this.toldWindow), tokenCount(this.nativeWindow?.context))
+    const window = this.sessionWindow()
     const limits = [this.model, this.selection?.model]
       .map((id) => (id ? modelLimits(String(id)) : undefined)).find(Boolean)
     if (!window || !limits) return null
     const limit = Math.floor((limits.context - limits.output) / 2)
     return window > limit ? { window, limit } : null
+  }
+
+  // Even below half the model's window (e.g. a client configured with a lower
+  // compaction threshold, or an unknown model), folding again on the same or
+  // immediately following turn indicates a loop on the reused session's old
+  // cache_read; break it so the client gets a fresh window (plugins#2490).
+  foldLooping() {
+    return this.foldReusedAtTurn !== null && this.sessionWindow() > 0 &&
+      this.turnSeq - this.foldReusedAtTurn <= 1
+  }
+
+  canReuseAcrossFold() {
+    return !this.foldOverfull() && !this.foldLooping()
+  }
+
+  noteFoldReuse() {
+    this.foldReusedAtTurn = this.turnSeq
   }
 
   // Clients such as Claude Code normalize tool_use inputs when recording an
@@ -4692,34 +4663,7 @@ class Proc {
   // CSPRNG toolu_ IDs and tool names match, allow canonicalized tool_use.input
   // without tearing down the live ACP session.
   matchesPendingTurnHistory(turn, history) {
-    if (this.matchesHistory(history)) return true
-    if (this.historyInvalid || !turn || this.turn !== turn || !Array.isArray(this.expectedMessages)) return false
-    let split = history.length
-    while (split > 0 && history[split - 1].role === "assistant") split--
-    let expectedSplit = this.expectedMessages.length
-    while (expectedSplit > 0 && this.expectedMessages[expectedSplit - 1].role === "assistant") expectedSplit--
-    const actualAssistant = history.slice(split)
-    const expectedAssistant = this.expectedMessages.slice(expectedSplit)
-    const actualCalls = lastAssistantCalls(actualAssistant)
-    const expectedCalls = lastAssistantCalls(expectedAssistant)
-    if (!actualCalls.length || actualCalls.length !== expectedCalls.length) return false
-    if (actualCalls.some((call, index) =>
-      !call.id || call.id !== expectedCalls[index].id || call.name !== expectedCalls[index].name)) {
-      return false
-    }
-    if (!sameHistory(stripToolUseInputs(expectedAssistant), stripToolUseInputs(actualAssistant))) return false
-    const expectedBefore = this.expectedMessages.slice(0, expectedSplit)
-    const actualBefore = history.slice(0, split)
-    if (sameHistory(expectedBefore, actualBefore)) return true
-    // The pending round's own rows are the session's, under the call ids
-    // this turn made. Before them the client may have cut its own context
-    // down between two steps (a fold in a summary format of its own, older
-    // steps taken out, old tool results cleared in place). agy may still be
-    // draining the generation that made these calls: a call it holds behind
-    // them (tool_B after tool_A) went with the session when it was dropped
-    // for this, and the client never saw it (plugins#2205). agy still holds
-    // the earlier rows whole, so the session goes on.
-    return cutEarlierHistory(expectedBefore, actualBefore)
+    return Boolean(pendingTurnHistoryMatch(this, turn, history))
   }
 
   // Answers the pending calls with the results the client sent, waits for agy
@@ -6523,6 +6467,10 @@ function parkRebase(proc, turn, messages, history, opts, convKey) {
   // session went on from them, and a rebased prompt would send them again
   // as if new.
   if (turn?.steering || turn?.calls?.some((call) => call.mcpResponded && !call.marked)) return null
+  // Do not rebase onto an overfull or looping session when the client folded
+  // earlier history to free context (plugins#2490): resuming the same ACP
+  // session keeps every folded turn in agy and repeats the compaction loop.
+  if (!proc.canReuseAcrossFold() && isClientFoldForRebase(proc, history, turn)) return null
   // the rows may reach into the request's own last messages (the results
   // agy already took), never all of them: something must follow
   const rows = sessionPrefix(proc, turn, messages, messages.length - 1)
@@ -6958,6 +6906,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   let why = forceNew && opts.dropReason ? opts.dropReason : "no_live"
   let historyDiff
   let foldFull
+  let foldLoop
   let key = convKey
   let siblings = null
   if (existing && !existing.dead && existing.turn && isFreshConversation && !forceNew &&
@@ -6994,11 +6943,12 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     // while the opening is unanswered: an answered one's session holds more
     // than the empty history, so matchesHistory turns the next one away.
     const retriedOpening = isFreshConversation && existing.failedOpening
+    const historyMatch = historyMatchKind(existing, matchedHistory)
     const compatible = !forceNew && !existing.dead && !existing.retiring && sameAccount(existing) &&
       existing.bridgeEpoch === bridgeEpoch && existing.workDir === opts.workDir && existing.media === opts.media &&
       existing.search === !!opts.search && existing.orchestrator === !!opts.orchestrator &&
       sameInstructions(existing.instructions, opts.instructions) &&
-      (existing.matchesHistory(matchedHistory) || continuedFresh)
+      (Boolean(historyMatch) || continuedFresh)
     if (compatible && (!(isFreshConversation && existing.hasSentFirstTurn) || continuedFresh || retriedOpening)) {
       if (continuedFresh) {
         const first = Array.isArray(opts.messages) ? opts.messages[0] : null
@@ -7010,7 +6960,10 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       await existing.updateTools(opts.tools, opts.hostedTools)
       // agy never listed the tools this request declares (an agy started
       // with none whose MCP server never connected): a new one may.
-      if (existing.toolsListed()) return { proc: existing, history: matchedHistory }
+      if (existing.toolsListed()) {
+        if (!continuedFresh && historyMatch === "fold") existing.noteFoldReuse()
+        return { proc: existing, history: matchedHistory }
+      }
       why = "tools_unlisted"
     } else {
       // a new conversation that opens as this one did, with no turn
@@ -7026,12 +6979,15 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
         existing.orchestrator !== !!opts.orchestrator ? "orchestrator" :
         !sameInstructions(existing.instructions, opts.instructions) ? "instructions" :
         newOpening ? "fresh_after_first" :
-        !(existing.matchesHistory(matchedHistory) || continuedFresh) ? "history" : "fresh_after_first"
+        !(Boolean(historyMatch) || continuedFresh) ? "history" : "fresh_after_first"
       // where the history first differs from the session's, with no text,
       // as drop_live logs it (yetone/magpie#7223)
       if (why === "history") historyDiff = firstHistoryDiff(existing.expectedMessages, matchedHistory)
-      // a client's fold the session was too full to keep (plugins#2490)
-      if (why === "history") foldFull = foldedOverfull(existing, matchedHistory)
+      // a client's fold the session was too full or looping to keep (plugins#2490)
+      if (why === "history") {
+        foldFull = foldedOverfull(existing, matchedHistory)
+        foldLoop = !foldFull && isMatchedClientFold(existing, matchedHistory) && existing.foldLooping()
+      }
       // A client's rewrite replaces history. A rebase would keep the dropped
       // text in agy. Start over in this process only at an idle, compatible
       // boundary, where nothing of the old session is still owed.
@@ -7133,6 +7089,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     ...resume?.rebase ? { rebase: resume.expectedMessages.length } : {},
     ...historyDiff !== undefined ? { first_diff: historyDiff } : {},
     ...foldFull ? { fold_full: foldFull } : {},
+    ...foldLoop ? { fold_loop: true } : {},
     ...sessionMcpRetries ? { session_mcp_retries: sessionMcpRetries } : {},
     ...proc.phases,
   })
@@ -7727,11 +7684,154 @@ function compactedEarlierHistory(expected, actual) {
     sameHistory(stripToolUseInputs(mine), stripToolUseInputs(tail))
 }
 
+// Returns "exact" when `messages` matches `proc`'s live history without a
+// client fold, "fold" when it matches via compactedEarlierHistory and the
+// session is allowed to continue across the fold, or null on mismatch.
+function historyMatchKind(proc, messages) {
+  if (proc.historyInvalid) return null
+  if (proc.expectedMessages == null) return !proc.turn && !proc.hasSentFirstTurn ? "exact" : null
+  if (sameHistory(proc.expectedMessages, messages)) return "exact"
+  // The history of a conversation that opened as this one did and left
+  // its key to it is that conversation's, not this one's masked another
+  // way: every tolerance below would take a reply that differs only by an
+  // id of a key's form (sess-abcdefgh, sess-qrstuvwx) for one key
+  // re-shaped, and go on in the other conversation's session (plugins#1757).
+  if (proc.siblingHistories?.length && proc.siblingHistories.includes(historyDigest(messages))) return null
+  // magpie's masking can mask a text the session already has differently
+  // on a later request: the local model that missed it under load (the
+  // rules masked it alone) reads it for a later one, and a value in an
+  // earlier message becomes a {{KIND_xxxxxxxx}} placeholder. The history
+  // is the same one, so the session holds (yetone/magpie#7223).
+  if (sameHistoryUpToMasking(proc.expectedMessages, messages)) return "exact"
+  // A proxy between the client and magpie (billion-context's nudge) can
+  // add text after a step's tool results for one request; the client never
+  // had it, so the next request's history goes on without it
+  // (yetone/magpie#7223).
+  if (droppedOneRequestText(proc.expectedMessages, messages)) return "exact"
+  // A client can hoist the images a tool returned (and their captions)
+  // into the tool result's user row for one request, then store the row
+  // without them (plugins#1556, OMP in #1447). agy saw them once, as that
+  // request had them; the rest of the history is the session's own.
+  if (droppedHoistedToolImages(proc.expectedMessages, messages)) return "exact"
+  // A hook between the client and agy (magpie's gateway hooks) can add a
+  // whole <system-reminder> or <system_message> to a plain user turn for
+  // one request (plugins#1556).
+  if (droppedOneRequestReminder(proc.expectedMessages, messages)) return "exact"
+  // Gemini CLI collapses older tool results in place once its history is
+  // large: a long output to its first 2 KiB and a notice of what it left
+  // out, images taken out (plugins#2276). agy holds them whole.
+  if (collapsedOlderToolOutputs(proc.expectedMessages, messages)) return "exact"
+  // Clients such as Claude Code canonicalize tool_use.input when they
+  // persist history (e.g. filling default replace_all: false). The live
+  // session still has the model-issued arguments. historyKey already
+  // ordinalizes tool ids, so this loose path (reached only after an exact
+  // historyKey miss) requires the raw tool_use id+name sequence to line
+  // up before ignoring input values. An exact match can still succeed if
+  // only ids changed and inputs did not.
+  if (sameToolUseIdentities(proc.expectedMessages, messages)) {
+    const expectedStripped = stripToolUseInputs(proc.expectedMessages)
+    const actualStripped = stripToolUseInputs(messages)
+    if (sameHistory(expectedStripped, actualStripped) ||
+      sameHistoryUpToMasking(expectedStripped, actualStripped)) return "exact"
+  }
+  // magpie's image-slim swaps an earlier image for its placeholder text; agy
+  // has that image already, so the history it has is otherwise as it was.
+  if (sameHistoryUpToImages(proc.expectedMessages, messages)) return "exact"
+  // Clients such as Kelivo store only the assistant's final text and omit
+  // server_tool_use / web_search_tool_result / web_fetch_tool_result blocks
+  // that this live session already produced; gated on a session that
+  // searches with agy's own search_web, or one that had a hosted tool (a
+  // client's own web_fetch).
+  if ((proc.search || proc.serverToolsSeen) && sameHistoryUpToServerTools(proc.expectedMessages, messages)) return "exact"
+  // A client that compacts its own context (billion-context in DeepSeek
+  // Harness) folds earlier messages into a summary the live session never
+  // saw. agy still holds those messages whole, so the session holds as long
+  // as everything after the client's summary is what the session has
+  // (plugins#1401: each fold dropped the session and replayed ~10 KB).
+  // A fold is the client asking for a smaller context, though: a session
+  // already near the window, or folding on consecutive turns, goes on
+  // reporting its old context and traps auto-compacting clients in a loop
+  // (plugins#2490). That one starts over from the folded history instead.
+  const canReuse = typeof proc.canReuseAcrossFold === "function" ? proc.canReuseAcrossFold() : true
+  return compactedEarlierHistory(proc.expectedMessages, messages) && canReuse ? "fold" : null
+}
+
+function pendingTurnBefore(proc, turn, history) {
+  if (proc.historyInvalid || !turn || proc.turn !== turn ||
+    !Array.isArray(proc.expectedMessages) || !Array.isArray(history)) return null
+  let split = history.length
+  while (split > 0 && history[split - 1].role === "assistant") split--
+  let expectedSplit = proc.expectedMessages.length
+  while (expectedSplit > 0 && proc.expectedMessages[expectedSplit - 1].role === "assistant") expectedSplit--
+  const actualAssistant = history.slice(split)
+  const expectedAssistant = proc.expectedMessages.slice(expectedSplit)
+  const actualCalls = lastAssistantCalls(actualAssistant)
+  const expectedCalls = lastAssistantCalls(expectedAssistant)
+  if (!actualCalls.length || actualCalls.length !== expectedCalls.length) return null
+  if (actualCalls.some((call, index) =>
+    !call.id || call.id !== expectedCalls[index].id || call.name !== expectedCalls[index].name)) {
+    return null
+  }
+  if (!sameHistory(stripToolUseInputs(expectedAssistant), stripToolUseInputs(actualAssistant))) return null
+  return {
+    expectedBefore: proc.expectedMessages.slice(0, expectedSplit),
+    actualBefore: history.slice(0, split),
+  }
+}
+
+function pendingTurnHistoryMatch(proc, turn, history) {
+  const direct = historyMatchKind(proc, history)
+  if (direct) return direct
+  const before = pendingTurnBefore(proc, turn, history)
+  if (!before) return null
+  if (sameHistory(before.expectedBefore, before.actualBefore)) return "exact"
+  // The pending round's own rows are the session's, under the call ids
+  // this turn made. Before them the client may have cut its own context
+  // down between two steps (a fold in a summary format of its own, older
+  // steps taken out, old tool results cleared in place). agy may still be
+  // draining the generation that made these calls: a call it holds behind
+  // them (tool_B after tool_A) went with the session when it was dropped
+  // for this, and the client never saw it (plugins#2205). In-place tool
+  // result clearing always keeps the live session; message-reducing folds
+  // keep it only while the session is under the fold limit and not looping
+  // (plugins#2490).
+  const cut = cutEarlierHistoryKind(before.expectedBefore, before.actualBefore)
+  if (cut === "cleared") return "cleared"
+  if (cut === "cut" || compactedEarlierHistory(before.expectedBefore, before.actualBefore)) {
+    const canReuse = typeof proc.canReuseAcrossFold === "function" ? proc.canReuseAcrossFold() : true
+    return canReuse ? "fold" : null
+  }
+  return null
+}
+
+// Whether `actual` is a client fold that matchesHistory or
+// matchesPendingTurnHistory would keep on a non-overfull, non-looping session.
+function isMatchedClientFold(proc, actual, turn = null) {
+  if (compactedEarlierHistory(proc.expectedMessages, actual)) return true
+  if (turn) {
+    const before = pendingTurnBefore(proc, turn, actual)
+    if (before && !sameHistory(before.expectedBefore, before.actualBefore)) {
+      if (cutEarlierHistoryKind(before.expectedBefore, before.actualBefore) === "cut" ||
+        compactedEarlierHistory(before.expectedBefore, before.actualBefore)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 // The window and limit of a session `actual` folds that was too full to keep
 // through the fold (foldOverfull), for the log rows; null otherwise.
-function foldedOverfull(proc, actual) {
-  if (!compactedEarlierHistory(proc.expectedMessages, actual)) return null
+function foldedOverfull(proc, actual, turn = null) {
+  if (!isMatchedClientFold(proc, actual, turn)) return null
   return proc.foldOverfull()
+}
+
+// Whether `actual` is a client fold or compaction that parkRebase must not
+// resume onto an overfull or looping session (plugins#2490). Excludes a
+// trailing side-turn drop (#1693) where nothing follows the removed suffix.
+function isClientFoldForRebase(proc, actual, turn = null) {
+  return isMatchedClientFold(proc, actual, turn) || isClientCompaction(proc.expectedMessages, actual)
 }
 
 // Two runs of messages that are the same history: exactly, but for masking,
@@ -7774,7 +7874,7 @@ function clearToolResults(messages) {
 // (cleared in place). A run the client grew, or a message's own words
 // changed in place (a value written another way, text taken out of a
 // step), is a changed history still (plugins#2160, masking-drift).
-function cutEarlierHistory(expected, actual) {
+function cutEarlierHistoryKind(expected, actual) {
   if (!Array.isArray(expected) || !Array.isArray(actual) || !expected.length) return false
   const head = longestRun(Math.min(expected.length, actual.length),
     (n) => sameMessageRun(expected.slice(0, n), actual.slice(0, n)))
@@ -7784,8 +7884,24 @@ function cutEarlierHistory(expected, actual) {
   const theirs = actual.slice(head, actual.length - tail)
   if (!mine.length || theirs.length > mine.length) return false
   if (historyKey(theirs).length >= historyKey(mine).length) return false
-  if (theirs.length < mine.length) return true
-  return sameMessageRun(clearToolResults(mine), clearToolResults(theirs))
+  if (theirs.length < mine.length) return "cut"
+  return sameMessageRun(clearToolResults(mine), clearToolResults(theirs)) ? "cleared" : false
+}
+
+// Whether actual compacts earlier messages of expected (fewer messages with
+// less content and either a replacement summary or a preserved tail after the
+// dropped span — not merely a trailing side turn dropped at the end, #1693).
+function isClientCompaction(expected, actual) {
+  if (!Array.isArray(expected) || !Array.isArray(actual) || !expected.length) return false
+  const head = longestRun(Math.min(expected.length, actual.length),
+    (n) => sameMessageRun(expected.slice(0, n), actual.slice(0, n)))
+  const tail = longestRun(Math.min(expected.length, actual.length) - head,
+    (n) => sameMessageRun(expected.slice(expected.length - n), actual.slice(actual.length - n)))
+  const mine = expected.slice(head, expected.length - tail)
+  const theirs = actual.slice(head, actual.length - tail)
+  if (!mine.length || theirs.length >= mine.length) return false
+  if (!theirs.length && !tail) return false
+  return historyKey(theirs).length < historyKey(mine).length
 }
 
 // Whether actual is expected but for text that was there for one request
@@ -13781,9 +13897,10 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                       requestDigest = null
                     }
                   }
-                  const historyMatches = directIdsMatch
-                    ? proc.matchesPendingTurnHistory(turn, trailing.history)
-                    : proc.matchesHistory(trailing.history)
+                  const historyMatch = directIdsMatch
+                    ? pendingTurnHistoryMatch(proc, turn, trailing.history)
+                    : historyMatchKind(proc, trailing.history)
+                  const historyMatches = Boolean(historyMatch)
                   if (!historyMatches && !prefillAfterResults && !interrupted && !imageResult && directIdsMatch) {
                     const replay = proc.canReplayLastToolStep(turn, { sessionScope, matches, requestDigest })
                     if (replay) {
@@ -13823,6 +13940,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                   } else if (!prefillAfterResults && (interrupted || imageResult || grew) && historyMatches && proc.workDir === workDir &&
                     sameInstructions(proc.instructions, instructions) &&
                     await proc.steerInSession(turn, rawResults, trailingMessages(body).history)) {
+                    if (historyMatch === "fold") proc.noteFoldReuse()
                     keptSession = true
                     if (grew && !interrupted) grownTools = proc.grownToolNames(tools)
                     answeredIds = new Set(
@@ -13844,8 +13962,12 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                       : proc.toolsGrew(tools) ? "tools_grew"
                       : proc.workDir !== workDir ? "work_dir"
                       : "instructions"
+                    const dropHistory = trailingMessages(body).history
+                    const foldFull = historyMatches ? null : foldedOverfull(proc, dropHistory, turn)
+                    const foldLoop = !historyMatches && !foldFull &&
+                      isMatchedClientFold(proc, dropHistory, turn) && proc.foldLooping()
                     logBridgeEvent(proc, turn, "drop_live", dropReason, acquireOpts, {
-                      history: trailingMessages(body).history.length,
+                      history: dropHistory.length,
                       expected_history: Array.isArray(proc.expectedMessages) ? proc.expectedMessages.length : null,
                       // an interrupted turn is dropped when its history differs too
                       history_matches: historyMatches,
@@ -13854,16 +13976,16 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                       instructions_changed: !sameInstructions(proc.instructions, instructions),
                       // where the history the client sent first differs from
                       // the session's, with no text (yetone/magpie#7223)
-                      first_diff: historyMatches ? null : firstHistoryDiff(proc.expectedMessages, trailingMessages(body).history),
-                      // a client's fold the session was too full to keep:
-                      // its window and the most kept (plugins#2490)
-                      fold_full: historyMatches ? null : foldedOverfull(proc, trailingMessages(body).history),
+                      first_diff: historyMatches ? null : firstHistoryDiff(proc.expectedMessages, dropHistory),
+                      // a client's fold the session was too full or looping to keep (plugins#2490)
+                      fold_full: foldFull,
+                      ...foldLoop ? { fold_loop: true } : {},
                     })
                     acquireOpts.dropReason = dropReason
                     // the same session, resumed at the rows it shares with
                     // the client, instead of a new one (parkRebase)
                     const rebaseRows = dropReason === "prefill" ? null
-                      : parkRebase(proc, turn, body.messages, trailingMessages(body).history, acquireOpts, convKey)
+                      : parkRebase(proc, turn, body.messages, dropHistory, acquireOpts, convKey)
                     dropFromPool(proc)
                     if (rebaseRows) {
                       acquireOpts.rebase = true
@@ -13877,6 +13999,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                   } else {
                     let toolResultStep = null
                     if (!proc.dead && !turn.done) {
+                      if (historyMatch === "fold") proc.noteFoldReuse()
                       // A tool catalog that lost or changed tools applies to the
                       // rest of this turn; a model change applies from the next prompt.
                       await proc.updateTools(tools, hostedTools)

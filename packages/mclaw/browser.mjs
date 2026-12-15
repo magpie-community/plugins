@@ -3,7 +3,7 @@ import { access, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { browserCandidatePaths, browserCandidates as installed, isExecutableFile, openBrowser } from './browser-runtime.mjs'
+import { browserCandidatePaths, browserCandidates as installed, connectCDP, isExecutableFile, openBrowser, openIsolatedTab } from './browser-runtime.mjs'
 export { installed as installedBrowserCandidates }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -163,6 +163,101 @@ export function startBrowserHarvest({ deadlineMs = 600_000, profilePath: supplie
     }
   })()
   return session
+}
+
+/** Explicit remote Chromium endpoint (MCLAW_BROWSER_CDP): HTTP(S)/WS(S) only,
+ *  with no embedded credentials. A malformed value returns an empty cdp and the reason. */
+export function cdpConfig(address) {
+  const text = typeof address === 'string' ? address.trim() : ''
+  if (!text) return { cdp: '' }
+  let url
+  try { url = new URL(text) } catch {}
+  if (!url || url.username || url.password || !['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) {
+    return { cdp: '', error: 'MCLAW_BROWSER_CDP 需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。' }
+  }
+  return { cdp: url.href }
+}
+
+const YUN_ORIGIN = 'https://yun.139.com/'
+/** Only the access ticket value is stored; recovery writes it back into the owning account's context. */
+const savedYunCookie = (value) => ({
+  name: 'authorization', value, url: YUN_ORIGIN, path: '/', secure: true, httpOnly: true,
+})
+
+/** CDP sign-in: open the login page in a BrowserContext owned by this account, harvest the
+ *  authorization cookie. The default context is never touched and no local profile is created. */
+export function startCdpHarvest({ cdpURL, deadlineMs = 600_000, connect = connectCDP, open = openIsolatedTab } = {}) {
+  const session = { promise: undefined, abort: async () => {} }
+  let connection, tab, phase = 'waiting'
+  const close = async ({ keepContext = false } = {}) => {
+    if (tab) await tab.close({ keepContext }).catch(() => {})
+    try { connection?.close() } catch {}
+  }
+  session.abort = async () => {
+    if (phase === 'cancelled' || phase === 'accepted') return
+    phase = 'cancelled'
+    if (tab) await close()
+  }
+  session.promise = (async () => {
+    try {
+      connection = await connect(cdpURL)
+      if (phase === 'cancelled') throw new Error('登录已取消')
+      tab = await open(connection, { url: YUN_ORIGIN, createContext: true })
+      const deadline = Date.now() + deadlineMs
+      for (;;) {
+        if (phase === 'cancelled') throw new Error('登录已取消')
+        if (connection.exited || tab.exited || !(await tab.pages()).length) throw new Error('远端 Chromium 登录页已关闭')
+        const cookie = await harvestYunAuth(tab).catch(() => undefined)
+        if (phase === 'cancelled') throw new Error('登录已取消')
+        if (cookie?.value) {
+          phase = 'harvested'
+          return {
+            cookie,
+            browserContextId: tab.browserContextId,
+            pages: tab.pages,
+            close: async () => {
+              phase = 'accepted'
+              await close({ keepContext: true })
+            },
+          }
+        }
+        if (Date.now() >= deadline) throw timeoutError(`登录超时（${Math.round(deadlineMs / 60000)} 分钟内没有检测到移动云登录）`)
+        await sleep(1500)
+      }
+    } catch (error) {
+      await close()
+      throw error
+    }
+  })()
+  return session
+}
+
+export async function browserCdpRefreshHarvest({ cdpURL, browserContextId, access, verify, settleMs = 12_000 }) {
+  const connection = await connectCDP(cdpURL)
+  let tab, keepContext = false
+  try {
+    if (browserContextId) tab = await openIsolatedTab(connection, { url: YUN_ORIGIN, browserContextId })
+    if (!tab) {
+      tab = await openIsolatedTab(connection, { url: 'about:blank', createContext: true })
+      if (access) {
+        await connection.send('Storage.setCookies', { browserContextId: tab.browserContextId, cookies: [savedYunCookie(access)] })
+        await tab.goto(YUN_ORIGIN)
+      }
+    }
+    let cookie
+    for (const deadline = Date.now() + settleMs; Date.now() < deadline; await sleep(250)) {
+      if (tab.exited || !(await tab.pages()).length) throw new Error('远端 Chromium 续期页已关闭')
+      cookie = await harvestYunAuth(tab)
+      if (cookie?.value && cookie.value !== access) break
+    }
+    if (!cookie?.value) throw new Error('BrowserContext 里没有移动云登录态（请先完成浏览器登录）')
+    // Keep the original connection open so rejection can dispose the context without reconnecting.
+    const result = await verify(cookie, tab.browserContextId)
+    keepContext = true
+    return result
+  } finally {
+    try { await tab?.close({ keepContext }) } finally { await connection.close() }
+  }
 }
 
 /** 续期：headless 复开账号自己的 profile（metadata.profile）首页，等网页应用

@@ -192,21 +192,23 @@ describe("gateway", () => {
 })
 
 describe("the rows written", () => {
-  test("one row per model, with the model's own name and size", () => {
+  test("one row per model, named by its model id and size", () => {
     const rows = planRows(defaultModels())
     expect(rows.length).toBe(2)
     const glm = rows.map((r) => r.row).find((r) => r.model_id === "zhipu/glm-5.2")
-    expect(glm.name).toBe("GLM-5.2")
+    expect(glm.name).toBe("zhipu/glm-5.2")
     expect(glm.config.context_window).toBe(204800)
     expect(glm.arch).toBe(1)
     // text and tool calls, plus reasoning because magpie lists levels
     expect(glm.ability).toBe(1 | 4 | 8)
   })
 
-  test("a model with no display name is named by its id", () => {
-    const row = planRows([{ id: "x/y" }])[0].row
-    expect(row.name).toBe("x/y")
-    expect(row.model_id).toBe("x/y")
+  test("models sharing a display name stay apart by id", () => {
+    const rows = planRows([
+      { id: "a/flash", display_name: "Flash" },
+      { id: "b/flash", display_name: "Flash" },
+    ])
+    expect(rows.map((r) => r.row.name)).toEqual(["a/flash", "b/flash"])
   })
 
   test("ignores a model without an id and a repeated id", () => {

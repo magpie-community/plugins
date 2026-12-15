@@ -165,6 +165,13 @@ failed renewal for another reason, or a bare 401 without `invalid_token`,
 leaves the account as it is; a desktop sign-in is never marked. A 401
 after a renewal takes a mark off (`renewed`).
 
+Since 0.2.72 a refresh WorkBuddy says is gone — 12153, `refresh token
+revoked` on a 401, or `invalid_grant` — marks the account and keeps the mark
+in `state.json`: its requests are answered 401 unsent, its usage card and
+check-in say so, and a restart doesn't try it again. The mark is dropped
+when the account is signed in again (other tokens); a network error, a
+timeout, a 429 or a 5xx marks nothing.
+
 ## Requests
 
 Chats are chat completions (`@ai-sdk/openai-compatible`) at `<API>/chat/completions`.
@@ -247,10 +254,17 @@ written whole through a rename; one that can't be read is started over.
 Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
-  `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0` on the China build and
+  `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0` on the China build and
   `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0` on WorkBuddy AI, each
-  build's current app on 2026-12-11; `X-IDE-Version` is the app's version.
-  A User-Agent not starting `WorkBuddy/<version>` is answered error 10085;
+  build's current app (the China build read from this Mac's WorkBuddy.app on
+  2026-12-15, the AI build's from its update feed on 2026-12-11);
+  `X-IDE-Version` is the app's version. A User-Agent not starting
+  `WorkBuddy/<version>` is answered error 10085. On a Mac, the China build's
+  requests ask as the WorkBuddy in `/Applications/WorkBuddy.app` when one is
+  there, else as the version above. `WORKBUDDY_APP_VERSION` and
+  `WORKBUDDY_CLI_VERSION` name the versions explicitly (they win over both),
+  and `WORKBUDDY_AI_APP_VERSION` / `WORKBUDDY_AI_CLI_VERSION` do for
+  WorkBuddy AI; a value that isn't a version is ignored;
 - the client's, which WorkBuddy's usage list shows as the client that asked
   (使用端): `X-Agent-Purpose: conversation`, `X-IDE-Name: WorkBuddy`,
   `X-IDE-Version`, `X-Agent-Intent: craft`, `X-Requested-With`. Both builds

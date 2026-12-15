@@ -26,7 +26,7 @@ then `opencode auth login`.
 | Method | magpie | OpenCode 1.x | OpenCode 2.x |
 |---|---|---|---|
 | Device authorization (`meoo.com/cli/login`) | yes | yes | yes |
-| Browser sign-in (controlled Chromium, takes the whole web cookie) | yes | no (hidden to avoid a second browser window) | no |
+| Browser sign-in (local or external Chromium) | yes | no (hidden to avoid a second browser window) | no |
 | Paste the web `Cookie` header | yes | yes | yes |
 | Paste a personal AK (`meoo_ak_…`) or a full JSON snapshot | yes | yes | yes |
 
@@ -38,7 +38,37 @@ Pasting a personal AK also tries to reuse an existing project key during sign-in
 
 `MEOO_PROJECT_ID` only takes effect while the account has **no** project key yet: `ensureProjectAk` returns immediately when the snapshot already has `projectAk`, so setting the variable later does not change the stored project — sign in again (or clear the stored project key) to re-select. When it is set and no usable project or project key can be obtained, **sign-in fails with that error** instead of silently using another project or continuing with only the personal AK; the model list also surfaces the same error instead of falling back to the static catalog.
 
-**What sign-in creates on the account:** the personal AK is requested with 13 scopes — `cli.compat`, `project.read`, `project.write`, `cloud.read`, `cloud.write`, `cloud.credentials.read`, `cloud.database.read`, `cloud.function.read`, `credit.read`, `entitlement.read`, `user.read`, `release.read`, `source.read`. If the account has no usable project, the plugin also creates a project and its cloud environment. The personal AK, project AK, project id and web cookie are stored in the host's account record; nothing is written elsewhere.
+**What sign-in creates on the account:** the personal AK is requested with 13 scopes — `cli.compat`, `project.read`, `project.write`, `cloud.read`, `cloud.write`, `cloud.credentials.read`, `cloud.database.read`, `cloud.function.read`, `credit.read`, `entitlement.read`, `user.read`, `release.read`, `source.read`. If the account has no usable project, the plugin also creates a project and its cloud environment. The host stores the personal AK, project AK, project ID and web cookie in the account record.
+
+### External Chromium in magpie
+
+By default, browser sign-in opens a temporary local profile. To use an existing Chromium instance, set `MEOO_BROWSER_CDP` in the magpie process for both sign-in and check-in. Use a trusted, dedicated browser and keep its debugging port private. Anyone with access to that port can control the browser.
+
+```sh
+export MEOO_BROWSER_CDP=http://127.0.0.1:9222
+magpie plugin login meoo
+```
+
+Choose browser sign-in and sign in on the external browser's new tab. The browser endpoint can use HTTP, HTTPS, WS or WSS and must omit the username and password. An HTTP discovery endpoint can find the new WebSocket URL after Chromium restarts.
+
+Each account has its own isolated browser context. The plugin never uses the external browser's default context. After a restart, the next check-in restores the account's saved Meoo cookie in a new context. The plugin compares the user ID from `/api/v1/user/me` with the saved ID before checking in. It saves the new context ID and cookie together only after Meoo accepts the check-in.
+
+If recovery fails, the plugin discards the new context and keeps the previous account record. Check the endpoint and sign in again if the session has expired. CDP accounts never switch to a local browser. Other sign-in methods keep their existing behavior.
+
+### 在 magpie 中使用外部 Chromium
+
+浏览器登录默认使用本机临时配置。使用外部 Chromium 时，在运行 magpie 的环境中设置 `MEOO_BROWSER_CDP`，登录和签到时都要保留此设置。请使用可信的专用浏览器，限制调试端口的访问范围。能访问该端口的人可以控制浏览器。
+
+```sh
+export MEOO_BROWSER_CDP=http://127.0.0.1:9222
+magpie plugin login meoo
+```
+
+选择“浏览器登录”，在外部浏览器新开的标签页中登录。浏览器端点支持 HTTP、HTTPS、WS 和 WSS，地址中不能包含用户名或密码。使用 HTTP 服务发现端点时，插件可在 Chromium 重启后获取新的 WebSocket 地址。
+
+每个账号使用独立的浏览器上下文，插件不读写外部浏览器的默认上下文。Chromium 重启后，插件在下次签到时新建隔离上下文，只恢复该账号保存的 Meoo Cookie。插件先核对 `/api/v1/user/me` 返回的用户 ID 与原账号 ID，再签到。Meoo 接受签到后，插件一并保存新的上下文 ID 和 Cookie。
+
+恢复失败时，插件销毁新建的上下文，保留原账号记录。请检查端点配置，会话过期时请重新登录。CDP 账号不会改用本机浏览器，其他登录方式保持原有行为。
 
 ## Check-in (daily login points)
 
@@ -73,7 +103,7 @@ OpenCode 2.x loads the package through `opencode2.mjs`, which only carries sign-
 
 ## Credentials
 
-Everything stays in the host's account store: the personal AK, the project AK, the web cookie and the account identity. The plugin writes no files of its own and never sends credentials anywhere except to `meoo.com` and `api.meoo.host`.
+The plugin uses the host’s account store for credentials. With `MEOO_BROWSER_CDP` set, recovery also sends the saved Meoo cookie to the configured Chromium instance. Only the context ID is added to account metadata.
 
 ## License and third-party
 

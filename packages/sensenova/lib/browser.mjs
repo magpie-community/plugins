@@ -1,14 +1,43 @@
 // OIDC must stop at the redirect: the console SPA would otherwise consume the code before PKCE exchange.
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserCandidates as installed, cleanBrowserEnv, openBrowser } from "../browser-runtime.mjs";
+import {
+  browserCandidates as installed,
+  cleanBrowserEnv,
+  connectCDP,
+  openBrowser,
+  openIsolatedTab,
+} from "../browser-runtime.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 默认只拦官方控制台域名的请求（自测时可用本地域名复现同一流程）。 */
 const DEFAULT_CALLBACK_HOST = "platform.sensenova.cn";
+
+/**
+ * The explicit SENSENOVA_BROWSER_CDP endpoint, or an error for one that is not
+ * an HTTP(S)/WS(S) URL without credentials. Empty means local sign-in.
+ */
+export function cdpConfig(address) {
+  const raw = String(address ?? "").trim();
+  if (!raw) return { cdp: "" };
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    url = null;
+  }
+  if (!url || url.username || url.password || !["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
+    return {
+      cdp: "",
+      error: "SENSENOVA_BROWSER_CDP 需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。",
+    };
+  }
+  return { cdp: url.href };
+}
 
 export function browserCandidates(explicit, { platform = process.platform, env = process.env, exists } = {}) {
   const found = installed({ explicit, preferred: env.MAGPIE_SENSENOVA_BROWSER, edgeFirst: true, platform, env, exists });
@@ -88,6 +117,154 @@ async function removeProfile(dir) {
   return !existsSync(dir);
 }
 
+// Only local runtime pages expose request routing; the isolated tab needs its own Fetch subscription.
+async function cdpPage(conn, tab) {
+  const { sessionId } = await conn.send("Target.attachToTarget", { targetId: tab.targetId, flatten: true });
+  if (!sessionId) throw new Error("Chromium 没有返回页面会话");
+  const events = new EventEmitter();
+  conn.subscribe(sessionId, events);
+  const send = (method, params = {}) => conn.send(method, params, sessionId);
+  return {
+    on: (name, fn) => {
+      events.on(name, fn);
+      return () => events.off(name, fn);
+    },
+    async route(pattern, handler) {
+      if (events.listenerCount("Fetch.requestPaused")) throw new Error("a request route is already active");
+      const listener = ({ requestId, request }) => {
+        let answered = false;
+        const respond = (method, params) => {
+          if (answered) return;
+          answered = true;
+          return send(method, { requestId, ...params });
+        };
+        void (async () => {
+          try {
+            await handler({
+              url: () => request.url,
+              continue: () => respond("Fetch.continueRequest", {}),
+              fulfill: ({ body, contentType = "text/html; charset=utf-8" }) => respond("Fetch.fulfillRequest", {
+                responseCode: 200,
+                responseHeaders: [{ name: "content-type", value: contentType }],
+                body: Buffer.from(body).toString("base64"),
+              }),
+            });
+          } finally {
+            // An unanswered interception must neither stall navigation nor reach the network.
+            if (!answered) await respond("Fetch.failRequest", { errorReason: "Aborted" });
+          }
+        })().catch(() => {});
+      };
+      events.on("Fetch.requestPaused", listener);
+      try {
+        await send("Fetch.enable", { patterns: [{ urlPattern: pattern, requestStage: "Request" }] });
+      } catch (error) {
+        events.off("Fetch.requestPaused", listener);
+        throw error;
+      }
+    },
+    async goto(url) {
+      const { errorText } = await send("Page.navigate", { url });
+      if (errorText) throw new Error(`无法打开 ${url}：${errorText}`);
+    },
+  };
+}
+
+/**
+ * Watch one tab for the authorization redirect and settle with the code.
+ *
+ * The route stays active until the tab stops, even on cancellation: an
+ * unanswered interception must not reach the network. A closed window rejects
+ * too, because a user who closed it will not finish in it.
+ */
+async function captureRedirect(page, { callbackHost, expectedState, timeoutMs, log }) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  let timer;
+  const stop = () => clearTimeout(timer);
+  const result = promise.finally(stop);
+  // The host may abandon the callback when the user cancels sign-in.
+  result.catch(() => {});
+  page.on("close", () => reject(new Error("登录窗口被关闭了")));
+  await page
+    .route(`*${callbackHost}*`, async (request) => {
+      const url = new URL(request.url());
+      const code = url.searchParams.get("code") ?? "";
+      const error = url.searchParams.get("error") ?? "";
+      const state = url.searchParams.get("state") ?? "";
+      if (url.hostname !== callbackHost || (!code && !error)) return request.continue();
+      if (expectedState && state !== expectedState) {
+        log("回调 state 与本会话不匹配，放行并继续等待");
+        return request.continue();
+      }
+      const detail = url.searchParams.get("error_description") || error;
+      const body = error
+        ? htmlPage("登录没有完成", detail, false)
+        : htmlPage("登录成功", "此窗口可以关闭，凭据正在交给 magpie。", true);
+      // A closed window can interrupt the local response without invalidating an issued code.
+      await request.fulfill({ body }).catch(() => {});
+      if (error) return reject(new Error(`平台拒绝了这次登录：${detail}`));
+      log("已捕获授权码");
+      resolve({ code, state, redirectUrl: url.href });
+    })
+    .catch(reject);
+  timer = setTimeout(() => reject(new Error("登录超时：没有在浏览器里完成登录")), timeoutMs);
+  return { result, stop };
+}
+
+function cdpSession({ conn, tab, watch }) {
+  let closing;
+  return {
+    result: watch.result,
+    browserContextId: tab.browserContextId,
+    cookies: () => tab.cookies(),
+    close: ({ keepContext = false } = {}) =>
+      (closing ??= (async () => {
+        watch.stop();
+        try {
+          await tab.close({ keepContext });
+        } finally {
+          await conn.close();
+        }
+      })()),
+  };
+}
+
+export async function startCdpCapture({ cdpURL, browserContextId, cookies, authorizeUrl, expectedState, callbackHost = DEFAULT_CALLBACK_HOST, timeoutMs, log }) {
+  const conn = await connectCDP(cdpURL, { timeout: 5000 });
+  let tab;
+  try {
+    if (browserContextId) {
+      const { browserContextIds } = await conn.send("Target.getBrowserContexts");
+      if (browserContextIds.includes(browserContextId)) {
+        await conn.close();
+        return null;
+      }
+    }
+    tab = await openIsolatedTab(conn, { url: "about:blank", createContext: true });
+    if (cookies) {
+      // A Domain attribute would widen host-only cookies and invalidate __Host- cookies.
+      await conn.send("Storage.setCookies", {
+        browserContextId: tab.browserContextId,
+        cookies: cookies.map(({ domain, ...c }) => domain.startsWith(".") ? { ...c, domain } : { ...c, url: `https://${domain}/` }),
+      });
+    }
+    const page = await cdpPage(conn, tab);
+    const watch = await captureRedirect(page, { callbackHost, expectedState, timeoutMs, log });
+    const session = cdpSession({ conn, tab, watch });
+    const result = session.result.catch(async (error) => {
+      await session.close().catch(() => {});
+      throw error;
+    });
+    // The host may abandon the callback when the user cancels sign-in.
+    result.catch(() => {});
+    void page.goto(authorizeUrl).catch(() => log("授权页面导航未完成"));
+    return { ...session, result };
+  } catch (error) {
+    try { await tab?.close(); } finally { await conn.close(); }
+    throw error;
+  }
+}
+
 /**
  * 打开受控浏览器并等待授权回跳，捕获 code。
  *
@@ -97,10 +274,12 @@ async function removeProfile(dir) {
  * @param {number} [o.timeoutMs] 用户完成登录的总预算
  * @param {boolean} [o.headless] 无头（自测用；真实登录必须有头，用户要能看见并操作）
  * @param {string} [o.browserPath] 指定浏览器可执行文件
+ * @param {string} [o.cdpURL] 已连接的专用 Chromium；设置后不启动本机浏览器
  * @param {(msg: string) => void} [o.log] 诊断日志
- * @returns {Promise<{result: Promise<{code: string, state: string, redirectUrl: string}>, close: () => Promise<void>}>}
+ * @returns {Promise<{result: Promise<{code: string, state: string, redirectUrl: string}>, close: (o?: {keepContext?: boolean}) => Promise<void>}>}
  *   result 在抓到 code 时兑现；窗口被关 / 用户拒绝 / 超时会拒绝。
  *   close() 关浏览器 + 删临时 profile（幂等；失败路径也会自动收尾）。
+ *   keepContext 只对 CDP 有意义：登录成功时保留该账号的隔离上下文。
  */
 export async function startLoginCapture({
   authorizeUrl,
@@ -109,8 +288,10 @@ export async function startLoginCapture({
   timeoutMs = 8 * 60 * 1000,
   headless = false,
   browserPath,
+  cdpURL = "",
   log = () => {},
 }) {
+  if (cdpURL) return startCdpCapture({ cdpURL, authorizeUrl, expectedState, callbackHost, timeoutMs, log });
   const exes = browserCandidates(browserPath);
   // 环境变量指定的浏览器不存在时 candidates() 会静默跳过——至少说一声。
   const envBrowser = process.env.MAGPIE_SENSENOVA_BROWSER;
@@ -143,46 +324,20 @@ export async function startLoginCapture({
     }
   }
 
-  let closing, timer;
+  const watch = await captureRedirect(page, { callbackHost, expectedState, timeoutMs, log });
+  let closing;
   const close = () => closing ??= (async () => {
-    clearTimeout(timer);
+    watch.stop();
     // Keep the callback route active until the browser stops, even on cancellation.
     await handle.close();
     if (!(await removeProfile(profileDir))) log(`临时 profile 没能删掉（不影响登录）：${profileDir}`);
   })();
-
-  const { promise, resolve, reject } = Promise.withResolvers();
-  const result = promise.finally(() => clearTimeout(timer)).catch(async error => {
+  const result = watch.result.catch(async (error) => {
     await close();
     throw error;
   });
   // The host may abandon the callback when the user cancels sign-in.
   result.catch(() => {});
-  page.on("close", () => reject(new Error("登录窗口被关闭了")));
-  try {
-    await page.route(`*${callbackHost}*`, async request => {
-      const url = new URL(request.url());
-      const code = url.searchParams.get("code") ?? "";
-      const error = url.searchParams.get("error") ?? "";
-      const state = url.searchParams.get("state") ?? "";
-      if (url.hostname !== callbackHost || (!code && !error)) return request.continue();
-      if (expectedState && state !== expectedState) {
-        log("回调 state 与本会话不匹配，放行并继续等待");
-        return request.continue();
-      }
-      const detail = url.searchParams.get("error_description") || error;
-      const body = error ? htmlPage("登录没有完成", detail, false)
-        : htmlPage("登录成功", "此窗口可以关闭，凭据正在交给 magpie。", true);
-      // A closed window can interrupt the local response without invalidating an issued code.
-      await request.fulfill({ body }).catch(() => {});
-      if (error) return reject(new Error(`平台拒绝了这次登录：${detail}`));
-      log("已捕获授权码");
-      resolve({ code, state, redirectUrl: url.href });
-    });
-    timer = setTimeout(() => reject(new Error("登录超时：没有在浏览器里完成登录")), timeoutMs);
-    void page.goto(authorizeUrl).catch(() => log("授权页面导航未完成"));
-  } catch (error) {
-    reject(error);
-  }
+  void page.goto(authorizeUrl).catch((e) => log("授权页面导航未完成: " + (e?.message ?? e)));
   return { result, close, navigate: page.goto, profileDir };
 }

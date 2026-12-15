@@ -19,7 +19,7 @@
 // Deleting a model in UOS AI removes its rows. The watcher writes only when
 // the file changes and, once, when the plugin host starts; there is no
 // periodic resync. A deletion therefore stays deleted until magpie next
-// writes the file (a model picked in the row, a Disconnect, a reconnect) or
+// writes the file (a change on the row, a Disconnect, a reconnect) or
 // magpie restarts, which is the same lifetime any other agent's config has.
 
 import { existsSync, readFileSync, mkdirSync, watch, writeFileSync, statSync } from "node:fs"
