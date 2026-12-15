@@ -36,7 +36,7 @@ import { gunzipSync } from "node:zlib"
 import { Duplex } from "node:stream"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
-import { readFile, stat, readdir, realpath, writeFile, mkdir, rename } from "node:fs/promises"
+import { open as openFile, readFile, stat, readdir, realpath, writeFile, mkdir, rename } from "node:fs/promises"
 import { homedir, platform, tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 
@@ -48,6 +48,7 @@ const CHAT = "@ai-sdk/openai-compatible"
 const VERSION_FALLBACK = "2026.09.23-86fc751" // the CLI version said when no install names one
 const DEFAULT_CONTEXT = 200_000 // a model Cursor gives no limit for
 const MODELS_KEEP = 10 * 60 * 1000
+const SECONDARY_LIST_MS = 20_000 // GetUsableModels & scope:3 catalog timeout (kurobaRemu on X)
 const CALL = "CallDynamicTool" // how the model calls an MCP tool
 const NO_RESULT = "Tool use was interrupted and did not produce a result."
 const CLI_MARK = "cursor-agent" // an oauth sign-in's refresh when the token is cursor-agent's own
@@ -67,25 +68,69 @@ function run(file, args, { timeout = 10_000, env } = {}) {
   })
 }
 
-// cursorExecutable finds the cursor-agent CLI, or Cursor's `agent` by that
-// name.
-async function cursorExecutable() {
-  const dirs = (process.env.PATH ?? "").split(GOOS === "windows" ? ";" : ":").filter(Boolean)
-  for (const name of ["cursor-agent", "agent"]) {
-    for (const d of dirs) {
-      const p = join(d, GOOS === "windows" ? name + ".exe" : name)
-      if (!(await exists(p))) continue
-      if (name === "cursor-agent") return p
-      if ((await realpath(p).catch(() => "")).includes("cursor-agent")) return p
-    }
+const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/
+
+// Cursor CLI switched to the Grok Build 2.x channel (`cursor-agent update
+// --channel grok`) points cursor-agent / agent at ~/.grok/bin/agent-host
+// (or on Windows, a .cmd naming agent-host.exe). Running it as cursor-agent
+// fails token refresh because Grok's host keeps no Cursor sign-in (#2555).
+async function isGrokAgentHost(p) {
+  const real = await realpath(p).catch(() => p)
+  if (basename(real).toLowerCase().startsWith("agent-host")) return true
+  let fh
+  try {
+    fh = await openFile(p, "r")
+    const buf = Buffer.alloc(8192)
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+    const head = buf.subarray(0, bytesRead)
+    if (!head.includes(0) && head.toString("utf8").toLowerCase().includes("agent-host")) return true
+  } catch {
+  } finally {
+    await fh?.close().catch(() => {})
   }
-  const home = homedir()
-  for (const p of [join(home, ".local", "bin", "cursor-agent"), "/usr/local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent"])
-    if (await exists(p)) return p
-  return ""
+  return false
 }
 
-const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/
+// cursorExecutable finds the cursor-agent CLI, or Cursor's `agent` by that
+// name, skipping any shim or link that Cursor's grok channel redirected to
+// Grok Build's agent-host (#2555).
+async function cursorExecutable({ env = process.env, home = homedir(), os = GOOS } = {}) {
+  const exts = os === "windows" ? [".exe", ".cmd"] : [""]
+  const dirs = (env.PATH ?? "").split(os === "windows" ? ";" : ":").filter(Boolean)
+  for (const name of ["cursor-agent", "agent"]) {
+    for (const d of dirs) {
+      for (const ext of exts) {
+        const p = join(d, name + ext)
+        if (!(await exists(p))) continue
+        if (await isGrokAgentHost(p)) continue
+        if (name === "cursor-agent") return p
+        if ((await realpath(p).catch(() => "")).includes("cursor-agent")) return p
+      }
+    }
+  }
+  const fixed = os === "windows"
+    ? (env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "cursor-agent", "cursor-agent.exe"), join(env.LOCALAPPDATA, "cursor-agent", "cursor-agent.cmd")] : [])
+    : [join(home, ".local", "bin", "cursor-agent"), "/usr/local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent"]
+  for (const p of fixed) {
+    if ((await exists(p)) && !(await isGrokAgentHost(p))) return p
+  }
+  const versionRoots = [join(home, ".local", "share", "cursor-agent", "versions")]
+  if (os === "windows" && env.LOCALAPPDATA) versionRoots.push(join(env.LOCALAPPDATA, "cursor-agent", "versions"))
+  const found = []
+  for (const dir of versionRoots) {
+    for (const n of await readdir(dir).catch(() => [])) {
+      if (VERSION_RE.test(n)) found.push({ ver: n, dir })
+    }
+  }
+  found.sort((a, b) => (a.ver < b.ver ? 1 : a.ver > b.ver ? -1 : 0))
+  for (const { ver, dir } of found) {
+    for (const ext of exts) {
+      const p = join(dir, ver, "cursor-agent" + ext)
+      if ((await exists(p)) && !(await isGrokAgentHost(p))) return p
+    }
+  }
+  return ""
+}
 
 // clientVersion is the cursor-agent the API is told it is talking to,
 // "cli-<version>": the installed one, as the API turns away a version it no
@@ -1428,42 +1473,56 @@ function fitEffort(want, levels) {
 // usable is the account's list, kept a while, by token: Cursor's picker,
 // less the variants the usable list (AgentService/GetUsableModels, what
 // cursor-agent models shows) says the account hasn't got. A picker Cursor
-// can't give is a failure: magpie keeps the list it had. A usable list it
-// can't give leaves the picker as it is.
+// can't give is a failure: magpie keeps the list it had. If a secondary
+// RPC (GetUsableModels or scope 3) fails and drops models from an earlier
+// fuller list — or leaves only Auto entries on a fresh start — that fails
+// too so magpie's keepListed keeps the prior list rather than delisting
+// user picks (kurobaRemu on X). Passing refresh: true bypasses the cache.
 const lists = new Map()
 // listings are the lists being asked for now, by token: callers at once
 // share one ask; listFailed when a token's last ask failed
 const listings = new Map()
 const listFailed = new Map()
-async function usable(tok) {
+async function usable(tok, { refresh = false } = {}) {
   const h = createHash("sha256").update(tok).digest("hex")
   const had = lists.get(h)
-  if (had && Date.now() - had.at < MODELS_KEEP) return had.raw
+  if (!refresh && had && !had.partial && Date.now() - had.at < MODELS_KEEP) return had.raw
   return listing(tok, h)
 }
 function listing(tok, h) {
   let p = listings.get(h)
   if (p) return p
   p = (async () => {
-    const [j, listed, catalog] = await Promise.all([
+    const [j, usableRes, catalogRes] = await Promise.all([
       unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true }, 30_000),
-      unary(API, "agent.v1.AgentService/GetUsableModels", tok, {}, 8_000).then(
-        (u) => (Array.isArray(u?.models) ? u.models : []),
-        () => [],
+      unary(API, "agent.v1.AgentService/GetUsableModels", tok, {}, SECONDARY_LIST_MS).then(
+        (u) => ({ ok: true, models: Array.isArray(u?.models) ? u.models : [] }),
+        (err) => ({ ok: false, models: [], err }),
       ),
       // the full catalog, scope 3: the live models the picker lacks (Claude,
       // on an account Cursor blocks it for); without it the list is the
       // picker's and the usable list's, as before
-      unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true, scope: 3 }, 8_000).then(
-        (c) => (Array.isArray(c?.models) ? c.models : []),
-        () => [],
+      unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true, scope: 3 }, SECONDARY_LIST_MS).then(
+        (c) => ({ ok: true, models: Array.isArray(c?.models) ? c.models : [] }),
+        (err) => ({ ok: false, models: [], err }),
       ),
     ])
+    const listed = usableRes.models
+    const catalog = catalogRes.models
     const ids = new Set(listed.flatMap((m) => [m?.modelId, m?.displayModelId]).filter(Boolean))
     const picker = Array.isArray(j?.models) ? j.models : []
     const raw = modelsOf(ids.size ? [...picker, ...fromCatalog(picker, catalog, ids)] : picker, ids.size ? ids : null, listed)
     if (!raw.length) throw new Error("Cursor listed no models")
-    lists.set(h, { at: Date.now(), raw })
+    const had = lists.get(h)
+    const partialErr = !usableRes.ok ? usableRes.err : !catalogRes.ok ? catalogRes.err : null
+    if (partialErr && had) {
+      const nextIds = new Set(raw.map((m) => m.id))
+      if (had.raw.some((m) => !nextIds.has(m.id))) throw partialErr
+    }
+    if (!usableRes.ok && raw.every((m) => autoEntry(m.id) || autoEntry(m.run))) {
+      throw usableRes.err
+    }
+    lists.set(h, { at: Date.now(), raw, partial: !!partialErr })
     listFailed.delete(h)
     return raw
   })()
@@ -1878,6 +1937,11 @@ function statusOf(status, code, msg) {
   // limit" and "Tool call limit exceeded", each a different failure with its
   // own branch below, so it may only veto the transient-503 test (#1290).
   const limit = low.includes("quota") || low.includes("rate limit") || low.includes("usage limit")
+  // Cursor may report a Free plan restriction as resource_exhausted
+  // (#2507). Keep the suggested settings and name the model refusal
+  // so magpie can still try other models on this account.
+  if (!limit && (code === "resource_exhausted" || status === 429) && /^model unavailable on free(?:\s*:|\.?$)/.test(low))
+    return out(403, msg + " — this model is not enabled on the Free plan with these settings")
   // resource_exhausted is also Cursor's code when the model behind it does
   // not answer ("Network Error ... temporary"). OpenCode treats the
   // "usage limit reached" wording as provider.quota and does not retry, so a
@@ -3399,7 +3463,7 @@ async function runNative({ tok, base, forceH1 = false, id, tools, conv, convID, 
 
 // runOnce is one Run of the chat on the agent API at base: an async
 // iterator of the answer's pieces, or the error it failed with before any.
-async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale, search = false }) {
+async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale, search = false, searchCards = false }) {
   // the Run's conversation_id, a new one when nothing names the session:
   // its usage event is found by it
   const cid = convID || randomUUID()
@@ -3482,6 +3546,7 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
     owedUsage: book.owed,
     note: (name) => quiet.trace?.event(name),
     search: search ? () => quiet.trace?.searchAsked() : null,
+    searchCards,
     scaleKey: scale ?? StepScale.key(tok, convID),
   })
   const wrapped = (async function* () {
@@ -3516,7 +3581,7 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
 // countMisses: stateless steps in a row whose own count didn't come in
 // usageWait (decode's tail)
 const countMisses = { n: 0 }
-async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
+async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, searchCards = false, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
   let calls = 0
   // answered: the step's calls answered here (a refusal, the MCP tool
   // list), which Cursor's count of the step's calls takes in too (#142)
@@ -3591,6 +3656,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     if (!counted && !usage.input && !usage.cacheRead && !usage.cacheWrite) usage.input = estimate
     const prompt = usage.input + usage.cacheRead + usage.cacheWrite
     if (ownCount) stepScale.learn(scaleKey, prompt, estimate)
+    const searches = step.takeSearches()
+    const searchUsage = searches > 0 ? { magpie_searches: searches } : {}
     const deferred = more && more.input + more.output + more.cacheRead + more.cacheWrite > 0
     const deferredUsage = deferred
       ? {
@@ -3605,7 +3672,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     // a tool step owed to a later one says 0, or under the estimate switch
     // (plugins#1615) the estimate, marked so magpie records none of it
     if (calls > 0 && prompt === 0 && !usage.output && estimate > 0 && estimateSteps()) {
-      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), deferredUsage) }
+      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), { ...deferredUsage, ...searchUsage }) }
     }
     return {
       stop: calls > 0 ? "tool_calls" : "stop",
@@ -3616,6 +3683,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
         prompt_tokens_details: { cached_tokens: usage.cacheRead, cache_write_tokens: usage.cacheWrite },
         ...(usage.reasoning ? { completion_tokens_details: { reasoning_tokens: usage.reasoning } } : {}),
         ...deferredUsage,
+        ...searchUsage,
       },
     }
   }
@@ -3767,7 +3835,12 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
                 case 7: // a call the model is writing
                   // still named in an empty reply's list: only their ids are read
                   count(seen.updates, u.num)
-                  if (step.update(u.num, uf) && (note?.("completed by Cursor"), stepDone())) handing = true
+                  if (step.update(u.num, uf)) {
+                    const card = step.takeSearch()
+                    if (card && searchCards) yield { search: card }
+                    note?.("completed by Cursor")
+                    if (stepDone()) handing = true
+                  }
                   break
                 default:
                   count(seen.updates, u.num)
@@ -3827,6 +3900,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
               count(seen.messages, m.num)
               break
             }
+            if (q.field === 2 && !q.args) step.rejectSearch()
+            else if (q.field === 2 && q.args) step.noteSearchQuery(m.data)
             search()
             send(webSearchAnswer(pb, q))
             break
@@ -4016,7 +4091,7 @@ const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(St
 
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
-async function answerOf(auth, chat, signal, session = "", { chatSearches = false } = {}) {
+async function answerOf(auth, chat, signal, session = "", { chatSearches = false, searchCards = false } = {}) {
   let tok
   try {
     tok = await tokenOf(auth)
@@ -4051,9 +4126,9 @@ async function answerOf(auth, chat, signal, session = "", { chatSearches = false
     const once = async () => {
       // Retention is an optimization. Admission pressure or unavailable ownership
       // uses the original history builder/decoder without cancelling a live parent.
-      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure }, { search })
+      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure }, { search, searchCards })
       if (native) native.scale = scale
-      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale, search }
+      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale, search, searchCards }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
       // A Run that went on from a kept turn and failed before any output:
       // Cursor refused the checkpoint, or lost what it names. The same
@@ -4161,25 +4236,31 @@ async function answerOf(auth, chat, signal, session = "", { chatSearches = false
   let began = false
   const stream = new ReadableStream({
     async pull(ctl) {
-      const next = await events.next()
-      if (!began) {
-        began = true
-        ctl.enqueue(chunk({ role: "assistant", content: "" }))
-      }
-      if (next.done) {
-        r.delivered?.()
-        ctl.enqueue(enc.encode("data: [DONE]\n\n"))
-        return ctl.close()
-      }
-      const e = next.value
-      if (e.text) ctl.enqueue(chunk({ content: e.text }))
-      else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
-      else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
-      else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
-      else if (e.error) {
-        const err = poolsHint(tok, model, e.error)
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
-        ctl.close()
+      for (;;) {
+        const next = await events.next()
+        if (!began) {
+          began = true
+          ctl.enqueue(chunk({ role: "assistant", content: "" }))
+        }
+        if (next.done) {
+          r.delivered?.()
+          ctl.enqueue(enc.encode("data: [DONE]\n\n"))
+          return ctl.close()
+        }
+        const e = next.value
+        if (e.text) return ctl.enqueue(chunk({ content: e.text }))
+        if (e.reasoning) return ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
+        if (e.search) {
+          if (!searchCards) continue
+          return ctl.enqueue(enc.encode(`data: ${JSON.stringify({ id: cid, object: "chat.completion.chunk", created, model, choices: [], magpie_search: e.search })}\n\n`))
+        }
+        if (e.tool) return ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
+        if (e.stop) return ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
+        if (e.error) {
+          const err = poolsHint(tok, model, e.error)
+          ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
+          return ctl.close()
+        }
       }
     },
     async cancel() {
@@ -4243,6 +4324,9 @@ export async function CursorAuthPlugin(input) {
   // and passes a client's web search on as web_search_options or a web_search*
   // tool (yetone/magpie#9027)
   const chatSearches = input?.magpie?.chatSearches === true
+  // searchCards: this magpie decodes top-level magpie_search SSE chunks into
+  // search cards on translated replies and strips them on Chat passthrough
+  const searchCards = input?.magpie?.searchCards === true
   return {
     auth: {
       provider: ID,
@@ -4266,7 +4350,7 @@ export async function CursorAuthPlugin(input) {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
             const session = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get(SESSION) ?? ""
-            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session, { chatSearches })
+            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session, { chatSearches, searchCards })
           },
         }
       },
@@ -4375,16 +4459,16 @@ export async function CursorAuthPlugin(input) {
     // with that window
     provider: {
       id: ID,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, refresh } = {}) {
         if (!auth) return provider.models
         // a list Cursor couldn't give is a failure, not the few models
         // configured: magpie keeps the list it had
         const tok = await tokenOf(auth)
-        return Object.fromEntries((await usable(tok)).map((m) => [m.id, runtimeModel(m)]))
+        return Object.fromEntries((await usable(tok, { refresh: refresh === true })).map((m) => [m.id, runtimeModel(m)]))
       },
     },
   }
 }
 
 // for tests
-export const _internal = { poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

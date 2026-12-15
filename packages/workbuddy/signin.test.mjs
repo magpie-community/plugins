@@ -7,7 +7,11 @@ import { afterEach, expect, test } from "bun:test"
 import { WorkBuddyAIAuthPlugin, _internal } from "./index.mjs"
 
 const real = globalThis.fetch
-afterEach(() => (globalThis.fetch = real))
+afterEach(() => {
+  globalThis.fetch = real
+  // a refresh token refused in one test is another's to spend
+  _internal.refusedRefresh.clear()
+})
 
 const later = () => Date.now() + 3600_000
 const ask = async (reply) => {
@@ -46,6 +50,7 @@ test("a reply that went through keeps the sign-in too", async () => {
 // wbFresh with no access token left: its words, on either site
 const refresh = async (reply, a = {}) => {
   globalThis.fetch = async () => reply()
+  _internal.refusedRefresh.clear() // each answer is WorkBuddy's own, not the one before's
   const site = _internal.SITES["workbuddy-ai"]
   try {
     await _internal.fresh(site, null, { access: "", refresh: "r", expires: 1, ...a })

@@ -5,7 +5,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { InkStoneAuthPlugin } from "./index.mjs"
-import { fakeInkStone, ok, poolUsageFixture, packagesFixture } from "./fake.mjs"
+import { fakeInkStone, jwtOf, ok, poolUsageFixture, packagesFixture } from "./fake.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -132,6 +132,143 @@ test("a console 401 for auth.checkin is a plain failure: the host's checkin path
   f.route("POST /api/tokenplan/v1/users/free-grant", () => new Response("", { status: 401 }))
   const r = await p.auth.checkin(async () => auth)
   expect(r).toEqual({ outcome: "failed", message: expect.stringContaining("401") })
+})
+
+test("auth.checkin never posts free-grant with a console token that already ended after renewal failed (#2472)", async () => {
+  const NOW = Date.UTC(2026, 11, 14, 9, 0, 0)
+  const ended = jwtOf({ exp: Math.floor((NOW - 60_000) / 1000) })
+  f = fakeInkStone()
+  serve()
+  const p = await plugin({
+    now: () => NOW,
+    renewSession: async () => ({ token: "", reason: "gone" }),
+  })
+  // magpie retries check-in every 30 minutes; neither call may post the dead
+  // token, and the message must say how to recover
+  for (let i = 0; i < 2; i++) {
+    const r = await p.auth.checkin(async () => ({ ...auth, uaaToken: ended }))
+    expect(r.outcome).toBe("failed")
+    expect(r.message).toContain("Sign in again")
+    expect(r.message).toContain("console session expired")
+  }
+  expect(f.seen.some((r) => r.method === "POST" && r.path.endsWith("/users/free-grant"))).toBe(false)
+})
+
+test("auth.checkin still uses a console token that is near its end but not ended (#2472)", async () => {
+  const NOW = Date.UTC(2026, 11, 14, 9, 0, 0)
+  const soon = jwtOf({ exp: Math.floor((NOW + 5 * 60_000) / 1000) })
+  f = fakeInkStone()
+  serve()
+  const p = await plugin({
+    now: () => NOW,
+    renewSession: async () => ({ token: "", reason: "gone" }),
+  })
+  const r = await p.auth.checkin(async () => ({ ...auth, uaaToken: soon }))
+  expect(r).toEqual({ outcome: "done" })
+  expect(f.seen.filter((r) => r.method === "POST" && r.path.endsWith("/users/free-grant")).length).toBe(1)
+})
+
+test("auth.checkin says a reply's body couldn't be read, and why (#2342)", async () => {
+  const realFetch = globalThis.fetch
+  try {
+    for (const status of [502, 200]) {
+      globalThis.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : String(input?.url ?? input)
+        if (url.endsWith("/users/free-grant")) {
+          return {
+            ok: status === 200,
+            status,
+            text: async () => {
+              throw new Error("connection reset")
+            },
+          }
+        }
+        return realFetch(input, init)
+      }
+      const p = await plugin()
+      const r = await p.auth.checkin(async () => auth)
+      expect(r.outcome).toBe("failed")
+      expect(r.message).toContain("the reply couldn't be read")
+      expect(r.message).toContain("connection reset")
+    }
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test("a non-2xx HTML console failure strips tags and masks a bare session uaaToken (#2400)", async () => {
+  const bareToken = "opaqueSessionToken987654"
+  f = fakeInkStone()
+  f.route("POST /api/tokenplan/v1/users/free-grant", () =>
+    new Response(`<html><body><h1>502 Bad Gateway</h1><p>rejected ${bareToken}</p></body></html>`, {
+      status: 502,
+      headers: { "content-type": "text/html" },
+    }),
+  )
+  const p = await plugin()
+  const r = await p.auth.checkin(async () => ({ ...auth, uaaToken: bareToken }))
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("502 Bad Gateway")
+  expect(r.message).not.toContain(bareToken)
+  expect(r.message).not.toMatch(/<[a-z/]/i)
+})
+
+test("consoleGet masks literal secrets and JWTs straddling the 200-character cut (#2400)", async () => {
+  const { consoleGet } = await import("./lib/protocol.mjs")
+  const sess = "sess_8f3a9c1d2e4b5a6f7c8d9e0f1a2b3c4d"
+  const jwt = ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "eyJzdWIiOiJ1LTEyMzQ1Njc4OTAifQ", "c2lnbmF0dXJl"].join(".")
+  const pad = "x".repeat(170)
+  const bodies = [
+    `${pad} ${sess} tail`,
+    `<html><body><p>${pad} ${sess} tail</p></body></html>`,
+    `${pad} ${jwt} tail`,
+    `<html><body><p>${pad} ${jwt} tail</p></body></html>`,
+  ]
+  const realFetch = globalThis.fetch
+  try {
+    for (const body of bodies) {
+      globalThis.fetch = async () => new Response(body, { status: 502 })
+      let message = ""
+      try {
+        await consoleGet("/api/x", sess)
+      } catch (e) {
+        message = e.message
+      }
+      expect(message).toContain("/api/x:")
+      expect(message).not.toContain("sess_8f3a9c")
+      expect(message).not.toContain("eyJhbGci")
+    }
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test("consoleGet masks URL-encoded, HTML-entity and \\/-escaped credentials (#2400)", async () => {
+  const { consoleGet } = await import("./lib/protocol.mjs")
+  const token = "Zq9+fK3/xYw7mN2pQ8rT5v=="
+  const bodies = [
+    `redirect https://discovery.intern-ai.org.cn/cb?access_token=${encodeURIComponent(token)}`,
+    `<html><body><p>rejected Zq9&#43;fK3&#x2F;xYw7mN2pQ8rT5v&#61;&#61;</p></body></html>`,
+    `rejected Zq9&plus;fK3&sol;xYw7mN2pQ8rT5v&equals;&equals;`,
+    `{"detail":"rejected Zq9+fK3\\/xYw7mN2pQ8rT5v=="}`,
+  ]
+  const realFetch = globalThis.fetch
+  try {
+    for (const body of bodies) {
+      globalThis.fetch = async () => new Response(body, { status: 502 })
+      let message = ""
+      try {
+        await consoleGet("/api/x", token)
+      } catch (e) {
+        message = e.message
+      }
+      expect(message).toContain("/api/x:")
+      expect(message).not.toContain("Zq9")
+      expect(message).not.toContain("xYw7")
+    }
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 test("no console token: the card says how to get one, and models stay usable", async () => {

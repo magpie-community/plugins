@@ -11,8 +11,10 @@
 // held, the HTTP response ends with the call as a tool_use, and the next
 // request, which carries the client's tool_result, answers it (allow
 // once), so the program's call gets that result and the same Vibe turn
-// goes on into the new response. Vibe pauses a program's time budget while
-// it waits for an approval, so a slow tool doesn't end it.
+// goes on into the new response. If the tool list changes, a new Vibe
+// process gets the new list and the client's history, including the result.
+// Vibe pauses a program's time budget while it waits for an approval,
+// so a slow tool doesn't end it.
 //
 // A request whose history Vibe has (the turn it answered, then the user's
 // new message) is prompted with the new message alone; any other starts
@@ -193,12 +195,16 @@ class Turn {
     this.sink[kind](...args)
   }
 
+  // attach gives the turn a response, with what Vibe said while none was
+  // open. Calls yielded then end it at once: the turn waits on their
+  // results again, as it does after any response it ends with calls.
   attach(writer) {
     this.sink = writer
     clearTimeout(this.waitTimer)
     const pending = this.buffer
     this.buffer = []
     for (const [kind, args] of pending) writer[kind](...args)
+    if (writer.finished && !this.done) this.#wait()
   }
 
   onUpdate(u) {
@@ -299,7 +305,13 @@ class Turn {
     // the calls that led here: Vibe made them for this response, and a
     // response without them reads as a prompt of nothing (no cache)
     this.emit("end", "tool_use", this.conv.bill())
+    this.#wait()
+  }
+
+  // #wait leaves the turn with no response, for the client's results
+  #wait() {
     this.sink = null
+    clearTimeout(this.waitTimer)
     this.waitTimer = setTimeout(() => this.cancel("the client didn't send the tool results in time"), this.bridge.toolWaitMs)
     this.waitTimer.unref?.()
   }
@@ -310,11 +322,16 @@ class Turn {
 
   // resume takes the client's results for the calls it was given, and
   // goes on in a new response.
+  // A call yielded while the client ran the ones before it (a program's
+  // second call, started late) is in the buffer this response is given:
+  // the client hasn't seen it, so it has no result here yet, and waits
+  // for the next request's, not "wasn't run".
   resume(writer, messages, results) {
     this.messages = messages
+    const unsent = new Set(this.buffer.filter(([kind]) => kind === "toolUse").map(([, args]) => args[0]))
     this.attach(writer)
     for (const [id, call] of this.calls) {
-      if (call.state !== "yielded") continue
+      if (call.state !== "yielded" || unsent.has(call.toolUseId)) continue
       const block = results.get(call.toolUseId)
       this.bridge.byToolUse.delete(call.toolUseId)
       this.results.set(id, block ? mcpContent(block) : { content: [{ type: "text", text: "The tool call wasn't run." }], isError: true })
@@ -455,7 +472,7 @@ class Conv {
       throw e
     }
     const token = randomBytes(16).toString("hex")
-    const control = net.createServer((socket) => this.#controlSocket(socket, token))
+    const control = net.createServer((socket) => this.#controlSocket(socket, token, control))
     await new Promise((resolve, reject) => {
       control.once("error", reject)
       control.listen(0, "127.0.0.1", resolve)
@@ -519,7 +536,7 @@ class Conv {
     const child = spawnAcp(exe, args, { cwd, env })
     const conn = new AcpConnection(child, {
       onNotify: (method, p) => {
-        if (method !== "session/update") return
+        if (method !== "session/update" || this.proc?.conn !== conn) return
         // Vibe's options changed (a catalog that landed, another profile):
         // taken whenever they come, a turn running or not
         if (p.update?.sessionUpdate === "config_option_update") {
@@ -545,7 +562,7 @@ class Conv {
       onRequest: async (method, p) => {
         if (method !== "session/request_permission") return undefined
         const t = this.turn
-        if (!t || p.sessionId !== t.sessionId) return REJECT(p)
+        if (this.proc?.conn !== conn || !t || p.sessionId !== t.sessionId) return REJECT(p)
         return t.permission(p)
       },
       onExit: (error) => {
@@ -569,7 +586,7 @@ class Conv {
     }, 60_000)
   }
 
-  #controlSocket(socket, token) {
+  #controlSocket(socket, token, control) {
     let data = ""
     socket.setEncoding("utf8")
     socket.on("error", () => {})
@@ -580,7 +597,7 @@ class Conv {
       let m
       try { m = JSON.parse(data.slice(0, nl)) } catch { return socket.destroy() }
       data = ""
-      if (m?.token !== token) return socket.end(JSON.stringify({ error: "not this bridge's" }) + "\n")
+      if (m?.token !== token || this.proc?.control !== control) return socket.end(JSON.stringify({ error: "not this bridge's" }) + "\n")
       if (m.kind === "list") return socket.end(JSON.stringify({ tools: this.tools?.list ?? [] }) + "\n")
       if (m.kind === "call") {
         const t = this.turn
@@ -857,40 +874,53 @@ export class Bridge {
     const thinking = body.thinking?.type === "enabled" || body.thinking?.type === "adaptive"
     const writer = new Writer({ stream: body.stream === true, model, thinking })
     const tools = toolsOf(body)
+    const keyHash = hash(apiKey)
+    const base = hash(keyHash + "\n" + conversationKey(body, scope))
 
-    // the client's results for calls a turn gave it: that turn goes on
+    // the client's results go back to the turn that gave it the calls
     const last = messages[messages.length - 1]
     const results = new Map()
     if (last?.role === "user") for (const b of blocksOf(last.content)) if (b.type === "tool_result") results.set(b.tool_use_id, b)
+    let picked
     for (const id of results.keys()) {
       const t = this.byToolUse.get(id)?.turn
-      if (t && t.waiting) {
+      if (!t?.waiting) continue
+      if (!Array.isArray(body.tools) || tools.fingerprint === t.tools.fingerprint) {
         watch(t, writer, signal)
         t.resume(writer, messages, results)
         return writer.ready
       }
+      // Vibe has the old tool list for this process. Cancel this account's
+      // waiting turn and replay the supplied history with the new list.
+      if (t.conv.proc?.keyHash !== keyHash) continue
+      t.cancel("the client changed the tool list")
+      if (t.conv.base !== base) continue
+      picked = { conv: t.conv, from: null }
+      break
     }
 
-    const base = hash(hash(apiKey) + "\n" + conversationKey(body, scope))
-    const pool = [...this.convs.values()].filter((c) => c.base === base)
-    const prefix = prefixHashes(messages)
-    // a turn waiting on results this request doesn't carry was left: the
-    // client went on without it (the same request again, or one with the
-    // turn's reply after its messages). A side request made from the same
-    // history meanwhile (Claude Code's /btw) leaves it be.
-    for (const c of pool) {
-      const t = c.turn
-      if (!t?.waiting || messages.length < t.messages.length || prefix[t.messages.length] !== hashMessages(t.messages)) continue
-      if (messages.length === t.messages.length || messages[t.messages.length]?.role === "assistant") t.cancel("the client went on without the tool results")
+    if (!picked) {
+      const pool = [...this.convs.values()].filter((c) => c.base === base)
+      const prefix = prefixHashes(messages)
+      // a turn waiting on results this request doesn't carry was left: the
+      // client went on without it (the same request again, or one with the
+      // turn's reply after its messages). A side request made from the same
+      // history meanwhile (Claude Code's /btw) leaves it be.
+      for (const c of pool) {
+        const t = c.turn
+        if (!t?.waiting || messages.length < t.messages.length || prefix[t.messages.length] !== hashMessages(t.messages)) continue
+        if (messages.length === t.messages.length || messages[t.messages.length]?.role === "assistant") t.cancel("the client went on without the tool results")
+      }
+      picked = this.#pick(base, pool, messages, prefix, tools)
     }
-    const { conv, from, mark } = this.#pick(base, pool, messages, prefix, tools)
+    const { conv, from, mark } = picked
     conv.used = Date.now()
     // the conversation is taken now: a request that comes in while its
     // vibe-acp starts goes to another
     const placeholder = new Starting()
     conv.turn = placeholder
     try {
-      if (conv.proc && (conv.proc.tools !== tools.fingerprint || conv.proc.keyHash !== hash(apiKey))) conv.kill()
+      if (conv.proc && (conv.proc.tools !== tools.fingerprint || conv.proc.keyHash !== keyHash)) conv.kill()
       if (!conv.proc) {
         this.#room()
         await conv.spawn(apiKey, tools)

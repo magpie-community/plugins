@@ -74,7 +74,7 @@ Each model is served on the one API droid uses for it:
 | API | Models |
 |---|---|
 | Anthropic Messages (`/api/llm/a`) | Fable 5.2, Fable 5.1, Fable 5, Opus 5.5, Opus 5, Opus 4.8 (each also in Fast Mode), Sonnet 5.5, Sonnet 5, Sonnet 4.6, Haiku 5.5, Haiku 4.5, MiniMax M2.7 |
-| OpenAI Responses (`/api/llm/o/v1`) | GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, GPT-6 Sol/Astra/Luna, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3-Codex (GPT-6.2 Astra/Sol, GPT-6 Sol/Luna, GPT-5.6 Sol, GPT-5.5, GPT-5.4 and GPT-5.3-Codex also in Fast Mode), Grok 4.7, Grok 4.6 |
+| OpenAI Responses (`/api/llm/o/v1`) | GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, GPT-6 Sol/Astra/Luna, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3-Codex (GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6 Sol/Luna, GPT-5.6 Sol, GPT-5.5, GPT-5.4 and GPT-5.3-Codex also in Fast Mode), Grok 4.7, Grok 4.6 |
 | Chat completions (`/api/llm/o/v1`) | GLM-5.3, GLM-5.3-Flash, GLM-5.2, GLM-5.2 Fast, Kimi K3.1 Pro, Kimi K3, DeepSeek V4.1 Flash, DeepSeek V4.1 Flash 1017, Qwen3.8 Max, MiniMax M3.1 Flash, MiniMax M3, Mistral Large 4, Mistral Medium 3.5, Nemotron 3.5 Super, Nemotron 3 Ultra, Inkling, Muse Spark 1.2, Muse Spark Open, Beam 1.0 |
 | Gemini generate (`/api/llm/g/v1/generate`) | Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Gemini 3.1 Pro, Gemini 3.8/3.7/3.6/3.5 Flash, Gemini 3 Flash |
 
@@ -106,6 +106,14 @@ topK), as droid sends it. Muse Spark Open, like Muse Spark 1.2, is in the
 standard pool. GPT-6.2 Astra Ultra Fast (high-cost terms) and GPT-6.2 Sol
 Ultra Fast (the ultrafast service tier, which the plugin doesn't send) are
 not included.
+
+Up to droid 1.32.4 it adds GPT-6.3 Astra and its Fast Mode, at GPT-6.2
+Astra's limits, efforts and multipliers (3.2x, 6.4x in Fast Mode), each
+behind a Factory feature flag and not served in Factory's EU region; droid
+hides the Fast Mode from pilot organizations. Amazon Ergo 1.0 (Responses on Amazon Bedrock, which the
+plugin has never sent a request to) is not included. Refreshing the model
+list in magpie reads this list again; a model droid adds reaches it with a
+new plugin version.
 
 DeepSeek V4.1 Flash 1017 (`deepseek-v4.1-flash-1017`) is a separate model
 entry, with droid 0.251.0's 1,040,000-token context, 131,072-token output,

@@ -23,6 +23,7 @@ afterEach(() => {
   globalThis.fetch = offline
   for (const h of [hostA, hostB]) {
     h._internal.renewing.clear()
+    h._internal.refusedRefresh.clear()
     h._internal.renewed.clear()
     h._internal.aheadHeld.clear()
     h._internal.unsavedSignIns.clear()

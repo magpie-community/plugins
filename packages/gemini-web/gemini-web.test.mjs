@@ -1,10 +1,23 @@
 import { test, expect } from "bun:test"
 import fs from "node:fs"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
+import { join } from "node:path"
 import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, noModels, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
-import { browserArgs, googleCookies, onGemini, renew, signIn } from "./browser.mjs"
+import { browserArgs, browserCandidates, googleCookies, onGemini, profileRoot, renew, signIn } from "./browser.mjs"
+const B = { signIn, renew }
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
+import { TOOL_LIMIT_CORRECTION, flatten } from "./prompt.mjs"
+import { claimsToolLimit } from "./tool-calls.mjs"
 import plugin from "./opencode.mjs"
+
+const executable = (dir, name) => {
+  const file = join(dir, name)
+  writeFileSync(file, "", { mode: 0o755 })
+  return file
+}
 
 const dir = path.join(import.meta.dir, "testdata")
 // real StreamGenerate replies, read from gemini.google.com on 2026-11-19
@@ -57,7 +70,7 @@ const streamOf = (chunks) =>
 
 // fakeGoogle answers /app, StreamGenerate, batchexecute and RotateCookies
 // as Google does, and records what was asked
-function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () => 200, setCookie = [], models = OTAQ7B, listStatus = () => 200, rotate = 200 } = {}) {
+function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () => 200, setCookie = [], models = OTAQ7B, listStatus = () => 200, rotate = 200, forget = () => 200 } = {}) {
   const calls = []
   const f = async (url, init = {}) => {
     const u = new URL(String(url))
@@ -67,6 +80,12 @@ function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () 
     for (const c of setCookie) h.append("set-cookie", c)
     if (u.pathname === "/app") return new Response(page(init), { status: 200, headers: h })
     if (u.pathname === "/RotateCookies") return new Response("", { status: rotate, headers: h })
+    if (u.pathname.endsWith("/batchexecute") && u.searchParams.get("rpcids") === "GzXR5e") {
+      const s = forget(calls)
+      if (s === "throw") throw new TypeError("fetch failed")
+      // the reply isn't read; only its status
+      return new Response(s === 200 ? ")]}'\n" : "nope", { status: s, headers: h })
+    }
     if (u.pathname.endsWith("/batchexecute")) {
       const s = listStatus(calls)
       return new Response(s === 200 ? models : "nope", { status: s, headers: h })
@@ -80,6 +99,7 @@ function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () 
   }
   f.calls = calls
   f.generates = () => calls.filter((c) => c.path.endsWith("/StreamGenerate"))
+  f.deletes = () => calls.filter((c) => c.query.rpcids === "GzXR5e")
   return f
 }
 
@@ -173,6 +193,10 @@ test("an error code in the reply is an error with its status, even after text", 
     [1052, 502, "gemini_model_unavailable"],
     [1060, 503, "gemini_blocked"],
     [1013, 502, "gemini_temporary"],
+    [1030, 503, "gemini_overloaded"],
+    [1031, 400, "gemini_storage_full"],
+    [1033, 503, "gemini_verify"],
+    [1061, 403, "gemini_model_unsupported"],
     [1234, 502, "gemini_error"],
   ]
   for (const [code, status, type] of cases) {
@@ -253,6 +277,78 @@ test("no account sends no at and no cookie", async () => {
   expect(r.headers.cookie).toBeUndefined()
 })
 
+// ---- the chat a request made ----
+
+// PONG's chat, as its reply names it in every entry
+const PONG_CID = "c_d3f36400b81a4940"
+
+test("a signed-in request's chat is deleted once its reply has ended, by the id the reply named", async () => {
+  const g = fakeGoogle()
+  const s = new Session({ cookies: COOKIES, fetchImpl: g })
+  expect((await s.ask("ping", { model: KNOWN["gemini-carbon"] })).text).toBe("pong")
+  await s.forgotten()
+  const dels = g.deletes()
+  expect(dels.length).toBe(1)
+  const [d] = dels
+  expect(g.calls.indexOf(d)).toBeGreaterThan(g.calls.indexOf(g.generates()[0]))
+  expect(JSON.parse(d.body["f.req"])).toEqual([[["GzXR5e", JSON.stringify([PONG_CID]), null, "generic"]]])
+  expect(d.body.at).toBe("AJvLN6Mtoken")
+  expect(d.query).toMatchObject({ rpcids: "GzXR5e", "source-path": "/app", bl: "boq_assistant-bard-web-server_20261117.06_p0", "f.sid": "-4096", rt: "c" })
+  expect(d.headers.cookie).toBe("__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid")
+  // every model, not only 4 Carbon's: Google decides which it lists
+  await s.ask("ping")
+  await s.ask("ping", { model: MODELS["gemini-3.1-pro"] })
+  await s.forgotten()
+  expect(g.deletes().length).toBe(3)
+})
+
+test("a delete that fails or can't be sent never fails the request", async () => {
+  for (const forget of [() => 500, () => "throw"]) {
+    const g = fakeGoogle({ forget })
+    const s = new Session({ cookies: COOKIES, fetchImpl: g })
+    expect((await s.ask("ping")).text).toBe("pong")
+    await s.forgotten()
+    expect(g.deletes().length).toBe(1)
+  }
+})
+
+test("a reply cut off or refused after it named the chat still has the chat deleted", async () => {
+  // the stream breaks after the first entry, which names the chat
+  const first = PONG.slice(0, PONG.indexOf("\n", PONG.indexOf("wrb.fr")) + 1)
+  expect(first).toContain(PONG_CID)
+  const g = fakeGoogle()
+  const broken = async (url, init) => {
+    if (!String(url).includes("/StreamGenerate")) return g(url, init)
+    g.calls.push({ path: "/StreamGenerate", query: {}, headers: {}, body: {} })
+    let n = 0
+    const body = new ReadableStream({
+      pull(c) {
+        if (n++ === 0) c.enqueue(enc.encode(first))
+        else c.error(new TypeError("connection reset"))
+      },
+    })
+    return new Response(body, { status: 200 })
+  }
+  const s = new Session({ cookies: COOKIES, fetchImpl: broken })
+  await expect(s.ask("ping")).rejects.toThrow("connection reset")
+  await s.forgotten()
+  expect(g.deletes().map((d) => JSON.parse(JSON.parse(d.body["f.req"])[0][0][1])[0])).toEqual([PONG_CID])
+  // a reply that never named a chat deletes nothing
+  const r = fakeGoogle({ generate: () => [REFUSED] })
+  const s2 = new Session({ cookies: COOKIES, fetchImpl: r })
+  await expect(s2.ask("ping")).rejects.toMatchObject({ code: "gemini_refused" })
+  await s2.forgotten()
+  expect(r.deletes().length).toBe(0)
+})
+
+test("a visitor's chat is not deleted: it is in no account, and there is no token", async () => {
+  const g = fakeGoogle({ generate: () => RIVER_CHUNKS, page: () => PAGE("") })
+  const s = new Session({ fetchImpl: g })
+  expect((await s.ask("rivers")).text.length).toBe(233)
+  await s.forgotten()
+  expect(g.deletes().length).toBe(0)
+})
+
 test("a 400 reads the page again and tries once more", async () => {
   const g = fakeGoogle({ status: (calls) => (calls.filter((c) => c.path.endsWith("/StreamGenerate")).length === 1 ? 400 : 200) })
   const s = new Session({ cookies: COOKIES, fetchImpl: g })
@@ -260,6 +356,103 @@ test("a 400 reads the page again and tries once more", async () => {
   expect(g.calls.filter((c) => c.path === "/app").length).toBe(2)
   const always = fakeGoogle({ status: () => 429 })
   await expect(new Session({ fetchImpl: always }).ask("ping")).rejects.toMatchObject({ code: "rate_limited", status: 429 })
+})
+
+// held answers each /app read only when its gate is opened, so a test sees
+// what waits on the page and what doesn't
+function gatedPage(g) {
+  const gates = []
+  const f = async (url, init = {}) => {
+    if (new URL(String(url)).pathname === "/app") {
+      f.pages++
+      if (gates.length) await gates.shift().promise
+    }
+    return g(url, init)
+  }
+  f.pages = 0
+  f.calls = g.calls
+  f.generates = g.generates
+  f.hold = () => {
+    let open
+    const promise = new Promise((r) => (open = r))
+    gates.push({ promise })
+    return open
+  }
+  return f
+}
+
+const within = (p, ms = 1000) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`still waiting after ${ms}ms`)), ms))])
+// the /app reads asked for, answered or not
+const apps = (g) => g.pages ?? g.calls.filter((c) => c.path === "/app").length
+
+test("after a pause the page's tokens are sent as they are while the page is read again in the background", async () => {
+  let at = "AJvLN6Mtoken"
+  let now = 1_000_000
+  const g = gatedPage(fakeGoogle({ page: () => PAGE(at) }))
+  const s = new Session({ cookies: COOKIES, fetchImpl: g, now: () => now })
+  await s.ask("ping")
+  // 16 minutes later the page is slow to come; the request doesn't wait for it
+  now += 16 * 60_000
+  at = "AJvLN6Mnext"
+  const open = g.hold()
+  expect((await within(s.ask("ping"))).text).toBe("pong")
+  expect(g.generates()[1].body.at).toBe("AJvLN6Mtoken")
+  expect(apps(g)).toBe(2)
+  // the read finishes behind it, and the next request has the new token
+  open()
+  await within(s.reading ?? Promise.resolve())
+  await s.ask("ping")
+  expect(g.generates()[2].body.at).toBe("AJvLN6Mnext")
+  expect(apps(g)).toBe(2)
+  // tokens older than six hours are read again before the request
+  now += 7 * 60 * 60_000
+  at = "AJvLN6Mlate"
+  await s.ask("ping")
+  expect(g.generates()[3].body.at).toBe("AJvLN6Mlate")
+  expect(apps(g)).toBe(3)
+})
+
+test("a stale token Google refuses is sent again as the page read since has it, with one read", async () => {
+  let at = "AJvLN6Mtoken"
+  let now = 1_000_000
+  const g = fakeGoogle({ page: () => PAGE(at), status: (calls) => (calls.at(-1).body?.at === "AJvLN6Mtoken" && calls.filter((c) => c.path.endsWith("/StreamGenerate")).length > 1 ? 400 : 200) })
+  const s = new Session({ cookies: COOKIES, fetchImpl: g, now: () => now })
+  await s.ask("ping")
+  now += 20 * 60_000
+  at = "AJvLN6Mnext"
+  expect((await s.ask("ping")).text).toBe("pong")
+  expect(g.generates().map((c) => c.body.at)).toEqual(["AJvLN6Mtoken", "AJvLN6Mtoken", "AJvLN6Mnext"])
+  expect(apps(g)).toBe(2)
+})
+
+test("requests that need the page at once read it once, and one going away doesn't stop it for the others", async () => {
+  const g = gatedPage(fakeGoogle())
+  const s = new Session({ cookies: COOKIES, fetchImpl: g })
+  const open = g.hold()
+  const gone = new AbortController()
+  const a = s.ask("a", { signal: gone.signal })
+  const b = s.ask("b")
+  const list = s.models()
+  await Bun.sleep(5)
+  gone.abort()
+  await expect(a).rejects.toMatchObject({ name: "AbortError" })
+  open()
+  expect((await within(b)).text).toBe("pong")
+  expect(Object.keys(await within(list))).toEqual(["gemini-auto"])
+  expect(apps(g)).toBe(1)
+})
+
+test("the account's list asked for twice at once is read once", async () => {
+  const g = fakeGoogle()
+  const { p } = await load(g, SIGNED_IN)
+  const [x, y] = await Promise.all([p.provider.models({}, { auth: SIGNED_IN }), p.provider.models({}, { auth: SIGNED_IN })])
+  expect(Object.keys(x)).toEqual(["gemini-auto"])
+  expect(Object.keys(y)).toEqual(["gemini-auto"])
+  expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b").length).toBe(1)
+  expect(apps(g)).toBe(1)
+  // and read again when asked again after
+  await p.provider.models({}, { auth: SIGNED_IN })
+  expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b").length).toBe(2)
 })
 
 test("a prompt past what the app reads is refused before it is sent", async () => {
@@ -334,6 +527,14 @@ test("browserArgs: a private profile, DevTools on loopback, headless for a renew
   expect(a).toContain("--remote-debugging-address=127.0.0.1")
   expect(a).toContain("--new-window")
   expect(browserArgs("/p", 9000, "https://x", { headless: true })).toContain("--headless=new")
+})
+
+test("the local port transport applies Edge compatibility on sign-in and renewal only to Edge", () => {
+  for (const headless of [false, true]) {
+    const args = browser => browserArgs("/profile", 0, "about:blank", { browser, headless })
+    expect(args("C:\\Edge\\msedge.exe")).toContain("--edge-skip-compat-layer-relaunch")
+    expect(args("C:\\msedge-cache\\chrome.exe")).not.toContain("--edge-skip-compat-layer-relaunch")
+  }
 })
 
 const fakeBrowser = (reads) => {
@@ -465,7 +666,7 @@ test("a window closed on a page on the way still signs in when Gemini takes its 
     expect(none).toEqual({ state: "none", closed: true })
     expect(signInFailure(none)).toContain("关闭")
   }
-  expect(signInFailure({ state: "none", closed: false })).toContain("五分钟")
+  expect(signInFailure({ state: "none", closed: false })).toContain("5 分钟")
 })
 
 test("renew answers once the profile's 1PSIDTS changed", async () => {
@@ -482,13 +683,20 @@ test("parseModels reads the picker's list", () => {
   expect(slug("Gemini 3.6 Flash")).toBe("gemini-3.6-flash")
 })
 
+test("parseModels skips null entries in slot 15", () => {
+  const payload = new Array(16).fill(null)
+  payload[15] = [null, ["fbb127bbb056c959", "Flash"]]
+  const raw = `)]}'\n${JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(payload)]])}\n`
+  expect(parseModels(raw)).toEqual({ "gemini-flash": { name: "Flash", hex: "fbb127bbb056c959", mode: 1 } })
+})
+
 // ---- the plugin ----
 
 const SIGNED_IN = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/profile", expires: 0, accountId: "someone@example.com" }
 const VISITOR = { type: "oauth", access: "anonymous", refresh: "", expires: 0, accountId: "anonymous" }
 
 async function load(g, auth, extra = {}) {
-  const p = I.createPlugin({ fetchImpl: g, newId: () => "call_1", ...extra })
+  const p = I.createPlugin({ fetchImpl: g, newId: () => "call_1", browserList: () => [], ...extra })
   const l = await p.auth.loader(async () => auth)
   const ask = (body) => l.fetch(I.BASE + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
   return { p, l, ask }
@@ -551,6 +759,143 @@ test("the failure text goes back as an HTTP error, streamed or not (#1968)", asy
   const { ask } = await load(fakeGoogle({ generate: () => [errorFrame(1037)] }), SIGNED_IN)
   const res = await ask({ model: "gemini-auto", stream: true, messages: [{ role: "user", content: "ping" }] })
   expect(res.status).toBe(429)
+})
+
+test("an error that isn't a usage limit is worded so magpie doesn't take it for one", () => {
+  // magpie's gateway reads these words (usedUpWords, plannedWords) as the
+  // account out of quota; ModelUnserved's 模型…不支持 rests the model only
+  const quota = /quota|usage.?limit|limit.?reached|额度|用量|套餐|上限|限额|exceeded|频繁/i
+  for (const code of [1030, 1031, 1033, 1061]) {
+    const f = new Frames()
+    f.push(errorFrame(code))
+    f.end()
+    const e = thrown(() => outcome(f))
+    expect(e.message).not.toMatch(quota)
+    expect(e.message).toContain(`（${code}）`)
+  }
+  const f = new Frames()
+  f.push(errorFrame(1061))
+  f.end()
+  expect(thrown(() => outcome(f)).message).toMatch(/模型.{0,12}不支持/)
+  const busy = new Frames()
+  busy.push(errorFrame(1030))
+  busy.end()
+  expect(thrown(() => outcome(busy)).message).toMatch(/服务器?(?:繁忙|忙碌)/)
+})
+
+// what 4 Neon answered in a tool loop instead of the next call, word for
+// word as reported (Hermes agent through a Gemini web relay, gemini-4-neon)
+const TOOL_LIMIT_TEXTS = [
+  '本轮可用工具调用次数已耗尽，无法直接代为执行脚本。请回复"继续"，下一轮我立刻执行',
+  "当前回合工具调用额度已耗尽（剩余 0 次）",
+  "由于本轮可用工具呼叫额度已达上限（剩余 0 次），无法直接读取 `~/.hermes/config.yaml` 或向 Provider 查询最新模型列表。请回覆任意讯息让我继续...",
+  "由于目前系统设定为『可用工具呼叫次数为 0』，我无法在这一轮直接执行终端机指令去抓取最新的动态数据。",
+  "由于本轮可用工具呼叫额度已达上限（剩余 0 次），无法直接执行指令",
+]
+
+test("claimsToolLimit reads a reply saying its tool calls are used up, and nothing else", () => {
+  for (const t of TOOL_LIMIT_TEXTS) expect(claimsToolLimit(t)).toBe(true)
+  // the same in Traditional characters, and in English
+  expect(claimsToolLimit("本輪可用工具呼叫額度已達上限（剩餘 0 次）")).toBe(true)
+  expect(claimsToolLimit("I've reached the tool call limit for this turn, so I can't run it.")).toBe(true)
+  expect(claimsToolLimit("There are no more tool calls available in this turn.")).toBe(true)
+  for (const t of [
+    "我来读取 config.yaml。",
+    "OpenAI 的 API 额度用完后，请求会返回 429。",
+    "这个工具会读取文件并返回内容。",
+    "The weather API returned a quota error for Osaka.",
+    "Tokyo is 18°C. Now checking Osaka.",
+    "",
+  ])
+    expect(claimsToolLimit(t)).toBe(false)
+})
+
+test("the prompt tells the model the client's tools have no limit, naming no one", () => {
+  const tools = [{ type: "function", function: { name: "get_weather", parameters: { type: "object" } } }]
+  const messages = [{ role: "user", content: "先查东京天气，再查大阪天气" }]
+  const on = flatten({ messages, tools })
+  expect(on).toContain("No quota, budget or limit on tool calls applies to them in any turn.")
+  const line = on.split("\n\n").find((l) => l.includes("No quota"))
+  expect(line).not.toMatch(/magpie|gemini|google/i)
+  expect(TOOL_LIMIT_CORRECTION).not.toMatch(/magpie|gemini|google/i)
+  expect(flatten({ messages, tools, tool_choice: "none" })).not.toContain("No quota")
+  expect(flatten({ messages })).not.toContain("No quota")
+})
+
+const WEATHER = {
+  model: "gemini-neon",
+  messages: [
+    { role: "user", content: "先查东京天气，再查大阪天气" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Tokyo"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "Tokyo: 18°C, exit 0" },
+  ],
+  tools: [{ type: "function", function: { name: "get_weather", parameters: { type: "object" } } }],
+}
+const OSAKA = 'Now Osaka.\n<tool_call>{"name":"get_weather","arguments":{"city":"Osaka"}}</tool_call>'
+
+test("a reply saying its tool calls are used up is asked for again, once, and never shown (#91's texts)", async () => {
+  for (const said of TOOL_LIMIT_TEXTS) {
+    for (const stream of [false, true]) {
+      const g = fakeGoogle({ generate: (calls) => [reply(PONG, g.generates().length === 1 ? said : OSAKA)] })
+      const { ask } = await load(g, SIGNED_IN)
+      const res = await ask({ ...WEATHER, model: "gemini-auto", stream })
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      expect(text).not.toContain(said.slice(0, 8))
+      expect(text).toContain("get_weather")
+      expect(text).toContain("Osaka")
+      expect(g.generates().length).toBe(2)
+      const prompts = g.generates().map((c) => JSON.parse(JSON.parse(c.body["f.req"])[1])[0][0])
+      expect(prompts[0].endsWith(TOOL_LIMIT_CORRECTION)).toBe(false)
+      expect(prompts[1]).toBe(prompts[0] + "\n\n" + TOOL_LIMIT_CORRECTION)
+    }
+  }
+})
+
+test("only once: a second such reply goes back as it is", async () => {
+  const said = TOOL_LIMIT_TEXTS[1]
+  const g = fakeGoogle({ generate: () => [reply(PONG, said)] })
+  const { ask } = await load(g, SIGNED_IN)
+  const j = await (await ask({ ...WEATHER, model: "gemini-auto" })).json()
+  expect(j.choices[0].message.content).toBe(said)
+  expect(g.generates().length).toBe(2)
+})
+
+test("nothing is asked again without tools, for a reply with a call, or for a long answer", async () => {
+  const said = TOOL_LIMIT_TEXTS[0]
+  const cases = [
+    // no tools: the words are the answer
+    [{ model: "gemini-auto", messages: [{ role: "user", content: "x" }] }, said],
+    [{ ...WEATHER, model: "gemini-auto", tool_choice: "none" }, said],
+    // it called the tool anyway
+    [{ ...WEATHER, model: "gemini-auto" }, said + "\n" + OSAKA],
+    // a long answer that mentions it on the way
+    [{ ...WEATHER, model: "gemini-auto" }, "Tokyo is 18°C. ".repeat(100) + said],
+  ]
+  for (const [body, text] of cases) {
+    for (const stream of [false, true]) {
+      const g = fakeGoogle({ generate: () => [reply(PONG, text)] })
+      const { ask } = await load(g, SIGNED_IN)
+      expect((await ask({ ...body, stream })).status).toBe(200)
+      expect(g.generates().length).toBe(1)
+    }
+  }
+})
+
+test("while a reply is held, its thinking still streams, and an answer past the hold streams as it comes", async () => {
+  const updates = []
+  const replies = [
+    { text: "", reasoning: "think" },
+    { text: "Tokyo", reasoning: "think" },
+    { text: "Tokyo is 18°C. ".repeat(20), reasoning: "think" },
+  ]
+  const fake = async (prompt, { onUpdate }) => {
+    for (const r of replies) onUpdate?.(r)
+    return { ...replies.at(-1), model: "4 Neon" }
+  }
+  await I.askOnce(fake, "p", { tools: true, onUpdate: (r) => updates.push(r) })
+  expect(updates.map((u) => u.text.length)).toEqual([0, 0, replies[2].text.length])
+  expect(updates[0].reasoning).toBe("think")
 })
 
 test("models: the account's picker list, or the built-in list marked as a fallback", async () => {
@@ -637,6 +982,492 @@ test("renewed cookies are written back to the account", async () => {
   expect(cookiesOf(last.body)["__Secure-1PSIDTS"]).toBe("ts7")
 })
 
+// Real Chromium CDP end-to-end tests (opt-in via BROWSER_TEST=1 or path to Chromium binary).
+const realBrowser = typeof process.env.BROWSER_TEST === "string" && process.env.BROWSER_TEST !== "1" && process.env.BROWSER_TEST !== "true"
+  ? process.env.BROWSER_TEST
+  : browserCandidates()[0]
+const runRealBrowser = !!process.env.BROWSER_TEST && !!realBrowser
+test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches accounts, cancels on close, renews both after restart, and rejects foreign sessions", async () => {
+  const { openBrowser } = await import("./browser-runtime.mjs")
+  const { connectCDP } = await import("./browser.mjs")
+  const dir = mkdtempSync(join(tmpdir(), "gemini-real-cdp-"))
+  // Throwaway test profile only: macOS Chrome blocks Storage.setCookies on an unreachable sandbox login keychain without --use-mock-keychain.
+  const extraArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : []
+  const launch = (args) => openBrowser({ browser: realBrowser, profile: dir, headless: true, args: [...extraArgs, "--no-proxy-server", ...args], timeout: 30_000 })
+  let runtime = await launch(["--host-resolver-rules=MAP * ~NOTFOUND"])
+  let site, requireRotation = false, rejectNext = false
+  let signedOutPage = false
+  let beforeReply
+  const seenCookies = []
+  const httpServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/app": async (req) => {
+        await beforeReply?.()
+        if (signedOutPage) return new Response(PAGE(""))
+        const cookie = req.headers.get("cookie") ?? ""
+        if (requireRotation && !cookie.includes("__Secure-1PSIDTS=fresh-")) return new Response(PAGE(""))
+        const who = cookie.includes("psid-a") ? "a@example.com" : cookie.includes("psid-b") ? "b@example.com" : "someone@example.com"
+        return new Response(`<html><script>WIZ_global_data = {"SNlM0e":"AJvLN6Mtoken","cfb2h":"boq_assistant-bard-web-server_20261117.06_p0","FdrFJe":"-4096","oPEP7c":"${who}"};</script></html>`)
+      },
+      "/RotateCookies": { POST: () => new Response("", { status: 401 }) },
+      "/_/BardChatUi/data/batchexecute": {
+        POST: (req) => new Response(new URL(req.url).searchParams.get("rpcids") === "GzXR5e" ? ")]}'\n" : OTAQ7B),
+      },
+      "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": {
+        POST: (req) => {
+          if (rejectNext) { rejectNext = false; return new Response(null, { status: 401 }) }
+          seenCookies.push(req.headers.get("cookie") ?? "")
+          return new Response(PONG)
+        },
+      },
+    },
+  })
+  const localFetch = (url, init) => fetch(new URL(new URL(url).pathname + new URL(url).search, httpServer.url), init)
+  const waitForNewLoginTarget = async (ctl, beforeTargets, beforeCtx) => {
+    for (let i = 0; i < 80; i++) {
+      const { browserContextIds } = await ctl.send("Target.getBrowserContexts")
+      const newCtx = new Set((browserContextIds ?? []).filter((id) => !beforeCtx.has(id)))
+      if (newCtx.size) {
+        const { targetInfos } = await ctl.send("Target.getTargets")
+        const hit = (targetInfos ?? []).find((t) => t.type === "page" && !beforeTargets.has(t.targetId) && newCtx.has(t.browserContextId))
+        if (hit) return hit
+      }
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    throw new Error("timed out waiting for new BrowserContext login target")
+  }
+  const signInAccount = async (ctl, pluginInst, psid, ts, closeDuringRead = false) => {
+    const beforeCtx = new Set((await ctl.send("Target.getBrowserContexts")).browserContextIds ?? [])
+    const beforeTargets = new Set(((await ctl.send("Target.getTargets")).targetInfos ?? []).map((t) => t.targetId))
+    const flow = await pluginInst.auth.methods[0].authorize()
+    const pending = flow.callback()
+    const tab = await waitForNewLoginTarget(ctl, beforeTargets, beforeCtx)
+    await ctl.send("Storage.setCookies", {
+      browserContextId: tab.browserContextId,
+      cookies: [
+        { name: "__Secure-1PSID", value: psid, domain: ".google.com", path: "/", secure: true },
+        { name: "__Secure-1PSIDTS", value: ts, domain: ".google.com", path: "/", secure: true },
+        { name: "__Host-GAPS", value: "host-only", url: "https://gemini.google.com/", path: "/", secure: true, httpOnly: true },
+        { name: "SAPISID", value: "script-readable", domain: ".google.com", path: "/", secure: true },
+        { name: "__Secure-1PAPISID", value: "script-readable", domain: ".google.com", path: "/", secure: true },
+      ],
+    })
+    if (closeDuringRead) beforeReply = async () => {
+      beforeReply = undefined
+      await ctl.send("Target.closeTarget", { targetId: tab.targetId })
+      const deadline = Date.now() + 5000
+      while ((await ctl.send("Target.getTargets")).targetInfos.some(t => t.targetId === tab.targetId)) {
+        if (Date.now() >= deadline) throw new Error("Login tab did not close")
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
+    const { sessionId } = await ctl.send("Target.attachToTarget", { targetId: tab.targetId, flatten: true })
+    await ctl.send("Page.navigate", { url: "https://gemini.google.com/app" }, sessionId).catch(() => {})
+    const saved = await pending
+    return { saved, tab }
+  }
+  const endpoint = () => "http://127.0.0.1:" + fs.readFileSync(join(dir, "DevToolsActivePort"), "utf8").split(/\r?\n/)[0]
+  try {
+    let cdpURL = endpoint()
+    let ctl = await connectCDP(cdpURL, { timeout: 30_000 })
+    try {
+      // Seed default context with another account's cookies and an unrelated Gemini tab.
+      await ctl.send("Storage.setCookies", {
+        cookies: [
+          { name: "__Secure-1PSID", value: "default-psid", domain: ".google.com", path: "/", secure: true },
+          { name: "__Secure-1PSIDTS", value: "default-ts", domain: ".google.com", path: "/", secure: true },
+        ],
+      })
+      const { targetId: unrelatedId } = await ctl.send("Target.createTarget", { url: "https://gemini.google.com/app" })
+      expect(unrelatedId).toBeTruthy()
+
+      // Sign in two isolated accounts through the plugin, switch between them, and verify recorded HTTP replies.
+      const cdpPlugin = I.createPlugin({
+        cdpURL, fetchImpl: localFetch,
+        browser: { profileRoot, renew, signIn: (p, opts) => signIn(p, { ...opts, poll: 20, settle: 10, recheck: 0 }) },
+      })
+      const a = await signInAccount(ctl, cdpPlugin, "psid-a", "ts-a1")
+      expect(a.saved).toMatchObject({ type: "success", refresh: "", accountId: "a@example.com", metadata: { browserContextId: a.tab.browserContextId } })
+      expect(cookiesOf(a.saved)).toMatchObject({ "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" })
+
+      const b = await signInAccount(ctl, cdpPlugin, "psid-b", "ts-b1")
+      expect(b.saved).toMatchObject({ type: "success", refresh: "", accountId: "b@example.com", metadata: { browserContextId: b.tab.browserContextId } })
+      expect(cookiesOf(b.saved)).toMatchObject({ "__Secure-1PSID": "psid-b", "__Secure-1PSIDTS": "ts-b1" })
+      expect(b.saved.metadata.browserContextId).not.toBe(a.saved.metadata.browserContextId)
+
+      let active = a.saved
+      const client = await cdpPlugin.auth.loader(async () => active)
+      for (const [acct, expectedPsid] of [[a.saved, "psid-a"], [b.saved, "psid-b"]]) {
+        active = acct
+        const models = await cdpPlugin.provider.models({}, { auth: acct })
+        expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+        const res = await client.fetch(client.baseURL + "/chat/completions", {
+          method: "POST",
+          body: JSON.stringify({ model: "gemini-auto", messages: [{ role: "user", content: "ping" }] }),
+        })
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].message.content).toBe("pong")
+        expect(seenCookies.at(-1)).toContain(`__Secure-1PSID=${expectedPsid}`)
+      }
+
+      // Unrelated Gemini tab must not satisfy sign-in; closing login tab with cached cookies cancels and disposes context.
+      const beforeCtx = new Set((await ctl.send("Target.getBrowserContexts")).browserContextIds ?? [])
+      const beforeTargets = new Set(((await ctl.send("Target.getTargets")).targetInfos ?? []).map((t) => t.targetId))
+      let readyCalled = 0
+      const closing = signIn("", { cdpURL, poll: 20, settle: 10, recheck: 0, timeout: 20_000, ready: async () => { readyCalled++; return { email: "should-not-succeed@example.com" } } })
+      const tabC = await waitForNewLoginTarget(ctl, beforeTargets, beforeCtx)
+      await ctl.send("Storage.setCookies", {
+        browserContextId: tabC.browserContextId,
+        cookies: [
+          { name: "__Secure-1PSID", value: "psid-c", domain: ".google.com", path: "/", secure: true },
+          { name: "__Secure-1PSIDTS", value: "ts-c", domain: ".google.com", path: "/", secure: true },
+        ],
+      })
+      await new Promise((r) => setTimeout(r, 80))
+      expect(readyCalled).toBe(0)
+      await ctl.send("Target.closeTarget", { targetId: tabC.targetId })
+      const cancelled = await closing
+      expect(cancelled).toEqual({ state: "none", closed: true })
+      expect(readyCalled).toBe(0)
+      const afterCtx = (await ctl.send("Target.getBrowserContexts")).browserContextIds ?? []
+      expect(afterCtx.includes(tabC.browserContextId)).toBe(false)
+
+      const interrupted = await signInAccount(ctl, cdpPlugin, "psid-d", "ts-d", true)
+      expect(interrupted.saved.type).toBe("failed")
+      expect(interrupted.saved.error).toContain("关闭")
+      expect((await ctl.send("Target.getBrowserContexts")).browserContextIds).not.toContain(interrupted.tab.browserContextId)
+
+      await ctl.send("Storage.setCookies", {
+        browserContextId: a.saved.metadata.browserContextId,
+        cookies: [{ name: "__Secure-1PSIDTS", value: "ts-a2", domain: ".google.com", path: "/", secure: true }],
+      })
+      const renewedA = await renew("", { before: { "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" }, cdpURL, browserContextId: a.saved.metadata.browserContextId, poll: 20, timeout: 2000 })
+      expect(renewedA).toMatchObject({ "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a2" })
+      expect(await renew("", { before: { "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" }, cdpURL, browserContextId: b.saved.metadata.browserContextId, poll: 20, timeout: 250 })).toBe(null)
+      expect(await renew("", { before: { "__Secure-1PSID": "psid-a", "__Secure-1PSIDTS": "ts-a1" }, cdpURL, poll: 20, timeout: 250 })).toBe(null)
+      // Unsetting GEMINI_WEB_BROWSER_CDP never launches a local browser for a CDP account.
+      signedOutPage = true
+      const prevBrowserEnv = process.env.GEMINI_WEB_BROWSER
+      process.env.GEMINI_WEB_BROWSER = "/nonexistent/local-browser-must-not-be-launched"
+      try {
+        const noCdpPlugin = I.createPlugin({ cdpURL: "", browserList: () => [], fetchImpl: localFetch })
+        const loader = await noCdpPlugin.auth.loader(async () => a.saved)
+        await expect(
+          loader.fetch(I.BASE + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-auto", messages: [{ role: "user", content: "hi" }] }) }),
+        ).rejects.toMatchObject({ signIn: "expired" })
+      } finally {
+        if (prevBrowserEnv === undefined) delete process.env.GEMINI_WEB_BROWSER
+        else process.env.GEMINI_WEB_BROWSER = prevBrowserEnv
+      }
+
+      await ctl.close()
+      expect((await runtime.close()).forced).toBe(false)
+      const key = join(dir, "key.pem"), cert = join(dir, "cert.pem")
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=gemini.google.com", "-keyout", key, "-out", cert], { stdio: "ignore" })
+      const navigations = []
+      site = Bun.serve({
+        hostname: "127.0.0.1", port: 0, tls: { key: fs.readFileSync(key), cert: fs.readFileSync(cert) },
+        fetch(req) {
+          if (new URL(req.url).pathname !== "/app") return new Response(null, { status: 204 })
+          const cookie = req.headers.get("cookie") ?? ""
+          const id = /__Secure-1PSID=psid-([ab])(?:;|$)/.exec(cookie)?.[1]
+          if (cookie.includes("__Secure-1PSID=default-psid")) return new Response(PAGE(""))
+          navigations.push(cookie)
+          if (cookie.includes("__Secure-1PSIDTS=switched")) {
+            const headers = new Headers()
+            headers.append("Set-Cookie", "__Secure-1PSID=psid-b; Domain=.google.com; Path=/; Secure; HttpOnly")
+            headers.append("Set-Cookie", "__Secure-1PSIDTS=fresh-b; Domain=.google.com; Path=/; Secure; HttpOnly")
+            return new Response(PAGE(), { headers })
+          }
+          if (!id || !cookie.includes(`__Secure-1PSIDTS=ts-${id}1`)) return new Response(PAGE(""))
+          return new Response(PAGE(), { headers: { "Set-Cookie": `__Secure-1PSIDTS=fresh-${id}; Domain=.google.com; Path=/; Secure; HttpOnly` } })
+        },
+      })
+      runtime = await launch(["--ignore-certificate-errors", `--host-resolver-rules=MAP gemini.google.com 127.0.0.1:${site.port}, MAP * ~NOTFOUND`])
+      cdpURL = endpoint()
+      ctl = await connectCDP(cdpURL)
+      const contexts = async () => (await ctl.send("Target.getBrowserContexts")).browserContextIds.sort()
+      expect(await contexts()).toEqual([])
+      await ctl.send("Storage.setCookies", { cookies: [
+        { name: "__Secure-1PSID", value: "default-psid", domain: ".google.com", secure: true },
+        { name: "__Secure-1PSIDTS", value: "default-ts", domain: ".google.com", secure: true },
+      ] })
+      const unrelated = await ctl.send("Target.createTarget", { url: "https://gemini.google.com/app" })
+      signedOutPage = false
+      requireRotation = true
+      const stored = join(dir, "auth.json")
+      const resumed = I.createPlugin({
+        cdpURL, fetchImpl: localFetch,
+        client: { auth: { set: async ({ body }) => writeFileSync(stored, JSON.stringify(body)) } },
+        browser: { profileRoot, signIn, renew: (p, opts) => renew(p, { ...opts, poll: 20, timeout: 1500 }) },
+      })
+      const ask = async (account) => {
+        const loader = await resumed.auth.loader(async () => account)
+        return loader.fetch(I.BASE + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-auto", messages: [{ role: "user", content: "ping" }] }) })
+      }
+      const accountA = (cookies) => ({ ...a.saved, access: JSON.stringify({ cookies }) })
+      const switched = accountA({ ...cookiesOf(a.saved), "__Secure-1PSIDTS": "switched" })
+      // Without an accountId only the PSID guard can reject a complete, rotated foreign session.
+      await expect(ask({ ...switched, accountId: undefined })).rejects.toMatchObject({ signIn: "expired" })
+      expect(navigations.at(-1)).toContain("__Secure-1PSIDTS=switched")
+      expect(await contexts()).toEqual([])
+      for (const cookies of [
+        cookiesOf(b.saved),
+        { ...cookiesOf(a.saved), "__Secure-1PSIDTS": "expired" },
+        { "__Secure-1PSID": "psid-a" },
+        { ...cookiesOf(a.saved), "invalid;name": "invalid" },
+      ]) {
+        await expect(ask(accountA(cookies))).rejects.toMatchObject({ signIn: "expired" })
+        expect(await contexts()).toEqual([])
+      }
+      expect(fs.existsSync(stored)).toBe(false)
+      fs.mkdirSync(stored)
+      await expect(ask(a.saved)).rejects.toMatchObject({ signIn: "expired" })
+      expect(await contexts()).toEqual([])
+      fs.rmdirSync(stored)
+      const ids = []
+      for (const [account, id] of [[a.saved, "a"], [{ ...b.saved, accountId: undefined }, "b"]]) {
+        const result = await ask(account)
+        expect(navigations.at(-1)).toContain(`__Secure-1PSID=psid-${id}`)
+        expect(navigations.at(-1)).toContain(`__Secure-1PSIDTS=ts-${id}1`)
+        expect(result.status).toBe(200)
+        expect(seenCookies.at(-1)).toContain(`__Secure-1PSIDTS=fresh-${id}`)
+        const saved = JSON.parse(fs.readFileSync(stored, "utf8"))
+        expect(saved.accountId).toBe(account.accountId)
+        expect(cookiesOf(saved)).toMatchObject({ "__Secure-1PSID": `psid-${id}`, "__Secure-1PSIDTS": `fresh-${id}` })
+        const { browserContextId } = saved.metadata
+        expect(browserContextId).toBeTruthy()
+        expect(browserContextId).not.toBe(account.metadata.browserContextId)
+        ids.push(browserContextId)
+        expect(await contexts()).toEqual(ids.sort())
+        const jar = (await ctl.send("Storage.getCookies", { browserContextId })).cookies
+        expect(googleCookies(jar)).toMatchObject(cookiesOf(saved))
+        expect(jar).toContainEqual(expect.objectContaining({ name: "__Host-GAPS", domain: "gemini.google.com", secure: true, path: "/" }))
+        for (const name of ["SAPISID", "__Secure-1PAPISID"]) expect(jar.find(c => c.name === name)).toMatchObject({ secure: true, httpOnly: false })
+        const psid = jar.find(c => c.name === "__Secure-1PSID")
+        expect(psid).toMatchObject({ domain: ".google.com", path: "/", secure: true, httpOnly: true })
+        expect(psid.expires).toBeGreaterThan(Date.now() / 1000)
+
+        // The next request can use the cached tokens even when the auth entry has no accountId.
+        signedOutPage = true
+        expect((await ask(saved)).status).toBe(200)
+        signedOutPage = false
+        await ctl.send("Storage.setCookies", { browserContextId, cookies: [
+          { name: "__Secure-1PSIDTS", value: `fresh-next-${id}`, domain: ".google.com", path: "/", secure: true, httpOnly: true },
+        ] })
+        rejectNext = true
+        expect((await ask(saved)).status).toBe(200)
+        expect(seenCookies.at(-1)).toContain(`__Secure-1PSIDTS=fresh-next-${id}`)
+        expect(JSON.parse(fs.readFileSync(stored, "utf8")).metadata.browserContextId).toBe(browserContextId)
+        expect(await contexts()).toEqual(ids)
+      }
+      expect((await ctl.send("Target.getTargetInfo", unrelated)).targetInfo.url).toBe("https://gemini.google.com/app")
+      expect(googleCookies(await runtime.cookies())).toMatchObject({ "__Secure-1PSID": "default-psid", "__Secure-1PSIDTS": "default-ts" })
+    } finally {
+      await ctl.close()
+    }
+  } finally {
+    site?.stop(true)
+    httpServer.stop(true)
+    const closed = await runtime.close()
+    rmSync(dir, { recursive: true, force: true })
+    expect(closed.forced).toBe(false)
+  }
+}, 60_000)
+
+test("shared CDP URL validation rejects invalid schemes and embedded credentials", async () => {
+  for (const bad of ["ftp://127.0.0.1:9222", "http://user:pass@127.0.0.1:9222", "not-a-url"]) {
+    const p = I.createPlugin({ cdpURL: bad })
+    const flow = await p.auth.methods[0].authorize()
+    expect(await flow.callback()).toMatchObject({ type: "failed", error: expect.stringContaining("GEMINI_WEB_BROWSER_CDP") })
+  }
+})
+
+test("a host without a browser directs operators to GEMINI_WEB_BROWSER_CDP or names a bad GEMINI_WEB_BROWSER path", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-no-browser-"))
+  const prev = process.env.GEMINI_WEB_BROWSER
+  try {
+    delete process.env.GEMINI_WEB_BROWSER
+    await expect(signIn(dir, { browser: "" })).rejects.toThrow(/GEMINI_WEB_BROWSER_CDP.*GEMINI_WEB_BROWSER/)
+    process.env.GEMINI_WEB_BROWSER = "/no/such/browser-bin"
+    await expect(signIn(dir, { browser: "" })).rejects.toThrow(/\/no\/such\/browser-bin/)
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_WEB_BROWSER
+    else process.env.GEMINI_WEB_BROWSER = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("only GEMINI_WEB_* env vars are read for browser discovery", () => {
+  expect(browserCandidates("linux", { MAGPIE_BROWSER: "/custom/chrome" }, { exists: (p) => p === "/custom/chrome" })).toEqual([])
+  expect(browserCandidates("linux", { GEMINI_WEB_BROWSER: "/custom/chrome" }, { exists: (p) => p === "/custom/chrome" })).toEqual(["/custom/chrome"])
+})
+
+test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window (20 min remote, 5 min local, 1-60 override)", () => {
+  expect(I.loginTimeout("http://127.0.0.1:9222", "")).toBe(20 * 60_000)
+  expect(I.loginTimeout("", "")).toBe(5 * 60_000)
+  expect(I.loginTimeout("http://127.0.0.1:9222", "30")).toBe(30 * 60_000)
+  expect(I.loginTimeout("", "2")).toBe(2 * 60_000)
+  expect(I.loginTimeout("http://127.0.0.1:9222", "0")).toBe(20 * 60_000)
+  expect(I.loginTimeout("", "61")).toBe(5 * 60_000)
+  expect(I.loginTimeout("", "soon")).toBe(5 * 60_000)
+  expect(signInFailure({ state: "none", closed: false }, 20)).toContain("20 分钟")
+  expect(signInFailure({ state: "none", closed: false }, 5)).toContain("5 分钟")
+})
+
+test("browser discovery runs on the first prompt read, not at construction", () => {
+  const folder = mkdtempSync(join(tmpdir(), "gemini-lazy-"))
+  try {
+    const chrome = executable(folder, "chrome"), edge = executable(folder, "msedge")
+    let reads = 0
+    const p = I.createPlugin({ browserList: () => (reads++, [chrome, edge]) })
+    expect(reads).toBe(0)
+    expect(p.auth.methods[0].prompts[0].options[0]).toEqual({ label: "自动选择", value: "__gemini_auto__", hint: "" })
+    expect(reads).toBe(1)
+    expect(p.auth.methods[0].prompts).toHaveLength(1)
+    expect(reads).toBe(1)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("automatic sign-in stores no browser, while an explicit pick is stored for renewal", async () => {
+  const browser = { profileRoot: () => "/root", renew: async () => null, signIn: async (_p, opts) => {
+    const t = await opts.ready({ ...COOKIES })
+    return t ? { cookies: { ...COOKIES }, ready: t } : { state: "refused", error: "" }
+  } }
+  const folder = mkdtempSync(join(tmpdir(), "gemini-auto-"))
+  try {
+    const p = I.createPlugin({ fetchImpl: fakeGoogle(), browser, browserList: () => [executable(folder, "chrome"), executable(folder, "msedge")] })
+    const auto = await (await p.auth.methods[0].authorize({})).callback()
+    expect(auto.metadata).toBeUndefined()
+    const sentinel = await (await p.auth.methods[0].authorize({ browser: "__gemini_auto__" })).callback()
+    expect(sentinel.metadata).toBeUndefined()
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("the sign-in opens the browser the user picked", async () => {
+  const g = fakeGoogle()
+  const seen = []
+  const browser = {
+    profileRoot: () => "/root",
+    renew: async () => null,
+    signIn: async (_p, opts) => {
+      seen.push(opts.browser)
+      return { state: "none", closed: false }
+    },
+  }
+  const folder = mkdtempSync(join(tmpdir(), "gemini-pick-"))
+  try {
+    const chrome = executable(folder, "chrome")
+    const edge = executable(folder, "msedge")
+    const p = I.createPlugin({ fetchImpl: g, browser, browserList: () => [chrome, edge] })
+    expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+    expect(p.auth.methods[0].prompts[0].options).toEqual([
+      { label: "自动选择", value: "__gemini_auto__", hint: "" },
+      { label: "Chrome", value: chrome, hint: chrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+    const flow = await p.auth.methods[0].authorize({ browser: edge })
+    expect(flow.type).toBeUndefined()
+    const saved = await flow.callback()
+    expect(saved.type).toBe("failed") // fake signIn returns no cookies
+    expect(seen).toEqual([edge])
+    await (await p.auth.methods[0].authorize({})).callback()
+    expect(seen[1]).toBeUndefined()
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("an automatic choice is not treated as a browser path", async () => {
+  const seen = []
+  const browser = { profileRoot: () => "/root", renew: async () => null, signIn: async (_p, opts) => { seen.push(opts.browser); return { state: "none", closed: false } } }
+  const p = I.createPlugin({ fetchImpl: fakeGoogle(), browser, browserList: () => [] })
+  await (await p.auth.methods[0].authorize({ browser: "__gemini_auto__" })).callback()
+  expect(seen).toEqual([undefined])
+})
+
+test("a picked local browser that is gone fails with its path instead of another browser", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-picked-gone-"))
+  try {
+    const p = I.createPlugin({ fetchImpl: fakeGoogle(), browserList: () => [] })
+    const missing = join(dir, "removed-chrome")
+    const saved = await (await p.auth.methods[0].authorize({ browser: missing })).callback()
+    expect(saved).toEqual({ type: "failed", error: expect.stringContaining(missing) })
+    expect(saved.type).toBe("failed")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("renewal follows the picked local browser and refuses one that was removed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-picked-renew-"))
+  const picked = join(dir, "edge")
+  writeFileSync(picked, "", { mode: 0o755 })
+  const seen = []
+  const browser = {
+    profileRoot: () => dir,
+    signIn: async (_p, opts) => {
+      seen.push(opts.browser)
+      const t = await opts.ready({ ...COOKIES })
+      return t ? { cookies: { ...COOKIES }, ready: t } : { state: "refused", error: "" }
+    },
+    renew: async (_p, opts) => {
+      seen.push(opts.browser)
+      return { "__Secure-1PSIDTS": "ts-fresh" }
+    },
+  }
+  const p = I.createPlugin({ fetchImpl: fakeGoogle(), browser, browserList: () => [picked, join(dir, "chrome")] })
+  const saved = await (await p.auth.methods[0].authorize({ browser: picked })).callback()
+  expect(saved.metadata).toEqual({ browser: picked })
+  const client = await p.auth.loader(async () => saved)
+  const ask = (c) => c.fetch(c.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-auto", messages: [{ role: "user", content: "ping" }] }) })
+  await ask(client)
+  expect(seen).toContain(picked)
+  rmSync(picked)
+  const later = I.createPlugin({ fetchImpl: fakeGoogle({ page: () => PAGE("") }), browser })
+  const failed = await ask(await later.auth.loader(async () => saved)).catch(e => e)
+  expect(failed.signIn).toBe("expired")
+  expect(failed.message).toContain(picked)
+})
+
+test("the picked browser reaches the opener's sign-in window", async () => {
+  // B.signIn forwards browser to opener; replacing B.signIn alone cannot
+  // catch a drop between signIn and open (reviewer 62ac569f). Assert at the
+  // opener seam instead, with a window that ends with no session.
+  const seen = []
+  const opener = async (_profile, _url, opts) => {
+    seen.push(opts?.browser)
+    return { exited: false, cookies: async () => ({}), close: async () => {}, pages: async () => [] }
+  }
+  const r = await B.signIn("/p", { opener, poll: 1, settle: 1, recheck: 0, timeout: 20, ready: async () => null, browser: "/opt/edge/msedge" })
+  expect(r.state).toBe("none")
+  expect(seen).toEqual(["/opt/edge/msedge"])
+  await B.signIn("/p", { opener, poll: 1, settle: 1, recheck: 0, timeout: 20, ready: async () => null })
+  expect(seen[1]).toBeUndefined()
+})
+
+test("renew passes the stored browser to its opener", async () => {
+  const seen = []
+  const opener = async (_profile, _url, opts) => {
+    seen.push(opts?.browser)
+    return { exited: false, cookies: async () => ({}), close: async () => {} }
+  }
+  // renew returns null for a missing profile, so use a real temp dir
+  const dir = mkdtempSync(join(tmpdir(), "gemini-renew-"))
+  try {
+    await B.renew(dir, { opener, browser: "/opt/edge/msedge", timeout: 20, poll: 1 })
+    expect(seen).toEqual(["/opt/edge/msedge"])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("the sign-in method signs in through the browser and names the account by its email", async () => {
   const g = fakeGoogle()
   // a browser whose window Gemini's read ends, as signIn's does
@@ -649,7 +1480,7 @@ test("the sign-in method signs in through the browser and names the account by i
   const [google, visitor] = p.auth.methods
   const ok = await (await google.authorize()).callback()
   expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
-  expect(ok.refresh.startsWith("/root/")).toBe(true)
+  expect(path.dirname(ok.refresh)).toBe(path.normalize("/root"))
   expect(cookiesOf(ok)).toEqual(COOKIES)
   const none = I.createPlugin({ fetchImpl: g, browser: { ...browser, signIn: async () => ({ state: "none", closed: false }) } })
   expect((await (await none.auth.methods[0].authorize()).callback()).type).toBe("failed")
@@ -664,4 +1495,351 @@ test("the package's default export is the plugin", async () => {
   const cfg = {}
   await p.config(cfg)
   expect(cfg.provider["gemini-web"].api).toBe(I.BASE)
+})
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = executable(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = executable(dirB, "chrome")
+    symlinkSync(chromeA, chromeLink)
+    const p = I.createPlugin({ browserList: () => [chromeA, chromeLink, chromeB] })
+    const m = p.auth.methods.find((m) => m.prompts?.[0]?.key === "browser")
+    expect(m).toBeTruthy()
+    expect(m.prompts[0].options).toEqual([
+      { label: "自动选择", value: "__gemini_auto__", hint: "" },
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("browser select resolves two names of one real binary to the first candidate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-realpath-"))
+  const other = mkdtempSync(join(tmpdir(), "browser-other-"))
+  try {
+    const chromium = executable(dir, "chromium")
+    const googleChrome = join(dir, "google-chrome")
+    const edge = executable(other, "msedge")
+    symlinkSync(chromium, googleChrome, "file")
+    expect(I.browserName(googleChrome)).toBe("Chrome")
+    expect(I.browserName(chromium)).toBe("Chromium")
+    // google-chrome and chromium are one file: one candidate, so no prompt.
+    const one = I.createPlugin({ browserList: () => [googleChrome, chromium] })
+    expect(one.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")).toEqual([])
+    // With another browser installed, the first name is the one kept.
+    const two = I.createPlugin({ browserList: () => [googleChrome, chromium, edge] })
+    const methods = two.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "自动选择", value: "__gemini_auto__", hint: "" },
+      { label: "Chrome", value: googleChrome, hint: googleChrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test("the stored browser reaches silent renewal", async () => {
+  // renewProfile is only reachable through Session.tokens when the page
+  // reports signed out; the plugin wires it from auth.metadata.browser.
+  const seen = []
+  const g = fakeGoogle({ page: () => PAGE("") })
+  const browser = {
+    profileRoot: () => "/root",
+    signIn: async () => ({ state: "none", closed: false }),
+    renew: async (_profile, opts) => {
+      seen.push(opts?.browser)
+      return { "__Secure-1PSIDTS": "ts-fresh" }
+    },
+  }
+  const folder = mkdtempSync(join(tmpdir(), "gemini-renew-pin-"))
+  try {
+    const edge = executable(folder, "msedge")
+    const auth = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/prof", metadata: { browser: edge } }
+    const p = I.createPlugin({ fetchImpl: g, browser })
+    // the missing page token ends in a sign-in error: that part is expected,
+    // the renewal browser is the thing under test
+    await p.provider.models({}, { auth }).catch(() => {})
+    expect(seen).toContain(edge)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("sign-in stores the picked browser in the result metadata", async () => {
+  const g = fakeGoogle()
+  const browser = {
+    profileRoot: () => "/root",
+    renew: async () => null,
+    signIn: async (_p, opts) => {
+      const t = await opts.ready({ ...COOKIES })
+      return t ? { cookies: { ...COOKIES }, ready: t } : { state: "refused", error: "" }
+    },
+  }
+  const folder = mkdtempSync(join(tmpdir(), "gemini-pin-"))
+  try {
+    const chrome = executable(folder, "chrome"), edge = executable(folder, "msedge")
+    const p = I.createPlugin({ fetchImpl: g, browser, browserList: () => [chrome, edge] })
+    const saved = await (await p.auth.methods[0].authorize({ browser: edge })).callback()
+    expect(saved.type).toBe("success")
+    expect(saved.metadata).toEqual({ browser: edge })
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+
+test("cookie write-back keeps metadata.browser beside the cookies", async () => {
+  // the host replaces the oauth entry wholesale on auth.set; if the renewal
+  // write-back drops metadata, the next magpie restart renews via default
+  // browser (yetone round 3). Drive a session whose page rotates cookies.
+  const writes = []
+  const g = fakeGoogle({ page: () => PAGE(), rotate: 200, setCookie: ["__Secure-1PSIDTS=ts-rotated; Domain=.google.com"] })
+  const browser = { profileRoot: () => "/root", renew: async () => null }
+  const client = { auth: { set: async (opts) => { writes.push(opts.body); } } }
+  const auth = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/prof", expires: 0, accountId: "a@b.c", metadata: { browser: "/opt/edge/msedge" } }
+  const p = I.createPlugin({ client, fetchImpl: g, browser })
+  await p.provider.models({}, { auth })
+  expect(writes.length).toBeGreaterThan(0)
+  for (const body of writes) expect(body.metadata).toEqual({ browser: "/opt/edge/msedge" })
+})
+
+test("browserName recognises the four Chromium browsers on every platform's path", () => {
+  const sep = path.win32.sep
+  const win = (...parts) => parts.join(sep)
+  const names = {
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome": "Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge": "Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium": "Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser": "Brave",
+    [win("C:", "Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe")]: "Edge",
+    [win("C:", "Program Files", "Google", "Chrome", "Application", "chrome.exe")]: "Chrome",
+    [win("C:", "Program Files", "BraveSoftware", "Brave-Browser", "Application", "brave.exe")]: "Brave",
+    "/usr/bin/google-chrome": "Chrome",
+    "/usr/bin/microsoft-edge": "Edge",
+    "/usr/bin/chromium": "Chromium",
+    "/usr/bin/brave-browser": "Brave",
+  }
+  for (const [p, name] of Object.entries(names)) expect(I.browserName(p)).toBe(name)
+  expect(I.browserName("/usr/bin/vivaldi-stable")).toBe("vivaldi-stable")
+  expect(I.browserName("/opt/knowledge/bin/knowledge")).toBe("knowledge")
+})
+
+test("Brave is discovered at all three Windows install scopes", () => {
+  const env = {
+    PROGRAMFILES: "C:" + path.win32.sep + "Program Files",
+    "PROGRAMFILES(X86)": "C:" + path.win32.sep + "Program Files (x86)",
+    LOCALAPPDATA: "C:" + path.win32.sep + "Users" + path.win32.sep + "Ada" + path.win32.sep + "AppData" + path.win32.sep + "Local",
+  }
+  const brave = [
+    path.win32.join(env.PROGRAMFILES, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    path.win32.join(env["PROGRAMFILES(X86)"], "BraveSoftware/Brave-Browser/Application/brave.exe"),
+    path.win32.join(env.LOCALAPPDATA, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates("win32", env, { exists: existsIn(brave) })).toEqual(brave)
+  expect(browserCandidates("win32", env, { exists: existsIn([brave[2]]) })).toEqual([brave[2]])
+  expect(browserCandidates("win32", {}, { exists: () => true })).toEqual([])
+})
+
+test("macOS discovery covers the system and user Brave installs beside Chrome, Edge and Chromium", () => {
+  const env = { HOME: "/Users/ada" }
+  const app = (name) => `/Applications/${name}.app/Contents/MacOS/${name}`
+  const all = [
+    app("Google Chrome"),
+    "/Users/ada/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    app("Microsoft Edge"),
+    app("Chromium"),
+    app("Brave Browser"),
+    "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  ]
+  const existsIn = (paths) => (p) => paths.includes(p)
+  expect(browserCandidates("darwin", env, { exists: existsIn(all) })).toEqual(all)
+  const userBrave = "/Users/ada/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
+  expect(browserCandidates("darwin", env, { exists: existsIn([userBrave]) })).toEqual([userBrave])
+})
+
+test("Linux discovery covers Brave's three packaged locations and nothing that is not installed", () => {
+  const env = { HOME: "/home/ada" }
+  const existsIn = (paths) => (p) => paths.includes(p)
+  const brave = ["/usr/bin/brave-browser", "/usr/bin/brave", "/opt/brave.com/brave/brave"]
+  expect(browserCandidates("linux", env, { exists: existsIn(brave) })).toEqual(brave)
+  expect(browserCandidates("linux", env, { exists: existsIn([]) })).toEqual([])
+  expect(browserCandidates("linux", env, { exists: existsIn(["/usr/bin/firefox"]) })).toEqual([])
+})
+
+test("the browser select asks only when the installed browsers are two or more, Brave included", () => {
+  const folder = mkdtempSync(join(tmpdir(), "gemini-select-"))
+  try {
+    const chrome = executable(folder, "google-chrome")
+    const brave = executable(folder, "brave-browser")
+    const edge = executable(folder, "microsoft-edge")
+    const promptsFor = (paths) => {
+      const p = I.createPlugin({ browserList: () => paths })
+      return p.auth.methods[0].prompts ?? []
+    }
+    expect(promptsFor([brave])).toEqual([])
+    expect(promptsFor([])).toEqual([])
+    const two = promptsFor([brave, chrome])
+    expect(two[0]).toMatchObject({ type: "select", key: "browser" })
+    expect(two[0].options.map((o) => o.label)).toEqual(["自动选择", "Brave", "Chrome"])
+    expect(two[0].options.map((o) => o.value)).toEqual(["__gemini_auto__", brave, chrome])
+    const three = promptsFor([brave, edge, chrome])
+    expect(three[0].options.map((o) => o.label)).toEqual(["自动选择", "Brave", "Edge", "Chrome"])
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("two symlinks to one Brave binary count as one browser, so no prompt", () => {
+  const d = mkdtempSync(join(tmpdir(), "brave-"))
+  try {
+    const brave = executable(d, "brave")
+    const link = join(d, "brave-browser")
+    symlinkSync(brave, link)
+    const p = I.createPlugin({ browserList: () => [brave, link] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+})
+
+test("Brave's wrapper and its own binary in one install directory count as one browser", () => {
+  const d = mkdtempSync(join(tmpdir(), "brave-install-"))
+  try {
+    const wrapper = join(d, "brave-browser")
+    const binary = join(d, "brave")
+    writeFileSync(wrapper, "")
+    writeFileSync(binary, "")
+    const p = I.createPlugin({ browserList: () => [wrapper, binary] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+})
+
+test("the signed-in card opens Google's monthly credit instructions independently of the check-in", async () => {
+  const { auth } = await plugin({ magpie: { cardActions: true } })
+  const account = async () => SIGNED_IN
+  const card = await auth.usage(account)
+  expect(card.signIn).toBe("kept")
+  expect(card.user).toBe(SIGNED_IN.accountId)
+  expect(card.actions).toHaveLength(1)
+  const [credits] = card.actions
+  expect(credits.label).toContain("AI Studio")
+  expect(credits.confirms.zh).toContain("自动应用")
+  expect(await auth.action(account, {}, { id: credits.id })).toEqual({
+    message: "In AI Studio, select Claim monthly credits and keep Auto-apply checked.",
+    messages: { zh: "在 AI Studio 中选择「Claim monthly credits」，保留自动应用选项。" },
+    url: "https://aistudio.google.com/docs/google-ai-plans",
+  })
+  expect((await auth.checkin(async () => VISITOR)).outcome).toBe("inactive")
+})
+
+test("a credit action cannot be reused after switching to the visitor account", async () => {
+  const { auth } = await plugin({ magpie: { cardActions: true } })
+  const { actions: [credits] } = await auth.usage(async () => SIGNED_IN)
+  const visitor = async () => VISITOR
+  expect((await auth.usage(visitor)).actions).toEqual([])
+  await expect(auth.action(visitor, {}, { id: credits.id })).rejects.toThrow()
+  await expect(auth.action(async () => SIGNED_IN, {}, { id: "unknown" })).rejects.toThrow()
+})
+
+test("hosts without card actions retain the web-only provider", async () => {
+  const { auth } = await plugin()
+  expect(auth.provider).toBe("gemini-web")
+  expect(auth.usage).toBeUndefined()
+  expect(auth.action).toBeUndefined()
+})
+
+test("streaming JSON tool_calls emits tool_calls delta and stops with tool_calls", async () => {
+  const raw = reply(PONG, 'Checking.\n{"tool_calls":[{"name":"lookup","arguments":{"q":"rivers"}}]}')
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/app": new Response(PAGE()),
+      "/_/BardChatUi/data/batchexecute": { POST: () => new Response(")]}'\n") },
+      "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": { POST: () => new Response(raw) },
+    },
+  })
+  try {
+    const p = I.createPlugin({ fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname + new URL(url).search, server.url), init), newId: () => "call_json_1", browserList: () => [] })
+    const { fetch: call } = await p.auth.loader(async () => SIGNED_IN)
+    const res = await call(I.BASE + "/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-auto", stream: true, messages: [{ role: "user", content: "check" }], tools: [{ type: "function", function: { name: "lookup", parameters: {} } }] }),
+    })
+    expect(res.status).toBe(200)
+    const events = (await res.text()).split("\n\n").filter((x) => x.startsWith("data: ") && !x.includes("[DONE]")).map((x) => JSON.parse(x.slice(6)))
+    const content = events.map((e) => e.choices[0]?.delta?.content ?? "").join("")
+    const calls = events.flatMap((e) => e.choices[0]?.delta?.tool_calls ?? [])
+    expect(content).toBe("Checking.\n")
+    expect(calls).toEqual([{ index: 0, id: "call_json_1", type: "function", function: { name: "lookup", arguments: '{"q":"rivers"}' } }])
+    expect(events.some((e) => e.choices[0]?.finish_reason === "tool_calls")).toBe(true)
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("non-streaming completion flattens tool history, tool_choice and json_schema response_format", async () => {
+  let sentPrompt = ""
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/app": new Response(PAGE()),
+      "/_/BardChatUi/data/batchexecute": { POST: () => new Response(")]}'\n") },
+      "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate": {
+        POST: async (req) => {
+          const form = await req.formData()
+          sentPrompt = JSON.parse(JSON.parse(String(form.get("f.req")))[1])[0][0]
+          return new Response(reply(PONG, '{"ok":true}'))
+        },
+      },
+    },
+  })
+  try {
+    const p = I.createPlugin({ fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname + new URL(url).search, server.url), init), browserList: () => [] })
+    const { fetch: call } = await p.auth.loader(async () => SIGNED_IN)
+    const res = await call(I.BASE + "/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "gemini-auto",
+        tool_choice: { type: "function", function: { name: "ping" } },
+        response_format: { type: "json_schema", json_schema: { schema: { type: "object" } } },
+        tools: [{ type: "function", function: { name: "ping", description: "Ping", parameters: { type: "object" } } }],
+        messages: [
+          { role: "system", content: "Be concise." },
+          { role: "user", content: [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url: "https://x" } }] },
+          { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "ping", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "c1", content: "pong" },
+        ],
+      }),
+    })
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.choices[0].message.content).toBe('{"ok":true}')
+    expect(data.choices[0].finish_reason).toBe("stop")
+    expect(sentPrompt).toContain("You must call the tool ping now.")
+    expect(sentPrompt).toContain("[image omitted: only text reaches this model]")
+    expect(sentPrompt).toContain("[tool result of ping]\npong")
+    expect(sentPrompt).toContain('It must match this JSON Schema: {"type":"object"}')
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("invalid route or malformed JSON body returns 404 or 400", async () => {
+  const p = I.createPlugin({ browserList: () => [] })
+  const { fetch: call } = await p.auth.loader(async () => SIGNED_IN)
+  expect((await call(I.BASE + "/models", { method: "GET" })).status).toBe(404)
+  expect((await call(I.BASE + "/chat/completions", { method: "POST", body: "{not json" })).status).toBe(400)
 })

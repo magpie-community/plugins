@@ -1,0 +1,38 @@
+{
+  "name": "@magpie-community/page-pelican-bench",
+  "version": "0.2.6",
+  "description": "A local Magpie page for comparing pelican animations with neutral Chat Completions by default or optional Responses, manual retries and opt-in monitoring.",
+  "type": "module",
+  "main": "./index.mjs",
+  "license": "MIT",
+  "engines": { "node": ">=20", "magpie": ">=0.1.6059" },
+  "keywords": ["magpie", "magpie-plugin", "magpie-page", "svg", "benchmark"],
+  "files": ["index.mjs", "lib", "ui", "page", "assets", "README.md", "LICENSE"],
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-pelican-bench"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-pelican-bench",
+  "bugs": { "url": "https://github.com/magpie-community/plugins/issues" },
+  "magpie": {
+    "name": "鹈鹕骑车试验场",
+    "summary": {
+      "zh": "127.0.0.1 本机服务；手动测试、重试和定时巡检都会消耗所选供应商额度。最多64模型、最短1小时，理论上最多1536次/日，另加手动测试与重试；保留每模型最近完整鹈鹕作品。",
+      "en": "A 127.0.0.1 local service; manual runs, retries and scheduled checks consume provider quota. Up to 64 models hourly means 1,536 scheduled calls/day theoretically, plus manual runs and retries; retains each model's latest complete pelican artwork."
+    },
+    "page": {
+      "title": "Pelican Lab",
+      "titles": { "en": "Pelican Lab", "zh": "鹈鹕骑车", "zh-TW": "鵜鶘騎車" },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "keepAlive": true,
+      "service": { "port": 3490, "option": "port" }
+    },
+    "permissions": [],
+    "options": { "port": 3490, "requestMode": "chat", "gatewayKeyName": "" },
+    "icon": "page/icon.svg"
+  },
+  "icon": "page/icon.svg"
+}

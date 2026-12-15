@@ -125,10 +125,11 @@ export function renderMessage(m) {
   return out.join("\n")
 }
 
-// imagesOf are a message's images as ACP image blocks.
+// imagesOf renders a message's images, including tool results, as ACP blocks.
 export function imagesOf(m) {
   const out = []
-  for (const b of blocksOf(m?.content)) {
+  const content = blocksOf(m?.content).flatMap((b) => b.type === "tool_result" ? blocksOf(b.content) : [b])
+  for (const b of content) {
     if (b.type === "image" && b.source?.type === "base64" && b.source.data) {
       out.push({ type: "image", mimeType: b.source.media_type || "image/png", data: b.source.data })
     }

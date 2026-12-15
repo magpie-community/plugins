@@ -51,3 +51,8 @@ test("install opens the plugin's sheet where magpie has openPlugin, the copy pop
   assert.match(app, /window\.magpie\.openPlugin\(ds\.npm\)/);
   assert.ok(!app.includes("页面无法直接跳转安装"), "the page says it can't open the install");
 });
+
+test("every unavailable path hands the page's data to the message (#2260)", () => {
+  assert.ok(!/showUnavailable\(\)/.test(app), "showUnavailable called without the data that says why");
+  assert.match(app, /V\.unavailableText\(d\)/);
+});

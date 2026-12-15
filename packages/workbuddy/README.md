@@ -81,6 +81,29 @@ doesn't mark the account, as the built-in never did; magpie tries again
 later, and the old token is used meanwhile.
 OpenCode doesn't call `auth.refresh`; the check before each request stays.
 
+### Backups, Sync and a reinstall
+
+Each renewal spends the refresh token and WorkBuddy hands out a new one,
+so a copied sign-in stops working the next time either copy renews
+(the auth hook says `rotating: true`). magpie therefore leaves WorkBuddy's
+sign-ins out of Sync, out of "Back up by itself" and out of an export,
+even with sign-ins ticked: after a reinstall restored from any of them,
+every WorkBuddy account has to be signed in again, and nothing brings
+back sign-ins that were only on the wiped disk. A copy of
+`plugin-auth.json` doesn't help either.
+
+To take them across a reinstall or to another computer, move them into a
+backup file **before** the old system is gone (magpie 0.1.6124 or later):
+Settings › Sync and backup › Export…, tick "With the sign-ins:
+subscription accounts and plugin sign-ins", then under Advanced tick
+"Move the sign-ins that work on one computer at a time into the file"
+(`magpie backup --move-sign-ins <file>` on the command line). The
+computer stops using those accounts from then on. On the new system,
+Settings › Sync and backup › Import… with "Bring in the sign-ins too"
+on (`magpie restore <file>`). Import it on one computer only, and soon:
+the refresh tokens in it end when they would have here, about 30 days
+after their last renewal for a browser sign-in.
+
 An enterprise (team) account is asked for as the enterprise. A browser
 sign-in keeps the enterprise id WorkBuddy names for the account (from
 `/login/account`, else its account list), and desktop's is read from the
@@ -137,6 +160,13 @@ with no refresh token left to renew it with or just after renewing. A
 failed renewal for another reason, or a bare 401 without `invalid_token`,
 leaves the account as it is; a desktop sign-in is never marked. A 401
 after a renewal takes a mark off (`renewed`).
+
+Since 0.2.72 a refresh WorkBuddy says is gone — 12153, `refresh token
+revoked` on a 401, or `invalid_grant` — marks the account and keeps the mark
+in `state.json`: its requests are answered 401 unsent, its usage card and
+check-in say so, and a restart doesn't try it again. The mark is dropped
+when the account is signed in again (other tokens); a network error, a
+timeout, a 429 or a 5xx marks nothing.
 
 ## Requests
 
@@ -220,10 +250,17 @@ written whole through a rename; one that can't be read is started over.
 Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
-  `WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0` on the China build and
-  `WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0` on WorkBuddy AI, each
-  build's current app on 2026-10-29; `X-IDE-Version` is the app's version.
-  A User-Agent not starting `WorkBuddy/<version>` is answered error 10085;
+  `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0` on the China build and
+  `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0` on WorkBuddy AI, each
+  build's current app (the China build read from this Mac's WorkBuddy.app on
+  2026-12-15, the AI build's from its update feed on 2026-12-11);
+  `X-IDE-Version` is the app's version. A User-Agent not starting
+  `WorkBuddy/<version>` is answered error 10085. On a Mac, the China build's
+  requests ask as the WorkBuddy in `/Applications/WorkBuddy.app` when one is
+  there, else as the version above. `WORKBUDDY_APP_VERSION` and
+  `WORKBUDDY_CLI_VERSION` name the versions explicitly (they win over both),
+  and `WORKBUDDY_AI_APP_VERSION` / `WORKBUDDY_AI_CLI_VERSION` do for
+  WorkBuddy AI; a value that isn't a version is ignored;
 - the client's, which WorkBuddy's usage list shows as the client that asked
   (使用端): `X-Agent-Purpose: conversation`, `X-IDE-Name: WorkBuddy`,
   `X-IDE-Version`, `X-Agent-Intent: craft`, `X-Requested-With`. Both builds
@@ -246,12 +283,21 @@ Each chat carries WorkBuddy's headers:
 - what the CLI adds to a model request alone: `X-Agent-Type: main` on both
   builds, `X-Agent-Runtime: local-agent` (new in 5.9),
   `Accept: application/json`, and the `X-Stainless-*` headers of the OpenAI
-  SDK it sends through (openai 6.25.0 on Electron 37's Node v22.21.1, a
-  1200s timeout, no retries).
+  SDK it sends through (openai 7.39.0 on Electron 37's Node v22.21.1, a
+  1200s timeout, no retries);
+- `X-Private-Data: true`, which the CLI sets on every model request from
+  the user's "model optimization" setting: `true` says the user's data is
+  not used to optimize WorkBuddy's models (always so for an enterprise).
+  The plugin sends `true` whatever the agent sent. A chat to a custom
+  model (`custom:` or `custom-local:`) goes without it and without
+  `X-Agent-Intent`, as the CLI's does; the model list, usage and speech go
+  without `X-Private-Data` too.
 
 Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
-native device SDK before each prompt, and a `traceparent`, which the CLI
-adds only while its server-side tracing is on.
+native device SDK before each prompt, a `traceparent`, which the CLI
+adds only while its server-side tracing is on, and `X-Wb-Uid`, which the
+client sends on its WebFetch and knowledge-search calls only, never on a
+chat.
 
 A WorkBuddy AI chat also carries, in its body, the `extra_vars` its own
 client sends (#691): `initiator: "user"` and `growthEvent`, a JSON string
@@ -394,6 +440,19 @@ copilot.tencent.com sends the line with a newline on each side
 space around it no longer lets it through. It also puts `"tool_calls": []` on
 every delta; since 0.2.6 only a list with a call in it lets the reply
 through as it came.
+
+DeepSeek's models may write a tool call in DeepSeek's own text markup
+(`<｜｜DSML｜｜ invoke name="…">`, one or two U+FF5C bars), and lose all but
+its closing tags: `deepseek-v4.1-flash-sg` answered a chat that offered tools
+with only `</｜｜DSML｜｜ invoke>` and `</｜｜DSML｜｜ calls>`, `finish_reason:
+"stop"` and no `tool_calls` (#2381), which the agent took as the answer.
+Since 0.2.69, in a chat that offered tools, a line that is nothing but such
+closing tags is dropped (a tag split across deltas is held until its line is
+whole), and a reply left with no visible text and no tool call ends as
+"the model's tool call, written as text, was cut short" (status 502; a JSON
+answer is a 502): magpie asks again or the group's next member, and rests
+nobody. Text that quotes a tag among other words goes as it came, and a chat
+that offered no tools is left alone.
 
 ## Models
 
@@ -786,8 +845,9 @@ that WorkBuddy answers 1001, 1002 or 1003 is `done`, `ineligible` or
 `inactive`. A claim turned away 401 while the account's credits still read
 is `ineligible`: that check-in takes WorkBuddy's own app. A transient
 billing failure is retried twice before the card shows the failure.
-Only WorkBuddy (China) checks in: the AI build has no claim endpoint, and
-its plugin carries no check-in hook.
+Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
+(2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
+and the plugin does too (#2538).
 A request that gets no answer at all leaves the hook as a thrown error, so
 magpie retries it on its 1-minute offline backoff rather than the 30-minute
 one it gives a failed answer (#149).

@@ -3,8 +3,8 @@
 // boa-z's run of the CLI), not through the model's vendor. The plugin
 // gives magpie that service as a web search API (its search hook, signed
 // in as the provider's account), asked as the CLI asks it: POST
-// /alpha/web-search, {query, numResults}, with the CLI's headers
-// (command-code 1.72.2 and 1.93.6, createWebSearchTool).
+// /v1/web-search, {query, numResults}, with the CLI's headers
+// (command-code 1.96.1, createWebSearchTool).
 import { afterEach, expect, test } from "bun:test"
 import { CommandCodePlugin, _internal } from "./index.mjs"
 
@@ -65,7 +65,7 @@ test("a search is asked as the CLI asks it, and its results are the pages", asyn
   const pages = await (await hooks()).search.commandcode.execute({ query: "  deepseek v4.1 flash  ", count: 5 }, c)
   expect(asked.length).toBe(1)
   const r = asked[0]
-  expect(r.url).toBe("https://api.commandcode.ai/alpha/web-search")
+  expect(r.url).toBe("https://api.commandcode.ai/v1/web-search")
   expect(r.url).toBe(_internal.WEB_SEARCH)
   expect(r.method).toBe("POST")
   expect(JSON.parse(r.body)).toEqual({ query: "deepseek v4.1 flash", numResults: 5 })

@@ -281,8 +281,8 @@ test("a Start Plan request carries ZCode's headers, and only those", async () =>
     "anthropic-version": "2023-06-01",
     "content-type": "application/json",
     "http-referer": "https://zcode.z.ai",
-    "user-agent": "ZCode/4.0.0 ai-sdk/anthropic/3.0.81",
-    "x-zcode-app-version": "4.0.0",
+    "user-agent": "ZCode/4.2.0 ai-sdk/anthropic/3.0.81",
+    "x-zcode-app-version": "4.2.0",
     "x-title": "Z Code@electron",
     "x-release-channel": "production",
     "x-client-language": o.locale,
@@ -624,9 +624,9 @@ test("the Start Plan's 3012 says ZCode blocked the account, and a block page the
 // coding plan, on another host, is never held.
 // plugins#1635, #1639: zcode.z.ai answers a client version it no longer
 // serves with this 200, byte for byte as #1639 has it, on a stream too. The
-// request goes as 4.0.0, and the empty answer reaches magpie as a 400 that
+// request goes as 4.2.0, and the empty answer reaches magpie as a 400 that
 // says why, never a 200 that did not stream (magpie's 502, asked again).
-test("a Start Plan request asks as ZCode 4.0.0, and the empty envelope is a 400 that names the version (plugins#1639)", async () => {
+test("a Start Plan request asks as ZCode 4.2.0, and the empty envelope is a 400 that names the version (plugins#1639)", async () => {
   const EMPTY = '{"code":0,"msg":"","logid":"20261127172322c360cb19f4fd74daf8fd"}'
   for (const stream of [true, false]) {
     answer = () => new Response(EMPTY, { status: 200, headers: { "content-type": "application/json" } })
@@ -637,12 +637,12 @@ test("a Start Plan request asks as ZCode 4.0.0, and the empty envelope is a 400 
     const m = got.filter((r) => r.path.endsWith("/messages"))
     expect(m.length).toBe(1)
     expect(m[0].path).toBe("/zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages")
-    expect(m[0].headers["x-zcode-app-version"]).toBe("4.0.0")
-    expect(m[0].headers["user-agent"]).toBe("ZCode/4.0.0 ai-sdk/anthropic/3.0.81")
+    expect(m[0].headers["x-zcode-app-version"]).toBe("4.2.0")
+    expect(m[0].headers["user-agent"]).toBe("ZCode/4.2.0 ai-sdk/anthropic/3.0.81")
     expect(res.status).toBe(400)
     const body = await res.json()
     expect(body.error.type).toBe("invalid_request_error")
-    expect(body.error.message).toContain("(4.0.0)")
+    expect(body.error.message).toContain("(4.2.0)")
     got.length = 0
     _internal.startGate.lanes.clear()
   }

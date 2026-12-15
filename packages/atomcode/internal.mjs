@@ -101,6 +101,7 @@ export function atomInstantISO(value) {
 /** Short user-facing text without obvious credentials or identities. */
 export function redactText(value, max = 200) {
   return String(value ?? "")
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "[redacted]")
     .replace(/\bBearer\s+[^\s,;"']+/gi, "Bearer [redacted]")
     .replace(/\b((?:access|refresh|id)_token)\s*[:=]\s*[^\s,;"']+/gi, "$1=[redacted]")
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[redacted-email]")
@@ -109,15 +110,12 @@ export function redactText(value, max = 200) {
 }
 
 /** The useful message from an upstream JSON error, never the raw body. */
-export function upstreamMessage(text) {
+export function upstreamMessage(text, token) {
   try {
     const body = JSON.parse(String(text ?? ""));
-    if (typeof body?.message === "string" && body.message) return redactText(body.message);
-    if (typeof body?.error_description === "string" && body.error_description) {
-      return redactText(body.error_description);
-    }
-    if (typeof body?.error === "string" && body.error) return redactText(body.error);
-    if (typeof body?.code === "string" && body.code) return redactText(body.code);
+    const message = [body?.message, body?.error_description, body?.error, body?.code]
+      .find((field) => typeof field === "string" && field);
+    if (message) return redactText(token?.length >= 8 ? message.split(token).join("[redacted]") : message);
   } catch {
     /* not JSON */
   }

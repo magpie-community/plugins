@@ -4,9 +4,10 @@
 calling Code Assist the way this plugin does (Antigravity's own client,
 outside the Antigravity app). magpie keeps it working for whoever has it
 already, tells them the risk, and installs it for nobody new. Use
-[Antigravity (local agy CLI)](../agy-cli/README.md),
-`@magpie-community/opencode-agy-cli-auth`, which runs the `agy` you
-installed and signed in to yourself.
+[Antigravity (agy TUI)](../agy-tui/README.md),
+`@magpie-community/opencode-agy-tui-auth`, which runs Google's own `agy`
+in its interactive mode, signed in with your Google account
+(`magpie accounts add antigravity` installs it and signs in).
 
 Signs in to **Antigravity** with a Google account (Google AI Pro, Ultra or
 the free tier) and calls the models Antigravity serves: Gemini, and the

@@ -3,9 +3,12 @@
 // state required" (platform.sensenova.cn, 2026-11-26, a made-up code: the
 // same request with a state gets past that check). The password sign-in's
 // token host (signin.sensecore.cn) and the console's refresh_token grant
-// don't ask for it. The fake answers the same way, and the browser capture
-// is stood in for, so no Chromium starts.
+// don't ask for it. The exchange tests and real Chromium capture use separate sessions.
 import "./nonet.mjs"
+import { findBrowser, startLoginCapture } from "./lib/browser.mjs"
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
 import { SenseNovaAuthPlugin, _internal } from "./index.mjs"
 import { unseal } from "./lib/dpapi.mjs"
@@ -52,6 +55,31 @@ test("a refresh sends no state", async () => {
   expect("state" in form).toBe(false)
 })
 
+test("the browser sign-in opens the browser the user picked", async () => {
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, consoleToken)
+  let picked = ""
+  _internal.browserAvailable = () => true
+  _internal.startLoginCapture = async ({ authorizeUrl, expectedState, browserPath }) => {
+    picked = browserPath
+    const state = new URL(authorizeUrl).searchParams.get("state")
+    expect(expectedState).toBe(state)
+    return { result: Promise.resolve({ code: "c-pick", state, redirectUrl: "" }), close: async () => {} }
+  }
+  const p = await SenseNovaAuthPlugin(
+    { client: { auth: { set: async () => {} } } },
+    { create_key: false, browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] },
+  )
+  expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(p.auth.methods[0].prompts[0].options).toEqual([
+    { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+    { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+  ])
+  const out = await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
+  expect(out.type).toBe("success")
+  expect(picked).toBe("/opt/edge/msedge")
+})
+
 test("a browser sign-in signs in with the state its authorize URL issued", async () => {
   f = fakeSenseNova()
   f.route("POST " + TOKEN_PATH, consoleToken)
@@ -70,3 +98,85 @@ test("a browser sign-in signs in with the state its authorize URL issued", async
   expect(issued).toBeTruthy()
   expect(f.seen.find((r) => r.path === TOKEN_PATH).form.state).toBe(issued)
 })
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { browserCandidates: () => [chromeA, chromeLink, chromeB] })
+    const m = p.auth.methods.find((m) => m.prompts?.[0]?.key === "browser")
+    expect(m).toBeTruthy()
+    expect(m.prompts[0].options).toEqual([
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("browser select resolves two names of one real binary to the first candidate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-realpath-"))
+  const other = mkdtempSync(join(tmpdir(), "browser-other-"))
+  try {
+    const chromium = join(dir, "chromium")
+    const googleChrome = join(dir, "google-chrome")
+    const edge = join(other, "msedge")
+    writeFileSync(chromium, "")
+    writeFileSync(edge, "")
+    symlinkSync(chromium, googleChrome, "file")
+    expect(_internal.browserName(googleChrome)).toBe("Chrome")
+    expect(_internal.browserName(chromium)).toBe("Chromium")
+    // google-chrome and chromium are one file: one candidate, so no prompt.
+    const one = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { browserCandidates: () => [googleChrome, chromium] })
+    expect(one.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")).toEqual([])
+    // With another browser installed, the first name is the one kept.
+    const two = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { browserCandidates: () => [googleChrome, chromium, edge] })
+    const methods = two.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome", value: googleChrome, hint: googleChrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+
+const chromium = process.env.BROWSER_TEST
+test.skipIf(!chromium)("SenseNova lets another state pass but captures this sign-in before Chromium sends the callback", async () => {
+  const browser = ["1", "true"].includes(chromium) ? findBrowser() : chromium
+  const requests = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      const { pathname, search } = new URL(req.url)
+      if (pathname === "/favicon.ico") return new Response(null, { status: 204 })
+      requests.push(pathname + search)
+      if (pathname === "/login") return Response.redirect(new URL("/callback?code=old&state=other", req.url))
+      if (search === "?code=old&state=other") return Response.redirect(new URL("/callback?code=current&state=mine", req.url))
+      return new Response("ok")
+    },
+  })
+  let session
+  try {
+    session = await startLoginCapture({
+      browserPath: `"${browser}"`, headless: true, authorizeUrl: new URL("/login", server.url).href,
+      callbackHost: server.url.hostname, expectedState: "mine", timeoutMs: 5000,
+    })
+    expect(await session.result).toMatchObject({ code: "current", state: "mine" })
+    expect(requests).toEqual(["/login", "/callback?code=old&state=other"])
+  } finally {
+    await session?.close()
+    server.stop(true)
+  }
+  expect(existsSync(session.profileDir)).toBe(false)
+}, 30_000)

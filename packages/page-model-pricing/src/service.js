@@ -8,7 +8,7 @@ import { gatewayUrl, gatewayPortFromConfig, readServedModels } from "./gateway.j
 import { emptyChanges, trackModelChanges } from "./changes.js";
 
 const PAGE_ROOT = fileURLToPath(new URL("../page/", import.meta.url));
-export const SERVICE_BUILD = "model-pricing@1.1.0";
+export const SERVICE_BUILD = "model-pricing@1.1.1";
 export const SERVICE_LIMITS = Object.freeze({
   bodyBytes: 64 * 1024,
   bodyBytesMax: 1024 * 1024,

@@ -10,7 +10,7 @@ An account is a Command Code API key. There are three ways to get one:
 
 - **Command Code (browser)**: the CLI's own sign-in. Studio asks you to
   approve a key for this machine, then posts it to a callback on
-  `127.0.0.1`. The plugin checks the key with `/alpha/whoami` and reads the
+  `127.0.0.1`. The plugin checks the key with `/v1/whoami` and reads the
   plan.
 - **Command Code CLI's sign-in**: takes the account `commandcode login`
   signed in to, from `~/.commandcode/auth.json`. The file is only read,
@@ -23,7 +23,7 @@ The key is kept where OpenCode keeps sign-ins (`auth.json`; in magpie,
 Keys don't expire, so there is nothing to refresh. A key Command Code
 turns away (revoked, or signed out in Studio) marks the account signed out
 in magpie, which passes over it and offers Sign in again on its row: a
-usage read, or a request answered 401, asks `/alpha/whoami`, and when that
+usage read, or a request answered 401, asks `/v1/whoami`, and when that
 refuses the key too, says `signIn: "expired"` (`X-Magpie-Sign-In: expired`
 on the request's answer). A clean usage read takes the mark off.
 
@@ -35,8 +35,8 @@ on the request's answer). A clean usage read takes the mark off.
   - Claude models speak Anthropic's Messages API.
   - The other models speak chat completions.
 - **Go** has no Provider API access. Its key is only accepted where the CLI
-  asks, `POST /alpha/generate`, in the CLI's own format (command-code
-  1.72.2 and its headers). The plugin's `fetch` handles this:
+  asks, `POST /v1/generate`, in the CLI's own format (command-code
+  1.96.1 and its headers). The plugin's `fetch` handles this:
   - It turns OpenCode's chat completion into that format.
   - It turns the line-by-line reply back into a chat completion, streamed
     or not.
@@ -54,12 +54,12 @@ prompt by its prefix, and with that line at the head every turn missed it
 only `cch` changed). The CLI sends no such line. Text after it, and the
 cache marks, stay.
 
-The plan is read from `/alpha/billing/subscriptions`. It is cached for 10
+The plan is read from `/v1/billing/subscriptions`. It is cached for 10
 minutes; after a failed read, the plugin tries again after 1 minute.
 When the plan isn't known yet and the Provider API refuses the key with
 "Your Go plan doesn't include API access", the key is taken as Go's from
 then on (and saved so with it), and a chat completion is sent again to
-`/alpha/generate`.
+`/v1/generate`.
 
 ## Zero Data Retention
 
@@ -75,7 +75,7 @@ until you turn it on, either way:
   on.
 
 While it is on, every request for a reply carries `x-cmd-zdr: 1`, on the
-Provider API and on Go's `/alpha/generate` alike, as the CLI sends it with `CMD_ZDR=1`.
+Provider API and on Go's `/v1/generate` alike, as the CLI sends it with `CMD_ZDR=1`.
 ZDR requests usually cost more. A model with no ZDR upstream is refused,
 and the refusal reaches the agent as Command Code said it: on the Provider
 API a 422 with code `cmd_zdr_no_providers`, on Go a 400 whose type is
@@ -101,7 +101,7 @@ The plugin gives magpie that service as one of its web search APIs,
 signed in as one of your Command Code accounts, with no key of its own).
 magpie uses it for the models that can't search by themselves.
 
-Each search is asked as the CLI asks it: `POST /alpha/web-search` with
+Each search is asked as the CLI asks it: `POST /v1/web-search` with
 `{query, numResults}` (1 to 10) and the CLI's headers, `x-cmd-zdr: 1`
 included while Zero Data Retention is on. It answers the results' titles,
 addresses and snippets. A refusal (out of credits, a window's limit, a key
@@ -161,7 +161,7 @@ Flash, V4 Flash Vision (exp), V4.1 Flash and V4.1 Flash Fast. These models
 offer an off level (`none`), and the plugin sends it as Command Code's
 `reasoning_effort: "off"`. A client's own `"off"` is sent the same way. The
 other models, DeepSeek V4 Flash Fast and Kimi K3 among them, refuse `"off"`,
-so turning thinking off sends them no level. Go's `/alpha/generate` hasn't
+so turning thinking off sends them no level. Go's `/v1/generate` hasn't
 been tried with `"off"`, so it is sent no level there either.
 
 The `/models` list doesn't say which models take images. A model is marked
@@ -178,12 +178,12 @@ adds it to every plan's list, marked `decides`, and sets `decide` on the
 provider. magpie then offers it as a routing group's classifier and at its
 `/v1/systemone` (as `commandcode-plan/typesafe/jev`), never to an agent to
 chat with. A question goes to `POST /provider/v1/systemone` as the CLI
-(1.88.2) sends it, with the CLI's headers, and Zero Data Retention when the
+(1.96.1) sends it, with the CLI's headers, and Zero Data Retention when the
 switch is on. Command Code decides which plans may use it; a refusal reaches
 magpie with its status, as a chat's does.
 
 ## Not included
 
-- Usage and quota (`/alpha/billing/credits`, the 5-hour and weekly windows).
+- Usage and quota (`/v1/billing/credits`, the 5-hour and weekly windows).
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.

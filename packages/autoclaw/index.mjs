@@ -1735,10 +1735,69 @@ async function fetchExpiring(accessToken, providerId) {
   return pages;
 }
 
+// replyText 读一份回复的正文：读得到是 { text }，读不出来是 { why }（正文
+// 未知，不能当成空的）。
+async function replyText(res) {
+  try {
+    return { text: await res.text() };
+  } catch (e) {
+    return { why: e?.cause?.message ?? e?.message ?? String(e) };
+  }
+}
+
+const SAID_MAX = 200
+
+// replySaid 是回复正文的原话，短且能安全上卡、进日志：JSON 里有 message/msg/
+// error 字段就用它（没有 message 但有非 0 code 就用 code），否则取正文前
+// ~200 字，压掉空白、去掉 HTML 页面的标签。以前失败的签到只有状态可看
+// （plugins#2342）。只读回复自己的话：请求里的 token 不进消息，回复里回显的
+// accessToken、JWT 和 Bearer 值都打码。
+function replySaid(read, access) {
+  if (!read) return "";
+  if (read.text === undefined) return `回复读不出来（${read.why ?? "未知原因"}）`;
+  const raw = read.text.trim();
+  if (!raw) return "";
+  let parsed = false;
+  let d = null;
+  try { d = JSON.parse(raw); parsed = true; } catch {}
+  let out = "";
+  if (parsed) {
+    if (d && typeof d === "object" && !Array.isArray(d)) {
+      const { code, message } = said(d);
+      const err = d.error;
+      out = message
+        || (typeof err === "string" ? err : "")
+        || (typeof d.error_description === "string" ? d.error_description : "");
+      if (!out && code !== null && String(code) !== "0") out = `code ${code}`;
+    }
+  } else {
+    const head = raw.slice(0, 16384); // 页面开头就够读到它说的第一句
+    out = /^\s*</.test(head)
+      ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+      : head;
+  }
+  out = out.replace(/\s+/g, " ").trim();
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…");
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;）)]+/gi, "$1 …");
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out;
+}
+
+// saidTail 是失败行后面补上的「状态 + 最后一份回复的原话」；正文没话说
+// （空正文、没有 message 的 JSON）时为空，保持原来的文案。
+function saidTail(last, access) {
+  const said = replySaid(last?.read, access);
+  if (!said) return "";
+  const status = Number(last?.status) > 0 ? `HTTP ${last.status}：` : "";
+  return `（${status}${said}）`;
+}
+
 /** 每日签到（幂等）。失败（含封禁/登录失效/额度用尽）一律返回 null——
  * 补签只是尽力而为，封禁/失效由 taskList 的检查先行暴露（checkin 里任务列表
- * 先于 task-complete 调用），这里无需再抛。 */
-async function dailySignin(accessToken, host) {
+ * 先于 task-complete 调用），这里无需再抛。onFail 拿到最后一次失败回复的状态
+ * 与正文，供 checkinOutcome 把回复的原话补进失败文案（plugins#2342）。 */
+async function dailySignin(accessToken, host, onFail) {
   try {
     const res = await fetch(`${host}/autoclaw-proxy/proxy/autoclaw-task-complete`, {
       method: "POST",
@@ -1746,9 +1805,18 @@ async function dailySignin(accessToken, host) {
       body: JSON.stringify({ task_id: "daily_signin", source_id: PRODUCT }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) return null;
-    const env = await res.json().catch(() => null);
-    return env?.data ?? null; // { success, already_completed, reward_points, continuous_days }
+    const read = await replyText(res);
+    if (!res.ok) {
+      onFail?.({ status: res.status, read });
+      return null;
+    }
+    let env = null;
+    if (read.text !== undefined) {
+      try { env = JSON.parse(read.text); } catch {}
+    }
+    const data = env?.data ?? null;
+    if (!data) onFail?.({ status: res.status, read });
+    return data; // { success, already_completed, reward_points, continuous_days }
   } catch {
     return null;
   }
@@ -1800,9 +1868,10 @@ function optNumber(v) {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-/** dailySignin 结果 → magpie 原生 checkin outcome（{outcome, credit?, streak?, message?}）。 */
-function checkinOutcome(r) {
-  if (!r) return { outcome: "failed", message: "签到接口无响应" };
+/** dailySignin 结果 → magpie 原生 checkin outcome（{outcome, credit?, streak?, message?}）。
+ * fail 是最后一次失败回复（{status, read}）：有原话就补在「签到接口无响应」后面。 */
+function checkinOutcome(r, fail, access) {
+  if (!r) return { outcome: "failed", message: `签到接口无响应${saidTail(fail, access)}` };
   if (r.success) {
     return {
       outcome: "claimed",
@@ -1876,21 +1945,32 @@ function checkinHeaders(accessToken, cn) {
   return h;
 }
 
-/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑返回 null。 */
+/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑
+ * 返回 {unreachable: true, status, read}（最后一个 HTTP 回复的状态与正文，好让
+ * 失败文案带上它说了什么；plugins#2342）。 */
 async function checkinCall(hosts, path, init) {
+  let last = null;
   for (const h of hosts) {
     try {
       const res = await fetch(`${h}${path}`, { ...init, headers: init.headers(), signal: AbortSignal.timeout(15_000) });
-      if (res.status >= 500) continue;
-      const env = await res.json().catch(() => null);
+      const read = await replyText(res);
+      if (res.status >= 500) {
+        last = { status: res.status, read };
+        continue;
+      }
+      let env = null;
+      if (read.text !== undefined) {
+        try { env = JSON.parse(read.text); } catch {}
+      }
       if (!env || typeof env !== "object" || typeof env.code !== "number") {
-        if (res.ok) return { env: null, status: res.status };
+        if (res.ok) return { env: null, status: res.status, read };
+        last = { status: res.status, read };
         continue;
       }
       return { env, status: res.status };
     } catch { /* 换下一个 host */ }
   }
-  return null;
+  return { unreachable: true, ...(last ?? {}) };
 }
 
 /** 卡片/领取 envelope 的 data 里的数字字段（非负有限数，否则 undefined）。 */
@@ -1923,8 +2003,8 @@ async function checkinCard(accessToken, providerId) {
   const hosts = checkinCardHosts(providerId);
   const cn = providerId === "autoclaw-cn";
   const read = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
-  if (!read) return { outcome: "failed", message: "连续签到卡片无响应" };
-  if (!read.env) return { outcome: "failed", message: "连续签到卡片无法解析" };
+  if (read.unreachable) return { outcome: "failed", message: `连续签到卡片无响应${saidTail(read, accessToken)}` };
+  if (!read.env) return { outcome: "failed", message: `连续签到卡片无法解析${saidTail(read, accessToken)}` };
   if (read.env.code !== 0) return cardRefusal(read.env, "卡片读取");
   const card = read.env.data && typeof read.env.data === "object" ? read.env.data : null;
   if (!card || typeof card.biz_date !== "string" || !card.biz_date) {
@@ -1943,8 +2023,8 @@ async function checkinCard(accessToken, providerId) {
     headers: () => ({ ...checkinHeaders(accessToken, cn), "Content-Type": "application/json" }),
     body: JSON.stringify({ client_request_id: key }),
   });
-  if (!claimed) return { outcome: "failed", message: "连续签到领取无响应" };
-  if (!claimed.env) return { outcome: "failed", message: "连续签到领取结果无法解析" };
+  if (claimed.unreachable) return { outcome: "failed", message: `连续签到领取无响应${saidTail(claimed, accessToken)}` };
+  if (!claimed.env) return { outcome: "failed", message: `连续签到领取结果无法解析${saidTail(claimed, accessToken)}` };
   if (claimed.env.code !== 0) {
     const r = cardRefusal(claimed.env, "领取");
     if (r.outcome !== "done") return r;
@@ -2891,9 +2971,11 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             // 补签（主 host 优先，null/网络错误换备用 host；服务端幂等）。dailySignin
             // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
             // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
-            const r = await dailySignin(token, hosts[0]).catch(() => null)
-              ?? await dailySignin(token, hosts[1] ?? hosts[0]).catch(() => null);
-            return checkinOutcome(r);
+            // fail 收下最后一次失败回复，失败文案才能带上状态与它的原话。
+            const fail = {};
+            const r = await dailySignin(token, hosts[0], (f) => { fail.last = f; }).catch(() => null)
+              ?? await dailySignin(token, hosts[1] ?? hosts[0], (f) => { fail.last = f; }).catch(() => null);
+            return checkinOutcome(r, fail.last, token);
           };
 
           // 每日签到的封禁/额度用尽/登录失效照旧抛出（账号问题、续期重试）；

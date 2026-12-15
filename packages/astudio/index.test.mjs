@@ -2,6 +2,11 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { AStudioPlugin, _internal } from "./index.mjs"
 import * as astroBrowser from "./browser.mjs"
+import { browserArgs, browserCandidates, windowsBrowserPath } from "./browser-runtime.mjs"
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 const {
   createPlugin,
@@ -14,6 +19,13 @@ const {
   buildCookieHeader,
   studioJson,
   exchangeModelToken,
+  migrateModelCredential,
+  uidFromModelToken,
+  modelFetch,
+  modelHeaders,
+  NO_ORDER_HINT,
+  CLIENT_TYPE,
+  BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
   STUDIO_API_BASE,
@@ -214,7 +226,204 @@ test("loader hands the key to the OpenAI provider; no auth yields empty", async 
   const plugin = createPlugin()
   assert.deepEqual(await plugin.auth.loader(async () => undefined), {})
   const out = await plugin.auth.loader(async () => ({ type: "api", key: "k" }))
-  assert.deepEqual(out, { baseURL: MODEL_GATEWAY_BASE, apiKey: "k" })
+  assert.equal(typeof out.fetch, "function")
+  assert.deepEqual({ ...out, fetch: undefined }, { baseURL: MODEL_GATEWAY_BASE, apiKey: "k", headers: modelHeaders(), fetch: undefined })
+})
+
+// 模型凭据的形状：HS256 JWT，载荷 { uid, iat, exp }（签名部分测试里无所谓）。
+const modelJwt = (claims) =>
+  ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".")
+
+test("uidFromModelToken reads the JWT's uid and gives empty for anything else", () => {
+  assert.equal(uidFromModelToken(modelJwt({ uid: "30812345", iat: 1, exp: 2 })), "30812345")
+  assert.equal(uidFromModelToken(modelJwt({ uid: 30812345 })), "30812345")
+  assert.equal(uidFromModelToken("k"), "")
+  assert.equal(uidFromModelToken("a.!!!.c"), "")
+  assert.equal(uidFromModelToken(modelJwt({ iat: 1 })), "")
+})
+
+test("migrateModelCredential sends the desktop's request: POST, Bearer key, Idempotency-Key, {user_id}", async () => {
+  const calls = []
+  const ok = await migrateModelCredential("tok", "30812345", {
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return { ok: true, status: 200, text: async () => "{}" }
+    },
+  })
+  assert.equal(ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, BILLING_MIGRATION_URL)
+  assert.equal(BILLING_MIGRATION_URL, "https://astronstudio-api-volces-prod.xf-yun.com/billing-migration/api/migration/start")
+  const { init } = calls[0]
+  assert.equal(init.method, "POST")
+  assert.equal(init.headers.Authorization, "Bearer tok")
+  assert.equal(init.headers["Content-Type"], "application/json")
+  assert.match(init.headers["Idempotency-Key"], /^[0-9a-f-]{36}$/)
+  assert.deepEqual(JSON.parse(init.body), { user_id: "30812345" })
+})
+
+test("migrateModelCredential retries 408/425/429/5xx and network errors on one key, stops on other 4xx, never throws", async () => {
+  const statuses = [503, 429, "net", 408, 425]
+  const keys = []
+  let n = 0
+  assert.equal(
+    await migrateModelCredential("tok", "u", {
+      fetchImpl: async (_url, init) => {
+        keys.push(init.headers["Idempotency-Key"])
+        const s = statuses[n++]
+        if (s === "net") throw new Error("ECONNRESET")
+        return { ok: false, status: s, text: async () => "" }
+      },
+    }),
+    false,
+  )
+  assert.equal(n, 5, "five tries at most")
+  assert.equal(new Set(keys).size, 1, "one Idempotency-Key across the retries")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++, { ok: false, status: 400, text: async () => "" }) })
+  assert.equal(n, 1, "a 400 isn't retried")
+
+  n = 0
+  await migrateModelCredential("tok", "u", { fetchImpl: async () => (n++ ? { ok: true, status: 200, text: async () => "" } : { ok: false, status: 502, text: async () => "" }) })
+  assert.equal(n, 2, "stops at the first success")
+
+  // 5 秒的总时限按时钟算：过了时限不再发。
+  let clock = 0
+  n = 0
+  await migrateModelCredential("tok", "u", {
+    nowMs: () => clock,
+    fetchImpl: async () => {
+      n++
+      clock += 3000
+      return { ok: false, status: 503, text: async () => "" }
+    },
+  })
+  assert.equal(n, 2)
+
+  n = 0
+  assert.equal(await migrateModelCredential("tok", "", { fetchImpl: async () => (n++, null) }), false)
+  assert.equal(n, 0, "no uid, no call")
+})
+
+test("loader migrates each key once before handing it over, and a failed migration doesn't hold the key back", async () => {
+  const key = modelJwt({ uid: "30812345", iat: 1, exp: 2 })
+  const bodies = []
+  const plugin = createPlugin({
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), BILLING_MIGRATION_URL)
+      bodies.push(JSON.parse(init.body))
+      return { ok: false, status: 404, text: async () => "" }
+    },
+  })
+  // uid 以凭据里的为准，粘贴时手填的（这里是手机号）不用。
+  const auth = { type: "api", key, metadata: { uid: "18800000000" } }
+  const [a, b] = await Promise.all([plugin.auth.loader(async () => auth), plugin.auth.loader(async () => auth)])
+  const plain = (o) => ({ ...o, fetch: typeof o.fetch })
+  assert.deepEqual(plain(a), { baseURL: MODEL_GATEWAY_BASE, apiKey: key, headers: modelHeaders(), fetch: "function" })
+  assert.deepEqual(plain(b), plain(a))
+  assert.deepEqual(plain(await plugin.auth.loader(async () => auth)), plain(a))
+  assert.deepEqual(bodies, [{ user_id: "30812345" }], "one migration for the key, however many loads")
+
+  // 不是 JWT 的凭据退回账号 metadata 里的 uid。
+  await plugin.auth.loader(async () => ({ type: "api", key: "opaque", metadata: { uid: "u-meta" } }))
+  assert.deepEqual(bodies.at(-1), { user_id: "u-meta" })
+})
+
+// plugins#2535（wangliangmu）：magpie 的模型测试显示「200 · no valid authorization: …」，
+// 即网关以 200 开流、流里给 error。下面是那句原文。
+const NO_ORDER_SAID = "no valid authorization: the account lacks an active order, has insufficient quota, or the order is invalid"
+
+const sse = (events, { split = 0 } = {}) => {
+  const text = events.map((e) => (e.event ? `event: ${e.event}\n` : "") + `data: ${JSON.stringify(e.data)}\n\n`).join("")
+  const bytes = new TextEncoder().encode(text)
+  const parts = split ? Array.from({ length: Math.ceil(bytes.length / split) }, (_, i) => bytes.slice(i * split, (i + 1) * split)) : [bytes]
+  let cancelled = false
+  const body = new ReadableStream({
+    pull(c) {
+      const next = parts.shift()
+      if (next) c.enqueue(next)
+      else c.close()
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const res = new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "x-request-id": "rq-1" } })
+  return { res, text, cancelled: () => cancelled }
+}
+
+const created = { event: "response.created", data: { type: "response.created", response: { id: "resp_1", status: "in_progress" } } }
+
+test("model requests carry the desktop's clientType, studioVersion and body user", async () => {
+  assert.deepEqual(modelHeaders(), { clientType: CLIENT_TYPE, studioVersion: STUDIO_VERSION })
+  const seen = []
+  const send = modelFetch("30812345", async (url, init) => {
+    seen.push({ url, body: JSON.parse(init.body) })
+    return new Response("{}", { headers: { "content-type": "application/json" } })
+  })
+  await send(`${MODEL_GATEWAY_BASE}/responses`, { method: "POST", body: JSON.stringify({ model: "xopdeepseekv4pro0813", input: "hi", user: "someone" }) })
+  assert.deepEqual(seen[0].body, { model: "xopdeepseekv4pro0813", input: "hi", user: "30812345" }, "the account's uid, as the desktop's builtinUid wins")
+  // 没有 uid、不是 /responses：请求体不动
+  await modelFetch("", async (url, init) => (seen.push({ url, body: JSON.parse(init.body) }), new Response("{}")))(`${MODEL_GATEWAY_BASE}/responses`, { body: '{"a":1}' })
+  assert.deepEqual(seen[1].body, { a: 1 })
+  await send(`${MODEL_GATEWAY_BASE}/models`, { body: '{"a":1}' })
+  assert.deepEqual(seen[2].body, { a: 1 })
+})
+
+test("the gateway's 200 stream that says no valid authorization reads as the desktop's 429 insufficient_quota", async () => {
+  for (const [name, failure] of [
+    ["error event", { event: "error", data: { type: "error", code: "", message: NO_ORDER_SAID } }],
+    ["nested error", { event: "error", data: { type: "error", error: { message: NO_ORDER_SAID } } }],
+    ["response.failed", { event: "response.failed", data: { type: "response.failed", response: { id: "resp_1", status: "failed", error: { code: "server_error", message: NO_ORDER_SAID } } } }],
+  ]) {
+    for (const split of [0, 7]) {
+      const s = sse([created, failure], { split })
+      const res = await modelFetch("u", async () => s.res)(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+      assert.equal(res.status, 429, `${name} split=${split}`)
+      assert.equal(res.headers.get("x-request-id"), "rq-1")
+      const { error } = await res.json()
+      assert.equal(error.type, "insufficient_quota")
+      assert.equal(error.code, "insufficient_quota")
+      assert.ok(error.message.startsWith(NO_ORDER_SAID), error.message)
+      assert.ok(error.message.endsWith(NO_ORDER_HINT))
+    }
+  }
+})
+
+test("a stream with an answer, or another error, goes through byte for byte", async () => {
+  const answer = [
+    created,
+    { event: "response.output_text.delta", data: { type: "response.output_text.delta", delta: "no valid authorization is just words here" } },
+    { event: "response.completed", data: { type: "response.completed", response: { id: "resp_1", status: "completed" } } },
+  ]
+  const other = [created, { event: "error", data: { type: "error", message: "upstream busy" } }]
+  for (const events of [answer, other]) {
+    for (const split of [0, 5]) {
+      const s = sse(events, { split })
+      const res = await modelFetch("u", async () => s.res)(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.get("content-type"), "text/event-stream")
+      assert.equal(await res.text(), s.text)
+    }
+  }
+})
+
+test("an error body that says no valid authorization is the 429 too, another error is left as it came", async () => {
+  for (const status of [200, 403]) {
+    const res = await modelFetch("u", async () => new Response(JSON.stringify({ error: { message: NO_ORDER_SAID, code: "no valid authorization" } }), { status, headers: { "content-type": "application/json" } }))(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+    assert.equal(res.status, 429)
+    const { error } = await res.json()
+    assert.equal(error.type, "insufficient_quota")
+    assert.equal(error.upstream_code, "no valid authorization")
+  }
+  const body = JSON.stringify({ error: { message: "Astron points exhausted.", code: "astron_points_exhausted" } })
+  const res = await modelFetch("u", async () => new Response(body, { status: 429, headers: { "content-type": "application/json" } }))(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+  assert.equal(res.status, 429)
+  assert.equal(await res.text(), body)
+  const page = await modelFetch("u", async () => new Response("<html>502</html>", { status: 502, headers: { "content-type": "text/html" } }))(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+  assert.equal(page.status, 502)
+  assert.equal(await page.text(), "<html>502</html>")
 })
 
 const okRes = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
@@ -556,6 +765,71 @@ test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
     studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }) }),
     (e) => e.transient === true && e.signIn === undefined,
   )
+})
+
+// plugins#2342：失败应答以前只留 desc，message/msg 与不是 JSON 的正文都被丢掉，
+// 卡片和 magpie 日志里只剩一个状态码。应答自己说的话要带上；desc 优先、空 body、
+// 登录失效判定一字不改。
+test("a failed reply says what its body said", async () => {
+  const session = { token: "T", ssoSessionId: "S", accountId: "A" }
+  const textRes = (text, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => text })
+  const call = (text, status) => studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => textRes(text, status) })
+
+  // 没有 desc 时补 message / msg。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, message: "参数无效" })),
+    (e) => e.message === "测试 失败（HTTP 200：参数无效）",
+  )
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, msg: "服务繁忙" }), 503),
+    (e) => e.message === "测试 失败（HTTP 503：服务繁忙）" && e.transient === true,
+  )
+  // desc 在就照旧用它，message 不抢。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 7, desc: "拒绝", message: "别的" })),
+    (e) => e.message === "测试 失败（HTTP 200：拒绝）",
+  )
+
+  // 不是 JSON：正文开头约 200 字，HTML 标签去掉、空白折叠。
+  await assert.rejects(
+    call("<html><body>\n  <p>网关超时，请稍后再试</p>\n</body></html>", 502),
+    (e) => e.message === "测试 返回的不是 JSON（HTTP 502：网关超时，请稍后再试）" && e.signIn === undefined,
+  )
+  await assert.rejects(call("x".repeat(500), 502), (e) => /x{200}…/.test(e.message))
+
+  // 空 body、没有可说的话：消息和以前完全一样。
+  await assert.rejects(call("", 502), (e) => e.message === "测试 返回的不是 JSON（HTTP 502）")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7 }), 500), (e) => e.message === "测试 失败（HTTP 500）")
+
+  // code 80000 / desc 里的「重新登录」仍是登录失效，不看 message。
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 80000, message: "别的" })), (e) => e.signIn === "expired")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7, desc: "登录异常，请重新登录" })), (e) => e.signIn === "expired")
+
+  // 应答里像令牌的一串要打码，请求里的会话值更不能回显。
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJl"].join(".")
+  const real = { token: "tok-1234567890", ssoSessionId: "sso-1234567890", accountId: "18800000000" }
+  await assert.rejects(
+    studioJson("points/balance", { session: real, operation: "测试", fetchImpl: async () => textRes(`拒绝：${jwt} / tok-1234567890`, 500) }),
+    (e) => /拒绝/.test(e.message) && !/eyJhbGci/.test(e.message) && !/tok-1234567890/.test(e.message),
+  )
+})
+
+// 签到走的是同一个 studioJson：失败消息里也要有应答说的话。
+test("a failed check-in says what the reply's body said", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes("membership/plan-config")) {
+        return { ok: false, status: 502, text: async () => JSON.stringify({ flag: false, code: 11001001, message: "签到配置服务不可用" }) }
+      }
+      throw new Error(`unexpected ${url}`)
+    },
+    sleepImpl: async () => {},
+  })
+  const out = await plugin.auth.checkin(async () => checkinAuth)
+  assert.equal(out.outcome, "failed")
+  assert.match(out.message, /HTTP 502/)
+  assert.match(out.message, /签到配置服务不可用/)
 })
 
 test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {
@@ -1103,7 +1377,7 @@ test("module export is a plugin factory", async () => {
 
 // 假浏览器模块：startBrowserHarvest 立刻给出一个收割结果，removeProfile 记账。
 function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSessionId: "sso-web" }, profilePath = "C:/tmp/astudio-profile" } = {}) {
-  const calls = { started: 0, closed: 0, released: 0, removed: [] }
+  const calls = { started: 0, closed: 0, removed: [] }
   return {
     calls,
     startBrowserHarvest() {
@@ -1112,7 +1386,6 @@ function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSess
         promise: Promise.resolve({
           session,
           profilePath,
-          release: async () => { calls.released++ },
           close: async () => { calls.closed++ },
         }),
         abort: async () => {},
@@ -1165,7 +1438,6 @@ test("web login harvests cookies, exchanges the model token, and drops the brows
   })
   assert.equal(browser.calls.started, 1)
   assert.equal(browser.calls.closed, 1)
-  assert.equal(browser.calls.released, 1)
   // 会话已进 metadata.session，浏览器目录不留第二份凭据。
   assert.deepEqual(browser.calls.removed, ["C:/tmp/astudio-profile"])
 })
@@ -1312,44 +1584,38 @@ test("the same account signed in both ways lands on one accountId", async () => 
 // ---------------------------------------------------------------- browser.mjs
 
 const fakeChrome = (cookies = []) => ({
-  connection: { send: async () => ({ cookies }), closed: false },
+  cookies: async () => cookies,
+  exited: false,
   close: async () => {},
 })
 
 test("browserExecutable uses the Windows default browser command", async () => {
   const expected = "D:\\Portable Chrome++\\chrome.exe"
-  const runs = []
   const executable = await astroBrowser.browserExecutable({
     platform: "win32",
     env: {},
-    run: (file, args) => {
-      runs.push({ file, args })
-      return `"${expected}" --single-argument %1`
-    },
-    accessImpl: async (path) => {
-      if (path !== expected) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
-    },
+    defaultBrowser: `"${expected}" --single-argument %1`,
+    exists: path => path === expected,
   })
   assert.equal(executable, expected)
-  assert.equal(runs.length, 1)
-  assert.equal(runs[0].file, "powershell.exe")
 })
 
 test("browserExecutable parses quoted and bare Windows browser commands", () => {
-  assert.equal(astroBrowser.executableFromWindowsCommand('"C:\\Chrome\\chrome.exe" --single-argument %1'), "C:\\Chrome\\chrome.exe")
-  assert.equal(astroBrowser.executableFromWindowsCommand("C:\\Edge\\msedge.exe --single-argument %1"), "C:\\Edge\\msedge.exe")
-  assert.equal(astroBrowser.executableFromWindowsCommand(""), null)
+  assert.equal(windowsBrowserPath('"C:\\Chrome\\chrome.exe" --single-argument %1'), "C:\\Chrome\\chrome.exe")
+  assert.equal(windowsBrowserPath("C:\\Edge\\msedge.exe --single-argument %1"), "C:\\Edge\\msedge.exe")
+  assert.equal(windowsBrowserPath(""), undefined)
 })
 
-test("browserLaunchArgs adds --portable for a Chrome++ portable directory", async () => {
-  const executable = "D:\\Chrome++\\chrome.exe"
-  const args = await astroBrowser.browserLaunchArgs(executable, ["--user-data-dir=C:\\profile"], {
-    platform: "win32",
-    accessImpl: async (path) => {
-      if (path !== "D:\\Chrome++\\chrome++.ini") throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
-    },
-  })
-  assert.deepEqual(args, ["--portable", "--user-data-dir=C:\\profile"])
+test("browserArgs adds --portable for a Chrome++ portable directory", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "astudio-portable-"))
+  try {
+    await writeFile(join(directory, "chrome++.ini"), "")
+    const args = browserArgs({ browser: join(directory, "chrome.exe"), profile: directory, transport: "pipe" })
+    assert.equal(args[0], "--portable")
+    assert.ok(args.includes(`--user-data-dir=${directory}`))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test("harvestAstronSession prefers the most specific domain and needs ssoSessionId plus account_id", async () => {
@@ -1378,11 +1644,7 @@ test("harvestAstronSession prefers the most specific domain and needs ssoSession
 test("startBrowserHarvest rejects, closes the window, and removes the profile on abort", async () => {
   let closed = 0
   const removed = []
-  const open = async ({ profilePath }) => ({
-    browser: { ...fakeChrome(), close: async () => { closed++ } },
-    profilePath,
-    release: async () => {},
-  })
+  const open = async () => ({ ...fakeChrome(), close: async () => { closed++ } })
   const harvest = astroBrowser.startBrowserHarvest({
     startUrl: "https://example.com",
     profilePath: "C:/tmp/astudio-abort-profile",
@@ -1401,7 +1663,7 @@ test("startBrowserHarvest rejects, closes the window, and removes the profile on
 
 test("startBrowserHarvest times out when no sign-in appears", async () => {
   const removed = []
-  const open = async ({ profilePath }) => ({ browser: fakeChrome(), profilePath, release: async () => {} })
+  const open = async () => fakeChrome()
   const harvest = astroBrowser.startBrowserHarvest({
     startUrl: "https://example.com",
     deadlineMs: 0,
@@ -1713,4 +1975,57 @@ test("a Spark window with no model to count is shown only", async () => {
   assert.equal(spark.aside, true)
   assert.equal(spark.models, undefined)
   assert.equal(exhaustedFor(out.windows, "xopdsv4flash0731in"), false)
+})
+
+const chromium = ["1", "true"].includes(process.env.BROWSER_TEST)
+  ? browserCandidates({ explicit: process.env.ASTUDIO_CHROME_PATH })[0] : process.env.BROWSER_TEST
+
+test("AStudio reads HttpOnly cookies from the login window and removes its profile on cancellation", { skip: !chromium }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "astudio-login-"))
+  const env = { ...process.env, XDG_CACHE_HOME: root, ASTUDIO_CHROME_PATH: `"${chromium}"` }
+  const apiRequests = []
+  const server = createServer((req, res) => {
+    if (req.url === "/api") {
+      apiRequests.push(req.url)
+      res.writeHead(401).end()
+      return
+    }
+    res.setHeader("Set-Cookie", ["account_id=A7; Domain=xfyun.cn; HttpOnly", "ssoSessionId=S7; HttpOnly"])
+    res.end("ok")
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  const profilePath = join(root, "profile")
+  const launch = () => astroBrowser.startBrowserHarvest({
+    startUrl: `http://agent.xfyun.cn:${server.address().port}/`,
+    deadlineMs: 6000,
+    profilePath,
+    open: options => astroBrowser.openBrowser({
+      ...options, env, headless: true,
+      args: ["--no-proxy-server", "--host-resolver-rules=MAP agent.xfyun.cn 127.0.0.1"],
+    }),
+  })
+  let harvest
+  const plugin = createPlugin({
+    browserModule: { ...astroBrowser, browserExecutable: () => astroBrowser.browserExecutable({ env }), startBrowserHarvest: () => harvest = launch() },
+    fetchImpl: (_, init) => fetch(`http://127.0.0.1:${server.address().port}/api`, init),
+  })
+  try {
+    const flow = await webMethod(plugin).authorize({})
+    const { session } = await harvest.promise
+    assert.deepEqual(session, { accountId: "A7", ssoSessionId: "S7" })
+    const locks = join(root, "magpie", "astudio", "profiles")
+    assert.equal((await readdir(locks)).length, 1)
+    const controller = new AbortController()
+    controller.abort()
+    const result = await flow.callback(undefined, { signal: controller.signal })
+    assert.equal(result.type, "failed")
+    assert.deepEqual(apiRequests, [])
+    assert.match(result.error, /取消/)
+    assert.deepEqual(await readdir(locks), [])
+    await assert.rejects(readdir(profilePath), { code: "ENOENT" })
+  } finally {
+    await harvest?.abort()
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })

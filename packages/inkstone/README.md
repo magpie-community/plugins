@@ -27,14 +27,20 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **零提示**：点一下就直接开窗。用**插件自己的专用浏览器 profile** 打开控制台，你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询专用 profile 的 cookie 存储，看到控制台会话就关窗——Chrome 约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。之后的续期/重登都静默完成 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
-| **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值） | 额度 + 模型 |
+| **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值）。**没有静默续期**：粘贴的 token 没有浏览器 SSO 会话，到期后重登或再粘 | 额度 + 模型 |
 
-> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome 或 Chromium（可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
+> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium 或 Brave（标准安装位置：Windows 上是 Edge、Chrome、Brave；macOS / Linux 上是 Edge、Chrome、Chromium、Brave；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
 >
 > 不读、不动你日常浏览器的任何数据：Edge/Chrome 136+ 禁止在默认用户目录上开调试端口，而且把真实 profile 从别的路径打开会清掉端砚登录态。插件的专用 profile 是唯一可行且安全的地方。
+
+### 外部 Chromium（CDP）
+
+在宿主进程设置 `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` 后，两种浏览器登录方式都会在专用 Chromium 中为每个账号打开隔离标签页。插件不使用默认上下文。调试端口请绑定回环地址，跨主机连接请使用 SSH 隧道。支持 HTTP(S) 和 WS(S) 地址，地址中不得包含用户名或密码。
+
+启用 `keep_sign_in` 后，控制台令牌临近过期时，插件在该账号的上下文中续期。Chromium 重启后，插件在新上下文中恢复已保存的 `uaa-token`，再打开控制台。只有令牌更新且 `users/validate` 确认账号身份匹配时，才保存令牌和新上下文 ID。失败时插件清理新上下文；旧令牌过期后请重新登录。取消设置该变量不会为 CDP 账号启动本机浏览器。
 
 账号的 Key 上限是 10 把，所以本插件建的 Key 名字是
 `ink-<host>-<account>-<random>`（18 字符），清理只碰这个前缀，**手动建的 Key
@@ -43,11 +49,20 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 ### 登录态复用与续期
 
 `uaa-token` 是网页登录态，不是 OAuth refresh token；平台前端没有 refresh
-逻辑。插件默认保留一个**专用浏览器 profile**，快过期时用 headless 打开控制台
-页面**静默续期**（SSO 会话还在就会换新 cookie）。续期失败后，这个账号
-15 分钟内不再开浏览器，之后每失败一次间隔翻倍，最长 4 小时；SSO 会话本身
-没了（停在登录页），就不再续期，额度卡片提示重新登录，直到你重新登录或粘贴
-新的 token。关掉 `keep_sign_in` 就改成一次性 profile：登录完删除，过期后
+逻辑。控制台的 SSO 会话**每个浏览器 profile 只有一份**：账号 B 登录落地就会
+顶掉 profile 里账号 A 的会话——所以插件的**登录窗口永远用一次性干净
+profile**（互不干扰，加新账号不用先登出），登录成功后这份 profile 接管
+**静默续期**：快过期时 headless 打开控制台页面（SSO 会话还在就会换新
+cookie）。
+
+由此的归属规则：**静默续期只服务最后一次浏览器登录的账号**。更早登录的
+账号 token 到期后需要重新走一次浏览器登录（续期读到别人的会话时会如实
+点名并停止，不会把别人的 token 写进你的账号）。「API Key + 控制台 token」
+粘贴登录的账号没有浏览器会话，从一开始就没有静默续期。
+
+续期失败后，这个账号 15 分钟内不再开浏览器，之后每失败一次间隔翻倍，
+最长 4 小时；SSO 会话本身没了（停在登录页），就不再续期，额度卡片提示
+重新登录。关掉 `keep_sign_in` 就改成一次性 profile：登录完删除，过期后
 手动重登。
 
 ## 模型
@@ -160,6 +175,8 @@ magpie plugin add @magpie-community/opencode-inkstone-auth
 插件不把 token 写到任何其他地方；这个 profile 只用于登录/续期，删掉它只是
 退出登录态，不影响 auth.json 里的 Key。
 
+CDP 登录不创建本机浏览器配置。账号仍保存 API Key 和 `uaaToken`，`metadata.browserContextId` 只记录隔离上下文 ID。
+
 ## OpenCode 2.x
 
 OpenCode 2.x 没有 `auth.usage` / `auth.refresh` / `auth.checkin`：额度卡片、静默续期和每日签到只在 magpie 里可用；Chat 模型在 2.x 照常可用（预检与改写随 loader 的 fetch 一样生效）。
@@ -191,10 +208,11 @@ MIT
 Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 7-day windows, credit packs) and the plan's models over OpenAI Chat Completions.
 
-Four sign-in methods produce the same `intern-inkstone` account: a **zero-prompt
-browser sign-in** (one click opens the plugin's own browser profile; the plugin
+Four sign-in methods produce the same `intern-inkstone` account: a **browser
+sign-in that asks which installed browser to open when two or more of Edge,
+Chrome, Chromium and Brave are present** (one click opens the plugin's own browser profile; the plugin
 watches for the console session — the window title on Windows, the profile's
-cookie store elsewhere, where Chrome flushes cookies on a timer, so the window
+cookie store elsewhere, where that browser flushes cookies on a timer, so the window
 closes within about half a minute — and closes it itself, then creates an `ink-*``
 API key), the same browser sign-in with an
 optional pasted key to reuse, API key only (models, no credit card), and API key
@@ -210,6 +228,12 @@ deleted and an expired token needs a manual sign-in. A renewal that fails
 opens no browser for that account for 15 minutes, then twice as long after
 each failure in a row, up to 4 hours; one that finds the SSO session gone
 stops until the account signs in again or a new token is pasted.
+
+### External Chromium (CDP)
+
+Set `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` to use a dedicated external Chromium for both browser sign-in methods. Keep the debugging port on loopback or use an SSH tunnel. The endpoint may use HTTP(S) or WS(S) without embedded credentials. Each account uses an isolated tab and context. The plugin leaves the default context alone.
+
+With `keep_sign_in` enabled, renewal runs when the console token nears expiry. After Chromium restarts, the plugin restores the saved `uaa-token` in a new context before opening the console. It saves the new context ID and token only after the token changes and `users/validate` confirms the original account. On failure it discards the new context. Sign in again if the old token expires. Unsetting the endpoint never launches a local browser for these accounts.
 
 The platform caps the pictures of one request. The sizes and formats are the
 earlier (2026-11) observations, which agreed across six models — the free

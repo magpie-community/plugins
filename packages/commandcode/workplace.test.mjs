@@ -1,4 +1,4 @@
-// magpie-community/plugins#86: a Go request to /alpha/generate said the
+// magpie-community/plugins#86: a Go request to /v1/generate said the
 // user's home as the working directory, outside a git repository, whatever
 // folder the agent worked in. The folder and the repository are the
 // agent's as magpie tells them (x-magpie-work-dir, percent-encoded, and
@@ -21,7 +21,7 @@ function setUp() {
   globalThis.fetch = async (url, init = {}) => {
     const path = new URL(String(url)).pathname
     sent.push({ path, headers: new Headers(init.headers), body: init.body })
-    if (path === "/alpha/generate") return new Response(JSON.stringify({ type: "text-delta", text: "hi" }) + "\n" + finish + "\n")
+    if (path === "/v1/generate") return new Response(JSON.stringify({ type: "text-delta", text: "hi" }) + "\n" + finish + "\n")
     if (path.startsWith("/provider/")) return Response.json({ choices: [] })
     return new Response("", { status: 404 })
   }
@@ -41,7 +41,7 @@ async function ask(plan, place) {
   })
 }
 
-const config = (sent) => JSON.parse(sent.find((s) => s.path === "/alpha/generate").body).config
+const config = (sent) => JSON.parse(sent.find((s) => s.path === "/v1/generate").body).config
 
 test("a Go request says the agent's folder and repository as magpie tells them (#86)", async () => {
   const dir = "C:\\Users\\me\\My Proj 中文 & <x>"

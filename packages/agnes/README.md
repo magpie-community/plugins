@@ -4,7 +4,7 @@ Agnes AI ([agnes-ai.com](https://www.agnes-ai.com)) in
 [OpenCode](https://opencode.ai) and [magpie](https://usemagpie.ai). The plugin
 uses Agnes's OpenAI-compatible endpoint at `https://apihub.agnes-ai.com/v1`,
 discovers the account's text models, and reads both Token Plan and Agent Plan
-usage. Its primary sign-in opens the official Agnes login in a private Chrome
+usage. Its primary sign-in opens the official Agnes login in a private browser
 window and finishes without asking for your password or a copied token.
 
 **Provider ids:** `agnes` (international site) and `agnes-cn` (China site)
@@ -23,8 +23,11 @@ Choose one of the browser sign-in methods:
 - **Agnes browser sign-in (personal key)** for a `default` profile key.
 - **Agnes browser sign-in (enterprise key)** for an `enterprise` profile key.
 
-The plugin starts a separate Chrome, Edge, Chromium or Brave profile, opens
-the official Agnes login page, and waits for you to sign in. It then reads the
+The plugin starts a separate Chrome, Edge, Chromium or Brave window, found in
+its standard install location (on Windows: Chrome, Edge and Brave; on macOS
+and Linux: all four). When more than
+one of them is installed it asks which to use first, then opens the official
+Agnes login page, and waits for you to sign in. It then reads the
 session through Chrome DevTools Protocol, reveals the selected profile's API
 key, and closes the browser window.
 
@@ -33,7 +36,7 @@ The dedicated profile is kept at
 sign-in can reuse the login instead of asking again. It is separate from your
 everyday browser profile; the plugin does not read your normal cookies, saved
 passwords or history. The profile is created with mode `0700`, but it does
-contain the Agnes session because Chrome keeps it there.
+contain the Agnes session because the browser keeps it there.
 
 The API key and console session are also stored in the plugin account. Set
 `AGNES_BROWSER` to a Chromium-based browser path if it is outside the usual
@@ -50,6 +53,26 @@ the API-key fallback if you need a specific key.
 
 This browser path is experimental because it relies on Agnes keeping its
 current `localStorage.token` login shape.
+
+### External Chromium (international site)
+
+Set `AGNES_BROWSER_CDP` to a dedicated Chromium endpoint such as
+`http://127.0.0.1:9222`. Keep the debugging port on loopback or use an SSH
+tunnel. Complete sign-in in the isolated tab. Each account has its own
+browser context and a key fingerprint in its label to distinguish accounts
+with the same key type. The plugin leaves the default context alone.
+
+After Chromium restarts, the next usage check restores the console token
+in the Agnes origin’s local storage. The console must accept the token and
+return the same API key for the selected profile. If verification fails,
+sign in again. Model requests still use the saved API key. Removing
+`AGNES_BROWSER_CDP` does not launch a local browser for these accounts.
+
+### 外部 Chromium（国际站）
+
+将 `AGNES_BROWSER_CDP` 设为专用 Chromium 的调试地址，例如 `http://127.0.0.1:9222`。调试端口只绑定回环地址，远程连接使用 SSH 隧道。请在独立标签页中登录。每个账号使用独立的浏览器上下文，账号名附带密钥指纹以区分同类型账号。插件不使用默认上下文。
+
+Chromium 重启后，下次查询用量时，插件会验证控制台令牌和所选类型的 API 密钥，匹配后将令牌恢复到 Agnes 站点的本地存储。验证失败时请重新登录。模型请求仍使用已保存的 API 密钥。取消设置 `AGNES_BROWSER_CDP` 不会为这些账号启动本地浏览器。
 
 ### API key fallback
 

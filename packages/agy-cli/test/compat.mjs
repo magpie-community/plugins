@@ -273,6 +273,42 @@ test("text that names a notice tag it never closes is routed by its writer, not 
   assert.throws(() => inspectToolTurn([call], bodyFor([call.block, { type: "text", text: "<system-update>cut short" }])), /text beside a live tool_result/)
 })
 
+test("a notice tag name is read whole: a longer hyphenated tag is not that notice", () => {
+  const call = result("call_read", "Read", "done")
+  const inspect = (text, before = false) => inspectToolTurn([call], bodyFor(before ? [{ type: "text", text }, call.block] : [call.block, { type: "text", text }]))
+  const nonUser = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n"
+  // <channel-notification> is not <channel>, closed or not, on either side of the result
+  for (const text of [
+    '<channel-notification source="slack" channel_id="C123">follow-up message</channel-notification>',
+    "<channel-notification>follow-up",
+    "<system-reminder-extra>hi</system-reminder-extra>",
+    '<teammate-message-v2 from="a">hi</teammate-message-v2>',
+  ]) {
+    for (const before of [false, true]) assert.equal(inspect(text, before).userSteered, true, text)
+  }
+  for (const tag of ["channel-notification", "task-notification-summary"]) {
+    const inspected = inspect(`${nonUser}<${tag} source="x">event</${tag}>`)
+    assert.equal(inspected.userSteered, false, tag)
+    assert.ok(inspected.results[0].result.content.some(part => (part.text || "").includes("event")), `${tag} reaches the model as a notice`)
+  }
+  // a real notice that opens and is cut short is still turned away, with
+  // attributes, a newline, self-closing, a longer listed name, or no end
+  for (const text of [
+    "<channel>cut short",
+    '<channel source="mcp-webhook" chat_id="1">cut short',
+    '<channel\nsource="x">cut short',
+    "<channel/>",
+    '<mcp-resource-update uri="x">cut short',
+    "<ide_opened_file>cut short",
+    "<system-reminder>cut short",
+    "<task-notification>cut short",
+    "<channel",
+    `${nonUser}<channel>cut short`,
+  ]) {
+    assert.throws(() => inspect(text), /text beside a live tool_result/, text)
+  }
+})
+
 test("clipMiddle stays close to limit instead of dropping 25% on marker overflow", () => {
   const utf8Len = text => Buffer.byteLength(text, "utf8")
   const text = "HEAD_MARK " + "a".repeat(107_000) + " TAIL_MARK"

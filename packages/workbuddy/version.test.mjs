@@ -1,0 +1,139 @@
+// The version a request asks as is WorkBuddy's client's: the app installed
+// on this Mac where one is, WORKBUDDY_APP_VERSION / WORKBUDDY_CLI_VERSION
+// (or the AI build's pair) when one names it, else the version this plugin
+// knows (5.13.1 / CLI 2.185.0, read from WorkBuddy 5.13.1 on 2026-12-15). A
+// test run reads no installed app, so these are the defaults wherever the
+// tests run.
+import { test, expect } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { _internal } from "./index.mjs"
+
+const { installedClient, clientVersionOf, SITES, appOf, cliOf } = _internal
+
+// appAt writes a WorkBuddy.app's Info.plist and its bundled CLI's
+// package.json under a temporary root.
+function appAt({ app, cli, name = "@genie/agent-cli", plist = true, cliFile = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "workbuddy-app-"))
+  if (plist) {
+    mkdirSync(join(root, "Contents"), { recursive: true })
+    writeFileSync(
+      join(root, "Contents", "Info.plist"),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleShortVersionString</key>
+<string>${app}</string>
+</dict></plist>`,
+    )
+  }
+  if (cliFile) {
+    const dir = join(root, "Contents", "Resources", "app.asar.unpacked", "cli")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: cli }))
+  }
+  return root
+}
+
+test("the defaults are the current WorkBuddy and WorkBuddy AI clients", () => {
+  expect(SITES.workbuddy.app).toBe("5.13.1")
+  expect(SITES.workbuddy.cli).toBe("2.185.0")
+  expect(SITES["workbuddy-ai"].app).toBe("5.12.4")
+  expect(SITES["workbuddy-ai"].cli).toBe("2.181.0")
+  // a test run reads no app: the defaults are what it asks as
+  expect(appOf(SITES.workbuddy)).toBe("5.13.1")
+  expect(cliOf(SITES.workbuddy)).toBe("2.185.0")
+  expect(appOf(SITES["workbuddy-ai"])).toBe("5.12.4")
+})
+
+test("an installed app's version and its bundled CLI's are read from the bundle", () => {
+  const root = appAt({ app: "6.0.1", cli: "3.1.4" })
+  try {
+    expect(installedClient(root, "darwin")).toEqual({ app: "6.0.1", cli: "3.1.4" })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  // a plist but no CLI, or a CLI but no plist, gives what it has
+  const appOnly = appAt({ app: "6.0.2", cli: "3.1.5", cliFile: false })
+  const cliOnly = appAt({ app: "6.0.3", cli: "3.1.6", plist: false })
+  try {
+    expect(installedClient(appOnly, "darwin")).toEqual({ app: "6.0.2" })
+    expect(installedClient(cliOnly, "darwin")).toEqual({ cli: "3.1.6" })
+  } finally {
+    rmSync(appOnly, { recursive: true, force: true })
+    rmSync(cliOnly, { recursive: true, force: true })
+  }
+})
+
+test("no app, another platform, or text that isn't a version falls back silently", () => {
+  expect(installedClient(join(tmpdir(), "no-workbuddy-here"), "darwin")).toEqual({})
+  const root = appAt({ app: "6.0.1", cli: "3.1.4" })
+  try {
+    expect(installedClient(root, "linux")).toEqual({})
+    expect(installedClient(root, "win32")).toEqual({})
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  const broken = appAt({ app: "latest", cli: "not-a-version" })
+  try {
+    expect(installedClient(broken, "darwin")).toEqual({})
+  } finally {
+    rmSync(broken, { recursive: true, force: true })
+  }
+  const renamed = appAt({ app: "6.0.1", cli: "3.1.4", name: "another-cli" })
+  try {
+    expect(installedClient(renamed, "darwin")).toEqual({ app: "6.0.1" })
+  } finally {
+    rmSync(renamed, { recursive: true, force: true })
+  }
+})
+
+test("an explicit version wins over the installed app, which wins over the default", () => {
+  const site = SITES.workbuddy
+  // default
+  expect(clientVersionOf(site, {}, {})).toEqual({ app: "5.13.1", cli: "2.185.0" })
+  // installed
+  expect(clientVersionOf(site, {}, { app: "6.0.1", cli: "3.1.4" })).toEqual({ app: "6.0.1", cli: "3.1.4" })
+  // explicit
+  expect(clientVersionOf(site, { WORKBUDDY_APP_VERSION: "7.2.3", WORKBUDDY_CLI_VERSION: "4.5.6" }, { app: "6.0.1", cli: "3.1.4" })).toEqual({
+    app: "7.2.3",
+    cli: "4.5.6",
+  })
+  // a value that isn't a version is ignored, the installed one stands
+  expect(clientVersionOf(site, { WORKBUDDY_APP_VERSION: "latest", WORKBUDDY_CLI_VERSION: "  " }, { app: "6.0.1" })).toEqual({
+    app: "6.0.1",
+    cli: "2.185.0",
+  })
+})
+
+test("an installed older app or CLI never lowers the version asked as", () => {
+  const site = SITES.workbuddy
+  expect(clientVersionOf(site, {}, { app: "5.6.0", cli: "2.150.0" })).toEqual({ app: "5.13.1", cli: "2.185.0" })
+  // numeric comparison: 5.9.0 is older than 5.13.1, though "5.9" sorts after "5.1"
+  expect(clientVersionOf(site, {}, { app: "5.9.0", cli: "2.99.0" })).toEqual({ app: "5.13.1", cli: "2.185.0" })
+  expect(clientVersionOf(site, {}, { app: "5.13.0", cli: "2.184.9" })).toEqual({ app: "5.13.1", cli: "2.185.0" })
+})
+
+test("an installed newer app or CLI is taken, and an explicit version can force any version", () => {
+  const site = SITES.workbuddy
+  expect(clientVersionOf(site, {}, { app: "5.14.0", cli: "2.190.0" })).toEqual({ app: "5.14.0", cli: "2.190.0" })
+  expect(clientVersionOf(site, { WORKBUDDY_APP_VERSION: "5.6.0", WORKBUDDY_CLI_VERSION: "2.150.0" }, { app: "5.14.0", cli: "2.190.0" })).toEqual({
+    app: "5.6.0",
+    cli: "2.150.0",
+  })
+  expect(clientVersionOf(SITES["workbuddy-ai"], { WORKBUDDY_AI_APP_VERSION: "5.6.0", WORKBUDDY_AI_CLI_VERSION: "2.150.0" }, {})).toEqual({
+    app: "5.6.0",
+    cli: "2.150.0",
+  })
+})
+
+test("WorkBuddy AI has its own pair and never reads the China app's version", () => {
+  const ai = SITES["workbuddy-ai"]
+  expect(clientVersionOf(ai, {}, { app: "6.0.1", cli: "3.1.4" })).toEqual({ app: "5.12.4", cli: "2.181.0" })
+  expect(clientVersionOf(ai, { WORKBUDDY_AI_APP_VERSION: "6.1.0", WORKBUDDY_AI_CLI_VERSION: "3.2.0" }, { app: "6.0.1", cli: "3.1.4" })).toEqual({
+    app: "6.1.0",
+    cli: "3.2.0",
+  })
+  // the China build's names leave the AI build alone
+  expect(clientVersionOf(ai, { WORKBUDDY_APP_VERSION: "7.2.3", WORKBUDDY_CLI_VERSION: "4.5.6" }, {})).toEqual({ app: "5.12.4", cli: "2.181.0" })
+})

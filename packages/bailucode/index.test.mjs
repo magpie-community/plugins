@@ -11,6 +11,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { browserArgs, windowsBrowserPath } from "./browser-runtime.mjs"
 import { BailucodeAuthPlugin, _internal } from "./index.mjs"
 
 const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
@@ -303,15 +304,28 @@ test("only bailucode cookies become the cookie header", () => {
     { name: "b", value: "2", domain: "bailucode.com" },
     { name: "c", value: "3", domain: ".example.com" },
     { name: "d", value: "", domain: ".bailucode.com" },
+    { name: "e", value: "3", domain: "notbailucode.com" },
   ])
   expectEqual(header, "a=1; b=2")
 })
 
-test("DevToolsActivePort's first line is the port", () => {
-  expectEqual(_internal.parseDevToolsPort("9222\n/devtools/browser/abc"), 9222)
-  expectEqual(_internal.parseDevToolsPort("0\n"), null)
-  expectEqual(_internal.parseDevToolsPort(""), null)
-})
+test.skipIf(!process.env.BROWSER_TEST)("a second login cannot take over the active browser's portal session", async () => {
+  const { browserCandidates, openBrowser } = await import("./browser-runtime.mjs")
+  const browser = process.env.BROWSER_TEST === "1" ? browserCandidates()[0] : process.env.BROWSER_TEST
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-login-"))
+  const handle = await openBrowser({ browser, profile, headless: true, args: process.platform === "darwin" ? ["--use-mock-keychain"] : [] })
+  try {
+    await handle.send("Storage.setCookies", { cookies: [
+      { url: "https://bailucode.com/", name: "session", value: "portal", httpOnly: true },
+      { url: "https://notbailucode.com/", name: "session", value: "unrelated", httpOnly: true },
+    ] })
+    await _expect(_internal.browserSignIn({ log: () => {}, profileDir: profile, browser, url: "about:blank" })).rejects.toMatchObject({ code: "profile_busy" })
+    expectEqual(_internal.cookieHeader(await handle.cookies()), "session=portal")
+  } finally {
+    await handle.close()
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 30000)
 
 test("only an active, full key counts: a disabled one means create a new key", () => {
   const live = { api_key_full: "sk-live", is_active: 1 }
@@ -611,6 +625,62 @@ test("a portal that is down fails the run instead of asking for a person", async
   }
 })
 
+// plugins#2342: 失败时正文说了什么要上卡，不是只剩 HTTP 状态；页面标签不进
+// 消息，Bearer 值打码。
+test("a failed claim says the portal's own words, not just the status", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response("<html><body><h1>502 Bad Gateway</h1><p>上游网关不可用 Bearer plainvalue</p></body></html>", 502)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 502/)
+  expectMatch(got.message, /上游网关不可用/)
+  expectMatch(got.message, /Bearer …/)
+  expectNotMatch(got.message, /plainvalue/)
+  expectNotMatch(got.message, /<[a-z\/]/)
+})
+
+test("a portal error page says what it said, not just the status", async () => {
+  const fetch = mockFetch(() => response("<html><head><title>502 Bad Gateway</title></head><body><h1>上游网关不可用</h1></body></html>", 502))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const value = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(value.plan, "白鹿通行证")
+  expectMatch(value.error, /门户返回 HTTP 502/)
+  expectMatch(value.error, /上游网关不可用/)
+})
+
+// plugins#2342: JSON 正文取它的 message；会话自己的 cookie 值、回复里不是会话值
+// 的 JWT 都打码；不是 JSON 的长正文在 200 字处截断。
+test("a failed claim keeps a JSON message with the session's values and a JWT masked", async () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhYmMifQ", "c2lnbmF0dXJl"].join(".")
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response(JSON.stringify({ message: `限流 sid=abcdefgh12345 csrf=zzzzzzzz9999 ${jwt}` }), 429)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "sid=abcdefgh12345; csrf=zzzzzzzz9999" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 429/)
+  expectMatch(got.message, /sid=… csrf=… …/)
+  expectNotMatch(got.message, /abcdefgh12345/)
+  expectNotMatch(got.message, /zzzzzzzz9999/)
+  expectNotMatch(got.message, /eyJzdWIiOiJhYmMifQ/)
+})
+
+test("a long reply is cut at 200 characters", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+  const fetch = mockFetch((url, init) => init?.method === "POST"
+    ? response("y".repeat(500), 503)
+    : response(dashboardWith(claims), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "sid=abcdefgh12345" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "failed")
+  expectMatch(got.message, /HTTP 503：y{200}…/)
+  expectNotMatch(got.message, /y{201}/)
+})
+
 // #1828: LingYingNX's Chrome++ portable, unpacked at D:\普通软件\Chrome++_beta\Chrome
 // and registered as the default browser (the command below is their registry's,
 // from #1557), with no Chrome or Edge under Program Files.
@@ -640,7 +710,7 @@ test("the default browser goes first only when it is Chrome, Edge or Chromium", 
   expectSame(firefox, [installed])
   const unreadable = await _internal.browserExecutables({ platform: "win32", env: WIN_ENV, stat: fakeStat([installed]), defaultBrowser: async () => null })
   expectSame(unreadable, [installed])
-  expectEqual(_internal.executableFromCommand(`${PORTABLE_EXE} --single-argument %1`), PORTABLE_EXE)
+  expectEqual(windowsBrowserPath(`${PORTABLE_EXE} --single-argument %1`), PORTABLE_EXE)
 })
 
 test("a browser path the user names wins, as the executable or its folder", async () => {
@@ -662,15 +732,6 @@ test("a browser path the user names wins, as the executable or its folder", asyn
   )
 })
 
-test("Chrome++ is started with --portable, an ordinary Chrome is not", () => {
-  const args = _internal.browserArgs(PORTABLE_EXE, { dir: "C:\\t\\p", url: "https://bailucode.com/login", platform: "win32", stat: fakeStat([PORTABLE_EXE, PORTABLE_DIR + "\\version.dll"]) })
-  expectEqual(args[0], "--portable")
-  expectEqual(args.includes("--user-data-dir=C:\\t\\p"), true)
-  expectEqual(args.at(-1), "https://bailucode.com/login")
-  const plain = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-  expectEqual(_internal.browserArgs(plain, { dir: "C:\\t\\p", url: "u", platform: "win32", stat: fakeStat([plain]) }).includes("--portable"), false)
-})
-
 test("a portable browser folder on disk, non-ASCII path and all, is found and run in place", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-browser-"))
   try {
@@ -681,7 +742,7 @@ test("a portable browser folder on disk, non-ASCII path and all, is found and ru
     fs.writeFileSync(path.join(dir, "chrome++.ini"), "[general]\n")
     const found = await _internal.browserExecutables({ browser: dir, defaultBrowser: async () => null })
     expectSame(found, [exe])
-    expectEqual(_internal.browserArgs(exe, { dir: root, url: "u" })[0], "--portable")
+    expectEqual(browserArgs({ browser: exe, profile: root, url: "u" })[0], "--portable")
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -697,3 +758,157 @@ test("the browser option reaches the sign-in, and the not-found error says where
   expectMatch(_internal.NO_BROWSER, /"browser"/)
   expectMatch(_internal.NO_BROWSER, /BAILUCODE_CHROME_PATH/)
 })
+
+
+// ---- plugins#2529: wl-boot-data + tokensPerCredit + transport: "none" ----------
+
+const BOOT_DASHBOARD = `<!doctype html><html><body>
+  <script id="wl-boot-data" type="application/json">
+    {
+      "version": "202612140002",
+      "tokensPerCredit": 3000,
+      "state": {
+        "seed": "seed-not-email",
+        "code": { "planRemain": 0, "planQuota": 0, "addonTokens": 42000000 },
+        "api": { "ok": true, "quota": 155000000, "used": 0, "addonRem": 42000000, "addonCons": 0, "usedEff": 0, "quotaEff": 197000000 },
+        "packs": [{ "id": "anthropic", "q": 5000000, "u": 0 }],
+        "claims": [
+          { "id": "checkin", "title": "白鹿编码签到", "sub": "+3,500 Credits · 签到额度", "reward": 10500000, "purpose": "checkin", "claimed": true, "pack": null }
+        ],
+        "pw": { "email": "", "captcha": false },
+        "profile": { "name": "Test", "email": "member@example.com" }
+      }
+    }
+  </script>
+  <script src="/auth/assets/welcome.js?v=202612140002"></script>
+</body></html>`
+
+test("extractBoot and usage read wl-boot-data with tokensPerCredit 3000 (plugins#2529)", async () => {
+  const boot = _internal.extractBoot(BOOT_DASHBOARD)
+  expectTruthy(boot)
+  expectEqual(boot.tokensPerCredit, 3000)
+  expectEqual(boot.wallet.code.addonTokens, 42000000)
+
+  const fetch = mockFetch(() => response(BOOT_DASHBOARD, 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "session_token=abc; PHPSESSID=def" })
+  const usage = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(usage.plan, "白鹿通行证")
+  expectEqual(usage.user, "member@example.com")
+  expectEqual(usage.windows.length, 3)
+
+  const [code, api, pack] = usage.windows
+  expectEqual(code.name, "白鹿编码")
+  expectEqual(code.amount, 14000)
+  expectEqual(code.limit, 14000)
+  expectEqual(code.display, "14,000 Credits")
+
+  expectEqual(api.name, "API 平台")
+  expectEqual(api.limit, 197000000)
+  expectEqual(api.display, "0 / 1.97 亿 Tokens")
+
+  expectEqual(pack.name, "Anthropic 协议 定向")
+  expectEqual(pack.display, "剩 500 万 / 共 500 万 Tokens")
+
+  const checkin = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(checkin.outcome, "done")
+})
+
+test("quotaWindows formats fractional credits and computes quotaEff when omitted", () => {
+  const windows = quotaWindows(
+    { code: { planRemain: 0, planQuota: 0, addonTokens: 1000 }, api: { quota: 155000000, used: 0, addonRem: 42000000 } },
+    "",
+    new Date(),
+    3000,
+  )
+  expectEqual(windows[0].display, "0.3 Credits")
+  expectEqual(windows[1].limit, 197000000)
+  expectEqual(windows[1].display, "0 / 1.97 亿 Tokens")
+})
+
+test("profileHasSessionCookie detects unexpired bailucode session_token only", async () => {
+  const { Database } = await import("bun:sqlite")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-probe-"))
+  try {
+    const defDir = path.join(dir, "Default")
+    fs.mkdirSync(defDir, { recursive: true })
+    const dbPath = path.join(defDir, "Cookies")
+    const db = new Database(dbPath)
+    db.run("CREATE TABLE cookies (host_key TEXT, name TEXT, expires_utc INTEGER)")
+    // Pre-login PHPSESSID and unrelated domain must not trigger completion.
+    db.run("INSERT INTO cookies VALUES ('bailucode.com', 'PHPSESSID', 0)")
+    db.run("INSERT INTO cookies VALUES ('other.example', 'session_token', 0)")
+    // Expired session_token must not trigger completion.
+    db.run("INSERT INTO cookies VALUES ('.bailucode.com', 'session_token', 1)")
+    db.close()
+    expectEqual(_internal.profileHasSessionCookie(dir), false)
+
+    const db2 = new Database(dbPath)
+    const futureUs = (Date.now() + 3600_000 + 11644473600000) * 1000
+    db2.run("INSERT INTO cookies VALUES ('bailucode.com', '__Host-session_token', ?)", [futureUs])
+    db2.close()
+    expectEqual(_internal.profileHasSessionCookie(dir), true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(!process.env.BROWSER_TEST)("browserSignIn uses transport none and harvests wl-boot-data cookies via headless pass (plugins#2529)", async () => {
+  const { execFileSync } = await import("node:child_process")
+  const { browserCandidates } = await import("./browser-runtime.mjs")
+  const browser = process.env.BROWSER_TEST === "1" ? browserCandidates()[0] : process.env.BROWSER_TEST
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-none-signin-"))
+  let site
+  try {
+    const key = path.join(root, "key.pem"), cert = path.join(root, "cert.pem")
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=bailucode.com",
+      "-addext", "subjectAltName=DNS:bailucode.com,IP:127.0.0.1", "-keyout", key, "-out", cert], { stdio: "ignore" })
+    const ca = fs.readFileSync(cert)
+    let sawLogin = false
+    site = Bun.serve({
+      hostname: "127.0.0.1", port: 0, tls: { key: fs.readFileSync(key), cert: ca },
+      fetch(req) {
+        const pathname = new URL(req.url).pathname
+        if (pathname === "/auth/login") {
+          sawLogin = true
+          return new Response("ok", {
+            headers: { "Set-Cookie": "__Host-session_token=live-token-2529; Path=/; Max-Age=3600; Secure; HttpOnly" },
+          })
+        }
+        if (pathname === "/auth/") {
+          if (!(req.headers.get("cookie") || "").includes("__Host-session_token=live-token-2529")) {
+            return new Response(null, { status: 302, headers: { location: "/auth/login" } })
+          }
+          return new Response(BOOT_DASHBOARD, { headers: { "content-type": "text/html; charset=utf-8" } })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    const profile = path.join(root, "profile")
+    const mockKeychain = process.platform === "darwin" ? ["--use-mock-keychain"] : []
+    let sawDevToolsPort = false
+    const res = await _internal.browserSignIn({
+      log: () => {},
+      profileDir: profile,
+      browser,
+      url: "https://bailucode.com/auth/login",
+      timeoutMs: 15_000,
+      pollMs: 100,
+      settleMs: 500,
+      launchArgs: ["--headless=new", ...mockKeychain, "--no-proxy-server", "--ignore-certificate-errors",
+        `--host-resolver-rules=MAP bailucode.com 127.0.0.1:${site.port}, MAP * ~NOTFOUND`],
+      headlessArgs: mockKeychain,
+      cookieProbe: (dir) => {
+        if (fs.existsSync(path.join(dir, "DevToolsActivePort"))) sawDevToolsPort = true
+        return sawLogin
+      },
+      fetchImpl: (url, init) => fetch(new URL(new URL(url).pathname, site.url), { ...init, tls: { ca } }),
+    })
+    expectEqual(sawDevToolsPort, false)
+    expectMatch(res.cookie, /__Host-session_token=live-token-2529/)
+    expectEqual(res.tokensPerCredit, 3000)
+    expectEqual(res.wallet.code.addonTokens, 42000000)
+  } finally {
+    site?.stop(true)
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 30000)

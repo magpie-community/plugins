@@ -109,6 +109,25 @@ class ZError extends Error {
   }
 }
 
+// replySays is what a reply that failed says when it has no msg: another
+// message field of its JSON, else the first ~200 characters of a body that
+// isn't JSON (an HTML page's tags dropped, whitespace collapsed). Before, a
+// failed check-in's card and magpie's log had only the status (plugins#2342).
+const SAID_MAX = 200
+function replySays(env, text) {
+  let said = ""
+  if (env && typeof env === "object") {
+    const e = env.error
+    said = [env.message, env.error_msg, typeof e === "string" ? e : e?.message ?? e?.msg].find((v) => typeof v === "string" && v.trim()) ?? ""
+  } else {
+    const head = String(text ?? "").trim().slice(0, 16384)
+    if (/^\s*</.test(head)) said = head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+    else said = head
+  }
+  said = said.replace(/\s+/g, " ").trim()
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
 // call asks one of Z.ai's JSON endpoints, which wrap what they say in
 // {code, msg, data}: a code of 0 or 200 is a success. zcode.z.ai is told
 // the machine's id (X-Device-Mid), as ZCode tells it.
@@ -125,14 +144,19 @@ async function call(method, url, { auth, body, headers, device, signal } = {}) {
   } catch {}
   const code = env?.code == null ? "" : String(env.code)
   if (!res.ok) {
-    const said = env?.msg ? (code && code !== "0" ? `${env.msg} (${res.status}, code ${code})` : `${env.msg} (${res.status})`) : (STATUS_TEXT[res.status] ?? `${res.status} ${res.statusText}`.trim())
-    const err = new ZError(said, res.status)
+    const said = env?.msg ? (code && code !== "0" ? `${env.msg} (${res.status}, code ${code})` : `${env.msg} (${res.status})`)
+      : (replySays(env, text) ? `${replySays(env, text)} (${res.status})` : "")
+    const err = new ZError(said || (STATUS_TEXT[res.status] ?? `${res.status} ${res.statusText}`.trim()), res.status)
     err.code = Number(code) || 0 // 3002 and the like: so a caller can tell a rate limit from a failure
     err.retryAfterMs = retryAfterMs(res) // 0 unless the reply carried a Retry-After
     throw err
   }
   if (!env || typeof env !== "object") throw new ZError("not JSON", res.status)
-  if (code && code !== "0" && code !== "200") throw new ZError(env.msg || `error ${code}`, res.status)
+  if (code && code !== "0" && code !== "200") {
+    const err = new ZError(env.msg || `error ${code}`, res.status)
+    err.envCode = Number(code) || 0 // the envelope's code, under an HTTP 200: BigModel's 404 for a route it doesn't have
+    throw err
+  }
   return env.data ?? null
 }
 
@@ -446,6 +470,18 @@ const CODING_PLAN_SCENE = 1
 // stopped reading the secret in 4.0 (docs/model-provider-project-access-token.md:
 // "删除 Copy Secret"): it trades the key's id for a short-lived project
 // token (projectToken) each time, and so does this, then.
+// copyUnserved says the site answered a key's copy and gave no secret on
+// purpose: refused (403 「请求地址不允许访问」, 12-03) or a route it no longer
+// has (「接口不存在: /v1/organization/…」, caowuli on Discord, 12-12), as an
+// HTTP 404 or a 404 in the envelope. ZCode 4.0 never asks the copy
+// (docs/model-provider-project-access-token.md T03: "第一方 OAuth 路径不再调用"),
+// so either way the key's project token serves it.
+const copyUnserved = (e) => e instanceof ZError && [e.status, e.envCode].some((c) => c === 403 || c === 404)
+// keyGone says a key's project token was refused because the key is gone:
+// a 404, as HTTP or in the envelope, which is all ZCode drops a key's id
+// for ("仅明确不存在才废弃 ID", project-access-token-client.ts).
+const keyGone = (e) => e?.status === 404 || e?.envCode === 404
+
 class CopyRefused extends Error {
   constructor(apiKeyId, message) {
     super(message)
@@ -506,7 +542,7 @@ async function projectKey(site, keys, auth, headers, want) {
     try {
       secret = first((await call("GET", `${keys}/copy/${encodeURIComponent(id)}`, { auth, headers }))?.secretKey)
     } catch (e) {
-      if (e?.status === 403) throw new CopyRefused(id, `${name} API key: ${e.message}`)
+      if (copyUnserved(e)) throw new CopyRefused(id, `${name} API key: ${e.message}`)
       throw new Error(`${name} API key: ${e.message}`)
     }
   }
@@ -1898,13 +1934,13 @@ const zcodeDir = () => join(dataIn(), ".zcode", "v2")
 // serves when this was written, which a machine with no ZCode (a server, a
 // container, an account moved over) or an old one asks as.
 //
-// Only the version: ZCode 4.0.0's engine (Resources/glm/zcode.cjs) builds a
-// Start Plan request's headers as 3.17.2's does (buildZCodeSourceHeadersFromContext
-// and buildCliZCodeSourceHeaders unchanged, the same header names), and signs
-// no Start Plan request (requiresClientRequestSigning is false for a
-// zhipu-account in start-plan, off-peak or highspeed mode), so 4.0.0 asks as
-// this plugin does with the number changed.
-const FALLBACK_APP_VERSION = "4.0.0"
+// Only the version: ZCode 4.2.0's engine (zai-org/ZCode@82a618d4) builds a
+// Start Plan request's headers with the same header names as 4.0.0's
+// (packages/shared/src/zcode-source-headers.ts and
+// packages/services/src/providers/sourceHeaders.ts unchanged), while zcode.z.ai
+// stopped serving 4.0.0 with empty 200 {"code":0,"msg":"","logid":"…"}
+// envelopes, so 4.2.0 asks as this plugin does with the number changed.
+const FALLBACK_APP_VERSION = "4.2.0"
 
 // SEMVER is a folder ZCode unpacks one engine into, a version of its own: it
 // keeps one per version it can fall back to, under runtime/provider.
@@ -2374,13 +2410,34 @@ function readJSON(path) {
 // ZCode linked to it, kept in oauth:linked_bigmodel while it is bound to
 // the signed-in user (oauthCredentialRepo's materialFromSnapshot). The
 // China sign-in's own token is never a business token.
+// profileId is the user id of a sign-in's user_info, read as ZCode reads it
+// (parseStoredUserProfile in zai-org/ZCode
+// packages/services/src/oauth/repo/oauthCredentialRepo.ts): its id when it
+// is ZCode's own profile (id, username and displayName), else, for Z.ai's
+// sign-ins (zai, zai_cn), Z.ai's user as the site gave it, whose id is
+// user_id. ZCode 4.0 on keeps the latter (commitSession saves rawProfile),
+// so reading id alone found no one, and the China sign-in's linked BigModel
+// account was never taken (caowuli on Discord, 12-12).
+function profileId(text, fam) {
+  let u
+  try {
+    u = JSON.parse(text ?? "null")
+  } catch {
+    return ""
+  }
+  if (!u || typeof u !== "object") return ""
+  if (typeof u.id === "string" && typeof u.username === "string" && typeof u.displayName === "string") return u.id
+  if ((fam === "zai" || fam === "zai_cn") && typeof u.user_id === "string") return u.user_id
+  return ""
+}
+
 function familyToken(store, key, fam) {
   const active = first(decrypt(key, store["oauth:active_provider"]))
   if (fam === "bigmodel" && active === "zai_cn") {
     let linked, me
     try {
       linked = JSON.parse(decrypt(key, store["oauth:linked_bigmodel"]) ?? "null")
-      me = String(JSON.parse(decrypt(key, store["oauth:zai_cn:user_info"]) ?? "{}")?.id ?? "")
+      me = profileId(decrypt(key, store["oauth:zai_cn:user_info"]), "zai_cn")
     } catch {}
     const token = first(linked?.accessToken)
     if (token && me && String(linked?.userId ?? "") === me) return { token, ids: [first(linked?.customerId), me].filter(Boolean) }
@@ -2389,7 +2446,7 @@ function familyToken(store, key, fam) {
   const token = first(decrypt(key, store[`oauth:${fam}:access_token`]))
   let me = ""
   try {
-    me = String(JSON.parse(decrypt(key, store[`oauth:${fam}:user_info`]) ?? "{}")?.id ?? "")
+    me = profileId(decrypt(key, store[`oauth:${fam}:user_info`]), fam)
   } catch {}
   return { token, ids: me ? [me] : [] }
 }
@@ -2501,8 +2558,8 @@ function ownLocation(store, key) {
 // located gives a sign-in that has only ZCode's key location (ownLocation)
 // its key: the secret of the key it names, read as ZCode lists the
 // project's keys (BigModel's token bare, Z.ai's as a Bearer). Nothing is
-// made: a location whose key is gone (404) leaves the sign-in keyless, as
-// before; any other failure is said. A key read is kept for the token, and
+// made: a location whose key is gone (its project token answers 404)
+// leaves the sign-in keyless, as before; any other failure is said. A key read is kept for the token, and
 // the last key read for the location (lastKeys) serves while a read can't
 // reach Z.ai, so a network that drops one read keeps the plan's key; an
 // answer that refused the read (a 401, a 500) is said as before. The read
@@ -2513,7 +2570,8 @@ function ownLocation(store, key) {
 // (wallAnswer): it is the network, not the sign-in, so it says nothing of
 // signing in again.
 //
-// A location whose secret the site refuses (403, CopyRefused), or one a
+// A location whose secret the site refuses or no longer copies (403, or
+// 404 「接口不存在」: copyUnserved, CopyRefused), or one a
 // sign-in here kept for that (loc.pat), gets the key's project token
 // instead (projectToken), as ZCode 4.0 does for every key: kept until two
 // minutes before it ends, and while a renewal can't reach the site, the
@@ -2539,8 +2597,10 @@ async function located(s) {
         const secret = first((await call("GET", `${keysURL(l.origin, l.org, l.project)}/copy/${encodeURIComponent(l.apiKeyId)}`, { auth, signal }))?.secretKey)
         got = secret ? { key: `${l.apiKeyId}.${secret}` } : { err: new Error("no secret for the key") }
       } catch (e) {
-        if (e?.status === 403) copyRefused.add(at)
-        else got = e?.status === 404 ? { key: "" } : { err: e }
+        // a copy refused or gone: the key's project token, whose own 404
+        // says whether the key is gone
+        if (copyUnserved(e)) copyRefused.add(at)
+        else got = { err: e }
       }
       if (got?.err && unreached(got.err) && lastKeys.get(at)) got.key = lastKeys.get(at)
       else if (got && !got.err) lastKeys.set(at, got.key)
@@ -2549,7 +2609,7 @@ async function located(s) {
       try {
         got = await projectToken(l.origin, l.org, l.project, l.apiKeyId, tok, signal)
       } catch (e) {
-        got = e?.status === 404 ? { key: "" } : { err: e }
+        got = keyGone(e) ? { key: "" } : { err: e }
         // a renewal that never reached the site: the token it renews, to its end
         if (unreached(e) && was?.exp > Date.now()) got = { key: was.key, exp: was.exp, renew: Math.min(was.exp, Date.now() + 5_000) }
       }
@@ -4314,9 +4374,11 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             // a trial entry's gift answer that can't serve the request is
             // the agent's answer, not the coding plan's: the user picked the
             // gift, so a spent bucket says 429 (its quota error inside a 200
-            // among them) and anything else goes on as it came. A quota
-            // answer keeps that model off the gift for a minute, so a rate
-            // limit is not knocked twice. A stream's body is never read here.
+            // among them), an empty 200 version-refusal envelope becomes the
+            // 400 versionRefused() builds without blocking the model, and
+            // anything else goes on as it came. A quota answer keeps that
+            // model off the gift for a minute, so a rate limit is not knocked
+            // twice. A stream's body is never read here.
             if (start && forcedGift) {
               const json = (res.headers.get("content-type") ?? "").includes("application/json")
               if (res.status >= 400 || json) {
@@ -4326,20 +4388,24 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                 // no rest
                 const held = res.headers.get(BUSY_HOLD_MARK) === "1"
                 const spent = !held && spentUp(text, res.status)
-                if (!spent && res.status < 400) return done(kept(res, text))
+                if (!spent && res.status < 400) {
+                  if (res.status === 200 && refusedEnvelope(text)) return done(kept(versionRefused()))
+                  return done(kept(res, text))
+                }
                 if (spent) rest(blocked, s.key + "\0" + s.jwt + "\0" + modelOf(orig).toLowerCase())
                 return spent && res.status < 400 ? kept(new Response(text, { status: 429, headers: res.headers })) : done(kept(res, text))
               }
             }
             // free first's gift answer: the choice was the plugin's, so the
-            // plan answers what the gift would fail — a spent bucket and a
-            // refusal like any other 4xx or 5xx among them, the gift's own
-            // waited-out busy cap included, since the plan's cap is its own.
-            // A spent answer or a block page rests the model a minute and
-            // drops the route read; a 401/403 drops the read alone, so the
-            // next request learns whether the session is gone. Anything
-            // else — a 200 carrying the answer — goes on as it came. A
-            // stream's body is never read here.
+            // plan answers what the gift would fail — a spent bucket, an empty
+            // 200 version-refusal envelope (sidelined, not blocked, so explicit
+            // -Trial picks still ask ZCode), and a refusal like any other 4xx
+            // or 5xx among them, the gift's own waited-out busy cap included,
+            // since the plan's cap is its own. A spent answer or a block page
+            // rests the model a minute and drops the route read; a 401/403
+            // drops the read alone, so the next request learns whether the
+            // session is gone. Anything else — a 200 carrying the answer —
+            // goes on as it came. A stream's body is never read here.
             else if (start && freeGift) {
               const json = (res.headers.get("content-type") ?? "").includes("application/json")
               if (res.status >= 400 || json) {
@@ -4350,6 +4416,10 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                 const spent = !cap && res.headers.get(BUSY_HOLD_MARK) !== "1" && spentUp(text, res.status)
                 if (spent) {
                   restModel(true)
+                  return done(kept(await spentSaid(await replayOnPlan())))
+                }
+                if (res.status === 200 && refusedEnvelope(text)) {
+                  restModel(false)
                   return done(kept(await spentSaid(await replayOnPlan())))
                 }
                 if (res.status >= 400) {

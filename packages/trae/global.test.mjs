@@ -7,7 +7,7 @@
 // codes, and its own model names. Every host a call goes to is asserted,
 // so a call meant for trae.ai can't end up on a trae.cn host.
 import "./nonet.mjs"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { TraeGlobalAuthPlugin, _internal } from "./index.mjs"
 import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
 
@@ -44,7 +44,7 @@ test("the model host is the account's region: SG by default, US for a US account
   expect(GLOBAL.apiOf({ api: "https://coresg-normal.trae.ai" })).toBe("https://coresg-normal.trae.ai")
 })
 
-test("the international realm's own error codes: 20101 is a lapsed sign-in, 4011 a quota", async () => {
+test("the international realm's own error codes: 20101 is a lapsed sign-in, 4011 a rate limit", async () => {
   f = fakeTrae("trae-global")
   f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 20101, message: "token not matched" }]]))
   const hooks = await TraeGlobalAuthPlugin({ client: {} })
@@ -55,6 +55,25 @@ test("the international realm's own error codes: 20101 is a lapsed sign-in, 4011
   f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 4011, message: "rate limited" }]]))
   res = await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "gpt-5.4", messages: [{ role: "user", content: "hi" }] }) })
   expect(res.status).toBe(429)
+})
+
+test("Trae Global's 4011 stays Trae's words however long it goes on: the long-refusal reading is Trae CN's (#2409)", async () => {
+  const t0 = Date.now()
+  try {
+    f = fakeTrae("trae-global")
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 4011, message: "rate limited" }]]))
+    const hooks = await TraeGlobalAuthPlugin({ client: {} })
+    const opts = await hooks.auth.loader(async () => signedIn({ expires: t0 + 24 * 60 * 60_000 }))
+    const ask = () => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "gpt-5.4", messages: [{ role: "user", content: "hi" }] }) })
+    await ask()
+    setSystemTime(new Date(t0 + 3 * 60 * 60_000))
+    const res = await ask()
+    expect(res.status).toBe(429)
+    expect(res.headers.get("retry-after")).toBeNull()
+    expect((await res.json()).error.message).toBe("Trae Global: rate limited")
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("the errors carry the realm's name, not CN's", async () => {

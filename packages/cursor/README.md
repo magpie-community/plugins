@@ -103,6 +103,9 @@ plugin's `fetch` answers them on Cursor's agent API:
   usage limit, 400 for a prompt too long, 403 for a region refusal. A
   temporary upstream failure is a 503 so clients retry it; a message
   that names a real quota or rate limit stays a 429.
+  "Model unavailable on Free" returns 403 with Cursor's suggested
+  settings, even when Cursor reports it as resource_exhausted. Other
+  models on the same account can still be used.
   Cursor's explicit "The provider refused to serve this request based on
   the content" is a 400 request refusal even when Cursor labels it
   unauthenticated. Its message is kept without a sign-in hint; the
@@ -246,7 +249,12 @@ The existing request builder and model selection remain in use, including the
 legacy `thinking=false` mapping for explicit `none`/`off`. Retention adds no
 request-field whitelist or strict generation-option validation. Native tool
 results preserve ordered text and data-URL images and explicit error flags;
-unsupported native result shapes use the legacy history path.
+unsupported native result shapes use the legacy history path. Images a tool
+returned, which magpie sends in a user message after the results (each
+result's under a header naming its call, the result saying how many follow),
+go to the model inside their own results on the same Run, in a parallel batch
+too, with Claude Code's reminders after them in the last result. A user's
+words or image of their own in that message is new input (plugins#2200).
 
 ## Models
 
@@ -343,6 +351,12 @@ A chat request picks its variant from the same list without waiting for it
 when it needn't: a list past its 10 minutes is used while a new one is
 asked for, requests at once share one ask, and after an ask fails requests
 go without the list for 5 minutes instead of each waiting for it again.
+If `GetUsableModels` or the `scope: 3` catalog fails (20 s timeout) and
+would drop models from an earlier fuller list — or leave only Auto entries
+on a fresh start — the model-list fetch fails instead of overwriting the
+cached list so magpie keeps the prior list intact rather than delisting
+user picks; explicit `refresh: true` fetches and partial lists bypass the
+10-minute cache (0.2.85).
 
 ## Usage
 
@@ -487,8 +501,28 @@ for every model" can still take over). Cursor's other tools stay refused, and
 writes carrying a search's or fetch's call id are declined with
 `WriteResult.rejected` so Cursor returns the inline results without writing
 files or referencing local spill paths. Cursor runs these searches and
-fetches inside its own Run; they are not reported back to the client and
-are not counted in usage.
+fetches inside its own Run without exposing tool calls to the client; each
+reply whose Run completed one or more `web_search_tool_call` searches reports
+their count in `usage.magpie_searches` (`web_fetch_tool_call`, searches
+rejected for missing arguments, and `web_search_tool_call` completions whose
+`WebSearchResult` reports `error` or `rejected` are excluded — starting in
+0.2.81, failed or rejected searches are no longer counted for billing,
+matching Anthropic; completions with an omitted result still count, zero is
+omitted, and older magpie ignores the field, yetone/magpie#9584).
+
+When magpie also advertises `magpie.searchCards`, each completed
+`web_search_tool_call` on a streaming reply emits a standalone `choices: []`
+SSE chunk carrying a top-level `magpie_search: { query, hits }` object before
+the answer text (`hits` carries `{ title, url }` and, when non-empty,
+`cited_text` trimmed and capped at 150 characters from `WebSearchReference.chunk`;
+when Cursor bundles a search into one summary reference with an empty `url`,
+the plugin parses its `Links:` list and `<result>` blocks into individual
+`hits`, while unrecognized empty-`url` references stay skipped;
+`web_fetch_tool_call` is excluded, and cached replays and non-streaming
+replies omit it). Magpie decodes these into search cards for Responses and
+Anthropic clients and strips them on Chat passthrough. On OpenCode or older
+magpie without `magpie.searchCards`, no `magpie_search` chunks are emitted
+and stream output is unchanged.
 
 On OpenCode or older magpie without `chatSearches`, Cursor's own web search
 and fetch are refused like its other tools (the temporary `web_search_test`
