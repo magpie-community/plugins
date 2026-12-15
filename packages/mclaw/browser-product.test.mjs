@@ -4,8 +4,9 @@
 // change may open the SAME profile directory in a DIFFERENT Chromium product.
 // On macOS/Linux that is safe because openMclawBrowser forces
 // --use-mock-keychain / --password-store=basic, which make the cookie key
-// product-independent. Windows passes neither flag, so this test does not
-// assume: it asks the question empirically against the real encryption.
+// product-independent, so the cases below run on Windows only. Windows passes
+// neither flag, so nothing is assumed there: it asks the question empirically
+// against the real encryption.
 //
 // What each case actually proves (issue #2492 asks for the *use*, not the DB
 // open): browser A creates a throwaway profile and writes an httpOnly
@@ -38,14 +39,24 @@ import { openMclawBrowser, harvestYunAuth, browserCandidates } from './browser.m
 // Both products, resolved like the runtime does, with env overrides for a
 // runner or machine where the fixed install paths differ. A case only runs when
 // BOTH browsers are present; otherwise it is skipped and reported as untested.
+// browserCandidates() here is the raw path table, so require an existing file;
+// candidates keep the platform's own separator, so fold '\' before matching.
 function resolve(name, fallbackNames) {
   const direct = process.env[name]
   if (direct && existsSync(direct)) return direct
-  return browserCandidates().find((p) => fallbackNames.some((n) => p.toLowerCase().endsWith(n)))
+  return browserCandidates().find((p) => {
+    if (!existsSync(p)) return false
+    const path = p.toLowerCase().replace(/\\/g, '/')
+    return fallbackNames.some((n) => path.endsWith(n))
+  })
 }
 const chrome = resolve('MCLAW_TEST_CHROME', ['google/chrome/application/chrome.exe', '/chrome.exe', '/google-chrome', '/chromium'])
 const edge = resolve('MCLAW_TEST_EDGE', ['microsoft/edge/application/msedge.exe', '/msedge.exe', 'microsoft-edge'])
 const both = Boolean(chrome && edge && chrome !== edge)
+// The question is Windows-only: elsewhere the flags above already make the key
+// product-independent, and a Linux Edge wrapper on a CI runner does not keep
+// the DevTools pipe a profile test would need.
+const windows = process.platform === 'win32'
 
 // Open A, write the cookie, close cleanly (release the profile lock). Returns
 // the profile dir for B to reopen.
@@ -93,18 +104,18 @@ async function runCase(fromLabel, fromBrowser, toLabel, toBrowser) {
 // Sanity control: same product must round-trip. If this is red, the harness or
 // the runner is broken, not the cross-product behaviour — keep it separate so a
 // green pair of cross cases is never read on top of a broken harness.
-test.skipIf(!chrome)('same-product Chrome profile reopens and yields the cookie (control)', async () => {
+test.skipIf(!windows || !chrome)('same-product Chrome profile reopens and yields the cookie (control)', async () => {
   await runCase('Chrome', chrome, 'Chrome', chrome)
 }, 120000)
 
-test.skipIf(!edge)('same-product Edge profile reopens and yields the cookie (control)', async () => {
+test.skipIf(!windows || !edge)('same-product Edge profile reopens and yields the cookie (control)', async () => {
   await runCase('Edge', edge, 'Edge', edge)
 }, 120000)
 
-test.skipIf(!both)('#2492: Chrome-made profile exposes the cookie when renewed by Edge (Windows)', async () => {
+test.skipIf(!windows || !both)('#2492: Chrome-made profile exposes the cookie when renewed by Edge (Windows)', async () => {
   await runCase('Chrome', chrome, 'Edge', edge)
 }, 120000)
 
-test.skipIf(!both)('#2492: Edge-made profile exposes the cookie when renewed by Chrome (Windows)', async () => {
+test.skipIf(!windows || !both)('#2492: Edge-made profile exposes the cookie when renewed by Chrome (Windows)', async () => {
   await runCase('Edge', edge, 'Chrome', chrome)
 }, 120000)
