@@ -2,13 +2,13 @@ import "./network.mjs"
 import assert from "node:assert/strict"
 import test from "./serial.mjs"
 import { EventEmitter } from "node:events"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin, { browserPromptCandidates, settings } from "../index.mjs"
 import { browserReadOptions } from "../lib/credits.mjs"
 import {
-  browserCandidates, chromeExecutable, closeKeptBrowsers, openBrowser, withPage,
+  chromeExecutable, closeKeptBrowsers, openBrowser, openSignInWindow, profileLock, withPage,
 } from "../lib/browser.mjs"
 import { openBrowser as runtimeOpen } from "../lib/browser-runtime.mjs"
 import { startLogin } from "../lib/credentials.mjs"
@@ -17,23 +17,68 @@ process.env.VERTEX_CHROME_IDLE = "0"
 
 const temp = () => mkdtempSync(join(tmpdir(), "gcp-ai-select-"))
 
-// A recording spawn for the shared Runtime: it answers the CDP handshake and
-// records the executable and full argument list handed to spawn.
-function recordingSpawn(calls) {
-  const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
-  return (executable, args, options) => {
-    const input = stream(), output = stream()
-    input.write = (text) => output.emit("data", JSON.stringify({ id: JSON.parse(text).id, result: {} }) + "\0")
+// A deterministic simulated Chromium for the shared Runtime. Its stdio carry
+// the CDP pipe (`pipe` transport); it answers the requests the Runtime makes
+// and emits `exit` when Browser.close arrives or kill() is called. Tests can
+// therefore await the real open/close calls; nothing is timer-raced.
+function createCdpMock() {
+  const calls = []
+  const children = []
+  const spawn = (executable, args, options) => {
+    const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+    const toChild = stream(), fromChild = stream()
     const child = Object.assign(new EventEmitter(), {
-      pid: 4242, exitCode: null, signalCode: null,
-      stdio: [null, null, stream(), input, output],
-      kill: () => { child.exitCode = 0; queueMicrotask(() => child.emit("exit", 0)); return true },
+      // A string pid can never be killed by pid at the OS level: on POSIX a
+      // pipe close goes through CDP Browser.close, on Windows a `none`
+      // close path asks taskkill and fails harmlessly on this fake id.
+      pid: "mock-child",
+      exitCode: null,
+      signalCode: null,
+      stdio: [null, null, stream(), toChild, fromChild],
+      kill: () => {
+        if (child.exitCode !== null || child.signalCode !== null) return true
+        child.exitCode = 0
+        queueMicrotask(() => child.emit("exit", 0, null))
+        return true
+      },
     })
+    toChild.write = (raw) => {
+      const text = String(raw).replace(/\0+$/, "")
+      if (!text) return
+      const message = JSON.parse(text)
+      const reply = (result) => fromChild.emit("data", JSON.stringify({ id: message.id, result }) + "\0")
+      switch (message.method) {
+        case "Browser.getVersion": return reply({})
+        case "Target.createTarget": return reply({ targetId: "target-1" })
+        case "Target.attachToTarget": return reply({ sessionId: "session-1" })
+        case "Target.getTargets": return reply({ targetInfos: [{ targetId: "target-1", type: "page", url: "about:blank" }] })
+        case "Page.getFrameTree": return reply({ frameTree: { frame: { url: "about:blank" } } })
+        case "Browser.close":
+          reply({})
+          return child.kill()
+        default: return reply({})
+      }
+    }
     calls.push({ executable, args, options })
+    children.push(child)
     queueMicrotask(() => child.emit("spawn"))
     return child
   }
+  return { spawn, calls, children }
 }
+
+// Keep the GCP profile lock out of the real cache directory and hand tests the
+// lock path so they can prove it is released.
+async function withCacheRoot(dir, fn) {
+  const previous = process.env.XDG_CACHE_HOME
+  process.env.XDG_CACHE_HOME = join(dir, "cache")
+  try { return await fn() } finally {
+    if (previous === undefined) delete process.env.XDG_CACHE_HOME
+    else process.env.XDG_CACHE_HOME = previous
+  }
+}
+
+const allExited = (mock) => mock.children.every(child => child.exitCode !== null || child.signalCode !== null)
 
 test("browser select shows installed browsers by name, path in hint", async () => {
   const a = temp(), b = temp()
@@ -86,6 +131,70 @@ test("VERTEX_CHROME_PATH joins a multi-browser candidate list", async () => {
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
+test("a missing or non-executable VERTEX_CHROME_PATH creates no phantom option", async () => {
+  const dir = temp()
+  try {
+    const edge = join(dir, "edge", "msedge")
+    const chrome = join(dir, "chrome", "chrome")
+    const noexec = join(dir, "noexec", "chrome")
+    const asDir = join(dir, "asdir", "chrome")
+    for (const d of ["edge", "chrome", "noexec", "asdir"]) mkdirSync(join(dir, d), { recursive: true })
+    writeFileSync(edge, "#!/bin/sh"); chmodSync(edge, 0o755)
+    writeFileSync(chrome, "#!/bin/sh"); chmodSync(chrome, 0o755)
+    writeFileSync(noexec, ""); chmodSync(noexec, 0o644)
+    mkdirSync(asDir) // a directory can never be an executable file
+    const missing = join(dir, "missing", "chrome")
+    const previous = process.env.VERTEX_CHROME_PATH
+    try {
+      // Missing paths and directories are rejected on every platform; a 0o644
+      // file is rejected on POSIX (X_OK) and accepted on Windows (F_OK is the
+      // whole test there).
+      const bogus = [missing, asDir, ...(process.platform === "win32" ? [] : [noexec])]
+      for (const choice of bogus) {
+        process.env.VERTEX_CHROME_PATH = choice
+        const hooks = await plugin({}, {
+          browserCandidates: () => browserPromptCandidates({
+            exists: (p) => [edge, chrome, noexec].includes(p), paths: [edge, chrome],
+          }),
+        })
+        const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select")
+        assert.ok(select, "the two real browsers still produce the prompt")
+        assert.equal(select.options.length, 2, JSON.stringify(select.options))
+        assert.ok(select.options.every((o) => o.value !== choice), `no phantom option for ${choice}`)
+        assert.ok(select.options.some((o) => o.value === edge))
+        assert.ok(select.options.some((o) => o.value === chrome))
+      }
+    } finally {
+      if (previous === undefined) delete process.env.VERTEX_CHROME_PATH
+      else process.env.VERTEX_CHROME_PATH = previous
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("a VERTEX_CHROME_PATH symlink to a discovered browser deduplicates by realpath", async () => {
+  const dir = temp()
+  try {
+    const chrome = join(dir, "chrome")
+    const link = join(dir, "google-chrome")
+    writeFileSync(chrome, "#!/bin/sh"); chmodSync(chrome, 0o755)
+    symlinkSync(chrome, link)
+    const previous = process.env.VERTEX_CHROME_PATH
+    process.env.VERTEX_CHROME_PATH = link
+    try {
+      const discovered = browserPromptCandidates({ exists: (p) => p === chrome || p === link, paths: [chrome] })
+      assert.equal(discovered.length, 2, "both spellings enter the candidate list")
+      const hooks = await plugin({}, {
+        browserCandidates: () => discovered,
+      })
+      // Only one real browser after realpath dedup -> no select prompt.
+      assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select"), false)
+    } finally {
+      if (previous === undefined) delete process.env.VERTEX_CHROME_PATH
+      else process.env.VERTEX_CHROME_PATH = previous
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test("browser select is omitted with zero or one installed browser", async () => {
   const dir = temp()
   try {
@@ -98,9 +207,17 @@ test("browser select is omitted with zero or one installed browser", async () =>
     writeFileSync(notExecutable2, "")
     chmodSync(notExecutable, 0o644)
     chmodSync(notExecutable2, 0o644)
-    for (const list of [[], [join(dir, "missing")], [notExecutable], [notExecutable, notExecutable2], [chrome]]) {
+    const asDirectory = join(dir, "chrome-dir")
+    mkdirSync(asDirectory)
+    // On POSIX a 0o644 file is not executable (X_OK fails) and is excluded; on
+    // Windows isExecutableFile is F_OK, so an existing file is a valid browser.
+    for (const [list, expectSelect] of [
+      [[], false], [[join(dir, "missing")], false], [[notExecutable], false], [[chrome], false],
+      [[notExecutable, notExecutable2], process.platform === "win32"],
+      [[chrome, asDirectory], false],
+    ]) {
       const hooks = await plugin({}, { browserCandidates: () => list })
-      assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select"), false, JSON.stringify(list))
+      assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select"), expectSelect, JSON.stringify(list))
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
@@ -175,6 +292,28 @@ test("an invalid explicit browser fails before startLogin", async () => {
   assert.equal(opened, 0)
 })
 
+test("an explicit choice wins over VERTEX_CHROME_PATH and auto-discovery", async () => {
+  const dir = temp()
+  try {
+    const envPath = join(dir, "google-chrome")
+    const chosen = join(dir, "brave")
+    writeFileSync(envPath, "#!/bin/sh"); chmodSync(envPath, 0o755)
+    writeFileSync(chosen, "#!/bin/sh"); chmodSync(chosen, 0o755)
+    const previous = process.env.VERTEX_CHROME_PATH
+    process.env.VERTEX_CHROME_PATH = envPath
+    try {
+      assert.equal(await chromeExecutable(chosen), chosen)
+      const seen = []
+      const hooks = await plugin({}, { startLogin: fakeLogin(seen) })
+      await hooks.auth.methods[0].authorize({ browser: chosen })
+      assert.deepEqual(seen, [chosen])
+    } finally {
+      if (previous === undefined) delete process.env.VERTEX_CHROME_PATH
+      else process.env.VERTEX_CHROME_PATH = previous
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test("startLogin hands the chosen browser to openSignInWindow", { timeout: 20000 }, async () => {
   const seen = []
   const openWindow = async ({ chosenBrowser }) => {
@@ -191,24 +330,28 @@ test("startLogin hands the chosen browser to openSignInWindow", { timeout: 20000
   assert.ok(seen.includes("/opt/edge/msedge"), JSON.stringify(seen))
 })
 
-test("openSignInWindow launches the chosen browser through the shared Runtime", { timeout: 15000 }, async () => {
+test("openSignInWindow launches the chosen browser through the shared Runtime", { timeout: 30000 }, async () => {
   const dir = temp()
+  const mock = createCdpMock()
   try {
-    const edge = join(dir, "msedge")
-    writeFileSync(edge, "#!/bin/sh"); chmodSync(edge, 0o755)
-    const calls = []
-    const { openSignInWindow } = await import("../lib/browser.mjs")
-    const window = await Promise.race([
-      openSignInWindow({
-        profile: join(dir, "profile"), url: "about:blank", chosenBrowser: edge,
-        runtimeOptions: { spawnProcess: recordingSpawn(calls) },
-      }),
-      new Promise((resolve) => setTimeout(() => resolve(null), 350)),
-    ])
-    await window?.close().catch(() => {})
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0].executable, edge)
-    assert.ok(calls[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(calls[0].args))
+    await withCacheRoot(dir, async () => {
+      const edge = join(dir, "msedge")
+      writeFileSync(edge, "#!/bin/sh"); chmodSync(edge, 0o755)
+      const profile = join(dir, "profile")
+      const window = await openSignInWindow({
+        profile, url: "about:blank", chosenBrowser: edge,
+        runtimeOptions: { spawnProcess: mock.spawn, lockRoot: join(dir, "locks") },
+      })
+      // Startup completed (spawn happened). Close the window explicitly and
+      // wait for its ended promise too, so no pending lifecycle remains.
+      await window.close()
+      await window.ended
+      assert.equal(mock.calls.length, 1)
+      assert.equal(mock.calls[0].executable, edge)
+      assert.ok(mock.calls[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(mock.calls[0].args))
+      assert.ok(allExited(mock), "the simulated sign-in process exited")
+      assert.equal(existsSync(`${profileLock(profile)}.lock`), false, "the profile lock was released")
+    })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -219,41 +362,55 @@ test("browserReadOptions carries the stored browser into credit reads", () => {
   assert.equal(browserReadOptions({ profile: "/p" }).chosenBrowser, undefined)
 })
 
-test("withPage launches the chosen browser through the shared Runtime spawn", { timeout: 15000 }, async () => {
+test("withPage launches the chosen browser through the shared Runtime spawn", { timeout: 30000 }, async () => {
   const dir = temp()
+  const mock = createCdpMock()
   try {
-    const edge = join(dir, "msedge")
-    writeFileSync(edge, "#!/bin/sh"); chmodSync(edge, 0o755)
-    const calls = []
-    // withPage -> launchChrome -> shared Runtime openBrowser -> spawn. The
-    // recording spawn is the narrowest boundary that proves the executable.
-    await Promise.race([
-      withPage({
-        profile: join(dir, "profile"), chosenBrowser: edge, runtimeOptions: { spawnProcess: recordingSpawn(calls) },
-      }, async () => "ok").catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 350)),
-    ])
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0].executable, edge)
-    assert.ok(calls[0].args.includes("--remote-debugging-pipe"))
-    assert.ok(calls[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(calls[0].args))
+    await withCacheRoot(dir, async () => {
+      const edge = join(dir, "msedge")
+      writeFileSync(edge, "#!/bin/sh"); chmodSync(edge, 0o755)
+      const profile = join(dir, "profile")
+      // withPage -> launchChrome -> shared Runtime openBrowser -> spawn.
+      const result = await withPage({
+        profile, chosenBrowser: edge,
+        runtimeOptions: { spawnProcess: mock.spawn, lockRoot: join(dir, "locks") },
+      }, async (page) => {
+        assert.equal(typeof page.close, "function")
+        return "ok"
+      })
+      assert.equal(result, "ok")
+      assert.equal(mock.calls.length, 1)
+      assert.equal(mock.calls[0].executable, edge)
+      assert.ok(mock.calls[0].args.includes("--remote-debugging-pipe"))
+      assert.ok(mock.calls[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(mock.calls[0].args))
+      assert.equal(existsSync(`${profileLock(profile)}.lock`), true, "the kept browser holds the profile lock")
+      await closeKeptBrowsers()
+      assert.ok(allExited(mock), "the kept browser process exited")
+      assert.equal(existsSync(`${profileLock(profile)}.lock`), false, "the profile lock was released")
+      assert.equal(readdirSync(join(dir, "locks")).length, 0, "no runtime lock directories remain")
+    })
   } finally {
-    await closeKeptBrowsers()
+    await closeKeptBrowsers().catch(() => {})
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("Edge gets the shared compatibility argument at the Runtime spawn", { timeout: 15000 }, async () => {
+test("Edge gets the shared compatibility argument at the Runtime spawn", { timeout: 30000 }, async () => {
   const dir = temp()
+  const mock = createCdpMock()
   try {
     const edge = join(dir, "msedge")
-    writeFileSync(edge, "")
-    const calls = []
-    try {
-      await runtimeOpen({ browser: edge, profile: join(dir, "profile"), transport: "pipe", spawnProcess: recordingSpawn(calls) })
-    } catch {}
-    assert.equal(calls.length, 1)
-    assert.ok(calls[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(calls[0].args))
+    writeFileSync(edge, "#!/bin/sh"); chmodSync(edge, 0o755)
+    const handle = await runtimeOpen({
+      browser: edge, profile: join(dir, "profile"), transport: "pipe",
+      spawnProcess: mock.spawn, lockRoot: join(dir, "locks"),
+    })
+    assert.equal(mock.calls.length, 1)
+    assert.equal(mock.calls[0].executable, edge)
+    assert.ok(mock.calls[0].args.includes("--edge-skip-compat-layer-relaunch"), JSON.stringify(mock.calls[0].args))
+    await handle.close()
+    assert.ok(allExited(mock), "the simulated process exited")
+    assert.equal(readdirSync(join(dir, "locks")).length, 0, "no runtime lock directories remain")
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
