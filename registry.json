@@ -697,8 +697,8 @@
       "name": "UOS AI",
       "kind": "agent",
       "summary": {
-        "en": "UOS AI (deepin) as an agent: pick one of magpie's models in its row and they become UOS AI's own models, written to its model list. Deleting one in UOS AI removes it; switching the row off takes them all out.",
-        "zh": "把 UOS AI（deepin 助手）接成 magpie 的 agent：在它那一行选一个 magpie 模型，magpie 的模型就出现在 UOS AI 自己的模型列表里。在 UOS AI 里删掉某个模型是真删；关掉那一行则全部移除。"
+        "en": "Bring magpie's models into UOS AI (deepin's assistant): magpie's enabled models appear in UOS AI's own model list, ready to use with no endpoint or key to fill in.",
+        "zh": "把小U同学（UOS AI）接到 magpie 的模型上：magpie 已启用的模型会出现在小U同学的模型列表里，直接可用，不用再填接口地址和密钥。"
       },
       "community": true
   },

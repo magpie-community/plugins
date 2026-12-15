@@ -3,14 +3,12 @@
 // This is magpie's own agent contract (package.json "magpie.agent",
 // internal/agentplug): a module that says where an agent keeps its model and
 // what to write there for it to use magpie's gateway. magpie draws the row,
-// offers magpie's models in its picker, writes the file when a model is
-// picked, and takes its keys out again on Disconnect — the same as for Codex,
-// OpenCode or any other agent.
+// writes the file, and takes its keys out again on Disconnect — the same as
+// for Codex, OpenCode or any other agent.
 //
-// UOS AI has no config file of its own: its models live in a SQLite file.
-// So the file magpie writes here is a bridge file, not UOS AI's config, and
-// this package's own code (bridge.mjs, running in magpie's plugin host)
-// turns it into UOS AI's model list. Nothing in UOS AI is patched.
+// The file magpie writes here is a bridge; this package's own code
+// (bridge.mjs, running in magpie's plugin host) turns it into UOS AI's
+// model list.
 //
 // This module runs in magpie's JS engine, not in Node: it may export only
 // plain values and functions, and import nothing.
@@ -33,7 +31,7 @@ export const agent = {
   // What magpie edits. It makes the file when it is missing.
   config: BRIDGE,
   format: "json",
-  // The key magpie writes the picked model into, as the ref it uses
+  // The key magpie writes the model into, as the ref it uses
   // ("deepseek/deepseek-flash").
   model: "model",
   // Said after a change: this package writes UOS AI's list within a few
