@@ -7,7 +7,10 @@ const ESCAPED_STRING = /"[^"\\]*(?:\\.[^"\\]*)+"/g;
 const TOKEN = /\[\[NERO_ORG_[a-f0-9]{24}\]\]/g;
 const LINKED_COMPANY = new RegExp("(是隶属于|隶属于|旗下·|是指|是|由|（|\\()("+TOKEN.source+")","g");
 const NOTE = "Company identifiers of the form [[NERO_ORG_…]] are opaque local labels. Copy them exactly in text and tool arguments; do not infer or expand them.";
-const fail = (ctx, code) => { ctx.reject(400, "NERO 公司名保护：" + code); };
+const ERROR_PREFIX = "NERO 公司名保护：";
+const fail = (ctx, message) => ctx.reject(400, message.startsWith(ERROR_PREFIX) ? message : ERROR_PREFIX + message);
+const TEXT_LIMIT = 4 * 1024 * 1024;
+const SOURCE_LABEL = {user:"本轮输入", history:"会话历史", instructions:"指令", tool_results:"工具返回", tool_arguments:"工具参数", tool_schema:"工具说明"};
 
 function addNote(body, protocol) {
   if (protocol === "responses") body.instructions = (body.instructions ? body.instructions + "\n\n" : "") + NOTE;
@@ -41,14 +44,21 @@ export function prepareRequest(body, ctx, verifiedReview = null, resolved = null
     const metrics = ctx.state.guard.metrics = {matchedNames: 0, replacedNames: 0, replacements: 0, allowedOccurrences: 0, scopes: {}};
     const matched = new Set();
     const scopeOf = s => s.source === "user" ? (s.index === view.user?.index ? "user" : "history") : ({tool: "tool_results", call: "tool_arguments", schema: "tool_schema", instruction: "instructions"}[s.source] || "history");
-    let currentScope;
+    let currentScope, size = 0;
+    const lengths = {};
     for (const slot of view.slots) {
       const key = scopeOf(slot);
       metrics.scopes[key] ||= {checkedTexts: 0, replacements: 0};
       metrics.scopes[key].checkedTexts++;
+      const length = slot.owner[slot.key].length;
+      lengths[key] = (lengths[key] || 0) + length;
+      size += length;
     }
-    let size = 0;
-    for (const s of view.slots) { size += s.owner[s.key].length; if (size > 4 * 1024 * 1024) throw new Error("文字超过 4 MiB，请缩小本次输入"); }
+    if (size > TEXT_LIMIT) {
+      const largest = Object.keys(lengths).reduce((a,b) => lengths[a] >= lengths[b] ? a : b);
+      const action = largest === "history" ? "请新建会话并只带入必要内容" : "请缩小" + SOURCE_LABEL[largest] + "的内容，或分批处理";
+      throw new Error("本次请求累计文字超过上限（约 419 万字符），主要来自" + SOURCE_LABEL[largest] + "。" + action + "，原样重试仍会超限。");
+    }
     if (proof?.coverage === "all") {
       metrics.authorization="original";metrics.authorizationReason=managed.reason;metrics.authorizationCoverage="all";
       ctx.state.guard.authorization="original";ctx.state.guard.ready=true;

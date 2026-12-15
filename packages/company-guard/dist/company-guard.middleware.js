@@ -1016,11 +1016,31 @@ function namePattern(names) {
 }
 
 // src/protocols.js
-var OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|image_url|file_data|file_id|mime_type|mimeType|media_type|inlineData|inline_data|fileData|blob|bytes)$/;
-function binaryPayload(value) {
-  if (typeof value.data !== "string" && !Array.isArray(value.data)) return false;
-  const mime = value.mime_type || value.mimeType || value.media_type || "";
-  return /^(?:base64|image|audio|video|file|input_image|input_audio|input_file|binary|Buffer|encrypted)$/.test(value.type) || /^(?:base64|binary)$/i.test(value.encoding) || /^(?:image|audio|video)\/|^application\/(?:octet-stream|pdf|zip)/i.test(mime) || typeof value.data === "string" && /^data:[^,]{0,128};base64,/i.test(value.data);
+var OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|file_id|mime_type|mimeType|media_type|mediaType)$/;
+var MEDIA_TYPE = /^(?:(?:input_|output_)?(?:audio|video|image|file)|(?:audio|video|image|file)_url|document|binary|Buffer)$/;
+var MEDIA_FIELD = /^(?:data|url|(?:image|audio|video|file)_?(?:url|data)|blob|bytes)$/i;
+var BINARY_MIME = /^(?:(?:image|audio|video)\/[\w.+-]+|application\/(?:octet-stream|pdf|zip|vnd\.[\w.+-]+))$/i;
+function encoded(value, start = 0) {
+  let end = value.length;
+  if (value[end - 1] === "=") end--;
+  if (value[end - 1] === "=") end--;
+  return end - start >= 2 && (end - start) % 4 !== 1 && (end === value.length || (value.length - start) % 4 === 0) && !/[^A-Za-z0-9+/_-]/.test(value.slice(start, end));
+}
+function binaryPayload(owner, key, container) {
+  if (!MEDIA_FIELD.test(key)) return false;
+  const value = owner[key];
+  if (Array.isArray(value)) return (key === "bytes" || key === "data" && MEDIA_TYPE.test(owner.type)) && value.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
+  if (typeof value !== "string") return false;
+  if (/^data:/i.test(value)) {
+    const header = /^data:([^;,]+)(?:;[\w.-]+=[\w.+-]+)*;base64,/i.exec(value.slice(0, 256));
+    return !!header && BINARY_MIME.test(header[1]) && encoded(value, header[0].length);
+  }
+  if (/^https?:\/\/\S+$/i.test(value) && /^(?:image|audio|video|file)_?url$/i.test(key === "url" ? container : key)) return true;
+  if (/^(?:(?:image|audio|video|file)_?data|blob|bytes)$/i.test(key)) return encoded(value);
+  if (key !== "data") return false;
+  if (/^(?:base64|encrypted)$/.test(owner.type) || /^(?:base64|binary)$/i.test(owner.encoding)) return true;
+  const mime = owner.mime_type || owner.mimeType || owner.media_type || owner.mediaType || "";
+  return (MEDIA_TYPE.test(owner.type) || BINARY_MIME.test(mime) || container === "input_audio") && encoded(value);
 }
 function inspectRequest(body, protocol) {
   const slots = [], records = [], calls = /* @__PURE__ */ Object.create(null);
@@ -1028,13 +1048,13 @@ function inspectRequest(body, protocol) {
   const add = (owner, key, meta = {}) => {
     if (typeof owner?.[key] === "string") slots.push({ owner, key, ...meta });
   };
-  const data = (value, meta, depth = 0) => {
+  const data = (value, meta, depth = 0, container = "") => {
     if (++nodes > 5e4 || depth > 48) throw new Error("input_structure_limit");
     if (!value || typeof value !== "object") return;
     for (const k of Object.keys(value)) {
-      if (OPAQUE_FIELD.test(k) || k === "data" && binaryPayload(value)) continue;
+      if (OPAQUE_FIELD.test(k) || binaryPayload(value, k, container)) continue;
       if (typeof value[k] === "string") add(value, k, { ...meta, nameField: NAME_FIELD.test(k) ? k : null });
-      else data(value[k], meta, depth + 1);
+      else data(value[k], meta, depth + 1, k);
     }
   };
   const blocks = (value, meta, depth = 0) => {
@@ -1049,6 +1069,10 @@ function inspectRequest(body, protocol) {
         if (meta.source === "tool" && typeof p === "string") add(value, index, meta);
         continue;
       }
+      if (MEDIA_TYPE.test(p.type) || p.inlineData || p.inline_data || p.fileData || p.file_data || p.input_audio) {
+        data(p, meta, depth + 1);
+        continue;
+      }
       if (["text", "input_text", "output_text", "summary_text", "reasoning_text"].includes(p.type) || !p.type && typeof p.text === "string") add(p, "text", meta);
       else if (p.type === "thinking") add(p, "thinking", { ...meta, sealed: !!p.signature });
       else if (p.type === "tool_result") {
@@ -1060,12 +1084,11 @@ function inspectRequest(body, protocol) {
         if (p.resource) add(p.resource, "text", meta);
       } else if (p.functionCall) data(p.functionCall.args, { ...meta, source: "call", tool: p.functionCall.name || "" }, depth + 1);
       else if (p.functionResponse) data(p.functionResponse.response, { ...meta, source: "tool", tool: p.functionResponse.name || "" }, depth + 1);
-      else if (p.type === "input_file" || p.type === "file") add(p, "filename", meta);
       else if (meta.source === "tool") {
         data(p, meta, depth + 1);
         continue;
       }
-      if (meta.source === "tool" && Object.prototype.hasOwnProperty.call(p, "data") && !binaryPayload(p)) {
+      if (meta.source === "tool" && Object.prototype.hasOwnProperty.call(p, "data") && !binaryPayload(p, "data")) {
         if (typeof p.data === "string") add(p, "data", meta);
         else data(p.data, meta, depth + 1);
       }
@@ -1251,9 +1274,10 @@ var ESCAPED_STRING = /"[^"\\]*(?:\\.[^"\\]*)+"/g;
 var TOKEN = /\[\[NERO_ORG_[a-f0-9]{24}\]\]/g;
 var LINKED_COMPANY = new RegExp("(\u662F\u96B6\u5C5E\u4E8E|\u96B6\u5C5E\u4E8E|\u65D7\u4E0B\xB7|\u662F\u6307|\u662F|\u7531|\uFF08|\\()(" + TOKEN.source + ")", "g");
 var NOTE = "Company identifiers of the form [[NERO_ORG_\u2026]] are opaque local labels. Copy them exactly in text and tool arguments; do not infer or expand them.";
-var fail = (ctx, code) => {
-  ctx.reject(400, "NERO \u516C\u53F8\u540D\u4FDD\u62A4\uFF1A" + code);
-};
+var ERROR_PREFIX = "NERO \u516C\u53F8\u540D\u4FDD\u62A4\uFF1A";
+var fail = (ctx, message) => ctx.reject(400, message.startsWith(ERROR_PREFIX) ? message : ERROR_PREFIX + message);
+var TEXT_LIMIT = 4 * 1024 * 1024;
+var SOURCE_LABEL = { user: "\u672C\u8F6E\u8F93\u5165", history: "\u4F1A\u8BDD\u5386\u53F2", instructions: "\u6307\u4EE4", tool_results: "\u5DE5\u5177\u8FD4\u56DE", tool_arguments: "\u5DE5\u5177\u53C2\u6570", tool_schema: "\u5DE5\u5177\u8BF4\u660E" };
 function addNote(body, protocol) {
   var _a;
   if (protocol === "responses") body.instructions = (body.instructions ? body.instructions + "\n\n" : "") + NOTE;
@@ -1293,16 +1317,20 @@ function prepareRequest(body, ctx, verifiedReview = null, resolved = null) {
     const metrics = ctx.state.guard.metrics = { matchedNames: 0, replacedNames: 0, replacements: 0, allowedOccurrences: 0, scopes: {} };
     const matched = /* @__PURE__ */ new Set();
     const scopeOf = (s) => s.source === "user" ? s.index === view.user?.index ? "user" : "history" : { tool: "tool_results", call: "tool_arguments", schema: "tool_schema", instruction: "instructions" }[s.source] || "history";
-    let currentScope;
+    let currentScope, size = 0;
+    const lengths = {};
     for (const slot of view.slots) {
       const key = scopeOf(slot);
       (_a = metrics.scopes)[key] || (_a[key] = { checkedTexts: 0, replacements: 0 });
       metrics.scopes[key].checkedTexts++;
+      const length = slot.owner[slot.key].length;
+      lengths[key] = (lengths[key] || 0) + length;
+      size += length;
     }
-    let size = 0;
-    for (const s of view.slots) {
-      size += s.owner[s.key].length;
-      if (size > 4 * 1024 * 1024) throw new Error("\u6587\u5B57\u8D85\u8FC7 4 MiB\uFF0C\u8BF7\u7F29\u5C0F\u672C\u6B21\u8F93\u5165");
+    if (size > TEXT_LIMIT) {
+      const largest = Object.keys(lengths).reduce((a, b) => lengths[a] >= lengths[b] ? a : b);
+      const action = largest === "history" ? "\u8BF7\u65B0\u5EFA\u4F1A\u8BDD\u5E76\u53EA\u5E26\u5165\u5FC5\u8981\u5185\u5BB9" : "\u8BF7\u7F29\u5C0F" + SOURCE_LABEL[largest] + "\u7684\u5185\u5BB9\uFF0C\u6216\u5206\u6279\u5904\u7406";
+      throw new Error("\u672C\u6B21\u8BF7\u6C42\u7D2F\u8BA1\u6587\u5B57\u8D85\u8FC7\u4E0A\u9650\uFF08\u7EA6 419 \u4E07\u5B57\u7B26\uFF09\uFF0C\u4E3B\u8981\u6765\u81EA" + SOURCE_LABEL[largest] + "\u3002" + action + "\uFF0C\u539F\u6837\u91CD\u8BD5\u4ECD\u4F1A\u8D85\u9650\u3002");
     }
     if (proof?.coverage === "all") {
       metrics.authorization = "original";

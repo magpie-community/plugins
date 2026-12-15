@@ -1,26 +1,48 @@
 import { environmentText, webTool, NAME_FIELD } from "./policy.js";
 
-const OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|image_url|file_data|file_id|mime_type|mimeType|media_type|inlineData|inline_data|fileData|blob|bytes)$/;
+const OPAQUE_FIELD = /^(?:id|type|role|tool_call_id|tool_use_id|call_id|signature|encrypted_content|file_id|mime_type|mimeType|media_type|mediaType)$/;
+const MEDIA_TYPE = /^(?:(?:input_|output_)?(?:audio|video|image|file)|(?:audio|video|image|file)_url|document|binary|Buffer)$/;
+const MEDIA_FIELD = /^(?:data|url|(?:image|audio|video|file)_?(?:url|data)|blob|bytes)$/i;
+const BINARY_MIME = /^(?:(?:image|audio|video)\/[\w.+-]+|application\/(?:octet-stream|pdf|zip|vnd\.[\w.+-]+))$/i;
 
-function binaryPayload(value) {
-  if (typeof value.data !== "string" && !Array.isArray(value.data)) return false;
-  const mime = value.mime_type || value.mimeType || value.media_type || "";
-  return /^(?:base64|image|audio|video|file|input_image|input_audio|input_file|binary|Buffer|encrypted)$/.test(value.type) ||
-    /^(?:base64|binary)$/i.test(value.encoding) || /^(?:image|audio|video)\/|^application\/(?:octet-stream|pdf|zip)/i.test(mime) ||
-    (typeof value.data === "string" && /^data:[^,]{0,128};base64,/i.test(value.data));
+// Inspect only the envelope and alphabet. Never decode or copy media into text slots.
+function encoded(value, start = 0) {
+  let end = value.length;
+  if (value[end - 1] === "=") end--;
+  if (value[end - 1] === "=") end--;
+  return end - start >= 2 && (end - start) % 4 !== 1 && (end === value.length || (value.length - start) % 4 === 0) &&
+    !/[^A-Za-z0-9+/_-]/.test(value.slice(start, end));
+}
+
+function binaryPayload(owner, key, container) {
+  if (!MEDIA_FIELD.test(key)) return false;
+  const value = owner[key];
+  if (Array.isArray(value)) return (key === "bytes" || (key === "data" && MEDIA_TYPE.test(owner.type))) &&
+    value.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
+  if (typeof value !== "string") return false;
+  if (/^data:/i.test(value)) {
+    const header = /^data:([^;,]+)(?:;[\w.-]+=[\w.+-]+)*;base64,/i.exec(value.slice(0, 256));
+    return !!header && BINARY_MIME.test(header[1]) && encoded(value, header[0].length);
+  }
+  if (/^https?:\/\/\S+$/i.test(value) && /^(?:image|audio|video|file)_?url$/i.test(key === "url" ? container : key)) return true;
+  if (/^(?:(?:image|audio|video|file)_?data|blob|bytes)$/i.test(key)) return encoded(value);
+  if (key !== "data") return false;
+  if (/^(?:base64|encrypted)$/.test(owner.type) || /^(?:base64|binary)$/i.test(owner.encoding)) return true;
+  const mime = owner.mime_type || owner.mimeType || owner.media_type || owner.mediaType || "";
+  return (MEDIA_TYPE.test(owner.type) || BINARY_MIME.test(mime) || container === "input_audio") && encoded(value);
 }
 
 export function inspectRequest(body, protocol) {
   const slots = [], records = [], calls = Object.create(null);
   let nodes = 0;
   const add = (owner, key, meta = {}) => { if (typeof owner?.[key] === "string") slots.push({owner, key, ...meta}); };
-  const data = (value, meta, depth = 0) => {
+  const data = (value, meta, depth = 0, container = "") => {
     if (++nodes > 50000 || depth > 48) throw new Error("input_structure_limit");
     if (!value || typeof value !== "object") return;
     for (const k of Object.keys(value)) {
-      if (OPAQUE_FIELD.test(k) || (k === "data" && binaryPayload(value))) continue;
+      if (OPAQUE_FIELD.test(k) || binaryPayload(value, k, container)) continue;
       if (typeof value[k] === "string") add(value, k, {...meta, nameField: NAME_FIELD.test(k) ? k : null});
-      else data(value[k], meta, depth + 1);
+      else data(value[k], meta, depth + 1, k);
     }
   };
   const blocks = (value, meta, depth = 0) => {
@@ -32,6 +54,11 @@ export function inspectRequest(body, protocol) {
         if (meta.source === "tool" && typeof p === "string") add(value, index, meta);
         continue;
       }
+      if (MEDIA_TYPE.test(p.type) || p.inlineData || p.inline_data || p.fileData || p.file_data || p.input_audio) {
+        // Scan filenames, captions, transcripts and nested metadata, even on user blocks.
+        data(p, meta, depth + 1);
+        continue;
+      }
       if (["text", "input_text", "output_text", "summary_text", "reasoning_text"].includes(p.type) || (!p.type && typeof p.text === "string")) add(p, "text", meta);
       else if (p.type === "thinking") add(p, "thinking", {...meta, sealed: !!p.signature});
       else if (p.type === "tool_result") {
@@ -41,9 +68,8 @@ export function inspectRequest(body, protocol) {
       else if (p.type === "resource") { if (p.resource) add(p.resource, "text", meta); }
       else if (p.functionCall) data(p.functionCall.args, {...meta, source: "call", tool: p.functionCall.name || ""}, depth + 1);
       else if (p.functionResponse) data(p.functionResponse.response, {...meta, source: "tool", tool: p.functionResponse.name || ""}, depth + 1);
-      else if (p.type === "input_file" || p.type === "file") add(p, "filename", meta);
       else if (meta.source === "tool") { data(p, meta, depth + 1); continue; }
-      if (meta.source === "tool" && Object.prototype.hasOwnProperty.call(p,"data") && !binaryPayload(p)) {
+      if (meta.source === "tool" && Object.prototype.hasOwnProperty.call(p,"data") && !binaryPayload(p,"data")) {
         if (typeof p.data === "string") add(p,"data",meta);
         else data(p.data,meta,depth + 1);
       }
