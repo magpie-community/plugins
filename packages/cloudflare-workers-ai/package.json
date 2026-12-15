@@ -1,11 +1,13 @@
 {
   "name": "@magpie-community/opencode-cloudflare-workers-ai-auth",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "private": false,
   "type": "module",
   "main": "./opencode.mjs",
-  "exports": { ".": "./opencode2.mjs" },
-  "description": "Cloudflare Workers AI provider plugin for Magpie with template URL and auto model discovery from models.dev",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "description": "Cloudflare Workers AI provider plugin for Magpie with official-doc fallback catalog, normalized errors and daily Neurons usage",
   "keywords": [
     "opencode",
     "opencode-plugin",

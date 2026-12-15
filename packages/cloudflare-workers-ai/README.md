@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-[![npm version](https://img.shields.io/badge/npm%20version-0.0.4-EA4335.svg)](https://www.npmjs.com/package/@magpie-community/opencode-cloudflare-workers-ai-auth)
+[![npm version](https://img.shields.io/badge/npm%20version-0.0.9-EA4335.svg)](https://www.npmjs.com/package/@magpie-community/opencode-cloudflare-workers-ai-auth)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FBBC05.svg)](https://opensource.org/licenses/MIT)
 
 A provider plugin for [OpenCode](https://opencode.ai) 1.x and
@@ -12,6 +12,13 @@ live from [models.dev](https://models.dev), paid-only models flagged,
 and a daily Neurons allowance row in `magpie quota`.
 
 > Not affiliated with or endorsed by Cloudflare.
+
+## What is new in 0.0.9
+
+- A 43-model static fallback catalog generated from Cloudflare official model pages keeps `config()` offline and fills models that are missing from models.dev, including `@cf/deepseek-ai/deepseek-v4.1-flash-1214`. Live models.dev results merge over it.
+- Login verifies the token via Cloudflare `/user/tokens/verify`, requires a 32-hex Account ID and carries account identity for token rotation.
+- Relay errors are normalized: 429 always gets a Retry-After (spent-alloc → next UTC midnight), 401 is marked expired, paid-plan/410 become model-level 404, network failures become 503/504, 200 JSON error envelopes are no longer swallowed, and SSE has an idle watchdog.
+- `usage` caches per account, dedupes inflight reads and reads real daily Neurons from GraphQL when available.
 
 ## What you need
 

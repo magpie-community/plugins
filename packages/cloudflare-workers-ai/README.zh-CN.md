@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文 | [日本語](README.ja.md)
 
-[![npm version](https://img.shields.io/badge/npm%20version-0.0.4-EA4335.svg)](https://www.npmjs.com/package/@magpie-community/opencode-cloudflare-workers-ai-auth)
+[![npm version](https://img.shields.io/badge/npm%20version-0.0.9-EA4335.svg)](https://www.npmjs.com/package/@magpie-community/opencode-cloudflare-workers-ai-auth)
 [![License: MIT](https://img.shields.io/badge/License-MIT-FBBC05.svg)](https://opensource.org/licenses/MIT)
 
 面向 [OpenCode](https://opencode.ai) 1.x 和 [magpie](https://usemagpie.ai) 的供应商插件：
@@ -11,6 +11,13 @@
 付费专属模型自动打标，`magpie quota` 显示每日 Neurons 额度窗口。
 
 > 与 Cloudflare 无隶属或背书关系。
+
+## 0.0.9 更新
+
+- 按 Cloudflare 官方模型页生成的 43 个模型静态兜底目录，`config()` 不再走网络，并补齐 models.dev 缺的模型（含 `@cf/deepseek-ai/deepseek-v4.1-flash-1214`）；实时目录仍从 models.dev 合并覆盖。
+- 登录时用 `/user/tokens/verify` 校验 Token，强制 32 位 hex Account ID，并带账号身份便于轮转。
+- 转发错误全面归一化：429 必带 Retry-After（免费额度耗尽 → 次日 UTC 午夜）、401 标过期、付费计划/410 转模型级 404、网络故障转 503/504、200 JSON 错误信封不再被当正文吞掉，SSE 增加空闲看门狗。
+- `usage` 按账号缓存并去重并发，有 Analytics 权限时读取当天真实 Neurons 用量。
 
 ## 前置要求
 
