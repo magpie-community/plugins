@@ -53,7 +53,10 @@ what the window leaves after the model's output (229,376 tokens for Gemini 4
 Neon), the fold opens a new session with the client's transcript, so a client
 that folds near its limit gets the room it made (0.1.259, plugins#2490;
 before, agy's session kept every folded turn and a client that folds at 85%
-folded on every turn).
+folded on every turn). Message-reducing folds mid tool turn, rebase resumes
+across a fold, and back-to-back folds on consecutive turns (e.g. a client with
+a lower custom threshold) also start a new session instead of looping, while
+in-place tool-result clearing (#2205) still keeps the live session (0.1.260).
 
 ## What it is
 
