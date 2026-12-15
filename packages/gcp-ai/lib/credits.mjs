@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { CONSOLE_SIGN_IN_REQUIRED, assertConsoleSession, cacheRoot, checkConsoleSession, defaultProfile, expandPath, extractConsoleIdentity, safeGoto, validateBillingAccount, validateProfileDirectory, validateProject, withPage } from "./browser.mjs"
+import { CONSOLE_SIGN_IN_REQUIRED, assertConsoleSession, cacheRoot, cdpEndpoint, checkConsoleSession, defaultProfile, expandPath, extractConsoleIdentity, safeGoto, validateBillingAccount, validateProfileDirectory, validateProject, withCdpPage, withPage } from "./browser.mjs"
 import { take } from "./lock.mjs"
 import { effectiveAuthMode, resolveProject, validateAccount } from "./credentials.mjs"
 
@@ -293,10 +293,7 @@ async function readPage(page, options) {
 }
 
 async function scrape(options) {
-  // A caller that brought its own browser (a test, or a sign-in that already
-  // has a window) reads on its page; otherwise the read takes a tab of the
-  // browser this process keeps for the profile, so a second account costs a
-  // tab rather than another Chrome.
+  if (options.endpoint) return withCdpPage(options, page => readPage(page, options))
   if (options.browser) return readPage(options.browser.page, options)
   return withPage({ profile: options.profile, profileDirectory: options.profileDirectory, headless: options.headless ?? true }, (page) => readPage(page, options))
 }
@@ -316,7 +313,9 @@ export async function fetchCredits(options = {}) {
     billingAccount: (project && billingAccounts.get(project)) ?? options.billingAccount ?? process.env.VERTEX_BILLING_ACCOUNT,
     account: options.account ?? process.env.VERTEX_GCLOUD_ACCOUNT,
     currencies,
+    endpoint: options.cdpSession === undefined ? "" : cdpEndpoint(),
   }
+  if (options.cdpSession !== undefined && !settings.endpoint) throw new Error("Set GCP_AI_BROWSER_CDP to the external browser used at sign-in")
   if (settings.billingAccount) validateBillingAccount(settings.billingAccount)
   else {
     settings.project = await resolveProject(settings, undefined, await effectiveAuthMode(settings))
@@ -336,6 +335,7 @@ export async function fetchCredits(options = {}) {
   // profile can hold both, so each read also names the account whose cookies
   // it used (and, when it has one, that account's own ADC directory).
   const identityParts = [expandPath(settings.profile), settings.project ?? "", settings.billingAccount ?? "", settings.account ?? "", settings.cloudsdkConfig ?? ""]
+  if (settings.endpoint) identityParts.push({ cdpSession: settings.cdpSession, origin: new URL(settings.endpoint).origin })
   // Preserve existing caches unless an alias changes the selected Console
   // session; an old email-mismatch error must not block the renamed account.
   if (settings.consoleAccount?.toLowerCase() !== settings.account?.toLowerCase()) identityParts.push(settings.consoleAccount)
