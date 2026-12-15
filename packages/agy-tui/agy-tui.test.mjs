@@ -142,6 +142,56 @@ test("findParkedByCall resumes unnamed Gemini tool calls with rotated synthetic 
   }
 })
 
+// plugins#2541 (ghostg00): an id-less Gemini client (Antigravity Desktop)
+// behind a gateway that makes its call ids anew every request: a tool's
+// result with an image goes as the tool message and a user message after
+// it whose note names the call by that id, "[From the result of read_file
+// (tool call call_...):]" (magpie's seeLater). The parked turn is still
+// found on every turn after, the note's id renamed with its call's.
+test("findParkedByCall keeps finding the parked turn across turns whose history has a tool's image under a note naming its rotated call id (plugins#2541)", () => {
+  const img = { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }
+  // the chat as the client sends it on request r: call i's id is new each
+  // request, in its call, its result and the note beside the image
+  const chat = (r, calls) => {
+    const id = (i) => `call_r${r}_${i}`
+    const out = [{ role: "system", content: "Be brief." }, { role: "user", content: "look at the screenshots" }]
+    for (let i = 0; i < calls; i++) {
+      out.push({ role: "assistant", content: null, tool_calls: [{ id: id(i), type: "function", function: { name: "read_file", arguments: `{"path":"/tmp/shot${i}.png"}` } }] })
+      out.push({ role: "tool", tool_call_id: id(i), content: "[The tool returned an image; it follows in the next message.]" })
+      out.push({ role: "user", content: [{ type: "text", text: `[From the result of read_file (tool call ${id(i)}):]` }, img] })
+    }
+    return out
+  }
+  const pending = (r, i) => ({ role: "assistant", content: null, tool_calls: [{ id: `call_r${r}_${i}`, type: "function", function: { name: "read_file", arguments: `{"path":"/tmp/shot${i}.png"}` } }] })
+  const turns = []
+  try {
+    for (let r = 1; r <= 4; r++) {
+      // agy asked for screenshot r-1 on request r-1's chat, and was parked
+      const t = { home: "/tmp/h2541", scope: "ide", messages: chat(r - 1, r - 1), ended: false, close() {} }
+      turns.push(t)
+      park([{ id: `call_mcp_${r}`, name: "read_file", arguments: { path: `/tmp/shot${r - 1}.png` } }], t)
+      // the client sends its result back, every id made anew
+      const next = [...chat(r, r - 1), pending(r, r - 1), { role: "tool", tool_call_id: `call_r${r}_${r - 1}`, content: "[The tool returned an image; it follows in the next message.]" }]
+      const found = findParkedByCall("/tmp/h2541", "ide", next, next.slice(-1))
+      expect(found?.key).toBe(t.parkedKey)
+      expect(found.idMap.get(`call_r${r}_${r - 1}`)).toBe(`call_mcp_${r}`)
+      takeParked(t.parkedKey)
+    }
+    // the note scoped to itself: an id written anywhere else in the words,
+    // or a note naming a call never made, is the client's own and stays
+    const said = (r) => [...chat(r, 1), { role: "user", content: `see call_r${r}_0 and [From the result of read_file (tool call call_none):]` }]
+    const [a, b] = [normalizeCallIds(said(1)), normalizeCallIds(said(2))]
+    expect(a[4].content[0].text).toBe("[From the result of read_file (tool call #0):]")
+    expect(a[5].content).toBe("see call_r1_0 and [From the result of read_file (tool call call_none):]")
+    expect(b[5].content).not.toBe(a[5].content)
+    // a note without the tool's name, as a string
+    const bare = normalizeCallIds([pending(1, 0), { role: "tool", tool_call_id: "call_r1_0", content: "x" }, { role: "user", content: "[From the result of tool call call_r1_0:]\nnext" }])
+    expect(bare[2].content).toBe("[From the result of tool call #0:]\nnext")
+  } finally {
+    for (const t of turns) if (t.parkedKey) takeParked(t.parkedKey)
+  }
+})
+
 // plugins#2454 (veritaswiki): Amp rewrites every call id to its own TU-...,
 // so a parked turn is found by its calls (findParkedByCall). magpie
 // declares manage_amp's free-object `parameters` (and artifact's
@@ -5089,6 +5139,33 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       // off (the default), the changed instructions are a conversation of their own
       await say("anchor answer three", [sys("2026-12-08"), m1[1], { role: "assistant", content: "anchor answer" }, ...between, { role: "assistant", content: "anchor answer two" }, { role: "user", content: "anchor three" }])
       expect(startRec().args).not.toContain("--conversation")
+    }, 30_000)
+
+    // plugins#2541: an id-less Gemini client's calls are sent new ids every
+    // request by an older gateway, in the calls, their results and the
+    // note beside a result's image. A turn after them that ends on an
+    // answer still carries on in its conversation.
+    test("a chat whose earlier calls come back under new ids carries on in the same conversation (plugins#2541)", async () => {
+      const chat = (r) => [
+        { role: "system", content: "Be brief." },
+        { role: "user", content: "rotated ids: read the log" },
+        { role: "assistant", content: null, tool_calls: [{ id: `call_rot${r}_0`, type: "function", function: { name: "read_file", arguments: '{"path":"log.txt"}' } }] },
+        { role: "tool", tool_call_id: `call_rot${r}_0`, content: "[The tool returned an image; it follows in the next message.]" },
+        { role: "user", content: `[From the result of read_file (tool call call_rot${r}_0):]` },
+        { role: "assistant", content: "the log is a screenshot" },
+        { role: "user", content: "what does it say?" },
+      ]
+      await say("rotated answer one", chat(1))
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("rotated answer two", [...chat(2), { role: "assistant", content: "rotated answer one" }, { role: "user", content: "rotated, and now?" }])
+      expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe("rotated, and now?")
+      await settled()
+      // and on the turn after, the ids made anew once more
+      await say("rotated answer three", [...chat(3), { role: "assistant", content: "rotated answer one" }, { role: "user", content: "rotated, and now?" }, { role: "assistant", content: "rotated answer two" }, { role: "user", content: "rotated, once more" }])
+      expect(turnRec().conversation).toBe(id)
+      expect(turnRec().prompt).toBe("rotated, once more")
     }, 30_000)
 
     test("user messages a client put between the last turn and its answer go on in the same conversation, before the new ones", async () => {

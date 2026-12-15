@@ -2921,6 +2921,11 @@ export function resultOf(messages, isParked) {
 // any instruction diff appended to `changes` only on match.
 export function parkedPrefixMatches(waitingMessages, messages, changes = [], at = -1) {
   if (!Array.isArray(waitingMessages) || !Array.isArray(messages)) return true
+  // with each call's id its ordinal, on both sides (normalizeCallIds): a
+  // client that keeps no ids is sent new ones every request by an older
+  // gateway, in its calls and the notes beside their images (plugins#2541)
+  waitingMessages = normalizeCallIds(waitingMessages)
+  messages = normalizeCallIds(messages)
   // the message with the waiting calls: resultOf's, or the newest assistant's
   const assistant = at >= 0 ? at : messages.findLastIndex((m) => m?.role === "assistant")
   if (assistant < 0) return false
@@ -3014,6 +3019,10 @@ export function sameArgs(a, b) {
 // history still (as agy-cli's plugins#2160). Rows only, compared by hash:
 // nothing of it is kept anywhere but the parked turn's messages, in
 // memory.
+// Call ids are compared as they are: parkedHistoryCut is reached only for
+// a client whose pending call came back under the parked call's own id, so
+// one that keeps its ids, and a call renamed is a history changed
+// (plugins#2541 normalizes them where a client's ids may be made anew).
 export function cutEarlierHistory(expected, actual) {
   if (!Array.isArray(expected) || !Array.isArray(actual) || !expected.length) return false
   const mine = expected.map(rowOf)
@@ -3042,10 +3051,16 @@ function traceToolContinuation(request, outcome, reason, conversation) {
 
 // Clients that follow Gemini's id-less functionCall/functionResponse wire
 // format (such as Antigravity Desktop IDE) omit call ids, so a gateway
-// translating to Chat synthesizes fresh call_* ids on every request.
+// translating to Chat synthesizes fresh call_* ids on every request
+// (magpie before #10257).
 // normalizeCallIds rewrites each tool call id (and the matching tool result's
 // tool_call_id) to its first-seen ordinal while preserving call-to-result
-// pairing, so prefix comparison still sees unchanged history.
+// pairing, so prefix comparison still sees unchanged history. A user
+// message's note that names a call beside a tool result's images, as
+// magpie writes it ("[From the result of <tool> (tool call <id>):]", or
+// "[From the result of tool call <id>:]"), names it by its ordinal too:
+// only that note, and only an id of a call before it (plugins#2541).
+const CALL_NOTE = /\[From the result of (?:([^\n\[\]]*?) \(tool call ([^\s()\[\]]+)\)|tool call ([^\s()\[\]]+)):\]/g
 export function normalizeCallIds(messages) {
   if (!Array.isArray(messages)) return messages
   const seen = new Map()
@@ -3054,6 +3069,28 @@ export function normalizeCallIds(messages) {
     if (!id) return ""
     if (!seen.has(id)) seen.set(id, `#${next++}`)
     return seen.get(id)
+  }
+  const noted = (text) => typeof text !== "string" || !seen.size || !text.includes("[From the result of ") ? text :
+    text.replace(CALL_NOTE, (note, name, named, bare) => {
+      const mapped = seen.get(named ?? bare)
+      if (!mapped) return note
+      return name != null ? `[From the result of ${name} (tool call ${mapped}):]` : `[From the result of tool call ${mapped}:]`
+    })
+  const notes = (m) => {
+    if (typeof m.content === "string") {
+      const content = noted(m.content)
+      return content === m.content ? m : { ...m, content }
+    }
+    if (!Array.isArray(m.content)) return m
+    let changed = false
+    const content = m.content.map((p) => {
+      if (!p || typeof p !== "object" || (p.type !== "text" && p.type !== "input_text")) return p
+      const text = noted(p.text)
+      if (text === p.text) return p
+      changed = true
+      return { ...p, text }
+    })
+    return changed ? { ...m, content } : m
   }
   return messages.map((m) => {
     if (!m || typeof m !== "object") return m
@@ -3064,6 +3101,7 @@ export function normalizeCallIds(messages) {
       const mapped = seen.get(m.tool_call_id)
       return mapped ? { ...m, tool_call_id: mapped } : m
     }
+    if (m.role === "user") return notes(m)
     return m
   })
 }
@@ -4219,8 +4257,11 @@ function prune(home, list) {
 // keep puts an answered turn's conversation on the account's list, under
 // the request's chat, with the words of the answer as the client may have
 // had it, and its live terminal if there is one.
+// A chat is kept with each call's id its ordinal (normalizeCallIds): a
+// client that keeps no ids is sent new ones every request by an older
+// gateway (plugins#2541).
 function keptKey(scope, messages) {
-  return rowsKey(scope, messages.map(rowOf))
+  return rowsKey(scope, normalizeCallIds(messages).map(rowOf))
 }
 function rowsKey(scope, rows) {
   const history = sha(JSON.stringify(rows))
@@ -4237,7 +4278,7 @@ function keep(home, scope, messages, id, replies, place, spare, gone) {
     if (old.id !== id) dropKept(home, list, old)
     else if (old.lent) dropSnapshot(home, id)
   }
-  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(messages, replies) }
+  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(normalizeCallIds(messages), replies) }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)
@@ -4265,7 +4306,7 @@ function traceCarry(fields) {
 // where that answer left it, never one put back from its snapshot (lent):
 // that answer's conversation went on in another chat since, whose next
 // turn would lose it.
-function anchored(list, scope, messages, rows, hashes, j, older) {
+function anchored(list, scope, messages, views, j, older) {
   const answer = messages[j]
   // one without hashes (read back from an older list) only as it was, at
   // the newest answer
@@ -4275,22 +4316,26 @@ function anchored(list, scope, messages, rows, hashes, j, older) {
   // the chat's key, only when one could be kept under it: a long chat's
   // is long to work out
   if (entries.some(([, o]) => !o.hashes || o.hashes.length === j)) {
-    const key = rowsKey(scope, rows.slice(0, j))
-    const e = list.get(key)
-    if (e && !e.claiming && fits(e) && e.replies.includes(replyKey(answer.content))) return [key, e, [], []]
+    for (const [rows] of views) {
+      const key = rowsKey(scope, rows.slice(0, j))
+      const e = list.get(key)
+      if (e && !e.claiming && fits(e) && e.replies.includes(replyKey(answer.content))) return [key, e, [], []]
+    }
   }
   // or the chat a little changed since (tolerantly), the newest first
   const scoped = sha(scope)
-  const before = rows.slice(0, j)
-  const beforeHashes = hashes.slice(0, j)
+  const before = views.map(([rows, hashes]) => [rows.slice(0, j), hashes.slice(0, j)])
   let first = null
   for (const [k, o] of entries.reverse()) {
     if (!o.hashes || o.scope !== scoped) continue
-    const changes = []
-    const put = rowsMatched(o, before, beforeHashes, changes, true)
-    if (!put || !matchesReply(o, answer.content)) continue
-    if (!put.length) return [k, o, changes, put]
-    first ??= [k, o, changes, put]
+    for (const [rows, hashes] of before) {
+      const changes = []
+      const put = rowsMatched(o, rows, hashes, changes, true)
+      if (!put || !matchesReply(o, answer.content)) continue
+      if (!put.length) return [k, o, changes, put]
+      first ??= [k, o, changes, put]
+      break
+    }
   }
   return first
 }
@@ -4312,8 +4357,13 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "" 
   if (!carrying() || !Array.isArray(messages)) return null
   const list = keptOf(home)
   if (!list.size) return null
-  const rows = messages.map(rowOf)
-  const hashes = rows.map(rowHash)
+  // the chat as it is kept, each call's id its ordinal (keep), and as a
+  // list from before that has it, the ids as they were (plugins#2541)
+  const views = [normalizeCallIds(messages), messages].map((m) => {
+    const rows = m.map(rowOf)
+    return [rows, rows.map(rowHash)]
+  })
+  if (JSON.stringify(views[0][1]) === JSON.stringify(views[1][1])) views.pop()
   let found = null
   let older = false
   let at = messages.length
@@ -4321,7 +4371,7 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "" 
     const m = messages[at]
     if (m?.role === "system" || m?.role === "developer") return null
     if (m?.role !== "assistant") continue
-    if (!(Array.isArray(m.tool_calls) && m.tool_calls.length)) found = anchored(list, scope, messages, rows, hashes, at, older)
+    if (!(Array.isArray(m.tool_calls) && m.tool_calls.length)) found = anchored(list, scope, messages, views, at, older)
     older = true
   }
   if (!found) {
