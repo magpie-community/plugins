@@ -26,8 +26,8 @@ const plugin = await import("./index.mjs")
 const { Bridge } = await import("./relay.mjs")
 const { readUsage, budgetWindow } = await import("./usage.mjs")
 const { startSignIn, under } = await import("./signin.mjs")
-const { installVibeAcp, assetFor } = await import("./install.mjs")
-const { findVibeAcp, dataDir } = await import("./platform.mjs")
+const { ensureVibeAcp, installVibeAcp, assetFor, noteVibeVersion, resolveVibeAcp } = await import("./install.mjs")
+const { findVibeAcp, dataDir, ownVibeAcpPath, vibeTooOld } = await import("./platform.mjs")
 const { Writer, toolsOf, freshPrompt, hashMessages } = await import("./anthropic.mjs")
 
 const servers = []
@@ -1128,3 +1128,150 @@ test("the plugin is what magpie's host loads", async () => {
   const res = await loaded.fetch("vibe://local/v1/messages", { method: "POST", body: JSON.stringify({ model: "mistral-medium-3.5", messages: [{ role: "user", content: "SAY via loader" }] }) })
   expect((await res.json()).content.map((b) => b.text).join("")).toBe("via loader")
 })
+
+test("vibeTooOld flags versions before 3.2.0 and accepts 3.2.0+", () => {
+  expect(vibeTooOld("2.26.1")).toBe(true)
+  expect(vibeTooOld("3.1.2")).toBe(true)
+  expect(vibeTooOld("3.1.5")).toBe(true)
+  expect(vibeTooOld("3.2.0")).toBe(false)
+  expect(vibeTooOld("3.2.3")).toBe(false)
+  expect(vibeTooOld("4.0.0")).toBe(false)
+  expect(vibeTooOld("")).toBe(false)
+  expect(vibeTooOld("unknown")).toBe(false)
+})
+
+test("an outdated vibe-acp on PATH is skipped for the plugin's own copy, and installed once on demand", async () => {
+  if (process.platform === "win32") return
+  const root = fs.mkdtempSync(path.join(tmp, "minver-"))
+  const oldBin = path.join(root, "old-bin")
+  const newBin = path.join(root, "new-bin")
+  const home = path.join(root, "home")
+  fs.mkdirSync(oldBin, { recursive: true })
+  fs.mkdirSync(newBin, { recursive: true })
+  fs.mkdirSync(home, { recursive: true })
+  const writeExe = (file, version) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, `#!/bin/sh\necho "vibe-acp ${version}"\n`, { mode: 0o755 })
+  }
+  const oldExe = path.join(oldBin, "vibe-acp")
+  const newExe = path.join(newBin, "vibe-acp")
+  writeExe(oldExe, "3.1.2")
+  writeExe(newExe, "3.2.3")
+
+  const env = { PATH: oldBin, XDG_DATA_HOME: path.join(root, "xdg") }
+  // Outdated PATH binary with no plugin copy: not installed yet
+  const before = await resolveVibeAcp({ env, home })
+  expect(before.file).toBeNull()
+  expect(before.outdated).toEqual({ file: oldExe, version: "3.1.2" })
+
+  // Failing install reports both the old binary and the upgrade hint
+  await expect(ensureVibeAcp({
+    env,
+    home,
+    install: async () => { throw new Error("offline") },
+  })).rejects.toMatchObject({
+    status: 503,
+    message: expect.stringContaining("3.1.2"),
+  })
+  await expect(ensureVibeAcp({
+    env,
+    home,
+    install: async () => { throw new Error("offline") },
+  })).rejects.toThrow("uv tool upgrade mistral-vibe")
+
+  // Concurrent requests share one on-demand install and get the plugin's own copy
+  const own = ownVibeAcpPath(env, home)
+  let installs = 0
+  const install = async ({ env: e, home: h }) => {
+    installs++
+    await new Promise((r) => setTimeout(r, 30))
+    const dest = ownVibeAcpPath(e, h)
+    writeExe(dest, "3.2.0")
+    return dest
+  }
+  const picked = await Promise.all([
+    ensureVibeAcp({ env, home, install }),
+    ensureVibeAcp({ env, home, install }),
+    ensureVibeAcp({ env, home, install }),
+  ])
+  expect(installs).toBe(1)
+  expect(picked).toEqual([own, own, own])
+
+  // Once own copy exists, resolveVibeAcp skips oldExe and returns own
+  const after = await resolveVibeAcp({ env, home })
+  expect(after.file).toBe(own)
+  expect(after.outdated).toEqual({ file: oldExe, version: "3.1.2" })
+
+  // An up-to-date PATH binary is still preferred over the plugin's own copy
+  const freshEnv = { ...env, PATH: `${newBin}:${oldBin}` }
+  const fresh = await resolveVibeAcp({ env: freshEnv, home })
+  expect(fresh.file).toBe(newExe)
+  expect(fresh.version).toBe("3.2.3")
+})
+
+test("an explicit VIBE_ACP_PATH that is too old is refused rather than silently swapped", async () => {
+  const root = fs.mkdtempSync(path.join(tmp, "explicit-old-"))
+  const stub = path.join(root, "old-stub.mjs")
+  fs.writeFileSync(stub, `if (process.argv.includes("--version")) { process.stdout.write("vibe-acp 3.1.2\\n"); process.exit(0) }\n`)
+  const env = { VIBE_ACP_PATH: stub, XDG_DATA_HOME: path.join(root, "xdg") }
+  const own = ownVibeAcpPath(env, root)
+  fs.mkdirSync(path.dirname(own), { recursive: true })
+  fs.writeFileSync(own, "#!/bin/sh\necho 'vibe-acp 3.2.0'\n", { mode: 0o755 })
+
+  const found = await resolveVibeAcp({ env, home: root })
+  expect(found.file).toBeNull()
+  expect(found.explicit).toBe(true)
+  expect(found.outdated).toEqual({ file: stub, version: "3.1.2" })
+
+  let installed = false
+  await expect(ensureVibeAcp({
+    env,
+    home: root,
+    install: async () => { installed = true },
+  })).rejects.toThrow("VIBE_ACP_PATH")
+  expect(installed).toBe(false)
+})
+
+test("a vibe-acp whose ACP initialize reports an old version is rejected or retried with a newer copy", async () => {
+  const root = fs.mkdtempSync(path.join(tmp, "init-old-"))
+  const oldStub = path.join(root, "old-acp.mjs")
+  // Exits non-zero on --version so only ACP initialize reveals its 3.1.2 version
+  fs.writeFileSync(oldStub, `
+import { createInterface } from "node:readline"
+if (process.argv.includes("--version")) process.exit(1)
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return
+  const m = JSON.parse(line)
+  if (m.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, agentInfo: { name: "@mistralai/mistral-vibe", version: "3.1.2" } } }) + "\\n")
+  }
+})
+`)
+
+  // Without a newer fallback, the bridge kills it and answers 503
+  const b1 = new Bridge({ findAcp: () => oldStub, vibeHome: path.join(root, "h1") })
+  try {
+    const r = await b1.handle({ model: "mistral-large-4-0", messages: [{ role: "user", content: "SAY hi" }] }, { apiKey: "k" })
+    expect(r.status).toBe(503)
+    expect(await r.text()).toContain("3.1.2")
+  } finally {
+    b1.close()
+  }
+
+  // With onVersion + a fallback, the first request switches to the newer copy and succeeds
+  const noted = []
+  let calls = 0
+  const b2 = new Bridge({
+    findAcp: () => (++calls === 1 ? oldStub : process.env.VIBE_ACP_PATH),
+    onVersion: (file, ver) => { noted.push([file, ver]); noteVibeVersion(file, ver) },
+    vibeHome: path.join(root, "h2"),
+  })
+  try {
+    const r = await b2.handle({ model: "mistral-medium-3.5", messages: [{ role: "user", content: "SAY recovered" }] }, { apiKey: "k" })
+    expect(r.status).toBe(200)
+    expect((await r.json()).content.map((b) => b.text).join("")).toBe("recovered")
+    expect(noted[0]).toEqual([oldStub, "3.1.2"])
+  } finally {
+    b2.close()
+  }
+}, STARTS_MS)

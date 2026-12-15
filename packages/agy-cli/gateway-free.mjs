@@ -159,9 +159,11 @@ function writeWithoutGateway(from, to) {
 // one whose source is gone is taken away. The token file is never copied:
 // where it can't be linked (Windows without the privilege) there is no
 // such folder, null, as when it can't be made, and the read runs on
-// source as before.
-export const USAGE_ONLY_NAMES = ["antigravity-oauth-token", "settings.json", "installation_id", "jetski_state.pbtxt"]
-const TOKEN_FILE = "antigravity-oauth-token"
+// source as before. agy 1.5.30's unified sign-in and its flag
+// (account.mjs tokenFiles) are linked beside it.
+export const USAGE_ONLY_NAMES = ["antigravity-oauth-token", "antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session",
+  "settings.json", "installation_id", "jetski_state.pbtxt"]
+const TOKEN_FILES = ["antigravity-oauth-token", "antigravity-oauth-token-unified"]
 
 export function usageOnlyDir(source, env = process.env, platform = process.platform) {
   if (!source) return null
@@ -172,7 +174,7 @@ export function usageOnlyDir(source, env = process.env, platform = process.platf
     fs.mkdirSync(path.join(dir, "antigravity-cli"), { recursive: true, mode: 0o700 })
     placeLink(path.join(source, "config"), path.join(dir, "config"), platform, false)
     for (const name of USAGE_ONLY_NAMES) {
-      placeLink(path.join(source, "antigravity-cli", name), path.join(dir, "antigravity-cli", name), platform, name !== TOKEN_FILE)
+      placeLink(path.join(source, "antigravity-cli", name), path.join(dir, "antigravity-cli", name), platform, !TOKEN_FILES.includes(name))
     }
   } catch {
     return null

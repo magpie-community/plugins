@@ -1,6 +1,7 @@
 // The model list: MiniMax Code's live config when it answers, MiniMax
 // Code's built-in four when it doesn't.
 import "./nonet.mjs"
+import { readFileSync } from "node:fs"
 import { afterEach, expect, test } from "bun:test"
 import { MiniMaxCodeAuthPlugin, _internal } from "./index.mjs"
 import { fakeMiniMax, json } from "./fake.mjs"
@@ -139,4 +140,35 @@ test("when the list can't be had, the built-in one is given back as it came", as
   const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
   const p = await given(hooks)
   expect(await hooks.provider.models(p, { auth: undefined })).toBe(p.models)
+})
+
+// MiniMax Code's model config as it answered on 2026-12-15 (no account
+// asked, the China site): DeepSeek-Flash and M4 at 400,000 with
+// context_window_options [400000, 1000000], 1M at higher usage. magpie
+// is told the most DeepSeek-Flash's window may be raised to (maxContext),
+// so its 1M can be picked, while agents are told 400K until it is
+// (CryptoSarom on X). M4's verified 1,048,536 is already above the 1M
+// offered, and M3.1-Flash's verified 1,048,576 too: neither says a most.
+test("a longer window the config offers is the most magpie may raise the model to", async () => {
+  const body = JSON.parse(readFileSync(new URL("./testdata/models-cn-2026-12-15.json", import.meta.url), "utf8"))
+  f = fakeMiniMax()
+  f.route("GET /mavis/api/v1/models", () => json(body))
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const ms = await hooks.provider.models(await given(hooks), { auth })
+  expect(ms["DeepSeek-Flash"].limit).toEqual({ context: 400000, output: 128000 })
+  expect(ms["DeepSeek-Flash"].maxContext).toBe(1000000)
+  expect(ms["MiniMax-M4"].limit).toEqual({ context: 1048536, output: 262144 })
+  expect(ms["MiniMax-M4"].maxContext).toBeUndefined()
+  expect(ms["MiniMax-M3.1-Flash"].maxContext).toBeUndefined()
+  expect(ms["MiniMax-M3"].maxContext).toBeUndefined()
+})
+
+test("a model whose config offers no longer window says no most", () => {
+  const ms = _internal.parseModels({ providers: [{ providerId: "minimax", config: { models: {
+    "A": { limit: { context: 400000, output: 128000 } },
+    "B": { limit: { context: 400000, output: 128000 }, context_window_options: [400000] },
+    "C": { limit: { context: 400000, output: 128000 }, context_window_options: ["1000000", "x", null, -1, 2.5] },
+    "D": { limit: { context: 400000, output: 128000 }, contextWindowOptions: [200000] },
+  } } }] })
+  expect(ms.map((m) => [m.id, m.most])).toEqual([["A", undefined], ["B", undefined], ["C", 1000000], ["D", undefined]])
 })

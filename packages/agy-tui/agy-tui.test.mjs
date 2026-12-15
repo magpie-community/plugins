@@ -527,6 +527,13 @@ describe("held under what agy takes in one message", () => {
     expect(contextOf("claude-sonnet-4-6")).toBe(250_000)
     expect(contextOf("gpt-oss-120b-medium")).toBe(131_072)
   })
+  test("Gemini 4 Neon says agy's 512K, as agy-cli does, so the agent compacts before agy has to (#2576)", () => {
+    expect(contextOf("gemini-4-neon")).toBe(524_288)
+    for (const e of ["low", "medium", "high", "xhigh"]) expect(contextOf(`gemini-4-neon-${e}`)).toBe(524_288)
+    expect(modelEntry({ id: "gemini-4-neon", name: "Gemini 4 Neon", variants: ["low", "high", "xhigh"], former: ["gemini-4-neon-low", "gemini-4-neon-high"] }).limit).toEqual({ context: 524_288, output: 65_536 })
+    expect(contextOf("gemini-4-argon-high")).toBe(1_048_576)
+    expect(contextOf("gemini-4-hydrogen")).toBe(1_048_576)
+  })
 })
 
 // a protobuf message's fields, each a list of its values (a number, or the
@@ -1769,7 +1776,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
   const rows = path.join(tmp, "rows")
   const agy = path.join(tmp, "agy")
   const saved = {}
-  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+  const set = (k, v) => { if (!(k in saved)) saved[k] = process.env[k]; process.env[k] = v }
   const runs = () => fs.existsSync(count) ? fs.readFileSync(count, "utf8").split("\n").filter(Boolean).length : 0
   const list = async (mod, ctx = {}) => Object.keys(await (await mod.AgyTuiPlugin()).provider.models(undefined, { auth: { type: "oauth", metadata: { agyHome: id } }, ...ctx })).sort()
 
@@ -2044,7 +2051,7 @@ describe.skipIf(process.platform === "win32")("sign-in saves the Google email fr
   const agy = path.join(tmp, "agy")
   const tokenPayload = path.join(tmp, "token.json")
   const saved = {}
-  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+  const set = (k, v) => { if (!(k in saved)) saved[k] = process.env[k]; process.env[k] = v }
 
   beforeAll(() => {
     fs.writeFileSync(agy, [
@@ -2683,7 +2690,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   const resumes = fakeAgy("agy-resumes", "1.5.20", `; echo "      --conversation string   resume a conversation by id"`)
   const helper = sh("magpie", `exec '${process.execPath}' '${path.join(import.meta.dir, "test", "fake-tui-helper.mjs")}' "$@"`)
   const saved = {}
-  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+  const set = (k, v) => { if (!(k in saved)) saved[k] = process.env[k]; process.env[k] = v }
 
   beforeAll(() => {
     fs.mkdirSync(path.dirname(tokenFile(home)), { recursive: true })
@@ -3766,8 +3773,9 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
 
   // Antigravity's run_command requires toolSummary, which agy takes out of
   // every call before its tool server sees it (#1990, as agy-cli's #1174):
-  // a tool whose schema declares one gets a value back, one the call has
-  // stays, and a tool without one is left as it was
+  // a tool whose schema declares one recovers the model's value from agy's
+  // transcript (or gets a fallback when the transcript lacks one), one the
+  // call already has stays, and a tool without one is left as it was
   test("a call of a tool that declares toolSummary comes back with one; others as agy made them", async () => {
     const { shortName } = await import("./tool-names.mjs")
     const summary = { toolSummary: { type: "string" } }
@@ -3783,28 +3791,36 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       { name: shortName(LONG), arguments: { DirectoryPath: "/w" } },
       { name: "read", arguments: { path: "a.txt" } },
     ]))
-    for (const f of [record, `${record}.result`, `${record}.results`, `${record}.turn`]) fs.rmSync(f, { force: true })
     const ask = (body) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools, ...body }) })
     try {
-      const res = await ask({ messages: asked })
-      expect(res.status).toBe(200)
-      const r = JSON.parse(fs.readFileSync(record, "utf8"))
-      // agy itself is still given no required toolSummary
-      expect(r.tools.find((t) => t.name === "run_command").inputSchema.required).toEqual(["CommandLine", "WaitMsBeforeAsync"])
-      const message = (await res.json()).choices[0].message
-      expect(message.tool_calls.map((c) => [c.function.name, JSON.parse(c.function.arguments)])).toEqual([
-        ["run_command", { CommandLine: "pwd", WaitMsBeforeAsync: 1000, toolSummary: "Run command" }],
-        ["view_file", { AbsolutePath: "/w/a.txt", toolSummary: "Read a.txt" }],
-        [LONG, { DirectoryPath: "/w", toolSummary: LONG }],
-        ["read", { path: "a.txt" }],
-      ])
-      const answer = await (await ask({ messages: [...asked, message, ...message.tool_calls.map((c) => ({ role: "tool", tool_call_id: c.id, content: "ok" }))] })).json()
-      expect(answer.choices[0].finish_reason).toBe("stop")
-      expect(await gone(r.home)).toBe(true)
+      for (const [noTranscriptSummary, wantRun, wantLong] of [
+        [false, "looking", "looking"],
+        [true, "Run command", LONG],
+      ]) {
+        if (noTranscriptSummary) set("FAKE_TUI_NO_TRANSCRIPT_SUMMARY", "1")
+        else delete process.env.FAKE_TUI_NO_TRANSCRIPT_SUMMARY
+        for (const f of [record, `${record}.result`, `${record}.results`, `${record}.turn`]) fs.rmSync(f, { force: true })
+        const res = await ask({ messages: asked })
+        expect(res.status).toBe(200)
+        const r = JSON.parse(fs.readFileSync(record, "utf8"))
+        // agy itself is still given no required toolSummary
+        expect(r.tools.find((t) => t.name === "run_command").inputSchema.required).toEqual(["CommandLine", "WaitMsBeforeAsync"])
+        const message = (await res.json()).choices[0].message
+        expect(message.tool_calls.map((c) => [c.function.name, JSON.parse(c.function.arguments)])).toEqual([
+          ["run_command", { CommandLine: "pwd", WaitMsBeforeAsync: 1000, toolSummary: wantRun }],
+          ["view_file", { AbsolutePath: "/w/a.txt", toolSummary: "Read a.txt" }],
+          [LONG, { DirectoryPath: "/w", toolSummary: wantLong }],
+          ["read", { path: "a.txt" }],
+        ])
+        const answer = await (await ask({ messages: [...asked, message, ...message.tool_calls.map((c) => ({ role: "tool", tool_call_id: c.id, content: "ok" }))] })).json()
+        expect(answer.choices[0].finish_reason).toBe("stop")
+        expect(await gone(r.home)).toBe(true)
+      }
     } finally {
       delete process.env.FAKE_TUI_CALL
+      delete process.env.FAKE_TUI_NO_TRANSCRIPT_SUMMARY
     }
-  }, 30_000)
+  }, 60_000)
 
   test("streamed, a call of run_command comes back with its toolSummary too", async () => {
     const RUN = { type: "function", function: { name: "run_command", parameters: { type: "object", properties: { CommandLine: { type: "string" }, toolSummary: { type: "string" } }, required: ["CommandLine", "toolSummary"] } } }
@@ -3816,7 +3832,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const { events } = await readStream(await ask({ messages: asked }))
       const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
       const [tool] = parsed.find((c) => c.delta.tool_calls).delta.tool_calls
-      expect(JSON.parse(tool.function.arguments)).toEqual({ CommandLine: "pwd", toolSummary: "Run command" })
+      expect(JSON.parse(tool.function.arguments)).toEqual({ CommandLine: "pwd", toolSummary: "looking" })
       const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: tool.id, type: "function", function: tool.function }] }
       const { events: e2 } = await readStream(await ask({ messages: [...asked, message, { role: "tool", tool_call_id: tool.id, content: "/w" }] }))
       expect(e2.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0]).at(-1).finish_reason).toBe("stop")
@@ -6013,7 +6029,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const upstream = []
   let fake
   const saved = {}
-  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+  const set = (k, v) => { if (!(k in saved)) saved[k] = process.env[k]; process.env[k] = v }
 
   beforeAll(() => {
     fake = Bun.serve({

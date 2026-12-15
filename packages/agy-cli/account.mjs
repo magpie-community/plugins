@@ -5,9 +5,10 @@ import os from "node:os"
 import path from "node:path"
 
 // More than one Google account. agy keeps one sign-in where it looks for
-// it: the system keyring (one entry, "gemini"/"antigravity"), or, where it
-// uses none, the file .gemini/antigravity-cli/antigravity-oauth-token under
-// its home folder. So the first account is agy's own, as it always was,
+// it: the system keyring (the entry "gemini"/"antigravity", or since agy
+// 1.5.30 "gemini"/"antigravity-unified"), or, where it uses none, the file
+// .gemini/antigravity-cli/antigravity-oauth-token under its home folder
+// (since 1.5.30 that name + "-unified": tokenFiles). So the first account is agy's own, as it always was,
 // and every other account gets a home folder of its own: its agy runs
 // (sign-in, models, usage, requests) are started with HOME (USERPROFILE on
 // Windows) there, and with SSH_CONNECTION set, which agy reads as "a
@@ -87,6 +88,92 @@ export function tokenFile(home) {
   return path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 }
 
+// agy 1.5.30 and later sign in on a "unified" track (AGY_UNIFIED_LOGIN, on
+// unless set off). Where it uses no keyring, that sign-in is
+// tokenFile + "-unified", and agy reads it while tokenFile +
+// "-unified-session", an empty flag, is there, tokenFile while it isn't
+// (its slottedTokenStorage; plugins#2578). In the keyring the same is
+// the entry "gemini"/"antigravity-unified" and ~/.gemini/
+// antigravity-unified-session (signin.mjs).
+export function unifiedTokenFile(home) {
+  return tokenFile(home) + "-unified"
+}
+
+export function unifiedFlagFile(home) {
+  return tokenFile(home) + "-unified-session"
+}
+
+// onUnified is whether agy reads the unified sign-in: flag is there.
+// A flag that can't be looked at throws, as agy itself stops there.
+export function onUnified(flag) {
+  try {
+    fs.statSync(flag)
+    return true
+  } catch (error) {
+    if (error?.code === "ENOENT") return false
+    throw error
+  }
+}
+
+// tokenFiles are home's two sign-in files, the one agy reads first.
+export function tokenFiles(home) {
+  const legacy = tokenFile(home)
+  const unified = unifiedTokenFile(home)
+  return onUnified(unifiedFlagFile(home)) ? [unified, legacy] : [legacy, unified]
+}
+
+// readTokenText is the sign-in agy in home reads, or the other one where
+// that file isn't there. It throws an error with code ENOENT when neither
+// is, and any other error as it is: unreadable is not signed out.
+export function readTokenText(home) {
+  let missing
+  for (const file of tokenFiles(home)) {
+    try {
+      return fs.readFileSync(file, "utf8")
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error
+      missing = error
+    }
+  }
+  throw missing
+}
+
+// hasTokenFile is whether home holds a sign-in file, on either track.
+export function hasTokenFile(home) {
+  for (const file of [tokenFile(home), unifiedTokenFile(home)]) {
+    try {
+      if (fs.statSync(file).isFile()) return true
+    } catch {}
+  }
+  return false
+}
+
+// writeTokenText puts text, a sign-in as agy stores it, where agy in home
+// reads it, on its own track as agy saves it: a unified one ("unified":
+// true) into the unified file, then the flag made; one from before into
+// tokenFile, then the flag taken away. The file on the other track is
+// left as it is. agy never sees half of a file: it is renamed into place.
+export function writeTokenText(home, text) {
+  let unified = false
+  try { unified = JSON.parse(text)?.unified === true } catch {}
+  const file = unified ? unifiedTokenFile(home) : tokenFile(home)
+  const flag = unifiedFlagFile(home)
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const tmp = `${file}.magpie-${process.pid}-${Date.now()}`
+  fs.writeFileSync(tmp, text, { mode: 0o600 })
+  fs.renameSync(tmp, file)
+  if (unified) {
+    try {
+      fs.writeFileSync(flag, "", { flag: "wx", mode: 0o600 })
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error
+    }
+  } else {
+    fs.rmSync(flag, { force: true })
+  }
+  return file
+}
+
 // toolHomes are the folders tool managers keep their tools in, where the
 // user's own runs find them (plugins#2164). An account's agy runs with
 // HOME in the account's home, and so does every program it starts. A
@@ -137,7 +224,7 @@ export function accountEnv(home, platform = process.platform, parent = process.e
     ...toolHomes(parent, platform),
     HOME: home,
     ...(platform === "win32" ? { USERPROFILE: home } : {}),
-    // agy keeps its sign-in in tokenFile(home), not the keyring
+    // agy keeps its sign-in in tokenFile(home) (tokenFiles), not the keyring
     SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
   }
 }

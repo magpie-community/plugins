@@ -169,6 +169,16 @@ function limits(id, context, output) {
   }
 }
 
+// mostOf is the longest window a model's config offers above the one it
+// gives (m.most, from context_window_options), as magpie's maxContext:
+// DeepSeek-Flash is 400,000 and offers 1,000,000 at higher usage, so magpie
+// tells agents 400K until the user raises the window, and lets them raise
+// it to 1M (CryptoSarom on X). A verified window at or above it (M4's
+// 1,048,536) leaves none.
+function mostOf(m, limit) {
+  return Number.isInteger(m.most) && m.most > limit.context ? { maxContext: m.most } : {}
+}
+
 // MiniMax Code's own list, for when the live one can't be had.
 // thinking: "switchable" (on or off), "forced_on" (always on, at an effort)
 // inputs: what its modalities.input says the model takes (#985)
@@ -232,6 +242,7 @@ function configModels(magpie) {
 
 function modelOf(site, provider, m, magpie) {
   const inputs = inputsOf(m, magpie)
+  const limit = limits(m.id, m.context, m.output)
   return {
     id: m.id,
     providerID: provider.id,
@@ -241,7 +252,8 @@ function modelOf(site, provider, m, magpie) {
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: limits(m.id, m.context, m.output),
+    limit,
+    ...mostOf(m, limit),
     capabilities: {
       temperature: true,
       reasoning: reasons(m),
@@ -275,10 +287,16 @@ function parseModels(body) {
     const mode = str(d.thinking_config, "mode")
     const efforts = (d.thinking?.effortOptions ?? d.thinking?.effort_options ?? d.effort_options ?? [])
       .filter((e) => typeof e === "string" && e && e !== "default" && e !== "none")
+    // the windows MiniMax Code's picker offers (400K and 1M, the longer at
+    // higher usage), under the names mcode reads them by
+    const options = d.context_window_options ?? d.contextWindowOptions ?? d.context_options
+    const most = Math.max(0, ...(Array.isArray(options) ? options : []).map(num).filter((n) => Number.isInteger(n) && n > 0))
+    const context = num(d.limit?.context) ?? 0
     out.push({
       id,
       name: str(d, "name") ?? id,
-      context: num(d.limit?.context) ?? 0,
+      context,
+      ...(most > context ? { most } : {}),
       output: num(d.limit?.output) ?? 0,
       inputs: ["text", ...input.filter((k) => k !== "text")],
       ...(typeof d.attachment === "boolean" ? { attachment: d.attachment } : {}),

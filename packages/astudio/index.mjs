@@ -490,8 +490,10 @@ function modelHeaders() {
 // insufficient_quota，upstreamErrorStatus 回 429，界面说「当前模型配额已用尽，
 // 请切换其他模型继续使用」。
 const NO_ORDER = /no valid authorization/i
+// 但报告人的账号所有模型都这样报，换成桌面端登录态重新添加同一个账号就通了
+// （#2535），所以这句话也可能是凭据的问题：提示里把这条路一并说出来。
 const NO_ORDER_HINT =
-  "AStudio：这个账号没有该模型的有效订单或额度（桌面端同样报「当前模型配额已用尽，请切换其他模型继续使用」）；限免的 Spark-X2.6-Lite 不受影响，可在 AStudio 积分页查看订单与积分"
+  "AStudio：这个账号没有该模型的有效订单或额度（桌面端同样报「当前模型配额已用尽，请切换其他模型继续使用」），可在 AStudio 积分页查看订单与积分。如果限免的 Spark-X2.6-Lite 也这样报，多半是这份凭据的问题：用「读取 AStudio 桌面端登录态」重新添加这个账号"
 // 流开头最多看这么多字节找那个 error 事件；看到第一个正文事件就原样放行。
 const PEEK_BYTES = 64 * 1024
 

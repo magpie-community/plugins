@@ -474,6 +474,21 @@ export function resumed(home, id, since) {
 export const EXPERIMENTS = "Experiments refreshed after login"
 export const EXPERIMENTS_FAILED = "Failed to refresh experiments"
 
+const LOG_HEAD_BYTES = 64 * 1024
+const logScanCache = new WeakMap()
+
+function readSlice(file, start, length) {
+  let fd
+  try {
+    fd = fs.openSync(file, "r")
+    const buf = Buffer.allocUnsafe(length)
+    const n = fs.readSync(fd, buf, 0, length, start)
+    return buf.subarray(0, n).toString("utf8")
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd) } catch {}
+  }
+}
+
 // experimented is whether agy, started in ws, says in its log that it has
 // its experiments, or that it couldn't fetch them: its log is one not among
 // `before` (the log folder's names as it started) that names ws as its
@@ -483,31 +498,90 @@ export const EXPERIMENTS_FAILED = "Failed to refresh experiments"
 // the path before it otherwise than it is given here (a drive letter's
 // case, a short name, the slashes on Windows).
 export function experimented(home, ws, before) {
-  return ownLogs(home, ws, before).some((text) => text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED))
+  return ownLogs(home, ws, before, { match: (text) => text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED) })
 }
 
 // turnLog is the text of agy's own log of the turn started in ws (as
 // experimented finds it), its last `max` characters, or "": what agy said while
 // it ran, its renewal of the sign-in among it (plugins#2305)
 export function turnLog(home, ws, before, max = 256 * 1024) {
-  return ownLogs(home, ws, before).map((text) => text.length > max ? text.slice(-max) : text).join("\n")
+  return ownLogs(home, ws, before, { max }).map((text) => text.length > max ? text.slice(-max) : text).join("\n")
 }
 
 // ownLogs is the text of each log agy, started in ws, wrote: one not among
-// `before` that names ws as its workspace
-function ownLogs(home, ws, before) {
+// `before` that names ws as its workspace. Caches per-`before` file ownership
+// so polling experimented() under concurrent turns never re-reads other
+// terminals' multi-megabyte logs on every tick. When `match` is given, returns
+// a boolean and caches positive matches so repeated calls stay idempotent.
+function ownLogs(home, ws, before, { max = Infinity, match = null } = {}) {
   const dir = path.join(home, ".gemini", "antigravity-cli", "log")
   const base = ws.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const named = new RegExp(`workspaceDirs=\\[(?:[^\\]\\n]*[\\\\/])?${base}\\]`)
   let names = []
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return [] }
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return match ? false : [] }
+  let seen = before && typeof before === "object" ? logScanCache.get(before) : null
+  if (!seen && before && typeof before === "object") {
+    seen = new Map()
+    logScanCache.set(before, seen)
+  }
   const out = []
   for (const name of names) {
+    const file = path.join(dir, name)
+    let st
+    try { st = fs.statSync(file) } catch { continue }
+    const cacheKey = `${ws}\0${name}`
+    let entry = seen?.get(cacheKey)
+    if (entry?.mine === false) continue
+    if (match && entry?.mine === true && entry.matched) return true
+    if (entry && entry.mine === null && entry.size === st.size) continue
+    let head = null
+    let headFull = false
+    if (!entry || entry.mine !== true) {
+      const headLen = Math.min(st.size, LOG_HEAD_BYTES)
+      try { head = headLen ? readSlice(file, 0, headLen) : "" } catch { continue }
+      headFull = headLen === st.size
+      if (named.test(head)) {
+        entry = { mine: true, size: st.size, checkedSize: -1, matched: false }
+      } else if (/workspaceDirs=\[[^\]]+\]/.test(head)) {
+        seen?.set(cacheKey, { mine: false, size: st.size, checkedSize: st.size, matched: false })
+        continue
+      } else if (st.size > headLen) {
+        let full
+        try { full = fs.readFileSync(file, "utf8") } catch { continue }
+        if (named.test(full)) {
+          entry = { mine: true, size: st.size, checkedSize: -1, matched: false }
+          head = full
+          headFull = true
+        } else {
+          seen?.set(cacheKey, { mine: /workspaceDirs=\[[^\]]+\]/.test(full) ? false : null, size: st.size, checkedSize: st.size, matched: false })
+          continue
+        }
+      } else {
+        seen?.set(cacheKey, { mine: null, size: st.size, checkedSize: st.size, matched: false })
+        continue
+      }
+      seen?.set(cacheKey, entry)
+    }
+    if (match && entry.checkedSize === st.size) continue
     let text
-    try { text = fs.readFileSync(path.join(dir, name), "utf8") } catch { continue }
-    if (named.test(text)) out.push(text)
+    if (head !== null && headFull && st.size <= max) {
+      text = head
+    } else if (Number.isFinite(max) && st.size > max) {
+      try { text = readSlice(file, Math.max(0, st.size - max), max) } catch { continue }
+    } else {
+      try { text = fs.readFileSync(file, "utf8") } catch { continue }
+    }
+    if (match) {
+      entry.checkedSize = st.size
+      if (match(text)) {
+        entry.matched = true
+        return true
+      }
+      continue
+    }
+    out.push(text)
   }
-  return out
+  return match ? false : out
 }
 
 // chunks cuts text into pieces of at most max bytes, at a line's end where

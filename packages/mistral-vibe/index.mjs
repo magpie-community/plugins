@@ -21,8 +21,8 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { Bridge } from "./relay.mjs"
 import { estimateTokens, jsonError } from "./anthropic.mjs"
-import { dataDir, findVibeAcp } from "./platform.mjs"
-import { installVibeAcp, VIBE_MANUAL } from "./install.mjs"
+import { dataDir, oldVibeError } from "./platform.mjs"
+import { ensureVibeAcp, installVibeAcp, noteVibeVersion, resolveVibeAcp, VIBE_MANUAL } from "./install.mjs"
 import { startSignIn } from "./signin.mjs"
 import { readUsage } from "./usage.mjs"
 
@@ -217,7 +217,8 @@ function keepOffered(options) {
 let bridge = null
 function theBridge() {
   bridge ??= new Bridge({
-    findAcp: () => findVibeAcp(),
+    findAcp: (signal) => ensureVibeAcp({ signal }),
+    onVersion: noteVibeVersion,
     vibeHome: vibeHome(),
     version: VERSION,
     maxProcs: process.env.VIBE_BRIDGE_MAX_PROCS,
@@ -365,11 +366,17 @@ export const MistralVibePlugin = async () => ({
     cli: {
       name: "Mistral Vibe",
       manual: VIBE_MANUAL,
-      installed: async () => findVibeAcp() !== null,
+      installed: async () => (await resolveVibeAcp()).file !== null,
       install: async ({ signal } = {}) => {
-        if (findVibeAcp()) return
+        const found = await resolveVibeAcp()
+        if (found.file) return
+        if (found.explicit) {
+          throw new Error(found.outdated
+            ? oldVibeError(found.outdated.version, found.outdated.file, "update it or unset VIBE_ACP_PATH")
+            : `VIBE_ACP_PATH (${found.given}) isn't runnable`)
+        }
         await installVibeAcp({ signal })
-        if (!findVibeAcp()) throw new Error("vibe-acp was installed, but the plugin can't run it")
+        if (!(await resolveVibeAcp()).file) throw new Error("vibe-acp was installed, but the plugin can't run it")
       },
     },
     // Magpie's usage hook; OpenCode ignores it.

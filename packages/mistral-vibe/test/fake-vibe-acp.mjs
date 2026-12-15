@@ -54,6 +54,11 @@ import path from "node:path"
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 
+if (process.argv.includes("--version")) {
+  process.stdout.write(`vibe-acp ${process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0"}\n`)
+  process.exit(0)
+}
+
 const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
 const log = (entry) => {
   if (LOG) fs.appendFileSync(LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n")
@@ -320,7 +325,7 @@ function handle(m) {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: false }, sessionCapabilities: { list: {}, fork: {}, close: {} } },
         authMethods: [{ id: "browser-auth", name: "Sign in" }],
-        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: "3.2.0" },
+        agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0" },
       } })
     case "session/new": {
       if (process.env.MISTRAL_API_KEY === "exit-key") process.exit(3)

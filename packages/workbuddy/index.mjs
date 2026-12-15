@@ -1686,10 +1686,244 @@ function withSystem(body) {
   }
 }
 
+// WorkBuddy's /v2/chat/completions parser only accepts `text` and `image_url`
+// content parts; any other type (such as OpenAI's `file` / `input_file` /
+// `input_audio` or Anthropic's `document`) is rejected with HTTP 400 / 11101
+// ("Parse message failed: unsupported content type ..."), breaking every later
+// replay of the conversation (plugins #2573). Decode text-like files up to
+// FILE_TEXT_MAX bytes into `text` parts and degrade binary/remote/unknown
+// parts into explicit text placeholders; leave `text` and `image_url` alone
+// with zero allocation on the fast path.
+const FILE_TEXT_MAX = 64 * 1024
+const TEXT_MIMES = new Set([
+  "application/json",
+  "application/ld+json",
+  "application/xml",
+  "application/xhtml+xml",
+  "application/yaml",
+  "application/x-yaml",
+  "application/toml",
+  "application/javascript",
+  "application/x-javascript",
+  "application/typescript",
+  "application/x-sh",
+  "application/x-shellscript",
+  "application/sql",
+  "application/graphql",
+  "application/csv",
+  "application/x-ndjson",
+  "application/jsonl",
+])
+const TEXT_EXTS = new Set([
+  ".txt", ".md", ".markdown", ".json", ".jsonl", ".ndjson", ".yaml", ".yml",
+  ".toml", ".xml", ".html", ".htm", ".css", ".scss", ".less", ".csv", ".tsv",
+  ".ini", ".cfg", ".conf", ".env", ".log", ".sql", ".sh", ".bash", ".zsh",
+  ".fish", ".ps1", ".bat", ".cmd", ".py", ".js", ".mjs", ".cjs", ".ts",
+  ".mts", ".cts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".kts",
+  ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs", ".rb", ".php", ".swift",
+  ".scala", ".lua", ".r", ".pl", ".ex", ".exs", ".erl", ".hs", ".ml", ".clj",
+  ".dart", ".zig", ".nim", ".vue", ".svelte", ".proto", ".graphql", ".gql",
+  ".tf", ".hcl", ".diff", ".patch", ".gitignore", ".dockerfile", ".makefile",
+])
+const TEXT_BASENAMES = new Set(["makefile", "dockerfile", "readme", "license"])
+
+function isTextFile(mime, name) {
+  const m = String(mime ?? "").toLowerCase().split(";")[0].trim()
+  if (m) {
+    if (m.startsWith("text/") || TEXT_MIMES.has(m) || m.endsWith("+json") || m.endsWith("+xml")) return true
+    if (m !== "application/octet-stream") return false
+  }
+  const base = String(name ?? "").replace(/^.*[/\\]/, "").toLowerCase()
+  if (!base) return false
+  if (TEXT_BASENAMES.has(base)) return true
+  const dot = base.lastIndexOf(".")
+  return dot >= 0 && TEXT_EXTS.has(base.slice(dot))
+}
+
+function formatByteSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return ""
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function parseDataUrl(raw) {
+  if (!raw.startsWith("data:")) return null
+  const comma = raw.indexOf(",")
+  if (comma < 0) return null
+  const meta = raw.slice(5, comma)
+  const parts = meta.split(";")
+  const isBase64 = parts.some((x) => x.trim().toLowerCase() === "base64")
+  const mime = (parts[0] || "").trim().toLowerCase()
+  return { mime, isBase64, payload: raw.slice(comma + 1) }
+}
+
+function base64ByteLength(b64) {
+  let len = 0
+  let pad = 0
+  for (let i = 0; i < b64.length; i++) {
+    const c = b64.charCodeAt(i)
+    if (c === 32 || c === 10 || c === 13 || c === 9) continue
+    len++
+    if (c === 61) pad++
+  }
+  if (!len) return 0
+  return Math.max(0, Math.floor((len * 3) / 4) - Math.min(pad, 2))
+}
+
+function decodeBase64Prefix(b64, maxBytes) {
+  const maxChars = Math.ceil((maxBytes + 4) / 3) * 4
+  const clean = /[\s]/.test(b64) ? b64.replace(/\s+/g, "") : b64
+  if (!clean || !/^[A-Za-z0-9+/=_-]+$/.test(clean)) return null
+  const slice = clean.length > maxChars ? clean.slice(0, maxChars) : clean
+  const buf = Buffer.from(slice, "base64")
+  const truncated = clean.length > maxChars || buf.length > maxBytes
+  return { buf: buf.length > maxBytes ? buf.subarray(0, maxBytes) : buf, truncated }
+}
+
+function decodeUtf8Strict(buf, truncated) {
+  if (buf.includes(0)) return null
+  const dec = new TextDecoder("utf-8", { fatal: true })
+  const maxTrim = truncated ? Math.min(3, buf.length) : 0
+  for (let trim = 0; trim <= maxTrim; trim++) {
+    try {
+      return dec.decode(trim ? buf.subarray(0, buf.length - trim) : buf)
+    } catch {
+      if (trim === maxTrim) return null
+    }
+  }
+  return null
+}
+
+function formatTextFile(name, text, truncated, totalBytes) {
+  const head = name ? `[file: ${name}]\n` : "[file]\n"
+  const tail = truncated ? `\n...[truncated${totalBytes ? `, ${formatByteSize(totalBytes)} total` : ""}]` : ""
+  return { type: "text", text: head + text + tail }
+}
+
+function normalizeFilePart(p) {
+  const f = p.type === "file" && p.file && typeof p.file === "object" ? p.file : p
+  const src = p.type === "document" && p.source && typeof p.source === "object" ? p.source : null
+  const str = (v) => (typeof v === "string" ? v.trim() : "")
+  const name = str(f.filename) || str(f.name) || str(p.filename) || str(p.title)
+  const rawData = typeof f.file_data === "string" ? f.file_data
+    : typeof p.file_data === "string" ? p.file_data
+    : typeof src?.data === "string" ? src.data : ""
+  const fileId = str(f.file_id) || str(p.file_id) || str(src?.file_id)
+  const fileUrl = str(f.file_url) || str(f.url) || str(p.file_url) || str(p.url) || str(src?.url)
+  let mime = str(f.mime_type) || str(f.media_type) || str(p.mime_type) || str(p.media_type) || str(src?.media_type)
+
+  if (src?.type === "text" && rawData) {
+    const bytes = Buffer.byteLength(rawData, "utf8")
+    if (bytes <= FILE_TEXT_MAX) return formatTextFile(name, rawData, false, bytes)
+    const cut = decodeUtf8Strict(Buffer.from(rawData, "utf8").subarray(0, FILE_TEXT_MAX), true) ?? rawData.slice(0, FILE_TEXT_MAX)
+    return formatTextFile(name, cut, true, bytes)
+  }
+
+  let byteSize = -1
+  if (rawData) {
+    const parsed = parseDataUrl(rawData)
+    if (parsed) {
+      if (!mime && parsed.mime) mime = parsed.mime
+      if (!parsed.isBase64) {
+        let decoded = parsed.payload
+        try { decoded = decodeURIComponent(parsed.payload) } catch {}
+        if (isTextFile(mime, name) && !decoded.includes("\0")) {
+          const bytes = Buffer.byteLength(decoded, "utf8")
+          if (bytes <= FILE_TEXT_MAX) return formatTextFile(name, decoded, false, bytes)
+          const cut = decodeUtf8Strict(Buffer.from(decoded, "utf8").subarray(0, FILE_TEXT_MAX), true) ?? decoded.slice(0, FILE_TEXT_MAX)
+          return formatTextFile(name, cut, true, bytes)
+        }
+        byteSize = Buffer.byteLength(decoded, "utf8")
+      } else {
+        byteSize = base64ByteLength(parsed.payload)
+        if (isTextFile(mime, name)) {
+          const d = decodeBase64Prefix(parsed.payload, FILE_TEXT_MAX)
+          const text = d ? decodeUtf8Strict(d.buf, d.truncated) : null
+          if (text !== null) return formatTextFile(name, text, d.truncated, byteSize)
+        }
+      }
+    } else {
+      byteSize = base64ByteLength(rawData)
+      if (isTextFile(mime, name)) {
+        const d = decodeBase64Prefix(rawData, FILE_TEXT_MAX)
+        const text = d ? decodeUtf8Strict(d.buf, d.truncated) : null
+        if (text !== null) return formatTextFile(name, text, d.truncated, byteSize)
+      }
+    }
+  }
+
+  const meta = []
+  if (name) meta.push(name)
+  if (mime) meta.push(mime)
+  if (byteSize >= 0) meta.push(formatByteSize(byteSize))
+  if (!rawData && fileId) meta.push(`file_id=${fileId}`)
+  if (!rawData && fileUrl) meta.push(fileUrl)
+  if (!meta.length) meta.push(p.type || "file")
+  return { type: "text", text: `[attachment: ${meta.join(", ")}]` }
+}
+
+function normalizePart(p) {
+  if (typeof p === "string") return { type: "text", text: p }
+  if (!p || typeof p !== "object") return null
+  if (p.type === "text" || p.type === "image_url") return p
+  if (p.type === "input_text" || p.type === "output_text") {
+    return { type: "text", text: typeof p.text === "string" ? p.text : "" }
+  }
+  if (p.type === "input_image") {
+    if (typeof p.image_url === "string" && p.image_url) {
+      return { type: "image_url", image_url: { url: p.image_url, ...(p.detail ? { detail: p.detail } : {}) } }
+    }
+    if (p.image_url && typeof p.image_url === "object" && typeof p.image_url.url === "string" && p.image_url.url) {
+      return { type: "image_url", image_url: p.image_url }
+    }
+    if (typeof p.url === "string" && p.url) {
+      return { type: "image_url", image_url: { url: p.url, ...(p.detail ? { detail: p.detail } : {}) } }
+    }
+    return { type: "text", text: `[attachment: image${p.file_id ? `, file_id=${p.file_id}` : ""}]` }
+  }
+  if (p.type === "file" || p.type === "input_file" || p.type === "document") {
+    return normalizeFilePart(p)
+  }
+  if (p.type === "input_audio" || p.type === "audio") {
+    const a = p.input_audio && typeof p.input_audio === "object" ? p.input_audio
+      : p.audio && typeof p.audio === "object" ? p.audio : p
+    const meta = ["audio"]
+    if (typeof a.format === "string" && a.format.trim()) meta.push(a.format.trim())
+    if (typeof a.data === "string" && a.data) meta.push(formatByteSize(base64ByteLength(a.data)))
+    return { type: "text", text: `[attachment: ${meta.join(", ")}]` }
+  }
+  return { type: "text", text: `[unsupported content: ${typeof p.type === "string" && p.type ? p.type : "unknown"}]` }
+}
+
+function normalizeParts(messages) {
+  let changed = false
+  for (const m of messages) {
+    if (!Array.isArray(m?.content)) continue
+    let here = false
+    for (const p of m.content) {
+      if (!p || typeof p !== "object" || (p.type !== "text" && p.type !== "image_url")) {
+        here = true
+        break
+      }
+    }
+    if (!here) continue
+    const out = []
+    for (const p of m.content) {
+      const n = normalizePart(p)
+      if (n) out.push(n)
+    }
+    m.content = out.length ? out : [{ type: "text", text: "" }]
+    changed = true
+  }
+  return changed
+}
+
 // systemOn makes withSystem's changes to a chat's object; true when it made any
 function systemOn(b) {
   if (!Array.isArray(b?.messages) || !b.messages.length) return false
-  let changed = unflag(b.messages)
+  let changed = normalizeParts(b.messages)
+  if (unflag(b.messages)) changed = true
   if (b.max_completion_tokens !== undefined) {
     if (b.max_tokens === undefined) b.max_tokens = b.max_completion_tokens
     delete b.max_completion_tokens
@@ -7583,4 +7817,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, appOf, cliOf, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, appOf, cliOf, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

@@ -52,7 +52,7 @@ import { AcpConnection, AcpError, spawnAcp } from "./acp.mjs"
 import {
   Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, openingOf, prefixHashes, toolsOf, blocksOf,
 } from "./anthropic.mjs"
-import { command } from "./platform.mjs"
+import { command, oldVibeError, vibeTooOld } from "./platform.mjs"
 
 const MCP_SERVER = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
 const MCP_PREFIX = "mcp_host."
@@ -463,9 +463,9 @@ class Conv {
     try { fs.rmSync(p.cwd, { recursive: true, force: true }) } catch {}
   }
 
-  async spawn(apiKey, tools) {
+  async spawn(apiKey, tools, signal, forcedFile = null) {
     const b = this.bridge
-    const file = b.findAcp()
+    const file = forcedFile ?? await b.findAcp(signal)
     if (!file) {
       const e = new Error("vibe-acp isn't installed: sign in to Mistral Vibe again in magpie to install it, or run `uv tool install mistral-vibe`")
       e.status = 503
@@ -573,7 +573,7 @@ class Conv {
     })
     this.proc = { conn, control, cwd, tools: tools.fingerprint, keyHash: hash(apiKey) }
     this.tools = tools
-    await conn.request("initialize", {
+    const init = await conn.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       // the name of Mistral's VS Code extension, the one client Vibe
@@ -584,6 +584,22 @@ class Conv {
       // (vibe/core/experiments/session.py _build_attributes)
       clientInfo: { name: "mistral-vibe-vscode", version: b.version },
     }, 60_000)
+    const ver = init?.agentInfo?.version
+    if (ver) {
+      b.onVersion?.(file, ver)
+      if (vibeTooOld(ver)) {
+        this.kill()
+        if (!forcedFile) {
+          const next = await b.findAcp(signal)
+          if (next && path.resolve(next) !== path.resolve(file)) {
+            return this.spawn(apiKey, tools, signal, next)
+          }
+        }
+        const e = new Error(oldVibeError(ver, file))
+        e.status = 503
+        throw e
+      }
+    }
   }
 
   #controlSocket(socket, token, control) {
@@ -733,8 +749,9 @@ function watch(turn, writer, signal) {
 }
 
 export class Bridge {
-  constructor({ findAcp, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, keepMs, toolWaitMs, batchMs, catalogWaitMs, onOffered } = {}) {
+  constructor({ findAcp, onVersion, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, keepMs, toolWaitMs, batchMs, catalogWaitMs, onOffered } = {}) {
     this.findAcp = findAcp
+    this.onVersion = onVersion
     this.vibeHome = vibeHome
     this.version = version
     this.extraEnv = extraEnv
@@ -923,7 +940,7 @@ export class Bridge {
       if (conv.proc && (conv.proc.tools !== tools.fingerprint || conv.proc.keyHash !== keyHash)) conv.kill()
       if (!conv.proc) {
         this.#room()
-        await conv.spawn(apiKey, tools)
+        await conv.spawn(apiKey, tools, signal)
       }
       // the session goes on from what it answered, or from what it had
       // answered before a prompt of a side request (rewound to that), or

@@ -387,6 +387,9 @@ test("the gateway's 200 stream that says no valid authorization reads as the des
       assert.equal(error.code, "insufficient_quota")
       assert.ok(error.message.startsWith(NO_ORDER_SAID), error.message)
       assert.ok(error.message.endsWith(NO_ORDER_HINT))
+      // the reporter's every model said it, and re-adding the account from
+      // the desktop's sign-in made them work (#2535): the hint says that way
+      assert.match(error.message, /Spark-X2\.6-Lite 也这样报.*「读取 AStudio 桌面端登录态」重新添加/)
     }
   }
 })

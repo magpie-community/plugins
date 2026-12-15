@@ -8,7 +8,7 @@ Requests are made by Mistral's own Vibe over ACP (`vibe-acp`); the plugin never 
 
 1. Install Mistral Vibe from magpie's Plugins page.
 2. Add Mistral Vibe under Providers and choose Sign in with Mistral, then sign in and pick the workspace in your browser. Or paste a Vibe key made on console.mistral.ai.
-3. If this computer has no `vibe-acp`, signing in installs Mistral's release build of vibe-acp 3.2.0 into the plugin's own folder. One installed with `uv tool install mistral-vibe` is used first.
+3. If this computer has no `vibe-acp` 3.2.0 or newer, the plugin installs Mistral's release build of vibe-acp 3.2.0 into its own folder. One 3.2.0 or newer installed with `uv tool install mistral-vibe` is used first.
 
 The account's card shows the plan's Vibe month.
 
