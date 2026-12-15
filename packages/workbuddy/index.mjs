@@ -468,27 +468,52 @@ const refusedWhy = (e) => `it refused the refresh token too (${refusedSaid(e)})`
 function refusedOnce(site, a, e) {
   if (!a?.refresh) return
   const k = refusedKey(site, a.refresh)
-  const held = { ...refusedRefresh.get(k), e }
+  const was = refusedRefresh.get(k)
+  // when WorkBuddy first turned it away: a known refusal said again (renew's,
+  // from this map or the state file) keeps the first one's time
+  const held = { ...was, e, at: was?.at || e?.heldAt || Date.now() }
   if (signInGone(e)) {
     // WorkBuddy's word that the sign-in can't come back: the next request
     // is answered signed out without spending the token again, and the
     // account is kept out of magpie's polling across a restart too.
     if (a.access) held.access = a.access
     held.why = refusedWhy(e)
-    keepInvalid(site, a, refusedSaid(e))
+    keepInvalid(site, a, refusedSaid(e), held.at)
   }
   refusedRefresh.set(k, held)
   if (refusedRefresh.size > 64) refusedRefresh.delete(refusedRefresh.keys().next().value)
 }
+
+// stampOf is ms as this computer's clock reads it, with its offset from
+// UTC: 2026-12-15 19:41:28 +08:00.
+function stampOf(ms) {
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, "0")
+  const off = -d.getTimezoneOffset()
+  const sign = off < 0 ? "-" : "+"
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())} ${sign}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`
+}
+
+// unsentWhy is why, WorkBuddy's first refusal of a sign-in, said as the
+// answer this plugin gives a later request without sending it: a request
+// magpie routes to an account held signed out is answered here, in
+// milliseconds, and its routing record would otherwise read word for word
+// as WorkBuddy refusing it again (plugins#2156: 22 accounts "401 / 12153"
+// at 20:49, hours after their first refusal, with nothing saying which
+// were new). at is when the first came, 0 when not known.
+const unsentWhy = (why, at) =>
+  `${why}${at ? `, first at ${stampOf(at)}` : ""}; not sent to WorkBuddy: this account is held signed out until it is signed in again`
+
 // refusedSignIn is why a, a stored sign-in, is known refused: its refresh
 // token turned away and WorkBuddy's word that it is gone, or the same kept
-// across a restart. undefined when not.
+// across a restart, worded as an answer given unsent (unsentWhy).
+// undefined when not.
 function refusedSignIn(site, a) {
   if (!a?.refresh || !a.access || a.source === "desktop" || a.source === "key") return undefined
   const r = refusedRefresh.get(refusedKey(site, a.refresh))
-  if (r?.access === a.access) return r.why
+  if (r?.access === a.access) return unsentWhy(r.why, r.at)
   const kept = invalidAt(site, a)
-  if (kept) return `it refused the refresh token too (${kept.reason || "WorkBuddy refused it"})`
+  if (kept) return unsentWhy(`it refused the refresh token too (${kept.reason || "WorkBuddy refused it"})`, kept.at)
   return undefined
 }
 
@@ -525,13 +550,13 @@ function refreshable(a) {
 function renew(site, a, save, client) {
   const key = site.id + "\n" + a.refresh
   const refused = refusedRefresh.get(key)
-  if (refused) return Promise.reject(Object.assign(new WBError(refused.e.message, refused.e.code, refused.e.status, refused.e.said), { known: true, signIn: signInGone(refused.e) ? "expired" : undefined }))
+  if (refused) return Promise.reject(Object.assign(new WBError(refused.e.message, refused.e.code, refused.e.status, refused.e.said), { known: true, heldAt: refused.at, signIn: signInGone(refused.e) ? "expired" : undefined }))
   // a sign-in WorkBuddy said is gone before this process started: kept in
   // the state file, and not spent again
   const kept = invalidAt(site, a)
   if (kept) {
     const why = kept.reason || "WorkBuddy refused this sign-in"
-    return Promise.reject(Object.assign(new WBError(`WorkBuddy: ${why}`, 12153, 401, why), { known: true, signIn: "expired" }))
+    return Promise.reject(Object.assign(new WBError(`WorkBuddy: ${why}`, 12153, 401, why), { known: true, heldAt: kept.at, signIn: "expired" }))
   }
   const done = renewed.get(key)
   if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(merged(a, done.next))
@@ -740,6 +765,9 @@ async function fresh(site, client, a, getAuth) {
       // its next request is answered signed out unsent. A desktop sign-in is
       // the app's: its file is read again, and it is never marked.
       refusedOnce(site, a, e)
+      // a refusal known before (renew spent nothing) is no new word from
+      // WorkBuddy: neither app.log nor the answer says it as one
+      if (e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at) })
       await goneSaid(site, client, e, early)
       throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: refusedWhy(e) })
     }
@@ -806,6 +834,7 @@ async function refreshed(site, auth) {
       next = await renew(site, a)
     } catch (e) {
       if (refreshRefused(e)) refusedOnce(site, a, e)
+      if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at ?? e.heldAt)}`), { signIn: "expired" })
       if (signInGone(e)) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
       if (e?.bare) throw e
       throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
@@ -4274,6 +4303,10 @@ async function reissued(site, client, getAuth, a, began) {
       refusedOnce(site, a, e)
       const k = refusedKey(site, a.refresh)
       if (refusedRefresh.has(k)) refusedRefresh.set(k, { ...refusedRefresh.get(k), access: a.access, why })
+      // the chat went and was refused now, but the refresh token's refusal
+      // is the one known before: said with its time, not as a new one
+      const at = refusedRefresh.get(k)?.at
+      if (e.known) return { why: `${why}${at ? `, first at ${stampOf(at)}` : ""}; the refresh token was not spent again`, kind: "refresh refused" }
       return { why, kind: "refresh refused" }
     }
     return { why: `renewing it failed: ${e?.said ?? e?.message ?? e}`, kind: "unknown" }

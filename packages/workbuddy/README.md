@@ -168,6 +168,11 @@ check-in say so, and a restart doesn't try it again. The mark is dropped
 when the account is signed in again (other tokens); a network error, a
 timeout, a 429 or a 5xx marks nothing.
 
+Since 0.2.74 an unsent answer says so: it keeps WorkBuddy's words from the
+first refusal and adds `first at <time>; not sent to WorkBuddy`, so in
+magpie's routing records a repeat reads apart from a new refusal. The first
+refusal's answer has no such words.
+
 ## Requests
 
 Chats are chat completions (`@ai-sdk/openai-compatible`) at `<API>/chat/completions`.

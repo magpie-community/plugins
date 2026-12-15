@@ -232,6 +232,42 @@ test("the mark survives a restart, and the restarted plugin asks nothing", async
   expect(of(calls, CHAT_PATH).length).toBe(1)
 })
 
+test("after a restart, a marked account's answer says it went unsent and when WorkBuddy first refused it", async () => {
+  // plugins#2156 (12-15): an account WorkBuddy refused with 12153 and the
+  // later requests magpie routed to it, answered here unsent, read the same
+  // in the routing records. The unsent answer says so, with the first
+  // refusal's time as the state file keeps it.
+  const uid = "restart-unsent"
+  const auth = signedIn(uid)
+  serve({ chat: () => invalidToken(), refresh: revoked12153 })
+  const first = await ask(auth)
+  expect(first.status).toBe(401)
+  expect((await first.json()).error.message).not.toContain("not sent to WorkBuddy")
+  const at = stateOf().sites.workbuddy.invalid[_internal.invalidKey(auth)].at
+
+  const restarted = await load("restart-unsent")
+  const quiet = serve({ chat: () => { throw new Error("a marked account was asked") }, refresh: () => { throw new Error("a marked account was renewed") } })
+  const hooks = await restarted.WorkBuddyAuthPlugin({ client: { auth: { set: async () => {} } } })
+  // magpie's own renewal meets the known refusal: said unsent too
+  const e = await hooks.auth.refresh({ ...auth, expires: Date.now() + 60_000 }).catch((x) => x)
+  expect(e.signIn).toBe("expired")
+  expect(e.message).toContain("not sent to WorkBuddy")
+  expect(stateOf().sites.workbuddy.invalid[_internal.invalidKey(auth)].at).toBe(at)
+
+  const res = await ask(auth, { plugin: restarted.WorkBuddyAuthPlugin })
+  expect(res.status).toBe(401)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  const message = (await res.json()).error.message
+  expect(message).toContain("it refused the refresh token too (refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)), first at ")
+  expect(message).toContain("; not sent to WorkBuddy: this account is held signed out until it is signed in again.")
+  const m = /first at (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) ([+-]\d\d:\d\d)/.exec(message)
+  expect(m).toBeTruthy()
+  expect(Date.parse(`${m[1]}T${m[2]}${m[3]}`)).toBe(Math.floor(at / 1000) * 1000)
+  const usage = await hooks.auth.usage(async () => auth)
+  expect(usage.error).toContain("not sent to WorkBuddy")
+  expect(quiet).toHaveLength(0)
+})
+
 test("a kept live renewal is recovered before a refused stored token, on every path", async () => {
   const site = SITE()
   const setup = (uid) => {
