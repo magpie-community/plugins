@@ -20,6 +20,26 @@
 
 <div id="toolbar" class="toolbar" hidden>
   <label class="control">
+    <span>搜索</span>
+    <input id="q" type="search" placeholder="账号或供应商" autocomplete="off">
+  </label>
+  <label class="control">
+    <span>平台</span>
+    <select id="platform">
+      <option value="">全部平台</option>
+    </select>
+  </label>
+  <label class="control">
+    <span>到期</span>
+    <select id="within">
+      <option value="">不限时间</option>
+      <option value="1">1 天内</option>
+      <option value="3">3 天内</option>
+      <option value="7">7 天内</option>
+      <option value="30">30 天内</option>
+    </select>
+  </label>
+  <label class="control">
     <span>排序</span>
     <select id="sort">
       <option value="soonest">最近到期</option>
@@ -31,6 +51,8 @@
     <input type="checkbox" id="only-expiring">
     <span>只看有积分作废的账户</span>
   </label>
+  <button id="clear-filters" class="link" type="button">清除筛选</button>
+  <span id="result-count" class="result-count"></span>
 </div>
 
 <main id="app" class="app"></main>

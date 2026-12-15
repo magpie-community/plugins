@@ -249,6 +249,60 @@ function maxUsedOf(a) {
 
 const hasExpiry = (a) => (a.windows || []).some((w) => w.runsOutAt)
 
+// 账户上最早的一个到期时刻；没有就返回 Infinity，排在最后。
+function nextExpiryOf(a) {
+  let at = Infinity
+  for (const w of a.windows || []) {
+    const t = time(w.runsOutAt)
+    if (Number.isFinite(t) && t < at) at = t
+  }
+  return at
+}
+
+// 过滤：搜索词、平台、到期范围、只看有作废，四者取交集。
+function filteredAccounts(accounts, now = Date.now()) {
+  const q = String(queryInput?.value || "").trim().toLowerCase()
+  const platform = platformSelect?.value || ""
+  const days = Number(withinSelect?.value || 0)
+  const limit = days > 0 ? now + days * DAY_MS : Infinity
+  return accounts.filter((a) => {
+    if (onlyExpiring.checked && !hasExpiry(a)) return false
+    if (platform && a.provider !== platform) return false
+    if (q) {
+      const hay = [accountName(a), a.providerName, a.provider, a.name, a.plan].join(" ").toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    if (days > 0) {
+      const at = nextExpiryOf(a)
+      if (!(at <= limit)) return false
+    }
+    return true
+  })
+}
+
+// 平台下拉只列出当前真的有的供应商，换数据后保留用户的选择。
+function fillPlatforms(accounts) {
+  if (!platformSelect) return
+  const keep = platformSelect.value
+  const seen = new Map()
+  for (const a of accounts) {
+    if (!a.provider) continue
+    if (!seen.has(a.provider)) seen.set(a.provider, providerName(a))
+  }
+  const options = [...seen.entries()].sort((x, y) => x[1].localeCompare(y[1], "zh-CN"))
+  platformSelect.innerHTML = `<option value="">全部平台</option>` +
+    options.map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("")
+  platformSelect.value = seen.has(keep) ? keep : ""
+}
+
+function clearFilters() {
+  if (queryInput) queryInput.value = ""
+  if (platformSelect) platformSelect.value = ""
+  if (withinSelect) withinSelect.value = ""
+  onlyExpiring.checked = false
+  render()
+}
+
 function tile(label, value, note) {
   return `<div class="tile">
     <span class="tile-label">${esc(label)}</span>
@@ -409,7 +463,7 @@ function expiringRow(e) {
 }
 
 function sortedAccounts(accounts) {
-  const list = onlyExpiring.checked ? accounts.filter(hasExpiry) : [...accounts]
+  const list = [...accounts]
   switch (sortSelect.value) {
     case "provider":
       return list.sort((x, y) => (x.provider || "").localeCompare(y.provider || "") || accountName(x).localeCompare(accountName(y)))

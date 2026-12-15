@@ -151,6 +151,41 @@ h1 {
   cursor: pointer;
 }
 
+.control input[type="search"] {
+  width: 150px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.control input[type="search"]:focus,
+.control select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.link {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.link:hover { border-color: var(--accent); color: var(--accent); }
+
+.result-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 .check { cursor: pointer; }
 
 .app { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
