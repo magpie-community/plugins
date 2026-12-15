@@ -33,6 +33,9 @@ test("package.json: name, page, permissions and files", () => {
   expect(pkg.files).not.toContain("page")
   expect(pkg.files).toContain("page/index.html")
   expect(pkg.files).toContain("page/boot.js")
+  // the sidebar's icon is served with the page, from the page's folder
+  expect(pkg.files).toContain(pkg.magpie.page.icon)
+  expect(pkg.magpie.page.icon.startsWith("page/")).toBe(true)
   for (const f of pkg.files) expect(f.startsWith("test") || f.startsWith("web") || f === "daemon/src").toBe(false)
 })
 

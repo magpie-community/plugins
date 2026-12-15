@@ -8,7 +8,6 @@
     "lib",
     "chat",
     "page",
-    "assets",
     "serve.mjs",
     "start-server.cmd",
     "start-server.vbs",
@@ -50,7 +49,7 @@
         "ja": "チャット"
       },
       "file": "page/index.html",
-      "icon": "assets/icon.svg",
+      "icon": "page/icon.svg",
       "service": {
         "port": 3477,
         "option": "port"
