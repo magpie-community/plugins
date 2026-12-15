@@ -20,16 +20,18 @@
 // This plugin reads that page with a session you keep on disk, and reports the
 // key's state when it has none.
 
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { browserCandidates, openBrowser } from "./browser-runtime.mjs"
+import { browserCandidates, connectCDP, openBrowser, openIsolatedTab } from "./browser-runtime.mjs"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
 const BASE = "https://bailucode.com/openapi/v1"
 const KEY_PAGE = "https://bailucode.com/api_platform/#api-keys"
 const PORTAL = "https://bailucode.com/auth/"
+const LOGIN = `${PORTAL}login?return_url=%2Fauth%2F`
 // The UA and the package's version are the same number.
 const VERSION = (() => {
   try {
@@ -378,7 +380,7 @@ async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
 // Opens the portal in a throwaway Chrome profile, waits for the person to
 // finish the email sign-in there, and hands back the session cookie the
 // browser then holds. Nothing is typed by the plugin.
-async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, browser, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
+async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, browser, url = LOGIN }) {
   const executables = await browserExecutables({ browser })
   if (!executables.length) throw new Error(NO_BROWSER)
   // A shared profile would silently sign the next account in as the last one.
@@ -420,6 +422,87 @@ async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, browser,
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
       } catch {}
     }
+  }
+}
+
+function portalCookies(cookies) {
+  return cookies.filter(c => /^\.?bailucode\.com$/i.test(c.domain) && c.name && c.value && !c.partitionKey)
+    .map(({ name, value, domain, path, secure, httpOnly, sameSite, expires }) => ({
+      name, value, domain, path, secure, httpOnly, sameSite, ...(expires > 0 ? { expires } : {}),
+    }))
+}
+
+const emailOf = email => typeof email === "string" && /^[^\s@]+@[^\s@]+$/.test(email) ? email.toLowerCase() : ""
+const keyOf = auth => auth?.type === "api" ? auth.key : auth?.type === "oauth" ? auth.access : null
+
+const cdpScope = auth => createHash("sha256").update(JSON.stringify([
+  auth.metadata?.browserContextId, auth.accountId, auth.access, auth.refresh,
+])).digest("hex")
+
+async function cdpSignIn(endpoint, timeoutMs, fetchImpl, takeKey) {
+  const conn = await connectCDP(endpoint, { timeout: 5000 })
+  let tab, keepContext = false
+  try {
+    tab = await openIsolatedTab(conn, { url: LOGIN, createContext: true })
+    for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await new Promise(r => setTimeout(r, 500))) {
+      if (!(await tab.pages()).length) throw new Error("登录窗口已关闭")
+      const cookies = portalCookies(await tab.cookies())
+      if (!cookies.length) continue
+      const jar = cookieHeader(cookies)
+      const page = await portalWallet(jar, fetchImpl).catch(() => null)
+      if (!page) continue
+      const accountId = emailOf(page.email)
+      if (!accountId) throw new Error("白鹿通行证没有返回账号邮箱")
+      if (!(await tab.pages()).length) throw new Error("登录窗口已关闭")
+      const access = await takeKey(jar).catch(() => { throw new Error("无法从白鹿门户获取 API key，请检查账号权限后重试。") })
+      if (!(await tab.pages()).length) throw new Error("登录窗口已关闭")
+      keepContext = true
+      return { type: "success", access, refresh: JSON.stringify(cookies), expires: 0, accountId,
+        metadata: { browserContextId: tab.browserContextId } }
+    }
+    throw new Error("等待白鹿通行证登录超时")
+  } finally {
+    try { await tab?.close({ keepContext }) } finally { await conn.close() }
+  }
+}
+
+async function cdpWallet(endpoint, auth, getAuth, fetchImpl, client) {
+  const id = auth.metadata?.browserContextId
+  const expected = emailOf(auth.accountId)
+  if (!endpoint || !id || !expected) throw new Error("缺少 CDP 登录信息")
+  const conn = await connectCDP(endpoint, { timeout: 5000 })
+  let tab, keepContext = false
+  try {
+    const { browserContextIds } = await conn.send("Target.getBrowserContexts")
+    if (!browserContextIds.includes(id)) {
+      const saved = portalCookies(JSON.parse(auth.refresh))
+      if (!saved.length || !client?.auth?.set) throw new Error("无法恢复通行证会话")
+      tab = await openIsolatedTab(conn, { url: "about:blank", createContext: true })
+      await conn.send("Storage.setCookies", {
+        browserContextId: tab.browserContextId,
+        // A Domain attribute turns a host-only cookie into a domain cookie and invalidates __Host- cookies.
+        cookies: saved.map(({ domain, ...c }) => domain.startsWith(".") ? { ...c, domain } : { ...c, url: PORTAL }),
+      })
+      await tab.goto(PORTAL)
+    }
+    const browserContextId = tab?.browserContextId ?? id
+    const cookies = portalCookies((await conn.send("Storage.getCookies", { browserContextId })).cookies)
+    const jar = cookieHeader(cookies)
+    if (!jar) throw new Error("通行证会话已过期")
+    const page = await portalWallet(jar, fetchImpl)
+    if (emailOf(page.email) !== expected) throw new Error("白鹿通行证账号不匹配")
+    if (tab) {
+      const current = await getAuth()
+      if (current?.metadata?.browserContextId !== id || current.accountId !== auth.accountId ||
+          current.access !== auth.access || current.refresh !== auth.refresh) throw new Error("白鹿通行证账号已切换")
+      const body = { ...auth, refresh: JSON.stringify(cookies), metadata: { ...auth.metadata, browserContextId } }
+      const result = await client.auth.set({ path: { id: PROVIDER }, body })
+      if (result?.error || result?.data === false) throw new Error("无法保存通行证会话")
+      keepContext = true
+    }
+    return { ...page, jar }
+  } finally {
+    try { await tab?.close({ keepContext }) } finally { await conn.close() }
   }
 }
 
@@ -515,6 +598,21 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
   const fetchImpl = typeof options.fetch === "function" ? options.fetch : (...args) => globalThis.fetch(...args)
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
   const usageCache = new Map()
+  const pendingWallets = new Map()
+  const cdp = (process.env.BAILUCODE_BROWSER_CDP || "").trim()
+
+  async function takeKey(jar) {
+    const found = await portalKeys(jar, fetchImpl)
+    if (found.error) throw found.error
+    const key = workingKey(found.keys)?.api_key_full
+    if (key) {
+      log("门户里已有可用 key，直接复用")
+      return key
+    }
+    const created = await portalCreateKey(jar, "magpie", fetchImpl)
+    log("门户里没有可用 key，已新建一枚 magpie key")
+    return created
+  }
 
   const metaOf = (auth) => auth?.metadata ?? {}
   const baseOf = (auth) => normalizeBase(metaOf(auth).baseURL || options.baseURL || auth?.baseURL || BASE)
@@ -548,12 +646,21 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     return modelIds(body)
   }
 
-  // The 白鹿通行证 session belongs to the account it was signed in on: the
-  // browser route stores it in that account's own metadata. A file or an env
-  // var is read only when the user names it, so two accounts never trade one
-  // machine's session (and a pasted key never shows someone else's wallet).
+  async function walletFor(auth, getAuth, session) {
+    if (auth.type !== "oauth") return { ...await portalWallet(session, fetchImpl), jar: session }
+    const scope = cdpScope(auth)
+    if (!pendingWallets.has(scope)) {
+      const pending = cdpWallet(cdp, auth, getAuth, fetchImpl, client)
+        .catch(() => { throw new Error("无法验证白鹿通行证会话，请检查 BAILUCODE_BROWSER_CDP 并重新登录。") })
+        .finally(() => pendingWallets.delete(scope))
+      pendingWallets.set(scope, pending)
+    }
+    return pendingWallets.get(scope)
+  }
+
   function readSession(auth) {
     if (options.session === false) return null
+    if (auth.type === "oauth") return auth.refresh
     const kept = auth?.metadata?.session
     if (typeof kept === "string" && kept.trim()) return kept.trim()
     if (typeof options.session === "string" && options.session.trim()) return options.session.trim()
@@ -569,9 +676,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     return null
   }
 
-  // Only when the user asked for a file. The browser route keeps its session
-  // in the account's metadata; the files it used to write are what let two
-  // accounts read one wallet.
+  // A default session file would make unrelated accounts share a wallet.
   function saveSession(cookie) {
     if (typeof options.sessionFile !== "string" || !options.sessionFile.trim()) return
     const file = options.sessionFile
@@ -588,8 +693,9 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     provider: PROVIDER,
     async loader(getAuth) {
       const auth = await getAuth()
-      if (auth?.type !== "api" || !auth.key) return {}
-      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth) }
+      const apiKey = keyOf(auth)
+      if (!apiKey) return {}
+      return { baseURL: baseOf(auth), apiKey, headers: headersOf(auth) }
     },
     methods: [
       {
@@ -617,30 +723,19 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       {
         type: "oauth",
         label: "浏览器登录白鹿通行证（自动取 key + 显示额度）",
-        // magpie 的 oauth 约定：authorize 先交回一个会话（url/instructions/callback），
-        // 真正的等待与取 key 都在 callback 里完成，最后答 { type: "success", key }。
         authorize: async () => ({
-          url: `${PORTAL}login?return_url=%2Fauth%2F`,
-          instructions: "在打开的浏览器里用邮箱验证码登录，插件会自己接住并取回你的 API key",
+          url: cdp ? "" : LOGIN,
+          instructions: cdp ? "请在外部 Chromium 的独立标签页中登录白鹿通行证。" : "在打开的浏览器里用邮箱验证码登录，插件会自己接住并取回你的 API key",
           method: "auto",
           opened: true,
           callback: async () => {
-            // 浏览器登录永远是浏览器登录：插件级 {"session"} / BAILUCODE_SESSION /
-            // sessionFile 属于配置它的那个账号，不能拿来给新账号发 key（复核 point 1）。
-            let jar = null
-            if (!jar) {
-              const opened = await signInWithBrowser({ log, browser: options.browser, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
-              jar = opened.cookie
+            const timeoutMs = Number(options.loginTimeoutMs) || 5 * 60_000
+            if (cdp) {
+              try { return await cdpSignIn(cdp, timeoutMs, fetchImpl, takeKey) }
+              catch (error) { return { type: "failed", error: `BAILUCODE_BROWSER_CDP 登录失败：${error.message}` } }
             }
-            const found = await portalKeys(jar, fetchImpl)
-            if (found.error) throw found.error
-            let key = workingKey(found.keys)?.api_key_full
-            if (key) {
-              log("门户里已有可用 key，直接复用")
-            } else {
-              key = await portalCreateKey(jar, "magpie", fetchImpl)
-              log("门户里没有可用 key，已新建一枚 magpie key")
-            }
+            const { cookie: jar } = await signInWithBrowser({ log, browser: options.browser, timeoutMs })
+            const key = await takeKey(jar)
             saveSession(jar)
             return { type: "success", key, metadata: { browser: "chrome", session: jar } }
           },
@@ -650,18 +745,18 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     // magpie 的卡片：有通行证会话就报额度，没有就只报 key 是否被网关接受。
     async usage(getAuth) {
       const auth = await getAuth()
-      if (auth?.type !== "api" || !auth.key) return null
+      const key = keyOf(auth)
+      if (!key) return null
       const base = baseOf(auth)
-      const key = String(auth.key)
       const session = readSession(auth)
-      const scope = `${base}|${key.slice(-8)}|${session ? "session" : "key"}`
+      const scope = `${base}|${auth.type === "oauth" ? cdpScope(auth) : key.slice(-8)}|${session ? "session" : "key"}`
       const hit = usageCache.get(scope)
       if (hit && Date.now() - hit.at < USAGE_TTL) return hit.value
 
       let value
       if (session) {
         try {
-          const { wallet, html, email } = await portalWallet(session, fetchImpl)
+          const { wallet, html, email } = await walletFor(auth, getAuth, session)
           const windows = quotaWindows(wallet, html)
           value = {
             plan: "白鹿通行证",
@@ -686,10 +781,11 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
               ? { plan: "白鹿通行证", error: CLOUDFLARE_HINT }
               : { plan: "白鹿通行证", error: error?.message || "读不到门户额度" }
           log(`BAILU: quota failed — ${error?.message || error}`)
+          if (auth.type === "oauth") return value
         }
       } else {
         try {
-          const ids = await listModels(base, auth.key, headersOf(auth))
+          const ids = await listModels(base, key, headersOf(auth))
           value = { plan: "BAILU Open Platform", windows: [], ...(ids.length ? {} : { error: "key 看不到任何模型" }) }
           log(`BAILU: key accepted, ${ids.length} model(s) visible`)
         } catch (error) {
@@ -709,13 +805,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     // 另有 credit / streak / message / until（厂商自己的一天什么时候翻）。
     async checkin(getAuth) {
       const auth = await getAuth()
-      if (auth?.type !== "api" || !auth.key) return { outcome: "ineligible", message: "还没有登录" }
-      const jar = readSession(auth)
-      if (!jar) return { outcome: "ineligible", message: "没有通行证会话：先走一次「浏览器登录」" }
+      if (!keyOf(auth)) return { outcome: "ineligible", message: "还没有登录" }
+      const session = readSession(auth)
+      if (!session) return { outcome: "ineligible", message: "没有通行证会话：先走一次「浏览器登录」" }
       const midnight = nextPortalMidnight()
-      let wallet
+      let wallet, jar
       try {
-        wallet = (await portalWallet(jar, fetchImpl)).wallet
+        ;({ wallet, jar } = await walletFor(auth, getAuth, session))
       } catch (error) {
         return { outcome: "failed", message: error?.message || "读不到门户", until: midnight }
       }
@@ -794,9 +890,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       async models(provider, { auth } = {}) {
         const base = baseOf(auth) || provider?.api || BASE
         const npm = npmOf(auth)
-        if (auth?.type === "api" && auth.key) {
+        const key = keyOf(auth)
+        if (key) {
           try {
-            const found = await listModels(base, auth.key, headersOf(auth))
+            const found = await listModels(base, key, headersOf(auth))
             if (found.length) return Object.fromEntries(found.map((model) => modelEntry(model, base, npm)))
             log("BAILU: the key's model list came back empty; keeping the known list")
           } catch (error) {
