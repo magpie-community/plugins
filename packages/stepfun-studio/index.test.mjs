@@ -90,7 +90,7 @@ test("rowFromStudioModel exposes limits and tool capability", () => {
   })
   assert.equal(row.id, "step-5")
   assert.equal(row.name, "Step 5")
-  assert.equal(row.limit.context, 200000)
+  assert.equal(row.limit.context, 1024000)
   assert.equal(row.limit.output, 64000)
   assert.equal(row.tool_call, true)
   assert.equal(row.capabilities.toolcall, true)
@@ -678,6 +678,284 @@ test("provider fetch retries safety review failures with a smaller payload", asy
     assert.ok(secondBytes < firstBytes)
     assert.match(streamBodies[1].chat.content, /LATEST_SAFETY$/)
     assert.match(streamBodies[1].chat.content, /OLDER CONVERSATION OMITTED/)
+  })
+})
+
+function streamSse(deltas = ["ok"]) {
+  let sse = 'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n'
+  for (const delta of deltas) sse += `data: ${JSON.stringify({ type: "text_delta", data: { delta } })}\n\n`
+  sse += 'data: {"type":"final","data":{"usage":{"tokens_in":"10","tokens_out":"2","cached_tokens":"0"}}}\n\n'
+  sse += 'data: {"type":"done","data":{"final_status":"MESSAGE_STATUS_SUCCESS"}}\n\n'
+  return sse
+}
+
+function statefulFixture({ onStream } = {}) {
+  const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
+  const state = { createCount: 0, deleteCount: 0, streamBodies: [] }
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes("CreateConversation")) {
+      state.createCount += 1
+      return jsonResponse({ conversation: { conversation_id: `c${state.createCount}` } })
+    }
+    if (u.includes("DeleteConversation")) {
+      state.deleteCount += 1
+      return jsonResponse({})
+    }
+    if (u.includes("StopRun")) return jsonResponse({})
+    if (u.includes("/studio/stream")) {
+      const body = JSON.parse(init.body)
+      state.streamBodies.push(body)
+      if (onStream) {
+        const custom = await onStream(body, state)
+        if (custom) return custom
+      }
+      return new Response(streamSse(), { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    throw new Error("unexpected request " + u)
+  }
+  return { login, state, fetchMock }
+}
+
+async function callPluginFetch(login, fetchMock, body) {
+  const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+  const auth = { type: "api", key: "stateful-test-key", metadata: { site: "cn", login } }
+  const loader = await plugin.auth.loader(async () => auth)
+  const res = await loader.fetch("https://studio.stepfun.com/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+  const text = await res.text()
+  return { status: res.status, text }
+}
+
+test("stateful reuse sends only the new user message with the same conversation id", async () => {
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 1)
+    assert.equal(state.streamBodies[0].conversation_id, "c1")
+    assert.equal(state.streamBodies[0].chat.content, "q1")
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.equal(state.streamBodies[1].chat.content, "q2")
+    assert.match(state.streamBodies[1].chat.system_prompt, /SYSTEM RULES/)
+    assert.doesNotMatch(state.streamBodies[1].chat.content, /q1/)
+    assert.equal(state.deleteCount, 0)
+  })
+})
+
+test("stateful reuse sends a tool result without resending history and keeps the tool name", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 1) {
+        return new Response(streamSse(['{"name":"Read","arguments":{"file_path":"a.txt"}}']), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        })
+      }
+      return undefined
+    },
+  })
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "Read",
+        description: "Read a local file",
+        parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] },
+      },
+    },
+  ]
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.match(first.text, /"name":"Read"/)
+    assert.equal(state.createCount, 1)
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } }],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.match(state.streamBodies[1].chat.content, /^\[TOOL RESULT: Read\]\nhello from file/)
+    assert.doesNotMatch(state.streamBodies[1].chat.content, /read a\.txt/)
+    assert.match(state.streamBodies[1].chat.system_prompt, /- Read: Read a local file/)
+  })
+})
+
+test("stateful reuse works for non-streaming requests too", async () => {
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: false,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.equal(state.createCount, 1)
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: false,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.equal(state.streamBodies[1].chat.content, "q2")
+  })
+})
+
+test("stateful reuse does not persist a conversation after intercepting a native tool call", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 1) {
+        const sse =
+          'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n' +
+          'data: {"type":"tool_call_start","data":{"block_index":0,"tool_name":"Read","arguments_json":""}}\n\n' +
+          'data: {"type":"tool_call_delta","data":{"block_index":0,"delta":"{\\"file_path\\":\\"a.txt\\"}"}}\n\n' +
+          'data: {"type":"done","data":{"final_status":"MESSAGE_STATUS_SUCCESS"}}\n\n'
+        return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+      }
+      return undefined
+    },
+  })
+  const tools = [
+    {
+      type: "function",
+      function: { name: "Read", description: "Read a local file", parameters: { type: "object", properties: {} } },
+    },
+  ]
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.match(first.text, /"name":"Read"/)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(state.createCount, 1)
+    assert.equal(state.deleteCount, 1)
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } }],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 2)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c2")
+    assert.match(state.streamBodies[1].chat.content, /CONVERSATION SO FAR/)
+  })
+})
+
+test("stateful reuse falls back to a fresh conversation when the stored conversation is rejected", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 2) {
+        return jsonResponse({ biz_code: "INVALID_REQUEST", message: "conversation not found" }, 400)
+      }
+      return undefined
+    },
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 2)
+    assert.equal(state.streamBodies.length, 3)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.equal(state.streamBodies[2].conversation_id, "c2")
+    assert.match(state.streamBodies[2].chat.content, /CONVERSATION SO FAR/)
+    assert.match(state.streamBodies[2].chat.content, /q1/)
+    assert.match(state.streamBodies[2].chat.content, /q2/)
   })
 })
 

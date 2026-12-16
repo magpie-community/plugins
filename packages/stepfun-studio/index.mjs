@@ -24,7 +24,7 @@
 // 非官方插件：接口取自 Studio 网页端，服务端变动可能让它失效；用套餐的
 // 网页额度跑第三方客户端是否被 StepFun 条款允许由使用者自行判断。
 
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { homedir as osHomedir } from "node:os"
 import { join } from "node:path"
@@ -78,24 +78,21 @@ const MAX_LOGIN_WAIT_MS = 15 * 60 * 1000
 const STUDIO_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-// Studio 的 /studio/stream 请求体上限是 1 MiB；按实际代码/中文密度折算大约
-// 只能装 20 万 token，模型原生的 1M token 上下文在这条链路上用不到。对外按
-// 保守的 200k 标注，让客户端在插件被迫裁剪历史之前主动压缩。
-const STUDIO_EFFECTIVE_CONTEXT_TOKENS = 200000
-
-// Studio Playground 的输出上限（max_tokens 上限 64000）。
+// Studio Playground 的模型上限。Studio 自己的配置只给 max_tokens 上限（64000），
+// 上下文窗口取 StepCode 客户端模型表里的数字；会话复用后历史保存在 Studio
+// 服务端，多轮对话可以真正用到这些原生上下文窗口。
 const KNOWN_LIMITS = {
-  "step-5": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
-  "step-5-preview": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
-  "step-3.7-flash": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
-  "step-3.5-flash-2603": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
+  "step-5": { context: 1024000, output: 64000 },
+  "step-5-preview": { context: 1024000, output: 64000 },
+  "step-3.7-flash": { context: 262144, output: 64000 },
+  "step-3.5-flash-2603": { context: 262144, output: 64000 },
 }
 
 const STATIC_MODELS = [
-  { id: "step-5", name: "Step 5", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
-  { id: "step-5-preview", name: "Step 5 Preview", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
-  { id: "step-3.7-flash", name: "Step 3.7 Flash", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
-  { id: "step-3.5-flash-2603", name: "Step 3.5 Flash", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
+  { id: "step-5", name: "Step 5", context: 1024000, output: 64000, reasoning: true },
+  { id: "step-5-preview", name: "Step 5 Preview", context: 1024000, output: 64000, reasoning: true },
+  { id: "step-3.7-flash", name: "Step 3.7 Flash", context: 262144, output: 64000, reasoning: true },
+  { id: "step-3.5-flash-2603", name: "Step 3.5 Flash", context: 262144, output: 64000, reasoning: true },
 ]
 
 function num(value) {
@@ -230,7 +227,10 @@ let nowImpl = () => Date.now()
 
 // 测试钩子：把网络、文件系统和 home 目录注入成可替换实现，测试不碰真实账号与网络。
 function setTestHooks(hooks = {}) {
-  if ("fetch" in hooks) fetchImpl = hooks.fetch ?? globalThis.fetch
+  if ("fetch" in hooks) {
+    fetchImpl = hooks.fetch ?? globalThis.fetch
+    statefulConversations.clear()
+  }
   if ("homedirPath" in hooks) homedirPath = hooks.homedirPath ?? osHomedir()
   if ("readFile" in hooks) readFileImpl = hooks.readFile ?? readFileSync
   if ("now" in hooks) nowImpl = hooks.now ?? (() => Date.now())
@@ -1479,21 +1479,26 @@ function fitStudioContent({ rest, toolNames, latestIsTool, hasTools, maxJsonByte
   return contentFor(start)
 }
 
+function splitPromptMessages(messages) {
+  const systemMessages = []
+  const rest = []
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!message || typeof message !== "object") continue
+    const role = message.role
+    if (role === "system" || role === "developer") systemMessages.push(message)
+    else rest.push(message)
+  }
+  return { systemMessages, rest }
+}
+
 function studioChatFromRequest(body, options = {}) {
   const maxBodyBytes = num(options?.maxBodyBytes) ?? STUDIO_REQUEST_BODY_BUDGET_BYTES
   const modelId = String(body?.model ?? "").trim()
-  const allMessages = Array.isArray(body?.messages) ? body.messages : []
+  const { systemMessages, rest } = splitPromptMessages(body?.messages)
   const systemParts = []
-  const rest = []
-  for (const message of allMessages) {
-    if (!message || typeof message !== "object") continue
-    const role = message.role
-    if (role === "system" || role === "developer") {
-      const text = textOfContent(message.content)
-      if (text) systemParts.push(text)
-      continue
-    }
-    rest.push(message)
+  for (const message of systemMessages) {
+    const text = textOfContent(message.content)
+    if (text) systemParts.push(text)
   }
   const toolChoice = body?.tool_choice
   const toolsDisabled = toolChoice === "none" || (toolChoice && typeof toolChoice === "object" && toolChoice.type === "none")
@@ -1547,7 +1552,7 @@ function studioChatFromRequest(body, options = {}) {
     else delete chat.system_prompt
   }
   const contentBudget = maxBodyBytes - studioChatRequestBytes(chat)
-  const toolNames = collectToolNames(rest)
+  const toolNames = collectToolNames(rest, new Map(options?.toolNames ?? []))
   const content = rest.length
     ? fitStudioContent({
         rest,
@@ -1683,7 +1688,20 @@ function cleanupConversation(auth, cid, messageId, aborted) {
   })()
 }
 
-function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabled, localToolNames, promptText, cachedPromptTokens, releaseSlot }) {
+function createOpenAIStream({
+  auth,
+  upstream,
+  modelName,
+  cid,
+  signal,
+  toolsEnabled,
+  localToolNames,
+  promptText,
+  cachedPromptTokens,
+  releaseSlot,
+  onDone,
+  onFailed,
+}) {
   const encoder = new TextEncoder()
   const id = `chatcmpl-${randomBytes(12).toString("hex")}`
   const created = Math.floor(Date.now() / 1000)
@@ -1692,12 +1710,19 @@ function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabl
   let usage
   let cancelled = false
   let cleaned = false
+  let failed = false
+  let terminalSeen = false
   let reader
 
-  const cleanup = (aborted) => {
+  const cleanup = ({ aborted = false, persist = false } = {}) => {
     if (cleaned) return
     cleaned = true
-    Promise.resolve(cleanupConversation(auth, cid, messageId, aborted))
+    try {
+      if (persist) onDone?.()
+      else onFailed?.()
+    } catch {}
+    const task = persist ? undefined : cleanupConversation(auth, cid, messageId, aborted)
+    Promise.resolve(task)
       .catch(() => undefined)
       .finally(() => {
         try {
@@ -1809,8 +1834,10 @@ function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabl
                 if (parser) parser.push(data.delta)
                 else chunk({ content: data.delta })
               } else if (type === "final") {
+                terminalSeen = true
                 usage = usageOf(data.usage)
               } else if (type === "error") {
+                failed = true
                 send({
                   error: {
                     message: String(data.message ?? data.error ?? "StepFun Studio 返回了错误"),
@@ -1819,6 +1846,7 @@ function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabl
                 })
                 done = true
               } else if (type === "done") {
+                terminalSeen = true
                 finalStatus = data.final_status
                 done = true
               }
@@ -1844,6 +1872,7 @@ function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabl
             } catch {}
           }
         } catch (error) {
+          failed = true
           if (!cancelled) {
             try {
               send({
@@ -1854,7 +1883,17 @@ function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabl
             } catch {}
           }
         } finally {
-          cleanup(cancelled || Boolean(signal?.aborted) || interceptedNative)
+          const persist =
+            !failed &&
+            !cancelled &&
+            !signal?.aborted &&
+            !interceptedNative &&
+            terminalSeen &&
+            !isFailedFinalStatus(finalStatus)
+          cleanup({
+            aborted: cancelled || Boolean(signal?.aborted) || interceptedNative || failed || !terminalSeen,
+            persist,
+          })
           if (reader) {
             try {
               await reader.cancel()
@@ -1864,7 +1903,7 @@ function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabl
       },
       cancel() {
         cancelled = true
-        cleanup(true)
+        cleanup({ aborted: true, persist: false })
         if (reader) {
           try {
             reader.cancel().catch(() => {})
@@ -1931,6 +1970,146 @@ async function chatCompletions(auth, body, signal) {
   }
 }
 
+
+const STATEFUL_MAX_ENTRIES = 32
+const STATEFUL_TTL_MS = 30 * 60 * 1000
+const statefulConversations = new Map()
+
+function statefulAccountKey(auth) {
+  return String(auth?.key ?? auth?.metadata?.login?.uid ?? "default")
+}
+
+function statefulEntries(auth) {
+  const key = statefulAccountKey(auth)
+  let list = statefulConversations.get(key)
+  if (!list) {
+    list = []
+    statefulConversations.set(key, list)
+  }
+  return list
+}
+
+function sweepStatefulConversations(auth) {
+  const list = statefulEntries(auth)
+  const now = nowImpl()
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const entry = list[index]
+    if (!entry.busy && now - entry.updatedAt > STATEFUL_TTL_MS) {
+      list.splice(index, 1)
+      cleanupConversation(auth, entry.cid, undefined, false).catch(() => {})
+    }
+  }
+  return list
+}
+
+function removeStatefulEntry(auth, entry, deleteConversation = true) {
+  const list = statefulEntries(auth)
+  const index = list.indexOf(entry)
+  if (index >= 0) list.splice(index, 1)
+  if (deleteConversation && entry?.cid) {
+    cleanupConversation(auth, entry.cid, undefined, false).catch(() => {})
+  }
+}
+
+function trimStatefulEntries(auth, list, keep) {
+  while (list.length > STATEFUL_MAX_ENTRIES) {
+    const index = list.findIndex((item) => !item.busy && item !== keep)
+    if (index < 0) break
+    const [old] = list.splice(index, 1)
+    cleanupConversation(auth, old.cid, undefined, false).catch(() => {})
+  }
+}
+
+function addStatefulEntry(auth, entry) {
+  const list = sweepStatefulConversations(auth)
+  list.push(entry)
+  trimStatefulEntries(auth, list, entry)
+  return entry
+}
+
+function commitStatefulEntry(auth, entry, hashes) {
+  entry.hashes = hashes
+  entry.updatedAt = nowImpl()
+  entry.busy = false
+  const list = statefulEntries(auth)
+  const index = list.indexOf(entry)
+  if (index < 0) {
+    list.push(entry)
+  } else if (index !== list.length - 1) {
+    list.splice(index, 1)
+    list.push(entry)
+  }
+  trimStatefulEntries(auth, list, entry)
+}
+
+// 客户端的对话历史每轮都会重发；用消息签名定位同一个 Studio 会话，
+// 命中时只发送最后新增的那条 user/tool 消息。
+function stateMessageSignature(message) {
+  const role = String(message?.role ?? "")
+  const content = JSON.stringify(message?.content ?? null)
+  if (role === "assistant") {
+    const calls = Array.isArray(message?.tool_calls)
+      ? message.tool_calls.map((call) => ({
+          name: call?.function?.name ?? call?.name ?? "",
+          arguments: call?.function?.arguments ?? call?.arguments ?? "",
+        }))
+      : []
+    return `${role}\u0000${content}\u0000${JSON.stringify(calls)}`
+  }
+  if (role === "tool") return `${role}\u0000${message?.name ?? ""}\u0000${content}`
+  return `${role}\u0000${content}`
+}
+
+function stateMessageHashes(messages) {
+  return messages.map((message) =>
+    createHash("sha256").update(stateMessageSignature(message)).digest("base64url"),
+  )
+}
+
+function continuationMessages(newMessages) {
+  if (!Array.isArray(newMessages) || !newMessages.length) return undefined
+  const last = newMessages[newMessages.length - 1]
+  if (!last || (last.role !== "user" && last.role !== "tool")) return undefined
+  for (let index = 0; index < newMessages.length - 1; index += 1) {
+    if (newMessages[index]?.role !== "assistant") return undefined
+  }
+  return [last]
+}
+
+function findStatefulMatch(auth, modelId, rest, hashes) {
+  const list = sweepStatefulConversations(auth)
+  let best
+  for (const entry of list) {
+    if (entry.busy || entry.modelId !== modelId || entry.site !== siteOf(auth)) continue
+    if (!entry.hashes?.length || entry.hashes.length >= hashes.length) continue
+    let matches = true
+    for (let index = 0; index < entry.hashes.length; index += 1) {
+      if (entry.hashes[index] !== hashes[index]) {
+        matches = false
+        break
+      }
+    }
+    if (!matches) continue
+    const others = continuationMessages(rest.slice(entry.hashes.length))
+    if (!others) continue
+    if (!best || entry.hashes.length > best.entry.hashes.length) best = { entry, others }
+  }
+  return best
+}
+
+function buildStatefulPayload(body, others, rest) {
+  const { systemMessages } = splitPromptMessages(body?.messages)
+  const toolNames = collectToolNames(rest)
+  return studioChatFromRequest(
+    { ...body, messages: [...systemMessages, ...others] },
+    { toolNames },
+  )
+}
+
+function isFailedFinalStatus(status) {
+  return status === "MESSAGE_STATUS_FAILED" || status === "MESSAGE_STATUS_CENSORED"
+}
+
 function studioPromptText(payload) {
   return [payload.chat.system_prompt, payload.chat.content].filter(Boolean).join("\n")
 }
@@ -1954,36 +2133,65 @@ ${payload.chat.content}`
 async function chatCompletionsInner(auth, body, signal, control) {
   const modelId = String(body?.model ?? "").trim()
   if (!modelId) return openAiErrorResponse(400, "缺少 model", "invalid_model")
-  let payload = studioChatFromRequest(body)
+
+  const { rest } = splitPromptMessages(body?.messages)
+  const restHashes = stateMessageHashes(rest)
+  const match = findStatefulMatch(auth, modelId, rest, restHashes)
+  let activeEntry
+  let reuseAttempt = false
+  let payload
+  if (match) {
+    const continuation = buildStatefulPayload(body, match.others, rest)
+    if (continuation.content.trim()) {
+      activeEntry = match.entry
+      activeEntry.busy = true
+      reuseAttempt = true
+      payload = continuation
+    }
+  }
+  if (!payload) payload = studioChatFromRequest(body)
   if (!payload.content.trim()) return openAiErrorResponse(400, "messages 里没有可发送的文本", "empty_prompt")
+
   let promptText = studioPromptText(payload)
   let cachedPromptTokens = estimatePromptCache(auth?.key, promptText)
   rememberPrompt(auth?.key, promptText)
+  const applyPayload = (next) => {
+    payload = next
+    promptText = studioPromptText(payload)
+    cachedPromptTokens = estimatePromptCache(auth?.key, promptText)
+    rememberPrompt(auth?.key, promptText)
+  }
 
-  // 1. 建一个临时 Studio 会话，2. 发起 Studio 聊天流；并发限流时退避重试
+  // 1. 新对话建临时 Studio 会话；同一会话后续轮次复用 conversation_id，
+  //    只发送新增的一条 user/tool 消息，之前的历史由 Studio 服务端保存。
   let cid
   let upstream
   let censorFallbackUsed = false
   let safetyFallbackUsed = false
+  let reuseFallbackUsed = false
   for (let attempt = 0; ; attempt += 1) {
-    try {
-      const created = await callStudio(auth, "CreateConversation", { type: 1 }, signal)
-      cid = created?.conversation?.conversation_id ?? created?.conversation?.conversationId
-      if (!cid) return openAiErrorResponse(502, "StepFun Studio 没有返回会话编号", "studio_no_conversation")
-      cid = String(cid)
-    } catch (error) {
-      if (error?.signIn === "expired" || error?.httpStatus === 401) {
-        return openAiErrorResponse(401, "StepFun Studio 登录已过期，请重新登录 stepfun-studio", "invalid_api_key")
-      }
-      if (isStudioRateLimited(error) && attempt < MAX_RATE_LIMIT_RETRIES) {
-        try {
-          await pause(retryDelayMs(attempt), signal)
-        } catch {
-          return openAiErrorResponse(499, "请求已取消", "aborted")
+    if (reuseAttempt) {
+      cid = String(activeEntry.cid)
+    } else {
+      try {
+        const created = await callStudio(auth, "CreateConversation", { type: 1 }, signal)
+        cid = created?.conversation?.conversation_id ?? created?.conversation?.conversationId
+        if (!cid) return openAiErrorResponse(502, "StepFun Studio 没有返回会话编号", "studio_no_conversation")
+        cid = String(cid)
+      } catch (error) {
+        if (error?.signIn === "expired" || error?.httpStatus === 401) {
+          return openAiErrorResponse(401, "StepFun Studio 登录已过期，请重新登录 stepfun-studio", "invalid_api_key")
         }
-        continue
+        if (isStudioRateLimited(error) && attempt < MAX_RATE_LIMIT_RETRIES) {
+          try {
+            await pause(retryDelayMs(attempt), signal)
+          } catch {
+            return openAiErrorResponse(499, "请求已取消", "aborted")
+          }
+          continue
+        }
+        return openAiErrorResponse(error?.httpStatus ?? 502, error?.message ?? "StepFun Studio 建会话失败", error?.bizCode)
       }
-      return openAiErrorResponse(error?.httpStatus ?? 502, error?.message ?? "StepFun Studio 建会话失败", error?.bizCode)
     }
 
     try {
@@ -1993,6 +2201,44 @@ async function chatCompletionsInner(auth, body, signal, control) {
         signal ? AbortSignal.any([signal, AbortSignal.timeout(STREAM_TIMEOUT_MS)]) : AbortSignal.timeout(STREAM_TIMEOUT_MS),
       )
     } catch (error) {
+      if (reuseAttempt) {
+        if (error?.signIn === "expired" || error?.httpStatus === 401) {
+          const old = activeEntry
+          activeEntry = undefined
+          reuseAttempt = false
+          if (old) removeStatefulEntry(auth, old, false)
+          return openAiErrorResponse(401, "StepFun Studio 登录已过期，请重新登录 stepfun-studio", "invalid_api_key")
+        }
+        if (isStudioRateLimited(error) && attempt < MAX_RATE_LIMIT_RETRIES && !signal?.aborted) {
+          try {
+            await pause(retryDelayMs(attempt), signal)
+          } catch {
+            const old = activeEntry
+            activeEntry = undefined
+            reuseAttempt = false
+            if (old) removeStatefulEntry(auth, old, false)
+            return openAiErrorResponse(499, "请求已取消", "aborted")
+          }
+          continue
+        }
+        if (!signal?.aborted && !reuseFallbackUsed) {
+          reuseFallbackUsed = true
+          const old = activeEntry
+          activeEntry = undefined
+          reuseAttempt = false
+          if (old) removeStatefulEntry(auth, old, true)
+          payload = studioChatFromRequest(body)
+          if (!payload.content.trim()) return openAiErrorResponse(400, "messages 里没有可发送的文本", "empty_prompt")
+          applyPayload(payload)
+          continue
+        }
+        const old = activeEntry
+        activeEntry = undefined
+        reuseAttempt = false
+        if (old) removeStatefulEntry(auth, old, signal?.aborted)
+        if (signal?.aborted) return openAiErrorResponse(499, "请求已取消", "aborted")
+        return openAiErrorResponse(502, error?.message ?? "StepFun Studio 请求失败", error?.bizCode)
+      }
       cleanupConversation(auth, cid, undefined, true)
       cid = undefined
       if (error?.signIn === "expired") {
@@ -2011,17 +2257,66 @@ async function chatCompletionsInner(auth, body, signal, control) {
 
     if (!upstream.ok) {
       const errorBody = await readJson(upstream).catch(() => undefined)
-      cleanupConversation(auth, cid, undefined, true)
-      cid = undefined
       const code = errorBody?.biz_code || errorBody?.code
       const status = studioErrorStatus(undefined, errorBody)
       const message = studioErrorMessage(errorBody, `StepFun Studio 返回 HTTP ${upstream.status}`)
+      if (reuseAttempt) {
+        if (upstream.status === 401) {
+          const old = activeEntry
+          activeEntry = undefined
+          reuseAttempt = false
+          if (old) removeStatefulEntry(auth, old, false)
+          return openAiErrorResponse(401, "StepFun Studio 登录已过期，请重新登录 stepfun-studio", "invalid_api_key")
+        }
+        if (code === "CENSORED" && !censorFallbackUsed && payload.chat.system_prompt) {
+          censorFallbackUsed = true
+          moveSystemPromptIntoContent(payload)
+          applyPayload(payload)
+          continue
+        }
+        const rateLimited = code === "STUDIO_RATE_LIMITED" || upstream.status === 429
+        if (rateLimited && attempt < MAX_RATE_LIMIT_RETRIES && !signal?.aborted) {
+          try {
+            await pause(retryDelayMs(attempt), signal)
+          } catch {
+            const old = activeEntry
+            activeEntry = undefined
+            reuseAttempt = false
+            if (old) removeStatefulEntry(auth, old, false)
+            return openAiErrorResponse(499, "请求已取消", "aborted")
+          }
+          continue
+        }
+        if (!reuseFallbackUsed && !signal?.aborted) {
+          reuseFallbackUsed = true
+          const old = activeEntry
+          activeEntry = undefined
+          reuseAttempt = false
+          if (old) removeStatefulEntry(auth, old, true)
+          const safetyFailure =
+            upstream.status === 502 && (code === "INTERNAL" || /safety review failed/i.test(String(message)))
+          payload = studioChatFromRequest(
+            body,
+            safetyFailure ? { maxBodyBytes: STUDIO_SAFETY_FALLBACK_BUDGET_BYTES } : undefined,
+          )
+          if (!payload.content.trim()) return openAiErrorResponse(400, "messages 里没有可发送的文本", "empty_prompt")
+          if (safetyFailure) safetyFallbackUsed = true
+          applyPayload(payload)
+          continue
+        }
+        const old = activeEntry
+        activeEntry = undefined
+        reuseAttempt = false
+        if (old) removeStatefulEntry(auth, old, false)
+        if (signal?.aborted) return openAiErrorResponse(499, "请求已取消", "aborted")
+        return openAiErrorResponse(status === 200 ? 502 : status, message, typeof code === "string" ? code : undefined)
+      }
+      cleanupConversation(auth, cid, undefined, true)
+      cid = undefined
       if (code === "CENSORED" && !censorFallbackUsed && payload.chat.system_prompt) {
         censorFallbackUsed = true
         moveSystemPromptIntoContent(payload)
-        promptText = studioPromptText(payload)
-        cachedPromptTokens = estimatePromptCache(auth?.key, promptText)
-        rememberPrompt(auth?.key, promptText)
+        applyPayload(payload)
         continue
       }
       const safetyFailure =
@@ -2032,9 +2327,7 @@ async function chatCompletionsInner(auth, body, signal, control) {
         if (smaller.content.trim() && smaller.chat.content !== payload.chat.content) {
           safetyFallbackUsed = true
           payload = smaller
-          promptText = studioPromptText(payload)
-          cachedPromptTokens = estimatePromptCache(auth?.key, promptText)
-          rememberPrompt(auth?.key, promptText)
+          applyPayload(payload)
           continue
         }
       }
@@ -2050,10 +2343,39 @@ async function chatCompletionsInner(auth, body, signal, control) {
       return openAiErrorResponse(status === 200 ? 502 : status, message, typeof code === "string" ? code : undefined)
     }
     if (!upstream.body) {
+      if (activeEntry) {
+        const old = activeEntry
+        activeEntry = undefined
+        reuseAttempt = false
+        removeStatefulEntry(auth, old, false)
+      }
       cleanupConversation(auth, cid, undefined, true)
       return openAiErrorResponse(502, "StepFun Studio 没有返回响应体", "studio_empty")
     }
     break
+  }
+
+  const session = {
+    commit() {
+      if (activeEntry) commitStatefulEntry(auth, activeEntry, restHashes)
+      else {
+        addStatefulEntry(auth, {
+          cid,
+          site: siteOf(auth),
+          modelId,
+          hashes: restHashes,
+          updatedAt: nowImpl(),
+          busy: false,
+        })
+      }
+    },
+    discard() {
+      if (activeEntry) {
+        const entry = activeEntry
+        activeEntry = undefined
+        removeStatefulEntry(auth, entry, false)
+      }
+    },
   }
 
   // 3a. 非流式：把 SSE 收集成一条完成的 chat.completion
@@ -2138,6 +2460,7 @@ async function chatCompletionsInner(auth, body, signal, control) {
         }
       }
     } catch (error) {
+      session.discard()
       cleanupConversation(auth, cid, messageId, true)
       return openAiErrorResponse(502, error?.message ?? "StepFun Studio 流中断", "studio_stream_error")
     }
@@ -2145,7 +2468,12 @@ async function chatCompletionsInner(auth, body, signal, control) {
     if (!usage && (toolCalls.length || interceptedNative)) {
       usage = estimateUsage(promptText, completionParts, cachedPromptTokens)
     }
-    cleanupConversation(auth, cid, messageId, interceptedNative)
+    if (!interceptedNative && !isFailedFinalStatus(finalStatus)) {
+      session.commit()
+    } else {
+      session.discard()
+      cleanupConversation(auth, cid, messageId, true)
+    }
     const message = { role: "assistant", content: text }
     if (reasoning) message.reasoning_content = reasoning
     if (toolCalls.length) {
@@ -2176,14 +2504,30 @@ async function chatCompletionsInner(auth, body, signal, control) {
 
   // 3b. 流式：转成 OpenAI chat.completion.chunk SSE
   control.handoff()
-  return new Response(createOpenAIStream({ auth, upstream, modelName: modelId, cid, signal, toolsEnabled: payload.hasTools, localToolNames: payload.toolNames, promptText, cachedPromptTokens, releaseSlot: control.release }), {
-    status: 200,
-    headers: {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache, no-transform",
-      connection: "keep-alive",
+  return new Response(
+    createOpenAIStream({
+      auth,
+      upstream,
+      modelName: modelId,
+      cid,
+      signal,
+      toolsEnabled: payload.hasTools,
+      localToolNames: payload.toolNames,
+      promptText,
+      cachedPromptTokens,
+      releaseSlot: control.release,
+      onDone: () => session.commit(),
+      onFailed: () => session.discard(),
+    }),
+    {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+      },
     },
-  })
+  )
 }
 
 function makeFetch(auth) {

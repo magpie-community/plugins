@@ -9,7 +9,7 @@
 Studio 的「专属创作额度」（订阅套餐附带的 40%）只走 Studio 自己的网页接口，与 StepPlan / 按量付费 API 是两套账。本插件复用你的 StepFun 账号 Oasis 会话，把 Studio Playground 的聊天流转换成 OpenAI 兼容的 `/chat/completions`：
 
 - **模型列表**：调用 `GetStudioPlaygroundConfig`，列出 Studio Playground 当前可用的模型（`step-5`、`step-5-preview`、`step-3.7-flash`、`step-3.5-flash-2603`）。
-- **流式对话**：每次请求先建一个临时 Studio 会话（`CreateConversation`），调用 `/api/stdhttp/v1/studio/stream` 拿 SSE，把 `text_delta` / `reasoning_delta` 转成 OpenAI `chat.completion.chunk`；结束后删除这个临时会话（`DeleteConversation`）。中断请求时会先 `StopRun`。
+- **流式对话 / 会话复用**：首轮新建 Studio 会话（`CreateConversation`），调用 `/api/stdhttp/v1/studio/stream` 拿 SSE，把 `text_delta` / `reasoning_delta` 转成 OpenAI `chat.completion.chunk`。同一对话的后续轮次按消息前缀匹配复用同一个 `conversation_id`，只发送新增的 user/tool 消息，历史由 Studio 服务端保存；因此多轮对话可以用到模型原生上下文窗口，而不是每轮把整段历史塞进 1 MiB 的请求体。会话缓存有 30 分钟 TTL 和 32 条上限，过期/淘汰/前缀不匹配时会删除旧会话并新建；请求中断时仍会 `StopRun` / `DeleteConversation`。
 - **额度卡片**：读取 `QueryStudioRateLimit` 与 `GetStepPlanStatus`，显示：
   - `Studio 创作额度`：套餐的 Studio 创作额度（`credit_rate_limit.subscription_credit_left_rate`），月度重置。
   - `Studio 免费额度`：Studio 的免费额度（`free_rate`）；Studio 会先用这一份。
@@ -79,13 +79,14 @@ Studio 的接口本身不接收调用方传入的工具定义，插件用**提�
 
 Studio 套餐的并发上限是 12 个请求。Claude Code / ZCode 同时跑多个子代理时很容易瞬间超过，Studio 会返回 `STUDIO_RATE_LIMITED: concurrency reached, current: N, limit: 12`。v0.4.0 起插件在本地做了并发队列（现默认最多 6 个并发），多出来的请求排队等待而不是直接失败；遇到 `STUDIO_RATE_LIMITED` / 429 会按 0.8s→8s 退避重试最多 8 次（约 45 秒）；请求结束或取消时会先完成 `StopRun` / 删除会话再释放队列槽位，避免 Studio 仍占着并发而我们又放新请求进去。
 
-## 请求体上限
+## 请求体上限与会话复用
 
-Studio 的 `/studio/stream` 请求体上限实测是 1 MiB，超过会直接返回 400 `INVALID_REQUEST: invalid request body`（插件此前按 502 显示），即使模型名义上下文窗口更大也一样。v0.4.6 起插件会把发往 Studio 的 JSON 控制在 1 MiB 以内（按 UTF-8 字节计算）：从最旧的消息开始丢弃历史，并在 `content` 里标注省略了多少条；最新一条消息过大时保留头尾、截断中间；`system_prompt` 里的工具桥接说明优先保留。因此超长会话继续对话时，较早的历史会被省略，这是 Studio 接口本身的限制。
+Studio 的 `/studio/stream` 单次请求体上限实测是 1 MiB，超过会直接返回 400 `INVALID_REQUEST: invalid request body`（插件此前按 502 显示）。v0.5.0 起默认走**会话复用**：首轮把完整历史折叠进 `content` 发给 Studio，后续轮次复用同一个 `conversation_id`，只发送新增的一条 user/tool 消息；Server 端保存历史，请求体通常只有 `system_prompt`（系统提示 + 工具桥接）加当前消息，长对话不会再撞 1 MiB 限制。模型上下文窗口按原生能力标注（step-5 / step-5-preview 1,024,000 tokens，flash 262,144 tokens）。
 
-v0.4.8 起插件对外把模型上下文窗口标为 **200,000 tokens**（不再是模型原生的 1,024,000 / 262,144），让 Claude Code / ZCode 在撞到 1 MiB 请求体上限前主动压缩上下文；200k 是按典型英文代码和中文内容折算的保守值，极端密集文本或超大工具输出仍可能触发插件一侧的历史省略。
-
-Studio 的输入安全审查在长请求上偶尔会超时返回 `502 INTERNAL: safety review failed`。v0.4.7 起遇到这个错误会自动把请求体降到 512 KiB 再重试一次，进一步省略较早历史以避开超时。
+会话复用的兜底：
+- 如果客户端压缩/编辑了历史、会话过期或被 Studio 删除，前缀匹配失败会删除旧会话并按全量历史新建；全量历史超过 1 MiB 时仍按 UTF-8 字节从最旧消息开始裁剪，并在 `content` 里标注省略条数；单条最新消息过大时保留头尾、截断中间。
+- 遇到 Studio 输入安全审查偶发 `502 INTERNAL: safety review failed` 时，自动把请求体降到 512 KiB 再重试一次。
+- 会话按账号缓存 30 分钟、最多 32 条；淘汰或过期的会话会异步删除。网关进程重启后缓存清空，之前遗留的 Studio 会话不会再被复用，可能在 Studio 侧保留到手动清理。
 
 ## 用量统计
 
