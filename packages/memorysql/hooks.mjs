@@ -8,9 +8,6 @@
 // 任何失败都 fail open：请求原样放行，绝不因为知识库不可用而挡住 agent。
 import crypto from 'node:crypto'
 import { getBackend } from './lib/backend/index.mjs'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { agentTypeOf, mapAgent } from './lib/agent-map.mjs'
 import { conversationTurns, injectContext, replyText } from './lib/protocol.mjs'
 
@@ -75,22 +72,13 @@ function agentKey(name) {
     : ''
 }
 
-// magpie 自己的内部请求（标题生成、蒸馏、分类）用 `plugin-complete:<uuid>`
-// 作 X-Session-Affinity，但 agent 仍是真实客户端名（如 pi-desktop），
-// 所以 ALWAYS_SKIP 按 agent 过滤拦不住它们。这些请求会被当成会话回写，
-// 在档案里留下「Create a short, descriptive title…」之类的假会话。
-const INTERNAL_SESSION_PREFIX = 'plugin-complete:'
-
-function isInternalRequest(ctx) {
-  return typeof ctx.session === 'string' && ctx.session.startsWith(INTERNAL_SESSION_PREFIX)
-}
-
 function isSkipped(ctx, options) {
   const key = agentKey(ctx.agent)
   if (key && ALWAYS_SKIP.has(key)) return true
   if (key && options.skipAgents.has(key)) return true
-  // 插件内部请求不是用户的会话，既不注入也不回写
-  if (isInternalRequest(ctx)) return true
+  // PI-Desktop 的插件调用 agent.complete 时若未传 sessionId，会生成 plugin-complete:<uuid>。
+  // 这类一次性请求（如生成标题）无需注入记忆，也不应单独归档。
+  if (typeof ctx.session === 'string' && ctx.session.startsWith('plugin-complete:') && agentTypeOf(ctx.agent) === 'pi-desktop') return true
   // magpie 的上下文里有 kind（hookKind: subagent），旧宿主/别处可能给布尔值。
   if (options.skipSubagents && (ctx.kind === 'subagent' || ctx.subagent === true)) return true
   return false
@@ -112,90 +100,6 @@ function firstLine(text) {
 
 function digest(value) {
   return crypto.createHash('sha256').update(value).digest('hex').slice(0, 16)
-}
-
-// 客户端会话库 → 该会话的工作目录。
-//
-// 网关请求里不带 cwd（PI-Desktop 只发 X-Session-Affinity，正文里也没有路径），
-// 所以 ctx.cwd 通常为空。没有 cwd 时 ensureProject() 直接返回 null，项目永远
-// 登记不上：项目记忆、项目总结、项目过滤、收工汇报的项目关联全都失效。
-//
-// 这里按 ctx.session 回客户端自己的会话库查一次工作目录。只读、只查 sqlite，
-// 失败一律返回 undefined —— 调用方照旧按「没有 cwd」处理，绝不挡住请求。
-// 需要 node:sqlite（Node 22+）；跑在不支持的运行时上就是静默跳过。
-const CWD_SOURCES = {
-  // agent_type → [{ db, sql }]，按顺序试，第一个有结果的生效
-  'pi-desktop': [
-    {
-      db: ['.pi-desktop', 'pi.sqlite'],
-      sql: `SELECT p.path AS cwd
-              FROM sessions s JOIN projects p ON p.id = s.project_id
-             WHERE s.id = ? AND p.path IS NOT NULL`
-    }
-  ]
-}
-
-let sqliteModule
-async function loadSqlite() {
-  if (sqliteModule !== undefined) return sqliteModule
-  try {
-    sqliteModule = await import('node:sqlite')
-  } catch {
-    sqliteModule = null
-  }
-  return sqliteModule
-}
-
-function expandHome(parts) {
-  return path.join(os.homedir(), ...parts)
-}
-
-const cwdCache = new Map()
-const CWD_TTL = 10 * 60_000
-
-async function cwdForSession(agent, session) {
-  if (!session) return undefined
-  const sources = CWD_SOURCES[agent]
-  if (!Array.isArray(sources) || sources.length === 0) return undefined
-  const cacheKey = `${agent}\0${session}`
-  const hit = cwdCache.get(cacheKey)
-  if (hit && Date.now() - hit.at < CWD_TTL) return hit.cwd
-
-  const sqlite = await loadSqlite()
-  if (!sqlite?.DatabaseSync) return undefined
-  for (const source of sources) {
-    const file = expandHome(source.db)
-    try {
-      if (!fs.existsSync(file)) continue
-      // 只读打开：绝不给客户端库加写锁，也不产生 WAL 变更
-      const db = new sqlite.DatabaseSync(file, { readOnly: true })
-      try {
-        const row = db.prepare(source.sql).get(session)
-        const cwd = typeof row?.cwd === 'string' && row.cwd.trim() ? row.cwd.trim() : undefined
-        if (cwd) {
-          cwdCache.set(cacheKey, { cwd, at: Date.now() })
-          return cwd
-        }
-      } finally {
-        db.close()
-      }
-    } catch {
-      /* 库不可读/表结构不同：换下一个来源，最终按无 cwd 处理 */
-    }
-  }
-  return undefined
-}
-
-/** ctx.cwd 缺失时，用 ctx.session 回客户端会话库补一次；拿不到就原样返回 ctx。 */
-async function withCwd(ctx) {
-  if (typeof ctx.cwd === 'string' && ctx.cwd.trim()) return ctx
-  try {
-    const cwd = await cwdForSession(agentTypeOf(ctx.agent), ctx.session)
-    if (cwd) return { ...ctx, cwd }
-  } catch {
-    /* 补不到就算了 */
-  }
-  return ctx
 }
 
 function sessionKey(ctx, body) {
@@ -252,11 +156,8 @@ async function contextBlock(ctx, options, key, backend) {
   return { text, cached: false }
 }
 
-export async function onRequest(body, rawCtx) {
-  let ctx = rawCtx
+export async function onRequest(body, ctx) {
   try {
-    // 网关不带 cwd 时先补上，否则会话入库没有项目、项目能力全废
-    ctx = await withCwd(rawCtx)
     const backend = await getBackend(ctx.options)
     const options = normalize(ctx.options, backend.kind === 'embedded')
     // 内置存储的「记忆注入」开关在页面上（distill.json）：默认关；
