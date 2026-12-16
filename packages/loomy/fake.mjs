@@ -93,6 +93,7 @@ export function fakeLoomy() {
   // signature over the 9-part string, as the real one checks
   const account = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
       const bodyString = await req.text()
@@ -133,6 +134,7 @@ export function fakeLoomy() {
   // the integration gateway: double auth headers on everything
   const gateway = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
       if (state.denied) {
@@ -294,6 +296,7 @@ export function fakeLoomy() {
   // is 200 with the day's state, the same on every repeat
   const web = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
       const bodyText = await req.text()

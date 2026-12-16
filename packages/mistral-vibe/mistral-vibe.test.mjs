@@ -784,8 +784,8 @@ test("options vibe-acp changes mid-session are kept", async () => {
     await r.text()
     const kept = await waitFor(() => {
       try {
-        const list = JSON.parse(fs.readFileSync(path.join(dataDir(), "models.json"), "utf8"))
-        return list.length === REPORTED.length && list
+        const list = JSON.parse(fs.readFileSync(path.join(dataDir(), "models.json"), "utf8")).models
+        return list?.length === REPORTED.length && list
       } catch {
         return null
       }
@@ -838,7 +838,7 @@ async function withCatalogAPI(answer, fn, { fresh = false } = {}) {
   await withCatalog({ VIBE_BRIDGE_API: base }, async (cache) => {
     // no download by vibe-acp: what is listed is what the hook read
     delete process.env.VIBE_BRIDGE_STUB_CATALOG
-    await fn({ seen, cache, hooks: await mod.MistralVibePlugin() })
+    await fn({ seen, cache, mod, hooks: await mod.MistralVibePlugin() })
   })
 }
 
@@ -899,6 +899,68 @@ test("an account whose catalog has nothing runnable here lists Vibe's built-in m
     expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
   }, { fresh: true })
 })
+
+// ---- gandli on X: "6 个模型中有 6 个没有响应；mistral-large-4-0：400 ·
+// Mistral Vibe: Unknown model: mistral-large-4-0. Available:
+// mistral-medium-3.5". The account's catalog listed six models, and the
+// vibe-acp that ran them offered one, not among them.
+test("the models listed are the ones the running vibe-acp offers, not the catalog's it can't run (gandli on X)", async () => {
+  let body = CATALOG_BODY
+  await withCatalogAPI(() => [200, body], async ({ hooks, mod }) => {
+    process.env.VIBE_BRIDGE_STUB_MEDIUM_ONLY = "1"
+    const auth = { auth: { type: "api", key: "vibe-key-1" } }
+    const ask = (model, text) => mod.handle(URL_, { method: "POST", body: JSON.stringify({ model, stream: true, system: SYSTEM, messages: [{ role: "user", content: `SAY ${text}` }] }) }, "vibe-key-1")
+    try {
+      // before any conversation the catalog is all there is to go by
+      expect(Object.keys(await hooks.provider.models({}, auth)).sort()).toEqual(REPORTED)
+      const r = await ask("mistral-large-4-0", "large")
+      expect(r.status).toBe(400)
+      expect(await r.text()).toContain("Mistral Vibe: Unknown model: mistral-large-4-0. Available: mistral-medium-3.5")
+      // from then on, what that vibe-acp offered, the catalog read again or not
+      for (const refresh of [false, true]) {
+        const models = await hooks.provider.models({}, { ...auth, refresh })
+        expect(Object.keys(models)).toEqual(["mistral-medium-3.5"])
+        expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+        // the catalog's entry it is an alias of gives its window and levels
+        expect(models["mistral-medium-3.5"].limit.context).toBe(262_144)
+        expect(Object.keys(models["mistral-medium-3.5"].variants).sort()).toEqual(["high", "none"])
+      }
+      const ok = await ask("mistral-medium-3.5", "medium")
+      expect(ok.status).toBe(200)
+      expect(streamed(events(await ok.text())).text).toBe("medium")
+      // a catalog that changed is listed until a session offers against it
+      const more = JSON.parse(CATALOG_BODY)
+      more.models.push({ ...more.models[0], id: "mistral-large-5", label: "Mistral Large 5" })
+      body = JSON.stringify(more)
+      expect(Object.keys(await hooks.provider.models({}, { ...auth, refresh: true }))).toContain("mistral-large-5")
+      const again = await ask("mistral-large-5", "five")
+      expect(again.status).toBe(400)
+      expect(Object.keys(await hooks.provider.models({}, auth))).toEqual(["mistral-medium-3.5"])
+    } finally {
+      delete process.env.VIBE_BRIDGE_STUB_MEDIUM_ONLY
+      mod.closeBridge()
+    }
+  }, { fresh: true })
+}, STARTS_MS)
+
+// a vibe-acp that reads the catalog offers all of it, so all of it is listed
+test("a vibe-acp that offers the account's catalog has all of it listed", async () => {
+  await withCatalogAPI(() => [200, CATALOG_BODY], async ({ hooks, mod }) => {
+    const auth = { auth: { type: "api", key: "vibe-key-1" } }
+    try {
+      await hooks.provider.models({}, auth)
+      const r = await mod.handle(URL_, { method: "POST", body: JSON.stringify({ model: "zai-glm-5-3", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY glm" }] }) }, "vibe-key-1")
+      expect(r.status).toBe(200)
+      await r.text()
+      const models = await hooks.provider.models({}, { ...auth, refresh: true })
+      expect(Object.keys(models).sort()).toEqual(REPORTED)
+      expect(models["deepseek-v4-1-flash-1017"].limit.context).toBe(1_048_576)
+      expect(models["zai-glm-5-3"].capabilities.input.image).toBe(false)
+    } finally {
+      mod.closeBridge()
+    }
+  }, { fresh: true })
+}, STARTS_MS)
 
 test("listing without a sign-in asks Mistral nothing", async () => {
   await withCatalogAPI(() => [200, CATALOG_BODY], async ({ seen, hooks }) => {

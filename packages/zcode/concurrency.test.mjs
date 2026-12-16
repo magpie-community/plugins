@@ -20,6 +20,7 @@ beforeAll(() => {
   if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       got.push({ path: new URL(req.url).pathname, headers: Object.fromEntries(req.headers), body: await req.text() })
       if (answer) return answer()

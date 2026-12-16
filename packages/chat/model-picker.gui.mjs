@@ -69,9 +69,7 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
       const tag = `${name} ${scheme} ${w}x${h}:`
       const page = await browser.newPage({ viewport: { width: w, height: h }, colorScheme: scheme })
       const errors = []
-      // WebKit now and then reports the composer's own ResizeObserver loop
-      // (watchGrow, on 0.1.18 as well): plugins#2546
-      page.on("pageerror", (e) => { if (!/ResizeObserver loop/.test(String(e))) errors.push(String(e)) })
+      page.on("pageerror", (e) => errors.push(String(e)))
       saved = []
       await page.goto(url)
       await page.waitForFunction(() => document.querySelector("#modelBtn") && !document.querySelector("#modelBtn").disabled)

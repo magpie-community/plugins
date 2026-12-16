@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test';
-import { Gateway, accountHeader } from '../src/gateway';
+import { mkdtemp, mkdir, writeFile, rm, utimes } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Gateway, accountHeader, decodeHeaderValue } from '../src/gateway';
+import { startServer } from '../src/server';
+import { cacheFixture } from './bank-fixture';
 
 test('catalog reads cached local and remote subscription accounts without leaking quota data', async () => {
   const paths: string[] = [];
@@ -75,5 +80,110 @@ test('X-Magpie-Account carries a name that is not ASCII percent-encoded', async 
     expect(seen).toEqual(['%E5%8C%97%E5%86%A5']);
   } finally {
     server.stop(true);
+  }
+});
+
+test('X-Magpie-Model and X-Magpie-Provider decode raw UTF-8 wire bytes without flagging a false mismatch', async () => {
+  expect(decodeHeaderValue(null)).toBeUndefined();
+  expect(decodeHeaderValue('')).toBeUndefined();
+  expect(decodeHeaderValue('vendor/model-v1')).toBe('vendor/model-v1');
+  expect(decodeHeaderValue('vendor/model%20raw')).toBe('vendor/model%20raw');
+  expect(decodeHeaderValue('\xff')).toBe('\xff');
+
+  const model = 'vendor/model-标准版';
+  const wireModel = Buffer.from(model, 'utf8').toString('latin1');
+  const dir = await mkdtemp(join(tmpdir(), 'fingerprint-utf8-header-'));
+  const gateway = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === '/v1/models')
+        return Response.json({
+          data: [{ id: model, native_endpoints: ['/v1/chat/completions'] }],
+        });
+      if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
+        const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;
+        return new Response(
+          chunk({ choices: [{ delta: { content: '1, 2, 3' } }] }) +
+            chunk({ choices: [{ delta: {}, finish_reason: 'stop' }] }) +
+            'data: [DONE]\n\n',
+          {
+            headers: {
+              'content-type': 'text/event-stream',
+              'X-Magpie-Provider': 'vendor',
+              'X-Magpie-Model': wireModel,
+            },
+          },
+        );
+      }
+      return Response.json({ data: [] });
+    },
+  });
+  let service: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    // Raw fetch exposes the header as an ISO-8859-1 ByteString (mojibake)
+    const probe = await fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`, {
+      method: 'POST',
+      body: '{}',
+    });
+    expect(probe.headers.get('X-Magpie-Model')).not.toBe(model);
+    expect(decodeHeaderValue(probe.headers.get('X-Magpie-Model'))).toBe(model);
+    await probe.body?.cancel();
+
+    await mkdir(join(dir, 'ui'));
+    await writeFile(join(dir, 'ui/index.html'), '<head></head>');
+    await writeFile(join(dir, 'reference.bin'), cacheFixture());
+    await utimes(join(dir, 'reference.bin'), new Date(), new Date());
+    service = await startServer({
+      port: 0,
+      dataDir: dir,
+      uiDir: join(dir, 'ui'),
+      gateway: `http://127.0.0.1:${gateway.port}`,
+      apiKey: 'gateway-secret',
+      bankSource: 'http://127.0.0.1:9/',
+      demo: false,
+    });
+    const base = `http://127.0.0.1:${service.port}`;
+    const html = await (await fetch(base)).text();
+    const token = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;
+    const api = (path: string, init: RequestInit = {}) =>
+      fetch(`${base}/api/${path}`, {
+        ...init,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      });
+
+    const created = await api('jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        targets: [{ model }],
+        api: 'chat_completions',
+        effort: '',
+        serviceTier: 'default',
+        strict: false,
+        targetParallel: 1,
+        sampleParallel: 3,
+        deadlineSeconds: 10,
+      }),
+    });
+    expect(created.status).toBe(202);
+    const { id } = await created.json();
+    let job: any;
+    for (let i = 0; i < 500; i++) {
+      job = await (await api(`jobs/${id}`)).json();
+      if (!['queued', 'running'].includes(job.state)) break;
+      await Bun.sleep(10);
+    }
+    expect(job.results[0].provenance).toHaveLength(3);
+    for (const item of job.results[0].provenance) {
+      expect(item.provider).toBe('vendor');
+      expect(item.model).toBe(model);
+      expect(item.mismatch).toBe(false);
+    }
+    expect(String(job.results[0].error ?? '')).not.toContain('does not match the requested target');
+  } finally {
+    await service?.close();
+    gateway.stop(true);
+    await rm(dir, { recursive: true, force: true });
   }
 });

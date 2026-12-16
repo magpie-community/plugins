@@ -74,6 +74,7 @@ function failClose(dir, mode, error) {
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
       if (url.pathname.startsWith("/manifests/")) {

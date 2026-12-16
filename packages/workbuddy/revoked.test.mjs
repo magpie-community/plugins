@@ -47,6 +47,12 @@ const revoked = () =>
 const empty550 = () => new Response("", { status: 550 })
 const RENEWED = { accessToken: "new", refreshToken: "r2", expiresIn: 340 * 86400, refreshExpiresIn: 340 * 86400 }
 const STREAM = 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+// firstAt is the time an unsent answer says WorkBuddy first refused the
+// sign-in: "first at 2026-12-15 19:41:28 +08:00", read back to ms
+const firstAt = (message) => {
+  const m = /first at (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) ([+-]\d\d:\d\d)/.exec(message)
+  return m ? Date.parse(`${m[1]}T${m[2]}${m[3]}`) : NaN
+}
 
 function serve({ good = ["new"], refresh = () => ok(RENEWED), chat, meter } = {}) {
   const calls = []
@@ -119,19 +125,32 @@ test("an empty 550 the billing API doesn't answer passes on as it came", async (
 
 test("a sign-in whose refresh token WorkBuddy revoked isn't sent or renewed again", async () => {
   const calls = serve({ good: [], refresh: revoked })
+  const before = Date.now()
   const first = await ask(signedIn())
+  const after = Date.now()
   expect(first.status).toBe(401)
   expect(first.headers.get("X-Magpie-Sign-In")).toBe("expired")
   const said = (await first.json()).error.message
+  expect(said).toContain("it refused the refresh token too (refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401))")
+  expect(said).not.toContain("not sent to WorkBuddy")
   expect(of(calls, "/v2/chat/completions").length).toBe(1)
   expect(of(calls, REFRESH).length).toBe(1)
 
-  // the next requests magpie routes to it, one after another and at once
+  // the next requests magpie routes to it, one after another and at once:
+  // answered here, and their routing records say so, with WorkBuddy's
+  // first words and when they came, so they don't read as WorkBuddy
+  // refusing the account again (plugins#2156, 20:49 on 12-15)
   const again = [await ask(signedIn()), ...(await Promise.all([1, 2, 3, 4].map(() => ask(signedIn()))))]
   for (const r of again) {
     expect(r.status).toBe(401)
     expect(r.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    expect((await r.json()).error.message).toBe(said)
+    const message = (await r.json()).error.message
+    expect(message).not.toBe(said)
+    expect(message).toContain("it refused the refresh token too (refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)), first at ")
+    expect(message).toContain("; not sent to WorkBuddy: this account is held signed out until it is signed in again.")
+    expect(message).toContain("Sign in to it again in magpie")
+    expect(firstAt(message)).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
+    expect(firstAt(message)).toBeLessThanOrEqual(after)
   }
   expect(of(calls, "/v2/chat/completions").length).toBe(1)
   expect(of(calls, REFRESH).length).toBe(1)

@@ -6,12 +6,26 @@ OpenCode and in magpie. Provider id: `cursor`.
 
 ## Signing in
 
-An account is a Cursor access token. There are three ways to get one:
+An account is a Cursor access token. There are four ways to get one:
 
 - **Cursor (browser)**: the sign-in `cursor-agent login` does. The page
   `cursor.com/loginDeepControl` is opened with a PKCE challenge, and the
   plugin polls `api2.cursor.sh/auth/poll` until the browser has signed in.
   The account is named by its email (`DashboardService/GetMe`).
+- **Cursor desktop app's sign-in**: takes the account the Cursor app (the
+  editor) on this machine is signed in to. Its token is read from the
+  app's `state.vscdb` (`cursorAuth/accessToken` in `ItemTable`), in
+  `~/Library/Application Support/Cursor/`, `%APPDATA%\Cursor\` or
+  `$XDG_CONFIG_HOME/Cursor/` (`~/.config/Cursor/`), under
+  `User/globalStorage/`. The file is opened read-only where it is and
+  never written; a read is kept for 10 seconds. A read that fails (the
+  file busy or locked) keeps the last token read, so the account stays
+  signed in. The plugin never renews the app's token: the app renews it
+  itself whenever it runs and the token has less than 53 of its about 60
+  days left, and the plugin reads the new one. Once it has run out, open
+  Cursor once. If cursor-agent is signed in to the same account, its
+  token serves meanwhile. If the app is signed in to another account
+  now, the plugin says so instead of using it.
 - **cursor-agent's sign-in**: takes the account `cursor-agent login`
   signed in to. Its token is read from where the CLI keeps it: the macOS
   keychain (`cursor-access-token`), else its `auth.json` (`~/.cursor/`,
@@ -25,8 +39,12 @@ An account is a Cursor access token. There are three ways to get one:
   with `CURSOR_API_KEY`, and exchanged again when the token runs out.
 
 Sign-ins are kept where OpenCode keeps them (`auth.json`; in magpie,
-`plugin-auth.json`). A browser sign-in's token lasts about two months.
-Cursor gives the CLI no way to renew it, so after that you sign in again.
+`plugin-auth.json`). Each is named by the account's email
+(`DashboardService/GetMe`), so one account signed in two ways (the app
+and cursor-agent, say) is one account, and removing it removes only that
+record, never the app's or cursor-agent's own sign-in. A browser
+sign-in's token lasts about two months. Cursor gives the CLI no way to
+renew it, so after that you sign in again.
 
 ## Requests
 

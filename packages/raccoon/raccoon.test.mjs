@@ -49,6 +49,12 @@ afterEach(() => {
 // listening port overlapped, and the check-in's setting_info read failed to
 // connect (plugins#2473). Keeping the fake below those defaults leaves the
 // client's source ports to the OS.
+//
+// It binds 127.0.0.1, the address the plugin is pointed at. Bound to every
+// address (Bun.serve's default), macOS still lets another listener bind
+// 127.0.0.1 on the same port, and that listener then takes every request: a
+// neighbour that freed a port and listens on it again (plugins#2155, #2543,
+// #2544: Malformed_HTTP_Response, a check-in read "failed").
 const FAKE_PORT_FIRST = 20000
 const FAKE_PORT_LAST = 30000
 let fakePortNext = FAKE_PORT_FIRST + Math.floor(Math.random() * (FAKE_PORT_LAST - FAKE_PORT_FIRST))

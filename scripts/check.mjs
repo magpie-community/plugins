@@ -9,7 +9,7 @@
 // ids their entry and their own auth hooks declare.
 import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, posix, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { agentKindProblems, portProblems, providerProblems, registryProblems, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
@@ -38,6 +38,32 @@ const declared = []
   const ports = [...portProblems(pkgs), ...undeclared]
   if (ports.length) failed++
   console.log(ports.length ? `✗ ports\n  ${ports.join("\n  ")}` : "✓ ports")
+}
+{
+  // magpie serves a page's icon with the page, so it has to sit in the
+  // page's folder: one beside it is dropped, and the sidebar's tab draws a
+  // puzzle piece instead (chat and agent-console's assets/icon.svg; chen on
+  // Discord)
+  const icons = []
+  for (const n of readdirSync(root)) {
+    const pj = join(root, n, "package.json")
+    if (!existsSync(pj)) continue
+    const pkg = JSON.parse(readFileSync(pj, "utf8"))
+    const pg = pkg.magpie?.page
+    if (!pg?.icon || !pg.file) continue
+    const dir = posix.dirname(posix.normalize(pg.file))
+    const icon = posix.normalize(pg.icon)
+    if (dir !== "." && !icon.startsWith(dir + "/")) icons.push(`${n}: page icon ${pg.icon} is outside ${dir}/, beside ${pg.file}`)
+    else if (!existsSync(join(root, n, icon))) icons.push(`${n}: page icon ${pg.icon} isn't there`)
+    else if (Array.isArray(pkg.files) && !pkg.files.some((f) => {
+      // npm's files: a path, a folder, or a glob (page/*)
+      const p = posix.normalize(f).replace(/\/$/, "")
+      const glob = new RegExp("^" + p.split("**").map((x) => x.split("*").map((y) => y.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*") + "(/.*)?$")
+      return glob.test(icon)
+    })) icons.push(`${n}: page icon ${pg.icon} isn't in files`)
+  }
+  if (icons.length) failed++
+  console.log(icons.length ? `✗ page icons\n  ${icons.join("\n  ")}` : "✓ page icons")
 }
 for (const name of readdirSync(root)) {
   if (only && name !== only) continue

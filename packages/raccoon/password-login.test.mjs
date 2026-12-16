@@ -28,6 +28,7 @@ test("phone + password signs in once and stores no password", async () => {
   let loginBody = null
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const u = new URL(req.url)
       if (req.method === "POST" && u.pathname === "/api/iam/v1/auth/login/password/phone") {

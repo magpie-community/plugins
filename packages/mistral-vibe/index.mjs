@@ -55,12 +55,16 @@ function offeredFile() {
   return path.join(dataDir(), "models.json")
 }
 
+// offered is what the last vibe-acp session offered, {catalog, models}:
+// the models, and catalogSig of the catalog the plugin had when it did.
+// One kept as a bare list (before 0.1.15) has no catalog of its own.
 let offered = null
 function readOffered() {
   if (offered) return offered
   try {
-    const list = JSON.parse(fs.readFileSync(offeredFile(), "utf8"))
-    if (Array.isArray(list) && list.length && list.every((m) => m && typeof m.id === "string")) offered = list
+    const kept = JSON.parse(fs.readFileSync(offeredFile(), "utf8"))
+    const [models, catalog] = Array.isArray(kept) ? [kept, null] : [kept?.models, typeof kept?.catalog === "string" ? kept.catalog : null]
+    if (Array.isArray(models) && models.length && models.every((m) => m && typeof m.id === "string")) offered = { catalog, models }
   } catch {}
   return offered
 }
@@ -92,6 +96,7 @@ function catalogModels(payload) {
       thinking: reasoning ? reasoning.map(String).filter((l) => l.trim()).map((l) => (l === "none" ? "off" : l)) : [],
       ...(Number.isInteger(e.max_context_length) && e.max_context_length > 0 ? { context: e.max_context_length } : {}),
       vision: e.capabilities?.vision === true,
+      aliases: Array.isArray(e.aliases) ? e.aliases.filter((a) => typeof a === "string" && a) : [],
     })
   }
   return out
@@ -194,7 +199,17 @@ export function readCatalog(file = path.join(vibeHome(), "model_catalog_cache.js
   return lastCatalog
 }
 
-// keepOffered keeps the models a session offered, for models() to list.
+// catalogSig tells two catalogs (readCatalog's lists) apart by the models
+// they have, in any order (two accounts' catalogs are read newest first):
+// "" for none.
+function catalogSig(list) {
+  if (!list?.length) return ""
+  const ids = list.map((m) => m.id).sort()
+  return createHash("sha256").update(JSON.stringify(ids)).digest("hex").slice(0, 32)
+}
+
+// keepOffered keeps the models a session offered, for models() to list,
+// with the catalog they were offered against.
 function keepOffered(options) {
   const list = options
     .filter((o) => o && typeof o.value === "string" && o.value)
@@ -203,13 +218,15 @@ function keepOffered(options) {
       name: String(o.name || o.value),
       thinking: Array.isArray(o._meta?.thinking_levels) ? o._meta.thinking_levels.map(String) : [],
     }))
-  if (!list.length || JSON.stringify(list) === JSON.stringify(offered)) return
-  offered = list
+  if (!list.length) return
+  const next = { catalog: catalogSig(readCatalog()), models: list }
+  if (JSON.stringify(next) === JSON.stringify(offered)) return
+  offered = next
   try {
     const file = offeredFile()
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(list))
+    fs.writeFileSync(tmp, JSON.stringify(next))
     fs.renameSync(tmp, file)
   } catch {}
 }
@@ -319,11 +336,30 @@ function modelEntry(m) {
   return entry
 }
 
-// modelList is what vibe-acp offers: the account's catalog once Vibe has
-// downloaded it (the next session offers exactly that), else what a
-// session offered, else the two models Vibe offers before either.
+// modelList is what vibe-acp offers. What a session offered with the
+// catalog the plugin has now is vibe-acp's own word, and wins over the
+// catalog: a vibe-acp older than 3.2.0 that VIBE_ACP_PATH names (kept as
+// asked) reads no catalog and offers only its built-in models, and
+// Mistral's experiments (GrowthBook's catalog filter) may hide some of the
+// catalog's from an account.
+// Listing the catalog there listed six models of which vibe-acp ran none
+// ("Unknown model: mistral-large-4-0. Available: mistral-medium-3.5",
+// gandli on X). A catalog that changed since, or one that came after the
+// session, is listed until a session offers against it (vibe-acp 3.2.0
+// offers exactly that catalog's models); with no catalog, what a session
+// offered; else the two models Vibe offers before either.
 export function modelList() {
-  const list = readCatalog() ?? readOffered()
+  const catalog = readCatalog()
+  const said = readOffered()
+  let list = catalog ?? said?.models ?? null
+  if (said && catalog && said.catalog === catalogSig(catalog)) {
+    // a catalog entry gives what the session's options don't say (its
+    // window, images), found by its id or an alias vibe-acp offered it as
+    list = said.models.map((m) => {
+      const e = catalog.find((x) => x.id === m.id) ?? catalog.find((x) => x.aliases?.includes(m.id))
+      return e ? { ...e, id: m.id, name: m.name || e.name, thinking: m.thinking.length ? m.thinking : e.thinking } : m
+    })
+  }
   const out = {}
   for (const m of list ?? FALLBACK) out[m.id] = modelEntry(m)
   if (!list) out[Symbol.for("magpie.fellBack")] = true

@@ -544,6 +544,9 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                 context: m.contextLength,
                 output: MEASURED_OUTPUT_LIMITS[m.id]?.value ?? m.maxCompletionTokens,
                 input_modalities: m.inputModalities,
+                // what it gives, as the row says: an image model is listed
+                // as one (plugins#2595)
+                output_modalities: m.outputModalities,
                 supported_features: m.supportsTools ? ["tools"] : [],
                 reasoning: m.reasoning,
               }),

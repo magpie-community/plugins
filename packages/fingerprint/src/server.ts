@@ -8,7 +8,7 @@ import {
   type Detector,
 } from '../vendor/lmfpd-sdk/index.js';
 import { options, type Options } from './config';
-import { Gateway, accountHeader } from './gateway';
+import { Gateway, accountHeader, decodeHeaderValue } from './gateway';
 import { Store } from './store';
 import { boundedText, BodyTooLargeError } from './http';
 import { normalizeChatStream } from './sse';
@@ -264,8 +264,8 @@ export async function startServer(input: Options = {}) {
           redirect: 'error',
           timeout: false,
         });
-        provenance.provider = upstream.headers.get('X-Magpie-Provider') || undefined;
-        provenance.model = upstream.headers.get('X-Magpie-Model') || undefined;
+        provenance.provider = decodeHeaderValue(upstream.headers.get('X-Magpie-Provider'));
+        provenance.model = decodeHeaderValue(upstream.headers.get('X-Magpie-Model'));
         provenance.mismatch = !!(
           (provenance.model && provenance.model !== result.target.model) ||
           (provenance.provider && provenance.provider !== result.target.model.split('/')[0])

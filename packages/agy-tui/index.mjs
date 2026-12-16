@@ -429,6 +429,16 @@ export function findAgy(env = process.env, platform = process.platform) {
   return null
 }
 
+// What the plugin's hooks call to find agy. A test swaps it so the
+// machine's own agy, which findAgy would find on PATH or in /usr/local/bin,
+// is never run (#2581).
+let lookForAgy = () => findAgy()
+export function setAgyLookup(fn) {
+  const was = lookForAgy
+  lookForAgy = fn || (() => findAgy())
+  return was
+}
+
 function run(file, args, { env, timeout = 30_000 } = {}) {
   return new Promise((resolve) => {
     let child
@@ -1957,12 +1967,15 @@ export function mcpConfig(mcp, tools) {
 // starts with it and the prompt carries it on; `messages` is the request's
 // whole chat, which the conversation is kept under when the turn answers.
 function raceAbort(promise, signal) {
-  if (!signal) return promise
+  // it waits for what `await` would: a value that isn't a promise (a kept
+  // conversation's `ready` read back from the file before it had one,
+  // plugins#2589) is one already settled
+  if (!signal) return Promise.resolve(promise)
   if (signal.aborted) return Promise.reject(new Failure(499, "the request was cancelled"))
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(new Failure(499, "the request was cancelled"))
     signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(
+    Promise.resolve(promise).then(
       (value) => { signal.removeEventListener("abort", onAbort); resolve(value) },
       (error) => { signal.removeEventListener("abort", onAbort); reject(error) },
     )
@@ -4444,7 +4457,8 @@ function keptOf(home) {
       const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
       // a lent checkpoint whose snapshot is gone has nothing to give
       if (e.lent === true && !hasSnapshot(home, e.id)) continue
-      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
+      // no agy of this process has had it: nothing to wait for (plugins#2589)
+      list.set(e.key, { id: e.id, ready: Promise.resolve(), replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
       // never another turn's answer
       claimed.add(e.id)
     }
@@ -5291,7 +5305,7 @@ export async function handle(home, input, init = {}) {
     }
     waiting?.close()
   }
-  const agy = findAgy()
+  const agy = lookForAgy()
   if (!agy) return jsonError(503, `agy CLI not found on this machine: ${AGY_MANUAL}`)
   const refusal = await agyRefusal(agy)
   if (refusal) return jsonError(503, refusal)
@@ -5461,7 +5475,7 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
           label: "Sign in with Google",
           labels: { zh: "使用 Google 登录", "zh-TW": "使用 Google 登入", ja: "Google でサインイン" },
           authorize: async () => {
-            const agy = findAgy()
+            const agy = lookForAgy()
             if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
             // an agy too old for this plugin (one before 1.5.0 has no
             // `agy acp --login`) says what to run, not agy's own complaint
@@ -5480,7 +5494,7 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
         const home = homeOfAuth(auth)
         if (!home || !signedIn(home)) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
         await rememberEmail(auth, home)
-        const agy = findAgy()
+        const agy = lookForAgy()
         if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
         const version = await agyVersion(agy)
         if (!agyHasUsageSubcommand(version)) {
@@ -5510,7 +5524,7 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
       models: async (_given, ctx) => {
         const home = homeOfAuth(ctx?.auth)
         if (home) await rememberEmail(ctx?.auth, home)
-        const agy = findAgy()
+        const agy = lookForAgy()
         if (!home || !agy) return {}
         const out = {}
         for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)

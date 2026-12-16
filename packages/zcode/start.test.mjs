@@ -23,6 +23,7 @@ beforeAll(async () => {
   PROMPT = (await import("./prompt.mjs")).default
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       got.push({ method: req.method, path: new URL(req.url).pathname, query: new URL(req.url).search, headers: Object.fromEntries(req.headers), body: await req.text() })
       if (answer) return answer(req)

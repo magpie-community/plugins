@@ -722,9 +722,12 @@
     "kind": "tools",
     "community": true,
     "summary": {
-      "en": "Probe which advertised models actually answer: one tiny real completion per model on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency, before real traffic finds the dead ones.",
-      "zh": "实测网关宣称在册的模型哪些真的能答：对 magpie 自身本地网关的每个模型发一个极小真实请求，分类为 healthy/dead/quota_blocked/auth/error 并给出延迟，在真实流量撞上死模型之前先验一遍。"
+      "en": "Check a few named models on request: one tiny real completion each, serially, on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency. Off by default until the user opts in; never probes the whole advertised list.",
+      "zh": "按需查几个指定模型：串行对每个模型发一个极小真实请求（走 magpie 自身本地网关），分类为 healthy/dead/quota_blocked/auth/error 并给出延迟。默认关、需用户 opt-in；绝不全量探宣称在册的名单。"
     }
-  }
+  },
+  { "package": "magpie-bohr", "name": "Bohrium SciX", "providers": ["bohr"],
+    "icon": "https://raw.githubusercontent.com/aqiu817/magpie-bohr/5a6535ab328ad4b1125addcbece485cdb03ad7d2/icon.svg",
+    "summary": { "en": "Bohrium SciX (玻尔·科学空间, DP Technology's first-party AI-for-science platform with its own accounts, photon billing and desktop app) in magpie: DeepSeek V4/GLM-5/Kimi K3/Qwen4 via the Sigma LLM gateway with your Bohrium login — auto-read from the desktop app, a browser sign-in flow, or a pasted token; photon balance in usage; daily-task check-in claims your community tasks.", "zh": "把玻尔·科学空间（DP Technology 官方 AI for Science 平台，自有账号体系、光子计费与桌面客户端）接入 magpie：DeepSeek V4 / GLM-5 / Kimi K3 / Qwen4 走 Sigma LLM 网关，用玻尔账号登录态——桌面端自动读取、浏览器登录回流、粘贴 Token 三种方式；用量页显示光子余额；签到钩子领取社区每日任务。" } }
 ]
 }

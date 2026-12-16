@@ -417,12 +417,12 @@ async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
 const CHROMIUM_EPOCH_OFFSET_MS = 11644473600000
 const requireFromHere = createRequire(import.meta.url)
 
-function readSqliteCookies(dbPath) {
+function readSqlite(dbPath, sql) {
   try {
     const { Database } = requireFromHere("bun:sqlite")
     const db = new Database(dbPath, { readonly: true })
     try {
-      return db.query("SELECT host_key, name, expires_utc FROM cookies").all()
+      return db.query(sql).all()
     } finally {
       db.close()
     }
@@ -431,7 +431,7 @@ function readSqliteCookies(dbPath) {
     const { DatabaseSync } = requireFromHere("node:sqlite")
     const db = new DatabaseSync(dbPath, { readOnly: true })
     try {
-      return db.prepare("SELECT host_key, name, expires_utc FROM cookies").all()
+      return db.prepare(sql).all()
     } finally {
       db.close()
     }
@@ -439,36 +439,75 @@ function readSqliteCookies(dbPath) {
   return []
 }
 
-// Inspects the throwaway profile's Cookies SQLite (copying inside the profile
-// dir first so Chrome's write lock is never held) for a non-expired
-// bailucode.com session_token row. Used off Windows so macOS/Linux sign-ins
-// finish automatically without requiring Cmd+Q.
+const readSqliteCookies = (dbPath) => readSqlite(dbPath, "SELECT host_key, name, expires_utc FROM cookies")
+
+// Copies a live Chrome database (and its -wal, if any) inside the profile and
+// reads the copy, so Chrome's own lock is never taken. A plain read, not
+// copyFileSync: on Windows the copy call asks for a share mode a file Chrome
+// holds open for writing refuses. Any failure reads as nothing found.
+function readProfileDb(db, read) {
+  const tmp = path.join(path.dirname(db), `.bailu-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`)
+  try {
+    fs.writeFileSync(tmp, fs.readFileSync(db))
+    if (statOf(db + "-wal") === "file") {
+      try { fs.writeFileSync(tmp + "-wal", fs.readFileSync(db + "-wal")) } catch {}
+    }
+    const rows = read(tmp)
+    return Array.isArray(rows) ? rows : []
+  } catch {
+    return []
+  } finally {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      try { fs.rmSync(tmp + suffix, { force: true }) } catch {}
+    }
+  }
+}
+
+// Inspects the throwaway profile's Cookies SQLite for a non-expired
+// bailucode.com session_token row. On Windows Chrome opens this file with no
+// sharing at all (exclusive cookie locking, no switch turns it off), so there
+// the read fails and profileShowsPortal below is what sees the sign-in.
 function profileHasSessionCookie(profile, { sqliteOpen = readSqliteCookies, nowMs = Date.now() } = {}) {
   const candidates = [path.join(profile, "Default", "Network", "Cookies"), path.join(profile, "Default", "Cookies")]
   const db = candidates.find((p) => statOf(p) === "file")
   if (!db) return false
-  const tmp = path.join(profile, `.bailu-cookie-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`)
+  return readProfileDb(db, sqliteOpen).some((r) => {
+    if (!/(^|\.)bailucode\.com$/i.test(String(r?.host_key ?? ""))) return false
+    if (!/^(__Host-|__Secure-)?session_token$/i.test(String(r?.name ?? ""))) return false
+    const expires = Number(r?.expires_utc ?? 0)
+    return !expires || expires / 1000 - CHROMIUM_EPOCH_OFFSET_MS > nowMs
+  })
+}
+
+// ui::PageTransition's CHAIN_END: the page a navigation (and its redirects)
+// ended on.
+const CHAIN_END = 0x20000000
+const CHALLENGE_TITLE = /just a moment|attention required|请稍候|请稍等/i
+const readSqliteVisits = (dbPath) =>
+  readSqlite(dbPath, "SELECT urls.url AS url, urls.title AS title, visits.transition AS transition FROM visits JOIN urls ON urls.id = visits.url")
+
+const sameAddress = (a, b) => {
   try {
-    fs.copyFileSync(db, tmp)
-    for (const suffix of ["-wal", "-shm"]) {
-      if (statOf(db + suffix) === "file") {
-        try { fs.copyFileSync(db + suffix, tmp + suffix) } catch {}
-      }
-    }
-    const rows = sqliteOpen(tmp)
-    return Array.isArray(rows) && rows.some((r) => {
-      if (!/(^|\.)bailucode\.com$/i.test(String(r?.host_key ?? ""))) return false
-      if (!/^(__Host-|__Secure-)?session_token$/i.test(String(r?.name ?? ""))) return false
-      const expires = Number(r?.expires_utc ?? 0)
-      return !expires || expires / 1000 - CHROMIUM_EPOCH_OFFSET_MS > nowMs
-    })
+    const x = new URL(a), y = new URL(b)
+    return x.host === y.host && x.pathname === y.pathname
   } catch {
     return false
-  } finally {
-    for (const suffix of ["", "-wal", "-shm"]) {
-      try { fs.rmSync(tmp + suffix, { force: true }) } catch {}
-    }
   }
+}
+
+// Whether the sign-in window has shown the signed-in account page: Chrome's
+// History in the throwaway profile has a navigation that ended on /auth/.
+// Signed out, /auth/ answers 302 to the login page, so a visit ending there
+// means the portal took the session. Chrome commits History every 10s and,
+// unlike Cookies and the Sessions files, never locks it against reading, so
+// this works on Windows too (plugins#2529: the window stayed open there).
+function profileShowsPortal(profile, { portal = PORTAL, sqliteOpen = readSqliteVisits } = {}) {
+  const db = path.join(profile, "Default", "History")
+  if (statOf(db) !== "file") return false
+  return readProfileDb(db, sqliteOpen).some((r) =>
+    sameAddress(String(r?.url ?? ""), portal)
+    && (Number(r?.transition) & CHAIN_END) !== 0
+    && !CHALLENGE_TITLE.test(String(r?.title ?? "")))
 }
 
 async function closeWindowsLogin(child) {
@@ -488,10 +527,12 @@ async function closeWindowsLogin(child) {
 }
 
 // Opens the portal in a throwaway Chrome profile with NO debugging port so Cap
-// human verification passes in ordinary Chrome (plugins#2529). Once the user
-// closes the window (or session_token is flushed to the profile off Windows),
-// a brief headless pass on the same profile reads the HttpOnly cookies and
-// verifies them against /auth/.
+// human verification passes in ordinary Chrome (plugins#2529): Chrome turns
+// navigator.webdriver on for --remote-debugging-port=0 and for a pipe. Once the
+// profile shows the sign-in finished (the account page in History, or
+// session_token on disk), the window is closed for the user; then a brief
+// headless pass on the same profile reads the HttpOnly cookies and verifies
+// them against /auth/.
 async function browserSignIn({
   log,
   timeoutMs = 5 * 60_000,
@@ -502,7 +543,8 @@ async function browserSignIn({
   signal,
   launchArgs = [],
   headlessArgs = [],
-  cookieProbe = process.platform === "win32" ? null : profileHasSessionCookie,
+  portal = PORTAL,
+  cookieProbe = (dir) => profileShowsPortal(dir, { portal }) || profileHasSessionCookie(dir),
   pollMs = 500,
   settleMs = 1500,
 } = {}) {
@@ -532,7 +574,7 @@ async function browserSignIn({
       }
       if (typeof cookieProbe === "function" && cookieProbe(dir)) {
         finishedBy = "cookie"
-        log("检测到白鹿通行证会话已写入，正在收尾并读取 Cookie")
+        log("检测到已登录白鹿通行证，正在关闭登录窗口并读取 Cookie")
         if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs))
         break
       }
@@ -540,7 +582,7 @@ async function browserSignIn({
       const bucket = Math.floor(waited / 20)
       if (bucket > lastLogBucket) {
         lastLogBucket = bucket
-        log(`等了 ${waited}s，请在浏览器里完成登录，看到账户页后关闭该窗口`)
+        log(`等了 ${waited}s，请在浏览器里完成登录，登录后窗口会自动关闭`)
       }
       await new Promise((r) => setTimeout(r, pollMs))
     }
@@ -904,7 +946,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
           url: cdp ? "" : LOGIN,
           instructions: cdp
             ? "请在外部 Chromium 的独立标签页中登录白鹿通行证。"
-            : "在打开的浏览器里完成人机验证并登录白鹿通行证；看到账户页后关闭该窗口（或等待自动继续），插件会自动取回 API key",
+            : "在打开的浏览器里完成人机验证并登录白鹿通行证；登录后窗口会自动关闭，插件会自动取回 API key",
           method: "auto",
           opened: true,
           callback: async (_code, { signal } = {}) => {
@@ -1128,6 +1170,7 @@ export const _internal = {
   fmtCredits,
   cookieHeader,
   profileHasSessionCookie,
+  profileShowsPortal,
   workingKey,
   browserSignIn,
   browserExecutables,

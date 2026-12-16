@@ -212,6 +212,7 @@ async function withFakeVendor(run) {
   const seen = []
   const server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const u = new URL(req.url)
       if (u.pathname.endsWith("/model_catalog")) {
@@ -388,6 +389,7 @@ async function withSlowCatalog(run, { catalogDelayMs = 5000 } = {}) {
   const counts = { catalog: 0, chat: 0 }
   const server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const u = new URL(req.url)
       if (u.pathname.endsWith("/model_catalog")) {
@@ -442,6 +444,7 @@ test("a catalog read that failed is not tried again on the next request", async 
   let catalog = 0
   const server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     fetch(req) {
       const u = new URL(req.url)
       if (u.pathname.endsWith("/model_catalog")) {
