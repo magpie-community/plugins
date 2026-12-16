@@ -53,6 +53,13 @@ const AGY_MANUAL = "https://antigravity.google/docs/cli"
 // Google as a workspace rule, so it names nothing but agy and the tools.
 const MCP_FUNCTIONS = `mcp_${MCP_SERVER}_*`
 const TOOL_INSTRUCTIONS = `agy's own tools are turned off in this session. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
+function sessionInstructions(withTools, pdfDir) {
+  if (!pdfDir) return withTools ? TOOL_INSTRUCTIONS : INSTRUCTIONS
+  if (!withTools) {
+    return `Answer in text. Every tool is turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering.`
+  }
+  return `agy's own tools are turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
+}
 
 // What agy 1.5's footer says: waiting for a message, and in a turn.
 // the turns whose agy is on its way out, after their client had the end
@@ -707,10 +714,16 @@ export const MEDIA_TYPES = {
   "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/x-msvideo": "avi",
 }
 const SAME_TYPE = { "image/jpg": "image/jpeg", "image/tif": "image/tiff", "video/avi": "video/x-msvideo", "video/msvideo": "video/x-msvideo", "video/mov": "video/quicktime" }
+export const PDF_TYPE = "application/pdf"
 const MB = 1024 * 1024
-const maxBytes = (type) => (type.startsWith("video/") ? 50 : 10) * MB
-const kindOf = (type) => (type.startsWith("video/") ? "video" : "image")
+export const PDF_MAX_BYTES = 20 * MB
+export const PDF_MAX_COUNT = 10
+const isPdfType = (type) => String(type ?? "").split(";")[0].trim().toLowerCase() === PDF_TYPE
+const maxBytes = (type) => (isPdfType(type) ? PDF_MAX_BYTES : (type.startsWith("video/") ? 50 : 10) * MB)
+const kindOf = (type) => (isPdfType(type) ? "pdf" : type.startsWith("video/") ? "video" : "image")
 const TAKES = "agy's prompt attaches images (PNG, JPEG, GIF, WebP, BMP, TIFF, SVG) and videos (MP4, MOV, WebM, AVI) only"
+const sanitizePdfName = (name) => path.basename(String(name ?? "")).replace(/[\x00-\x1f\x7f[\]"'`\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 80)
+const isValidPdfBytes = (data) => Buffer.isBuffer(data) && data.length >= 5 && data.subarray(0, 1024).includes("%PDF-")
 // where an image or a video sat in the conversation, in the text pasted
 // with it
 const mediaMark = (kind, n) => `[${kind === "video" ? "Video" : "Image"} ${n}]`
@@ -736,30 +749,34 @@ function named(type) {
   return `a file of type ${t}`
 }
 
-// mediaOf is a data: URL's image or video, or a refusal: agy is given a
-// file, so a link elsewhere would have to be fetched for it.
-function mediaOf(url, mediaType) {
+// mediaOf is a data: URL's image, video, or (when allowPdf is set, for file
+// parts) PDF, or a refusal: agy is given a file, so a link elsewhere would
+// have to be fetched for it.
+function mediaOf(url, mediaType, { allowPdf = false, filename = "" } = {}) {
   const m = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(String(url ?? ""))
   if (!m) throw unfit(`agy-tui takes images and videos sent inline (a data: URL), not a link to one`)
-  let type = (m[1].trim() || String(mediaType ?? "").trim()).toLowerCase()
+  let type = (m[1].trim() || String(mediaType ?? "").trim()).split(";")[0].trim().toLowerCase()
   type = SAME_TYPE[type] ?? type
-  if (!MEDIA_TYPES[type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
+  const pdf = allowPdf && type === PDF_TYPE
+  if (!pdf && !MEDIA_TYPES[type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
   const base64 = /;base64$/i.test(m[2])
   let data
   try {
     data = base64 ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]), "utf8")
   } catch {
-    throw refuse(`the message has ${kindOf(type) === "video" ? "a video" : "an image"} that can't be read`)
+    throw refuse(`the message has ${pdf ? "a PDF" : kindOf(type) === "video" ? "a video" : "an image"} that can't be read`)
   }
-  if (!data.length) throw refuse(`the message has an empty ${kindOf(type)}`)
-  if (data.length > maxBytes(type)) throw unfit(`${kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy attaches up to ${maxBytes(type) / MB} MB of one`)
-  return { type, data }
+  if (!data.length) throw refuse(`the message has an empty ${pdf ? "PDF" : kindOf(type)}`)
+  if (pdf && !isValidPdfBytes(data)) throw refuse("the message has a PDF that can't be read")
+  if (data.length > maxBytes(type)) throw unfit(`${pdf ? "a PDF" : kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy ${pdf ? "takes" : "attaches"} up to ${maxBytes(type) / MB} MB of one`)
+  return pdf ? { type, data, hash: createHash("sha256").update(data).digest("hex"), filename: sanitizePdfName(filename) } : { type, data }
 }
 
 // the type agy gives a file of this name, as mimeTypeFromPath does
 function typeByName(name) {
   const ext = path.extname(String(name ?? "")).slice(1).toLowerCase()
   if (!ext) return undefined
+  if (ext === "pdf") return PDF_TYPE
   return { jpeg: "image/jpeg", tif: "image/tiff" }[ext] ?? Object.keys(MEDIA_TYPES).find((t) => MEDIA_TYPES[t] === ext)
 }
 
@@ -767,17 +784,43 @@ function typeByName(name) {
 // {file: {file_data}}, Responses' input_file, the AI SDK's {data, mediaType}
 function fileOf(part) {
   const f = part.type === "input_file" ? part : part.file ?? part
-  const type = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").toLowerCase()
+  const type = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").split(";")[0].trim().toLowerCase()
   const src = f.file_data ?? f.data ?? f.file_url ?? f.url
+  const filename = typeof f.filename === "string" ? f.filename : ""
   if (typeof src !== "string" || !src) {
     throw unfit(`${TAKES}; the message has ${f.file_id ? "a file by its id" : named(type)}`)
   }
-  if (src.startsWith("data:")) return mediaOf(src, type)
+  if (src.startsWith("data:")) return mediaOf(src, type, { allowPdf: true, filename })
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(src)) {
-    if (!MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
+    if (type !== PDF_TYPE && !MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
+    if (type === PDF_TYPE) throw unfit(`agy-tui takes PDFs sent inline (base64 data: URL), not a link to one`)
     return mediaOf(src)
   }
-  return mediaOf(`data:${type};base64,${src}`)
+  return mediaOf(`data:${type};base64,${src}`, type, { allowPdf: true, filename })
+}
+
+// isPdfPart identifies a PDF file part from metadata/header alone, without
+// decoding base64 or validating bytes, so older turns' malformed/oversized/
+// URL-only PDFs can be skipped cleanly in earlierMedia without poisoning
+// future turns or wasting CPU.
+function isPdfPart(part) {
+  if (!part || (part.type !== "file" && part.type !== "input_file")) return false
+  const f = part.type === "input_file" ? part : part.file ?? part
+  const declared = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").split(";")[0].trim().toLowerCase()
+  if (declared === PDF_TYPE) return true
+  const src = f.file_data ?? f.data ?? f.file_url ?? f.url
+  return typeof src === "string" && /^data:\s*application\/pdf(?:\s*[;,]|$)/i.test(src.trim())
+}
+
+function hasCurrentPdf(messages) {
+  if (!Array.isArray(messages)) return false
+  const last = messages.findLastIndex((m) => m?.role === "assistant")
+  for (let i = last + 1; i < messages.length; i++) {
+    const m = messages[i]
+    if (m?.role !== "user" && m?.role !== "tool") continue
+    if (Array.isArray(m.content) && m.content.some(isPdfPart)) return true
+  }
+  return false
 }
 
 // mediaPart is the image or video a message's part is, or null for a part
@@ -819,6 +862,13 @@ export function earlierMedia(messages) {
   for (let i = last; i >= 0; i--) {
     const parts = Array.isArray(messages[i]?.content) ? messages[i].content : []
     for (let j = parts.length - 1; j >= 0; j--) {
+      // Older turns' PDFs are always skipped by metadata alone (never decoded
+      // or re-staged), so a malformed, oversized, or URL-only PDF in an
+      // earlier turn never poisons later turns and read_file stays least-privilege.
+      if (isPdfPart(parts[j])) {
+        skip.set(parts[j], "PDF")
+        continue
+      }
       let m
       try {
         m = mediaPart(parts[j])
@@ -827,6 +877,10 @@ export function earlierMedia(messages) {
         continue
       }
       if (!m) continue
+      if (kindOf(m.type) === "pdf") {
+        skip.set(parts[j], "PDF")
+        continue
+      }
       if (!full && n < RECENT_MEDIA && size + m.data.length <= RECENT_MEDIA_BYTES) {
         n++
         size += m.data.length
@@ -840,16 +894,25 @@ export function earlierMedia(messages) {
 }
 
 // media is a list partsOf adds a chat's media to, those in skip
-// (earlierMedia) left out
-const mediaList = (skip = new Map()) => Object.assign([], { skip })
+// (earlierMedia) left out; pdfs collects staged PDFs separately so they
+// are never pasted into agy's image/video attachment prompt.
+const mediaList = (skip = new Map()) => Object.assign([], { skip, pdfs: [], pdfNonce: randomBytes(8).toString("hex") })
 
 // partsOf is a message's text, each image or video in it marked where it
 // was and added to media, or, one media.skip has, a line that it was there.
-function partsOf(content, media) {
+function partsOf(content, media, { allowPdf = true } = {}) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
   const out = []
   const add = (m) => {
+    if (kindOf(m.type) === "pdf") {
+      if (!allowPdf) throw unfit(`${TAKES}; the message has a PDF`)
+      if (media.pdfs.length >= PDF_MAX_COUNT) throw unfit(`too many PDFs in one message (max ${PDF_MAX_COUNT})`)
+      const placeholder = `__MAGPIE_PDF_${media.pdfNonce}_${media.pdfs.length}__`
+      media.pdfs.push({ ...m, placeholder })
+      out.push(placeholder)
+      return
+    }
     media.push(m)
     out.push(mediaMark(kindOf(m.type), media.filter((x) => kindOf(x.type) === kindOf(m.type)).length))
   }
@@ -986,7 +1049,7 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
     }
     for (const m of list) {
       if (m?.role === "system" || m?.role === "developer") {
-        const text = partsOf(m?.content, media).trim()
+        const text = partsOf(m?.content, media, { allowPdf: false }).trim()
         if (text) system.push(text)
       } else if (m?.role === "user") {
         const text = partsOf(m?.content, media).trim()
@@ -1042,14 +1105,15 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   ;({ system, turns } = read(messages.filter((m) => m?.role === "system" || m?.role === "developer" || kept.has(m)), media))
   // cut: something of the chat is left out
   const cut = cutInstructions || from > 0
-  if (bare && !system.length) return { prompt: turns[0].text, media: [...media], cut }
+  const pdfField = media.pdfs.length ? { pdfs: [...media.pdfs] } : {}
+  if (bare && !system.length) return { prompt: turns[0].text, media: [...media], ...pdfField, cut }
   const parts = []
   if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
   const before = turns.slice(0, -1).map(said)
   if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
   if (before.length) parts.push(before.join("\n\n"))
   parts.push(bare ? turns[0].text : said(turns.at(-1)))
-  return { prompt: parts.join("\n\n"), media: [...media], cut }
+  return { prompt: parts.join("\n\n"), media: [...media], ...pdfField, cut }
 }
 
 // promptOf is the text turnOf pastes.
@@ -1085,7 +1149,7 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
   const calls = callsOf(messages)
   for (const m of messages) {
     if (m?.role === "system" || m?.role === "developer") {
-      const text = partsOf(m?.content, media).trim()
+      const text = partsOf(m?.content, media, { allowPdf: false }).trim()
       if (text) system.push(text)
     } else if (m?.role === "user") {
       const text = partsOf(m?.content, media).trim()
@@ -1116,19 +1180,32 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
   const typed = users(newest.text)
   const prompt = typed.pop()
   for (const text of typed) steps.push({ role: "user", text })
-  return { steps, prompt, media: [...media] }
+  // Never write internal PDF placeholders into the persisted conversation DB:
+  // stagePdfs() prepends the real staged paths into `prompt` for any PDF whose
+  // placeholder landed in an earlier chunked step.
+  if (media.pdfs.length) {
+    for (const step of steps) {
+      if (typeof step.text !== "string") continue
+      for (const pdf of media.pdfs) {
+        if (step.text.includes(pdf.placeholder)) {
+          step.text = step.text.replaceAll(pdf.placeholder, () => "[an attached PDF, provided in the current message]")
+        }
+      }
+    }
+  }
+  return { steps, prompt, media: [...media], ...(media.pdfs.length ? { pdfs: [...media.pdfs] } : {}) }
 }
 
 // seedOf is a chat too long for one message (turnOf would leave some of it
 // out, or its newest message is longer than one) written as a conversation
-// of the account's agy, for a turn to start with: { id, prompt, media,
+// of the account's agy, for a turn to start with: { id, prompt, media, pdfs,
 // seeded }, or null when no store can be written here.
 export function seedOf(home, messages) {
   if (!canSeed()) return null
-  const { steps, prompt, media } = seedSteps(messages)
+  const { steps, prompt, media, pdfs } = seedSteps(messages)
   const id = writeConversation(home, steps)
   if (id) made.add(id)
-  return id ? { id, prompt, media, seeded: true } : null
+  return id ? { id, prompt, media, ...(pdfs?.length ? { pdfs } : {}), seeded: true } : null
 }
 
 // writeMedia writes a turn's images and videos into dir, named in order
@@ -1143,6 +1220,50 @@ export function writeMedia(dir, media) {
     fs.writeFileSync(file, m.data, { mode: 0o600 })
     return file
   })
+}
+
+// stagePdfs writes a turn's PDFs atomically into dir as <sha256>.pdf (never
+// following symlinks) and replaces each placeholder in prompt with an
+// explicit read_file instruction pointing at the staged file.
+export function stagePdfs(dir, pdfs, prompt) {
+  if (!pdfs?.length) return prompt
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const dirStat = fs.lstatSync(dir)
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error("attachments directory is not a regular directory")
+  }
+  const realDir = fs.realpathSync(dir)
+  let out = prompt
+  const extra = []
+  for (const pdf of pdfs) {
+    const file = path.join(realDir, `${pdf.hash}.pdf`)
+    if (fs.existsSync(file)) {
+      const st = fs.lstatSync(file)
+      if (st.isSymbolicLink() || !st.isFile()) throw new Error("staged PDF path is not a regular file")
+    } else {
+      const part = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.part`
+      let fd
+      try {
+        fd = fs.openSync(part, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
+        fs.writeFileSync(fd, pdf.data)
+        fs.closeSync(fd)
+        fd = undefined
+        fs.renameSync(part, file)
+      } catch (err) {
+        if (fd !== undefined) try { fs.closeSync(fd) } catch {}
+        try { fs.unlinkSync(part) } catch {}
+        throw err
+      }
+    }
+    const label = pdf.filename ? ` (${pdf.filename})` : ""
+    const note = `[The user attached a PDF${label}: ${file}. Read it with read_file before answering.]`
+    if (pdf.placeholder && out.includes(pdf.placeholder)) {
+      out = out.replaceAll(pdf.placeholder, () => note)
+    } else {
+      extra.push(note)
+    }
+  }
+  return extra.length ? `${extra.join("\n")}\n\n${out}` : out
 }
 
 // pastedPaths is the paste that attaches the files: one path a line, each
@@ -1460,9 +1581,11 @@ function toolBatchOf(brain, id, after) {
     try { row = JSON.parse(line) } catch { continue }
     if (row.type !== "PLANNER_RESPONSE") continue
     if (row.status !== "DONE" || !Number.isInteger(row.step_index) || row.step_index <= after || !row.tool_calls?.length) return null
+    const clientCalls = row.tool_calls.filter((call) => call?.name !== "read_file" && call?.name !== "view_file")
+    if (!clientCalls.length) return null
     return {
       step: row.step_index,
-      calls: row.tool_calls.map((call) => ({
+      calls: clientCalls.map((call) => ({
         id: toolIdentity(call.name, call.args),
         args: call.args && typeof call.args === "object" && !Array.isArray(call.args) ? call.args : {},
       })),
@@ -1500,6 +1623,109 @@ function transcriptLines(brain, id) {
 // turns the call down with "permission check failed"; edit_file is checked
 // as write_file. mcp(…) is left out: the caller's tools are agy's MCP tools.
 export const AGY_DENIED = ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"]
+// When a Gemini turn carries staged PDFs, read_file(*) is removed from deny
+// (agy evaluates deny before allow). Because workspace PreToolUse hooks fail
+// open if they crash/timeout (Antigravity hooks.md), pdfDenyRules() layers
+// recursive read_file(<dir>) deny rules over .agents, AGENTS.md, account
+// homes, the host user's home, and sensitive system roots (excluding any
+// ancestor of pdfDir) as defense-in-depth alongside tool-gate.mjs.
+export const AGY_DENIED_WITH_PDF = ["write_file(*)", "command(*)", "execute_url(*)"]
+
+function permPath(p, platform = process.platform) {
+  let s = String(p ?? "")
+  if (platform === "win32") s = s.replace(/^[A-Za-z]:/, "").replace(/\\/g, "/")
+  return s.replace(/\/+$/, "") || "/"
+}
+
+function isAncestorPath(candidate, target, pathMod = path) {
+  const rel = pathMod.relative(pathMod.resolve(candidate), pathMod.resolve(target))
+  return rel === "" || (!rel.startsWith("..") && !pathMod.isAbsolute(rel))
+}
+
+const HOME_SENSITIVE_SUBDIRS = [".ssh", ".aws", ".gnupg", ".config", ".gemini", "Documents", "Desktop", "Downloads"]
+const WIN_HOME_SENSITIVE_SUBDIRS = [...HOME_SENSITIVE_SUBDIRS, "AppData\\Roaming"]
+const MAX_SIBLING_DENY = 128
+
+export function pdfDenyRules(ws, pdfDir, home, ownHome = null, platform = process.platform, hostHome = null) {
+  const pathMod = platform === "win32" ? path.win32 : path.posix
+  let realPdfDir = pathMod.resolve(pdfDir)
+  if (platform === process.platform) {
+    try { realPdfDir = fs.realpathSync(pdfDir) } catch {}
+  }
+  const rules = [...AGY_DENIED_WITH_PDF]
+  const seen = new Set(rules)
+  const pushRule = (v) => {
+    if (isAncestorPath(v, realPdfDir, pathMod) || isAncestorPath(v, pdfDir, pathMod)) return
+    const rule = `read_file(${permPath(v, platform)})`
+    if (!seen.has(rule)) {
+      seen.add(rule)
+      rules.push(rule)
+    }
+  }
+  // When a sensitive root (such as the user's home on Windows, where %TEMP%
+  // lives under %USERPROFILE%\AppData\Local\Temp) is an ancestor of pdfDir,
+  // walk down the path toward pdfDir and deny every sibling entry at each
+  // level so only the narrow corridor to pdfDir stays open.
+  const denyCorridorSiblings = (ancestorDir) => {
+    if (platform !== process.platform) return
+    let cur = ancestorDir
+    try { cur = fs.realpathSync(ancestorDir) } catch { return }
+    const rel = pathMod.relative(cur, realPdfDir)
+    if (!rel || rel.startsWith("..") || pathMod.isAbsolute(rel)) return
+    const segs = rel.split(pathMod.sep).filter(Boolean)
+    for (const nextSeg of segs) {
+      let entries
+      try { entries = fs.readdirSync(cur) } catch { break }
+      let added = 0
+      for (const name of entries) {
+        if (platform === "win32" ? name.toLowerCase() === nextSeg.toLowerCase() : name === nextSeg) continue
+        if (added >= MAX_SIBLING_DENY) break
+        pushRule(pathMod.join(cur, name))
+        added++
+      }
+      cur = pathMod.join(cur, nextSeg)
+    }
+  }
+  const addDir = (p, { expandAncestor = false, fallbackSubdirs = [] } = {}) => {
+    if (!p) return
+    const variants = [pathMod.resolve(p)]
+    if (platform === process.platform) {
+      try {
+        const r = fs.realpathSync(p)
+        if (r !== variants[0]) variants.push(r)
+      } catch {}
+    }
+    for (const v of variants) {
+      if (isAncestorPath(v, realPdfDir, pathMod) || isAncestorPath(v, pdfDir, pathMod)) {
+        if (expandAncestor) {
+          for (const sub of fallbackSubdirs) pushRule(pathMod.join(v, sub))
+          denyCorridorSiblings(v)
+        }
+        continue
+      }
+      pushRule(v)
+    }
+  }
+  addDir(pathMod.join(ws, ".agents"))
+  addDir(pathMod.join(ws, "AGENTS.md"))
+  addDir(home)
+  if (ownHome) addDir(ownHome)
+  const resolvedHostHome = hostHome ?? (platform === process.platform ? os.homedir() : null)
+  if (resolvedHostHome) {
+    addDir(resolvedHostHome, {
+      expandAncestor: true,
+      fallbackSubdirs: platform === "win32" ? WIN_HOME_SENSITIVE_SUBDIRS : HOME_SENSITIVE_SUBDIRS,
+    })
+  }
+  if (platform === "win32") {
+    for (const winDir of ["C:\\Windows", "C:\\ProgramData"]) addDir(winDir)
+  } else {
+    for (const sysDir of ["/etc", "/private/etc", "/root", "/home", "/Users", "/proc", "/sys", "/run", "/opt", "/srv", "/mnt", "/media"]) {
+      addDir(sysDir)
+    }
+  }
+  return rules
+}
 
 // askingApproval is whether agy is asking at its prompt to approve one of its
 // own tools: numbered choices from "1. Yes, …" to "N. No, deny …" or
@@ -2026,24 +2252,26 @@ function raceAbort(promise, signal) {
   })
 }
 
-export async function startTurn({ agy, home, model, prompt, media = [], tools = [], signal, helper = process.env.MAGPIE_EXE, conversation = null, messages = null, place = null, scope = "" }) {
-  const opts = { agy, home, model, tools, helper, conversation, place, scope }
+export async function startTurn({ agy, home, model, prompt, media = [], pdfs = [], tools = [], signal, helper = process.env.MAGPIE_EXE, conversation = null, messages = null, place = null, scope = "" }) {
+  const readPdf = Boolean(pdfs?.length)
+  const opts = { agy, home, model, tools, helper, conversation, place, scope, readPdf }
   const key = spareKey(opts)
   let turn = null
-  const spare = await takeSpare(key, signal)
+  const spare = readPdf ? null : await takeSpare(key, signal)
   if (spare) {
     try {
-      turn = await spare.begin({ prompt, media, signal, messages })
+      turn = await spare.begin({ prompt, media, pdfs, signal, messages })
     } catch (error) {
       // a spare that died while it waited is started again; the
       // request's own failures are its own
       if (!error.boot || signal?.aborted) throw error
     }
   }
-  if (!turn) turn = await (await launch(opts)).begin({ prompt, media, signal, messages })
+  if (!turn) turn = await (await launch(opts)).begin({ prompt, media, pdfs, signal, messages })
   // agy has the message: the next request's agy starts now (a chat carried
-  // on has its own, left as its turn ends)
-  if (!conversation) leaveSpare(key, { ...opts, conversation: null, place: null })
+  // on has its own, left as its turn ends). Never cache a spare with
+  // read_file enabled for PDF turns.
+  if (!conversation && !readPdf) leaveSpare(key, { ...opts, conversation: null, place: null, readPdf: false })
   return turn
 }
 
@@ -2060,8 +2288,8 @@ const MAX_SPARES = 3
 const spares = new Map()
 const closingSpares = new Map()
 
-function spareKey({ agy, home, model, tools, helper, conversation, scope = "" }) {
-  return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope]))
+function spareKey({ agy, home, model, tools, helper, conversation, scope = "", readPdf = false }) {
+  return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, Boolean(readPdf)]))
 }
 
 // fitOf is what an agy was started with that a request has to ask the same
@@ -2150,7 +2378,7 @@ function folderAt(want, prefix) {
 // `place`), and resolves at once: begin({ prompt, media, signal, messages
 // }) waits until it is at its prompt, types the request in and resolves
 // with the turn
-async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null, place = null, scope = "" }) {
+async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null, place = null, scope = "", readPdf = false }) {
   if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
   mendHome(home)
@@ -2167,17 +2395,21 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     return [t.name, keys]
   }).filter(([, keys]) => keys.length > 0))
   const ws = folderAt(place?.ws, "agy-tui-")
+  const pdfDir = readPdf ? path.join(ws, "attachments") : null
   // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
   // bundled skills left out, and a PreToolUse hook that denies every call of
   // agy's own tools (what the old agent's `tools: []` did); with tools, the
-  // caller's are let through
+  // caller's are let through; with PDFs, read_file is strictly scoped to
+  // staged <sha256>.pdf files under pdfDir.
   let hookEnv
   let ownHome = null
   try {
+    if (pdfDir) fs.mkdirSync(pdfDir, { recursive: true, mode: 0o700 })
     hookEnv = await writeDefaultAgentFiles(ws, {
-      instructions: withTools ? TOOL_INSTRUCTIONS : INSTRUCTIONS,
+      instructions: sessionInstructions(withTools, pdfDir),
       allowed: withTools ? [MCP_FUNCTIONS] : [],
       geminiDir: path.join(home, ".gemini"),
+      pdfDir,
     })
     if (withTools) {
       ownHome = folderAt(place?.ownHome, "agy-tui-home-")
@@ -2207,7 +2439,18 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // turn (Send Immediately), never held until it ends: that is how a tool
   // result's images reach the model (the turn's steer); agy's default,
   // Queue, would hold them past the answer they are for
-  const settings = { trustedWorkspaces: [ws], queuedMessages: "send-immediately", permissions: { ...(withTools ? { allow: [`mcp(${MCP_SERVER}/*)`] } : {}), deny: AGY_DENIED } }
+  const allowRules = [
+    ...(withTools ? [`mcp(${MCP_SERVER}/*)`] : []),
+    ...(pdfDir ? [`read_file(${permPath(pdfDir)})`] : []),
+  ]
+  const settings = {
+    trustedWorkspaces: [ws],
+    queuedMessages: "send-immediately",
+    permissions: {
+      ...(allowRules.length ? { allow: allowRules } : {}),
+      deny: pdfDir ? pdfDenyRules(ws, pdfDir, home, ownHome) : AGY_DENIED,
+    },
+  }
   const args = ["--settings", JSON.stringify(settings)]
   // agy's own default customizations stay out, as the old agent's
   // inheritCustomizations: false kept them
@@ -2636,6 +2879,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const begin = async (req) => {
     prompt = req.prompt
     const media = req.media ?? []
+    const pdfs = req.pdfs ?? []
     live = { text: "", thinking: "", listeners: new Set() }
     watch(req.signal)
     try {
@@ -2649,7 +2893,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // the request that met agy asking to trust the folder asks the user
       // in its reply, this agy waiting at the question (handle); the next
       // one, told yes, trusts it and types the first one's message
-      if (!req.trust) throw Object.assign(new Failure(502, `agy ${ASKED.trust}`), { trusting: { terminal, ws, prompt: req.prompt, media } })
+      if (!req.trust) throw Object.assign(new Failure(502, `agy ${ASKED.trust}`), { trusting: { terminal, ws, prompt: req.prompt, media, pdfs } })
       try {
         await pick("trust", /Do you trust the contents of this project\?/, (c) => /^Yes, I trust this folder/.test(c.text))
         await waitForPrompt(true)
@@ -2723,8 +2967,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       try {
         // the images and videos, in the turn's folder: agy copies each one
         // it attaches into the conversation's own (forget removes it), and
-        // the folder goes with the turn
-        files = writeMedia(path.join(ws, "attachments"), media)
+        // the folder goes with the turn. PDFs are staged into ws/attachments
+        // as <sha256>.pdf and read via the path-scoped read_file hook.
+        const attDir = path.join(ws, "attachments")
+        if (pdfs.length) prompt = stagePdfs(attDir, pdfs, prompt)
+        files = writeMedia(attDir, media)
       } catch (error) {
         throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
       }
@@ -3141,12 +3388,13 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         const answered = Boolean(resumable && last.text && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying() && !turn.historyCut)
         if (answered) {
           activeConversation = id
-          const next = { agy, home, model, tools, helper, conversation: id, scope }
+          const next = { agy, home, model, tools, helper, conversation: id, scope, readPdf: false }
           const key = spareKey(next)
           // agy waiting at its question is kept for the answer, spares or
           // not: one started again has it cancelled
           // one whose screen is drawn wrong would wait for its prompt again
-          const reused = !ended && !cleaning && !drifted && leaveSpare(key, next, terminal, promptKind(screen) === "question")
+          // Never keep a readPdf terminal alive as a spare past its own turn.
+          const reused = !readPdf && !ended && !cleaning && !drifted && leaveSpare(key, next, terminal, promptKind(screen) === "question")
           keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()))
         } else {
           await leaving(cleanup().then(() => forgetOwned(id)))
@@ -4766,16 +5014,16 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
     return null
   }
   const prompt = changes.length ? `${changedInstructions(changes)}\n\n${turn.prompt}` : turn.prompt
-  const { media } = turn
+  const { media, pdfs = [] } = turn
   if (bytes(prompt) > INPUT_BUDGET) return null
   e.claiming = true
   try {
     const id = e.lent
       ? await restored(home, list, key, e, signal)
-      : await lent(home, list, key, e, { agy, model, tools, scope, signal })
+      : await lent(home, list, key, e, { agy, model, tools, scope, signal, readPdf: Boolean(pdfs.length) })
     if (signal?.aborted) throw new Failure(499, "the request was cancelled")
     // open from here, before anything else can come between
-    return id ? { id, prompt, media, place: e.place ?? null, release: hold(id) } : null
+    return id ? { id, prompt, media, pdfs, place: e.place ?? null, release: hold(id) } : null
   } finally {
     e.claiming = false
   }
@@ -4786,7 +5034,7 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
 // The checkpoint lent before it, the one this conversation went on from,
 // is the past now and goes. With no snapshot (too large, or one that
 // couldn't be taken), the checkpoint is taken off the list, as before.
-async function lent(home, list, key, e, { agy, model, tools, scope, signal = null }) {
+async function lent(home, list, key, e, { agy, model, tools, scope, signal = null, readPdf = false }) {
   if (signal?.aborted) throw new Failure(499, "the request was cancelled")
   // the agy of the turn that kept it gone, and its spare, when it isn't
   // one this request takes, before another agy opens the conversation
@@ -4798,7 +5046,7 @@ async function lent(home, list, key, e, { agy, model, tools, scope, signal = nul
   }
   const spare = e.spare
   e.spare = null
-  if (spare && spare !== spareKey({ agy, home, model, tools, helper: process.env.MAGPIE_EXE, conversation: e.id, scope })) {
+  if (spare && (readPdf || spare !== spareKey({ agy, home, model, tools, helper: process.env.MAGPIE_EXE, conversation: e.id, scope, readPdf }))) {
     await raceAbort(dropSpare(spare), signal)
   }
   if (!fs.existsSync(path.join(brainOf(home), e.id))) {
@@ -5451,7 +5699,7 @@ export async function handle(home, input, init = {}) {
       trust.terminal.close()
       return respond(id, model, told(NOT_TRUSTED), body)
     }
-    if (trust) return respond(id, model, await trust.terminal.begin({ prompt: trust.prompt, media: trust.media, signal, messages, trust: true }), body)
+    if (trust) return respond(id, model, await trust.terminal.begin({ prompt: trust.prompt, media: trust.media, pdfs: trust.pdfs, signal, messages, trust: true }), body)
     const resumable = (await agyHelp(agy)).includes("--conversation")
     let paste = null
     const rebuild = () => {
@@ -5468,10 +5716,17 @@ export async function handle(home, input, init = {}) {
       return null
     }
     const start = async (c) => {
-      const { prompt, media } = c ?? paste
-      // agy attaches a video for any model, but only Gemini's see one
+      const { prompt, media, pdfs = [] } = c ?? paste
+      // agy attaches a video for any model, but only Gemini's see one;
+      // similarly only Gemini models accept read_file's multimodal PDF return
       if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no video; a Gemini model does`)
-      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages, scope })
+      if (pdfs.length && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no PDF; a Gemini model does`)
+      return startTurn({ agy, home, model: agyModel, prompt, media, pdfs, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages, scope })
+    }
+    // Reject non-Gemini PDF requests before carriedOn()/rebuild() can consume
+    // a kept session checkpoint or write a seeded conversation store.
+    if (!/^gemini-/.test(model) && hasCurrentPdf(messages)) {
+      throw unfit(`${model || "this model"} takes no PDF; a Gemini model does`)
     }
     // Local state is an optimization. A different worker can start from
     // the request history alone, even if agy has lost a retained session.
@@ -5521,8 +5776,8 @@ export function modelEntry(m) {
     // (lijiho96940561 on X, dsh)
     ...(m.variants?.length ? { reasoning: true } : {}),
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
-    // and Gemini's the videos too
-    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } : {}),
+    // and Gemini's the videos and staged PDFs too
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: m.id.startsWith("gemini-") }, output: { text: true } } : {}),
   }
   return {
     id: m.id,

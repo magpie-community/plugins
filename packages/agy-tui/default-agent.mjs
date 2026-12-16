@@ -60,7 +60,11 @@ function windowsToolGate(allowed, { execPath = process.execPath, gate = TOOL_GAT
     // ^ and & inside quotes are literal; % still needs doubling in a batch.
     return `"${argument.replace(/%/g, "%%")}"`
   }
-  const args = [quote(execPath, "AGY_TUI_HOOK_RUNTIME"), quote(gate, "AGY_TUI_HOOK_GATE"), ...allowed.map(value => quote(value))]
+  const args = [
+    quote(execPath, "AGY_TUI_HOOK_RUNTIME"),
+    quote(gate, "AGY_TUI_HOOK_GATE"),
+    ...allowed.map((value, i) => quote(value, `AGY_TUI_HOOK_ARG_${i}`)),
+  ]
   return { content: `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${args.join(" ")}\r\n`, env }
 }
 
@@ -112,15 +116,17 @@ async function bundledSkills(geminiDir) {
 
 // writeDefaultAgentFiles readies dir for a session on the default agent.
 // allowed: the tool names its model may call (a trailing * a prefix); null
-// leaves every tool to agy's own permissions, with no hook. A folder used
-// before keeps nothing of an older plugin's agent definition.
-export async function writeDefaultAgentFiles(dir, { instructions, allowed, geminiDir }, options = {}) {
+// leaves every tool to agy's own permissions, with no hook. pdfDir: optional
+// staged PDF attachments directory whose <sha256>.pdf files read_file may open.
+// A folder used before keeps nothing of an older plugin's agent definition.
+export async function writeDefaultAgentFiles(dir, { instructions, allowed, geminiDir, pdfDir }, options = {}) {
   const agents = path.join(dir, ".agents")
   const hooks = path.join(agents, "hooks.json")
   const wrapper = path.join(agents, "tool-gate.cmd")
   const platform = options.platform ?? process.platform
-  const command = allowed && toolGateCommand(allowed, { ...options, platform, wrapper })
-  const batch = command && platform === "win32" ? windowsToolGate(allowed, options) : null
+  const gateArgs = allowed ? [...allowed, ...(pdfDir ? [`--pdf-dir=${pdfDir}`] : [])] : null
+  const command = gateArgs && toolGateCommand(gateArgs, { ...options, platform, wrapper })
+  const batch = command && platform === "win32" ? windowsToolGate(gateArgs, options) : null
   await fs.mkdir(agents, { recursive: true, mode: 0o700 })
   await removeIfThere(path.join(agents, "agents"))
   await writeIfChanged(path.join(dir, "AGENTS.md"), instructions.endsWith("\n") ? instructions : instructions + "\n")
