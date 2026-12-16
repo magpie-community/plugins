@@ -353,6 +353,7 @@ it off puts the config back.
 | [lorca](packages/lorca) | [Lorca](https://lorca.app): `~/.lorca/credentials.json` as a custom provider, mirroring Magpie's models with thinking levels and MCP support via `~/.lorca/mcp.json` |
 | [finch](packages/finch) | [Finch](https://finchwork.app/): Magpie's chosen model written into Finch's supported external-model integration file (`~/.finch/config/integrations/magpie.json`), which Finch imports and syncs on the file change with no restart |
 | [reeve](packages/reeve) | [Reeve](https://github.com/MokitaStark/reeve-releases): `~/.config/reeve/models.json`, with automatic model sync, cache pricing, and local fallback |
+| [freefall](packages/agent-freefall) | [Freefall](https://github.com/walidboulanouar/freefall) screen agent, via the planner in `~/.config/freefall/config.toml`. Start `freefall serve` before opening the Mac app. |
 | [freehand](packages/agent-freehand) | [FreeHand](https://github.com/microsoft/FreeHand): `~/.freehand/config.json` through its `gateway` route; Library gives it instructions and skills; restart freehand after a change |
 | [best-agent](packages/agent-best-agent) | [Best Agent](https://github.com/Simon-He95/best-agent-releases): `~/.best-agent/provider.json` through magpie's OpenAI-compatible gateway, preserving and restoring previous OAuth or API-key settings; restart best-agent after choosing a model |
 
