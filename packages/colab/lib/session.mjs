@@ -6,6 +6,7 @@ import { dirname, join } from "node:path"
 import { openaiBase, loopbackUrl } from "./loopback.mjs"
 import { colabError } from "./cli.mjs"
 import { resolvePreset, runtimePreset } from "./models.mjs"
+import { processAlive } from "./proc.mjs"
 
 const BOOTSTRAP = join(dirname(fileURLToPath(import.meta.url)), "bootstrap.py")
 // One entry per runtime, keyed by runtimeKey(profile, session).
@@ -103,16 +104,6 @@ export function runtimeStateFile(profile, session) {
   return join(profile.dir, "runtimes", `${session}.json`)
 }
 
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
 export async function markActive(cli, profile, session, idle) {
   if (idle <= 0) return
   const stateFile = runtimeStateFile(profile, session)
@@ -128,8 +119,8 @@ export async function markActive(cli, profile, session, idle) {
       await writeFile(tmp, `${JSON.stringify({ deadline: Date.now() + idle, pid: reaperPid })}\n`, { mode: 0o600 })
       await rename(tmp, stateFile)
     }
-    await writeState(pidAlive(pid) ? pid : undefined)
-    if (!pidAlive(pid) && typeof cli.spawnReaper === "function") {
+    await writeState(processAlive(pid) ? pid : undefined)
+    if (!processAlive(pid) && typeof cli.spawnReaper === "function") {
       try {
         pid = cli.spawnReaper({
           stateFile,

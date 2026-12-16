@@ -87,6 +87,16 @@ test("list-models follows the fake session plus presets", async () => {
   expect(models["session-qwen"].name).toBe("session-qwen")
 })
 
+test("listing models with a stored ADC login does not start or probe a runtime", async () => {
+  const { plugin, cli } = await fixture()
+  const got = await (await plugin.auth.methods[0].authorize({ profile: "gpu1" })).callback("ok-code")
+  expect(got.authMode).toBe("adc")
+  cli.calls.length = 0
+  const models = await plugin.provider.models({ models: seedModels() }, { auth: got })
+  expect(models["t4-small"]).toBeTruthy()
+  expect(cli.calls.some((c) => c.op === "new" || c.op === "exec")).toBe(false)
+})
+
 test("completion streams from the fake local /v1", async () => {
   const { plugin, engine } = await fixture()
   const auth = { type: "oauth", profile: "work", engine: "attached", baseURL: engine.baseURL }
