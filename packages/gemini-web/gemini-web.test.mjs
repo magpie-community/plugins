@@ -1,13 +1,14 @@
 import { test, expect } from "bun:test"
 import fs from "node:fs"
 import { execFileSync } from "node:child_process"
+import { EventEmitter } from "node:events"
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { join } from "node:path"
 import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, noModels, outcome, pageTokens, parseModels, safeFetch, slug } from "./gemini.mjs"
-import { browserArgs, browserCandidates, googleCookies, onGemini, profileRoot, renew, signIn } from "./browser.mjs"
-const B = { signIn, renew }
+import { SIGN_IN, browserArgs, browserCandidates, googleCookies, onGemini, profileRoot, renew, signIn } from "./browser.mjs"
+import { browserArgs as runtimeArgs, lockProfile } from "./browser-runtime.mjs"
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
 import { TOOL_LIMIT_CORRECTION, flatten } from "./prompt.mjs"
 import { claimsToolLimit } from "./tool-calls.mjs"
@@ -529,7 +530,7 @@ test("browserArgs: a private profile, DevTools on loopback, headless for a renew
   expect(browserArgs("/p", 9000, "https://x", { headless: true })).toContain("--headless=new")
 })
 
-test("the local port transport applies Edge compatibility on sign-in and renewal only to Edge", () => {
+test("the local port transport applies Edge compatibility only to Edge", () => {
   for (const headless of [false, true]) {
     const args = browser => browserArgs("/profile", 0, "about:blank", { browser, headless })
     expect(args("C:\\Edge\\msedge.exe")).toContain("--edge-skip-compat-layer-relaunch")
@@ -537,136 +538,124 @@ test("the local port transport applies Edge compatibility on sign-in and renewal
   }
 })
 
-const fakeBrowser = (reads) => {
-  let closed = 0
-  const opener = async () => {
-    let i = 0
-    return { exited: false, cookies: async () => reads[Math.min(i++, reads.length - 1)], close: async () => void closed++ }
-  }
-  opener.closed = () => closed
-  return opener
-}
-
-test("signIn waits for the session cookies and closes the window; it gives up at the timeout", async () => {
-  const o = fakeBrowser([{}, { NID: "n" }, { ...COOKIES }])
-  expect((await signIn("/p", { opener: o, poll: 1, settle: 1, timeout: 10_000 })).cookies).toEqual(COOKIES)
-  expect(o.closed()).toBe(1)
-  const never = fakeBrowser([{}])
-  expect(await signIn("/p", { opener: never, poll: 1, timeout: 20 })).toEqual({ state: "none", closed: false })
-  expect(never.closed()).toBe(1)
-})
-
-// The way from Google's sign-in to Gemini, as the window's tabs show it
-// (#1837). Assumed from Google's sign-in flow, not recorded: the session
-// pair is set on accounts.google.com (the CheckCookie hop), then Google
-// may stop on a page of its own (a "speedbump": recovery options on
-// gds.google.com, passkey enrollment) before it follows continue= to
-// gemini.google.com. What the fake Google below assumes is that the
-// cookies are taken as signed in only once Gemini has loaded with them
-// (here: the 1PSIDTS the jar holds by then); the reporter's case is that
-// cookies read on the way were not.
-const CONTINUE = encodeURIComponent("https://gemini.google.com/app")
-const PAIR = { "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts-signin", NID: "nid" }
-const CHAIN = [
-  { url: `https://accounts.google.com/v3/signin/identifier?continue=${CONTINUE}&flowName=GlifWebSignIn`, cookies: { NID: "nid" } },
-  { url: `https://accounts.google.com/v3/signin/challenge/pwd?continue=${CONTINUE}`, cookies: { NID: "nid" } },
-  { url: `https://accounts.google.com/CheckCookie?continue=${CONTINUE}&chtml=LoginDoneHtml`, cookies: PAIR },
-  ...Array(6).fill({ url: `https://gds.google.com/web/recoveryoptions?c=0&continue=${CONTINUE}`, cookies: PAIR }),
-  ...Array(6).fill({ url: `https://accounts.google.com/v3/signin/speedbump/passkeyenrollment?continue=${CONTINUE}`, cookies: PAIR }),
-  { url: "https://gemini.google.com/app", cookies: { ...PAIR, "__Secure-1PSIDTS": "ts-gemini" } },
-]
-
-// chainBrowser walks CHAIN one step per cookie read; stop ends the walk at
-// that step, and close: "exit" or "tabs" ends the window after it, as
-// Windows and Linux (the process exits) or macOS (no tab left) do
-function chainBrowser(chain = CHAIN, { stop = chain.length - 1, close } = {}) {
-  let closed = 0
+const fakeBrowser = (reads) => async () => {
   let i = 0
-  let step = chain[0]
-  let gone = false
-  const opener = async () => ({
-    get exited() {
-      return gone && close === "exit"
-    },
-    cookies: async () => {
-      if (close && i > stop) gone = true
-      if (gone && close === "exit") throw new Error("DevTools connection failed")
-      step = chain[Math.min(i++, stop)]
-      return { ...step.cookies }
-    },
-    pages: async () => (gone && close === "tabs" ? [] : [step.url]),
-    close: async () => void closed++,
-  })
-  opener.closed = () => closed
-  return opener
+  return { exited: false, cookies: async () => reads[Math.min(i++, reads.length - 1)], close: async () => {} }
 }
 
-// Gemini takes the cookies as signed in only with the 1PSIDTS of its own load
-const geminiTakes = (ts = "ts-gemini") => fakeGoogle({ page: (init) => PAGE(String(init?.headers?.cookie ?? "").includes(`__Secure-1PSIDTS=${ts}`) ? "AJvLN6Mtoken" : "") })
+const localJar = Object.entries(COOKIES).map(([name, value]) => ({ name, value, domain: ".google.com" }))
 
-test("signIn keeps the window open past Google's pages on the way until Gemini takes the sign-in (#1837)", async () => {
-  const o = chainBrowser()
-  const seen = []
-  const r = await signIn("/p", {
-    opener: o,
-    poll: 1,
-    settle: 1,
-    recheck: 0,
-    timeout: 10_000,
-    ready: async (c) => (seen.push(c["__Secure-1PSIDTS"]), c["__Secure-1PSIDTS"] === "ts-gemini" ? { at: "x" } : null),
-  })
-  expect(r.cookies["__Secure-1PSIDTS"]).toBe("ts-gemini")
-  expect(r.ready).toEqual({ at: "x" })
-  // no read of Gemini was made with the cookies of a page on the way
-  expect(seen).toEqual(["ts-gemini"])
-  expect(o.closed()).toBe(1)
-  expect(onGemini(["https://gds.google.com/web/recoveryoptions?continue=" + CONTINUE])).toBe(false)
-  expect(onGemini(["https://gemini.google.com.evil.example/app", "http://gemini.google.com/app"])).toBe(false)
-  expect(onGemini(["chrome://newtab/", "https://gemini.google.com/app/abc"])).toBe(true)
-})
-
-test("the plugin's sign-in through Google's pages on the way ends signed in, not 'expired' (#1837)", async () => {
-  const g = geminiTakes()
-  const p = I.createPlugin({
-    fetchImpl: g,
-    browser: { profileRoot: () => "/root", renew: async () => null, signIn: (profile, o) => signIn(profile, { ...o, opener: chainBrowser(), poll: 1, settle: 1, recheck: 0, timeout: 10_000 }) },
-  })
-  const ok = await (await p.auth.methods[0].authorize()).callback()
-  expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
-  expect(cookiesOf(ok)["__Secure-1PSIDTS"]).toBe("ts-gemini")
-  // the read that ended the window rotated nothing
-  expect(g.calls.some((c) => c.path === "/RotateCookies")).toBe(false)
-})
-
-test("a window that reached Gemini but whose cookies Gemini doesn't take says so, not that the sign-in expired", async () => {
-  const o = chainBrowser()
-  const p = I.createPlugin({
-    fetchImpl: geminiTakes("never"),
-    browser: { profileRoot: () => "/root", renew: async () => null, signIn: (profile, opts) => signIn(profile, { ...opts, opener: o, poll: 1, settle: 1, recheck: 1, timeout: 200 }) },
-  })
-  const r = await (await p.auth.methods[0].authorize()).callback()
-  expect(r.type).toBe("failed")
-  expect(r.error).toContain("已打开 Gemini")
-  expect(r.error).not.toContain("失效")
-  expect(o.closed()).toBe(1)
-})
-
-test("a window closed on a page on the way still signs in when Gemini takes its cookies, and names the page when not", async () => {
-  // step 4 is the recovery-options speedbump: the pair is already set
-  for (const close of ["exit", "tabs"]) {
-    const o = chainBrowser(CHAIN, { stop: 4, close })
-    const r = await signIn("/p", { opener: o, poll: 1, settle: 1, timeout: 10_000, ready: async () => ({ at: "x" }) })
-    expect(r.cookies["__Secure-1PSIDTS"]).toBe("ts-signin")
-    expect(o.closed()).toBe(1)
-    const no = await signIn("/p", { opener: chainBrowser(CHAIN, { stop: 4, close }), poll: 1, settle: 1, timeout: 10_000, ready: async () => null })
-    expect(no).toMatchObject({ state: "away", url: CHAIN[4].url })
-    expect(signInFailure(no)).toContain("gds.google.com")
-    expect(signInFailure(no)).not.toContain("失效")
-    const none = await signIn("/p", { opener: chainBrowser(CHAIN, { stop: 0, close }), poll: 1, timeout: 10_000 })
-    expect(none).toEqual({ state: "none", closed: true })
-    expect(signInFailure(none)).toContain("关闭")
+async function withLocalLogin(run, { jar = localJar, fetchImpl = fakeGoogle(), timeout = 2000 } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "gemini-local-login-"))
+  const browser = executable(root, "test-chrome")
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null })
+  const exit = (code = 0, signal = null) => {
+    child.exitCode = code
+    child.signalCode = signal
+    child.emit("exit", code, signal)
   }
-  expect(signInFailure({ state: "none", closed: false })).toContain("5 分钟")
+  const controller = new AbortController()
+  const visible = Promise.withResolvers()
+  const steps = [], launches = []
+  const noCDP = async () => { throw new Error("CDP called during manual sign-in") }
+  const launch = async (options) => {
+    launches.push({ ...options, flags: runtimeArgs(options) })
+    // The same lock used by openBrowser makes launching the reader before close fail.
+    const release = await lockProfile(options.profile)
+    if (launches.length === 1) {
+      steps.push("visible")
+      visible.resolve()
+      return {
+        child, get exited() { return child.exitCode !== null || child.signalCode !== null },
+        cookies: noCDP, pages: noCDP,
+        async close() { steps.push("visible closed"); await release() },
+      }
+    }
+    steps.push("reader")
+    return {
+      cookies: async () => { steps.push("cookies"); return jar },
+      async close() { steps.push("reader closed"); await release() },
+    }
+  }
+  const profileRoot = () => join(root, "profiles")
+  const plugin = I.createPlugin({
+    cdpURL: "",
+    fetchImpl: (...args) => { steps.push("validate"); return fetchImpl(...args) },
+    browser: { profileRoot, renew, signIn: (profile, options) => signIn(profile, { ...options, launch, timeout }) },
+  })
+  let result
+  try {
+    const flow = await plugin.auth.methods[0].authorize({ browser })
+    result = flow.callback(undefined, { signal: controller.signal })
+    // Surface launch errors instead of waiting indefinitely for the fixture to start.
+    await Promise.race([visible.promise, result])
+    await run({ browser, exit, controller, launches, steps, flow, result })
+  } finally {
+    controller.abort()
+    try { await result } finally { rmSync(root, { recursive: true, force: true }) }
+  }
+}
+
+test("local sign-in waits for the dedicated browser to quit before opening its profile for CDP", async () => {
+  await withLocalLogin(async ({ browser, exit, launches, steps, flow, result }) => {
+    expect(flow).toMatchObject({ method: "auto", instructions: expect.stringContaining("Cmd+Q") })
+    expect(steps).toEqual(["visible"])
+    const [manual] = launches
+    expect(manual).toMatchObject({ browser, url: SIGN_IN, transport: "none", headless: false })
+    expect(manual.flags).toContain("--new-window")
+    expect(manual.flags.some(arg => /^--(remote-debugging|headless)/.test(arg))).toBe(false)
+    // There is no tab inspection or credential validation while the process is still alive.
+    await Bun.sleep(10)
+    expect(steps).toEqual(["visible"])
+    expect(launches).toHaveLength(1)
+    steps.push("quit")
+    exit()
+
+    const account = await result
+    expect(account).toMatchObject({ type: "success", accountId: "someone@example.com", refresh: manual.profile, metadata: { browser } })
+    expect(cookiesOf(account)).toEqual(COOKIES)
+    const [, reader] = launches
+    expect(reader).toMatchObject({ browser, profile: manual.profile, url: "about:blank", transport: "port", headless: true })
+    expect(reader.flags).toEqual(expect.arrayContaining([
+      "--user-data-dir=" + manual.profile, "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--no-startup-window",
+    ]))
+    expect(reader.flags.at(-1)).toBe("about:blank")
+    expect(steps).toEqual(["visible", "quit", "visible closed", "reader", "cookies", "reader closed", "validate"])
+    expect(fs.existsSync(account.refresh)).toBe(true)
+  })
+})
+
+test.each([
+  ["times out with the browser still running", () => {}, "未完全退出"],
+  ["is canceled by the host", ({ controller }) => controller.abort(), "已取消登录"],
+  ["detects a nonzero exit", ({ exit }) => exit(1), "意外退出"],
+  ["detects a signal exit", ({ exit }) => exit(null, "SIGTERM"), "意外退出"],
+])("local sign-in %s and never opens a CDP reader", async (_name, finish, error) => {
+  await withLocalLogin(async (fixture) => {
+    finish(fixture)
+    const { result, launches, steps } = fixture
+    expect(await result).toEqual({ type: "failed", error: expect.stringContaining(error) })
+    expect(launches).toHaveLength(1)
+    expect(steps).toEqual(["visible", "visible closed"])
+    expect(fs.existsSync(launches[0].profile)).toBe(false)
+  }, { timeout: 50 })
+})
+
+test.each([
+  ["no session", localJar.filter(c => c.name === "__Secure-1PSID"), "未找到已保存", false],
+  ["a refused session", localJar, "Gemini 未接受", true],
+])("local sign-in quits cleanly but saves no account when it finds %s", async (_name, jar, error, validates) => {
+  await withLocalLogin(async ({ exit, result, launches, steps }) => {
+    exit()
+    expect(await result).toEqual({ type: "failed", error: expect.stringContaining(error) })
+    expect(steps).toEqual(["visible", "visible closed", "reader", "cookies", "reader closed", ...(validates ? ["validate"] : [])])
+    expect(fs.existsSync(launches[0].profile)).toBe(false)
+  }, { jar, fetchImpl: fakeGoogle({ page: () => PAGE("") }) })
+})
+
+test("Gemini arrival requires HTTPS and the Gemini hostname", () => {
+  expect(onGemini(["https://gds.google.com/web/recoveryoptions", "https://gemini.google.com.evil.example/app", "http://gemini.google.com/app"])).toBe(false)
+  expect(onGemini(["chrome://newtab/", "https://gemini.google.com/app/abc"])).toBe(true)
 })
 
 test("renew answers once the profile's 1PSIDTS changed", async () => {
@@ -1436,22 +1425,6 @@ test("renewal follows the picked local browser and refuses one that was removed"
   expect(failed.message).toContain(picked)
 })
 
-test("the picked browser reaches the opener's sign-in window", async () => {
-  // B.signIn forwards browser to opener; replacing B.signIn alone cannot
-  // catch a drop between signIn and open (reviewer 62ac569f). Assert at the
-  // opener seam instead, with a window that ends with no session.
-  const seen = []
-  const opener = async (_profile, _url, opts) => {
-    seen.push(opts?.browser)
-    return { exited: false, cookies: async () => ({}), close: async () => {}, pages: async () => [] }
-  }
-  const r = await B.signIn("/p", { opener, poll: 1, settle: 1, recheck: 0, timeout: 20, ready: async () => null, browser: "/opt/edge/msedge" })
-  expect(r.state).toBe("none")
-  expect(seen).toEqual(["/opt/edge/msedge"])
-  await B.signIn("/p", { opener, poll: 1, settle: 1, recheck: 0, timeout: 20, ready: async () => null })
-  expect(seen[1]).toBeUndefined()
-})
-
 test("renew passes the stored browser to its opener", async () => {
   const seen = []
   const opener = async (_profile, _url, opts) => {
@@ -1461,7 +1434,7 @@ test("renew passes the stored browser to its opener", async () => {
   // renew returns null for a missing profile, so use a real temp dir
   const dir = mkdtempSync(join(tmpdir(), "gemini-renew-"))
   try {
-    await B.renew(dir, { opener, browser: "/opt/edge/msedge", timeout: 20, poll: 1 })
+    await renew(dir, { opener, browser: "/opt/edge/msedge", timeout: 20, poll: 1 })
     expect(seen).toEqual(["/opt/edge/msedge"])
   } finally {
     rmSync(dir, { recursive: true, force: true })
