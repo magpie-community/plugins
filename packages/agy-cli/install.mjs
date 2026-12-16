@@ -222,12 +222,29 @@ function lastLine(text) {
   return String(text).trim().split(/\r?\n/).filter(Boolean).pop() || ""
 }
 
+const TRANSIENT_RENAME = new Set(["EBUSY", "EPERM", "EACCES"])
+
+// renameWithRetry retries transient Windows file-lock errors (AV scan or
+// exiting child handles right after `--version`) so replacing agy.exe
+// doesn't fail on a brief lock.
+async function renameWithRetry(from, to, { rename = fs.renameSync, retries = 8, delayMs = 150 } = {}) {
+  for (let i = 0; ; i++) {
+    try {
+      rename(from, to)
+      return
+    } catch (error) {
+      if (i >= retries || !TRANSIENT_RENAME.has(error?.code)) throw error
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs * (i + 1)))
+    }
+  }
+}
+
 // installAgy puts the manifest's agy at bin (the plugin's own copy unless
 // a test says otherwise): downloaded, checked against the manifest's
 // sha512, taken out of its archive, run once with --version, then renamed
 // over the old copy, so a running agy and a second install racing this one
 // each see a whole binary. It returns the version installed.
-export async function installAgy({ signal, bin = ownPath(), platform = agyPlatform(), manifest } = {}) {
+export async function installAgy({ signal, bin = ownPath(), platform = agyPlatform(), manifest, rename = fs.renameSync, renameRetries = 8, renameDelayMs = 150 } = {}) {
   const m = manifest || (await readManifest(platform, { signal }))
   if (manifest) checkReleaseVersion(m.version)
   const windows = (platform || "").startsWith("windows_")
@@ -236,6 +253,9 @@ export async function installAgy({ signal, bin = ownPath(), platform = agyPlatfo
   const tag = randomBytes(6).toString("hex")
   const payload = path.join(dir, `.download-${tag}`)
   const staged = path.join(dir, `.agy-${tag}${windows ? ".exe" : ""}`)
+  const renameOpts = { rename, retries: renameRetries, delayMs: renameDelayMs }
+  let backup = null
+  let installed = false
   try {
     const sum = await download(m.url, payload, signal)
     if (sum !== m.sha512) throw new Error("the agy download doesn't match the checksum Antigravity's manifest gives; nothing was installed")
@@ -250,25 +270,41 @@ export async function installAgy({ signal, bin = ownPath(), platform = agyPlatfo
     if (check.code !== 0) throw new Error(`the downloaded agy doesn't run here (${lastLine(check.output) || `exit ${check.code}`})`)
     checkReleaseVersion(lastLine(check.output).replace(/^agy\s+/i, ""))
     if (windows && fs.existsSync(bin)) {
-      // a running exe can't be replaced on Windows, but it can be moved
-      try { fs.renameSync(bin, path.join(dir, `.old-${tag}.exe`)) } catch {}
+      // a running exe can't be replaced on Windows, but it can be moved;
+      // keep track of the backup so a failed staged→bin rename rolls back
+      // instead of leaving bin missing (BobBob on Discord)
+      const old = path.join(dir, `.old-${tag}.exe`)
+      await renameWithRetry(bin, old, renameOpts)
+      backup = old
     }
-    fs.renameSync(staged, bin)
+    try {
+      await renameWithRetry(staged, bin, renameOpts)
+      installed = true
+    } catch (error) {
+      if (backup && !fs.existsSync(bin)) {
+        try {
+          await renameWithRetry(backup, bin, renameOpts)
+          backup = null
+        } catch {}
+      }
+      throw error
+    }
     try { fs.writeFileSync(versionFile(bin), m.version + "\n") } catch {}
     return m.version
   } finally {
-    for (const f of [payload, staged]) {
+    for (const f of installed ? [payload] : [payload, staged]) {
       try { fs.rmSync(f, { force: true }) } catch {}
     }
-    sweepOld(dir)
+    sweepOld(dir, !installed && backup ? path.basename(backup) : null)
   }
 }
 
 // sweepOld removes the Windows copies an update moved aside, once nothing
-// runs them.
-function sweepOld(dir) {
+// runs them. keep names a backup whose rollback failed while bin is absent.
+function sweepOld(dir, keep = null) {
   try {
     for (const name of fs.readdirSync(dir)) {
+      if (name === keep) continue
       if (/^\.old-[0-9a-f]+\.exe$/.test(name)) {
         try { fs.rmSync(path.join(dir, name), { force: true }) } catch {}
       }
