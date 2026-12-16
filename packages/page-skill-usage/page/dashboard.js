@@ -33,6 +33,7 @@
     timeZone: data.timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   });
   const integer = new Intl.NumberFormat(localize('zh-CN', 'en'));
+  const percentage = new Intl.NumberFormat(localize('zh-CN', 'en'), { style: 'percent', maximumFractionDigits: 1 });
   const day = 86400000;
   let timeRange = 30;
   let selectedAgent = 'all';
@@ -145,6 +146,34 @@
     return selected;
   }
 
+  function renderTopSkills(active, total) {
+    const top = active.map(({ name, explicit, inferred }) => ({ name, count: explicit + inferred }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 3);
+    get('top-skills').replaceChildren(...top.map(({ name, count }, index) => {
+      const item = create('li');
+      const heading = create('div');
+      heading.className = 'top-item';
+      const rank = create('span', `#${index + 1}`);
+      rank.className = 'top-rank';
+      rank.setAttribute('aria-hidden', 'true');
+      const label = create('strong', name);
+      label.title = name;
+      const share = create('span', percentage.format(count / total));
+      share.className = 'top-share';
+      heading.append(rank, label, share);
+      const meter = create('meter');
+      meter.max = total;
+      meter.value = count;
+      meter.setAttribute('aria-hidden', 'true');
+      const uses = integer.format(count);
+      item.append(heading, meter, create('small', localize(`${uses} 次`, `${uses} ${count === 1 ? 'use' : 'uses'}`)));
+      return item;
+    }));
+    get('top-skills').hidden = !top.length;
+    get('top-empty').hidden = top.length > 0;
+  }
+
   function render() {
     chartDays = dates();
     chartValues = chartDays.map(zero);
@@ -161,9 +190,13 @@
     }
     rows.sort((a, b) => b.explicit - a.explicit || b.inferred - a.inferred || a.name.localeCompare(b.name));
     renderAgents(totals, origin);
-    get('explicit-count').textContent = integer.format(rows.reduce((sum, row) => sum + row.explicit, 0));
-    get('inferred-count').textContent = integer.format(rows.reduce((sum, row) => sum + row.inferred, 0));
-    get('active-count').textContent = integer.format(rows.filter((row) => row.explicit || row.inferred).length);
+    const active = rows.filter((row) => row.explicit || row.inferred);
+    const explicit = active.reduce((sum, row) => sum + row.explicit, 0);
+    const inferred = active.reduce((sum, row) => sum + row.inferred, 0);
+    get('explicit-count').textContent = integer.format(explicit);
+    get('inferred-count').textContent = integer.format(inferred);
+    get('active-count').textContent = integer.format(active.length);
+    renderTopSkills(active, explicit + inferred);
     get('first-day').textContent = chartDays[0];
     get('last-day').textContent = chartDays.at(-1);
     get('ranking-filter').hidden = selectedAgent === 'all';
