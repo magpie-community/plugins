@@ -1,1 +1,34 @@
-{"description":"Probe which advertised models actually answer: real mini-completions against a gateway (magpie's own by default), classified healthy/dead/quota_blocked/auth/error with latency, as a tool for every coding agent through magpie's MCP server","files":["index.mjs","probe.mjs","README.md"],"keywords":["magpie","magpie-tools","mcp","opencode","opencode-plugin","modellens","probe","health-check","gateway"],"license":"MIT","main":"./index.mjs","name":"@magpie-community/tools-modellens","repository":{"directory":"packages/modellens","type":"git","url":"git+https://github.com/magpie-community/plugins.git"},"type":"module","version":"0.1.0"}
+{
+  "description": "Check a few named models on request: one tiny real completion each through magpie's gateway, classified healthy/dead/quota_blocked/auth/error with latency, as a tool for any agent through magpie's MCP server. Off until the user opts in.",
+  "files": [
+    "index.mjs",
+    "probe.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-tools",
+    "mcp",
+    "opencode",
+    "opencode-plugin",
+    "modellens",
+    "probe",
+    "health-check",
+    "gateway"
+  ],
+  "license": "MIT",
+  "main": "./index.mjs",
+  "name": "@magpie-community/tools-modellens",
+  "repository": {
+    "directory": "packages/modellens",
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "magpie": {
+    "options": {
+      "allow_probing": false
+    }
+  }
+}

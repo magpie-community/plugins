@@ -1,42 +1,50 @@
-// ModelLens as a tool magpie offers every agent (its MCP server
+// A tool magpie offers every agent (its MCP server
 // /mcp/magpie/tools, as modellens_probe). Arguments are JSON Schema,
 // so the package needs no zod and no other dependency.
 //
-// The tool takes no URL and no key: it only ever probes magpie's own
-// local gateway (MAGPIE_ADDR / MAGPIE_KEY from the plugin host), so
-// an agent cannot aim it at another host or make it read an
-// environment variable of the agent's choosing.
+// The tool deliberately accepts no base_url and no credential: it
+// only ever probes magpie's own gateway (MAGPIE_ADDR / MAGPIE_KEY
+// from the plugin host), so it cannot be aimed at another endpoint
+// or made to exfiltrate an environment secret.
+//
+// It also sends nothing by default. Probing spends the user's plan
+// quota and looks, upstream, like filler traffic, so it runs only
+// when the user has opted in through the plugin's options
+// ({"allow_probing": true}) and only for the few models the caller
+// names explicitly — there is no "probe everything advertised".
 import { MAX_MODELS, probe } from "./probe.mjs"
 
-export const ModellensTools = async () => ({
+export const ModellensTools = async (_input, options) => ({
   tool: {
     probe: {
       description:
-        "Checks which models magpie's gateway advertises actually answer, before real traffic finds out the hard way. " +
-        "Lists the local gateway's /v1/models, sends each advertised chat model one tiny real completion " +
-        `(at most ${MAX_MODELS}, 5 at a time, inside a 50s budget), and classifies it ` +
-        "healthy / dead (404/410, delisted upstream) / quota_blocked (429/402) / auth (401/403) / error (incl. timeout), " +
-        "with latency. Non-chat models (embedding/image/audio/rerank) and routing groups are skipped unless named in models. " +
-        "Use it when a routing group keeps failing over, when the model list looks stale, or before trusting " +
-        "the advertised models. For continuous probing, history and evidence-weighted ranking see ModelLens: " +
-        "https://github.com/Greatbeing/modellens",
+        "Checks whether a few named models actually answer through magpie's gateway, by sending each one " +
+        "tiny real completion, one at a time, and classifying it healthy / dead (404/410) / " +
+        "quota_blocked (429/402) / auth (401/403) / error (incl. timeout), with latency. " +
+        `Name at most ${MAX_MODELS} models explicitly; there is no probe-everything mode. ` +
+        "Each probe spends a little of the user's plan quota, so the tool sends nothing unless the user " +
+        "has turned on this plugin's allow_probing option in magpie. Use it when the user asks whether " +
+        "specific models are alive, not to survey the whole gateway.",
       args: {
         type: "object",
+        additionalProperties: false,
+        required: ["models"],
         properties: {
           models: {
             type: "array",
             items: { type: "string" },
-            description:
-              "Model ids to probe on magpie's gateway (a group/<id> may be named here); omit to probe every advertised chat model",
+            minItems: 1,
+            maxItems: MAX_MODELS,
+            description: `The model ids to check, named explicitly (1 to ${MAX_MODELS})`,
           },
-          timeout_ms: {
-            type: "number",
-            description: "Per-model timeout in milliseconds (default 10000, at most 20000)",
-          },
+          timeout_ms: { type: "number", description: "Per-model timeout in milliseconds (default and maximum 15000)" },
         },
       },
       async execute(args, ctx) {
-        return probe(args || {}, { signal: ctx?.abort })
+        return probe(args || {}, {
+          signal: ctx?.abort,
+          allowProbing: options?.allow_probing === true,
+        })
       },
     },
   },

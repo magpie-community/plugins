@@ -1,56 +1,66 @@
 # modellens
 
-One tool for every agent: **`modellens_probe`** — check which models
-magpie's gateway advertises actually answer, before real traffic
-finds out the hard way.
+One tool for any agent: **`modellens_probe`** — check whether a few
+named models actually answer through magpie's gateway, when you ask.
 
-A gateway's `/v1/models` list is a claim, not evidence. Models get
-delisted upstream, quotas run out, keys lose access — and the list
-keeps saying they are there. Routing discovers it one failed request
-at a time: in [yetone/magpie#10239](https://github.com/yetone/magpie/issues/10239)
-a delisted model stayed in a routing group and took 24 requests,
-22 of them 404, over 35 hours, while the UI showed it as skipped.
+A gateway's model list is a claim, not evidence. Models get delisted
+upstream, quotas run out, keys lose access — and the list keeps saying
+they are there. (magpie itself now handles a delisted model inside a
+routing group; this tool is for the other question, the one you ask
+directly: *"is this model alive right now?"*)
 
-This tool lists the local gateway's advertised models, sends each
-chat model one tiny real completion, and classifies what comes back:
+Probing is not free: each check is a real completion that spends a
+little of your plan quota, and a burst of filler requests across many
+models is exactly the traffic pattern that gets subscription accounts
+flagged. So the tool is deliberately narrow:
+
+- **Off by default.** It sends nothing until you opt in:
+  `magpie plugin options modellens '{"allow_probing": true}'`
+  (or the plugin's Options editor in the app).
+- **Named models only, at most 5 per call.** There is no
+  "probe everything advertised" mode; the advertised list is never
+  enumerated.
+- **One at a time.** Probes run serially, inside a 45-second total
+  budget, never as a parallel burst.
+
+The address and key come from `MAGPIE_ADDR` / `MAGPIE_KEY`, injected
+by the plugin host — the tool accepts no destination or credential
+arguments, so it cannot be aimed elsewhere. Each named model gets one
+tiny completion and what comes back is classified:
 
 | Status | Meaning |
 |---|---|
-| `healthy` | 200 with completion content (incl. reasoning-only replies) |
+| `healthy` | 200 with completion content |
 | `dead` | 404/410 — delisted upstream, still advertised |
 | `quota_blocked` | 429/402 — out of quota or credits |
 | `auth` | 401/403 — the key can't use this model |
 | `error` | anything else, including timeout |
 
 Each result carries `latency_ms`; the reply also has counts and a
-one-line summary. At most 25 models are probed per call (5 at a
-time) inside a 50-second budget, so the tool answers within
-magpie's tool timeout and says out loud when it truncated or ran
-out of budget. Non-chat models (embedding/image/audio/rerank) and
-routing groups are skipped by default; name a `group/<id>` in
-`models` to probe a group explicitly. `timeout_ms` bounds each
-probe (default 10000, at most 20000).
+one-line summary. Models not started before the budget runs out are
+named, never silently dropped. Pass `timeout_ms` to bound each probe
+(default and maximum 15000).
 
-The tool takes no URL and no key. It only ever talks to magpie's
-own local gateway, derived from `MAGPIE_ADDR` / `MAGPIE_KEY` in the
-plugin host — an agent cannot aim it at another host or make it
-read an environment variable of the agent's choosing.
+One caveat: the probe asks for `max_tokens: 1`. Some reasoning models
+refuse that (they need room to reason, or want
+`max_completion_tokens` instead) and will report as `error` even
+though they are alive. Treat an `error` on a reasoning model as
+"inconclusive", not "dead".
 
 ```sh
 magpie plugin add @magpie-community/tools-modellens
+magpie plugin options modellens '{"allow_probing": true}'
 magpie plugin            # lists modellens_probe among the tools
 ```
 
-Then ask any agent magpie connects: *"probe the gateway and tell me
-which advertised models are actually alive."*
+Then ask any agent magpie connects: *"check whether
+`provider/model-a` and `provider/model-b` actually answer."*
 
 ## Relation to ModelLens
 
-This is the one-shot check from
+This is the on-request check from
 [ModelLens](https://github.com/Greatbeing/modellens)
-(`pip install modellens-mcp`), which does the continuous version:
-scheduled probing of many gateways, history, and ranking on measured
-evidence (success scored on its 95% lower bound, so thin evidence
-never tops the table), served as its own MCP server. If this tool
-finds your pool full of dead entries, ModelLens is how you keep it
-that way.
+(`pip install modellens-mcp`), which does the continuous version on
+gateways you point it at yourself: scheduled probing, history, and
+ranking on measured evidence (success scored on its 95% lower bound,
+so thin evidence never tops the table), served as its own MCP server.

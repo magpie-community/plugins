@@ -1,36 +1,43 @@
-// ModelLens probe core: verify, before real traffic does, which of the
-// models magpie's gateway advertises actually answer.
+// Probe core: check, on request, whether a few named models actually
+// answer through magpie's gateway.
 //
-// A gateway's /v1/models list is a claim, not evidence: models get
-// delisted upstream, quotas run out, keys lose access, and the list
-// keeps saying they are there. Routing then discovers it the hard way,
-// one failed request at a time (see yetone/magpie#10239: a delisted
-// model stayed in a routing group and took 24 requests, 22 of them
-// 404, over 35 hours). This sends each advertised chat model one tiny
-// real completion and classifies what comes back.
+// A gateway's model list is a claim, not evidence: models get
+// delisted upstream, quotas run out, keys lose access. But probing is
+// not free — each check is a real completion that spends the user's
+// plan quota, and a burst of filler requests across many models is
+// exactly the traffic pattern that gets subscription accounts
+// flagged. So this package never surveys the advertised list: the
+// caller names at most MAX_MODELS models, they are probed one at a
+// time, and nothing is sent at all until the user opts in through
+// the plugin's allow_probing option (off by default).
 //
-// Safety: the tool only ever talks to magpie's own local gateway. The
-// address comes from MAGPIE_ADDR and the key from MAGPIE_KEY, both set
-// by magpie in the plugin host — never from tool arguments, so no
-// agent-chosen URL or environment variable name can turn this into
-// secret exfiltration or SSRF.
-//
-// The full ModelLens (history, evidence-weighted ranking, its own MCP
-// server) lives at https://github.com/Greatbeing/modellens — this
-// package is the one-shot check, sized for magpie's tools MCP server.
+// Security boundary: the tool takes NO destination and NO credential
+// from its arguments. It only ever talks to magpie's own gateway,
+// derived from the MAGPIE_ADDR / MAGPIE_KEY the plugin host injects —
+// an agent (or a prompt injection) cannot point it at another URL or
+// make it read an arbitrary environment variable.
 
-export const MAX_MODELS = 25
-export const DEADLINE_MS = 50000 // under magpie's 55s tool timeout
-const CONCURRENCY = 5
-const DEFAULT_TIMEOUT_MS = 10000
-const MAX_TIMEOUT_MS = 20000
+export const MAX_MODELS = 5
+const DEFAULT_ADDR = "127.0.0.1:3425"
+// Stay comfortably inside magpie's 55s tool timeout: probing stops
+// starting new models once the budget is spent and says so.
+export const TOTAL_BUDGET_MS = 45000
+const MAX_TIMEOUT_MS = 15000
 
-// Magpie passes MAGPIE_ADDR (possibly 0.0.0.0:<port> or [::]:<port>)
-// and MAGPIE_KEY into the plugin host; same derivation as
-// packages/fingerprint/src/config.ts.
+const trimSlash = (u) => String(u).replace(/\/+$/, "")
+
+// MAGPIE_ADDR may be "127.0.0.1:3425", a wildcard bind
+// "0.0.0.0:<port>" / "[::]:<port>", or carry a scheme. Wildcards are
+// listen addresses, not dial addresses — rewrite them to loopback.
 export function gatewayBaseUrl(env = process.env) {
-  const addr = env.MAGPIE_ADDR?.replace(/^(0\.0\.0\.0|\[::\]):/, "127.0.0.1:")
-  return addr ? `http://${addr}/v1` : "http://127.0.0.1:3425/v1"
+  let addr = String(env.MAGPIE_ADDR || DEFAULT_ADDR).trim()
+  addr = addr.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/.*$/, "")
+  const m = addr.match(/^(?:\[(.*)\]|([^:]*))(?::(\d+))?$/)
+  let host = (m && (m[1] || m[2])) || "127.0.0.1"
+  const port = (m && m[3]) || "3425"
+  if (host === "0.0.0.0" || host === "::" || host === "*" || host === "") host = "127.0.0.1"
+  const shown = host.includes(":") ? `[${host}]` : host
+  return `http://${shown}:${port}/v1`
 }
 
 function headers(apiKey) {
@@ -39,38 +46,20 @@ function headers(apiKey) {
   return h
 }
 
-const anySignal = (signals) => {
-  const live = signals.filter(Boolean)
-  return live.length === 1 ? live[0] : AbortSignal.any(live)
+function combineSignal(signal, timeoutMs) {
+  const timeout = AbortSignal.timeout(Math.max(1, timeoutMs))
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
-// Chat models only, mirroring packages/fingerprint/src/gateway.ts:
-// /v1/models also advertises embedding/image/audio/rerank models and
-// group/* routing groups; a chat completion sent to those would
-// report false dead/error entries and waste upstream requests.
-// Groups can still be probed by naming them in `models` explicitly.
-export function isChatModel(m) {
-  if (!m || typeof m.id !== "string" || !m.id || m.id.startsWith("group/")) return false
-  if (/^(embedding|image|audio|rerank)(_|$)/.test(m.type || "")) return false
-  if (Array.isArray(m.modalities?.output) && !m.modalities.output.includes("text")) return false
-  const native = Array.isArray(m.native_endpoints) ? m.native_endpoints : []
-  return (
-    !native.length ||
-    !native.every(
-      (endpoint) => typeof endpoint === "string" && /\/(images|embeddings|audio|rerank)\b/.test(endpoint),
-    )
-  )
-}
-
-// One advertised model, one tiny completion. Never throws: every
+// One named model, one tiny completion. Never throws: every
 // outcome is a classification. The key is only ever put in the
 // Authorization header — never in the result.
-export async function probeOne(baseUrl, model, { apiKey, timeoutMs = DEFAULT_TIMEOUT_MS, signal, fetchImpl = fetch } = {}) {
+export async function probeOne(baseUrl, model, { apiKey, timeoutMs = 15000, fetchImpl = fetch, signal } = {}) {
   const started = Date.now()
   const done = (status, extra = {}) => ({ model, status, latency_ms: Date.now() - started, ...extra })
   let res
   try {
-    res = await fetchImpl(`${baseUrl}/chat/completions`, {
+    res = await fetchImpl(`${trimSlash(baseUrl)}/chat/completions`, {
       method: "POST",
       headers: headers(apiKey),
       body: JSON.stringify({
@@ -79,18 +68,16 @@ export async function probeOne(baseUrl, model, { apiKey, timeoutMs = DEFAULT_TIM
         max_tokens: 1,
         stream: false,
       }),
-      signal: anySignal([AbortSignal.timeout(timeoutMs), signal]),
+      signal: combineSignal(signal, timeoutMs),
     })
   } catch (err) {
-    if (signal?.aborted) return done("error", { detail: "aborted" })
+    if (signal && signal.aborted) return done("error", { detail: "aborted by caller" })
     const timedOut = err && (err.name === "TimeoutError" || err.name === "AbortError")
     return done("error", { detail: timedOut ? `timeout after ${timeoutMs}ms` : String((err && err.message) || err) })
   }
   if (!res.ok) {
-    // Drain/cancel so the socket is not held open.
-    try {
-      await res.body?.cancel()
-    } catch {}
+    // Release the socket instead of holding it open unread.
+    try { await res.body?.cancel() } catch { /* already closed */ }
     if (res.status === 404 || res.status === 410) return done("dead", { http: res.status })
     if (res.status === 429 || res.status === 402) return done("quota_blocked", { http: res.status })
     if (res.status === 401 || res.status === 403) return done("auth", { http: res.status })
@@ -102,100 +89,93 @@ export async function probeOne(baseUrl, model, { apiKey, timeoutMs = DEFAULT_TIM
   } catch {
     return done("error", { http: res.status, detail: "200 but not JSON" })
   }
-  const message = body && Array.isArray(body.choices) ? body.choices[0]?.message : undefined
+  const choice = body && Array.isArray(body.choices) ? body.choices[0] : undefined
+  const msg = (choice && choice.message) || {}
   const answered =
-    message &&
-    (typeof message.content === "string" ||
-      typeof message.reasoning_content === "string" ||
-      typeof message.reasoning === "string" ||
-      typeof message.reasoning_text === "string" ||
-      (Array.isArray(message.tool_calls) && message.tool_calls.length > 0))
+    typeof msg.content === "string" ||
+    typeof msg.reasoning_content === "string" ||
+    typeof msg.reasoning === "string" ||
+    typeof msg.reasoning_text === "string" ||
+    (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0)
   if (answered) return done("healthy", { http: res.status })
   return done("error", { http: res.status, detail: "200 but no completion content" })
 }
 
-export async function listChatModels(baseUrl, { apiKey, timeoutMs = DEFAULT_TIMEOUT_MS, signal, fetchImpl = fetch } = {}) {
-  const res = await fetchImpl(`${baseUrl}/models`, {
-    headers: headers(apiKey),
-    signal: anySignal([AbortSignal.timeout(timeoutMs), signal]),
-  })
-  if (!res.ok) {
-    try {
-      await res.body?.cancel()
-    } catch {}
-    throw new Error(`GET ${baseUrl}/models answered HTTP ${res.status}`)
-  }
-  const body = await res.json()
-  const data = body && Array.isArray(body.data) ? body.data : []
-  const entries = data.map((m) => (typeof m === "string" ? { id: m } : m)).filter((m) => m && typeof m.id === "string" && m.id)
-  const chat = entries.filter(isChatModel).map((m) => m.id)
-  return { advertised: entries.length, models: chat, skippedNonChat: entries.length - chat.length }
-}
-
-// Probe with bounded concurrency and a total deadline. Workers stop
-// taking new models once the caller's signal aborts or the deadline
-// passes; whatever finished is returned and the shortfall is said
-// out loud, so the tool answers inside magpie's 55s tool timeout
-// instead of being cut off by it.
+// Probe serially, preserving order, inside a total deadline. Models
+// not started before the deadline/abort are reported, never silently
+// dropped. Serial on purpose: parallel filler requests across models
+// are the pattern upstream abuse systems flag.
 export async function probeModels(baseUrl, models, opts = {}) {
+  const { signal, budgetMs = TOTAL_BUDGET_MS, timeoutMs = 15000 } = opts
+  const deadline = Date.now() + budgetMs
   const results = []
-  let next = 0
-  const workers = Array.from({ length: Math.min(CONCURRENCY, models.length) }, async () => {
-    while (next < models.length) {
-      if (opts.signal?.aborted) return
-      const model = models[next++]
-      const r = await probeOne(baseUrl, model, opts)
-      if (r.detail !== "aborted") results.push(r)
+  const notProbed = []
+  for (const model of models) {
+    const remaining = deadline - Date.now()
+    if ((signal && signal.aborted) || remaining <= 0) {
+      notProbed.push(model)
+      continue
     }
-  })
-  await Promise.all(workers)
-  const order = new Map(models.map((m, i) => [m, i]))
-  results.sort((a, b) => order.get(a.model) - order.get(b.model))
-  return results
+    results.push(await probeOne(baseUrl, model, {
+      ...opts,
+      timeoutMs: Math.min(timeoutMs, remaining),
+    }))
+  }
+  return { results, notProbed }
 }
 
-export async function probe(args = {}, { env = process.env, fetchImpl = fetch, signal, deadlineMs = DEADLINE_MS } = {}) {
+export async function probe(args = {}, { env = process.env, fetchImpl = fetch, signal, budgetMs = TOTAL_BUDGET_MS, allowProbing = false } = {}) {
+  // Opt-in first, before any network traffic: probing spends the
+  // user's quota, so the user — not the agent — decides it may run.
+  if (!allowProbing) {
+    return {
+      probed: 0,
+      results: [],
+      refused:
+        "probing is off: it spends your plan quota, so it runs only with your opt-in. " +
+        "Turn it on in magpie with: magpie plugin options modellens '{\"allow_probing\": true}'",
+      summary: "0 probed: allow_probing is off",
+    }
+  }
+  // Explicit list only. No models named means nothing is sent — the
+  // advertised list is never enumerated or probed wholesale.
+  const models = Array.isArray(args.models)
+    ? [...new Set(args.models.filter((m) => typeof m === "string" && m.trim()).map((m) => m.trim()))]
+    : []
+  if (!models.length) {
+    return {
+      probed: 0,
+      results: [],
+      refused: `name the models to check explicitly (1 to ${MAX_MODELS}); there is no probe-everything mode`,
+      summary: "0 probed: no models named",
+    }
+  }
+  if (models.length > MAX_MODELS) {
+    return {
+      probed: 0,
+      results: [],
+      refused: `at most ${MAX_MODELS} models per call; you named ${models.length}. Split the check or pick the few that matter`,
+      summary: `0 probed: ${models.length} models named, cap is ${MAX_MODELS}`,
+    }
+  }
+  // Destination and credential come only from the host-injected env.
+  // Any base_url / api_key / api_key_env in args is ignored by design.
   const baseUrl = gatewayBaseUrl(env)
   const apiKey = env.MAGPIE_KEY || undefined
-  const asked = Number.isFinite(+args.timeout_ms) && +args.timeout_ms > 0 ? +args.timeout_ms : DEFAULT_TIMEOUT_MS
-  const timeoutMs = Math.min(asked, MAX_TIMEOUT_MS)
+  const timeoutMs = Math.min(
+    Number.isFinite(+args.timeout_ms) && +args.timeout_ms > 0 ? +args.timeout_ms : MAX_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+  )
 
-  // One budget for listing + probing, merged with the caller's abort.
-  const budget = anySignal([AbortSignal.timeout(deadlineMs), signal])
-
-  let models = Array.isArray(args.models) ? args.models.filter((m) => typeof m === "string" && m) : []
-  let advertised = models.length
-  let skippedNonChat = 0
-  if (!models.length) {
-    const listed = await listChatModels(baseUrl, { apiKey, timeoutMs, signal: budget, fetchImpl })
-    advertised = listed.advertised
-    skippedNonChat = listed.skippedNonChat
-    models = listed.models
-  }
-  const truncated = models.length > MAX_MODELS
-  const batch = truncated ? models.slice(0, MAX_MODELS) : models
-
-  const results = await probeModels(baseUrl, batch, { apiKey, timeoutMs, signal: budget, fetchImpl })
+  const { results, notProbed } = await probeModels(baseUrl, models, { apiKey, timeoutMs, fetchImpl, signal, budgetMs })
   const counts = {}
   for (const r of results) counts[r.status] = (counts[r.status] || 0) + 1
-  const parts = Object.entries(counts).map(([s, n]) => `${n} ${s}`).join(", ")
-  const notes = []
-  if (truncated)
-    notes.push(`only the first ${MAX_MODELS} of ${models.length} chat models were probed; pass models explicitly to choose`)
-  if (skippedNonChat)
-    notes.push(`${skippedNonChat} non-chat or group entries skipped (name a group in models to probe it)`)
-  if (results.length < batch.length)
-    notes.push(
-      signal?.aborted
-        ? `aborted by caller after ${results.length} of ${batch.length} probes`
-        : `deadline of ${deadlineMs}ms reached after ${results.length} of ${batch.length} probes; partial results`,
-    )
+  const parts = Object.entries(counts).map(([st, n]) => `${n} ${st}`).join(", ")
   return {
-    gateway: baseUrl,
-    advertised,
+    base_url: baseUrl,
     probed: results.length,
-    ...(notes.length ? { notes } : {}),
-    summary: `${results.length} probed: ${parts || "none"}`,
+    ...(notProbed.length ? { not_probed: notProbed, not_probed_reason: signal && signal.aborted ? "aborted by caller" : `total budget of ${budgetMs}ms spent` } : {}),
+    summary: `${results.length} probed: ${parts || "none"}${notProbed.length ? `; ${notProbed.length} not probed` : ""}`,
     counts,
     results,
   }
