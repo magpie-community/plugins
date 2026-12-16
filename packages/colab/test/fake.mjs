@@ -123,6 +123,10 @@ export function fakeCli({
       child.on = () => child
       return child
     },
+    spawnReaper(payload) {
+      calls.push({ op: "reaper", session: payload.session, stateFile: payload.stateFile })
+      return process.pid
+    },
     spawnLogin(profile) {
       calls.push({ op: "login", profile: profile.name, cloudsdkConfig: profile.cloudsdkConfig, adcFile: profile.adcFile })
       return fakeGcloudChild({

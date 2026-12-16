@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
@@ -16,6 +17,7 @@ export const DEFAULT_IDLE_MINUTES = 15
 export const TUNNEL_WAIT_MS = 60_000
 export const BOOTSTRAP_MS = 20 * 60_000
 export const FAIL_HOLD_MS = 60_000
+export const HEARTBEAT_MS = 15_000
 // Remote OpenAI-compatible listen port on the VM (127.0.0.1 only). Named
 // so scripts/registry.mjs codePorts does not take it for a Magpie listen port.
 export const VM_OPENAI = 18080
@@ -90,6 +92,64 @@ export function runtimeSession(profile, preset) {
 
 function runtimeKey(profile, session) {
   return `${profile.dir}:${session}`
+}
+
+export function idleMs(auth = {}) {
+  const minutes = Number(auth.idleStopMinutes)
+  return (Number.isFinite(minutes) ? minutes : DEFAULT_IDLE_MINUTES) * 60_000
+}
+
+export function runtimeStateFile(profile, session) {
+  return join(profile.dir, "runtimes", `${session}.json`)
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function markActive(cli, profile, session, idle) {
+  if (idle <= 0) return
+  const stateFile = runtimeStateFile(profile, session)
+  try {
+    await mkdir(join(profile.dir, "runtimes"), { recursive: true, mode: 0o700 })
+    let state = {}
+    try {
+      state = JSON.parse(await readFile(stateFile, "utf8"))
+    } catch {}
+    let pid = Number(state.pid)
+    const writeState = async (reaperPid) => {
+      const tmp = `${stateFile}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`
+      await writeFile(tmp, `${JSON.stringify({ deadline: Date.now() + idle, pid: reaperPid })}\n`, { mode: 0o600 })
+      await rename(tmp, stateFile)
+    }
+    await writeState(pidAlive(pid) ? pid : undefined)
+    if (!pidAlive(pid) && typeof cli.spawnReaper === "function") {
+      try {
+        pid = cli.spawnReaper({
+          stateFile,
+          session,
+          profile: {
+            name: profile.name,
+            cloudsdkConfig: profile.cloudsdkConfig,
+            adcFile: profile.adcFile,
+            sessionsFile: profile.sessionsFile,
+          },
+          colabBin: cli.colabBin,
+        }) ?? pid
+        await writeState(pid)
+      } catch {}
+    }
+  } catch {}
+}
+
+export async function clearState(profile, session) {
+  await rm(runtimeStateFile(profile, session), { force: true }).catch(() => {})
 }
 
 // "created" when this call ran `colab new`, "existing" when the runtime was up.
@@ -252,17 +312,17 @@ export async function ensureTunnel(cli, profile, session, remotePort, auth = {})
 // The idle stop counts from the last request. It stops the runtime and
 // forgets its endpoint, so the next request brings up a new one.
 export function touchIdle(cli, profile, auth, session) {
-  const minutes = Number(auth.idleStopMinutes)
-  const idle = Number.isFinite(minutes) ? minutes : DEFAULT_IDLE_MINUTES
+  const idle = idleMs(auth)
   if (idle <= 0 || auth.engine === "attached" || !session) return
+  void markActive(cli, profile, session, idle)
   const key = runtimeKey(profile, session)
   clearTimeout(idleTimers.get(key))
   const timer = setTimeout(() => {
     idleTimers.delete(key)
     endpoints.delete(key)
     dropTunnel(profile, session)
-    cli.stopSession(profile, session).catch(() => {})
-  }, idle * 60_000)
+    void clearState(profile, session).then(() => cli.stopSession(profile, session).catch(() => {}))
+  }, idle)
   timer.unref?.()
   idleTimers.set(key, timer)
 }
@@ -278,19 +338,30 @@ async function bringUp(cli, profile, session, auth) {
   // not idle time, so the idle stop waits until the endpoint is up.
   clearIdle(profile, session)
   let runtime
+  let heartbeat
+  const idle = idleMs(auth)
   try {
     runtime = await ensureRuntime(cli, profile, session, auth)
+    if (idle > 0 && auth.engine !== "attached") {
+      await markActive(cli, profile, session, idle)
+      heartbeat = setInterval(() => void markActive(cli, profile, session, idle), auth.heartbeatMs ?? HEARTBEAT_MS)
+      heartbeat.unref?.()
+    }
     const engine = await ensureEngine(cli, profile, session, auth)
     return await ensureTunnel(cli, profile, session, engine.port, auth)
   } catch (error) {
+    clearInterval(heartbeat)
     if (runtime === "created") {
       // Nothing else knows about the VM this call started.
+      await clearState(profile, session)
       dropTunnel(profile, session)
       await cli.stopSession(profile, session).catch(() => {})
     } else if (runtime === "existing") {
       touchIdle(cli, profile, auth, session)
     }
     throw error
+  } finally {
+    clearInterval(heartbeat)
   }
 }
 

@@ -103,8 +103,11 @@ A runtime is stopped (`colab stop`) after **15 minutes** with no requests.
 The idle time counts from the last request, and the install and download in
 step 2 do not count as idle. The next request after the stop brings up a new
 runtime. Set `idleStopMinutes: 0` in the provider options (or
-`MAGPIE_COLAB_IDLE_MINUTES=0`) to leave runtimes up. Attached local gateways are
-never auto-stopped.
+`MAGPIE_COLAB_IDLE_MINUTES=0`) to leave runtimes up. Idle stop does not depend
+on the Magpie process staying alive: a small detached watcher reads the deadline
+in `<profile>/runtimes/<session>.json` and runs `colab stop`, so the runtime
+stops even if Magpie exits or the request is killed. Attached local gateways
+are never auto-stopped.
 
 ## Models
 

@@ -1,7 +1,8 @@
 import "./network.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
-import { mkdtemp, rm } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { mkdir } from "node:fs/promises"
@@ -9,7 +10,7 @@ import { createProfile } from "../lib/profiles.mjs"
 import { PRESETS, resolvePreset } from "../lib/models.mjs"
 import {
   ensureEndpoint, ensureTunnel, parseSessions, parseUsage, proxyCommand, shSingleQuote,
-  tunnels, idleTimers, endpoints, runtimeSession, DEFAULT_IDLE_MINUTES, engineEnv, VM_OPENAI,
+  tunnels, idleTimers, endpoints, runtimeSession, runtimeStateFile, DEFAULT_IDLE_MINUTES, engineEnv, VM_OPENAI,
 } from "../lib/session.mjs"
 import { fakeCli, fakeEngine } from "./fake.mjs"
 
@@ -250,7 +251,7 @@ test("a runtime that colab sessions lists is reused, not created again", async (
   await cli.createSession(profile, { name: runtimeSession(profile, "t4-small") })
   cli.calls.length = 0
   expect(await ensureEndpoint(cli, profile, { model: "t4-small" })).toBe(engine.baseURL)
-  expect(cli.calls.map((c) => c.op)).toEqual(["sessions", "exec"])
+  expect(cli.calls.map((c) => c.op)).toEqual(["sessions", "reaper", "exec"])
   expect(cli.execStdin.some((code) => code.includes("MAGPIE_COLAB_HF_FILE"))).toBe(false)
 })
 
@@ -293,4 +294,66 @@ test("a failed bring-up is held briefly instead of creating runtimes on retry", 
   const third = await ensureEndpoint(cli, profile, auth).catch((caught) => caught)
   expect(third.code).toBe("engine_missing")
   expect(cli.calls.filter((c) => c.op === "new")).toHaveLength(2)
+})
+
+test("an idle runtime writes its deadline and spawns one reaper", async () => {
+  const profile = await workProfile()
+  const engine = await fakeEngine()
+  engines.push(engine)
+  const cli = fakeCli({ engine })
+  const auth = { model: "t4-small", idleStopMinutes: 1 }
+  expect(await ensureEndpoint(cli, profile, auth)).toBe(engine.baseURL)
+  const stateFile = runtimeStateFile(profile, runtimeSession(profile, "t4-small"))
+  expect(existsSync(stateFile)).toBe(true)
+  const state = JSON.parse(await readFile(stateFile, "utf8"))
+  expect(state.pid).toBe(process.pid)
+  expect(state.deadline - Date.now()).toBeGreaterThan(50_000)
+  expect(state.deadline - Date.now()).toBeLessThanOrEqual(60_000)
+  expect(cli.calls.filter((c) => c.op === "reaper")).toHaveLength(1)
+  expect(await ensureEndpoint(cli, profile, auth)).toBe(engine.baseURL)
+  await wait(30)
+  expect(cli.calls.filter((c) => c.op === "reaper")).toHaveLength(1)
+})
+
+test("idleStopMinutes zero and attached endpoints write no reaper state", async () => {
+  const profile = await workProfile()
+  const engine = await fakeEngine()
+  engines.push(engine)
+  const cli = fakeCli({ engine })
+  await ensureEndpoint(cli, profile, { model: "t4-small", idleStopMinutes: 0 })
+  const stateFile = runtimeStateFile(profile, runtimeSession(profile, "t4-small"))
+  expect(existsSync(stateFile)).toBe(false)
+  expect(cli.calls.filter((c) => c.op === "reaper")).toHaveLength(0)
+  const attached = await ensureEndpoint(cli, profile, { engine: "attached", baseURL: engine.baseURL, idleStopMinutes: 1 })
+  expect(attached).toBe(engine.baseURL)
+  expect(existsSync(stateFile)).toBe(false)
+  expect(cli.calls.filter((c) => c.op === "reaper")).toHaveLength(0)
+})
+
+test("a failed bring-up removes the reaper state for a runtime it created", async () => {
+  const profile = await workProfile()
+  const cli = fakeCli({ bootstrapReady: false })
+  const error = await ensureEndpoint(cli, profile, { model: "t4-small", idleStopMinutes: 1, heartbeatMs: 20 }).catch((caught) => caught)
+  expect(error.code).toBe("engine_missing")
+  expect(cli.calls.filter((c) => c.op === "reaper")).toHaveLength(1)
+  expect(existsSync(runtimeStateFile(profile, runtimeSession(profile, "t4-small")))).toBe(false)
+})
+
+test("the bring-up heartbeat keeps pushing the idle deadline", async () => {
+  const profile = await workProfile()
+  const engine = await fakeEngine()
+  engines.push(engine)
+  const cli = fakeCli({ engine, bootstrapMs: 160 })
+  const pending = ensureEndpoint(cli, profile, { model: "t4-small", idleStopMinutes: 1, heartbeatMs: 25 })
+  const stateFile = runtimeStateFile(profile, runtimeSession(profile, "t4-small"))
+  let first
+  for (let i = 0; i < 30 && !first; i++) {
+    await wait(10)
+    if (existsSync(stateFile)) first = JSON.parse(await readFile(stateFile, "utf8"))
+  }
+  expect(first).toBeTruthy()
+  await wait(70)
+  const second = JSON.parse(await readFile(stateFile, "utf8"))
+  expect(second.deadline).toBeGreaterThan(first.deadline)
+  expect(await pending).toBe(engine.baseURL)
 })

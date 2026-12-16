@@ -1,11 +1,13 @@
 import { execFile as execFileCb, spawn as spawnCb } from "node:child_process"
 import { existsSync } from "node:fs"
 import { access } from "node:fs/promises"
-import { delimiter, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { ADC_SCOPES, profileEnv, platformSupported, unsupportedPlatformMessage } from "./profiles.mjs"
 
 const execFileDefault = promisify(execFileCb)
+const REAPER_PATH = join(dirname(fileURLToPath(import.meta.url)), "reaper.mjs")
 
 export function colabError(message, extra = {}) {
   return Object.assign(new Error(message), { status: 503, code: "colab", ...extra })
@@ -174,6 +176,15 @@ export function createCli(deps = {}) {
         `--scopes=${ADC_SCOPES}`,
         ...args,
       ], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+    },
+    spawnReaper(payload) {
+      const child = spawn(process.execPath, [REAPER_PATH, JSON.stringify({
+        ...payload,
+        colabBin: payload.colabBin ?? colabBin ?? which("colab", envBase),
+      })], { detached: true, stdio: "ignore", env: envBase, windowsHide: true })
+      child.unref?.()
+      child.on?.("error", () => {})
+      return child.pid
     },
   }
 }
