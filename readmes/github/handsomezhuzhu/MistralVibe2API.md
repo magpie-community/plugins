@@ -12,7 +12,7 @@
 
 ## 调研结论：Vibe CLI 是如何发起请求的
 
-以下全部读自官方开源仓库 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe)（v3.2.3，2026-12-11）及其依赖的 SDK：
+以下全部读自官方开源仓库 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe)（v3.2.4，2026-12-11）及其依赖的 SDK：
 
 ### 端点与认证
 
@@ -68,7 +68,7 @@ Accept: text/event-stream        # 流式时
 | --- | --- |
 | `mistral-vibe-cli-latest` | 旧版 harness `LocalModelRoute` 的默认模型，即 Mistral Medium 3.5（`mistral-medium-latest` 的别名） |
 | `mistral-vibe-cli-with-tools` | 联网搜索等 utility 调用的默认模型 |
-| `mistral-vibe-cli-fast` | 快速 utility 模型（标题生成等），v3.2.3 仍在使用（`_narration.py` 的 `_NARRATION_MODEL`） |
+| `mistral-vibe-cli-fast` | 快速 utility 模型（标题生成等），v3.2.4 仍在使用（`_narration.py` 的 `_NARRATION_MODEL`） |
 
 **v3.2.0 起的两个变化**（读 `vibe/core/config/vibe_schema.py` 与 `_retired_medium_3_5.py`）：
 
@@ -133,15 +133,17 @@ Accept: text/event-stream        # 流式时
 ```json
 "metadata": {
   "call_source": "vibe_code", "call_type": "main_call", "host_kind": "local",
-  "session_id": "vibe-<同一对话稳定>", "agent_entrypoint": "cli",
-  "client_name": "vibe_cli", "client_version": "3.2.3", "agent_version": "3.2.3",
-  "version": "3.2.3", "os": "<本机>", "arch": "<本机>", "os_version": "<本机>"
+  "session_id": "<同一对话稳定的 UUID>", "agent_entrypoint": "cli",
+  "client_name": "vibe_cli", "client_version": "3.2.4", "agent_version": "3.2.4",
+  "version": "3.2.4", "os": "<本机>", "arch": "<本机>", "os_version": "<本机>"
 }
 ```
 
-- **`session_id` 按对话稳定**（由首条用户消息派生），同一对话的多轮请求归为同一会话
+- **`session_id` 按对话稳定，且是 CLI 的形状**：官方 CLI 的会话 ID 是**完整小写 UUID**（v3.2.3 的 `vibe --session-id UUID` 只接受这种形状，会话目录名取它的前 8 位）。
+  代理由首条用户消息派生同一个 UUID，同一对话的多轮请求归为同一会话；原来发的 `vibe-<8位hex>` 是任何 CLI 版本都不会产生的形状，已改掉
+- 想固定会话时用 `VIBE_SESSION_ID`（插件选项 `vibeSessionId`）；调用方在 `metadata.session_id` 里显式给出的值仍然优先
 - 调用方显式提供的同名字段优先（逐字段保留）
-- **`version` / `agent_version` / `client_version` 跟官方 CLI 版本走**：v3.1.5 之前它们也是 3.1.5，v3.2.0 起是 CLI 的 `__version__`（当前 3.2.3，见 `src/core.mjs` 的 `VIBE_CLI_VERSION`）。旧版本号会让请求看起来像被重放的老客户端，所以用 `VIBE_CLI_VERSION`（插件选项 `vibeVersion`）覆盖，而不是手改。
+- **`version` / `agent_version` / `client_version` 跟官方 CLI 版本走**：v3.1.5 之前它们也是 3.1.5，v3.2.0 起是 CLI 的 `__version__`（当前 3.2.4，见 `src/core.mjs` 的 `VIBE_CLI_VERSION`）。旧版本号会让请求看起来像被重放的老客户端，所以用 `VIBE_CLI_VERSION`（插件选项 `vibeVersion`）覆盖，而不是手改。
 - `os` 和 `arch` 取自代理运行时（Windows 使用 `windows` 作为系统名），`os_version` 取自 `node:os` 的 `release()`。空字段会省略
 - 同时按 Mistral schema 清理 assistant 消息里的 `reasoning_content` / `reasoning`（否则 422，这是 PR 修的另一半问题）
 - **没有伪造的部分**：`user_plan`、`message_id`、`parent_session_id`、`experiment_attributes` 依赖账号或会话内部状态，代理不发；CLI 的 `metadata` 里它们本身也常是缺省的（`exclude_none`）
@@ -267,7 +269,8 @@ magpie provider test mistral-vibe
 | --- | --- |
 | `upstreamBase` | 覆盖上游，默认 `https://api.mistral.ai/v1`（区域端点如 `https://api.eu.mistral.ai/v1`） |
 | `userAgent` | 覆盖伪装的 User-Agent |
-| `vibeVersion` | 归属块里报的 CLI 版本，默认 `3.2.3`（想装成旧版 CLI 时用） |
+| `vibeVersion` | 归属块里报的 CLI 版本，默认 `3.2.4`（想装成旧版 CLI 时用） |
+| `vibeSessionId` | 归属块里报的会话 ID，默认按对话派生一个 UUID（CLI 的 `vibe --session-id` 形状）；想固定会话时用 |
 | `extraHeaders` | 额外上游头，如 `{"origin": "https://chat.mistral.ai"}` |
 | `usageUrl` | 可选用量查询地址，返回 `{plan, used, limit}`；Mistral 没有公开的按 key 用量 API，默认不查 |
 | `attribution` | 计费池开关（默认 `true`）：`true` = 请求带 Vibe 归属块，**流量记 Vibe 池（$300）**；`false` = 不带，流量记 API 池（$30）。实测对 Vibe key 和 API key 都生效——归属块才是计费开关，key 类型只管模型门控 |
@@ -341,7 +344,8 @@ MISTRAL_API_KEY=你的Vibekey node src/server.mjs
 | `ALLOW_CLIENT_KEY` | 关 | 置 `1` 时优先用客户端自己的 Bearer token（多租户） |
 | `MISTRAL_UPSTREAM_BASE` | `https://api.mistral.ai/v1` | 上游地址 |
 | `VIBE_USER_AGENT` | `speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai` | 伪装的 UA |
-| `VIBE_CLI_VERSION` | `3.2.3` | 归属块里报的 CLI 版本（`version`/`agent_version`/`client_version`） |
+| `VIBE_CLI_VERSION` | `3.2.4` | 归属块里报的 CLI 版本（`version`/`agent_version`/`client_version`） |
+| `VIBE_SESSION_ID` | 无 | 归属块里报的会话 ID；默认按对话派生 UUID |
 | `VIBE_EXTRA_HEADERS` | 无 | JSON，额外上游头 |
 | `MODEL_MAP` | 无 | JSON，模型别名，如 `{"fast":"mistral-small-latest"}` |
 | `QUIET` | 关 | 置 `1` 关闭请求日志 |
@@ -389,12 +393,12 @@ MISTRAL_API_KEY=mstrl_… node --test test/live.test.mjs   # 线上回归（真�
 ## 风险与限制
 
 - **这是指纹伪装，不是官方通道。** Mistral 随时可以改判定逻辑（比如要求 SDK 签名、TLS 指纹、额外的 vibe 专属头）。UA 可配置就是为了跟随官方 SDK 版本变化；如果失效，先检查 `mistralai` SDK 的 `_version.py` 更新 `VIBE_USER_AGENT`，再按下面的流程核对 `metadata`。
-- **跟着官方版本走。** 本仓库对齐 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe) **v3.2.3**。官方发版后，按这个顺序核对：
+- **跟着官方版本走。** 本仓库对齐 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe) **v3.2.4**。官方发版后，按这个顺序核对：
 
   ```bash
   cd /tmp && git clone --depth 50 https://github.com/mistralai/mistral-vibe git-vibe
   cd git-vibe && git tag | tail -5
-  cd /tmp/git-vibe && git diff v3.2.3 <新版本> -- \
+  cd /tmp/git-vibe && git diff v3.2.4 <新版本> -- \
     vibe/core/telemetry/types.py vibe/core/telemetry/build_metadata.py \
     pyproject.toml vibe/core/config/vibe_schema.py \
     harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/adapters/mistral.py
@@ -403,6 +407,7 @@ MISTRAL_API_KEY=mstrl_… node --test test/live.test.mjs   # 线上回归（真�
   | 看什么 | 对应改动 |
   | --- | --- |
   | `vibe/__init__.py` 的 `__version__` | 更新 `src/core.mjs` 的 `VIBE_CLI_VERSION` |
+  | 会话 ID 的形状（如 `--session-id` 的参数规则、会话目录命名） | 更新 `vibeSessionId` 与 `test/core.test.mjs` 的形状断言 |
   | `pyproject.toml` 的 `mistralai==` | 更新 `VIBE_SDK_USER_AGENT`（SDK 的 Speakeasy 版本号在 `mistralai/client/_version.py`） |
   | `TelemetryRequestMetadata` / `build_request_metadata()` 新增字段 | 补进 `buildVibeAttribution`；`user_plan`/`message_id` 这类依赖账号状态的字段不必伪造 |
   | `vibe_schema.py` 的 `DEFAULT_ACTIVE_MODEL_CONFIG`、`_retired_*.py`、`_narration.py` 的模型名 | 更新 `MODELS` 静态目录与 `test/live.test.mjs` 的候选列表 |

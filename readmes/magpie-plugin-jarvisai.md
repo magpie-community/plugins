@@ -76,6 +76,12 @@ Masked active keys require manual input and are not treated as absent. Persist p
 
 Enable “Automatic daily check-in per account” in plugin options and the provider under Settings → Usage → Plugins. Magpie schedules signed-in accounts at most once per site day each; it must remain running. Use native Magpie management for adding, aliases, reauthentication, routing and removal.
 
+### 补给箱 / Supply boxes
+
+插件选项“签到后自动开补给箱”默认开启。每次签到后（包括签到失败、或当天已签到），读取网页显示的已有补给箱（Mark I / II / III），逐个打开，每次最多 30 个；任何错误或不明确回执立即停止，不重试。需要开启每日自动签到并导入网页会话，仅有 API key 的账号不会开箱。开出的额度直接入账，不可撤回；不想自动开箱可关闭此选项。
+
+“Open supply boxes after daily check-in” is on by default. After every check-in attempt — even a failed one, or a day already claimed — the plugin opens the boxes the site shows the account holding, at most 30 per run, stopping at the first error or unclear receipt without retrying. It needs daily check-in on and an imported web session; API-key-only accounts never open boxes. Opened credit is final; turn the option off to keep boxes unopened.
+
 仅使用你有权使用且符合站点规则的账号。无批量注册、凭据导入脚本或邀请自动化；CAPTCHA 转人工处理，403/429 和超时不重复写请求。
 
 Use only authorized accounts consistent with the site's rules. There is no bulk registration, credential-import script or invitation automation. CAPTCHA requires manual action; 403/429 and timeouts do not cause repeated writes.

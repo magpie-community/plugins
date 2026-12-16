@@ -2,8 +2,6 @@
 
 Magpie 的商汤SenseNova 供应商插件：登录、积分池额度、API Key 管理，以及实时模型发现。
 
-provider id 为 `sensenova-token-plan-plus`，可与其它 SenseNova 插件共存。
-
 ## Magpie 与 OpenCode
 
 | 宿主 | 支持 |

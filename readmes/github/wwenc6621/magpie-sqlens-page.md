@@ -122,7 +122,7 @@ npm run dev
 - `safeMode: true`：页面执行写语句或结构变更前要求二次确认。
 - `UPDATE` / `DELETE` 必须带 `WHERE`。
 - `DROP`、`TRUNCATE`、`INTO OUTFILE`、`LOAD_FILE` 等危险语句始终拒绝。
-- 查询结果按 `maxRows` 截断，默认 1000 行；超时默认 60 秒。
+- 查询结果按 `maxRows` 截断，默认 1000 行；查询执行不设时长上限，可手动取消。
 - 编辑器工具栏的 `LIMIT` 默认 10 行，可切换为 100 / 500 / 1000 / 5000。
 - `mcpAllowedConnections` 留空表示 AI 可访问全部连接；填写后按连接 id 或名称限制范围。
 - `mcpBlockedTables` 按表名阻止 AI 读取，支持 `schema.table` 形式。

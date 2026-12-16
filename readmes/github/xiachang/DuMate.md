@@ -4,7 +4,7 @@
 登录态或浏览器 Cookie，直连 DuMate 官方网关，把账号里的个人模型与图片生成暴露成 OpenAI 兼容的
 `dumate/*` 模型。**聊天与生图都不启动本地客户端**，纯直连网关。
 
-- provider id：`dumate`（与社区版 `magpie-dumate` 相同，安装时可复用已登录的账号）。
+- provider id：`dumate`
 - 适配：**Magpie** 与 **OpenCode 1.x**（同一套 OpenCode v1 插件钩子）。
 
 ## 功能

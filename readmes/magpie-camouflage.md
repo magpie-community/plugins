@@ -17,7 +17,7 @@
 ## ⚠️ 重要声明与风险警示 (Risk Warning & Disclaimer)
 
 > [!CAUTION]
-> **本插件仅在应用层（Application Layer）对请求体中的提示词（System Prompt、Messages）进行文本附加与特征词剔除。**
+> **本插件仅在应用层（Application Layer）对请求体中的提示词（System Prompt、Messages、Responses 的 instructions/input、Gemini 的 systemInstruction/contents）进行文本附加与特征词剔除。**
 >
 > **请务必知悉：大模型供应商依然可以通过诸多底层网络协议指纹和行为特征识别非官方客户端，包括但不限于：**
 > 1. **TLS / 网络传输层指纹（JA3 / JA4 / ClientHello）**：官方客户端（基于特定版本的 Electron、Chromium、Node 或 Go BoringSSL 编译构建）拥有不可篡改的加密套件序列（Cipher Suites）、扩展序列（Extensions）、ALPN 顺序与握手特征，这些传输层指纹无法单纯通过代理或修改请求头伪造。
@@ -44,6 +44,7 @@
 * **实时拦截与替换历史对比**：
   * 提供完整的替换前后（Before / After）文本对比；
   * 准确显示发往的真实供应商渠道及命中的脱敏特征数。
+* **按真实供应商注入（v1.0.20）**：Magpie 在 `onRequest` 阶段不提供 `ctx.provider`（只有 protocol/model/agent/caller），真实目标只在每次尝试发送前的 `onProvider` 里给出。供应商提示词因此在 `onProvider` 按 `ctx.provider` 的 id / account / name 精确匹配（路由组配置优先，其次供应商，最后通配符 `*`），不再拿模型别名当供应商。同时修正：OpenAI system 消息的数组 content 不再静默不注入；Responses 缺 instructions 时写入 `instructions`、Gemini 缺 `systemInstruction` 时新建系统指令，都不再把伪装词塞进用户消息；递归清洗保留 role/type/id/签名等协议结构字段。
 
 ---
 

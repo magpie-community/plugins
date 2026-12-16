@@ -19,7 +19,7 @@ magpie plugin add ./plugins-local/route-tuner
 | 因子 | 来源 | 说明 |
 |---|---|---|
 | 质量 | `usage.jsonl` + routing trace，半衰期 24h | 成功率优先；TTFT、首字、成功请求完成耗时、端到端耗时和生成速度分开统计，并按相同负载比较 |
-| 余额 | `quotas.json` 的新鲜 USD 值 | 按有效余额的对数相对因子参与；低于 `lowBalanceUsd` 只封顶权重，不提升失败站；没有明确 USD 单位就不参与 |
+| 余额 | `quotas.json` 的新鲜 USD 值，或插件 provider 的 credits 余额 | USD 按对数相对因子参与，低于 `lowBalanceUsd` 封顶权重；没有 USD 时用 credits 剩余 / `usage.jsonl` 的 `credits` 日均消耗算 runway，低于 `lowBalanceRunwayDays`（默认 2 天）同样封顶；两套账本分开比，不混算；未知保持中性 |
 | 价格 | `magpie provider <id>` 里的 `· 0.05x` | 有界微调因子 0.85～1.15，不代表真实美元单价 |
 | 闭环 | `usage.jsonl` 里该组最近 150 次的实际落点 | 目标份额 vs 实际份额，跑偏了按比例掰回来（metapi balanced-v2 的思路） |
 
@@ -52,6 +52,7 @@ correction = clamp((目标份额 / 实际份额)^strength, 0.8, 1.25)   # streng
 - **已有失败记录且无成功 / 已降级成员**：权重从 `restingWeight`（默认 4）起步，每连续成功一次按 `recoverySuccesses` 线性回升，最多到 `minWeight`；连续成功达到 `recoverySuccesses` 即解除降级、回到正常打分。
 - **成功次数不足 `warmupSuccesses`（默认 3）**：最高 `minWeight × warmupMaxRatio`（默认 16），闭环后也守住上限。
 - **余额小于 `lowBalanceUsd`（默认 $1）**：只将权重封顶到 `minWeight`，不会提升失败成员。
+- **credits 账户 runway 小于 `lowBalanceRunwayDays`（默认 2 天）或剩余不大于 `creditFloor`**：同样只封顶到 `minWeight`，并移出闭环 feedback 池。credits 余额取 `quotas.json` 里 `Total credits` 窗口的 `limit - amount`（不把多个窗口相加），日均消耗取 `usage.jsonl` 该 provider 的 `credits` 在 `windowHours` 内的和；同 provider 多账号取最小剩余。没有消耗记录时 runway 视为无穷，不误伤。
 - 保留原健康阈值；余额多不能把故障站变成健康站。
 
 ## 健康判定与恢复
@@ -105,6 +106,8 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "balanceMinFactor": 0.6,
   "balanceMaxFactor": 1.4,
   "lowBalanceUsd": 1,       // 低于此值只封顶权重
+  "lowBalanceRunwayDays": 2, // credits 账户 runway 低于此值只封顶权重
+  "creditFloor": 0,         // credits 剩余不高于此值直接算低余额
   "warmupSuccesses": 3,     // 成功证据不足时限制最高权重
   "warmupMaxRatio": 2,
   "health": { "minSamples": 5, "minSuccessRate": 0.75, "failureStreak": 3, "streakWindowMinutes": 60, "recoverySuccesses": 3 },
@@ -116,8 +119,10 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "expiring": { "hardHours": 2, "boostHours": 24, "boost": 1.2, "minUsd": 0.3, "hardPriority": false, "manual": [] },
   "skipProviders": [],
   "onlyGroups": [],
-  "rates": { "example": 0.05 },   // 覆盖自动读到的倍率
-  "balances": { "example": 12.5 }       // 覆盖自动读到的余额
+  "rates": { "example": 0.05 },   // 覆盖自动读到的倍率（插件 provider 没有 · Nx 标签，可用这里手工指定）
+  "balances": { "example": 12.5 },      // 覆盖自动读到的 USD 余额
+  "creditBalances": { "example": 391 }, // 手工覆盖 credits 剩余（quotas.json 没给时用）
+  "creditBurnRates": { "example": 430 } // 手工覆盖 credits 日均消耗
 }
 ```
 
@@ -125,7 +130,7 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 
 `state.json` 的 `decisions` 保存每组最新计算的健康、余额因子、质量分、独立首选计数和候选权重；`applied` 才是最近成功应用的权重，两者可因抖动带而相差少量。此处不是余额历史，不能用来推算还剩几天。
 
-余额仅接受一小时内有明确 USD 单位的读数。同一 provider 多条余额保留现有取最大值语义，不贸然求和（不同 key 可能共享账号余额）。未知余额保持中性，不假装为零。余额比较基准只包含当前可用比较池，并按 provider 去重。
+USD 余额仅接受一小时内有明确 USD 单位的读数；credits 余额也要求新鲜快照（同样一小时），取 `Total credits` 窗口的 `limit - amount`，同一 provider 多账号取最小剩余（不贸然求和）。未知余额保持中性，不假装为零。余额比较基准只包含当前可用比较池，并按 provider 去重；credits 与 USD 不在同一个对数均值里比较。`decisions` 里新增 `creditRemaining` / `creditBurnPerDay` / `creditRunwayDays` 便于核对。
 
 权重比不是请求/token/金额份额硬上限：实际还受成员数、故障回退、turn 黏性影响。没有可靠美元消耗序列，因此不推算续航天数。
 

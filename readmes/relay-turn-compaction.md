@@ -1,10 +1,8 @@
 # 中转站长任务轮数压缩 · 双宿主公开实验版
 
-**Magpie 包 `relay-turn-compaction` v0.3.3（未发布，npm 最新 v0.3.2）/ DSH 子包 v0.1.10（已发布）· MIT · Juptu；Magpie 市场收录 PR 待审核。** 仓库：[Juptu/relay-turn-compaction](https://github.com/Juptu/relay-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
-统一命名：仓库、npm 包、喜鹊插件均为 **relay-turn-compaction**。安装：`magpie plugin add npm:relay-turn-compaction`。旧包 `xingchi-turn-compaction@0.2.4` 与 `magpie-turn-compaction@0.2.0` 不再更新。
-GitHub 仓库的 `magpie-plugin` topic 只是**非官方 GitHub 插件发现**方式，不代表已进入 Magpie 官方推荐列表。npm 发布也不自动代表官方市场收录；市场收录 PR [#2435](https://github.com/magpie-community/plugins/pull/2435) 尚待维护者审核与合并。
-
-GitHub 仓库的 `magpie-plugin` topic 只是**非官方 GitHub 插件发现**方式，不代表已进入 Magpie 官方推荐列表。npm 发布也不自动代表官方市场收录。
+**Magpie 包 `relay-turn-compaction` v0.3.3（已发布 npm）/ DSH 子包 `@juppt/dsh-turn-compaction` v0.1.10（已发布 npm）· MIT · Juptu；DSH 市场已收录，Magpie 侧走 npm + GitHub topic 非官方发现。** 仓库：[Juptu/relay-turn-compaction](https://github.com/Juptu/relay-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
+统一命名：仓库、npm 包、喜鹊插件均为 **relay-turn-compaction**。安装：`magpie plugin add npm:relay-turn-compaction`。旧包 `xingchi-turn-compaction` 已从 npm 下架，`magpie-turn-compaction@0.2.0` 不再更新，不要再装旧包。
+DSH 市场收录 PR [awesome-dsh-plugin#22688](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/22688) 已合并（条目 `Juptu/relay-turn-compaction#dsh`）。Magpie 官方注册表 PR [#2435](https://github.com/magpie-community/plugins/pull/2435) 已关闭未合并（注册表不收录为中转站制作的工具），喜鹊侧分发走 npm 包与 GitHub 仓库 `magpie-plugin` topic 的非官方发现，不代表官方推荐。
 
 **针对带会话轮数上限的中转站长任务场景**（星驰、King 等 Sub2API 站）：为其 `session_turn_limit_exceeded` 会话轮数上限错误设计，通过模型摘要缩短发送给上游的历史。启用后的默认策略为 **85 个请求单元（assistant 消息 + 工具调用）或 95 次回复触发、保留最近 12 次回复（≤24 单元）**；喜鹊入口默认关闭，须先完成显式配置。**不修改 API 站账号配额，不保证解除服务端轮数限制，也未验证真实星驰超过 100 轮。** 其他服务商的兼容性不作承诺。
 
@@ -174,4 +172,4 @@ ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" dsh/test/runtime.mjs
 
 ## 4. 发布状态与许可证
 
-公开实验版：Magpie 包 `relay-turn-compaction@0.3.3`（未发布，npm 最新 0.3.2）与 DSH 子包 `@juppt/dsh-turn-compaction@0.1.10`（已发布；DSH 包因 npm 作用域规则保留 dsh 前缀）。安装、启用和升级均需你主动执行；仓库不会修改你的 DSH 安装目录或现有本地插件。变更见 [CHANGELOG](CHANGELOG.md)，许可证见 [MIT License](LICENSE)。
+公开实验版：Magpie 包 `relay-turn-compaction@0.3.3` 与 DSH 子包 `@juppt/dsh-turn-compaction@0.1.10` 均已发布 npm（DSH 包因 npm 作用域规则保留 dsh 前缀）。安装、启用和升级均需你主动执行；仓库不会修改你的 DSH 安装目录或现有本地插件。变更见 [CHANGELOG](CHANGELOG.md)，许可证见 [MIT License](LICENSE)。

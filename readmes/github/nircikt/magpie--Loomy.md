@@ -1,145 +1,16 @@
-# 讯飞 Loomy · magpie 原生插件
+# magpie--Loomy
 
-把讯飞 Loomy 的模型接进 magpie 的**原生 API Key 体验**：纯网络登录、独立请求链路、
-自动维护登录态、模型目录与聊天调用开箱可用，不依赖额外桌面客户端。
+Fork of the native Loomy provider plugin for magpie. Provider id stays `loomy`. Network-only sign-in, live model catalog, credit routing, rate-limit handling and credential hardening remain unchanged.
 
-> 安装后即可在 magpie 中使用讯飞 Loomy 模型。
-> 登录凭据仅用于当前插件会话，请妥善保管。
+Install:
 
-## 核心功能
-
-| 能力 | 说明 | 体验 |
-|---|---|---|
-| 原生接入 | 通过 magpie 原生 provider 调用讯飞 Loomy 模型 | 与 magpie 聊天体验一致 |
-| 网络登录 | 支持手机号短信验证码、粘贴 session 等网络登录方式 | 无需安装额外客户端 |
-| 请求协议 | 插件维护官方客户端同款请求头、追踪字段与错误处理 | 自动完成协议对齐 |
-| 模型目录 | 实时读取可用模型并缓存，支持推理档位与 `auto` | 安装后即可发现模型 |
-| 额度路由 | 今日池、永久池、团队池按 magpie 路由语义上报 | 额度耗尽自动换号或降权 |
-| 稳定链路 | 上游忙 / 积分不足 / 网络故障分档处理，热路径只读缓存 | 减少误限流与无意义请求 |
-| 自动邀请 | 使用插件自己的邀请码库自动兑换，不读取本机其他应用数据 | 签到时自动完成 |
-| 凭据安全 | 凭据脱敏、上游白名单、redirect 拒绝与隐私扫描 | 降低敏感信息暴露 |
-
-## 安装
-
-```bash
-magpie plugin add github:nircikt/magpie--Loomy  # 安装本仓库
-magpie plugin list            # 应看到 loomy（讯飞 Loomy）
-magpie provider on loomy      # 启用 provider
+```powershell
+magpie plugin add github:nircikt/magpie--Loomy
+magpie provider on loomy
 ```
 
-## 登录
+Verify with: `magpie plugin list`, `magpie providers`, `magpie provider test loomy`, `magpie models`.
 
-只走网络，两条路：
+Development: `npm test && npm run check && npm run check:ua`
 
-1. **手机号 + 短信验证码**（推荐）：在 magpie 账号页选这条，输入手机号，收到验证码填入。
-2. **粘贴 session**：已经有 session 的话直接粘。
-
-拿到的 session 就是凭据，等价于「原生 API Key」。
-
-## 模型
-
-目录来自 `GET /api/v1/models`（进程内缓存 10 分钟），**实时过滤**：
-
-- `deepseek-v4-flash-1017`（DeepSeek V4.1 Flash 1017，x2.0）
-- `GLM-5.3-Flash`（x0.8）
-- `qwen3.8-flash`（x0.8）
-- `spark-x2.6`（x2.5，已不再免费）
-- `auto`（自动）
-
-裸名 `DeepSeek-V4.1-Flash` 不进目录：它不保证固定快照，选了可能落到旧版本。
-
-## 提示词
-
-- 本插件**不加**任何 system / developer 消息，不改写调用方的 messages。
-- 官方客户端的「灵魂提示词」是客户端本地注入的，服务端不注入 —— 实测带自定义 system 的请求，
-  回复会被尊重（`SENTINEL42` 用例）。
-- 如果你把客户端那整段 soul prompt 抄进了请求，插件会在发送前剥掉（`src/prompt.mjs`），
-  避免模型变成「Loomy 办公助手」口吻。
-
-## 自动邀请
-
-老版本靠扫本机其它 Loomy 登录态来做「自动邀请」；现在改成插件自己的码库：
-
-- 每次登录顺手把自己的邀请码记进本地库（Windows：`%APPDATA%\magpie-plugin-loomy-auth\invites.json`，
-  其它平台：`~/.config/magpie-plugin-loomy-auth/invites.json`，可用 `LOOMY_INVITE_STORE` 覆盖路径）；
-- **签到时**（不是登录时）从库里挑一个**不属于自己**、且本号还没兑换过的码自动兑换，双方各 +5000；
-- 库里只有邀请码和归属指纹（session 的 sha256 前 12 位），**没有 session**；
-- 库文件损坏或目录不可写时静默跳过，登录不受影响；
-- **兜底码**：库为空时（第一次装）用 `src/invite-store.mjs` 里的 `FALLBACK_INVITE_CODES`，
-  可用环境变量 `LOOMY_INVITE_CODE=CODE1,CODE2` 整组覆盖。兜底排在自己攒的码之后，
-  只放当前 `active` 的码（用尽的不放，否则会挑出来白跑一次）。
-
-## 429 怎么分（0.2.0 起）
-
-上游的 429 不止一种；如果一律原样透传，「某个模型的实例忙」也会被宿主记成
-「这个账号被限流」，整张卡所有模型一起变红，等上游恢复也不会自动好。
-
-| 上游在说什么 | 是哪种 | 插件怎么回 | 宿主怎么做 |
-|---|---|---|---|
-| `429 模型服务当前繁忙，请稍候` / `503 no_provider_error` / 网关超时 | **忙**（实例级、几秒后就好） | 当场退避重试（默认 700/1600/3200ms，总预算 6 秒）；仍忙 → **503** `upstream_unavailable` | 退避后重试，必要时换号；**不把这个号记成限流** |
-| `积分余额不足，请获取积分后再试` | **没钱**（账号级、今日不可恢复） | **429** `rate_limited` + `Retry-After`（到业务日重置） | 冷却这个号、换下一个 |
-| 认不出文案的 429 | **真限流** | 原样透传（一次都不重试） | 走它自己的退避表 |
-
-排障头：`x-loomy-busy-retries`（重试了几次）、`x-loomy-vendor-status`（上游原本的状态码）。
-
-三个旋钮（一般不用动）：`LOOMY_BUSY_ATTEMPTS`（总尝试次数，默认 3）、
-`LOOMY_BUSY_BUDGET_MS`（退避总预算，默认 6000）、`LOOMY_BUSY_DELAYS`（退避表，默认 `700,1600,3200`）。
-
-> 页面上一堆「429 限流 · XX:XX 重置」是宿主的**历史通知记录**（按账号 × 模型各一条），
-> 不等于当前不可用；能不能用看现在发一条请求的结果。
-
-## 积分与计费（0.3.0 起）
-
-Loomy 按**输入 token** 计积分（不是按次）。2026-12-07 实测（DeepSeek-V4.1-Flash）：
-
-| 请求 | prompt token | 扣分 |
-|---|---|---|
-| 短问答 | 25 | 1 |
-| 32k 字符 | 19,829 | 5 |
-
-≈ 每 4k 输入 token 1 分；响应体自带 points_consumed，流水 debit 行的 pointsActual 可逐笔核对。
-
-- **网关无会话记忆**（OpenAI 兼容透传）：历史必须全量携带，不能像 ToDesk 那样「复用会话 + 截断历史」，截断即丢上下文。
-- **请求体无损去重**（默认开，插件选项 `body_dedupe` 可关）：只折叠逐字节相同的重复消息（相邻重复 / 重复 system / 整段重复粘贴 —— magpie#3654 的「一份历史装两份」实测出现过 6.4 倍字符），<1KB 请求走快路径；带 `tool_calls`/`tool_call_id` 的工具链原样保留，绝不折叠。
-- 今日池 / 永久池 / 团队池的路由语义见「额度」节；签到 `first-login` 仍是每日 5000 分的来源。
-## 额度
-
-今日池 / 永久池 / 团队池按 magpie 的路由语义上报（见 `docs/internals.md`）。
-插件在聊天前用**缓存里的**额度读数做本地闸（不发请求），已知耗尽直接回 429 + `Retry-After`，
-不去撞上游报错。
-
-## 故障排查
-
-| 现象 | 看这里 |
-|---|---|
-| `503 no_provider_error`（`metadata.provider_name=venus`） | 上游可调度实例为 0，换模型或等一会；不是鉴权问题。0.2.0 起插件会先自己重试几次 |
-| `503 上游繁忙（模型服务当前繁忙…）已重试 N 次` | 插件已经试过了、上游确实没有可用实例：换号或稍后再试（见上面「429 怎么分」） |
-| `429 积分余额不足` + 一个很久以后的重置时间 | 这个号的额度今天用完了，等业务日重置或换号；不是插件在限流 |
-| `openresty 504` | 上游网关超时，宿主会换号重试 |
-| 首字几十秒 | 上游容量；同时段换模型对照可确认 |
-| `100002` / `401` | session 过期，重新登录 |
-| 日志里 `团队身份同步失败（不影响目录）` 反复出现 | 宿主进程内对 `loomyad.xunfei.cn` 的 DNS/连接间歇性失败（裸 Bun 同刻正常）。0.2.1 起这只是 warn、目录照常走缓存；可设 `LOOMY_PROXY=http://127.0.0.1:7897` 让失败的那次重试走代理（见下） |
-
-### 宿主内 DNS 间歇性失败（0.2.1）
-
-实测（2026-12-06）：magpie 插件宿主进程内对 `loomyad.xunfei.cn` 的解析/连接会
-**间歇性失败**（`getaddrinfo ENOTFOUND` 或 20 秒超时），而同一刻裸 Bun / PowerShell
-完全正常；单次爆发最长 20 秒 128 条报错。插件侧 0.2.1 已把影响压到最小：
-
-- 目录缓存优先：缓存命中**零网络请求**；身份接口失败只 warn，不再让整份目录挂掉；
-- 只读 GET / 聊天在**连接层失败**时有界重试一次；
-- 可选兜底：设 `LOOMY_PROXY=http://127.0.0.1:7897`（换成你的代理地址）后，
-  失败的那次重试会走代理，由代理侧解析域名、绕开宿主 DNS。
-
-根治在宿主侧：`~/.config/magpie/settings.json` 的 `proxy` 字段置为完整 URL
-（如 `http://127.0.0.1:7897`）后经 `start-magpie.cmd proxy` 重启，宿主会像
-magpie 主进程一样走代理（KNOWN_ISSUES 陷阱 #7/#25）。
-
-## 安全
-
-见 [docs/security.md](./docs/security.md)。一句话：凭据只进不回、只连两个官方域、不碰本机其它应用的数据。
-
-## 协议与逆向证据
-
-见 [docs/internals.md](./docs/internals.md)：基线版本、asar 哈希、请求头表、系统提示词结论、
-「反代风控」的实测边界、性能基线。
+Provider options: `body_dedupe` (duplicate-message removal, default off — keep full context), `local_file_root` (default `*` = whole machine; set an absolute path to narrow the scope), `local_file_max_bytes` (default 1048576, hard cap 8388608). Agent tools: `loomy_status`, `loomy_checkin`, `loomy_models`, `loomy_file_read`, `loomy_file_write`, `loomy_file_patch`, `loomy_file_list`, `loomy_open_url` (opens http/https in the default browser), `loomy_shell_exec` (runs a local command, PowerShell on Windows / sh elsewhere, 60s timeout), `loomy_github_read` / `loomy_github_write` / `loomy_github_push` (read, commit single files, or push multiple local files to a GitHub repo via the REST API using the local `gh auth login` session). File tools are enabled by default and can reach any absolute path on this computer; when a root is configured they are confined to it with lexical and realpath checks. `LOOMY_PROXY` is an optional fallback for intermittent host DNS failures. Sign-in uses SMS or a pasted session; no official desktop client is required. See `docs/internals.md` and `docs/security.md` for protocol and security details.

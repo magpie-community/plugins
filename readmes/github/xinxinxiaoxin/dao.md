@@ -20,10 +20,14 @@ Keep Magpie's Middleware feature enabled. Magpie manages the plugin runtime.
 
 ## Set up
 
-1. Open the **dao** page in Magpie. Enter your QianDao Base URL and concurrency limit, then save. The manual model field is optional.
+1. Open the **dao** page in Magpie. Enter your QianDao Base URL and concurrency limit, choose a reply mode, then save. The manual model field is optional.
 2. Open the **dao** provider and sign in with **dao API Key**.
 3. In the **dao** provider editor, click **Fetch models** (or **Fetch models again**), select the models you want, and save.
 4. In **dao → Model settings**, choose **Standard speed**, **Fast**, or **Ultrafast** for the model. Click **Done**, then **Save** in the provider editor. The saved speed applies to agents without their own speed override. Magpie's agent picker can also set a separate speed for a single agent.
+
+In **Model settings**, keep **Persistent** checked to offer it in Codex on GPT-6.3 Astra and later Astra models. Click **Done**, then **Save**. Select **Persistent** in Codex for the task that needs it. Magpie sends the Responses reasoning effort as `disabled`. Speed is a separate choice.
+
+The **Icon** row in the dao provider editor starts with the QianDao mark. Choose a local image up to 750 KB or enter a public HTTPS image URL. A website's root URL uses its `/favicon.ico`. Magpie fetches remote images in the background. Changing or resetting the icon saves that option separately and reloads the plugin host.
 
 A bare origin receives the `/v1` suffix automatically. An explicit path prefix is preserved. The address is editable; new requests use the saved address while requests already in progress keep their original destination.
 
@@ -45,7 +49,12 @@ Model and balance queries each make one request with an eight-second timeout. Ch
 
 ## Request handling
 
-The plugin buffers a complete upstream response before delivering it. Temporary failures can be retried without exposing discarded partial output or tool calls to the client.
+Choose **dao → 连接与状态 → 回复方式** and click **保存设置**. The choice applies to new requests without restarting Magpie. It is independent of Fast and Ultrafast.
+
+- **稳定模式 (Stable)** is the default for new and existing installations. It checks the full reply before delivery so temporary failures can be retried without exposing discarded output.
+- **流模式 (Streaming)** shows answer text as it arrives for streaming Responses requests. Reasoning alone, progress updates and tool batches stay buffered until there is a usable answer or a verified batch. JSON replies keep their original format. Streaming can make the first words visible earlier. It does not speed up generation.
+
+Before the first text is sent, both modes use the same recovery rules. Once text has reached Magpie, dao no longer retries that request. If the reply then ends without a valid completion, dao sends an explicit failure and records it. This avoids duplicating text or tool calls.
 
 Completed Responses with no answer, refusal, or usable output are recovered inside the same budget. This includes empty output, reasoning-only output, and commentary without a tool call. Valid final answers and explicit incomplete responses retain their meaning. [Recovery policy](docs/recovery-policy.md) documents the full decision flow and host boundaries.
 
@@ -69,11 +78,11 @@ Magpie calls belonging to the same client request share one attempt budget and f
 
 Explicit terminal errors retain their meaning. A `response.failed` event with `context_length_exceeded` reaches the client so Codex can compact its context; authentication failures are not retried as temporary outages.
 
-The plugin preserves the selected model, reasoning effort, cache-related fields, client identity headers, and the request's service tier. Fast sends `service_tier: "priority"`. Ultrafast sends `service_tier: "ultrafast"` on GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2 Sol, including dated snapshots. Manual and cached entries for these models use the same controls. Standard speed clears the model's default tier. Retries keep the selected tier, and an explicit speed rejection reaches the client.
+The plugin preserves the selected model, reasoning effort, cache-related fields, client identity headers, and the request's service tier. Fast sends `service_tier: "priority"`. Ultrafast sends `service_tier: "ultrafast"` on GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2 Sol, including dated snapshots, and on other models whose upstream listing advertises it. Model refresh saves advertised reasoning levels and service tiers. Manual and cached model entries use the same controls. Standard speed clears the model's default tier. Retries keep the selected tier, and an explicit speed rejection reaches the client.
 
 ## Settings and storage
 
-Magpie stores the API key. dao stores settings, scheduling metadata, manually added model IDs, and the last successful model list per account under `qiandao-gateway/` in Magpie's data directory. These files contain neither conversation bodies nor API keys. Model caches are scoped to the configured Base URL.
+Magpie stores the API key and an optional provider icon. dao stores settings, scheduling metadata, manually added model IDs, and the last successful model list and public model capabilities per account under `qiandao-gateway/` in Magpie's data directory. Model caches are scoped to the configured Base URL.
 
 The dashboard follows Magpie's colors, fonts and light or dark theme. Switching away from dao in the sidebar or hiding the window pauses polling. Returning to the page starts a fresh status request immediately and ignores older replies. Both tabs show occupied concurrency slots against the saved limit, queued requests, shared cooldown and the upstream error rate. A dash means there are no attempts to measure yet. 0% means attempts were recorded and none failed. The connection indicator shows whether the local settings service is reachable. **连接与状态** holds the connection settings, optional manual models and the current host's latest 20 results.
 
@@ -100,7 +109,7 @@ npm pack
 Pass a release archive as the final argument to test its contents:
 
 ```sh
-node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.16.tgz
+node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.17.tgz
 ```
 
 For comparison with the original gateway:
@@ -120,21 +129,23 @@ Set `QIANDAO_UI_MODE=1` when running the isolated Magpie host test to exercise t
 
 In the same isolated session, open the dao provider editor and run `checkModelSelections(page)` from `tests/provider-browser.mjs`. It selects all four candidates, saves, deselects the other three, and verifies that reopening shows only Astra selected. The settings fixture also accepts `POST /restart` to restart its service while a page is open, allowing edited URL and concurrency values to be saved afterward.
 
-Host tests use isolated configuration, fake credentials, and a local upstream. They shorten delays and use a three-attempt limit to detect retry multiplication; core tests verify the production defaults.
+Host tests use isolated configuration, fake credentials, and a local upstream. They shorten delays and use a three-attempt limit to detect retry multiplication. Core tests verify production defaults. The GPT-6.3 Astra check verifies the Persistent level in the Codex model list and checks that a request with the saved Fast setting reaches the simulated upstream with `reasoning.effort` set to `disabled`.
 
 Set `QIANDAO_RETRY_AFTER=1` for a real-time host check: the upstream first returns `Retry-After: 120`, and the test verifies that the second request arrives after 30 seconds with the same body. Deterministic clock tests cover later upstream delays and budget boundaries.
 
-For streaming Responses, successful delivery requires usable item events before completion. The final aggregate alone does not deliver a tool call to Codex. Missing aggregate output, reasoning-only streams, and aggregate-only tool calls are recovered before delivery. The original reasoning context and summary are retained while Magpie's selected effort still applies.
+Set `QIANDAO_STREAM=1` to run the host suite with Streaming selected. The host test also switches modes live and requires the client to receive a text delta before the local upstream sends the rest. A second case ends the response early and checks that the client receives an explicit failure after a single upstream send.
+
+For streaming Responses, successful delivery requires usable item events before completion. The final aggregate alone does not deliver a tool call to Codex. Reasoning-only streams and aggregate-only tool calls are recovered before delivery, even when the aggregate output is omitted. The original reasoning context and summary are retained while Magpie's selected effort still applies.
 
 Set `QIANDAO_CODEX_LOOP=1` with `QIANDAO_OMITTED_OUTPUT=1` or `QIANDAO_AGGREGATE_ONLY=1` to exercise these two stop cases with the real Codex CLI. Set `QIANDAO_PATH_COMPARE=1` to compare the original gateway and dao behind the same isolated Magpie using identical Responses tool events.
 
-Set `QIANDAO_CODEX_SEARCH=1` to run the real Codex CLI with the isolated host's model catalog and a local MCP tool. The test requires discovery, two calls in one batch, both results matched by call ID and a final answer. Set `QIANDAO_HOST_SEARCH=1` to test Magpie's web-search takeover with a fixture credential. The upstream does not invoke a search service. Neither test needs QianDao credentials.
+Set `QIANDAO_CODEX_SEARCH=1` to run the real Codex CLI with a local MCP tool. The test omits `tool_mode` from the fixture catalog so Codex offers standalone tool search. It requires discovery, two calls in one batch, both results matched by call ID and a final answer. Set `QIANDAO_HOST_SEARCH=1` to test Magpie's web-search takeover with a fixture credential. Both tests run against a local upstream.
 
 The plugin retains the latest 100 attempt records in `qiandao-gateway/scheduler.json`, including version, request identifier, attempt number, timestamp and, when available, HTTP status, numeric error code and response structure. Transport failures without an HTTP response have no HTTP code. Records exclude raw error messages, prompts, answers, reasoning text, tool arguments and credentials. The settings service health response includes its running version.
 
 ## Limitations
 
-- Complete-response buffering delays visible output. A long response can hit the client's default idle timeout before the gateway's own budget ends.
+- Stable mode and buffered tool batches delay visible output. A long response can hit the client's default idle timeout before the gateway's own budget ends.
 - A client reconnect or a manually resent request receives a new budget, while still sharing the global plugin concurrency limit and cooldown.
 - Magpie may still process a plugin's final error. dao bounds actual upstream sends; it cannot disable every host error-handling behavior.
 - During a shared-host reload, Magpie allows the retiring host up to ten minutes to finish. Longer requests may be interrupted by the host.

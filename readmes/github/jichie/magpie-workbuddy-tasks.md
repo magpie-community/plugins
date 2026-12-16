@@ -9,9 +9,9 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.13-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.14-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-751%20passing-success?style=flat-square)](#目录与测试)
+[![Tests](https://img.shields.io/badge/tests-752%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
 
 ```bash
@@ -129,7 +129,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | **批量做任务** | 看板「批量做任务」 / `POST /api/run` / `workbuddy_tasks_run` | 完整流水线：`auto` 前置 → 批量接取（每批 20 个，复查补接）→ 逐个上报事件并轮询进度 → **进度到位才领奖**（未到位顺延下轮） |
 | **批量接任务 / 只领奖** | 看板按钮 / `POST /api/task/accept`、`claim` | 「接任务」仅接取 `canAccept` 任务不点亮；「只领奖」补领已完成任务（含部分未收录但已完成的任务） |
 | **任务级精准勾选** | 看板任务明细 / `codes` 参数 | 全局并集生效，按 `成长 / 小程序 / 活动` 命名空间隔离分发（活动任务格式 `<活动code>:<任务code>`），互不串味 |
-| **桌面任务链** | 成长腿自动处理 | `RichMeow_Chat`（6 条桌面会话事件）、`Buddy_App`（5 条 `buddyapp_*` 事件 + 指纹）、`Library_read`（Web 点击）均已自动化 |
+| **桌面任务链** | 成长腿自动处理 | `RichMeow_Chat`（6 条桌面会话事件）、`Buddy_App` / `Buddy_App_QQ` / `Buddy_APP_Click`（5 条 `buddyapp_*` 事件 + 指纹）、`Library_read`（Web 点击）均已自动化 |
 | **微信小程序链式任务** | 任务腿 `mp`（可单独排程） | 专属小程序埋点与指纹，覆盖 `Sequential_Tasks_1–6`、`school_season` 等；自动识别上游 `locked` / `unlock_at` 次日解锁状态，不强行接取（`Sequential_Tasks_7` 走 Web Playbook 双事件链） |
 | **运营活动任务** | 任务腿 `campaign` / `POST /api/campaign/run` | 走独立 `/portal/activity/*` 契约（如星巴克协作、记者节福利），经 `viewed` → 上报 → `claim` 并回读 `claimed_at` 校验；命中 `HTTP 410 / code 12331`（活动未开始或已结束）时立即跳过该活动并在看板标注「已结束」，手机 App 专属任务只提示不伪造 |
 | **夜猫子任务** | 任务腿 `night` | `black_cat` 仅在 **北京时间 23:00–08:00** 上报（每天 1 次、累计 3 天）；01:00 暂缺时自动重试约 50s，白天诚实跳过 |
@@ -324,7 +324,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | **列表里的任务提示「不在任务表中，本轮跳过」** | 本地 `snapshots.json` 缓存仍保留旧任务而上游已下线（或另一账号勾选并集带入）；在对应账号行右侧点击 **「刷新快照」** 即可同步最新列表 |
 | **签到显示「处理中，可重试」** | 上游返回 `code=0` 但提示「请勿重复操作 / 系统繁忙」，插件不计为成功，可稍后再试 |
 | **任务显示「次日可接取」** | 小程序或 Web 任务（如 `Sequential_Tasks_7`）携带上游 `locked:true` 与 `unlock_at`，到解锁日再跑即可 |
-| **桌面端任务未完成** | `Buddy_App_QQ`、`Buddy_App`、`RichMeow_Chat`、`Library_read` 及 `Sequential_Tasks_7` 已支持桌面/Web 指纹自动完成；关注/视频号等人工社交任务（如 `wb_finder_follow`）需在微信端真实关注后，插件会自动同步订阅状态并领奖 |
+| **桌面端任务未完成** | `Buddy_App_QQ`、`Buddy_App`、`Buddy_APP_Click`、`RichMeow_Chat`、`Library_read` 及 `Sequential_Tasks_7` 已支持桌面/Web 指纹自动完成；关注/视频号等人工社交任务（如 `wb_finder_follow`）需在微信端真实关注后，插件会自动同步订阅状态并领奖 |
 | **排程到点未执行 / 跑错腿** | 检查排程总开关是否开启、窗口是否为**北京时间**、当天该窗口是否已触发过（`lastFired.json`），以及是否与运行中 Job 冲突；夜猫子仅在北京时间 `23:00–08:00` 有效 |
 | **夜猫子显示「未下发，跳过」** | 当晚 23:00–08:00 上游未下发 `black_cat`（01:00 会自动重试约 50s），属正常跳过 |
 | **历史「触发」列显示手动** | 旧版历史记录不回溯；新版排程触发的新记录均正确显示「排程」 |
@@ -355,7 +355,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 └── tests-e2e/         # 全链路集成测试（假上游 + 可注入时钟）
 ```
 
-运行完整测试套件（零真实网络请求，全量 **751** 个用例）：
+运行完整测试套件（零真实网络请求，全量 **752** 个用例）：
 
 ```bash
 npm test
@@ -370,6 +370,7 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.14**（2026-12-16）：收录 `Buddy_APP_Click`（「体验 WorkBuddy 『发现应用』」），复用 `buddy5` 5.12.3 桌面 5 连埋点自动接取、点亮并领奖。
 - **0.4.13**（2026-12-14）：修复 `daemon.mjs` 与 `workbuddy-auth` 共用 `plugin-auth.json` 并发消耗同一把轮换 refresh token 触发 `12153 invalid_grant: refresh token revoked` 导致整号撤销的问题（#20）—— 实行单一刷新者策略，移除 `refreshHeaders`、将 `refreshAccount` 与 `saveRefresh` 收口为硬闸门、仅消费 `access` token（缺失/过期跳过等待宿主续期），并补充多账号长任务途中只读重读磁盘凭据以自动衔接 `workbuddy-auth` 续期。
 - **0.4.12**（2026-12-13）：修复配置非 `127.0.0.1` 监听地址时探活/双开复查/客户端硬编码 `127.0.0.1` 导致每 30 秒重复拉起守护进程直至 OOM 的问题（#19），并补齐 keep-alive 退场、巡检指数退避与超时子进程清理；同步解锁 `Buddy_App_QQ`、微信订阅状态同步、动态专家检索、连登补偿预检、可选 `campaignApp` 云端对话开关（默认关闭）及 `5.12.3` 客户端指纹与小程序 45s 节流。
 - **0.4.11**（2026-12-09）：新增可选访问密码鉴权（默认无密码，#18）— `daemon.mjs` 支持 `scrypt` 哈希存储 `state/auth.json`（`0600`）、24 小时 `HttpOnly` 会话 Cookie、防爆破限流与改密会话轮换；看板右上角原昼夜切换按钮升级为统一设置按钮，弹窗内集成昼夜显示切换与密码开关/设置/锁定退出，并新增全屏密码锁屏层；忘记密码重置指引放在 Magpie 插件入口页。

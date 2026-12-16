@@ -12,7 +12,7 @@
 
 | 方式 | 适用 | 说明 |
 |---|---|---|
-| **玻尔桌面端（推荐）** | 本机装有玻尔·科学空间且已登录 | 自动从桌面端本地凭据读取 brmToken，零操作 |
+| **玻尔桌面端（推荐）** | 本机装有玻尔·科学空间（Windows / macOS）且已登录 | 自动从桌面端本地凭据读取 brmToken，零操作 |
 | **浏览器登录** | 无桌面端 | 插件起本地说明页 → 你登录 bohrium.com → 按页面指引从 DevTools 复制 Cookie 行粘贴提交 → 回流完成 |
 | **粘贴 brmToken** | 兜底 | 直接粘贴 JWT 或整行 Cookie 请求头 |
 
@@ -32,10 +32,11 @@ brmToken 是 180 天有效的 RS256 JWT（登录后种在 `.bohrium.com` 域）�
 - 请求/响应：标准 OpenAI chat completions；思考内容在 `reasoning_content`（插件双写为 `reasoning` 供 magpie 读取）
 - 流式：SSE；上游的心跳是 `: heartbeat` 注释行（插件按 SSE 语义跳过，不进消息流）
 - 错误：401 `{"code":401,"error":{"message":"unauthenticated"}}`；429 `{"allowed":false,"tier":"free","reason":"model_not_allowed",...}`
+- 实时模型目录：`GET /bohrapi/v1/sigma-search/api/v1/scix/llm/models?tag=shrimp-brain-v2`（同 JWT 鉴权；`presentation.usageMultiplier` = 光子倍率，显示在模型描述里）
 
 ## 每日任务
 
-插件的签到钩子会到玻尔用户社区任务中心（`club.bohrium.com/#/daily`）**领取**当日可领任务。任务奖励需要在产品端真实使用后由服务端发放（Web 端/客户端各一次真实提问、文献阅读传 PDF 提问、学术写作发需求），钩子只负责领取与进度汇报，不伪造完成。
+插件的签到钩子只做一件事：到玻尔用户社区任务中心（`club.bohrium.com/#/daily`）**领取**当日可领任务，并如实汇报服务端返回的真实进度。任务完成与否由玻尔服务端判定（在产品端真实使用后翻转：网页对话、文献阅读、学术写作等），插件不代报完成、不伪造活跃——奖励由平台在任务真实完成后自动入账。
 
 ## 安装
 

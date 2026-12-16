@@ -1,11 +1,14 @@
 # 腾讯 Marvis · magpie 供应商插件
 
-把腾讯 Marvis（应用宝 AI 助手）的模型接进 magpie / OpenCode 的供应商插件。
+把腾讯 Marvis 的模型接进 magpie 的供应商插件。
 非官方插件，与腾讯公司无关。
 
-**平台：Windows / macOS（Apple Silicon）。**
+**平台：**
 
-`native/` 按平台分目录、随插件打包：Windows 的 4 个文件在 `native/win32/`；macOS 的 `beacon_napi.node` 和同目录的 `BeaconAPI_Base.framework` 在 `native/darwin/`（从 `/Applications/Marvis.app` 提取，详见 `native/darwin/README.md`）。运行时只读插件内的这些文件。
+- **Windows**：`native/win32/` 的 4 个文件（`beacon_napi.node`、`qimei.dll`、`beacon_sdk.dll`、`beacon_wrapper.dll`）
+- **macOS（Apple Silicon）**：`native/darwin/` 的 `beacon_napi.node` 和同目录的 `BeaconAPI_Base.framework`（从 `/Applications/Marvis.app` 提取，详见 `native/darwin/README.md`）
+
+`native/` 按平台分目录、随插件打包，运行时只读插件内的这些文件。
 
 ## 在 magpie 里安装
 

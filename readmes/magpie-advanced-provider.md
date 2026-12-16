@@ -60,6 +60,7 @@ Magpie 的多供应商插件。对话超过设定条数时自动压缩上下文�
 ### 环境要求
 
 - 已安装 Magpie，且 `magpie` 命令可用。
+- 已安装独立的 [Bun](https://bun.sh/)，且 `bun` 命令可用；后台服务使用 Bun 运行。
 - 导入带注释的配置需要 PowerShell 7 或更高版本。
 
 ### 快速开始
@@ -74,32 +75,34 @@ magpie plugin add magpie-advanced-provider
 
 ### 从旧版本升级
 
-升级后如报错，按以下步骤处理：
+供应商配置现在由独立服务保存，插件 options 只保存可选的 `pagePort`。升级前先备份旧配置，再迁移：
 
-1. 备份 options JSON：在配置页“JSON 源码”复制内容，或运行 `magpie plugin options <旧插件名>` 保存输出。
-2. 查看并卸载旧插件：运行 `magpie plugin list`，再用 `magpie plugin rm <旧插件名>` 卸载。
-3. 用 npm 包重新安装：运行 `magpie plugin add magpie-advanced-provider`。
-4. 导入备份的 JSON：在配置页“JSON 源码”粘贴并保存，或按[使用](#使用)中的命令导入。
+1. 在旧配置页“JSON 源码”复制完整 JSON，或运行 `magpie plugin options <旧插件名>` 保存输出。备份含明文凭据，请存放在私有目录。
+2. 更新插件，打开配置页，把备份粘贴到“JSON 源码”并保存。也可直接访问 `http://127.0.0.1:37461/`。
+3. 将 Magpie 插件 options 清理为 `{}`，或仅保留 `{"pagePort":37462}`；重新加载插件、刷新模型，当前账号凭据会被本地账号引用替换。
+4. 删除不再使用的旧 Magpie 账号及含密钥的导出文件。旧版插件名可能是 `magpie-autocompact`，可用 `magpie plugin list` 核对后卸载重复安装。
 
-旧版插件名可能是 `magpie-autocompact`。默认状态目录仍为 `magpie-autocompact`，已有会话和签到状态会保留。
+默认会话和签到状态目录仍为 `magpie-autocompact`。服务不从 Magpie options 读取业务配置。
 
 ## 使用
 
-1. 编辑 [`examples/options.jsonc`](examples/options.jsonc)，填写接口地址、API 密钥和模型 ID。
-2. 在 PowerShell 7 或更高版本中导入配置。
-3. 在 Magpie 中选择模型，例如 `responses-main/coder`。
+仅使用独立服务时，安装 Bun 后下载本仓库，在目录运行 `npm install` 和 `npm run service`，再访问 `http://127.0.0.1:37461/`。此路径无需启动 Magpie。
 
-自用配置见 [`examples/selfuse.jsonc`](examples/selfuse.jsonc)，替换命令中的路径即可。
+作为 Magpie 插件使用：
+
+1. 打开插件配置页，或访问 `http://127.0.0.1:37461/`。插件加载时自动启动本机服务；空配置也能打开编辑器。
+2. 用表单添加供应商，或编辑 [`examples/options.jsonc`](examples/options.jsonc)，转为严格 JSON 后粘贴到“JSON 源码”保存。
+3. 在 Magpie 内保存注册结构变化时，当前配置页会自动同步宿主；独立页面保存则手动重新加载 Magpie。刷新模型后选择模型，例如 `responses-main/coder`。
+
+自用配置见 [`examples/selfuse.jsonc`](examples/selfuse.jsonc)。PowerShell 7 可把 JSONC 转为严格 JSON：
 
 ```powershell
-$options = Get-Content -Raw -Encoding utf8 examples/options.jsonc |
+Get-Content -Raw -Encoding utf8 examples/options.jsonc |
   ConvertFrom-Json -ErrorAction Stop |
-  ConvertTo-Json -Depth 100 -Compress
-magpie plugin options magpie-advanced-provider $options
-magpie models
+  ConvertTo-Json -Depth 100
 ```
 
-修改配置后重新运行导入命令。本地插件目录尚未改名时，可在该目录运行 `magpie plugin options "$PWD" $options`。
+输出含密钥，只粘贴到自己的配置页；不要通过 `magpie plugin options` 导入业务配置。
 
 ### 图形化配置
 
@@ -111,9 +114,32 @@ magpie models
 - 模型支持自动获取、指定 ID 列表和手动声明，可使用离线模型目录补全元数据。
 - 校验规则与插件加载时一致，存在错误时无法保存。
 - “JSON 源码”页可编辑完整配置（严格 JSON，不支持注释）。
-- 保存后写入插件 options，需要重新加载插件生效。`Ctrl+S` 也可保存。
+- 保存后，运行策略、上游地址、稳定 ID 账号的凭据、后台签到和 Telegram 绑定立即生效，已有宿主请求直接使用新配置；`Ctrl+S` 也可保存。
+- 供应商、模型、账号的注册结构变化需要宿主重新加载。在 Magpie 内保存时，页面通过当前 iframe 自动同步整个插件 options，重启当前 Magpie 实例的插件宿主；其他 Magpie 实例需手动重新加载。独立页面保存后会提示手动重新加载 Magpie。
+- 宿主同步失败时服务配置已经保存；点击“重试宿主同步”只重试宿主操作，保留后续草稿，不重复保存。只有同步成功后才恢复普通保存。
+- 多页面同时编辑时，后保存的旧版本返回冲突，草稿保留。先复制草稿再刷新合并。
 
-编辑器由插件宿主提供，只监听 `127.0.0.1:37461`；桌面版直连，Magpie Web 通过自己的页面服务代理访问。配置仍由 Magpie 保存。端口冲突时，在宿主的插件选项中保留其他内容，增加顶层 `"pagePort": 37462`，重新加载插件并从 Magpie 重开配置页。也可按上面的 CLI 命令导入修改后的完整 JSON。接受 1–65535 的整数或十进制整数字符串；无效值使用 37461。端口被占用时请先解决冲突再打开页面，插件仍可注册供应商。
+编辑器与内部 API 由独立进程提供，默认只监听 `127.0.0.1:37461`。直接访问页面无需 Magpie；Magpie Web 经宿主临时页面端口转发到同一个服务，临时端口不改变 `pagePort`。页面令牌和内部服务令牌分离，禁止跨站访问内部 API。
+
+配置位于 `$XDG_CONFIG_HOME/advanced-provider/options.json`，未设置时为 `~/.config/advanced-provider/options.json`。目录和文件仅允许当前用户访问，服务会收紧过宽权限；外来所有者、链接和无效配置会阻止启动。文件仍含明文密钥，请保护本机账号和备份。连接信息 `service.json` 含端口和私有令牌，关闭服务时清理。
+
+**编辑器是可信管理入口，无独立登录密码。** 能打开本机页面或 Magpie Web 代理页面的用户，可以读取配置中的密钥，并配置以服务用户权限运行的签到代码。请限制宿主与代理页面的访问权限；私有文件权限只保护磁盘访问。模型的 `options`、`variants` 和其他 SDK 元数据对 Magpie 可见，秘密只放账号凭据或专用请求头字段。
+
+Magpie 的部分模型调用会丢弃模型标记，服务会按请求中的模型名恢复该账号的私有请求头。多个别名使用同一上游模型 ID 且请求头不同，无法唯一匹配时返回 400“无法确定模型请求头，请检查模型别名”，不向上游发送请求。此时请拆分供应商，或为这些别名使用相同请求头。
+
+自动启动的服务由插件宿主管理：最后一个持有连接租约的宿主退出后自动关闭。停用插件后，若旧宿主仍在处理其他工作，关闭会延后到宿主实际退出。每个新宿主加载（包括重载、另一 Magpie 实例或短期 CLI 命令）都会强制替换已有受管服务，中断旧推理流和签到；旧客户端需重新加载插件，不会自动重连。配置保存在磁盘，替换服务后保留。
+
+需要跨宿主持续运行或在关闭 Magpie 后继续后台签到时，先手动运行 `npm run service`。手动启动的是独立服务，插件重载、停用及宿主退出都保持它运行；停止或重启机器后不补签。Windows 自动启动通过系统 PowerShell/CIM 创建受管 Bun 进程，需要本机 WMI 服务可用；其他系统使用 detached Bun 子进程。启动失败可在插件安装目录前台运行服务查看错误。服务控制命令在插件安装目录运行：
+
+```sh
+npm run service                    # 前台启动，默认 37461
+npm run service -- --port=37462     # 指定端口
+npm run service -- --stop           # 停止当前用户服务
+```
+
+端口冲突时，先停止原服务，再在 Magpie 插件 options 中仅设置 `{"pagePort":37462}`，重新加载插件并重开配置页。手动启动端口需与 `pagePort` 一致。接受 1–65535 的整数或十进制整数字符串；无效 options 使用 37461。服务已在其他端口运行时会报错，不会启动第二个服务。导入 JSON 中的顶层 `pagePort` 会被移除，不写入私有业务配置。其他程序占用端口、服务版本不匹配或启动失败会明确报错，插件不会退回进程内供应商。
+
+本次内部服务协议升级为 v3。升级前已运行的 v2 服务需先使用更新前的停止命令或原服务终端停止，再加载新版插件；新版不会接管旧协议服务。
 
 ## 配置
 
@@ -133,8 +159,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `balance` | 余额查询方式：`openai`（默认）、`sub2api`、`newapi`、`anyrouter`、`none`。 |
 | `balance_key` | 账号级余额查询凭据。OpenAI / Sub2API 留空时使用账号 API key。 |
 | `checkin` | 供应商签到配置。省略或 `false` 关闭；凭据写在账号的 `cred`。 |
-| `advancedAutoCheckin` | 默认 `false`，使用 Magpie 原生签到。设为 `true` 改由插件后台签到。 |
-| `checkinCron` | 高级模式的五段 Cron，默认 `5 0 * * *`（宿主本地时间每天 00:05）。 |
+| `checkinCron` | 服务自动签到的五段 Cron，默认 `5 0 * * *`（服务本地时间每天 00:05）。 |
 | `models` | 模型列表与别名。省略时从上游获取；模型对象可用 `keys` 指定可用账号。 |
 | `maxMessages` | 消息数超过该值时压缩。`0` 或省略关闭。 |
 | `contextWindowPrompt` | 节约上下文提示词。`true` 使用内置文本，也可填自定义字符串；`{n}` 替换为 `maxMessages`。仅在 `maxMessages > 0` 时生效。 |
@@ -146,12 +171,12 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `enablePack` | 启用打包阶段，默认 `true`。 |
 | `enableSearch` | 启用联网搜索，默认 `false`；支持 Responses 和 Anthropic。 |
 | `enableAlphaSearch` | 启用 Codex 原生 `/alpha/search`，默认 `false`；仅 Responses。 |
-| `enableWebSocket` | 注册 WebSocket 传输，默认 `false`；仅 Responses。 |
+| `enableWebSocket` | 保留并校验旧字段，仅 Responses；本机服务桥只提供 HTTP/SSE，不注册 WebSocket。 |
 | `http1Only` | 强制上游使用 HTTP/1.1，默认 `false`。 |
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true`。仅自签名证书的开发环境设为 `false`。 |
 | `icon` | 供应商图标 URL 或路径。省略时自动探测站点图标。 |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭。 |
-| `diagnostics` | 默认关闭。开启后在 Magpie 日志中搜索 `[magpie-advanced-provider]` 查看请求结构、缓存命中、压缩结果、耗时和失败类别。日志由 Magpie 统一清理，不记录正文或凭据。 |
+| `diagnostics` | 默认关闭。开启后服务标准错误输出 `[magpie-advanced-provider]` 请求结构、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。需要查看时先停止自动启动的服务，再在终端前台启动。 |
 
 - 默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
 - `responses` 和 `chat` 供应商可提供生图模型。将模型输出模态设为 `image`（`modalities.output` 设为 `["image"]`），再在 Magpie「设置 → 模型 → 生图模型」中选择。
@@ -192,13 +217,13 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 ### 供应商签到
 
-配置 `checkin` 并为至少一个账号填写 `cred` 后，默认注册 Magpie 原生签到。可用 `magpie accounts checkin` 手动签到；自动签到需在 Magpie 设置中启用。当前账号未填写 `cred` 时返回 `ineligible`。`checkin: false` 关闭两种签到方式。
+配置 `checkin` 并为账号填写非空 `cred` 后，服务按 Cron 自动签到；手动启动的独立服务在关闭 Magpie 后继续执行，自动受管服务随最后一个宿主退出关闭。密钥池使用池级 `cred`，每池执行一次，成员凭据不参与外层池签到资格。`checkin: false` 关闭签到。
 
-设 `advancedAutoCheckin: true` 后，插件后台按账号执行签到，Magpie 的手动和自动签到入口均关闭。仅处理有 `cred` 的账号，密钥池使用池级 `cred`，每池执行一次。`advancedAutoCheckin` 和 `checkinCron` 分别按全局、引用顺序中的模板、供应商继承；设为 `false` 恢复原生模式，只填 Cron 不会开启高级模式。
+配置页账号卡或密钥池卡上的“立即签到”使用已保存配置，显示执行结果、奖励和错误。存在未保存草稿、正在保存或正在执行时禁止手动签到；禁用供应商、无有效签到方式或自身 `cred` 为空的账号也禁止执行。字符串账号使用继承的 `cred`；对象账号使用自身 `cred`。手动签到请求绑定当前页面配置版本，旧页面返回冲突，需复制草稿后刷新合并。
 
-配置页仅在当前层开启或继承开启高级自动签到时显示「签到 Cron」。点击分钟、小时、日期、月份或星期可多选时间，也可直接编辑表达式。清空表达式恢复继承值或默认值。关闭高级自动签到会保留已有表达式。
+「签到 Cron」始终显示，按全局、引用顺序中的模板、供应商继承。点击分钟、小时、日期、月份或星期可多选时间，也可直接编辑表达式。清空表达式恢复继承值或默认值。导入旧配置时自动移除已废弃的高级自动签到开关，调度统一由 `checkin` 和账号凭据决定。
 
-`checkinCron` 按宿主本地时间填写分、时、日、月、周（周日为 0 或 7），支持数字、`*`、列表、范围和步长（如 `*/15`、`1-5/2`）。日和周都不以 `*` 开头时任一匹配即可，否则两者都要匹配。默认每天 00:05；`5 0,12 * * *` 每天 00:05 和 12:05 各执行一次。仅在插件宿主运行期间检查当前分钟，错过不补，失败不重试，返回的 `until` 不改变计划。不同宿主共享 `stateDir/checkin-schedule/` 中的分钟记录，先记录再签到；中断后该分钟也会跳过。
+`checkinCron` 按服务本地时间填写分、时、日、月、周（周日为 0 或 7），支持数字、`*`、列表、范围和步长（如 `*/15`、`1-5/2`）。日和周都不以 `*` 开头时任一匹配即可，否则两者都要匹配。默认每天 00:05；`5 0,12 * * *` 每天 00:05 和 12:05 各执行一次。仅在独立服务运行期间检查当前分钟，错过不补，失败不重试，返回的 `until` 不改变计划。不同宿主共享 `stateDir/checkin-schedule/` 中的分钟记录，先记录再签到；中断后该分钟也会跳过。
 
 内置预设：
 
@@ -258,10 +283,10 @@ Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一
 ```
 
 1. 在 [my.telegram.org](https://my.telegram.org) 创建应用，将 API ID（1–2147483647 的整数）和 API Hash（32 个十六进制字符）填入「全局设置 → Telegram Accounts」。添加至少一个不重复的账号 ID；用小写字母、数字、`_` 和 `-`，以字母或数字开头。ID 是引用名，不是手机号。
-2. 保存配置并重新加载插件。若页面已失效，请从 Magpie 重开。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
+2. 保存配置后即可登录；插件需重新加载以同步模型。若页面已失效，请刷新。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
 3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
 
-扫码登录和 Telegram 签到自动使用 Magpie 传给插件的全局代理（HTTP、HTTPS 或 SOCKS5）。请在 Magpie 的全局代理设置中配置，而非插件下载代理 `pluginProxy`。宿主未提供代理时直连；代理配置无效或连接失败时不会改为直连。
+扫码登录和 Telegram 签到使用服务启动环境中的 `ALL_PROXY` / `all_proxy`、`HTTPS_PROXY` / `https_proxy`、`HTTP_PROXY` / `http_proxy`，按此顺序取首个非空值，支持 HTTP、HTTPS 和 SOCKS5。未设置时直连；无效代理或连接失败会报错。Magpie 内部的 `MAGPIE_*` 代理和 IPC 环境不传给独立服务。修改代理后重启服务及插件。本机内部 API 始终直连 `127.0.0.1`，不使用代理。
 
 **请保护宿主及访问链路。** API Hash 在配置和 JSON 源码中可见。远程明文 HTTP 会暴露配置、二维码及两步验证密码，请仅在可信网络使用并优先启用 HTTPS。只在自己控制的宿主扫码。登录会话以明文私有文件保存在宿主的 `$XDG_STATE_HOME/magpie-autocompact/_telegram/`（默认 `~/.local/state/magpie-autocompact/_telegram/`），独立于供应商 `stateDir`。迁移机器后重新扫码，勿将会话或密码写入配置。
 
@@ -269,7 +294,7 @@ Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一
 
 #### 自定义签到代码
 
-支持上传模块或直接填写函数体。代码在 Magpie 的 Bun 宿主内以宿主权限运行，**不是沙箱**。仅使用自己编写或审查过的代码。
+支持上传模块或直接填写函数体。代码在独立服务的 Bun 进程内以当前用户权限运行，**不是沙箱**。仅使用自己编写或审查过的代码。
 
 上传模块（`type: "upload"`）：
 
@@ -317,7 +342,7 @@ Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一
 - 总超时包括同账号排队、连接、等待回复和脚本执行。超时取消异步等待、`ctx.fetch` 和 Telegram 操作，无法中断同步死循环。不同 Telegram 账号可并行。
 - 多个重叠的签到调用会合并为一次执行。
 
-`ctx.telegram` 只提供以下操作；不会把客户端、授权或回调数据交给脚本。**脚本仍有宿主进程权限**，可以访问本机文件和网络。消息格式为 `{ id, text, out, buttons }`，`out` 表示本人发送，`buttons` 只含按行分组的回调按钮文字。
+`ctx.telegram` 只提供以下操作；不会把客户端、授权或回调数据交给脚本。**脚本仍有服务进程权限**，可以访问本机文件和网络。消息格式为 `{ id, text, out, buttons }`，`out` 表示本人发送，`buttons` 只含按行分组的回调按钮文字。
 
 - `sendMessage(peer, text)` 发送非空纯文本并返回消息，不解析格式或展开链接。
 - `getMessages(peer, limit = 10)` 从新到旧读取 1–100 条消息。
@@ -402,7 +427,7 @@ npm ci
 magpie plugin add "$PWD"
 ```
 
-更新源码后重启插件宿主；依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
+更新源码后重新加载插件，自动受管服务会替换为新实例；手动独立服务需先停止再重新启动。依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
 
 常用命令：
 
@@ -422,9 +447,9 @@ npm pack
 
 ### 安装和更新签到预设
 
-在插件安装目录的 `presets/<id>/` 放入 `preset.json` 和入口文件 `index.ts`，参考 [OmniAI](presets/omniai/)。增删或修改后重启插件宿主，重新打开配置页即可，无需重新编译。只安装可信来源的预设：入口以宿主权限运行。
+在插件安装目录的 `presets/<id>/` 放入 `preset.json` 和入口文件 `index.ts`，参考 [OmniAI](presets/omniai/)。增删或修改后重启独立服务，重新打开配置页即可，无需重新编译。只安装可信来源的预设：入口以服务用户权限运行。
 
-- 宿主启动时读取声明，配置页使用同一份清单。目录名与 `id` 必须一致，使用小写字母、数字和单个连字符分段。声明无效或缺少入口的预设会被跳过并记录警告。未安装的 ID 会报配置错误。
+- 服务启动时读取声明，配置页使用同一份清单。目录名与 `id` 必须一致，使用小写字母、数字和单个连字符分段。声明无效或缺少入口的预设会被跳过并记录警告。未安装的 ID 会报配置错误。
 - 按 `order`、`id` 升序排列，优先选第一个 `default: true` 的预设，否则选列表首项。没有可用预设时仍可使用自定义签到。
 - `name`、`description`、`ui.hint` 和 `credential` 控制页面说明与输入方式。`credential.mode` 为 `token` 或 `login`，`credential.scope: "account"` 将密钥池的输入框放在池外层。`login` 可设 `credential.validateLogin: true` 在保存时检查用户名和口令。`telegram: true` 启用独立的 Telegram 账号选择，`baseURLs` 可限定首个 API 根地址。
 - 入口默认导出带 `run(ctx)` 的对象，仅在签到时加载。可使用 [签到 SDK](src/lib/checkin/sdk.ts) 的 `definePreset` 或 `definePanelPreset`。TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。

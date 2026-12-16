@@ -1,8 +1,8 @@
 # AnyRouter 模型、用量与签到插件
 
-适用于 [magpie](https://usemagpie.ai/docs/zh/plugins) 的 AnyRouter 供应商插件。导入已有模型 API Key，发现该 Key 实际可用的文本模型并在 magpie 中调用；可选导入 PAT 查询账号余额、北京时间今日消耗和签到。
+适用于 [magpie](https://usemagpie.ai/docs/zh/plugins) 的 AnyRouter 供应商插件。可在同一条账号中导入多个已有模型 API Key，合并发现实际可用的文本模型并在 magpie 中按模型路由调用；可选导入 PAT 查询账号余额、北京时间今日消耗和签到。
 
-模型请求使用 API Key；账号监控使用 `nap_` 安全访问令牌（PAT），两者不互相替代。支持 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini 原生协议及流式回复。模型清单来自 `GET /v1/models`，不内置虚构模型。
+模型请求使用 API Key；账号监控使用 `nap_` 安全访问令牌（PAT），两者不互相替代。支持 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini 原生协议及流式回复。模型清单来自 `GET /v1/models`，不内置虚构模型。同一模型由多个 Key 提供时，使用导入列表中靠前的 Key，单次请求不会跨 Key 自动重试。
 
 ## 安装
 
@@ -41,16 +41,30 @@ magpie quota
 
 1. 在 magpie 的「AnyRouter 模型与用量」中选择「从账号读取模型 Key（推荐）」。CLI 可执行 `magpie plugin login anyrouter-balance` 后选择第一个方式。
 2. 粘贴 `nap_` 安全访问令牌（PAT）。插件只读验证 PAT，再列出该账号已有的模型 Key；不会创建、轮换或删除 Key，也不发送付费模型请求。
-3. 账号只有一个可用 Key 时自动选用；有多个时必须填写 Key 名称或 ID，插件从不猜测。名称留空时使用官网账号名。
+3. Key 名称或 ID 留空时，自动读取并导入该账号全部可用 Key。也可填写一个或多个名称/ID，使用逗号分隔，只导入指定 Key。名称留空时使用官网账号名。
 4. PAT 需要 `profile:read`（验证身份）、`api_key:read`（列出 Key）、`api_key:reveal`（读取 Key）。缺少时插件会列出缺少的权限。
 5. 更新文件夹插件后关闭再开启，刷新模型列表；在 magpie 模型选择器中选择 `anyrouter-balance/<实际模型 ID>`。账号和供应商代理继续由 magpie 管理。
 
 其他导入方式：
 
-- 「导入模型 API Key（可选 PAT 监控）」：手动粘贴已有的 `sk-` Key，适合由他人创建、或不愿授予 `api_key:reveal` 的 PAT。
+- 「导入模型 API Key（可选 PAT 监控）」：手动粘贴已有的 `sk-` Key，适合由他人创建、或不愿授予 `api_key:reveal` 的 PAT。输入框每行一个 Key，可同时导入多个。
 - 「导入安全访问令牌（仅监控与签到）」：只查余额、今日消耗和签到，不启用模型调用。
 
-已过期、额度耗尽或已禁用的 Key 不会被自动选择。
+已过期、额度耗尽或已禁用的 Key 不会被 PAT 自动读取。导入后刷新模型列表时，插件会逐个读取每个 Key 的 `GET /v1/models`，合并模型清单，并保存每个模型对应的 Key。多个 Key 都提供同一模型时，由导入顺序靠前的 Key 处理该模型。
+
+已登录账号需要更新或追加 Key 时，使用 CLI 的 `--account` 指定原账号并重新执行 PAT 读取。`--account` 可填写账号列表显示的名称或账号 key；留空 `keyName` 会按当前官网状态重新读取全部可用 Key。PAT 账号按用户 ID 识别为原账号，即使旧 Key 已被删除、替换或全部更换，也会原地更新凭据，不会新增重复账号。
+
+```powershell
+magpie plugin login anyrouter-balance "从账号读取模型 Key（推荐）" --account "账号列表中的名称"
+```
+
+如果不确定账号名称或 key，可先查看：
+
+```powershell
+magpie plugin list --json
+```
+
+在 `providers` 中查找 `"id": "anyrouter-balance"`，其 `accounts` 数组列出可传给 `--account` 的账号 `key` 和 `accountId`。界面没有「重新登录」按钮时也可使用上述命令，不需要先登出。
 
 ## PAT 监控账号
 
@@ -70,7 +84,7 @@ PAT 的最小权限：余额/累计消耗 `profile:read`；今日消耗 `usage:r
 
 ## 显示及状态
 
-- API Key 额度使用 `GET /api/usage/token/`：分别显示 Key 累计消耗、Key 余额、到期时间及是否无限额。接口失败不伪造零余额。
+- API Key 额度使用 `GET /api/usage/token/`：多 Key 账号逐个显示各 Key 累计消耗、余额及是否无限额。单个 Key 查询失败时保留其他 Key 的结果，并明确标记失败项；有限额 Key 的余额合计只累加成功读取的有限额 Key，不把无限额虚构为零。接口失败不伪造零余额。
 - Key 无限额不表示所属账号余额无限；接口未返回账号余额时不输出假钱包。如果同时返回 Key 额度和所属账号余额，以两者较小值作为可调用余额，其他金额作为辅助信息，不相加。
 - PAT 的账号余额与今日消耗单独显示；PAT 401/权限不足不误标模型 Key 失效。PAT-only 账号保留原来的美元余额窗口与宿主余额趋势。
 - 新增查询时间、已发现模型数量、低余额提醒。低余额阈值默认 $5，可配置；只提醒，不擅自停止模型调用或自动充值。
@@ -124,7 +138,7 @@ PAT 账号监控保持独立美元余额、今日消耗和累计消耗，不混�
 
 ## 凭据与安全
 
-版本化凭据保存在 magpie `plugin-auth.json` 的 `key` 字段：可包含模型 `apiKey`、账号 `accessToken` 和站点风控 `wafCookies`。账号元数据只保存站点、用户 ID、Key 摘要和显示名，不复制密钥明文。模型请求与站点监控始终选择各自的凭据。
+版本化凭据保存在 magpie `plugin-auth.json` 的 `key` 字段：可包含一个或多个模型 `apiKey`/`apiKeys`、模型到 Key 的 `modelRoutes`、账号 `accessToken` 和站点风控 `wafCookies`。账号元数据只保存站点、用户 ID、Key 摘要和显示名，不复制密钥明文。模型请求与站点监控始终选择各自的凭据。多 Key 凭据中的 Key 明文保存在本机认证文件中，必须保护该文件。
 
 服务器更新风控 Cookie 后，插件通过账号作用域的 `client.auth.set` 保存完整凭据对象，保留其他已有字段。Unix 下 magpie 文档规定认证文件权限为 `600`；Windows 还需依赖本机文件 ACL。这不代表凭据经过加密。
 
@@ -136,7 +150,7 @@ PAT 账号监控保持独立美元余额、今日消耗和累计消耗，不混�
 bun test
 ```
 
-行为测试使用合成密钥和本地服务验证模型发现、四种协议转发、流式传输、请求取消、错域阻断、凭据隔离、Responses 工具历史处理、Key 额度、可选 PAT 降级和卡片操作。原余额/今日消耗/签到回归继续保留。未读取真实账号凭据，未向 AnyRouter 发送真实模型或签到 POST。
+行为测试使用合成密钥和本地服务验证多 Key 导入与模型路由、同名模型优先级、逐 Key 用量汇总、模型发现、四种协议转发、流式传输、请求取消、错域阻断、凭据隔离、Responses 工具历史处理、可选 PAT 降级和卡片操作。原余额/今日消耗/签到回归继续保留。未读取真实账号凭据，未向 AnyRouter 发送真实模型或签到 POST。
 
 已在独立认证目录、合成 Key 和本地上游夹具下验证 magpie 0.1.5899 官方插件宿主：供应商加载、模型清单、Key 额度、Chat/Responses/Messages/Gemini 四条模型请求均成功。没有更改用户现有认证目录；真实 AnyRouter 模型调用及应用窗口尚未使用真实账号验证。
 
@@ -149,4 +163,4 @@ bun test
 - [new-api 日志分页、统计类型与 SumUsedQuota 实现](https://github.com/QuantumNous/new-api/blob/main/model/log.go)
 - [公开的 AnyRouter JavaScript 挑战算法](https://github.com/paceaitian/anyrouter-balance/blob/master/app.py)
 
-0.6.0：新增「从账号读取模型 Key（推荐）」：用 PAT 列出并读取该账号已有 Key，唯一可用时自动选用，多个时要求指定名称或 ID；过期、耗尽、禁用 Key 不自动选用。0.5.0：新增模型 API Key 导入、真实模型发现、magpie 原生模型调用及流式转发；保留 PAT-only 监控账号。新增 Key 额度/到期、独立 PAT 监控、低余额提示、查询时间、卡片诊断和 Responses 工具兼容。0.4.0：迁移到 PAT 认证及新版签到接口。
+0.7.0：同一账号可同时保存和导入多个模型 API Key；PAT 留空时读取全部可用 Key，也可用逗号指定多个名称/ID；合并所有 Key 的模型清单并按模型选择对应 Key，同名模型由靠前 Key 提供；逐 Key 汇总额度，部分失败不覆盖其他结果。0.6.1：保存 Cookie 轮换结果时合并模型 Key 与 PAT，阻止旧快照删除已有模型 Key；缺少 Key 或没有可调用文本模型时显示明确原因，不再静默返回空模型表。0.6.0：新增「从账号读取模型 Key（推荐）」：用 PAT 列出并读取该账号已有 Key，唯一可用时自动选用，多个时要求指定名称或 ID；过期、耗尽、禁用 Key 不自动选用。0.5.0：新增模型 API Key 导入、真实模型发现、magpie 原生模型调用及流式转发；保留 PAT-only 监控账号。新增 Key 额度/到期、独立 PAT 监控、低余额提示、查询时间、卡片诊断和 Responses 工具兼容。0.4.0：迁移到 PAT 认证及新版签到接口。
