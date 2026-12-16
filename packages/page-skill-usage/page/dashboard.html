@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-en="Skill Usage">技能用量</title>
+  <!-- dashboard styles -->
+</head>
+<body>
+  <main>
+    <header class="page-head">
+      <div class="breadcrumb"><span data-en="Observability">观测</span><span aria-hidden="true">/</span><h1 data-en="Skill Usage">技能用量</h1></div>
+      <div class="actions">
+        <button type="button" class="ghost" id="sources-open" data-en="Sources">数据来源</button>
+        <button type="button" class="icon-button" id="refresh" aria-label="刷新" title="刷新">↻</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="period" aria-label="时间范围">
+        <button type="button" data-days="1" aria-pressed="false" data-en="Today">今天</button>
+        <button type="button" data-days="7" aria-pressed="false" data-en="7 days">7 天</button>
+        <button type="button" data-days="30" aria-pressed="true" data-en="30 days">30 天</button>
+        <button type="button" data-days="90" aria-pressed="false" data-en="90 days">90 天</button>
+      </div>
+      <label class="field" for="origin"><span data-en="Source">来源</span><select id="origin"><option value="all" data-en="All sources">全部来源</option></select></label>
+      <p id="snapshot" role="status">正在读取统计…</p>
+    </div>
+
+    <dl class="summary">
+      <div><dt data-en="Explicit">显式调用</dt><dd id="explicit-count">—</dd></div>
+      <div><dt data-en="Inferred reads">读取推断</dt><dd id="inferred-count">—</dd></div>
+      <div><dt data-en="Skills observed">有记录的技能</dt><dd id="active-count">—</dd></div>
+    </dl>
+
+    <div class="overview">
+      <section class="card agents">
+        <header class="card-head"><h2 data-en="By agent">按 Agent</h2><button id="agent-all" type="button" class="ghost" aria-pressed="true" data-en="All">全部</button></header>
+        <div id="agent-list" class="agent-list" aria-label="筛选 Agent"></div>
+      </section>
+
+      <section class="card trend">
+        <header class="card-head"><h2 data-en="Daily activity">调用趋势</h2><div class="legend"><span data-en="Explicit">显式调用</span><span data-en="Inferred reads">读取推断</span></div></header>
+        <div class="plot">
+          <canvas id="trend-chart" aria-label="每日技能调用图" role="img"></canvas>
+        </div>
+        <div class="axis"><span id="first-day"></span><span id="last-day"></span></div>
+      </section>
+    </div>
+
+    <section class="card ranking">
+      <header class="card-head">
+        <div class="ranking-title"><h2 data-en="Skill ranking">技能排行</h2><span id="ranking-filter" class="tag" hidden></span></div>
+        <div class="table-actions">
+          <label class="checkbox"><input id="show-unused" type="checkbox"> <span data-en="Show unused">显示暂无记录</span></label>
+          <label class="search"><input type="search" aria-label="搜索技能" id="search" placeholder="搜索技能" data-en-placeholder="Search skills"></label>
+        </div>
+      </header>
+      <div class="table-scroll">
+        <table>
+          <thead><tr>
+            <th scope="col">Skill</th><th scope="col">Agent</th>
+            <th scope="col" data-en="Explicit">显式调用</th><th scope="col" data-en="Inferred reads">读取推断</th><th scope="col" data-en="Last seen">最近观察</th>
+          </tr></thead>
+          <tbody id="ranking"></tbody>
+        </table>
+        <p id="empty" hidden data-en="No observations match these filters.">当前筛选范围暂无记录。</p>
+      </div>
+    </section>
+
+    <dialog id="sources-dialog" aria-labelledby="sources-title">
+      <header class="card-head"><h2 id="sources-title" data-en="Sources">数据来源</h2><button id="sources-close" class="icon-button" type="button" aria-label="关闭">×</button></header>
+      <div class="dialog-body">
+        <p data-en="OpenResearch is included automatically. Add any other agent directory on this host to detect supported clients.">OpenResearch 是内置来源。可添加 CVM 上的其他 agents 目录，插件会识别支持的 Agent 类型。</p>
+        <div id="source-list"></div>
+        <div class="source-edit">
+          <label for="source-path" data-en="Custom directory">自定义目录</label>
+          <div class="path-field"><input id="source-path" type="text" placeholder="/data/…/agents" autocomplete="off"><button id="source-add" type="button" class="primary" data-en="Add">添加</button></div>
+          <p id="source-message" role="status"></p>
+        </div>
+        <details class="counting"><summary data-en="Counting rules">统计口径</summary>
+          <p data-en="Explicit calls are structured invocations or recognized manual commands. File reads are inferred at most once per skill, session and day. An explicit call on the same day takes precedence. Only permitted local logs are read.">显式调用来自技能工具或明确的手动命令。读取推断来自指向 <code>SKILL.md</code> 的工具操作，同一会话和技能每天最多记一次。同日发现显式调用时优先计显式事件。只读取获授权的本地日志。</p>
+        </details>
+      </div>
+    </dialog>
+  </main>
+  <!-- dashboard logic -->
+</body>
+</html>

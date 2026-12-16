@@ -1,0 +1,177 @@
+import { execFile } from 'node:child_process';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+import { readLog, summarize } from './statistics.mjs';
+import { openResearchSessions, readOpenCode } from './native-databases.mjs';
+import { agentIds, customProfile, jsonFile, nativeHome, openResearchHome, openResearchProfile, sessionFiles } from './sources.mjs';
+
+const exec = promisify(execFile);
+const days = 86400000;
+const relevant = /session_meta|SKILL\.md|\bSkill\b|activate_skill|get_skill|skill_invocation|<skill>|<command-name>|\$[\w-]|function_call_output|tool_result/u;
+
+async function sessionPermissions(home) {
+  const binaries = [process.env.MAGPIE_BIN, join(home, '.local/bin/magpie'), 'magpie'].filter(Boolean);
+  for (const bin of new Set(binaries)) {
+    try {
+      const { stdout } = await exec(bin, ['sessions', 'read'], { timeout: 5000 });
+      return new Set(Array.from(stdout.matchAll(/^\s*on\s+[^\r\n]+\(([\w-]+)\)\s*$/gmu), (match) => match[1]));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  throw new Error('Magpie CLI unavailable');
+}
+
+async function decodeFile(agent, session, file) {
+  const rows = [];
+  let skipped = 0;
+  const stream = createReadStream(file, { encoding: 'utf8' });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!relevant.test(line)) continue;
+      try {
+        rows.push(JSON.parse(line));
+      } catch {
+        // An active client's final line may be incomplete. Include this in coverage.
+        skipped++;
+      }
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return { log: readLog(agent, session, rows), skipped };
+}
+
+function libraryInventory(library) {
+  const skills = new Map();
+  for (const skill of library.skills ?? []) {
+    if (!skill || typeof skill.name !== 'string' || skill.offHere) continue;
+    const assigned = Array.from(new Set((skill.agents ?? []).filter((id) => agentIds.includes(id))));
+    if (assigned.length) skills.set(skill.name, assigned);
+  }
+  return skills;
+}
+
+function recordReadError(error, agent, coverage) {
+  console.warn('[magpie-skill-usage] session read failed', agent, error.code ?? error.name);
+  coverage.errors++;
+}
+
+async function collectSessionFiles(context, profile, agent, coverage) {
+  for await (const [path, session] of sessionFiles(agent, profile[agent])) {
+    try {
+      const info = await stat(path);
+      if (info.mtimeMs < context.start) continue;
+      const key = `${agent}:${path}`;
+      context.visited.add(key);
+      const fingerprint = `${info.ino}:${info.mtimeMs}:${info.size}`;
+      if (context.cache.get(key)?.fingerprint !== fingerprint) {
+        context.cache.set(key, { ...await decodeFile(agent, session, path), fingerprint });
+      }
+      const { log, skipped } = context.cache.get(key);
+      const origin = context.orxSessions.has(log.session) ? 'openresearch' : profile.id;
+      context.logs.push({ ...log, origin });
+      coverage.files++;
+      coverage.skipped += skipped;
+    } catch (error) {
+      recordReadError(error, agent, coverage);
+    }
+  }
+}
+
+async function collectDatabaseFiles(context, profile, coverage) {
+  for (const path of profile.opencode) {
+    try {
+      const entry = await readOpenCode(path, profile.id, context.start, context.orxSessions);
+      if (!entry) continue;
+      if (!entry.supported) {
+        coverage.skipped++;
+        continue;
+      }
+      context.logs.push(...entry.logs);
+      coverage.files++;
+    } catch (error) {
+      recordReadError(error, 'opencode', coverage);
+    }
+  }
+}
+
+async function collectAgent(context, agent, profiles, enabled) {
+  const row = { agent, enabled, files: 0, errors: 0, skipped: 0, origins: {} };
+  for (const profile of profiles) {
+    const source = { files: 0, errors: 0, skipped: 0 };
+    row.origins[profile.id] = source;
+    if (!enabled || !profile[agent].length) continue;
+    try {
+      if (agent === 'opencode') await collectDatabaseFiles(context, profile, source);
+      else await collectSessionFiles(context, profile, agent, source);
+    } catch (error) {
+      recordReadError(error, agent, source);
+    }
+    for (const key of ['files', 'errors', 'skipped']) row[key] += source[key];
+  }
+  return row;
+}
+
+async function attributedSessions(root, permissions) {
+  if (![...permissions].some((name) => agentIds.includes(name))) return new Set();
+  try {
+    return await openResearchSessions(join(root, 'orx.db'));
+  } catch (error) {
+    console.warn('[magpie-skill-usage] OpenResearch session attribution unavailable', error.code ?? error.name);
+    return new Set();
+  }
+}
+
+async function inspectCustomProfile(entry) {
+  try {
+    return await customProfile(entry);
+  } catch (error) {
+    console.warn('[magpie-skill-usage] custom source unavailable', error.code ?? error.name);
+    const emptyRoots = Object.fromEntries(agentIds.map((id) => [id, []]));
+    return { ...entry, ...emptyRoots, unavailable: true };
+  }
+}
+
+export function createCollector({
+  home = homedir(),
+  configDir = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'magpie'),
+  openResearchDir,
+  readCustom = async () => [],
+  canRead = () => sessionPermissions(home),
+  clock = Date.now,
+} = {}) {
+  const cache = new Map();
+  let running;
+
+  async function collect() {
+    const now = clock();
+    const start = new Date(now - 89 * days);
+    start.setHours(0, 0, 0, 0);
+    const [permissions, library, orxRoot, custom] = await Promise.all([
+      canRead(), jsonFile(join(configDir, 'library.json'), {}), openResearchDir || openResearchHome(home), readCustom(),
+    ]);
+    const profiles = [nativeHome(home), openResearchProfile(orxRoot), ...await Promise.all(custom.map(inspectCustomProfile))];
+    const orxSessions = await attributedSessions(orxRoot, permissions);
+    const context = { start: start.getTime(), cache, visited: new Set(), logs: [], orxSessions };
+    const coverage = [];
+    for (const agent of agentIds) coverage.push(await collectAgent(context, agent, profiles, permissions.has(agent)));
+    for (const key of cache.keys()) if (!context.visited.has(key)) cache.delete(key);
+    return {
+      generatedAt: now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      coverage, origins: profiles.map(({ id, label, unavailable }) => ({ id, label, unavailable })),
+      ...summarize(context.logs, libraryInventory(library), { minTime: start.getTime(), maxTime: now }),
+    };
+  }
+
+  return function snapshot() {
+    running ??= collect().finally(() => { running = undefined; });
+    return running;
+  };
+}
