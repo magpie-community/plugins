@@ -728,6 +728,19 @@
   },
   { "package": "magpie-bohr", "name": "Bohrium SciX", "providers": ["bohr"],
     "icon": "https://raw.githubusercontent.com/aqiu817/magpie-bohr/5a6535ab328ad4b1125addcbece485cdb03ad7d2/icon.svg",
-    "summary": { "en": "Bohrium SciX (玻尔·科学空间, DP Technology's first-party AI-for-science platform with its own accounts, photon billing and desktop app) in magpie: DeepSeek V4/GLM-5/Kimi K3/Qwen4 via the Sigma LLM gateway with your Bohrium login — auto-read from the desktop app, a browser sign-in flow, or a pasted token; photon balance in usage; daily-task check-in claims your community tasks.", "zh": "把玻尔·科学空间（DP Technology 官方 AI for Science 平台，自有账号体系、光子计费与桌面客户端）接入 magpie：DeepSeek V4 / GLM-5 / Kimi K3 / Qwen4 走 Sigma LLM 网关，用玻尔账号登录态——桌面端自动读取、浏览器登录回流、粘贴 Token 三种方式；用量页显示光子余额；签到钩子领取社区每日任务。" } }
+    "summary": { "en": "Bohrium SciX (玻尔·科学空间, DP Technology's first-party AI-for-science platform with its own accounts, photon billing and desktop app) in magpie: DeepSeek V4/GLM-5/Kimi K3/Qwen4 via the Sigma LLM gateway with your Bohrium login — auto-read from the desktop app, a browser sign-in flow, or a pasted token; photon balance in usage; daily-task check-in claims your community tasks.", "zh": "把玻尔·科学空间（DP Technology 官方 AI for Science 平台，自有账号体系、光子计费与桌面客户端）接入 magpie：DeepSeek V4 / GLM-5 / Kimi K3 / Qwen4 走 Sigma LLM 网关，用玻尔账号登录态——桌面端自动读取、浏览器登录回流、粘贴 Token 三种方式；用量页显示光子余额；签到钩子领取社区每日任务。" } },
+  {
+    "package": "@arnoldluo/gemini-web-mcp",
+    "name": "gemini-web-mcp",
+    "icon": "gemini-color",
+    "providers": [
+      "gemini-web-mcp"
+    ],
+    "community": true,
+    "summary": {
+      "en": "Unofficial Google Gemini Web bridge (account risk is yours; macOS and Linux only, no Windows). Shares Gemini Web quota with opencode-gemini-web-auth and gemini-mcp-bridge. Unlike opencode-gemini-web-auth (cookies/StreamGenerate), it drives real Chrome over CDP (127.0.0.1:29329) with 5 concurrent tabs. Unlike gemini-mcp-bridge (single tab, optional public tunnel), prompts stay on 127.0.0.1:14330 (also serves a token-gated web console). Bare model ids and -task run as Gemini Tasks and are saved in your Gemini history; -chat*/-high ids, or an explicit thinking effort, use Temporary Chat. Starts only after sign-in.",
+      "zh": "非官方 Google Gemini 网页端桥接（账号风险自负；仅支持 macOS 与 Linux，不支持 Windows），与 opencode-gemini-web-auth、gemini-mcp-bridge 共享同一 Gemini 网页端额度池。区别于 opencode-gemini-web-auth（Cookie 直调 StreamGenerate），本插件通过回环 CDP（127.0.0.1:29329）驱动真实 Chrome 并支持 5 标签页并发；区别于 gemini-mcp-bridge（单标签、可选公网隧道），提示词仅走本机 127.0.0.1:14330（同时提供带令牌校验的本地控制台）。裸模型 ID 与 -task 以 Gemini Tasks 运行并保存到 Gemini 历史记录；-chat*/-high（-chat-high/-med/-low）或显式指定思考强度时使用临时对话。仅在登录后启动。"
+    }
+  }
 ]
 }
