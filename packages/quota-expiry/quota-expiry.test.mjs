@@ -131,3 +131,37 @@ test("a sandboxed frame's preflight and Origin: null read work; other origins do
     await running.close()
   }
 })
+
+test("/api/data with a valid token reads the gateway's quotas", async () => {
+  const { createServer } = await import("node:http")
+  const gateway = createServer((req, res) => {
+    if (req.url === "/v1/magpie/quotas") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ data: [{ provider: "trae-cn", user: "ann", windows: [{ name: "Credits", used: 25, amount: 100, limit: 400, unit: "credits" }] }] }))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise((r) => gateway.listen(0, "127.0.0.1", r))
+  const old = process.env.MAGPIE_ADDR
+  process.env.MAGPIE_ADDR = `127.0.0.1:${gateway.address().port}`
+  const running = await startServer({ port: 0 })
+  try {
+    const token = /name="magpie-quota-key" content="([a-f0-9]{64})"/.exec((await raw(running)).body)?.[1]
+    const res = await raw(running, { path: "/api/data", headers: { origin: "null", "x-page-token": token } })
+    expect(res.status).toBe(200)
+    const body = JSON.parse(res.body)
+    expect(body.error).toBeNull()
+    expect(body.accounts).toHaveLength(1)
+    expect(body.accounts[0].provider).toBe("trae-cn")
+    expect(body.accounts[0].windows[0].name).toBe("Credits")
+    // no token, no data
+    const noToken = await raw(running, { path: "/api/data", headers: { origin: "null" } })
+    expect(noToken.status).toBe(401)
+  } finally {
+    if (old === undefined) delete process.env.MAGPIE_ADDR
+    else process.env.MAGPIE_ADDR = old
+    await running.close()
+    await new Promise((r) => gateway.close(r))
+  }
+})
