@@ -102,6 +102,30 @@ test("packages with credits left are display rows of their own", async () => {
   expect(_internal.packageBatches(rows)).toHaveLength(3)
 })
 
+test("a malformed package does not cost the account its routing data", async () => {
+  const day = Date.now() + 3 * 86400_000
+  serve({
+    "/billing/meter/get-user-resource-summary": () => ok({ ...PAID, SubscriptionPackageCode: "coding" }),
+    "/billing/meter/get-user-resource-paid-packages": () => ok({ Accounts: [
+      { PackageCode: "coding", PackageName: "Pro", CapacityType: 1, CapacityUnit: "credits",
+        CycleCapacityRemainPrecise: "100", DeductionEndTime: day, CycleEndTime: "2099-01-01 00:00:00" },
+      // padded: capacity() would throw on it
+      { PackageCode: "TCACA_code_036_x", PackageName: "Broken", CapacityType: 2, CapacityUnit: "credits",
+        CycleCapacityRemainPrecise: " 5", DeductionEndTime: day },
+    ] }),
+    "/billing/meter/get-user-resource-free-packages": () => ok({ Accounts: [] }),
+  })
+  const auth = { type: "oauth", access: "two-access", refresh: "r", expires: Date.now() + 3600_000, uid: "u2", domain: "" }
+  const u = await usageOf(WorkBuddyAuthPlugin, auth)
+  const credits = u.windows.find((w) => w.name === "Credits")
+  // the good package still sets the cycle and the lapse time
+  expect(credits.runsOutAt).toBe(new Date(day).toISOString())
+  expect(credits.runsOut).toBe(100)
+  expect(credits.resetsAt).toBe(new Date("2099-01-01T00:00:00+08:00").toISOString())
+  // the broken one is simply skipped
+  expect(u.windows.some((w) => w.name === "Broken")).toBe(false)
+})
+
 test("counts and plans as Go says them", () => {
   expect(_internal.usageOf({ IsPaidUser: true, Packages: [{ CycleTotalCapacity: 3300, CycleUsedCapacity: "438.88000002" }, {}] }, "Team"))
     .toEqual({ plan: "Team", windows: [{ name: "Credits", used: (100 * 438.88000002) / 3300, display: "438.88 / 3300", amount: 438.88000002, limit: 3300, unit: "credits" }] })

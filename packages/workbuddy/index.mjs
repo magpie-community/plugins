@@ -6119,19 +6119,26 @@ const BATCH_ROWS = 3
 function packageBatches(packages, now = Date.now()) {
   const byKey = new Map()
   for (const p of packages ?? []) {
-    if (String(p?.CapacityType) === SLICE || p?.PackageCode === DAILY_CODE) continue
-    const left = capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
-    const end = endOf(p)
-    if (!(left > 0) || !(end > now)) continue
-    const attr = (key) => p?.AccountAttributes?.find((x) => x?.Key === key)?.Value
-    const name = String(attr("grantReason") || attr("grantSource") || p?.PackageName || p?.SubProductName || "").trim() || "WorkBuddy credits"
-    // packages of one grant share a name and an end: they are one row
-    const at = new Date(end).toISOString()
-    const unit = String(p?.CapacityUnit || "credits")
-    const key = `${name}\n${at}\n${unit}`
-    const row = byKey.get(key) ?? { name, at, amount: 0, unit }
-    row.amount += left
-    byKey.set(key, row)
+    // One malformed package (a padded or non-numeric remainder) is this
+    // row's loss alone: the rest of the list, and the routing data the
+    // caller builds beside it, still stand.
+    try {
+      if (String(p?.CapacityType) === SLICE || p?.PackageCode === DAILY_CODE) continue
+      const left = capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
+      const end = endOf(p)
+      if (!(left > 0) || !(end > now)) continue
+      const attr = (key) => p?.AccountAttributes?.find((x) => x?.Key === key)?.Value
+      const name = String(attr("grantReason") || attr("grantSource") || p?.PackageName || p?.SubProductName || "").trim() || "WorkBuddy credits"
+      // packages of one grant share a name and an end: they are one row
+      const at = new Date(end).toISOString()
+      const unit = String(p?.CapacityUnit || "credits")
+      const key = `${name}\n${at}\n${unit}`
+      const row = byKey.get(key) ?? { name, at, amount: 0, unit }
+      row.amount += left
+      byKey.set(key, row)
+    } catch {
+      // skip this package
+    }
   }
   return [...byKey.values()]
     .map((row) => ({ ...row, amount: Math.round(row.amount * 100) / 100 }))
@@ -7597,37 +7604,49 @@ function makePlugin(site) {
           const credits = out.windows.find((w) => w.name === "Credits")
           const extra = out.windows.find((w) => w.name === "Extra credits")
           if (credits) {
+            let packages = null
             try {
-              const packages = await packagesOf(site, a)
-              out.windows.push(...batchWindows(packages))
-              Object.assign(credits, cycleOf(sum, packages) ?? {})
-              const ofPlan = planCodes(sum, site)
-              if (extra) {
-                // split by the summary (usageOf): each says its own
-                // packages' soonest lapse, the whole the soonest of both
-                Object.assign(credits, runsOutOf(sum, packages, Date.now(), ofPlan) ?? {})
-                Object.assign(extra, runsOutOf(sum, packages, Date.now(), (code) => !ofPlan(code), site) ?? {})
-                // how many of the extra ones outlast the plan's reset (#1731)
-                const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
-                out.windows.splice(out.windows.findIndex((w) => w.name === "Total credits"), 1, totalOf(credits, extra, lasting))
-              } else {
-                // the summary of the plan's credits alone: the extra ones
-                // only the detail lists have (listedExtra) are their window,
-                // and the whole stops the account, as with the summary's
-                // split (ferock on Discord: WorkBuddy goes on serving an
-                // account at "500 / 500" on its extra credits)
-                const kinds = kindsOf(sum, site)
-                const more = kinds.plan.total > 0 && kinds.extra.total === 0 ? listedExtra(sum, packages, site) : null
-                // with no window of their own, their lapse is the one window's
-                Object.assign(credits, runsOutOf(sum, packages, Date.now(), () => true, more ? null : site) ?? {})
-                if (more) {
-                  const { runsOutAt, runsOut, ...counts } = more
-                  const w = { ...creditWindow("Extra credits", counts), ...(runsOutAt ? { runsOutAt, runsOut } : {}) }
-                  const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
-                  out.windows.splice(out.windows.indexOf(credits) + 1, 0, w, totalOf(credits, w, lasting))
-                }
-              }
+              packages = await packagesOf(site, a)
             } catch {}
+            // the display rows are added apart from the routing data below:
+            // a bad package in them must not cost the account its reset and
+            // lapse times (each row skips its own bad package inside).
+            if (packages) {
+              try {
+                out.windows.push(...batchWindows(packages))
+              } catch {}
+            }
+            if (packages) {
+              try {
+                Object.assign(credits, cycleOf(sum, packages) ?? {})
+                const ofPlan = planCodes(sum, site)
+                if (extra) {
+                  // split by the summary (usageOf): each says its own
+                  // packages' soonest lapse, the whole the soonest of both
+                  Object.assign(credits, runsOutOf(sum, packages, Date.now(), ofPlan) ?? {})
+                  Object.assign(extra, runsOutOf(sum, packages, Date.now(), (code) => !ofPlan(code), site) ?? {})
+                  // how many of the extra ones outlast the plan's reset (#1731)
+                  const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
+                  out.windows.splice(out.windows.findIndex((w) => w.name === "Total credits"), 1, totalOf(credits, extra, lasting))
+                } else {
+                  // the summary of the plan's credits alone: the extra ones
+                  // only the detail lists have (listedExtra) are their window,
+                  // and the whole stops the account, as with the summary's
+                  // split (ferock on Discord: WorkBuddy goes on serving an
+                  // account at "500 / 500" on its extra credits)
+                  const kinds = kindsOf(sum, site)
+                  const more = kinds.plan.total > 0 && kinds.extra.total === 0 ? listedExtra(sum, packages, site) : null
+                  // with no window of their own, their lapse is the one window's
+                  Object.assign(credits, runsOutOf(sum, packages, Date.now(), () => true, more ? null : site) ?? {})
+                  if (more) {
+                    const { runsOutAt, runsOut, ...counts } = more
+                    const w = { ...creditWindow("Extra credits", counts), ...(runsOutAt ? { runsOutAt, runsOut } : {}) }
+                    const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
+                    out.windows.splice(out.windows.indexOf(credits) + 1, 0, w, totalOf(credits, w, lasting))
+                  }
+                }
+              } catch {}
+            }
           }
           const known = await spareFree(site, a, out.windows)
           // each measured model's own window, which the credit meter above

@@ -404,7 +404,9 @@ const SITES = {
           // left, in its own words and number format (yetone/magpie#694)
           const w = { name: "Dollar Usage", used: Math.round(Math.max(0, Math.min(100, (used / total) * 100)) * 100) / 100, amount: round(used), limit: round(total), unit: "usd" }
           if (d.end) w.resetsAt = new Date(d.end).toISOString()
-          out.windows = [w]
+          // each live pack is a row of its own, set aside, as on the CN
+          // deployment; the Dollar Usage total above still routes
+          out.windows = [w, ...dollarBatchWindows(v)]
         }
         return out
       },
@@ -4927,6 +4929,48 @@ function dollarUsageOf(v) {
   return { plan: String(pack.display_desc ?? ""), basic, bonus, used, usedBonus, end }
 }
 
+// dollarBatches is the international deployment's live packs, the three
+// that end soonest, as rows beside the Dollar Usage total: the same shape
+// the CN deployment's creditBatches gives. A pack is counted when it still
+// has dollars left and has not ended; packs of one grant, named and ended
+// alike, are one row.
+function dollarBatches(v, now = Date.now()) {
+  const byKey = new Map()
+  for (const p of v?.user_entitlement_pack_list ?? []) {
+    const bi = p?.entitlement_base_info ?? {}
+    const q = bi.quota
+    if (!q) continue
+    const limit = (Number(q.basic_usage_limit) || 0) + (Number(q.bonus_usage_limit) || 0)
+    const used = (Number(p?.usage?.basic_usage_amount) || 0) + (Number(p?.usage?.bonus_usage_amount) || 0)
+    const left = limit - Math.max(0, used)
+    const end = whenOf(bi.end_time ?? bi.expire_time ?? p?.end_time)
+    if (!(limit > 0) || !(left > 0) || !(end > now)) continue
+    const name = String(p?.display_desc ?? bi?.display_desc ?? "").trim() || "Trae credits"
+    const at = new Date(end).toISOString()
+    const key = `${name}\n${at}`
+    const row = byKey.get(key) ?? { name, at, amount: 0, unit: "usd" }
+    row.amount += left
+    byKey.set(key, row)
+  }
+  return [...byKey.values()]
+    .map((row) => ({ ...row, amount: Math.round(row.amount * 100) / 100 }))
+    .sort((a, b) => a.at.localeCompare(b.at))
+    .slice(0, BATCH_ROWS)
+}
+
+function dollarBatchWindows(v, now = Date.now()) {
+  return dollarBatches(v, now).map((b) => ({
+    name: b.name,
+    display: `${b.amount} ${b.unit}`,
+    amount: 0,
+    limit: 0,
+    unit: b.unit,
+    aside: true,
+    runsOutAt: b.at,
+    runsOut: b.amount,
+  }))
+}
+
 // ---- the plugin ---------------------------------------------------------------------
 
 const makePlugin = (site) => async ({ client }) => {
@@ -6269,4 +6313,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, creditBatches, batchWindows, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, creditBatches, batchWindows, dollarUsageOf, dollarBatches, dollarBatchWindows, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }

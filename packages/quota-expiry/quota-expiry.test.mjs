@@ -35,9 +35,9 @@ test("page files stay local and use no inline script", () => {
   expect(readdirSync(page)).not.toContain("data.js")
 })
 
-test("page reads only its token-protected local API", () => {
+test("page reads only its token-protected local API, by a relative address", () => {
   const app = read("app.js")
-  expect(app).toContain('fetch(force ? "/api/data?refresh=1" : "/api/data"')
+  expect(app).toContain('fetch(force ? "api/data?refresh=1" : "api/data"')
   expect(app).toContain('"x-page-token"')
   expect(app).not.toMatch(/\bXMLHttpRequest|WebSocket|sendBeacon|EventSource|importScripts/)
 })
@@ -46,9 +46,30 @@ test("service reads the gateway alone: no sign-in, no vendor", () => {
   const server = readFileSync(join(dir, "server.mjs"), "utf8")
   expect(server).not.toMatch(/plugin-auth\.json|Cloud-IDE-JWT|api\.trae\.cn|packagesOf|_internal/)
   expect(server).toContain("/v1/magpie/quotas")
-  // one fetch, to the gateway's quotas: nothing else leaves the machine
-  expect(server.match(/\bfetch\(/g)).toHaveLength(1)
+  // the only outbound requests are the gateway's quotas and the loopback
+  // ping that lets a new instance reuse a port an old one still holds
+  const calls = server.match(/\bfetch\(/g) || []
+  expect(calls).toHaveLength(2)
+  expect(server).toContain('/api/ping')
 })
+
+function raw(running, { method = "GET", path = "/", headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({
+      host: "127.0.0.1",
+      port: running.port,
+      method,
+      path,
+      headers,
+    }, (res) => {
+      const chunks = []
+      res.on("data", (c) => chunks.push(c))
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }))
+    })
+    req.on("error", reject)
+    req.end()
+  })
+}
 
 test("service injects a per-start token, refuses it without the header, and sets a CSP", async () => {
   const running = await startServer({ port: 0 })
@@ -56,7 +77,12 @@ test("service injects a per-start token, refuses it without the header, and sets
     const origin = `http://127.0.0.1:${running.port}`
     const response = await fetch(`${origin}/`)
     expect(response.status).toBe(200)
-    expect(response.headers.get("content-security-policy")).toContain("connect-src 'self'")
+    const csp = response.headers.get("content-security-policy")
+    // the sandboxed frame's origin is opaque, so the service's own address
+    // must be named in connect-src (WebKit refuses 'self' there)
+    expect(csp).toContain(`http://127.0.0.1:${running.port}`)
+    expect(csp).toContain("connect-src")
+    expect(csp).not.toContain("frame-ancestors *")
     const html = await response.text()
     expect(html).toMatch(/name="magpie-quota-key" content="[a-f0-9]{64}"/)
     expect(html).not.toContain("__MAGPIE_QUOTA_EXPIRY_KEY__")
@@ -64,20 +90,43 @@ test("service injects a per-start token, refuses it without the header, and sets
     const unauthorized = await fetch(`${origin}/api/data`)
     expect(unauthorized.status).toBe(401)
 
-    const badHost = await new Promise((resolve, reject) => {
-      const req = request({
-        host: "127.0.0.1",
-        port: running.port,
-        path: "/",
-        headers: { host: "example.com" },
-      }, (res) => {
-        res.resume()
-        resolve(res.statusCode)
-      })
-      req.on("error", reject)
-      req.end()
+    const badHost = await raw(running, { headers: { host: "example.com" } })
+    expect(badHost.status).toBe(403)
+    // the wrong port on an otherwise allowed host is refused too
+    const badPort = await raw(running, { headers: { host: `127.0.0.1:${running.port + 1}` } })
+    expect(badPort.status).toBe(403)
+  } finally {
+    await running.close()
+  }
+})
+
+test("a sandboxed frame's preflight and Origin: null read work; other origins do not", async () => {
+  const running = await startServer({ port: 0 })
+  try {
+    const token = /name="magpie-quota-key" content="([a-f0-9]{64})"/.exec((await raw(running)).body)?.[1]
+    expect(token).toBeTruthy()
+
+    const preflight = await raw(running, {
+      method: "OPTIONS",
+      path: "/api/data",
+      headers: { origin: "null", "access-control-request-method": "GET", "access-control-request-headers": "x-page-token" },
     })
-    expect(badHost).toBe(403)
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers["access-control-allow-origin"]).toBe("null")
+    expect(preflight.headers["access-control-allow-headers"]).toContain("x-page-token")
+
+    const allowed = await raw(running, { path: "/api/data", headers: { origin: "null", "x-page-token": token } })
+    expect(allowed.status).toBe(200)
+    expect(allowed.headers["access-control-allow-origin"]).toBe("null")
+
+    const evil = await raw(running, { path: "/api/data", headers: { origin: "https://evil.example", "x-page-token": token } })
+    expect(evil.status).toBe(403)
+    expect(evil.headers["access-control-allow-origin"]).toBeUndefined()
+
+    // the HTML carries the token: it is never readable cross-origin
+    const pageRead = await raw(running, { path: "/", headers: { origin: "https://evil.example" } })
+    expect(pageRead.status).toBe(403)
+    expect(pageRead.headers["access-control-allow-origin"]).toBeUndefined()
   } finally {
     await running.close()
   }

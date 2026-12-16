@@ -317,6 +317,12 @@ h1 {
   object-fit: contain;
 }
 
+/* a single-colour SVG icon is painted in the theme's text colour: the
+   file itself says currentColor, which an <img> cannot inherit, so the
+   filter turns it dark in the light theme and light in the dark one */
+.provider-icon.mono { filter: brightness(0); opacity: 0.85; }
+[data-theme="dark"] .provider-icon.mono { filter: brightness(0) invert(1); }
+
 .name { font-weight: 600; }
 
 .kind, .meta { color: var(--muted); font-size: 12.5px; }

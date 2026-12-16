@@ -92,7 +92,7 @@ test("the usage page is the dollar billing's, and the allowance rides the window
     user_entitlement_pack_list: [{
       display_desc: "Free plan",
       entitlement_base_info: {
-        charge_amount: 0, currency: 0, end_time: 1793491199, ent_status: 0, start_time: 1790812800, user_id: "u-1",
+        charge_amount: 0, currency: 0, end_time: 1800015718, ent_status: 0, start_time: 1790812800, user_id: "u-1",
         quota: { basic_usage_limit: 1, bonus_usage_limit: 0, credits_limit: 0, auto_completion_limit: 5000, advanced_model_request_limit: 1000, premium_model_fast_request_limit: 10, premium_model_slow_request_limit: 50 },
       },
       usage: { basic_usage_amount: 0.01692, bonus_usage_amount: 0, credits_amount: 0 },
@@ -106,7 +106,9 @@ test("the usage page is the dollar billing's, and the allowance rides the window
   expect(u.user).toBe("Ann")
   expect(u.signIn).toBe("kept")
   // the dollar allowance rides the window: $0.01692 of $1 used
-  expect(u.windows).toEqual([{ name: "Dollar Usage", used: 1.69, amount: 0.02, limit: 1, unit: "usd", resetsAt: new Date(1793491199 * 1000).toISOString() }])
+  expect(u.windows[0]).toEqual({ name: "Dollar Usage", used: 1.69, amount: 0.02, limit: 1, unit: "usd", resetsAt: new Date(1800015718 * 1000).toISOString() })
+  // the live pack is also a row of its own, display only
+  expect(u.windows.slice(1)).toEqual([{ name: "Free plan", display: "0.98 usd", amount: 0, limit: 0, unit: "usd", aside: true, runsOutAt: new Date(1800015718 * 1000).toISOString(), runsOut: 0.98 }])
 })
 
 test("a US account asks its own pay host, and bonus usage adds to the allowance", async () => {
@@ -114,13 +116,14 @@ test("a US account asks its own pay host, and bonus usage adds to the allowance"
   f.route("POST /trae/api/v1/pay/user_current_entitlement_list", () => json({
     user_entitlement_pack_list: [{
       display_desc: "Pro plan",
-      entitlement_base_info: { end_time: 1793491199, quota: { basic_usage_limit: 20, bonus_usage_limit: 5 } },
+      entitlement_base_info: { end_time: 1800015718, quota: { basic_usage_limit: 20, bonus_usage_limit: 5 } },
       usage: { basic_usage_amount: 4.5, bonus_usage_amount: 1.5 },
     }],
   }))
   const hooks = await TraeGlobalAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => signedIn({ region: "US-East", api: "https://api-us-east.trae.ai" }))
-  expect(u.windows).toEqual([{ name: "Dollar Usage", used: 24, amount: 6, limit: 25, unit: "usd", resetsAt: new Date(1793491199 * 1000).toISOString() }])
+  expect(u.windows[0]).toEqual({ name: "Dollar Usage", used: 24, amount: 6, limit: 25, unit: "usd", resetsAt: new Date(1800015718 * 1000).toISOString() })
+  expect(u.windows[1]).toMatchObject({ name: "Pro plan", aside: true, runsOut: 19, unit: "usd" })
 })
 
 test("a 200 carrying an error code says Trae's own message, not \"no entitlement pack\"", async () => {
