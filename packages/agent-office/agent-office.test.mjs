@@ -344,6 +344,11 @@ test("the host part writes what it reads, and changes no request", async () => {
   const snap = JSON.parse(live.slice("globalThis.AgentOfficeLive = ".length).replace(/;\s*$/, ""))
   const claude = snap.sessions.find((s) => s.agent === "claude")
   expect(claude).toMatchObject({ source: "files", phase: "tool", title: "Fix failing test" })
+  expect(hook.snapshot().avatar).toBeNull()
+  hook.start({ avatarEnabled: true, avatarMap: { "My Agent": { color: "#4D6BFE", shape: "star" } } })
+  expect(hook.snapshot().avatar).toEqual({ enabled: true, map: { "My Agent": { color: "#4D6BFE", shape: "star" } } })
+  hook.start({ avatarEnabled: false })
+  expect(hook.snapshot().avatar).toBeNull()
   // an agent whose files aren't read shows from the gateway
   expect(snap.sessions.find((s) => s.agent === "cursor")?.source).toBe("gateway")
   expect(live).not.toMatch(/authorization|x-api-key/i)

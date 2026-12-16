@@ -1,11 +1,9 @@
-// Per-agent avatar overrides, in the shape+colour style DS Bot draws its
-// Bots with. Off by default: the host only puts an "avatar" object into
-// live.js when this install's options say so (plugins.json options:
-//   "avatarMode": "dsbot",
+// Per-agent avatar overrides. Off by default: the host only puts an "avatar"
+// object into live.js when this install's options say so (plugins.json options:
+//   "avatarEnabled": true,
 //   "avatarMap": { "<agent title>": { "color": "#hex", "shape": "<preset>" } })
-// "shape" is one of the preset keys below (DS Bot's own default shape names,
-// client.js DEFAULT_SHAPES plus the main bot's whale); unknown names fall
-// back to the agent's ordinary mark. A classic script: it sets
+// "shape" is one of the built-in preset keys below; unknown names fall back
+// to the agent's ordinary mark. A classic script: it sets
 // globalThis.AgentOfficeAvatar.
 (() => {
   // Polygon approximations of those shapes. At mark sizes (15-18 px) a
@@ -28,7 +26,7 @@
     acorn: "polygon(38% 0%, 62% 0%, 66% 16%, 96% 34%, 84% 76%, 50% 100%, 16% 76%, 4% 34%, 34% 16%)",
     whale: "polygon(0% 34%, 22% 10%, 55% 0%, 82% 8%, 100% 30%, 78% 44%, 88% 66%, 68% 60%, 60% 82%, 30% 78%, 12% 58%, 0% 52%)",
   }
-  // DS Bot's own render aliases: state-era shape names that draw as these.
+  // Legacy shape aliases that draw as these presets.
   const ALIASES = { hex: "bloom", cushion: "squircle" }
 
   let mode = "off"
@@ -36,15 +34,15 @@
 
   const normalize = (t) => String(t ?? "").replace(/\s+/g, " ").trim().toLowerCase()
 
-  // what the host sent: null unless the options asked for the dsbot look
+  // what the host sent: null unless the options explicitly enabled a valid map
   function apply(avatar) {
-    mode = avatar && avatar.mode === "dsbot" && avatar.map && typeof avatar.map === "object" ? "dsbot" : "off"
-    map = mode === "dsbot" ? avatar.map : {}
+    mode = avatar && avatar.enabled === true && avatar.map && typeof avatar.map === "object" && !Array.isArray(avatar.map) ? "custom" : "off"
+    map = mode === "custom" ? avatar.map : {}
   }
 
   // the look for one session title, or null to keep the ordinary mark
   function forTitle(title) {
-    if (mode !== "dsbot") return null
+    if (mode !== "custom") return null
     const key = map[title] !== undefined ? title
       : Object.keys(map).find((k) => normalize(k) === normalize(title))
     if (key === undefined) return null
