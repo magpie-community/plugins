@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test"
+import { test, expect, jest } from "bun:test"
 import fs from "node:fs"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -207,6 +207,72 @@ test("an error code in the reply is an error with its status, even after text", 
       const e = thrown(() => outcome(f))
       expect([e?.status, e?.code]).toEqual([status, type])
     }
+  }
+})
+
+test("Neon retries a silent generation and ignores late output from the canceled attempt", async () => {
+  jest.useFakeTimers()
+  try {
+    const s = new Session(), seen = [], attempts = []
+    s.generate = async (_, { signal, onUpdate }) => {
+      attempts.push({ signal, onUpdate })
+      if (attempts.length === 1) return new Promise(() => {})
+      onUpdate({ text: "pong" })
+      return { text: "pong" }
+    }
+    const result = s.ask("ping", { model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r.text) })
+    jest.advanceTimersByTime(90_000)
+    expect((await result).text).toBe("pong")
+    expect(attempts).toHaveLength(2)
+    expect(attempts[0].signal.aborted).toBe(true)
+    attempts[0].onUpdate({ text: "late" })
+    expect(seen).toEqual(["pong"])
+  } finally { jest.useRealTimers() }
+})
+
+test("two silent generations exhaust the shared first-output budget", async () => {
+  jest.useFakeTimers()
+  try {
+    const s = new Session(), attempts = []
+    s.generate = (_, { signal }) => {
+      attempts.push(signal)
+      return new Promise(() => {})
+    }
+    const result = s.ask("ping", { model: KNOWN["gemini-neon"] })
+    jest.advanceTimersByTime(90_000)
+    await Promise.resolve()
+    expect(attempts).toHaveLength(2)
+    jest.advanceTimersByTime(90_000)
+    await expect(result).rejects.toMatchObject({ code: "gemini_first_output_timeout", status: 422 })
+    expect(attempts).toHaveLength(2)
+    expect(attempts.every((signal) => signal.aborted)).toBe(true)
+  } finally { jest.useRealTimers() }
+})
+
+test("Hydrogen retries a canned failure before output and stops after four failures", async () => {
+  const model = { name: "4 Hydrogen" }
+  for (const recover of [true, false]) {
+    const g = fakeGoogle({ generate: () => [recover && g.generates().length === 4 ? PONG : reply(PONG, FAILED)] })
+    const result = new Session({ fetchImpl: g }).ask("ping", { model })
+    if (recover) expect((await result).text).toBe("pong")
+    else await expect(result).rejects.toMatchObject({ code: "gemini_failed", status: 422 })
+    expect(g.generates()).toHaveLength(4)
+  }
+})
+
+test("Neon never retries after output, caller cancellation or a rate limit", async () => {
+  for (const reason of ["text", "reasoning", "cancel", "rate"]) {
+    const s = new Session(), caller = new AbortController()
+    let calls = 0
+    s.generate = async (_, { onUpdate }) => {
+      calls++
+      if (reason === "cancel") caller.abort()
+      else if (reason === "rate") throw new GeminiError("busy", { status: 429, code: "rate_limited" })
+      else onUpdate({ [reason]: "partial" })
+      throw new GeminiError("failed", { code: "gemini_failed" })
+    }
+    await expect(s.ask("ping", { model: KNOWN["gemini-neon"], signal: caller.signal })).rejects.toThrow()
+    expect(calls).toBe(1)
   }
 })
 

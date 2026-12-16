@@ -264,7 +264,7 @@ const TOKENS_FOR = 15 * 60_000, TOKENS_KEPT = 6 * 60 * 60_000, PAGE_WAIT = 120_0
 // Detach per-caller abort from a shared in-flight promise so one cancelled request does not abort others.
 const waitFor = (p, signal) => {
   if (!signal) return p
-  if (signal.aborted) return Promise.reject(signal.reason)
+  if (signal.aborted) { p.catch(() => {}); return Promise.reject(signal.reason) }
   return new Promise((resolve, reject) => {
     const off = () => reject(signal.reason)
     signal.addEventListener("abort", off, { once: true })
@@ -355,6 +355,37 @@ export class Session {
     })().finally(() => (this.renewing = null)))
   }
   async ask(prompt, { model = {}, signal, onUpdate } = {}) {
+    if (!["gemini-neon", "gemini-4-hydrogen"].includes(slug(model.name))) return this.generate(prompt, { model, signal, onUpdate })
+    // An empty StreamGenerate acknowledgement can precede minutes of silence.
+    // Retry only before the first output, never after text or reasoning begins.
+    let failure
+    const deadline = performance.now() + 180_000
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const delay = Math.min(90_000, deadline - performance.now())
+      if (failure && delay < 1_000) break
+      signal?.throwIfAborted()
+      const idle = new AbortController()
+      const combined = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal
+      const timer = setTimeout(() => idle.abort(), delay)
+      let started = false
+      const progress = (r) => {
+        if (combined.aborted) return
+        if (r.text || r.reasoning) { started = true; clearTimeout(timer) }
+        onUpdate?.(r)
+      }
+      try {
+        return await waitFor(this.generate(prompt, { model, signal: combined, onUpdate: progress }), combined)
+      } catch (e) {
+        if (signal?.aborted || started) throw e
+        if (idle.signal.aborted) failure = new GeminiError("Gemini Web produced no output in time.", { code: "gemini_first_output_timeout" })
+        else if (e.code === "gemini_failed") failure = e
+        else throw e
+      } finally { clearTimeout(timer) }
+    }
+    // A 5xx here would make Magpie replay the whole generation again.
+    throw new GeminiError(failure.message + " Gemini Web retry budget exhausted.", { status: 422, code: failure.code })
+  }
+  async generate(prompt, { model, signal, onUpdate }) {
     if (prompt.length > MAX_PROMPT)
       throw new GeminiError(`请求有 ${prompt.length} 个字符，超过 Gemini 网页版能可靠读完的 ${MAX_PROMPT}。请压缩上下文（如 /compact）后再试。`, { code: "context_length_exceeded", status: 413 })
     if (this.cookies && !this.renewing && this.now() - this.rotatedAt > ROTATE_AFTER) { this.rotatedAt = this.now(); this.rotate().catch(() => {}) }
