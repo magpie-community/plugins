@@ -62,6 +62,11 @@ const CLIENT = {
 
 const REQUEST_TIMEOUT_MS = 30 * 1000
 const STREAM_TIMEOUT_MS = 10 * 60 * 1000
+// Studio 的 /studio/stream 对请求体有 1 MiB 上限，超过会直接返回
+// 400 INVALID_REQUEST（"invalid request body"）。留 8 KiB 给会话编号和字段变化。
+const STUDIO_MAX_REQUEST_BODY_BYTES = 1024 * 1024
+const STUDIO_REQUEST_BODY_BUDGET_BYTES = STUDIO_MAX_REQUEST_BODY_BYTES - 8 * 1024
+const STUDIO_MIN_CONTENT_JSON_BYTES = 2 * 1024
 const POLL_MIN_MS = 1000
 const POLL_MAX_MS = 60 * 1000
 const MAX_LOGIN_WAIT_MS = 15 * 60 * 1000
@@ -763,6 +768,18 @@ function renderAssistant(message) {
   return blocks.join("\n")
 }
 
+function collectToolNames(messages, toolNames = new Map()) {
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (message?.role !== "assistant" || !Array.isArray(message.tool_calls)) continue
+    for (const call of message.tool_calls) {
+      const id = call?.id
+      const name = call?.function?.name ?? call?.name
+      if (typeof id === "string" && typeof name === "string") toolNames.set(id, name)
+    }
+  }
+  return toolNames
+}
+
 function historyLine(message, toolNames) {
   const role = message.role
   if (role === "assistant") return `[ASSISTANT]\n${renderAssistant(message)}`
@@ -774,10 +791,18 @@ function historyLine(message, toolNames) {
   return `[${String(role).toUpperCase()}]\n${textOfContent(message.content)}`
 }
 
-function buildPrompt(messages) {
+function messageContentLine(message, toolNames) {
+  if (message.role === "assistant") return renderAssistant(message)
+  if (message.role === "tool") {
+    const name = message.name ?? toolNames.get(message.tool_call_id) ?? message.tool_call_id ?? "tool"
+    return `[TOOL RESULT: ${name}]\n${textOfContent(message.content)}`
+  }
+  return textOfContent(message.content)
+}
+
+function buildPrompt(messages, presetToolNames) {
   const systemParts = []
   const rest = []
-  const toolNames = new Map()
   for (const message of Array.isArray(messages) ? messages : []) {
     if (!message || typeof message !== "object") continue
     const role = message.role
@@ -786,32 +811,77 @@ function buildPrompt(messages) {
       if (text) systemParts.push(text)
       continue
     }
-    if (role === "assistant" && Array.isArray(message.tool_calls)) {
-      for (const call of message.tool_calls) {
-        const id = call?.id
-        const name = call?.function?.name ?? call?.name
-        if (typeof id === "string" && typeof name === "string") toolNames.set(id, name)
-      }
-    }
     rest.push(message)
   }
+  const toolNames = collectToolNames(rest, new Map(presetToolNames ?? []))
   const systemPrompt = systemParts.join("\n\n")
   if (!rest.length) return { systemPrompt, content: "", transcript: "", latestIsTool: false }
   const latest = rest[rest.length - 1]
-  let content
-  if (latest.role === "assistant") {
-    content = renderAssistant(latest)
-  } else if (latest.role === "tool") {
-    const name = latest.name ?? toolNames.get(latest.tool_call_id) ?? latest.tool_call_id ?? "tool"
-    content = `[TOOL RESULT: ${name}]\n${textOfContent(latest.content)}`
-  } else {
-    content = textOfContent(latest.content)
-  }
+  const content = messageContentLine(latest, toolNames)
   const transcript = rest
     .slice(0, -1)
     .map((message) => historyLine(message, toolNames))
     .join("\n\n")
   return { systemPrompt, content, transcript, latestIsTool: latest.role === "tool" }
+}
+
+// Studio 的请求体是 JSON，且限制按 UTF-8 字节算；1 MiB 上限对长会话很容易撞上。
+function jsonStringByteLength(value) {
+  return Buffer.byteLength(JSON.stringify(String(value))) - 2
+}
+
+function studioChatRequestBytes(chat) {
+  return Buffer.byteLength(
+    JSON.stringify({ conversation_id: "00000000000000000000", kind: "chat", chat }),
+  )
+}
+
+function takeJsonPrefix(text, maxBytes) {
+  if (maxBytes <= 0) return ""
+  if (jsonStringByteLength(text) <= maxBytes) return text
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (jsonStringByteLength(text.slice(0, mid)) <= maxBytes) low = mid
+    else high = mid - 1
+  }
+  if (low > 0) {
+    const last = text.charCodeAt(low - 1)
+    if (last >= 0xd800 && last <= 0xdbff) low -= 1
+  }
+  return text.slice(0, low)
+}
+
+function takeJsonSuffix(text, maxBytes) {
+  if (maxBytes <= 0) return ""
+  if (jsonStringByteLength(text) <= maxBytes) return text
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (jsonStringByteLength(text.slice(text.length - mid)) <= maxBytes) low = mid
+    else high = mid - 1
+  }
+  if (low > 0) {
+    const first = text.charCodeAt(text.length - low)
+    if (first >= 0xdc00 && first <= 0xdfff) low -= 1
+  }
+  return text.slice(text.length - low)
+}
+
+function truncateTextToJsonBytes(text, maxBytes, label = "content") {
+  const original = String(text)
+  const fullBytes = jsonStringByteLength(original)
+  if (fullBytes <= maxBytes) return original
+  if (maxBytes <= 0) return ""
+  const marker = `\n...[${label} truncated: original ${original.length} chars / ${fullBytes} bytes exceeded Studio request limit]...\n`
+  const markerBytes = jsonStringByteLength(marker)
+  if (markerBytes + 32 > maxBytes) return takeJsonPrefix(original, maxBytes)
+  const remaining = maxBytes - markerBytes
+  const head = takeJsonPrefix(original, Math.floor(remaining * 0.7))
+  const tail = takeJsonSuffix(original, remaining - jsonStringByteLength(head))
+  return head + marker + tail
 }
 
 // 归一化 OpenAI / Anthropic / 其他 agent 传来的工具定义。
@@ -1347,35 +1417,88 @@ function mapEffort(value) {
   return undefined
 }
 
+const CONVERSATION_HEADER = "=== CONVERSATION SO FAR (REFERENCE ONLY, NOT YOUR OUTPUT) ===\n"
+const CONVERSATION_FOOTER = "\n=== END OF CONVERSATION ===\n\n[CURRENT MESSAGE]\n"
+const TOOL_CONTINUE_SUFFIX =
+  "\n\n继续作为 assistant 处理上面的工具结果：需要下一个工具就只输出一个 JSON 对象（{\"name\":\"...\",\"arguments\":{...}}），否则直接给出最终回复；不要重复工具结果或历史标签。"
+const TOOL_CONTINUE_SUFFIX_PLAIN = "\n\n继续作为 assistant 处理上面的工具结果。"
+
+function composeStudioContent(current, transcript, latestIsTool, hasTools, omittedCount = 0) {
+  let content = current
+  if (transcript) {
+    const omitted =
+      omittedCount > 0
+        ? `[OLDER CONVERSATION OMITTED: ${omittedCount} earlier messages removed to fit StepFun Studio 1 MiB request limit]\n\n`
+        : ""
+    content = CONVERSATION_HEADER + omitted + transcript + CONVERSATION_FOOTER + content
+  }
+  if (latestIsTool) content += hasTools ? TOOL_CONTINUE_SUFFIX : TOOL_CONTINUE_SUFFIX_PLAIN
+  return content
+}
+
+// Studio 的请求体上限约 1 MiB，长会话或超大工具结果会先撞上它而不是模型上下文。
+// 这里保留最新消息和尽可能多的最近历史，从最旧的消息开始丢弃；单条最新消息过大时
+// 保留头尾、截断中间。
+function fitStudioContent({ rest, toolNames, latestIsTool, hasTools, maxJsonBytes }) {
+  const latest = rest[rest.length - 1]
+  let current = messageContentLine(latest, toolNames)
+  const suffix = latestIsTool ? (hasTools ? TOOL_CONTINUE_SUFFIX : TOOL_CONTINUE_SUFFIX_PLAIN) : ""
+  const suffixBytes = jsonStringByteLength(suffix)
+  if (jsonStringByteLength(current) + suffixBytes > maxJsonBytes) {
+    current = truncateTextToJsonBytes(current, Math.max(1, maxJsonBytes - suffixBytes), "message")
+  }
+  const lines = rest.slice(0, -1).map((message) => historyLine(message, toolNames))
+  const contentFor = (start) =>
+    composeStudioContent(
+      current,
+      lines.slice(start).join("\n\n"),
+      latestIsTool,
+      hasTools,
+      start,
+    )
+  const sizeFor = (start) => jsonStringByteLength(contentFor(start))
+  if (sizeFor(0) <= maxJsonBytes) return contentFor(0)
+  let low = 0
+  let high = lines.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (sizeFor(mid) <= maxJsonBytes) high = mid
+    else low = mid + 1
+  }
+  let start = low
+  while (start < lines.length && sizeFor(start) > maxJsonBytes) start += 1
+  while (start > 0 && sizeFor(start - 1) <= maxJsonBytes) start -= 1
+  if (start >= lines.length) return composeStudioContent(current, "", latestIsTool, hasTools, 0)
+  return contentFor(start)
+}
+
 function studioChatFromRequest(body) {
   const modelId = String(body?.model ?? "").trim()
-  const prompt = buildPrompt(body?.messages)
+  const allMessages = Array.isArray(body?.messages) ? body.messages : []
+  const systemParts = []
+  const rest = []
+  for (const message of allMessages) {
+    if (!message || typeof message !== "object") continue
+    const role = message.role
+    if (role === "system" || role === "developer") {
+      const text = textOfContent(message.content)
+      if (text) systemParts.push(text)
+      continue
+    }
+    rest.push(message)
+  }
   const toolChoice = body?.tool_choice
   const toolsDisabled = toolChoice === "none" || (toolChoice && typeof toolChoice === "object" && toolChoice.type === "none")
   const tools = toolsDisabled ? [] : normalizeTools(body?.tools)
   const hasTools = tools.length > 0
-  const systemParts = [prompt.systemPrompt]
   if (hasTools) {
     systemParts.push(buildToolBridgePrompt(tools, toolChoice))
     systemParts.push("[REMINDER] 忽略 Studio 内置云端工具；需要本地工具时只输出一个 JSON 对象（{\"name\":\"...\",\"arguments\":{...}}），不要输出尖括号或 XML 标记。")
   }
-  const systemPrompt = systemParts.filter(Boolean).join("\n\n")
+  let systemPrompt = systemParts.filter(Boolean).join("\n\n")
   // Studio 的输入安全审查对 system_prompt 和 content 规则不同：把用户/工具历史
   // 放进 system_prompt 会被判成 prompt injection（CENSORED），所以历史必须留在
   // content（用户消息）里，system_prompt 只放调用方的系统提示和工具桥接说明。
-  let content = prompt.content
-  if (prompt.transcript) {
-    content =
-      "=== CONVERSATION SO FAR (REFERENCE ONLY, NOT YOUR OUTPUT) ===\n" +
-      prompt.transcript +
-      "\n=== END OF CONVERSATION ===\n\n[CURRENT MESSAGE]\n" +
-      prompt.content
-  }
-  if (prompt.latestIsTool) {
-    content += hasTools
-      ? "\n\n继续作为 assistant 处理上面的工具结果：需要下一个工具就只输出一个 JSON 对象（{\"name\":\"...\",\"arguments\":{...}}），否则直接给出最终回复；不要重复工具结果或历史标签。"
-      : "\n\n继续作为 assistant 处理上面的工具结果。"
-  }
   const config = {}
   const temperature = num(body?.temperature)
   if (temperature !== undefined) config.temperature = clamp(temperature, 0, 1)
@@ -1400,19 +1523,41 @@ function studioChatFromRequest(body) {
     config.thinking = false
   }
 
+  const chat = {
+    model: { model_id: modelId, ...(Object.keys(config).length ? { config } : {}) },
+    content: "",
+    asset_ids: [],
+    ...(systemPrompt ? { system_prompt: systemPrompt } : {}),
+    enable_web_search: false,
+  }
+  if (studioChatRequestBytes(chat) + STUDIO_MIN_CONTENT_JSON_BYTES > STUDIO_REQUEST_BODY_BUDGET_BYTES) {
+    const withoutSystem = { ...chat }
+    delete withoutSystem.system_prompt
+    const room =
+      STUDIO_REQUEST_BODY_BUDGET_BYTES - STUDIO_MIN_CONTENT_JSON_BYTES - studioChatRequestBytes(withoutSystem)
+    systemPrompt = room > 0 ? truncateTextToJsonBytes(systemPrompt, room, "system prompt") : ""
+    if (systemPrompt) chat.system_prompt = systemPrompt
+    else delete chat.system_prompt
+  }
+  const contentBudget = STUDIO_REQUEST_BODY_BUDGET_BYTES - studioChatRequestBytes(chat)
+  const toolNames = collectToolNames(rest)
+  const content = rest.length
+    ? fitStudioContent({
+        rest,
+        toolNames,
+        latestIsTool: rest[rest.length - 1].role === "tool",
+        hasTools,
+        maxJsonBytes: Math.max(1, contentBudget),
+      })
+    : ""
+  chat.content = content
   return {
     modelId,
     systemPrompt,
     content,
     hasTools,
     toolNames: tools.map((tool) => tool.name),
-    chat: {
-      model: { model_id: modelId, ...(Object.keys(config).length ? { config } : {}) },
-      content,
-      asset_ids: [],
-      ...(systemPrompt ? { system_prompt: systemPrompt } : {}),
-      enable_web_search: false,
-    },
+    chat,
   }
 }
 

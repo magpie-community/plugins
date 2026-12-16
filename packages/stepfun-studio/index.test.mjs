@@ -161,6 +161,45 @@ test("studioChatFromRequest skips tools when tool_choice is none", () => {
   assert.doesNotMatch(payload.systemPrompt, /EXTERNAL TOOL BRIDGE/)
 })
 
+function studioBodyBytes(payload) {
+  return Buffer.byteLength(
+    JSON.stringify({ conversation_id: "322135828559134720", kind: "chat", chat: payload.chat }),
+  )
+}
+
+test("studioChatFromRequest trims old history to stay under Studio's 1 MiB body limit", () => {
+  const messages = [
+    { role: "system", content: "You are ZCode." },
+    { role: "user", content: "OLDEST_MARKER " + "o".repeat(60000) },
+  ]
+  for (let i = 0; i < 30; i += 1) {
+    messages.push({ role: "assistant", content: `ASSIST_${i} ` + "a".repeat(60000) })
+    messages.push({ role: "user", content: `USER_${i} ` + "u".repeat(60000) })
+  }
+  messages.push({ role: "assistant", content: "NEWEST_HISTORY_MARKER " + "n".repeat(60000) })
+  messages.push({ role: "user", content: "LATEST_MARKER" })
+  const payload = _internal.studioChatFromRequest({ model: "step-5", messages })
+  assert.ok(studioBodyBytes(payload) <= 1024 * 1024)
+  assert.match(payload.content, /LATEST_MARKER$/)
+  assert.match(payload.content, /NEWEST_HISTORY_MARKER/)
+  assert.match(payload.content, /OLDER CONVERSATION OMITTED/)
+  assert.doesNotMatch(payload.content, /OLDEST_MARKER/)
+})
+
+test("studioChatFromRequest truncates an oversized latest message by UTF-8 bytes", () => {
+  const payload = _internal.studioChatFromRequest({
+    model: "step-5",
+    messages: [
+      { role: "system", content: "be brief" },
+      { role: "user", content: "BEGIN_MARK " + "中".repeat(400000) + " END_MARK" },
+    ],
+  })
+  assert.ok(studioBodyBytes(payload) <= 1024 * 1024)
+  assert.match(payload.content, /^BEGIN_MARK /)
+  assert.match(payload.content, / END_MARK$/)
+  assert.match(payload.content, /message truncated/)
+})
+
 test("parser reads a bare JSON tool call object", () => {
   const content = []
   const calls = []

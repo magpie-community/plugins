@@ -79,6 +79,10 @@ Studio 的接口本身不接收调用方传入的工具定义，插件用**提�
 
 Studio 套餐的并发上限是 12 个请求。Claude Code / ZCode 同时跑多个子代理时很容易瞬间超过，Studio 会返回 `STUDIO_RATE_LIMITED: concurrency reached, current: N, limit: 12`。v0.4.0 起插件在本地做了并发队列（现默认最多 6 个并发），多出来的请求排队等待而不是直接失败；遇到 `STUDIO_RATE_LIMITED` / 429 会按 0.8s→8s 退避重试最多 8 次（约 45 秒）；请求结束或取消时会先完成 `StopRun` / 删除会话再释放队列槽位，避免 Studio 仍占着并发而我们又放新请求进去。
 
+## 请求体上限
+
+Studio 的 `/studio/stream` 请求体上限实测是 1 MiB，超过会直接返回 400 `INVALID_REQUEST: invalid request body`（插件此前按 502 显示），即使模型名义上下文窗口更大也一样。v0.4.6 起插件会把发往 Studio 的 JSON 控制在 1 MiB 以内（按 UTF-8 字节计算）：从最旧的消息开始丢弃历史，并在 `content` 里标注省略了多少条；最新一条消息过大时保留头尾、截断中间；`system_prompt` 里的工具桥接说明优先保留。因此超长会话继续对话时，较早的历史会被省略，这是 Studio 接口本身的限制。
+
 ## 用量统计
 
 正常的 Studio 流末尾有 `final` 事件，插件会把准确的 `tokens_in / tokens_out / cached_tokens` 交给 magpie。原生工具调用被提前拦截、等不到 `final` 的请求，插件会用字符数估算 token（包括 Studio 服务端约 1400 token 的固定系统开销）；`cached_tokens` 按与最近同账号请求的最长公共前缀估算（加上 Studio 固定系统提示约 1024 token），让 magpie 的缓存命中率也有数据。准确的请求仍用 Studio 的 `final` 数据；估算请求的 token 与缓存数是近似值。
