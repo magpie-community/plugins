@@ -245,6 +245,67 @@ test("two installs of the same browser get distinct labels", async () => {
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
+test("an external CDP endpoint hides the local browser select", async () => {
+  const a = temp(), b = temp()
+  const previous = process.env.GCP_AI_BROWSER_CDP
+  try {
+    const chrome = join(a, "chrome"), edge = join(b, "msedge")
+    writeFileSync(chrome, ""); writeFileSync(edge, "")
+    chmodSync(chrome, 0o755); chmodSync(edge, 0o755)
+    const candidates = () => [chrome, edge]
+    // Two local browsers normally produce the select box.
+    delete process.env.GCP_AI_BROWSER_CDP
+    const local = await plugin({}, { browserCandidates: candidates })
+    assert.ok(local.auth.methods[0].prompts.some((p) => p.type === "select" && p.key === "browser"),
+      "the prompt shows when no external endpoint is set")
+    // With GCP_AI_BROWSER_CDP configured, authorize() drives the external browser
+    // and discards any local pick (chosen && !cdpURL), so the select box must not
+    // appear — offering it would present a choice that does nothing.
+    process.env.GCP_AI_BROWSER_CDP = "http://127.0.0.1:9222"
+    const external = await plugin({}, { browserCandidates: candidates })
+    assert.equal(external.auth.methods[0].prompts, undefined)
+    // Whitespace-only trims to empty, which cdpEndpoint() reads as "no endpoint",
+    // so the prompt must come back — the gate and cdpEndpoint() agree.
+    process.env.GCP_AI_BROWSER_CDP = "   "
+    const blank = await plugin({}, { browserCandidates: candidates })
+    assert.ok(blank.auth.methods[0].prompts.some((p) => p.type === "select"),
+      "a blank endpoint is no endpoint; the prompt returns")
+    // A non-loopback endpoint that fails cdpEndpoint() validation still hides the
+    // prompt: the getter gates on presence, and authorize() owns the error.
+    process.env.GCP_AI_BROWSER_CDP = "ftp://127.0.0.1:21"
+    const bad = await plugin({}, { browserCandidates: candidates })
+    assert.equal(bad.auth.methods[0].prompts, undefined)
+  } finally {
+    if (previous === undefined) delete process.env.GCP_AI_BROWSER_CDP
+    else process.env.GCP_AI_BROWSER_CDP = previous
+    rmSync(a, { recursive: true, force: true }); rmSync(b, { recursive: true, force: true })
+  }
+})
+
+test("a configured external CDP still lets authorize ignore the local pick", async () => {
+  const seen = []
+  const previous = process.env.GCP_AI_BROWSER_CDP
+  try {
+    process.env.GCP_AI_BROWSER_CDP = "http://127.0.0.1:9222"
+    const hooks = await plugin({}, {
+      browserExecutable: async (choice) => { throw new Error(`must not resolve ${choice}`) },
+      startLogin: async (options, _unused, executable) => {
+        seen.push({ cdpURL: options.cdpURL, executable })
+        return { result: Promise.resolve({ project: "p", authMode: "gcloud", accountId: "me@example.com" }), close: async () => {} }
+      },
+    })
+    // Even if a browser value is handed in, the external path must not resolve a
+    // local executable; cdpURL carries the endpoint instead.
+    const flow = await hooks.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    assert.deepEqual(seen[0].executable, undefined)
+    assert.ok(seen[0].cdpURL, "the external endpoint reaches startLogin")
+    assert.equal((await flow.callback()).chosenBrowser, undefined, "no local browser is stored in external mode")
+  } finally {
+    if (previous === undefined) delete process.env.GCP_AI_BROWSER_CDP
+    else process.env.GCP_AI_BROWSER_CDP = previous
+  }
+})
+
 const fakeLogin = (seen) => async (_options, _unused, chosenBrowser) => {
   seen.push(chosenBrowser)
   return {

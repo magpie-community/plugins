@@ -229,7 +229,12 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
       },
       methods: [{
         type: "oauth", label: "Google Cloud ADC / gcloud account (browser for credits)",
-        get prompts() { return browserPrompt() },
+        // With an external Chromium (CDP) endpoint configured, authorize() drives
+        // that browser and ignores any local pick, so offering the select box
+        // anyway shows a choice that does nothing. Gate it the same way AStudio
+        // does. Presence only: a malformed endpoint is surfaced by authorize(),
+        // not a throwing getter.
+        get prompts() { return process.env.GCP_AI_BROWSER_CDP?.trim() ? undefined : browserPrompt() },
         // The first account on a machine opens gcloud's consent page directly;
         // a later one opens Google's add-account page first so the account can
         // be picked. Both continue in the same window, and gcloud's exit tells

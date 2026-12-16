@@ -63,13 +63,15 @@ magpie plugin login gcp-ai
 
 Use a trusted HTTP(S) or WS(S) browser endpoint without embedded credentials. Keep the debugging port private. Anyone with access can control the browser. For a new ADC, Chromium must reach gcloud's OAuth callback on `localhost`. Run both in the same network namespace or use an existing ADC or gcloud account.
 
+While `GCP_AI_BROWSER_CDP` is set, no local browser picker appears: sign-in happens in that external browser, so a local pick would have no effect.
+
 Sign in within ten minutes in the new tab. Each login gets an isolated browser context. The plugin leaves the default context untouched. Local accounts keep using their local profiles. An external account requires its original endpoint origin, even after a restart.
 
 By signing in this way, you allow the plugin to save Google session cookies in `<config>/gcp-ai/console/`. These private files contain unencrypted credentials (mode `0600` on Unix). The account record holds only a random reference to the session. After Chromium restarts, the next uncached credits read restores those cookies into a new context. The plugin checks the Google ID against the account's token and the live Console pages before saving the new context ID. If verification fails, it discards the new context. Retry after a temporary outage or sign in again if the session expired. Vertex API requests continue to use gcloud or ADC.
 
 ### 外部 Chromium
 
-在运行 Magpie 或 OpenCode 的环境中设置 `GCP_AI_BROWSER_CDP`，例如 `http://127.0.0.1:9222`。运行 `magpie plugin login gcp-ai`，在新标签页中于十分钟内完成登录。查询额度时也要保留该变量。仅使用可信的专用浏览器，地址支持 HTTP(S) 和 WS(S)，禁止在地址中嵌入用户名或密码。能访问调试端口的人可以控制浏览器，请限制端口访问范围。
+在运行 Magpie 或 OpenCode 的环境中设置 `GCP_AI_BROWSER_CDP`，例如 `http://127.0.0.1:9222`。运行 `magpie plugin login gcp-ai`，在新标签页中于十分钟内完成登录。查询额度时也要保留该变量。仅使用可信的专用浏览器，地址支持 HTTP(S) 和 WS(S)，禁止在地址中嵌入用户名或密码。能访问调试端口的人可以控制浏览器，请限制端口访问范围。设置 `GCP_AI_BROWSER_CDP` 期间不显示本机浏览器选择框：登录在该外部浏览器中进行，本机选择不会生效。
 
 新建 ADC 时，浏览器必须能通过 `localhost` 访问 gcloud 的 OAuth 回调。可以让浏览器和 gcloud 共用网络命名空间，也可以使用已有的 ADC 或 gcloud 账号。
 
