@@ -730,6 +730,12 @@
       "zh": "按需查几个指定模型：串行对每个模型发一个极小真实请求（走 magpie 自身本地网关），分类为 healthy/dead/quota_blocked/auth/error 并给出延迟。默认关、需用户 opt-in；绝不全量探宣称在册的名单。"
     }
   },
+  { "package": "bohrium-bridge", "name": "Bohrium Bridge · 玻尔模型网关", "providers": ["bohrium"],
+    "icon": "https://token.bohrium.com/portal-assets/bohrium.svg",
+    "summary": {
+      "en": "Unofficial Bohrium Model Gateway provider. Use an AccessKey for the key's model catalog, Chat Completions, Responses and Messages. The key's billing settings apply. magpie-bohr uses a Bohrium sign-in for Sigma. Both can draw on the same account's photons. Optional daily tasks use a dedicated Chrome profile and may spend photons on web questions, writing and a PDF you provide.",
+      "zh": "非官方玻尔模型网关插件。用 AccessKey 获取密钥可用的模型，支持 Chat Completions、Responses 和 Messages，按密钥设置计费。magpie-bohr 用玻尔账号登录 Sigma。两者可能消耗同一账号的光子。可选每日任务使用独立 Chrome 登录，网页提问、写作和指定 PDF 阅读可能消耗光子。"
+    } },
   { "package": "magpie-bohr", "name": "Bohrium SciX", "providers": ["bohr"],
     "icon": "https://raw.githubusercontent.com/aqiu817/magpie-bohr/5a6535ab328ad4b1125addcbece485cdb03ad7d2/icon.svg",
     "summary": { "en": "Bohrium SciX (玻尔·科学空间, DP Technology's first-party AI-for-science platform with its own accounts, photon billing and desktop app) in magpie: DeepSeek V4/GLM-5/Kimi K3/Qwen4 via the Sigma LLM gateway with your Bohrium login — auto-read from the desktop app, a browser sign-in flow, or a pasted token; photon balance in usage; daily-task check-in claims your community tasks.", "zh": "把玻尔·科学空间（DP Technology 官方 AI for Science 平台，自有账号体系、光子计费与桌面客户端）接入 magpie：DeepSeek V4 / GLM-5 / Kimi K3 / Qwen4 走 Sigma LLM 网关，用玻尔账号登录态——桌面端自动读取、浏览器登录回流、粘贴 Token 三种方式；用量页显示光子余额；签到钩子领取社区每日任务。" } },
