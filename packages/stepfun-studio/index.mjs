@@ -601,8 +601,8 @@ function estimateTokens(text) {
 }
 
 const STUDIO_CACHED_SYSTEM_TOKENS = 1024
-const MAX_STUDIO_CONCURRENCY = 8
-const MAX_RATE_LIMIT_RETRIES = 5
+const MAX_STUDIO_CONCURRENCY = 6
+const MAX_RATE_LIMIT_RETRIES = 8
 const studioSlots = new Map()
 
 // Studio 的套餐并发上限是 12；本地先排队限到 8，避免 Claude Code/ZCode 的
@@ -1504,8 +1504,8 @@ function studioErrorMessage(body, fallback) {
 }
 
 function cleanupConversation(auth, cid, messageId, aborted) {
-  if (!cid) return
-  void (async () => {
+  if (!cid) return Promise.resolve()
+  return (async () => {
     const timeout = () => AbortSignal.timeout(5000)
     if (aborted && messageId) {
       try {
@@ -1532,10 +1532,13 @@ function createOpenAIStream({ auth, upstream, modelName, cid, signal, toolsEnabl
   const cleanup = (aborted) => {
     if (cleaned) return
     cleaned = true
-    try {
-      releaseSlot?.()
-    } catch {}
-    cleanupConversation(auth, cid, messageId, aborted)
+    Promise.resolve(cleanupConversation(auth, cid, messageId, aborted))
+      .catch(() => undefined)
+      .finally(() => {
+        try {
+          releaseSlot?.()
+        } catch {}
+      })
   }
 
   return new ReadableStream(

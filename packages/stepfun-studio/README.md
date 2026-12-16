@@ -77,7 +77,7 @@ Studio 的接口本身不接收调用方传入的工具定义，插件用**提�
 
 ## 并发与限流
 
-Studio 套餐的并发上限是 12 个请求。Claude Code / ZCode 同时跑多个子代理时很容易瞬间超过，Studio 会返回 `STUDIO_RATE_LIMITED: concurrency reached, current: N, limit: 12`。v0.4.0 起插件在本地做了并发队列（默认最多 8 个并发），多出来的请求排队等待而不是直接失败；遇到 `STUDIO_RATE_LIMITED` / 429 会按 0.8s→8s 退避重试最多 5 次；请求结束或取消时会释放队列槽位并尽早 `StopRun`。
+Studio 套餐的并发上限是 12 个请求。Claude Code / ZCode 同时跑多个子代理时很容易瞬间超过，Studio 会返回 `STUDIO_RATE_LIMITED: concurrency reached, current: N, limit: 12`。v0.4.0 起插件在本地做了并发队列（现默认最多 6 个并发），多出来的请求排队等待而不是直接失败；遇到 `STUDIO_RATE_LIMITED` / 429 会按 0.8s→8s 退避重试最多 8 次（约 45 秒）；请求结束或取消时会先完成 `StopRun` / 删除会话再释放队列槽位，避免 Studio 仍占着并发而我们又放新请求进去。
 
 ## 用量统计
 
