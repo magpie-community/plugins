@@ -242,6 +242,14 @@ tr.group:hover td { background: var(--bg); }
 /* context bar and the recent conversation inside the agent panel */
 .pctx { margin: 8px 0 2px; }
 .pconvo-h { margin: 10px 0 4px; color: #9ca3af; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.inter-head { margin: 10px 0 4px; color: var(--muted, #9ca3af); font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.inter-head[hidden], .inter[hidden] { display: none; }
+.inter { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; }
+.inter-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; background: var(--card, #f3f4f6); color: var(--fg, #1f2937); font-size: 12px; }
+.inter-dir { color: var(--accent, #4d6bfe); font-weight: 700; }
+.inter-peer { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.inter-kind { color: var(--muted, #6b7280); font-size: 11px; }
+.inter-ref { margin-left: auto; color: var(--accent, #4d6bfe); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .pconvo-h[hidden], .pmsgs[hidden] { display: none; }
 .pmsgs { max-height: 150px; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding: 2px 0 4px; }
 .msg { font-size: 12.5px; line-height: 1.45; padding: 5px 8px; border-radius: 8px; background: #f3f4f6; color: #374151; overflow-wrap: anywhere; }
@@ -291,7 +299,7 @@ tr.group:hover td { background: var(--bg); }
 .pop { background: var(--bg); color: var(--fg); border: 1px solid var(--line); }
 .pop .pa, .pop .pq, .pop .pr { color: var(--fg); }
 .pop .pstep, .pop .msg, .pop .msg.tool { background: var(--card); color: var(--fg); }
-.pop .pw, .pop .pm, .pop .pc, .pop .psrc, .pop .pconvo-h, .pop .msg .mn, .pop .msg .mt { color: var(--muted); }
+.pop .pw, .pop .pm, .pop .pc, .pop .psrc, .pop .pconvo-h, .pop .inter-head, .pop .msg .mn, .pop .msg .mt { color: var(--muted); }
 .pop .msg.user { background: rgba(99, 102, 241, .12); }
 .pop .msg.assistant { background: rgba(16, 185, 129, .10); }
 .pop .pf { flex-wrap: wrap; }

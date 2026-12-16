@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Office</title>
+<<<<<<< HEAD
 <link rel="stylesheet" href="style.css?v=1d1664e20827">
 <script src="_magpie/bridge.js"></script>
 <script src="agents.js?v=27b4181f490e"></script>
@@ -14,6 +15,17 @@
 <script src="three.min.js?v=5b5a0ae404b6"></script>
 <script src="scene3d.js?v=f13987548fe6"></script>
 <script src="app.js?v=051d4ec27214" defer></script>
+=======
+<link rel="stylesheet" href="style.css?v=9973b84ce5b8">
+<script src="_magpie/bridge.js"></script>
+<script src="agents.js?v=27b4181f490e"></script>
+<script src="model.js?v=fadc10f25606"></script>
+<script src="icons.js?v=e918b44d46c2"></script>
+<script src="scene.js?v=7bf44ffe2efb"></script>
+<script src="three.min.js?v=5b5a0ae404b6"></script>
+<script src="scene3d.js?v=3b7dc17bb589"></script>
+<script src="app.js?v=c3ead117a51b" defer></script>
+>>>>>>> a09c2bda (feat(agent-office): visualize bot-to-bot interchat)
 </head>
 <body>
 <main class="card" id="card">
@@ -51,6 +63,7 @@
         <label class="row"><input type="checkbox" id="optDone"> <span data-t="showDone">Show finished agents</span></label>
         <label class="row"><input type="checkbox" id="optRemote"> <span data-t="remote">Include agents from other computers and gateway keys</span></label>
         <label class="row"><input type="checkbox" id="optText"> <span data-t="showText">Show prompts and replies</span></label>
+        <label class="row"><input type="checkbox" id="optInter"> <span data-t="interchat">Show agent-to-agent activity</span></label>
         <label class="row"><input type="checkbox" id="optSub"> <span data-t="showSub">Show subagents</span></label>
         <label class="row"><input type="checkbox" id="optIdle"> <span data-t="showIdle">Show idle agents</span></label>
         <div class="row col">
