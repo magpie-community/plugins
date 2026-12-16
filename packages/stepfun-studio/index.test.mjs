@@ -1,0 +1,1023 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { _internal } from "./index.mjs"
+
+const realFetch = globalThis.fetch
+async function withHooks(hooks, fn) {
+  _internal.setTestHooks(hooks)
+  try {
+    return await fn()
+  } finally {
+    _internal.setTestHooks({ fetch: realFetch, homedirPath: os.homedir(), readFile: undefined, now: undefined })
+  }
+}
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } })
+}
+function tempHome() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "stepfun-studio-test-"))
+}
+
+test("buildPrompt keeps system prompt and single user message", () => {
+  const result = _internal.buildPrompt([
+    { role: "system", content: "be brief" },
+    { role: "user", content: "hi" },
+  ])
+  assert.equal(result.systemPrompt, "be brief")
+  assert.equal(result.content, "hi")
+  assert.equal(result.transcript, "")
+  assert.equal(result.latestIsTool, false)
+})
+
+test("buildPrompt puts history in transcript and latest user message in content", () => {
+  const result = _internal.buildPrompt([
+    { role: "user", content: "q1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "q2" },
+  ])
+  assert.equal(result.content, "q2")
+  assert.match(result.transcript, /\[USER\]\nq1/)
+  assert.match(result.transcript, /\[ASSISTANT\]\na1/)
+})
+
+test("buildPrompt renders previous tool calls as JSON and results as TOOL RESULT", () => {
+  const result = _internal.buildPrompt([
+    { role: "user", content: "read a.txt" },
+    {
+      role: "assistant",
+      content: "I will read it.",
+      tool_calls: [{ id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } }],
+    },
+    { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+  ])
+  assert.match(result.transcript, /"name":"Read","arguments":\{"file_path":"a.txt"\}/)
+  assert.doesNotMatch(result.transcript, /<<<TOOL_CALL>>>/)
+  assert.match(result.content, /^\[TOOL RESULT: Read\]\nhello from file/)
+  assert.equal(result.latestIsTool, true)
+})
+
+test("studioChatFromRequest maps sampling and reasoning options", () => {
+  const payload = _internal.studioChatFromRequest({
+    model: "step-3.7-flash",
+    messages: [{ role: "user", content: "hi" }],
+    temperature: 2,
+    top_p: 0.8,
+    max_tokens: 999999,
+    frequency_penalty: 5,
+    reasoning_effort: "high",
+  })
+  assert.equal(payload.modelId, "step-3.7-flash")
+  assert.deepEqual(payload.chat.model.config, {
+    temperature: 1,
+    top_p: 0.8,
+    max_tokens: 64000,
+    frequency_penalty: 2,
+    thinking: true,
+    effort: "high",
+  })
+  assert.equal(payload.chat.enable_web_search, false)
+})
+
+test("rowFromStudioModel exposes limits and tool capability", () => {
+  const row = _internal.rowFromStudioModel({
+    model: "step-5",
+    display_name: "Step 5",
+    config: [{ key: "max_tokens", max: 64000 }],
+    thinking: { mode: 3 },
+  })
+  assert.equal(row.id, "step-5")
+  assert.equal(row.name, "Step 5")
+  assert.equal(row.limit.context, 1024000)
+  assert.equal(row.limit.output, 64000)
+  assert.equal(row.tool_call, true)
+  assert.equal(row.capabilities.toolcall, true)
+  assert.equal(row.capabilities.reasoning, true)
+})
+
+test("usageOf maps Studio token fields", () => {
+  assert.deepEqual(_internal.usageOf({ tokens_in: "1443", tokens_out: "36", cached_tokens: "256" }), {
+    prompt_tokens: 1443,
+    completion_tokens: 36,
+    total_tokens: 1479,
+    prompt_tokens_details: { cached_tokens: 256 },
+  })
+})
+
+test("parseSseLine reads Studio events and ignores DONE", () => {
+  assert.deepEqual(_internal.parseSseLine('data: {"type":"text_delta","data":{"delta":"hi"}}'), {
+    type: "text_delta",
+    data: { delta: "hi" },
+  })
+  assert.equal(_internal.parseSseLine("data: [DONE]"), undefined)
+  assert.equal(_internal.parseSseLine("event: ping"), undefined)
+})
+
+test("studioChatFromRequest injects a JSON tool bridge and keeps history in system prompt", () => {
+  const payload = _internal.studioChatFromRequest({
+    model: "step-5",
+    messages: [
+      { role: "system", content: "You are Claude Code." },
+      { role: "user", content: "read package.json" },
+      { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "Read", arguments: '{"file_path":"package.json"}' } }] },
+      { role: "tool", tool_call_id: "c1", content: "file content" },
+    ],
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "Read",
+          description: "Read a local file",
+          parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] },
+        },
+      },
+    ],
+  })
+  assert.equal(payload.hasTools, true)
+  assert.match(payload.systemPrompt, /EXTERNAL TOOL BRIDGE/)
+  assert.match(payload.systemPrompt, /- Read: Read a local file/)
+  assert.match(payload.systemPrompt, /You are Claude Code\./)
+  assert.match(payload.systemPrompt, /\{"name":"<工具名>","arguments":\{\.\.\.\}\}/)
+  assert.doesNotMatch(payload.systemPrompt, /<<<TOOL_CALL>>>/)
+  assert.doesNotMatch(payload.systemPrompt, /=== CONVERSATION SO FAR/)
+  assert.doesNotMatch(payload.systemPrompt, /read package\.json/)
+  assert.match(payload.content, /=== CONVERSATION SO FAR/)
+  assert.match(payload.content, /\[USER\]\nread package\.json/)
+  assert.match(payload.content, /"name":"Read","arguments":\{"file_path":"package\.json"\}/)
+  assert.match(payload.content, /\[CURRENT MESSAGE\]\n\[TOOL RESULT: Read\]\nfile content/)
+  assert.match(payload.content, /继续作为 assistant/)
+})
+
+test("studioChatFromRequest skips tools when tool_choice is none", () => {
+  const payload = _internal.studioChatFromRequest({
+    model: "step-5",
+    messages: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", function: { name: "Read", description: "x", parameters: {} } }],
+    tool_choice: "none",
+  })
+  assert.equal(payload.hasTools, false)
+  assert.doesNotMatch(payload.systemPrompt, /EXTERNAL TOOL BRIDGE/)
+})
+
+function studioBodyBytes(payload) {
+  return Buffer.byteLength(
+    JSON.stringify({ conversation_id: "322135828559134720", kind: "chat", chat: payload.chat }),
+  )
+}
+
+test("studioChatFromRequest trims old history to stay under Studio's 1 MiB body limit", () => {
+  const messages = [
+    { role: "system", content: "You are ZCode." },
+    { role: "user", content: "OLDEST_MARKER " + "o".repeat(60000) },
+  ]
+  for (let i = 0; i < 30; i += 1) {
+    messages.push({ role: "assistant", content: `ASSIST_${i} ` + "a".repeat(60000) })
+    messages.push({ role: "user", content: `USER_${i} ` + "u".repeat(60000) })
+  }
+  messages.push({ role: "assistant", content: "NEWEST_HISTORY_MARKER " + "n".repeat(60000) })
+  messages.push({ role: "user", content: "LATEST_MARKER" })
+  const payload = _internal.studioChatFromRequest({ model: "step-5", messages })
+  assert.ok(studioBodyBytes(payload) <= 1024 * 1024)
+  assert.match(payload.content, /LATEST_MARKER$/)
+  assert.match(payload.content, /NEWEST_HISTORY_MARKER/)
+  assert.match(payload.content, /OLDER CONVERSATION OMITTED/)
+  assert.doesNotMatch(payload.content, /OLDEST_MARKER/)
+})
+
+test("studioChatFromRequest truncates an oversized latest message by UTF-8 bytes", () => {
+  const payload = _internal.studioChatFromRequest({
+    model: "step-5",
+    messages: [
+      { role: "system", content: "be brief" },
+      { role: "user", content: "BEGIN_MARK " + "中".repeat(400000) + " END_MARK" },
+    ],
+  })
+  assert.ok(studioBodyBytes(payload) <= 1024 * 1024)
+  assert.match(payload.content, /^BEGIN_MARK /)
+  assert.match(payload.content, / END_MARK$/)
+  assert.match(payload.content, /message truncated/)
+})
+
+test("parser reads a bare JSON tool call object", () => {
+  const content = []
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    onContent: (text) => content.push(text),
+    onToolCall: (call) => calls.push(call),
+    localToolNames: ["Read", "Bash"],
+  })
+  parser.push('{"name":"Read",')
+  parser.push('"arguments":{"file_path":"a.txt"}}')
+  parser.finish()
+  assert.deepEqual(calls, [{ name: "Read", arguments: '{"file_path":"a.txt"}' }])
+  assert.equal(content.join(""), "")
+})
+
+test("parser repairs Windows paths in bare JSON tool calls", () => {
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    onContent: () => {},
+    onToolCall: (call) => calls.push(call),
+    localToolNames: ["Read"],
+  })
+  const BS = String.fromCharCode(92)
+  parser.push('{"name":"Read","arguments":{"file_path":"E:' + BS + 'code' + BS + 'x.md"}}')
+  parser.finish()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].name, "Read")
+  assert.deepEqual(JSON.parse(calls[0].arguments), { file_path: "E:" + BS + "code" + BS + "x.md" })
+})
+
+test("parser keeps non-tool JSON and text as content", () => {
+  const content = []
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    onContent: (text) => content.push(text),
+    onToolCall: (call) => calls.push(call),
+    localToolNames: ["Read"],
+  })
+  parser.push('Here is data: {"x":1} and done.')
+  parser.finish()
+  assert.equal(calls.length, 0)
+  assert.match(content.join(""), /Here is data: \{"x":1\} and done\./)
+})
+
+test("parser still accepts legacy markers, including split and malformed variants", () => {
+  const content = []
+  const calls = []
+  let malformed = 0
+  const parser = _internal.createToolCallStreamParser({
+    onContent: (text) => content.push(text),
+    onToolCall: (call) => calls.push(call),
+    onMalformed: () => malformed++,
+    localToolNames: ["Read", "Bash"],
+  })
+  parser.push("Checking")
+  parser.push(" now.\n<<<TOOL_")
+  parser.push('CALL>>>{"name":"Read","arguments":{"file_path":"a.txt"}}<<<END_TOOL_')
+  parser.push('CALL>>>\n<<<TOOL_CALL*>>> </parameter> </tool_call_24b82c79>\n')
+  parser.push('<<<TOOL_CALL>>>{"name":"Bash","arguments":{"command":"ls"}}<<<END_TOOL_CALL>>>\n')
+  parser.push("<<<END_TOOL_CALL>>> done")
+  parser.finish()
+  assert.deepEqual(calls, [
+    { name: "Read", arguments: '{"file_path":"a.txt"}' },
+    { name: "Bash", arguments: '{"command":"ls"}' },
+  ])
+  const joined = content.join("")
+  assert.match(joined, /Checking now\./)
+  assert.doesNotMatch(joined, /TOOL_CALL|tool_call_24b82c79|parameter/)
+  assert.match(joined, /done$/)
+
+  // A marker block with only garbage is dropped instead of shown as text.
+  const badContent = []
+  let badMalformed = 0
+  const badParser = _internal.createToolCallStreamParser({
+    onContent: (text) => badContent.push(text),
+    onToolCall: () => {},
+    onMalformed: () => badMalformed++,
+    localToolNames: ["Read"],
+  })
+  badParser.push('<<<TOOL_CALL*>>> </parameter> </tool_call_24b82c79>')
+  badParser.finish()
+  assert.equal(badMalformed, 1)
+  assert.equal(badContent.join(""), "")
+})
+
+test("parser reads fenced JSON tool calls", () => {
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    onContent: () => {},
+    onToolCall: (call) => calls.push(call),
+    localToolNames: ["Bash"],
+  })
+  parser.push('```json\n{"name":"Bash","arguments":{"command":"echo hi\\necho bye"}}\n```\n')
+  parser.finish()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].name, "Bash")
+  assert.equal(JSON.parse(calls[0].arguments).command, "echo hi\necho bye")
+})
+
+test("parser converts Studio XML-style tool calls and hides the raw markup", () => {
+  const content = []
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    onContent: (text) => content.push(text),
+    onToolCall: (call) => calls.push(call),
+    localToolNames: ["Skill"],
+  })
+  parser.push("准备一下。\n<tool_call_24b82c79>\n<function=name>\nSkill\n</parameter>\n<parameter=arguments>\n")
+  parser.push('{"skill": "meegle", "args": "查询长护险两个 Bug"}\n</parameter>\n</function>\n</tool_call_24b82c79>\n')
+  parser.push("done")
+  parser.finish()
+  assert.deepEqual(calls, [{ name: "Skill", arguments: '{"skill":"meegle","args":"查询长护险两个 Bug"}' }])
+  const joined = content.join("")
+  assert.match(joined, /准备一下。/)
+  assert.match(joined, /done$/)
+  assert.doesNotMatch(joined, /tool_call_|function=|parameter/)
+})
+
+test("tool bridge prompt asks for one JSON tool per reply and forbids XML markers", () => {
+  const prompt = _internal.buildToolBridgePrompt(
+    [{ name: "Bash", description: "run", parameters: { type: "object", properties: {} } }],
+    "auto",
+  )
+  assert.match(prompt, /每次回复最多调用一个本地工具/)
+  assert.match(prompt, /\{"name":"<工具名>","arguments":\{\.\.\.\}\}/)
+  assert.match(prompt, /multi_tool_use/)
+  assert.match(prompt, /不要输出任何尖括号标记或 XML\/HTML 标签/)
+})
+
+test("estimated usage includes cached prompt prefix tokens", () => {
+  const key = "cache-test-" + Math.random()
+  const p1 = "system prompt\n\n[USER]\nhello world"
+  _internal.rememberPrompt(key, p1)
+  const p2 = "system prompt\n\n[USER]\nhello world\nmore"
+  const cached = _internal.estimatePromptCache(key, p2)
+  assert.ok(cached > 1024)
+  const usage = _internal.estimateUsage(p2, ["hi"], cached)
+  assert.ok(usage.prompt_tokens_details.cached_tokens > 0)
+  assert.ok(usage.prompt_tokens_details.cached_tokens <= usage.prompt_tokens)
+})
+
+
+test("parser strips stray XML closing tags after a JSON tool call", () => {
+  const content = []
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    onContent: (text) => content.push(text),
+    onToolCall: (call) => calls.push(call),
+    localToolNames: ["bash"],
+  })
+  parser.push('{"name":"bash","arguments":{"command":"ls"}}\n</parameter>\n</function>\n</tool_call_24b82c79>\n')
+  parser.push("next")
+  parser.finish()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].name, "bash")
+  assert.match(content.join(""), /next$/)
+  assert.doesNotMatch(content.join(""), /parameter|function|tool_call_/)
+})
+
+test("parseXmlToolCall handles function attribute form", () => {
+  const raw = '<function=bash>\n<parameter=command>\n{"command":"ls"}\n</parameter>\n</function>'
+  assert.deepEqual(_internal.parseXmlToolCall(raw), { name: "bash", arguments: '{"command":"ls"}' })
+})
+
+
+test("readLocalLogin handles missing, malformed, mismatched and valid StepCode files", async () => {
+  const home = tempHome()
+  try {
+    await withHooks({ homedirPath: home }, async () => {
+      assert.equal(_internal.readLocalLogin("cn"), undefined)
+      const dir = path.join(home, ".stepcode")
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "step-login.json"), "{not json")
+      assert.equal(_internal.readLocalLogin("cn"), undefined)
+      const valid = {
+        version: 1,
+        profile: "step_plan",
+        appId: "10300",
+        deviceId: "dev1",
+        accessToken: "a1",
+        refreshToken: "r1",
+        accessExpiresAt: 100,
+        refreshExpiresAt: 200,
+      }
+      fs.writeFileSync(path.join(dir, "step-login.json"), JSON.stringify(valid))
+      fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({ step: { uid: "uid-1" } }))
+      const cn = _internal.readLocalLogin("cn")
+      assert.equal(cn.login.accessToken, "a1")
+      assert.equal(cn.login.refreshToken, "r1")
+      assert.equal(cn.login.deviceId, "dev1")
+      assert.equal(cn.login.appId, "10300")
+      assert.equal(cn.uid, "uid-1")
+      assert.equal(_internal.readLocalLogin("global"), undefined)
+      fs.writeFileSync(path.join(dir, "step-login.json"), JSON.stringify({ ...valid, profile: "step_plan_oversea" }))
+      assert.equal(_internal.readLocalLogin("cn"), undefined)
+      assert.equal(_internal.readLocalLogin("global").login.refreshToken, "r1")
+      fs.writeFileSync(path.join(dir, "step-login.json"), JSON.stringify({ ...valid, refreshToken: "" }))
+      assert.equal(_internal.readLocalLogin("cn"), undefined)
+    })
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("studioHeaders builds the Oasis headers Studio expects", () => {
+  const login = { accessToken: "acc", refreshToken: "ref", deviceId: "dev-1", appId: "10300" }
+  const headers = _internal.studioHeaders("cn", login)
+  assert.equal(headers["Oasis-Token"], "acc...ref")
+  assert.ok(headers.cookie.includes("acc...ref"))
+  assert.equal(headers["Oasis-appID"], "10300")
+  assert.equal(headers["Oasis-Platform"], "web")
+  assert.equal(headers["Oasis-Webid"], "dev-1")
+  assert.equal(headers.origin, "https://studio.stepfun.com")
+})
+
+test("refreshLogin exchanges tokens through Passport and reports malformed replies", async () => {
+  const calls = []
+  const fetchMock = async (url, init = {}) => {
+    calls.push({ url: String(url), init })
+    return jsonResponse({ accessToken: { raw: "new-a", duration: 1800 }, refreshToken: { raw: "new-r" } })
+  }
+  await withHooks({ fetch: fetchMock, now: () => 1700000000000 }, async () => {
+    const old = { accessToken: "old-a", refreshToken: "old-r", deviceId: "dev", appId: "10300" }
+    const fresh = await _internal.refreshLogin("cn", old, AbortSignal.timeout(2000))
+    assert.equal(fresh.accessToken, "new-a")
+    assert.equal(fresh.refreshToken, "new-r")
+    assert.equal(fresh.accessExpiresAt, 1700000000 + 1800)
+    assert.match(calls[0].url, /PassportService\/RefreshToken$/)
+    assert.equal(calls[0].init.method, "POST")
+    assert.equal(calls[0].init.headers["Oasis-Token"], "old-a...old-r")
+  })
+  const badFetch = async () => jsonResponse({})
+  await withHooks({ fetch: badFetch }, async () => {
+    await assert.rejects(
+      () => _internal.refreshLogin("cn", { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }, AbortSignal.timeout(2000)),
+      /没有返回新的 token/,
+    )
+  })
+})
+
+test("local StepCode login refreshes in memory without modifying the files", async () => {
+  const home = tempHome()
+  try {
+    const dir = path.join(home, ".stepcode")
+    fs.mkdirSync(dir, { recursive: true })
+    const loginFile = path.join(dir, "step-login.json")
+    const authFile = path.join(dir, "auth.json")
+    const loginText = JSON.stringify({
+      version: 1,
+      profile: "step_plan",
+      appId: "10300",
+      deviceId: "dev1",
+      accessToken: "old-access",
+      refreshToken: "old-refresh",
+      accessExpiresAt: 1,
+      refreshExpiresAt: 2,
+    })
+    const authText = JSON.stringify({ step: { uid: "uid-1" } })
+    fs.writeFileSync(loginFile, loginText)
+    fs.writeFileSync(authFile, authText)
+    let rateCalls = 0
+    let refreshCalls = 0
+    let persisted = 0
+    const fetchMock = async (url) => {
+      const u = String(url)
+      if (u.includes("QueryStudioRateLimit")) {
+        rateCalls += 1
+        if (rateCalls === 1) return jsonResponse({ code: "unauthenticated", message: "auth failed: token is expired" }, 401)
+        return jsonResponse({ free_rate: 0.9, credit_rate_limit: { subscription_credit_left_rate: 1, subscription_Credit_reset_time: "1798696800" } })
+      }
+      if (u.includes("PassportService/RefreshToken")) {
+        refreshCalls += 1
+        return jsonResponse({ accessToken: { raw: "new-access", duration: 1800 }, refreshToken: { raw: "new-refresh" } })
+      }
+      throw new Error("unexpected request " + u)
+    }
+    await withHooks({ homedirPath: home, fetch: fetchMock }, async () => {
+      const plugin = _internal.createPlugin({ client: { auth: { set: async () => { persisted += 1 } } } })
+      const method = plugin.auth.methods[0]
+      const started = await method.authorize({}, { signal: AbortSignal.timeout(2000) })
+      assert.equal(started.url, "")
+      assert.match(started.instructions, /已读取本机 StepCode/)
+      const out = await started.callback()
+      assert.equal(out.type, "success")
+      assert.equal(out.metadata.method, "local")
+      assert.equal(out.metadata.site, "cn")
+      assert.equal(out.metadata.login.accessToken, "new-access")
+      assert.equal(out.metadata.login.refreshToken, "new-refresh")
+      assert.equal(out.accountId, "uid-1")
+      assert.equal(refreshCalls, 1)
+      assert.equal(rateCalls, 2)
+      assert.equal(persisted, 0)
+      assert.equal(fs.readFileSync(loginFile, "utf8"), loginText)
+      assert.equal(fs.readFileSync(authFile, "utf8"), authText)
+    })
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("missing local StepCode login falls back to browser cli-login init", async () => {
+  const home = tempHome()
+  try {
+    let initBody
+    const fetchMock = async (url, init = {}) => {
+      const u = String(url)
+      if (u.includes("/cli-login/init")) {
+        initBody = JSON.parse(init.body)
+        return jsonResponse({ flow_id: "flow123", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 60 })
+      }
+      throw new Error("unexpected request " + u)
+    }
+    await withHooks({ homedirPath: home, fetch: fetchMock }, async () => {
+      const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+      const res = await plugin.auth.methods[0].authorize({}, { signal: AbortSignal.timeout(2000) })
+      assert.match(res.url, /cli-login-remote\?flow_id=flow123/)
+      assert.equal(initBody.profile, "step_plan")
+    })
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("readEvents parses SSE events split across chunks and ignores noise", async () => {
+  const enc = new TextEncoder()
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(enc.encode('event: ping\n\ndata: {"type":"text_delta","data":{"delta":"hi"}}\n\ndata: {"type":"fi'))
+      controller.enqueue(enc.encode('nal","data":{"usage":{"tokens_in":"10","tokens_out":"2","cached_tokens":"1"}}}\n\ndata: [DONE]\n\n'))
+      controller.close()
+    },
+  })
+  const response = new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } })
+  const events = []
+  for await (const event of _internal.readEvents(response, undefined)) events.push(event)
+  assert.deepEqual(events, [
+    { type: "text_delta", data: { delta: "hi" } },
+    { type: "final", data: { usage: { tokens_in: "10", tokens_out: "2", cached_tokens: "1" } } },
+  ])
+})
+
+test("rateWindow and Studio error helpers normalize quota and errors", async () => {
+  const window = _internal.rateWindow(0.25, "1798696800", "5 hours", 18000)
+  assert.equal(window.used, 75)
+  assert.equal(window.span, 18000)
+  assert.equal(typeof window.resetsAt, "string")
+  assert.equal(_internal.rateWindow(1, "0", "5 hours", 18000), undefined)
+  assert.equal(_internal.studioErrorStatus(undefined, { biz_code: "STUDIO_RATE_LIMITED" }), 429)
+  assert.equal(_internal.studioErrorStatus(undefined, { biz_code: "CONTEXT_LENGTH_EXCEEDED" }), 400)
+  assert.equal(_internal.studioErrorStatus(undefined, { biz_code: "STUDIO_QUOTA_EXCEEDED" }), 429)
+  assert.equal(_internal.studioErrorStatus(undefined, { biz_code: "OTHER" }), 502)
+  assert.equal(_internal.studioErrorMessage({ message: "x" }), "x")
+  const response = _internal.openAiErrorResponse(400, "bad", "CENSORED")
+  assert.equal(response.status, 400)
+  const body = await response.json()
+  assert.equal(body.error.code, "CENSORED")
+  assert.equal(body.error.type, "invalid_request_error")
+})
+
+test("auth.usage normalizes Studio quota windows and reports read errors", async () => {
+  const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
+  const fetchMock = async (url) => {
+    const u = String(url)
+    if (u.includes("QueryStudioRateLimit")) {
+      return jsonResponse({
+        free_rate: 0.96,
+        five_hour_usage_left_rate: 1,
+        five_hour_usage_reset_time: "0",
+        weekly_usage_left_rate: 1,
+        weekly_usage_reset_time: "0",
+        credit_rate_limit: { subscription_credit_left_rate: 0.75, subscription_Credit_reset_time: "1798696800" },
+      })
+    }
+    if (u.includes("GetStepPlanStatus")) return jsonResponse({ subscription: { name: "Pro" } })
+    throw new Error("unexpected request " + u)
+  }
+  await withHooks({ fetch: fetchMock }, async () => {
+    const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { site: "cn", login } }))
+    assert.equal(out.plan, "Step Plan Pro")
+    assert.equal(out.windows[0].name, "Studio 创作额度")
+    assert.equal(out.windows[0].used, 25)
+    assert.ok(out.windows[0].resetsAt)
+    assert.equal(out.windows[1].name, "Studio 免费额度")
+    assert.equal(out.windows[1].used, 4)
+  })
+  await withHooks({ fetch: async () => { throw new Error("network down") } }, async () => {
+    const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { site: "cn", login } }))
+    assert.match(out.error, /network down/)
+    assert.deepEqual(out.windows, [])
+  })
+})
+
+test("provider fetch retries CENSORED by moving system prompt into content", async () => {
+  const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
+  const sse =
+    'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n' +
+    'data: {"type":"text_delta","data":{"delta":"ok"}}\n\n' +
+    'data: {"type":"message_stop","data":{"status":"MESSAGE_STATUS_SUCCESS"}}\n\n' +
+    'data: {"type":"final","data":{"usage":{"tokens_in":"10","tokens_out":"2","cached_tokens":"0"}}}\n\n' +
+    'data: {"type":"done","data":{"final_status":"MESSAGE_STATUS_SUCCESS"}}\n\n'
+  const streamBodies = []
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes("CreateConversation")) return jsonResponse({ conversation: { conversation_id: "c1" } })
+    if (u.includes("DeleteConversation")) return jsonResponse({})
+    if (u.includes("/studio/stream")) {
+      streamBodies.push(JSON.parse(init.body))
+      if (streamBodies.length === 1) return jsonResponse({ biz_code: "CENSORED", message: "input did not pass safety review" }, 400)
+      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    throw new Error("unexpected request " + u)
+  }
+  await withHooks({ fetch: fetchMock }, async () => {
+    const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+    const auth = { type: "api", key: "test-key", metadata: { site: "cn", login } }
+    const loader = await plugin.auth.loader(async () => auth)
+    const res = await loader.fetch("https://studio.stepfun.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "step-5", stream: false, messages: [{ role: "system", content: "SYS RULES" }, { role: "user", content: "hi" }] }),
+    })
+    assert.equal(res.status, 200)
+    const out = await res.json()
+    assert.equal(out.choices[0].message.content, "ok")
+    assert.equal(streamBodies.length, 2)
+    assert.ok(streamBodies[0].chat.system_prompt.includes("SYS RULES"))
+    assert.equal(streamBodies[1].chat.system_prompt, undefined)
+    assert.match(streamBodies[1].chat.content, /SYS RULES/)
+    assert.match(streamBodies[1].chat.content, /\[USER MESSAGE\]/)
+  })
+})
+
+test("provider fetch retries safety review failures with a smaller payload", async () => {
+  const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
+  const sse =
+    'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n' +
+    'data: {"type":"text_delta","data":{"delta":"ok"}}\n\n' +
+    'data: {"type":"message_stop","data":{"status":"MESSAGE_STATUS_SUCCESS"}}\n\n' +
+    'data: {"type":"final","data":{"usage":{"tokens_in":"10","tokens_out":"2","cached_tokens":"0"}}}\n\n' +
+    'data: {"type":"done","data":{"final_status":"MESSAGE_STATUS_SUCCESS"}}\n\n'
+  const streamBodies = []
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes("CreateConversation")) return jsonResponse({ conversation: { conversation_id: "c1" } })
+    if (u.includes("DeleteConversation")) return jsonResponse({})
+    if (u.includes("/studio/stream")) {
+      streamBodies.push(JSON.parse(init.body))
+      if (streamBodies.length === 1) return jsonResponse({ biz_code: "INTERNAL", message: "safety review failed" }, 502)
+      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    throw new Error("unexpected request " + u)
+  }
+  const messages = [{ role: "system", content: "be brief" }]
+  for (let i = 0; i < 20; i += 1) {
+    messages.push({ role: "user", content: `OLD_${i} ` + "u".repeat(50000) })
+    messages.push({ role: "assistant", content: `ASSIST_${i} ` + "a".repeat(50000) })
+  }
+  messages.push({ role: "user", content: "LATEST_SAFETY" })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+    const auth = { type: "api", key: "test-key", metadata: { site: "cn", login } }
+    const loader = await plugin.auth.loader(async () => auth)
+    const res = await loader.fetch("https://studio.stepfun.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "step-5", stream: false, messages }),
+    })
+    assert.equal(res.status, 200)
+    const out = await res.json()
+    assert.equal(out.choices[0].message.content, "ok")
+    assert.equal(streamBodies.length, 2)
+    const firstBytes = Buffer.byteLength(JSON.stringify(streamBodies[0]))
+    const secondBytes = Buffer.byteLength(JSON.stringify(streamBodies[1]))
+    assert.ok(firstBytes <= 1024 * 1024)
+    assert.ok(secondBytes <= 256 * 1024)
+    assert.ok(secondBytes < firstBytes)
+    assert.match(streamBodies[1].chat.content, /LATEST_SAFETY$/)
+    assert.match(streamBodies[1].chat.content, /OLDER CONVERSATION OMITTED/)
+  })
+})
+
+function streamSse(deltas = ["ok"]) {
+  let sse = 'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n'
+  for (const delta of deltas) sse += `data: ${JSON.stringify({ type: "text_delta", data: { delta } })}\n\n`
+  sse += 'data: {"type":"final","data":{"usage":{"tokens_in":"10","tokens_out":"2","cached_tokens":"0"}}}\n\n'
+  sse += 'data: {"type":"done","data":{"final_status":"MESSAGE_STATUS_SUCCESS"}}\n\n'
+  return sse
+}
+
+function statefulFixture({ onStream } = {}) {
+  const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
+  const state = { createCount: 0, deleteCount: 0, streamBodies: [] }
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes("CreateConversation")) {
+      state.createCount += 1
+      return jsonResponse({ conversation: { conversation_id: `c${state.createCount}` } })
+    }
+    if (u.includes("DeleteConversation")) {
+      state.deleteCount += 1
+      return jsonResponse({})
+    }
+    if (u.includes("StopRun")) return jsonResponse({})
+    if (u.includes("/studio/stream")) {
+      const body = JSON.parse(init.body)
+      state.streamBodies.push(body)
+      if (onStream) {
+        const custom = await onStream(body, state)
+        if (custom) return custom
+      }
+      return new Response(streamSse(), { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    throw new Error("unexpected request " + u)
+  }
+  return { login, state, fetchMock }
+}
+
+async function callPluginFetch(login, fetchMock, body) {
+  const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+  const auth = { type: "api", key: "stateful-test-key", metadata: { site: "cn", login } }
+  const loader = await plugin.auth.loader(async () => auth)
+  const res = await loader.fetch("https://studio.stepfun.com/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+  const text = await res.text()
+  return { status: res.status, text }
+}
+
+test("stateful reuse sends only the new user message with the same conversation id", async () => {
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 1)
+    assert.equal(state.streamBodies[0].conversation_id, "c1")
+    assert.equal(state.streamBodies[0].chat.content, "q1")
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.equal(state.streamBodies[1].chat.content, "q2")
+    assert.match(state.streamBodies[1].chat.system_prompt, /SYSTEM RULES/)
+    assert.doesNotMatch(state.streamBodies[1].chat.content, /q1/)
+    assert.equal(state.deleteCount, 0)
+  })
+})
+
+test("stateful reuse sends a tool result without resending history and keeps the tool name", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 1) {
+        return new Response(streamSse(['{"name":"Read","arguments":{"file_path":"a.txt"}}']), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        })
+      }
+      return undefined
+    },
+  })
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "Read",
+        description: "Read a local file",
+        parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] },
+      },
+    },
+  ]
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.match(first.text, /"name":"Read"/)
+    assert.equal(state.createCount, 1)
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } }],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.match(state.streamBodies[1].chat.content, /^\[TOOL RESULT: Read\]\nhello from file/)
+    assert.doesNotMatch(state.streamBodies[1].chat.content, /read a\.txt/)
+    assert.match(state.streamBodies[1].chat.system_prompt, /- Read: Read a local file/)
+  })
+})
+
+test("stateful reuse works for non-streaming requests too", async () => {
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: false,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.equal(state.createCount, 1)
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: false,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.equal(state.streamBodies[1].chat.content, "q2")
+  })
+})
+
+test("stateful reuse does not persist a conversation after intercepting a native tool call", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 1) {
+        const sse =
+          'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n' +
+          'data: {"type":"tool_call_start","data":{"block_index":0,"tool_name":"Read","arguments_json":""}}\n\n' +
+          'data: {"type":"tool_call_delta","data":{"block_index":0,"delta":"{\\"file_path\\":\\"a.txt\\"}"}}\n\n' +
+          'data: {"type":"done","data":{"final_status":"MESSAGE_STATUS_SUCCESS"}}\n\n'
+        return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+      }
+      return undefined
+    },
+  })
+  const tools = [
+    {
+      type: "function",
+      function: { name: "Read", description: "Read a local file", parameters: { type: "object", properties: {} } },
+    },
+  ]
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.match(first.text, /"name":"Read"/)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(state.createCount, 1)
+    assert.equal(state.deleteCount, 1)
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "read a.txt" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } }],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 2)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c2")
+    assert.match(state.streamBodies[1].chat.content, /CONVERSATION SO FAR/)
+  })
+})
+
+test("stateful reuse falls back to a fresh conversation when the stored conversation is rejected", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 2) {
+        return jsonResponse({ biz_code: "INVALID_REQUEST", message: "conversation not found" }, 400)
+      }
+      return undefined
+    },
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 2)
+    assert.equal(state.streamBodies.length, 3)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.equal(state.streamBodies[2].conversation_id, "c2")
+    assert.match(state.streamBodies[2].chat.content, /CONVERSATION SO FAR/)
+    assert.match(state.streamBodies[2].chat.content, /q1/)
+    assert.match(state.streamBodies[2].chat.content, /q2/)
+  })
+})
+
+test("stateful cache expires old conversations after the TTL", async () => {
+  let current = 1_000_000
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock, now: () => current }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.equal(state.createCount, 1)
+
+    current += 24 * 60 * 60 * 1000 + 1
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(state.createCount, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c2")
+    assert.match(state.streamBodies[1].chat.content, /CONVERSATION SO FAR/)
+    assert.match(state.streamBodies[1].chat.content, /q1/)
+    assert.match(state.streamBodies[1].chat.content, /q2/)
+    assert.ok(state.deleteCount >= 1)
+  })
+})
+
+test("missing, malformed and non-tool JSON are handled without throwing", () => {
+  assert.equal(_internal.parseToolCallBlock("not json", new Set(["Read"])), undefined)
+  assert.equal(_internal.parseToolCallBlock('{"name":"Read"}', new Set(["Read"])).name, "Read")
+  assert.equal(_internal.parseToolCallBlock('{"name":"Other","arguments":{}}', new Set(["Read"])), undefined)
+  assert.equal(_internal.parseXmlToolCall("<function>"), undefined)
+  assert.equal(_internal.estimateTokens(""), 0)
+  assert.equal(_internal.normalizeLogin({}), undefined)
+})
+
+
+test("parseXmlToolCall collects separate parameter tags for Agent", () => {
+  const raw =
+    '<function=Agent>\n' +
+    '<parameter=description>\n定位票44实现入口\n</parameter>\n' +
+    '<parameter=prompt>\n只读探索并汇报\n</parameter>\n' +
+    '<parameter=subagent_type>\ngeneral-purpose\n</parameter>\n' +
+    '</function>'
+  const call = _internal.parseXmlToolCall(raw)
+  assert.equal(call.name, "Agent")
+  assert.deepEqual(JSON.parse(call.arguments), {
+    description: "定位票44实现入口",
+    prompt: "只读探索并汇报",
+    subagent_type: "general-purpose",
+  })
+})

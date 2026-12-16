@@ -764,6 +764,9 @@
       "en": "Netcatty (Catty Agent) on magpie's Agents page: directly adds Magpie's own gateway (e.g. 127.0.0.1:3425/v1) as a custom Magpie provider in Netcatty with zero extra ports, syncs your selected model, reasoning effort, and Library skills, and restores your original Netcatty AI settings on disconnect.",
       "zh": "把 Netcatty（Catty Agent）加到 magpie 的 Agent 页：零额外端口，直接将 magpie 原生网关（如 127.0.0.1:3425/v1）设为 Netcatty 的 Magpie 自定义供应商，同步所选模型、思考程度（Effort）与资源库 Skills，关闭即无损还原原有 Netcatty AI 配置。"
     }
-  }
+  },
+    { "package": "@magpie-community/opencode-stepfun-studio-auth", "name": "StepFun Studio", "icon": "stepfun-color", "providers": ["stepfun-studio"], "community": true,
+      "summary": {"en": "Unofficial: StepFun Studio (studio.stepfun.com) with your StepFun account's sign-in — the local StepCode Oasis session or a browser cli-login. Serves Studio Playground models (step-5, step-5-preview, step-3.7-flash, step-3.5-flash-2603) and the subscription's 40% Studio creation quota on OpenAI-compatible chat, with a prompt-based local tool bridge for Claude Code/OpenCode/ZCode/Pi. Unlike the StepCode plugin, which calls StepCode's /step_plan/v1 API with its campaign/Step Plan credits, this one uses Studio's web session and /studio/stream for the Studio creation quota.", "zh": "非官方：用 StepFun 账号的登录接入 StepFun Studio（studio.stepfun.com），登录复用本机 StepCode 的 Oasis 会话或浏览器 cli-login。在 OpenAI 兼容对话里提供 Studio Playground 模型（step-5、step-5-preview、step-3.7-flash、step-3.5-flash-2603）与套餐的 40% Studio 专属创作额度，并用提示词桥接支持 Claude Code / OpenCode / ZCode / Pi 的本地工具调用。与 StepCode 插件不同：StepCode 插件调用 StepCode 的 /step_plan/v1 API 并使用活动额度与 Step Plan 额度；本插件用 Studio 网页会话调用 /studio/stream，使用 Studio 创作额度。"} }
+
 ]
 }
