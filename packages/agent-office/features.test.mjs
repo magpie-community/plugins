@@ -232,3 +232,22 @@ test("redaction rejects command-like tool prefixes instead of retaining arbitrar
   expect(got[1].step).toBe("functions.exec_command")
   expect(JSON.stringify(got)).not.toContain("secret")
 })
+
+test("done, stopped and idle sessions get distinct tones and colors (#2444)", () => {
+  const snap = { sessions: [
+    S("done", { key: "d", touched: now - 5 * 60e3, updated: now - 5 * 60e3 }),
+    S("aborted", { key: "s", touched: now - 5 * 60e3, updated: now - 5 * 60e3 }),
+    S("aborted", { key: "so", touched: now - 40 * 60e3, updated: now - 40 * 60e3 }),
+    S("done", { key: "i", touched: now - 40 * 60e3, updated: now - 40 * 60e3 }),
+  ] }
+  const byKey = new Map(M.agents(snap, now, { progress: true }).map((a) => [a.key, a]))
+  expect(M.tone(byKey.get("d"))).toBe("done")
+  expect(M.tone(byKey.get("s"))).toBe("stopped")
+  // an aborted session stays stopped rather than turning into idle
+  expect(M.tone(byKey.get("so"))).toBe("stopped")
+  expect(M.tone(byKey.get("i"))).toBe("idle")
+  const colors = new Set(["done", "stopped", "idle", "error", "waiting"].map((k) => M.COLORS[k]))
+  expect(colors.size).toBe(5)
+  expect(M.COLORS.stopped).toBeTruthy()
+  expect(M.COLORS.idle).toBeTruthy()
+})

@@ -362,6 +362,10 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
     // opaque origin，外置的 app.js 与 style.css 会被拒，页面整片空白。把服务自己的回环源写在
     // 'self' 旁边；不写 [::1]（CSP 的 host-source 没有 IPv6 字面量，服务也只监听 127.0.0.1）。
     const own = `http://127.0.0.1:${server.port} http://localhost:${server.port}`;
+    // frame-ancestors 的 * 只匹配 http(s) 等网络 scheme。magpie 的 macOS/Linux 桌面窗口是
+    // wails://localhost，系统 WebKit 拿 * 去比它对不上，整个框架被拦下，侧边栏里的页面一直是空的
+    // （服务只收到对 / 的请求）；Windows 的窗口是 http://wails.localhost，浏览器里是 http(s)，所以都正常。
+    // 在 * 旁边写上 wails:。
     const headers = {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -369,7 +373,7 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
       "x-content-type-options": "nosniff",
       "content-security-policy":
         `default-src 'self' ${own}; script-src 'self' ${own} 'nonce-${nonce}'; ` +
-        "connect-src 'self' http: https:; frame-ancestors *",
+        "connect-src 'self' http: https:; frame-ancestors * wails:",
     };
     // HEAD 只给头不带体（安全头与 GET 一致），语义上不把整页带上
     return new Response(req.method === "HEAD" ? null : html, { headers });

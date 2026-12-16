@@ -190,6 +190,37 @@ test("native admission: answered native calls and new input past a held reservat
   expect(pool.selectors.get(key)).toBe(run)
 })
 
+// plugins#2062: the reservation of a parent awaiting results it was given
+// past (a Run of new input took them) goes to the next request only when
+// that conversation's latest Run has finished and none of it is at work.
+// Stand-ins: superseded reads only the pool's entries and reservations.
+test("native admission: a held reservation is let go only when its conversation's latest Run has finished and none is at work (plugins#2062)", () => {
+  const pool = new NativeSessionPool()
+  const key = "synthetic-account:synthetic-session"
+  const run = (state, selector = "synthetic-session") => ({ account: "synthetic-account", selector, state })
+  const holder = run("awaiting-results")
+  pool.selectors.set(key, holder)
+  const check = (...later) => {
+    pool.entries.clear()
+    for (const e of [holder, ...later]) pool.entries.add(e)
+    return pool.superseded(key)
+  }
+  expect(check()).toBe(false)
+  expect(check(run("complete"))).toBe(true)
+  expect(check(run("awaiting-results"), run("complete"))).toBe(true)
+  for (const busy of ["opening", "running", "submitting", "finalizing"]) {
+    expect(check(run(busy))).toBe(false)
+    expect(check(run(busy), run("complete"))).toBe(false)
+  }
+  expect(check(run("complete"), run("awaiting-results"))).toBe(false)
+  for (const ended of ["failed", "cancelled", "expired"]) expect(check(run(ended))).toBe(false)
+  // another conversation's Runs are not this one's
+  expect(check(run("running", "another-session"), run("complete"))).toBe(true)
+  expect(check(run("complete", "another-session"))).toBe(false)
+  holder.state = "running"
+  expect(check(run("complete"))).toBe(false)
+})
+
 test("native admission: completed replay entries are bounded; active entries are preserved", () => {
   const { pool, run } = owner({}, { perAccount: 2, perProcess: 2 })
   run.terminalSeen(nativeFields(message(uint(1, 0), uint(2, 0))))

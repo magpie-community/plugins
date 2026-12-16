@@ -254,6 +254,14 @@ test("doStream surfaces a mid-stream error and closes", async () => {
   expect(err.error.message).toMatch(/broke|Devin/)
 })
 
+test("doStream fails a tool turn cut off before the Connect end", async () => {
+  stubFetch(new Response(frame(call("call_1", "Read", '{"path":'))))
+  const { stream } = await language().doStream({ prompt: [] })
+  const evts = await drain(stream)
+  expect(types(evts)).toEqual(["stream-start", "tool-input-start", "tool-input-delta", "error"])
+  expect(evts.at(-1).error.message).toBe("the reply broke off: EOF")
+})
+
 test("doStream finishes a stream that ends with no stop frame", async () => {
   stubFetch(reply(text("t")))
   const { stream } = await language().doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })

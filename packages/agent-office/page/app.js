@@ -47,6 +47,7 @@
     preferredJumpHost: typeof opts.preferredJumpHost === "string" ? opts.preferredJumpHost : "",
   }
   let manualLang = opts.lang === "auto" || M.LANG_NAMES[opts.lang] ? opts.lang : "auto"
+  const activityMemo = new Map()
   const state = {
     snap: null, loaded: false, all: [], list: [], open: "", hover: "", showText: true,
     alerts: new Map(), alertsSeeded: false, scene3Failed: false,
@@ -87,8 +88,9 @@
     if (typeof scene2 !== "undefined") scene2.lang = lang
   }
 
+  const LEGEND_TONES = ["thinking", "executing", "replying", "waiting", "done", "stopped", "idle", "error"]
   function statusLegend() {
-    $("statusLegend").replaceChildren(...M.STATUSES.map((s) => {
+    $("statusLegend").replaceChildren(...LEGEND_TONES.map((s) => {
       const e = el("span", "lg")
       const dot = el("i")
       dot.style.background = M.COLORS[s]
@@ -169,11 +171,12 @@
     office3.hidden = !wants3D()
     const s3 = ensure3D()
     if (s3) {
-      if (scene !== s3) { try { scene2.stop() } catch {} ; scene = s3 }
+      if (scene !== s3) { try { scene2.stop() } catch {} ; scene = s3; resetTagLayout() }
       office2.hidden = true; office3.hidden = false
       return s3
     }
     if (scene3) scene3.stop()
+    if (scene !== scene2) resetTagLayout()
     scene = scene2
     office2.hidden = false; office3.hidden = true
     scene2.theme = NEW_CANVAS_THEMES.includes(view.scene) ? Scene3D?.SCENES?.[view.scene] : null
@@ -181,6 +184,16 @@
     return scene2
   }
   const tags = new Map()
+  const tagPos = new Map()
+  const tagTarget = new Map()
+  let lastPlaceAt = 0
+
+  function resetTagLayout() {
+    tagPos.clear()
+    tagTarget.clear()
+    lastPlaceAt = 0
+    for (const e of tags.values()) { e._w = 0; e._h = 0 }
+  }
 
   function tagFor(a) {
     let e = tags.get(a.key)
@@ -195,15 +208,17 @@
       $("tags").append(e)
       tags.set(a.key, e)
     }
-    const sig = [a.brand.icon, a.brand.name, a.title, a.status, a.sub].join("|")
+    const tone = M.tone(a)
+    const sig = [a.brand.icon, a.brand.name, a.title, tone, a.sub].join("|")
     if (e.dataset.sig !== sig) {
       e.dataset.sig = sig
       const name = el("span", "tn", a.title)
       const dot = el("i", "td")
-      dot.style.background = M.COLORS[a.status]
+      dot.style.background = M.COLORS[tone]
       e.replaceChildren(I.mark(a.brand, 15), name, dot)
-      e.dataset.status = a.status
+      e.dataset.status = tone
       e._w = 0 // measured again on the next frame
+      e._h = 0
     }
     e.title = `${a.brand.name} · ${label(a)}`
     return e
@@ -211,6 +226,10 @@
 
   // each frame: the tags follow their workers; nothing else moves with them
   function place(anchors) {
+    const now = performance.now()
+    const dt = lastPlaceAt ? Math.min(0.05, Math.max(0.001, (now - lastPlaceAt) / 1000)) : 0.016
+    lastPlaceAt = now
+    const alpha = 1 - Math.exp(-22 * dt)
     const seen = new Set()
     // in the small window only the ones that need you keep a name tag
     const few = floatHome ? new Set(state.list.filter((a) => a.status === "waiting" || a.status === "error" || a.key === state.open).map((a) => a.key)) : null
@@ -218,11 +237,15 @@
     for (const p of anchors) {
       const e = tags.get(p.key)
       if (!e || p.visible === false) continue
-      // Hidden labels have zero offsetWidth: measure them invisibly so
-      // collision tests use actual text width, never a guessed 90px.
-      if (e.hidden) { e.style.visibility = "hidden"; e.hidden = false }
-      e._w = e.offsetWidth || 190
-      e.style.visibility = ""
+      // Cache measured dimensions so hidden tags are never unhidden every frame.
+      if (!e._w || !e._h) {
+        const wasHidden = e.hidden
+        if (wasHidden) { e.style.visibility = "hidden"; e.hidden = false }
+        e._w = e.offsetWidth || 190
+        e._h = e.offsetHeight || 22
+        if (wasHidden) e.hidden = true
+        e.style.visibility = ""
+      }
       shown.push({ e, p })
     }
     // with many agents the office can hold more name tags than it can show
@@ -230,29 +253,47 @@
     // are working, are selected/hovered, then the rest by recency
     const box = $("tags")
     const W = box?.clientWidth || 0
+    const H = box?.clientHeight || 0
     const limit = floatHome ? 4 : W < 850 ? 4 : W < 1100 ? 5 : W < 1500 ? 6 : 8
     const rank = new Map()
-    for (const a of state.list) {
+    const order = new Map()
+    state.list.forEach((a, i) => {
+      order.set(a.key, i)
       const r = a.key === state.open || a.key === state.hover ? 0
         : a.status === "waiting" || a.status === "error" ? 1
         : a.status === "thinking" || a.status === "executing" || a.status === "replying" ? 2
         : 3
       rank.set(a.key, r)
-    }
-    shown.sort((a, b) => (rank.get(a.p.key) ?? 3) - (rank.get(b.p.key) ?? 3) || b.p.y - a.p.y)
+    })
+    shown.sort((a, b) => (rank.get(a.p.key) ?? 3) - (rank.get(b.p.key) ?? 3) || (order.get(a.p.key) ?? 999) - (order.get(b.p.key) ?? 999))
     const byKey = new Map(shown.map(it => [it.p.key, it]))
     const arranged = M.layoutTags(shown.filter(it => !few || few.has(it.p.key)).map(it => ({
-      key: it.p.key, x: it.p.x, y: it.p.y, w: it.e._w, h: it.e.offsetHeight || 22,
-    })), W, box?.clientHeight || 0, limit)
+      key: it.p.key, x: it.p.x, y: it.p.y, w: it.e._w, h: it.e._h,
+    })), W, H, limit, tagTarget)
     for (const it of arranged) {
       const e = byKey.get(it.key).e
       seen.add(it.key)
-      const tf = `translate(${Math.round(it.x)}px, ${Math.round(it.y)}px) translate(-50%, -100%)`
+      tagTarget.set(it.key, { x: it.x, y: it.y })
+      let pos = tagPos.get(it.key)
+      if (!pos || e.hidden) {
+        pos = { x: it.x, y: it.y }
+        tagPos.set(it.key, pos)
+      } else {
+        const dx = it.x - pos.x, dy = it.y - pos.y
+        if (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25) {
+          pos.x = it.x; pos.y = it.y
+        } else {
+          pos.x += dx * alpha; pos.y += dy * alpha
+        }
+      }
+      const tf = `translate3d(${pos.x.toFixed(1)}px, ${pos.y.toFixed(1)}px, 0) translate(-50%, -100%)`
       if (e.style.transform !== tf) e.style.transform = tf
     }
+    for (const k of tagTarget.keys()) if (!seen.has(k)) tagTarget.delete(k)
     for (const [k, e] of tags) {
       const hide = !seen.has(k) || (few ? !few.has(k) : false)
       if (e.hidden !== hide) e.hidden = hide
+      if (hide) tagPos.delete(k)
     }
   }
 
@@ -341,7 +382,7 @@
     P.jumpWrap.hidden = true
     P.copy = el("button", "pc")
     P.copy.type = "button"
-    P.copy.addEventListener("click", (e) => { e.stopPropagation(); showCommand(P.copy.dataset.value, P.copy) })
+    P.copy.addEventListener("click", (e) => { e.stopPropagation(); copyCommand(P.copy) })
     P.clear = el("button", "pc")
     P.clear.type = "button"
     P.clear.addEventListener("click", (e) => { e.stopPropagation(); clearAgent(P.clear.dataset.key) })
@@ -371,7 +412,8 @@
     }))
   }
 
-  const ICON = { done: "✓", error: "!", waiting: "?", thinking: "…", executing: "⟳", replying: "✎" }
+  const ICON = { done: "✓", stopped: "■", idle: "–", error: "!", waiting: "?", thinking: "…", executing: "⟳", replying: "✎" }
+  let copiedTimer = 0 // the copy button's "Copied", for copyCommand
   function fillPanel(a) {
     const w = t()
     const setText = (node, s) => { if (node.textContent !== s) node.textContent = s }
@@ -382,8 +424,9 @@
     setText(P.agent, a.brand.name)
     setText(P.when, M.ago(Date.now() - a.at, lang))
     setText(P.title, a.title)
-    P.status.className = "ps " + a.status
-    setText(P.stIcon, ICON[a.status] || "")
+    const tone = M.tone(a)
+    P.status.className = "ps " + tone
+    setText(P.stIcon, ICON[tone] || "")
     setText(P.stText, label(a))
     const more = a.sub === "noprog" || a.sub === "stuck" ? M.duration(Date.now() - a.at, lang)
       : a.status === "executing" && a.since > 3000 ? M.fill(w.ran, M.duration(a.since, lang))
@@ -435,10 +478,15 @@
       P.jumpWrap.dataset.sig = ""
     }
     const copy = a.resume || a.session
-    P.copy.hidden = !copy
-    const box = P.copy.nextElementSibling
-    if (box?.classList.contains("pcopy")) box.remove()
+    // a command shown to select stays through each second's refresh, until
+    // it is no longer this agent's (it vanished at once, enocxzlw on X)
+    let box = P.copy.nextElementSibling
+    if (!box?.classList.contains("pcopy")) box = null
+    else if (box.value !== copy) { box.remove(); box = null }
+    P.copy.hidden = !copy || !!box
     if (copy && P.copy.dataset.value !== copy) {
+      clearTimeout(copiedTimer)
+      P.copy.classList.remove("done")
       P.copy.dataset.value = copy
       P.copy.dataset.label = a.resume ? w.copyResume : w.copySession
       P.copy.textContent = P.copy.dataset.label
@@ -541,8 +589,25 @@
   }
 
   // magpie frames a page with allow="", so a page cannot reach the
-  // clipboard. Show the command selected instead: ⌘C / Ctrl+C copies it
-  // without a step that can only fail.
+  // clipboard: magpie copies it (magpie.copy), as its own copy buttons do,
+  // and the button says it's copied. A magpie without it, or a copy it
+  // refuses, shows the command selected instead, for ⌘C / Ctrl+C.
+  async function copyCommand(btn) {
+    const s = btn.dataset.value
+    if (!s) return
+    if (typeof magpie.copy === "function") {
+      try {
+        await magpie.copy(s)
+        if (btn.dataset.value !== s) return
+        btn.textContent = t().copied
+        btn.classList.add("done")
+        clearTimeout(copiedTimer)
+        copiedTimer = setTimeout(() => { btn.classList.remove("done"); btn.textContent = btn.dataset.label || "" }, 1500)
+        return
+      } catch {}
+    }
+    if (btn.dataset.value === s && !btn.hidden) showCommand(s, btn)
+  }
   function showCommand(s, btn) {
     const box = el("input", "pcopy")
     box.readOnly = true
@@ -583,7 +648,7 @@
       : a.status === "waiting" || a.status === "done" || a.status === "error" ? a.error || a.reply || a.step || a.query
         : a.step || a.query
     set(r.sub, sub)
-    r.badge.style.setProperty("--c", M.COLORS[a.status])
+    r.badge.style.setProperty("--c", M.COLORS[M.tone(a)])
     set(r.badge, label(a))
     set(r.dir, a.project)
     set(r.model, a.model)
@@ -649,7 +714,7 @@
     btn.setAttribute("aria-pressed", String(view.side))
     $("railCount").textContent = state.list.length
     const groups = M.groups(state.list)
-    const sig = JSON.stringify([lang, state.showText, groups.map(g => [g.key, g.list.map(a => [a.key, a.title, label(a), a.status, a.at])])])
+    const sig = JSON.stringify([lang, state.showText, groups.map(g => [g.key, g.list.map(a => [a.key, a.title, label(a), M.tone(a), a.at])])])
     if (sig === railSig) return
     railSig = sig
     const kids = []
@@ -664,7 +729,7 @@
         row.append(I.mark(a.brand, 15))
         row.append(el("span", "rn", a.title || a.project || a.brand.name))
         const st = el("span", "rs", label(a))
-        st.style.color = M.COLORS[a.status]
+        st.style.color = M.COLORS[M.tone(a)]
         row.append(st)
         row.title = `${a.brand.name} · ${label(a)}`
         row.addEventListener("click", (e) => { e.stopPropagation(); open(a.key) })
@@ -985,6 +1050,8 @@
       if (wasText) $("toasts").replaceChildren()
       if (!state.open) clearPanelText()
     }
+    // a worker walks to where its work settles, not to each tool for a second
+    state.list = M.settleActivity(activityMemo, state.list, now)
     const c = M.counts(state.list)
     const set = (id, v) => { const n = $(id); if (n.textContent !== String(v)) n.textContent = v }
     set("nNeed", c.needYou)
@@ -1184,6 +1251,7 @@
     const ph = el("div", "stage-slot", t().floating)
     stage.parentElement.insertBefore(ph, stage)
     floatHome = { parent: ph.parentElement, ph }
+    resetTagLayout()
     $("floatslot").append(stage)
     $("float").hidden = false
     $("float").style.cssText = ""
@@ -1198,6 +1266,7 @@
     floatHome.parent.insertBefore($("stage"), floatHome.ph)
     floatHome.ph.remove()
     floatHome = null
+    resetTagLayout()
     $("float").hidden = true
     $("pip").classList.remove("on")
     $("pip").textContent = t().pip

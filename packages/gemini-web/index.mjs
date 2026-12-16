@@ -1,243 +1,248 @@
-// The Gemini web app (gemini.google.com) as a model provider. Each request
-// is one POST to the app's own StreamGenerate endpoint, read as it
-// streams: no local server, no browser per request, no file upload. A
-// Google account is signed in through a browser window of the plugin's
-// own; without one the app still answers, with the model Google gives
-// visitors. The client's tools are asked for as <tool_call> text blocks
-// and given back as OpenAI tool_calls. See README.md.
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
-import { renew, profileRoot, signIn } from "./browser.mjs"
-import { GeminiError, KNOWN, MODELS, Session } from "./gemini.mjs"
+import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
+import { GeminiError, KNOWN, MODELS, Session, safeFetch } from "./gemini.mjs"
+import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
-import { flatten } from "./prompt.mjs"
+import { TOOL_LIMIT_CORRECTION, flatten, toolsOn } from "./prompt.mjs"
+import { claimsToolLimit, hasToolCall, parse } from "./tool-calls.mjs"
 
-const ID = "gemini-web"
-const BASE = "https://gemini-web.invalid/v1"
-const ANONYMOUS = "anonymous"
-const VISITOR = { "gemini-auto": MODELS["gemini-auto"] }
+const ID = "gemini-web", BASE = "https://gemini-web.invalid/v1", ANONYMOUS = "anonymous"
+const VISITOR = { "gemini-auto": MODELS["gemini-auto"] }, HOLD_SHORT = 240, HOLD_LONG = 1200
+const held = (text) => !hasToolCall(text) && text.length <= HOLD_LONG && (text.length < HOLD_SHORT || claimsToolLimit(text))
 
-const json = (status, message, type) =>
-  new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
-
-// models are offered as text-only, or magpie would ask models.dev about
-// Google's API models of similar ids
-function models(table) {
-  const out = {}
-  for (const [id, m] of Object.entries(table))
-    out[id] = {
-      name: m.name,
-      limit: { context: 128000, output: 32768 },
-      tool_call: true,
-      reasoning: false,
-      attachment: false,
-      modalities: { input: ["text"], output: ["text"] },
-    }
-  return out
+// Retry once when a tool-enabled reply falsely claims tool calls are exhausted instead of calling a tool.
+async function askOnce(ask, prompt, { tools, onUpdate, signal } = {}) {
+  if (!tools) return ask(prompt, { onUpdate, signal })
+  let shown = false
+  const hold = (r) => {
+    if (!shown && held(r.text ?? "")) { if (r.reasoning) onUpdate?.({ text: "", reasoning: r.reasoning }); return }
+    shown = true; onUpdate?.(r)
+  }
+  const first = await ask(prompt, { onUpdate: hold, signal }), text = first.text ?? ""
+  if (shown || text.length > HOLD_LONG || !claimsToolLimit(text) || parse(text).calls.length) return first
+  return ask(prompt + "\n\n" + TOOL_LIMIT_CORRECTION, { onUpdate, signal })
 }
 
-// cookiesOf reads an account's stored sign-in; anonymous has none
+const json = (status, message, type) => new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
+// Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
+const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { context: 128000, output: 32768 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } }]))
+
 export function cookiesOf(auth) {
   if (!auth?.access || auth.access === ANONYMOUS) return null
-  try {
-    const v = JSON.parse(auth.access)
-    return v?.cookies && typeof v.cookies === "object" ? v.cookies : null
-  } catch {
-    return null
-  }
+  try { const v = JSON.parse(auth.access); return v?.cookies && typeof v.cookies === "object" ? v.cookies : null } catch { return null }
 }
 
-// signedIn is the read that ends the sign-in window: Gemini's /app page
-// with the window's cookies, which names an XSRF token only when Gemini
-// takes them as signed in. It never rotates the cookies: the window's
-// browser still holds the same session.
-async function signedIn(cookies, fetchImpl) {
-  const t = await new Session({ cookies, fetchImpl }).page(AbortSignal.timeout(20000))
-  return t.at && t.bl ? t : null
-}
+const signedIn = async (cookies, fetchImpl) => { const t = await new Session({ cookies, fetchImpl }).page(AbortSignal.timeout(20000)); return t.at && t.bl ? t : null }
+const hostOf = (u) => { try { return new URL(u).hostname } catch { return "" } }
 
-const hostOf = (u) => {
-  try {
-    return new URL(u).hostname
-  } catch {
-    return ""
-  }
-}
-
-// signInFailure says why a sign-in window ended without an account. None
-// of these is an expired sign-in: the account was never taken.
-export function signInFailure(r) {
+export function signInFailure(r, minutes = 5) {
   const why = r?.error ? `（${r.error}）` : ""
-  switch (r?.state) {
-    case "away": {
-      const at = hostOf(r.url)
-      return `窗口没有打开 Gemini${at ? `，停在了 ${at}` : ""}${why}。请再试一次，登录后按提示继续，等 Gemini 打开后窗口会自己关闭。`
-    }
-    case "refused":
-      return `窗口里已打开 Gemini，但 magpie 用这次登录读 Gemini 时没有被认作已登录${why}。如果浏览器和 magpie 走的网络或代理不同，请让它们走同一个出口后再试。`
-    default:
-      return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : "五分钟内没有在窗口里登录 Google 账号，请再试一次。"
-  }
+  if (r?.state === "away") { const at = hostOf(r.url); return `窗口没有打开 Gemini${at ? `，停在了 ${at}` : ""}${why}。请再试一次，登录后按提示继续，等 Gemini 打开后窗口会自己关闭。` }
+  if (r?.state === "refused") return `窗口里已打开 Gemini，但 magpie 用这次登录读 Gemini 时没有被认作已登录${why}。如果浏览器和 magpie 走的网络或代理不同，请让它们走同一个出口后再试。`
+  return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : `${minutes} 分钟内没有在窗口里登录 Google 账号，请再试一次。`
 }
 
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot } } = {}) {
-  // one Session per account, kept across requests so the page's tokens
-  // and the account's model list are read once, not per request
-  const sessions = new Map()
-  const tables = new Map()
-  // why the account's list couldn't be read, while no read has worked
-  const unread = new Map()
+export function loginTimeout(cdpURL, value = process.env.GEMINI_WEB_LOGIN_TIMEOUT_MIN) {
+  const minutes = Number.parseInt(String(value ?? ""), 10)
+  return (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60 ? minutes : cdpURL ? 20 : 5) * 60_000
+}
+
+function cdpConfig(address) {
+  if (!address) return { cdp: "", instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。" }
+  const u = URL.canParse(address) ? new URL(address) : null
+  if (!u || u.username || u.password || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) {
+    const error = "GEMINI_WEB_BROWSER_CDP 需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。"
+    return { cdp: "", instructions: error, error }
+  }
+  return { cdp: u.href, instructions: "将在已连接的专用 Chromium 浏览器中打开隔离登录标签页。请在该浏览器中完成 Google 账号登录，进入 Gemini 后登录标签页会自动关闭。" }
+}
+
+export function createPlugin({
+  client, fetchImpl = safeFetch, newId, browser = { signIn, renew, profileRoot }, browserList,
+  cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || "").trim(),
+  defaultBrowser, magpie, credits,
+} = {}) {
+  const sessions = new Map(), tables = new Map(), unread = new Map(), listing = new Map()
+  const remote = cdpConfig(cdpURL), timeout = loginTimeout(cdpURL)
+  // Lazy and memoized: a host that reads prompts while loading must not start a synchronous default-browser probe.
+  let prompt
+  const prompts = () => prompt ??= (() => {
+    if (cdpURL) return []
+    let list = []
+    try { list = browserList ? browserList() : browserCandidates(process.platform, process.env, { ...(defaultBrowser !== undefined ? { defaultBrowser } : {}) }) } catch {}
+    const entries = Array.isArray(list) ? browserSelectEntries(list) : []
+    // One browser needs no choice; 0 lets sign-in report the missing browser.
+    return entries.length >= 2 ? [{ type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options: [autoOption, ...entries] }] : []
+  })()
 
   const sessionFor = (auth) => {
-    const key = auth?.accountId || (cookiesOf(auth) ? auth.refresh : ANONYMOUS) || ANONYMOUS
-    const cookies = cookiesOf(auth)
+    const cookies = cookiesOf(auth), ctxId = auth?.metadata?.browserContextId || ""
+    const key = auth?.accountId || (cookies ? (auth.refresh || ctxId) : ANONYMOUS) || ANONYMOUS
     let s = sessions.get(key)
-    // a new sign-in of the same account replaces the one in memory
     if (s && s.storedAccess !== auth?.access && s.writtenAccess !== auth?.access) s = null
     if (!s) {
-      s = new Session({
-        cookies,
-        fetchImpl,
-        renew: cookies && auth?.refresh ? () => browser.renew(auth.refresh, { before: s.cookies ?? {} }) : null,
-        onCookies: (c) => {
-          const access = JSON.stringify({ cookies: c })
-          s.writtenAccess = access
-          client?.auth
-            ?.set?.({ path: { id: ID }, body: { type: "oauth", access, refresh: auth?.refresh ?? "", expires: 0, accountId: auth?.accountId } })
-            ?.catch?.(() => {})
+      let metadata = auth?.metadata
+      // auth.set replaces the whole entry, so the context and cookies must be saved together.
+      const save = async (c, nextMetadata) => {
+        const access = JSON.stringify({ cookies: c })
+        if (s.writtenAccess === access && nextMetadata === metadata) return
+        const body = { type: "oauth", access, refresh: auth?.refresh ?? "", expires: 0, accountId: auth?.accountId }
+        if (nextMetadata) body.metadata = nextMetadata
+        const result = await client?.auth?.set?.({ path: { id: ID }, body })
+        if (result?.error) throw result.error
+        s.writtenAccess = access
+      }
+      const renewCdp = () => browser.renew("", {
+        before: s.cookies, cdpURL: remote.cdp, browserContextId: metadata.browserContextId,
+        onRecovered: async (fresh, browserContextId) => {
+          const page = await signedIn(fresh, fetchImpl)
+          if (!page || (auth.accountId?.includes("@") && page.email.toLowerCase() !== auth.accountId.toLowerCase())) return false
+          const next = { ...metadata, browserContextId }
+          await save({ ...s.cookies, ...fresh }, next)
+          if (!auth.accountId && !auth.refresh) {
+            sessions.delete(metadata.browserContextId)
+            sessions.set(browserContextId, s)
+          }
+          metadata = next
+          return true
         },
       })
-      s.storedAccess = auth?.access
-      sessions.set(key, s)
+      // Keep CDP accounts bound to CDP and local accounts bound to local profiles so env changes never cross modes.
+      const renewFn = !cookies ? null
+        : ctxId ? (remote.cdp ? renewCdp : null)
+        : (!remote.cdp && auth?.refresh ? async () => {
+          const pinned = auth?.metadata?.browser
+          // A pick that was uninstalled cannot silently fall back to another browser for this profile.
+          if (pinned) {
+            try { validateBrowserExecutable(pinned) }
+            catch { throw new GeminiError(`续期浏览器不可用：${pinned}。请重新登录并选择一个本机可用的浏览器。`, { code: "gemini_signed_out", status: 401, signIn: true }) }
+          }
+          return browser.renew(auth.refresh, { before: s.cookies ?? {}, browser: pinned })
+        } : null)
+      s = new Session({
+        cookies, fetchImpl, renew: renewFn,
+        onCookies: (c) => save(c, metadata).catch(() => {}),
+      })
+      s.storedAccess = auth?.access; sessions.set(key, s)
     }
     return { key, s }
   }
 
-  const tableFor = (key, s) => (s.signedIn ? tables.get(key) ?? MODELS : VISITOR)
-
   const listFor = async (auth) => {
     const { key, s } = sessionFor(auth)
     if (!s.signedIn) return { table: VISITOR, read: true }
-    try {
-      const read = await s.models({ signal: AbortSignal.timeout(20000) })
-      tables.set(key, read)
-      unread.delete(key)
-      return { table: read, read: true }
-    } catch (e) {
-      if (!tables.has(key)) unread.set(key, String(e?.message ?? e))
+    if (!listing.has(key)) {
+      listing.set(key, (async () => {
+        try { const read = await s.models({ signal: AbortSignal.timeout(20000) }); tables.set(key, read); unread.delete(key); return { table: read, read: true } }
+        catch (e) { if (!tables.has(key)) unread.set(key, String(e?.message ?? e)) }
+        return { table: tables.get(key) ?? MODELS, read: tables.has(key) }
+      })().finally(() => listing.delete(key)))
     }
-    return { table: tables.get(key) ?? MODELS, read: tables.has(key) }
+    return listing.get(key)
   }
 
-  const failed = (e) => {
-    if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
-    if (e?.signIn) throw Object.assign(new Error(e.message), { signIn: "expired" })
-    return json(e?.status ?? 502, String(e?.message ?? e), e?.code ?? "gemini_error")
+  const checkin = async getAuth => {
+    const account = await getAuth()
+    return checkCredits(account, cookiesOf(account)?.["__Secure-1PSID"], magpie.checkinActionRequired === true, credits)
   }
 
   return {
     config: async (cfg) => {
-      cfg.provider ??= {}
-      cfg.provider[ID] ??= { name: "Gemini 网页版", npm: "@ai-sdk/openai-compatible", api: BASE }
+      cfg.provider ??= {}; cfg.provider[ID] ??= { name: "Gemini 网页版", npm: "@ai-sdk/openai-compatible", api: BASE }
       cfg.provider[ID].models = { ...models(MODELS), ...(cfg.provider[ID].models ?? {}) }
     },
-    // each account is offered what its own model picker shows
     provider: {
       id: ID,
       async models(_given, { auth } = {}) {
-        const { table, read } = await listFor(auth)
-        const out = models(table)
+        const { table, read } = await listFor(auth), out = models(table)
         if (!read) out[Symbol.for("magpie.fellBack")] = true
         return out
       },
     },
     auth: {
-      provider: ID,
-      maxConcurrency: 2,
+      provider: ID, maxConcurrency: 2,
+      ...(magpie ? { checkin } : {}),
       methods: [
         {
-          type: "oauth",
-          label: "在单独的浏览器窗口登录 Google 账号",
-          authorize: async () => ({
-            url: "",
-            method: "auto",
-            instructions: "将打开一个单独的 Chrome 窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。",
+          type: "oauth", label: cdpURL ? "在共享浏览器中登录 Google 账号" : "在单独的浏览器窗口登录 Google 账号", get prompts() { return prompts() },
+          authorize: async (inputs) => ({
+            url: "", method: "auto", instructions: remote.instructions,
             callback: async () => {
-              const profile = join(browser.profileRoot(), randomBytes(6).toString("hex"))
-              let r
-              try {
-                r = await browser.signIn(profile, { ready: (cookies) => signedIn(cookies, fetchImpl) })
-              } catch (e) {
-                return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) }
+              if (remote.error) return { type: "failed", error: remote.error }
+              const picked = typeof inputs?.browser === "string" ? inputs.browser.trim() : ""
+              const explicit = picked && picked !== AUTO_BROWSER ? picked : undefined
+              if (explicit && !remote.cdp) {
+                try { validateBrowserExecutable(explicit) } catch (e) { return { type: "failed", error: e.message } }
               }
-              if (!r?.cookies) return { type: "failed", error: signInFailure(r) }
-              const { cookies, ready: t } = r
-              const who = t.email || "Google 账号"
-              return { type: "success", access: JSON.stringify({ cookies }), refresh: profile, expires: 0, accountId: who, name: who }
+              const profile = remote.cdp ? "" : join(browser.profileRoot(), randomBytes(6).toString("hex"))
+              let r
+              try { r = await browser.signIn(profile, { timeout, ready: (cookies) => signedIn(cookies, fetchImpl), browser: explicit, cdpURL: remote.cdp }) }
+              catch (e) { return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) } }
+              if (!r?.cookies) return { type: "failed", error: signInFailure(r, timeout / 60_000) }
+              const who = r.ready.email || "Google 账号"
+              // Only an explicit pick is pinned: automatic discovery stays free to follow a changed default browser.
+              const metadata = { ...(explicit ? { browser: explicit } : {}), ...(r.browserContextId ? { browserContextId: r.browserContextId } : {}) }
+              return { type: "success", access: JSON.stringify({ cookies: r.cookies }), refresh: profile, expires: 0, accountId: who, name: who, ...(Object.keys(metadata).length ? { metadata } : {}) }
             },
           }),
         },
         {
-          type: "oauth",
-          label: "不登录使用",
-          authorize: async () => ({
-            url: "",
-            method: "auto",
-            instructions: "不登录时，Gemini 网页版只给访客的模型（目前是 3.5 Flash-Lite）。",
-            callback: async () => ({ type: "success", access: ANONYMOUS, refresh: "", expires: 0, accountId: ANONYMOUS, name: "访客（未登录）" }),
-          }),
+          type: "oauth", label: "不登录使用",
+          authorize: async () => ({ url: "", method: "auto", instructions: "不登录时，Gemini 网页版只给访客的模型（目前是 3.5 Flash-Lite）。", callback: async () => ({ type: "success", access: ANONYMOUS, refresh: "", expires: 0, accountId: ANONYMOUS, name: "访客（未登录）" }) }),
         },
       ],
       loader: async (getAuth) => ({
-        baseURL: BASE,
-        apiKey: "gemini-web",
+        baseURL: BASE, apiKey: "gemini-web",
         async fetch(input, init = {}) {
           const request = input instanceof Request ? new Request(input, init) : null
-          const url = new URL(request ? request.url : String(input))
-          const method = request ? request.method : init.method ?? "GET"
-          if (url.origin !== new URL(BASE).origin || !url.pathname.endsWith("/chat/completions") || method !== "POST")
-            return json(404, "Gemini 网页版只提供 chat/completions。", "not_found")
+          const url = new URL(request ? request.url : String(input)), method = request ? request.method : init.method ?? "GET"
+          if (url.origin !== new URL(BASE).origin || !url.pathname.endsWith("/chat/completions") || method !== "POST") return json(404, "Gemini 网页版只提供 chat/completions。", "not_found")
           const signal = request ? request.signal : init.signal
           let body
-          try {
-            body = JSON.parse(request ? await request.text() : typeof init.body === "string" ? init.body : await new Response(init.body).text())
-          } catch {
-            return json(400, "请求不是 JSON。", "invalid_request_error")
-          }
-          const auth = await getAuth()
-          const { key, s } = sessionFor(auth)
-          const model = String(body.model ?? "gemini-auto").replace(/^gemini-web\//, "")
-          let table = tableFor(key, s)
+          try { body = JSON.parse(request ? await request.text() : typeof init.body === "string" ? init.body : await new Response(init.body).text()) }
+          catch { return json(400, "请求不是 JSON。", "invalid_request_error") }
+          const auth = await getAuth(), { key, s } = sessionFor(auth), model = String(body.model ?? "gemini-auto").replace(/^gemini-web\//, "")
+          let table = s.signedIn ? (tables.get(key) ?? MODELS) : VISITOR
           if (!table[model] && s.signedIn && !tables.has(key)) table = (await listFor(auth)).table
-          // with no list read, the account's models are unknown, not the
-          // built-in ones: a model the plugin knows goes to Google (#1968)
-          const unknown = s.signedIn && !tables.has(key)
-          const m = table[model] ?? (unknown ? KNOWN[model] : undefined)
+          const unknown = s.signedIn && !tables.has(key), m = table[model] ?? (unknown ? KNOWN[model] : undefined)
           if (!m) {
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
           }
-          const prompt = flatten(body)
-          const id = "chatcmpl-" + Math.random().toString(36).slice(2)
-          const promptTokens = () => Math.ceil(prompt.length / 3)
-          // a visitor is given what Google gives visitors: no picker header
-          const pick = s.signedIn ? m : {}
+          const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
+          const ask = (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} }), tools = toolsOn(body)
           try {
-            if (body.stream)
-              return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => s.ask(prompt, { model: pick, signal: sig, onUpdate }) })
-            const final = await s.ask(prompt, { model: pick, signal })
-            return Response.json(completion({ id, model, final, promptTokens: promptTokens(), newId }))
+            if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
+            return Response.json(completion({ id, model, final: await askOnce(ask, prompt, { tools, signal }), promptTokens: promptTokens(), newId }))
           } catch (e) {
-            return failed(e)
+            if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
+            if (e?.signIn) throw Object.assign(new Error(e.message), { signIn: "expired" })
+            return json(e?.status ?? 502, String(e?.message ?? e), e?.code ?? "gemini_error")
           }
         },
       }),
     },
   }
 }
-
-export default async function GeminiWebProvider({ client } = {}) {
-  return createPlugin({ client })
+const CREDITS_ACTION = {
+  id: "ai-studio-credits", label: "AI Studio API credits", labels: { zh: "AI Studio API 抵扣金" },
+  confirm: "Open Google’s AI Studio credit instructions in your default browser? Check the primary subscriber account and keep Auto-apply checked for future monthly credits.",
+  confirms: { zh: "在默认浏览器中打开 AI Studio 抵扣金领取说明？请确认登录的是主订阅账号，首次领取时保留自动应用选项，后续抵扣金将按月入账。" },
 }
+// OpenCode 2.x reads prompts synchronously while registering its transform, so its load must not probe the registry.
+const readsPromptsAtSetup = (input) => Boolean(input) && "project" in input && input.project && typeof input.project === "object" &&
+  input.project.id === undefined && input.serverUrl === undefined && !input.magpie
 
-export const _internal = { createPlugin, models, BASE, ID, GeminiError }
+export default async function GeminiWebProvider(input = {}) {
+  const { client, magpie } = input
+  const plugin = createPlugin({ client, magpie, ...(readsPromptsAtSetup(input) ? { defaultBrowser: null } : {}) })
+  if (!magpie?.cardActions) return plugin
+  plugin.auth.usage = async (getAuth) => { const a = await getAuth(); return { user: a?.accountId, signIn: "kept", windows: [], actions: cookiesOf(a) ? [CREDITS_ACTION] : [] } }
+  plugin.auth.action = async (getAuth, _provider, { id }) => {
+    if (id !== CREDITS_ACTION.id || !cookiesOf(await getAuth())) throw new Error("此账号无法打开 AI Studio 抵扣金领取说明。")
+    return { url: "https://aistudio.google.com/docs/google-ai-plans", message: "In AI Studio, select Claim monthly credits and keep Auto-apply checked.", messages: { zh: "在 AI Studio 中选择「Claim monthly credits」，保留自动应用选项。" } }
+  }
+  return plugin
+}
+export const _internal = { createPlugin, loginTimeout, models, BASE, ID, GeminiError, browserName, askOnce }

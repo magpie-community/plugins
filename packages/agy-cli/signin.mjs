@@ -3,16 +3,20 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { accountsDir, currentHome, dropHome, homeOf, newHome, tokenFile } from "./account.mjs"
+import { accountsDir, currentHome, dropHome, homeOf, newHome, onUnified, readTokenText, writeTokenText } from "./account.mjs"
 
 // What agy's own sign-in looks like on this computer, read without running
 // agy. agy keeps its Google token in the system keyring through go-keyring,
 // under service "gemini" and user "antigravity": on macOS a generic
 // password `security` wrote (so `security` reads it back without a prompt),
 // on Windows the generic credential "gemini:antigravity" in Credential
-// Manager. The value is JSON (on macOS behind "go-keyring-base64:"):
+// Manager. agy 1.5.30 and later sign in on a "unified" track under user
+// "antigravity-unified", and read that entry while the empty flag file
+// ~/.gemini/antigravity-unified-session is there, the old one while it
+// isn't (plugins#2578; keyringUsers). The value is JSON (on macOS behind
+// "go-keyring-base64:"):
 //   {"token":{"access_token","refresh_token","expiry","expires_in","token_type"},
-//    "auth_method":"consumer","id_token_email":…}
+//    "auth_method":"consumer","id_token_email":…, "unified":true on the new track}
 //
 // Why this exists: an agy that isn't signed in, or whose sign-in Google no
 // longer takes, starts its own Google sign-in when it runs, and on Windows
@@ -32,6 +36,7 @@ import { accountsDir, currentHome, dropHome, homeOf, newHome, tokenFile } from "
 
 const SERVICE = "gemini"
 const USER = "antigravity"
+const UNIFIED = "antigravity-unified"
 const READ_TIMEOUT_MS = 10_000
 // A sign-in is read again after this long; reading it on Windows starts
 // PowerShell, so a burst of requests and listings shares one read.
@@ -43,8 +48,9 @@ const ENV_SIGN_INS = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "GOOGL
 // PowerShell reads the credential through CredReadW. CREDENTIALW is
 // Flags, Type, TargetName, Comment, LastWritten (8 bytes),
 // CredentialBlobSize, CredentialBlob: the blob's size and pointer offsets
-// follow the pointer size.
-export const WINDOWS_SCRIPT = `
+// follow the pointer size. Each of users is tried in turn, the next only
+// where one isn't there (1168, ERROR_NOT_FOUND).
+export const windowsScript = (users) => `
 $ErrorActionPreference = 'Stop'
 Add-Type -Namespace MagpieAgy -Name Cred -MemberDefinition @'
 [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -53,11 +59,13 @@ public static extern bool CredRead(string target, int type, int flags, out IntPt
 public static extern void CredFree(IntPtr cred);
 '@
 $p = [IntPtr]::Zero
-if (-not [MagpieAgy.Cred]::CredRead('${SERVICE}:${USER}', 1, 0, [ref]$p)) {
+$found = $false
+foreach ($t in @(${users.map((u) => `'${SERVICE}:${u}'`).join(", ")})) {
+  if ([MagpieAgy.Cred]::CredRead($t, 1, 0, [ref]$p)) { $found = $true; break }
   $e = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-  if ($e -eq 1168) { 'MISSING' } else { "ERROR $e" }
-  exit 0
+  if ($e -ne 1168) { "ERROR $e"; exit 0 }
 }
+if (-not $found) { 'MISSING'; exit 0 }
 try {
   $ptr = [IntPtr]::Size
   $sizeAt = 8 + 2 * $ptr + 8
@@ -70,6 +78,20 @@ try {
   'OK ' + [Convert]::ToBase64String($bytes)
 } finally { [MagpieAgy.Cred]::CredFree($p) }
 `
+export const WINDOWS_SCRIPT = windowsScript([USER, UNIFIED])
+
+// keyringUsers are agy's keyring entries, the one agy reads first: the
+// unified one while the flag is in the user's home, the old one while it
+// isn't. null when the flag can't be looked at: which one agy reads isn't
+// known. With no home to look in, the old one first.
+export function keyringUsers(home) {
+  if (!home) return [USER, UNIFIED]
+  try {
+    return onUnified(path.join(home, ".gemini", UNIFIED + "-session")) ? [UNIFIED, USER] : [USER, UNIFIED]
+  } catch {
+    return null
+  }
+}
 
 function run(file, args) {
   return new Promise((resolve) => {
@@ -136,6 +158,24 @@ export function heldByAnother(stored, saved) {
   return Boolean(now && was && now !== was)
 }
 
+// anotherAccount says sign-in b is another Google account than sign-in a
+// (both storedSignIn reads), false when either can't name its account: a
+// renewed token is the same account, and an agy started on a stays on it.
+export function anotherAccount(a, b) {
+  const was = a?.state === "present" && typeof a.who === "string" ? a.who : ""
+  const now = b?.state === "present" && typeof b.who === "string" ? b.who : ""
+  return Boolean(was && now && was !== now)
+}
+
+// anotherSignIn is anotherAccount, or, where either doesn't name its
+// account, another sign-in (its fp): what was learned of a's account is
+// not b's.
+export function anotherSignIn(a, b) {
+  if (a?.state !== "present" || b?.state !== "present") return false
+  if (a.who && b.who) return a.who !== b.who
+  return Boolean(a.fp && b.fp && a.fp !== b.fp)
+}
+
 // ownerUnknown says agy's own sign-in (stored, a storedSignIn read, null
 // before the first) can't say which Google account it is: not read yet,
 // unreadable, or stored without id_token_email. agy 1.5.18 writes that
@@ -196,7 +236,7 @@ export function keptFor(email, env) {
   const home = keptHome(email, env)
   if (!home) return null
   let raw
-  try { raw = fs.readFileSync(tokenFile(home), "utf8") } catch { return null }
+  try { raw = readTokenText(home) } catch { return null }
   const s = parseStored(raw)
   return s.state === "present" && s.canRenew && s.who === whoOf(email) ? home : null
 }
@@ -211,7 +251,7 @@ export function keptOthers(email, env) {
     const home = isKeptId(id) ? homeOf(id, env) : null
     if (!home) continue
     let raw
-    try { raw = fs.readFileSync(tokenFile(home), "utf8") } catch { continue }
+    try { raw = readTokenText(home) } catch { continue }
     const s = parseStored(raw)
     if (s.state === "present" && s.who && s.who !== who) return true
   }
@@ -233,11 +273,7 @@ export async function homeForOwn(email, opts = {}) {
     if (s.state !== "present" || !s.canRenew || !value?.token) return null
     if (s.who && email && s.who !== whoOf(email)) return null
     account = newHome(opts.env)
-    const file = tokenFile(account.home)
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    const tmp = `${file}.magpie-${process.pid}-${Date.now()}`
-    fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 })
-    fs.renameSync(tmp, file)
+    writeTokenText(account.home, JSON.stringify(value))
     return account
   } catch {
     if (account) dropHome(account.home)
@@ -262,17 +298,15 @@ export async function keepOwn(email, stored, opts = {}) {
     const value = decodeStored(v.raw)
     if (now.state !== "present" || now.who !== who || !now.canRenew || !value?.token) return false
     const home = keptHome(email, opts.env)
-    const file = tokenFile(home)
     const text = JSON.stringify(value)
     let had = null
-    try { had = fs.readFileSync(file, "utf8") } catch {}
+    try { had = readTokenText(home) } catch {}
     if (had !== text) {
-      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 })
       fs.chmodSync(home, 0o700)
-      // agy in that home reads (and renews) the file: it never sees half
-      const tmp = `${file}.magpie-${process.pid}-${Date.now()}`
-      fs.writeFileSync(tmp, text, { mode: 0o600 })
-      fs.renameSync(tmp, file)
+      // agy in that home reads (and renews) the file, on the sign-in's
+      // own track: it never sees half
+      writeTokenText(home, text)
     }
     keptFrom.set(key, stored.fp)
     return true
@@ -296,7 +330,7 @@ async function readStoredValue({ platform = process.platform, exec = run, env = 
   // sign-in in a file there, the same JSON
   if (home) {
     try {
-      return { raw: await fs.promises.readFile(tokenFile(home), "utf8") }
+      return { raw: readTokenText(home) }
     } catch (error) {
       return { state: error?.code === "ENOENT" ? "missing" : "unknown" }
     }
@@ -305,15 +339,22 @@ async function readStoredValue({ platform = process.platform, exec = run, env = 
   if (env.AGY_BRIDGE_STORED_SIGNIN === "skip") return { state: "unknown" }
   // agy signs in with these instead of a stored Google sign-in
   if (ENV_SIGN_INS.some((name) => env[name])) return { state: "unknown" }
+  const users = keyringUsers(env.HOME || env.USERPROFILE || (env === process.env ? os.homedir() : ""))
+  if ((platform === "darwin" || platform === "win32") && !users) return { state: "unknown" }
   if (platform === "darwin") {
-    const r = await exec("/usr/bin/security", ["find-generic-password", "-s", SERVICE, "-a", USER, "-w"])
-    if (r.code === 0) return { raw: r.stdout }
+    let r
+    for (const user of users) {
+      r = await exec("/usr/bin/security", ["find-generic-password", "-s", SERVICE, "-a", user, "-w"])
+      if (r.code === 0) return { raw: r.stdout }
+      // 44: errSecItemNotFound, the next entry is read; anything else
+      // says nothing of the next
+      if (r.code !== 44) break
+    }
     if (await loginKeychainOutOfReach({ exec, env })) return { state: "unreachable" }
-    // 44: errSecItemNotFound
     return { state: r.code === 44 ? "missing" : "unknown" }
   }
   if (platform === "win32") {
-    const r = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_SCRIPT])
+    const r = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", windowsScript(users)])
     // the answer is the last line; anything PowerShell said before it isn't
     const out = r.stdout.trim().split(/\r?\n/).at(-1)?.trim() ?? ""
     if (r.code !== 0) return { state: "unknown" }
@@ -328,7 +369,7 @@ async function readStoredValue({ platform = process.platform, exec = run, env = 
   const own = env.HOME || (env === process.env ? os.homedir() : "")
   if (own) {
     try {
-      return { raw: await fs.promises.readFile(tokenFile(own), "utf8") }
+      return { raw: readTokenText(own) }
     } catch {}
   }
   return { state: "unknown" }
@@ -423,6 +464,30 @@ export function cannotSignIn(s) {
   if (s?.state === "unreachable") return OUT_OF_REACH
   if (s?.state === "present" && !s.canRenew && s.expired) return "agy's sign-in has expired"
   return ""
+}
+
+// renewalStalled is whether agy's output, its diagnostic log lines
+// included, says agy's renewal of its stored sign-in never got Google's
+// answer: a line about the renewal (its token refresh, keyringAuth, the
+// token endpoint) that names a failure on the way (a 5xx from a proxy or
+// gateway, a timeout, DNS, a refused or reset connection), and nothing in
+// it that is Google's own refusal of the sign-in (invalid_grant, a revoked
+// token). agy then says it needs a sign-in, or waits on one, while the
+// refresh token still holds (TODD257, plugins#2304):
+//   token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway
+//   keyringAuth: timed out after 10s, skipping keyring auth
+const GLOG_PREFIX = /^\s*[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]]+\]\s*/
+const RENEWING = /\btoken refresh|\brefresh(?:ing)? (?:the )?(?:access |oauth )?token|keyringAuth|\bsaved token\b|oauth2\.googleapis\.com|\btoken source\b/i
+const IN_TRANSIT = /\bbad gateway\b|\bservice unavailable\b|\bgateway time-?out\b|\binternal server error\b|\b50[0-4]\b|\btimed out\b|\btimeout\b|\bdeadline exceeded\b|\bno such host\b|\bconnection (?:refused|reset)\b|\bnetwork is unreachable\b|\bEOF\b|\bproxyconnect\b|\btls handshake\b|\bskipping keyring auth\b/i
+const GOOGLE_ENDED = /\binvalid_grant\b|\b(?:invalid|unauthorized)_client\b|\brevoked\b/i
+
+export function renewalStalled(output) {
+  const text = String(output ?? "")
+  if (!text || GOOGLE_ENDED.test(text)) return false
+  return text.split(/\r?\n/).some((raw) => {
+    const line = raw.replace(GLOG_PREFIX, "")
+    return RENEWING.test(line) && IN_TRANSIT.test(line)
+  })
 }
 
 // Sign-ins agy was found unable to use (a run it failed in a way only a

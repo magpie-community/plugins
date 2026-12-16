@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.31
+
+- Command Code now refuses Go keys sent with a CLI older than 1.96.0
+  (403 `upgrade_required`, "This version of Command Code is no longer
+  supported. Upgrade to the latest version (1.96.0 or later) to keep using
+  the $1 Go plan"). The plugin now speaks as command-code 1.96.1: Go's
+  requests go to `POST /v1/generate`, whoami, billing and web search use
+  their `/v1` routes too, and every request carries
+  `x-command-code-version: 1.96.1` with `x-cli-surface: cli`.
+
+## 0.1.30
+
+- A Google model's tool schema whose `$defs` refs loop through required
+  fields (Codex's `request_environment_input`, a JSON value whose object
+  branch's `additionalProperties` refers back) is sent with that loop
+  broken, the least it can be: a required property becomes optional, an
+  array's `minItems` goes, or the looping `additionalProperties` goes.
+  Vertex answers such a loop 400 "ref loops are only supported if they
+  include optional or nullable property values" for the whole request
+  (plugins#2183, viowai). Every other schema goes as it came.
+
 ## 0.1.29
 
 - Claude Code's billing line (`x-anthropic-billing-header: …; cch=…;`)

@@ -10,12 +10,12 @@ afterEach(() => {
   _internal.subsSeen.clear()
 })
 
-// ask sends a chat completion as a Go account, /alpha/generate answering
+// ask sends a chat completion as a Go account, /v1/generate answering
 // with reply.
 async function ask(reply, stream = false) {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/generate") return reply()
+    if (path === "/v1/generate") return reply()
     return new Response("", { status: 404 })
   }
   const auth = { type: "api", key: "go-key", metadata: { plan: "Go" } }
@@ -29,7 +29,7 @@ async function ask(reply, stream = false) {
 }
 
 // asks as ask does, with every answer's X-Magpie-Sign-In
-async function signIn(reply, plan = "Go", path = "/alpha/generate") {
+async function signIn(reply, plan = "Go", path = "/v1/generate") {
   globalThis.fetch = async (url) => (new URL(String(url)).pathname === path ? reply() : new Response("", { status: 404 }))
   const auth = { type: "api", key: "key", metadata: { plan } }
   const hooks = await CommandCodePlugin()
@@ -60,7 +60,7 @@ test("an error line before any content keeps its status", async () => {
   expect(await ask(() => new Response(line + "\n"), true)).toEqual({ status: 429, message: "RATE_LIMITED: slow down" })
 })
 
-// a 401 of /alpha/generate's (cmdFailure) or of the Provider API's goes on
+// a 401 of /v1/generate's (cmdFailure) or of the Provider API's goes on
 // with the account kept while whoami doesn't refuse the key too (here it
 // answers 404); one it refuses is signed out (signed-out.test.mjs)
 test("a Go key Command Code turns away is a 401, the account kept", async () => {

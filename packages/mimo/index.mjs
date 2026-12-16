@@ -38,6 +38,14 @@ const TP_LIFE = 60 * 60 * 1000 // this long, an account the app refused is asked
 const baseOf = (region) => HOSTS[String(region ?? "").trim().toUpperCase()] ?? ""
 const deviceId = () => "pc_" + randomBytes(16).toString("hex")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// onAccount is a URL on account.xiaomi.com, where Xiaomi's sign-in page is
+const onAccount = (url) => {
+  try {
+    return new URL(url).host.toLowerCase() === new URL(ACCOUNT).host
+  } catch {
+    return false
+  }
+}
 
 // the account server's JSON comes after a "&&&START&&&" guard
 function accountJSON(text) {
@@ -141,19 +149,32 @@ async function session(creds, base) {
     if (next.protocol === "http:" && bu.protocol === "https:" && next.host.toLowerCase() === bu.host.toLowerCase()) next.protocol = "https:"
     url = next.href
   }
-  const text = await res.text()
+  let text
+  try {
+    text = await res.text()
+  } catch (e) {
+    throw new Error("Xiaomi MiMo sign-in: " + (e?.message ?? e))
+  }
+  // Only a clear answer is a sign-in gone; a reply that can't be read (a
+  // 5xx page, a cut-off body) is unknown, and the sign-in is kept.
+  if (onAccount(url)) {
+    // Xiaomi kept the browser on its sign-in page rather than sending it
+    // back to the server: the passToken no longer signs the account on
+    if (res.status < 300 || res.status === 401 || res.status === 403) throw new Lapsed("Xiaomi MiMo: the Xiaomi sign-in has lapsed; sign in again")
+    throw new Error(`Xiaomi MiMo sign-in: account.xiaomi.com answered ${statusLine(res.status)}`)
+  }
   let me
   try {
     me = JSON.parse(text)
-  } catch {
-    // Xiaomi's sign-in page, not the server's answer: the passToken no
-    // longer signs the account on
-    throw new Lapsed("Xiaomi MiMo: the Xiaomi sign-in has lapsed; sign in again")
-  }
+  } catch {}
   if (res.status === 403 || me?.code === 403 || me?.code === 46109) {
     throw new Error("Xiaomi MiMo doesn't serve this Xiaomi account (its region isn't served here)")
   }
-  if (me?.code !== 0 || !String(me?.data?.userId ?? "")) throw new Lapsed("Xiaomi MiMo: the Xiaomi sign-in has lapsed; sign in again")
+  // the server, back from /sts, says the account isn't signed in
+  if (res.status === 401 || me?.code === 401) throw new Lapsed("Xiaomi MiMo: the Xiaomi sign-in has lapsed; sign in again")
+  if (res.status >= 300 || me?.code !== 0 || !String(me?.data?.userId ?? "")) {
+    throw new Error(`Xiaomi MiMo sign-in: ${vendorError(text, statusLine(res.status))}`)
+  }
   const cookies = {}
   for (const c of jar.for(bu.href)) cookies[c.name] = c.value
   if (!Object.keys(cookies).length) throw new Error("Xiaomi MiMo sign-in: the server set no session")
@@ -231,6 +252,27 @@ function cookieHeader(cookies) {
   const parts = first.filter((k) => k in cookies).map((k) => `${k}=${cookies[k]}`)
   for (const [k, v] of Object.entries(cookies)) if (!first.includes(k)) parts.push(`${k}=${v}`)
   return parts.join("; ")
+}
+
+// pageOf asks the MiMo server for a page with the session, following its
+// redirects as a browser would, but never onto account.xiaomi.com: a page
+// that sends the session there is turned away (toSignIn). text is the
+// page's body, "" when turned away.
+async function pageOf(url, cookies) {
+  const signal = AbortSignal.timeout(20_000)
+  const home = new URL(url).host
+  for (let hop = 0; ; hop++) {
+    if (hop > 10) throw new Error("Xiaomi MiMo: too many redirects")
+    const headers = { ...appHeaders() }
+    if (new URL(url).host === home) headers.Cookie = cookieHeader(cookies)
+    const res = await fetch(url, { headers, redirect: "manual", signal })
+    const loc = res.headers.get("location")
+    if (res.status < 300 || res.status >= 400 || !loc) return { res, text: await res.text(), toSignIn: false }
+    await res.arrayBuffer().catch(() => {})
+    const next = new URL(loc, url)
+    if (onAccount(next.href)) return { res, text: "", toSignIn: true }
+    url = next.href
+  }
 }
 
 // The sign-in is kept as OpenCode keeps an OAuth one: refresh is the
@@ -545,18 +587,16 @@ export const MimoAuthPlugin = async ({ client }) => {
         throw e
       }
       if (s.renewed) read.signIn = "renewed"
-      const res = await fetch(s.creds.base.replace(/\/+$/, "") + path, {
-        headers: { Cookie: cookieHeader(s.cookies), ...appHeaders() },
-        signal: AbortSignal.timeout(20_000),
-      })
-      const text = await res.text()
+      const { res, text, toSignIn } = await pageOf(s.creds.base.replace(/\/+$/, "") + path, s.cookies)
       let env
       try {
         env = JSON.parse(text)
       } catch {}
       const bad = !env || typeof env !== "object" || Array.isArray(env) || (env.code != null && !Number.isInteger(env.code)) || (env.msg != null && typeof env.msg !== "string")
-      if (res.status === 401 || (res.status === 200 && bad)) {
-        // a session gone stale, or a redirect to Xiaomi's sign-in
+      // a session gone stale, or a redirect to Xiaomi's sign-in; a page
+      // that can't be read (a 5xx, a cut-off body) is an error, the
+      // sign-in kept
+      if (res.status === 401 || toSignIn) {
         if (t === 0) continue
         read.signIn = "expired"
         throw new SignInGone(`${s.creds.userId}: the Xiaomi MiMo sign-in has expired — sign in again`)

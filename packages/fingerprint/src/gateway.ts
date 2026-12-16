@@ -9,6 +9,30 @@ import { boundedText } from './http';
 export function accountHeader(account: string) {
   return /^[\x20-\x7e]*$/.test(account) ? account : encodeURIComponent(account);
 }
+
+const utf8Fatal = new TextDecoder('utf-8', { fatal: true });
+
+/**
+ * Magpie's Go gateway writes X-Magpie-Model and X-Magpie-Provider as raw UTF-8
+ * bytes on the wire, while WHATWG fetch exposes response headers as ISO-8859-1
+ * ByteStrings (one code unit per byte). Decode valid UTF-8 byte sequences back
+ * to text so non-ASCII provider or model IDs match the UTF-8 JSON target.
+ */
+export function decodeHeaderValue(value: string | null): string | undefined {
+  if (!value) return undefined;
+  if (/^[\x00-\x7f]*$/.test(value)) return value;
+  const bytes = new Uint8Array(value.length);
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code > 0xff) return value;
+    bytes[i] = code;
+  }
+  try {
+    return utf8Fatal.decode(bytes);
+  } catch {
+    return value;
+  }
+}
 export class Gateway {
   constructor(
     readonly url: string,

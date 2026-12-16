@@ -58,9 +58,12 @@ produce the same build.
 
 The plugin page service listens on `3488` by default and uses Magpie's gateway
 at `http://127.0.0.1:3425`. Opening or refreshing the page never downloads
-reference data. **Download reference data** explicitly fetches a fresh snapshot;
-starting a run downloads one only when no usable snapshot is cached. There is
-no background refresh. The default primary source is
+reference data. **Download reference data** explicitly fetches a fresh snapshot.
+Starting a run downloads one when no usable snapshot is cached, and when the
+cached one was last checked over a day ago it first asks the source whether a
+newer one exists (bundle.json, about 10 KB) and downloads it if so. A source
+that can't be reached leaves the run on the cached snapshot. There is no
+background refresh. The default primary source is
 `https://lm.ikale.io/data/`; its fallback is
 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client's
 IP address. Reference downloads carry no provider credentials, model ids,

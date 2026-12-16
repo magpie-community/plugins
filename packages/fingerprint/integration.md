@@ -105,8 +105,12 @@ directory for fully offline scoring. Each batch retains its loaded detector inst
 
 Opening/refreshing the page reads only the configured gateway and local history.
 `POST /api/bank/download` is the explicit download/refresh action; a valid
-`POST /api/jobs` also loads data if none is usable. Cached snapshots have no
-background refresh, including after the SDK default 24-hour TTL. Downloads use
+`POST /api/jobs` also loads data if none is usable, and when the snapshot was
+last checked 24 hours ago (the SDK's default TTL) it fetches the source's
+`bundle.json` and downloads the newer snapshot if the detector hash differs.
+An unreachable source or failed download leaves that run on the cached
+snapshot and is tried again an hour later. Cached snapshots have no
+background refresh. Downloads use
 `https://lm.ikale.io/data/`, falling back to
 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client IP
 but receive no provider credentials, model ids, prompts or replies. A custom

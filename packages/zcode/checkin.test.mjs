@@ -152,7 +152,7 @@ test("nothing to claim: inactive, and no claim is asked", async () => {
   expect(Number(t.url.searchParams.get("seq"))).toBeGreaterThanOrEqual(0)
   expect(t.headers.Authorization).toBe("Bearer " + TOKEN)
   expect(t.headers["X-Device-Mid"]).toBe(DEVICE)
-  expect(t.headers["X-ZCode-App-Version"]).toBe("4.0.0")
+  expect(t.headers["X-ZCode-App-Version"]).toBe("4.2.0")
   expect(t.headers["X-Client-Language"]).toBeTruthy()
 })
 
@@ -187,7 +187,7 @@ test("one plan to claim, claimed with code 0", async () => {
   expect(JSON.parse(c.body)).toEqual({ plan_id: TRUST })
   expect(c.headers.Authorization).toBe("Bearer " + TOKEN)
   expect(c.headers["X-Device-Mid"]).toBe(DEVICE)
-  expect(c.headers["X-ZCode-App-Version"]).toBe("4.0.0")
+  expect(c.headers["X-ZCode-App-Version"]).toBe("4.2.0")
   expect(c.headers["X-Platform"]).toBe(`${process.platform}-${process.arch}`)
   expect(c.headers["Content-Type"]).toBe("application/json")
   // the route is read again, so the next request uses the plan
@@ -231,6 +231,20 @@ test("a rate-limited feed is failed with an until half an hour out", async () =>
   const t = Date.parse(r.until)
   expect(t).toBeGreaterThan(Date.now() + 25 * 60_000)
   expect(t).toBeLessThan(Date.now() + 35 * 60_000)
+})
+
+// a failed read says what the reply's body said, when it has no msg: the
+// first words of a body that isn't JSON, and another message field of one
+// that is (plugins#2342)
+test("a feed that fails says what its body said, not only the status", async () => {
+  claimWith(() => json(CLAIMED_NOW), () => json("<html><body><h1>503 Service Unavailable</h1><p>zcode-plan gateway is overloaded</p></body></html>", 503))
+  const r = await checkin()
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("503 Service Unavailable zcode-plan gateway is overloaded")
+  claimWith(() => json(CLAIMED_NOW), () => json('{"error":{"message":"feed is down for maintenance"}}', 500))
+  const other = await checkin()
+  expect(other.outcome).toBe("failed")
+  expect(other.message).toContain("feed is down for maintenance (500)")
 })
 
 // the hold itself: magpie asks a failed again after 30 minutes of its own
@@ -389,7 +403,7 @@ test("a banner plan is claimed from the app's marketing feed", async () => {
   expect(Number(t.url.searchParams.get("seq"))).toBeGreaterThanOrEqual(0)
   expect(t.headers.Authorization).toBe("Bearer " + TOKEN)
   expect(t.headers["X-Device-Mid"]).toBe(DEVICE)
-  expect(t.headers["X-ZCode-App-Version"]).toBe("4.0.0")
+  expect(t.headers["X-ZCode-App-Version"]).toBe("4.2.0")
   expect(t.headers["X-Client-Language"]).toBeTruthy()
   // asked again the same day while it is still listed, it is not posted
   // again: done, the day's claim
@@ -650,5 +664,18 @@ test("the day's answers end with the Beijing day: a plan still listed tomorrow i
     expect(claims(calls)).toHaveLength(1)
   } finally {
     setSystemTime()
+  }
+})
+
+// the sign-in's computer, when its state carries one: the marketing touch
+// asks as it
+test("the marketing touch names the sign-in's computer", async () => {
+  for (const [language, asked] of [["en-GB", "en-US"], ["zh-CN", "zh-CN"]]) {
+    const calls = serve(() => json(PREVIEW_NONE))
+    const computer = { platform: "darwin", arch: "arm64", osVersion: "24.6.0", language, timezone: "Asia/Shanghai" }
+    await checkin(oauth({ site: "zai", jwt: TOKEN, device: DEVICE, computer }))
+    const t = calls.find((c) => c.url.pathname === TOUCH)
+    expect(t.headers["X-Platform"]).toBe("darwin-arm64")
+    expect(t.headers["X-Client-Language"]).toBe(asked)
   }
 })

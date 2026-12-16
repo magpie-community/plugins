@@ -6,7 +6,8 @@
 // with third-party tools". So this plugin never sends a model request
 // with the key: every request is a turn of a vibe-acp it starts with that
 // key (relay.mjs), and Vibe makes the model calls as it always does. The
-// one call it makes itself is the card's read of billing (usage.mjs).
+// calls it makes itself are the card's read of billing (usage.mjs) and the
+// read of the account's model catalog (fetchCatalog), each as Vibe makes it.
 //
 // Sign-in is Vibe's own browser sign-in (signin.mjs), or a Vibe key pasted
 // from console.mistral.ai. The account's card reads the plan's Vibe month
@@ -16,11 +17,12 @@
 // used first.
 import fs from "node:fs"
 import path from "node:path"
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { Bridge } from "./relay.mjs"
 import { estimateTokens, jsonError } from "./anthropic.mjs"
-import { dataDir, findVibeAcp } from "./platform.mjs"
-import { installVibeAcp, VIBE_MANUAL } from "./install.mjs"
+import { dataDir, oldVibeError } from "./platform.mjs"
+import { ensureVibeAcp, installVibeAcp, noteVibeVersion, resolveVibeAcp, VIBE_MANUAL } from "./install.mjs"
 import { startSignIn } from "./signin.mjs"
 import { readUsage } from "./usage.mjs"
 
@@ -53,12 +55,16 @@ function offeredFile() {
   return path.join(dataDir(), "models.json")
 }
 
+// offered is what the last vibe-acp session offered, {catalog, models}:
+// the models, and catalogSig of the catalog the plugin had when it did.
+// One kept as a bare list (before 0.1.15) has no catalog of its own.
 let offered = null
 function readOffered() {
   if (offered) return offered
   try {
-    const list = JSON.parse(fs.readFileSync(offeredFile(), "utf8"))
-    if (Array.isArray(list) && list.length && list.every((m) => m && typeof m.id === "string")) offered = list
+    const kept = JSON.parse(fs.readFileSync(offeredFile(), "utf8"))
+    const [models, catalog] = Array.isArray(kept) ? [kept, null] : [kept?.models, typeof kept?.catalog === "string" ? kept.catalog : null]
+    if (Array.isArray(models) && models.length && models.every((m) => m && typeof m.id === "string")) offered = { catalog, models }
   } catch {}
   return offered
 }
@@ -90,9 +96,88 @@ function catalogModels(payload) {
       thinking: reasoning ? reasoning.map(String).filter((l) => l.trim()).map((l) => (l === "none" ? "off" : l)) : [],
       ...(Number.isInteger(e.max_context_length) && e.max_context_length > 0 ? { context: e.max_context_length } : {}),
       vision: e.capabilities?.vision === true,
+      aliases: Array.isArray(e.aliases) ? e.aliases.filter((a) => typeof a === "string" && a) : [],
     })
   }
   return out
+}
+
+// The catalog Vibe reads for an account: GET {api_base}/model-catalog
+// ?surface=vibe-code with the key as a bearer (vibe/core/model_catalog/
+// client.py, _constants.py), on Vibe's default api_base. Vibe asks again
+// for a catalog held 10 minutes (MODEL_CATALOG_POLICY's refresh_after_s),
+// and gives a fetch 15s (MODEL_CATALOG_FETCH_TIMEOUT_S).
+const MISTRAL_API = "https://api.mistral.ai/v1"
+const CATALOG_REFRESH_S = 10 * 60
+const CATALOG_FETCH_MS = 15_000
+
+function catalogFile() {
+  return path.join(vibeHome(), "model_catalog_cache.json")
+}
+
+// principalOf is the key a Vibe key's catalog is kept under in Vibe's
+// cache (vibe/core/platform_auth/_api_key.py: sha256, 32 hex digits).
+export function principalOf(key) {
+  return createHash("sha256").update(key, "utf8").digest("hex").slice(0, 32)
+}
+
+// catalogAge is how long ago, in seconds, the cache in file got key's
+// catalog: Infinity for none (or none readable now).
+function catalogAge(key, file = catalogFile(), now = Date.now()) {
+  try {
+    const at = JSON.parse(fs.readFileSync(file, "utf8"))?.[principalOf(key)]?.stored_at_timestamp
+    return Number.isInteger(at) ? now / 1000 - at : Infinity
+  } catch {
+    return Infinity
+  }
+}
+
+let storing = Promise.resolve()
+
+// fetchCatalog reads key's model catalog from Mistral as Vibe does, and
+// keeps it in the plugin's VIBE_HOME where vibe-acp keeps its own
+// (keyed_json_cache.py: {stored_at_timestamp, payload}, written whole and
+// renamed over): a vibe-acp started next offers the account's models at
+// once, and the list has them before any conversation (a fresh sign-in
+// listed Vibe's two built-in models until a first conversation had made
+// vibe-acp download it, and magpie listed again). Whether it was kept.
+export async function fetchCatalog(key, { signal, env = process.env, file = catalogFile(), now = Date.now() } = {}) {
+  const base = (env.VIBE_BRIDGE_API || "").trim().replace(/\/+$/, "") || MISTRAL_API
+  const timeout = AbortSignal.timeout(CATALOG_FETCH_MS)
+  const res = await fetch(`${base}/model-catalog?surface=vibe-code`, {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers: { Accept: "application/json", Authorization: `Bearer ${key}` },
+  })
+  const text = await res.text()
+  if (!res.ok) throw new Error(`Mistral answered ${res.status} for its model catalog`)
+  let data
+  try {
+    data = JSON.parse(text)
+  } catch {}
+  // vibe/core/model_catalog/models.py: anything but {models: [...]} is no
+  // catalog, and never written over a good one
+  if (!data || typeof data !== "object" || !Array.isArray(data.models)) throw new Error("Mistral's model catalog isn't one")
+  const store = async () => {
+    let entries = {}
+    try {
+      entries = JSON.parse(fs.readFileSync(file, "utf8"))
+    } catch (error) {
+      // one being written by vibe-acp: its other accounts' catalogs aren't
+      // written over; this one is listed from vibe-acp's next fetch
+      if (error?.code !== "ENOENT") return false
+    }
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) return false
+    entries[principalOf(key)] = { stored_at_timestamp: Math.floor(now / 1000), payload: { models: data.models } }
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(entries))
+    fs.renameSync(tmp, file)
+    return true
+  }
+  // two accounts listed at once write the file one after the other
+  const kept = storing.then(store, store)
+  storing = kept.catch(() => false)
+  return kept
 }
 
 export function readCatalog(file = path.join(vibeHome(), "model_catalog_cache.json"), now = Date.now()) {
@@ -114,7 +199,17 @@ export function readCatalog(file = path.join(vibeHome(), "model_catalog_cache.js
   return lastCatalog
 }
 
-// keepOffered keeps the models a session offered, for models() to list.
+// catalogSig tells two catalogs (readCatalog's lists) apart by the models
+// they have, in any order (two accounts' catalogs are read newest first):
+// "" for none.
+function catalogSig(list) {
+  if (!list?.length) return ""
+  const ids = list.map((m) => m.id).sort()
+  return createHash("sha256").update(JSON.stringify(ids)).digest("hex").slice(0, 32)
+}
+
+// keepOffered keeps the models a session offered, for models() to list,
+// with the catalog they were offered against.
 function keepOffered(options) {
   const list = options
     .filter((o) => o && typeof o.value === "string" && o.value)
@@ -123,13 +218,15 @@ function keepOffered(options) {
       name: String(o.name || o.value),
       thinking: Array.isArray(o._meta?.thinking_levels) ? o._meta.thinking_levels.map(String) : [],
     }))
-  if (!list.length || JSON.stringify(list) === JSON.stringify(offered)) return
-  offered = list
+  if (!list.length) return
+  const next = { catalog: catalogSig(readCatalog()), models: list }
+  if (JSON.stringify(next) === JSON.stringify(offered)) return
+  offered = next
   try {
     const file = offeredFile()
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(list))
+    fs.writeFileSync(tmp, JSON.stringify(next))
     fs.renameSync(tmp, file)
   } catch {}
 }
@@ -137,7 +234,8 @@ function keepOffered(options) {
 let bridge = null
 function theBridge() {
   bridge ??= new Bridge({
-    findAcp: () => findVibeAcp(),
+    findAcp: (signal) => ensureVibeAcp({ signal }),
+    onVersion: noteVibeVersion,
     vibeHome: vibeHome(),
     version: VERSION,
     maxProcs: process.env.VIBE_BRIDGE_MAX_PROCS,
@@ -233,20 +331,65 @@ function modelEntry(m) {
   if (levels.length) {
     entry.reasoning = true
     entry.capabilities.reasoning = true
-    entry.variants = Object.fromEntries(levels.filter((l) => l !== "off").map((l) => [l, {}]))
-    if (levels.includes("off")) entry.variants.none = {}
+    entry.variants = Object.fromEntries(levels.map((l) => [l === "off" ? "none" : l, {}]))
   }
   return entry
 }
 
-// modelList is what vibe-acp offers: the account's catalog once Vibe has
-// downloaded it (the next session offers exactly that), else what a
-// session offered, else the two models Vibe offers before either.
+// modelList is what vibe-acp offers. What a session offered with the
+// catalog the plugin has now is vibe-acp's own word, and wins over the
+// catalog: a vibe-acp older than 3.2.0 that VIBE_ACP_PATH names (kept as
+// asked) reads no catalog and offers only its built-in models, and
+// Mistral's experiments (GrowthBook's catalog filter) may hide some of the
+// catalog's from an account.
+// Listing the catalog there listed six models of which vibe-acp ran none
+// ("Unknown model: mistral-large-4-0. Available: mistral-medium-3.5",
+// gandli on X). A catalog that changed since, or one that came after the
+// session, is listed until a session offers against it (vibe-acp 3.2.0
+// offers exactly that catalog's models); with no catalog, what a session
+// offered; else the two models Vibe offers before either.
 export function modelList() {
-  const list = readCatalog() ?? readOffered()
+  const catalog = readCatalog()
+  const said = readOffered()
+  let list = catalog ?? said?.models ?? null
+  if (said && catalog && said.catalog === catalogSig(catalog)) {
+    // a catalog entry gives what the session's options don't say (its
+    // window, images), found by its id or an alias vibe-acp offered it as
+    list = said.models.map((m) => {
+      const e = catalog.find((x) => x.id === m.id) ?? catalog.find((x) => x.aliases?.includes(m.id))
+      return e ? { ...e, id: m.id, name: m.name || e.name, thinking: m.thinking.length ? m.thinking : e.thinking } : m
+    })
+  }
   const out = {}
   for (const m of list ?? FALLBACK) out[m.id] = modelEntry(m)
   if (!list) out[Symbol.for("magpie.fellBack")] = true
+  return out
+}
+
+// listModels is the models hook's list for the account with key: its
+// catalog read first when the plugin's VIBE_HOME has none from the last 10
+// minutes, or the user asked for the list again (refresh). A read that
+// fails leaves the list as it was, and a list that falls back says why.
+export async function listModels(key, { signal, refresh = false, env = process.env } = {}) {
+  let known = false
+  let why = ""
+  if (key) {
+    if (refresh || catalogAge(key) >= CATALOG_REFRESH_S) {
+      try {
+        known = await fetchCatalog(key, { signal, env })
+      } catch (error) {
+        why = error?.name === "TimeoutError" ? "Mistral's model catalog didn't answer in time" : error?.message || String(error)
+      }
+    } else {
+      known = true
+    }
+  }
+  const out = modelList()
+  const fell = Symbol.for("magpie.fellBack")
+  // the account's catalog is there with none of its models runnable here:
+  // Vibe offers its two built-in ones, as listed (with_remote_models)
+  if (out[fell] && known) delete out[fell]
+  if (out[fell] && why) out[Symbol.for("magpie.fellBackWhy")] = why
   return out
 }
 
@@ -259,11 +402,17 @@ export const MistralVibePlugin = async () => ({
     cli: {
       name: "Mistral Vibe",
       manual: VIBE_MANUAL,
-      installed: async () => findVibeAcp() !== null,
+      installed: async () => (await resolveVibeAcp()).file !== null,
       install: async ({ signal } = {}) => {
-        if (findVibeAcp()) return
+        const found = await resolveVibeAcp()
+        if (found.file) return
+        if (found.explicit) {
+          throw new Error(found.outdated
+            ? oldVibeError(found.outdated.version, found.outdated.file, "update it or unset VIBE_ACP_PATH")
+            : `VIBE_ACP_PATH (${found.given}) isn't runnable`)
+        }
         await installVibeAcp({ signal })
-        if (!findVibeAcp()) throw new Error("vibe-acp was installed, but the plugin can't run it")
+        if (!(await resolveVibeAcp()).file) throw new Error("vibe-acp was installed, but the plugin can't run it")
       },
     },
     // Magpie's usage hook; OpenCode ignores it.
@@ -327,7 +476,9 @@ export const MistralVibePlugin = async () => ({
   provider: {
     id: PROVIDER_ID,
     npm: NPM_ANTHROPIC,
-    models: async () => modelList(),
+    // magpie hands the account's sign-in, and refresh on the user's own
+    // Fetch models; OpenCode 2.x the sign-in alone
+    models: async (_provider, opts = {}) => listModels(await keyOf(opts?.auth), { signal: opts?.signal, refresh: opts?.refresh === true }),
   },
 })
 

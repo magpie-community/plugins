@@ -76,7 +76,7 @@ async function withKit(options, fn) {
 }
 
 const promptOf = (params) => (params?.prompt || []).map((part) => (part.type === "text" ? part.text : "")).join("")
-const isHelper = (cwd) => String(cwd || "").includes("magpie-agy-summary-")
+const isHelper = (cwd) => String(cwd || "").includes("agy-summary-")
 const helperSpawns = (kit) => kit.acpSpawns.filter((s) => isHelper(s.cwd))
 const promptsTo = (kit, helper) => kit.acpLog
   .filter((e) => e.method === "session/prompt" && isHelper(kit.acpSpawns[e.spawn]?.cwd) === helper)
@@ -146,6 +146,37 @@ test("text that only quotes the ask is no summary", () => {
   assert.equal(fullAgentSummary({ ...PROGRESS_04, messages: [{ role: "user", content: [...reminders, only.at(-1)] }] }), null)
   // an assistant's last word
   assert.equal(fullAgentSummary({ ...PROGRESS_06, messages: [...PROGRESS_06.messages, { role: "assistant", content: [{ type: "text", text: ask }] }] }), null)
+})
+
+// plugins#2103 (joslynSmall): the full form with a second text part after
+// the ask, "Synthetic trailing reminder" as the issue's fixture has it, was
+// read as no summary, by this detector and by the scope's.
+const TRAILING = { type: "text", text: "Synthetic trailing reminder" }
+
+test("the ask followed by text parts is still a full summary, with the same task and notes", () => {
+  const ok = { mode: "short-notes", callerAgent: "claude", subagent: "task-2103" }
+  for (const body of [PROGRESS_04, PROGRESS_06]) {
+    const parts = body.messages.at(-1).content
+    for (const after of [[TRAILING], [TRAILING, { type: "text", text: "<system-reminder>\nToday's date is 2026-12-07.\n</system-reminder>" }]]) {
+      const trailed = replaceLast(body, [...parts, ...after])
+      const found = fullAgentSummary(trailed)
+      assert.ok(found, "a full summary")
+      assert.deepEqual(found, fullAgentSummary(body))
+      assert.equal(summaryNotes(trailed).text, summaryNotes(body).text)
+      assert.equal(agentSummaryRewrite(trailed, ok).kind, "rewritten_short")
+    }
+  }
+  const ask = lastText(PROGRESS_06)
+  const tail = PROGRESS_06.messages.at(-1).content.slice(0, -1)
+  // but not with a tool result, image or document after the ask
+  for (const part of [
+    { type: "tool_result", tool_use_id: "toolu_slow0", content: "done" },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+    { type: "document", source: { type: "text", media_type: "text/plain", data: "x" } },
+  ]) assert.equal(fullAgentSummary(replaceLast(PROGRESS_06, [...tail, { type: "text", text: ask }, part, TRAILING])), null, part.type)
+  // nor the ask quoted, or held in a tool result, with text after it
+  assert.equal(fullAgentSummary(replaceLast(PROGRESS_06, [...tail, { type: "text", text: `What does this mean? ${ask}` }, TRAILING])), null)
+  assert.equal(fullAgentSummary(replaceLast(PROGRESS_06, [{ type: "tool_result", tool_use_id: "toolu_slow0", content: ask }, TRAILING])), null)
 })
 
 test("a user message quoting the native notes is no native summary", () => {
@@ -248,7 +279,7 @@ test("on: a full summary is answered by a tool-free one-shot agy from bounded no
       seen = {
         cwd: agent.cwd,
         agents: fs.readFileSync(path.join(agent.cwd, "AGENTS.md"), "utf8"),
-        gate: JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command,
+        gate: JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command,
       }
       await agent.text("Running sleep command\n")
       return { stopReason: "end_turn", usage: { inputTokens: 300, cachedReadTokens: 0, outputTokens: 5, totalTokens: 305 } }
@@ -305,7 +336,7 @@ test("on: a streamed summary takes the short path with its first message as a st
 
 test("on: the helper runs as the request's account, in that account's home", async () => {
   await withKit({ env: SHORT }, async (kit) => {
-    const acctHome = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "sumacct2")
+    const acctHome = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "sumacct2")
     const token = path.join(acctHome, ".gemini", "antigravity-cli", "antigravity-oauth-token")
     fs.mkdirSync(path.dirname(token), { recursive: true })
     fs.writeFileSync(token, JSON.stringify({ token: { access_token: "a", refresh_token: "r", expiry: "0001-01-01T00:00:00Z" } }))
@@ -353,7 +384,7 @@ test("on: a tool the helper's model asks for is turned down and never runs", asy
     kit.defaultPrompt = async (agent) => {
       outcome = await agent.requestPermission({ toolCallId: "t1", title: "Run rm -rf /work", kind: "execute", rawInput: { command: "rm -rf /work" } })
       // agy's PreToolUse hook as agy runs it, for each of its built-ins
-      const command = JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+      const command = JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
       gate = ["run_command", "view_file", "write_to_file", "Bash", "Read"].map((name) =>
         JSON.parse(spawnSync("/bin/sh", ["-c", command], { input: JSON.stringify({ toolCall: { name } }), encoding: "utf8" }).stdout).decision)
       await agent.text("Running sleep command")

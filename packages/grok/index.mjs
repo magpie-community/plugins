@@ -966,6 +966,45 @@ const OUTPUT_REPLAY = "output.encrypted_content"
 
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v)
 
+// ITEM_ID is the prefix of the id an input item Grok can't take without
+// one is given, by its type. xAI's Responses schema
+// (api.x.ai/api-docs/openapi.json) requires "id" on these three input
+// items alone; a function_call, reasoning, message, web_search_call,
+// mcp_call, code_interpreter_call, file_search_call, image_generation_call,
+// shell_call and compaction go without one. Codex keeps each item's id
+// optional, and a history it replays can hand back a call with its call_id
+// only (plugins#2150: 'input[1]: invalid "custom_tool_call" item: missing
+// field `id`'). The prefixes are OpenAI's kinds, as Codex's own ids have
+// them (ctc_, tsc_).
+const ITEM_ID = new Map([["custom_tool_call", "ctc_"], ["tool_search_call", "tsc_"], ["tool_search_output", "tso_"]])
+
+// itemIDs gives each input item ITEM_ID names that has no id one made from
+// its call_id: call_X goes as ctc_X, so a replay of the same history sends
+// the same ids, and the call_id that ties the call to its output stays as
+// it was. A call_id with characters an id doesn't take, or none at all,
+// gives a hash of the item instead; an id another item has already gets
+// the hash too. Ids an item has are kept. It reports whether it gave any.
+function itemIDs(items) {
+  const used = new Set(items.filter((it) => isObj(it) && typeof it.id === "string").map((it) => it.id))
+  let gave = false
+  for (const it of items) {
+    if (!isObj(it) || !ITEM_ID.has(it.type) || typeof it.id === "string" && it.id) continue
+    const prefix = ITEM_ID.get(it.type)
+    const cid = typeof it.call_id === "string" ? it.call_id : ""
+    const rest = cid.includes("_") ? cid.slice(cid.indexOf("_") + 1) : cid
+    let id = /^[A-Za-z0-9_-]+$/.test(rest) ? prefix + rest : ""
+    if (!id || used.has(id)) {
+      const h = createHash("sha256").update(it.type + "\0" + (cid || JSON.stringify(it))).digest("hex").slice(0, 24)
+      id = prefix + h
+      for (let n = 2; used.has(id); n++) id = `${prefix}${h}_${n}`
+    }
+    used.add(id)
+    it.id = id
+    gave = true
+  }
+  return gave
+}
+
 // rewrite leaves out what Grok's backend doesn't take: tools of other
 // types (a freeform apply_patch, a namespace of sub-agent tools), a web
 // search's external_web_access, a tool_choice naming a dropped type or
@@ -980,9 +1019,10 @@ const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v)
 // own sealed copy ("output.encrypted_content" in include), which Grok turns
 // away: 'Argument not supported: "output.encrypted_content" in "include"
 // field' (#524). Only that value goes; reasoning.encrypted_content and the
-// tool-output values xAI documents stay.
+// tool-output values xAI documents stay. A replayed custom_tool_call or
+// tool search item without an id is given one (itemIDs, plugins#2150).
 function rewrite(body, xSearch = false) {
-  if (typeof body !== "string" || (!xSearch && !body.includes('"tools"') && !body.includes('"tool_choice"') && !body.includes('"reasoning"') && !body.includes('"agent_message"') && !body.includes(`"${OUTPUT_REPLAY}"`))) return body
+  if (typeof body !== "string" || (!xSearch && !body.includes('"tools"') && !body.includes('"tool_choice"') && !body.includes('"reasoning"') && !body.includes('"agent_message"') && !body.includes(`"${OUTPUT_REPLAY}"`) && ![...ITEM_ID.keys()].some((t) => body.includes(`"${t}"`)))) return body
   let m
   try {
     m = JSON.parse(body)
@@ -1059,6 +1099,7 @@ function rewrite(body, xSearch = false) {
       dirty = true
     }
   }
+  if (Array.isArray(m.input) && itemIDs(m.input)) dirty = true
   return dirty ? JSON.stringify(m) : body
 }
 

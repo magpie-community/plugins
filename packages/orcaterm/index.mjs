@@ -593,12 +593,10 @@ function toUpstreamBody(body, { conversationId, userId }) {
       const t = answerOf(textOf(msg.content)).trim()
       const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
       if (t) turns.push({ role: "assistant", content: t })
-      if (calls.length) {
-        const desc = calls
-          .map((c) => `${c?.function?.name ?? "tool"}(${c?.function?.arguments ?? ""})`)
-          .join("\n")
-        turns.push({ role: "assistant", content: `[called tool]\n${desc}` })
-      }
+      // In the shape the tool instruction asks for: the model writes its calls
+      // the way it sees its past ones, and `[called tool]\nname(args)` taught it
+      // a shape that went out to the agent as text (aaron0x10, 0.1.9).
+      if (calls.length) turns.push({ role: "assistant", content: callText(calls) })
       continue
     }
     const t = textOf(msg.content)
@@ -652,11 +650,15 @@ function toUpstreamBody(body, { conversationId, userId }) {
   // found. It is already part of `transcript`; this keeps it visible when it
   // fell outside it.
   const toolNotes = history
-    .filter((t) => (t.content ?? "").trim() && /\[(called tool|tool result)/.test(t.content))
+    .filter((t) => (t.content ?? "").trim() && /\[tool result|^\{"tool_calls":/.test(t.content))
     .map((t) => t.content.trim())
     .filter((note) => !transcriptPrefix.includes(note))
   const toolPrefix = toolNotes.length ? `${toolNotes.join("\n")}\n\n` : ""
 
+  // The agent's tools travel as instructions: the chat takes none (see
+  // `tools: []` below), and an agent that gets no call back ends its task.
+  const spec = toolsOf(body)
+  if (spec) systems.push(toolInstruction(spec))
   const prefix = systems.length
     ? `[system instructions, higher priority than the conversation]\n${systems.join("\n\n")}\n[end of system instructions]\n\n`
     : ""
@@ -802,26 +804,36 @@ function fullToDelta(full, sent) {
  */
 function stripTrailingEnvelope(text) {
   const raw = String(text ?? "")
+  const unfenced1 = raw.trimEnd().replace(/\s*```$/, "").trimEnd()
+  const unfenced2 = unfenced1.replace(/\s*```$/, "").trimEnd()
+  if (!unfenced1.endsWith("}") && !unfenced2.endsWith("}")) return raw
   const opening = /\{\s*"action"\s*:/gi
-  const starts = []
-  let m
-  while ((m = opening.exec(raw))) starts.push(m.index)
+  const starts = Array.from(raw.matchAll(opening), (m) => m.index)
+  if (!starts.length) return raw
+  let lastFieldAt = -1
+  const fieldRe = /"(?:taskCompletion|question)"\s{0,8}:\s{0,8}"/gi
+  for (const m of raw.matchAll(fieldRe)) lastFieldAt = m.index
   // from the last candidate backwards: the first one whose tail parses wins
   for (let k = starts.length - 1; k >= 0; k--) {
-    let idx = starts[k]
+    const startAt = starts[k]
     // a fence in front of the object belongs to it, not to the prose
-    const before = raw.slice(0, idx)
-    const fence = before.match(/```(?:json)?\s*$/i)
-    if (fence) idx = before.length - fence[0].length
-    const tail = raw
-      .slice(starts[k])
-      .trim()
-      .replace(/\s*```$/, "")
-      .trim()
-    try {
-      const obj = JSON.parse(tail)
-      if (isActionEnvelope(obj) && raw.slice(0, idx).trim()) return proseWithTrailingEnvelope(raw.slice(0, idx), tail)
-    } catch {
+    const idx = fenceStartBefore(raw, startAt)
+    if (unfenced1.endsWith("}") && startAt < unfenced1.length && objectEnd(unfenced1, startAt) === unfenced1.length - 1) {
+      const tail = unfenced1.slice(startAt).trimStart()
+      try {
+        const obj = JSON.parse(tail)
+        if (isActionEnvelope(obj) && raw.slice(0, idx).trim()) return proseWithTrailingEnvelope(raw.slice(0, idx), tail)
+        continue
+      } catch {
+        /* fall through to loose check */
+      }
+    }
+    if (lastFieldAt > startAt) {
+      const tail = raw
+        .slice(startAt)
+        .trim()
+        .replace(/\s*```$/, "")
+        .trim()
       // not JSON from here: it is still the envelope when its answer was
       // written with bare line breaks or quotes (#564); else try an earlier
       // opening
@@ -868,8 +880,9 @@ function proseWithTrailingEnvelope(prose, tail) {
  * Two jobs, then:
  *   - `taskCompletion` is the answer, so that is what comes out;
  *   - every other action (`review`, tool traffic) is not prose an OpenAI client
- *     can use, and there is none of it in practice here — the request declares
- *     no tools — so the raw text is kept rather than invented into prose.
+ *     can use; a `tool` payload is an error the gateway can fail over on
+ *     (TOOL_ENVELOPE below), and anything else is kept as written rather than
+ *     invented into prose.
  *
  * A reply that is not an envelope at all is returned untouched: the model may
  * well answer with braces of its own.
@@ -938,7 +951,7 @@ const ENVELOPE_TAIL = 48
 // that opens with the call therefore fails over; one that streamed prose first
 // reaches the agent as a mid-stream error, with no failover at all, and the same
 // prompt tends to produce the same call on the next account too.
-const TEXT_CALL_OPEN = new RegExp(
+const TEXT_CALL_TAG_OPEN = new RegExp(
   [
     // DeepSeek's, with the bars on each side counted once or twice (the
     // observed reply wrote <｜｜DSML｜｜).
@@ -950,6 +963,21 @@ const TEXT_CALL_OPEN = new RegExp(
     String.raw`<function=\w`,
     String.raw`<antml:function_calls>`,
     String.raw`<antml:invoke\s+name\s*=`,
+  ].join("|"),
+  "i",
+)
+
+const TEXT_CALL_MID_LINE_OPEN = new RegExp(
+  [
+    TEXT_CALL_TAG_OPEN.source,
+    String.raw`(?<=\n)[ \t]*\{\s*"tool_calls"\s*:\s*\[\s*\{`,
+  ].join("|"),
+  "i",
+)
+
+const TEXT_CALL_OPEN = new RegExp(
+  [
+    TEXT_CALL_TAG_OPEN.source,
     // plugins#1114: OpenAI's own wire shape written as text,
     // {"tool_calls":[{…}]}, on a line of its own. The match starts at the
     // line's "{" (or its indent), so the line break before it stays prose.
@@ -1050,6 +1078,419 @@ function jsonCallHold(line) {
 /** A call the model wrote as text, with nothing left to send. */
 const TEXT_CALL =
   "the model wrote a tool call as text; OrcaTerm was sent no tools, so it can't be run, and it is not sent on as the answer"
+
+/** A tool action envelope the model answered with, with nothing left to send.
+ *
+ * The assistant behind OrcaTerm has tools of its own, and a prompt that makes
+ * it act (an agent turn asking for a command, a file, a page) is answered with
+ * the envelope its own client runs tools from:
+ *
+ *   {"action": "review", "ph_1": "--", "tool": {"type": "mcp", …}}
+ *
+ * The `tool` it asks for is that assistant's own protocol — an MCP call its
+ * terminal runs — not a call to a tool this request declared (those travel as
+ * instructions in the prompt, see above), so nothing here can run it, and the
+ * object is not an answer an OpenAI client can use either — measured
+ * 2026-11-19: glm-5.3 answered a whole pi agent turn as exactly that envelope,
+ * and it reached the agent as text with a 200, which nothing could fail over
+ * on. The reply is held (an envelope never streams before it is whole) and the
+ * turn ends as an error instead, the same treatment as TEXT_CALL above.
+ */
+const TOOL_ENVELOPE =
+  "the model answered with a tool action envelope (a review with a tool payload); that is OrcaTerm's own client protocol, not a call to a tool this request declared, so it can't be run, and it is not sent on as the answer"
+
+// ---- the agent's tools, over the prompt ---------------------------------------
+// OrcaTerm's chat takes no tool definitions (`tools: []`, see toUpstreamBody), but
+// an agent such as Codex works only through its tools: a turn that brings back no
+// call ends the agent's task. So when the request declares tools, they travel as
+// instructions in the prompt, and a call the model writes back in the instructed
+// shape, on lines of its own, is lifted out of the text and handed to the agent
+// as a real tool call (catpaw does the same, catpaw 0.2.8).
+//
+// aaron0x10 (on X, 0.1.9): with Codex, a turn ended on text like
+// `…/Desktop/aaron/arunbot","yield_time_ms":30000})`. That is a call, written
+// `exec_command({…})` in the very shape this plugin used to show the agent's past
+// calls in (`[called tool]\nname(args)`), which nothing read back: it went out as
+// the answer, finish_reason stop, and Codex stopped. Past calls are now shown in
+// the instructed shape, and both shapes are read as calls.
+
+/** {mode, name} of an OpenAI or Anthropic tool_choice. */
+function normalizeToolChoice(toolChoice) {
+  if (toolChoice === undefined || toolChoice === null) return { mode: "auto" }
+  if (typeof toolChoice === "string") {
+    if (toolChoice === "none") return { mode: "none" }
+    if (toolChoice === "required" || toolChoice === "any") return { mode: "required" }
+    return { mode: "auto" }
+  }
+  if (typeof toolChoice === "object") {
+    const type = toolChoice.type || "auto"
+    if (type === "none") return { mode: "none" }
+    if (type === "required" || type === "any") return { mode: "required" }
+    if (type === "tool" || type === "function") {
+      const name = toolChoice.name || toolChoice.function?.name || ""
+      return name ? { mode: "named", name } : { mode: "required" }
+    }
+  }
+  return { mode: "auto" }
+}
+
+function toolNameOf(tool) {
+  return tool?.function?.name || tool?.name || ""
+}
+
+function toolParamsOf(tool) {
+  return tool?.function?.parameters || tool?.input_schema || tool?.parameters || {}
+}
+
+/**
+ * The tools a request lets the model call, or null when there are none to call:
+ * no tools declared, or tool_choice "none".
+ */
+function toolsOf(body) {
+  const tools = Array.isArray(body?.tools) ? body.tools.filter((t) => toolNameOf(t)) : []
+  if (!tools.length) return null
+  const toolChoice = body?.tool_choice
+  if (normalizeToolChoice(toolChoice).mode === "none") return null
+  return { tools, toolChoice }
+}
+
+function summarizeTool(tool) {
+  const schema = toolParamsOf(tool)
+  const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : {}
+  const required = new Set(Array.isArray(schema?.required) ? schema.required : [])
+  const names = Object.keys(props).slice(0, 16)
+  const params = names.length
+    ? `args: ${names.map((n) => `${n}: ${props[n]?.type ?? "?"}${required.has(n) ? "*" : ""}`).join(", ")}`
+    : "args: object"
+  const desc = String(tool?.function?.description || tool?.description || "").replace(/\s+/g, " ").trim()
+  return `- ${toolNameOf(tool)}: ${desc ? desc.slice(0, 160) : "No description"} (${params})`
+}
+
+/** The shape a call is asked for in, and shown in for the calls already made. */
+const CALL_SHAPE = '{"tool_calls":[{"name":"ToolName","arguments":{"arg":"value"}}]}'
+
+function toolInstruction({ tools, toolChoice }) {
+  const choice = normalizeToolChoice(toolChoice)
+  const lines = [
+    "You can call the tools listed below. They are not yours to run: the caller runs a call and sends back its result.",
+    "To call tools, write exactly one JSON object on a line of its own, in this shape, and nothing after it:",
+    CALL_SHAPE,
+    "Several calls go in the one tool_calls array. Required arguments are marked with *.",
+    "Never say that you ran, read, searched or changed anything unless you called a tool for it and saw its result.",
+  ]
+  if (choice.mode === "required") lines.push("This turn must call a tool.")
+  else if (choice.mode === "named") lines.push(`This turn must call the tool "${choice.name}", and only that tool.`)
+  else lines.push("When no tool is needed, answer normally.")
+  lines.push("Available tools:", ...tools.map(summarizeTool))
+  return lines.join("\n")
+}
+
+/** A past call in the instructed shape, so the model copies that and nothing else. */
+function callText(calls) {
+  return JSON.stringify({
+    tool_calls: calls.map((c) => {
+      const name = c?.function?.name || c?.name || "tool"
+      const args = c?.function?.arguments ?? c?.arguments ?? "{}"
+      const parsed = typeof args === "string" ? (parseJsonLoose(args) ?? args) : args
+      return { name, arguments: parsed }
+    }),
+  })
+}
+
+const parseJsonLoose = (text) => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+// A model can write a long command with its line breaks or tabs bare inside a
+// string; JSON.parse refuses that. Only control characters inside string
+// literals are escaped, and only after a strict parse failed.
+function repairJsonControlChars(text) {
+  let out = ""
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString && ch === "\\") {
+      out += ch + (text[i + 1] ?? "")
+      i++
+      continue
+    }
+    if (ch === '"') inString = !inString
+    if (inString && (ch === "\n" || ch === "\r" || ch === "\t")) {
+      out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : "\\t"
+      continue
+    }
+    out += ch
+  }
+  return parseJsonLoose(out)
+}
+
+const parsePayload = (text) => parseJsonLoose(text) ?? repairJsonControlChars(text)
+
+/**
+ * The declared tool a written name means: exact (case-insensitive) first, then
+ * one declared name that it drifted from by a prefix. Two equally good matches
+ * stay unknown: ambiguous beats wrong.
+ */
+function resolveToolName(rawName, tools) {
+  const wanted = String(rawName ?? "").toLowerCase()
+  if (!wanted) return null
+  const declared = tools.map(toolNameOf).filter(Boolean)
+  const exact = declared.find((n) => n.toLowerCase() === wanted)
+  if (exact) return exact
+  const matches = declared.filter((n) => {
+    const l = n.toLowerCase()
+    return l.startsWith(wanted) || wanted.startsWith(l)
+  })
+  if (matches.length === 0) return null
+  const best = matches.reduce((a, b) => (b.length > a.length ? b : a))
+  return matches.filter((n) => n.length === best.length).length === 1 ? best : null
+}
+
+const callId = () => `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`
+
+/**
+ * A call's arguments as an object. A plain string (Codex's apply_patch is offered
+ * as {input: string}) goes into the tool's one property.
+ */
+function argsObject(args, name, tools) {
+  if (typeof args === "string") {
+    const p = parsePayload(args)
+    if (p && typeof p === "object" && !Array.isArray(p)) return p
+    const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
+    const props = schema?.properties && typeof schema.properties === "object" ? Object.keys(schema.properties) : []
+    const required = Array.isArray(schema?.required) ? schema.required : []
+    const only = required.length === 1 ? required[0] : props.length === 1 ? props[0] : null
+    return only ? { [only]: args } : { value: args }
+  }
+  return args && typeof args === "object" && !Array.isArray(args) ? args : {}
+}
+
+/**
+ * Whether a call leaves out an argument its tool requires and must not go out.
+ * A call that names its tool exactly goes out anyway when it is the whole reply:
+ * the agent answers the missing argument as its result. Among prose (`strict`),
+ * or with a name that only drifted to the tool, a whole call is what tells it
+ * from an example.
+ */
+function missesRequired(rawName, name, args, tools, strict) {
+  if (!strict && String(rawName ?? "").toLowerCase() === name.toLowerCase()) return false
+  const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
+  const required = Array.isArray(schema?.required) ? schema.required : []
+  return required.some((k) => args[k] === undefined)
+}
+
+/**
+ * One parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, an array of calls,
+ * or one bare {name, arguments}. A name no declared tool answers to is dropped.
+ */
+function callsOfPayload(parsed, { tools, toolChoice }, strict) {
+  if (!parsed || typeof parsed !== "object") return []
+  let items = Array.isArray(parsed) ? parsed : Array.isArray(parsed.tool_calls) ? parsed.tool_calls : []
+  if (!items.length && !Array.isArray(parsed)) {
+    const bare = parsed.function?.name ? { name: parsed.function.name, arguments: parsed.function.arguments } : parsed
+    if ((bare.name || bare.tool) && bare.arguments !== undefined) items = [bare]
+  }
+  const choice = normalizeToolChoice(toolChoice)
+  const out = []
+  for (const call of items) {
+    const rawName = call?.name || call?.tool || call?.function?.name || ""
+    const name = resolveToolName(rawName, tools)
+    if (!name) continue
+    if (choice.mode === "named" && name !== choice.name) continue
+    const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)
+    if (missesRequired(rawName, name, args, tools, strict)) continue
+    out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } })
+  }
+  return out
+}
+
+/**
+ * Where the JSON object or array opening at text[from] closes, or -1 while it is
+ * still open. Strings are skipped whole. `memo` keeps how far an open object was
+ * read, so a stream that grows it is read once rather than on every delta.
+ */
+function objectEnd(text, from, memo) {
+  let depth = 0
+  let inString = false
+  let i = from
+  if (memo && memo.from === from && memo.i <= text.length) {
+    if (memo.end !== undefined) return memo.end
+    ;({ depth, inString, i } = memo)
+  }
+  for (; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") i++
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{" || ch === "[") depth++
+    else if (ch === "}" || ch === "]") {
+      depth--
+      if (depth === 0) {
+        if (memo) Object.assign(memo, { from, i, depth, inString, end: i })
+        return i
+      }
+    }
+  }
+  // an escape's backslash as the last character is read again next time
+  if (memo) Object.assign(memo, { from, i: i > text.length ? text.length - 1 : i, depth, inString, end: undefined })
+  return -1
+}
+
+/** The line this plugin once showed past calls under; a model copies it. */
+const CALLED_MARK = "[called tool]"
+
+/**
+ * What starts on the line at `ls`, as far as calls go:
+ *   null                    the line is prose;
+ *   {open: true}            it may still become a call, so it is held;
+ *   {start, end, calls}     a call (calls non-empty) or a closed candidate that
+ *                           wasn't one (calls empty: it is prose after all).
+ *
+ * A call is one of these, standing on lines of its own:
+ *   - a JSON object, {"tool_calls":[…]} or a bare {name, arguments};
+ *   - a ``` or ```json fence holding one;
+ *   - name({…}) for a declared tool, the shape past calls used to be shown in,
+ *     with the old [called tool] line before it or not.
+ * Anything with words after it on its line is prose.
+ */
+function segmentAt(text, ls, spec, memo, strict) {
+  let j = ls
+  while (text[j] === " " || text[j] === "\t") j++
+  const nl = text.indexOf("\n", j)
+  const lineEnd = nl === -1 ? text.length : nl
+  const line = text.slice(j, lineEnd)
+  // Where a candidate that closed at `close` ends: its line's end, when nothing
+  // but blanks follows on it. Until the line ends, words may still follow (the
+  // scanner ends the last line itself once the reply is whole).
+  const closedAt = (close) => {
+    const after = text.indexOf("\n", close + 1)
+    const rest = text.slice(close + 1, after === -1 ? text.length : after)
+    if (rest.trim() !== "") return null
+    return after === -1 ? "open" : after
+  }
+  if (nl === -1 && (line === "" || "```".startsWith(line))) return { open: true }
+  if (line.startsWith("```")) {
+    if (nl === -1) return { open: true } // the info string isn't whole yet
+    if (!/^(json)?\s*$/i.test(line.slice(3))) return null
+    const close = text.indexOf("```", lineEnd + 1)
+    if (close === -1) return { open: true }
+    const after = text.indexOf("\n", close + 3)
+    if (after === -1 && text.slice(close + 3).trim() === "") return { open: true } // could still be ````
+    const end = after === -1 ? text.length : after
+    if (text.slice(close + 3, end).trim() !== "") return null
+    return { start: ls, end, calls: callsOfPayload(parsePayload(text.slice(lineEnd + 1, close).trim()), spec, strict) }
+  }
+  if (line.startsWith("{")) {
+    const close = objectEnd(text, j, memo)
+    if (close === -1) return { open: true }
+    const end = closedAt(close)
+    if (end === null) return null
+    if (end === "open") return { open: true }
+    return { start: ls, end, calls: callsOfPayload(parsePayload(text.slice(j, close + 1)), spec, strict) }
+  }
+  const low = line.trimEnd().toLowerCase()
+  if (CALLED_MARK.startsWith(low) || low === CALLED_MARK) {
+    if (low !== CALLED_MARK) return nl === -1 ? { open: true } : null
+    if (nl === -1) return { open: true }
+    const next = segmentAt(text, nl + 1, spec, memo, strict)
+    if (!next) return null
+    if (next.open) return next
+    return next.calls.length ? { start: ls, end: next.end, calls: next.calls } : null
+  }
+  return nameCallAt(text, ls, j, nl, line, spec, memo, strict)
+}
+
+/** name({…}) on a line of its own, for a declared tool. See segmentAt. */
+function nameCallAt(text, ls, j, nl, line, spec, memo, strict) {
+  const bare = line.replace(/\s+/g, "").toLowerCase()
+  const heads = spec.tools.flatMap((t) => {
+    const n = toolNameOf(t).toLowerCase()
+    return [`${n}(`, `functions.${n}(`]
+  })
+  if (nl === -1 && heads.some((h) => h.startsWith(bare))) return { open: true }
+  const m = /^((?:functions\.)?[A-Za-z_][\w.-]*)\s*\(\s*/.exec(line)
+  if (!m || !heads.includes(m[1].toLowerCase() + "(")) return null
+  const brace = j + m[0].length
+  if (brace >= text.length || (nl !== -1 && brace >= nl)) return nl === -1 ? { open: true } : null
+  if (text[brace] !== "{") return null
+  const close = objectEnd(text, brace, memo)
+  if (close === -1) return { open: true }
+  // `)` (and a `;`) ends the line; until the line ends it may still come
+  const after = text.indexOf("\n", close + 1)
+  const rest = text.slice(close + 1, after === -1 ? text.length : after)
+  if (after === -1 && /^\s*\)?\s*;?\s*$/.test(rest)) return { open: true }
+  if (!/^\s*\)\s*;?\s*$/.test(rest)) return null
+  const end = after
+  const name = m[1].replace(/^functions\./i, "")
+  const args = parsePayload(text.slice(brace, close + 1))
+  return { start: ls, end, calls: callsOfPayload({ tool_calls: [{ name, arguments: args ?? {} }] }, spec, strict) }
+}
+
+/**
+ * Takes the calls out of an answer as it grows: `step(want, final)` gives the
+ * answer without them, holding back a line that may still become one. `want` is
+ * the answer so far; it only grows, and when it doesn't, the scan starts over.
+ */
+function createCallScanner(spec) {
+  let seen = ""
+  let at = 0
+  let prose = ""
+  let calls = []
+  let memo = {}
+  return {
+    step(want, final) {
+      if (want.length < at || !want.startsWith(seen.slice(0, at))) {
+        at = 0
+        prose = ""
+        calls = []
+        memo = {}
+      }
+      // At the end the last line is whole: what it opened and didn't close is
+      // prose, and a fence closing on the very last character is closed.
+      const text = final ? `${want}\n` : want
+      seen = text
+      let p = at
+      while (p < text.length) {
+        const lineStart = p === 0 || text[p - 1] === "\n"
+        const seg = lineStart ? segmentAt(text, p, spec, memo, prose.trim() !== "" || calls.length > 0) : null
+        if (seg?.open) {
+          if (!final) break
+          prose += text.slice(p)
+          p = text.length
+          break
+        }
+        if (seg) {
+          if (seg.calls.length) calls.push(...seg.calls)
+          else prose += text.slice(p, seg.end)
+          p = seg.end
+          continue
+        }
+        const nl = text.indexOf("\n", p)
+        const end = nl === -1 ? text.length : nl + 1
+        prose += text.slice(p, end)
+        p = end
+      }
+      at = p
+      if (final) {
+        // the line end the scan added is not the answer's; nor, after a call,
+        // are the blank lines that stood around it
+        const out = prose.endsWith("\n") ? prose.slice(0, -1) : prose
+        return calls.length ? out.trimEnd() : out
+      }
+      return prose
+    },
+    calls() {
+      return calls
+    },
+  }
+}
 
 /**
  * The answer inside the assistant's action envelope, for a reply that is still
@@ -1217,6 +1658,66 @@ function isActionEnvelope(obj) {
   return typeof (obj.taskCompletion ?? obj.TaskCompletion) === "string"
 }
 
+/**
+ * The measured client tool-traffic shape: a review with sibling ph_* fields
+ * and a named MCP tool, but no answer of its own. Ordinary action/tool JSON
+ * (for example a deploy config) is an answer, not this client's protocol.
+ * A taskCompletion is an answer whatever the verb; answerField reads it.
+ */
+function isToolActionEnvelope(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false
+  if (obj.action !== "review") return false
+  if (typeof (obj.taskCompletion ?? obj.TaskCompletion) === "string") return false
+  if (!Object.keys(obj).some((key) => key.startsWith("ph_"))) return false
+  const tool = obj.tool
+  return Boolean(tool && typeof tool === "object" && !Array.isArray(tool) &&
+    tool.type === "mcp" && typeof tool.name === "string")
+}
+
+/**
+ * Where a tool action envelope begins in `s` — as the whole reply, or as its
+ * tail after prose — or -1 when there is none.
+ *
+ * The same trailing scan `stripTrailingEnvelope` makes, judged on tool traffic:
+ * from the last `{"action":` backwards, the first whose tail parses and is a
+ * tool envelope, with nothing allowed to follow the object. An envelope the
+ * reply opens with counts as position 0 (leading whitespace aside), which is
+ * the whole-reply case.
+ *
+ * A model with more than one thing to ask for writes the envelopes one after
+ * another — measured 2026-11-19, a reply of two of them, back to back — so an
+ * envelope that ends exactly where another begins extends the run to where
+ * the first of them starts, and that is the position returned.
+ */
+function toolEnvelopeAt(s) {
+  const raw = String(s ?? "")
+  const unfenced = raw.trimEnd().replace(/\s*```$/, "").trimEnd()
+  if (!unfenced.endsWith("}")) return -1
+  const opening = /\{\s*"action"\s*:/gi
+  const starts = Array.from(unfenced.matchAll(opening), (m) => m.index)
+  for (let k = starts.length - 1; k >= 0; k--) {
+    const idx = starts[k]
+    if (objectEnd(unfenced, idx) !== unfenced.length - 1) continue
+    const tail = unfenced.slice(idx).trimStart()
+    let obj
+    try {
+      obj = JSON.parse(tail)
+    } catch {
+      continue
+    }
+    if (!isToolActionEnvelope(obj)) continue
+    // a fence in front of the object belongs to it, not to the prose
+    const start = fenceStartBefore(unfenced, idx)
+    const head = unfenced.slice(0, start)
+    if (!head.trim()) return 0
+    // the run may have begun earlier: another envelope ends exactly where this
+    // one begins, and the whole run is tool traffic, so start where it starts
+    const earlier = toolEnvelopeAt(head)
+    return earlier >= 0 ? earlier : start
+  }
+  return -1
+}
+
 /** The last position where an envelope opening starts and is followed by nothing. */
 function envelopeTailAt(s) {
   const opening = /\{\s*"action"\s*:/gi
@@ -1228,15 +1729,14 @@ function envelopeTailAt(s) {
 
 /** Where a *complete* trailing envelope begins in `s`, or -1. */
 function appendedEnvelopeAt(s) {
-  const starts = envelopeTailAt(s)
+  const unfenced = String(s ?? "").trimEnd().replace(/\s*```$/, "").trimEnd()
+  if (!unfenced.endsWith("}")) return -1
+  const starts = envelopeTailAt(unfenced)
   for (let k = starts.length - 1; k >= 0; k--) {
     const at = starts[k]
+    if (objectEnd(unfenced, at) !== unfenced.length - 1) continue
     // nothing may follow the object: this is the tail of the reply
-    const tail = s
-      .slice(at)
-      .trim()
-      .replace(/\s*```$/, "")
-      .trim()
+    const tail = unfenced.slice(at).trimStart()
     let obj
     try {
       obj = JSON.parse(tail)
@@ -1245,12 +1745,44 @@ function appendedEnvelopeAt(s) {
     }
     if (!isActionEnvelope(obj)) continue
     // the fence in front of it belongs to the envelope too
-    const before = s.slice(0, at)
-    const fence = before.match(/```(?:json)?\s*$/i)
-    const start = fence ? before.length - fence[0].length : at
-    if (s.slice(0, start).trim()) return start
+    const start = fenceStartBefore(unfenced, at)
+    if (unfenced.slice(0, start).trim()) return start
   }
   return -1
+}
+
+/**
+ * The position of the outermost `{` that nothing after it has closed, or -1.
+ *
+ * Braces inside JSON strings (`"ls {x}"`) do not count, so the scan tracks
+ * strings and escapes as it goes.
+ */
+function outermostOpenBrace(s) {
+  let inString = false
+  let escaped = false
+  let depth = 0
+  let outermost = -1
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (c === "\\") escaped = true
+      else if (c === '"') inString = false
+      continue
+    }
+    if (c === '"') {
+      inString = true
+      continue
+    }
+    if (c === "{") {
+      if (depth === 0) outermost = i
+      depth++
+    } else if (c === "}") {
+      if (depth > 0) depth--
+      if (depth === 0) outermost = -1
+    }
+  }
+  return depth > 0 ? outermost : -1
 }
 
 /**
@@ -1262,35 +1794,619 @@ function appendedEnvelopeAt(s) {
  * ordinary text and must flow again.
  */
 function appendedEnvelopePendingAt(s) {
+  // A complete tool envelope already at the tail: `appendedEnvelopeAt` never
+  // matches it (it carries no answer of its own), so hold it here — from where
+  // it begins, fence included — until more text demotes it to an example or
+  // the stream ends and `textCall()` turns it into the error.
+  const tool = toolEnvelopeAt(s)
+  if (tool > 0 && s.slice(0, tool).trim()) return tool
+  // Otherwise the trailing object is still arriving. Two independent signs of
+  // "an object begins here and has not ended": a brace nothing has closed
+  // (string-aware, so an envelope's nested `tool`/`args` objects are attributed
+  // to the object that opened first, not leaked past as prose), and an
+  // `{"action":` opening whose remainder does not parse — incomplete, or loose
+  // the way #564 measured, with its bare newlines and unescaped quotes. Hold
+  // from the earliest position either sign gives: a later one is nested inside
+  // an earlier still-open envelope, and releasing to it leaked the envelope's
+  // own opening as prose (measured 2026-11-19).
+  let hold = -1
+  const open = outermostOpenBrace(s)
+  if (open >= 0 && couldBeEnvelope(s.slice(open))) hold = open
   const starts = envelopeTailAt(s)
-  // The opening can itself span more than ENVELOPE_TAIL characters (for
-  // example, a pretty-printed object with a long whitespace prefix). Hold
-  // a partial opening before its action key is complete as well.
   const partial = s.lastIndexOf("{")
   if (partial > 0 && !starts.includes(partial) && couldBeEnvelope(s.slice(partial))) starts.push(partial)
-  if (!starts.length) return -1
-  const at = starts[starts.length - 1]
-  const tail = s
-    .slice(at)
-    .trim()
-    .replace(/\s*```$/, "")
-    .trim()
-  try {
-    JSON.parse(tail)
-    return -1 // complete, and `appendedEnvelopeAt` already rejected it
-  } catch {
-    /* still arriving */
+  for (let k = starts.length - 1; k >= 0; k--) {
+    const at = starts[k]
+    const tail = s
+      .slice(at)
+      .trim()
+      .replace(/\s*```$/, "")
+      .trim()
+    try {
+      JSON.parse(tail)
+      continue // complete and not an envelope: an example, closed
+    } catch {
+      /* still arriving */
+    }
+    if (!couldBeEnvelope(tail)) continue
+    hold = hold < 0 ? at : Math.min(hold, at)
+    break // earlier starts are nested inside this one, or separate examples
   }
-  if (!couldBeEnvelope(tail)) return -1
-  const before = s.slice(0, at)
+  if (hold < 0) return -1
+  const before = s.slice(0, hold)
   const fence = before.match(/```(?:json)?\s*$/i)
-  const start = fence ? before.length - fence[0].length : at
-  return s.slice(0, start).trim() ? start : -1
+  const start = fence ? before.length - fence[0].length : hold
+  // The opening being held may sit right after a complete tool envelope — or
+  // several, back to back: the run began earlier, and none of it may stream
+  // out either, so hold from where the first of them begins. When nothing
+  // precedes the run there is nothing to hold for, and the reply starts with
+  // the opening instead — `couldBeEnvelope` holds that whole case.
+  const run = toolEnvelopeAt(s.slice(0, start))
+  const from = run >= 0 ? run : start
+  return s.slice(0, from).trim() ? from : -1
 }
 
-function createAnswerExtractor() {
-  /** The whole reply as it arrives. */
-  let raw = ""
+// Incremental helpers for createAnswerExtractor so streaming per-frame extraction
+// scans only newly arrived characters and never flattens a growing rope (#2414).
+function fenceStartBefore(s, idx) {
+  let p = idx
+  while (p > 0 && /\s/.test(s[p - 1])) p--
+  if (p >= 7 && s.slice(p - 7, p).toLowerCase() === "```json") return p - 7
+  if (p >= 3 && s.slice(p - 3, p) === "```") return p - 3
+  return idx
+}
+
+function createChunkBuffer() {
+  const chunks = []
+  const starts = []
+  let len = 0
+  let tail = ""
+  const BLOCK = 2048
+
+  const chunkIndex = (pos) => {
+    let lo = 0
+    let hi = starts.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const st = starts[mid]
+      if (pos < st) hi = mid - 1
+      else if (pos >= st + chunks[mid].length) lo = mid + 1
+      else return mid
+    }
+    return Math.max(0, lo - 1)
+  }
+
+  const flushTail = () => {
+    if (!tail) return
+    starts.push(len - tail.length)
+    chunks.push(tail)
+    tail = ""
+  }
+
+  return {
+    get length() {
+      return len
+    },
+    push(delta) {
+      tail += delta
+      len += delta.length
+      if (tail.length >= BLOCK) flushTail()
+    },
+    charAt(pos) {
+      if (pos < 0 || pos >= len) return ""
+      const tailStart = len - tail.length
+      if (pos >= tailStart) return tail[pos - tailStart]
+      const idx = chunkIndex(pos)
+      return chunks[idx][pos - starts[idx]]
+    },
+    slice(from = 0, to = len) {
+      const a = Math.max(0, from)
+      const b = Math.min(len, to)
+      if (a >= b) return ""
+      const tailStart = len - tail.length
+      if (a >= tailStart) return tail.slice(a - tailStart, b - tailStart)
+      let idx = chunkIndex(a)
+      const first = chunks[idx]
+      const offset = a - starts[idx]
+      if (b <= starts[idx] + first.length) {
+        return first.slice(offset, b - starts[idx])
+      }
+      let out = first.slice(offset)
+      idx++
+      while (idx < chunks.length && starts[idx] + chunks[idx].length <= b) {
+        out += chunks[idx]
+        idx++
+      }
+      if (idx < chunks.length && starts[idx] < b) {
+        out += chunks[idx].slice(0, b - starts[idx])
+      }
+      if (b > tailStart) {
+        out += tail.slice(0, b - tailStart)
+      }
+      return out
+    },
+    clear() {
+      chunks.length = 0
+      starts.length = 0
+      len = 0
+      tail = ""
+    },
+    truncate(newLen) {
+      if (newLen >= len) return
+      if (newLen <= 0) {
+        chunks.length = 0
+        starts.length = 0
+        len = 0
+        tail = ""
+        return
+      }
+      const tailStart = len - tail.length
+      if (newLen >= tailStart) {
+        tail = tail.slice(0, newLen - tailStart)
+        len = newLen
+        return
+      }
+      const idx = chunkIndex(newLen)
+      tail = chunks[idx].slice(0, newLen - starts[idx])
+      chunks.length = idx
+      starts.length = idx
+      len = newLen
+    },
+    joinAll() {
+      flushTail()
+      if (chunks.length === 0) return ""
+      if (chunks.length === 1) return chunks[0]
+      const full = chunks.join("")
+      chunks.length = 0
+      starts.length = 0
+      chunks.push(full)
+      starts.push(0)
+      return full
+    },
+  }
+}
+
+function lastBefore(positions, limit) {
+  let lo = 0
+  let hi = positions.length - 1
+  let ans = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (positions[mid] < limit) {
+      ans = positions[mid]
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return ans
+}
+
+function firstAtOrAfter(positions, from, limit) {
+  if (from >= limit) return -1
+  let lo = 0
+  let hi = positions.length - 1
+  let ans = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (positions[mid] >= from) {
+      ans = positions[mid]
+      hi = mid - 1
+    } else {
+      lo = mid + 1
+    }
+  }
+  return ans >= 0 && ans < limit ? ans : -1
+}
+
+function fenceStartBeforeBuf(buf, idx) {
+  let p = idx
+  while (p > 0 && /\s/.test(buf.charAt(p - 1))) p--
+  if (p >= 7 && buf.slice(p - 7, p).toLowerCase() === "```json") return p - 7
+  if (p >= 3 && buf.slice(p - 3, p) === "```") return p - 3
+  return idx
+}
+
+function isCleanFenceTailBuf(buf, from, to = buf.length) {
+  let i = from
+  while (i < to && /\s/.test(buf.charAt(i))) i++
+  if (i === to) return true
+  if (i + 3 <= to && buf.slice(i, i + 3) === "```") {
+    i += 3
+    while (i < to && /\s/.test(buf.charAt(i))) i++
+    return i === to
+  }
+  return false
+}
+
+function objectEndInBuf(buf, from, memo, limit = buf.length) {
+  let depth = 0
+  let inString = false
+  let i = from
+  if (memo && memo.from === from && memo.i <= limit) {
+    if (memo.end === undefined) {
+      ;({ depth, inString, i } = memo)
+    } else if (memo.end < limit) {
+      return memo.end
+    }
+  }
+  for (; i < limit; i++) {
+    const ch = buf.charAt(i)
+    if (inString) {
+      if (ch === "\\") {
+        if (i + 1 >= limit) break
+        i++
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{" || ch === "[") depth++
+    else if (ch === "}" || ch === "]") {
+      depth--
+      if (depth === 0) {
+        if (memo) Object.assign(memo, { from, i, depth, inString, end: i })
+        return i
+      }
+    }
+  }
+  if (memo) Object.assign(memo, { from, i, depth, inString, end: undefined })
+  return -1
+}
+
+function indexOfFenceInBuf(buf, from, limit, memo) {
+  if (from + 3 > limit) return -1
+  let start = from
+  if (memo && memo.fenceFrom === from) {
+    if (memo.fenceAt !== undefined && memo.fenceAt + 3 <= limit) return memo.fenceAt
+    if (memo.fencePos !== undefined && memo.fencePos <= limit) {
+      start = Math.max(from, memo.fencePos - 2)
+    }
+  }
+  const idx = buf.slice(start, limit).indexOf("```")
+  if (idx !== -1) {
+    const found = start + idx
+    if (memo) {
+      memo.fenceFrom = from
+      memo.fenceAt = found
+      memo.fencePos = limit
+    }
+    return found
+  }
+  if (memo) {
+    memo.fenceFrom = from
+    memo.fenceAt = undefined
+    memo.fencePos = limit
+  }
+  return -1
+}
+
+function nameCallAtBuf(buf, wantEnd, newlinePositions, ls, j, nl, line, spec, heads, headSet, memo, strict, horizon) {
+  const bare = line.replace(/\s+/g, "").toLowerCase()
+  if (nl === -1 && heads.some((h) => h.startsWith(bare))) return { open: true }
+  const lineBound = nl === -1 ? wantEnd : nl + 1
+  const m = /^((?:functions\.)?[A-Za-z_][\w.-]*)\s*\(\s*/.exec(line)
+  if (!m || !headSet.has(`${m[1].toLowerCase()}(`)) {
+    if (lineBound > horizon.max) horizon.max = lineBound
+    return null
+  }
+  const brace = j + m[0].length
+  if (brace >= wantEnd || (nl !== -1 && brace >= nl)) {
+    if (nl === -1) return { open: true }
+    if (lineBound > horizon.max) horizon.max = lineBound
+    return null
+  }
+  if (buf.charAt(brace) !== "{") {
+    if (brace + 1 > horizon.max) horizon.max = brace + 1
+    return null
+  }
+  const close = objectEndInBuf(buf, brace, memo, wantEnd)
+  if (close === -1) return { open: true }
+  const after = firstAtOrAfter(newlinePositions, close + 1, wantEnd)
+  const rest = buf.slice(close + 1, after === -1 ? wantEnd : after)
+  if (after === -1 && /^\s*\)?\s*;?\s*$/.test(rest)) return { open: true }
+  const readBound = after === -1 ? wantEnd : after + 1
+  if (readBound > horizon.max) horizon.max = readBound
+  if (!/^\s*\)\s*;?\s*$/.test(rest)) return null
+  const name = m[1].replace(/^functions\./i, "")
+  const args = parsePayload(buf.slice(brace, close + 1))
+  return { start: ls, end: after, calls: callsOfPayload({ tool_calls: [{ name, arguments: args ?? {} }] }, spec, strict) }
+}
+
+function segmentAtBuf(buf, wantEnd, newlinePositions, ls, spec, heads, headSet, memo, strict, horizon) {
+  let j = ls
+  while (j < wantEnd && (buf.charAt(j) === " " || buf.charAt(j) === "\t")) j++
+  const nl = firstAtOrAfter(newlinePositions, j, wantEnd)
+  const lineEnd = nl === -1 ? wantEnd : nl
+  const lineBound = nl === -1 ? wantEnd : nl + 1
+  const closedAt = (close) => {
+    const after = firstAtOrAfter(newlinePositions, close + 1, wantEnd)
+    const rest = buf.slice(close + 1, after === -1 ? wantEnd : after)
+    if (rest.trim() !== "") {
+      const bound = after === -1 ? wantEnd : after + 1
+      if (bound > horizon.max) horizon.max = bound
+      return null
+    }
+    if (after === -1) return "open"
+    if (after + 1 > horizon.max) horizon.max = after + 1
+    return after
+  }
+  if (j < wantEnd && buf.charAt(j) === "{") {
+    const close = objectEndInBuf(buf, j, memo, wantEnd)
+    if (close === -1) return { open: true }
+    const end = closedAt(close)
+    if (end === null) return null
+    if (end === "open") return { open: true }
+    return { start: ls, end, calls: callsOfPayload(parsePayload(buf.slice(j, close + 1)), spec, strict) }
+  }
+  const line = buf.slice(j, lineEnd)
+  if (nl === -1 && (line === "" || "```".startsWith(line))) return { open: true }
+  if (line.startsWith("```")) {
+    if (nl === -1) return { open: true }
+    if (!/^(json)?\s*$/i.test(line.slice(3))) {
+      if (lineBound > horizon.max) horizon.max = lineBound
+      return null
+    }
+    const close = indexOfFenceInBuf(buf, lineEnd + 1, wantEnd, memo)
+    if (close === -1) return { open: true }
+    const after = firstAtOrAfter(newlinePositions, close + 3, wantEnd)
+    if (after === -1 && buf.slice(close + 3, wantEnd).trim() === "") return { open: true }
+    const end = after === -1 ? wantEnd : after
+    const fenceBound = after === -1 ? wantEnd : after + 1
+    if (fenceBound > horizon.max) horizon.max = fenceBound
+    if (buf.slice(close + 3, end).trim() !== "") return null
+    return { start: ls, end, calls: callsOfPayload(parsePayload(buf.slice(lineEnd + 1, close).trim()), spec, strict) }
+  }
+  const low = line.trimEnd().toLowerCase()
+  if (CALLED_MARK.startsWith(low) || low === CALLED_MARK) {
+    if (low !== CALLED_MARK) {
+      if (nl === -1) return { open: true }
+      if (lineBound > horizon.max) horizon.max = lineBound
+      return null
+    }
+    if (nl === -1) return { open: true }
+    const next = segmentAtBuf(buf, wantEnd, newlinePositions, nl + 1, spec, heads, headSet, memo, strict, horizon)
+    if (!next) {
+      if (lineBound > horizon.max) horizon.max = lineBound
+      return null
+    }
+    if (next.open) return next
+    return next.calls.length ? { start: ls, end: next.end, calls: next.calls } : null
+  }
+  return nameCallAtBuf(buf, wantEnd, newlinePositions, ls, j, nl, line, spec, heads, headSet, memo, strict, horizon)
+}
+
+function couldBeEnvelopeInBuf(buf, from = 0) {
+  const len = buf.length
+  let i = from
+  while (i < len && /\s/.test(buf.charAt(i))) i++
+  if (i >= len) return { value: true, settled: false }
+  const first = buf.charAt(i)
+  if (first === "`") {
+    const sub = buf.slice(i, i + FENCE_OPENING.length)
+    if (sub.startsWith("```")) return { value: true, settled: true }
+    if (FENCE_OPENING.startsWith(sub)) return { value: true, settled: false }
+    return { value: false, settled: true }
+  }
+  if (first !== "{") return { value: false, settled: true }
+  i++
+  while (i < len && /\s/.test(buf.charAt(i))) i++
+  if (i >= len) return { value: true, settled: false }
+  if (buf.charAt(i) !== '"') return { value: false, settled: true }
+  i++
+  while (i < len && /\s/.test(buf.charAt(i))) i++
+  if (i >= len) return { value: true, settled: false }
+  const key = buf.slice(i, i + 6).toLowerCase()
+  if (key.length >= 6) return { value: key === "action", settled: true }
+  if ("action".startsWith(key)) return { value: true, settled: false }
+  return { value: false, settled: true }
+}
+
+const TAG_CALL_PREFIXES = [
+  "<tool_call",
+  "<toolcall",
+  "<function_calls>",
+  "<function=",
+  "<antml:function_calls>",
+]
+
+function couldGrowIntoTagCallStr(rest) {
+  const low = rest.toLowerCase()
+  if (TAG_CALL_PREFIXES.some((p) => p.startsWith(low) || low.startsWith(p))) return true
+  if ("<antml:invoke".startsWith(low)) return true
+  if (low.startsWith("<antml:invoke")) {
+    let i = "<antml:invoke".length
+    if (i >= low.length) return true
+    if (!/\s/.test(low[i])) return false
+    while (i < low.length && /\s/.test(low[i])) i++
+    const afterWs = low.slice(i)
+    if (!afterWs || "name".startsWith(afterWs)) return true
+    if (!afterWs.startsWith("name")) return false
+    let j = 4
+    while (j < afterWs.length && /\s/.test(afterWs[j])) j++
+    return j >= afterWs.length || afterWs[j] === "="
+  }
+  let i = 1
+  while (i < low.length && /\s/.test(low[i])) i++
+  if (i >= low.length) return true
+  if (low[i] === "/") {
+    i++
+    while (i < low.length && /\s/.test(low[i])) i++
+    if (i >= low.length) return true
+  }
+  if (low[i] !== "|" && low[i] !== "｜") return false
+  while (i < low.length && (low[i] === "|" || low[i] === "｜" || /\s/.test(low[i]))) i++
+  if (i >= low.length) return true
+  const tail = low.slice(i)
+  if ("dsml".startsWith(tail)) return true
+  if (!tail.startsWith("dsml")) return false
+  for (let k = 4; k < tail.length; k++) {
+    if (tail[k] !== "|" && tail[k] !== "｜" && !/\s/.test(tail[k])) return false
+  }
+  return true
+}
+
+function couldGrowIntoTagCallBuf(buf, at, end) {
+  // Fast check on the first 48 chars; only scan further if still all whitespace/bars.
+  const sample = buf.slice(at, Math.min(end, at + 48))
+  if (!couldGrowIntoTagCallStr(sample)) return false
+  if (end - at <= 48) return true
+  return couldGrowIntoTagCallStr(buf.slice(at, end))
+}
+
+const JSON_TOOL_CALLS_SEQ = '{"tool_calls":[{'
+
+function jsonCallHoldInBuf(buf, lineStart, end) {
+  if (lineStart >= end) return false
+  let k = 0
+  for (let i = lineStart; i < end; i++) {
+    const ch = buf.charAt(i)
+    if (/\s/.test(ch)) continue
+    if (k >= JSON_TOOL_CALLS_SEQ.length || ch !== JSON_TOOL_CALLS_SEQ[k]) return false
+    k++
+  }
+  return true
+}
+
+function couldGrowIntoJsonCallLineBuf(buf, lineStart, end) {
+  let i = lineStart
+  while (i < end && /\s/.test(buf.charAt(i))) i++
+  if (i >= end) return true
+  if (buf.charAt(i) !== "{") return false
+  let k = 0
+  for (; i < end; i++) {
+    const ch = buf.charAt(i)
+    if (/\s/.test(ch)) {
+      if (k >= 2 && k <= 12) return false
+      continue
+    }
+    if (k >= JSON_TOOL_CALLS_SEQ.length) return false
+    if (ch.toLowerCase() !== JSON_TOOL_CALLS_SEQ[k]) return false
+    k++
+  }
+  return true
+}
+
+const TEXT_CALL_TAG_AT_ZERO = new RegExp(`^(?:${TEXT_CALL_TAG_OPEN.source})`, "i")
+
+function textCallHoldInBuf(buf, wantEnd, newlinePositions, ltPositions) {
+  if (wantEnd <= 0) return -1
+  const lastNl = lastBefore(newlinePositions, wantEnd)
+  const lineStart = lastNl + 1
+  const json = jsonCallHoldInBuf(buf, lineStart, wantEnd) ? lineStart : -1
+  const at = lastBefore(ltPositions, wantEnd)
+  if (at < 0) return json
+  const span = wantEnd - at
+  const head = buf.slice(at, Math.min(wantEnd, at + 64))
+  let isTagHold = false
+  if (TEXT_CALL_TAG_AT_ZERO.test(head)) {
+    isTagHold = true
+  } else if (span <= 64) {
+    const low = head.toLowerCase()
+    isTagHold = TEXT_CALL_MARKS.some((m) => m.toLowerCase().startsWith(low))
+  } else if (couldGrowIntoTagCallStr(head)) {
+    isTagHold = TEXT_CALL_TAG_AT_ZERO.test(buf.slice(at, wantEnd))
+  }
+  const tag = isTagHold ? at : -1
+  return json >= 0 && (tag < 0 || json < tag) ? json : tag
+}
+
+function quotedInBufAt(buf, newlinePositions, fencePositions, at) {
+  let lo = 0
+  let hi = fencePositions.length - 1
+  let count = 0
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (fencePositions[mid] <= at - 3) {
+      count = mid + 1
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  if (count % 2 === 1) return true
+  const lineStart = lastBefore(newlinePositions, at) + 1
+  const line = buf.slice(lineStart, at).replace(/```/g, "")
+  return (line.match(/`/g)?.length ?? 0) % 2 === 1
+}
+
+function createTextCallTracker(targetBuf, nlPos, ltPos, fencePos) {
+  let tcSafePos = 0
+  let tcPrevLen = 0
+  let tcSettled = false
+  let tcFirstAt = -1
+  let tcFirstQuoted = false
+  let tcConfirmedEnd = 0
+
+  return {
+    reset() {
+      tcSafePos = 0
+      tcPrevLen = 0
+      tcSettled = false
+      tcFirstAt = -1
+      tcFirstQuoted = false
+      tcConfirmedEnd = 0
+    },
+    cutAt(wantEnd) {
+      if (wantEnd <= 0) {
+        tcPrevLen = 0
+        return -1
+      }
+      if (tcSettled) {
+        if (tcConfirmedEnd <= wantEnd) {
+          tcPrevLen = wantEnd
+          return tcFirstQuoted ? -1 : tcFirstAt
+        }
+        tcSettled = false
+        tcSafePos = lastBefore(nlPos, Math.min(tcFirstAt, wantEnd)) + 1
+      } else if (wantEnd < tcPrevLen && tcSafePos > wantEnd) {
+        tcSafePos = lastBefore(nlPos, wantEnd) + 1
+      }
+      tcPrevLen = wantEnd
+      const atLineStart = tcSafePos === 0 || targetBuf.charAt(tcSafePos - 1) === "\n"
+      const sub = targetBuf.slice(tcSafePos, wantEnd)
+      const m = sub.match(atLineStart ? TEXT_CALL_OPEN : TEXT_CALL_MID_LINE_OPEN)
+      if (m) {
+        const matchAt = tcSafePos + m.index
+        const matchEnd = matchAt + m[0].length
+        if (matchEnd < wantEnd) {
+          tcFirstAt = matchAt
+          tcFirstQuoted = quotedInBufAt(targetBuf, nlPos, fencePos, matchAt)
+          tcConfirmedEnd = matchEnd + 1
+          tcSettled = true
+          tcSafePos = lastBefore(nlPos, matchAt) + 1
+          return tcFirstQuoted ? -1 : tcFirstAt
+        }
+        const matchLineStart = lastBefore(nlPos, matchAt) + 1
+        tcSafePos = atLineStart && matchLineStart >= tcSafePos ? matchLineStart : matchAt
+        return -1
+      }
+      const lastNl = lastBefore(nlPos, wantEnd) + 1
+      const lastLt = lastBefore(ltPos, wantEnd)
+      let nextSafe = wantEnd
+      if (couldGrowIntoJsonCallLineBuf(targetBuf, lastNl, wantEnd)) {
+        nextSafe = lastNl
+      }
+      if (lastLt >= tcSafePos && couldGrowIntoTagCallBuf(targetBuf, lastLt, wantEnd)) {
+        if (lastLt < nextSafe) nextSafe = lastLt
+      }
+      tcSafePos = nextSafe
+      return -1
+    },
+  }
+}
+
+function createAnswerExtractor(spec = null) {
+  const toolHeads = spec
+    ? spec.tools.flatMap((t) => {
+        const n = toolNameOf(t).toLowerCase()
+        return [`${n}(`, `functions.${n}(`]
+      })
+    : []
+  const toolHeadSet = new Set(toolHeads)
+  /** Chunked buffer so streaming frames never flatten a growing rope string. */
+  const buf = createChunkBuffer()
   /** How many characters of the answer have already been sent. */
   let sent = 0
   /** The answer can grow no more. */
@@ -1299,6 +2415,443 @@ function createAnswerExtractor() {
   let final = false
   /** Where the call the model wrote as text begins, once one is seen. */
   let callAt = -1
+  /** True when the reply is (or ends with) a tool action envelope. */
+  let toolEnvelope = false
+
+  // Incremental scan state over incoming deltas.
+  let firstNonWs = -1
+  let headSettled = false
+  let headCouldBe = true
+  let braceInString = false
+  let braceEscaped = false
+  let braceDepth = 0
+  let braceOutermost = -1
+  let lastBrace = -1
+  let actState = 0
+  let actStart = -1
+  const ACTION_WORD = "action"
+  const newlinePositions = []
+  const ltPositions = []
+  const fencePositions = []
+  let backtickRun = 0
+
+  // All `{\s*"action"\s*:` occurrences seen so far, in ascending `at` order.
+  const envelopes = []
+  let openEnvelopeIdxs = []
+  let liveClosedIdxs = []
+  const closedToolIdxs = []
+
+  const rawTextCallTracker = createTextCallTracker(buf, newlinePositions, ltPositions, fencePositions)
+
+  // Single unified incremental call-scanner + prose buffer when `spec !== null`:
+  // line-boundary checkpoints with read-horizon tracking make tail rewinds O(1).
+  let scanAt = 0
+  let scanCalls = []
+  let scanHasProse = false
+  let scanMemo = {}
+  const scanHorizon = { max: 0 }
+  let customSeen = null
+  let customSafePrefix = 0
+  let taintedByCustom = false
+  const scanCheckpoints = [{ at: 0, maxRead: 0, proseLen: 0, callsLen: 0, hasProse: false }]
+  const scanProseBuf = spec ? createChunkBuffer() : null
+  const scanNlPositions = []
+  const scanLtPositions = []
+  const scanFencePositions = []
+  let scanBacktickRun = 0
+  const scanTextCallTracker = spec
+    ? createTextCallTracker(scanProseBuf, scanNlPositions, scanLtPositions, scanFencePositions)
+    : null
+
+  const rewindScanProseTo = (targetLen) => {
+    if (!scanProseBuf) return
+    scanProseBuf.truncate(targetLen)
+    while (scanNlPositions.length && scanNlPositions[scanNlPositions.length - 1] >= targetLen) scanNlPositions.pop()
+    while (scanLtPositions.length && scanLtPositions[scanLtPositions.length - 1] >= targetLen) scanLtPositions.pop()
+    while (scanFencePositions.length && scanFencePositions[scanFencePositions.length - 1] >= targetLen) {
+      scanFencePositions.pop()
+    }
+    const fenceFloor = scanFencePositions.length ? scanFencePositions[scanFencePositions.length - 1] + 3 : 0
+    let run = 0
+    while (targetLen - 1 - run >= fenceFloor && scanProseBuf.charAt(targetLen - 1 - run) === "`") run++
+    scanBacktickRun = run % 3
+  }
+
+  const rewindScannerTo = (maxValidPos) => {
+    const bound = taintedByCustom ? 0 : maxValidPos
+    if (taintedByCustom) taintedByCustom = false
+    while (
+      scanCheckpoints.length > 1 &&
+      (scanCheckpoints[scanCheckpoints.length - 1].at > bound ||
+        scanCheckpoints[scanCheckpoints.length - 1].maxRead > bound)
+    ) {
+      scanCheckpoints.pop()
+    }
+    const cp = scanCheckpoints[scanCheckpoints.length - 1]
+    scanAt = cp.at
+    scanHorizon.max = cp.maxRead
+    scanCalls.length = cp.callsLen
+    scanHasProse = cp.hasProse
+    scanMemo = {}
+    rewindScanProseTo(cp.proseLen)
+    if (cp.proseLen === 0) scanTextCallTracker?.reset()
+  }
+
+  const recordCheckpointIfLineStart = (p) => {
+    if (p > 0 && buf.charAt(p - 1) === "\n" && scanCheckpoints[scanCheckpoints.length - 1].at < p) {
+      if (p > scanHorizon.max) scanHorizon.max = p
+      scanCheckpoints.push({
+        at: p,
+        maxRead: scanHorizon.max,
+        proseLen: scanProseBuf.length,
+        callsLen: scanCalls.length,
+        hasProse: scanHasProse,
+      })
+    }
+  }
+
+  const appendScanProse = (chunk) => {
+    if (!chunk || !scanProseBuf) return
+    if (!scanHasProse && /\S/.test(chunk)) scanHasProse = true
+    const base = scanProseBuf.length
+    scanProseBuf.push(chunk)
+    for (let i = 0; i < chunk.length; i++) {
+      const pos = base + i
+      const c = chunk[i]
+      if (c === "\n") scanNlPositions.push(pos)
+      else if (c === "<") scanLtPositions.push(pos)
+      if (c === "`") {
+        scanBacktickRun++
+        if (scanBacktickRun === 3) {
+          scanFencePositions.push(pos - 2)
+          scanBacktickRun = 0
+        }
+      } else {
+        scanBacktickRun = 0
+      }
+    }
+  }
+
+  const stepIncrementalScanner = (wantEnd) => {
+    if (customSeen !== null) {
+      if (
+        wantEnd < scanAt ||
+        (scanAt > customSafePrefix && buf.slice(customSafePrefix, scanAt) !== customSeen.slice(customSafePrefix, scanAt))
+      ) {
+        rewindScannerTo(Math.min(wantEnd, customSafePrefix))
+      }
+      customSeen = null
+      customSafePrefix = 0
+    } else if (wantEnd < scanAt) {
+      rewindScannerTo(wantEnd)
+    }
+    let p = scanAt
+    while (p < wantEnd) {
+      recordCheckpointIfLineStart(p)
+      const lineStart = p === 0 || buf.charAt(p - 1) === "\n"
+      const seg = lineStart
+        ? segmentAtBuf(
+            buf,
+            wantEnd,
+            newlinePositions,
+            p,
+            spec,
+            toolHeads,
+            toolHeadSet,
+            scanMemo,
+            scanHasProse || scanCalls.length > 0,
+            scanHorizon,
+          )
+        : null
+      if (seg?.open) break
+      if (seg) {
+        if (seg.calls.length) scanCalls.push(...seg.calls)
+        else appendScanProse(buf.slice(p, seg.end))
+        p = seg.end
+        if (p > scanHorizon.max) scanHorizon.max = p
+        continue
+      }
+      const nl = firstAtOrAfter(newlinePositions, p, wantEnd)
+      const end = nl === -1 ? wantEnd : nl + 1
+      appendScanProse(buf.slice(p, end))
+      p = end
+      if (p > scanHorizon.max) scanHorizon.max = p
+    }
+    recordCheckpointIfLineStart(p)
+    scanAt = p
+  }
+
+  const stepCustomString = (wantStr, isFinal, commonPrefixLen) => {
+    let mismatch = wantStr.length < scanAt
+    if (!mismatch && scanAt > 0) {
+      if (customSeen !== null) {
+        mismatch = !wantStr.startsWith(customSeen.slice(0, scanAt))
+      } else if (scanAt > commonPrefixLen) {
+        mismatch = true
+      }
+    }
+    if (mismatch) {
+      rewindScannerTo(Math.min(commonPrefixLen, wantStr.length))
+    }
+    const text = isFinal ? `${wantStr}\n` : wantStr
+    if (!isFinal) taintedByCustom = true
+    customSeen = text
+    customSafePrefix = commonPrefixLen
+    let p = scanAt
+    while (p < text.length) {
+      const lineStart = p === 0 || text[p - 1] === "\n"
+      const seg = lineStart ? segmentAt(text, p, spec, scanMemo, scanHasProse || scanCalls.length > 0) : null
+      if (seg?.open) {
+        if (!isFinal) break
+        appendScanProse(text.slice(p))
+        p = text.length
+        break
+      }
+      if (seg) {
+        if (seg.calls.length) scanCalls.push(...seg.calls)
+        else appendScanProse(text.slice(p, seg.end))
+        p = seg.end
+        continue
+      }
+      const nl = text.indexOf("\n", p)
+      const end = nl === -1 ? text.length : nl + 1
+      appendScanProse(text.slice(p, end))
+      p = end
+    }
+    scanAt = p
+    if (isFinal) {
+      const fullProse = scanProseBuf.joinAll()
+      const out = fullProse.endsWith("\n") ? fullProse.slice(0, -1) : fullProse
+      return scanCalls.length ? out.trimEnd() : out
+    }
+    return null
+  }
+
+  const advanceTailState = (e) => {
+    if (e.tailState === 2) return false
+    const total = buf.length
+    while (e.tailPos < total) {
+      const ch = buf.charAt(e.tailPos)
+      if (/\s/.test(ch)) {
+        e.tailPos++
+        continue
+      }
+      if (e.tailState === 0 && ch === "`") {
+        const rem = total - e.tailPos
+        if (rem < 3) return false
+        if (buf.slice(e.tailPos, e.tailPos + 3) === "```") {
+          e.tailPos += 3
+          e.tailState = 1
+          continue
+        }
+      }
+      e.tailState = 2
+      return false
+    }
+    return true
+  }
+
+  const closeEnvelopeIfReady = (idx) => {
+    const e = envelopes[idx]
+    if (e.close >= 0) return true
+    const c = objectEndInBuf(buf, e.at, e.memo)
+    if (c < 0) return false
+    e.close = c
+    e.tailPos = c + 1
+    e.tailState = 0
+    try {
+      const obj = JSON.parse(buf.slice(e.at, c + 1))
+      e.validJson = true
+      e.isAction = isActionEnvelope(obj)
+      e.isTool = isToolActionEnvelope(obj)
+      if (e.isAction) e.asked = askAnswer(obj)
+    } catch {
+      e.validJson = false
+    }
+    if (e.isTool) {
+      let runStart = e.hasProseBefore ? e.fenceStart : 0
+      for (let k = closedToolIdxs.length - 1; k >= 0; k--) {
+        const prev = envelopes[closedToolIdxs[k]]
+        if (prev.close >= e.fenceStart) continue
+        if (isCleanFenceTailBuf(buf, prev.close + 1, e.fenceStart)) {
+          runStart = prev.toolRunStart
+        }
+        break
+      }
+      e.toolRunStart = runStart
+      closedToolIdxs.push(idx)
+    }
+    liveClosedIdxs.push(idx)
+    return true
+  }
+
+  const scanDelta = (delta, baseOffset) => {
+    for (let j = 0; j < delta.length; j++) {
+      const pos = baseOffset + j
+      const c = delta[j]
+      if (firstNonWs < 0 && !/\s/.test(c)) firstNonWs = pos
+      if (c === "\n") newlinePositions.push(pos)
+      else if (c === "<") ltPositions.push(pos)
+
+      if (c === "`") {
+        backtickRun++
+        if (backtickRun === 3) {
+          fencePositions.push(pos - 2)
+          backtickRun = 0
+        }
+      } else {
+        backtickRun = 0
+      }
+
+      // 1) String-aware outermost open `{`
+      if (braceInString) {
+        if (braceEscaped) braceEscaped = false
+        else if (c === "\\") braceEscaped = true
+        else if (c === '"') braceInString = false
+      } else if (c === '"') {
+        braceInString = true
+      } else if (c === "{") {
+        if (braceDepth === 0) braceOutermost = pos
+        braceDepth++
+      } else if (c === "}") {
+        if (braceDepth > 0) braceDepth--
+        if (braceDepth === 0) braceOutermost = -1
+      }
+
+      // 2) Last `{` anywhere and `/\{\s*"action"\s*:/gi` DFA
+      if (c === "{") {
+        lastBrace = pos
+        actStart = pos
+        actState = 1
+      } else if (actState === 1) {
+        if (c === '"') actState = 2
+        else if (!/\s/.test(c)) actState = 0
+      } else if (actState >= 2 && actState <= 7) {
+        if (c.toLowerCase() === ACTION_WORD[actState - 2]) actState++
+        else actState = 0
+      } else if (actState === 8) {
+        if (c === '"') actState = 9
+        else actState = 0
+      } else if (actState === 9) {
+        if (c === ":") {
+          const fenceStart = fenceStartBeforeBuf(buf, actStart)
+          const idx = envelopes.length
+          envelopes.push({
+            at: actStart,
+            fenceStart,
+            hasProseBefore: firstNonWs >= 0 && firstNonWs < fenceStart,
+            memo: {},
+            close: -1,
+            validJson: false,
+            isAction: false,
+            isTool: false,
+            asked: null,
+            toolRunStart: -1,
+            tailPos: 0,
+            tailState: 0,
+          })
+          openEnvelopeIdxs.push(idx)
+          actState = 0
+        } else if (!/\s/.test(c)) {
+          actState = 0
+        }
+      }
+    }
+
+    if (!headSettled && firstNonWs >= 0) {
+      const h = couldBeEnvelopeInBuf(buf, firstNonWs)
+      headCouldBe = h.value
+      headSettled = h.settled
+    }
+
+    if (openEnvelopeIdxs.length) {
+      const stillOpen = []
+      for (const idx of openEnvelopeIdxs) {
+        if (!closeEnvelopeIfReady(idx)) stillOpen.push(idx)
+      }
+      openEnvelopeIdxs = stillOpen
+    }
+
+    if (liveClosedIdxs.length) {
+      const stillLive = []
+      for (const idx of liveClosedIdxs) {
+        advanceTailState(envelopes[idx])
+        if (envelopes[idx].tailState !== 2) stillLive.push(idx)
+      }
+      liveClosedIdxs = stillLive
+    }
+  }
+
+  const toolEnvelopeRunEndingAt = (limit) => {
+    if (closedToolIdxs.length === 0) return -1
+    for (let k = closedToolIdxs.length - 1; k >= 0; k--) {
+      const e = envelopes[closedToolIdxs[k]]
+      if (e.close >= limit) continue
+      return isCleanFenceTailBuf(buf, e.close + 1, limit) ? e.toolRunStart : -1
+    }
+    return -1
+  }
+
+  const appendedAtStreaming = () => {
+    for (let k = liveClosedIdxs.length - 1; k >= 0; k--) {
+      const e = envelopes[liveClosedIdxs[k]]
+      if (e.at === 0) continue
+      if (!advanceTailState(e)) continue
+      if (e.isAction && e.hasProseBefore) return e
+    }
+    return null
+  }
+
+  const pendingAtStreaming = () => {
+    // 1) A complete tool envelope currently at the tail of `buf`
+    for (let k = liveClosedIdxs.length - 1; k >= 0; k--) {
+      const e = envelopes[liveClosedIdxs[k]]
+      if (!advanceTailState(e)) continue
+      if (e.isTool) {
+        const tool = e.toolRunStart
+        if (tool > 0 && firstNonWs >= 0 && firstNonWs < tool) return tool
+        break
+      }
+    }
+
+    // 2) An unclosed outer `{` or an `{"action":` / trailing `{` whose tail does not parse
+    let hold = -1
+    let holdFence = -1
+    const open = braceDepth > 0 ? braceOutermost : -1
+    if (open >= 0 && couldBeEnvelopeInBuf(buf, open).value) hold = open
+
+    const lastEnvAt = envelopes.length ? envelopes[envelopes.length - 1].at : -1
+    let matchedPartial = false
+    if (lastBrace > 0 && lastBrace > lastEnvAt) {
+      if (couldBeEnvelopeInBuf(buf, lastBrace).value) {
+        if (hold < 0 || lastBrace < hold) {
+          hold = lastBrace
+          holdFence = -1
+        }
+        matchedPartial = true
+      }
+    }
+    if (!matchedPartial) {
+      for (let k = envelopes.length - 1; k >= 0; k--) {
+        const e = envelopes[k]
+        if (e.at === 0) continue
+        if (e.validJson && e.close >= 0 && e.tailState !== 2 && advanceTailState(e)) {
+          continue // complete and not an envelope: an example, closed
+        }
+        if (hold < 0 || e.at < hold) {
+          hold = e.at
+          holdFence = e.fenceStart
+        }
+        break
+      }
+    }
+
+    if (hold < 0) return -1
+    const start = holdFence >= 0 ? holdFence : fenceStartBeforeBuf(buf, hold)
+    const run = toolEnvelopeRunEndingAt(start)
+    const from = run >= 0 ? run : start
+    return firstNonWs >= 0 && firstNonWs < from ? from : -1
+  }
 
   /**
    * What the answer should be, given everything received so far.
@@ -1308,10 +2861,17 @@ function createAnswerExtractor() {
    * shape is known, so decoding it never discards later text. Ordinary prose
    * and reasoning still stream as they arrive.
    */
-  const answerSoFar = () => {
+  const answerFinal = (raw) => {
     if (couldBeEnvelope(raw)) {
-      if (!final) return ""
       if (isEnvelope(raw)) return unwrapAnswer(raw)
+      // The reply is a tool action envelope — a review with a `tool` payload —
+      // the assistant asking its own client to run something. Nothing here can
+      // run it and the raw object is not an answer, so nothing of it goes out
+      // and the turn ends as the error in `textCall()` (TOOL_ENVELOPE).
+      if (toolEnvelopeAt(raw) === 0) {
+        toolEnvelope = true
+        return ""
+      }
       const loose = looseEnvelopeAnswer(raw)
       if (loose !== null) return loose
       // Preserve the decoded prefix if upstream ended inside the answer string.
@@ -1322,6 +2882,15 @@ function createAnswerExtractor() {
       if (start >= 0) {
         const decoded = decodeJsonString(raw.slice(start))
         if (!decoded.ended) return decoded.text
+      }
+      // The stream ended inside a later member of a run of tool envelopes —
+      // measured 2026-11-19, two of them back to back — so a complete one ends
+      // exactly where the truncated one opens: all of it is tool traffic, and
+      // none of it goes out as text.
+      const partial = outermostOpenBrace(raw)
+      if (partial > 0 && toolEnvelopeAt(raw.slice(0, partial)) === 0) {
+        toolEnvelope = true
+        return ""
       }
       return stripTrailingEnvelope(raw)
     }
@@ -1337,18 +2906,46 @@ function createAnswerExtractor() {
         .trim()
       return proseWithTrailingEnvelope(raw.slice(0, appended), tail)
     }
-
-    // A trailing object is still arriving and could be the envelope: hold from
-    // there rather than show `{"action":` as prose. Once it parses and turns out
-    // not to be one, this stops matching and the text flows again.
-    if (!final) {
-      const pending = appendedEnvelopePendingAt(raw)
-      if (pending > 0) return raw.slice(0, pending)
-    }
-
     // no envelope at all: the reply is its own answer
-    if (final) return stripTrailingEnvelope(raw)
-    return raw.slice(0, Math.max(0, raw.length - ENVELOPE_TAIL))
+    // prose first, a tool action envelope after it: the answer is cut where
+    // the envelope begins, and the turn ends as the error in `textCall()`
+    // (TOOL_ENVELOPE) — the same cut a DSML block written after prose gets
+    const toolAt = toolEnvelopeAt(raw)
+    if (toolAt >= 0) {
+      toolEnvelope = true
+      return raw.slice(0, toolAt)
+    }
+    // The stream can end inside a later member of a run instead: complete
+    // tool envelopes ending where the truncated one opens are tool traffic
+    // too, and treating them as text would leak them out. A truncated
+    // opening with nothing tool-shaped in front of it keeps the original
+    // treatment: it stays text, like a truncated answer.
+    const pendingAt = appendedEnvelopePendingAt(raw)
+    if (pendingAt >= 0) {
+      const run = raw.slice(pendingAt)
+      const partial = outermostOpenBrace(run)
+      if (partial > 0 && toolEnvelopeAt(run.slice(0, partial)) >= 0) {
+        toolEnvelope = true
+        return raw.slice(0, pendingAt)
+      }
+    }
+    return stripTrailingEnvelope(raw)
+  }
+
+  const emitFromTrackedBuf = (targetBuf, limit, tracker, nlPos, ltPos) => {
+    const cutAt = tracker.cutAt(limit)
+    let end = limit
+    if (cutAt >= 0) {
+      callAt = cutAt
+      end = cutAt
+    } else {
+      const hold = textCallHoldInBuf(targetBuf, limit, nlPos, ltPos)
+      if (hold >= 0) end = hold
+    }
+    if (end <= sent) return ""
+    const out = targetBuf.slice(sent, end)
+    sent = end
+    return out
   }
 
   /**
@@ -1362,40 +2959,75 @@ function createAnswerExtractor() {
    * What is in a code fence or in backticks is being shown, not written, so a
    * quoted tag is ordinary text and the reply goes on (trae's rule).
    */
-  const answerCut = () => {
-    const want = answerSoFar()
+  const emitCustomString = (wantStr, safePrefixLen) => {
+    // The agent's calls come out first: what is left is the answer, and a call
+    // still arriving is held, not sent as prose.
+    if (spec && !final) {
+      stepCustomString(wantStr, false, safePrefixLen)
+      return emitFromTrackedBuf(scanProseBuf, scanProseBuf.length, scanTextCallTracker, scanNlPositions, scanLtPositions)
+    }
+    const want = spec ? stepCustomString(wantStr, true, safePrefixLen) : wantStr
     const at = textCallAt(want, final)
+    let cut = want
     if (at >= 0 && !quoted(want.slice(0, at))) {
       callAt = at
-      return want.slice(0, at)
+      cut = want.slice(0, at)
+    } else if (!final) {
+      // Still arriving: the `<` at the tail may be the start of one, so hold it.
+      // At the end there is nothing more to wait for, and the text as it stands is
+      // the answer — `the answer is a < b` must not lose its ` < b`.
+      const hold = textCallHold(want)
+      if (hold >= 0) cut = want.slice(0, hold)
     }
-    // Still arriving: the `<` at the tail may be the start of one, so hold it.
-    // At the end there is nothing more to wait for, and the text as it stands is
-    // the answer — `the answer is a < b` must not lose its ` < b`.
-    if (final) return want
-    const hold = textCallHold(want)
-    return hold >= 0 ? want.slice(0, hold) : want
+    if (cut.length <= sent) return ""
+    const out = cut.slice(sent)
+    sent = cut.length
+    return out
   }
 
-  const emit = () => {
-    const want = answerCut()
-    if (want.length <= sent) return ""
-    const out = want.slice(sent)
-    sent = want.length
-    return out
+  const emitPrefix = (wantEnd) => {
+    if (!spec) {
+      return emitFromTrackedBuf(buf, wantEnd, rawTextCallTracker, newlinePositions, ltPositions)
+    }
+    stepIncrementalScanner(wantEnd)
+    return emitFromTrackedBuf(scanProseBuf, scanProseBuf.length, scanTextCallTracker, scanNlPositions, scanLtPositions)
+  }
+
+  const emitStreaming = () => {
+    if (firstNonWs < 0 || headCouldBe) {
+      return spec ? emitPrefix(0) : ""
+    }
+    const appended = appendedAtStreaming()
+    if (appended) {
+      if (appended.asked) {
+        const prose = buf.slice(0, appended.fenceStart)
+        const full = prose.endsWith("\n") ? `${prose}${appended.asked}` : `${prose}\n${appended.asked}`
+        return emitCustomString(full, appended.fenceStart)
+      }
+      return emitPrefix(appended.fenceStart)
+    }
+
+    // A trailing object is still arriving and could be the envelope: hold from
+    // there rather than show `{"action":` as prose. Once it parses and turns out
+    // not to be one, this stops matching and the text flows again.
+    const pending = pendingAtStreaming()
+    const wantEnd = pending > 0 ? pending : Math.max(0, buf.length - ENVELOPE_TAIL)
+    return emitPrefix(wantEnd)
   }
 
   return {
     /** A raw delta in; returns the part of the answer to send on now. */
     push(delta) {
       if (!delta || closed) return ""
-      raw += delta
+      const baseOffset = buf.length
+      buf.push(delta)
+      scanDelta(delta, baseOffset)
       // Deliberately never closes here. A complete envelope-shaped object is
       // only "trailing" as far as what has arrived: if more text follows it, it
       // was an example inside the answer, not the envelope, and closing early
       // dropped everything after it. Cutting the *output* is enough — sending
       // stops at the object — and `finish()` is what ends the stream.
-      return emit()
+      return emitStreaming()
     },
     /** Whatever is held back when the stream ends. */
     finish() {
@@ -1403,7 +3035,18 @@ function createAnswerExtractor() {
       // Nothing more is coming: judge the whole text as it stands, without
       // holding a tail back for an envelope that will never arrive.
       final = true
-      const out = emit()
+      const raw = buf.joinAll()
+      const finalAns = answerFinal(raw)
+      let commonPrefix = 0
+      if (finalAns === raw) {
+        commonPrefix = raw.length
+      } else {
+        const lim = Math.min(raw.length, finalAns.length)
+        while (commonPrefix < lim && raw.charCodeAt(commonPrefix) === finalAns.charCodeAt(commonPrefix)) {
+          commonPrefix++
+        }
+      }
+      const out = emitCustomString(finalAns, commonPrefix)
       closed = true
       return out
     },
@@ -1414,7 +3057,12 @@ function createAnswerExtractor() {
      * itself has.
      */
     textCall() {
-      return callAt >= 0 ? TEXT_CALL : ""
+      if (callAt >= 0) return TEXT_CALL
+      return toolEnvelope ? TOOL_ENVELOPE : ""
+    },
+    /** The calls for the agent's tools taken out of the reply, read after `finish()`. */
+    calls() {
+      return spec ? scanCalls : []
     },
   }
 }
@@ -1527,10 +3175,10 @@ function answerOf(text) {
  * normal answer with a 200, which is the harm this reading exists to stop
  * (found in review).
  */
-function answerAndCall(text) {
-  const ex = createAnswerExtractor()
+function answerAndCall(text, spec = null) {
+  const ex = createAnswerExtractor(spec)
   const body = ex.push(String(text ?? "")) + ex.finish()
-  return { text: body, call: ex.textCall() }
+  return { text: body, call: ex.textCall(), calls: ex.calls() }
 }
 
 /**
@@ -1692,7 +3340,7 @@ function replayBody(head) {
  * out as is; when a frame turns out to carry the cumulative value (longer than
  * what was sent and starting with it), it is converted to an increment.
  */
-function upstreamToOpenAI(upstreamBody, { model, pacer }) {
+function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null }) {
   const encoder = new TextEncoder()
   const id = uid("chatcmpl-")
   const created = Math.floor(Date.now() / 1000)
@@ -1701,7 +3349,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
   let emitText = 0
   let closed = false
   let reader = null
-  const answer = createAnswerExtractor()
+  const answer = createAnswerExtractor(tools)
 
   // Upstream has to be closed when the client disconnects or cancels, or the
   // connection leaks.
@@ -1747,6 +3395,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
         // invoke block: neither an answer nor a call (plugins#38, plugins#132;
         // orcaterm had no reader at all).
         let written = skipReasoningFallback ? "" : answer.textCall()
+        let calls = skipReasoningFallback ? [] : answer.calls()
         let tail = held
         // Upstream sent thinking but no text: turn the thinking into text
         // before closing, so the client doesn't show a blank answer.
@@ -1758,11 +3407,14 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
         // is read from the extractor that finds it, not from its own cut output:
         // scanning that always said no, so a call behind a line of thinking went
         // out as the answer with a 200.
-        if (!skipReasoningFallback && emitText === 0 && !written && !tail && sentReasoning) {
-          const ans = answerAndCall(sentReasoning)
+        if (!skipReasoningFallback && emitText === 0 && !written && !tail && !calls.length && sentReasoning) {
+          const ans = answerAndCall(sentReasoning, tools)
           if (ans.call) {
             tail = ans.text
-            written = TEXT_CALL
+            written = ans.call
+          } else if (ans.calls.length) {
+            tail = ans.text
+            calls = ans.calls
           } else {
             tail = ans.text || sentReasoning
           }
@@ -1778,6 +3430,12 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
           return
         }
         closed = true
+        // The agent's calls, taken out of the text: the turn ends on them, so
+        // the agent runs them instead of reading the turn as finished.
+        if (calls.length) {
+          push(chunk({ tool_calls: calls.map((c, index) => ({ index, ...c })) }))
+          reason = "tool_calls"
+        }
         push(chunk({}, reason))
         // No usage is reported: upstream returns no token counts, and the
         // character count here is only an estimate. Reported to magpie as real
@@ -1875,7 +3533,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
   })
 }
 
-async function upstreamToJSON(upstreamBody, { model, pacer }) {
+async function upstreamToJSON(upstreamBody, { model, pacer, tools = null }) {
   const reader = upstreamBody.getReader()
   const decoder = new TextDecoder()
   let buf = ""
@@ -1948,7 +3606,7 @@ async function upstreamToJSON(upstreamBody, { model, pacer }) {
 
   // The text is the assistant's action envelope, not plain prose: it is decoded
   // by the same extractor the streaming path uses, so the two can't drift apart.
-  const extractor = createAnswerExtractor()
+  const extractor = createAnswerExtractor(tools)
   const visible = extractor.push(content) + extractor.finish()
   // A tool call the model wrote as text, the same as in the streamed path: a 502
   // magpie asks again on, not a 200 whose answer is the raw protocol.
@@ -1959,13 +3617,17 @@ async function upstreamToJSON(upstreamBody, { model, pacer }) {
   // that finds it: scanning its cut output always said no, and a thinking-only
   // call went out as a 200 with the answer.
   let finalContent = visible.trimEnd()
-  if (!finalContent && reasoning) {
-    const ans = answerAndCall(reasoning)
-    if (ans.call) return openaiError(502, `OrcaTerm: ${TEXT_CALL}`, "text_tool_call")
-    finalContent = (ans.text || reasoning).trimEnd()
+  let calls = extractor.calls()
+  if (!finalContent && !calls.length && reasoning) {
+    const ans = answerAndCall(reasoning, tools)
+    if (ans.call) return openaiError(502, `OrcaTerm: ${ans.call}`, "text_tool_call")
+    calls = ans.calls
+    finalContent = (calls.length ? ans.text : ans.text || reasoning).trimEnd()
   }
-  if (!finalContent) finalContent = "(OrcaTerm returned an empty reply)"
-  const message = { role: "assistant", content: finalContent }
+  if (!finalContent && !calls.length) finalContent = "(OrcaTerm returned an empty reply)"
+  // the agent's calls, as calls: a turn that brings none back ends its task
+  const message = { role: "assistant", content: finalContent || null }
+  if (calls.length) message.tool_calls = calls
   if (reasoning) message.reasoning_content = reasoning
   return new Response(
     JSON.stringify({
@@ -1973,7 +3635,7 @@ async function upstreamToJSON(upstreamBody, { model, pacer }) {
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model,
-      choices: [{ index: 0, message, finish_reason: "stop", logprobs: null }],
+      choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : "stop", logprobs: null }],
     }),
     { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
   )
@@ -2558,8 +4220,9 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
               // handing the stream to the converters, or the opening text is lost
               const body = replayBody(head)
 
-              if (stream) return upstreamToOpenAI(body, { model, pacer })
-              return await upstreamToJSON(body, { model, pacer })
+              const tools = toolsOf(openaiBody)
+              if (stream) return upstreamToOpenAI(body, { model, pacer, tools })
+              return await upstreamToJSON(body, { model, pacer, tools })
             } catch (err) {
               if (err?.name === "AbortError" || init?.signal?.aborted) {
                 return openaiError(499, "the client cancelled the request")
@@ -2710,7 +4373,12 @@ export const _internal = {
   textCallHold,
   textCallIn,
   quoted,
+  toolsOf,
+  createCallScanner,
   TEXT_CALL,
+  TOOL_ENVELOPE,
+  isToolActionEnvelope,
+  toolEnvelopeAt,
   csrfCode,
   parseTicket,
   cookieHeader,

@@ -163,11 +163,16 @@ async function specOf(token, id, signal) {
   return (await liveListFor(token, signal))?.[id] ?? null
 }
 
-// no modalities (the conversation prompt is text-only — see the 400s above)
-// and no `limit` (the client publishes no per-model context or output
-// window; an invented number would lie to the agent sizing its prompts)
+// text in, text out, for every model, the client's image ones (m.image)
+// too: the conversation prompt is text-only and an image is refused with a
+// 400 (see the loader). Said, not left out: with no modalities the host
+// takes models.dev's, which gives kimi-k3 and the others images, and
+// magpie then sends this plugin images it refuses. No `limit` (the client
+// publishes no per-model context or output window; an invented number
+// would lie to the agent sizing its prompts)
 const configModel = (id, m) => ({
   name: m.name,
+  modalities: { input: ["text"], output: ["text"] },
   // magpie's own: the credit multiplier and the free mark, as the client shows them
   ...(m.rate !== undefined ? { rate: m.rate } : {}),
   ...(m.free ? { free: true } : {}),

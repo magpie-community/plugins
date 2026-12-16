@@ -22,7 +22,9 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const TOOL_GATE_PATH = fileURLToPath(new URL("./tool-gate.mjs", import.meta.url))
-const HOOK_NAME = "magpie-tool-gate"
+// the hook's name in .agents/hooks.json, which agy reads (and may report)
+// as it is: it names the hook's job, nothing else
+const HOOK_NAME = "tool-gate"
 // agy 1.5.19's bundled skills, including the two whose directory and skill names differ.
 const BUNDLED_SKILLS = [
   "agy-customizations", "antigravity-guide", "antigravity_guide", "automation", "conversations",
@@ -58,7 +60,7 @@ function windowsToolGate(allowed, { execPath = process.execPath, gate = TOOL_GAT
     // ^ and & inside quotes are literal; % still needs doubling in a batch.
     return `"${argument.replace(/%/g, "%%")}"`
   }
-  const args = [quote(execPath, "MAGPIE_AGY_HOOK_RUNTIME"), quote(gate, "MAGPIE_AGY_HOOK_GATE"), ...allowed.map(value => quote(value))]
+  const args = [quote(execPath, "AGY_TUI_HOOK_RUNTIME"), quote(gate, "AGY_TUI_HOOK_GATE"), ...allowed.map(value => quote(value))]
   return { content: `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${args.join(" ")}\r\n`, env }
 }
 

@@ -310,6 +310,15 @@ multiplier as `rate` (Kiro's `rateMultiplier` when `rateUnit` is `Credit`:
 1.3 for claude-sonnet-4.5, 0.4 for claude-haiku-4.5), which magpie shows
 beside the model. Claude models and Auto have thinking budget variants. Models with native `reasoning.effort` have the effort levels from their catalog.
 
+When the list can't be read (the network is down, a renewal or the list is
+refused, or a 200 holds no models, such as a proxy's page or an empty
+object), the hook hands back the list it was given marked
+`Symbol.for("magpie.fellBack")`, with the reason as
+`Symbol.for("magpie.fellBackWhy")`. magpie then keeps the list it had and
+the picks on it, so Claude Code's dashed ids (`kiro/claude-opus-5-5`) are
+still mapped to the models Kiro serves, instead of reaching Kiro as they
+are and getting 404 `INVALID_MODEL_ID`.
+
 ## Usage in magpie
 
 `auth.usage` reads `Get-Usage-Limits`: the month's credits, the Free trial
@@ -366,10 +375,13 @@ with its own overage cap, in each of Kiro's regions its organization enabled
 (`us-east-1`, `eu-central-1`). The plugin lists the profiles in both and
 keeps them with the account (`profiles`, by region; `profileArn` is the
 first). A region with no profile is not enabled, and is asked for again at
-most every 10 minutes, so one an admin enables is used without signing in
-again.
+most every 10 minutes, and at once when the account's usage is refreshed by
+hand in magpie, so one an admin enables is used without signing in again.
 
-- A request goes to the first enabled region with credits left. When Kiro
+- A request goes to the first enabled region with plan credits left, then to
+  the first with overage left: every region's plan credits are spent before
+  any region's overage, which costs twice as much. The last credits read
+  says which region is in its overage. When Kiro
   answers that its credits are used up (`MONTHLY_REQUEST_COUNT`,
   `USAGE_LIMIT`), the region rests till its reset (an hour when none is
   known) and the request is sent again in the other. A rate limit is passed
@@ -388,6 +400,9 @@ again.
 - `auth.usage` reads both regions: a window for each, shown only, and their
   sum, which magpie weighs the account by. With overage on, the plans' sum
   comes first, shown only, and the overages' sum is the one magpie weighs.
+  With overage on in one region and off in the other, the window magpie
+  weighs is "Credits + overage": every plan and every overage, what the account
+  spends before it stops.
   With one region enabled the sum is that region's, so its own windows
   aren't shown again beside it (#1845).
   From 80% of the sum, a region not enabled is pointed out in its text.
@@ -410,11 +425,10 @@ needs no restart:
 
 Credits past a region's plan are overage, billed at $0.04 each: twice what
 a plan's credits cost (a Power plan is $200 for 10000, $0.02 each), and a
-plan's credits do not roll over to the next month. So when one region is
-already in its overage and the other still has plan credits, pinning the
-account to the other spends the cheaper credits first. Left on the first,
-the account goes on into overage while the other region's plan credits
-expire unused.
+plan's credits do not roll over to the next month. That is why, with both
+switches off, the regions' plan credits are spent before any overage. With
+a switch on, every request stays in its region, into that region's overage
+too, while the other region's plan credits go unused.
 
 ## Not included
 

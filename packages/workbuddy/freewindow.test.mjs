@@ -1387,3 +1387,226 @@ test("with the China switch on a ledger read with nothing in the window is 0, an
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// plugins#2114 (DokiDoki1103): a server with many WorkBuddy accounts and a
+// 990 MB ledger. Each account's usage read went back through the ledger on
+// its own, and any call appended to the ledger dropped what was read, so
+// every poll read the file again once per account and held every decoded
+// line: magpie-bun passed 2.5 GB and the machine froze. The ledger is now
+// read once for every account and window, and read on from where it stopped.
+
+// a random ledger: four accounts on the two builds, the window's model and
+// its alias and another model, refusals with a readable reset and without,
+// failures, other providers' lines, a client's reported rows and quiet
+// spells of a day or two. A refusal names the reset the vendor would: the
+// end of the window it refused in, a day after that window's first answer.
+function randomLedger(seed, count, from) {
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
+  const pick = (xs) => xs[Math.floor(rand() * xs.length)]
+  const at8 = (ms) => `${new Date(ms + 8 * AN_HOUR).toISOString().slice(0, 19).replace("T", " ")}`
+  const accounts = [
+    ["workbuddy-ai", "a@example.com"],
+    ["workbuddy-ai", "13800000001"],
+    ["workbuddy", "13800000001"],
+    ["workbuddy", "李雷"],
+  ]
+  const lines = []
+  const opened = new Map() // the vendor's window open for each account
+  let t = from
+  for (let i = 0; i < count; i++) {
+    const p = rand()
+    t += p < 0.01 ? A_DAY + rand() * A_DAY : rand() < 0.5 ? rand() * 20 * 60_000 : rand() * 3 * AN_HOUR
+    const ts = new Date(t).toISOString()
+    const q = rand()
+    if (q < 0.05) {
+      lines.push(JSON.stringify(row(ts, { provider: "zcode", account: pick(accounts)[1], in: 5 })))
+      continue
+    }
+    if (q < 0.07) {
+      lines.push(JSON.stringify({ ...row(new Date(t - rand() * 5 * A_DAY).toISOString(), { in: 7 }), providerAccount: undefined, source: "reported" }))
+      continue
+    }
+    const [provider, account] = pick(accounts)
+    const model = pick(["deepseek-v4.1-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-sg", "glm-5"])
+    const counts = model !== "glm-5"
+    const key = provider + account
+    if (counts && !(opened.get(key) + A_DAY > t)) opened.delete(key)
+    const s = rand()
+    const r =
+      s < 0.04 && counts && opened.has(key)
+        ? row(ts, { provider, account, model, status: 429, err: `${TIMEOUT_BEFORE_RESET}${at8(opened.get(key) + A_DAY)} UTC+8, alternatively, you can switch.` })
+        : s < 0.05
+          ? row(ts, { provider, account, model, status: 429, err: "too many requests" })
+          : s < 0.08
+            ? row(ts, { provider, account, model, status: 500 })
+            : row(ts, { provider, account, model, in: Math.floor(rand() * 2e6), cache: Math.floor(rand() * 1e6), out: Math.floor(rand() * 1e5), pad: rand() < 0.1 ? FAT : "" })
+    if (counts && r.status === 200 && !opened.has(key)) opened.set(key, t)
+    lines.push(JSON.stringify(r))
+  }
+  return { lines, accounts, end: t }
+}
+
+const windowsOf = (provider) => (provider === "workbuddy-ai" ? [_internal.FREE_WINDOW_AI] : [_internal.CN_WINDOWS[0], cnCounted()])
+
+// The shared read, made in steps as a server's ledger grows, answers every
+// account's window as the whole ledger does, at every step.
+test("the ledger read for every account at once, and read on, answers as the whole ledger", async () => {
+  let compared = 0
+  let open = 0
+  // rows under an edge are let go of every few dozen rows, not thousands
+  const least = _internal.LEDGER_PRUNE.least
+  let held = 0
+  let relevant = 0
+  for (const seed of [3, 8, 29, 46, 101, 976]) {
+    const { lines, accounts } = randomLedger(seed, 3000, at("2026-10-01T00:00:00+08:00"))
+    const root = mkdtempSync(join(tmpdir(), "wb-window-"))
+    const path = join(root, "usage.jsonl")
+    _internal.LEDGER_PRUNE.least = 40
+    try {
+      let written = 0
+      const reads = _internal.ledgerReads.count
+      for (const upto of [400, 410, 1100, 1700, 1701, 2600, 3000]) {
+        // a step's last line is caught half-written now and then
+        const torn = upto < lines.length && seed % 2 === 1
+        const body = lines.slice(written, upto).join("\n") + "\n"
+        appendFileSync(path, body + (torn ? lines[upto].slice(0, 40) : ""))
+        written = upto
+        const whole = lines.slice(0, upto).map((l) => JSON.parse(l))
+        const last = Date.parse(whole.filter((r) => !r.source).at(-1).t)
+        for (const now of [last + 60_000, last + 20 * AN_HOUR]) {
+          for (const [provider, account] of accounts) {
+            for (const win of windowsOf(provider)) {
+              const rows = await _internal.freeWindowRows(account, now, root, {}, join(root, "nohome"), win)
+              const want = _internal.freeWindowOf(whole, account, now, win)
+              expect(_internal.freeWindowOf(rows, account, now, win)).toEqual(want)
+              expect(_internal.routedWindowOf(rows, account, now, win)).toEqual(_internal.routedWindowOf(whole, account, now, win))
+              compared++
+              if (want) open++
+            }
+          }
+        }
+        if (torn) {
+          // the rest of the half-written line, and the step goes on whole
+          const { size } = statSync(path)
+          writeFileSync(path, lines[upto].slice(40) + "\n", { flag: "a" })
+          expect(statSync(path).size).toBe(size + Buffer.byteLength(lines[upto].slice(40)) + 1)
+          written = upto + 1
+        }
+      }
+      // one read from the end; every step after it read on
+      expect(_internal.ledgerReads.count).toBe(reads + 1)
+      for (const own of _internal.ledgerHeld.get(path).rows.values()) held += own.length
+      relevant += lines.filter((l) => /"provider":"workbuddy(-ai)?"/.test(l) && /"providerAccount"/.test(l) && !l.includes("glm-5")).length
+    } finally {
+      _internal.LEDGER_PRUNE.least = least
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  expect(compared).toBeGreaterThan(400)
+  // rows were let go of on the way, and the answers stayed the whole ledger's
+  expect(held).toBeLessThan(relevant * 0.8)
+  // most of what was compared was a window, not two nulls
+  expect(open).toBeGreaterThan(compared / 4)
+})
+
+test("the usage polls of many accounts read the ledger once", async () => {
+  const now = at("2026-11-02T12:00:00+08:00")
+  const lines = []
+  for (let i = 3000; i >= 1; i--) {
+    const t = new Date(now - i * 60_000).toISOString()
+    lines.push(JSON.stringify(row(t, { in: 1000, account: `u${i % 12}@example.com`, pad: FAT })))
+  }
+  const root = writeLedger(lines)
+  const path = join(root, "usage.jsonl")
+  try {
+    const before = { ..._internal.ledgerReads }
+    const polls = []
+    for (let k = 0; k < 12; k++) polls.push(_internal.freeWindowRows(`u${k}@example.com`, now, root, {}, join(root, "nohome")))
+    const got = await Promise.all(polls)
+    expect(_internal.ledgerReads.count).toBe(before.count + 1)
+    for (const rows of got) expect(rows.length).toBe(250)
+    // what is held is the few fields counted, not the call's whole record
+    const held = _internal.ledgerHeld.get(path)
+    for (const own of held.rows.values()) for (const r of own) expect(Object.keys(r).sort()).toEqual(["in", "model", "provider", "providerAccount", "status", "t"])
+    // a call appended is read on from where the read stopped: its bytes, no more
+    const added = JSON.stringify(row(new Date(now + 1000).toISOString(), { in: 5, account: "u3@example.com" }))
+    appendFileSync(path, added + "\n")
+    let chunks = 0
+    const rows = await _internal.freeWindowRows("u3@example.com", now + 2000, root, {}, join(root, "nohome"))
+    expect(rows.length).toBe(251)
+    expect(rows.at(-1).in).toBe(5)
+    expect(_internal.ledgerReads.count).toBe(before.count + 1)
+    expect(_internal.ledgerReads.appended).toBe(before.appended + 1)
+    expect(held.offset).toBe(statSync(path).size)
+    // nothing new: nothing read
+    await _internal.freeWindowRows("u4@example.com", now + 3000, root, {}, join(root, "nohome"))
+    expect(_internal.ledgerReads.appended).toBe(before.appended + 1)
+    expect(chunks).toBe(0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("a ledger replaced, cut or written over is read again from its end", async () => {
+  const now = at("2026-11-02T12:00:00+08:00")
+  const a = JSON.stringify(row("2026-11-02T02:00:00+08:00", { in: 1 }))
+  const b = JSON.stringify(row("2026-11-02T03:00:00+08:00", { in: 2 }))
+  const c = JSON.stringify(row("2026-11-02T04:00:00+08:00", { in: 40 }))
+  const root = writeLedger([a, b])
+  const path = join(root, "usage.jsonl")
+  const sum = (rows) => rows.reduce((s, r) => s + r.in, 0)
+  const read = () => _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"))
+  try {
+    const first = _internal.ledgerReads.count
+    expect(sum(await read())).toBe(3)
+    // cut to one line (a rotation that kept the last call)
+    writeFileSync(path, c + "\n")
+    expect(sum(await read())).toBe(40)
+    expect(_internal.ledgerReads.count).toBe(first + 2)
+    // replaced by another file, larger, through a rename
+    writeFileSync(join(root, "next.jsonl"), [a, c, b].join("\n") + "\n")
+    const { renameSync } = await import("node:fs")
+    renameSync(join(root, "next.jsonl"), path)
+    expect(sum(await read())).toBe(43)
+    expect(_internal.ledgerReads.count).toBe(first + 3)
+    // written over in place, larger, with other bytes where the read stopped
+    writeFileSync(path, [c, c, c, a].join("\n") + "\n")
+    expect(sum(await read())).toBe(121)
+    expect(_internal.ledgerReads.count).toBe(first + 4)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// A server's ledger read on for weeks: the rows under an account's last
+// edge are let go of, so what is held stays days of rows, not the file.
+test("rows under an account's edge are let go of as the ledger grows", async () => {
+  const start = at("2026-10-01T00:00:00+08:00")
+  const at8 = (ms) => `${new Date(ms + 8 * AN_HOUR).toISOString().slice(0, 19).replace("T", " ")}`
+  const day = (d) => {
+    // a day of a call a minute, refused at 20:00 until the next morning
+    const out = []
+    for (let m = 0; m < 20 * 60; m++) out.push(JSON.stringify(row(new Date(start + d * A_DAY + m * 60_000).toISOString(), { in: 10 })))
+    const t = start + d * A_DAY + 20 * AN_HOUR
+    out.push(JSON.stringify(row(new Date(t).toISOString(), { status: 429, err: `${TIMEOUT_BEFORE_RESET}${at8(start + (d + 1) * A_DAY)} UTC+8, alternatively, you can switch.` })))
+    return out
+  }
+  const root = mkdtempSync(join(tmpdir(), "wb-window-"))
+  const path = join(root, "usage.jsonl")
+  try {
+    writeFileSync(path, day(0).join("\n") + "\n")
+    let rows
+    for (let d = 1; d < 30; d++) {
+      appendFileSync(path, day(d).join("\n") + "\n")
+      rows = await _internal.freeWindowRows("me@example.com", start + d * A_DAY + 21 * AN_HOUR, root, {}, join(root, "nohome"))
+    }
+    const held = _internal.ledgerHeld.get(path).rows.get("workbuddy-ai|deepseek-v4.1-flash\nme@example.com")
+    // 30 days are 36,000 rows; what is held is a few days of them at most
+    expect(held.length).toBeLessThan(6 * 1201)
+    const w = _internal.freeWindowOf(rows, "me@example.com", start + 29 * A_DAY + 21 * AN_HOUR)
+    expect(w.refused).toBe(true)
+    expect(w.resetsAt).toBe(new Date(start + 30 * A_DAY).toISOString())
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

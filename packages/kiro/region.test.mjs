@@ -200,8 +200,10 @@ test("a region used up per the usage read is skipped by the next request", async
   expect(seen.chat).toEqual([["eu-central-1", EU]])
 })
 
+// with no plan credits left in another region: one that has them goes first
+// ("every region's plan credits are spent before any region's overage")
 test("a region past its plan with overage left is still used", async () => {
-  const seen = kiro({ usage: { "us-east-1": limits(10000), "eu-central-1": limits(100) } })
+  const seen = kiro({ usage: { "us-east-1": limits(10000), "eu-central-1": limits(12000) } })
   const h = await hooks()
   await h.auth.usage(async () => auth())
   await ask(h, auth())
@@ -454,4 +456,99 @@ test("a pin that is read fine is not told it is used up", async () => {
   const u = await (await hooks([], { "eu-central-1-only": true })).auth.usage(async () => auth())
   expect(weighed(u)).toMatchObject({ amount: 3000, limit: 10000, used: 30 })
   expect(weighed(u).display).not.toContain("not enabled")
+})
+
+// a region's month: used of a plan, with overage on up to cap, or off (cap 0)
+const month = (used, plan, cap = 0) => ({
+  subscriptionInfo: { subscriptionTitle: "KIRO POWER" }, userInfo: { email: "dev@corp.example" }, nextDateReset: RESET,
+  overageConfiguration: { overageStatus: cap ? "ENABLED" : "DISABLED" },
+  usageBreakdownList: [{ displayName: "Credit", displayNamePlural: "Credits", currentUsageWithPrecision: used, usageLimitWithPrecision: plan,
+    usageLimit: plan, overageCap: cap, overageCapWithPrecision: cap, currentOverages: Math.max(0, used - plan), nextDateReset: RESET }],
+})
+
+// An Identity Center account with us-east-1's plan of 1000 under overage up
+// to 10000, and eu-central-1's plan of 10000 with overage off (20.91 and
+// 9999.24 used). The card had two 积分 rows: the plans' 10,020.15 / 11,000,
+// and the sum of what stops each region, 9,999.24 / 20,000, which left out
+// us-east-1's plan and read as the plans' too.
+test("one region's overage on and the other's off: the sum is every plan and every overage, named so", async () => {
+  kiro({ usage: { "us-east-1": month(20.91, 1000, 10000), "eu-central-1": month(9999.24, 10000) } })
+  const u = await (await hooks()).auth.usage(async () => auth())
+  const [plans, sum, ...each] = u.windows
+  expect(plans).toMatchObject({ name: "Credits", display: "10020.15 / 11000", limit: 11000, aside: true })
+  expect(sum).toMatchObject({ name: "Credits + overage", display: "10020.15 / 21000", limit: 21000 })
+  expect(sum.amount).toBeCloseTo(10020.15)
+  expect(sum.aside).toBeUndefined()
+  expect(each.map((w) => [w.name, w.display])).toEqual([
+    ["Credits (us-east-1)", "20.91 / 1000"], ["Overage (us-east-1)", "0 / 10000"], ["Credits (eu-central-1)", "9999.24 / 10000"],
+  ])
+  // into us-east-1's overage: its plan and what of its overage is used
+  kiro({ usage: { "us-east-1": month(1300, 1000, 10000), "eu-central-1": month(9999.24, 10000) } })
+  const v = await (await hooks()).auth.usage(async () => auth())
+  expect(v.windows[1]).toMatchObject({ name: "Credits + overage", display: "11299.24 / 21000" })
+  // pinned to the region with overage on, it is that region's overage alone, as before
+  kiro({ usage: { "us-east-1": month(309.11, 1000, 10000), "eu-central-1": month(9999.24, 10000) } })
+  const w = await (await hooks([], { "us-east-1-only": true })).auth.usage(async () => auth())
+  expect(w.windows.map((x) => [x.name, x.display])).toEqual([
+    ["Credits", "309.11 / 1000"], ["Overage", "0 / 10000"], ["Credits (eu-central-1)", "9999.24 / 10000"],
+  ])
+})
+
+test("every region's plan credits are spent before any region's overage", async () => {
+  // us-east-1 into its overage, eu-central-1 with plan credits left
+  let seen = kiro({ usage: { "us-east-1": month(1300, 1000, 10000), "eu-central-1": month(500, 10000) } })
+  const h = await hooks()
+  await h.auth.usage(async () => auth())
+  await ask(h, auth())
+  expect(seen.chat).toEqual([["eu-central-1", EU]])
+  // eu-central-1's plan used up and no overage there: on to us-east-1's overage
+  seen = kiro({ usage: { "us-east-1": month(1300, 1000, 10000), "eu-central-1": month(10000, 10000) } })
+  await h.auth.usage(async () => auth())
+  await ask(h, auth())
+  expect(seen.chat).toEqual([["us-east-1", US]])
+  // both into their overage: the first region, as ever
+  seen = kiro({ usage: { "us-east-1": month(1300, 1000, 10000), "eu-central-1": month(10100, 10000, 10000) } })
+  await h.auth.usage(async () => auth())
+  await ask(h, auth())
+  expect(seen.chat).toEqual([["us-east-1", US]])
+  // its plan renewed: us-east-1 is plan credits again, and first
+  seen = kiro({ usage: { "us-east-1": month(0, 1000, 10000), "eu-central-1": month(10100, 10000, 10000) } })
+  await h.auth.usage(async () => auth())
+  await ask(h, auth())
+  expect(seen.chat).toEqual([["us-east-1", US]])
+})
+
+test("one region enabled, in its overage: it is still the one asked", async () => {
+  const seen = kiro({ profiles: { "us-east-1": [US] }, usage: { "us-east-1": month(1300, 1000, 10000) } })
+  const h = await hooks()
+  const u = await h.auth.usage(async () => auth())
+  expect(u.windows.map((w) => [w.name, w.display])).toEqual([["Credits", "1000 / 1000"], ["Overage", "300 / 10000"], ["Credits (eu-central-1)", "not enabled"]])
+  await ask(h, auth())
+  expect(seen.chat).toEqual([["us-east-1", US]])
+})
+
+// A region an admin enabled showed only after signing in again: a region with
+// no profile was asked for again at most every PROBE_MS, whatever the user
+// refreshed, and a new sign-in is a new account to the plugin.
+test("a refresh the user asked for lists the regions' profiles again at once", async () => {
+  let seen = kiro({ profiles: { "us-east-1": [US] } })
+  const h = await hooks()
+  await h.auth.usage(async () => auth())
+  expect(seen.profiles).toBe(2)
+  // eu-central-1 enabled by the admin
+  seen = kiro()
+  const by = await h.auth.usage(async () => auth())
+  expect(seen.profiles).toBe(0)
+  expect(by.windows.find((w) => w.name === "Credits (eu-central-1)")?.display).toBe("not enabled")
+  const asked = await h.auth.usage(async () => auth(), undefined, { asked: true })
+  expect(seen.profiles).toBe(2)
+  expect(asked.windows.some((w) => w.name === "Credits (eu-central-1)" && w.display !== "not enabled")).toBe(true)
+  // an account Kiro has one region for: asked again, still that one, no error
+  seen = kiro({ profiles: { "us-east-1": [US] } })
+  const h2 = await hooks()
+  await h2.auth.usage(async () => ({ ...auth(), clientId: "c2" }))
+  const one = await h2.auth.usage(async () => ({ ...auth(), clientId: "c2" }), undefined, { asked: true })
+  expect(seen.profiles).toBe(4)
+  expect(one.error).toBeUndefined()
+  expect(one.windows.map((w) => [w.name, w.display])).toEqual([["Credits", "0 / 2000"], ["Overage", "0 / 10000"], ["Credits (eu-central-1)", "not enabled"]])
 })

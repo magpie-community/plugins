@@ -2,6 +2,12 @@
 
 本文件记录 fovea 的对外变化。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循语义化版本。
 
+## [0.2.7] — 2026-12-05
+
+### Fixed
+
+- `drop_old_images: false` 在 `saccade` 模式（`auto` / `always`）下不起作用：折叠旧话题时图片照样被换成 `[fovea: prior topic not carried]`（plugins#2037）。现在四种请求格式的折叠路径都和默认模式一样先看这个开关。
+
 ## [0.2.6] — 2026-11-29
 
 ### Fixed

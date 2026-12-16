@@ -14,9 +14,10 @@ Cloud IAM) use `@magpie-community/opencode-codearts-auth`.
 > those endpoints may change at any time. Use it at your own risk, including the risk of
 > restrictions on your account.
 >
-> **Not tried with a real HUAWEI ID yet.** Every request is read from DevEco Code 0.2.6's own MIT
-> source and tested against a fake server, not against Huawei. If something doesn't work, please
-> open an issue with the error.
+> Every request is read from DevEco Code's own MIT source (0.2.6, and 0.3.1-stable for a chat
+> call's headers) and tested against a fake server. 0.1.0's chat calls failed for everyone (400
+> "X-DevEco-Task is too long", plugins#2425); users with real HUAWEI IDs confirmed that ids of 32
+> characters or fewer are taken. If something doesn't work, please open an issue with the error.
 
 ## Who can use it
 
@@ -24,10 +25,15 @@ What DevEco Code asks of an account, this asks too:
 
 - a **mainland China** HUAWEI ID (DevEco Code serves no other region);
 - **real-name verification** done for that HUAWEI ID;
-- DevEco Code's **product agreements accepted** on this computer: install DevEco Code, sign in
-  once and accept them (or run `deveco auth consent`). The plugin reads DevEco Code's own record,
+- DevEco Code's **product agreements accepted**: for the browser sign-in they must be accepted
+  on this computer — install DevEco Code, sign in once and accept them (or run `deveco auth
+  consent`). The plugin reads DevEco Code's own record,
   `$XDG_STATE_HOME/deveco/product-agreement.json` (else `~/.local/state/deveco/…`, on every
-  system), and starts no sign-in without it;
+  system), and the browser sign-in does not start without it. DevEco Code used inside DevEco
+  Studio counts too: Studio signs the agreements itself, and its DevEco Code keeps its files in
+  `<Studio's caches>/DevEcoStudio*/deveco-code/v1` (`~/Library/Caches/Huawei`,
+  `%LOCALAPPDATA%\Huawei`, `~/.cache/Huawei`). The paste-a-JWT method does not read this record,
+  but its JWT must come from an account that has already accepted the agreements;
 - no use from a European time zone, which DevEco Code refuses (`451`).
 
 ## Install
@@ -47,9 +53,20 @@ or install it from magpie's Plugins page and sign in there.
 `authrouter/auth/api/temptoken/check` for a JWT, and the JWT is checked at
 `authrouter/auth/api/jwToken/check` for a 30-minute access token and the account. The JWT is the
 lasting credential, kept as the account's refresh token; a renewal is the same check with
-`refresh: true` and keeps the JWT. magpie renews it 5 minutes before it is due. A JWT Huawei no
+`refresh: true` and keeps the JWT. An account the first check calls not real-name verified is
+checked again with `refresh: true`, as DevEco Code checks it, before the sign-in is refused.
+magpie renews it 5 minutes before it is due. A JWT Huawei no
 longer takes ends the sign-in; a renewal that fails for now keeps it. Since DevEco Code uses the
 same ports, don't sign in to both at the same moment.
+
+**Paste a JWT token** is the second sign-in method, for headless or remote machines where the
+browser loopback (`127.0.0.1`) cannot be reached. It takes a JWT token typed by hand — either the
+bare token or a JSON object containing `jwtToken` (for example a saved `JWT.json`) — and checks
+it the same way as the browser sign-in: the account must be a mainland China HUAWEI ID with
+real-name verification, and the JWT must come from an account that has **already accepted DevEco
+Code's product agreements**. This method does not read the local agreement record (see *Who can use
+it* above), so it also works on a machine where DevEco Code was never installed. It signs in with
+the same 30-minute access token and lasting JWT as the browser method.
 
 ## Models
 
@@ -60,10 +77,18 @@ and its default is sent when the caller names none. There is no list before sign
 
 ## Requests
 
-OpenAI chat completions at `/sse/codeGenie/maas/v2`, with DevEco Code's headers: the access
-token, `lang`, a `Chat-Id` kept per session, `Session-Id` and the `x-deveco-*` headers,
-`User-Agent: deveco/0.2.6`, and `X-DevEco-Improvement-Enabled: false`. A reasoning model gets
-`thinking: { type: "enabled" }`. A call that isn't streamed goes to `/no-stream/chat/completions`.
+OpenAI chat completions at `/sse/codeGenie/maas/v2`, with DevEco Code 0.3.1's headers: the
+access token, `lang: en`, a `Chat-Id` kept per session, `Session-Id` and `x-deveco-session`,
+`x-deveco-task`, `x-deveco-client`, `User-Agent: deveco/0.3.1-stable`, and
+`X-DevEco-Improvement-Enabled: false`. Huawei turns away a `Session-Id` or `x-deveco-task` over
+32 characters, so both have DevEco Code's own 30-character shape (`ses_`/`msg_`, 12 hex digits,
+14 base62). The session is the caller's (`x-deveco-session`, magpie's `X-Magpie-Session`, else
+`x-session-affinity`): one of DevEco Code's own ids goes as it came, any other always maps to
+the same `ses_` id (a hash, so two long ids that start alike stay apart), and a call that names
+none gets a new one. `x-deveco-task` is the turn's: the same for every tool step of one user
+message, new with the next. A reasoning model gets `thinking: { type: "enabled" }`. A call that
+isn't streamed goes to `/no-stream/chat/completions` with `Accept: application/json`, a streamed
+one with `Accept: text/event-stream`, whatever the caller asked (each answers 406 to the other).
 When a reply has been read, or the caller stops reading it, the plugin leaves the model's queue
 (`exitSessionQueue`), as DevEco Code does. Queue and rate errors come back as Huawei sends them.
 
@@ -81,7 +106,8 @@ the hourly, weekly and monthly windows of `queryUsageQuota`.
 MaaS（华为云 CodeArts / OfficeAce 请用 `@magpie-community/opencode-codearts-auth`）。
 
 > **非官方**，与华为及 DevEco Code 无关，按 DevEco Code 的方式调用其接口，可能不符合华为的条款，接口也可能随时变化，
-> 风险自负。**尚未用真实华为账号试过**：所有请求读自 DevEco Code 0.2.6 的 MIT 源码，只在模拟服务器上测试过。
+> 风险自负。所有请求读自 DevEco Code 的 MIT 源码（0.2.6，对话请求头按 0.3.1-stable），在模拟服务器上测试过。
+0.1.1 起 `Session-Id` 和 `x-deveco-task` 都是 DevEco Code 自己的 30 字符格式，不再报 “X-DevEco-Task is too long”。
 > 遇到问题请带上报错开 issue。
 
 使用条件与 DevEco Code 相同：中国大陆华为账号、已完成实名认证、已在本机的 DevEco Code 里同意产品协议（或运行

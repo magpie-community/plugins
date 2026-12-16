@@ -15,6 +15,7 @@ import {
   fetchApiKeyConfig,
   fetchFlowPages,
   apiCall,
+  claimCheckin,
   ensureBot,
   loginBySms,
   parseSession,
@@ -115,6 +116,22 @@ test('模型表：23 个在售模型都带倍率与上下文', () => {
   }
   assert.ok(boot['qwen3.7-plus'].limit.context >= 960000)
   assert.equal(boot['eco'].limit.context, 983616)
+  // 网关实测/官方文档校正（2026-12-10）：厂商配置把这批低报成 262144
+  assert.equal(boot['kimi-k3.1-pro'].limit.context, 1048576)
+  assert.equal(boot['kimi-k3.1-pro-highspeed'].limit.context, 1048576)
+  assert.equal(boot['kimi-k3'].limit.context, 1048576)
+  assert.equal(boot['kimi-k2.8-preview'].limit.context, 1048576)
+  assert.equal(boot['kimi-k2.7-code'].limit.context, 262144)
+  assert.equal(boot['glm-5.3'].limit.context, 1048576)
+  assert.equal(boot['glm-5.3-flash'].limit.context, 1048576)
+  assert.equal(boot['glm-5.2'].limit.context, 1048576)
+  assert.equal(boot['hy4'].limit.context, 960000)
+  assert.equal(boot['hy4-flash'].limit.context, 960000)
+  assert.equal(boot['minimax-m3'].limit.context, 1000000)
+  assert.equal(boot['qwen4-max'].limit.context, 983616)
+  const extraMeasured = curatedModels(new Map([['minimax-m4', { name: 'MiniMax-M4', multiplier: 0.3 }], ['glm-5.4', { name: 'GLM-5.4', multiplier: 0.4 }]]))
+  assert.equal(extraMeasured['minimax-m4'].limit.context, 1000000)
+  assert.equal(extraMeasured['glm-5.4'].limit.context, 1048576)
   const live = curatedModels(new Map([['deepseek-v4-flash', { name: 'DeepSeek-Flash', multiplier: 0.03 }]]))
   assert.equal(live['deepseek-v4-flash'].name, 'DeepSeek-Flash')
   assert.equal(live['deepseek-v4-flash'].rate, 0.03)
@@ -171,14 +188,14 @@ test('credOf 解包 OpenCode 2.x metadata.v1 并保留 API Key 和 desktop scope
   const cred = credOf({
     type: 'oauth', access: 'outer-token', refresh: '', expires: 99,
     metadata: { v1: {
-      type: 'oauth', access: 'saved-token', expires: 123, uid: '83594',
-      metadata: { tk: 'saved-token', uid: '83594', apiKey: 'api-key-test', botToken: 'bot-token-test', orgId: 1000, appId: 200, platform: 'desktop', agentId: 13 },
+      type: 'oauth', access: 'saved-token', expires: 123, uid: '31415',
+      metadata: { tk: 'saved-token', uid: '31415', apiKey: 'api-key-fixture-a', botToken: 'bot-token-fixture-a', orgId: 1000, appId: 200, platform: 'desktop', agentId: 13 },
     } },
   })
   assert.equal(cred.tk, 'saved-token')
-  assert.equal(cred.apiKey, 'api-key-test')
-  assert.equal(cred.uid, '83594')
-  assert.equal(cred.botToken, 'bot-token-test')
+  assert.equal(cred.apiKey, 'api-key-fixture-a')
+  assert.equal(cred.uid, '31415')
+  assert.equal(cred.botToken, 'bot-token-fixture-a')
   assert.equal(cred.appId, 200)
   assert.equal(cred.agentId, 13)
   assert.equal(cred.orgId, 1000)
@@ -369,12 +386,12 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     '/user/verifyConfig': { code: 0, success: true, data: { captchaEnable: false } },
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puSMS', userId: 6810 } },
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0,
       success: true,
       data: {
-        openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
+        openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
         defaultModel: 'booksgpt',
         userId: 6810,
         status: 1,
@@ -403,13 +420,13 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     assert.equal(out.type, 'success')
     assert.equal(out.access, 'puSMS')
     assert.equal(out.uid, '6810')
-    assert.equal(out.accountId, 'LGZA8759')
+    assert.equal(out.accountId, 'test-account-a')
     assert.equal(out.metadata.tk, 'puSMS')
     // 请求作用域保持 web(40)：不提交渠道，也不换作用域
     assert.equal(out.metadata.appId, 40)
     assert.equal(out.metadata.platform, 'web')
     // 账号级 API Key：手机号登录也能走原生网关 / 图片 / TTS / ASR
-    assert.equal(out.metadata.apiKey, 'dcg-sms-key')
+    assert.equal(out.metadata.apiKey, 'dcg-fixture-1')
     assert.equal(out.metadata.apiKeyBaseUrl, 'https://model-gateway.shuwenda.com/v1')
     // 登录按客户端发起：/user/login 带 deviceToken 且桌面作用域
     const loginCall = calls.find((c) => c.path === '/user/login')
@@ -448,7 +465,7 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
   const { fetchImpl, calls } = mockFetch({
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puSMS2', userId: 6810 } },
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getBotListV3': (body) => body._appId === appIdForApi(110)
       ? (body.deviceId
         ? { code: 0, success: true, data: [{ id: 9001, token: 'btk_new', name: body.botName, appId: appIdForApi(110) }] }
@@ -456,7 +473,7 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
       : { code: 0, success: true, data: [{ id: 1, token: 'btk_web', name: 'web', appId: 40 }] },
     '/organization/getApiKeyConfigDetail': {
       code: 0, success: true,
-      data: { openClawProviders: { apiKey: 'dcg-new', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'm', userId: 6810, status: 1 },
+      data: { openClawProviders: { apiKey: 'dcg-fixture-2', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'm', userId: 6810, status: 1 },
     },
   })
   const original = globalThis.fetch
@@ -508,44 +525,69 @@ test('手机号登录：号码不合法或发码失败都返回 failed 而不是
   }
 })
 
-test('墨滴流水：获得与消耗分开合计，并按批次算出到期池子', async () => {
+test('墨滴账本：只读获得流水，按余额倒推还有剩余的批次与最近到期', async () => {
   // 固定时间锚：mock Date.now 到月中固定时刻（2026-06-15 12:00 北京时间 = 04:00 UTC）。
   // 「未过期批次」与「最近一次到期」全部确定，不再依赖运行日期。
   const realNow = Date.now
   const ANCHOR = Date.parse('2026-06-15T04:00:00Z')
   Date.now = () => ANCHOR
   try {
-  const nowSecs = Math.floor(Date.now() / 1000)
-  const { fetchImpl } = mockFetch({
-    '/point/getUserPointFlowInfo': (body) => {
-      if (body.flowQueryType === 1) {
-        return { code: 0, success: true, data: { pageNo: 1, pageSize: 200, totalCount: 3, list: [
+    const nowSecs = Math.floor(Date.now() / 1000)
+    const { fetchImpl, calls } = mockFetch({
+      '/point/getUserPointFlowInfo': (body) => {
+        assert.equal(body.flowQueryType, 1, '只读获得流水，不读消耗流水')
+        return { code: 0, success: true, data: { pageNo: 1, pageSize: body.pageSize, totalCount: 3, list: [
           { pointAmount: 30000, batchId: 301, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
           { pointAmount: 1000, batchId: 302, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 85400 },
           { pointAmount: 5000, batchId: 303, desc: '过期礼包', batchPointStatus: -1, batchPointExpiryDate: nowSecs - 86400, gmtCreated: nowSecs - 950400 },
         ] } }
-      }
-      return { code: 0, success: true, data: { pageNo: 1, pageSize: 200, totalCount: 3, list: [
-        { pointAmount: 312, batchId: 302, desc: '模型墨滴消耗', gmtCreated: nowSecs - 60 },
-        { pointAmount: 200, batchId: 302, desc: '墨滴到期', gmtCreated: nowSecs - 90000 },
-        { pointAmount: 1000, batchId: 303, desc: '过期批次消耗', gmtCreated: nowSecs - 172800 },
-      ] } }
-    },
-  })
-  const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478 }, { fetchImpl })
-  // 过期批次（303）的额度整体剔除；分母只算未过期批次。
-  assert.equal(ledger.income, 31000)
-  assert.equal(ledger.expiredCount, 1)
-  // 支出按 batchId 归属：302 被扣掉 312+200=512，剩 488；301 没被扣。
-  // 有效期一天左右的 302 是「今日积分」，进不了长期池子，所以 pools 只有 301。
-  assert.equal(ledger.pools.length, 1)
-  assert.equal(ledger.pools[0].batchId, 301)
-  assert.equal(ledger.pools[0].spent, 0)
-  assert.equal(ledger.pools[0].remaining, 30000)
-  // 最近一次到期来自 302（now+1000s），那一刻作废的正是它剩下的 488。
-  assert.equal(ledger.nearestExpiry, (nowSecs + 1000) * 1000)
-  assert.equal(ledger.expiringAtNearest, 488)
-  assert.equal(ledger.truncated, false)
+      },
+    })
+    // 余额 30500：平台先扣最先到期的批次，按到期从晚到早回填——301 充值剩满 30000、
+    // 302 今日积分剩 500；303 已过期，整体剔除。nearestExpiry 仍是 302（还有剩余）。
+    const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 30500 }, { fetchImpl })
+    assert.equal(ledger.income, 31000)
+    assert.equal(ledger.expiredCount, 1)
+    assert.equal(ledger.pools.length, 1)
+    assert.equal(ledger.pools[0].batchId, 301)
+    assert.equal(ledger.pools[0].estimatedRemaining, 30000)
+    assert.equal(ledger.poolIncome, 30000)
+    assert.equal(ledger.unattributed, 0)
+    assert.equal(ledger.nearestExpiry, (nowSecs + 1000) * 1000)
+    assert.equal(ledger.truncated, false)
+    assert.ok(calls.length >= 1)
+    assert.ok(calls.every((c) => c.body.flowQueryType === 1))
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('墨滴账本：每日签到赠送计入充值池，加油站今日积分不计', async () => {
+  const realNow = Date.now
+  const ANCHOR = Date.parse('2026-06-15T04:00:00Z')
+  Date.now = () => ANCHOR
+  try {
+    const nowSecs = Math.floor(Date.now() / 1000)
+    const { fetchImpl } = mockFetch({
+      '/point/getUserPointFlowInfo': (body) => {
+        assert.equal(body.flowQueryType, 1, '只读获得流水，不读消耗流水')
+        return { code: 0, success: true, data: { pageNo: 1, pageSize: body.pageSize, totalCount: 3, list: [
+          { pointAmount: 30000, batchId: 301, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+          { pointAmount: 1000, batchId: 302, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 85400 },
+          { pointAmount: 2000, batchId: 304, desc: '每日签到', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 7200, gmtCreated: nowSecs - 3600 },
+        ] } }
+      },
+    })
+    // 余额 32500：按到期从晚到早回填，301 剩 30000、304 签到剩 2000、302 加油站剩 500。
+    // 池子含签到批次 304、不含加油站批次 302（按到期升序，304 在前）。
+    const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 32500 }, { fetchImpl })
+    assert.equal(ledger.income, 33000)
+    assert.deepEqual(ledger.pools.map((p) => p.batchId), [304, 301])
+    assert.equal(ledger.pools[0].estimatedRemaining, 2000)
+    assert.equal(ledger.pools[1].estimatedRemaining, 30000)
+    // 池子那部分的发放总额含签到、不含加油站：30000 + 2000。
+    assert.equal(ledger.poolIncome, 32000)
+    assert.equal(ledger.unattributed, 0)
   } finally {
     Date.now = realNow
   }
@@ -583,15 +625,20 @@ test('用量卡：已用 = 未过期发放 − 余额，录音时长与活跃地
     assert.equal(usage.windows[0].limit, 31000)
     // 分子分母与卡片余额必须自洽：已用 + 余额 = 发放总和
     assert.equal(usage.windows[0].amount + 30500, usage.windows[0].limit)
-    // 到期提示用 runsOutAt/runsOut（「N 墨滴 将于 … 过期」），不用 resetsAt（「重置于」）
+    // 到期只报日期，金额由余额接口决定；不再用花费流水倒推每笔剩余。
     assert.equal(usage.windows[0].resetsAt, undefined)
-    assert.match(usage.windows[0].runsOutAt, /^20\d\d-\d\d-\d\dT/)
-    assert.equal(usage.windows[0].runsOut, 500)
-    assert.match(usage.windows[0].display, /500 墨滴将于 .* 过期/)
+    assert.equal(usage.windows[0].runsOutAt, undefined)
+    assert.equal(usage.windows[0].runsOut, undefined)
+    assert.match(usage.windows[0].display, /余额 30500/)
+    assert.match(usage.windows[0].display, /最近到期 /)
+    assert.equal(usage.balance, '30500 墨滴')
     assert.equal(names[1], '充值/礼包（1 笔）')
+    // 本行报本池剩余：402 充值池估算剩余 30000，不是账户总余额 30500
+    // （其中 1000 是加油站今日积分，已消耗的 500 记在该批次 401 上，不计入本池）。
     assert.equal(usage.windows[1].balance, 30000)
-    assert.match(usage.windows[1].runsOutAt, /^20\d\d-\d\d-\d\dT/)
-    assert.equal(usage.windows[1].runsOut, 30000)
+    assert.match(usage.windows[1].display, /剩余 30000 墨滴/)
+    assert.match(usage.windows[1].display, /最近到期 /)
+    assert.equal(usage.windows[1].runsOutAt, undefined)
     assert.equal(names[2], '录音时长')
     assert.match(usage.windows[2].display, /已用 \d+ 分钟 · \d+ 积分/)
     // 卡片上不再带免费额度/超出计费这类说明文字
@@ -607,6 +654,125 @@ test('用量卡：已用 = 未过期发放 − 余额，录音时长与活跃地
   }
 })
 
+test('用量卡：没有可用充值/礼包时也显示这一行（0 墨滴）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 818 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { pageNo: 1, pageSize: 1000, totalCount: 1, list: [
+      { pointAmount: 1000, batchId: 601, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 80000 },
+    ] } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    const recharge = usage.windows.find((w) => w.name === '充值/礼包')
+    assert.ok(recharge, '没有可用充值/礼包时也要有这一行')
+    assert.equal(recharge.balance, 0)
+    assert.match(recharge.display, /暂无可用充值\/礼包/)
+    assert.equal(usage.balance, '818 墨滴')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('用量卡：获得流水归属不上批次时不出充值/礼包行（未知不当作 0）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 818 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { pageNo: 1, pageSize: 1000, totalCount: 2, list: [
+      { pointAmount: 1000, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 80000 },
+      { pointAmount: 5000, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+    ] } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    // 流水行都没有 batchId：余额 818 由哪些批次组成无从得知，不能断言「暂无」。
+    assert.ok(!usage.windows.some((w) => w.name.startsWith('充值/礼包')), '归属不上时不应出现充值/礼包行')
+    assert.ok(!usage.windows.some((w) => w.name === '墨滴用量'), '发放总额无从归属时墨滴用量行也不应出现')
+    assert.equal(usage.balance, '818 墨滴')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('墨滴账本：归属不上批次的未过期获得行单独计数，过期的不计', async () => {
+  const realNow = Date.now
+  const ANCHOR = Date.parse('2026-06-15T04:00:00Z')
+  Date.now = () => ANCHOR
+  try {
+    const nowSecs = Math.floor(Date.now() / 1000)
+    const { fetchImpl } = mockFetch({
+      '/point/getUserPointFlowInfo': (body) => {
+        assert.equal(body.flowQueryType, 1, '只读获得流水，不读消耗流水')
+        return { code: 0, success: true, data: { pageNo: 1, pageSize: body.pageSize, totalCount: 3, list: [
+          { pointAmount: 1000, batchId: 601, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 80000 },
+          { pointAmount: 5000, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+          { pointAmount: 2000, desc: '礼包', batchPointStatus: -1, batchPointExpiryDate: nowSecs - 86400, gmtCreated: nowSecs - 950400 },
+        ] } }
+      },
+    })
+    const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 818 }, { fetchImpl })
+    // 没 batchId 的两行里，只有未过期的那一行计数；已过期的（status -1）不算。
+    assert.equal(ledger.unattributed, 1)
+    assert.equal(ledger.income, 1000)
+    assert.equal(ledger.poolIncome, 0)
+    assert.equal(ledger.pools.length, 0)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('用量卡：部分获得流水归属不上批次时不出充值/礼包行（今日积分 + 无批次充值）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 818 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { pageNo: 1, pageSize: 1000, totalCount: 2, list: [
+      { pointAmount: 1000, batchId: 601, desc: '墨宝加油站', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 1000, gmtCreated: nowSecs - 80000 },
+      { pointAmount: 5000, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+    ] } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    // 818 全被回填到加油站那一批上、池子为空，但还有一笔 5000 的充值归属不上批次：
+    // 818 里可能有充值的钱，不能说「暂无」，也不报任何确定的数字。
+    assert.ok(!usage.windows.some((w) => w.name.startsWith('充值/礼包')), '部分归属不上时不应出现充值/礼包行')
+    assert.ok(!usage.windows.some((w) => w.name === '墨滴用量'), '发放总额无从归属时墨滴用量行也不应出现')
+    assert.equal(usage.balance, '818 墨滴')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('用量卡：部分获得流水归属不上批次时不出充值/礼包行（充值 + 无批次礼包）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 7000 } },
+    '/point/getUserPointFlowInfo': { code: 0, success: true, data: { pageNo: 1, pageSize: 1000, totalCount: 2, list: [
+      { pointAmount: 5000, batchId: 701, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 2592000 },
+      { pointAmount: 3000, desc: '礼包', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 86400 },
+    ] } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    // 余额 7000 怎么分在充值与礼包上插件并不知道，不能报「剩余 5000」。
+    assert.ok(!usage.windows.some((w) => w.name.startsWith('充值/礼包')), '部分归属不上时不应出现充值/礼包行')
+    assert.ok(!usage.windows.some((w) => w.name === '墨滴用量'), '发放总额无从归属时墨滴用量行也不应出现')
+    assert.equal(usage.balance, '7000 墨滴')
+  } finally {
+    globalThis.fetch = original
+  }
+})
 test('appIdForApi 按客户端约定映射', () => {
   assert.equal(appIdForApi(100), 40)
   assert.equal(appIdForApi(110, 'win32'), 200)
@@ -651,11 +817,11 @@ test('readClientState 读 mobook.json 与 .credentials.yaml', async () => {
     account: { wsUrl: 'wss://x/ws', botToken: 'btk_test', userId: '6810', appId: '110', domainId: '1000' },
     hardware: { fingerprint: 'a'.repeat(64), fingerprintVersion: 'hardware-v1', uuid: 'uuid-1', sn: 'sn-1' },
   }), 'utf8')
-  await fsp.writeFile(pathMod.join(dir, '.credentials.yaml'), 'version: 1\nrefs:\n  MOBOOK_API_KEY: dcg-test-key\n', 'utf8')
+  await fsp.writeFile(pathMod.join(dir, '.credentials.yaml'), 'version: 1\nrefs:\n  MOBOOK_API_KEY: dcg-fixture-3\n', 'utf8')
   const state = await readClientState({ home: dir })
   assert.equal(state.hardware.fingerprint, 'a'.repeat(64))
   assert.equal(state.hardware.fingerprintVersion, 'hardware-v1')
-  assert.equal(state.apiKey, 'dcg-test-key')
+  assert.equal(state.apiKey, 'dcg-fixture-3')
   assert.equal(state.botToken, 'btk_test')
   assert.equal(state.uid, '6810')
   assert.equal(state.appId, 110)
@@ -680,13 +846,13 @@ test('gatewayFetch 把 /images/generations 转到墨宝 v3 并改写尺寸', asy
     seen.push({ url: String(url), body: JSON.parse(String(init.body)), auth: init.headers.authorization })
     return new Response(JSON.stringify({ model: 'doubao-seedream', data: [{ url: 'https://img.example/x.jpeg' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const cred = { apiKey: 'dcg-key' }
+  const cred = { apiKey: 'dcg-fixture-4' }
   const res = await gatewayFetch(cred, 'https://model-gateway.shuwenda.com/v1/images/generations', { method: 'POST', body: JSON.stringify({ prompt: '一只猫', size: '1024x1024' }) }, { fetchImpl })
   const payload = await res.json()
   assert.match(seen[0].url, /\/v3\/images\/generations$/)
   assert.equal(seen[0].body.size, '1K')
   assert.equal(seen[0].body.prompt, '一只猫')
-  assert.equal(seen[0].auth, 'Bearer dcg-key')
+  assert.equal(seen[0].auth, 'Bearer dcg-fixture-4')
   assert.equal(payload.data[0].url, 'https://img.example/x.jpeg')
 })
 
@@ -706,7 +872,7 @@ test('gatewayFetch 也能接只有 prompt 的画图请求', async () => {
     seen.push({ url: String(url), body: JSON.parse(String(init.body)) })
     return new Response(JSON.stringify({ model: 'doubao-seedream', data: [{ url: 'https://img.example/y.jpeg' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const res = await gatewayFetch({ apiKey: 'dcg-key' }, 'https://model-gateway.shuwenda.com/v1/chat/completions', { method: 'POST', body: JSON.stringify({ prompt: '一只猫' }) }, { fetchImpl })
+  const res = await gatewayFetch({ apiKey: 'dcg-fixture-4' }, 'https://model-gateway.shuwenda.com/v1/chat/completions', { method: 'POST', body: JSON.stringify({ prompt: '一只猫' }) }, { fetchImpl })
   const payload = await res.json()
   assert.match(seen[0].url, /\/v3\/images\/generations$/)
   assert.equal(payload.data[0].url, 'https://img.example/y.jpeg')
@@ -719,7 +885,7 @@ test('speak 走 /v3/tts/create 并解出 MP3', async () => {
     seen.push({ url: String(url), body: JSON.parse(String(init.body)), auth: init.headers.authorization })
     return new Response(JSON.stringify({ audio: mp3.toString('base64'), duration: 1.2 }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const out = await speak({ apiKey: 'dcg-key' }, { text: '你好', voice: 'v1' }, { fetchImpl })
+  const out = await speak({ apiKey: 'dcg-fixture-4' }, { text: '你好', voice: 'v1' }, { fetchImpl })
   assert.equal(seen[0].url, 'https://model-gateway.shuwenda.com/v3/tts/create')
   assert.equal(seen[0].body.model, 'seed-audio-1.0')
   assert.equal(seen[0].body.text_prompt, '你好')
@@ -740,10 +906,10 @@ test('speechModels 声明一个语音合成模型', () => {
 test('gatewayFetch 把 /audio/speech 转成 TTS，转写失败时给出解码错误', async () => {
   const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x64])
   const fetchImpl = async () => new Response(JSON.stringify({ audio: mp3.toString('base64') }), { status: 200, headers: { 'content-type': 'application/json' } })
-  const res = await gatewayFetch({ apiKey: 'dcg-key' }, 'https://model-gateway.shuwenda.com/v1/audio/speech', { method: 'POST', body: JSON.stringify({ model: 'mobook/mobook-tts', input: '你好' }) }, { fetchImpl })
+  const res = await gatewayFetch({ apiKey: 'dcg-fixture-4' }, 'https://model-gateway.shuwenda.com/v1/audio/speech', { method: 'POST', body: JSON.stringify({ model: 'mobook/mobook-tts', input: '你好' }) }, { fetchImpl })
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('content-type'), 'audio/mpeg')
-  const asr = await gatewayFetch({ apiKey: 'dcg-key' }, 'https://model-gateway.shuwenda.com/v1/audio/transcriptions', { method: 'POST', body: 'not-audio' }, { fetchImpl })
+  const asr = await gatewayFetch({ apiKey: 'dcg-fixture-4' }, 'https://model-gateway.shuwenda.com/v1/audio/transcriptions', { method: 'POST', body: 'not-audio' }, { fetchImpl })
   assert.equal(asr.status, 502)
   assert.match((await asr.json()).error.message, /音频解码失败/)
 })
@@ -845,7 +1011,7 @@ test('网关改写模型名时不沿用上游的头部：content-length/content-
     '/v1/chat/completions': { model: 'deepseek-flash', choices: [{ delta: { content: '你好' } }] },
   })
   const res = await gatewayFetch(
-    { tk: 'pu', uid: '1', apiKey: 'dcg-x' },
+    { tk: 'pu', uid: '1', apiKey: 'dcg-fixture-5' },
     'https://model-gateway.shuwenda.com/v1/chat/completions',
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'mobook/deepseek-v4-flash', messages: [{ role: 'user', content: 'hi' }] }) },
     { fetchImpl },
@@ -877,7 +1043,7 @@ test('fetchApiKeyConfig 取账号级 key，且请求不带 deviceId', async () =
       code: 0,
       success: true,
       data: {
-        openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
+        openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] },
         defaultModel: 'booksgpt',
         userId: 6810,
         status: 1,
@@ -885,7 +1051,7 @@ test('fetchApiKeyConfig 取账号级 key，且请求不带 deviceId', async () =
     },
   })
   const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '6810' }, { fetchImpl })
-  assert.equal(cfg.apiKey, 'dcg-sms-key')
+  assert.equal(cfg.apiKey, 'dcg-fixture-1')
   assert.equal(cfg.baseUrl, 'https://model-gateway.shuwenda.com/v1')
   assert.equal(cfg.defaultModel, 'booksgpt')
   assert.equal(cfg.models.length, 1)
@@ -900,11 +1066,11 @@ test('fetchApiKeyConfig：网页作用域没 key 时换桌面作用域（200/210
     seen.push({ appId: body._appId, platform: init.headers.platform, deviceId: body.deviceId })
     const data = body._appId === 40
       ? { openClawProviders: {}, status: -1 }
-      : { openClawProviders: { apiKey: 'dcg-desktop-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] }, defaultModel: 'booksgpt', userId: 83594, status: 1 }
+      : { openClawProviders: { apiKey: 'dcg-fixture-6', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [{ id: 'booksgpt' }] }, defaultModel: 'booksgpt', userId: 31415, status: 1 }
     return new Response(JSON.stringify({ code: 0, success: true, data }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
-  const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '83594' }, { fetchImpl })
-  assert.equal(cfg.apiKey, 'dcg-desktop-key')
+  const cfg = await fetchApiKeyConfig({ tk: 'pu', uid: '31415' }, { fetchImpl })
+  assert.equal(cfg.apiKey, 'dcg-fixture-6')
   assert.equal(seen.length, 2)
   assert.equal(seen[0].appId, 40)
   assert.equal(seen[1].appId, process.platform === 'darwin' ? 210 : 200)
@@ -915,24 +1081,24 @@ test('fetchApiKeyConfig：网页作用域没 key 时换桌面作用域（200/210
 test('windowsClientName：DESKTOP-<MD5(用户名) 前 7 位>，每个用户唯一且固定', () => {
   // 中间 7 位就是 MD5(uid) 的前 7 位大写十六进制
   const expect = (uid) => 'DESKTOP-' + createHash('md5').update(uid, 'utf8').digest('hex').toUpperCase().slice(0, 7)
-  for (const uid of ['83594', '6810', '12345678901']) {
+  for (const uid of ['31415', '6810', '12345678901']) {
     assert.equal(windowsClientName(uid), expect(uid))
     assert.match(windowsClientName(uid), /^DESKTOP-[0-9A-F]{7}$/)
   }
   // 同一个用户永远同一个名字；不同用户不同
-  assert.equal(windowsClientName('83594'), windowsClientName('83594'))
-  assert.notEqual(windowsClientName('83594'), windowsClientName('6810'))
-  // 已知值：83594 → DESKTOP-5E06574
-  assert.equal(windowsClientName('83594'), 'DESKTOP-5E06574')
+  assert.equal(windowsClientName('31415'), windowsClientName('31415'))
+  assert.notEqual(windowsClientName('31415'), windowsClientName('6810'))
+  // 已知值：31415 → DESKTOP-FD80C4B
+  assert.equal(windowsClientName('31415'), 'DESKTOP-FD80C4B')
 })
 
 test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
   const { fetchImpl } = mockFetch({
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0,
       success: true,
-      data: { openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
+      data: { openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', api: 'openai-completions', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
     },
   })
   const original = globalThis.fetch
@@ -949,9 +1115,9 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
     const out = await stage.callback()
     assert.equal(out.type, 'success')
     assert.equal(out.access, 'puPASTE')
-    assert.equal(out.accountId, 'LGZA8759')
+    assert.equal(out.accountId, 'test-account-a')
     assert.equal(out.uid, '6810')
-    assert.equal(out.metadata.apiKey, 'dcg-sms-key')
+    assert.equal(out.metadata.apiKey, 'dcg-fixture-1')
     // web Cookie 账号请求作用域必须是 40，不能兜底成桌面 200
     assert.equal(out.metadata.appId, 40)
     assert.equal(out.metadata.platform, 'web')
@@ -963,10 +1129,10 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
 
 test('粘贴 Cookie：先打开墨宝登录页，再由 callback 粘回 Cookie 完成登录', async () => {
   const { fetchImpl } = mockFetch({
-    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
+    '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'test-account-a', mobile: '138****0000' } },
     '/organization/getApiKeyConfigDetail': {
       code: 0, success: true,
-      data: { openClawProviders: { apiKey: 'dcg-sms-key', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
+      data: { openClawProviders: { apiKey: 'dcg-fixture-1', baseUrl: 'https://model-gateway.shuwenda.com/v1', models: [] }, defaultModel: 'booksgpt', userId: 6810, status: 1 },
     },
     '/organization/getBotListV3': { code: 0, success: true, data: [] },
   })
@@ -1048,6 +1214,33 @@ test('签到：领取失败且复查失败时不虚报每日额度', async () =>
 })
 
 
+test('签到：5xx 即使正文 code 0 也算失败，并说出状态和正文里的话（plugins#2342）', async () => {
+  const json500 = async () => Response.json({ code: 0, message: '渠道暂时不可用', trace: 'internal trace' }, { status: 500 })
+  await assert.rejects(
+    () => claimCheckin({ tk: 'pu', uid: '6810' }, 36, { fetchImpl: json500 }),
+    { message: '墨宝接口失败（/activity/dailyCheckin，HTTP 500）：渠道暂时不可用' },
+  )
+})
+
+test('签到：5xx 正文回显的 _tk、JWT 和 Bearer 值会被打码', async () => {
+  const tk = 'tk-abcdef123456'
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sigvalue'
+  const fetchImpl = async () => Response.json({ code: 0, msg: `busy ${tk} ${jwt} Bearer plainvalue` }, { status: 503 })
+  await assert.rejects(
+    () => claimCheckin({ tk, uid: '6810' }, 36, { fetchImpl }),
+    { message: '墨宝接口失败（/activity/dailyCheckin，HTTP 503）：busy … … Bearer …' },
+  )
+})
+
+test('签到：HTML 失败正文去掉标签，截断到 200 个字符', async () => {
+  const heading = 'Bad gateway '
+  const fetchImpl = async () => new Response(`<html><body><h1>${heading}</h1><p>${'x'.repeat(400)}</p></body></html>`, { status: 502 })
+  await assert.rejects(
+    () => claimCheckin({ tk: 'pu', uid: '6810' }, 36, { fetchImpl }),
+    { message: '墨宝接口返回的不是 JSON（/activity/dailyCheckin，HTTP 502）：' + heading + 'x'.repeat(200 - heading.length) + '…' },
+  )
+})
+
 test('流水截断：触顶时 truncated=true', async () => {
   const { fetchImpl } = mockFetch({
     '/point/getUserPointFlowInfo': () => ({
@@ -1058,6 +1251,21 @@ test('流水截断：触顶时 truncated=true', async () => {
   const page = await fetchFlowPages({ tk: 'pu', uid: '6810' }, { pageSize: 200, maxPages: 2 }, { fetchImpl })
   assert.equal(page.records.length, 400)
   assert.equal(page.truncated, true)
+})
+
+test('流水分页：单方向 2600 条按 1000/页读完，不再截断', async () => {
+  const all = Array.from({ length: 2600 }, (_, i) => ({ id: i, pointAmount: 1, batchId: 1, desc: '模型墨滴消耗', gmtCreated: 1796000000 - i }))
+  const { fetchImpl, calls } = mockFetch({
+    '/point/getUserPointFlowInfo': (body) => {
+      const pageNo = Number(body.pageNo) || 1
+      const pageSize = Number(body.pageSize) || 200
+      return { code: 0, success: true, data: { pageNo, pageSize, totalCount: all.length, list: all.slice((pageNo - 1) * pageSize, pageNo * pageSize) } }
+    },
+  })
+  const page = await fetchFlowPages({ tk: 'pu', uid: '6810' }, { flowQueryType: 2, accountId: 6478 }, { fetchImpl })
+  assert.equal(page.records.length, 2600)
+  assert.equal(page.truncated, false)
+  assert.deepEqual(calls.map((c) => c.body.pageSize), [1000, 1000, 1000])
 })
 
 test('WAV：fmt 块过短返回 null 而非抛 RangeError', () => {
@@ -1166,14 +1374,14 @@ test('缺 API Key 时：画图请求先自动补取 key，再重试并走原生�
     cred,
     'https://api-gateway.shuwenda.com/modelgw/v1/images/generations',
     { method: 'POST', body: JSON.stringify({ prompt: '一只猫', size: '1024x1024' }) },
-    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-lazy' }) },
+    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-fixture-7' }) },
   )
   assert.equal(res.status, 200)
   assert.equal((await res.json()).data[0].url, 'https://img.example/z.jpeg')
-  assert.equal(cred.apiKey, 'dcg-lazy', '补到的 key 写回凭据，后续请求不再补')
+  assert.equal(cred.apiKey, 'dcg-fixture-7', '补到的 key 写回凭据，后续请求不再补')
   assert.ok(events.some((e) => e.path === '/organization/getApiKeyConfigDetail'), '先取了 key')
   const media = events.find((e) => e.path === '/v3/images/generations')
-  assert.match(String(media.auth), /Bearer dcg-lazy/)
+  assert.match(String(media.auth), /Bearer dcg-fixture-7/)
 })
 
 test('缺 API Key 时：带图片的对话先补取 key，再走原生网关', async () => {
@@ -1183,11 +1391,11 @@ test('缺 API Key 时：带图片的对话先补取 key，再走原生网关', a
     cred,
     'https://api-gateway.shuwenda.com/modelgw/v1/chat/completions',
     { method: 'POST', body: JSON.stringify({ model: 'eco', messages: [{ role: 'user', content: [{ type: 'text', text: '看这张图' }, { type: 'image_url', image_url: { url: 'https://x/y.png' } }] }] }) },
-    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-lazy2', chatReply: '图里有只猫' }) },
+    { fetchImpl: lazyKeyFetch(events, { key: 'dcg-fixture-8', chatReply: '图里有只猫' }) },
   )
   assert.equal(res.status, 200)
   assert.equal((await res.json()).choices[0].message.content, '图里有只猫')
-  assert.equal(cred.apiKey, 'dcg-lazy2')
+  assert.equal(cred.apiKey, 'dcg-fixture-8')
   assert.ok(events.some((e) => e.path === '/v1/chat/completions'), '重试时走了原生网关')
 })
 
@@ -1277,4 +1485,3 @@ test('插件不再暴露成长计划工具（只有登录、模型、对话与�
   const plugin = await MoBookAuthPlugin({})
   assert.equal(plugin.tool, undefined)
 })
-

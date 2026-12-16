@@ -3,6 +3,7 @@
 // sent to Factory's API with the headers droid sends. Ported from magpie's
 // built-in Factory account (internal/provider/factory*.go).
 
+import { breakToolRefLoops } from "./ref-loops.mjs"
 import { STATUS_CODES } from "node:http"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -74,7 +75,13 @@ const E4 = ["low", "medium", "high", "xhigh"]
 // feature flag of Factory's as Argon, Carbon and Hydrogen are: an account
 // it isn't on for may be refused it (will930128 on X, #1297). Left out:
 // GPT-6.2 Astra Ultra Fast (high-cost terms) and GPT-6.2 Sol Ultra Fast
-// (the ultrafast service tier, which the plugin doesn't send).
+// (the ultrafast service tier, which the plugin doesn't send). droid 1.32.4
+// (testdata/droid-1.32.4-models.txt, whose picker models.test.mjs holds the
+// list to now) adds GPT-6.3 Astra and its Fast Mode, at GPT-6.2 Astra's
+// limits, efforts and multipliers, behind Factory's Gpt63Astra and
+// Gpt63AstraFast flags and not in its EU region, as 6.2 Astra. Left out:
+// Amazon Ergo 1.0, Responses on Amazon Bedrock (x-api-provider
+// bedrock_openai), an upstream the plugin has never sent a request to.
 const MODELS = [
   ["claude-fable-5.1", "Fable 5.1", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],
   ["claude-fable-5", "Fable 5", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],
@@ -140,6 +147,8 @@ const MODELS = [
   ["gpt-6.1-terra", "GPT-6.1 Terra", RESPONSES, "openai", 1050000, 128000, E6, true, 0.4],
   ["gemini-4-neon", "Gemini 4 Neon", GEMINI, "google", 1048576, 65536, E4, true, 1.2],
   ["muse-spark-open", "Muse Spark Open", CHAT, "baseten", 1040000, 131072, E5, true, 0.5],
+  // droid 1.32.4's, after the rest for the same reason
+  ["gpt-6.3-astra", "GPT-6.3 Astra", RESPONSES, "openai", 1050000, 128000, E5, true, 3.2],
   // The Fast Mode models come last: magpie shows a provider with no models
   // picked only the first 24 of its list, and placed beside their base
   // models in 0.1.27 they pushed GPT-5.3-Codex, Grok 4.7, Grok 4.6, GLM-5.3
@@ -158,6 +167,7 @@ const MODELS = [
   ["glm-5.2-fast", "GLM-5.2 Fast", CHAT, "baseten", 524288, 131072, ["none", "high", "max"], false, 0.84],
   ["gpt-6.2-astra-fast", "GPT-6.2 Astra Fast Mode", RESPONSES, "openai", 1050000, 128000, E5, true, 6.4],
   ["gpt-6.2-sol-fast", "GPT-6.2 Sol Fast Mode", RESPONSES, "openai", 1050000, 128000, E5, true, 1.6],
+  ["gpt-6.3-astra-fast", "GPT-6.3 Astra Fast Mode", RESPONSES, "openai", 1050000, 128000, E5, true, 6.4],
 ].map(([id, name, wire, upstream, context, output, efforts, images, rate]) => ({ id, name, wire, upstream, context, output, efforts, images, rate }))
 
 // Model makers, not API hosts: e.g. GLM and Kimi both use Fireworks.
@@ -411,6 +421,34 @@ async function storedNewer(getAuth, ...spent) {
     if (now?.type === "oauth" && now.refresh && !spent.includes(now.refresh)) return now
   }
 }
+
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. A renewal in
+// a request is made under it: another host of magpie's renews the same
+// sign-in under it, and WorkOS, which spends a refresh token once, signed
+// the account out when both spent it (plugins#332). Without one (OpenCode,
+// a magpie before it, whose client answers a method it lacks with a stub
+// that never calls fn, or a lock that failed before fn ran) fn runs as
+// before, with nothing stored.
+async function inLock(client, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id: PROVIDER } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
+}
+
+// LOCK_FIRST is a renewal's answer that it is to be made again holding
+// magpie's lock (inLock).
+const LOCK_FIRST = Symbol("lock first")
 
 // ---- Factory's API ------------------------------------------------------------
 
@@ -908,6 +946,12 @@ function geminiBody(model, body) {
   m.systemInstruction = si
   geminiTurns(m.contents)
   if (Array.isArray(m.tools)) for (const t of m.tools) if (t && typeof t === "object") toolDescriptions(t.functionDeclarations)
+  // a tool schema whose $refs loop through required fields (Codex's
+  // request_environment_input) is answered 400 "ref loops are only
+  // supported if they include optional or nullable property values" by
+  // Google for the whole request: such loops are broken (ref-loops.mjs,
+  // plugins#2183)
+  m = breakToolRefLoops(m).body
   // Gemini's route has no tool-output adaptation: escape every refused
   // phrase in its parts (functionResponse, systemInstruction) here.
   escapeDeep(m, REFUSED_PHRASES)
@@ -2355,7 +2399,16 @@ export const FactoryAuthPlugin = async ({ client, magpie }) => {
       const c = a.refresh && unsaved.get(a.refresh)
       if (c) await keep(a.refresh, c)
     }
-    const current = async () => {
+    // lockable is whether a renewal is to be made again under magpie's
+    // lock: held is undefined outside it, { stored } within (or where it
+    // was offered and isn't there)
+    const lockable = (held) => held === undefined && typeof client?.auth?.lock === "function"
+    // current is the stored sign-in: as magpie's lock read it, when held
+    // there, so a renewal another host saved meanwhile is taken rather
+    // than its spent token spent again
+    const current = async (held) => {
+      const s = held?.stored
+      if (s?.type === "oauth" && s.access && s.refresh) return { ...s }
       const a = await getAuth()
       if (isKey(a)) return keyAccount(a)
       if (a?.type !== "oauth" || !a.access) throw new Error("Factory: not signed in")
@@ -2401,17 +2454,25 @@ export const FactoryAuthPlugin = async ({ client, magpie }) => {
     }
 
     // fresh is a live token, renewed near its end; renewed is told when
-    // it was, the built-in's clearing of the account's lapse.
-    const fresh = (renewed) => locked(() => freshNow(renewed))
+    // it was, the built-in's clearing of the account's lapse. A renewal is
+    // made holding magpie's lock of the account, then this one's (locked):
+    // magpie's auth.refresh comes holding the first, so the two are always
+    // taken in that order.
+    const fresh = async (renewed) => {
+      const c = await locked(() => freshNow(renewed))
+      if (c !== LOCK_FIRST) return c
+      return inLock(client, (stored) => locked(() => freshNow(renewed, 0, { stored })))
+    }
     // freshNow is fresh's work, under the lock; again counts the re-reads
     // after a refused renewal
-    const freshNow = async (renewed, again = 0) => {
-      const a = await current()
+    const freshNow = async (renewed, again = 0, held) => {
+      const a = await current(held)
       const was = a.refresh
       if (unsaved.size) await resave(a)
       const c = latest(a)
       if (c.key) return keyed(c) // an API key: nothing to renew, and no org with it
       if ((c.expires > 0 && Date.now() < c.expires - REFRESH_LEAD) || !c.refresh) return orgOf(c)
+      if (lockable(held)) return LOCK_FIRST
       const spent = c.refresh
       let t
       try {
@@ -2422,7 +2483,7 @@ export const FactoryAuthPlugin = async ({ client, magpie }) => {
         if (refused(e)) {
           // spent by someone else (another process of magpie's), who saved
           // the new one, or is saving it: that one is used (plugins#1909)
-          if (again < 3 && (await storedNewer(getAuth, spent, was))) return freshNow(renewed, again + 1)
+          if (again < 3 && (await storedNewer(getAuth, spent, was))) return freshNow(renewed, again + 1, held && {})
           throw lapsed(c, e)
         }
         throw e
@@ -2445,53 +2506,58 @@ export const FactoryAuthPlugin = async ({ client, magpie }) => {
     // lists. Any other 403 to an account that sent no org asks whoami
     // for one. True when the request is worth sending again; renewed is
     // told when the token was.
-    const mendOrg = (status, text, renewed) =>
-      locked(async () => {
-        if (status !== 403) return false
-        const isOrg = orgRefused(status, text)
-        const a = await current()
-        const was = a.refresh
-        const c = latest(a)
-        if (c.key) return false // an API key carries no org droid would send
-        if (c.activeOrganizationId) {
-          if (!isOrg) return false // the org was sent: the refusal is about something else
-          const was = c.activeOrganizationId
-          c.activeOrganizationId = ""
-          if ((await reconcile(c)) && c.activeOrganizationId === was) c.activeOrganizationId = "" // whoami names the org refused: send none
-          ask(c)
+    const mendOrg = async (status, text, renewed) => {
+      const ok = await locked(() => mendNow(status, text, renewed))
+      if (ok !== LOCK_FIRST) return ok
+      return inLock(client, (stored) => locked(() => mendNow(status, text, renewed, { stored })))
+    }
+    const mendNow = async (status, text, renewed, held) => {
+      if (status !== 403) return false
+      const isOrg = orgRefused(status, text)
+      const a = await current(held)
+      const was = a.refresh
+      const c = latest(a)
+      if (c.key) return false // an API key carries no org droid would send
+      if (c.activeOrganizationId) {
+        if (!isOrg) return false // the org was sent: the refusal is about something else
+        const was = c.activeOrganizationId
+        c.activeOrganizationId = ""
+        if ((await reconcile(c)) && c.activeOrganizationId === was) c.activeOrganizationId = "" // whoami names the org refused: send none
+        ask(c)
+        await save(c)
+        return true
+      }
+      if (!isOrg) {
+        ask(c)
+        if ((await reconcile(c)) && c.activeOrganizationId) {
           await save(c)
           return true
         }
-        if (!isOrg) {
-          ask(c)
-          if ((await reconcile(c)) && c.activeOrganizationId) {
-            await save(c)
-            return true
-          }
-          return false
-        }
-        if (!c.refresh) return false
-        let org = ""
-        try {
-          org = await firstOrg(c)
-        } catch {}
-        if (!org) return false
-        const spent = c.refresh
-        let t
-        try {
-          t = await renew(spent, org)
-        } catch {
-          return false
-        }
-        c.access = t.access_token
-        c.expires = expiry(t.access_token)
-        c.orgId = org
-        if (t.refresh_token) c.refresh = t.refresh_token
-        took(spent, c)
-        await keep(was, c)
-        renewed?.()
-        return true
-      })
+        return false
+      }
+      if (!c.refresh) return false
+      let org = ""
+      try {
+        org = await firstOrg(c)
+      } catch {}
+      if (!org) return false
+      if (lockable(held)) return LOCK_FIRST
+      const spent = c.refresh
+      let t
+      try {
+        t = await renew(spent, org)
+      } catch {
+        return false
+      }
+      c.access = t.access_token
+      c.expires = expiry(t.access_token)
+      c.orgId = org
+      if (t.refresh_token) c.refresh = t.refresh_token
+      took(spent, c)
+      await keep(was, c)
+      renewed?.()
+      return true
+    }
 
     // usage is the account's limits, asked once more when Factory refused
     // an org that was put right. signIn is what the read did to the

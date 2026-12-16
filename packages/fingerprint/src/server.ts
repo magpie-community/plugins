@@ -1,9 +1,14 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, mkdir, rename, unlink, access } from 'node:fs/promises';
+import { readFile, mkdir, rename, unlink, access, stat, utimes } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute, extname } from 'node:path';
-import { loadDetector, parseNumbers, type Detector } from '../vendor/lmfpd-sdk/index.js';
+import {
+  loadDetector,
+  parseNumbers,
+  DEFAULT_DATA_URLS,
+  type Detector,
+} from '../vendor/lmfpd-sdk/index.js';
 import { options, type Options } from './config';
-import { Gateway, accountHeader } from './gateway';
+import { Gateway, accountHeader, decodeHeaderValue } from './gateway';
 import { Store } from './store';
 import { boundedText, BodyTooLargeError } from './http';
 import { normalizeChatStream } from './sse';
@@ -19,6 +24,14 @@ const equal = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const isTerminal = (job: Job) => !['queued', 'running'].includes(job.state);
 const uuid = () => crypto.randomUUID();
+// A run whose snapshot was last checked a day ago (the SDK's own default TTL)
+// asks the source first whether it has a newer one. lm-detector adds model
+// versions every few days (deepseek-v4.1-flash-1214 on 2026-12-14), and a
+// snapshot nobody checks never learns them. Opening the page still contacts
+// nobody, and nothing is checked in the background.
+const RECHECK_MS = 24 * 60 * 60 * 1000;
+// A check no source answered is tried again an hour later, not on every run.
+const RETRY_MS = 60 * 60 * 1000;
 type SampleTicket = {
   job: Job;
   result: TargetResult;
@@ -47,6 +60,12 @@ export async function startServer(input: Options = {}) {
   let closed = false,
     creatingJob = false;
   let modelCount: number | undefined;
+  // When the loaded snapshot was last checked against its source, and the
+  // detector file's hash the source named then.
+  let checkedAt = 0,
+    loadedVersion = '';
+  const remoteBank = () => !opt.bankSource || /^https?:\/\//i.test(opt.bankSource);
+  const cacheFile = () => join(opt.dataDir, 'reference.bin');
   const emit = (job: Job) => {
     for (const fn of listeners.get(job.id) || []) fn(job);
   };
@@ -71,17 +90,19 @@ export async function startServer(input: Options = {}) {
           const next = await loadDetector({
             ...(opt.bankSource ? { source: opt.bankSource } : {}),
             cache,
-            // Cached data never schedules the SDK's background refresh.
-            // Only an explicit download action replaces the cached snapshot.
+            // Cached data never schedules the SDK's background refresh: an
+            // explicit download, or a run past RECHECK_MS (freshDetector),
+            // replaces the cached snapshot.
             ttl: Infinity,
           });
-          if (force && cache !== join(opt.dataDir, 'reference.bin'))
-            await rename(cache, join(opt.dataDir, 'reference.bin'));
+          if (force && cache !== cacheFile()) await rename(cache, cacheFile());
           detector = next;
           try {
-            const bytes = await readFile(join(opt.dataDir, 'reference.bin'));
-            modelCount = JSON.parse(bytes.subarray(4, 4 + bytes.readUInt32LE(0)).toString()).models
-              ?.length;
+            const [bytes, info] = await Promise.all([readFile(cacheFile()), stat(cacheFile())]);
+            const bank = JSON.parse(bytes.subarray(4, 4 + bytes.readUInt32LE(0)).toString());
+            modelCount = bank.models?.length;
+            loadedVersion = String(bank.files?.['shared_detector.bin']?.sha256 || '');
+            checkedAt = info.mtimeMs;
           } catch {
             /* Local reference directories need no downloaded cache. */
           }
@@ -99,6 +120,44 @@ export async function startServer(input: Options = {}) {
       }
     })();
     return loading;
+  }
+  // What the source's detector file hash is now, or undefined when no
+  // source answered. bundle.json is about 10 KB; the SDK fetches the same
+  // file, with no credentials, before any download.
+  async function sourceVersion() {
+    for (const source of opt.bankSource ? [opt.bankSource] : DEFAULT_DATA_URLS) {
+      try {
+        const res = await fetch(`${source}bundle.json`, { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) continue;
+        const sha = (await res.json())?.files?.['shared_detector.bin']?.sha256;
+        if (typeof sha === 'string' && sha) return sha;
+      } catch {
+        /* the next source, as the SDK does */
+      }
+    }
+    return undefined;
+  }
+  // The detector a run scores with: the loaded or cached snapshot, replaced
+  // first when it was last checked RECHECK_MS ago and the source has a newer
+  // one. A source that can't be reached, or a download that fails, leaves the
+  // run on the snapshot it has.
+  async function freshDetector() {
+    const engine = await ensureDetector();
+    if (!engine || !remoteBank() || Date.now() - checkedAt < RECHECK_MS) return engine;
+    const latest = await sourceVersion();
+    if (latest && latest === loadedVersion) {
+      checkedAt = Date.now();
+      const now = new Date();
+      await utimes(cacheFile(), now, now).catch(() => {});
+      return engine;
+    }
+    if (latest) {
+      const next = await ensureDetector(true);
+      if (next && Date.now() - checkedAt < RECHECK_MS) return next;
+      bankError = '';
+    }
+    checkedAt = Date.now() - RECHECK_MS + RETRY_MS;
+    return detector ?? engine;
   }
   function bankInfo() {
     return opt.demo
@@ -205,8 +264,8 @@ export async function startServer(input: Options = {}) {
           redirect: 'error',
           timeout: false,
         });
-        provenance.provider = upstream.headers.get('X-Magpie-Provider') || undefined;
-        provenance.model = upstream.headers.get('X-Magpie-Model') || undefined;
+        provenance.provider = decodeHeaderValue(upstream.headers.get('X-Magpie-Provider'));
+        provenance.model = decodeHeaderValue(upstream.headers.get('X-Magpie-Model'));
         provenance.mismatch = !!(
           (provenance.model && provenance.model !== result.target.model) ||
           (provenance.provider && provenance.provider !== result.target.model.split('/')[0])
@@ -512,7 +571,7 @@ export async function startServer(input: Options = {}) {
                 await catalog();
                 // Reject malformed targets before allowing any reference download.
                 const job = createJob(config, models, '', accounts);
-                const engine = await ensureDetector();
+                const engine = await freshDetector();
                 if (!opt.demo && !engine)
                   return json({ error: bankError || 'Reference data unavailable' }, 503, cors);
                 job.bank.builtAt = opt.demo ? 'Demo reference data' : engine!.builtAt;

@@ -16,6 +16,7 @@ afterAll(() => (globalThis.fetch = real))
 afterEach(() => {
   globalThis.fetch = offline
   _internal.renewing.clear()
+  _internal.refusedRefresh.clear()
   _internal.renewed.clear()
 })
 
@@ -48,7 +49,7 @@ test("China asks the activity status, then claims through /v2", async () => {
   expect(c.init.body).toBe("{}")
   expect(c.headers.get("authorization")).toBe("Bearer at")
   expect(c.headers.get("x-user-id")).toBe("u")
-  expect(c.headers.get("user-agent")).toBe("WorkBuddy/5.9.3")
+  expect(c.headers.get("user-agent")).toBe("WorkBuddy/5.13.1")
 })
 
 test("the activity status already claimed is done without another claim", async () => {
@@ -154,10 +155,125 @@ test("an unclassified failure leaves the hook as a throw, not a failed answer", 
   expect(checkinOf(WorkBuddyAuthPlugin, auth)).rejects.toThrow("ECONNRESET")
 })
 
-test("WorkBuddy AI's plugin has no check-in", async () => {
-  // the meter is China's; the AI build has no claim endpoint (#47)
-  const hooks = await WorkBuddyAIAuthPlugin({ client: {} })
-  expect(hooks.auth.checkin).toBeUndefined()
+// Bun's own errors for a fetch that got no answer, as it throws them: a
+// TypeError with a string code (bun 1.4.5; the reporter's was getaddrinfo
+// ENOTFOUND on a wake-up, plugins#2134), and AbortSignal.timeout's
+// DOMException, whose code is the number 23. Neither is WorkBuddy's answer.
+const unansweredErrors = () => [
+  Object.assign(new TypeError("getaddrinfo ENOTFOUND copilot.tencent.com"), { code: "ENOTFOUND", errno: -3008 }),
+  Object.assign(new TypeError("ECONNRESET: The socket connection was closed unexpectedly."), { code: "ECONNRESET", path: "https://copilot.tencent.com", errno: 0 }),
+  new DOMException("The operation timed out.", "TimeoutError"),
+]
+
+test("a status read that got no answer leaves as a throw, whatever code Bun gave it", async () => {
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  for (const err of unansweredErrors()) {
+    expect(err.code).toBeDefined()
+    globalThis.fetch = async () => { throw err }
+    await expect(checkinOf(WorkBuddyAuthPlugin, auth)).rejects.toBe(err)
+  }
+})
+
+test("a claim that got no answer leaves as a throw, whatever code Bun gave it", async () => {
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  for (const err of unansweredErrors()) {
+    const calls = []
+    globalThis.fetch = async (url) => {
+      const path = new URL(String(url)).pathname
+      calls.push(path)
+      if (path === "/v2/billing/meter/checkin-activity-status") return ok({ active: true, todayCheckedIn: false })
+      throw err
+    }
+    await expect(checkinOf(WorkBuddyAuthPlugin, auth)).rejects.toBe(err)
+    expect(calls).toEqual(["/v2/billing/meter/checkin-activity-status", "/v2/billing/meter/daily-checkin"])
+  }
+})
+
+test("WorkBuddy's own refusal is still the day's failed answer", async () => {
+  // a reply carries its HTTP status: an HTTP error and a business code alike
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  serve({ "/v2/billing/meter/checkin-activity-status": () => new Response(JSON.stringify({ code: 403, msg: "forbidden" }), { status: 403 }) })
+  expect(await checkinOf(WorkBuddyAuthPlugin, auth)).toEqual({ outcome: "failed", message: "forbidden" })
+  serve({
+    "/v2/billing/meter/checkin-activity-status": () => ok({ active: true, todayCheckedIn: false }),
+    "/v2/billing/meter/daily-checkin": () => business(4001, "活动太火爆"),
+  })
+  expect(await checkinOf(WorkBuddyAuthPlugin, auth)).toEqual({ outcome: "failed", message: "活动太火爆" })
+})
+
+test("a failed check-in says what the reply's body said, not only the status", async () => {
+  // a reply with no msg: another message field of its JSON, else the first
+  // ~200 characters of a body that isn't JSON (plugins#2342). An empty
+  // body, or JSON with no message field, reads as before.
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  const failed = async (body) => {
+    serve({ "/v2/billing/meter/checkin-activity-status": () => new Response(body, { status: 502 }) })
+    return await checkinOf(WorkBuddyAuthPlugin, auth)
+  }
+  expect(await failed("upstream connect error or disconnect/reset before headers"))
+    .toEqual({ outcome: "failed", message: "upstream connect error or disconnect/reset before headers" })
+  expect(await failed('{"message":"积分服务繁忙"}')).toEqual({ outcome: "failed", message: "积分服务繁忙" })
+  expect(await failed('{"code":500,"error":{"message":"points gateway overloaded"}}'))
+    .toEqual({ outcome: "failed", message: "error 500: points gateway overloaded" })
+  expect(await failed("<html><body><h1>502 Bad Gateway</h1>\n<p>积分网关超时</p></body></html>"))
+    .toEqual({ outcome: "failed", message: "502 Bad Gateway 积分网关超时" })
+  expect(await failed("")).toEqual({ outcome: "failed", message: "Bad Gateway" })
+  expect(await failed("{}")).toEqual({ outcome: "failed", message: "Bad Gateway" })
+  // a token-like run in the reply never goes into the message, and a long
+  // body is cut
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig"
+  const leaked = await failed(`refused Bearer s3cr3t-value with ${jwt}`)
+  expect(leaked).toEqual({ outcome: "failed", message: "refused Bearer … with …" })
+  expect(leaked.message).not.toContain(jwt)
+  expect(leaked.message).not.toContain("s3cr3t-value")
+  expect((await failed("x".repeat(400))).message).toBe("x".repeat(200) + "…")
+
+  // the account's own access token, were a reply to echo it, is masked too
+  const mine = { ...auth, access: "at-1234567890" }
+  serve({ "/v2/billing/meter/checkin-activity-status": () => new Response("token at-1234567890 refused", { status: 403 }) })
+  expect(await checkinOf(WorkBuddyAuthPlugin, mine)).toEqual({ outcome: "failed", message: "token … refused" })
+})
+
+test("WorkBuddy AI checks in through its own /v2 meter, as China does", async () => {
+  // WorkBuddy AI 5.12.5 (2026-12-15) turned the China build's check-in on
+  // (product.json DisableCheckin false); its desktop asks the same two /v2
+  // paths on www.workbuddy.ai (plugins#2538)
+  const calls = serve({
+    "/v2/billing/meter/checkin-activity-status": () => ok({ active: true, today_checked_in: false, daily_credit: 25 }),
+    "/v2/billing/meter/daily-checkin": () => ok({ credit: 25, streak_days: 1 }),
+  })
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  expect(await checkinOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ outcome: "claimed", credit: 25, streak: 1 })
+  expect(calls.map((c) => c.url.origin + c.url.pathname)).toEqual([
+    "https://www.workbuddy.ai/v2/billing/meter/checkin-activity-status",
+    "https://www.workbuddy.ai/v2/billing/meter/daily-checkin",
+  ])
+  const c = calls[1]
+  expect(c.init.method).toBe("POST")
+  expect(c.init.body).toBe("{}")
+  expect(c.headers.get("authorization")).toBe("Bearer at")
+  expect(c.headers.get("x-user-id")).toBe("u")
+  expect(c.headers.get("user-agent")).toBe("WorkBuddy/" + _internal.SITES["workbuddy-ai"].app)
+
+  // a day already in is done, with no claim
+  const again = serve({ "/v2/billing/meter/checkin-activity-status": () => ok({ active: true, today_checked_in: true, today_credit: 25 }) })
+  expect(await checkinOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ outcome: "done", credit: 25 })
+  expect(again).toHaveLength(1)
+
+  // a claim turned away 401 while the credits read names the AI build
+  serve({
+    "/v2/billing/meter/checkin-activity-status": () => ok({ active: true, todayCheckedIn: false }),
+    "/v2/billing/meter/daily-checkin": () => new Response("", { status: 401 }),
+    "/billing/meter/get-user-resource-summary": () => ok({}),
+  })
+  expect(await checkinOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ outcome: "ineligible", message: "WorkBuddy AI's check-in takes WorkBuddy AI's own app" })
+})
+
+test("a WorkBuddy AI API key is ineligible, and nothing is asked", async () => {
+  const calls = serve({})
+  const got = await checkinOf(WorkBuddyAIAuthPlugin, { type: "api", key: "ck_test" })
+  expect(got.outcome).toBe("ineligible")
+  expect(calls).toHaveLength(0)
 })
 
 test("an API key account is ineligible, and nothing is asked", async () => {

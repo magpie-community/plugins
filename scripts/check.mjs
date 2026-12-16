@@ -4,13 +4,14 @@
 // package that serves models is also loaded the way OpenCode 2.x loads it
 // (exports["."], a default {id, setup}; plugins#657), and its main the way
 // OpenCode 1.x does (every export a plugin). It signs in to nothing and
-// sends no request. It checks registry.json first,
-// as magpie's Plugins page reads it (scripts/registry.mjs).
+// sends no request. It checks registry.json, as magpie's Plugins page reads
+// it (scripts/registry.mjs), and, once the packages are loaded, the provider
+// ids their entry and their own auth hooks declare.
 import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, posix, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { agentKindProblems, portProblems, registryProblems, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
+import { agentKindProblems, portProblems, providerProblems, registryProblems, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
 const root = resolve(import.meta.dir, "..", "packages")
 const only = process.argv[2]
@@ -19,13 +20,14 @@ let failed = 0
 // one: a plugin that writes state there (atomcode-state.json) leaves nothing
 // in the checkout (plugins#1100).
 const scratch = mkdtempSync(join(tmpdir(), "plugins-check-"))
+const file = resolve(import.meta.dir, "..", "registry.json")
+const source = existsSync(file) ? readFileSync(file, "utf8") : null
+const pkgs = readdirSync(root).map((n) => join(root, n, "package.json")).filter(existsSync).map((f) => JSON.parse(readFileSync(f, "utf8")))
+// The provider ids each package's auth hook declares, as it loads below:
+// {package, providers}. A package may name an id both here and in its
+// registry entry; two packages may not (providerProblems).
+const declared = []
 {
-  const file = resolve(import.meta.dir, "..", "registry.json")
-  const source = existsSync(file) ? readFileSync(file, "utf8") : null
-  const pkgs = readdirSync(root).map((n) => join(root, n, "package.json")).filter(existsSync).map((f) => JSON.parse(readFileSync(f, "utf8")))
-  const problems = source === null ? ["registry.json is missing"] : [...registryProblems(source), ...agentKindProblems(source, pkgs)]
-  if (problems.length) failed++
-  console.log(problems.length ? `✗ registry.json\n  ${problems.join("\n  ")}` : "✓ registry.json")
   // two packages here on one default port; one from elsewhere is
   // checked against these by scripts/listed.mjs, which asks npm
   // and a port a package's code sets has to be declared, or the check
@@ -36,6 +38,32 @@ const scratch = mkdtempSync(join(tmpdir(), "plugins-check-"))
   const ports = [...portProblems(pkgs), ...undeclared]
   if (ports.length) failed++
   console.log(ports.length ? `✗ ports\n  ${ports.join("\n  ")}` : "✓ ports")
+}
+{
+  // magpie serves a page's icon with the page, so it has to sit in the
+  // page's folder: one beside it is dropped, and the sidebar's tab draws a
+  // puzzle piece instead (chat and agent-console's assets/icon.svg; chen on
+  // Discord)
+  const icons = []
+  for (const n of readdirSync(root)) {
+    const pj = join(root, n, "package.json")
+    if (!existsSync(pj)) continue
+    const pkg = JSON.parse(readFileSync(pj, "utf8"))
+    const pg = pkg.magpie?.page
+    if (!pg?.icon || !pg.file) continue
+    const dir = posix.dirname(posix.normalize(pg.file))
+    const icon = posix.normalize(pg.icon)
+    if (dir !== "." && !icon.startsWith(dir + "/")) icons.push(`${n}: page icon ${pg.icon} is outside ${dir}/, beside ${pg.file}`)
+    else if (!existsSync(join(root, n, icon))) icons.push(`${n}: page icon ${pg.icon} isn't there`)
+    else if (Array.isArray(pkg.files) && !pkg.files.some((f) => {
+      // npm's files: a path, a folder, or a glob (page/*)
+      const p = posix.normalize(f).replace(/\/$/, "")
+      const glob = new RegExp("^" + p.split("**").map((x) => x.split("*").map((y) => y.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*") + "(/.*)?$")
+      return glob.test(icon)
+    })) icons.push(`${n}: page icon ${pg.icon} isn't in files`)
+  }
+  if (icons.length) failed++
+  console.log(icons.length ? `✗ page icons\n  ${icons.join("\n  ")}` : "✓ page icons")
 }
 for (const name of readdirSync(root)) {
   if (only && name !== only) continue
@@ -49,6 +77,9 @@ for (const name of readdirSync(root)) {
   if (pkg.magpie?.middleware || pkg.magpie?.gateway || pkg.magpie?.agent || pkg.magpie?.hooks) continue
   if (pkg.magpie?.page && !pkg.main && !pkg.exports) continue
   const problems = []
+  // The provider ids this package's own auth hooks declare; they are the
+  // package's side of providerProblems.
+  const provides = new Set()
   try {
     const mod = await import(pathToFileURL(join(dir, pkg.main ?? "index.mjs")).href)
     // as magpie's host takes them: every exported function, and the
@@ -87,6 +118,7 @@ for (const name of readdirSync(root)) {
       const auth = hooks?.auth
       if (!auth) { problems.push(`${fn.name}: no auth hook`); continue }
       if (typeof auth.provider !== "string" || !auth.provider) problems.push(`${fn.name}: auth.provider`)
+      else provides.add(auth.provider)
       let needsLoader = !hooks.tool
       if (!Array.isArray(auth.methods) || !auth.methods.length) problems.push(`${fn.name}: auth.methods`)
       for (const m of auth.methods ?? []) {
@@ -112,6 +144,7 @@ for (const name of readdirSync(root)) {
       // a provider OpenCode has built in, served by the plugin's loader
       if (!hooks.config && typeof auth.loader === "function") servesModels = true
     }
+    if (provides.size) declared.push({ package: pkg.name ?? name, name: pkg.magpie?.name, providers: [...provides] })
     if (servesModels) problems.push(...(await opencode2Problems(dir, pkg)))
   } catch (e) {
     problems.push(String(e?.stack ?? e))
@@ -119,6 +152,12 @@ for (const name of readdirSync(root)) {
   if (problems.length) failed++
   console.log(problems.length ? `✗ ${name}\n  ${problems.join("\n  ")}` : `✓ ${name}`)
 }
+// registry.json last: providerProblems needs the ids the packages above
+// declared, so it can fail an id one package's entry and another's auth
+// hook both claim (plugins#2469).
+const registryFound = source === null ? ["registry.json is missing"] : [...registryProblems(source), ...agentKindProblems(source, pkgs), ...providerProblems(source, declared)]
+if (registryFound.length) failed++
+console.log(registryFound.length ? `✗ registry.json\n  ${registryFound.join("\n  ")}` : "✓ registry.json")
 rmSync(scratch, { recursive: true, force: true })
 process.exit(failed ? 1 : 0)
 

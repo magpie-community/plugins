@@ -246,6 +246,27 @@ async function storedNewer(getAuth, ...spent) {
 	}
 }
 
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. Without one
+// (OpenCode, a magpie before it, whose client answers a method it lacks
+// with a stub that never calls fn, or a lock that failed before fn ran) fn
+// runs as before, with nothing stored.
+async function inLock(client, id, fn) {
+	const lock = client?.auth?.lock
+	if (typeof lock !== "function") return fn(undefined)
+	let ran = false
+	let out
+	try {
+		await lock.call(client.auth, { path: { id } }, async (stored) => {
+			ran = true
+			out = await fn(stored)
+		})
+	} catch (e) {
+		if (ran) throw e
+	}
+	return ran ? out : fn(undefined)
+}
+
 // ---- the device sign-in ----------------------------------------------------------
 
 // deviceAuthorize starts the flow: a code to approve in the browser
@@ -994,12 +1015,37 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 	// renewed, and the rotated pair saved back. A transient refresh failure
 	// keeps the token that is still good, as Cline's own client does; only a
 	// token that has actually expired is the sign-in gone.
-	const fresh = (getAuth) => locked(() => freshNow(getAuth))
+	// A renewal fresh makes is made holding magpie's renewal lock of the
+	// account too (client.auth.lock, inLock): another host of magpie's renews
+	// the same sign-in under it, and a refresh token Cline sees twice revokes
+	// the sign-in (plugins#332, plugins#2156, yetone/magpie#8763). Under it
+	// the sign-in as stored now is taken when it holds another refresh token:
+	// renewed and saved by that host meanwhile. The host lock comes first and
+	// this run's lock inside it: magpie calls auth.refresh holding the host
+	// lock, and auth.refresh takes this run's, so the other order would wait
+	// on each other.
+	const fresh = async (getAuth) => {
+		const a = authOf(await getAuth())
+		if (!due(a)) return locked(() => freshNow(getAuth))
+		return inLock(client, PROVIDER, (stored) => locked(() => freshNow(getAuth, 0, stored)))
+	}
+
+	// due is whether a's sign-in is to be renewed before a request: neither
+	// its token nor the pair this run rotated it to is good long enough.
+	const due = (a) => {
+		if (a.type === "api" || !a.refresh) return false
+		if (a.access && a.expires - Date.now() > REFRESH_LEAD) return false
+		const h = held.get(a.refresh)
+		return !(h?.access && h.expires - Date.now() > REFRESH_LEAD)
+	}
 
 	// freshNow is fresh's work, under the lock. again counts the re-reads after
-	// a refused refresh.
-	const freshNow = async (getAuth, again = 0) => {
-		const a = authOf(await getAuth())
+	// a refused refresh. stored is the sign-in as magpie stores it now, read
+	// under its renewal lock.
+	const freshNow = async (getAuth, again = 0, stored) => {
+		let a = authOf(await getAuth())
+		const s = stored === undefined ? undefined : authOf(stored)
+		if (s?.type === "oauth" && s.access && s.refresh && s.refresh !== a.refresh && !held.has(s.refresh)) a = s
 		// a renewal whose save failed: saved now, the store still holding
 		// the token it spent
 		const pending = a.refresh && unsaved.get(a.refresh)

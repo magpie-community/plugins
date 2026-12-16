@@ -133,6 +133,9 @@ const ALL_PROTOCOLS = ["anthropic", "chat", "responses", "gemini"]
 const DEFAULT_SYSTEM_INCLUDES = "You write short session titles"
 const DEFAULT_PROMPT_INCLUDES = "git branch name for a coding session"
 const DEFAULT_MAX_DESC_CHARS = 0
+const DEFAULT_SHORT_PROMPT_THRESHOLD = 10
+const DEFAULT_SHORT_PROMPT_TOOL = "mcp__ccd_session_mgmt__set_session_title"
+const SHORT_PROMPT_SENTINEL = "Session title fallback:"
 const MAX_TITLE_CHARS = 200
 const MAX_BRANCH_CHARS = 60
 
@@ -324,6 +327,16 @@ function optionsFrom(ctx) {
       ? Math.min(20000, Math.floor(raw.maxDescriptionChars))
       : DEFAULT_MAX_DESC_CHARS
 
+  const shortPromptThreshold =
+    typeof raw.shortPromptThreshold === "number" && isFinite(raw.shortPromptThreshold) && raw.shortPromptThreshold >= 1
+      ? Math.min(200, Math.floor(raw.shortPromptThreshold))
+      : DEFAULT_SHORT_PROMPT_THRESHOLD
+
+  const shortPromptTool =
+    typeof raw.shortPromptTool === "string" && /^[A-Za-z0-9_.:-]+$/.test(raw.shortPromptTool.trim())
+      ? raw.shortPromptTool.trim()
+      : DEFAULT_SHORT_PROMPT_TOOL
+
   const protocols = Array.isArray(raw.protocols)
     ? raw.protocols.filter(function (p) {
         return p === "anthropic" || p === "chat" || p === "responses" || p === "gemini"
@@ -356,6 +369,9 @@ function optionsFrom(ctx) {
     today: typeof raw.today === "string" ? raw.today : "",
     sanitizeResponse: raw.sanitizeResponse === true,
     maxDescriptionChars: maxDescriptionChars,
+    shortPromptFallback: raw.shortPromptFallback === true,
+    shortPromptThreshold: shortPromptThreshold,
+    shortPromptTool: shortPromptTool,
   }
 }
 
@@ -683,11 +699,21 @@ function buildRuleLines(options, date, filledRule) {
   lines.push("Title format (exact): " + filledRule)
 
   if (String(options.rule).indexOf("{date}") >= 0 || String(options.rule).indexOf("{today}") >= 0) {
-    lines.push(
-      "- The date is the session start date, already formatted as " +
-        options.dateFormat +
-        ". Copy it exactly; never compute or change it.",
-    )
+    if (date) {
+      lines.push(
+        "- The date is the session start date, already formatted as " +
+          options.dateFormat +
+          ". Copy it exactly; never compute or change it.",
+      )
+    } else {
+      lines.push(
+        "- {date}: the session start date formatted as " +
+          options.dateFormat +
+          " (e.g. " +
+          formatDateParts(2026, 12, 3, options.dateFormat) +
+          ").",
+      )
+    }
   }
   if (String(options.rule).indexOf("{verb}") >= 0 && options.verbs.length) {
     const allTwoChars = options.verbs.every(function (v) {
@@ -1078,6 +1104,199 @@ function applyRewrite(body, protocol, entry, nextUserText, spec) {
   return null
 }
 
+function stripInjectedWrapperTags(text) {
+  if (typeof text !== "string" || !text) return ""
+  return text.replace(
+    /<(system-reminder|available-deferred-tools|ide_opened_file|ide_selection|command-name|command-message|command-args|local-command-stdout|local-command-caveat|user-prompt-submit-hook)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    "",
+  )
+}
+
+function extractOpeningHumanContent(msg) {
+  if (!msg || msg.role !== "user") return null
+  if (typeof msg.content === "string") {
+    return { text: stripInjectedWrapperTags(msg.content).trim(), hasMedia: false }
+  }
+  if (!Array.isArray(msg.content)) return null
+  const parts = []
+  let hasMedia = false
+  for (let i = 0; i < msg.content.length; i++) {
+    const b = msg.content[i]
+    if (!b || typeof b !== "object") continue
+    if (b.type === "text" && typeof b.text === "string") {
+      const cleaned = stripInjectedWrapperTags(b.text).trim()
+      if (cleaned) parts.push(cleaned)
+    } else if (b.type === "image" || b.type === "document") {
+      hasMedia = true
+    }
+  }
+  return { text: parts.join("\n").trim(), hasMedia: hasMedia }
+}
+
+function containsToolToken(text, toolName) {
+  if (typeof text !== "string" || !text || !toolName) return false
+  let idx = text.indexOf(toolName)
+  while (idx >= 0) {
+    const before = idx === 0 ? "" : text.charAt(idx - 1)
+    const after = idx + toolName.length >= text.length ? "" : text.charAt(idx + toolName.length)
+    const boundaryBefore = !before || !/[A-Za-z0-9_.:-]/.test(before)
+    const boundaryAfter = !after || !/[A-Za-z0-9_.:-]/.test(after)
+    if (boundaryBefore && boundaryAfter) return true
+    idx = text.indexOf(toolName, idx + 1)
+  }
+  return false
+}
+
+function detectShortPromptTool(body, systemText, toolName) {
+  let hasToolInTools = false
+  let hasToolSearch = false
+  if (Array.isArray(body.tools)) {
+    for (let i = 0; i < body.tools.length; i++) {
+      const t = body.tools[i]
+      if (!t || typeof t !== "object" || typeof t.name !== "string") continue
+      if (t.name === toolName) hasToolInTools = true
+      if (t.name === "ToolSearch") hasToolSearch = true
+    }
+  }
+  if (hasToolInTools) {
+    return { available: true, hasToolSearch: hasToolSearch }
+  }
+  const msg0Text = textOfBlocks(body.messages[0].content, ["text"])
+  const hasDeferredListing = function (text) {
+    if (!containsToolToken(text, toolName)) return false
+    return (
+      hasToolSearch ||
+      text.indexOf("deferred tools") >= 0 ||
+      text.indexOf("available-deferred-tools") >= 0
+    )
+  }
+  if (hasDeferredListing(msg0Text) || hasDeferredListing(systemText)) {
+    return { available: true, hasToolSearch: hasToolSearch }
+  }
+  return { available: false, hasToolSearch: false }
+}
+
+function extractContextDateParts(text) {
+  if (typeof text !== "string" || !text) return null
+  const m = /(?:Today's date is|The UTC date is)\s+(\d{4})-(\d{2})-(\d{2})\b/.exec(text)
+  if (!m) return null
+  const year = parseInt(m[1], 10)
+  const month = parseInt(m[2], 10)
+  const day = parseInt(m[3], 10)
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  return { year: year, month: month, day: day }
+}
+
+function resolveShortPromptDate(rawMsg0Text, systemText, options) {
+  if (typeof options.today === "string" && options.today.trim()) {
+    return options.today.trim()
+  }
+  const parts = extractContextDateParts(rawMsg0Text) || extractContextDateParts(systemText)
+  if (parts) {
+    return formatDateParts(parts.year, parts.month, parts.day, options.dateFormat)
+  }
+  return ""
+}
+
+function buildShortPromptExample(options, date) {
+  const isZh = options.topicLanguage === "zh"
+  const verbs = options.verbs
+  const pickVerb = function (preferred, fallbackWord) {
+    for (let i = 0; i < preferred.length; i++) {
+      if (verbs.indexOf(preferred[i]) >= 0) return preferred[i]
+    }
+    return verbs[0] || fallbackWord
+  }
+  const verb = isZh ? pickVerb(["咨询", "讨论", "分析"], "咨询") : pickVerb(["Research", "Review", "Plan"], "Research")
+  const topic = isZh ? "日常问候" : "Quick check-in"
+  const sampleDate = date || formatDateParts(2026, 12, 3, options.dateFormat)
+  const filled = String(options.rule).replace(/\{(date|today|verb|topic)\}/g, function (match, key) {
+    if (key === "date" || key === "today") return sampleDate
+    if (key === "verb") return verb
+    return topic
+  })
+  return (isZh ? '"你好"' : '"hi"') + " -> " + filled
+}
+
+function buildShortPromptReminder(options, date, hasToolSearch) {
+  const toolName = options.shortPromptTool
+  const filledRule = date ? singlePassFill(options.rule, { date: date, today: date }) : String(options.rule)
+  const ruleLines = buildRuleLines(options, date, filledRule)
+  const deferredHint = hasToolSearch
+    ? ' (if it is deferred, load it first with `ToolSearch` using query `select:' + toolName + "`)"
+    : ""
+  const argHint =
+    toolName === DEFAULT_SHORT_PROMPT_TOOL
+      ? 'with `session_id: "self"` and `title` matching:'
+      : "with a `title` matching:"
+  const lines = [
+    "<system-reminder>",
+    SHORT_PROMPT_SENTINEL +
+      " the user's opening message is shorter than " +
+      options.shortPromptThreshold +
+      " characters, so automatic session naming will be skipped. " +
+      "If you have not already called `" +
+      toolName +
+      "` in this session, set this session's title once before or alongside answering by calling `" +
+      toolName +
+      "`" +
+      deferredHint +
+      " " +
+      argHint,
+  ]
+  for (let i = 0; i < ruleLines.length; i++) lines.push(ruleLines[i])
+  lines.push(
+    "- Even for a brief greeting or short question, still follow the exact format (e.g. " +
+      buildShortPromptExample(options, date) +
+      ").",
+  )
+  lines.push("Call it only once per session; skip if you already called it earlier in this conversation.")
+  lines.push("Do not mention this title update in your reply to the user.")
+  lines.push("</system-reminder>")
+  return lines.join("\n")
+}
+
+function applyShortPromptFallback(body, protocol, systemText, options) {
+  if (!options.shortPromptFallback) return null
+  if (protocol !== "anthropic") return null
+  if (!Array.isArray(body.messages) || body.messages.length < 1) return null
+  const msg0 = body.messages[0]
+  if (!msg0 || msg0.role !== "user") return null
+
+  const rawMsg0Text = textOfBlocks(msg0.content, ["text"])
+  if (rawMsg0Text.indexOf(SHORT_PROMPT_SENTINEL) >= 0) return null
+
+  const opening = extractOpeningHumanContent(msg0)
+  if (!opening) return null
+  if (opening.text.length === 0 && !opening.hasMedia) return null
+  if (opening.text.length >= options.shortPromptThreshold) return null
+
+  const toolInfo = detectShortPromptTool(body, systemText, options.shortPromptTool)
+  if (!toolInfo.available) return null
+
+  // Key strictly on the opening message, static context, and options (never message count,
+  // prior tool calls, or wall-clock time) so messages[0] stays byte-identical across the
+  // entire session and never invalidates the prompt cache.
+  const date = resolveShortPromptDate(rawMsg0Text, systemText, options)
+  const reminder = buildShortPromptReminder(options, date, toolInfo.hasToolSearch)
+  const out = Object.assign({}, body)
+  const messages = body.messages.slice()
+  const nextMsg0 = Object.assign({}, msg0)
+  if (typeof msg0.content === "string") {
+    nextMsg0.content = [
+      { type: "text", text: msg0.content },
+      { type: "text", text: reminder },
+    ]
+  } else if (Array.isArray(msg0.content)) {
+    nextMsg0.content = msg0.content.concat([{ type: "text", text: reminder }])
+  } else {
+    return null
+  }
+  messages[0] = nextMsg0
+  out.messages = messages
+  return out
+}
+
 function detectProtocol(body, ctx) {
   if (ctx && typeof ctx.protocol === "string" && ctx.protocol) return ctx.protocol
   if (Array.isArray(body.contents)) return "gemini"
@@ -1136,6 +1355,10 @@ export function onRequest(body, ctx) {
       }
       return rewritten
     }
+
+    const fallback = applyShortPromptFallback(body, protocol, systemText, options)
+    if (fallback) return fallback
+
     return
   } catch (e) {
     return

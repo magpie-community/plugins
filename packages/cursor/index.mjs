@@ -2,11 +2,13 @@
 // API cursor-agent talks to. Ported from magpie's built-in Cursor account
 // (internal/provider/cursor*.go, internal/gateway/cursor.go).
 //
-// An account is a Cursor access token, got one of three ways:
+// An account is a Cursor access token, got one of four ways:
 // - the sign-in cursor-agent does (cursor.com/loginDeepControl with a PKCE
 //   challenge, then /auth/poll until the browser has signed in);
 // - the token cursor-agent itself keeps (the Mac keychain, else its
 //   auth.json), read each time and never written;
+// - the token the Cursor editor keeps (its state.vscdb), read each time
+//   and never written;
 // - a Cursor API key, exchanged for a token as the CLI does with
 //   CURSOR_API_KEY.
 //
@@ -28,7 +30,7 @@
 //
 // OpenCode speaks chat completions to it (@ai-sdk/openai-compatible); the
 // fetch here answers them.
-import { estimatedUsage, estimateSteps, EXEC_META, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
+import { estimatedUsage, estimateSteps, EXEC_META, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWireTrace, StepCalls, webSearchAnswer, webSearchQuery } from "./native-session.mjs"
 import { isDeepStrictEqual } from "node:util"
 import http2 from "node:http2"
 import { STATUS_CODES } from "node:http"
@@ -36,9 +38,10 @@ import { gunzipSync } from "node:zlib"
 import { Duplex } from "node:stream"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
-import { readFile, stat, readdir, realpath, writeFile, mkdir, rename } from "node:fs/promises"
+import { open as openFile, readFile, stat, readdir, realpath, writeFile, mkdir, rename } from "node:fs/promises"
 import { homedir, platform, tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, posix, win32 } from "node:path"
+import { pathToFileURL } from "node:url"
 
 const ID = "cursor"
 const API = "https://api2.cursor.sh"
@@ -48,9 +51,11 @@ const CHAT = "@ai-sdk/openai-compatible"
 const VERSION_FALLBACK = "2026.09.23-86fc751" // the CLI version said when no install names one
 const DEFAULT_CONTEXT = 200_000 // a model Cursor gives no limit for
 const MODELS_KEEP = 10 * 60 * 1000
+const SECONDARY_LIST_MS = 20_000 // GetUsableModels & scope:3 catalog timeout (kurobaRemu on X)
 const CALL = "CallDynamicTool" // how the model calls an MCP tool
 const NO_RESULT = "Tool use was interrupted and did not produce a result."
 const CLI_MARK = "cursor-agent" // an oauth sign-in's refresh when the token is cursor-agent's own
+const EDITOR_MARK = "cursor-editor" // an oauth sign-in's refresh when the token is the Cursor editor's own
 
 const GOOS = { win32: "windows" }[platform()] ?? platform()
 const EMPTY = Buffer.alloc(0)
@@ -60,32 +65,114 @@ const enc = new TextEncoder()
 
 const exists = (p) => stat(p).then((s) => !s.isDirectory(), () => false)
 
-function run(file, args, { timeout = 10_000, env } = {}) {
+// cmd.exe's metacharacters, escaped with ^ in a command line it runs, as
+// cross-spawn does.
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g
+
+// cmdArg quotes an argument for a program run by cmd.exe: the C runtime's
+// rules (backslashes before a quote doubled, the quote escaped), then each
+// cmd metacharacter escaped.
+function cmdArg(a) {
+  const q = String(a).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")
+  return `"${q}"`.replace(CMD_META, "^$1")
+}
+
+// cmdLine is how cmd.exe is asked to run a .cmd or .bat file with args:
+// `/d /s /c "<file> <args>"`, the outer quotes stripped by /s.
+function cmdLine(file, args) {
+  return `"${[String(file).replace(CMD_META, "^$1"), ...args.map(cmdArg)].join(" ")}"`
+}
+
+// run runs a program and says how it went; it never throws. On Windows a
+// .cmd or .bat goes through cmd.exe, which Bun and Node won't spawn
+// directly (EINVAL), and a spawn that throws at once comes back as a run
+// that failed (#2598). input, when given, is written to its stdin.
+function run(file, args, { timeout = 10_000, env, input, os = GOOS } = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout, env: env ?? process.env, maxBuffer: 8 << 20 }, (err, stdout) =>
-      resolve({ ok: !err, out: String(stdout ?? ""), code: typeof err?.code === "number" ? err.code : err ? -1 : 0 }))
+    const e = env ?? process.env
+    const done = (err, stdout, stderr) =>
+      resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? ""), code: typeof err?.code === "number" ? err.code : err ? -1 : 0 })
+    const opts = { timeout, env: e, maxBuffer: 8 << 20, windowsHide: true }
+    let child
+    try {
+      if (os === "windows" && /\.(cmd|bat)$/i.test(file)) {
+        const cmd = e.ComSpec || e.COMSPEC || win32.join(e.SystemRoot || e.SYSTEMROOT || "C:\\Windows", "System32", "cmd.exe")
+        child = execFile(cmd, ["/d", "/s", "/c", cmdLine(file, args)], { ...opts, windowsVerbatimArguments: true }, done)
+      } else {
+        child = execFile(file, args, opts, done)
+      }
+    } catch (err) {
+      resolve({ ok: false, out: "", err: String(err?.code ?? err?.message ?? err), code: -1 })
+      return
+    }
+    child.stdin?.on("error", () => {})
+    if (input !== undefined) child.stdin?.end(input)
   })
 }
 
-// cursorExecutable finds the cursor-agent CLI, or Cursor's `agent` by that
-// name.
-async function cursorExecutable() {
-  const dirs = (process.env.PATH ?? "").split(GOOS === "windows" ? ";" : ":").filter(Boolean)
-  for (const name of ["cursor-agent", "agent"]) {
-    for (const d of dirs) {
-      const p = join(d, GOOS === "windows" ? name + ".exe" : name)
-      if (!(await exists(p))) continue
-      if (name === "cursor-agent") return p
-      if ((await realpath(p).catch(() => "")).includes("cursor-agent")) return p
-    }
+const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/
+
+// Cursor CLI switched to the Grok Build 2.x channel (`cursor-agent update
+// --channel grok`) points cursor-agent / agent at ~/.grok/bin/agent-host
+// (or on Windows, a .cmd naming agent-host.exe). Running it as cursor-agent
+// fails token refresh because Grok's host keeps no Cursor sign-in (#2555).
+async function isGrokAgentHost(p) {
+  const real = await realpath(p).catch(() => p)
+  if (basename(real).toLowerCase().startsWith("agent-host")) return true
+  let fh
+  try {
+    fh = await openFile(p, "r")
+    const buf = Buffer.alloc(8192)
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+    const head = buf.subarray(0, bytesRead)
+    if (!head.includes(0) && head.toString("utf8").toLowerCase().includes("agent-host")) return true
+  } catch {
+  } finally {
+    await fh?.close().catch(() => {})
   }
-  const home = homedir()
-  for (const p of [join(home, ".local", "bin", "cursor-agent"), "/usr/local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent"])
-    if (await exists(p)) return p
-  return ""
+  return false
 }
 
-const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/
+// cursorExecutable finds the cursor-agent CLI, or Cursor's `agent` by that
+// name, skipping any shim or link that Cursor's grok channel redirected to
+// Grok Build's agent-host (#2555).
+async function cursorExecutable({ env = process.env, home = homedir(), os = GOOS } = {}) {
+  const exts = os === "windows" ? [".exe", ".cmd"] : [""]
+  const dirs = (env.PATH ?? "").split(os === "windows" ? ";" : ":").filter(Boolean)
+  for (const name of ["cursor-agent", "agent"]) {
+    for (const d of dirs) {
+      for (const ext of exts) {
+        const p = join(d, name + ext)
+        if (!(await exists(p))) continue
+        if (await isGrokAgentHost(p)) continue
+        if (name === "cursor-agent") return p
+        if ((await realpath(p).catch(() => "")).includes("cursor-agent")) return p
+      }
+    }
+  }
+  const fixed = os === "windows"
+    ? (env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "cursor-agent", "cursor-agent.exe"), join(env.LOCALAPPDATA, "cursor-agent", "cursor-agent.cmd")] : [])
+    : [join(home, ".local", "bin", "cursor-agent"), "/usr/local/bin/cursor-agent", "/opt/homebrew/bin/cursor-agent"]
+  for (const p of fixed) {
+    if ((await exists(p)) && !(await isGrokAgentHost(p))) return p
+  }
+  const versionRoots = [join(home, ".local", "share", "cursor-agent", "versions")]
+  if (os === "windows" && env.LOCALAPPDATA) versionRoots.push(join(env.LOCALAPPDATA, "cursor-agent", "versions"))
+  const found = []
+  for (const dir of versionRoots) {
+    for (const n of await readdir(dir).catch(() => [])) {
+      if (VERSION_RE.test(n)) found.push({ ver: n, dir })
+    }
+  }
+  found.sort((a, b) => (a.ver < b.ver ? 1 : a.ver > b.ver ? -1 : 0))
+  for (const { ver, dir } of found) {
+    for (const ext of exts) {
+      const p = join(dir, ver, "cursor-agent" + ext)
+      if ((await exists(p)) && !(await isGrokAgentHost(p))) return p
+    }
+  }
+  return ""
+}
 
 // clientVersion is the cursor-agent the API is told it is talking to,
 // "cli-<version>": the installed one, as the API turns away a version it no
@@ -215,18 +302,180 @@ function keychainToken(fresh = false) {
   return p
 }
 
+// ---- cursor-agent's OS secret store ------------------------------------------
+//
+// Off a Mac, cursor-agent (since about 2026.12) keeps its session in the
+// OS's secret store and leaves auth.json saying only
+// {"storedIn":"os-secret-store"} (#2598). Measured in cursor-agent
+// 2026.12.15-99da7c2's own code:
+// - Windows: the sibling auth.dpapi, {"version":1,"dpapi":"<base64>"},
+//   the session JSON sealed with the current user's DPAPI key and no
+//   entropy; it unseals it with Windows PowerShell's ProtectedData, the
+//   blob on stdin. With CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER=1 it is in
+//   the Credential Manager instead (PasswordVault, resource
+//   "cursor-credentials", user "cursor-user").
+// - Linux: the Secret Service (secret-tool), attributes service
+//   "cursor-credentials" and account "cursor-user".
+// It reads the store whenever auth.json holds no credentials and isn't
+// marked signed out. The session is the same JSON auth.json held
+// (accessToken, refreshToken, ...). Read here the same ways, never
+// written; nothing read is logged or put in an error.
+const SECRET_SERVICE = "cursor-credentials"
+const SECRET_USER = "cursor-user"
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/
+const STORE_RETRY = 60_000 // a store that couldn't be read is asked again after this
+
+// The scripts are cursor-agent's own, cut to the one read.
+const DPAPI_PS = [
+  "$ErrorActionPreference='Stop'",
+  "$ProgressPreference='SilentlyContinue'",
+  "Add-Type -AssemblyName System.Security",
+  "$r=[Console]::In.ReadToEnd()|ConvertFrom-Json",
+  "$s=[Security.Cryptography.DataProtectionScope]::CurrentUser",
+  "$d=[Convert]::FromBase64String($r.data)",
+  "try{$u=[Security.Cryptography.ProtectedData]::Unprotect($d,$null,$s)}catch{[Console]::Error.Write($_.Exception.GetBaseException().GetType().FullName);exit 3}",
+  "[Console]::Out.Write('F'+[Convert]::ToBase64String($u))",
+].join(";")
+const VAULT_PS = [
+  "$ErrorActionPreference='Stop'",
+  "$ProgressPreference='SilentlyContinue'",
+  "$null=[Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]",
+  "$r=[Console]::In.ReadToEnd()|ConvertFrom-Json",
+  "$v=New-Object Windows.Security.Credentials.PasswordVault",
+  "function IsNotFound($e){$x=$e.Exception;while($x){if($x.HResult -eq -2147023728){return $true};$x=$x.InnerException};return $false}",
+  "try{$c=$v.Retrieve($r.resource,$r.user);$c.RetrievePassword();[Console]::Out.Write('F'+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Password)))}catch{if(IsNotFound $_){[Console]::Out.Write('N')}else{[Console]::Error.Write($_.Exception.GetBaseException().GetType().FullName);exit 3}}",
+].join(";")
+
+const powershell = (env) => win32.join(env.SystemRoot || env.SYSTEMROOT || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+const PS_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
+
+// psRead runs one of the scripts, the request on stdin; { ok, value } with
+// the secret ("" for none), or { ok: false, reason } that names no secret.
+async function psRead(script, request, env, what) {
+  const r = await secretStore.exec(powershell(env), [...PS_ARGS, script], { input: JSON.stringify(request), timeout: 15_000, env, os: "windows" })
+  const out = r.out.trim()
+  if (r.ok && out === "N") return { ok: true, value: "" }
+  if (r.ok && out.startsWith("F") && B64.test(out.slice(1))) return { ok: true, value: Buffer.from(out.slice(1), "base64").toString("utf8") }
+  const why = r.code === 3 ? `Windows refused to unseal it${/^[\w.]+$/.test(r.err.trim()) ? ` (${r.err.trim()})` : ""}` : `PowerShell ${r.ok ? "answered something else" : `failed (exit ${r.code})`}`
+  return { ok: false, reason: `${what}: ${why}` }
+}
+
+// The default ways to read each store; tests put fakes in their place.
+const secretStore = {
+  exec: (file, args, opts) => run(file, args, opts),
+  unprotect: (blob, env) => psRead(DPAPI_PS, { op: "unprotect", data: blob }, env, "cursor-agent's auth.dpapi couldn't be read"),
+  vault: (env) => psRead(VAULT_PS, { op: "read", resource: SECRET_SERVICE, user: SECRET_USER }, env, "cursor-agent's sign-in in the Credential Manager couldn't be read"),
+  secretTool: linuxSecret,
+  now: () => Date.now(),
+  reads: new Map(), // key → { at, p }: one read shared, kept as long as it says
+}
+
+// once shares a store read under key: a good one for as long as keep says
+// (Infinity for a DPAPI blob, whose content names it), a failed one for
+// STORE_RETRY; fresh reads again anyway.
+function once(key, keep, fresh, read) {
+  const now = secretStore.now()
+  const had = secretStore.reads.get(key)
+  if (had && !fresh && (had.pending || now - had.at < (had.ok ? keep : STORE_RETRY))) return had.p
+  const entry = { at: now, ok: false, pending: true }
+  entry.p = read().catch(() => ({ ok: false, reason: "the read failed" })).then((r) => {
+    Object.assign(entry, { at: secretStore.now(), ok: r.ok, pending: false })
+    return r
+  })
+  secretStore.reads.set(key, entry)
+  return entry.p
+}
+
+// linuxSecret is the Secret Service's item, through `secret-tool search`:
+// it prints an unlocked item's secret and never asks to unlock a locked
+// one (lookup would). Only the variables secret-tool needs go to it.
+async function linuxSecret(env) {
+  let bus = env.DBUS_SESSION_BUS_ADDRESS
+  if (!bus && env.XDG_RUNTIME_DIR) {
+    const p = join(env.XDG_RUNTIME_DIR, "bus")
+    if (await stat(p).then((s) => s.isSocket(), () => false)) bus = `unix:path=${p}`
+  }
+  if (!bus) return { ok: false, reason: "cursor-agent's sign-in is in the keyring, and this process has no D-Bus session to reach it" }
+  let exe = "secret-tool"
+  for (const p of ["/usr/bin/secret-tool", "/usr/local/bin/secret-tool"]) if (await exists(p)) { exe = p; break }
+  const childEnv = { LC_ALL: "C", DBUS_SESSION_BUS_ADDRESS: bus }
+  for (const k of ["PATH", "HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"]) if (env[k] !== undefined) childEnv[k] = env[k]
+  const r = await secretStore.exec(exe, ["search", "service", SECRET_SERVICE, "account", SECRET_USER], { env: childEnv, timeout: 15_000, os: "linux" })
+  const m = /^secret = (.*)$/m.exec(r.out)
+  if (m) return { ok: true, value: m[1] }
+  if (/locked/.test(r.err)) return { ok: false, reason: "cursor-agent's sign-in is in a locked keyring; unlock it (or run cursor-agent once) and try again" }
+  if (r.ok || (r.code === 1 && !r.err.trim())) return { ok: true, value: "" }
+  return { ok: false, reason: `cursor-agent's sign-in in the keyring couldn't be read (secret-tool ${r.code === -1 ? "couldn't run" : `exit ${r.code}`})` }
+}
+
+const hasCredentials = (j) => !!(j?.accessToken || j?.refreshToken || j?.apiKey)
+
+// sessionToken is the access token in a stored session's JSON.
+function sessionToken(value) {
+  if (!value) return { tok: "", reason: "" }
+  try {
+    const t = JSON.parse(value)?.accessToken
+    return { tok: typeof t === "string" ? t : "", reason: "" }
+  } catch {
+    return { tok: "", reason: "cursor-agent's stored sign-in doesn't parse" }
+  }
+}
+
+// cliStored is cursor-agent's access token off a Mac's keychain: auth.json's,
+// else the OS secret store's when auth.json says it is there. { tok, reason }:
+// reason says why it couldn't be read, "" when it could (signed out or not).
+async function cliStored(fresh = false, { os = GOOS, file = authFile(), env = process.env } = {}) {
+  let j = null
+  try {
+    j = JSON.parse(await readFile(file, "utf8"))
+  } catch (e) {
+    if (e?.code !== "ENOENT") return { tok: "", reason: "cursor-agent's auth.json couldn't be read" }
+  }
+  if (typeof j?.accessToken === "string" && j.accessToken) return { tok: j.accessToken, reason: "" }
+  if (hasCredentials(j) || j?.signedOut === true) return { tok: "", reason: "" }
+  if (os === "windows") {
+    if (env.CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER === "1") {
+      const r = await once("vault", TOKEN_TTL, fresh, () => secretStore.vault(env))
+      return r.ok ? sessionToken(r.value) : { tok: "", reason: r.reason }
+    }
+    let raw
+    try {
+      raw = await readFile(join(dirname(file), "auth.dpapi"), "utf8")
+    } catch (e) {
+      return { tok: "", reason: e?.code === "ENOENT" ? "" : "cursor-agent's auth.dpapi couldn't be read" }
+    }
+    let blob = ""
+    try {
+      const d = JSON.parse(raw)
+      if (d?.version === 1 && typeof d.dpapi === "string" && B64.test(d.dpapi)) blob = d.dpapi
+    } catch {}
+    if (!blob) return { tok: "", reason: "cursor-agent's auth.dpapi isn't a kind this plugin knows" }
+    const key = "dpapi:" + createHash("sha256").update(blob).digest("base64url")
+    for (const k of secretStore.reads.keys()) if (k.startsWith("dpapi:") && k !== key) secretStore.reads.delete(k)
+    const r = await once(key, Infinity, false, () => secretStore.unprotect(blob, env))
+    return r.ok ? sessionToken(r.value) : { tok: "", reason: r.reason }
+  }
+  if (os === "linux" && j?.storedIn === "os-secret-store") {
+    const r = await once("secret-tool", TOKEN_TTL, fresh, () => secretStore.secretTool(env))
+    return r.ok ? sessionToken(r.value) : { tok: "", reason: r.reason }
+  }
+  return { tok: "", reason: "" }
+}
+
+// cliReadFault is why cursor-agent's sign-in couldn't be read last time,
+// "" when it could.
+let cliReadFault = ""
+
 // cliToken is the access token cursor-agent signed in with; read, never
-// written. fresh reads the Keychain whatever was read last.
+// written. fresh reads the Keychain (or the keyring) whatever was read last.
 async function cliToken(fresh = false) {
   if (GOOS === "darwin") {
     const t = await keychainToken(fresh)
     if (t) return t
   }
-  try {
-    return JSON.parse(await readFile(authFile(), "utf8"))?.accessToken ?? ""
-  } catch {
-    return ""
-  }
+  const r = await cliStored(fresh)
+  cliReadFault = r.reason
+  return r.tok
 }
 
 // expiry is when a JWT runs out, in ms; 0 when it doesn't say.
@@ -257,12 +506,15 @@ async function cliTokenNow() {
   let tok = await cliToken()
   const exp = expiry(tok)
   if (tok && (!exp || exp - Date.now() > SOON)) return tok
+  // a sign-in that couldn't be read isn't one cursor-agent can renew
+  if (!tok && cliReadFault) throw Object.assign(new Error(cliReadFault), { status: 503 })
   const exe = await cursorExecutable()
   if (exe) {
     cliRefresh ??= run(exe, ["status"], { timeout: 30_000 }).finally(() => (cliRefresh = null))
     await cliRefresh
     tok = await cliToken(true)
   }
+  if (!tok && cliReadFault) throw Object.assign(new Error(cliReadFault), { status: 503 })
   // the built-in's words (provider.CursorToken)
   if (!tok) throw new AuthError("Cursor isn't signed in; sign in from magpie's Providers page or run `cursor-agent login`")
   const e = expiry(tok)
@@ -356,21 +608,38 @@ async function planOf(tok) {
 // exchanged are API keys' tokens, by the key's hash.
 const exchanged = new Map()
 
+// exchangeHeaders are the headers cursor-agent 2026.11.17's loginWithApiKey
+// sends for /auth/exchange_user_api_key: Content-Type and Authorization
+// only, plus the MDM sign-in-policy headers on a managed machine, which
+// this plugin never sends. The Connect and client headers headersFor adds
+// (x-cursor-client-version, x-cursor-client-type, x-ghost-mode,
+// x-cursor-team-id) are not sent by the CLI on this request (#1953), so
+// the exchange builds its own headers instead of reusing headersFor.
+function exchangeHeaders(key) {
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${key}`,
+  }
+}
+
+// pollHeaders are the headers cursor-agent 2026.11.17-f532c45 sends for
+// /auth/poll during `login`: Content-Type alone on an unmanaged machine,
+// without x-cursor-client-version or x-cursor-client-type (#2050).
+function pollHeaders() {
+  return {
+    "Content-Type": "application/json",
+  }
+}
+
 // keyToken is the access token for a Cursor API key, as the CLI gets it
 // for CURSOR_API_KEY: /auth/exchange_user_api_key, again when it runs out.
 async function keyToken(key) {
   const h = createHash("sha256").update(key).digest("hex")
   const had = exchanged.get(h)
   if (had && (!had.exp || had.exp - Date.now() > SOON)) return had.tok
-  const {
-    "Connect-Protocol-Version": _cpv,
-    "user-agent": _ua,
-    "x-cursor-timezone": _tz,
-    ...headers
-  } = await headersFor(key)
   const res = await fetch(API + "/auth/exchange_user_api_key", {
     method: "POST",
-    headers,
+    headers: exchangeHeaders(key),
     body: "{}",
     signal: AbortSignal.timeout(15_000),
   }).catch((e) => {
@@ -388,6 +657,7 @@ async function tokenOf(auth) {
   if (auth?.type === "api" && auth.key) return keyToken(auth.key)
   if (auth?.type !== "oauth") throw new AuthError("Cursor isn't signed in")
   if (auth.refresh === CLI_MARK) return cliTokenNow()
+  if (auth.refresh === EDITOR_MARK) return editorTokenNow(auth)
   const exp = auth.expires || expiry(auth.access)
   if (!auth.access) throw new AuthError("Cursor isn't signed in")
   // Cursor's sign-in has nothing to renew it with: cursor-agent itself
@@ -412,7 +682,7 @@ async function browserSignIn() {
     instructions: "Sign in to Cursor in the browser; this finishes by itself.",
     method: "auto",
     async callback() {
-      const headers = { "Content-Type": "application/json", "x-cursor-client-version": await clientVersion(), "x-cursor-client-type": "cli" }
+      const headers = pollHeaders()
       let errors = 0
       for (let r = 0; r < 150; r++) {
         const wait = Math.min(1000 * 1.2 ** r, 10_000)
@@ -461,11 +731,236 @@ async function cliSignIn() {
     async callback() {
       const tok = await cliToken(true)
       const exp = expiry(tok)
+      if (!tok && cliReadFault) return { type: "failed", error: cliReadFault }
       if (!tok) return { type: "failed", error: "cursor-agent isn't signed in: run `cursor-agent login`" }
       if (exp && exp <= Date.now()) return { type: "failed", error: "cursor-agent's sign-in has run out: run `cursor-agent login` again" }
       const who = await whoIs(tok)
       if (!who.email) return { type: "failed", error: "Cursor couldn't say which account is signed in" }
       return { type: "success", access: "", refresh: CLI_MARK, expires: 0, accountId: who.email, ...(who.plan ? { plan: who.plan } : {}) }
+    },
+  }
+}
+
+// ---- the Cursor editor ------------------------------------------------------------
+//
+// The Cursor editor (the desktop app, VS Code-based) keeps its sign-in in
+// its application storage: `state.vscdb`, a SQLite database in
+// `<user data>/User/globalStorage`, table ItemTable, key
+// `cursorAuth/accessToken` (beside cursorAuth/refreshToken and
+// cursorAuth/cachedEmail). Measured in Cursor 3.12.6's own code: its
+// authenticationService stores the tokens there in application scope, and
+// its storage opens the file in WAL mode. It signs in the way cursor-agent
+// does (cursor.com/loginDeepControl, then api2's /auth/poll), so the token
+// is the same kind.
+//
+// The file is the editor's. It is opened read-only where it is (a copy
+// would be costly: Cursor keeps its chats in the same file, which grows to
+// gigabytes), asked for the one key and closed. Nothing is written to it.
+// A read that fails (busy, locked, not a database) is unknown: the last
+// token read well stands while it lasts, and the account keeps its sign-in.
+//
+// The plugin never renews the editor's token itself. The editor does: when
+// it starts, and while it runs once the token has less than 1272 hours (53
+// days) of its two months left, it asks /oauth/token and stores the
+// answer's access_token as both of its tokens. Whether a token stays good
+// once another client has spent it on a renewal is not something Cursor
+// says, and spending it to find out could sign the editor out. So a
+// sign-in from the editor is renewed by reading the file again, and one
+// that has run out asks for Cursor to be opened once.
+
+/** Where the Cursor editor keeps `state.vscdb` on `goos`; "" when there is no place to look. */
+function editorStateFile(goos = GOOS, env = process.env, home = homedir()) {
+  const tail = ["Cursor", "User", "globalStorage", "state.vscdb"]
+  if (goos === "windows") {
+    const appData = env?.APPDATA?.trim() || (home ? win32.join(home, "AppData", "Roaming") : "")
+    return appData ? win32.join(appData, ...tail) : ""
+  }
+  if (goos === "darwin") return home ? posix.join(home, "Library", "Application Support", ...tail) : ""
+  // XDG: a relative XDG_CONFIG_HOME is ignored
+  const xdg = env?.XDG_CONFIG_HOME?.trim()
+  const config = xdg && posix.isAbsolute(xdg) ? xdg : home ? posix.join(home, ".config") : ""
+  return config ? posix.join(config, ...tail) : ""
+}
+
+/** Open a SQLite file (a path or a file: URI) read-only, with Bun's driver or Node's. */
+async function openReadOnly(file) {
+  let bun
+  try {
+    bun = await import("bun:sqlite")
+  } catch (e) {
+    if (typeof Bun !== "undefined") throw e
+  }
+  // Bun's own SQLite on Linux and Windows reads a file: name as a URI only
+  // when SQLITE_OPEN_URI is passed (as packages/agy-cli does); a plain path
+  // is read as a path either way.
+  if (bun) return new bun.Database(file, bun.constants.SQLITE_OPEN_READONLY | bun.constants.SQLITE_OPEN_URI)
+  // Joined at run time so that a Bun without node:sqlite never resolves it
+  // while loading this file (as packages/codearts does).
+  const nodeSqlite = ["node", "sqlite"].join(":")
+  const { DatabaseSync } = await import(nodeSqlite)
+  return new DatabaseSync(file, { readOnly: true })
+}
+
+// editorValue is ItemTable's value for key in file, read-only. Cursor's
+// database is in WAL mode, and a WAL database with no -wal beside it (Cursor
+// closed it cleanly) has everything in the file itself, but a read-only
+// open of it either fails (SQLITE_CANTOPEN) or makes an empty -wal and -shm
+// beside it, depending on the SQLite. So such a file is opened as
+// immutable, which reads it without locks and makes nothing. A WAL write
+// goes to the -wal first, so an app that starts meanwhile doesn't change
+// what is read. A file with a -wal is opened read-only as it is, which
+// reads what the -wal holds; a file in rollback mode too, which honours
+// the app's locks.
+async function editorValue(file, key) {
+  let name = file
+  if (!(await exists(file + "-wal")) && (await walMode(file))) name = immutableURI(file)
+  let db
+  let stmt
+  try {
+    db = await openReadOnly(name)
+    db.exec(`PRAGMA busy_timeout = ${EDITOR_BUSY_MS}`)
+    stmt = db.prepare("SELECT value FROM ItemTable WHERE key = ?")
+    return stmt.get(key)?.value
+  } finally {
+    // finalized before the close: Bun's close leaves the file open while a
+    // statement lives
+    try {
+      stmt?.finalize?.()
+    } catch {}
+    try {
+      db?.close()
+    } catch {}
+  }
+}
+
+// immutableURI names file as a read-only, lock-free SQLite URI. A Windows
+// share path (\\server\...) goes straight after "file:", percent-encoded,
+// since SQLite refuses a URI authority and pathToFileURL makes one.
+function immutableURI(file) {
+  if (GOOS === "windows" && file.startsWith("\\\\"))
+    return `file:${file.replace(/[%?# ]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"))}?immutable=1`
+  return pathToFileURL(file).href + "?immutable=1"
+}
+
+// walMode says whether a SQLite file's header puts it in WAL mode (its
+// read and write versions, bytes 18 and 19, are 2).
+async function walMode(file) {
+  let fh
+  try {
+    fh = await openFile(file, "r")
+    const head = Buffer.alloc(20)
+    const { bytesRead } = await fh.read(head, 0, 20, 0)
+    return bytesRead === 20 && head.subarray(0, 16).toString("latin1") === "SQLite format 3\0" && head[18] === 2 && head[19] === 2
+  } catch {
+    return false
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
+const EDITOR_TOKEN_KEY = "cursorAuth/accessToken"
+const EDITOR_BUSY_MS = 200 // how long a read waits for a lock the editor holds
+
+/**
+ * The editor's sign-in in `file`: `{ state: "ok", tok }`, `{ state: "none",
+ * reason }` when it has none (no file, signed out), or `{ state: "unknown",
+ * reason }` when it couldn't be read. Never throws; never writes.
+ */
+async function readEditorState(file) {
+  if (!file) return { state: "none", reason: "there is no place to look for the Cursor app on this system" }
+  try {
+    const st = await stat(file)
+    if (!st.isFile()) return { state: "unknown", reason: "its state.vscdb is not a file" }
+  } catch (e) {
+    return e?.code === "ENOENT" ? { state: "none", reason: "the Cursor app isn't installed or hasn't signed in" } : { state: "unknown", reason: "its state.vscdb could not be read" }
+  }
+  try {
+    const v = await editorValue(file, EDITOR_TOKEN_KEY)
+    const tok = (typeof v === "string" ? v : v instanceof Uint8Array ? new TextDecoder().decode(v) : "").trim()
+    if (!tok) return { state: "none", reason: "the Cursor app isn't signed in" }
+    // the editor stores a JWT; anything else is not a sign-in read well
+    if (tok.split(".").length !== 3) return { state: "unknown", reason: "its stored sign-in could not be read" }
+    return { state: "ok", tok }
+  } catch {
+    return { state: "unknown", reason: "its state.vscdb could not be read" }
+  }
+}
+
+// editor is the editor's sign-in as read last: read again after TOKEN_TTL,
+// or at once when fresh; good is the last read that gave a token.
+const editor = { file: () => editorStateFile(), now: () => Date.now(), at: 0, got: null, good: null, busy: null }
+
+function editorRead(fresh = false) {
+  const go = async () => {
+    const file = editor.file()
+    if (!fresh && editor.got && editor.got.file === file && editor.now() - editor.at < TOKEN_TTL) return editor.got
+    const got = { ...(await readEditorState(file)), file }
+    editor.got = got
+    editor.at = editor.now()
+    if (got.state === "ok") editor.good = got
+    return got
+  }
+  const p = (editor.busy ?? Promise.resolve()).then(go, go)
+  editor.busy = p.catch(() => {})
+  return p
+}
+
+// editorTokenNow is the token of an account signed in from the editor: the
+// editor's token as it is now, while it is still the account's (the same
+// subject as the token it signed in with). A token the editor has let run
+// out, or no longer has, is taken from cursor-agent's sign-in when that is
+// the same account (one email signed in both ways is one account); else the
+// user is told to open Cursor. An unreadable file keeps the last good token.
+async function editorTokenNow(auth) {
+  const sub = tokenSub(auth.access)
+  const mine = (t) => !!t && (!sub || tokenSub(t) === sub)
+  const live = (t) => {
+    const e = expiry(t)
+    return !e || e > Date.now()
+  }
+  const agents = async () => {
+    if (!sub) return ""
+    const t = await cliToken()
+    return mine(t) && live(t) ? t : ""
+  }
+  const got = await editorRead()
+  if (got.state === "ok") {
+    if (mine(got.tok) && live(got.tok)) return got.tok
+    const t = await agents()
+    if (t) return t
+    if (!mine(got.tok))
+      throw new AuthError(`the Cursor app on this machine is signed in to another account now; sign in to ${auth.accountId || "this account"} there, or sign in another way from magpie's Providers page`)
+    throw new AuthError("the Cursor app's sign-in has run out; open Cursor on this machine once so it renews it, then try again")
+  }
+  if (got.state === "none") {
+    const t = await agents()
+    if (t) return t
+    throw new AuthError(`${got.reason}; open Cursor on this machine and sign in, or sign in another way from magpie's Providers page`)
+  }
+  for (const t of [editor.good?.tok, auth.access]) if (mine(t) && live(t)) return t
+  const t = await agents()
+  if (t) return t
+  throw Object.assign(new Error(`the Cursor app's sign-in couldn't be read just now (${got.reason}); try again`), { status: 503 })
+}
+
+// editorSignIn takes the account the Cursor editor is signed in to; its
+// token is read each time from the editor's state.vscdb.
+async function editorSignIn() {
+  return {
+    url: "",
+    instructions: "Uses the account the Cursor app on this machine is signed in to.",
+    method: "auto",
+    async callback() {
+      const got = await editorRead(true)
+      if (got.state === "none") return { type: "failed", error: `${got.reason}: open Cursor and sign in there` }
+      if (got.state === "unknown") return { type: "failed", error: `couldn't read the Cursor app's sign-in (${got.reason}); try again` }
+      const exp = expiry(got.tok)
+      if (exp && exp <= Date.now()) return { type: "failed", error: "the Cursor app's sign-in has run out: open Cursor once so it renews it, then try again" }
+      const who = await whoIs(got.tok)
+      if (!who.email) return { type: "failed", error: "Cursor couldn't say which account is signed in" }
+      // the token it signed in with names the account (its subject) and is
+      // the last good one while the file can't be read
+      return { type: "success", access: got.tok, refresh: EDITOR_MARK, expires: 0, accountId: who.email, ...(who.plan ? { plan: who.plan } : {}) }
     },
   }
 }
@@ -608,7 +1103,9 @@ const tagOf = (s) => String(s).toLowerCase().replace(/-/g, ".")
 // for). Every credit window is shown only: what stops an account is the
 // included usage it outlasts, which usage() sets aside. plan is
 // planUsage, resets its period's end, ids the account's model ids.
-function credits(plan, grants, ids, resets, now = Date.now()) {
+// baseOf names the entry an id is a mode of (auto-smart for
+// auto-smart-cost), which is what a grant names.
+function credits(plan, grants, ids, resets, now = Date.now(), baseOf = (id) => id) {
   const windows = []
   const covers = new Set()
   let all = false
@@ -630,7 +1127,7 @@ function credits(plan, grants, ids, resets, now = Date.now()) {
     const limited = named.length > 0 || tags.length > 0
     const bases = new Set(named.map((m) => (poolBase(m) === "auto" ? "default" : poolBase(m))))
     const fits = (id) => {
-      const b = poolBase(id) === "auto" ? "default" : poolBase(id)
+      const b = poolBase(baseOf(id)) === "auto" ? "default" : poolBase(baseOf(id))
       return bases.has(b) || tags.some((t) => tagOf(id).includes(tagOf(t)))
     }
     const matched = limited ? ids.filter(fits) : []
@@ -666,13 +1163,6 @@ const INCLUDED_ONLY = "included_only"
 // magpie's folder (plugins#550): see WireTrace for what one holds.
 const WIRE_TRACE = "wire_trace"
 
-// WEB_SEARCH is a test switch (off by default) for plugins#635: on, a Run
-// lets Cursor's own web search and fetch through and approves each when
-// Cursor asks, and a Run in which Cursor asked to search or fetch saves its
-// frames as Wire trace does, whether it succeeded or failed. Off, Cursor's
-// web search and fetch are refused like its other tools.
-const WEB_SEARCH = "web_search_test"
-
 // CHECKPOINT_RESUME is a switch (magpie's plugin options, on by default
 // since 0.2.57, after jjaychen1e's runs on a real account) for
 // plugins#1402: on, a conversation's next user turn goes on from the
@@ -701,9 +1191,19 @@ const REPORT_CALLS = "report_calls"
 
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
 // fields. Only the caller's tools (MCP), and Cursor's web search and fetch
-// (web_search_tool_call 18, web_fetch_tool_call 37) under the web-search test switch.
+// (web_search_tool_call 18, web_fetch_tool_call 37) when search is on for
+// this Run.
 function allowedTools(search) {
   return "mcp_tool_call,get_mcp_tools_tool_call" + (search ? ",web_search_tool_call,web_fetch_tool_call" : "")
+}
+
+// chatRequestsSearch is whether a Chat Completions request asks for web search
+// (yetone/magpie#9027): a non-null web_search_options, or a tool whose type
+// starts with "web_search". Function tools (such as magpie's stand-in
+// web_search / magpie_web_search) are never matched by name.
+function chatRequestsSearch(chat) {
+  if (chat?.web_search_options != null) return true
+  return Array.isArray(chat?.tools) && chat.tools.some((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
 }
 
 // enterpriseUsage is the allowance GetCurrentPeriodUsage leaves out on an
@@ -807,19 +1307,23 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
     hardLimit(tok),
   ])
   const grants = creditGrants(tok)
+  // a mode (auto-smart-cost) counts as the model it is a mode of
+  // (auto-smart), which is what Cursor runs and its pool and grants name
+  const listed = lists.get(createHash("sha256").update(tok).digest("hex"))?.raw ?? []
+  const baseOf = (id) => listed.find((e) => e.id === id && e.mode)?.mode.base ?? id
   if (!res.ok) return { error: statusText(res.status), windows: [] }
   const data = await res.json()
   const u = data?.planUsage
   if (!u) {
     // Prefer measured Enterprise usage before any reset-date-only fallback.
     const windows = await enterpriseUsage(tok, includedOnly)
-    return { windows: windows ?? [], credits: credits(undefined, await grants, ids, {}).windows }
+    return { windows: windows ?? [], credits: credits(undefined, await grants, ids, {}, Date.now(), baseOf).windows }
   }
   const ms = /^[+-]?\d+$/.test(data.billingCycleEnd ?? "") ? Number(data.billingCycleEnd) : 0
   const resets = ms > 0 ? { resetsAt: new Date(ms).toISOString(), ...cycleSpan(data.billingCycleStart, data.billingCycleEnd) } : {}
   const bucket = new Set((data.autoBucketModels ?? []).map(poolBase))
   const inPool = (model) => {
-    model = poolBase(model)
+    model = poolBase(baseOf(model))
     if (model === "auto") model = "default" // the CLI's Auto is default in Cursor's API
     // the server names a family (grok-4.8); the CLI asks for one at an
     // effort or speed (grok-4.8-high-fast)
@@ -838,7 +1342,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   // served past its included usage, as on-demand that can pay does; one
   // limited to some models keeps those models served past a spent pool.
   // Neither does with includedOnly.
-  const free = credits(u, await grants, [...new Set(asked)], resets)
+  const free = credits(u, await grants, [...new Set(asked)], resets, Date.now(), baseOf)
   const pooled = !includedOnly && (od.kind === "fixed" || od.kind === "unlimited" || free.all) ? { aside: true } : {}
   const covers = includedOnly ? new Set() : free.covers
   const onDemand =
@@ -1185,6 +1689,7 @@ function modelsOf(picker, ids, listed = []) {
     const bare = own.replace(/-thinking$/, "")
     const fam = fams.get(own) ?? fams.get(bare) ?? fams.get(bare + "-thinking") ?? []
     const base = { run: m.name, title: clean(m.clientDisplayName || m.name), pid, levels, fast: !!defs.fast?.length, variants, def, partial, model: m, fam, ids }
+    const start = out.length
     const contexts = (defs.context ?? []).filter((c) => has("context", c))
     if (contexts.length) {
       for (const c of contexts) {
@@ -1198,6 +1703,17 @@ function modelsOf(picker, ids, listed = []) {
       const limit = needsMax(m, def) ? m.contextTokenLimitForMaxMode || m.contextTokenLimit : m.contextTokenLimit
       out.push({ ...base, id: m.name === "default" ? "auto" : m.name, name: base.title, context: limit > 0 ? limit : DEFAULT_CONTEXT, size: "", offersFast: fastAt(variants, "") })
     }
+    for (const entry of out.slice(start))
+      for (const value of defs.optimize_for ?? []) {
+        const selected = variants.filter((variant) => valuesOf(variant).optimize_for === value && (!entry.size || valuesOf(variant).context === entry.size))
+        if (!selected.length) continue
+        const modeDefault = defaultVariant({ variants: selected })
+        const id = entry.id + "-" + value
+        if (used.has(id)) continue
+        used.add(id)
+        const title = clean(modeDefault.displayNameOutsidePicker || modeDefault.displayName || base.title + " " + value)
+        out.push({ ...entry, id, name: title + (entry.size ? " @ " + entry.size : ""), variants: selected, def: modeDefault, offersFast: fastAt(selected, entry.size), mode: { pid: "optimize_for", value, base: entry.id } })
+      }
   }
   for (const [family, fam] of fams) {
     if (fam.some((u) => named.has(u.id)) || named.has(family) || used.has(family)) continue
@@ -1390,42 +1906,56 @@ function fitEffort(want, levels) {
 // usable is the account's list, kept a while, by token: Cursor's picker,
 // less the variants the usable list (AgentService/GetUsableModels, what
 // cursor-agent models shows) says the account hasn't got. A picker Cursor
-// can't give is a failure: magpie keeps the list it had. A usable list it
-// can't give leaves the picker as it is.
+// can't give is a failure: magpie keeps the list it had. If a secondary
+// RPC (GetUsableModels or scope 3) fails and drops models from an earlier
+// fuller list — or leaves only Auto entries on a fresh start — that fails
+// too so magpie's keepListed keeps the prior list rather than delisting
+// user picks (kurobaRemu on X). Passing refresh: true bypasses the cache.
 const lists = new Map()
 // listings are the lists being asked for now, by token: callers at once
 // share one ask; listFailed when a token's last ask failed
 const listings = new Map()
 const listFailed = new Map()
-async function usable(tok) {
+async function usable(tok, { refresh = false } = {}) {
   const h = createHash("sha256").update(tok).digest("hex")
   const had = lists.get(h)
-  if (had && Date.now() - had.at < MODELS_KEEP) return had.raw
+  if (!refresh && had && !had.partial && Date.now() - had.at < MODELS_KEEP) return had.raw
   return listing(tok, h)
 }
 function listing(tok, h) {
   let p = listings.get(h)
   if (p) return p
   p = (async () => {
-    const [j, listed, catalog] = await Promise.all([
+    const [j, usableRes, catalogRes] = await Promise.all([
       unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true }, 30_000),
-      unary(API, "agent.v1.AgentService/GetUsableModels", tok, {}, 8_000).then(
-        (u) => (Array.isArray(u?.models) ? u.models : []),
-        () => [],
+      unary(API, "agent.v1.AgentService/GetUsableModels", tok, {}, SECONDARY_LIST_MS).then(
+        (u) => ({ ok: true, models: Array.isArray(u?.models) ? u.models : [] }),
+        (err) => ({ ok: false, models: [], err }),
       ),
       // the full catalog, scope 3: the live models the picker lacks (Claude,
       // on an account Cursor blocks it for); without it the list is the
       // picker's and the usable list's, as before
-      unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true, scope: 3 }, 8_000).then(
-        (c) => (Array.isArray(c?.models) ? c.models : []),
-        () => [],
+      unary(API, "aiserver.v1.AiService/AvailableModels", tok, { useModelParameters: true, doNotUseMarkdown: true, scope: 3 }, SECONDARY_LIST_MS).then(
+        (c) => ({ ok: true, models: Array.isArray(c?.models) ? c.models : [] }),
+        (err) => ({ ok: false, models: [], err }),
       ),
     ])
+    const listed = usableRes.models
+    const catalog = catalogRes.models
     const ids = new Set(listed.flatMap((m) => [m?.modelId, m?.displayModelId]).filter(Boolean))
     const picker = Array.isArray(j?.models) ? j.models : []
     const raw = modelsOf(ids.size ? [...picker, ...fromCatalog(picker, catalog, ids)] : picker, ids.size ? ids : null, listed)
     if (!raw.length) throw new Error("Cursor listed no models")
-    lists.set(h, { at: Date.now(), raw })
+    const had = lists.get(h)
+    const partialErr = !usableRes.ok ? usableRes.err : !catalogRes.ok ? catalogRes.err : null
+    if (partialErr && had) {
+      const nextIds = new Set(raw.map((m) => m.id))
+      if (had.raw.some((m) => !nextIds.has(m.id))) throw partialErr
+    }
+    if (!usableRes.ok && raw.every((m) => autoEntry(m.id) || autoEntry(m.run))) {
+      throw usableRes.err
+    }
+    lists.set(h, { at: Date.now(), raw, partial: !!partialErr })
     listFailed.delete(h)
     return raw
   })()
@@ -1561,6 +2091,15 @@ function request(raw, model, effort, fast) {
   if (old) {
     const r = pick(old.entry, effort || old.effort, fast || old.fast, old.seed)
     return old.max ? { ...r, maxMode: true } : r
+  }
+  // a mode the list doesn't have (auto-smart-turbo, or one Cursor has since
+  // dropped) is refused with the ones it has: never sent as a model id
+  // Cursor doesn't know, nor run as another mode unasked
+  const moded = raw.filter((e) => e.mode && model.startsWith(e.mode.base + "-"))
+  const base = moded.sort((a, b) => b.mode.base.length - a.mode.base.length)[0]?.mode
+  if (base) {
+    const has = [base.base, ...raw.filter((e) => e.mode?.base === base.base).map((e) => e.id)]
+    return { error: { status: 400, message: `Cursor has no model "${model}": ${base.base}'s ${base.pid} modes are ${has.join(", ")}` } }
   }
   return { id: model === "auto" ? "default" : model, params: [], maxMode: false }
 }
@@ -1831,6 +2370,11 @@ function statusOf(status, code, msg) {
   // limit" and "Tool call limit exceeded", each a different failure with its
   // own branch below, so it may only veto the transient-503 test (#1290).
   const limit = low.includes("quota") || low.includes("rate limit") || low.includes("usage limit")
+  // Cursor may report a Free plan restriction as resource_exhausted
+  // (#2507). Keep the suggested settings and name the model refusal
+  // so magpie can still try other models on this account.
+  if (!limit && (code === "resource_exhausted" || status === 429) && /^model unavailable on free(?:\s*:|\.?$)/.test(low))
+    return out(403, msg + " — this model is not enabled on the Free plan with these settings")
   // resource_exhausted is also Cursor's code when the model behind it does
   // not answer ("Network Error ... temporary"). OpenCode treats the
   // "usage limit reached" wording as provider.quota and does not retry, so a
@@ -3352,7 +3896,7 @@ async function runNative({ tok, base, forceH1 = false, id, tools, conv, convID, 
 
 // runOnce is one Run of the chat on the agent API at base: an async
 // iterator of the answer's pieces, or the error it failed with before any.
-async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale }) {
+async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale, search = false, searchCards = false }) {
   // the Run's conversation_id, a new one when nothing names the session:
   // its usage event is found by it
   const cid = convID || randomUUID()
@@ -3363,8 +3907,6 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
   // could have run up
   const book = ledger(tok, cid, since, signal, !!convID)
   const { first, blobs } = buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
-  // the web-search test switch, as it is at the Run's start (plugins#635)
-  const search = webSearchDir()
   const o = await open(
     base,
     {
@@ -3391,7 +3933,7 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
   let closed = false
   let heartbeat
   // a Run Cursor stops answering ends, as a retained one does (#2672)
-  const quiet = new Quiet(NATIVE_LIMITS, () => close(), { path: "stateless", model: id, why, search })
+  const quiet = new Quiet(NATIVE_LIMITS, () => close(), { path: "stateless", model: id, why })
   const send = (msg) => {
     if (!closed && !req.destroyed && req.writable) {
       quiet.trace?.frame("out", msg)
@@ -3437,13 +3979,13 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
     owedUsage: book.owed,
     note: (name) => quiet.trace?.event(name),
     search: search ? () => quiet.trace?.searchAsked() : null,
+    searchCards,
     scaleKey: scale ?? StepScale.key(tok, convID),
   })
   const wrapped = (async function* () {
     try {
       for await (const v of it) {
         if (v?.error) quiet.failed(v.error)
-        else if (v?.stop) quiet.ended()
         yield v
       }
     } finally {
@@ -3472,7 +4014,7 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
 // countMisses: stateless steps in a row whose own count didn't come in
 // usageWait (decode's tail)
 const countMisses = { n: 0 }
-async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
+async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, searchCards = false, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
   let calls = 0
   // answered: the step's calls answered here (a refusal, the MCP tool
   // list), which Cursor's count of the step's calls takes in too (#142)
@@ -3547,6 +4089,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     if (!counted && !usage.input && !usage.cacheRead && !usage.cacheWrite) usage.input = estimate
     const prompt = usage.input + usage.cacheRead + usage.cacheWrite
     if (ownCount) stepScale.learn(scaleKey, prompt, estimate)
+    const searches = step.takeSearches()
+    const searchUsage = searches > 0 ? { magpie_searches: searches } : {}
     const deferred = more && more.input + more.output + more.cacheRead + more.cacheWrite > 0
     const deferredUsage = deferred
       ? {
@@ -3561,7 +4105,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     // a tool step owed to a later one says 0, or under the estimate switch
     // (plugins#1615) the estimate, marked so magpie records none of it
     if (calls > 0 && prompt === 0 && !usage.output && estimate > 0 && estimateSteps()) {
-      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), deferredUsage) }
+      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), { ...deferredUsage, ...searchUsage }) }
     }
     return {
       stop: calls > 0 ? "tool_calls" : "stop",
@@ -3572,6 +4116,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
         prompt_tokens_details: { cached_tokens: usage.cacheRead, cache_write_tokens: usage.cacheWrite },
         ...(usage.reasoning ? { completion_tokens_details: { reasoning_tokens: usage.reasoning } } : {}),
         ...deferredUsage,
+        ...searchUsage,
       },
     }
   }
@@ -3723,7 +4268,12 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
                 case 7: // a call the model is writing
                   // still named in an empty reply's list: only their ids are read
                   count(seen.updates, u.num)
-                  if (step.update(u.num, uf) && (note?.("completed by Cursor"), stepDone())) handing = true
+                  if (step.update(u.num, uf)) {
+                    const card = step.takeSearch()
+                    if (card && searchCards) yield { search: card }
+                    note?.("completed by Cursor")
+                    if (stepDone()) handing = true
+                  }
                   break
                 default:
                   count(seen.updates, u.num)
@@ -3775,14 +4325,16 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             break
           }
           case 7: {
-            // interaction_query: Cursor's own web search or fetch, approved under the
-            // web-search test switch (plugins#635); anything else, or the
-            // switch off, goes unanswered as before
+            // interaction_query: Cursor's own web search or fetch, approved when
+            // this Run allows search (plugins#635, yetone/magpie#9027);
+            // anything else, or with search off, goes unanswered as before
             const q = search ? webSearchQuery(m.data, fields) : null
             if (!q) {
               count(seen.messages, m.num)
               break
             }
+            if (q.field === 2 && !q.args) step.rejectSearch()
+            else if (q.field === 2 && q.args) step.noteSearchQuery(m.data)
             search()
             send(webSearchAnswer(pb, q))
             break
@@ -3955,7 +4507,7 @@ function kept(res) {
 }
 
 // answer runs a chat completion on Cursor, the account kept (errorResponse).
-const answer = async (auth, chat, signal, session) => kept(await answerOf(auth, chat, signal, session))
+const answer = async (auth, chat, signal, session, opts) => kept(await answerOf(auth, chat, signal, session, opts))
 
 // maxOnly are the ids Cursor said it serves in Max Mode only.
 const maxOnly = new Set()
@@ -3972,7 +4524,7 @@ const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(St
 
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
-async function answerOf(auth, chat, signal, session = "") {
+async function answerOf(auth, chat, signal, session = "", { chatSearches = false, searchCards = false } = {}) {
   let tok
   try {
     tok = await tokenOf(auth)
@@ -3980,6 +4532,7 @@ async function answerOf(auth, chat, signal, session = "") {
     return errorResponse({ status: e.status ?? 401, message: e.message })
   }
   if (signal?.aborted) return errorResponse({ status: 410, message: "the request was cancelled" })
+  const search = chatSearches && chatRequestsSearch(chat)
   const tools = toolsOf(chat)
   const convID = conversationID(chat, session)
   const prepared = nativeSessions.prepare(tok, chat, convID, tools)
@@ -3994,6 +4547,7 @@ async function answerOf(auth, chat, signal, session = "") {
     const tier = chat.service_tier
     const fast = tier === "priority" || tier === "fast" ? true : tier ? false : undefined
     const req = request(raw, model, chat.reasoning_effort ?? "", fast)
+    if (req.error) return errorResponse(req.error)
     const id = req.id
     const params = req.params
     let maxMode = req.maxMode || maxOnly.has(id)
@@ -4005,9 +4559,9 @@ async function answerOf(auth, chat, signal, session = "") {
     const once = async () => {
       // Retention is an optimization. Admission pressure or unavailable ownership
       // uses the original history builder/decoder without cancelling a live parent.
-      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
+      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure }, { search, searchCards })
       if (native) native.scale = scale
-      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale }
+      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale, search, searchCards }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
       // A Run that went on from a kept turn and failed before any output:
       // Cursor refused the checkpoint, or lost what it names. The same
@@ -4115,25 +4669,31 @@ async function answerOf(auth, chat, signal, session = "") {
   let began = false
   const stream = new ReadableStream({
     async pull(ctl) {
-      const next = await events.next()
-      if (!began) {
-        began = true
-        ctl.enqueue(chunk({ role: "assistant", content: "" }))
-      }
-      if (next.done) {
-        r.delivered?.()
-        ctl.enqueue(enc.encode("data: [DONE]\n\n"))
-        return ctl.close()
-      }
-      const e = next.value
-      if (e.text) ctl.enqueue(chunk({ content: e.text }))
-      else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
-      else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
-      else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
-      else if (e.error) {
-        const err = poolsHint(tok, model, e.error)
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
-        ctl.close()
+      for (;;) {
+        const next = await events.next()
+        if (!began) {
+          began = true
+          ctl.enqueue(chunk({ role: "assistant", content: "" }))
+        }
+        if (next.done) {
+          r.delivered?.()
+          ctl.enqueue(enc.encode("data: [DONE]\n\n"))
+          return ctl.close()
+        }
+        const e = next.value
+        if (e.text) return ctl.enqueue(chunk({ content: e.text }))
+        if (e.reasoning) return ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
+        if (e.search) {
+          if (!searchCards) continue
+          return ctl.enqueue(enc.encode(`data: ${JSON.stringify({ id: cid, object: "chat.completion.chunk", created, model, choices: [], magpie_search: e.search })}\n\n`))
+        }
+        if (e.tool) return ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
+        if (e.stop) return ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
+        if (e.error) {
+          const err = poolsHint(tok, model, e.error)
+          ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
+          return ctl.close()
+        }
       }
     },
     async cancel() {
@@ -4193,14 +4753,13 @@ export async function CursorAuthPlugin(input) {
       return false
     }
   })
-  // the web-search test switch (plugins#635): the same folder, "" while off
-  setWebSearch(() => {
-    try {
-      return input?.magpie?.option?.(ID, WEB_SEARCH) === true && input.directory ? join(input.directory, "cursor-traces") : ""
-    } catch {
-      return ""
-    }
-  })
+  // chatSearches: this magpie honours searches: true on a chat-only plugin
+  // and passes a client's web search on as web_search_options or a web_search*
+  // tool (yetone/magpie#9027)
+  const chatSearches = input?.magpie?.chatSearches === true
+  // searchCards: this magpie decodes top-level magpie_search SSE chunks into
+  // search cards on translated replies and strips them on Chat passthrough
+  const searchCards = input?.magpie?.searchCards === true
   return {
     auth: {
       provider: ID,
@@ -4224,12 +4783,13 @@ export async function CursorAuthPlugin(input) {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
             const session = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get(SESSION) ?? ""
-            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session)
+            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session, { chatSearches, searchCards })
           },
         }
       },
       methods: [
         { type: "oauth", label: "Cursor (browser)", authorize: browserSignIn },
+        { type: "oauth", label: "Cursor desktop app's sign-in", authorize: editorSignIn },
         { type: "oauth", label: "cursor-agent's sign-in", authorize: cliSignIn },
         { type: "api", label: "Cursor API key (cursor.com/dashboard → Integrations)" },
       ],
@@ -4247,12 +4807,6 @@ export async function CursorAuthPlugin(input) {
           label: "Wire trace",
           description:
             "For a bug report: when a Cursor request fails, saves the shape of what Cursor sent and what was sent back (each frame's kind, field numbers, size and time) to the cursor-traces folder in magpie's folder. No prompt or reply text, tool names or arguments, tokens, headers or account ids are written. The newest 20 are kept.",
-        },
-        {
-          key: WEB_SEARCH,
-          label: "Cursor web search (test)",
-          description:
-            "A test for plugins#635: lets Cursor search the web and fetch web pages itself and approves each search or fetch it asks for, and saves the trace of every request in which Cursor searched or fetched, as Wire trace does, whether it worked or not. Cursor's other tools stay refused.",
         },
         {
           key: CHECKPOINT_RESUME,
@@ -4327,6 +4881,7 @@ export async function CursorAuthPlugin(input) {
         name: "Cursor",
         npm: CHAT,
         api: AGENT,
+        ...(chatSearches ? { searches: true } : {}),
         ...was,
         models: {
           auto: { name: "Auto", limit: { context: DEFAULT_CONTEXT, output: 0 }, attachment: true, tool_call: true },
@@ -4338,16 +4893,16 @@ export async function CursorAuthPlugin(input) {
     // with that window
     provider: {
       id: ID,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, refresh } = {}) {
         if (!auth) return provider.models
         // a list Cursor couldn't give is a failure, not the few models
         // configured: magpie keeps the list it had
         const tok = await tokenOf(auth)
-        return Object.fromEntries((await usable(tok)).map((m) => [m.id, runtimeModel(m)]))
+        return Object.fromEntries((await usable(tok, { refresh: refresh === true })).map((m) => [m.id, runtimeModel(m)]))
       },
     },
   }
 }
 
 // for tests
-export const _internal = { poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { run, cmdLine, cliStored, cliToken, cliTokenNow, secretStore, linuxSecret, DPAPI_PS, editor, editorRead, editorStateFile, editorTokenNow, readEditorState, tokenOf, EDITOR_MARK, cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

@@ -9,16 +9,17 @@
 // Every plan but Go is served on the Provider API: chat completions and
 // Responses at /provider/v1, Anthropic's Messages at /provider/v1/messages,
 // the key in Authorization and x-api-key. Go's key has no Provider API: it
-// is only taken where the CLI itself asks, POST /alpha/generate, in the
-// CLI's own format (command-code 1.72.2), which the fetch here writes from
+// is only taken where the CLI itself asks, POST /v1/generate, in the
+// CLI's own format (command-code 1.96.1), which the fetch here writes from
 // the chat completion OpenCode sends and turns back into one.
 //
 // Zero Data Retention (commandcode.ai/docs/resources/zdr) is asked for as
 // the CLI asks it: x-cmd-zdr: 1 on every request for a reply, the Provider
-// API's and /alpha/generate's alike (command-code's buildCommandAuthHeaders
+// API's and /v1/generate's alike (command-code's buildCommandAuthHeaders
 // on CMD_ZDR=1: 1.84.0's bundle, and 1.74.1 as captured). It is on when the user turns on the provider's "Zero Data
 // Retention" switch in magpie, or when CMD_ZDR is "1" in the environment,
 // as for the CLI.
+import { breakRefLoops } from "./ref-loops.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -29,14 +30,14 @@ const ID = "commandcode-plan"
 const API = "https://api.commandcode.ai"
 const STUDIO = "https://commandcode.ai"
 const BASE = API + "/provider/v1"
-const CLI_VERSION = "1.72.2"
+const CLI_VERSION = "1.96.1"
 const MAX_TOKENS = 64000 // the CLI's max_tokens when none is asked
-// MAX_OUTPUT is the most max_tokens Command Code takes at /alpha/generate,
+// MAX_OUTPUT is the most max_tokens Command Code takes at /v1/generate,
 // for any model: more is refused, the whole request with it ("Too big:
 // expected number to be <=200000 at params.max_tokens") — magpie's
 // CommandCodeMaxOutput
 const MAX_OUTPUT = 200_000
-// TypeSafe's System One, as the CLI asks it (command-code 1.88.2:
+// TypeSafe's System One, as the CLI asks it (command-code 1.96.1:
 // SYSTEM_ONE_ROUTE "/provider/v1/systemone", SYSTEM_ONE_MODELS
 // ["typesafe/jev"]): a decision model, which answers typed questions
 // ({state, questions}) with probabilities and holds no conversation. Its
@@ -44,7 +45,7 @@ const MAX_OUTPUT = 200_000
 // whose request this is, sent as its x-command-code-version.
 const JEV = "typesafe/jev"
 const SYSTEM_ONE = BASE + "/systemone"
-const SYSTEM_ONE_CLI = "1.88.2"
+const SYSTEM_ONE_CLI = "1.96.1"
 // the CLI's resolveSystemOneModel table
 const JEV_NAMES = { jev: JEV, "jev-latest": JEV, [JEV]: JEV, "typesafe-ai/jev": JEV }
 const JEV_MODEL = { id: JEV, name: "Jev", context: 0, decides: true }
@@ -89,7 +90,7 @@ const NPM_OF = { "/chat/completions": CHAT, "/responses": RESPONSES, "/messages"
 // reasoning_effort \"off\""). Each is offered magpie's off level, none,
 // beside the levels magpie gave it before (DeepSeek's: low, high, max),
 // and none or "off" asked of it is sent as "off" (providerBody). Go's
-// /alpha/generate is not known to take "off": its levels stay the CLI's.
+// /v1/generate is not known to take "off": its levels stay the CLI's.
 const THINK_OFF = new Set([
   "deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-flash-vision-exp",
   "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-fast",
@@ -409,7 +410,7 @@ async function liveModels(key, zdr = false) {
 // model takes its name when the list gives none, its reasoning levels and,
 // when the list doesn't say, its pictures and window from GO_MODELS
 // (catalog.Decorate). Every Go model is asked on chat completions, which
-// the fetch sends on to /alpha/generate. An account with credits beyond
+// the fetch sends on to /v1/generate. An account with credits beyond
 // the plan's (open) is let every model, as the CLI lets it.
 async function goModels(open = false) {
   const url = BASE + "/models"
@@ -496,7 +497,7 @@ function listError(text) {
 // card saying only "Unauthorized", with no way to sign in again).
 const SIGNED_OUT = "Command Code's sign-in has expired; sign in again"
 
-// keyRefused says Command Code turns the key away for good: /alpha/whoami,
+// keyRefused says Command Code turns the key away for good: /v1/whoami,
 // which answers every key it knows, refuses it (401 UNAUTHORIZED "Invalid
 // 'Authorization' header or token.", as every path answers a key it
 // doesn't know). Asked only after another path's 401 or 403, so a refusal
@@ -504,7 +505,7 @@ const SIGNED_OUT = "Command Code's sign-in has expired; sign in again"
 // leaves the account as it is.
 async function keyRefused(key) {
   try {
-    await accountJSON("/alpha/whoami", key, 10_000)
+    await accountJSON("/v1/whoami", key, 10_000)
     return false
   } catch (e) {
     return e.status === 401 || e.status === 403
@@ -562,7 +563,7 @@ const planName = (id) => planOf(id)[1]
 async function subscriptionOf(key, timeout) {
   let d
   try {
-    const r = await accountJSON("/alpha/billing/subscriptions", key, timeout)
+    const r = await accountJSON("/v1/billing/subscriptions", key, timeout)
     // a 200 with success false when Command Code couldn't tell
     // ("write CONNECTION_CLOSED …"): unread, not no plan
     if (r?.success === false) return undefined
@@ -717,7 +718,7 @@ const hasExtra = (c) => number(c?.credits?.purchasedCredits) > 0 || number(c?.cr
 // a model it leaves out is still refused by Command Code, as it was asked.
 async function extraNow(key) {
   try {
-    const v = hasExtra(await accountJSON("/alpha/billing/credits", key, waits.creditWait))
+    const v = hasExtra(await accountJSON("/v1/billing/credits", key, waits.creditWait))
     extraSeen.set(key, v)
     return v
   } catch {
@@ -749,7 +750,7 @@ function subscriptionNow(key, wait = waits.subWait) {
 async function usage(key, saved) {
   const [read, credits] = await Promise.all([
     subscriptionNow(key, saved ? 2_000 : waits.subWait),
-    accountJSON("/alpha/billing/credits", key, 12_000).then(
+    accountJSON("/v1/billing/credits", key, 12_000).then(
       (c) => ({ c }),
       (e) => ({ e }),
     ),
@@ -783,7 +784,7 @@ async function signedIn(a) {
   let me
   for (let tries = 0; ; tries++) {
     try {
-      me = (await accountJSON("/alpha/whoami", a.apiKey))?.user
+      me = (await accountJSON("/v1/whoami", a.apiKey))?.user
       break
     } catch (e) {
       if (e.status === 401 || e.status === 403) throw new Error("Command Code didn't take the new key")
@@ -950,7 +951,7 @@ async function liveKey(auth) {
   return auth.key
 }
 
-// ---- the Go plan: /alpha/generate ----------------------------------------------
+// ---- the Go plan: /v1/generate ----------------------------------------------
 
 const session = randomUUID() // one x-session-id for as long as this runs, as one CLI session has
 
@@ -1030,8 +1031,13 @@ function workPlace(h) {
 // notes beside it kept, and a ref to "#/$defs/x" goes as it came. A ref
 // already being written out above it (a loop) becomes its target's type
 // alone, and so does one 32 deep, so a schema that refers to itself ends.
-// A ref that names nothing is left as it came. Only a Google model gets
-// this; every other model's schema goes as it came.
+// A ref that names nothing is left as it came. Then a loop of "#/$defs/x"
+// refs through required fields (Codex's request_environment_input, a JSON
+// value whose object branch's additionalProperties refers back), which
+// Vertex answers 400 "ref loops are only supported if they include optional
+// or nullable property values", is broken the least it can be
+// (ref-loops.mjs, plugins#2183). Only a Google model gets this; every other
+// model's schema goes as it came.
 const DEF_REF = /^#\/(?:\$defs|definitions)\/[^/]+$/
 const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]
 const SCHEMA_ONE = ["items", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems", "contentSchema", "additionalItems"]
@@ -1076,7 +1082,7 @@ function googleSchema(schema) {
     for (const k of SCHEMA_LISTS) if (Array.isArray(out[k])) out[k] = out[k].map((v) => walk(v, open, depth))
     return out
   }
-  return walk(schema, [], 0)
+  return breakRefLoops(walk(schema, [], 0)).schema
 }
 
 // noSurrogatePatterns is a tool's parameters with each pattern that names
@@ -1136,7 +1142,7 @@ function noSurrogatePatterns(schema) {
 }
 
 // generateBody is a chat completion request as the CLI asks
-// /alpha/generate, with no structure, branch or status behind it. The
+// /v1/generate, with no structure, branch or status behind it. The
 // working directory and whether it is a git repository are the agent's as
 // magpie tells them (place, yetone magpie-community/plugins#86); untold,
 // the CLI's config outside a git repository, in the user's home.
@@ -1271,6 +1277,7 @@ const generateHeaders = (key, zdr = false, place = {}) => ({
   "User-Agent": "cli",
   "x-command-code-version": CLI_VERSION,
   "x-cli-environment": "production",
+  "x-cli-surface": "cli",
   "x-project-slug": projectSlug(place.dir),
   "x-taste-learning": "false",
   "x-session-id": session,
@@ -1331,7 +1338,7 @@ function streamError(e) {
   // a ZDR request for a model no upstream that keeps nothing serves: its
   // type goes on with it, as the Provider API's 422 says it
   // ({"type":"cmd_zdr_no_providers","code":"CMD_ZDR_NO_PROVIDERS",
-  // "statusCode":400} on /alpha/generate)
+  // "statusCode":400} on /v1/generate)
   if (typeof e === "object" && (e?.type === "cmd_zdr_no_providers" || e?.code === "CMD_ZDR_NO_PROVIDERS")) f.type = "cmd_zdr_no_providers"
   return f
 }
@@ -1457,9 +1464,9 @@ async function* events(body) {
   yield said ? { cut: tools > 0 ? "tool_calls" : "stop", wrote, error } : { error }
 }
 
-// generate answers a chat completion through /alpha/generate.
+// generate answers a chat completion through /v1/generate.
 async function generate(key, chat, signal, place, zdr = false) {
-  const res = await fetch(API + "/alpha/generate", {
+  const res = await fetch(API + "/v1/generate", {
     method: "POST",
     headers: generateHeaders(key, zdr, place),
     body: JSON.stringify(generateBody(chat, place)),
@@ -1593,18 +1600,18 @@ async function systemOne(key, init, input, place, zdr) {
   return { res: errorResponse(failure(res.status, text)), go: GO_NO_API.test(text) }
 }
 
-// ---- web search: /alpha/web-search ------------------------------------------------
+// ---- web search: /v1/web-search ------------------------------------------------
 
 // The CLI's web_search tool is run by Command Code's own service, not the
 // model's vendor, so it serves every model and every plan the CLI runs on
 // (commandcode.ai/docs/reference/tools#web; plugins#1836, boa-z). The CLI
-// asks it as it asks /alpha/generate: POST /alpha/web-search with its own
+// asks it as it asks /v1/generate: POST /v1/web-search with its own
 // headers (buildCommandAuthHeaders, x-cmd-zdr: 1 under ZDR) and {query,
 // numResults, allowedDomains?, blockedDomains?}, numResults 1 to 10, 5
 // when none is asked (createWebSearchTool and clampNumResults, the same in
-// command-code 1.72.2 and 1.93.6). It answers {results: [{title, url,
+// command-code 1.96.1). It answers {results: [{title, url,
 // snippet}]}; the CLI lists those and nothing else, and so does this.
-const WEB_SEARCH = API + "/alpha/web-search"
+const WEB_SEARCH = API + "/v1/web-search"
 const SEARCH_MIN_QUERY = 2
 const SEARCH_RESULTS = { min: 1, max: 10, none: 5 }
 
@@ -1766,7 +1773,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
           apiKey: key,
           headers: { "x-api-key": key },
           // every request signed with the key, both ways Command Code
-          // takes it; a Go key's chat completions to /alpha/generate
+          // takes it; a Go key's chat completions to /v1/generate
           async fetch(input, init = {}) {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
             const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -1798,7 +1805,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
                 return errorResponse({ status: 400, message: "a request that isn't JSON" })
               }
               // without Claude Code's billing line, on the Provider API and
-              // Go's /alpha/generate alike (withoutBillingLine)
+              // Go's /v1/generate alike (withoutBillingLine)
               const sent = chat
               chat = withoutBillingLine(chat)
               stripped = chat !== sent

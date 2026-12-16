@@ -53,13 +53,44 @@ export function hash(text) {
   return createHash("sha256").update(text).digest("hex")
 }
 
-export function hashMessages(messages) {
-  return hash(JSON.stringify(messages.map(canonical)))
+// prefixHashes are the hashes of a conversation's first 0, 1, … n
+// messages, each the one before it and the next message hashed together,
+// so a request's every prefix is hashed in one pass.
+export function prefixHashes(messages) {
+  const out = [hash("")]
+  for (const m of messages) out.push(hash(out[out.length - 1] + "\n" + JSON.stringify(canonical(m))))
+  return out
 }
 
+export function hashMessages(messages) {
+  return prefixHashes(messages).at(-1)
+}
+
+// sessionOf is the client's own session id in a scope (index.mjs scopeOf:
+// the session, a newline, the subagent), "" when it sent none.
+export function sessionOf(scope = "") {
+  return scope.split("\n")[0]
+}
+
+// conversationKey is which of the account's conversations a request is
+// of. A client that names its session says so itself: the session, its
+// subagent and the system prompt, whatever the first message is (Claude
+// Code's auto mode classifier sends the whole transcript as its first
+// message, and so had a conversation, a vibe-acp and an x-affinity of its
+// own each time). Without one, the system prompt and the first message.
 export function conversationKey(body, scope = "") {
+  if (sessionOf(scope)) return hash(scope + "\n" + systemText(body) + "\n=session=")
   const first = body.messages?.[0]
   return hash(scope + "\n" + systemText(body) + "\n===\n" + JSON.stringify(first ? canonical(first) : null))
+}
+
+// openingOf is how a conversation starts, as far as telling two kinds
+// apart takes: its first message as rendered text, the first 32
+// characters (Claude Code's classifier: "<transcript>", then the session's
+// first user message, every time).
+export function openingOf(messages) {
+  const m = messages?.[0]
+  return m ? `[${m.role}]\n${renderMessage(m)}`.slice(0, 32) : ""
 }
 
 function resultText(b) {
@@ -94,10 +125,11 @@ export function renderMessage(m) {
   return out.join("\n")
 }
 
-// imagesOf are a message's images as ACP image blocks.
+// imagesOf renders a message's images, including tool results, as ACP blocks.
 export function imagesOf(m) {
   const out = []
-  for (const b of blocksOf(m?.content)) {
+  const content = blocksOf(m?.content).flatMap((b) => b.type === "tool_result" ? blocksOf(b.content) : [b])
+  for (const b of content) {
     if (b.type === "image" && b.source?.type === "base64" && b.source.data) {
       out.push({ type: "image", mimeType: b.source.media_type || "image/png", data: b.source.data })
     }

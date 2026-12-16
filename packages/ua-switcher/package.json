@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-ua-switcher",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Switch the User-Agent magpie sends upstream (Codex CLI / pi / ZCode / opencode / Antigravity / custom) from a tiny local web page",
   "keywords": [
     "magpie",

@@ -59,7 +59,7 @@ test("Windows hooks run one quoted batch path and the script quotes its own argu
   await writeDefaultAgentFiles(dir, files, options)
   const wrapper = path.join(dir, ".agents", "tool-gate.cmd")
   const hooks = JSON.parse(fs.readFileSync(path.join(dir, ".agents", "hooks.json"), "utf8"))
-  assert.equal(hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command, `"${wrapper}"`)
+  assert.equal(hooks["tool-gate"].PreToolUse[0].hooks[0].command, `"${wrapper}"`)
   assert.equal(fs.readFileSync(wrapper, "utf8"), [
     "@echo off", "setlocal DisableDelayedExpansion",
     '"C:\\Program Files\\n%%^&!\\node.exe" "C:\\p\\tool-gate.mjs" "a%%PATH%%^&!()|<>" "mcp_ide-tools_*" "trailing\\\\"', "",
@@ -164,7 +164,7 @@ test("a folder gets AGENTS.md and the hook, and loses an older plugin's agent de
     }
     assert.ok(exclude.every((name) => /^[a-z0-9_-]+$/.test(name)), "exclude individual names so other skills still load")
     const hooks = JSON.parse(fs.readFileSync(path.join(dir, ".agents", "hooks.json"), "utf8"))
-    const pre = hooks["magpie-tool-gate"].PreToolUse[0]
+    const pre = hooks["tool-gate"].PreToolUse[0]
     assert.equal(pre.matcher, "*")
     assert.equal(pre.hooks[0].type, "command")
     const wrapper = path.join(dir, ".agents", "tool-gate.cmd")

@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-stepcode-auth",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "StepCode (StepFun) sign-in as an OpenCode/magpie provider: the StepCode desktop's own login or a browser sign-in, StepCode's client lane with its campaign credits and step-5, live Step Plan models, 5-hour and 7-day windows and the pay-as-you-go balance",
   "type": "module",
   "main": "./opencode.mjs",

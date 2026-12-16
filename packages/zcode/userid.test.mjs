@@ -16,6 +16,7 @@ beforeAll(async () => {
   ;({ ZCodeAuthPlugin } = await import("./index.mjs"))
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       got.push({ path: new URL(req.url).pathname, headers: Object.fromEntries(req.headers), body: await req.text() })
       return Response.json({ type: "message", content: [] })

@@ -4,7 +4,8 @@
  *
  * Every endpoint, header and field here is read from DevEco Code's own MIT
  * source (gitcode.com/openharmony-sig/deveco-code, packages/opencode,
- * src/plugin/deveco and huawei-endpoints.json at 0.2.6):
+ * src/plugin/deveco and huawei-endpoints.json at 0.2.6), and a chat call's
+ * headers from its 0.3.1-stable release (src/session/llm/request.ts):
  *
  *   sign-in   a loopback server on 127.0.0.1 (10101, then 34567-34570), the
  *             browser at {studio}/console/DevEcoIDE/apply, a callback with a
@@ -28,15 +29,15 @@
  */
 
 import { createServer } from "node:http"
-import { randomUUID } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { readFile, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
 const PROVIDER = "deveco"
 const NPM = "@ai-sdk/openai-compatible"
 // The DevEco Code release these requests are read from (npm @deveco/deveco-code).
-const CLIENT_VERSION = "0.2.6"
+const CLIENT_VERSION = "0.3.1-stable"
 const APP_ID = "1008"
 const ACCESS_MS = 30 * 60 * 1000
 const REFRESH_LEAD_MS = 5 * 60 * 1000
@@ -58,7 +59,7 @@ const maasBase = () => `${ENDPOINTS.studio}/sse/codeGenie/maas/v2`
 const MAINLAND_ONLY = "DevEco Code's models are only available in mainland China, and DevEco Code doesn't serve them from a European time zone."
 const CHINA_ACCOUNT_ONLY = "DevEco Code only serves mainland China HUAWEI IDs."
 const REAL_NAME = "Complete HUAWEI real-name verification for this HUAWEI ID, then sign in again."
-const AGREEMENTS = "Open DevEco Code on this computer, sign in and accept its product agreements, then sign in here again."
+const AGREEMENTS = "Open DevEco Code (or DevEco Studio's DevEco Code) on this computer, sign in and accept its product agreements, then sign in here again."
 
 // region-policy.ts: DevEco Code refuses its models from these time zones.
 const EUROPEAN_TIMEZONES = new Set([
@@ -91,7 +92,75 @@ function localTimezone() {
 }
 
 const hex = () => randomUUID().replace(/-/g, "")
+
+// DevEco Code's own ids (packages/core/src/id/id.ts): a prefix, "_", 12 hex
+// digits and 14 base62 characters, 30 characters in all. Huawei turns away
+// a Session-Id or X-DevEco-Task over 32 characters.
+const B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+const ID_SHAPE = { ses: /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/, msg: /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/ }
+const base62 = (bytes) => Array.from(bytes, (b) => B62[b % 62]).join("")
+
+// idFrom gives the id of that shape a seed always maps to, so one caller's
+// session or turn keeps one id, and two seeds don't share one.
+export function idFrom(prefix, seed) {
+  const d = createHash("sha256").update(String(seed)).digest()
+  return `${prefix}_${d.subarray(0, 6).toString("hex")}${base62(d.subarray(6, 20))}`
+}
+
+// freshId is a new id, ascending as DevEco Code's are: the time in ms times
+// 0x1000 plus a counter, then random base62.
+let lastMs = 0
+let counter = 0
+export function freshId(prefix, ms = Date.now()) {
+  if (ms !== lastMs) {
+    lastMs = ms
+    counter = 0
+  }
+  counter++
+  const n = (BigInt(ms) * 0x1000n + BigInt(counter)) & 0xffffffffffffn
+  return `${prefix}_${n.toString(16).padStart(12, "0")}${base62(randomBytes(14))}`
+}
+
+// sessionOf is the ses_ id a caller's session goes to Huawei as: one of
+// DevEco Code's own as it came, any other (OpenCode's x-session-affinity,
+// magpie's X-Magpie-Session, DSH's session-<uuid>) the id it maps to, and
+// none a new one for this call.
+export function sessionOf(caller) {
+  const id = String(caller ?? "").trim()
+  if (!id) return freshId("ses")
+  return ID_SHAPE.ses.test(id) ? id : idFrom("ses", id)
+}
+
+// taskOf is X-DevEco-Task, DevEco Code's id of the user message a call
+// answers: the same for every step of one turn (its tool calls), new with
+// the next user message.
+export function taskOf(session, messages) {
+  if (!Array.isArray(messages)) return freshId("msg")
+  const users = messages.filter((m) => m?.role === "user")
+  if (!users.length) return freshId("msg")
+  return idFrom("msg", `${session}\n${users.length}\n${JSON.stringify(users.at(-1)?.content ?? "")}`)
+}
+
 const expired = (message) => Object.assign(new Error(message), { signIn: "expired" })
+
+// jwtFromInput accepts either a bare JWT or a JSON object (e.g. a pasted
+// JWT.json) and returns the token string. A JSON-looking input that yields no
+// string token returns "" (a JWT never starts with "{"), so a malformed blob
+// is refused before any request is sent. Used by the paste-a-JWT sign-in method.
+function jwtFromInput(raw) {
+  const t = String(raw ?? "").trim()
+  if (!t) return ""
+  if (t.startsWith("{")) {
+    try {
+      const p = JSON.parse(t)
+      const c = [p?.jwtToken, p?.jwt, p?.refresh].find((v) => typeof v === "string")
+      return (c ?? "").trim()
+    } catch {
+      return ""
+    }
+  }
+  return t
+}
 
 export function decodeJwt(token) {
   const part = String(token ?? "").split(".")[1]
@@ -233,22 +302,47 @@ export async function checkJwt(fetchImpl, jwt, refresh) {
   return { access: info.accessToken, realName: String(info.realName) === "true" }
 }
 
+// The folder DevEco Studio keeps its caches in (IntelliJ's system path),
+// one DevEcoStudio<version> folder per release under Huawei's.
+function studioCaches(env, home, platform) {
+  if (platform === "darwin") return join(home, "Library", "Caches", "Huawei")
+  if (platform === "win32") return join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "Huawei")
+  return join(env.XDG_CACHE_HOME || join(home, ".cache"), "Huawei")
+}
+
 // agreementsAccepted reads DevEco Code's own record that its product
-// agreements were accepted on this computer ($XDG_STATE_HOME/deveco).
-export async function agreementsAccepted({ env = process.env, home = homedir(), read = readFile } = {}) {
+// agreements were accepted on this computer ($XDG_STATE_HOME/deveco). Inside
+// DevEco Studio no such record is written: Studio signs the agreements
+// itself (its plugin starts DevEco Code with DEVECO_ALWAYS_ACCEPT_AGREEMENT)
+// and keeps DevEco Code's files in <system path>/deveco-code/v1, so that
+// folder counts as accepted too.
+export async function agreementsAccepted({ env = process.env, home = homedir(), read = readFile, list = readdir, platform = process.platform } = {}) {
   const state = env.XDG_STATE_HOME || join(home, ".local", "state")
   try {
     const stored = JSON.parse(await read(join(state, "deveco", "product-agreement.json"), "utf8"))
-    return stored?.version === PRODUCT_AGREEMENT_VERSION
-  } catch {
-    return false
+    if (stored?.version === PRODUCT_AGREEMENT_VERSION) return true
+  } catch {}
+  const caches = studioCaches(env, home, platform)
+  let studios = []
+  try {
+    studios = (await list(caches)).filter((name) => /^DevEcoStudio/i.test(name))
+  } catch {}
+  for (const name of studios) {
+    try {
+      if ((await list(join(caches, name, "deveco-code", "v1"))).length) return true
+    } catch {}
   }
+  return false
 }
 
 // signedIn turns a JWT into the account record magpie keeps: the JWT is the
 // refresh credential, the 30-minute token the access.
 export async function signedIn(fetchImpl, jwt, now = Date.now()) {
-  const { access, realName } = await checkJwt(fetchImpl, jwt, false)
+  let { access, realName } = await checkJwt(fetchImpl, jwt, false)
+  // Without `refresh` Huawei answers what it knew when the JWT was made,
+  // which can still say "not verified" after the user has verified;
+  // DevEco Code asks again with `refresh: true` before it says so.
+  if (!realName) ({ access, realName } = await checkJwt(fetchImpl, jwt, true))
   if (!realName) throw new Error(REAL_NAME)
   const claims = decodeJwt(jwt)
   const userId = typeof claims.userId === "string" || typeof claims.userId === "number" ? String(claims.userId) : ""
@@ -372,6 +466,170 @@ function endsThen(res, done) {
   return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
 }
 
+// Huawei refuses a chat call two ways a caller can't see. The reply is HTTP 200
+// and the body says which status the refusal is — `{"error":{"code":"403",
+// "type":"UserSessionLimitExceeded"}}` — or a streamed call's body is
+// application/json for the same reason, its content type saying SSE. Handed on
+// as it was, a caller reads the 200 and an empty reply as a model with nothing
+// to say, the queue never leaves, and nothing retries.
+//
+// The status the body names is the call's status; the body stays the vendor's
+// words, in the shape the caller was given. {refused} is that reply, {pass} the
+// one to hand on: the same answer, its body read and put back.
+export async function refusalOf(res) {
+  const pass = () => ({ pass: res })
+  if (!res.ok) return pass()
+  if (!/application\/json/i.test(res.headers.get("content-type") ?? "")) return pass()
+  let text
+  try {
+    text = await res.text()
+  } catch {
+    return pass()
+  }
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    body = undefined
+  }
+  const code = Number(body?.error?.code)
+  if (Number.isInteger(code) && code >= 400 && code <= 599) {
+    return {
+      refused: new Response(text, {
+        status: code,
+        statusText: "",
+        headers: { "content-type": "application/json" },
+      }),
+    }
+  }
+  return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
+}
+
+// A streamed call can be refused in its first frames too: HTTP 200, its content
+// type text/event-stream, and a frame carrying {"error":{...}} where a delta
+// belongs — the model's queue says so this way. A caller reads the empty stream
+// as a model with nothing to say. This reads the head of a copy, up to the first
+// frame that answers anything: {refused} the refusal, {pass} the stream with
+// every frame still at its head.
+const PROBE_MAX = 64 * 1024
+// A model that takes its time over its first frame is not a refusal: past this
+// the stream is handed on unprobed, as it came.
+const PROBE_WAIT_MS = 10_000
+
+// SSE lines end in CRLF, LF or CR; an event ends at a blank line, so any two of
+// those in a row separate frames. Matching only "\n\n" made a server that sends
+// CRLF keep the probe reading to PROBE_MAX before handing the stream on.
+const FRAME_END = /\r?\n\r?\n|\r\r/
+
+const payloadsOf = (frame) =>
+  frame
+    .split(/\r\n|\n|\r/)
+    .filter((l) => l.startsWith("data:"))
+    .map((l) => l.slice(5).trim())
+    .filter((p) => p && p !== "[DONE]")
+
+const frameRefusal = (frame) => {
+  for (const p of payloadsOf(frame)) {
+    if (p[0] !== "{") continue
+    let body
+    try {
+      body = JSON.parse(p)
+    } catch {
+      continue
+    }
+    const code = Number(body?.error?.code)
+    if (!Number.isInteger(code) || code < 400 || code > 599) continue
+    const text = JSON.stringify(body)
+    return new Response(text, { status: code, statusText: "", headers: { "content-type": "application/json" } })
+  }
+  return null
+}
+
+const frameAnswers = (frame) => {
+  for (const p of payloadsOf(frame)) {
+    if (p[0] !== "{") continue
+    let body
+    try {
+      body = JSON.parse(p)
+    } catch {
+      continue
+    }
+    if (Array.isArray(body?.choices) || typeof body?.id === "string") return true
+  }
+  return false
+}
+
+export async function streamRefusal(res) {
+  const pass = () => ({ pass: res })
+  if (!res.ok) return pass()
+  if (!/text\/event-stream/i.test(res.headers.get("content-type") ?? "")) return pass()
+  if (!res.body) return pass()
+  const [copy, rest] = res.body.tee()
+  const again = () => new Response(rest, { status: res.status, statusText: res.statusText, headers: res.headers })
+  const reader = copy.getReader()
+  const decoder = new TextDecoder()
+  let timer
+  // read or the wait runs out, whichever comes first; the timer is cleared so a
+  // probe that ends early leaves nothing behind
+  const next = () =>
+    Promise.race([
+      reader.read(),
+      new Promise((r) => {
+        timer = setTimeout(() => r({ timeout: true }), PROBE_WAIT_MS)
+      }),
+    ])
+  const stop = () => {
+    clearTimeout(timer)
+    reader.cancel().catch(() => {})
+  }
+  // A refusal is answered with our own response, so nobody reads the rest of
+  // the stream: cancel it too, or the underlying HTTP body stays buffered
+  // until the garbage collector gets to it.
+  const refuse = (refused) => {
+    stop()
+    rest.cancel().catch(() => {})
+    return { refused }
+  }
+  let scanned = ""
+  try {
+    for (;;) {
+      const step = await next()
+      clearTimeout(timer)
+      if (step.timeout) {
+        stop()
+        return { pass: again() }
+      }
+      const { done, value } = step
+      if (done) {
+        stop()
+        return { pass: again() }
+      }
+      scanned += decoder.decode(value, { stream: true })
+      for (;;) {
+        const end = FRAME_END.exec(scanned)
+        if (!end) break
+        const frame = scanned.slice(0, end.index)
+        scanned = scanned.slice(end.index + end[0].length)
+        const refused = frameRefusal(frame)
+        if (refused) {
+          return refuse(refused)
+        }
+        if (frameAnswers(frame)) {
+          stop()
+          return { pass: again() }
+        }
+      }
+      if (scanned.length > PROBE_MAX) {
+        stop()
+        return { pass: again() }
+      }
+    }
+  } catch {
+    stop()
+    return { pass: again() }
+  }
+}
+
 export function createPlugin({
   fetchImpl = globalThis.fetch,
   listen = listenLoopback,
@@ -435,21 +693,21 @@ export function createPlugin({
 
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     const headers = headersOf(init)
-    const session = headers.get("x-deveco-session") || headers.get("x-session-affinity") || `ses_${hex()}`
+    const session = sessionOf(headers.get("x-deveco-session") || headers.get("x-magpie-session") || headers.get("x-session-affinity"))
+    // DevEco Code sends its session as x-deveco-session and Session-Id only.
+    for (const k of ["x-session-affinity", "x-session-id", "x-parent-session-id"]) headers.delete(k)
     let chatId = chatIds.get(session)
     if (!chatId) {
       chatId = hex()
       if (chatIds.size > 500) chatIds.delete(chatIds.keys().next().value)
       chatIds.set(session, chatId)
     }
-    const task = `msg_${hex()}`
+    let task = ""
     headers.set("authorization", `Bearer ${access}`)
-    headers.set("lang", "cn")
+    headers.set("lang", "en")
     headers.set("Chat-Id", chatId)
     headers.set("Session-Id", session)
     headers.set("x-deveco-session", session)
-    headers.set("x-deveco-task", task)
-    headers.set("x-deveco-agent", "build")
     headers.set("x-deveco-client", `deveco-code@${CLIENT_VERSION}`)
     headers.set("User-Agent", `deveco/${CLIENT_VERSION}`)
     // DevEco Code's "help improve" switch, off unless the user turns it on there.
@@ -466,14 +724,33 @@ export function createPlugin({
           json.thinking ??= { type: "enabled" }
           if (json.reasoning_effort === undefined && row.options?.reasoningEffort) json.reasoning_effort = row.options.reasoningEffort
         }
-        if (json.stream !== true) url.pathname = url.pathname.replace(/\/$/, "").replace(/\/chat\/completions$/, "/no-stream/chat/completions")
+        task = taskOf(session, json.messages)
+        // no-stream answers JSON only (406 to text/event-stream), the stream
+        // only text/event-stream (406 to a caller's application/json).
+        if (json.stream !== true) {
+          url.pathname = url.pathname.replace(/\/$/, "").replace(/\/chat\/completions$/, "/no-stream/chat/completions")
+          headers.set("accept", "application/json")
+        } else headers.set("accept", "text/event-stream")
         body = JSON.stringify(json)
         headers.delete("content-length")
       } catch {}
     }
+    headers.set("x-deveco-task", task || freshId("msg"))
     const res = await fetchImpl(url, { ...init, headers, body })
     if (!model) return res
-    return endsThen(res, () => exitQueue(access, model, session, chatId, task))
+    const seen = await refusalOf(res)
+    // a refused call leaves the queue as a finished one does: DevEco Code's turn
+    // is over either way, and a queue slot kept is the next call's wait
+    if (seen.refused) {
+      exitQueue(access, model, session, chatId, task)
+      return seen.refused
+    }
+    const streamed = await streamRefusal(seen.pass)
+    if (streamed.refused) {
+      exitQueue(access, model, session, chatId, task)
+      return streamed.refused
+    }
+    return endsThen(streamed.pass, () => exitQueue(access, model, session, chatId, task))
   }
 
   const usageOf = async (access) => {
@@ -605,6 +882,33 @@ export function createPlugin({
             }
           },
         },
+        {
+          // Headless / remote machines: paste a JWT token instead of the
+          // browser loopback sign-in, which cannot be reached there.
+          type: "api",
+          label: "Paste a JWT token (headless / remote)",
+          prompts: [
+            {
+              type: "password",
+              key: "jwt",
+              message: "DevEco Code JWT token (or the contents of JWT.json)",
+              placeholder: "eyJ…",
+              validate: (v) =>
+                jwtFromInput(v).split(".").length === 3
+                  ? undefined
+                  : "Paste a valid JWT token (three dot-separated parts, or a JSON containing jwtToken)",
+            },
+          ],
+          async authorize(inputs = {}) {
+            try {
+              const jwt = jwtFromInput(inputs.jwt)
+              if (jwt.split(".").length !== 3) return { type: "failed", error: "Not a valid JWT token" }
+              return await signedIn(fetchImpl, jwt, now())
+            } catch (e) {
+              return { type: "failed", error: e?.message ?? String(e) }
+            }
+          },
+        },
       ],
 
       // magpie renews the access token before it is due; the JWT stays.
@@ -636,4 +940,4 @@ export function createPlugin({
 
 export const DevEcoCodePlugin = async () => createPlugin()
 
-export const _internal = { createPlugin, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, ENDPOINTS, PORTS, CLIENT_VERSION }
+export const _internal = { createPlugin, idFrom, freshId, sessionOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, ENDPOINTS, PORTS, CLIENT_VERSION }

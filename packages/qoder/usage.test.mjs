@@ -2,7 +2,7 @@
 // (internal/provider/qoder_usage.go), against Qoder's replies as its tests
 // give them (qoder_test.go).
 import { afterEach, expect, test } from "bun:test"
-import { QoderAuthPlugin, _internal } from "./index.mjs"
+import { QoderAuthPlugin, QoderCNAuthPlugin, QoderTeamAuthPlugin, _internal } from "./index.mjs"
 
 const real = globalThis.fetch
 afterEach(() => (globalThis.fetch = real))
@@ -29,16 +29,16 @@ const account = () => ({
   deviceRefresh: "drt-old",
 })
 
-async function plugin(serve) {
+async function plugin(serve, create = QoderAuthPlugin) {
   let auth = account()
   const seen = []
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(String(url))
     seen.push(u.pathname)
-    return serve(u.pathname, init)
+    return serve(u.pathname, init, u.host)
   }
   const client = { auth: { set: async ({ body }) => (auth = body) } }
-  const hooks = await QoderAuthPlugin({ client })
+  const hooks = await create({ client })
   return { usage: () => hooks.auth.usage(async () => auth), seen, auth: () => auth }
 }
 
@@ -62,9 +62,9 @@ test("a refused device token is rotated, saved, and the usage read with it", asy
     windows: [
       { name: "Total credits", used: (100 * 45) / 170, display: "45 / 170 credits", amount: 45, limit: 170, unit: "credits" },
       { name: "Credits", used: 25, display: "25 / 100 credits", amount: 25, limit: 100, unit: "credits", aside: true },
-      { name: "Add-on credits", used: 20, display: "10 / 50 credits", amount: 10, limit: 50, unit: "credits", aside: true },
+      { name: "Add-on credits", used: 20, display: "10 / 50 credits", amount: 10, limit: 50, unit: "credits", aside: true, free: true },
       { name: "Shared credits", used: 50, display: "10 / 20 credits", amount: 10, limit: 20, unit: "credits", aside: true },
-      { name: "Team", used: 20, display: "2 / 10 credits", amount: 2, limit: 10, unit: "credits" },
+      { name: "Team", used: 20, display: "2 / 10 credits", amount: 2, limit: 10, unit: "credits", aside: true },
     ],
     signIn: "kept",
   })
@@ -87,9 +87,78 @@ test("another failure is Qoder's status", async () => {
   expect(await p.usage()).toEqual({ error: "qoder usage: upstream HTTP 500", signIn: "kept" })
 })
 
-test("an enterprise account has a plan and no windows", async () => {
-  const p = await plugin(() => json({ displayMode: "enterprise" }))
-  expect(await p.usage()).toEqual({ plan: "Enterprise", signIn: "kept" })
+const ENTERPRISE = { displayMode: "enterprise", enterpriseUsage: { detailUrl: "https://example.org/billing", openMode: "web" } }
+const QUOTA = {
+  userId: "u1", userType: "teams", usageType: "credits", isQuotaExceeded: false, expiresAt: 1790812800,
+  userQuota: { total: 0, used: 0, remaining: 0, unit: "credits" },
+  orgResourcePackage: { cap: 1000, used: 45, remaining: 955, unit: "credits" },
+}
+const ORG_MODEL = { key: "org-flash", source: "organization", enable: true, is_free: true, price_factor: 0 }
+
+test("an Enterprise seat reads its shared credits on the rotated device token, counting even a 0× organization model", async () => {
+  const p = await plugin((path, init) => {
+    if (path === "/api/v1/deviceToken/refresh") return json({ token: "dt-new", refresh_token: "drt-new" })
+    if (path === "/sash/api/v2/me/usage") return init.headers.Authorization === "Bearer dt-new" ? json(ENTERPRISE) : json({}, 401)
+    if (path === "/api/v2/quota/usage" && init.headers.Authorization === "Bearer dt-new")
+      return json({ ...QUOTA, isQuotaExceeded: true, orgResourcePackage: { cap: 1000, used: 1000, remaining: 0 } })
+    if (path.endsWith("/model/list")) return json({ byok_enterprise: [ORG_MODEL] })
+    return json({}, 403)
+  })
+  p.auth().machineId = "m1"
+  expect(await p.usage()).toEqual({
+    plan: "Enterprise", signIn: "kept", until: "2026-10-01T00:00:00.000Z",
+    windows: [{ name: "Shared credits", used: 100, display: "1000 / 1000 credits", amount: 1000, limit: 1000, unit: "credits" }],
+  })
+  expect(p.seen).toEqual(["/sash/api/v2/me/usage", "/api/v1/deviceToken/refresh", "/sash/api/v2/me/usage", "/api/v2/quota/usage", "/algo/api/v2/model/list"])
+  expect(p.auth().deviceToken).toBe("dt-new")
+})
+
+test("a PAT seat reads both usage APIs with its job token and spares only the mixed catalog's personal free model", async () => {
+  const reads = []
+  const p = await plugin((path, init, host) => {
+    if (path.endsWith("/model/list")) return json({ app: [{ key: "dfmodel", enable: true, price_factor: 0 }], byok_enterprise: [ORG_MODEL] })
+    reads.push([host + path, init.headers.Authorization])
+    return json(path === "/sash/api/v2/me/usage" ? ENTERPRISE : QUOTA)
+  })
+  Object.assign(p.auth(), { machineId: "m1", deviceToken: undefined, deviceRefresh: undefined, patAuth: true, pat: "pt-example", cardName: "One" })
+  const u = await p.usage()
+  expect(u).toMatchObject({ plan: "Enterprise", signIn: "kept", user: "One" })
+  expect(u.windows).toEqual([{ name: "Shared credits", used: 4.5, display: "45 / 1000 credits", amount: 45, limit: 1000, unit: "credits", notModels: ["dfmodel"] }])
+  expect(reads).toEqual([["openapi.qoder.sh/sash/api/v2/me/usage", "Bearer jt-one"], ["openapi.qoder.sh/api/v2/quota/usage", "Bearer jt-one"]])
+})
+
+test("a missing, refused or mismatched Enterprise quota leaves the plan alone, never spending a refresh or treating userQuota 0 as exhaustion", async () => {
+  for (const reply of [
+    json({}, 401), json({}, 403), json({}, 502), new Response("not json"), null, json(ENTERPRISE),
+    json({ ...QUOTA, userId: "u2" }), json({ ...QUOTA, organizationId: "other" }),
+    json({ ...QUOTA, orgResourcePackage: undefined }), json({ ...QUOTA, orgResourcePackage: { cap: "1000", used: 1 } }),
+  ]) {
+    const p = await plugin((path) => {
+      if (path === "/sash/api/v2/me/usage") return json(ENTERPRISE)
+      if (!reply) throw new Error("offline")
+      return reply
+    })
+    p.auth().orgId = "org-1"
+    expect(await p.usage()).toEqual({ plan: "Enterprise", signIn: "kept" })
+    expect(p.seen).toEqual(["/sash/api/v2/me/usage", "/api/v2/quota/usage"])
+  }
+})
+
+test("an explicit Enterprise usage limit counts even when the shared pool still has credits", async () => {
+  const p = await plugin((path) => {
+    if (path.endsWith("/model/list")) return json({ byok_enterprise: [ORG_MODEL] })
+    return json(path === "/sash/api/v2/me/usage" ? ENTERPRISE : { ...QUOTA, isQuotaExceeded: true })
+  })
+  p.auth().machineId = "m1"
+  expect((await p.usage()).windows.map((w) => [w.name, w.used])).toEqual([["Shared credits", 4.5], ["Usage limit", 100]])
+})
+
+test("CN and Teams Enterprise cards only use their site's account page", async () => {
+  for (const create of [QoderCNAuthPlugin, QoderTeamAuthPlugin]) {
+    const p = await plugin(() => json(ENTERPRISE), create)
+    expect(await p.usage()).toEqual({ plan: "Enterprise", signIn: "kept" })
+    expect(p.seen).toEqual(["/sash/api/v2/me/usage"])
+  }
 })
 
 test("an unknown display mode, or no quota, is an error", async () => {
@@ -116,7 +185,7 @@ test("snake_case fields, an expiry, units, and pools too thin to show", () => {
     until: "2026-10-01T00:00:00.000Z",
     windows: [
       { name: "Credits", used: 75, display: "1.5e+06 / 2e+06 tokens", amount: 1500000, limit: 2000000, unit: "tokens", resetsAt: "2026-10-01T00:00:00.000Z" },
-      { name: "Dedicated credits", used: 100, display: "9 / 5 credits", amount: 9, limit: 5, unit: "credits" },
+      { name: "Dedicated credits", used: 100, display: "9 / 5 credits", amount: 9, limit: 5, unit: "credits", aside: true },
     ],
   })
   expect(_internal.when("2026-10-01T08:00:00+08:00")).toBe("2026-10-01T00:00:00.000Z")
@@ -143,7 +212,7 @@ test("a spent plan beside add-on credits left is no account used up (#454)", () 
   expect(u.windows).toEqual([
     { name: "Total credits", used: (100 * 545) / 1400, display: "545 / 1400 credits", amount: 545, limit: 1400, unit: "credits" },
     { name: "Credits", used: 100, display: "300 / 300 credits", amount: 300, limit: 300, unit: "credits", aside: true },
-    { name: "Add-on credits", used: (100 * 245) / 1100, display: "245 / 1100 credits", amount: 245, limit: 1100, unit: "credits", aside: true },
+    { name: "Add-on credits", used: (100 * 245) / 1100, display: "245 / 1100 credits", amount: 245, limit: 1100, unit: "credits", aside: true, free: true },
   ])
   // what routing counts: the windows not set aside
   const counted = u.windows.filter((w) => !w.aside)
@@ -172,7 +241,7 @@ test("the plan and the resource pack read as Qoder's own panel does, with counts
   expect(u.windows).toEqual([
     { name: "Total credits", used: (100 * 4217) / 5400, display: "4217 / 5400 credits", amount: 4217, limit: 5400, unit: "credits", resetsAt: "2026-11-21T16:00:00.000Z" },
     { name: "Credits", used: (100 * 1817) / 2000, display: "1817 / 2000 credits", amount: 1817, limit: 2000, unit: "credits", aside: true, resetsAt: "2026-11-21T16:00:00.000Z" },
-    { name: "Add-on credits", used: (100 * 2400) / 3400, display: "2400 / 3400 credits", amount: 2400, limit: 3400, unit: "credits", aside: true },
+    { name: "Add-on credits", used: (100 * 2400) / 3400, display: "2400 / 3400 credits", amount: 2400, limit: 3400, unit: "credits", aside: true, free: true },
   ])
   // what Qoder's panel says is left, pool by pool, is what magpie's counts leave
   const left = (w) => w.limit - w.amount
@@ -193,7 +262,7 @@ test("one pool alone is shown as before, with nothing set aside", () => {
       addOnQuota: { total: 600, used: 7, remaining: 593, percentage: 0.02, unit: "credits" },
     },
   })
-  expect(u.windows).toEqual([{ name: "Add-on credits", used: (100 * 7) / 600, display: "7 / 600 credits", amount: 7, limit: 600, unit: "credits" }])
+  expect(u.windows).toEqual([{ name: "Add-on credits", used: (100 * 7) / 600, display: "7 / 600 credits", amount: 7, limit: 600, unit: "credits", free: true }])
   expect(u.plan).toBe("Free")
 })
 
@@ -204,7 +273,7 @@ test("pools in different units are not added up", () => {
   })
   expect(u.windows).toEqual([
     { name: "Credits", used: 100, display: "100 / 100 tokens", amount: 100, limit: 100, unit: "tokens" },
-    { name: "Add-on credits", used: 0, display: "0 / 50 credits", amount: 0, limit: 50, unit: "credits" },
+    { name: "Add-on credits", used: 0, display: "0 / 50 credits", amount: 0, limit: 50, unit: "credits", free: true },
   ])
 })
 
@@ -625,4 +694,16 @@ test("the total renews with the plan's credits, so routing sees the reset (@tnt1
   })
   const counted = u.windows.filter((w) => !w.aside)
   expect(counted.map((w) => [w.name, w.resetsAt])).toEqual([["Total credits", "2026-11-13T05:04:00.000Z"]])
+})
+
+// Jiabubu on Discord: a group spending free quota first passed over Qoder CN
+// accounts on a paid plan holding the daily check-in's credits, which Qoder
+// adds to the add-on pool. That pool says its credits were free while any
+// are left; the plan's own credits never do.
+test("add-on credits left are free, the plan's credits never", () => {
+  const env = (addOn) => ({ displayMode: "qoder", qoderUsage: { userType: "personal_professional", userQuota: { total: 2000, used: 300, unit: "credits" }, addOnQuota: addOn } })
+  const left = _internal.parseUsage(env({ total: 300, used: 20, remaining: 280, unit: "credits" })).windows
+  expect(left.map((w) => [w.name, !!w.free])).toEqual([["Total credits", false], ["Credits", false], ["Add-on credits", true]])
+  const spent = _internal.parseUsage(env({ total: 300, used: 300, remaining: 0, unit: "credits" })).windows
+  expect(spent.some((w) => w.free)).toBe(false)
 })

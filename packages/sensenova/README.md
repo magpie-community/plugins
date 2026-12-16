@@ -15,9 +15,17 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 
 | 方式 | 做什么 | 需要 |
 |---|---|---|
-| **浏览器登录（会创建 API Key），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`，随后复用或创建本账号的 Token Plan API Key | 有 Edge 或 Chrome 的桌面环境 |
+| **浏览器登录（会创建 API Key），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`，随后复用或创建本账号的 Token Plan API Key | 有 Edge、Chrome、Chromium 或 Brave 的桌面环境（标准安装位置：Windows 上是 Edge、Chrome、Brave；macOS / Linux 上是 Edge、Chrome、Chromium、Brave；装了两个及以上时先问用哪个） |
 | **账号密码** | 控制台自己的 OIDC 授权码流，密码在本机封成 JWE 后才离开，明文不上网、不落盘。可同时粘贴一个已有的 API Key | 无（无头可用） |
 | **仅 API Key** | 只用粘贴的 key 服务模型；额度不可见 | 一个 API Key |
+
+设置 `SENSENOVA_BROWSER_CDP` 后，浏览器登录改为连接这个专用 Chromium
+（`http(s)://` 或 `ws(s)://`，不能带用户名密码），不再启动本机浏览器。
+每个账号的登录标签页在独立的 `BrowserContext` 里，默认上下文既不读也不写。
+登录时把该上下文里平台域名下的会话 cookie 密封保存；外部 Chromium 重启、
+上下文丢失后，下一次续期用这份会话材料静默重新授权——只有恢复出的身份与
+本账号一致、并且平台用它读过一次额度，才保存新的 `browserContextId`。任何
+一步失败都销毁新上下文，回到原来的刷新令牌流程。
 
 浏览器登录创建的 Key 名为 `magpie-<host>-<账号哈希>-…`：**另一台机器的、
 或另一个 SenseNova 账号的 Key 都不会被复用或删除。** 同一个账号保存了两次时，
@@ -67,7 +75,15 @@ none/low/high/max，`deepseek-v4-flash` none/minimal/low/medium/high/xhigh/max�
 Windows 上用 DPAPI 密封后再保存（`dpapi:…`），只有你自己的 Windows 用户能读。
 Windows 上 DPAPI 不可用时（漫游配置、损坏的 profile、没有用户凭据的会话）回退
 明文并记录原因，账号不会因此刷新失败。其他平台没有 DPAPI，按 0.1.x 的做法存明文
-（magpie 把它放在你自己的数据目录里）。
+（magpie 把它放在你自己的数据目录里）。外部登录的会话 cookie 同样密封在
+`browserSession` 里；`metadata` 只有 `browserContextId`，不含凭据。
+
+另外，`repair_reasoning_alias`（默认开）修复 magpie#7668：只在支持的
+SenseNova 6.8 Flash 模型的 chat-completions 路径上，发送前从同时带 `reasoning`
+和 `reasoning_content` 的 assistant 消息里删掉 `reasoning`，保留
+`reasoning_content`（与 magpie core 一致）。单独的 `reasoning` 是真实思考文本，
+不会改动；user/tool 消息、其他模型和其他路径也原样通过。它有独立开关：关掉
+`context_guard` 不影响此项；`context_guard` 本身不修改请求体。
 
 ## 开发
 
@@ -80,10 +96,24 @@ Windows 上 DPAPI 不可用时（漫游配置、损坏的 profile、没有用户
 ## English
 
 Unofficial. Three sign-in methods produce the same `sensenova-token-plan` account:
-browser sign-in (one-off Chromium, CDP capture of the OAuth redirect, then reuse or
+browser sign-in (one-off Chromium — Edge, Chrome, Chromium or Brave from its
+standard install location; on Windows that means Edge, Chrome and Brave, on
+macOS and Linux all four; when two or more are installed it asks which — CDP
+capture of the OAuth redirect, then reuse or
 create a Token Plan API key), the console password walk (headless fallback; the
 password is sealed to a JWE before it leaves the machine), and API key only
 (models, no credit pools).
+
+`SENSENOVA_BROWSER_CDP` switches browser sign-in to that dedicated Chromium
+(`http(s)://` or `ws(s)://`, no credentials in the URL) and never launches a
+local browser. Each account's login tab lives in its own `BrowserContext`; the
+default context is neither read nor written. The platform-host cookies of that
+context are sealed and saved with the account. When the external Chromium
+restarts and the context is gone, the next renewal silently re-authorizes from
+that saved session: a new `browserContextId` is saved only after the recovered
+identity matches this account and the platform serves a request with the
+recovered token. Any failure disposes the new context and falls back to the
+refresh token.
 
 Browser-created keys are named `magpie-<host>-<account-hash>-…`. Another machine's
 or another SenseNova account's keys are never reused or pruned; two saved sign-ins of
@@ -91,12 +121,55 @@ the same account share the prefix. Two provider options:
 create a key on browser sign-in (default on), prune old magpie keys (default off,
 keeps this account's newest two).
 
+A third option adds the context guard. It never judges a request before it is
+sent — HTTP 200 and every non-400 response pass through untouched, so a request
+the vendor serves is never blocked locally. After an upstream generic 400
+(`inference request is invalid`) an estimate of the prompt decides whether to
+re-label it as `400 context_length_exceeded`, keeping the vendor's message:
+
+- **Low estimate (default)** — the deliberately LOW under-count. A generic 400
+  is re-labelled only when that estimate already reaches the declared window.
+  It is not a mathematical lower bound, so a false positive is still possible.
+- **Generous estimate (`context_guard_generous_estimate`, off by default)** —
+  the entropy-fitted HIGH estimate, which re-labels more generic 400s. It is not
+  a tokenizer or a mathematical upper bound; a false positive costs at most one
+  extra context compaction/retry and never blocks a served request.
+
+Separately, `repair_reasoning_alias` (default on) fixes magpie#7668 on the
+chat-completions path for the exact supported SenseNova 6.8 Flash ids. Before
+sending, it deletes `reasoning` only from an `assistant` message that also
+carries `reasoning_content`, and keeps `reasoning_content` as magpie core does.
+A lone `reasoning` is real thinking text and is left alone; user and tool
+messages, other models and other paths pass through untouched. It has its own
+switch: turning `context_guard` off does not turn this repair off. The guard
+itself does not touch the request body.
+
+The low estimator under-counts measured text families (English ~6 bytes/token with measured run caps of 8/128/16/8/64, CJK 0.4/char, digits 3.5/char, emoji 2, images skipped, reply budget not counted); on the 21 training families it never exceeds the real count (median 0.58x). The high estimator is entropy-band calibrated on 33 API-measured families; it favours recall over precision. The full 33-family corpus (21 training + 12 held-out; each row has the exact text and API prompt_tokens/content) is committed in `testdata/high-estimator-corpus.json`. Across all 38 measured families (those 33 plus five magpie-core repeated-word fixtures) the high estimate stays at or above the real count, min 1.005x, median ~1.9x, max 3.08x. Structural overhead is per wire: chat 100 (measured 127), Anthropic 4, Responses 4. The window comes from the live catalogue.
+
+
+The guard covers **sensenova-\* models only**: SenseNova's 400 is the
+ambiguous one, so re-labelling it is the only way to tell an over-window request
+from a malformed one. DeepSeek answers with a precise Go error
+(`json: cannot unmarshal ...`), so its 400 already says what went wrong — guarding
+it there would add false-classification risk without adding disambiguation. Two
+options control the guard, plus the separate repair switch:
+
+- `context_guard` (default on) — the guard itself; off disables it everywhere and keeps every vendor error.
+- `context_guard_generous_estimate` (default off) — classify with the high estimate instead of the default low one.
+- `repair_reasoning_alias` (default on) — on the chat-completions path of the
+  exact supported SenseNova 6.8 Flash ids, drop `reasoning` only from assistant
+  messages that also carry `reasoning_content`; keep `reasoning_content`. A
+  lone `reasoning`, user/tool messages, other models and other paths pass
+  through untouched. Independent of the guard.
+
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue
 intersected with the plan's coverage. On Windows credentials are DPAPI-sealed; when
 DPAPI refuses (roaming profile, damaged profile, a session without the user's
 credentials) the value is stored in plaintext with a logged reason, and the other
-platforms store plaintext too (the 0.1.x behaviour).
+platforms store plaintext too (the 0.1.x behaviour). An external sign-in's session
+cookies are sealed the same way in `browserSession`; `metadata` holds only
+`browserContextId`, never a credential.
 
 ## 许可证
 

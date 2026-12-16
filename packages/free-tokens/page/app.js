@@ -25,7 +25,7 @@
   let DATA_REF = null, wired = false;
   const state = { tab: "ready", q: "" };
   function applyData(d) { meta = d.meta || {}; deals = Array.isArray(d.deals) ? d.deals : []; mapping = d.mapping || {}; demoState = d.demoState || { installed: {}, configKnown: true, checkinKnown: true }; icons = d.icons || {}; DATA_REF = d; }
-  function showUnavailable() { applyData({ meta: {}, deals: [], mapping: {}, demoState: { installed: {}, configKnown: true, checkinKnown: true } }); showMessage("数据源暂不可用（AIHOT 无法访问）。稍后重试。"); }
+  function showUnavailable(d) { applyData({ meta: {}, deals: [], mapping: {}, demoState: { installed: {}, configKnown: true, checkinKnown: true } }); showMessage(V.unavailableText(d)); }
 
   function applyTheme(dark) { document.documentElement.dataset.theme = dark ? "dark" : "light"; }
   function renderSummary(c) { $("#summary").innerHTML = summaryHtml(meta, deals.length, c); }
@@ -75,12 +75,12 @@
   }
 
   function wire() { if (wired) return; wired = true; $("#q").addEventListener("input", (e) => { state.q = e.target.value; renderList(); }); }
-  function boot() { const d = window.__FREE_TOKENS__; if (!d) return false; if (d.error) { showUnavailable(); return true; } applyData(d); render(); return true; }
+  function boot() { const d = window.__FREE_TOKENS__; if (!d) return false; if (d.error) { showUnavailable(d); return true; } applyData(d); render(); return true; }
   let tick = 0, tried = 0;
   function inject() {
     if (!hasBridge) return;
     const s = document.createElement("script"); s.src = "data.js?t=" + Date.now() + "-" + (tick++);
-    s.onload = () => { const d = window.__FREE_TOKENS__; if (!d || d === DATA_REF) return; if (d.error) { showUnavailable(); } else { applyData(d); render(); } };
+    s.onload = () => { const d = window.__FREE_TOKENS__; if (!d || d === DATA_REF) return; if (d.error) { showUnavailable(d); } else { applyData(d); render(); } };
     s.onerror = () => {};
     document.head.appendChild(s);
   }
@@ -98,6 +98,6 @@
         inject();
       }, 2000);
     }
-    if (!boot()) { showMessage("数据准备中…"); setTimeout(() => { if (!DATA_REF) { const d = window.__FREE_TOKENS__; if (d && d.error) showUnavailable(); else showMessage("数据未就绪（请确认 AIHOT 可访问后重新打开此页）。"); } }, 16000); }
+    if (!boot()) { showMessage("数据准备中…"); setTimeout(() => { if (!DATA_REF) { const d = window.__FREE_TOKENS__; if (d && d.error) showUnavailable(d); else showMessage("数据未就绪（请确认 AIHOT 可访问后重新打开此页）。"); } }, 16000); }
   });
 })();

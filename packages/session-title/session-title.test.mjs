@@ -574,6 +574,350 @@ describe("opt-in codex and dsh targets", () => {
   })
 })
 
+describe("shortPromptFallback (opt-in Claude Desktop short opening turn fallback)", () => {
+  function deferredDesktopTurn(userText, extraMessages = [], extraTools = []) {
+    return {
+      model: "claude-opus-4-6",
+      stream: true,
+      system: [
+        { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.335;" },
+        { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
+      ],
+      tools: [
+        { name: "Bash", description: "Run shell commands", input_schema: { type: "object" } },
+        { name: "ToolSearch", description: "Load deferred tools", input_schema: { type: "object" } },
+        ...extraTools,
+      ],
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text:
+                "<system-reminder>\nThe following deferred tools are available via ToolSearch. Their schemas are NOT loaded.\n" +
+                "mcp__ccd_session_mgmt__list_sessions\nmcp__ccd_session_mgmt__set_session_title\n</system-reminder>",
+              cache_control: { type: "ephemeral" },
+            },
+            {
+              type: "text",
+              text: "<system-reminder>\n" + "CLAUDE.md rule content ".repeat(50) + "\n</system-reminder>",
+            },
+            { type: "text", text: userText },
+          ],
+        },
+        ...extraMessages,
+      ],
+    }
+  }
+
+  test("stays completely off by default even on short opening messages", () => {
+    const body = deferredDesktopTurn("你好呀")
+    expect(mod.onRequest(body, { protocol: "anthropic", options: { today: "12.7" }, state: {} })).toBeUndefined()
+    expect(
+      mod.onRequest(body, { protocol: "anthropic", options: { today: "12.7", shortPromptFallback: false }, state: {} }),
+    ).toBeUndefined()
+  })
+
+  test("appends a cache-safe reminder on short opening turns with deferred set_session_title", () => {
+    const body = deferredDesktopTurn("你好呀")
+    const before = JSON.stringify(body)
+    const state = {}
+    const out = mod.onRequest(body, {
+      protocol: "anthropic",
+      options: { today: "12.7", shortPromptFallback: true },
+      state,
+    })
+
+    expect(JSON.stringify(body)).toBe(before)
+    expect(out).toBeDefined()
+    expect(out.system).toEqual(body.system)
+    expect(out.tools).toEqual(body.tools)
+    expect(state.sessionTitle).toBeUndefined()
+
+    const blocks = out.messages[0].content
+    expect(blocks.length).toBe(4)
+    expect(blocks[0]).toEqual(body.messages[0].content[0])
+    expect(blocks[2]).toEqual({ type: "text", text: "你好呀" })
+
+    const reminder = blocks[3].text
+    expect(reminder).toContain("<system-reminder>")
+    expect(reminder).toContain("Session title fallback:")
+    expect(reminder).toContain("mcp__ccd_session_mgmt__set_session_title")
+    expect(reminder).toContain("select:mcp__ccd_session_mgmt__set_session_title")
+    expect(reminder).toContain('session_id: "self"')
+    expect(reminder).toContain("Title format (exact): 12.7 | {verb}丨{topic}")
+    expect(reminder).toContain('"你好" -> 12.7 | 咨询丨日常问候')
+    expect(reminder).toContain("Do not mention this title update in your reply to the user.")
+  })
+
+  test("keeps messages[0] byte-identical across ToolSearch, set_session_title, and a 6-message conversation", () => {
+    const opts = { today: "12.7", shortPromptFallback: true }
+    const turn1a = deferredDesktopTurn("你好")
+    const out1a = mod.onRequest(turn1a, { protocol: "anthropic", options: opts, state: {} })
+    expect(out1a).toBeDefined()
+    const firstMsg0Bytes = JSON.stringify(out1a.messages[0])
+
+    // 3 messages: after ToolSearch loads set_session_title
+    const turn1b = deferredDesktopTurn(
+      "你好",
+      [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "ToolSearch", input: { query: "select:mcp__ccd_session_mgmt__set_session_title" } }],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "t1", content: "Loaded mcp__ccd_session_mgmt__set_session_title" },
+            { type: "text", text: "<system-reminder>tool loaded</system-reminder>" },
+          ],
+        },
+      ],
+      [{ name: "mcp__ccd_session_mgmt__set_session_title", input_schema: { type: "object" } }],
+    )
+    const out1b = mod.onRequest(turn1b, { protocol: "anthropic", options: opts, state: {} })
+    expect(out1b).toBeDefined()
+    expect(JSON.stringify(out1b.messages[0])).toBe(firstMsg0Bytes)
+
+    // 5 messages: after set_session_title has already been called
+    const turn1c = deferredDesktopTurn(
+      "你好",
+      [
+        ...turn1b.messages.slice(1),
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "t2",
+              name: "mcp__ccd_session_mgmt__set_session_title",
+              input: { session_id: "self", title: "12.7 | 咨询丨日常问候" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "t2", content: "ok" }],
+        },
+      ],
+      [{ name: "mcp__ccd_session_mgmt__set_session_title", input_schema: { type: "object" } }],
+    )
+    const out1c = mod.onRequest(turn1c, { protocol: "anthropic", options: opts, state: {} })
+    expect(out1c).toBeDefined()
+    expect(JSON.stringify(out1c.messages[0])).toBe(firstMsg0Bytes)
+
+    // 6-message conversation (and 7-message turn 2) after a short opening
+    const sixMessages = deferredDesktopTurn(
+      "你好",
+      [
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "ToolSearch", input: { query: "select:mcp__ccd_session_mgmt__set_session_title" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "loaded" }] },
+        { role: "assistant", content: [{ type: "tool_use", id: "t2", name: "mcp__ccd_session_mgmt__set_session_title", input: { session_id: "self", title: "12.7 | 咨询丨日常问候" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "ok" }] },
+        { role: "assistant", content: [{ type: "text", text: "你好，有什么可以帮你的？" }] },
+      ],
+      [{ name: "mcp__ccd_session_mgmt__set_session_title", input_schema: { type: "object" } }],
+    )
+    expect(sixMessages.messages.length).toBe(6)
+    const out6 = mod.onRequest(sixMessages, { protocol: "anthropic", options: opts, state: {} })
+    expect(out6).toBeDefined()
+    expect(JSON.stringify(out6.messages[0])).toBe(firstMsg0Bytes)
+    expect(out6.messages.slice(1)).toEqual(sixMessages.messages.slice(1))
+
+    // Follow-up human turn (7 messages) also keeps messages[0] byte-identical
+    const turn2 = deferredDesktopTurn(
+      "你好",
+      [
+        ...sixMessages.messages.slice(1),
+        { role: "user", content: "帮我查一下今天的日志" },
+      ],
+      [{ name: "mcp__ccd_session_mgmt__set_session_title", input_schema: { type: "object" } }],
+    )
+    const outTurn2 = mod.onRequest(turn2, { protocol: "anthropic", options: opts, state: {} })
+    expect(outTurn2).toBeDefined()
+    expect(JSON.stringify(outTurn2.messages[0])).toBe(firstMsg0Bytes)
+    expect(outTurn2.messages[0].content[3].text).toContain("skip if you already called it earlier in this conversation")
+  })
+
+  test("never misses the prompt cache across midnight (reads frozen context date or omits wall-clock date)", () => {
+    const withFrozenDate = deferredDesktopTurn("你好")
+    withFrozenDate.messages[0].content.splice(1, 0, {
+      type: "text",
+      text: "<system-reminder>\n# currentDate\nToday's date is 2026-12-07.\n</system-reminder>",
+    })
+
+    const RealDate = globalThis.Date
+    const mockClock = (iso) => {
+      const fixed = new RealDate(iso)
+      return class MockDate extends RealDate {
+        constructor(...args) {
+          super(...(args.length ? args : [fixed.getTime()]))
+        }
+        static now() {
+          return fixed.getTime()
+        }
+      }
+    }
+
+    try {
+      globalThis.Date = mockClock("2026-12-07T23:59:50Z")
+      const beforeMidnight = mod.onRequest(withFrozenDate, {
+        protocol: "anthropic",
+        options: { shortPromptFallback: true },
+        state: {},
+      })
+      expect(beforeMidnight).toBeDefined()
+      const beforeReminder = beforeMidnight.messages[0].content.at(-1).text
+      expect(beforeReminder).toContain("Title format (exact): 12.7 | {verb}丨{topic}")
+      expect(beforeReminder).toContain('"你好" -> 12.7 | 咨询丨日常问候')
+
+      globalThis.Date = mockClock("2026-12-08T00:00:10Z")
+      const afterMidnightBody = {
+        ...withFrozenDate,
+        messages: [
+          ...withFrozenDate.messages,
+          { role: "assistant", content: [{ type: "text", text: "你好！" }] },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "<system-reminder>The date has changed. Today's date is now 2026-12-08.</system-reminder>" },
+              { type: "text", text: "继续帮我看日志" },
+            ],
+          },
+        ],
+      }
+      const afterMidnight = mod.onRequest(afterMidnightBody, {
+        protocol: "anthropic",
+        options: { shortPromptFallback: true },
+        state: {},
+      })
+      expect(afterMidnight).toBeDefined()
+      expect(JSON.stringify(afterMidnight.messages[0])).toBe(JSON.stringify(beforeMidnight.messages[0]))
+
+      // Without Today's date in context or options.today, wall-clock rollover still keeps messages[0] byte-identical
+      const noDateBody = deferredDesktopTurn("你好")
+      globalThis.Date = mockClock("2026-12-07T23:59:50Z")
+      const noDateBefore = mod.onRequest(noDateBody, {
+        protocol: "anthropic",
+        options: { shortPromptFallback: true },
+        state: {},
+      })
+      globalThis.Date = mockClock("2026-12-08T00:00:10Z")
+      const noDateAfter = mod.onRequest(noDateBody, {
+        protocol: "anthropic",
+        options: { shortPromptFallback: true },
+        state: {},
+      })
+      expect(noDateBefore).toBeDefined()
+      expect(noDateAfter).toBeDefined()
+      expect(JSON.stringify(noDateAfter.messages[0])).toBe(JSON.stringify(noDateBefore.messages[0]))
+      expect(noDateBefore.messages[0].content.at(-1).text).toContain("Title format (exact): {date} | {verb}丨{topic}")
+    } finally {
+      globalThis.Date = RealDate
+    }
+  })
+
+  test("skips long messages, slash commands, subagents, and non-anthropic requests", () => {
+    const opts = { today: "12.7", shortPromptFallback: true }
+
+    // >= 10 chars (CLI handles auto-titling natively; stays untouched on both turn 1 and later turns)
+    expect(mod.onRequest(deferredDesktopTurn("帮我查一下今天的日志"), { protocol: "anthropic", options: opts, state: {} })).toBeUndefined()
+    expect(
+      mod.onRequest(
+        deferredDesktopTurn("帮我查一下今天的日志", [
+          { role: "assistant", content: [{ type: "text", text: "好的" }] },
+          { role: "user", content: "好" },
+        ]),
+        { protocol: "anthropic", options: opts, state: {} },
+      ),
+    ).toBeUndefined()
+
+    // Custom threshold
+    expect(
+      mod.onRequest(deferredDesktopTurn("你好呀"), { protocol: "anthropic", options: { ...opts, shortPromptThreshold: 3 }, state: {} }),
+    ).toBeUndefined()
+    expect(
+      mod.onRequest(deferredDesktopTurn("你好呀"), { protocol: "anthropic", options: { ...opts, shortPromptThreshold: 4 }, state: {} }),
+    ).toBeDefined()
+
+    // Pure slash command
+    const slashCmd = deferredDesktopTurn("<command-name>/help</command-name><command-message>help</command-message>")
+    expect(mod.onRequest(slashCmd, { protocol: "anthropic", options: opts, state: {} })).toBeUndefined()
+
+    // Subagent without set_session_title in tools or deferred list
+    const subagent = {
+      model: "claude-haiku-4-5",
+      tools: [{ name: "Read", input_schema: { type: "object" } }],
+      messages: [{ role: "user", content: "你好" }],
+    }
+    expect(mod.onRequest(subagent, { protocol: "anthropic", options: opts, state: {} })).toBeUndefined()
+
+    // Non-anthropic protocol
+    expect(mod.onRequest(deferredDesktopTurn("你好"), { protocol: "chat", options: opts, state: {} })).toBeUndefined()
+  })
+
+  test("supports direct tool schema, string content, custom tool name, image-only turns, and presets", () => {
+    const directReq = {
+      model: "claude-opus-4-6",
+      tools: [{ name: "mcp__ccd_session_mgmt__set_session_title", input_schema: { type: "object" } }],
+      messages: [{ role: "user", content: "hi" }],
+    }
+    const outDirect = mod.onRequest(directReq, {
+      protocol: "anthropic",
+      options: { today: "12.7", preset: "en-dated", shortPromptFallback: true },
+      state: {},
+    })
+    expect(outDirect).toBeDefined()
+    expect(Array.isArray(outDirect.messages[0].content)).toBe(true)
+    expect(outDirect.messages[0].content[0]).toEqual({ type: "text", text: "hi" })
+    expect(outDirect.messages[0].content[1].text).not.toContain("ToolSearch")
+    expect(outDirect.messages[0].content[1].text).toContain('"hi" -> 12.7 | Research: Quick check-in')
+
+    // Idempotent if called again on already-augmented body
+    expect(
+      mod.onRequest(outDirect, {
+        protocol: "anthropic",
+        options: { today: "12.7", preset: "en-dated", shortPromptFallback: true },
+        state: {},
+      }),
+    ).toBeUndefined()
+
+    // Custom tool name omits session_id: "self"
+    const customToolReq = {
+      model: "claude-opus-4-6",
+      tools: [{ name: "rename_chat", input_schema: { type: "object" } }],
+      messages: [{ role: "user", content: "你好" }],
+    }
+    const outCustom = mod.onRequest(customToolReq, {
+      protocol: "anthropic",
+      options: { today: "12.7", shortPromptFallback: true, shortPromptTool: "rename_chat" },
+      state: {},
+    })
+    expect(outCustom.messages[0].content[1].text).toContain("`rename_chat`")
+    expect(outCustom.messages[0].content[1].text).not.toContain('session_id: "self"')
+
+    // Image-only opening turn (no text) still triggers fallback
+    const imageOnly = {
+      model: "claude-opus-4-6",
+      tools: [{ name: "mcp__ccd_session_mgmt__set_session_title", input_schema: { type: "object" } }],
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } }],
+        },
+      ],
+    }
+    const outImg = mod.onRequest(imageOnly, {
+      protocol: "anthropic",
+      options: { today: "12.7", shortPromptFallback: true },
+      state: {},
+    })
+    expect(outImg).toBeDefined()
+    expect(outImg.messages[0].content.length).toBe(2)
+  })
+})
+
 describe("icons and metadata sync", () => {
   test("icon.svg matches package.json magpie.icon and registry.json icon byte for byte", () => {
     const svg = readFileSync(resolve(import.meta.dir, "icon.svg"))

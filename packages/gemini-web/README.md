@@ -10,7 +10,14 @@ text. Unofficial: Google can change or stop it at any time.
 1. **Sign in.** "在单独的浏览器窗口登录 Google 账号" opens Chrome (or Edge,
    Chromium, Brave) with a profile of the plugin's own, under
    `~/.config/magpie/gemini-web-browser/<id>` (`%LOCALAPPDATA%\magpie\gemini-web-browser`
-   on Windows), at Google's sign-in page. You sign in there yourself; the
+   on Windows), at Google's sign-in page. The browsers are found in their
+   standard install locations (on Windows: Chrome, Edge and Brave; on macOS
+   and Linux: all four). When two or more are installed, the plugin asks
+   which to open; the list starts with **自动选择** (automatic), which keeps
+   following the default configuration and browser. A browser picked from
+   the list is saved with the account and used for its renewal. With one
+   browser, or none, the window opens or the missing-browser error appears
+   straight away. You sign in there yourself; the
    plugin never sees your password. The window stays open through the
    pages Google may show after the password (recovery options, passkeys,
    consent) until a tab is on gemini.google.com and the profile holds
@@ -25,19 +32,35 @@ text. Unofficial: Google can change or stop it at any time.
    visitors (3.5 Flash-Lite on 2026-11-19).
 2. **Each request** is one POST to the app's own `StreamGenerate`
    endpoint, with the whole request (system prompt, tools, every turn)
-   inline as one message, in a temporary chat, so nothing is kept in your
-   Gemini history. The reply is read as it streams and given back as an
+   inline as one message, in a temporary chat. Google still lists some
+   temporary chats in your Gemini history, as an entry that won't open, so
+   once the reply has ended the plugin deletes the chat it made, the way
+   the app's own Delete does (`GzXR5e`); a delete that fails never fails
+   the request. The reply is read as it streams and given back as an
    OpenAI chat completion (SSE or whole). The page's tokens (`SNlM0e`,
-   `cfb2h`, `FdrFJe`) are read from `/app` once and kept for 15 minutes,
-   not fetched before every request.
+   `cfb2h`, `FdrFJe`) are read from `/app` once and kept, not fetched
+   before every request. After 15 minutes they are still sent, for up to
+   six hours, while `/app` is read again in the background, so a request
+   after a pause doesn't wait for the page; a token Google refuses is
+   replaced and the request sent once more. Requests, and the model list,
+   that need the page at the same time share one read.
 3. **Tools** are asked for as `<tool_call>{"name": …, "arguments": …}</tool_call>`
-   blocks and given back as `tool_calls`.
+   blocks and given back as `tool_calls`. In a tool loop 4 Neon has
+   answered "本轮可用工具调用次数已耗尽" (tool calls used up this turn)
+   instead of the next call, taking the client's tools for the web app's
+   own, which have limits. The prompt says they have none, and a short
+   reply that says so anyway, with no call, is asked for once more with a
+   correction; it is never shown. To tell, the first 240 characters of a
+   reply with tools are held until they are known not to say it.
 4. **Keeping the sign-in.** Cookies Google renews on its replies are saved
    back to the account. Every ten minutes the short-lived cookie is renewed
    the way the app's page does it (`RotateCookies`). When Google takes the
    cookies as signed out, the plugin renews them once more, and then opens
-   the same profile again without a window, where Chrome renews them
-   itself. Only when that fails too are you asked to sign in again.
+   the same profile again without a window, where that browser renews them
+   itself. Only when that fails too are you asked to sign in again. If the
+   browser picked at sign-in was removed or is no longer executable, renewal
+   reports that path and asks you to sign in again instead of opening another
+   browser with the same profile.
 
 ## Models
 
@@ -71,9 +94,11 @@ time to start answering.
   plan or requests come too fast; the message says so.
 - When Gemini fails to answer, it writes a fixed text as the reply ("I
   encountered an error doing what you asked. Could you try again?" and
-  others) with HTTP 200, or an error code in the reply (1037 usage limit,
-  1052 model unavailable, 1060 network blocked). Either goes back as an
-  HTTP error (502, 429 or 503) that says which, never as the model's text.
+  others) with HTTP 200, or an error code in the reply (1030 busy, 1031
+  storage full, 1033 verification, 1037 usage limit, 1052 model
+  unavailable, 1060 network blocked, 1061 model not on the account).
+  Either goes back as an HTTP error that says which, never as the model's
+  text. Only 1037 says a usage limit.
 - Two requests at a time per account.
 - Text only: images and files in a request are left out.
 
@@ -84,14 +109,81 @@ time to start answering.
   itself was not made, and Google may refuse to sign in a browser that
   has a DevTools port open ("This browser or app may not be secure"). If
   it does, say so in an issue.
-- Whether Chrome's device-bound sessions (DBSC) stop `RotateCookies`; the
+- Whether the browser's device-bound sessions (DBSC) stop `RotateCookies`; the
   windowless renewal is there for that case.
 - Thinking output and paid-plan models (4 Carbon, 4 Neon).
+- The delete after each reply against a real account: its request is the
+  one the app and gemini-webapi send, and was not sent from here.
+
+## Monthly Gemini API credits
+
+In magpie versions with account card actions, select **AI Studio API credits**
+on a signed-in Gemini Web card. Confirm to open [Google's instructions](https://aistudio.google.com/docs/google-ai-plans)
+in your default browser. Check that the browser is signed in as the primary
+Google AI Pro or Ultra subscriber. It may use a different account from the
+plugin's separate browser profile. The button shows no eligibility or balance.
+
+When you enable Magpie check-in, local browser accounts reopen their own profile
+headlessly to read the [AI Studio billing page](https://aistudio.google.com/billing).
+A matching account, session and enabled monthly claim control yield **Needs your
+action** (Magpie v0.1.6366 or later; older hosts show the same message under
+`inactive`). An unrecognized page is reported as unconfirmed. Visitor and
+external CDP accounts skip the check. Magpie schedules checks; **Check in now**
+reads the page again. The plugin never clicks a claim or accepts terms.
+
+In AI Studio, select **Claim monthly credits** or **Redeem**. For the first
+claim, choose the project and billing account, review the terms and redeem.
+New Prepay accounts require a minimum $5 deposit.
+Leave **Auto-apply future Google Developer Program credits to this billing account**
+checked so Google applies future monthly grants automatically.
+
+To use the credits for code generation, enter the project's paid AI Studio key
+in magpie's **Google Gemini** preset (`google`). Usage beyond the credits may
+incur charges. Requests to `gemini-web` still use the web app.
+
+## External Chromium over loopback CDP (Docker / SSH)
+
+When Magpie runs in a container or on a headless Linux host, point
+`GEMINI_WEB_BROWSER_CDP` at a user-managed dedicated Chromium instance on
+loopback (`http://127.0.0.1:9222`) instead of bundling a browser or VNC into
+the container. Never expose the CDP port to a public interface.
+
+- Start a dedicated visible Chromium on the host or your local machine with a
+  separate profile and loopback debugging:
+  ```sh
+  chromium --user-data-dir="$HOME/.config/magpie/gemini-cdp" \
+    --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222
+  ```
+- On a remote Linux server running the [stock Magpie Compose example](docker/compose.yaml)
+  (`network_mode: host`, Web UI bound to `127.0.0.1:3430`, gateway bound to
+  `127.0.0.1:3425`), forward Magpie Web locally and reverse-forward your
+  machine's loopback CDP port over SSH:
+  ```sh
+  ssh -N -L 3430:127.0.0.1:3430 -R 9222:127.0.0.1:9222 user@server
+  ```
+- Start stock Magpie with:
+  ```sh
+  docker compose -f packages/gemini-web/docker/compose.yaml up -d
+  ```
+- Each CDP sign-in creates an isolated `BrowserContext`
+  (`Target.createBrowserContext`), never reads cookies from the browser's
+  default context, and tracks only the login tab it opened (`Target.getTargets`).
+  Closing that tab cancels sign-in immediately. Default remote timeout is 20
+  minutes (`GEMINI_WEB_LOGIN_TIMEOUT_MIN`, 1–60).
+- If the external Chromium process restarts, its in-memory `BrowserContext` IDs
+  are lost; silent renewal brings the account's saved cookies into a fresh
+  isolated one and recovers on its own, never falling back to the default
+  context. Recovery fails and asks you to sign in again only when the saved
+  session is no longer accepted (expired, or a device-bound session the new
+  context cannot reuse). Unsetting `GEMINI_WEB_BROWSER_CDP` never launches a
+  local browser for a CDP account.
 
 ## Settings
 
-- `GEMINI_WEB_BROWSER`: the browser to open, when it isn't found.
-- `GEMINI_WEB_PROFILE`: where the plugin keeps its browser profiles.
+- `GEMINI_WEB_BROWSER`: explicit browser binary path for local sign-in (an invalid path is reported in the error).
+- `GEMINI_WEB_PROFILE`: directory where the plugin keeps local browser profiles.
+- `GEMINI_WEB_BROWSER_CDP`: loopback/external CDP endpoint (`http(s)://` or `ws(s)://`, without embedded credentials) of a user-managed Chromium instance.
+- `GEMINI_WEB_LOGIN_TIMEOUT_MIN`: minutes the sign-in waits for the account (1 to 60; 20 with CDP, 5 locally).
 
 ---
 
@@ -99,10 +191,40 @@ time to start answering.
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
-- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
-- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
-- **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。
+### 外部专用 Chromium（Docker / 回环 CDP）
+
+当 Magpie 运行在容器或无桌面 Linux 主机上时，不需要在容器内打包浏览器或 VNC，可直接通过 `GEMINI_WEB_BROWSER_CDP` 连接你本机或宿主机上自己可见的专用 Chromium（仅限回环地址，切勿将 CDP 端口暴露到公网）：
+
+- 启动专用 Chromium（独立配置目录 + 仅监听 `127.0.0.1:9222`）：
+  ```sh
+  chromium --user-data-dir="$HOME/.config/magpie/gemini-cdp" \
+    --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222
+  ```
+- 在 Linux 服务器上使用[精简官方 Magpie Compose 示例](docker/compose.yaml)（`network_mode: host`，Web UI 与网关均显式绑定 `127.0.0.1`），并通过 SSH 同时转发 Web UI 并反向转发本机回环 CDP：
+  ```sh
+  ssh -N -L 3430:127.0.0.1:3430 -R 9222:127.0.0.1:9222 user@server
+  ```
+- 启动官方 Magpie 镜像：
+  ```sh
+  docker compose -f packages/gemini-web/docker/compose.yaml up -d
+  ```
+- 每次 CDP 登录都会创建独立的 `BrowserContext`（`Target.createBrowserContext`），绝不读取默认上下文的登录态，且仅跟踪本次创建的登录标签页（关闭即取消，默认等待 20 分钟，可通过 `GEMINI_WEB_LOGIN_TIMEOUT_MIN` 设为 1–60 分钟）。外部 Chromium 重启后原上下文会消失，静默续期会把账号已保存的 Cookie 注入一个新的独立上下文中自动恢复登录，绝不回退读取默认上下文；仅当已保存的会话不再被 Google 接受（已过期，或新上下文无法复用的设备绑定会话）时恢复失败，才需在 Magpie 中重新登录。取消 `GEMINI_WEB_BROWSER_CDP` 后也不会对 CDP 账号误开本地浏览器。
+
+- **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。装了两个及以上浏览器时先问用哪个，首项是“自动选择”（继续跟随默认配置和默认浏览器）；选择具体浏览器会随账号保存，并用于该账号的续期。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
+- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌读一次后留着，不会每次请求都去取；过了 15 分钟仍照用（最多六小时），同时在后台重新读 `/app`，所以停了一阵后的请求不用等页面；Google 不认的令牌会换新的再发一次。同时需要页面的请求和模型列表共用一次读取。没有本地后端、没有文件上传、没有重试等待。
+- **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让浏览器自己续期，都不行才请你重新登录。登录时选定的浏览器被卸载或不可执行时，续期会指出该路径并要求重新登录，不会改用其他浏览器打开同一个配置。
+- **工具**：4 Neon 在工具循环里会回"本轮可用工具调用次数已耗尽"而不发下一个调用，把客户端的工具当成了网页版自带、有次数限制的工具。提示词里写明这些工具没有次数限制；仍这样回、又没有调用的短回复，会带上纠正再请求一次，不会显示出来。为此带工具的回复前 240 个字符会先留住，确认不是这句再发出。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
-- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1037 用量到顶、1052 模型不可用、1060 出口被限）；插件都按 HTTP 错误（502、429 或 503）返回并说明原因，不会当成模型的回答。
+- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。
 - **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型。
+
+### 每月 Gemini API 抵扣金
+
+在支持账号卡片操作的 magpie 中，点击已登录的 Gemini 网页版账号卡片上的 **AI Studio API 抵扣金**，确认后在默认浏览器打开 [Google 领取说明](https://aistudio.google.com/docs/google-ai-plans)。默认浏览器与插件的独立浏览器可能登录了不同账号，请核对当前账号是否为 Google AI Pro 或 Ultra 主订阅账号。按钮不显示领取资格或余额。
+
+启用 Magpie 签到后，插件会用已登录账号的本机浏览器配置无头打开 [AI Studio 账单页](https://aistudio.google.com/billing)。账号、会话和可用的月度领取控件均匹配时，Magpie v0.1.6366 起显示「需用户操作」，旧版在 `inactive` 下显示相同说明。无法识别页面时报告无法确认。访客和外部 CDP 账号跳过检查。检查由 Magpie 调度，点击「立即签到」可重新检查。插件不点击领取按钮或接受条款。
+
+首次领取时，在 AI Studio 中选择 **Claim monthly credits** 或 **Redeem**，再选择项目和结算账号，阅读条款并自行确认领取。新建 Prepay 结算账号至少需要预付 5 美元。保留 **Auto-apply future Google Developer Program credits to this billing account** 选项，Google 会自动将后续每月的抵扣金计入该结算账号。
+
+要用抵扣金生成代码，请在 magpie 内置的 **Google Gemini**（`google`）中填入该项目的付费 API Key。超出抵扣金的用量可能产生费用。`gemini-web` 仍使用网页版额度。

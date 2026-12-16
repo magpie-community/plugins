@@ -190,7 +190,10 @@ test("readSWR 后台失败记 failTtlMs，三次 stale 读取只算一次且过�
   assert.equal(await cache.readSWR("s", async () => "不应执行"), newValue)
 })
 
-test("readSWR 无 stale 时 timeoutMs 有界结束，迟到结果后 pending 清零", async (t) => {
+// Its own timeout, not bun's: a test bun's runner times out never puts the
+// mocked setTimeout back, and every later file's timers in the same
+// `bun test` stop firing (plugins#1380). Its own timeout restores it.
+test("readSWR 无 stale 时 timeoutMs 有界结束，迟到结果后 pending 清零", { timeout: 60_000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const cache = createUsageCache()
   const gate = deferred()

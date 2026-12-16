@@ -671,6 +671,8 @@ function App() {
                   <span title={boot.bank.builtAt}>
                     {localize(t, '参考库', '參考庫', 'Reference bank')} ·{' '}
                     {boot.bank.modelCount ?? '—'} {localize(t, '个模型', '個模型', 'models')}
+                    {/^\d{4}-\d\d-\d\d/.test(boot.bank.builtAt) &&
+                      ` · ${boot.bank.builtAt.slice(0, 10)}`}
                   </span>
                 ) : (
                   <span>
@@ -710,9 +712,9 @@ function App() {
             <p className="source-note">
               {localize(
                 t,
-                '默认参考源：lm.ikale.io，备用 cdn.jsdmirror.com。仅主动下载或无缓存时启动检测才会连接；来源站点会看到 IP，不接收凭证、提示词或模型回答。',
-                '預設參考來源：lm.ikale.io，備用 cdn.jsdmirror.com。僅主動下載或無快取時開始檢測才會連線；來源網站會看到 IP，不接收憑證、提示詞或模型回答。',
-                'Default reference sources: lm.ikale.io, with cdn.jsdmirror.com as fallback. Contacted only on download or an uncached run; these hosts see your IP, but receive no credentials, prompts or replies.',
+                '默认参考源：lm.ikale.io，备用 cdn.jsdmirror.com。仅在主动下载、或启动检测时（无缓存，或缓存已超过一天未检查）才会连接；来源站点会看到 IP，不接收凭证、提示词或模型回答。',
+                '預設參考來源：lm.ikale.io，備用 cdn.jsdmirror.com。僅在主動下載、或開始檢測時（無快取，或快取已超過一天未檢查）才會連線；來源網站會看到 IP，不接收憑證、提示詞或模型回答。',
+                'Default reference sources: lm.ikale.io, with cdn.jsdmirror.com as fallback. Contacted only on download, or when a run starts with no snapshot or one last checked over a day ago; these hosts see your IP, but receive no credentials, prompts or replies.',
               )}
             </p>
             {boot?.demo && (

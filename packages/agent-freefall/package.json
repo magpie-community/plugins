@@ -1,0 +1,13 @@
+{
+  "name": "@magpie-community/agent-freefall",
+  "version": "0.1.0",
+  "description": "Choose the Freefall screen agent's planner on Magpie's Agents page",
+  "type": "module",
+  "files": ["freefall.agent.js", "README.md"],
+  "keywords": ["magpie", "magpie-agent", "freefall", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/agent-freefall" },
+  "scripts": { "test": "bun test" },
+  "engines": { "magpie": ">=0.1.6615" },
+  "magpie": { "agent": "./freefall.agent.js", "icon": "https://raw.githubusercontent.com/walidboulanouar/freefall/main/docs/favicon.svg" }
+}

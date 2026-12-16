@@ -56,6 +56,9 @@ function emptyObjectIsOpen(node) {
   return true
 }
 
+const SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"])
+const normalizeSchemaType = (item) => typeof item === "string" && SCHEMA_TYPES.has(item.toLowerCase()) ? item.toLowerCase() : item
+
 // Sanitize JSON Schema constructs that agy's ACP -> Google Code Assist translator
 // converts into invalid Schema protos (e.g. union types leaving stale array/object
 // keywords, or non-string/empty enum entries producing `enum[0]: cannot be empty`).
@@ -63,8 +66,10 @@ function sanitizeInputSchema(schema) {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema
   const out = { ...schema }
 
-  if (Array.isArray(out.type)) {
-    const types = out.type.filter((item) => typeof item === "string")
+  if (typeof out.type === "string") {
+    out.type = normalizeSchemaType(out.type)
+  } else if (Array.isArray(out.type)) {
+    const types = out.type.filter((item) => typeof item === "string").map(normalizeSchemaType)
     const nullable = types.includes("null")
     const nonNull = types.filter((item) => item !== "null")
     if (nonNull.length > 1) {
@@ -77,6 +82,8 @@ function sanitizeInputSchema(schema) {
       appendSchemaHint(out, `Accepts types: ${types.join(" | ")}`)
     } else if (nonNull.length === 1) {
       out.type = nullable ? [nonNull[0], "null"] : nonNull[0]
+    } else if (nullable) {
+      out.type = ["null"]
     }
   }
 
@@ -204,6 +211,13 @@ export function mcpToolsOf(body) {
     const raw = fn.parameters ?? { type: "object", properties: {} }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw refuse(`the tool ${name} has a schema that isn't an object`)
     const inputSchema = ensureGeminiArrayItems(sanitizeInputSchema(expandToolSchema(raw)))
+    // A caller that listed toolSummary in required (even without a properties
+    // entry) expects toolSummary back on calls; keep properties.toolSummary so
+    // agy-tui always restores it while still stripping it from required below.
+    if (Array.isArray(raw.required) && raw.required.includes("toolSummary")) {
+      const props = plainSchemaMap(inputSchema.properties) ? inputSchema.properties : {}
+      if (!Object.hasOwn(props, "toolSummary")) inputSchema.properties = { ...props, toolSummary: { type: "string" } }
+    }
     // agy adds a required toolSummary to every tool it loads, and strips it
     // before the call: one the caller already requires would be twice
     if (Array.isArray(inputSchema.required)) inputSchema.required = inputSchema.required.filter((k) => k !== "toolSummary")
