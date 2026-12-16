@@ -80,15 +80,16 @@ test('Codex counts inferred reads per native turn and prefers an invocation only
     for (const id of ['first-read', 'second-read']) {
       rows.push(event('event_msg', { type: 'item_completed', turn_id: turn, item: {
         type: 'CommandExecution', id: `${turn}-${id}`, status: 'completed', exit_code: 0,
-        parsed_cmd: [{ type: 'read', path: '/fixture/.codex/skills/ub-mode/SKILL.md' }],
+        parsed_cmd: [{ type: 'read', path: '/fixture/toolbox/quality-review/SKILL.md' }],
       } }, timestamp));
     }
     if (turn === 'second-turn') {
-      rows.push(event('response_item', { type: 'skill_invocation', skill_name: 'ub-mode', id: 'explicit' }, timestamp));
+      rows.push(event('response_item', { type: 'skill_invocation', skill_name: 'quality-review', id: 'explicit' }, timestamp));
     }
   }
   const log = readLog('codex', 'native-turns', rows);
   const { rows: [skill] } = summarize([log, log], new Set());
+  assert.equal(skill.name, 'quality-review');
   assert.deepEqual([skill.invoked, skill.inferred], [1, 2]);
 });
 
@@ -109,10 +110,11 @@ test('Antigravity separates successful file reads carried by different user turn
   const rows = [1, 10].flatMap((step_index) => [
     { type: 'USER_INPUT', step_index, created_at: first },
     { type: 'PLANNER_RESPONSE', step_index: step_index + 1, created_at: first,
-      tool_call: { name: 'read_file', args: { Path: '/fixture/.gemini/skills/ub-mode/SKILL.md' } } },
+      tool_call: { name: 'read_file', args: { Path: 'C:\\agent bundles\\release-notes\\SKILL.md' } } },
     { type: 'PLANNER_RESPONSE', step_index: step_index + 2, created_at: first,
-      tool_call: { name: 'read_file', args: { Path: '/fixture/.gemini/skills/ub-mode/SKILL.md' } } },
+      tool_call: { name: 'read_file', args: { Path: 'C:\\agent bundles\\release-notes\\SKILL.md' } } },
   ]);
   const { rows: [skill] } = summarize([readLog('agy', 'native-agy-turns', rows)], new Set());
+  assert.equal(skill.name, 'release-notes');
   assert.equal(skill.inferred, 2);
 });

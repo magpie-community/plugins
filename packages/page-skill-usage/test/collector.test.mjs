@@ -50,12 +50,13 @@ test('collection separates OpenResearch by origin and deduplicates native copies
   const timestamp = new Date(now - 1_000).toISOString();
   const rollout = [
     { type: 'session_meta', payload: { id: 'native-id' }, timestamp },
-    { type: 'response_item', payload: { type: 'skill_invocation', skill_name: 'from-native' }, timestamp },
+    { type: 'response_item', payload: { type: 'function_call', name: 'skill',
+      arguments: JSON.stringify({ name: 'from-native' }), call_id: 'native-skill-tool' }, timestamp },
     ...['parent-turn', 'follow-up-turn'].flatMap((turn_id) => [
       { type: 'event_msg', timestamp, payload: { type: 'task_started', turn_id } },
       { type: 'event_msg', timestamp, payload: { type: 'item_completed', item: {
         type: 'CommandExecution', id: turn_id, status: 'completed', exit_code: 0,
-        parsed_cmd: [{ type: 'read', path: '.codex/skills/from-command/SKILL.md' }],
+        parsed_cmd: [{ type: 'read', path: '/fixture/bundle/from-command/SKILL.md' }],
       } } },
     ]),
   ].map(JSON.stringify).join('\n');
@@ -65,8 +66,10 @@ test('collection separates OpenResearch by origin and deduplicates native copies
       write(join(home, '.codex/sessions/2026/rollout.jsonl'), rollout),
       write(join(openResearchDir, 'agents/codex/sessions/2026/subagents/copied-rollout.jsonl'), rollout),
       write(join(openResearchDir, 'agents/claude/subagents/worker.jsonl'), JSON.stringify({
-        type: 'assistant', timestamp, message: { content: [{ type: 'tool_use', id: 'orx-child-tool',
-          name: 'Skill', input: { skill: 'from-orx-claude-child' } }] },
+        type: 'assistant', timestamp, message: { content: [
+          { type: 'tool_use', id: 'orx-child-tool', name: 'Skill', input: { skill: 'from-orx-claude-child' } },
+          { type: 'tool_use', id: 'orx-shared-tool', name: 'Skill', input: { skill: 'from-command' } },
+        ] },
       })),
       write(join(home, '.gemini/antigravity-cli/brain/orx-agy-child/.system_generated/logs/transcript_full.jsonl'), JSON.stringify({
         type: 'PLANNER_RESPONSE', created_at: timestamp, step_index: 7,
@@ -82,6 +85,8 @@ test('collection separates OpenResearch by origin and deduplicates native copies
       CREATE TABLE session_part (session_id TEXT, time_created INT, type TEXT, call_id TEXT, data TEXT);
       INSERT INTO session_part VALUES ('open-id', ${now - 1000}, 'tool', 'call-id',
         '{"name":"skill","state":{"status":"completed","input":{"id":"from-opencode"}}}');
+      INSERT INTO session_part VALUES ('open-id', ${now - 1000}, 'tool', 'namespaced-call-id',
+        '{"name":"mcp__toolbox__get_skill","state":{"status":"completed","input":{"name":"from-opencode-mcp"}}}');
     `]);
     execFileSync('sqlite3', [join(openResearchDir, 'orx.db'), `
       CREATE TABLE chat_sessions (native_session_id TEXT, side_parent_session_id TEXT);
@@ -95,8 +100,14 @@ test('collection separates OpenResearch by origin and deduplicates native copies
     assert.equal(codex.invoked, 1);
     assert.equal(Object.values(codex.days)[0].codex.origins.openresearch.invoked, 1);
     assert.equal(Object.values(codex.days)[0].codex.origins.local, undefined);
-    assert.equal(result.rows.find((r) => r.name === 'from-command')?.inferred, 2);
+    const shared = result.rows.find((r) => r.name === 'from-command');
+    assert.equal(shared.inferred, 2);
+    assert.equal(shared.invoked, 1);
+    assert.equal(Object.values(shared.days)[0].codex.origins.openresearch.inferred, 2);
+    assert.equal(Object.values(shared.days)[0].claude.origins.openresearch.invoked, 1);
     assert.equal(Object.values(openCode.days)[0].opencode.origins.openresearch.invoked, 1);
+    const openCodeMcp = result.rows.find((r) => r.name === 'from-opencode-mcp');
+    assert.equal(Object.values(openCodeMcp.days)[0].opencode.origins.openresearch.invoked, 1);
     const claudeChild = result.rows.find((r) => r.name === 'from-orx-claude-child');
     const agyChild = result.rows.find((r) => r.name === 'from-orx-agy-child');
     assert.equal(Object.values(claudeChild.days)[0].claude.origins.openresearch.invoked, 1);

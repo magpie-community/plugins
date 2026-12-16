@@ -1,5 +1,5 @@
 const skillName = /^[\w][\w.:-]{0,119}$/u;
-const skillPath = /(?:^|\/)skills\/([^/\s"'\\]+)\/SKILL\.md$/u;
+const skillPath = /(?:^|\/)([^/\s"'\\]+)\/SKILL\.md$/u;
 const readTools = new Set(['read', 'read_file', 'view_file', 'mcp_fast-tools_fast_read_slices']);
 const shellTools = new Set(['bash', 'exec_command', 'shell', 'shell_command', 'run_command']);
 const readPrograms = new Set(['cat', 'head', 'tail', 'nl', 'less', 'bat', 'sed']);

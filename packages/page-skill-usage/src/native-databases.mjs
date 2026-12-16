@@ -66,7 +66,8 @@ export async function readOpenCode(file, origin, minTime, openResearchIds) {
       WHERE time_created >= ${Math.trunc(minTime)}
         AND CASE WHEN json_valid(data) THEN
           ${tool} AND COALESCE(json_extract(data,'$.state.status'), '') NOT IN ('error','failed','pending')
-          AND (json_extract(data,'${name}') IN ('skill','activate_skill','get_skill')
+          AND (lower(json_extract(data,'${name}')) IN ('skill','activate_skill','get_skill')
+               OR lower(json_extract(data,'${name}')) GLOB '*_get_skill'
                OR json_extract(data,'$.state.input') LIKE '%SKILL.md%')
         ELSE 0 END
     `);

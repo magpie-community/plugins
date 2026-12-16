@@ -11,7 +11,7 @@ import { agentIds, customProfile, jsonFile, nativeHome, openResearchHome, openRe
 
 const exec = promisify(execFile);
 const days = 86400000;
-const relevant = /session_meta|SKILL\.md|\bSkill\b|activate_skill|get_skill|skill_invocation|<skill>|<command-name>|\$[\w-]|function_call_output|tool_result/u;
+const relevant = /session_meta|SKILL\.md|\bskill\b|activate_skill|get_skill|skill_invocation|<skill>|<command-name>|\$[\w-]|function_call_output|tool_result/iu;
 const turnMarker = /"type"\s*:\s*"(?:turn_context|task_started|task_complete|turn_aborted|USER_INPUT)"/u;
 
 function hostTimeZone() {

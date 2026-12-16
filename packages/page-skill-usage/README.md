@@ -19,6 +19,7 @@ Open **Skill Usage** in the Plugins sidebar. Magpie 0.1.6462 or newer is require
 - Includes the OpenResearch data directory automatically, using `ORX_DATA_DIR`, OpenResearch's Storage setting or its default data directory. Its isolated `agents/` stores and recognizable native session IDs are assigned to the OpenResearch source.
 - Add other directories in **Sources**. Paths are on the machine running Magpie. The plugin recognizes supported client directories under a supplied root or its `agents/` child. Removing a source removes the registration from the plugin's local settings.
 - Explicit events include recognized native skill-tool calls, injections and manual commands. Inferred reads come from structured `SKILL.md` accesses, including successful Codex command completions. Repeated reads count once per skill and native turn when a turn is identifiable, or once per skill, session and day otherwise. An explicit event takes precedence within the same turn or fallback day.
+- For file-based signals, the plugin uses the name of the directory containing `SKILL.md`. These reads also work for bundled skills and skills installed in custom locations.
 - The Top 3 uses the sum of explicit calls and inferred reads. Each percentage is the skill's share of that total across all skills matching the active filters.
 - Overlapping local and OpenResearch copies of the same native session are deduplicated. Historical counts depend on retained logs and observable event formats. Dates use the host's time zone.
 
