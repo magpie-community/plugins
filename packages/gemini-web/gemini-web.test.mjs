@@ -1844,6 +1844,39 @@ test("invalid route or malformed JSON body returns 404 or 400", async () => {
   expect((await call(I.BASE + "/chat/completions", { method: "POST", body: "{not json" })).status).toBe(400)
 })
 
+test("safeFetch never repeats a delivered POST and remembers a large page on the next read", async () => {
+  const requests = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      requests.push([req.method, await req.text()])
+      return new Response("ok")
+    },
+  })
+  // Undici reports the overflow after the server has received the request.
+  const error = new TypeError("fetch failed", { cause: { code: "UND_ERR_HEADERS_OVERFLOW" } })
+  const overflow = async (url, init) => {
+    await (await fetch(url, init)).text()
+    throw error
+  }
+  try {
+    const page = new URL("/app", server.url).href
+    const generate = new URL("/StreamGenerate", server.url).href
+    const post = { method: "POST", body: "prompt" }
+    await expect(safeFetch(generate, post, overflow)).rejects.toBe(error)
+    expect(requests).toEqual([["POST", "prompt"]])
+    requests.length = 0
+    for (let i = 0; i < 2; i++) expect(await (await safeFetch(page, { redirect: "manual" }, overflow)).text()).toBe("ok")
+    expect(requests).toEqual([["GET", ""], ["GET", ""], ["GET", ""]])
+    requests.length = 0
+    await expect(safeFetch(generate, post, overflow)).rejects.toBe(error)
+    expect(requests).toEqual([["POST", "prompt"]])
+  } finally {
+    server.stop(true)
+  }
+})
+
 test("safeFetch retries Node's header overflow through node:http and keeps other fetch errors", async () => {
   const big = "a".repeat(40_000)
   let posted = null
@@ -1882,8 +1915,8 @@ test("safeFetch retries Node's header overflow through node:http and keeps other
     expect(bigRes.headers.get("x-big")).toBe(big)
     expect(await bigRes.text()).toBe("hello")
 
-    // request headers/body and response cookies/chunks survive the fallback
-    const postRes = await safeFetch(url("/big"), { method: "POST", headers: { cookie: "psid=abc" }, body: new URLSearchParams({ f: "req" }) }, overflow)
+    // Without native fetch, node:http handles the POST on the first attempt.
+    const postRes = await safeFetch(url("/big"), { method: "POST", headers: { cookie: "psid=abc" }, body: new URLSearchParams({ f: "req" }) }, null)
     expect(postRes.status).toBe(201)
     expect(postRes.ok).toBe(true)
     expect(postRes.headers.getSetCookie()).toEqual(["one=1; Path=/", "two=2; Path=/"])
