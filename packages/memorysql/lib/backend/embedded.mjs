@@ -1529,6 +1529,12 @@ export async function createEmbeddedBackend(options = {}) {
   }
 
   const UI_KINDS = ['persona', 'preference', 'fact', 'decision']
+  // 整理/蒸馏/项目总结都是「只回一段 JSON」的任务：给推理 token + 正文留足预算。
+  // 推理模型烧完 1400 个 token 会直接截断或空回（issue #2616），可用 jsonMaxTokens 调。
+  const jsonMaxTokens = (() => {
+    const n = Number(options.jsonMaxTokens)
+    return Number.isFinite(n) && n > 0 ? Math.min(Math.max(Math.floor(n), 512), 32768) : 4096
+  })()
   const statePath = inMemory ? null : path.join(dataDir, 'distill.json')
   let stateWritable = true
   const defaultState = () => ({
@@ -1611,37 +1617,177 @@ export async function createEmbeddedBackend(options = {}) {
   distill.left = 0
   if (!distill.model) distill.model = magpieMemoryModel() || ''
   importLegacyTidyChanges()
-  // distill.json 坏了但库里还有撤销记录：把展示用的 changes 补回来。
+
+  // ----- 多宿主共享数据目录时的状态读写 ----------------------------------
+  // 桌面端 + 多个 magpie web 可能共用同一个 dataDir。每个宿主的 distill 是
+  // 内存副本，整份写回会把别的宿主刚改的模型/开关盖回旧值（issue #2617）。
+  // 这里按「自上次同步后本进程改过的字段」合并写：没改过的字段以磁盘为准。
+  const STATE_KEYS = Object.keys(defaultState())
+  const INSTANCE_ID = `msql-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const stateJson = (value) => {
+    if (value === undefined) return 'undefined'
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return 'unserializable'
+    }
+  }
+  const cloneStateValue = (value) => {
+    if (value === undefined) return undefined
+    try {
+      return JSON.parse(JSON.stringify(value))
+    } catch {
+      return value
+    }
+  }
+  const snapshotState = (source) => {
+    const out = {}
+    for (const key of STATE_KEYS) out[key] = cloneStateValue(source[key])
+    return out
+  }
+  let syncedState = snapshotState(distill)
+  // distill.json 坏了但库里还有撤销记录：补回展示用的 changes，并算作本地待写
+  // （否则下一次 saveState 会用默认的 changes:[] 把它盖掉）。
   if (distill.stateRecovery) {
     const pending = tidyChanges()
     if (pending.length > 0) distill.changes = pending
   }
+  const isStateDirty = (key) => stateJson(distill[key]) !== stateJson(syncedState[key])
+
+  function readDiskState() {
+    if (!statePath) return null
+    try {
+      const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
+    } catch {
+      return null
+    }
+  }
+
+  /** 把磁盘上其他宿主写入、本进程没改过的字段同步进来（不改正在写的字段）。 */
+  function syncFromDisk() {
+    if (!statePath || !stateWritable) return
+    const disk = readDiskState()
+    if (!disk) return
+    for (const key of STATE_KEYS) {
+      if (isStateDirty(key)) continue
+      if (!(key in disk) || disk[key] === undefined) continue
+      const next = cloneStateValue(disk[key])
+      if (stateJson(next) !== stateJson(distill[key])) distill[key] = next
+      syncedState[key] = cloneStateValue(next)
+    }
+  }
 
   function saveState() {
     if (!statePath || !stateWritable) return
-    const data = { ...distill }
-    delete data.running
-    delete data.job
-    delete data.doing
-    delete data.of
-    delete data.left
-    delete data.stateRecovery
+    const write = () => {
+      const disk = readDiskState()
+      const out = { ...defaultState(), ...(disk || {}) }
+      for (const key of STATE_KEYS) {
+        if (isStateDirty(key)) {
+          out[key] = cloneStateValue(distill[key])
+        } else if (disk && key in disk && stateJson(disk[key]) !== stateJson(distill[key])) {
+          // 本进程没改过的字段以磁盘为准（例如页面在另一个宿主刚改了模型）
+          distill[key] = cloneStateValue(disk[key])
+        }
+      }
+      for (const key of Object.keys(out)) {
+        if (!STATE_KEYS.includes(key)) delete out[key]
+      }
+      for (const key of STATE_KEYS) distill[key] = cloneStateValue(out[key])
+      try {
+        const tmp = `${statePath}.${INSTANCE_ID}.tmp`
+        fs.writeFileSync(tmp, JSON.stringify(out, null, 2), { encoding: 'utf8', mode: 0o600 })
+        try {
+          fs.chmodSync(tmp, 0o600)
+        } catch {
+          /* Windows */
+        }
+        fs.renameSync(tmp, statePath)
+        try {
+          fs.chmodSync(statePath, 0o600)
+        } catch {
+          /* Windows */
+        }
+        syncedState = snapshotState(out)
+      } catch {
+        /* 状态文件只是展示用 */
+      }
+    }
     try {
-      const tmp = `${statePath}.tmp`
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 })
-      try {
-        fs.chmodSync(tmp, 0o600)
-      } catch {
-        /* Windows */
-      }
-      fs.renameSync(tmp, statePath)
-      try {
-        fs.chmodSync(statePath, 0o600)
-      } catch {
-        /* Windows */
-      }
+      // SQLite 写锁把多个宿主的「读磁盘-合并-写回」串行化
+      return db.txImmediate(write)
     } catch {
-      /* 状态文件只是展示用 */
+      // 嵌套事务或无锁时退回直接合并写，至少保留本进程改动
+      return write()
+    }
+  }
+
+  // ----- 多宿主租约 -------------------------------------------------------
+  // 调度租约：同一 dataDir 只让一个宿主跑定时整理/总结（租约存 SQLite meta，
+  // 过期可接管，正常关闭时释放）。任务租约：防止跨宿主同时跑同一类 LLM 任务。
+  const SCHEDULER_LEASE_MS = 30 * 60_000
+  const JOB_LEASE_MS = 15 * 60_000
+
+  function readLease(key) {
+    const row = get('SELECT value FROM meta WHERE key = ?', key)
+    if (!row) return null
+    try {
+      const lease = JSON.parse(row.value)
+      return lease && typeof lease === 'object' ? lease : null
+    } catch {
+      return null
+    }
+  }
+
+  function writeLease(key, lease) {
+    run(
+      `INSERT INTO meta(key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      key,
+      JSON.stringify(lease)
+    )
+  }
+
+  function claimLease(key, ms, extra = {}) {
+    return db.txImmediate(() => {
+      const now = Date.now()
+      const current = readLease(key)
+      if (current && current.owner !== INSTANCE_ID && Number(current.expires) > now) return false
+      writeLease(key, { ...extra, owner: INSTANCE_ID, expires: now + ms })
+      return true
+    })
+  }
+
+  function claimLeaseSafe(key, ms, extra = {}) {
+    try {
+      return claimLease(key, ms, extra)
+    } catch {
+      return false
+    }
+  }
+
+  function releaseLeaseSafe(key) {
+    try {
+      db.txImmediate(() => {
+        const current = readLease(key)
+        if (current && current.owner === INSTANCE_ID) run('DELETE FROM meta WHERE key = ?', key)
+      })
+    } catch {
+      /* 库已关/拿不到锁：租约到期自动失效 */
+    }
+  }
+
+  const claimSchedulerLease = () => claimLeaseSafe('scheduler_lease', SCHEDULER_LEASE_MS)
+  const renewJobLease = (job) => claimLeaseSafe('job_lease', JOB_LEASE_MS, { job })
+  const releaseJobLease = () => releaseLeaseSafe('job_lease')
+  const releaseSchedulerLease = () => releaseLeaseSafe('scheduler_lease')
+
+  function ensureNotTruncated(reply, label) {
+    if (reply?.finishReason === 'length') {
+      throw new Error(
+        `模型 ${reply?.model || ''} 输出达到上限被截断（finish_reason=length），${label}未完成`.replace(/\s+/g, ' ')
+      )
     }
   }
 
@@ -2281,6 +2427,50 @@ Answer with a JSON object alone:
 
 Leave out anything you would not change. If nothing should change, answer {}.`
 
+  // 整理结果严格按约定校验：截断、无 JSON、未知字段、merge/archive 类型不对都
+  // 明确报错，不能当成「没有需要变更」推进成功时间（issue #2616）。
+  // 合法的 {} 才是无需修改。
+  function parseDreamReply(reply) {
+    ensureNotTruncated(reply, '整理记忆')
+    const obj = jsonFrom(reply?.content, 'object')
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error(`模型输出无法解析为整理结果 JSON：${clip(String(reply?.content ?? ''), 160)}`)
+    }
+    for (const key of Object.keys(obj)) {
+      if (key !== 'merge' && key !== 'archive') {
+        throw new Error(`模型输出的整理结果不符合约定：未知字段 ${key}`)
+      }
+    }
+    if (obj.merge !== undefined && !Array.isArray(obj.merge)) {
+      throw new Error('模型输出的整理结果不符合约定：merge 应为数组')
+    }
+    if (obj.archive !== undefined && !Array.isArray(obj.archive)) {
+      throw new Error('模型输出的整理结果不符合约定：archive 应为数组')
+    }
+    const merges = (obj.merge ?? []).map((m, i) => {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) {
+        throw new Error(`模型输出的整理结果不符合约定：merge[${i}] 应为对象`)
+      }
+      if (!Array.isArray(m.ids)) {
+        throw new Error(`模型输出的整理结果不符合约定：merge[${i}].ids 应为数组`)
+      }
+      if (typeof m.text !== 'string' || !m.text.trim()) {
+        throw new Error(`模型输出的整理结果不符合约定：merge[${i}].text 不能为空`)
+      }
+      return m
+    })
+    const archives = (obj.archive ?? []).map((a, i) => {
+      if (!a || typeof a !== 'object' || Array.isArray(a)) {
+        throw new Error(`模型输出的整理结果不符合约定：archive[${i}] 应为对象`)
+      }
+      if (!Number.isInteger(Number(a.id)) || Number(a.id) <= 0) {
+        throw new Error(`模型输出的整理结果不符合约定：archive[${i}].id 应为正整数`)
+      }
+      return a
+    })
+    return { merges, archives }
+  }
+
   function dueSessions() {
     const quiet = Math.floor(Date.now() / 1000) - 30 * 60
     const days = Number(distill.days)
@@ -2386,8 +2576,13 @@ Leave out anything you would not change. If nothing should change, answer {}.`
     )
   }
 
-  async function runDistillJob() {
-    if (distill.running) return
+  async function runDistillJob(alreadyLeased = false) {
+    if (distill.running) {
+      if (alreadyLeased) releaseJobLease()
+      return
+    }
+    if (!alreadyLeased && !renewJobLease('distill')) return
+    syncFromDisk()
     const due = dueSessions()
     distill.running = true
     distill.job = 'distill'
@@ -2401,8 +2596,8 @@ Leave out anything you would not change. If nothing should change, answer {}.`
     try {
       const model = await llm.resolveModel(distill.model)
       if (!model) throw new Error('没有可用模型：请先在 magpie 里配置模型')
-      distill.model = model
       for (const session of due) {
+        if (!renewJobLease('distill')) throw new Error('另一个宿主已接管蒸馏任务，本轮中止')
         const { text, userText, turns } = sessionTranscript(session.id)
         if (turns < 1 || !text.trim()) {
           markDistilled(session)
@@ -2417,8 +2612,9 @@ Leave out anything you would not change. If nothing should change, answer {}.`
             { role: 'system', content: DISTILL_PROMPT },
             { role: 'user', content: distillRequest(session, text, known) }
           ],
-          { model, maxTokens: 1400 }
+          { model, maxTokens: jsonMaxTokens }
         )
+        ensureNotTruncated(reply, '蒸馏')
         const items = parseDistilled(reply.content, userText)
         for (const item of items) {
           distill.added += insertCandidate(session, item)
@@ -2451,6 +2647,7 @@ Leave out anything you would not change. If nothing should change, answer {}.`
       distill.job = ''
       distill.doing = 0
       saveState()
+      releaseJobLease()
     }
   }
 
@@ -2499,8 +2696,9 @@ Leave out anything you would not change. If nothing should change, answer {}.`
           }\n\nExisting recent:\n${existing?.recent || '(none)'}\n\nConversations:\n\n${text}`
         }
       ],
-      { model, maxTokens: 1600 }
+      { model, maxTokens: jsonMaxTokens }
     )
+    ensureNotTruncated(reply, '项目总结')
     const obj = jsonFrom(reply.content, 'object')
     if (!obj) throw new Error('模型输出无法解析为项目总结 JSON')
     const summary = String(obj.summary ?? '').trim()
@@ -2625,8 +2823,13 @@ Leave out anything you would not change. If nothing should change, answer {}.`
     }
   }
 
-  async function runDreamJob() {
-    if (distill.running) return
+  async function runDreamJob(alreadyLeased = false) {
+    if (distill.running) {
+      if (alreadyLeased) releaseJobLease()
+      return
+    }
+    if (!alreadyLeased && !renewJobLease('dream')) return
+    syncFromDisk()
     distill.running = true
     distill.job = 'dream'
     distill.dreamError = ''
@@ -2644,6 +2847,7 @@ Leave out anything you would not change. If nothing should change, answer {}.`
         scopes.push({ scope: 'project', projectId: p.id, name: p.name })
       }
       for (const sc of scopes) {
+        if (!renewJobLease('dream')) throw new Error('另一个宿主已接管整理任务，本轮中止')
         const rows = all(
           `SELECT id, kind, content, status, updated_at, created_at, access_count FROM memories
             WHERE deleted = 0 AND status IN ('active','candidate') AND locked = 0 AND scope = ?
@@ -2665,13 +2869,10 @@ Leave out anything you would not change. If nothing should change, answer {}.`
             { role: 'system', content: DREAM_PROMPT },
             { role: 'user', content: `Scope: ${sc.name}\n\nMemories:\n${list}` }
           ],
-          { model, maxTokens: 1400 }
+          { model, maxTokens: jsonMaxTokens }
         )
-        const obj = jsonFrom(reply.content, 'object')
-        if (!obj) continue
+        const { merges, archives } = parseDreamReply(reply)
         const byNum = new Map(rows.map((r, i) => [i + 1, r]))
-        const merges = Array.isArray(obj.merge) ? obj.merge : []
-        const archives = Array.isArray(obj.archive) ? obj.archive : []
         const applied = []
         db.tx(() => {
           for (const m of merges) {
@@ -2779,6 +2980,7 @@ Leave out anything you would not change. If nothing should change, answer {}.`
       distill.running = false
       distill.job = ''
       saveState()
+      releaseJobLease()
     }
   }
 
@@ -2787,6 +2989,7 @@ Leave out anything you would not change. If nothing should change, answer {}.`
   // 原样保留（宁可少恢复，也不覆盖用户之后的决定）。
   function undoDream() {
     if (distill.running) return { ok: false, error: '整理正在进行，等它结束再撤销' }
+    syncFromDisk()
     const changes = tidyChanges()
     if (changes.length === 0) return { ok: false, error: '没有可撤销的整理记录' }
     let restored = 0
@@ -2874,6 +3077,7 @@ Leave out anything you would not change. If nothing should change, answer {}.`
   }
 
   async function distillState() {
+    syncFromDisk()
     let models = []
     try {
       models = await llm.models()
@@ -2926,6 +3130,7 @@ Leave out anything you would not change. If nothing should change, answer {}.`
   }
 
   async function setDistill(args = {}) {
+    syncFromDisk()
     if (typeof args.on === 'boolean') distill.on = args.on
     if (typeof args.autoDigest === 'boolean') distill.autoDigest = args.autoDigest
     if (typeof args.dream === 'boolean') {
@@ -2971,13 +3176,19 @@ Leave out anything you would not change. If nothing should change, answer {}.`
 
   function runDistill() {
     if (distill.running) return { ok: false, running: true }
-    void runDistillJob()
+    if (!renewJobLease('distill')) {
+      return { ok: false, running: true, error: '另一个宿主正在蒸馏记忆，等它结束再试' }
+    }
+    void runDistillJob(true)
     return { ok: true, started: true }
   }
 
   function runDream() {
     if (distill.running) return { ok: false, running: true }
-    void runDreamJob()
+    if (!renewJobLease('dream')) {
+      return { ok: false, running: true, error: '另一个宿主正在整理记忆，等它结束再试' }
+    }
+    void runDreamJob(true)
     return { ok: true, started: true }
   }
 
@@ -3002,8 +3213,13 @@ Leave out anything you would not change. If nothing should change, answer {}.`
     )
   }
 
-  async function runDigestJob() {
-    if (distill.running) return
+  async function runDigestJob(alreadyLeased = false) {
+    if (distill.running) {
+      if (alreadyLeased) releaseJobLease()
+      return
+    }
+    if (!alreadyLeased && !renewJobLease('digest')) return
+    syncFromDisk()
     distill.running = true
     distill.job = 'digest'
     distill.digestError = ''
@@ -3014,6 +3230,7 @@ Leave out anything you would not change. If nothing should change, answer {}.`
       const model = await llm.resolveModel(distill.model)
       if (!model) throw new Error('没有可用模型')
       for (const project of digestCandidates().slice(0, 3)) {
+        if (!renewJobLease('digest')) throw new Error('另一个宿主已接管总结任务，本轮中止')
         try {
           const result = await generateDigestById(project.id)
           if (result?.ok) {
@@ -3035,12 +3252,16 @@ Leave out anything you would not change. If nothing should change, answer {}.`
       distill.running = false
       distill.job = ''
       saveState()
+      releaseJobLease()
     }
   }
 
   function runDigest() {
     if (distill.running) return { ok: false, running: true }
-    void runDigestJob()
+    if (!renewJobLease('digest')) {
+      return { ok: false, running: true, error: '另一个宿主正在生成项目总结，等它结束再试' }
+    }
+    void runDigestJob(true)
     return { ok: true, started: true }
   }
 
@@ -3062,24 +3283,30 @@ Leave out anything you would not change. If nothing should change, answer {}.`
     }
   }
 
+  // 调度 tick：先同步磁盘配置（页面可能在别的宿主上改了模型/开关），
+  // 只由拿到调度租约的宿主跑定时任务；租约在每次 tick 续期。
+  function schedulerTick() {
+    try {
+      syncFromDisk()
+      if (!claimSchedulerLease()) return
+      syncFromDisk()
+      if (distill.running) return
+      if (distill.digestOn && digestCandidates().length > 0) {
+        void runDigestJob()
+        return
+      }
+      if (dueDream()) void runDreamJob()
+    } catch {
+      /* 定时器不能把宿主带崩 */
+    }
+  }
+
   let tickTimeout = null
   let tickInterval = null
   if (!inMemory) {
-    const tick = () => {
-      try {
-        if (distill.running) return
-        if (distill.digestOn && digestCandidates().length > 0) {
-          void runDigestJob()
-          return
-        }
-        if (dueDream()) void runDreamJob()
-      } catch {
-        /* 定时器不能把宿主带崩 */
-      }
-    }
-    tickTimeout = setTimeout(tick, 60_000)
+    tickTimeout = setTimeout(schedulerTick, 60_000)
     tickTimeout.unref?.()
-    tickInterval = setInterval(tick, 10 * 60_000)
+    tickInterval = setInterval(schedulerTick, 10 * 60_000)
     tickInterval.unref?.()
   }
 
@@ -3127,6 +3354,8 @@ Leave out anything you would not change. If nothing should change, answer {}.`
     recallConfig,
     // 网关钩子成功注入一次续接包时调用（同一会话复用缓存块不重复计）
     noteInjection,
+    // 测试用：立刻跑一次调度检查（正常由内部定时器调用）
+    schedulerTick,
     async call(name, args = {}, callOptions = {}) {
       const handler = handlers[name]
       if (!handler) throw new Error(`内置存储不支持工具 ${name}`)
@@ -3154,6 +3383,8 @@ Leave out anything you would not change. If nothing should change, answer {}.`
       tickTimeout = null
       tickInterval = null
       if (appReadCacheDir) clearAppReadCache(appReadCacheDir)
+      releaseSchedulerLease()
+      if (!distill.running) releaseJobLease()
       db.close()
     }
   }

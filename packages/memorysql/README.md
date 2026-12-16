@@ -144,6 +144,10 @@ magpie plugin dump     # 看钩子/选项
 
 整理完可以点「撤销上次整理」：合并出来的新记忆删掉、被合并/归档的恢复原状态（候选仍回候选）。只撤销整理之后没人动过的条目——你改过、置顶、删掉或又归档过的会保留，并在状态行说明保留了几项。撤销记录存在库里的 `tidy_changes`（和每次合并/归档同一事务），后面的作用域失败或宿主重启都还能撤；`distill.json` 只放展示状态，读坏时先备份成 `.bad-<时间>` 再用默认值，不会悄悄覆盖。
 
+整理/项目总结的 JSON 输出必须完整：输出达到 token 上限（`finish_reason=length`）、没有可解析的 JSON 或结构不符合约定时会明确报错，**不推进成功时间**（下一轮再试）；只有合法的 `{}` 才算无需修改。推理模型默认自动用最低可用推理档位（`reasoning_effort=low`），JSON 任务输出预算默认 4096 token（`jsonMaxTokens`，`reasoningEffort` 可覆盖）。
+
+多个宿主（桌面端 + 多个 `magpie web`）共用同一个 `dataDir` 时：调度定时任务用 SQLite 租约选一个宿主执行，租约正常关闭即释放、过期可接管；任务租约阻止两个宿主同时整理；`distill.json` 合并写回（没改过的字段以磁盘为准），旧宿主的后台任务不会用旧模型覆盖页面刚改的设置。
+
 ### 4. 工具
 
 工具只在「插件工具」这个内置插件开着时提供（有工具插件时它自动开）。它们也会自动成为 Library 里的一个 MCP 服务器，可按 agent 开关，或走 MCP 路由（名字变成 `memorysql__search` 这种）。
@@ -210,6 +214,8 @@ CORS，别的站点就算嵌一个 sandbox 也读不到 token，不能直连 loo
 | `recallRemote` | `false` | 远程/网关密钥请求也注入 |
 | `captureRemote` | `false` | 远程/网关密钥请求也回写 |
 | `pagePort` | `3517` | 页面服务端口 |
+| `reasoningEffort` | `""` | 整理/蒸馏/总结的推理档位（`reasoning_effort`）；空 = 推理模型自动用最低可用档位（通常 `low`），也可填 `low`/`medium`/`high`/`none` |
+| `jsonMaxTokens` | `4096` | 整理/蒸馏/项目总结这类 JSON 任务的输出 token 上限（512–32768）；输出被截断（`finish_reason=length`）会报错且不推进成功时间 |
 | `port` / `endpoint` | `8642` / `""` | 仅 `backend: "app"`：MemorySQL MCP 端口/显式端点 |
 
 ### 什么时候用 `backend: "app"`
