@@ -1,6 +1,6 @@
-// A tool magpie offers every agent (its MCP server
-// /mcp/magpie/tools, as modellens_probe). Arguments are JSON Schema,
-// so the package needs no zod and no other dependency.
+// Tools magpie offers every agent (its MCP server
+// /mcp/magpie/tools, as modellens_probe and modellens_status). Arguments
+// are JSON Schema, so the package needs no zod and no other dependency.
 //
 // The tool deliberately accepts no base_url and no credential: it
 // only ever probes magpie's own gateway (MAGPIE_ADDR / MAGPIE_KEY
@@ -13,6 +13,7 @@
 // ({"allow_probing": true}) and only for the few models the caller
 // names explicitly — there is no "probe everything advertised".
 import { MAX_MODELS, probe } from "./probe.mjs"
+import { MAX_STATUS_MODELS, readStatus } from "./status.mjs"
 
 export const ModellensTools = async (_input, options) => ({
   tool: {
@@ -45,6 +46,29 @@ export const ModellensTools = async (_input, options) => ({
           signal: ctx?.abort,
           allowProbing: options?.allow_probing === true,
         })
+      },
+    },
+    status: {
+      description:
+        "Read the cached model-health status written by ModelLens's monitor on this computer: " +
+        "the gateway summary and, when given, named models with state (alive/down/unknown), failure class, " +
+        "evidence (probe or real usage), last success and next due time. Zero network calls and zero tokens. " +
+        "This is the monitor's last recorded state, not a live check: check updated_at and age_s, and call " +
+        "modellens_probe when a fresh answer is needed. Works even when probing is off.",
+      args: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          models: {
+            type: "array",
+            items: { type: "string" },
+            maxItems: MAX_STATUS_MODELS,
+            description: `Optional model ids to look up (up to ${MAX_STATUS_MODELS}); omit for the gateway summary`,
+          },
+        },
+      },
+      async execute(args) {
+        return readStatus(args || {}, { options })
       },
     },
   },

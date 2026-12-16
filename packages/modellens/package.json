@@ -1,8 +1,9 @@
 {
-  "description": "Check a few named models on request: one tiny real completion each through magpie's gateway, classified healthy/dead/quota_blocked/auth/error with latency, as a tool for any agent through magpie's MCP server. Off until the user opts in.",
+  "description": "Model health for any agent through magpie's MCP server: zero-token status from a local ModelLens monitor status.json, plus opt-in on-request probing of a few named models through magpie's gateway (classified healthy/dead/quota_blocked/auth/error with latency).",
   "files": [
     "index.mjs",
     "probe.mjs",
+    "status.mjs",
     "README.md"
   ],
   "keywords": [
@@ -14,7 +15,9 @@
     "modellens",
     "probe",
     "health-check",
-    "gateway"
+    "gateway",
+    "status",
+    "zero-token"
   ],
   "license": "MIT",
   "main": "./index.mjs",
@@ -25,10 +28,11 @@
     "url": "git+https://github.com/magpie-community/plugins.git"
   },
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "magpie": {
     "options": {
-      "allow_probing": false
+      "allow_probing": false,
+      "status_file": "~/.config/magpie/modellens/status.json"
     }
   }
 }
