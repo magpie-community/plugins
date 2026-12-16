@@ -83,6 +83,8 @@ Studio 套餐的并发上限是 12 个请求。Claude Code / ZCode 同时跑多�
 
 Studio 的 `/studio/stream` 请求体上限实测是 1 MiB，超过会直接返回 400 `INVALID_REQUEST: invalid request body`（插件此前按 502 显示），即使模型名义上下文窗口更大也一样。v0.4.6 起插件会把发往 Studio 的 JSON 控制在 1 MiB 以内（按 UTF-8 字节计算）：从最旧的消息开始丢弃历史，并在 `content` 里标注省略了多少条；最新一条消息过大时保留头尾、截断中间；`system_prompt` 里的工具桥接说明优先保留。因此超长会话继续对话时，较早的历史会被省略，这是 Studio 接口本身的限制。
 
+Studio 的输入安全审查在长请求上偶尔会超时返回 `502 INTERNAL: safety review failed`。v0.4.7 起遇到这个错误会自动把请求体降到 512 KiB 再重试一次，进一步省略较早历史以避开超时。
+
 ## 用量统计
 
 正常的 Studio 流末尾有 `final` 事件，插件会把准确的 `tokens_in / tokens_out / cached_tokens` 交给 magpie。原生工具调用被提前拦截、等不到 `final` 的请求，插件会用字符数估算 token（包括 Studio 服务端约 1400 token 的固定系统开销）；`cached_tokens` 按与最近同账号请求的最长公共前缀估算（加上 Studio 固定系统提示约 1024 token），让 magpie 的缓存命中率也有数据。准确的请求仍用 Studio 的 `final` 数据；估算请求的 token 与缓存数是近似值。

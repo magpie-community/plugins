@@ -633,6 +633,54 @@ test("provider fetch retries CENSORED by moving system prompt into content", asy
   })
 })
 
+test("provider fetch retries safety review failures with a smaller payload", async () => {
+  const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
+  const sse =
+    'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n' +
+    'data: {"type":"text_delta","data":{"delta":"ok"}}\n\n' +
+    'data: {"type":"message_stop","data":{"status":"MESSAGE_STATUS_SUCCESS"}}\n\n' +
+    'data: {"type":"final","data":{"usage":{"tokens_in":"10","tokens_out":"2","cached_tokens":"0"}}}\n\n' +
+    'data: {"type":"done","data":{"final_status":"MESSAGE_STATUS_SUCCESS"}}\n\n'
+  const streamBodies = []
+  const fetchMock = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes("CreateConversation")) return jsonResponse({ conversation: { conversation_id: "c1" } })
+    if (u.includes("DeleteConversation")) return jsonResponse({})
+    if (u.includes("/studio/stream")) {
+      streamBodies.push(JSON.parse(init.body))
+      if (streamBodies.length === 1) return jsonResponse({ biz_code: "INTERNAL", message: "safety review failed" }, 502)
+      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    throw new Error("unexpected request " + u)
+  }
+  const messages = [{ role: "system", content: "be brief" }]
+  for (let i = 0; i < 20; i += 1) {
+    messages.push({ role: "user", content: `OLD_${i} ` + "u".repeat(50000) })
+    messages.push({ role: "assistant", content: `ASSIST_${i} ` + "a".repeat(50000) })
+  }
+  messages.push({ role: "user", content: "LATEST_SAFETY" })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
+    const auth = { type: "api", key: "test-key", metadata: { site: "cn", login } }
+    const loader = await plugin.auth.loader(async () => auth)
+    const res = await loader.fetch("https://studio.stepfun.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "step-5", stream: false, messages }),
+    })
+    assert.equal(res.status, 200)
+    const out = await res.json()
+    assert.equal(out.choices[0].message.content, "ok")
+    assert.equal(streamBodies.length, 2)
+    const firstBytes = Buffer.byteLength(JSON.stringify(streamBodies[0]))
+    const secondBytes = Buffer.byteLength(JSON.stringify(streamBodies[1]))
+    assert.ok(firstBytes <= 1024 * 1024)
+    assert.ok(secondBytes <= 512 * 1024)
+    assert.ok(secondBytes < firstBytes)
+    assert.match(streamBodies[1].chat.content, /LATEST_SAFETY$/)
+    assert.match(streamBodies[1].chat.content, /OLDER CONVERSATION OMITTED/)
+  })
+})
+
 test("missing, malformed and non-tool JSON are handled without throwing", () => {
   assert.equal(_internal.parseToolCallBlock("not json", new Set(["Read"])), undefined)
   assert.equal(_internal.parseToolCallBlock('{"name":"Read"}', new Set(["Read"])).name, "Read")
