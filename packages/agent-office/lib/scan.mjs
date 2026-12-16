@@ -18,7 +18,7 @@ const GUARD_BYTES = 64 // bounded prefix/end witnesses catch truncate-and-regrow
 // decoding all of it each 1.5 s tick is wasteful while it is being written.
 // The cap keeps a pathological file from stalling a tick, and an active one
 // is decoded at most once every ZSTD_EVERY: its last facts stand meanwhile.
-const ZSTD_MAX = 8 * 1024 * 1024
+const ZSTD_MAX = 64 * 1024 * 1024
 const ZSTD_EVERY = 4000
 const META_MAX = 256 * 1024 // state.json / summary.json remain small
 const USAGE_MAX = 32 * 1024 * 1024 // usage.json grows with every recorded turn
