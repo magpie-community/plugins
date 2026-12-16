@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 
@@ -355,12 +356,17 @@ export class Session {
     })().finally(() => (this.renewing = null)))
   }
   async ask(prompt, { model = {}, signal, onUpdate } = {}) {
-    if (!["gemini-neon", "gemini-4-hydrogen"].includes(slug(model.name))) return this.generate(prompt, { model, signal, onUpdate })
+    if (!["gemini-auto", "gemini-neon", "gemini-4-hydrogen"].includes(slug(model.name))) return this.generate(prompt, { model, signal, onUpdate })
     // An empty StreamGenerate acknowledgement can precede minutes of silence.
     // Retry only before the first output, never after text or reasoning begins.
     let failure
     const deadline = performance.now() + 180_000
     for (let attempt = 0; attempt < 4; attempt++) {
+      if (failure?.code === "gemini_failed") {
+        const pause = 3_000 * 2 ** (attempt - 1)
+        if (deadline - performance.now() < pause + 1_000) break
+        await sleep(pause, undefined, { signal })
+      }
       const delay = Math.min(90_000, deadline - performance.now())
       if (failure && delay < 1_000) break
       signal?.throwIfAborted()

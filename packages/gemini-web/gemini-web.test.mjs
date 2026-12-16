@@ -249,15 +249,49 @@ test("two silent generations exhaust the shared first-output budget", async () =
   } finally { jest.useRealTimers() }
 })
 
+// Let the mocked HTTP streams drain between retry timers.
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
+async function withBackoff(run) {
+  jest.useFakeTimers()
+  try {
+    const result = run()
+    for (const delay of [3000, 6000, 12000]) {
+      await nextTurn()
+      jest.advanceTimersByTime(delay)
+    }
+    return await result
+  } finally { jest.useRealTimers() }
+}
+
 test("Hydrogen retries a canned failure before output and stops after four failures", async () => {
   const model = { name: "4 Hydrogen" }
   for (const recover of [true, false]) {
     const g = fakeGoogle({ generate: () => [recover && g.generates().length === 4 ? PONG : reply(PONG, FAILED)] })
-    const result = new Session({ fetchImpl: g }).ask("ping", { model })
+    const result = withBackoff(() => new Session({ fetchImpl: g }).ask("ping", { model }))
     if (recover) expect((await result).text).toBe("pong")
     else await expect(result).rejects.toMatchObject({ code: "gemini_failed", status: 422 })
     expect(g.generates()).toHaveLength(4)
   }
+})
+
+test("Auto waits before retrying and honors cancellation during backoff", async () => {
+  jest.useFakeTimers()
+  try {
+    const s = new Session(), caller = new AbortController()
+    let calls = 0
+    s.generate = async () => {
+      calls++
+      throw new GeminiError("failed", { code: "gemini_failed" })
+    }
+    const result = s.ask("ping", { model: MODELS["gemini-auto"], signal: caller.signal })
+    await nextTurn()
+    jest.advanceTimersByTime(2999)
+    expect(calls).toBe(1)
+    caller.abort()
+    await expect(result).rejects.toMatchObject({ name: "AbortError" })
+    jest.advanceTimersByTime(1000)
+    expect(calls).toBe(1)
+  } finally { jest.useRealTimers() }
 })
 
 test("Neon never retries after output, caller cancellation or a rate limit", async () => {
@@ -816,8 +850,8 @@ test("a refusal goes back as an HTTP error, not a 200 stream", async () => {
 test("the failure text goes back as an HTTP error, streamed or not (#1968)", async () => {
   for (const stream of [true, false]) {
     const { ask } = await load(fakeGoogle({ generate: () => [reply(PONG, FAILED)] }), SIGNED_IN)
-    const res = await ask({ model: "gemini-auto", stream, messages: [{ role: "user", content: "ping" }] })
-    expect(res.status).toBe(502)
+    const res = await withBackoff(() => ask({ model: "gemini-auto", stream, messages: [{ role: "user", content: "ping" }] }))
+    expect(res.status).toBe(422)
     const j = await res.json()
     expect(j.error.type).toBe("gemini_failed")
     expect(j.error.message).toContain(FAILED)
