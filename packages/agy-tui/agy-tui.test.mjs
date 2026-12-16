@@ -444,12 +444,11 @@ describe("promptOf", () => {
     const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/only; the message has audio \(wav\)$/)
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(TAKES)
-    expect(one({ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } })).toThrow(/the message has a PDF$/)
     expect(one({ type: "file", file: { file_data: "data:audio/mpeg;base64,AAAA" } })).toThrow(/the message has audio \(audio\/mpeg\)$/)
     expect(one({ type: "file", file: { file_data: "data:text/plain;base64,aGk=" } })).toThrow(/a file of type text\/plain$/)
     expect(one({ type: "file", file: { file_id: "file-123" } })).toThrow(/a file by its id$/)
-    expect(one({ type: "input_file", file_data: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf" })).toThrow(/a PDF$/)
-    expect(one({ type: "file", data: "JVBERi0=", mediaType: "application/pdf" })).toThrow(/a PDF$/)
+    expect(one({ type: "file", file: { file_url: "https://example.invalid/doc.pdf", filename: "doc.pdf" } })).toThrow(/not a link to one$/)
+    expect(one({ type: "file", file: { file_data: "data:application/pdf;base64,bm90LWEtcGRm" } })).toThrow(/a PDF that can't be read$/)
     expect(one({ type: "document" })).toThrow(/a document part$/)
   })
   test("a file magpie could only name in words, in the last message, is refused; in an earlier one it stays", () => {
@@ -1780,7 +1779,7 @@ describe("attaching", () => {
     expect(attached("> /t/a/image-1.png")).toBe(0)
   })
   test("Gemini's and Claude's models say they take images, Gemini's videos too, others say nothing", () => {
-    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: false })
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: true })
     expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false })
     expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
   })
