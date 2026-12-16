@@ -64,20 +64,33 @@ button:hover:not(:disabled) { background: var(--card-2); }
 .card-head .ghost { padding: 1px 6px; font-size: 11px; }
 .top-card { margin-bottom: 10px; }
 .top-card .card-head p, #top-empty, #top-skills small { color: var(--muted); font-size: 11px; }
-#top-skills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); list-style: none; margin: 0; padding: 0; }
-#top-skills li { padding: 8px 11px; }
-#top-skills li + li { border-left: 1px solid var(--line); }
-.top-item { display: flex; align-items: baseline; gap: 7px; }
-.top-item strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.top-rank { color: var(--muted); font-size: 11px; }
-.top-share { color: var(--accent); margin-left: auto; font-weight: 660; font-variant-numeric: tabular-nums; }
+#top-skills {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end;
+  gap: 5px; max-width: 740px; list-style: none; margin: 0 auto; padding: 12px 11px;
+}
+#top-skills li { grid-row: 1; min-width: 0; text-align: center; }
+#top-skills li:nth-child(1) { grid-column: 2; --step-height: 70px; --medal: light-dark(#875707, #f2c970); }
+#top-skills li:nth-child(2) { grid-column: 1; --step-height: 53px; --medal: light-dark(#53677f, #b8c8dd); }
+#top-skills li:nth-child(3) { grid-column: 3; --step-height: 37px; --medal: light-dark(#905639, #e3a887); }
+.top-item { padding: 0 clamp(4px, 1.7vw, 18px) 7px; }
+.top-item strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-metrics { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 0 6px; }
+.top-share { font-size: 18px; font-weight: 670; font-variant-numeric: tabular-nums; }
+.top-step {
+  display: grid; place-items: center; height: var(--step-height); border-radius: 7px 7px 2px 2px;
+  border: 1px solid color-mix(in srgb, var(--medal) 32%, var(--line));
+  border-top: 3px solid color-mix(in srgb, var(--medal) 65%, var(--line));
+  background: linear-gradient(color-mix(in srgb, var(--medal) 17%, var(--card)), color-mix(in srgb, var(--medal) 7%, var(--card)));
+  color: var(--medal); font-size: 22px; line-height: 1; font-weight: 700;
+}
+#top-skills li:first-child .top-step { font-size: 29px; }
 #top-skills meter {
   appearance: none; display: block; width: 100%; height: 5px; margin: 5px 0 2px;
   background: var(--seg-track); border: 0; border-radius: 3px;
 }
 #top-skills meter::-webkit-meter-bar { background: var(--seg-track); border: 0; border-radius: 3px; }
-#top-skills meter::-webkit-meter-optimum-value { background: var(--accent); border-radius: 3px; }
-#top-skills meter::-moz-meter-bar { background: var(--accent); border-radius: 3px; }
+#top-skills meter::-webkit-meter-optimum-value { background: var(--medal); border-radius: 3px; }
+#top-skills meter::-moz-meter-bar { background: var(--medal); border-radius: 3px; }
 #top-empty { padding: 10px 11px; }
 .agent-list { padding: 4px 8px 6px; }
 .agent-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 7px; width: 100%; padding: 5px 6px; text-align: left; border-color: transparent; }
@@ -129,8 +142,6 @@ dialog::backdrop { background: #0005; }
 @media (max-width: 700px) {
   main { padding: 10px 8px 18px; }
   .overview { grid-template-columns: 1fr; }
-  #top-skills { grid-template-columns: 1fr; }
-  #top-skills li + li { border-left: 0; border-top: 1px solid var(--line); }
   .summary div { padding: 8px; }
   .summary dd { font-size: 19px; }
   th, td { padding: 6px; }
