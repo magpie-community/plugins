@@ -23,6 +23,13 @@ const DEFAULT_ADDR = "127.0.0.1:3425"
 // starting new models once the budget is spent and says so.
 export const TOTAL_BUDGET_MS = 45000
 const MAX_TIMEOUT_MS = 15000
+// A one-token cap makes a reasoning model return nothing while it is still
+// alive: the budget is spent on thinking and no content comes back. Give it
+// room for a short answer plus thinking; the prompt keeps the answer itself
+// at a few characters. If it still returns no content, call it error
+// (inconclusive), never dead.
+export const PROBE_PROMPT = "Reply with exactly: OK"
+export const PROBE_MAX_TOKENS = 512
 
 const trimSlash = (u) => String(u).replace(/\/+$/, "")
 
@@ -64,8 +71,8 @@ export async function probeOne(baseUrl, model, { apiKey, timeoutMs = 15000, fetc
       headers: headers(apiKey),
       body: JSON.stringify({
         model,
-        messages: [{ role: "user", content: "ping" }],
-        max_tokens: 1,
+        messages: [{ role: "user", content: PROBE_PROMPT }],
+        max_tokens: PROBE_MAX_TOKENS,
         stream: false,
       }),
       signal: combineSignal(signal, timeoutMs),

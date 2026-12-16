@@ -726,8 +726,8 @@
     "kind": "tools",
     "community": true,
     "summary": {
-      "en": "Check a few named models on request: one tiny real completion each, serially, on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency. Off by default until the user opts in; never probes the whole advertised list.",
-      "zh": "按需查几个指定模型：串行对每个模型发一个极小真实请求（走 magpie 自身本地网关），分类为 healthy/dead/quota_blocked/auth/error 并给出延迟。默认关、需用户 opt-in；绝不全量探宣称在册的名单。"
+      "en": "Model health for any agent: zero-token status from a local ModelLens monitor (summary and named-model state, failure class, evidence and freshness), plus opt-in on-request probing of a few named models through magpie's own gateway (one real completion each, serially, classified with latency). Probing never covers the whole advertised list.",
+      "zh": "给任意 Agent 的模型健康工具：读取本机 ModelLens monitor 的 status.json，零 token 返回摘要与指定模型的状态、失败类别、证据来源和新鲜度；另可 opt-in 按需串行探测几个指定模型（走 magpie 自身网关，各发一次真实补全并分类、给出延迟）。探测绝不全量覆盖宣称在册的名单。"
     }
   },
   { "package": "bohrium-bridge", "name": "Bohrium Bridge · 玻尔模型网关", "providers": ["bohrium"],
