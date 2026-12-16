@@ -54,7 +54,7 @@ const ROWS = [
 
 describe.skipIf(process.platform === "win32")("the account's quota, as `agy usage` tells it", () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-usage-")))
-  const state = path.join(tmp, "state")
+  const state = path.join(tmp, "state with spaces")
   const id = "abcdef0123456789"
   const other = "0123456789abcdef"
   const homeOf = (i) => path.join(state, "agy-tui", "accounts", i)
@@ -70,7 +70,9 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     fs.writeFileSync(file, [
       "#!/bin/sh",
       `if [ "$1" = --version ]; then echo ${version}; exit 0; fi`,
-      `echo "$* | $HOME | $PWD" >> '${log}'`,
+      // Join argv on tabs so --gemini_dir stays one argument even with spaces.
+      `IFS='\t'`,
+      `printf '%s | %s | %s\\n' "$*" "$HOME" "$PWD" >> '${log}'`,
       `if [ "$1" = --gemini_dir ] && [ -f '${tmp}/ownfails' ]; then echo 'Error: unknown flag: --gemini_dir' >&2; exit 1; fi`,
       `[ -f '${tmp}/slow' ] && sleep 1`,
       // an account whose read is held: agy waits for the test's go, then
@@ -108,7 +110,9 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
       await Bun.sleep(20)
     }
   }
-  const held = () => runs().filter((r) => r.startsWith("usage "))
+  const held = () => runs().filter((r) => r.startsWith("usage\t"))
+  const usageArgs = ["usage", "--output-format", "json"]
+  const recordedArgs = () => runs().map((r) => r.split(" | ")[0].split("\t"))
   // REPORT with its windows resetting days from now: a reading kept past a
   // window's reset says too much, and isn't kept
   const ahead = () => {
@@ -137,7 +141,7 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     const [run] = runs()
     expect(runs()).toHaveLength(1)
     const [args, home, cwd] = run.split(" | ")
-    expect(args).toBe("usage --output-format json")
+    expect(args.split("\t")).toEqual(usageArgs)
     expect(home).toBe(homeOf(id))
     expect(cwd).not.toBe(homeOf(id))
     expect(fs.existsSync(cwd)).toBe(false) // its folder is gone after
@@ -344,9 +348,9 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     expect(u.windows.filter((w) => !w.model)).toHaveLength(4)
     expect(runs()).toHaveLength(1)
     const [args, ranHome] = runs()[0].split(" | ")
-    const [flag, own, ...rest] = args.split(" ")
+    const [flag, own, ...rest] = args.split("\t")
     expect(flag).toBe("--gemini_dir")
-    expect(rest.join(" ")).toBe("usage --output-format json")
+    expect(rest).toEqual(usageArgs)
     expect(ranHome).toBe(home)
     expect(own.startsWith(home)).toBe(false)
     expect(fs.realpathSync(path.join(own, "antigravity-cli", "antigravity-oauth-token"))).toBe(fs.realpathSync(tokenFile(home)))
@@ -360,7 +364,7 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
       said({ stdout: JSON.stringify(REPORT) })
       const again = await usage(acct)
       expect(again.error).toBeUndefined()
-      expect(runs().map((r) => r.split(" | ")[0])).toEqual([`--gemini_dir ${own} usage --output-format json`, "usage --output-format json"])
+      expect(recordedArgs()).toEqual([["--gemini_dir", own, ...usageArgs], usageArgs])
     } finally {
       fs.rmSync(path.join(tmp, "ownfails"), { force: true })
     }
@@ -369,7 +373,7 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     token(USAGE_DIR_RENEW_MS - 60 * 1000)
     said({ stdout: JSON.stringify(REPORT) })
     await usage(acct)
-    expect(runs().map((r) => r.split(" | ")[0])).toEqual(["usage --output-format json"])
+    expect(recordedArgs()).toEqual([usageArgs])
   })
 })
 
