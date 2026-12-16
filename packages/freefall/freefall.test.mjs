@@ -14,6 +14,8 @@ test("agent descriptor points magpie at Freefall's config", () => {
   assert.equal(agent.id, "freefall");
   assert.equal(agent.bin, "freefall");
   assert.equal(agent.config, "~/.config/freefall/config.toml");
+  // App-only installs have no ~/.config/freefall; detect via the app folder.
+  assert.equal(agent.dir, "~/Library/Application Support/Freefall");
   assert.equal(agent.model, "provider");
   // Freefall's planner spec is "vendor:model"; magpie's id is the model.
   assert.equal(agent.prefix, "openai-compatible:");
@@ -28,6 +30,7 @@ test("connect wires base URL and key env name, never a key value", () => {
   assert.deepEqual(out, {
     "base_urls.openai-compatible": "http://127.0.0.1:3425/v1",
     "keys.openai-compatible": "OPENAI_COMPATIBLE_API_KEY",
+    decider: "structured:openai-compatible:claude/claude-opus-5-5",
   });
   assert.ok(!JSON.stringify(out).includes(gateway.key));
 });

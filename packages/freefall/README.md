@@ -54,7 +54,7 @@ freefall doctor --ping --ping-spec "openai-compatible:claude/claude-opus-5-5"
 ## Limitations
 
 - **The macOS app's model picker overrides `config.toml`.** Freefall.app has a fixed provider list and starts its brain with `--provider` from its own picker, which wins over the config file this plugin writes. So the plugin drives the CLI (`freefall run`, `freefall mcp`) and a brain you start yourself: run `freefall serve` in a terminal and the app will connect to it instead of starting its own. The clean fix is a "Magpie" entry in Freefall's `BrainLaunch.providers` (vendor `openai-compatible`, models from the gateway's `/v1/models`) — no brain-side changes needed.
-- **The decision model is not wired.** Freefall's safety decider defaults to `openai:gpt-6-luna`. Without an OpenAI key, set `decider = "structured:openai-compatible:<model>"` to decide through magpie, or `decider = "local"` for the offline heuristic. The plugin deliberately does not replace your safety checker.
+- **The safety decider follows the planner.** Freefall's decider defaults to `openai:gpt-6-luna`, which needs an OpenAI key; the plugin writes `decider = "structured:openai-compatible:<model>"` for the model you picked, so decisions also go through magpie. Prefer the offline heuristic? Set `decider = "local"` after connecting (magpie rewrites it on the next model pick).
 - **Speech-to-text and Live mode stay direct.** STT can be pointed at magpie manually (`stt = "openai-compatible:<transcription model>"`, see `GET /v1/models?kind=transcription`). Live mode is a realtime WebSocket session (Gemini Live / OpenAI Realtime); the gateway's chat translation does not cover it.
 - **The picker lists text-only models too.** magpie agent plugins have no model-filter hook, so every chat model is offered. Choose one that accepts images.
 
@@ -70,3 +70,32 @@ Verified against magpie `baf6f86` and Freefall `b015caa` (0.2.0), 2026-12-16.
 ## License
 
 MIT. Not affiliated with magpie or Freefall.
+
+## Troubleshooting (app-only installs)
+
+- **Freefall does not appear on magpie's Agents page.** Fixed in 0.1.1
+  (detection uses the app's Application Support folder). On 0.1.0,
+  `mkdir -p ~/.config/freefall` makes it appear.
+- **`freefall: command not found`.** Installing only Freefall.app puts no CLI
+  on PATH. Wrap the brain bundled in the app:
+
+  ```sh
+  mkdir -p ~/.local/bin
+  cat > ~/.local/bin/freefall <<'EOF'
+  #!/bin/sh
+  exec "/Applications/Freefall.app/Contents/Resources/brain/python/bin/python3" -m freefall.cli "$@"
+  EOF
+  chmod +x ~/.local/bin/freefall
+  ```
+
+  Note the entry point is `freefall.cli`; `-m freefall` fails (no
+  `__main__` in the bundled package). Make sure `~/.local/bin` is on PATH.
+- **The app shows "Not connected" or ignores the magpie model.** Turn off
+  "Start the brain automatically" in Freefall Settings, start the brain
+  yourself, then open the app:
+
+  ```sh
+  export OPENAI_COMPATIBLE_API_KEY=magpie-freefall
+  freefall doctor --ping --ping-spec "openai-compatible:<provider>/<model>"
+  freefall serve   # keep this terminal open
+  ```

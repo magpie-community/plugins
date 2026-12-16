@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/agent-freefall",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Freefall (voice + screen agent for macOS) as a magpie agent: pick any model magpie already maps, Freefall plans through the local gateway",
   "type": "module",
   "files": [

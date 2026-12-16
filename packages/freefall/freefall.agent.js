@@ -24,7 +24,10 @@ export const agent = {
   id: "freefall",
   name: "Freefall",
   bin: "freefall",
-  dir: "~/.config/freefall",
+  // Detection dir: the folder Freefall.app itself creates. App-only installs
+  // have no ~/.config/freefall (nothing creates it until config is written),
+  // so pointing dir there hides Freefall from the Agents page.
+  dir: "~/Library/Application Support/Freefall",
   config: "~/.config/freefall/config.toml",
   // Freefall's planner spec is "vendor:model"; magpie's model id
   // ("provider/model", or a routing group's "group/<name>") is the model.
@@ -36,7 +39,7 @@ export const agent = {
   // unless reasoning_effort is set in config.toml.
   effort: true,
   notice:
-    "Restart Freefall's brain to pick up the new model: quit and reopen the app, or restart `freefall serve`. Pick a model that can read images — Freefall plans from screenshots. The macOS app's own model picker overrides config.toml, so for the app either run `freefall serve` yourself and let the app connect to it, or see the plugin README.",
+    "Pick a model that can read images — Freefall plans from screenshots. For the macOS app: turn OFF 'Start the brain automatically' in Freefall Settings (its own picker overrides config.toml), run `freefall serve` in a terminal, then open the app so it connects to that brain. No `freefall` command? See the plugin README for a wrapper around the app bundle. 选择能读图的模型；App 里先关掉自动启动 brain，终端跑 freefall serve 后再开 App。",
   launch: {
     env: {
       OPENAI_COMPATIBLE_API_KEY: "{key}",
@@ -49,12 +52,17 @@ export const agent = {
   },
 };
 
-export function connect({ gateway }) {
+export function connect({ gateway, model }) {
   return {
     // [base_urls] openai-compatible = "http://127.0.0.1:3425/v1"
     "base_urls.openai-compatible": gateway.v1,
     // [keys] openai-compatible = "OPENAI_COMPATIBLE_API_KEY"
     // (the env var name Freefall reads the key from, never the key)
     "keys.openai-compatible": "OPENAI_COMPATIBLE_API_KEY",
+    // Safety decider on the same magpie model: Freefall's default decider
+    // needs an OpenAI key, which app-only / magpie-only users do not have.
+    ...(model?.id
+      ? { decider: `structured:openai-compatible:${model.id}` }
+      : {}),
   };
 }
