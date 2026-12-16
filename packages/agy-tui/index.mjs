@@ -519,6 +519,64 @@ function acpSelectValues(options) {
   return out
 }
 
+// TIER_PLANS, tierNameOf, tierPlan and servedIneligible mirror agy-cli
+// (packages/agy-cli/index.mjs): agy's `agy usage` reports no plan name, so
+// the account's plan comes from the tier `agy acp` session/new names
+// (_meta.antigravity.tier), kept beside its model list in magpie-models.json.
+export const TIER_PLANS = {
+  "g1-ultra-tier": "Google AI Ultra",
+  "g1-ultra-lite-tier": "Google AI Ultra",
+  "g1-pro-tier": "Google AI Pro",
+}
+
+function tierNameOf(name) {
+  if (typeof name !== "string") return null
+  const one = name.replace(/\s+/g, " ").trim()
+  return one ? one.slice(0, 80) : null
+}
+
+// tierPlan is the plan of a tier: TIER_PLANS' for one it lists (keeping
+// agy's suffix such as "Google AI Pro · Trial"), else the name agy acp
+// gave it, else none.
+export function tierPlan(tier, name) {
+  if (!tier) return undefined
+  if (Object.hasOwn(TIER_PLANS, tier)) {
+    const plan = TIER_PLANS[tier]
+    const given = tierNameOf(name)
+    if (given && given.startsWith(plan) && /^[^\p{L}\p{N}]/u.test(given.slice(plan.length))) return given
+    return plan
+  }
+  return tierNameOf(name) ?? undefined
+}
+
+const INELIGIBLE_READ = "agy reports that this account is not eligible for Antigravity."
+
+// servedIneligible words a usage read's eligibility refusal again for an
+// account agy acp named a tier for (plugins#1824, #2258).
+export function servedIneligible(plan) {
+  return `agy's usage command reports that this account is not eligible for Antigravity, while agy acp names a tier for it${plan ? ` (${plan})` : ""}. ` +
+    "magpie reads the quota only through agy's usage command and doesn't start agy's TUI for it (plugins#1824), so the card stays empty while that command refuses; /usage in agy's own TUI shows it. Chats don't go through that command."
+}
+
+// withTierPlan attaches the account's kept plan (and servedIneligible
+// note) to a usage reading without spawning agy acp (plugins#1824).
+export function withTierPlan(result, kept, fallbackPlan = "") {
+  if (!result || result.notRead || result.signIn === "expired") return result
+  const plan = tierPlan(kept?.tier, kept?.tierName) || (typeof fallbackPlan === "string" ? fallbackPlan.trim() : "")
+  let out = result
+  if (typeof out.error === "string" && out.error.startsWith(INELIGIBLE_READ) && kept?.tier) {
+    out = { ...out, error: servedIneligible(plan) + out.error.slice(INELIGIBLE_READ.length) }
+  }
+  if (plan && !out.plan) out = { ...out, plan }
+  return out
+}
+
+function parseAcpTier(session) {
+  const t = session?._meta?.antigravity?.tier
+  const id = typeof t?.id === "string" ? t.id.trim() : ""
+  return id ? { tier: id, tierName: tierNameOf(t?.name) } : { tier: null, tierName: null }
+}
+
 // Same rule as agy-cli's servedDespite (plugins#1602, #2483): accept agy acp's
 // model list only when agy acp names a serving tier for the account and offers
 // at least one model.
@@ -538,45 +596,50 @@ function parseAcpOfferedModels(session) {
   return [...byId].map(([id, name]) => ({ id, name }))
 }
 
-// plugins#2483 (slideslide): `agy models` refuses an account whose
-// loadCodeAssist names any ineligible tier (free-tier, UNSUPPORTED_LOCATION),
-// while agy acp and the interactive TUI serve its paid tier. Probe agy acp
-// once when `agy models` fails with an eligibility refusal.
-function listModelsFromAcp(agy, home, { timeoutMs = 15_000 } = {}) {
+const EMPTY_ACP_PROBE = { models: [], tier: null, tierName: null }
+
+// Opens one short agy acp session to read its serving tier (_meta.antigravity.tier)
+// and offered models: used on sign-in / model refresh to learn the account's plan,
+// and on `agy models` eligibility refusals (plugins#2483).
+function probeAcpSession(agy, home, { timeoutMs = 15_000, signal } = {}) {
+  if (signal?.aborted) return Promise.resolve(EMPTY_ACP_PROBE)
   return new Promise((resolve) => {
     let workspace = ""
     let child
     let done = false
     let buf = ""
     let canClose = false
-    let pendingModels = null
+    let pendingProbe = null
     let timer
     let closeTimer
-    const finish = (models) => {
+    const onAbort = () => finish(pendingProbe ?? EMPTY_ACP_PROBE)
+    const finish = (probe) => {
       if (done) return
       done = true
       clearTimeout(timer)
       clearTimeout(closeTimer)
+      signal?.removeEventListener("abort", onAbort)
       try { child?.stdin?.end() } catch {}
       try { child?.kill() } catch {}
       if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
-      resolve(models)
+      resolve(probe)
     }
     try {
       workspace = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-models-"))
       child = spawn(agy, ["acp"], { env: agyEnv(home), cwd: workspace, stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
     } catch {
-      finish([])
+      finish(EMPTY_ACP_PROBE)
       return
     }
-    timer = setTimeout(() => finish(pendingModels ?? []), timeoutMs)
+    signal?.addEventListener("abort", onAbort, { once: true })
+    timer = setTimeout(() => finish(pendingProbe ?? EMPTY_ACP_PROBE), timeoutMs)
     timer.unref?.()
     const send = (msg) => {
-      try { child.stdin.write(JSON.stringify(msg) + "\n") } catch { finish(pendingModels ?? []) }
+      try { child.stdin.write(JSON.stringify(msg) + "\n") } catch { finish(pendingProbe ?? EMPTY_ACP_PROBE) }
     }
     child.stdin?.on("error", () => {})
-    child.on("error", () => finish(pendingModels ?? []))
-    child.on("close", () => finish(pendingModels ?? []))
+    child.on("error", () => finish(pendingProbe ?? EMPTY_ACP_PROBE))
+    child.on("close", () => finish(pendingProbe ?? EMPTY_ACP_PROBE))
     child.stdout?.setEncoding("utf8")
     child.stdout?.on("data", (chunk) => {
       buf += chunk
@@ -588,25 +651,26 @@ function listModelsFromAcp(agy, home, { timeoutMs = 15_000 } = {}) {
         let msg
         try { msg = JSON.parse(line) } catch { continue }
         if (msg.id === 1) {
-          if (msg.error) { finish([]); return }
+          if (msg.error) { finish(EMPTY_ACP_PROBE); return }
           const caps = msg.result?.agentCapabilities ?? {}
           canClose = Boolean(caps.sessionCapabilities?.close ?? caps.session_capabilities?.close)
           send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: workspace, mcpServers: [] } })
         } else if (msg.id === 2) {
-          if (msg.error) { finish([]); return }
-          const models = parseAcpOfferedModels(msg.result)
+          if (msg.error) { finish(EMPTY_ACP_PROBE); return }
+          const { tier, tierName } = parseAcpTier(msg.result)
+          const probe = { models: parseAcpOfferedModels(msg.result), tier, tierName }
           const sid = msg.result?.sessionId
           if (sid && canClose) {
-            pendingModels = models
+            pendingProbe = probe
             send({ jsonrpc: "2.0", id: 3, method: "session/close", params: { sessionId: sid } })
-            closeTimer = setTimeout(() => finish(models), 250)
+            closeTimer = setTimeout(() => finish(probe), 250)
             closeTimer.unref?.()
             return
           }
-          finish(models)
+          finish(probe)
           return
-        } else if (msg.id === 3 && pendingModels !== null) {
-          finish(pendingModels)
+        } else if (msg.id === 3 && pendingProbe !== null) {
+          finish(pendingProbe)
           return
         }
       }
@@ -630,11 +694,16 @@ async function listModels(agy, home) {
   mendHome(home)
   const r = await run(agy, args, { env: agyEnv(home) })
   const models = r.code === 0 ? parseModels(r.stdout) : []
-  if (models.length) return models
+  if (models.length) {
+    // Best-effort tier probe so sign-in and manual model refresh learn the
+    // account's plan without touching idle accounts on startup.
+    const { tier, tierName } = await probeAcpSession(agy, home, { timeoutMs: 10_000 })
+    return { list: models, tier, tierName }
+  }
   const why = googleRefusal(`${r.stderr}\n${r.stdout}`)
   if (isEligibilityRefusal(why)) {
-    const offered = await listModelsFromAcp(agy, home)
-    if (offered.length) return offered
+    const { models: offered, tier, tierName } = await probeAcpSession(agy, home)
+    if (offered.length) return { list: offered, tier, tierName }
   }
   throw new Error(`agy lists no models for this account${lastLine(r.stderr || r.stdout) ? `: ${lastLine(r.stderr || r.stdout)}` : ""}`)
 }
@@ -644,9 +713,11 @@ async function listModels(agy, home) {
 // sends Google nothing of its own, so the list is asked at the sign-in, on
 // the user's refresh (ctx.refresh), or when there is none, and kept in the
 // account's home across restarts (magpie-models.json, written to a temp
-// file renamed over it). A file that can't be read keeps the last good read.
+// file renamed over it), together with the tier agy acp last named for it.
+// A file that can't be read keeps the last good read.
 const MODELS_FILE = "magpie-models.json"
 const modelLists = new Map()
+const tierProbed = new Set()
 
 function readModelList(home) {
   try {
@@ -655,7 +726,9 @@ function readModelList(home) {
       ? saved.list.filter((m) => typeof m?.id === "string" && m.id && typeof m.name === "string").map(({ id, name }) => ({ id, name }))
       : []
     if (!list.length) return modelLists.get(home) ?? null
-    const read = { list, fetchedAt: Number.isFinite(saved.fetchedAt) ? saved.fetchedAt : 0 }
+    const tier = typeof saved?.tier === "string" && saved.tier.trim() ? saved.tier.trim() : null
+    const tierName = tier ? tierNameOf(saved?.tierName) : null
+    const read = { list, fetchedAt: Number.isFinite(saved.fetchedAt) ? saved.fetchedAt : 0, ...(tier ? { tier, ...(tierName ? { tierName } : {}) } : {}) }
     modelLists.set(home, read)
     return read
   } catch {
@@ -663,8 +736,10 @@ function readModelList(home) {
   }
 }
 
-function saveModelList(home, list) {
-  const kept = { list, fetchedAt: Date.now() }
+function saveModelList(home, list, { tier = null, tierName = null } = {}) {
+  const t = typeof tier === "string" && tier.trim() ? tier.trim() : null
+  const tn = t ? tierNameOf(tierName) : null
+  const kept = { list, fetchedAt: Date.now(), ...(t ? { tier: t, ...(tn ? { tierName: tn } : {}) } : {}) }
   modelLists.set(home, kept)
   const file = path.join(home, MODELS_FILE)
   const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
@@ -682,9 +757,11 @@ export async function cachedModels(agy, home, { refresh = false } = {}) {
   const kept = modelLists.get(home) ?? readModelList(home)
   if (kept && !refresh) return kept.list
   try {
-    const list = await listModels(agy, home)
-    saveModelList(home, list)
-    return list
+    const got = await listModels(agy, home)
+    const tier = got.tier ?? kept?.tier ?? null
+    const tierName = got.tier ? got.tierName : (kept?.tierName ?? null)
+    saveModelList(home, got.list, { tier, tierName })
+    return got.list
   } catch (error) {
     if (kept) return kept.list
     throw error
@@ -5555,16 +5632,19 @@ function signIn(agy) {
       callback: async (code, opts = {}) => {
         const done = await login.finish(code, { signal: opts.signal })
         if (done.error) return fail(done.error)
+        let listed
         try {
-          saveModelList(account.home, await listModels(agy, account.home))
+          listed = await listModels(agy, account.home)
+          saveModelList(account.home, listed.list, listed)
         } catch (error) {
           return fail(`agy signed in, but ${error.message}`)
         }
         const email = storedEmail(account.home)
+        const plan = tierPlan(listed.tier, listed.tierName)
         return {
           type: "success",
           key: `agy-tui:${account.id}`,
-          metadata: { agyHome: account.id, ...(email ? { email } : {}) },
+          metadata: { agyHome: account.id, ...(email ? { email } : {}), ...(plan ? { plan } : {}) },
         }
       },
     }
@@ -5572,18 +5652,24 @@ function signIn(agy) {
 }
 
 export const AgyTuiPlugin = async ({ client } = {}) => {
-  // Accounts signed in before 0.1.72 have no metadata.email in
-  // plugin-auth.json, so magpie named them "API key …xxxx" from the end of
-  // their agy-tui:<id> handle. Backfill the email agy already kept in
-  // tokenFile(home) on the first hook run for that account.
-  const rememberEmail = async (auth, home) => {
+  // Backfill local account metadata into plugin-auth.json without asking
+  // Google: email from tokenFile(home) (accounts before 0.1.72) and plan
+  // from the tier last saved in magpie-models.json (0.1.82+).
+  const rememberAccount = async (auth, home, keptOverride = null) => {
     if (!auth || !home || typeof client?.auth?.set !== "function") return
-    if ([auth.accountId, auth.metadata?.email, auth.email].some((v) => typeof v === "string" && v.trim() !== "")) return
-    const email = storedEmail(home)
-    if (!email) return
     const md = auth.metadata && typeof auth.metadata === "object" && !Array.isArray(auth.metadata) ? auth.metadata : {}
+    const patch = {}
+    if (![auth.accountId, md.email, auth.email].some((v) => typeof v === "string" && v.trim() !== "")) {
+      const email = storedEmail(home)
+      if (email) patch.email = email
+    }
+    const kept = keptOverride ?? modelLists.get(home) ?? readModelList(home)
+    const plan = tierPlan(kept?.tier, kept?.tierName)
+    const currentPlan = typeof md.plan === "string" ? md.plan.trim() : ""
+    if (plan && plan !== currentPlan) patch.plan = plan
+    if (!Object.keys(patch).length) return
     try {
-      await client.auth.set({ path: { id: PROVIDER_ID }, body: { ...auth, metadata: { ...md, email } } })
+      await client.auth.set({ path: { id: PROVIDER_ID }, body: { ...auth, metadata: { ...md, ...patch } } })
     } catch {}
   }
   return {
@@ -5619,23 +5705,44 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
       // magpie's usage hook (OpenCode ignores it): the account's quota as
       // `agy usage` tells it, the agy-cli plugin's read (usage.mjs). magpie
       // asks it only when the user refreshes the account's card or row.
-      usage: async (getAuth, _provider, { signal } = {}) => {
+      usage: async (getAuth, _provider, { signal, asked } = {}) => {
         const auth = typeof getAuth === "function" ? await getAuth() : getAuth
         const home = homeOfAuth(auth)
         if (!home || !signedIn(home)) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
-        await rememberEmail(auth, home)
+        await rememberAccount(auth, home)
         const agy = lookForAgy()
         if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
         const version = await agyVersion(agy)
         if (!agyHasUsageSubcommand(version)) {
           return { windows: [], error: `${version ? `agy ${version}` : "this agy"} has no \`agy usage\`, which came in agy ${USAGE_SUBCOMMAND_AGY_VERSION} and is how the quota is read: update agy (agy update)`, signIn: "kept" }
         }
-        return readUsage(agy, home, { env: agyEnv(home), list: (modelLists.get(home) ?? readModelList(home))?.list ?? [], signal })
+        let kept = modelLists.get(home) ?? readModelList(home)
+        const reply = await readUsage(agy, home, { env: agyEnv(home), list: kept?.list ?? [], signal })
+        const fallbackPlan = typeof auth?.metadata?.plan === "string" ? auth.metadata.plan.trim() : ""
+        // Existing accounts signed in before 0.1.82 have no tier saved yet:
+        // when the user explicitly refreshes quota (asked) and `agy usage`
+        // succeeded, probe `agy acp` once to backfill the plan; never on an
+        // eligibility refusal (plugins#1824) and never again once known.
+        if (asked && !reply.error && !kept?.tier && !fallbackPlan && !tierProbed.has(home) && !signal?.aborted) {
+          tierProbed.add(home)
+          const probe = await probeAcpSession(agy, home, { timeoutMs: 8_000, signal })
+          if (probe.tier) {
+            const list = kept?.list?.length ? kept.list : probe.models
+            if (list.length) {
+              saveModelList(home, list, probe)
+              kept = modelLists.get(home) ?? kept
+            } else {
+              kept = { ...(kept ?? {}), tier: probe.tier, tierName: probe.tierName }
+            }
+            await rememberAccount(auth, home, kept)
+          }
+        }
+        return withTierPlan(reply, kept, fallbackPlan)
       },
       loader: async (getAuth) => {
         const auth = typeof getAuth === "function" ? await getAuth() : getAuth
         const home = homeOfAuth(auth)
-        if (home) await rememberEmail(auth, home)
+        if (home) await rememberAccount(auth, home)
         return {
           baseURL: "agy-tui://local",
           apiKey: "agy-tui",
@@ -5653,12 +5760,15 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
       npm: NPM,
       models: async (_given, ctx) => {
         const home = homeOfAuth(ctx?.auth)
-        if (home) await rememberEmail(ctx?.auth, home)
         const agy = lookForAgy()
-        if (!home || !agy) return {}
-        const out = {}
-        for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
-        return out
+        try {
+          if (!home || !agy) return {}
+          const out = {}
+          for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
+          return out
+        } finally {
+          if (home) await rememberAccount(ctx?.auth, home)
+        }
       },
     },
   }

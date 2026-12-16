@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { AgyTuiPlugin, tokenFile } from "./index.mjs"
+import { AgyTuiPlugin, tierPlan, tokenFile, withTierPlan } from "./index.mjs"
 import { readUsage, settled, STILL_READING, USAGE_DIR_RENEW_MS } from "./usage.mjs"
 import { agyRefusal } from "./usage-report.mjs"
 
@@ -383,4 +383,128 @@ test("agyRefusal: a region refusal names a proxy in a served region as the way t
   const said = agyRefusal("Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.")
   expect(said).toContain("not currently available in your location")
   expect(said).toMatch(/where the request reaches it from: send agy through a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
+})
+
+test("tierPlan and withTierPlan map agy acp tiers to plan names and note served-ineligible readings", () => {
+  expect(tierPlan("g1-ultra-tier", "Google AI Ultra")).toBe("Google AI Ultra")
+  expect(tierPlan("g1-ultra-lite-tier", "Google AI Ultra")).toBe("Google AI Ultra")
+  expect(tierPlan("g1-pro-tier", "Gemini Code Assist in Google One AI Pro")).toBe("Google AI Pro")
+  expect(tierPlan("g1-pro-tier", "Google AI Pro · Trial")).toBe("Google AI Pro · Trial")
+  expect(tierPlan("g1-pro-tier", "Google AI Professional")).toBe("Google AI Pro")
+  expect(tierPlan("free-tier", "Google AI Free")).toBe("Google AI Free")
+  expect(tierPlan("future-tier", "  Custom\nPlan  ")).toBe("Custom Plan")
+  expect(tierPlan("unknown-tier", "")).toBeUndefined()
+  expect(tierPlan(null, "Google AI Pro")).toBeUndefined()
+
+  expect(withTierPlan({ windows: [{ name: "5 hours", used: 10 }], signIn: "kept" }, { tier: "g1-ultra-tier", tierName: "Google AI Ultra" })).toEqual({
+    windows: [{ name: "5 hours", used: 10 }],
+    signIn: "kept",
+    plan: "Google AI Ultra",
+  })
+  // falls back to auth metadata.plan when magpie-models.json has no tier
+  expect(withTierPlan({ windows: [], signIn: "kept" }, null, "Google AI Pro").plan).toBe("Google AI Pro")
+  // expired readings never attach a stale plan
+  expect(withTierPlan({ windows: [], error: "signed out", signIn: "expired" }, { tier: "g1-pro-tier" }).plan).toBeUndefined()
+  // eligibility refusal on an account agy acp named a tier for gets servedIneligible + plan
+  const ineligible = withTierPlan({ windows: [], error: "agy reports that this account is not eligible for Antigravity.", signIn: "kept" }, { tier: "g1-ultra-lite-tier", tierName: "Google AI Ultra" })
+  expect(ineligible.plan).toBe("Google AI Ultra")
+  expect(ineligible.error).toContain("Google AI Ultra")
+  expect(ineligible.error).toContain("plugins#1824")
+})
+
+describe.skipIf(process.platform === "win32")("usage reports subscription plan from kept tier and backfills once on asked refresh", () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-plan-usage-")))
+  const state = path.join(tmp, "state")
+  const agy = path.join(tmp, "agy")
+  const acpLog = path.join(tmp, "acp-runs")
+  const saved = {}
+  const set = (k, v) => { if (!(k in saved)) saved[k] = process.env[k]; process.env[k] = v }
+
+  beforeAll(() => {
+    fs.writeFileSync(agy, [
+      `#!${process.execPath}`,
+      `import fs from "node:fs"`,
+      `import readline from "node:readline"`,
+      `const args = process.argv.slice(2)`,
+      `if (args[0] === "--version") { console.log("1.5.30"); process.exit(0) }`,
+      `if (args[0] === "--help") { console.log("Usage: agy [flags]"); process.exit(0) }`,
+      `const usageIdx = args.indexOf("usage")`,
+      `if (usageIdx !== -1) {`,
+      `  if (process.env.FAKE_USAGE_ERR) { console.log(JSON.stringify({ status: "ERROR", error: process.env.FAKE_USAGE_ERR })); process.exit(1) }`,
+      `  console.log(${JSON.stringify(JSON.stringify(REPORT))})`,
+      `  process.exit(0)`,
+      `}`,
+      `if (args[0] === "models") { console.log("gemini-3.8-flash  Gemini 3.8 Flash"); process.exit(0) }`,
+      `if (args[0] === "acp") {`,
+      `  fs.appendFileSync(${JSON.stringify(acpLog)}, process.env.HOME + "\\n")`,
+      `  const rl = readline.createInterface({ input: process.stdin })`,
+      `  rl.on("line", (line) => {`,
+      `    const msg = JSON.parse(line)`,
+      `    if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { agentCapabilities: { sessionCapabilities: { close: true } } } }))`,
+      `    else if (msg.method === "session/new") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s1", _meta: { antigravity: { tier: { id: process.env.FAKE_TIER_ID || "g1-ultra-tier", name: process.env.FAKE_TIER_NAME || "Google AI Ultra" } } }, models: { availableModels: [{ modelId: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }] } } }))`,
+      `    else if (msg.method === "session/close") { console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} })); process.exit(0) }`,
+      `  })`,
+      `  process.stdin.resume()`,
+      `}`,
+    ].join("\n") + "\n", { mode: 0o755 })
+    set("XDG_STATE_HOME", state)
+    set("AGY_PATH", agy)
+  })
+  afterAll(() => {
+    delete process.env.FAKE_USAGE_ERR
+    delete process.env.FAKE_TIER_ID
+    delete process.env.FAKE_TIER_NAME
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test("asked refresh backfills tier once for legacy accounts, caches it, and never probes acp on eligibility refusal", async () => {
+    const legacyId = "abcd1111ef223344"
+    const ineligId = "dead1111be223344"
+    for (const i of [legacyId, ineligId]) {
+      const h = path.join(state, "agy-tui", "accounts", i)
+      fs.mkdirSync(path.dirname(tokenFile(h)), { recursive: true })
+      fs.writeFileSync(tokenFile(h), JSON.stringify({ token: { access_token: "a" }, id_token_email: `${i}@example.com` }))
+      fs.writeFileSync(path.join(h, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: ROWS }))
+    }
+    const writes = []
+    const mod = await import("./index.mjs?plan-usage-backfill")
+    const hooks = await mod.AgyTuiPlugin({ client: { auth: { set: async (arg) => { writes.push(arg) } } } })
+    const legacyAuth = { type: "api", key: `agy-tui:${legacyId}`, metadata: { agyHome: legacyId, email: `${legacyId}@example.com` } }
+
+    // 1. Legacy account on asked refresh probes acp once, returns plan, persists tier & metadata.plan
+    process.env.FAKE_TIER_ID = "g1-ultra-tier"
+    process.env.FAKE_TIER_NAME = "Google AI Ultra"
+    const u1 = await hooks.auth.usage(async () => legacyAuth, {}, { asked: true })
+    expect(u1.error).toBeUndefined()
+    expect(u1.plan).toBe("Google AI Ultra")
+    expect(fs.readFileSync(acpLog, "utf8").trim().split("\n")).toHaveLength(1)
+    expect(writes.at(-1)?.body?.metadata?.plan).toBe("Google AI Ultra")
+    const kept = JSON.parse(fs.readFileSync(path.join(state, "agy-tui", "accounts", legacyId, "magpie-models.json"), "utf8"))
+    expect(kept.tier).toBe("g1-ultra-tier")
+    expect(kept.tierName).toBe("Google AI Ultra")
+
+    // 2. Subsequent asked refresh uses kept tier without spawning acp again
+    const u2 = await hooks.auth.usage(async () => ({ ...legacyAuth, metadata: { ...legacyAuth.metadata, plan: "Google AI Ultra" } }), {}, { asked: true })
+    expect(u2.plan).toBe("Google AI Ultra")
+    expect(fs.readFileSync(acpLog, "utf8").trim().split("\n")).toHaveLength(1)
+
+    // 3. Eligibility refusal never probes agy acp (plugins#1824)
+    process.env.FAKE_USAGE_ERR = "Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location."
+    const u3 = await hooks.auth.usage(async () => ({ type: "api", key: `agy-tui:${ineligId}`, metadata: { agyHome: ineligId, email: `${ineligId}@example.com` } }), {}, { asked: true })
+    expect(u3.error).toContain("not eligible")
+    expect(u3.plan).toBeUndefined()
+    expect(fs.readFileSync(acpLog, "utf8").trim().split("\n")).toHaveLength(1)
+
+    // 4. Manual model refresh picks up a tier change (Pro -> Ultra) and updates metadata.plan
+    delete process.env.FAKE_USAGE_ERR
+    process.env.FAKE_TIER_ID = "g1-pro-tier"
+    process.env.FAKE_TIER_NAME = "Google AI Pro · Trial"
+    writes.length = 0
+    await hooks.provider.models(undefined, { auth: { ...legacyAuth, metadata: { ...legacyAuth.metadata, plan: "Google AI Ultra" } }, refresh: true })
+    expect(writes.at(-1)?.body?.metadata?.plan).toBe("Google AI Pro · Trial")
+    const refreshed = JSON.parse(fs.readFileSync(path.join(state, "agy-tui", "accounts", legacyId, "magpie-models.json"), "utf8"))
+    expect(refreshed.tier).toBe("g1-pro-tier")
+    expect(refreshed.tierName).toBe("Google AI Pro · Trial")
+  })
 })

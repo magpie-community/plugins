@@ -2123,11 +2123,23 @@ describe.skipIf(process.platform === "win32")("sign-in saves the Google email fr
       `  --version) echo "1.5.30" ;;`,
       `  models) echo "gemini-3.8-flash  Gemini 3.8 Flash" ;;`,
       `  acp)`,
-      `    echo "https://accounts.google.com/o/oauth2/auth?state=test"`,
-      `    read code`,
-      `    mkdir -p "$HOME/.gemini/antigravity-cli"`,
-      `    cp '${tokenPayload}' "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
-      `    exit 0`,
+      `    if [ "$2" = "--login" ]; then`,
+      `      echo "https://accounts.google.com/o/oauth2/auth?state=test"`,
+      `      read code`,
+      `      mkdir -p "$HOME/.gemini/antigravity-cli"`,
+      `      cp '${tokenPayload}' "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
+      `      exit 0`,
+      `    fi`,
+      `    if [ -n "$FAKE_SIGNIN_TIER" ]; then`,
+      `      while IFS= read -r line; do`,
+      `        case "$line" in`,
+      `          *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"sessionCapabilities":{"close":true}}}}' ;;`,
+      `          *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","_meta":{"antigravity":{"tier":{"id":"'"$FAKE_SIGNIN_TIER"'","name":"'"$FAKE_SIGNIN_TIER_NAME"'"}}}}}' ;;`,
+      `          *'"method":"session/close"'*) echo '{"jsonrpc":"2.0","id":3,"result":{}}'; exit 0 ;;`,
+      `        esac`,
+      `      done`,
+      `    fi`,
+      `    exit 1`,
       `    ;;`,
       `  *) exit 1 ;;`,
       `esac`,
@@ -2140,22 +2152,31 @@ describe.skipIf(process.platform === "win32")("sign-in saves the Google email fr
     fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  test("callback records metadata.email when agy writes id_token_email, and omits it when absent", async () => {
+  test("callback records metadata.email and metadata.plan when present, and omits them when absent", async () => {
     const mod = await import("./index.mjs?signin-email")
     const hooks = await mod.AgyTuiPlugin()
     fs.writeFileSync(tokenPayload, JSON.stringify({ token: { access_token: "a", refresh_token: "r" }, id_token_email: "alice@example.com" }))
-    const a1 = await hooks.auth.methods[0].authorize()
-    expect(a1.url).toContain("https://accounts.google.com/")
-    const r1 = await a1.callback("auth-code")
-    expect(r1.type).toBe("success")
-    expect(r1.metadata.email).toBe("alice@example.com")
-    expect(r1.key).toBe(`agy-tui:${r1.metadata.agyHome}`)
+    process.env.FAKE_SIGNIN_TIER = "g1-pro-tier"
+    process.env.FAKE_SIGNIN_TIER_NAME = "Google AI Pro"
+    try {
+      const a1 = await hooks.auth.methods[0].authorize()
+      expect(a1.url).toContain("https://accounts.google.com/")
+      const r1 = await a1.callback("auth-code")
+      expect(r1.type).toBe("success")
+      expect(r1.metadata.email).toBe("alice@example.com")
+      expect(r1.metadata.plan).toBe("Google AI Pro")
+      expect(r1.key).toBe(`agy-tui:${r1.metadata.agyHome}`)
+    } finally {
+      delete process.env.FAKE_SIGNIN_TIER
+      delete process.env.FAKE_SIGNIN_TIER_NAME
+    }
 
     fs.writeFileSync(tokenPayload, JSON.stringify({ token: { access_token: "a", refresh_token: "r" } }))
     const a2 = await hooks.auth.methods[0].authorize()
     const r2 = await a2.callback("auth-code")
     expect(r2.type).toBe("success")
     expect("email" in r2.metadata).toBe(false)
+    expect("plan" in r2.metadata).toBe(false)
     expect(r2.key).toBe(`agy-tui:${r2.metadata.agyHome}`)
   })
 })
