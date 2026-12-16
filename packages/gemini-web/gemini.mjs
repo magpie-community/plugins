@@ -8,8 +8,8 @@ const ROTATE = "https://accounts.google.com/RotateCookies"
 
 // Node's fetch (undici) rejects response headers over 16 KiB. gemini.google.com/app
 // currently sends ~31 KiB of CSP headers, which fails hosts running on Node
-// (OpenChamber's embedded OpenCode server). Keep the runtime's fetch for normal
-// requests and retry only that error through node:http(s) with a larger limit.
+// (OpenChamber's embedded OpenCode server). The server has already seen the
+// request when this happens. Retrying a POST could create a second chat.
 function isHeadersOverflow(error) {
   for (let cause = error, depth = 0; cause && depth < 6; cause = cause.cause, depth++) {
     if (cause.code === "UND_ERR_HEADERS_OVERFLOW" || cause.name === "HeadersOverflowError" || /Headers Overflow/i.test(cause.message ?? "")) return true
@@ -106,15 +106,23 @@ function nodeRequestFetch(input, init = {}) {
   })
 }
 
+// Remember only the last oversized page per fetch implementation. /app asks
+// for manual redirects, which is also how nodeRequestFetch handles them.
+const largePage = new WeakMap()
+
 export async function safeFetch(input, init = {}, nativeFetch = globalThis.fetch) {
-  if (typeof nativeFetch === "function") {
-    try {
-      return await nativeFetch(input, init)
-    } catch (error) {
-      if (!isHeadersOverflow(error)) throw error
-    }
+  if (typeof nativeFetch !== "function") return nodeRequestFetch(input, init)
+  const method = (init.method ?? input.method ?? "GET").toUpperCase()
+  const page = method === "GET" && init.redirect === "manual" && typeof input === "string"
+  if (page && largePage.get(nativeFetch) === input) return nodeRequestFetch(input, init)
+  try {
+    return await nativeFetch(input, init)
+  } catch (error) {
+    if ((method !== "GET" && method !== "HEAD") || !isHeadersOverflow(error)) throw error
+    const response = await nodeRequestFetch(input, init)
+    if (page) largePage.set(nativeFetch, input)
+    return response
   }
-  return nodeRequestFetch(input, init)
 }
 
 export const userAgent = (platform = process.platform) => {

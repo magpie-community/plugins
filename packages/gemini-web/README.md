@@ -44,6 +44,9 @@ text. Unofficial: Google can change or stop it at any time.
    after a pause doesn't wait for the page; a token Google refuses is
    replaced and the request sent once more. Requests, and the model list,
    that need the page at the same time share one read.
+   On Node, if `/app` exceeds the response header limit, the plugin reads
+   it again with a larger limit and uses that limit for later page reads.
+   A POST whose response headers overflow fails without resending the prompt.
 3. **Tools** are asked for as `<tool_call>{"name": …, "arguments": …}</tool_call>`
    blocks and given back as `tool_calls`. In a tool loop 4 Neon has
    answered "本轮可用工具调用次数已耗尽" (tool calls used up this turn)
