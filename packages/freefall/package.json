@@ -1,0 +1,27 @@
+{
+  "name": "@magpie-community/agent-freefall",
+  "version": "0.1.0",
+  "description": "Freefall (voice + screen agent for macOS) as a magpie agent: pick any model magpie already maps, Freefall plans through the local gateway",
+  "type": "module",
+  "files": [
+    "freefall.agent.js",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-agent",
+    "freefall",
+    "computer-use",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/freefall"
+  },
+  "magpie": {
+    "agent": "./freefall.agent.js",
+    "icon": "https://github.com/walidboulanouar.png"
+  }
+}
