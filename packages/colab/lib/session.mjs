@@ -15,9 +15,10 @@ const tunnels = new Map()
 export const DEFAULT_IDLE_MINUTES = 15
 export const TUNNEL_WAIT_MS = 60_000
 export const BOOTSTRAP_MS = 20 * 60_000
+export const FAIL_HOLD_MS = 60_000
 // Remote OpenAI-compatible listen port on the VM (127.0.0.1 only). Named
 // so scripts/registry.mjs codePorts does not take it for a Magpie listen port.
-export const VM_OPENAI = 8080
+export const VM_OPENAI = 18080
 
 // `colab sessions` prints `[name] endpoint | Hardware: … | Variant: …` for
 // each runtime (`[?]` for one this store has no name for), or
@@ -157,7 +158,7 @@ export async function ensureEngine(cli, profile, session, auth = {}) {
   const text = `${started.stdout}\n${started.stderr}`
   const ready = /MAGPIE_COLAB_READY\s+(\d+)/.exec(text)
   if (ready) return { port: Number(ready[1]), attached: false }
-  throw colabError(`Colab runtime has no OpenAI-compatible server on 127.0.0.1:${VM_OPENAI}. ${text.slice(-400)}`, {
+  throw colabError(`Colab runtime has no OpenAI-compatible server on 127.0.0.1:${VM_OPENAI}. ${text.slice(-2000)}`, {
     status: 503,
     code: "engine_missing",
   })
@@ -308,7 +309,11 @@ export async function ensureEndpoint(cli, profile, auth = {}) {
     entry = { up: bringUp(cli, profile, session, auth) }
     endpoints.set(key, entry)
     entry.up.then((baseURL) => { entry.baseURL = baseURL }, () => {
-      if (endpoints.get(key) === entry) endpoints.delete(key)
+      const hold = Number(auth.failHoldMs)
+      const timer = setTimeout(() => {
+        if (endpoints.get(key) === entry) endpoints.delete(key)
+      }, Number.isFinite(hold) ? hold : FAIL_HOLD_MS)
+      timer.unref?.()
     })
   }
   const baseURL = await entry.up

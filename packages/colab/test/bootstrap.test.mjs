@@ -65,6 +65,12 @@ log({"server": args})
 serve(args[args.index("--host") + 1], args[args.index("--port") + 1])
 `
 
+const FAILING_LLAMA_SERVER = `
+import sys
+print("address already in use", file=sys.stderr)
+sys.exit(3)
+`
+
 const fakeOllama = (python) => `#!${python}
 import os, sys
 from fakeserver import log, serve
@@ -89,7 +95,7 @@ function freePort() {
   })
 }
 
-async function runtime({ ollama = false } = {}) {
+async function runtime({ ollama = false, llamaServer = FAKE_LLAMA_SERVER } = {}) {
   const root = await mkdtemp(join(tmpdir(), "magpie-colab-boot-"))
   roots.push(root)
   const fake = join(root, "fake")
@@ -102,7 +108,7 @@ async function runtime({ ollama = false } = {}) {
   await writeFile(join(fake, "pip", "__main__.py"), FAKE_PIP)
   await writeFile(join(fake, "llama_cpp", "__init__.py"), FAKE_LLAMA_CPP)
   await writeFile(join(fake, "llama_cpp", "server", "__init__.py"), "")
-  await writeFile(join(fake, "llama_cpp", "server", "__main__.py"), FAKE_LLAMA_SERVER)
+  await writeFile(join(fake, "llama_cpp", "server", "__main__.py"), llamaServer)
   // A GPU runtime: nvidia-smi is there, so the bootstrap picks a CUDA index.
   await writeFile(join(bin, "nvidia-smi"), "#!/bin/sh\nexit 0\n")
   await chmod(join(bin, "nvidia-smi"), 0o755)
@@ -156,6 +162,16 @@ test("a fresh runtime installs llama-cpp-python[server] from a prebuilt CUDA whe
   expect(indexOf(installs[0])).toStartWith("https://abetlen.github.io/llama-cpp-python/whl/cu")
   const server = run.entries.find((entry) => entry.server).server
   expect(server).toEqual(expect.arrayContaining(["--host", "127.0.0.1", "--port", String(port), "--model", model]))
+}, 30_000)
+
+test("an engine that exits immediately fails fast with its log tail", async () => {
+  const { bootstrap } = await runtime({ llamaServer: FAILING_LLAMA_SERVER })
+  const started = Date.now()
+  const run = await bootstrap({ MAGPIE_COLAB_ENGINE: "llamacpp" })
+  expect(run.code).toBe(1)
+  expect(Date.now() - started).toBeLessThan(10_000)
+  expect(run.stdout).toContain("MAGPIE_COLAB_ENGINE_LOG /tmp/magpie-colab-engine.log")
+  expect(run.stdout).toContain("address already in use")
 }, 30_000)
 
 test("with no prebuilt wheel the bootstrap fails instead of compiling llama.cpp", async () => {

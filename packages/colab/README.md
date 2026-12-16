@@ -89,9 +89,10 @@ the first chat for a preset (and when its local endpoint is down):
    (`colab new -s magpie-<profile>-<preset> --gpu T4|L4`). Requests that
    arrive while it comes up wait for that one runtime; they never start a
    second.
-2. Probe `127.0.0.1:8080/v1` on the VM. A stock Colab image has no engine, so
+2. Probe `127.0.0.1:18080/v1` on the VM. A stock Colab image has no engine, so
    Magpie **installs** one (see [What the runtime downloads](#what-the-runtime-downloads))
-   and starts it **bound to 127.0.0.1 only**. The install log comes back
+   and starts it **bound to 127.0.0.1 only**. Colab's own image services occupy
+   8080, so the engine uses 18080. The install log comes back
    through `colab exec`.
 3. Open an SSH tunnel and wait until local `127.0.0.1:<port>/v1/models` answers
    (the Colab proxy takes a few seconds). A live tunnel is reused. If any step
@@ -137,7 +138,7 @@ a build would compile a CPU-only llama.cpp on a billed GPU. When no index has a
 wheel, the bootstrap fails and Magpie stops the runtime that it created.
 
 If `ollama` is already on the VM, Magpie starts `ollama serve` with
-`OLLAMA_HOST=127.0.0.1:8080` so it matches the tunnel, not Ollama's default
+`OLLAMA_HOST=127.0.0.1:18080` so it matches the tunnel, not Ollama's default
 11434. Magpie does not fetch GitHub release binaries of llama.cpp; the
 prebuilt wheel is the install path.
 

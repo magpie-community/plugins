@@ -168,8 +168,8 @@ export function fakeCli({
       const isProbe = /MAGPIE_COLAB_NEED_ENGINE/.test(code) && !/huggingface|llama_cpp|OLLAMA_HOST/.test(code)
       if (isProbe) {
         return engineUp
-          ? { stdout: "MAGPIE_COLAB_READY 8080\n", stderr: "" }
-          : { stdout: "MAGPIE_COLAB_NEED_ENGINE nothing on 8080\n", stderr: "" }
+          ? { stdout: "MAGPIE_COLAB_READY 18080\n", stderr: "" }
+          : { stdout: "MAGPIE_COLAB_NEED_ENGINE nothing on 18080\n", stderr: "" }
       }
       await new Promise((resolve) => setTimeout(resolve, bootstrapMs))
       if (!bootstrapReady) {
@@ -181,7 +181,7 @@ export function fakeCli({
           stderr: "",
         })
       }
-      return { stdout: "MAGPIE_COLAB_READY 8080\n", stderr: "" }
+      return { stdout: "MAGPIE_COLAB_READY 18080\n", stderr: "" }
     },
     async openTunnel() {
       if (!engine?.baseURL) throw new Error("fake cli has no engine")

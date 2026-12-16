@@ -21,7 +21,7 @@ if HOST not in ("127.0.0.1", "localhost", "::1"):
     print("MAGPIE_COLAB_REFUSED_HOST", HOST, flush=True)
     sys.exit(2)
 
-PORT = int(os.environ.get("MAGPIE_COLAB_PORT", "8080"))
+PORT = int(os.environ.get("MAGPIE_COLAB_PORT", "18080"))
 ENGINE = os.environ.get("MAGPIE_COLAB_ENGINE", "auto").strip().lower() or "auto"
 MODEL = os.environ.get("MAGPIE_COLAB_MODEL", "").strip()
 HF_REPO = os.environ.get("MAGPIE_COLAB_HF_REPO", "").strip()
@@ -44,26 +44,45 @@ def ready() -> bool:
         return False
 
 
-def wait_ready(seconds: float = 120.0) -> bool:
+def wait_ready(seconds: float = 120.0, proc: subprocess.Popen | None = None) -> bool:
     deadline = time.time() + seconds
     while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
         if ready():
             return True
         time.sleep(1.5)
     return False
 
 
-def spawn(argv: list[str], extra_env: dict[str, str] | None = None) -> None:
+def spawn(argv: list[str], extra_env: dict[str, str] | None = None, log: str | None = None) -> subprocess.Popen:
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
-    subprocess.Popen(
-        argv,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        env=env,
-    )
+    output = open(log, "ab") if log else None
+    try:
+        return subprocess.Popen(
+            argv,
+            stdout=output if output else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=env,
+        )
+    finally:
+        if output:
+            output.close()
+
+
+def print_tail(path: str, lines: int = 40) -> None:
+    print("MAGPIE_COLAB_ENGINE_LOG", path, flush=True)
+    try:
+        with open(path, "r", errors="replace") as file:
+            tail = file.read().splitlines()[-lines:]
+    except OSError as error:
+        print(error, flush=True)
+        return
+    for line in tail:
+        print(line, flush=True)
 
 
 def ollama_host(host: str = HOST, port: int = PORT) -> str:
@@ -166,8 +185,8 @@ def llama_server_argv(binary: str, model_path: str | None) -> list[str]:
     return argv
 
 
-def start_llama_cpp_module(model_path: str) -> None:
-    spawn(
+def start_llama_cpp_module(model_path: str) -> subprocess.Popen:
+    return spawn(
         [
             sys.executable,
             "-m",
@@ -180,7 +199,8 @@ def start_llama_cpp_module(model_path: str) -> None:
             model_path,
             "--n_gpu_layers",
             "-1",
-        ]
+        ],
+        log="/tmp/magpie-colab-engine.log",
     )
 
 
@@ -191,11 +211,12 @@ def main() -> int:
 
     if ENGINE in ("auto", "ollama") and shutil.which("ollama"):
         # ollama serve listens on 11434 unless OLLAMA_HOST is set; Magpie's
-        # tunnel is PORT (8080). Bind the daemon to that loopback address.
-        spawn(["ollama", "serve"], extra_env={"OLLAMA_HOST": ollama_host()})
-        if wait_ready(45):
+        # tunnel is PORT (18080). Bind the daemon to that loopback address.
+        proc = spawn(["ollama", "serve"], extra_env={"OLLAMA_HOST": ollama_host()}, log="/tmp/magpie-colab-ollama.log")
+        if wait_ready(45, proc):
             print("MAGPIE_COLAB_READY", PORT, flush=True)
             return 0
+        print_tail("/tmp/magpie-colab-ollama.log")
 
     gguf = HF_FILE.endswith(".gguf") if HF_FILE else MODEL.endswith(".gguf")
     if ENGINE in ("auto", "vllm") and MODEL and not gguf and not HF_FILE:
@@ -204,7 +225,7 @@ def main() -> int:
         except Exception:
             vllm = None
         if vllm is not None:
-            spawn(
+            proc = spawn(
                 [
                     sys.executable,
                     "-m",
@@ -215,11 +236,13 @@ def main() -> int:
                     str(PORT),
                     "--model",
                     MODEL,
-                ]
+                ],
+                log="/tmp/magpie-colab-vllm.log",
             )
-            if wait_ready(180):
+            if wait_ready(180, proc):
                 print("MAGPIE_COLAB_READY", PORT, flush=True)
                 return 0
+            print_tail("/tmp/magpie-colab-vllm.log")
 
     if ENGINE in ("auto", "llamacpp", "llama.cpp"):
         llama = shutil.which("llama-server") or shutil.which("llama-cpp-server")
@@ -229,10 +252,11 @@ def main() -> int:
         except Exception as error:
             print("MAGPIE_COLAB_HF_FAIL", error, flush=True)
         if llama:
-            spawn(llama_server_argv(llama, model_path))
-            if wait_ready(180):
+            proc = spawn(llama_server_argv(llama, model_path), log="/tmp/magpie-colab-engine.log")
+            if wait_ready(180, proc):
                 print("MAGPIE_COLAB_READY", PORT, flush=True)
                 return 0
+            print_tail("/tmp/magpie-colab-engine.log")
         try:
             import llama_cpp  # noqa: F401
         except Exception:
@@ -254,10 +278,11 @@ def main() -> int:
                 flush=True,
             )
             return 1
-        start_llama_cpp_module(model_path)
-        if wait_ready(180):
+        proc = start_llama_cpp_module(model_path)
+        if wait_ready(180, proc):
             print("MAGPIE_COLAB_READY", PORT, flush=True)
             return 0
+        print_tail("/tmp/magpie-colab-engine.log")
 
     print(
         "MAGPIE_COLAB_NEED_ENGINE "

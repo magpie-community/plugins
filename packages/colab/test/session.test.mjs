@@ -9,7 +9,7 @@ import { createProfile } from "../lib/profiles.mjs"
 import { PRESETS, resolvePreset } from "../lib/models.mjs"
 import {
   ensureEndpoint, ensureTunnel, parseSessions, parseUsage, proxyCommand, shSingleQuote,
-  tunnels, idleTimers, endpoints, runtimeSession, DEFAULT_IDLE_MINUTES, engineEnv,
+  tunnels, idleTimers, endpoints, runtimeSession, DEFAULT_IDLE_MINUTES, engineEnv, VM_OPENAI,
 } from "../lib/session.mjs"
 import { fakeCli, fakeEngine } from "./fake.mjs"
 
@@ -52,7 +52,11 @@ test("ensureEndpoint on the fake path creates a session then tunnels to the engi
   const url = await ensureEndpoint(cli, profile, { gpu: "T4", engine: "llamacpp" })
   expect(url).toBe(engine.baseURL)
   expect(cli.calls.some((c) => c.op === "new")).toBe(true)
-  expect(cli.execStdin.some((s) => s.includes("127.0.0.1"))).toBe(true)
+  const probe = cli.execStdin.find((s) => s.includes("/v1/models"))
+  const boot = cli.execStdin.find((s) => s.includes("MAGPIE_COLAB_HF_FILE"))
+  expect(probe).toContain("127.0.0.1:18080")
+  expect(boot).toContain("MAGPIE_COLAB_PORT']='18080'")
+  expect(cli.execStdin.join("\n")).not.toMatch(/(^|[^\d])8080(?!\d)/)
   expect(DEFAULT_IDLE_MINUTES).toBe(15)
 })
 
@@ -84,7 +88,7 @@ test("ensureTunnel quotes a spaced colab binary and profile root for ProxyComman
     },
   }
   try {
-    const url = await ensureTunnel(cli, profile, profile.sessionName, 8080, { localPort: 9 })
+    const url = await ensureTunnel(cli, profile, profile.sessionName, VM_OPENAI, { localPort: 9 })
     expect(url).toBe("http://127.0.0.1:9/v1")
     expect(spawned).toHaveLength(1)
     expect(spawned[0].bin).toBe("ssh")
@@ -192,13 +196,13 @@ test("ensureTunnel waits until the local /v1 answers and does not kill a live ss
       return child
     },
   }
-  const first = ensureTunnel(cli, profile, profile.sessionName, 8080, { localPort: 54321, tunnelWaitMs: 3000 })
+  const first = ensureTunnel(cli, profile, profile.sessionName, VM_OPENAI, { localPort: 54321, tunnelWaitMs: 3000 })
   let done = false
   first.then(() => { done = true })
   await new Promise((resolve) => setTimeout(resolve, 80))
   expect(done).toBe(false)
   expect(fetches).toBeGreaterThan(0)
-  const second = ensureTunnel(cli, profile, profile.sessionName, 8080, { localPort: 9, tunnelWaitMs: 3000 })
+  const second = ensureTunnel(cli, profile, profile.sessionName, VM_OPENAI, { localPort: 9, tunnelWaitMs: 3000 })
   allow = true
   const [a, b] = await Promise.all([first, second])
   expect(a).toBe("http://127.0.0.1:54321/v1")
@@ -223,7 +227,7 @@ test("ensureTunnel fails if ssh exits before the local /v1 answers", async () =>
   }
   let error
   try {
-    await ensureTunnel(cli, profile, profile.sessionName, 8080, { localPort: 54322, tunnelWaitMs: 2000 })
+    await ensureTunnel(cli, profile, profile.sessionName, VM_OPENAI, { localPort: 54322, tunnelWaitMs: 2000 })
   } catch (caught) {
     error = caught
   }
@@ -273,4 +277,20 @@ test("a failed bring-up on a runtime that was already up leaves it to the idle s
   expect(error.code).toBe("engine_missing")
   expect(cli.calls.some((c) => c.op === "new" || c.op === "stop")).toBe(false)
   expect(idleTimers.size).toBe(1)
+})
+
+test("a failed bring-up is held briefly instead of creating runtimes on retry", async () => {
+  const profile = await workProfile()
+  const cli = fakeCli({ bootstrapReady: false })
+  const auth = { model: "t4-small", failHoldMs: 50 }
+  const first = await ensureEndpoint(cli, profile, auth).catch((caught) => caught)
+  expect(first.code).toBe("engine_missing")
+  expect(cli.calls.filter((c) => c.op === "new")).toHaveLength(1)
+  const second = await ensureEndpoint(cli, profile, auth).catch((caught) => caught)
+  expect(second).toBe(first)
+  expect(cli.calls.filter((c) => c.op === "new")).toHaveLength(1)
+  await wait(90)
+  const third = await ensureEndpoint(cli, profile, auth).catch((caught) => caught)
+  expect(third.code).toBe("engine_missing")
+  expect(cli.calls.filter((c) => c.op === "new")).toHaveLength(2)
 })
