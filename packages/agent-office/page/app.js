@@ -132,6 +132,7 @@
       const snap = globalThis.AgentOfficeLive || null
       const changed = snap?.written !== state.snap?.written
       state.snap = snap
+  globalThis.AgentOfficeAvatar?.apply?.(snap?.avatar ?? null)
       state.loaded = true
       done()
       if (changed) refresh()

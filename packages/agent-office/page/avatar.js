@@ -1,0 +1,60 @@
+// Per-agent avatar overrides, in the shape+colour style DS Bot draws its
+// Bots with. Off by default: the host only puts an "avatar" object into
+// live.js when this install's options say so (plugins.json options:
+//   "avatarMode": "dsbot",
+//   "avatarMap": { "<agent title>": { "color": "#hex", "shape": "<preset>" } })
+// "shape" is one of the preset keys below (DS Bot's own default shape names,
+// client.js DEFAULT_SHAPES plus the main bot's whale); unknown names fall
+// back to the agent's ordinary mark. A classic script: it sets
+// globalThis.AgentOfficeAvatar.
+(() => {
+  // Polygon approximations of those shapes. At mark sizes (15-18 px) a
+  // clip-path polygon reads the same as the real SVG paths would.
+  const CLIPS = {
+    star: "polygon(50% 0%, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%)",
+    moon: "polygon(62% 0%, 100% 22%, 100% 78%, 62% 100%, 38% 80%, 48% 50%, 38% 20%)",
+    cloud: "polygon(0% 78%, 0% 58%, 14% 46%, 30% 40%, 36% 26%, 54% 20%, 70% 26%, 80% 42%, 100% 48%, 100% 78%)",
+    octopus: "polygon(50% 0%, 78% 12%, 88% 42%, 78% 60%, 100% 78%, 82% 100%, 66% 82%, 50% 96%, 34% 82%, 18% 100%, 0% 78%, 22% 60%, 12% 42%, 22% 12%)",
+    spark: "polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%)",
+    bear: "polygon(0% 30%, 20% 8%, 38% 22%, 62% 22%, 80% 8%, 100% 30%, 100% 74%, 80% 100%, 20% 100%, 0% 74%)",
+    puppy: "polygon(8% 22%, 30% 0%, 50% 16%, 70% 0%, 92% 22%, 100% 55%, 82% 88%, 50% 100%, 18% 88%, 0% 55%)",
+    sprout: "polygon(50% 100%, 42% 62%, 12% 55%, 0% 30%, 30% 18%, 50% 32%, 70% 18%, 100% 30%, 88% 55%, 58% 62%)",
+    bloom: "polygon(50% 0%, 68% 20%, 92% 12%, 88% 38%, 100% 50%, 88% 62%, 92% 88%, 68% 80%, 50% 100%, 32% 80%, 8% 88%, 12% 62%, 0% 50%, 12% 38%, 8% 12%, 32% 20%)",
+    squircle: "polygon(24% 0%, 76% 0%, 100% 24%, 100% 76%, 76% 100%, 24% 100%, 0% 76%, 0% 24%)",
+    gumdrop: "polygon(50% 0%, 82% 18%, 100% 100%, 0% 100%, 18% 18%)",
+    peanut: "polygon(28% 0%, 72% 0%, 78% 28%, 100% 50%, 78% 72%, 72% 100%, 28% 100%, 22% 72%, 0% 50%, 22% 28%)",
+    bunny: "polygon(30% 0%, 42% 30%, 58% 30%, 70% 0%, 88% 30%, 96% 62%, 74% 100%, 26% 100%, 4% 62%, 12% 30%)",
+    kitty: "polygon(12% 0%, 34% 22%, 66% 22%, 88% 0%, 100% 48%, 80% 88%, 50% 100%, 20% 88%, 0% 48%)",
+    acorn: "polygon(38% 0%, 62% 0%, 66% 16%, 96% 34%, 84% 76%, 50% 100%, 16% 76%, 4% 34%, 34% 16%)",
+    whale: "polygon(0% 34%, 22% 10%, 55% 0%, 82% 8%, 100% 30%, 78% 44%, 88% 66%, 68% 60%, 60% 82%, 30% 78%, 12% 58%, 0% 52%)",
+  }
+  // DS Bot's own render aliases: state-era shape names that draw as these.
+  const ALIASES = { hex: "bloom", cushion: "squircle" }
+
+  let mode = "off"
+  let map = {}
+
+  const normalize = (t) => String(t ?? "").replace(/\s+/g, " ").trim().toLowerCase()
+
+  // what the host sent: null unless the options asked for the dsbot look
+  function apply(avatar) {
+    mode = avatar && avatar.mode === "dsbot" && avatar.map && typeof avatar.map === "object" ? "dsbot" : "off"
+    map = mode === "dsbot" ? avatar.map : {}
+  }
+
+  // the look for one session title, or null to keep the ordinary mark
+  function forTitle(title) {
+    if (mode !== "dsbot") return null
+    const key = map[title] !== undefined ? title
+      : Object.keys(map).find((k) => normalize(k) === normalize(title))
+    if (key === undefined) return null
+    const v = map[key] ?? {}
+    const shape = typeof v.shape === "string" ? (ALIASES[v.shape] ?? v.shape) : ""
+    const clip = CLIPS[shape]
+    const color = typeof v.color === "string" && v.color.trim() ? v.color.trim() : ""
+    if (!clip && !color) return null
+    return { color, clip: clip ?? "", shape }
+  }
+
+  globalThis.AgentOfficeAvatar = { apply, forTitle, CLIPS }
+})()
