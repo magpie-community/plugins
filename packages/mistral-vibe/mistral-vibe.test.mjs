@@ -1337,3 +1337,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     b2.close()
   }
 }, STARTS_MS)
+
+test("toolsDoc steers models to tools.mcp_host.Bash instead of Vibe's blocked built-in bash", () => {
+  const tools = toolsOf({
+    tools: [
+      { name: "Read", description: "Read file", input_schema: { type: "object" } },
+      { name: "Bash", description: "Run shell command", input_schema: { type: "object" } },
+    ],
+  })
+  const prompt = freshPrompt({ messages: [{ role: "user", content: "check server" }] }, tools)
+  const text = prompt[0].text
+  expect(text).toContain("return await tools.mcp_host.Bash(")
+  expect(text).toContain("Never call Vibe's own top-level built-in tools")
+  expect(text).toContain("call `tools.mcp_host.Bash` instead of the built-in tool of the same name")
+})

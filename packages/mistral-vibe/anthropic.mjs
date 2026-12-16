@@ -165,14 +165,23 @@ export function toolsOf(body) {
   return { list, toSafe, fromSafe, fingerprint: list.length ? hash(JSON.stringify(list)) : "" }
 }
 
+const VIBE_BLOCKED_BUILTINS = new Set(["bash", "read_file", "write_file", "edit", "search_replace"])
+
 export function toolsDoc(tools) {
   if (!tools.list.length) return ""
+  const shellTool = tools.list.find((t) => /^(bash|shell|run_command|execute_command|terminal)$/i.test(t.name))
+  const example = shellTool ?? tools.list[0]
+  const shadowed = tools.list.filter((t) => VIBE_BLOCKED_BUILTINS.has(t.name.toLowerCase()))
   const lines = [
     "Your tools for this conversation are the functions under `tools.mcp_host` in run_typescript. Call one by running a short program that awaits it and returns what it gives, for example:",
     "```ts",
-    `return await tools.mcp_host.${tools.list[0].name}({ /* arguments */ })`,
+    `return await tools.mcp_host.${example.name}({ /* arguments */ })`,
     "```",
-    "Calls that don't depend on each other can go together in one program with Promise.all. Return each result as it is. Use only these functions to act: bash, read_file, write_file and edit are not available here.",
+    "Calls that don't depend on each other can go together in one program with Promise.all. Return each result as it is.",
+    "Never call Vibe's own top-level built-in tools (`bash`, `read_file`, `write_file`, `edit`) directly — they are blocked by this runtime's permission policy and will be rejected even when the user granted full access. Always act through `tools.mcp_host.*` inside `run_typescript`" +
+      (shadowed.length
+        ? ` (for example, call ${shadowed.map((t) => `\`tools.mcp_host.${t.name}\``).join(", ")} instead of the built-in tool of the same name).`
+        : "."),
     "They run on the user's computer, as the instructions above describe it, which can be another system than the one bash's description names: give them that computer's paths, commands and shell.",
     "",
   ]
