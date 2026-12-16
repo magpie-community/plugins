@@ -333,6 +333,7 @@ export function parseDate(src, tz, now = Date.now()) {
   if (z === "Z") return fromWall(w, "")
   const sign = z[0] === "-" ? -1 : 1
   const [, hh, mm] = /^[+-](\d{2}):?(\d{2})$/.exec(z)
+  if (+hh > 23 || +mm > 59) throw new Error(`no such date: ${src}`)
   return fromWall(w, "") - sign * (+hh * 3600000 + +mm * 60000)
 }
 
@@ -344,7 +345,9 @@ export function parseDuration(src) {
   let s = String(src).trim()
   const out = { y: 0, mo: 0, w: 0, d: 0, h: 0, m: 0, s: 0, ms: 0 }
   const iso = /^([+-])?P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i.exec(s)
-  if (iso && s.length > 1 + (iso[1] ? 1 : 0)) {
+  // "PT" names no part and "P1DT" no time part: neither is a duration,
+  // though a written zero ("P0D", "PT0S") is
+  if (iso && iso.slice(2).some((x) => x !== undefined) && (!/t/i.test(s) || iso.slice(6).some((x) => x !== undefined))) {
     const k = iso[1] === "-" ? -1 : 1
     ;[out.y, out.mo, out.w, out.d, out.h, out.m] = [2, 3, 4, 5, 6, 7].map((i) => k * +(iso[i] ?? 0))
     const sec = +(iso[8] ?? 0)
