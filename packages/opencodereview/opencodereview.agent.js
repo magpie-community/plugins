@@ -25,6 +25,10 @@ export const agent = {
   config: "~/.opencodereview/config.json",
   format: "json",
   model: "model",
+  // ocr's own `effort` key sets review rounds (low/medium/high), not model
+  // reasoning effort; let magpie's gateway apply the chosen reasoning effort
+  // on requests from this agent
+  effort: true,
   // ocr sends "open-code-review/v1.13.2 | claude"; magpie matches lowercase
   // prefixes, for requests that reach the gateway without ocr's key
   ua: ["open-code-review"],
