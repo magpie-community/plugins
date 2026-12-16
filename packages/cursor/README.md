@@ -29,7 +29,14 @@ An account is a Cursor access token. There are four ways to get one:
 - **cursor-agent's sign-in**: takes the account `cursor-agent login`
   signed in to. Its token is read from where the CLI keeps it: the macOS
   keychain (`cursor-access-token`), else its `auth.json` (`~/.cursor/`,
-  `$XDG_CONFIG_HOME/cursor/` or `%APPDATA%\Cursor\`). A keychain read is
+  `$XDG_CONFIG_HOME/cursor/` or `%APPDATA%\Cursor\`). A cursor-agent that
+  keeps its session in the OS's secret store leaves `auth.json` saying
+  `{"storedIn":"os-secret-store"}`; the session is then read from there as
+  the CLI reads it: on Windows `auth.dpapi` beside it, unsealed with the
+  user's DPAPI key through Windows PowerShell (once per blob), or the
+  Credential Manager when `CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER=1`; on
+  Linux the keyring, through `secret-tool search` (a locked keyring is
+  never asked to unlock). One that can't be read says why. A keychain read is
   kept for 10 seconds, and one the keychain refused (the user said no to
   its dialog) is not asked again for 10 minutes; signing in reads it
   afresh. The plugin never writes it; when it has less than 5 minutes

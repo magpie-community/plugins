@@ -65,10 +65,48 @@ const enc = new TextEncoder()
 
 const exists = (p) => stat(p).then((s) => !s.isDirectory(), () => false)
 
-function run(file, args, { timeout = 10_000, env } = {}) {
+// cmd.exe's metacharacters, escaped with ^ in a command line it runs, as
+// cross-spawn does.
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g
+
+// cmdArg quotes an argument for a program run by cmd.exe: the C runtime's
+// rules (backslashes before a quote doubled, the quote escaped), then each
+// cmd metacharacter escaped.
+function cmdArg(a) {
+  const q = String(a).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")
+  return `"${q}"`.replace(CMD_META, "^$1")
+}
+
+// cmdLine is how cmd.exe is asked to run a .cmd or .bat file with args:
+// `/d /s /c "<file> <args>"`, the outer quotes stripped by /s.
+function cmdLine(file, args) {
+  return `"${[String(file).replace(CMD_META, "^$1"), ...args.map(cmdArg)].join(" ")}"`
+}
+
+// run runs a program and says how it went; it never throws. On Windows a
+// .cmd or .bat goes through cmd.exe, which Bun and Node won't spawn
+// directly (EINVAL), and a spawn that throws at once comes back as a run
+// that failed (#2598). input, when given, is written to its stdin.
+function run(file, args, { timeout = 10_000, env, input, os = GOOS } = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout, env: env ?? process.env, maxBuffer: 8 << 20 }, (err, stdout) =>
-      resolve({ ok: !err, out: String(stdout ?? ""), code: typeof err?.code === "number" ? err.code : err ? -1 : 0 }))
+    const e = env ?? process.env
+    const done = (err, stdout, stderr) =>
+      resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? ""), code: typeof err?.code === "number" ? err.code : err ? -1 : 0 })
+    const opts = { timeout, env: e, maxBuffer: 8 << 20, windowsHide: true }
+    let child
+    try {
+      if (os === "windows" && /\.(cmd|bat)$/i.test(file)) {
+        const cmd = e.ComSpec || e.COMSPEC || win32.join(e.SystemRoot || e.SYSTEMROOT || "C:\\Windows", "System32", "cmd.exe")
+        child = execFile(cmd, ["/d", "/s", "/c", cmdLine(file, args)], { ...opts, windowsVerbatimArguments: true }, done)
+      } else {
+        child = execFile(file, args, opts, done)
+      }
+    } catch (err) {
+      resolve({ ok: false, out: "", err: String(err?.code ?? err?.message ?? err), code: -1 })
+      return
+    }
+    child.stdin?.on("error", () => {})
+    if (input !== undefined) child.stdin?.end(input)
   })
 }
 
@@ -264,18 +302,180 @@ function keychainToken(fresh = false) {
   return p
 }
 
+// ---- cursor-agent's OS secret store ------------------------------------------
+//
+// Off a Mac, cursor-agent (since about 2026.12) keeps its session in the
+// OS's secret store and leaves auth.json saying only
+// {"storedIn":"os-secret-store"} (#2598). Measured in cursor-agent
+// 2026.12.15-99da7c2's own code:
+// - Windows: the sibling auth.dpapi, {"version":1,"dpapi":"<base64>"},
+//   the session JSON sealed with the current user's DPAPI key and no
+//   entropy; it unseals it with Windows PowerShell's ProtectedData, the
+//   blob on stdin. With CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER=1 it is in
+//   the Credential Manager instead (PasswordVault, resource
+//   "cursor-credentials", user "cursor-user").
+// - Linux: the Secret Service (secret-tool), attributes service
+//   "cursor-credentials" and account "cursor-user".
+// It reads the store whenever auth.json holds no credentials and isn't
+// marked signed out. The session is the same JSON auth.json held
+// (accessToken, refreshToken, ...). Read here the same ways, never
+// written; nothing read is logged or put in an error.
+const SECRET_SERVICE = "cursor-credentials"
+const SECRET_USER = "cursor-user"
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/
+const STORE_RETRY = 60_000 // a store that couldn't be read is asked again after this
+
+// The scripts are cursor-agent's own, cut to the one read.
+const DPAPI_PS = [
+  "$ErrorActionPreference='Stop'",
+  "$ProgressPreference='SilentlyContinue'",
+  "Add-Type -AssemblyName System.Security",
+  "$r=[Console]::In.ReadToEnd()|ConvertFrom-Json",
+  "$s=[Security.Cryptography.DataProtectionScope]::CurrentUser",
+  "$d=[Convert]::FromBase64String($r.data)",
+  "try{$u=[Security.Cryptography.ProtectedData]::Unprotect($d,$null,$s)}catch{[Console]::Error.Write($_.Exception.GetBaseException().GetType().FullName);exit 3}",
+  "[Console]::Out.Write('F'+[Convert]::ToBase64String($u))",
+].join(";")
+const VAULT_PS = [
+  "$ErrorActionPreference='Stop'",
+  "$ProgressPreference='SilentlyContinue'",
+  "$null=[Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]",
+  "$r=[Console]::In.ReadToEnd()|ConvertFrom-Json",
+  "$v=New-Object Windows.Security.Credentials.PasswordVault",
+  "function IsNotFound($e){$x=$e.Exception;while($x){if($x.HResult -eq -2147023728){return $true};$x=$x.InnerException};return $false}",
+  "try{$c=$v.Retrieve($r.resource,$r.user);$c.RetrievePassword();[Console]::Out.Write('F'+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Password)))}catch{if(IsNotFound $_){[Console]::Out.Write('N')}else{[Console]::Error.Write($_.Exception.GetBaseException().GetType().FullName);exit 3}}",
+].join(";")
+
+const powershell = (env) => win32.join(env.SystemRoot || env.SYSTEMROOT || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+const PS_ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
+
+// psRead runs one of the scripts, the request on stdin; { ok, value } with
+// the secret ("" for none), or { ok: false, reason } that names no secret.
+async function psRead(script, request, env, what) {
+  const r = await secretStore.exec(powershell(env), [...PS_ARGS, script], { input: JSON.stringify(request), timeout: 15_000, env, os: "windows" })
+  const out = r.out.trim()
+  if (r.ok && out === "N") return { ok: true, value: "" }
+  if (r.ok && out.startsWith("F") && B64.test(out.slice(1))) return { ok: true, value: Buffer.from(out.slice(1), "base64").toString("utf8") }
+  const why = r.code === 3 ? `Windows refused to unseal it${/^[\w.]+$/.test(r.err.trim()) ? ` (${r.err.trim()})` : ""}` : `PowerShell ${r.ok ? "answered something else" : `failed (exit ${r.code})`}`
+  return { ok: false, reason: `${what}: ${why}` }
+}
+
+// The default ways to read each store; tests put fakes in their place.
+const secretStore = {
+  exec: (file, args, opts) => run(file, args, opts),
+  unprotect: (blob, env) => psRead(DPAPI_PS, { op: "unprotect", data: blob }, env, "cursor-agent's auth.dpapi couldn't be read"),
+  vault: (env) => psRead(VAULT_PS, { op: "read", resource: SECRET_SERVICE, user: SECRET_USER }, env, "cursor-agent's sign-in in the Credential Manager couldn't be read"),
+  secretTool: linuxSecret,
+  now: () => Date.now(),
+  reads: new Map(), // key → { at, p }: one read shared, kept as long as it says
+}
+
+// once shares a store read under key: a good one for as long as keep says
+// (Infinity for a DPAPI blob, whose content names it), a failed one for
+// STORE_RETRY; fresh reads again anyway.
+function once(key, keep, fresh, read) {
+  const now = secretStore.now()
+  const had = secretStore.reads.get(key)
+  if (had && !fresh && (had.pending || now - had.at < (had.ok ? keep : STORE_RETRY))) return had.p
+  const entry = { at: now, ok: false, pending: true }
+  entry.p = read().catch(() => ({ ok: false, reason: "the read failed" })).then((r) => {
+    Object.assign(entry, { at: secretStore.now(), ok: r.ok, pending: false })
+    return r
+  })
+  secretStore.reads.set(key, entry)
+  return entry.p
+}
+
+// linuxSecret is the Secret Service's item, through `secret-tool search`:
+// it prints an unlocked item's secret and never asks to unlock a locked
+// one (lookup would). Only the variables secret-tool needs go to it.
+async function linuxSecret(env) {
+  let bus = env.DBUS_SESSION_BUS_ADDRESS
+  if (!bus && env.XDG_RUNTIME_DIR) {
+    const p = join(env.XDG_RUNTIME_DIR, "bus")
+    if (await stat(p).then((s) => s.isSocket(), () => false)) bus = `unix:path=${p}`
+  }
+  if (!bus) return { ok: false, reason: "cursor-agent's sign-in is in the keyring, and this process has no D-Bus session to reach it" }
+  let exe = "secret-tool"
+  for (const p of ["/usr/bin/secret-tool", "/usr/local/bin/secret-tool"]) if (await exists(p)) { exe = p; break }
+  const childEnv = { LC_ALL: "C", DBUS_SESSION_BUS_ADDRESS: bus }
+  for (const k of ["PATH", "HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"]) if (env[k] !== undefined) childEnv[k] = env[k]
+  const r = await secretStore.exec(exe, ["search", "service", SECRET_SERVICE, "account", SECRET_USER], { env: childEnv, timeout: 15_000, os: "linux" })
+  const m = /^secret = (.*)$/m.exec(r.out)
+  if (m) return { ok: true, value: m[1] }
+  if (/locked/.test(r.err)) return { ok: false, reason: "cursor-agent's sign-in is in a locked keyring; unlock it (or run cursor-agent once) and try again" }
+  if (r.ok || (r.code === 1 && !r.err.trim())) return { ok: true, value: "" }
+  return { ok: false, reason: `cursor-agent's sign-in in the keyring couldn't be read (secret-tool ${r.code === -1 ? "couldn't run" : `exit ${r.code}`})` }
+}
+
+const hasCredentials = (j) => !!(j?.accessToken || j?.refreshToken || j?.apiKey)
+
+// sessionToken is the access token in a stored session's JSON.
+function sessionToken(value) {
+  if (!value) return { tok: "", reason: "" }
+  try {
+    const t = JSON.parse(value)?.accessToken
+    return { tok: typeof t === "string" ? t : "", reason: "" }
+  } catch {
+    return { tok: "", reason: "cursor-agent's stored sign-in doesn't parse" }
+  }
+}
+
+// cliStored is cursor-agent's access token off a Mac's keychain: auth.json's,
+// else the OS secret store's when auth.json says it is there. { tok, reason }:
+// reason says why it couldn't be read, "" when it could (signed out or not).
+async function cliStored(fresh = false, { os = GOOS, file = authFile(), env = process.env } = {}) {
+  let j = null
+  try {
+    j = JSON.parse(await readFile(file, "utf8"))
+  } catch (e) {
+    if (e?.code !== "ENOENT") return { tok: "", reason: "cursor-agent's auth.json couldn't be read" }
+  }
+  if (typeof j?.accessToken === "string" && j.accessToken) return { tok: j.accessToken, reason: "" }
+  if (hasCredentials(j) || j?.signedOut === true) return { tok: "", reason: "" }
+  if (os === "windows") {
+    if (env.CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER === "1") {
+      const r = await once("vault", TOKEN_TTL, fresh, () => secretStore.vault(env))
+      return r.ok ? sessionToken(r.value) : { tok: "", reason: r.reason }
+    }
+    let raw
+    try {
+      raw = await readFile(join(dirname(file), "auth.dpapi"), "utf8")
+    } catch (e) {
+      return { tok: "", reason: e?.code === "ENOENT" ? "" : "cursor-agent's auth.dpapi couldn't be read" }
+    }
+    let blob = ""
+    try {
+      const d = JSON.parse(raw)
+      if (d?.version === 1 && typeof d.dpapi === "string" && B64.test(d.dpapi)) blob = d.dpapi
+    } catch {}
+    if (!blob) return { tok: "", reason: "cursor-agent's auth.dpapi isn't a kind this plugin knows" }
+    const key = "dpapi:" + createHash("sha256").update(blob).digest("base64url")
+    for (const k of secretStore.reads.keys()) if (k.startsWith("dpapi:") && k !== key) secretStore.reads.delete(k)
+    const r = await once(key, Infinity, false, () => secretStore.unprotect(blob, env))
+    return r.ok ? sessionToken(r.value) : { tok: "", reason: r.reason }
+  }
+  if (os === "linux" && j?.storedIn === "os-secret-store") {
+    const r = await once("secret-tool", TOKEN_TTL, fresh, () => secretStore.secretTool(env))
+    return r.ok ? sessionToken(r.value) : { tok: "", reason: r.reason }
+  }
+  return { tok: "", reason: "" }
+}
+
+// cliReadFault is why cursor-agent's sign-in couldn't be read last time,
+// "" when it could.
+let cliReadFault = ""
+
 // cliToken is the access token cursor-agent signed in with; read, never
-// written. fresh reads the Keychain whatever was read last.
+// written. fresh reads the Keychain (or the keyring) whatever was read last.
 async function cliToken(fresh = false) {
   if (GOOS === "darwin") {
     const t = await keychainToken(fresh)
     if (t) return t
   }
-  try {
-    return JSON.parse(await readFile(authFile(), "utf8"))?.accessToken ?? ""
-  } catch {
-    return ""
-  }
+  const r = await cliStored(fresh)
+  cliReadFault = r.reason
+  return r.tok
 }
 
 // expiry is when a JWT runs out, in ms; 0 when it doesn't say.
@@ -306,12 +506,15 @@ async function cliTokenNow() {
   let tok = await cliToken()
   const exp = expiry(tok)
   if (tok && (!exp || exp - Date.now() > SOON)) return tok
+  // a sign-in that couldn't be read isn't one cursor-agent can renew
+  if (!tok && cliReadFault) throw Object.assign(new Error(cliReadFault), { status: 503 })
   const exe = await cursorExecutable()
   if (exe) {
     cliRefresh ??= run(exe, ["status"], { timeout: 30_000 }).finally(() => (cliRefresh = null))
     await cliRefresh
     tok = await cliToken(true)
   }
+  if (!tok && cliReadFault) throw Object.assign(new Error(cliReadFault), { status: 503 })
   // the built-in's words (provider.CursorToken)
   if (!tok) throw new AuthError("Cursor isn't signed in; sign in from magpie's Providers page or run `cursor-agent login`")
   const e = expiry(tok)
@@ -528,6 +731,7 @@ async function cliSignIn() {
     async callback() {
       const tok = await cliToken(true)
       const exp = expiry(tok)
+      if (!tok && cliReadFault) return { type: "failed", error: cliReadFault }
       if (!tok) return { type: "failed", error: "cursor-agent isn't signed in: run `cursor-agent login`" }
       if (exp && exp <= Date.now()) return { type: "failed", error: "cursor-agent's sign-in has run out: run `cursor-agent login` again" }
       const who = await whoIs(tok)
@@ -4701,4 +4905,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { editor, editorRead, editorStateFile, editorTokenNow, readEditorState, tokenOf, EDITOR_MARK, cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { run, cmdLine, cliStored, cliToken, cliTokenNow, secretStore, linuxSecret, DPAPI_PS, editor, editorRead, editorStateFile, editorTokenNow, readEditorState, tokenOf, EDITOR_MARK, cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

@@ -144,6 +144,7 @@ These give tools to every agent magpie connects. magpie serves them on its MCP s
 | [dots-search](packages/dots-search) | Xiaohongshu's Dots AI as a web search source, plus `xhs_dots_search`, `xhs_dots_note` and `xhs_dots_collect` to read a note's text, images and all comments; also listed under Web search |
 | [winfetch](packages/winfetch) | `winfetch_read` reads public HTTPS pages on Windows, following the manual system proxy per request. Optional proxy DNS for explicitly trusted hosts; no API key or browser |
 | [calc](packages/calc) | `eval` exact arithmetic in fractions, `convert` units (data, time, length, mass, angle, temperature), `date` calendar date math across time zones and DST. No network, no key |
+| [modellens](packages/modellens) | `probe` checks a few named models on request (opt-in, off by default, at most 5, serially): one tiny real completion each on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency |
 | [memorysql](packages/memorysql) | Cross-agent session archive and project handoff with its own local SQLite knowledge base: local agent conversations are archived by default (`capture: false` opts out), chosen sessions can be imported from a local MemorySQL app database, memory injection to chosen agents is off by default, LLM project summaries and memory tidying with undo, 10 memory/session tools and a MemorySQL page; no separate app |
 
 ```sh
@@ -352,6 +353,7 @@ it off puts the config back.
 | [lorca](packages/lorca) | [Lorca](https://lorca.app): `~/.lorca/credentials.json` as a custom provider, mirroring Magpie's models with thinking levels and MCP support via `~/.lorca/mcp.json` |
 | [finch](packages/finch) | [Finch](https://finchwork.app/): Magpie's chosen model written into Finch's supported external-model integration file (`~/.finch/config/integrations/magpie.json`), which Finch imports and syncs on the file change with no restart |
 | [reeve](packages/reeve) | [Reeve](https://github.com/MokitaStark/reeve-releases): `~/.config/reeve/models.json`, with automatic model sync, cache pricing, and local fallback |
+| [freefall](packages/agent-freefall) | [Freefall](https://github.com/walidboulanouar/freefall) screen agent, via the planner in `~/.config/freefall/config.toml`. Start `freefall serve` before opening the Mac app. |
 | [freehand](packages/agent-freehand) | [FreeHand](https://github.com/microsoft/FreeHand): `~/.freehand/config.json` through its `gateway` route; Library gives it instructions and skills; restart freehand after a change |
 | [best-agent](packages/agent-best-agent) | [Best Agent](https://github.com/Simon-He95/best-agent-releases): `~/.best-agent/provider.json` through magpie's OpenAI-compatible gateway, preserving and restoring previous OAuth or API-key settings; restart best-agent after choosing a model |
 

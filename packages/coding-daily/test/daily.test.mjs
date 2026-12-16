@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,delimiter} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {event,session,story,readLines,readSession} from '../lib/events.mjs'
 import {macCLI,windowFor,summarize,usageStats,publicGateway,privacy} from '../lib/collect.mjs'
 import '../page/model.js'
@@ -322,7 +323,7 @@ test('host resolves a local install and the exact market spec without registerin
   try {
     const host=await import('../daily.hooks.mjs')
     const name='@magpie-community/page-coding-daily'
-    for(const spec of [name,name+'@latest','npm:'+name+'@1.4.0',new URL('..',import.meta.url).pathname])
+    for(const spec of [name,name+'@latest','npm:'+name+'@1.4.0',fileURLToPath(new URL('..',import.meta.url))])
       assert.ok(host.matchesInstall(spec))
     for(const spec of ['other-package',name+'-fake','@unrelated/page-coding-daily'])
       assert.ok(!host.matchesInstall(spec))

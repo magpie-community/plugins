@@ -11,7 +11,7 @@ import { createServer, STATUS_CODES } from "node:http"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
@@ -1553,15 +1553,156 @@ const metadata = (key) =>
 // Devin names a call after its tool and turn (Bash:0#a65b6a5e…), and
 // Claude Code takes a tool_use id only of [A-Za-z0-9_-]: it drops a call
 // whose id has the ':' or '#', and the turn fails "could not be parsed"
-// (yetone/magpie#1304). Such an id goes out as "dv_" and its base64url, and
-// comes back to Devin as it was, so its result still answers its call. An
-// id that is already safe goes out as it came, unless it begins "dv_".
+// (yetone/magpie#1304). Such an id goes out encoded and comes back to
+// Devin as it was, so its result still answers its call. Providers besides
+// Devin cap a call id's length (OpenAI's Responses API at 64), so nothing
+// goes out longer than that:
+// - a safe id of at most 64 characters, as it came;
+// - an unsafe one of at most 45 bytes, as "dv_" and its base64url (63
+//   characters at most);
+// - a longer one whose hex runs pack it into 64, as "dx_" and the
+//   base64url of its packed form (call_<16 hex>#<32 hex>, 54 characters,
+//   goes out as 49), carrying the whole id, so no state is kept;
+// - anything else, as "dh_" and the head of its sha256 (27 characters),
+//   the id itself kept in a file of the hash's name, since a hash alone
+//   can't carry it back.
+// An id that is already safe goes out as it came, unless it begins "dv_",
+// "dx_" or "dh_", which a decode would read as an encoded one.
 const SAFE_ID = /^[A-Za-z0-9_-]+$/
-const outID = (id) => (SAFE_ID.test(id) && !id.startsWith("dv_") ? id : "dv_" + Buffer.from(id).toString("base64url"))
+const ID_MAX = 64
+const HASH_LEN = 24
+const dvLegacy = (id) => "dv_" + Buffer.from(id).toString("base64url")
+
+// dxOf packs an id as segments, each a header byte (the top bit set for
+// hex, the rest its payload's length, 1 to 127) and its payload: the UTF-8
+// bytes of text, or the bytes a run of lowercase hex of even length 8 or
+// more stands for. A run of uppercase hex stays text, so the id comes back
+// letter for letter.
+const HEX_RUN = /(?:[0-9a-f]{2}){4,}/g
+const dxOf = (id) => {
+  const out = []
+  const put = (bytes, hex) => {
+    for (let i = 0; i < bytes.length; i += 127) {
+      const part = bytes.subarray(i, i + 127)
+      out.push(Buffer.from([(hex ? 0x80 : 0) | part.length]), part)
+    }
+  }
+  let at = 0
+  for (const m of id.matchAll(HEX_RUN)) {
+    if (m.index > at) put(Buffer.from(id.slice(at, m.index)), false)
+    put(Buffer.from(m[0], "hex"), true)
+    at = m.index + m[0].length
+  }
+  if (at < id.length) put(Buffer.from(id.slice(at)), false)
+  return "dx_" + Buffer.concat(out).toString("base64url")
+}
+// dxRaw is the id a dx_ id packs, or null for one dxOf never makes
+const dxRaw = (id) => {
+  const b = Buffer.from(id.slice(3), "base64url")
+  const out = []
+  for (let i = 0; i < b.length; ) {
+    const n = b[i] & 0x7f
+    if (!n || i + 1 + n > b.length) return null
+    const part = b.subarray(i + 1, i + 1 + n)
+    out.push(b[i] & 0x80 ? Buffer.from(part.toString("hex")) : part)
+    i += 1 + n
+  }
+  const raw = Buffer.concat(out).toString()
+  // only the packing dxOf would give this id: a caller's own dx_ id, or
+  // one with stray bits, is never taken for an encoded one
+  return raw && dxOf(raw) === id ? raw : null
+}
+
+// The dh_ fallback's files are the only copy of what a dh_ id was, so they
+// go in the data home, not the cache a cleaner may empty. Devin's own
+// shapes all fit dv_ or dx_, so a file is written only for an id of a shape
+// not seen yet. A file is kept 30 days, then pruned; a dh_ id whose file
+// is gone (pruned, another machine, another data home) goes back to Devin
+// as it is and answers no call. Ids read or written are kept in memory, so
+// a long session reads each file once.
+const idDir = () => join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode-devin-auth", "call-ids")
+const ID_KEEP = 30 * 24 * 60 * 60 * 1000
+const idCache = new Map()
+const remember = (enc, raw) => {
+  if (idCache.size >= 1000) idCache.clear()
+  idCache.set(enc, raw)
+}
+let idsPruned = false
+const pruneIDs = async () => {
+  const dir = idDir()
+  for (const name of await readdir(dir).catch(() => [])) {
+    const file = join(dir, name)
+    const s = await stat(file).catch(() => null)
+    if (s && Date.now() - s.mtimeMs > ID_KEEP) await unlink(file).catch(() => {})
+  }
+}
+let idWriteWarned = false
+const idWrites = new Set()
+// writeID keeps an id in its file in the background, off the request's
+// path: the id is in memory already, so this run decodes it meanwhile
+const writeID = (enc, raw) => {
+  const p = (async () => {
+    const dir = idDir()
+    if (!idsPruned) {
+      idsPruned = true
+      await pruneIDs().catch(() => {})
+    }
+    // temp then rename: a write killed halfway must never leave a partial
+    // id behind, or the dh_ in the history stops decoding for good
+    // each write its own temp name: two writes of one id may overlap
+    const tmpName = join(dir, `.${enc}.${process.pid}.${randomBytes(4).toString("hex")}`)
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await writeFile(tmpName, raw, { mode: 0o600 })
+      await rename(tmpName, join(dir, enc))
+    } catch (e) {
+      await rm(tmpName, { force: true }).catch(() => {})
+      // the dh_ id still goes out: one no provider turns away is better
+      // than failing the call, though after a restart its result won't
+      // answer it on Devin
+      if (!idWriteWarned) console.error(`devin: couldn't keep a long tool call id in ${dir} (${e?.message ?? e}); after a restart its result won't reach Devin under that call`)
+      idWriteWarned = true
+    }
+  })().catch(() => {})
+  idWrites.add(p)
+  p.finally(() => idWrites.delete(p))
+}
+const outID = (id) => {
+  if (typeof id !== "string") return id
+  if (id.length <= ID_MAX && SAFE_ID.test(id) && !/^d[vxh]_/.test(id)) return id
+  const b64 = Buffer.from(id).toString("base64url")
+  if (b64.length + 3 <= ID_MAX) return "dv_" + b64
+  const dx = dxOf(id)
+  if (dx.length <= ID_MAX) return dx
+  // 144 bits of sha256: two ids sharing a name is not a case to handle
+  const enc = "dh_" + createHash("sha256").update(id).digest("base64url").slice(0, HASH_LEN)
+  // written once a run: the same id again is the same file, renamed over
+  if (idCache.get(enc) !== id) {
+    remember(enc, id)
+    writeID(enc, id)
+  }
+  return enc
+}
 const inID = (id) => {
-  if (typeof id !== "string" || !id.startsWith("dv_") || !SAFE_ID.test(id)) return id
+  if (typeof id !== "string" || !SAFE_ID.test(id)) return id
+  if (id.startsWith("dx_")) return dxRaw(id) ?? id
+  if (id.startsWith("dh_")) {
+    const kept = idCache.get(id)
+    if (kept !== undefined) return kept
+    try {
+      const raw = readFileSync(join(idDir(), id), "utf8")
+      if (!raw || !createHash("sha256").update(raw).digest("base64url").startsWith(id.slice(3))) return id
+      remember(id, raw)
+      return raw
+    } catch {
+      return id
+    }
+  }
+  if (!id.startsWith("dv_")) return id
   const raw = Buffer.from(id.slice(3), "base64url").toString()
-  return raw && outID(raw) === id ? raw : id
+  // the legacy check re-encodes as dv_, never dh_: long dv_ ids of old
+  // sessions (written before the length cap) still decode
+  return raw && dvLegacy(raw) === id ? raw : id
 }
 
 // formatText is the structured output a chat's response_format asks for,
@@ -3673,4 +3814,4 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
 }
 
 // for tests
-export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, warm, sentOf, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }
+export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, warm, sentOf, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, dxOf, pruneIDs, idsWritten: () => Promise.all([...idWrites]), forgetIDs: () => (idCache.clear(), (idWriteWarned = false)), objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }

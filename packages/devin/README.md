@@ -68,6 +68,16 @@ The plugin's `fetch` handles this:
     refused again on any account.
   - A tool call the conversation never answered is answered with "Tool use
     was interrupted and did not produce a result."
+  - Devin's call ids (`Bash:0#…`, `call_…#…`) go to the client of
+    `[A-Za-z0-9_-]` only and at most 64 characters, so a session can move
+    to OpenAI or Anthropic (0.1.54): a short one as `dv_` and its
+    base64url, a longer one as `dx_` with its hex runs packed as bytes
+    (`call_…#…`, 54 characters, goes out as 49), both carrying the whole
+    id, so it goes back to Devin as Devin gave it with nothing kept. A
+    shape that still doesn't fit goes out as `dh_` and its sha256's head,
+    the id kept 30 days in `$XDG_DATA_HOME/opencode-devin-auth/call-ids/`
+    on this machine. A session from before 0.1.54 keeps the long `dv_` ids
+    it already has, which OpenAI still turns away.
   - Images must be inline (`data:` URLs). The images a tool returned go
     with its result, as magpie's built-in sends them: a tool message's own
     `image_url` parts, and the ones magpie's gateway puts in the user

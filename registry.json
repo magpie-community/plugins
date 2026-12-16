@@ -1,6 +1,8 @@
 {
   "version": 1,
   "plugins": [
+    { "package": "@magpie-community/agent-freefall", "name": "Freefall", "kind": "agent", "community": true, "icon": "https://raw.githubusercontent.com/walidboulanouar/freefall/main/docs/favicon.svg",
+      "summary": { "en": "Pick a vision model for Freefall's screen planner. Restart freefall serve before opening the Mac app. Screenshots may reach the selected provider.", "zh": "在 Magpie 中为 Freefall 屏幕助手选择视觉模型。打开 Mac 应用前请重启 freefall serve。屏幕截图可能会发送给所选模型的服务商。" } },
     { "package": "magpie-squeeze", "name": "Squeeze", "kind": "middleware", "community": true,
       "summary": { "en": "Gateway image hygiene: re-encode oversized uploads with sharp and replace exact duplicate images by default. Text rewriting is opt-in for lossy truncation and history trimming, but this-turn tool-text dedupe (toolDedupe, content-chunks) and old tool-result pruning (historyPrune) are ON by default; set toolDedupe:false / historyPrune:false to disable them. If the client resends the original images on the next turn, image re-encoding or omission of exact duplicates can cause a prompt-cache miss from the affected message onward. The image disk cache lives outside Magpie's data directory and is kept after uninstall.", "zh": "网关端图片与上下文压缩：默认用 sharp 重新编码过大的上传图片，并把完全重复的图片换成占位符。文本改写中，有损截断与历史精简需主动开启，但本轮工具文本去重（toolDedupe，content-chunks）与旧工具结果省略（historyPrune）默认开启；设 toolDedupe:false / historyPrune:false 可关闭。如果客户端在下一轮重发原始图片，重新编码图片或省略完全重复的图片都可能使提示缓存从受影响的消息起无法命中。图片磁盘缓存位于 Magpie 数据目录之外，卸载后仍保留。" } },
     { "package": "@magpie-community/opencode-elevenlabs-auth", "name": "ElevenLabs", "icon": "https://elevenlabs.io/favicon.ico", "providers": ["elevenlabs"], "community": true,
@@ -171,7 +173,7 @@
     { "package": "@magpie-community/middleware-reserve", "name": "Reserve", "kind": "middleware", "community": true,
       "summary": { "en": "Two routings that keep something in reserve: fill accounts up to a ceiling of their allowance, or use subscriptions before API keys.", "zh": "两种留余量的路由：账号用到额度上限就换下一个，或订阅账号优先于 API key。" } },
     { "package": "@magpie-community/tools-search1api", "name": "Search1API", "icon": "https://s1.dev/icon.png", "kind": "tools", "community": true,
-      "summary": { "en": "Search1API web search, news, agentic search, page retrieval, sitemaps and trends through Magpie's tools MCP server. Sign in with OAuth or an API key.", "zh": "通过 Magpie 的工具 MCP 服务使用 Search1API 网页搜索、新闻、智能搜索、页面读取、站点链接和趋势；支持 OAuth 或 API key 登录。" } },
+      "summary": { "en": "Search1API web search, news, agentic search, page reading, Google Maps places, social media and e-commerce data, site crawls, sitemaps and trends through Magpie's tools MCP server. Sign in with OAuth or an API key.", "zh": "通过 Magpie 的工具 MCP 服务使用 Search1API 网页搜索、新闻、智能搜索、页面读取、Google 地图地点、社交媒体与电商数据、整站抓取、站点链接和趋势；支持 OAuth 或 API key 登录。" } },
     { "package": "@guotree/magpie-websearch", "name": "magpie-websearch", "icon": "https://raw.githubusercontent.com/guotree/magpie-websearch/main/assets/icon-128.png", "kind": "tools", "community": true,
       "summary": { "en": "Adds 19 search APIs to Magpie: AnySearch, Bocha, Jina, Kagi, Keenable, Linkup, Metaso, Moonshot, Moonshot CN, Ollama, Parallel, Perplexity, Querit, SerpApi, Serper, StepFun, TinyFish, Z.ai, Zhipu. 4 support keyless access; 15 require keys.", "zh": "为 Magpie 网页搜索增加 19 家搜索源：AnySearch、Bocha、Jina、Kagi、Keenable、Linkup、Metaso、Moonshot、Moonshot CN、Ollama、Parallel、Perplexity、Querit、SerpApi、Serper、StepFun、TinyFish、Z.ai 和智谱。4 家支持免 Key，其余 15 家需要 API Key。" } },
     { "package": "magpie-search-mix", "name": "magpie-search-mix", "kind": "tools", "community": true,
@@ -194,6 +196,8 @@
     {"package": "@magpie-community/tools-layerfs", "name": "LayerFS", "kind": "tools", "community": true, "summary": {"en": "LayerFS workspaces for every agent: deduplicated checkpoints and branches behind stable filesystem paths, instead of a fresh copy of the tree for every agent.", "zh": "给每个 agent 的 LayerFS 工作区：稳定的文件系统路径背后是可去重的检查点与分支，而不是每个 agent 各复制一棵项目树。"}},
     { "package": "@magpie-community/page-usage", "name": "Usage Glance", "kind": "page", "community": true,
       "summary": { "en": "A page in magpie's window with calls, errors, tokens and cost for today, 7 or 30 days, and the models behind them. Reads only your usage summary.", "zh": "在 magpie 窗口里一眼看到今天、7 天或 30 天的调用、错误、token、费用和对应模型。只读取用量汇总。" } },
+    { "package": "@magpie-community/page-skill-usage", "name": "Skill Usage", "kind": "page", "community": true,
+      "summary": { "en": "Skill invocation rankings and daily activity by agent and source, including OpenResearch and user-added directories. Reads permitted local session logs and keeps explicit calls separate from inferred skill reads.", "zh": "按 Agent 和来源查看技能调用排行与每日趋势，内置 OpenResearch，支持自定义 agents 目录。只读取已授权的本机会话，分别显示显式调用和读取推断。" } },
     {"package": "@magpie-community/page-amp-usage", "name": "Amp Usage", "kind": "page", "community": true, "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/amp-usage/page/icon.svg", "summary": {"en": "An Amp usage board: requests, tokens and cache hit rate by hour, day and model, read from your Amp account and legacy local threads. Its background service syncs that usage into Magpie requests and Day card, with duplicate checks; set sync to false to only view it.", "zh": "Amp \u7528\u91cf\u770b\u677f\uff1a\u8bf7\u6c42\u6570\u3001Token\u3001\u7f13\u5b58\u547d\u4e2d\u7387\uff0c\u6309\u5c0f\u65f6\u3001\u6309\u65e5\u548c\u6309\u6a21\u578b\u67e5\u770b\uff0c\u6570\u636e\u6765\u81ea Amp \u8d26\u53f7\u548c\u65e7\u7248\u672c\u5730\u7ebf\u7a0b\u3002\u540e\u53f0\u670d\u52a1\u628a\u8fd9\u4e9b\u7528\u91cf\u540c\u6b65\u8fdb Magpie \u8bf7\u6c42\u7edf\u8ba1\u548c\u6bcf\u65e5\u5361\u7247\uff0c\u5e26\u53bb\u91cd\u68c0\u67e5\uff1b\u628a sync \u8bbe\u4e3a false \u5219\u53ea\u67e5\u770b\u3002"}},
     { "package": "@magpie-community/page-day-card", "name": "Day Card", "kind": "page", "community": true,
       "summary": { "en": "A day of your AI usage printed as a receipt: its cost, requests and streak, the day against your average day, each agent and its models, and its tokens. Copy it as a picture or save it as a PNG. Reads only your usage by day.", "zh": "把一天的 AI 用量打印成一张小票：费用、请求数、连续使用天数、与日均的倍数、每个 Agent 和它用的模型，以及 token 用量。可复制为图片或保存为 PNG。只读取按天的用量。" } },
@@ -716,8 +720,37 @@
       "zh": "把 Best Agent（best-agent CLI/TUI）加到 magpie 的 Agent 页：为 ~/.best-agent/provider.json 选择 magpie 的模型或路由组并支持推理强度调节，关掉即恢复原有的 OAuth 或 API Key 配置。切换模型后重启正在运行的 best-agent 会话生效。"
     }
   },
+  {
+    "package": "@magpie-community/tools-modellens",
+    "name": "ModelLens",
+    "kind": "tools",
+    "community": true,
+    "summary": {
+      "en": "Check a few named models on request: one tiny real completion each, serially, on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency. Off by default until the user opts in; never probes the whole advertised list.",
+      "zh": "按需查几个指定模型：串行对每个模型发一个极小真实请求（走 magpie 自身本地网关），分类为 healthy/dead/quota_blocked/auth/error 并给出延迟。默认关、需用户 opt-in；绝不全量探宣称在册的名单。"
+    }
+  },
+  { "package": "bohrium-bridge", "name": "Bohrium Bridge · 玻尔模型网关", "providers": ["bohrium"],
+    "icon": "https://token.bohrium.com/portal-assets/bohrium.svg",
+    "summary": {
+      "en": "Unofficial Bohrium Model Gateway provider. Use an AccessKey for the key's model catalog, Chat Completions, Responses and Messages. The key's billing settings apply. magpie-bohr uses a Bohrium sign-in for Sigma. Both can draw on the same account's photons. Optional daily tasks use a dedicated Chrome profile and may spend photons on web questions, writing and a PDF you provide.",
+      "zh": "非官方玻尔模型网关插件。用 AccessKey 获取密钥可用的模型，支持 Chat Completions、Responses 和 Messages，按密钥设置计费。magpie-bohr 用玻尔账号登录 Sigma。两者可能消耗同一账号的光子。可选每日任务使用独立 Chrome 登录，网页提问、写作和指定 PDF 阅读可能消耗光子。"
+    } },
   { "package": "magpie-bohr", "name": "Bohrium SciX", "providers": ["bohr"],
     "icon": "https://raw.githubusercontent.com/aqiu817/magpie-bohr/5a6535ab328ad4b1125addcbece485cdb03ad7d2/icon.svg",
-    "summary": { "en": "Bohrium SciX (玻尔·科学空间, DP Technology's first-party AI-for-science platform with its own accounts, photon billing and desktop app) in magpie: DeepSeek V4/GLM-5/Kimi K3/Qwen4 via the Sigma LLM gateway with your Bohrium login — auto-read from the desktop app, a browser sign-in flow, or a pasted token; photon balance in usage; daily-task check-in claims your community tasks.", "zh": "把玻尔·科学空间（DP Technology 官方 AI for Science 平台，自有账号体系、光子计费与桌面客户端）接入 magpie：DeepSeek V4 / GLM-5 / Kimi K3 / Qwen4 走 Sigma LLM 网关，用玻尔账号登录态——桌面端自动读取、浏览器登录回流、粘贴 Token 三种方式；用量页显示光子余额；签到钩子领取社区每日任务。" } }
+    "summary": { "en": "Bohrium SciX (玻尔·科学空间, DP Technology's first-party AI-for-science platform with its own accounts, photon billing and desktop app) in magpie: DeepSeek V4/GLM-5/Kimi K3/Qwen4 via the Sigma LLM gateway with your Bohrium login — auto-read from the desktop app, a browser sign-in flow, or a pasted token; photon balance in usage; daily-task check-in claims your community tasks.", "zh": "把玻尔·科学空间（DP Technology 官方 AI for Science 平台，自有账号体系、光子计费与桌面客户端）接入 magpie：DeepSeek V4 / GLM-5 / Kimi K3 / Qwen4 走 Sigma LLM 网关，用玻尔账号登录态——桌面端自动读取、浏览器登录回流、粘贴 Token 三种方式；用量页显示光子余额；签到钩子领取社区每日任务。" } },
+  {
+    "package": "@arnoldluo/gemini-web-mcp",
+    "name": "gemini-web-mcp",
+    "icon": "gemini-color",
+    "providers": [
+      "gemini-web-mcp"
+    ],
+    "community": true,
+    "summary": {
+      "en": "Unofficial Google Gemini Web bridge (account risk is yours; macOS and Linux only, no Windows). Shares Gemini Web quota with opencode-gemini-web-auth and gemini-mcp-bridge. Unlike opencode-gemini-web-auth (cookies/StreamGenerate), it drives real Chrome over CDP (127.0.0.1:29329) with 5 concurrent tabs. Unlike gemini-mcp-bridge (single tab, optional public tunnel), prompts stay on 127.0.0.1:14330 (also serves a token-gated web console). Bare model ids and -task run as Gemini Tasks and are saved in your Gemini history; -chat*/-high ids, or an explicit thinking effort, use Temporary Chat. Starts only after sign-in.",
+      "zh": "非官方 Google Gemini 网页端桥接（账号风险自负；仅支持 macOS 与 Linux，不支持 Windows），与 opencode-gemini-web-auth、gemini-mcp-bridge 共享同一 Gemini 网页端额度池。区别于 opencode-gemini-web-auth（Cookie 直调 StreamGenerate），本插件通过回环 CDP（127.0.0.1:29329）驱动真实 Chrome 并支持 5 标签页并发；区别于 gemini-mcp-bridge（单标签、可选公网隧道），提示词仅走本机 127.0.0.1:14330（同时提供带令牌校验的本地控制台）。裸模型 ID 与 -task 以 Gemini Tasks 运行并保存到 Gemini 历史记录；-chat*/-high（-chat-high/-med/-low）或显式指定思考强度时使用临时对话。仅在登录后启动。"
+    }
+  }
 ]
 }

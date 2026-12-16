@@ -690,49 +690,62 @@ async function streamChat(payload, onEvent, signal) {
     credentials: "omit",
     cache: "no-store",
     signal: signal
+  }).then(function (res) { return readEvents(res, onEvent); });
+}
+
+/* 回到页面时接上还在跑的那一轮：服务从头重放这轮发过的事件，再接着送。
+   这轮已经结束（或服务换过一份、不知道它）时 resolve(false)。 */
+function attachTurn(id, onEvent, signal) {
+  return fetch("api/chat/attach?id=" + encodeURIComponent(id), {
+    headers: authHeaders(), credentials: "omit", cache: "no-store", signal: signal
   }).then(function (res) {
-    if (!res.ok) {
-      return res.text().then(function (text) {
-        var msg = text.slice(0, 300);
-        var parsed = null;
-        try { parsed = JSON.parse(text); msg = parsed.error || msg; } catch (e) { /* 原样 */ }
-        reloadForToken(res, parsed);
-        throw new Error("请求失败：" + (msg || res.status));
-      });
-    }
-    tokenTaken = true;
-    if (!res.body) throw new Error("浏览器不支持流式读取");
-    var reader = res.body.getReader();
-    var decoder = new TextDecoder("utf-8");
-    var buffer = "";
-    function pump(block) {
-      var evt = parseEventBlock(block);
-      if (evt) onEvent(evt);
-    }
-    function drain() {
-      var idx;
-      while ((idx = buffer.search(/\r?\n\r?\n/)) >= 0) {
-        var block = buffer.slice(0, idx);
-        var rest = buffer.slice(idx);
-        var sep = /^\r?\n\r?\n/.exec(rest);
-        buffer = rest.slice(sep ? sep[0].length : 2);
-        if (block.trim()) pump(block);
-      }
-    }
-    function loop() {
-      return reader.read().then(function (chunk) {
-        if (chunk.done) {
-          buffer += decoder.decode();
-          if (buffer.trim()) pump(buffer);
-          return;
-        }
-        buffer += decoder.decode(chunk.value, { stream: true });
-        drain();
-        return loop();
-      });
-    }
-    return loop();
+    if (res.status === 404) return false;
+    return readEvents(res, onEvent).then(function () { return true; });
   });
+}
+
+function readEvents(res, onEvent) {
+  if (!res.ok) {
+    return res.text().then(function (text) {
+      var msg = text.slice(0, 300);
+      var parsed = null;
+      try { parsed = JSON.parse(text); msg = parsed.error || msg; } catch (e) { /* 原样 */ }
+      reloadForToken(res, parsed);
+      throw new Error("请求失败：" + (msg || res.status));
+    });
+  }
+  tokenTaken = true;
+  if (!res.body) throw new Error("浏览器不支持流式读取");
+  var reader = res.body.getReader();
+  var decoder = new TextDecoder("utf-8");
+  var buffer = "";
+  function pump(block) {
+    var evt = parseEventBlock(block);
+    if (evt) onEvent(evt);
+  }
+  function drain() {
+    var idx;
+    while ((idx = buffer.search(/\r?\n\r?\n/)) >= 0) {
+      var block = buffer.slice(0, idx);
+      var rest = buffer.slice(idx);
+      var sep = /^\r?\n\r?\n/.exec(rest);
+      buffer = rest.slice(sep ? sep[0].length : 2);
+      if (block.trim()) pump(block);
+    }
+  }
+  function loop() {
+    return reader.read().then(function (chunk) {
+      if (chunk.done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) pump(buffer);
+        return;
+      }
+      buffer += decoder.decode(chunk.value, { stream: true });
+      drain();
+      return loop();
+    });
+  }
+  return loop();
 }
 
 /* ================= 设置 ================= */
@@ -798,7 +811,7 @@ function renderPills() {
   var ico = $("#modelIco");
   while (ico.firstChild) ico.removeChild(ico.firstChild);
   if (hasModel) {
-    var logo = modelLogo(modelBrandIcon(model.id, model.provider));
+    var logo = modelLogo(modelBrandIcon(model.id, model.provider)) || windowLogo(providerKey(model));
     if (logo) { ico.appendChild(logo); ico.hidden = false; }
     else ico.hidden = true;
   } else {
@@ -852,7 +865,7 @@ var GLYPH_FIND = "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.6 10.6L14 14";
 
 // 供应商：模型 id 里 "/" 前面那段（路由组是 group），没有就归到「其他」
 function providerKey(m) { return (m && m.provider) || ""; }
-function providerName(key) { return key === "group" ? "路由组" : key || "其他"; }
+function providerName(key) { return key === "group" ? "路由组" : (key && windowProviders[key] && windowProviders[key].name) || key || "其他"; }
 
 // 模型列表里出现过的供应商，按第一次出现的顺序
 function modelProviders() {
@@ -864,10 +877,57 @@ function modelProviders() {
   return seen;
 }
 
-// 供应商的图标：认得出品牌就用插件自带的单色图标，不然用 magpie 给的供应商图标，
-// 都没有就是首字母
+/* magpie 窗口里的供应商：名字和 magpie「服务商」页上那个图标（providers:list，
+   data: 图片）。图标只能问窗口要：内置图标编在 magpie 身上，插件服务读不到，
+   以前一律画成首字母（chen 在 Discord，Docker 里的 magpie 网页）。
+   不在框里、旧版 magpie 没给图标，就照旧往下退。 */
+var windowProviders = {};
+var PROVIDERS_ASK = "page-chat-providers";
+function askWindowProviders() {
+  if (!window.parent || window.parent === window) return;
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== window.parent) return;
+    var m = ev.data;
+    if (!m || m.magpie !== 1 || m.id !== PROVIDERS_ASK || !Array.isArray(m.result)) return;
+    var got = {};
+    m.result.forEach(function (p) {
+      if (!p || typeof p.id !== "string") return;
+      var ic = p.icon && typeof p.icon.src === "string" && /^data:image\/(svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(p.icon.src) ? p.icon : null;
+      got[p.id] = { name: typeof p.name === "string" ? p.name : "", icon: ic };
+    });
+    windowProviders = got;
+    // 图标到得比模型晚时，已经画上的按钮、菜单、消息标签再画一次
+    if (state.models && state.models.length) {
+      renderPills();
+      if (state.pop === "modelPop") openPop("modelPop", $("#modelBtn"));
+      // 正在回答时不整页重画（会断了流式更新），只换在跑的那几条的标签
+      if (state.busy) state.liveRefs.forEach(function (refs) { updateLabel(refs); });
+      else renderMessages();
+    }
+  });
+  try { window.parent.postMessage({ magpie: 1, id: PROVIDERS_ASK, method: "read", params: { name: "providers:list" } }, "*"); } catch (err) { /* 不在框里 */ }
+}
+
+// magpie 给这个供应商的图标：单色的用 mask 跟着文字色，彩色的照原样画
+function windowLogo(key) {
+  var ic = key && windowProviders[key] && windowProviders[key].icon;
+  if (!ic) return null;
+  if (!ic.mono) return el("img", { class: "prov-pic", src: ic.src, alt: "", "aria-hidden": "true" });
+  var s = el("span", { class: "model-logo prov-logo", "aria-hidden": "true" });
+  var url = 'url("' + ic.src + '")';
+  try {
+    s.style.webkitMaskImage = url;
+    s.style.maskImage = url;
+  } catch (e) { /* 老浏览器没有 mask 就不显示 */ }
+  return s;
+}
+
+// 供应商的图标：magpie「服务商」页上的那个；没有就认品牌用插件自带的单色图标，
+// 再不然用插件服务给的图标，都没有才是首字母
 function providerIcon(key) {
   if (key === "group") return glyph(GLYPH_ROUTE, 16);
+  var own = windowLogo(key);
+  if (own) return own;
   var logo = modelLogo(modelBrandIcon("", key));
   if (logo) return logo;
   var hit = (state.models || []).find(function (m) { return providerKey(m) === key && m.icon; });
@@ -1001,7 +1061,7 @@ function renderModelList(fresh) {
       class: "pop-item" + (cur ? " sel" : ""), type: "button", role: "option", id: "mp-opt-" + i,
       "aria-selected": cur ? "true" : "false", title: m.id, tabindex: "-1"
     },
-      modelLogo(modelBrandIcon(m.id, m.provider)),
+      modelLogo(modelBrandIcon(m.id, m.provider)) || windowLogo(providerKey(m)),
       el("span", { class: "v", text: modelLabel(m) }),
       el("span", { class: "n", text: [m.provider || "", m.reasoning ? "可思考" : ""].filter(Boolean).join(" · ") || m.id }),
       cur ? el("span", { class: "check", text: "✓" }) : null
@@ -1068,21 +1128,31 @@ function renderEffortPop() {
 
 /* ================= popover ================= */
 
-// popover 现在长在输入框里（按钮在底部），所以一律向上弹，
-// 横向贴着按钮右缘对齐、夹在输入区的左右边距里。
+// popover 长在输入框里（按钮在底部），所以一律向上弹。横向左缘对齐按钮左缘，
+// 像从按钮里长出来（chen 在 Discord：模型菜单和底部的模型按钮没对齐）：
+// 右边放不下就先把菜单收窄（不窄过 MENU_MIN），还放不下才往左挪，
+// 始终留在对话区（.main）里、离边 8px。模型按钮离输入框右缘只有 230–250px
+// （名字短、没有图标时最近），所以下限取 220：除了手机那么窄，菜单都能对齐按钮。
+var MENU_MIN = 220;
 function positionPop(pop, btn) {
   var host = $(".composer").getBoundingClientRect();
+  var area = $(".main").getBoundingClientRect();
   var r = btn.getBoundingClientRect();
   pop.style.left = "";
   pop.style.right = "";
   pop.style.top = "";
   pop.style.bottom = "";
+  pop.style.width = "";
 
+  var edge = 8;
   var width = pop.offsetWidth;
-  var left = r.right - host.left - width;
-  if (left < 8) left = r.left - host.left;
-  left = Math.max(8, Math.min(left, host.width - width - 8));
-  pop.style.left = Math.round(left) + "px";
+  var space = area.right - edge - r.left;
+  if (width > space && space >= Math.min(MENU_MIN, width)) width = Math.floor(space);
+  else if (width > area.width - 2 * edge) width = Math.floor(area.width - 2 * edge);
+  if (width !== pop.offsetWidth) pop.style.width = width + "px";
+  var left = r.left - host.left;
+  left = Math.max(area.left + edge - host.left, Math.min(left, area.right - edge - width - host.left));
+  pop.style.left = left + "px";
 
   // 菜单的下缘贴着输入区上缘（bottom: 100% + 6px），所以上面能有多高要从输入区算，
   // 不是从按钮算：按钮在输入区里面，从它算会多出一截，菜单顶部就伸出窗口、
@@ -1113,6 +1183,8 @@ function positionPop(pop, btn) {
   }
   pop.style.maxHeight = room + "px";
   if (fixed) pop.style.height = Math.min(natural, room) + "px";
+  // 从按钮那一角长出来：往上弹是下缘，往下弹是上缘
+  pop.style.transformOrigin = Math.round(r.left + r.width / 2 - host.left - left) + "px " + (pop.style.top === "auto" ? "100%" : "0");
 }
 
 var POP_BTN = { modelPop: "#modelBtn", effortPop: "#effortBtn" };
@@ -1768,12 +1840,82 @@ function openConversation(id) {
     state.messages = (conv.messages || []).map(normalizeMessage);
     renderMessages();
     renderSessions();
+    var last = state.messages[state.messages.length - 1];
+    if (last && last.role === "assistant" && last.running && last.turn) resumeTurn(conv.id, last);
     scrollBottom(true);
   }).catch(function (err) {
     if (request === conversationRequest) toast("打开对话失败：" + err.message, true);
   }).finally(function () {
     if (request === conversationRequest) conversationRequest = null;
   });
+}
+
+/* 这份对话的最后一条回复还在跑（发出后页面离开过）：接上服务那边的这一轮，
+   重放已经发出的部分，再接着收；停止键照旧能停它。服务已经不知道这一轮
+   （刚答完写了盘，或者服务中途重启过），就再读一次盘：答完了显示整条，
+   没答完就标成中断，不让它凭空消失，也不一直转圈。 */
+function resumeTurn(convId, msg) {
+  var id = msg.turn;
+  var fresh = {
+    role: "assistant", content: "", reasoning: "", toolCalls: [], usage: null, ms: 0, error: "",
+    model: msg.model, stopped: false, streamStartedAt: 0, burstMode: false, running: true, turn: id
+  };
+  var at = state.messages.indexOf(msg);
+  if (at < 0) return;
+  state.messages[at] = fresh;
+  var messages = state.messages;
+  var box = $("#stream");
+  var refs = buildTurn(fresh, false);
+  if (box.lastChild) box.replaceChild(refs.root, box.lastChild); else box.appendChild(refs.root);
+  state.busy = true;
+  state.stopped = false;
+  state.clientId = id;
+  state.abort = new AbortController();
+  updateSend();
+  forageBegin(refs);
+  var mine = function () { return state.messages === messages && state.clientId === id; };
+  attachTurn(id, function (evt) { if (mine()) handleEvent(evt, refs); }, state.abort.signal).then(function (live) {
+    if (!mine()) return;
+    if (live) { finish(refs); return; }
+    return api("api/conversations/" + encodeURIComponent(convId)).then(function (conv) {
+      if (!mine()) return;
+      var saved = null;
+      (conv && conv.messages || []).forEach(function (m) { if (m && m.role === "assistant" && m.turn === id) saved = m; });
+      if (saved && !saved.running) {
+        state.messages[at] = normalizeMessage(saved);
+        forageClearTimers();
+        state.busy = false;
+        state.abort = null;
+        updateSend();
+        renderMessages();
+        scrollBottom(true);
+        return;
+      }
+      fresh.error = "回复中断了：对话服务在它答完之前停了（magpie 或插件重启过）。可以再发一次。";
+      refs.err.textContent = fresh.error;
+      refs.err.hidden = false;
+      finish(refs);
+    });
+  }).catch(function (err) {
+    if (!mine()) return;
+    if (err && (err.name === "AbortError" || state.stopped)) fresh.stopped = true;
+    else {
+      fresh.error = "请求出错：" + (err && err.message ? err.message : String(err));
+      refs.err.textContent = fresh.error;
+      refs.err.hidden = false;
+    }
+    finish(refs);
+  });
+}
+
+/* 页面打开时还有在跑的轮次（发出后离开过页面）：打开它所在的对话并接上 */
+function resumeRunning() {
+  return api("api/chat/running").then(function (data) {
+    var items = ((data && data.items) || []).slice();
+    if (!items.length || state.busy || state.messages.length || state.convId || conversationRequest) return;
+    items.sort(function (a, b) { return (b.started || 0) - (a.started || 0); });
+    return openConversation(items[0].convId);
+  }).catch(function () { /* 旧服务没有这个接口：照旧打开空白的新对话 */ });
 }
 
 function normalizeMessage(m) {
@@ -1799,7 +1941,9 @@ function normalizeMessage(m) {
     ms: Number(m.ms || 0),
     // 这一轮"从按下发送到回答完"的耗时，重新打开对话时底部那行要显示它
     forageMs: Number(m.forageMs || 0),
-    error: ""
+    error: String(m.error || ""),
+    running: Boolean(m.running),
+    turn: String(m.turn || "")
   };
 }
 
@@ -1844,6 +1988,10 @@ function persistConversation() {
         usage: m.usage || undefined,
         model: m.model || undefined,
         stopped: m.stopped || undefined,
+        error: m.error || undefined,
+        // 这一轮还在跑：页面离开也照样跑完，由服务把回复写回这条（见 lib/server.mjs startTurn）
+        running: m.running || undefined,
+        turn: m.turn || undefined,
         ms: m.ms || 0,
         forageMs: m.forageMs || 0
       };
@@ -2025,6 +2173,14 @@ function turnLabelFor(msg) {
   }
   var cur = currentModel();
   return cur ? modelLabel(cur) : "助手";
+}
+
+// 一条回复的供应商：模型在列表里就用列表的，不然取模型 id 斜杠前那段
+function providerOf(msg) {
+  var id = msg && msg.model;
+  var hit = id ? (state.models || []).find(function (m) { return m.id === id; }) : currentModel();
+  if (hit) return providerKey(hit);
+  return id && id.indexOf("/") > 0 ? id.slice(0, id.indexOf("/")) : "";
 }
 
 function modelIconFor(msg) {
@@ -2213,7 +2369,7 @@ function updateLabel(refs) {
   while (label.firstChild) label.removeChild(label.firstChild);
   if (msg.role === "user") return;
   var hit = (state.models || []).find(function (m) { return m.id === msg.model; }) || currentModel();
-  var logo = modelLogo(modelBrandIcon(msg, hit && hit.provider));
+  var logo = modelLogo(modelBrandIcon(msg, hit && hit.provider)) || windowLogo(providerOf(msg));
   if (logo) {
     label.appendChild(logo);
   } else {
@@ -2447,10 +2603,24 @@ function watchGrow() {
   growWatch.observe($("#dropZone"));
 }
 
+/* 告诉 magpie 窗口这一页正在回答：用户去了别的页面时，窗口顶栏亮一个
+   「对话运行中」，点它回到这里（chen 在 Discord）。只在变的时候说一次，
+   页面一打开先说一次（框里的页面重新加载过，窗口不会还当它在忙）；
+   旧版 magpie 不认这个调用，回个错，这里不理。 */
+var toldBusy = null;
+function tellWindowBusy(busy) {
+  if (busy === toldBusy) return;
+  toldBusy = busy;
+  try {
+    if (window.parent && window.parent !== window) window.parent.postMessage({ magpie: 1, method: "busy", params: { busy: busy } }, "*");
+  } catch (err) { /* 不在框架里 */ }
+}
+
 function updateSend() {
   var btn = $("#send");
   var input = $("#input");
   $("#app").classList.toggle("busy", state.busy);
+  tellWindowBusy(Boolean(state.busy));
   btn.disabled = !state.busy && (pendingAttachments > 0 || (!input.value.trim() && !(state.attachments || []).length));
   btn.setAttribute("aria-label", state.busy ? "停止生成" : "发送");
   input.title = state.busy ? "生成中…（Esc 停止）" : "Enter 发送 · Shift+Enter 换行";
@@ -2522,7 +2692,9 @@ function send() {
     // 这一轮第一次收到文字的时刻，用来判断"一次性输出"时该用多快的流速
     streamStartedAt: 0,
     // 是否正处于"一次给一大段"的加速播放状态
-    burstMode: false
+    burstMode: false,
+    running: true,
+    turn: ""
   };
   state.messages.push(userMsg, asstMsg);
 
@@ -2550,9 +2722,13 @@ function send() {
   state.busy = true;
   state.stopped = false;
   state.clientId = uid("c");
+  asstMsg.turn = state.clientId;
   state.abort = new AbortController();
   updateSend();
   scrollBottom(true);
+  // 发出去之前先存：这条消息和「还在回答」的回复都在盘上了，页面这时离开、
+  // 回来，对话都在；回复由服务跑完写进来（chen 在 Discord：思考时切走，新对话整个没了）
+  var kept = persistConversation();
 
   var payload = {
     messages: state.messages.slice(0, -1),
@@ -2562,13 +2738,14 @@ function send() {
     temperature: Number(state.settings.temperature),
     maxTokens: Number(state.settings.maxTokens) || 0,
     useTools: wantsTools(state.settings),
-    clientId: state.clientId
+    clientId: state.clientId,
+    convId: state.convId
   };
   var started = Date.now();
   forageBegin(refs); // 开始计时：从按下发送到这一轮结束，显示在这条回复的底部
 
   // 服务端按存下来的设置挑 MCP 服务器：刚拨的开关还在 320ms 的防抖里没存，先存了再发
-  var saved = saveTimer ? flushSettings() : Promise.resolve();
+  var saved = Promise.all([saveTimer ? flushSettings() : Promise.resolve(), kept]);
   saved.then(function () { return streamChat(payload, function (evt) { handleEvent(evt, refs); }, state.abort.signal); })
     .then(function () {
       if (!asstMsg.ms) asstMsg.ms = Date.now() - started;
@@ -2766,6 +2943,7 @@ function forageEnd(refs, ok, stopped) {
 }
 
 function finish(refs) {
+  if (refs.msg) refs.msg.running = false;
   state.busy = false;
   state.abort = null;
   state.stopped = false;
@@ -2984,6 +3162,7 @@ function bindUI() {
 /* ================= 启动 ================= */
 
 function boot() {
+  askWindowProviders();
   bindUI();
   autoGrow();
   watchGrow();
@@ -3005,7 +3184,7 @@ function boot() {
     $("#version").textContent = "v" + (data.version || "0.1.0");
     if (data.error) toast("网关异常：" + data.error, true);
     else if (!state.models.length) toast("网关没有返回模型，检查 magpie 是否在运行", true);
-    return loadConversations();
+    return loadConversations().then(resumeRunning);
   }).catch(function (err) {
     // 界面先画出来了，只是数据还没到 —— 服务可能还在起（宿主刚被拉起、
     // 或者端口还被上一个进程占着）。这里自动等一会儿再试，别弹个红字就完事。
