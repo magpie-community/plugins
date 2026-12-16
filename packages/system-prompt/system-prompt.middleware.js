@@ -107,8 +107,10 @@ function hasOwn(body, ctx) {
     case "responses":
       return typeof body.instructions === "string" && !!body.instructions
     case "gemini": {
+      // a plain string is the other spelling clients send (block-patterns
+      // reads it too); it is the agent's own prompt all the same
       const s = body.systemInstruction || body.system_instruction
-      return !!(s && Array.isArray(s.parts) && s.parts.length)
+      return typeof s === "string" ? !!s : !!(s && Array.isArray(s.parts) && s.parts.length)
     }
   }
   return true
@@ -207,6 +209,13 @@ function responses(body, prompt, over, before) {
 function gemini(body, prompt, over, before) {
   const key = body.system_instruction && !body.systemInstruction ? "system_instruction" : "systemInstruction"
   const s = body[key]
+  if (typeof s === "string" && s) {
+    if (!over) return
+    const own = { text: s }
+    const mine = { text: prompt }
+    body[key] = { parts: before ? [mine, own] : [own, mine] }
+    return body
+  }
   if (!s || !Array.isArray(s.parts) || !s.parts.length) {
     body[key] = { parts: [{ text: prompt }] }
     return body
