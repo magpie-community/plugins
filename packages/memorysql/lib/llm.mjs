@@ -54,12 +54,23 @@ export async function listModels(options = {}, { timeoutMs = 4000 } = {}) {
     const body = await res.json()
     const models = (Array.isArray(body?.data) ? body.data : [])
       .filter((m) => m && typeof m.id === 'string')
-      .map((m) => ({
-        id: m.id,
-        name: m.display_name || m.name || m.id,
-        provider: m.owned_by || m.provider || '',
-        reasoning: m.reasoning === true
-      }))
+      .map((m) => {
+        // 网关对推理模型给出可用档位（reasoning_levels / supported_reasoning_levels）。
+        const levels = Array.isArray(m.reasoning_levels)
+          ? m.reasoning_levels.filter((v) => typeof v === 'string' && v)
+          : Array.isArray(m.supported_reasoning_levels)
+            ? m.supported_reasoning_levels
+                .map((v) => (typeof v === 'string' ? v : v?.effort))
+                .filter((v) => typeof v === 'string' && v)
+            : []
+        return {
+          id: m.id,
+          name: m.display_name || m.name || m.id,
+          provider: m.owned_by || m.provider || '',
+          reasoning: m.reasoning === true,
+          reasoningLevels: levels
+        }
+      })
     cachedModels = { base, at: now, models }
     return models
   } catch {
@@ -77,19 +88,39 @@ export async function resolveModel(options = {}, preferred = '') {
   return models[0]?.id ?? ''
 }
 
-export async function chat(options = {}, messages, { model, maxTokens = 1600, timeoutMs = 180_000 } = {}) {
+/** 推理模型默认用最低可用档位（通常是 low），把输出预算留给 JSON 正文；可用选项 reasoningEffort 覆盖。 */
+async function reasoningEffortFor(options = {}, model = '') {
+  if (typeof options.reasoningEffort === 'string' && options.reasoningEffort.trim()) {
+    return options.reasoningEffort.trim()
+  }
+  const info = (await listModels(options)).find((m) => m.id === model)
+  if (info?.reasoning && info.reasoningLevels.includes('low')) return 'low'
+  return ''
+}
+
+export async function chat(
+  options = {},
+  messages,
+  { model, maxTokens = 1600, timeoutMs = 180_000, reasoningEffort } = {}
+) {
   const chosen = await resolveModel(options, model)
   if (!chosen) throw new Error('没有可用模型：请先在 magpie 里配置模型，或在 MemorySQL 页面选择一个')
   const base = gatewayBase(options)
+  const effort =
+    typeof reasoningEffort === 'string' && reasoningEffort.trim()
+      ? reasoningEffort.trim()
+      : await reasoningEffortFor(options, chosen)
+  const payload = {
+    model: chosen,
+    messages,
+    stream: false,
+    max_tokens: maxTokens
+  }
+  if (effort) payload.reasoning_effort = effort
   const res = await fetch(`${base}/v1/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: chosen,
-      messages,
-      stream: false,
-      max_tokens: maxTokens
-    }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(timeoutMs)
   })
   const text = await res.text()
@@ -102,7 +133,16 @@ export async function chat(options = {}, messages, { model, maxTokens = 1600, ti
   } catch {
     throw new Error(`模型 ${chosen} 返回的不是 JSON：${text.slice(0, 200)}`)
   }
-  const message = body?.choices?.[0]?.message
+  const choice = body?.choices?.[0]
+  const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : ''
+  // 截断的输出不能当成功：调用方要的是完整 JSON（整理/总结/蒸馏），
+  // 推理模型尤其容易把预算烧完。明确报错，让调用方不推进成功时间并在下次重试。
+  if (finishReason === 'length') {
+    throw new Error(
+      `模型 ${chosen} 输出达到上限被截断（finish_reason=length，max_tokens=${maxTokens}）；可调低推理档位或换输出预算更大的模型`
+    )
+  }
+  const message = choice?.message
   const content =
     typeof message?.content === 'string'
       ? message.content
@@ -113,9 +153,9 @@ export async function chat(options = {}, messages, { model, maxTokens = 1600, ti
             .join('\n')
         : ''
   if (!content.trim()) {
-    throw new Error(`模型 ${chosen} 返回了空内容（finish_reason=${body?.choices?.[0]?.finish_reason ?? '?'}）`)
+    throw new Error(`模型 ${chosen} 返回了空内容（finish_reason=${finishReason || '?'}）`)
   }
-  return { model: chosen, content, usage: body?.usage ?? null }
+  return { model: chosen, content, usage: body?.usage ?? null, finishReason }
 }
 
 /** 从回复里抠出第一个 JSON 数组/对象：支持 ```json 围栏和前后废话。 */
