@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
-import { createReadStream } from 'node:fs';
+import { createReadStream, lstatSync, readlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { readLog, summarize } from './statistics.mjs';
+import { dateFormatter, readLog, summarize } from './statistics.mjs';
 import { openResearchSessions, readOpenCode } from './native-databases.mjs';
 import { agentIds, customProfile, jsonFile, nativeHome, openResearchHome, openResearchProfile, sessionFiles } from './sources.mjs';
 
@@ -13,6 +13,18 @@ const exec = promisify(execFile);
 const days = 86400000;
 const relevant = /session_meta|SKILL\.md|\bSkill\b|activate_skill|get_skill|skill_invocation|<skill>|<command-name>|\$[\w-]|function_call_output|tool_result/u;
 const turnMarker = /"type"\s*:\s*"(?:turn_context|task_started|task_complete|turn_aborted|USER_INPUT)"/u;
+
+function hostTimeZone() {
+  const localtime = '/etc/localtime';
+  const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+  const configured = process.env.TZ?.replace(/^:/u, '');
+  const linkedZone = !configured && lstatSync(localtime, { throwIfNoEntry: false })?.isSymbolicLink()
+    ? readlinkSync(localtime).split('/zoneinfo/')[1]
+    : undefined;
+  const zone = configured || linkedZone;
+  if (zone === 'Asia/Beijing') return 'Asia/Shanghai';
+  return Intl.supportedValuesOf('timeZone').includes(zone) ? zone : runtimeZone;
+}
 
 async function sessionPermissions(home) {
   const binaries = [process.env.MAGPIE_BIN, join(home, '.local/bin/magpie'), 'magpie'].filter(Boolean);
@@ -147,27 +159,32 @@ export function createCollector({
   readCustom = async () => [],
   canRead = () => sessionPermissions(home),
   clock = Date.now,
+  timeZone = hostTimeZone(),
 } = {}) {
   const cache = new Map();
+  const dates = dateFormatter(timeZone);
   let running;
 
   async function collect() {
     const now = clock();
-    const start = new Date(now - 89 * days);
-    start.setHours(0, 0, 0, 0);
+    const today = Date.parse(`${dates.format(now)}T00:00:00Z`);
+    const firstDay = today - 89 * days;
+    const minDay = new Date(firstDay).toISOString().slice(0, 10);
+    // A UTC buffer covers local midnight even when it falls on the previous UTC date.
+    const start = firstDay - days;
     const [permissions, library, orxRoot, custom] = await Promise.all([
       canRead(), jsonFile(join(configDir, 'library.json'), {}), openResearchDir || openResearchHome(home), readCustom(),
     ]);
     const profiles = [nativeHome(home), openResearchProfile(orxRoot), ...await Promise.all(custom.map(inspectCustomProfile))];
     const orxSessions = await attributedSessions(orxRoot, permissions);
-    const context = { start: start.getTime(), cache, visited: new Set(), logs: [], orxSessions };
+    const context = { start, cache, visited: new Set(), logs: [], orxSessions };
     const coverage = [];
     for (const agent of agentIds) coverage.push(await collectAgent(context, agent, profiles, permissions.has(agent)));
     for (const key of cache.keys()) if (!context.visited.has(key)) cache.delete(key);
     return {
-      generatedAt: now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      generatedAt: now, timeZone,
       coverage, origins: profiles.map(({ id, label, unavailable }) => ({ id, label, unavailable })),
-      ...summarize(context.logs, libraryInventory(library), { minTime: start.getTime(), maxTime: now }),
+      ...summarize(context.logs, libraryInventory(library), { minTime: start, maxTime: now, minDay, timeZone }),
     };
   }
 

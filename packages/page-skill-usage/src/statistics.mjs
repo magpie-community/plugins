@@ -191,8 +191,8 @@ export function readLog(agent, fallback, rows) {
 
 const makeCounts = () => ({ manual: 0, invoked: 0, inferred: 0 });
 
-function dateFormatter() {
-  return new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
+export function dateFormatter(timeZone) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
 function eventBuckets(logs) {
@@ -257,8 +257,8 @@ function inferredEvents(events, explicit, dates) {
   return Array.from(inferred.values()).filter(({ turn, day }) => turn || !coveredDays.has(day));
 }
 
-export function summarize(logs, knownSkills, { minTime = 0, maxTime = Infinity } = {}) {
-  const dates = dateFormatter();
+export function summarize(logs, knownSkills, { minTime = 0, maxTime = Infinity, minDay, timeZone } = {}) {
+  const dates = dateFormatter(timeZone);
   const known = knownSkills instanceof Map ? knownSkills : new Map(Array.from(knownSkills, (name) => [name, []]));
   const rows = new Map();
   function rowFor(name) {
@@ -270,7 +270,8 @@ export function summarize(logs, knownSkills, { minTime = 0, maxTime = Infinity }
   for (const name of known.keys()) rowFor(name);
   for (const { agent, bySkill, origin } of eventBuckets(logs)) {
     for (const [name, allEvents] of bySkill) {
-      const events = allEvents.filter(({ time }) => time >= minTime && time <= maxTime);
+      const events = allEvents.filter(({ time }) => time >= minTime && time <= maxTime
+        && (!minDay || dates.format(time) >= minDay));
       for (const { day, signal, time } of coalesce(events, known.has(name), dates)) {
         const row = rowFor(name);
         row[signal]++;

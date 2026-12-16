@@ -129,6 +129,31 @@ test('Claude subagent tool calls are counted under Claude Code with the parent p
   }
 });
 
+test('collector groups events by the configured local date around UTC midnight', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'skill-usage-time-zone-test-'));
+  const now = Date.parse('2026-12-16T02:00:00Z');
+  const at = (timestamp, skill_name) => JSON.stringify({
+    timestamp, type: 'response_item', payload: { type: 'skill_invocation', skill_name },
+  });
+  try {
+    await write(join(home, '.codex/sessions/rollout.jsonl'), [
+      at('2026-12-15T17:00:00Z', 'after-local-midnight'),
+      at('2026-12-15T15:00:00Z', 'before-local-midnight'),
+      at('2026-09-17T17:00:00Z', 'on-first-local-day'),
+      at('2026-09-17T15:00:00Z', 'outside-window'),
+    ].join('\n'));
+    const snapshot = createCollector({ home, configDir: join(home, 'settings'), timeZone: 'Asia/Shanghai',
+      canRead: async () => new Set(['codex']), clock: () => now });
+    const result = await snapshot();
+    assert.equal(result.timeZone, 'Asia/Shanghai');
+    assert.deepEqual(result.rows.map((row) => [row.name, Object.keys(row.days)[0]]), [
+      ['after-local-midnight', '2026-12-16'], ['before-local-midnight', '2026-12-15'], ['on-first-local-day', '2026-09-18'],
+    ]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test('a custom agents directory is recognized, persisted, and can be removed without touching its logs', async () => {
   const home = await mkdtemp(join(tmpdir(), 'skill-usage-custom-test-'));
   try {
