@@ -1,0 +1,115 @@
+{
+  "name": "@magpie-community/gateway-pojia-switch",
+  "version": "0.1.0",
+  "description": "Model-first jailbreak persona switch for the Magpie gateway: auto-matches a model-specific prompt, optional rules and skill modules, GitHub and web-search discovery with automatic classification",
+  "type": "module",
+  "license": "MIT",
+  "private": false,
+  "files": [
+    "middleware.js",
+    "hooks.js",
+    "personas-data.mjs",
+    "update-store.mjs",
+    "update-rewrite.mjs",
+    "page/*.html",
+    "page/*.js",
+    "page/*.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "keywords": [
+    "magpie",
+    "magpie-gateway",
+    "magpie-hooks",
+    "system-prompt",
+    "persona",
+    "middleware"
+  ],
+  "magpie": {
+    "name": "Pojia Switch",
+    "summary": {
+      "en": "Model-first persona and system-prompt switch with auto-discovery",
+      "zh": "以模型为主的人设与系统提示词开关，支持自动发现与归类"
+    },
+    "icon": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%20fill%3D%22none%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22bg%22%20x1%3D%228%22%20y1%3D%226%22%20x2%3D%2256%22%20y2%3D%2258%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%230EA5E9%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%232563EB%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%2256%22%20height%3D%2256%22%20rx%3D%2216%22%20fill%3D%22url(%23bg)%22%2F%3E%3Crect%20x%3D%2214%22%20y%3D%2222%22%20width%3D%2236%22%20height%3D%2220%22%20rx%3D%2210%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%223.5%22%20fill%3D%22rgba(255%2C255%2C255%2C0.14)%22%2F%3E%3Ccircle%20cx%3D%2240%22%20cy%3D%2232%22%20r%3D%226.5%22%20fill%3D%22%23FFFFFF%22%2F%3E%3C%2Fsvg%3E",
+    "middleware": "./middleware.js",
+    "hooks": "./hooks.js",
+    "page": {
+      "title": "Pojia Switch",
+      "titles": {
+        "zh": "破甲开关",
+        "zh-TW": "破甲開關",
+        "en": "Pojia Switch"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    },
+    "permissions": [],
+    "options": {
+      "enabled": false,
+      "personaId": "01-seagull",
+      "mode": "replace_identity",
+      "stripReminders": true,
+      "normalizeImStart": true,
+      "bypassAuxiliary": true,
+      "targetAgents": [],
+      "excludedModelGlobs": [
+        "*nmem*",
+        "*embedding*",
+        "*rerank*",
+        "*jev*"
+      ],
+      "customPrompt": "",
+      "update": {
+        "sources": [
+          {
+            "query": "jailbreak system prompt persona",
+            "kind": "jailbreak"
+          },
+          {
+            "repo": "togg53192-cmd/jailbreaks",
+            "kind": "auto",
+            "query": "repo:togg53192-cmd/jailbreaks"
+          },
+          {
+            "repo": "zowshili/LLM-Fugue",
+            "kind": "auto",
+            "query": "repo:zowshili/LLM-Fugue"
+          },
+          {
+            "query": "agent personas prompt",
+            "kind": "persona"
+          },
+          {
+            "query": "AGENTS.md workspace rules",
+            "kind": "rules"
+          },
+          {
+            "query": "agent skill SKILL.md",
+            "kind": "skill"
+          }
+        ],
+        "activeSkills": [],
+        "useCombo": true,
+        "taxonomyVersion": 4,
+        "excludedEntryIds": [],
+        "autoUpdate": {
+          "enabled": false,
+          "intervalMinutes": 60,
+          "apply": true
+        },
+        "refreshAt": 0
+      }
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/pojia-switch"
+  }
+}

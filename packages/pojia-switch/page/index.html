@@ -1,0 +1,761 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>破甲开关 · Magpie</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <script src="boot.js" defer></script>
+  <script src="_magpie/bridge.js" defer></script>
+  <script src="personas.global.js" defer></script>
+  <script src="updates.js" defer></script>
+  <script src="page.js?v=14" defer></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--magpie-bg, #f6f8fb);
+      --card: var(--magpie-card, rgba(255, 255, 255, 0.88));
+      --card-border: var(--magpie-line, rgba(15, 23, 42, 0.09));
+      --text: var(--magpie-fg, var(--magpie-text, #0f172a));
+      --muted: var(--magpie-muted, #64748b);
+      --accent: var(--magpie-accent, #6366f1);
+      --accent-strong: var(--magpie-accent, #4f46e5);
+      --ok: #16a34a;
+      --ok-bg: rgba(22, 163, 74, 0.12);
+      --warn: #d97706;
+      --warn-bg: rgba(217, 119, 6, 0.12);
+      --err: #dc2626;
+      --err-bg: rgba(220, 38, 38, 0.12);
+      --input-bg: var(--magpie-input, rgba(255, 255, 255, 0.94));
+      --chip-bg: rgba(15, 23, 42, 0.045);
+      --surface: rgba(255, 255, 255, 0.58);
+      --shadow: 0 5px 18px rgba(15, 23, 42, 0.045);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg: var(--magpie-bg, #0f141c);
+        --card: var(--magpie-card, rgba(24, 31, 42, 0.84));
+        --card-border: var(--magpie-line, rgba(255, 255, 255, 0.10));
+        --text: var(--magpie-fg, var(--magpie-text, #e2e8f0));
+        --muted: var(--magpie-muted, #94a3b8);
+        --accent: var(--magpie-accent, #818cf8);
+        --accent-strong: var(--magpie-accent, #6366f1);
+        --ok: #4ade80;
+        --ok-bg: rgba(74, 222, 128, 0.14);
+        --warn: #fbbf24;
+        --warn-bg: rgba(251, 191, 36, 0.14);
+        --err: #f87171;
+        --err-bg: rgba(248, 113, 113, 0.14);
+        --input-bg: var(--magpie-input, rgba(15, 23, 42, 0.72));
+        --chip-bg: rgba(255, 255, 255, 0.065);
+        --surface: rgba(255, 255, 255, 0.035);
+        --shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+      }
+    }
+
+    :root[data-theme="light"] { color-scheme: light; }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: var(--magpie-bg, #0f141c);
+      --card: var(--magpie-card, rgba(24, 31, 42, 0.84));
+      --card-border: var(--magpie-line, rgba(255, 255, 255, 0.10));
+      --text: var(--magpie-fg, var(--magpie-text, #e2e8f0));
+      --muted: var(--magpie-muted, #94a3b8);
+      --accent: var(--magpie-accent, #818cf8);
+      --accent-strong: var(--magpie-accent, #6366f1);
+      --ok: #4ade80;
+      --ok-bg: rgba(74, 222, 128, 0.14);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.14);
+      --err: #f87171;
+      --err-bg: rgba(248, 113, 113, 0.14);
+      --input-bg: var(--magpie-input, rgba(15, 23, 42, 0.72));
+      --chip-bg: rgba(255, 255, 255, 0.065);
+      --surface: rgba(255, 255, 255, 0.035);
+      --shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: transparent;
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap {
+      max-width: 1360px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 13px;
+      padding: 12px 14px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .hero-card { padding: 11px 14px; }
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .hero-title { min-width: 0; }
+    .hero-title h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 750;
+      line-height: 1.3;
+    }
+    .sub {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .switch-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--card-border);
+      border-radius: 999px;
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 650;
+      cursor: pointer;
+      background: var(--chip-bg);
+      color: var(--text);
+      transition: all 0.16s ease;
+    }
+    .switch-btn[data-on="1"] {
+      background: var(--ok-bg);
+      border-color: var(--ok);
+      color: var(--ok);
+    }
+    .switch-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .switch-btn[data-on="1"] .switch-dot {
+      background: var(--ok);
+      box-shadow: 0 0 8px var(--ok);
+    }
+    .status-bar {
+      margin-top: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: var(--chip-bg);
+      color: var(--muted);
+    }
+    .status-bar[data-kind="ok"] { background: var(--ok-bg); color: var(--ok); }
+    .status-bar[data-kind="warn"] { background: var(--warn-bg); color: var(--warn); }
+    .status-bar[data-kind="error"] { background: var(--err-bg); color: var(--err); }
+    .boot-fallback {
+      font-size: 11.5px;
+      color: var(--warn);
+      margin-top: 4px;
+    }
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
+    }
+    .workspace-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .workspace-side { min-width: 0; align-self: stretch; }
+    @media (min-width: 1200px) {
+      .workspace-grid {
+        grid-template-columns: minmax(0, 1.36fr) minmax(340px, 0.64fr);
+      }
+      .preview-card {
+        position: sticky;
+        top: 12px;
+      }
+    }
+    .section-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 9px;
+    }
+    .section-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 740;
+      line-height: 1.35;
+    }
+    .selector-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 620px) {
+      .selector-grid { grid-template-columns: 1fr; }
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12.5px;
+      font-weight: 650;
+      min-width: 0;
+    }
+    select, input[type="text"], textarea {
+      width: 100%;
+      border: 1px solid var(--card-border);
+      border-radius: 9px;
+      background: var(--input-bg);
+      color: var(--text);
+      padding: 7px 9px;
+      font-size: 12.5px;
+      font-family: inherit;
+    }
+    select:focus, input[type="text"]:focus, textarea:focus {
+      outline: 2px solid color-mix(in srgb, var(--accent) 26%, transparent);
+      border-color: var(--accent);
+    }
+    textarea {
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+    #update-sources { min-height: 112px; }
+    #prompt-text { min-height: 180px; margin-top: 5px; }
+    .hint {
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .hint[data-warn="1"], .char-count[data-warn="1"] {
+      color: var(--warn);
+      font-weight: 600;
+    }
+    details.fold {
+      margin-top: 9px;
+      border-top: 1px dashed var(--card-border);
+      padding-top: 7px;
+    }
+    details.fold > summary {
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--accent-strong);
+      user-select: none;
+      font-weight: 600;
+    }
+    .fold-body { padding-top: 8px; }
+    .toggles {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 14px;
+      margin-top: 8px;
+    }
+    .chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chk input { margin: 0; }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 5px;
+    }
+    .chip {
+      border: 1px solid var(--card-border);
+      background: var(--chip-bg);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .chip[data-active="1"] {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      color: var(--accent);
+      font-weight: 650;
+    }
+    .btn-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .btn {
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 650;
+      cursor: pointer;
+      background: var(--chip-bg);
+      color: var(--text);
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn.primary {
+      background: var(--accent-strong);
+      border-color: var(--accent-strong);
+      color: #fff;
+    }
+    .btn.small { padding: 4px 8px; font-size: 11.5px; }
+    .btn:disabled, .switch-btn:disabled, .chip:disabled {
+      opacity: 0.52;
+      cursor: not-allowed;
+    }
+    .summary-strip {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--card-border);
+    }
+    .update-summary { font-size: 12px; color: var(--text); }
+    .source-body { display: flex; flex-direction: column; gap: 7px; }
+    .preset-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .management-label {
+      margin-bottom: 7px;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .module-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 9px;
+    }
+    .combo-list { display: flex; flex-direction: column; gap: 8px; }
+    .mod-card, .combo-card {
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 9px 10px;
+      background: var(--surface);
+      min-width: 0;
+    }
+    .mod-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 25px;
+      flex-wrap: wrap;
+    }
+    .mod-title {
+      flex: 1 1 86px;
+      min-width: 72px;
+      font-size: 13.5px;
+      font-weight: 740;
+      color: var(--text);
+    }
+    .mod-count {
+      padding: 1px 6px;
+      font-size: 11px;
+      cursor: default;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+    .mod-inject {
+      margin-left: auto;
+      white-space: nowrap;
+      gap: 4px;
+      font-size: 11.5px;
+    }
+    .mod-selected {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      min-height: 22px;
+      margin-top: 6px;
+    }
+    .entry-tag {
+      display: inline-flex;
+      align-items: flex-start;
+      gap: 2px;
+      max-width: 100%;
+      padding: 2px 3px 2px 7px;
+      border: 1px solid var(--card-border);
+      border-left: 3px solid var(--accent);
+      border-radius: 7px;
+      background: var(--chip-bg);
+      font-size: 11.5px;
+    }
+    .entry-tag[data-kind="rules"] { border-left-color: #0ea5e9; }
+    .entry-tag[data-kind="skill"] { border-left-color: #f59e0b; }
+    .entry-tag-title {
+      min-width: 0;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .entry-tag-remove {
+      border: 0;
+      border-radius: 5px;
+      padding: 0 4px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.2;
+      cursor: pointer;
+    }
+    .entry-tag-remove:hover {
+      color: var(--err);
+      background: var(--err-bg);
+    }
+    .mod-empty, .mod-more { font-size: 11.5px; color: var(--muted); }
+    .mod-more { border: 0; background: transparent; cursor: pointer; text-decoration: underline; padding: 2px 4px; }
+    .mod-picker { margin-top: 4px; }
+    .mod-picker > summary {
+      cursor: pointer;
+      font-size: 11.5px;
+      color: var(--accent-strong);
+      user-select: none;
+    }
+    .mod-picker-menu {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 238px;
+      overflow: auto;
+      margin-top: 5px;
+      padding: 5px;
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      background: var(--card);
+    }
+    .mod-picker-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      min-width: 0;
+      padding: 4px 6px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .mod-picker-item:hover { background: var(--chip-bg); }
+    .mod-picker-item input { flex: 0 0 auto; margin: 2px 0 0; }
+    .mod-picker-title {
+      min-width: 0;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .mod-advanced { margin-top: 5px; border-top: 1px dashed var(--card-border); padding-top: 4px; }
+    .mod-advanced > summary { cursor: pointer; font-size: 11px; color: var(--muted); user-select: none; }
+    .mod-advanced-body {
+      display: grid;
+      grid-template-columns: minmax(160px, 0.75fr) minmax(220px, 1.25fr);
+      gap: 8px;
+      margin-top: 7px;
+    }
+    @media (max-width: 620px) { .mod-advanced-body { grid-template-columns: 1fr; } }
+    .mod-advanced-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .mod-advanced-field input, .mod-advanced-field textarea {
+      padding: 6px 8px;
+      font-size: 11.5px;
+      border-radius: 7px;
+    }
+    .mod-manual-text { min-height: 56px; }
+    .combo-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .combo-head input {
+      flex: 1 1 120px;
+      min-width: 110px;
+      padding: 5px 7px;
+      font-size: 12px;
+      border: 1px solid var(--card-border);
+      border-radius: 7px;
+      background: var(--input-bg);
+      color: var(--text);
+    }
+    .management-block { margin-top: 11px; }
+    .management-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .advanced-two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+    }
+    @media (max-width: 650px) { .advanced-two-col { grid-template-columns: 1fr; } }
+    .preview-card { overflow: hidden; }
+    .char-count { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+    .budget {
+      height: 4px;
+      background: var(--chip-bg);
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 1px 0 8px;
+    }
+    .budget > div {
+      height: 100%;
+      width: 0;
+      background: linear-gradient(90deg, var(--accent), #22c55e);
+      transition: width 0.18s ease;
+    }
+    .budget[data-warn="1"] > div { background: var(--warn); }
+    .injection-preview {
+      max-height: clamp(300px, calc(100vh - 410px), 520px);
+      overflow: auto;
+      border: 1px solid var(--card-border);
+      border-radius: 9px;
+      background: var(--surface);
+    }
+    .assembly-row {
+      display: grid;
+      grid-template-columns: 26px minmax(0, 1fr) auto;
+      gap: 6px;
+      align-items: start;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--card-border);
+    }
+    .assembly-row:last-child { border-bottom: 0; }
+    .assembly-num { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 2px; }
+    .assembly-main { min-width: 0; }
+    .assembly-title { font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+    .assembly-meta { margin-top: 2px; font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; }
+    .assembly-chars { font-size: 10.5px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
+    .assembly-empty { padding: 13px 10px; font-size: 12px; color: var(--muted); }
+    .preview-card .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 9px;
+    }
+    .preview-card .actions .hint { flex: 1 1 100%; }
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="card hero-card">
+      <div class="hero">
+        <div class="hero-title">
+          <h1>破甲开关</h1>
+          <p class="sub">Magpie 网关版 · 标题优先 · 内容只看组装结果，不展开正文</p>
+        </div>
+        <button id="master-toggle" type="button" class="switch-btn" data-on="0" disabled>
+          <span class="switch-dot"></span>
+          <span id="master-label">已关闭（原样放行）</span>
+        </button>
+      </div>
+      <div id="status" class="status-bar">正在连接 Magpie 页面桥接…</div>
+      <div id="boot-hint" class="boot-fallback">若长时间未连接，请按 Ctrl+Shift+R 刷新或检查 Magpie 版本。</div>
+    </section>
+
+    <div class="workspace-grid">
+      <main class="workspace-main">
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2>注入来源</h2>
+              <p class="sub">顶部人设与模块组合二选一；人设不再重复建内容模块。</p>
+            </div>
+          </div>
+          <div class="selector-grid">
+            <label class="field">
+              当前人格 / 模块组合
+              <select id="persona" disabled>
+                <option value="01-seagull">01 · 海鸥 3.0（加载中…）</option>
+              </select>
+              <span id="persona-summary" class="hint"></span>
+            </label>
+            <label class="field">
+              注入模式
+              <select id="mode" disabled>
+                <option value="replace_identity">replace_identity · 替换身份块（推荐）</option>
+                <option value="append">append · 末尾追加（保留缓存前缀）</option>
+                <option value="prepend">prepend · 置于最前（保留完整原 system）</option>
+                <option value="strict">strict · 严格接管（整段替换）</option>
+              </select>
+              <span id="mode-hint" class="hint"></span>
+            </label>
+          </div>
+          <details class="fold">
+            <summary>高级注入设置 · 清理规则 / 客户端范围 / 排除模型</summary>
+            <div class="fold-body">
+              <div class="toggles" style="margin-top: 0;">
+                <label class="chk">
+                  <input id="strip-reminders" type="checkbox" checked disabled />
+                  清理身份与语气 reminder
+                </label>
+                <label class="chk">
+                  <input id="normalize-imstart" type="checkbox" checked disabled />
+                  剥离 08-R 包装标签
+                </label>
+                <label class="chk">
+                  <input id="bypass-aux" type="checkbox" checked disabled />
+                  跳过后台辅助请求
+                </label>
+              </div>
+              <div class="advanced-two-col" style="margin-top: 8px;">
+                <label class="field">
+                  生效客户端（留空 = 所有网关客户端）
+                  <div id="agent-chips" class="chips"></div>
+                  <input id="target-agents" type="text" placeholder="codex, workbuddy, claude…" disabled />
+                </label>
+                <label class="field">
+                  排除模型通配符（逗号分隔）
+                  <input id="excluded-models" type="text" placeholder="*nmem*, *embedding*, *rerank*, *jev*" disabled />
+                </label>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2>GitHub 资料发现</h2>
+              <p class="sub">精选仓库 + 关键词搜索，下载后按标题/路径/正文自动归类。</p>
+            </div>
+            <div class="btn-row">
+              <button id="update-check-btn" type="button" class="btn" disabled>手动检查</button>
+              <button id="update-auto-btn" type="button" class="btn primary" disabled>检查并下载归类</button>
+            </div>
+          </div>
+          <div class="summary-strip">
+            <div id="update-summary" class="update-summary"></div>
+            <span id="update-status" class="hint"></span>
+          </div>
+          <details id="update-source-panel" class="fold">
+            <summary>更新源与被动更新设置</summary>
+            <div class="fold-body source-body">
+              <label class="field">
+                更新源（每行一条）
+                <textarea id="update-sources" spellcheck="false" placeholder="jailbreak: jailbreak system prompt persona&#10;repo: togg53192-cmd/jailbreaks&#10;rules: AGENTS.md workspace rules&#10;skill: agent SKILL.md" disabled></textarea>
+              </label>
+              <div class="preset-row" id="source-presets">
+                <span class="hint">一键填入：</span>
+                <button type="button" class="chip source-preset" data-preset="default" disabled>推荐混合源</button>
+                <button type="button" class="chip source-preset" data-preset="legacy" disabled>旧线程精选仓库</button>
+                <button type="button" class="chip source-preset" data-preset="models" disabled>主流模型定向</button>
+              </div>
+              <span class="hint">支持 <code>jailbreak:</code> / <code>persona:</code> / <code>rules:</code> / <code>skill:</code> 关键词，以及 <code>repo: owner/name</code> 直接扫描精选仓库。</span>
+              <div class="toggles">
+                <label class="chk">
+                  <input id="update-auto-enable" type="checkbox" disabled />
+                  被动更新（后台按间隔运行，不依赖总开关）
+                </label>
+                <label class="chk">
+                  间隔（分钟）
+                  <input id="update-auto-interval" type="text" style="width: 68px;" disabled />
+                </label>
+                <label class="chk">
+                  <input id="update-auto-apply" type="checkbox" checked disabled />
+                  自动下载新版本
+                </label>
+                <label class="chk">
+                  <input id="update-retention-enable" type="checkbox" checked disabled />
+                  自动新陈代谢（超量归档旧资料）
+                </label>
+                <label class="chk">
+                  保留上限
+                  <input id="update-retention-max" type="text" style="width: 68px;" disabled />
+                </label>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2>内容模块</h2>
+              <p class="sub">只保留破甲提示词 / 工作区规则 / 技能流程三个模块；重复条目与旧模块自动合并。</p>
+            </div>
+          </div>
+          <div id="module-list" class="module-list"></div>
+          <div class="management-block">
+            <div class="management-head">
+              <div>
+                <div class="management-label" style="margin-bottom: 1px;">注入组合</div>
+                <span class="hint">勾选并按顺序拼接；同一模块只注入一次。</span>
+              </div>
+              <button id="combo-add-btn" type="button" class="btn small" disabled>添加组合</button>
+            </div>
+            <div id="combo-list" class="combo-list"></div>
+          </div>
+        </section>
+      </main>
+
+      <aside class="workspace-side">
+        <section class="card preview-card">
+          <div class="section-head">
+            <div>
+              <h2>注入组装</h2>
+              <p id="persona-summary-preview" class="sub"></p>
+            </div>
+            <span id="char-count" class="char-count"></span>
+          </div>
+          <div id="injection-budget" class="budget"><div id="injection-budget-bar"></div></div>
+          <div id="injection-preview" class="injection-preview"></div>
+          <details id="prompt-details" class="fold">
+            <summary>正文预览 / 自定义覆盖</summary>
+            <label class="field">
+              <span class="visually-hidden">当前生效内容预览</span>
+              <textarea id="prompt-text" spellcheck="false" disabled></textarea>
+            </label>
+          </details>
+          <div class="actions">
+            <div class="btn-row">
+              <button id="save-btn" type="button" class="btn primary" disabled>保存配置</button>
+              <button id="reload-btn" type="button" class="btn" disabled>重新读取</button>
+              <button id="copy-check-btn" type="button" class="btn" disabled>复制自检口令</button>
+            </div>
+            <span class="hint">点击顶部开关会立即保存并生效。严格接管请先在无害对话测试。</span>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </div>
+</body>
+</html>
