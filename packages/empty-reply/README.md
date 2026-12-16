@@ -1,6 +1,7 @@
 # @magpie-community/middleware-empty-reply
 
-Some chat models return reasoning and no text. magpie passes that on as a
+Some chat models return reasoning and no text — or only whitespace, which
+stops the agent just the same. magpie passes that on as a
 finished reply: `end_turn` for Anthropic clients, `response.completed` for
 Responses. Claude Code takes the turn as done and stops; Codex ends the turn
 with no output (yetone/magpie#3358).
