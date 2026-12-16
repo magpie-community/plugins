@@ -12,6 +12,7 @@ import { agentIds, customProfile, jsonFile, nativeHome, openResearchHome, openRe
 const exec = promisify(execFile);
 const days = 86400000;
 const relevant = /session_meta|SKILL\.md|\bSkill\b|activate_skill|get_skill|skill_invocation|<skill>|<command-name>|\$[\w-]|function_call_output|tool_result/u;
+const turnMarker = /"type"\s*:\s*"(?:turn_context|task_started|task_complete|turn_aborted|USER_INPUT)"/u;
 
 async function sessionPermissions(home) {
   const binaries = [process.env.MAGPIE_BIN, join(home, '.local/bin/magpie'), 'magpie'].filter(Boolean);
@@ -33,7 +34,7 @@ async function decodeFile(agent, session, file) {
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      if (!relevant.test(line)) continue;
+      if (!relevant.test(line) && !turnMarker.test(line)) continue;
       try {
         rows.push(JSON.parse(line));
       } catch {

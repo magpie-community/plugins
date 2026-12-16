@@ -62,12 +62,34 @@ test('Codex recovers successful native command reads and ignores failures, menti
     ]),
     finished('unknown', 'head -40 .codex/skills/from-shell/SKILL.md', [{ type: 'unknown' }]),
     finished('duplicate', 'cat .codex/skills/from-native/SKILL.md'),
+    finished('rtk', 'rtk bypass cat .codex/skills/from-rtk/SKILL.md'),
+    finished('rtk-direct', 'rtk read .codex/skills/from-rtk/SKILL.md'),
     finished('failed', 'cat .codex/skills/missing/SKILL.md', [{ type: 'read', path: '.codex/skills/missing/SKILL.md' }], 1),
     finished('write', 'cat notes > .codex/skills/generated/SKILL.md'),
     finished('mention', "echo 'cat .codex/skills/mentioned/SKILL.md'"),
   ];
   const { rows: skills } = summarize([readLog('codex', 'native-codex', rows)], new Set());
-  assert.deepEqual(skills.map(({ name, inferred }) => [name, inferred]), [['from-native', 1], ['from-shell', 1]]);
+  assert.deepEqual(skills.map(({ name, inferred }) => [name, inferred]), [['from-native', 1], ['from-rtk', 1], ['from-shell', 1]]);
+});
+
+test('Codex counts inferred reads per native turn and prefers an invocation only within the same turn', () => {
+  const rows = [];
+  for (const [index, turn] of ['first-turn', 'second-turn', 'third-turn'].entries()) {
+    const timestamp = new Date(Date.parse(first) + index * 60_000).toISOString();
+    rows.push({ ...event('event_msg', { type: 'task_started', turn_id: turn }), timestamp });
+    for (const id of ['first-read', 'second-read']) {
+      rows.push(event('event_msg', { type: 'item_completed', turn_id: turn, item: {
+        type: 'CommandExecution', id: `${turn}-${id}`, status: 'completed', exit_code: 0,
+        parsed_cmd: [{ type: 'read', path: '/fixture/.codex/skills/ub-mode/SKILL.md' }],
+      } }, timestamp));
+    }
+    if (turn === 'second-turn') {
+      rows.push(event('response_item', { type: 'skill_invocation', skill_name: 'ub-mode', id: 'explicit' }, timestamp));
+    }
+  }
+  const log = readLog('codex', 'native-turns', rows);
+  const { rows: [skill] } = summarize([log, log], new Set());
+  assert.deepEqual([skill.invoked, skill.inferred], [1, 2]);
 });
 
 test('Antigravity counts actual tool inputs and keeps activation separate from reads', () => {
@@ -81,4 +103,16 @@ test('Antigravity counts actual tool inputs and keeps activation separate from r
   const { rows } = summarize([log], new Set());
   assert.deepEqual(rows.map(({ name, invoked, inferred }) => [name, invoked, inferred]),
     [['how', 1, 0], ['arena', 0, 1]]);
+});
+
+test('Antigravity separates successful file reads carried by different user turns', () => {
+  const rows = [1, 10].flatMap((step_index) => [
+    { type: 'USER_INPUT', step_index, created_at: first },
+    { type: 'PLANNER_RESPONSE', step_index: step_index + 1, created_at: first,
+      tool_call: { name: 'read_file', args: { Path: '/fixture/.gemini/skills/ub-mode/SKILL.md' } } },
+    { type: 'PLANNER_RESPONSE', step_index: step_index + 2, created_at: first,
+      tool_call: { name: 'read_file', args: { Path: '/fixture/.gemini/skills/ub-mode/SKILL.md' } } },
+  ]);
+  const { rows: [skill] } = summarize([readLog('agy', 'native-agy-turns', rows)], new Set());
+  assert.equal(skill.inferred, 2);
 });

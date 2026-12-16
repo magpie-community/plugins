@@ -31,7 +31,13 @@ function literalRead(segment) {
   const tokens = segment.trim().matchAll(/"([^"]*)"|'([^']*)'|([^\s]+)/gu);
   const words = Array.from(tokens, (match) => match[1] ?? match[2] ?? match[3]);
   if (words[0] === 'command') words.shift();
-  const program = words.shift()?.split('/').at(-1);
+  let program = words.shift()?.split('/').at(-1);
+  if (program === 'rtk') {
+    const wrapper = words.shift();
+    if (wrapper === 'read' && !words.includes('--help') && !words.includes('-h')) return words.map(pathSkill).filter(Boolean);
+    if (wrapper !== 'bypass' && wrapper !== 'proxy') return [];
+    program = words.shift()?.split('/').at(-1);
+  }
   if (!readPrograms.has(program)) return [];
   // sed can write or execute commands. Accept only a literal print range.
   if (program === 'sed' && !/^-n \d+(,\d+)?p$/u.test(words.slice(0, 2).join(' '))) return [];
@@ -156,6 +162,7 @@ function claudeFailures(row) {
 export function readLog(agent, fallback, rows) {
   const extract = { codex: codexSignals, claude: claudeSignals, agy: antigravitySignals, antigravity: antigravitySignals }[agent];
   let session = fallback;
+  let activeTurn;
   const events = [];
   const failures = new Set();
   for (const row of rows) {
@@ -166,7 +173,15 @@ export function readLog(agent, fallback, rows) {
     if (agent === 'claude') for (const id of claudeFailures(row)) failures.add(id);
     const time = Date.parse(row.timestamp ?? row.created_at ?? row.payload?.timestamp ?? '');
     if (!Number.isFinite(time)) continue;
-    for (const entry of extract(row)) if (entry.name) events.push({ ...entry, time });
+    if (agent === 'codex') {
+      if (row.type === 'turn_context' || row.payload?.type === 'task_started') activeTurn = row.payload?.turn_id;
+      if (row.payload?.type === 'task_complete' || row.payload?.type === 'turn_aborted') activeTurn = undefined;
+    }
+    if ((agent === 'agy' || agent === 'antigravity') && row.type === 'USER_INPUT' && Number.isInteger(row.step_index)) {
+      activeTurn = String(row.step_index);
+    }
+    const turn = agent === 'codex' ? row.payload?.turn_id ?? activeTurn : activeTurn;
+    for (const entry of extract(row)) if (entry.name) events.push({ ...entry, time, turn });
   }
   return {
     agent, session,
@@ -182,7 +197,7 @@ function dateFormatter() {
 
 function eventBuckets(logs) {
   const sessions = new Map();
-  const seen = new Set();
+  const seen = new Map();
   for (const log of logs) {
     const key = JSON.stringify([log.agent, log.session]);
     const origin = log.origin ?? 'local';
@@ -192,37 +207,54 @@ function eventBuckets(logs) {
     const { bySkill } = group;
     for (const event of log.events) {
       const identity = JSON.stringify([key, event.name, event.signal, event.id ?? event.time]);
-      if (seen.has(identity)) continue;
-      seen.add(identity);
+      const previous = seen.get(identity);
+      if (previous) {
+        previous.turn ??= event.turn;
+        continue;
+      }
+      const entry = { ...event };
+      seen.set(identity, entry);
       if (!bySkill.has(event.name)) bySkill.set(event.name, []);
-      bySkill.get(event.name).push(event);
+      bySkill.get(event.name).push(entry);
     }
   }
   return sessions.values();
 }
 
+function nearbyCommand(a, b, window) {
+  return (!a.turn || !b.turn || a.turn === b.turn) && Math.abs(a.time - b.time) <= window;
+}
+
 function coalesce(events, allowManual, dates) {
-  const times = [];
-  const inferred = new Map();
-  const activity = new Set();
-  const emitted = [];
+  const manual = [];
   for (const event of events.filter((e) => e.signal === 'manual').sort((a, b) => a.time - b.time)) {
-    if (allowManual || events.some((e) => e.signal === 'injected' && Math.abs(e.time - event.time) <= 5000)) {
-      if (times.length && event.time - times.at(-1) <= 1500) continue;
-      times.push(event.time);
+    if (allowManual || events.some((e) => e.signal === 'injected' && nearbyCommand(e, event, 5000))) {
+      if (manual.length && nearbyCommand(manual.at(-1), event, 1500)) continue;
+      manual.push(event);
     }
   }
-  for (const time of times) emitted.push({ day: dates.format(time), signal: 'manual', time });
+  const invoked = events.filter((event) => event.signal === 'invoked'
+    || (event.signal === 'injected' && !manual.some((entry) => nearbyCommand(entry, event, 5000))));
+  const explicit = [...manual, ...invoked].map((event) => ({
+    ...event, day: dates.format(event.time), signal: event.signal === 'manual' ? 'manual' : 'invoked',
+  }));
+  return explicit.concat(inferredEvents(events, explicit, dates));
+}
+
+function inferredEvents(events, explicit, dates) {
+  const explicitTurns = new Set(explicit.filter(({ turn }) => turn).map(({ turn }) => turn));
+  const fallbackDays = new Set(explicit.filter(({ turn }) => !turn).map(({ day }) => day));
+  const coveredDays = new Set(explicit.map(({ day }) => day));
+  const inferred = new Map();
   for (const event of events) {
+    if (event.signal !== 'inferred') continue;
     const day = dates.format(event.time);
-    if (event.signal === 'inferred') inferred.set(day, Math.max(event.time, inferred.get(day) ?? 0));
-    if (event.signal === 'invoked' || (event.signal === 'injected' && !times.some((time) => Math.abs(time - event.time) <= 5000))) {
-      emitted.push({ day, signal: 'invoked', time: event.time });
-    }
+    if (event.turn && (explicitTurns.has(event.turn) || fallbackDays.has(day))) continue;
+    if (event.turn) coveredDays.add(day);
+    const key = event.turn ? `turn:${event.turn}` : day;
+    if ((inferred.get(key)?.time ?? -Infinity) < event.time) inferred.set(key, { ...event, day });
   }
-  for (const { day } of emitted) activity.add(day);
-  for (const [day, time] of inferred) if (!activity.has(day)) emitted.push({ day, signal: 'inferred', time });
-  return emitted;
+  return Array.from(inferred.values()).filter(({ turn, day }) => turn || !coveredDays.has(day));
 }
 
 export function summarize(logs, knownSkills, { minTime = 0, maxTime = Infinity } = {}) {

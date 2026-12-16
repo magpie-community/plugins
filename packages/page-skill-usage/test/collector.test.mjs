@@ -51,10 +51,13 @@ test('collection separates OpenResearch by origin and deduplicates native copies
   const rollout = [
     { type: 'session_meta', payload: { id: 'native-id' }, timestamp },
     { type: 'response_item', payload: { type: 'skill_invocation', skill_name: 'from-native' }, timestamp },
-    { type: 'event_msg', timestamp, payload: { type: 'item_completed', item: {
-      type: 'CommandExecution', id: 'command-id', status: 'completed', exit_code: 0,
-      parsed_cmd: [{ type: 'read', path: '.codex/skills/from-command/SKILL.md' }],
-    } } },
+    ...['parent-turn', 'follow-up-turn'].flatMap((turn_id) => [
+      { type: 'event_msg', timestamp, payload: { type: 'task_started', turn_id } },
+      { type: 'event_msg', timestamp, payload: { type: 'item_completed', item: {
+        type: 'CommandExecution', id: turn_id, status: 'completed', exit_code: 0,
+        parsed_cmd: [{ type: 'read', path: '.codex/skills/from-command/SKILL.md' }],
+      } } },
+    ]),
   ].map(JSON.stringify).join('\n');
   const tmpSettings = join(home, 'config');
   try {
@@ -92,7 +95,7 @@ test('collection separates OpenResearch by origin and deduplicates native copies
     assert.equal(codex.invoked, 1);
     assert.equal(Object.values(codex.days)[0].codex.origins.openresearch.invoked, 1);
     assert.equal(Object.values(codex.days)[0].codex.origins.local, undefined);
-    assert.equal(result.rows.find((r) => r.name === 'from-command')?.inferred, 1);
+    assert.equal(result.rows.find((r) => r.name === 'from-command')?.inferred, 2);
     assert.equal(Object.values(openCode.days)[0].opencode.origins.openresearch.invoked, 1);
     const claudeChild = result.rows.find((r) => r.name === 'from-orx-claude-child');
     const agyChild = result.rows.find((r) => r.name === 'from-orx-agy-child');

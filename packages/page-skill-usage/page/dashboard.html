@@ -88,7 +88,7 @@
           <p id="source-message" role="status"></p>
         </div>
         <details class="counting"><summary data-en="Counting rules">统计口径</summary>
-          <p data-en="Explicit calls are structured invocations or recognized manual commands. File reads are inferred at most once per skill, session and day. An explicit call on the same day takes precedence. Only permitted local logs are read.">显式调用来自技能工具或明确的手动命令。读取推断来自指向 <code>SKILL.md</code> 的工具操作，同一会话和技能每天最多记一次。同日发现显式调用时优先计显式事件。只读取获授权的本地日志。</p>
+          <p data-en="Explicit calls are structured invocations or recognized manual commands. Reads of SKILL.md count once per skill and identifiable turn, or once per skill, session and day when turn information is unavailable. An explicit call takes precedence within the same turn or fallback day. Only permitted local logs are read.">显式调用来自技能工具或明确的手动命令。读取 <code>SKILL.md</code> 时，同一技能在可识别的轮次中只记一次。缺少轮次信息时，按会话、技能和日期合并。同一轮次或回退日期内优先计显式调用。只读取获授权的本地日志。</p>
         </details>
       </div>
     </dialog>
