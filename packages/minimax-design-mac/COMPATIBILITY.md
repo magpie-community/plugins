@@ -27,7 +27,19 @@ never find Design there.
   context, unique ids without whitespace/control characters, and reasoning
   levels from `low`, `medium`, `high`, `xhigh`, `max` (for anthropic).
   This edition filters invalid models and splits larger catalogues to pass
-  that validator (on this machine: 62 offered, 57 usable, 50 + 7 written).
+  that validator (on this machine: 62 offered, 56 usable, 50 + 6 written).
+- **End-to-end after the first report (20:30–20:50):** the first real Design
+  turn went through the gateway attributed to `minimax-design`, but the
+  chosen `workbuddy-ai/deepseek-v4.1-flash` account answered HTTP 403
+  “WorkBuddy restricted this account for unusual activity”. Design shows
+  any 401/403 from a custom provider as “自定义模型认证失败”, so that
+  screenshot was an upstream-account restriction, not a bad API Key / URL /
+  header. Choosing the routing group `auto/deepseek-v4.1-flash` in the same
+  Magpie menu gave a real streamed Design turn with HTTP 200 (usage
+  record: provider workbuddy, served deepseek-v4.1-flash). The default was
+  set to that group. **Use the `auto/…` routing-group models first** for a
+  reliable first turn; a bare provider model rests on that provider's
+  account. See E2E-VERIFICATION-2026-12-16.md.
 - Magpie's agent-plugin checks: dotted nested key paths with intermediate-object
   creation, object values, preservation of unrelated keys, per-key restore on
   disconnect.
