@@ -2,6 +2,10 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 
 export const agentIds = ['codex', 'claude', 'opencode', 'agy', 'antigravity'];
+const transcriptFolders = {
+  codex: ['sessions', 'archived_sessions', 'subagents'],
+  claude: ['projects', 'subagents'],
+};
 
 export async function jsonFile(path, fallback) {
   try {
@@ -33,7 +37,7 @@ async function directory(path) {
 export async function* files(root, accept) {
   for (const entry of await list(root)) {
     const path = join(root, entry.name);
-    if (entry.isDirectory() && !['node_modules', '.git', 'subagents', 'worktrees'].includes(entry.name)) {
+    if (entry.isDirectory() && !['node_modules', '.git', 'worktrees'].includes(entry.name)) {
       yield* files(path, accept);
     }
     if (entry.isFile() && accept(entry.name)) yield path;
@@ -106,13 +110,15 @@ export async function customProfile({ id, path, label }) {
   };
   if (has('sessions') || has('archived_sessions')) candidates.codex.unshift(path);
   if (has('projects')) candidates.claude.unshift(path);
+  const client = rootName.replace(/^\./u, '');
+  if ((client === 'codex' || client === 'claude') && has('subagents')) candidates[client].unshift(path);
   if (has('opencode.db')) candidates.opencode.unshift(path);
   if (has('brain')) candidates[rootName === 'antigravity' || rootName === 'antigravity-ide' ? 'antigravity' : 'agy'].unshift(join(path, 'brain'));
   if (rootName === 'brain') candidates[basename(join(path, '..')) === 'antigravity-cli' ? 'agy' : 'antigravity'].unshift(path);
 
   const predicates = {
-    codex: async (root) => await directory(join(root, 'sessions')) || await directory(join(root, 'archived_sessions')),
-    claude: (root) => directory(join(root, 'projects')),
+    codex: async (root) => (await Promise.all(transcriptFolders.codex.map((name) => directory(join(root, name))))).some(Boolean),
+    claude: async (root) => (await Promise.all(transcriptFolders.claude.map((name) => directory(join(root, name))))).some(Boolean),
     opencode: async (root) => (await list(root)).some((entry) => entry.isFile() && entry.name === 'opencode.db'),
     agy: directory,
     antigravity: directory,
@@ -130,9 +136,8 @@ export async function* sessionFiles(agent, roots) {
     for (const brain of roots) yield* antigravityLogs(brain);
     return;
   }
-  const subfolders = agent === 'codex' ? ['sessions', 'archived_sessions'] : ['projects'];
   for (const root of roots) {
-    for (const subfolder of subfolders) {
+    for (const subfolder of transcriptFolders[agent]) {
       for await (const path of files(join(root, subfolder), (name) => name.endsWith('.jsonl'))) {
         yield [path, basename(path, '.jsonl')];
       }

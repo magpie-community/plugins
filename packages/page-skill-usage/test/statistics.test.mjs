@@ -50,6 +50,26 @@ test('Claude counts manual and nested calls separately, omits bare mentions and 
     [['unslop', 0, 2, 0], [name, 1, 0, 0], ['how', 0, 0, 2]]);
 });
 
+test('Codex recovers successful native command reads and ignores failures, mentions and writes', () => {
+  const finished = (id, command, parsed_cmd = [], exit_code = 0) => event('event_msg', {
+    type: 'item_completed',
+    item: { type: 'CommandExecution', id, command: ['/usr/bin/zsh', '-lc', command], parsed_cmd, exit_code,
+      status: exit_code === 0 ? 'completed' : 'failed' },
+  });
+  const rows = [
+    finished('native', 'cat .codex/skills/from-native/SKILL.md', [
+      { type: 'read', path: '.codex/skills/from-native/SKILL.md' },
+    ]),
+    finished('unknown', 'head -40 .codex/skills/from-shell/SKILL.md', [{ type: 'unknown' }]),
+    finished('duplicate', 'cat .codex/skills/from-native/SKILL.md'),
+    finished('failed', 'cat .codex/skills/missing/SKILL.md', [{ type: 'read', path: '.codex/skills/missing/SKILL.md' }], 1),
+    finished('write', 'cat notes > .codex/skills/generated/SKILL.md'),
+    finished('mention', "echo 'cat .codex/skills/mentioned/SKILL.md'"),
+  ];
+  const { rows: skills } = summarize([readLog('codex', 'native-codex', rows)], new Set());
+  assert.deepEqual(skills.map(({ name, inferred }) => [name, inferred]), [['from-native', 1], ['from-shell', 1]]);
+});
+
 test('Antigravity counts actual tool inputs and keeps activation separate from reads', () => {
   const row = (step_index, tool_calls) => ({ type: 'PLANNER_RESPONSE', step_index, created_at: first, tool_calls });
   const log = readLog('agy', 'agy-one', [

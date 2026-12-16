@@ -51,31 +51,76 @@ test('collection separates OpenResearch by origin and deduplicates native copies
   const rollout = [
     { type: 'session_meta', payload: { id: 'native-id' }, timestamp },
     { type: 'response_item', payload: { type: 'skill_invocation', skill_name: 'from-native' }, timestamp },
+    { type: 'event_msg', timestamp, payload: { type: 'item_completed', item: {
+      type: 'CommandExecution', id: 'command-id', status: 'completed', exit_code: 0,
+      parsed_cmd: [{ type: 'read', path: '.codex/skills/from-command/SKILL.md' }],
+    } } },
   ].map(JSON.stringify).join('\n');
   const tmpSettings = join(home, 'config');
   try {
     await Promise.all([
       write(join(home, '.codex/sessions/2026/rollout.jsonl'), rollout),
-      write(join(openResearchDir, 'agents/codex/sessions/2026/copied-rollout.jsonl'), rollout),
+      write(join(openResearchDir, 'agents/codex/sessions/2026/subagents/copied-rollout.jsonl'), rollout),
+      write(join(openResearchDir, 'agents/claude/subagents/worker.jsonl'), JSON.stringify({
+        type: 'assistant', timestamp, message: { content: [{ type: 'tool_use', id: 'orx-child-tool',
+          name: 'Skill', input: { skill: 'from-orx-claude-child' } }] },
+      })),
+      write(join(home, '.gemini/antigravity-cli/brain/orx-agy-child/.system_generated/logs/transcript_full.jsonl'), JSON.stringify({
+        type: 'PLANNER_RESPONSE', created_at: timestamp, step_index: 7,
+        tool_call: { name: 'activate_skill', args: { name: 'from-orx-agy-child' } },
+      })),
       write(join(tmpSettings, 'library.json'), '{}'),
       mkdir(join(openResearchDir, 'agents/opencode'), { recursive: true }),
     ]);
     const db = join(openResearchDir, 'agents/opencode/opencode.db');
     execFileSync('sqlite3', [db, `
+      CREATE TABLE session (id TEXT, parent_id TEXT);
+      INSERT INTO session VALUES ('open-id', 'open-parent');
       CREATE TABLE session_part (session_id TEXT, time_created INT, type TEXT, call_id TEXT, data TEXT);
       INSERT INTO session_part VALUES ('open-id', ${now - 1000}, 'tool', 'call-id',
         '{"name":"skill","state":{"status":"completed","input":{"id":"from-opencode"}}}');
     `]);
+    execFileSync('sqlite3', [join(openResearchDir, 'orx.db'), `
+      CREATE TABLE chat_sessions (native_session_id TEXT, side_parent_session_id TEXT);
+      INSERT INTO chat_sessions VALUES ('orx-agy-child', 'orx-agy-parent');
+    `]);
     const snapshot = createCollector({ home, openResearchDir, configDir: tmpSettings,
-      canRead: async () => new Set(['codex', 'opencode']), clock: () => now });
+      canRead: async () => new Set(['codex', 'claude', 'opencode', 'agy']), clock: () => now });
     const result = await snapshot();
     const codex = result.rows.find((r) => r.name === 'from-native');
     const openCode = result.rows.find((r) => r.name === 'from-opencode');
     assert.equal(codex.invoked, 1);
     assert.equal(Object.values(codex.days)[0].codex.origins.openresearch.invoked, 1);
     assert.equal(Object.values(codex.days)[0].codex.origins.local, undefined);
+    assert.equal(result.rows.find((r) => r.name === 'from-command')?.inferred, 1);
     assert.equal(Object.values(openCode.days)[0].opencode.origins.openresearch.invoked, 1);
+    const claudeChild = result.rows.find((r) => r.name === 'from-orx-claude-child');
+    const agyChild = result.rows.find((r) => r.name === 'from-orx-agy-child');
+    assert.equal(Object.values(claudeChild.days)[0].claude.origins.openresearch.invoked, 1);
+    assert.equal(Object.values(agyChild.days)[0].agy.origins.openresearch.invoked, 1);
     assert.equal(result.coverage.find((row) => row.agent === 'codex').origins.openresearch.files, 1);
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
+
+test('Claude subagent tool calls are counted under Claude Code with the parent permission', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'skill-usage-subagents-test-'));
+  const now = Date.now();
+  const timestamp = new Date(now - 1000).toISOString();
+  const call = (id) => JSON.stringify({ type: 'assistant', sessionId: 'parent', timestamp,
+    message: { content: [{ type: 'tool_use', id, name: 'Skill', input: { skill: 'subagent-skill' } }] } });
+  try {
+    const project = join(home, '.claude/projects/project');
+    await write(join(project, 'parent.jsonl'), call('parent-shared'));
+    await write(join(project, 'parent/subagents/agent-one.jsonl'), [call('parent-shared'), call('subagent-only')].join('\n'));
+    let allowed = new Set(['claude']);
+    const snapshot = createCollector({ home, configDir: join(home, 'settings'), canRead: async () => allowed, clock: () => now });
+    const result = await snapshot();
+    assert.equal(result.rows[0].invoked, 2);
+    assert.equal(result.coverage.find(({ agent }) => agent === 'claude').files, 2);
+    allowed = new Set();
+    assert.deepEqual((await snapshot()).rows, []);
   } finally {
     await rm(home, { recursive: true });
   }
@@ -85,7 +130,7 @@ test('a custom agents directory is recognized, persisted, and can be removed wit
   const home = await mkdtemp(join(tmpdir(), 'skill-usage-custom-test-'));
   try {
     const agents = join(home, 'alternate/agents');
-    const log = join(agents, 'claude/projects/project/session.jsonl');
+    const log = join(agents, 'claude/projects/project/session/subagents/agent-one.jsonl');
     const now = Date.now();
     await write(log, JSON.stringify({ type: 'assistant', timestamp: new Date(now - 1000).toISOString(),
       message: { content: [{ type: 'tool_use', name: 'Skill', input: { skill: 'custom-claude' } }] } }));

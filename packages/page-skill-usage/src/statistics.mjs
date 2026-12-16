@@ -80,8 +80,20 @@ export function readSkillTool(name, rawArgs, id) {
   return Array.from(new Set(names), (name) => ({ name, signal: 'inferred', id }));
 }
 
+function codexCommandReads(item) {
+  if (item?.type !== 'CommandExecution' || item.status !== 'completed' || item.exit_code !== 0) return [];
+  const parsed = Array.isArray(item.parsed_cmd) ? item.parsed_cmd : [];
+  const names = parsed.filter((command) => command?.type === 'read').map(({ path }) => pathSkill(path)).filter(Boolean);
+  const [program, flags, script] = Array.isArray(item.command) ? item.command : [];
+  if (typeof program === 'string' && /(?:^|\/)(?:bash|zsh|sh)$/u.test(program) && (flags === '-lc' || flags === '-c')) {
+    names.push(...shellReads(script));
+  }
+  return Array.from(new Set(names), (name) => ({ name, signal: 'inferred', id: item.id }));
+}
+
 function codexSignals(row) {
   const item = row.payload ?? {};
+  if (row.type === 'event_msg' && item.type === 'item_completed') return codexCommandReads(item.item);
   if (item.type === 'skill_invocation') {
     return [{ name: nameOf(item.skill_name ?? item.skill?.name ?? item.name), signal: 'invoked', id: item.id }];
   }
