@@ -1197,11 +1197,7 @@ const opensPage = () => process.platform === "darwin" || process.platform === "w
 function login(exe, home) {
   const env = envFor(home)
   if (!opensPage()) env.BROWSER = "true"
-  const child = spawn(exe, ["login", "--device-auth"], {
-    cwd: homedir(),
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  })
+  let child
   const tail = []
   let buf = ""
   let found
@@ -1217,14 +1213,25 @@ function login(exe, home) {
       if (u) found(u)
     }
   }
-  child.stdout.on("data", onData)
-  child.stderr.on("data", onData)
   const done = new Promise((resolve) => {
-    child.on("error", (e) => {
+    const failed = (e) => {
       tail.push(e.message)
       found("")
       resolve({ ok: false, why: e.message })
-    })
+    }
+    // A broken executable can throw before there is a child to emit error.
+    try {
+      child = spawn(exe, ["login", "--device-auth"], {
+        cwd: homedir(),
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    } catch (e) {
+      return failed(e)
+    }
+    child.on("error", failed)
+    child.stdout.on("data", onData)
+    child.stderr.on("data", onData)
     child.on("close", (code) => {
       const rest = buf.replace(ANSI, "").trim()
       if (rest) {
@@ -1257,13 +1264,17 @@ async function signIn() {
   const own = await credential(cliHome()).then((c) => !!c, () => true)
   const home = own ? newHome() : cliHome()
   const { child, link, done, tail } = login(exe, home)
-  const url = await Promise.race([link, new Promise((r) => setTimeout(() => r(""), LINK_WAIT))])
+  let timer
+  const timeout = new Promise((resolve) => { timer = setTimeout(resolve, LINK_WAIT, "") })
+  const url = await Promise.race([link, timeout])
+  clearTimeout(timer)
   if (!url) {
-    child.kill()
+    child?.kill()
     if (own) rmSync(home, { recursive: true, force: true })
     // what it said last is why: where x.ai is out of reach without a
     // proxy, it says it couldn't reach it (𝕏 on Discord)
     const why = tail.at(-1)
+    if (!child) throw new Error(`could not start grok login: ${why}`)
     throw new Error(why ? `grok login gave no link to open: ${why}` : "grok login gave no link to open and said nothing: can this machine reach auth.x.ai? Set a proxy in magpie's Settings if it needs one")
   }
   return {

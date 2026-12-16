@@ -37,6 +37,8 @@ translations are refused.
   - If it is signed in, the sign-in goes to a home of this plugin's,
     `$XDG_CONFIG_HOME/opencode-grok-auth/<random>` (else under
     `~/.config`). Grok Build's own sign-in stays as it is.
+  - If the system refuses to start `grok login`, the plugin reports the
+    launch error and removes the empty home it created for that attempt.
   - The account is told apart by its email, else its xAI user id (an
     account signed in through X can have no email). `GROK_AUTH_PATH` is
     left out of the CLI's run, so the sign-in lands in that home.

@@ -9,8 +9,9 @@
 // sh reads the script `login` in the folder the plugin runs it in, the
 // home folder: a plain file, read and never scanned.
 import { noRealGrok } from "./nocli.mjs"
-import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
+import * as childProcess from "node:child_process"
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { GrokAuthPlugin } from "./index.mjs"
@@ -113,6 +114,27 @@ const later = new Date(Date.now() + 24 * 3600_000).toISOString()
 const scope = "https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828"
 const jwt = (claims) => ["e30", Buffer.from(JSON.stringify(claims)).toString("base64url"), "sig"].join(".")
 const theirs = { [scope]: { key: "cli-tok", email: "cli@x.ai", user_id: "u-cli", expires_at: later } }
+
+test("a synchronous spawn failure reports the login error and removes only the new home", async () => {
+  const bin = mkdtempSync(join(dir, "bin-"))
+  const cfg = mkdtempSync(join(dir, "cfg-"))
+  const home = mkdtempSync(join(dir, "home-"))
+  writeFileSync(join(bin, process.platform === "win32" ? "grok.exe" : "grok"), "not a program")
+  writeFileSync(join(home, "auth.json"), JSON.stringify(theirs))
+  const set = { GROK_BIN_DIR: bin, GROK_HOME: home, XDG_CONFIG_HOME: cfg }
+  const was = Object.fromEntries(Object.keys(set).map((k) => [k, process.env[k]]))
+  const spawn = spyOn(childProcess, "spawn").mockImplementation(() => { throw new Error("spawn EINVAL") })
+  try {
+    Object.assign(process.env, set)
+    const hooks = await GrokAuthPlugin({ client: { auth: { set: async () => {} } } })
+    await expect(hooks.auth.methods[0].authorize()).rejects.toThrow(/grok login.*spawn EINVAL/)
+    expect(readdirSync(join(cfg, "opencode-grok-auth"))).toEqual([])
+    expect(JSON.parse(readFileSync(join(home, "auth.json"), "utf8"))).toEqual(theirs)
+  } finally {
+    spawn.mockRestore()
+    for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+  }
+})
 
 // finish runs a login that prints the link, writes what (if anything) where
 // grok 1.0.62 does, says it signed in and exits 0. With cli, the CLI's own
