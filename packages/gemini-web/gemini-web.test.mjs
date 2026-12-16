@@ -263,6 +263,62 @@ async function withBackoff(run) {
   } finally { jest.useRealTimers() }
 }
 
+// Gemini can return a Hydrogen answer to a Neon request, even with HTTP 200.
+function modelFrame(model, text, reasoning) {
+  const b = []
+  b[42] = model
+  if (text) {
+    const c = []
+    c[1] = [text]
+    c[37] = [[reasoning]]
+    b[4] = [c]
+  }
+  return JSON.stringify([["wrb.fr", null, JSON.stringify(b)]]) + "\n"
+}
+
+test("Neon withholds unlabeled text and reasoning and retries Hydrogen before output", async () => {
+  const g = fakeGoogle({ generate: () => g.generates().length === 1
+    ? [modelFrame(null, "wrong", "hidden"), modelFrame("4 Hydrogen High")]
+    : [modelFrame("4 Neon", "one"), modelFrame(null, "one two")] })
+  const seen = []
+  const result = await withBackoff(() => new Session({ fetchImpl: g }).ask("ping", {
+    model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r),
+  }))
+  expect(result.model).toBe("4 Neon")
+  expect(g.generates()).toHaveLength(2)
+  expect(seen).toEqual([{ text: "one", reasoning: "" }, { text: "one two", reasoning: "" }])
+})
+
+test("a late Neon label releases held text once", async () => {
+  const g = fakeGoogle({ generate: () => [modelFrame(null, "pong"), modelFrame("4 Neon")] })
+  const seen = []
+  await new Session({ fetchImpl: g }).ask("ping", { model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r.text) })
+  expect(seen).toEqual(["pong"])
+})
+
+for (const [model, text, code] of [
+  ["4 Hydrogen High", "wrong", "gemini_model_mismatch"],
+  [null, "unverified", "gemini_model_mismatch"],
+  ["4 Neon", FAILED, "gemini_failed"],
+]) {
+  test(`Neon returns 422 with ${code} after four HTTP 200 replies from ${model ?? "an unknown model"}`, async () => {
+    const g = fakeGoogle({ generate: () => [modelFrame(model, text)] })
+    const seen = []
+    const result = withBackoff(() => new Session({ fetchImpl: g }).ask("ping", {
+      model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r),
+    }))
+    await expect(result).rejects.toMatchObject({ code, status: 422 })
+    expect(g.generates()).toHaveLength(4)
+    expect(seen).toEqual([])
+  })
+}
+
+test("a real HTTP rejection does not enter the Neon model retry loop", async () => {
+  const g = fakeGoogle({ status: () => 422 })
+  await expect(new Session({ fetchImpl: g }).ask("ping", { model: KNOWN["gemini-neon"] })).rejects.toThrow("StreamGenerate 回复 HTTP 422")
+  expect(g.generates()).toHaveLength(1)
+})
+
 test("Hydrogen retries a canned failure before output and stops after four failures", async () => {
   const model = { name: "4 Hydrogen" }
   for (const recover of [true, false]) {
@@ -1018,7 +1074,7 @@ const NEON_HEADER =
 test("a list that can't be read lets a model the plugin knows through, as the app picks it (#1968)", async () => {
   const app = JSON.parse(NEON_HEADER)
   for (const broken of [{ models: "<html>500</html>" }, { listStatus: () => 500 }]) {
-    const g = fakeGoogle(broken)
+    const g = fakeGoogle({ ...broken, generate: () => [modelFrame("4 Neon", "pong")] })
     const { ask } = await load(g, SIGNED_IN)
     const res = await ask({ model: "gemini-neon", messages: [{ role: "user", content: "ping" }] })
     expect(res.status).toBe(200)

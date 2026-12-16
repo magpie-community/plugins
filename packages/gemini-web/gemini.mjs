@@ -362,7 +362,7 @@ export class Session {
     let failure
     const deadline = performance.now() + 180_000
     for (let attempt = 0; attempt < 4; attempt++) {
-      if (failure?.code === "gemini_failed") {
+      if (failure && failure.code !== "gemini_first_output_timeout") {
         const pause = 3_000 * 2 ** (attempt - 1)
         if (deadline - performance.now() < pause + 1_000) break
         await sleep(pause, undefined, { signal })
@@ -384,7 +384,7 @@ export class Session {
       } catch (e) {
         if (signal?.aborted || started) throw e
         if (idle.signal.aborted) failure = new GeminiError("Gemini Web produced no output in time.", { code: "gemini_first_output_timeout" })
-        else if (e.code === "gemini_failed") failure = e
+        else if (e.code === "gemini_failed" || e.code === "gemini_model_mismatch") failure = e
         else throw e
       } finally { clearTimeout(timer) }
     }
@@ -400,16 +400,20 @@ export class Session {
       (tok) => this.rpc(GENERATE, tok, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model))]), { "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]), ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}) }, signal),
       { signal, renewOnAuth: true },
     )
-    if (res.ok) { const f = new Frames(); try { return await this.read(res, onUpdate, f) } finally { this.forget(f.cid, t) } }
+    if (res.ok) { const f = new Frames(); try { return await this.read(res, onUpdate, f, slug(model.name) === "gemini-neon") } finally { this.forget(f.cid, t) } }
     const body = await res.text().catch(() => "")
     if (res.status === 429) throw new GeminiError("Gemini 网页版说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429 })
     throw new GeminiError(`StreamGenerate 回复 HTTP ${res.status}：${body.slice(0, 200)}`, { status: 502 })
   }
-  async read(res, onUpdate, f = new Frames()) {
+  async read(res, onUpdate, f = new Frames(), requireNeon = false) {
     this.took(res)
     const dec = new TextDecoder()
     let shown = { text: "", reasoning: "" }
+    // A Neon request can return a complete Hydrogen answer. Wait for the model
+    // label before publishing any content, including reasoning.
+    const confirmed = () => /\bNeon\b/i.test(f.model)
     const update = () => {
+      if (requireNeon && !confirmed()) return
       // Hold text that could still complete into a canned failure string; stream thinking immediately.
       const text = mayBeFailure(f.text) ? "" : f.text
       if (text === shown.text && f.reasoning === shown.reasoning) return
@@ -418,7 +422,12 @@ export class Session {
     for await (const chunk of res.body) if (f.push(dec.decode(chunk, { stream: true }))) update()
     const tail = f.push(dec.decode())
     if (f.end() || tail) update()
-    return outcome(f)
+    const result = outcome(f)
+    if (requireNeon) {
+      if (!confirmed()) throw new GeminiError("Requested Neon but Gemini reported " + (f.model || "no model") + ".", { code: "gemini_model_mismatch", status: 422 })
+      update()
+    }
+    return result
   }
   // Delete temporary chats (notably Carbon with slot 49) that still appear in history; never fail the request.
   forget(cid, t) {
