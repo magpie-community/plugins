@@ -90,7 +90,7 @@ test("rowFromStudioModel exposes limits and tool capability", () => {
   })
   assert.equal(row.id, "step-5")
   assert.equal(row.name, "Step 5")
-  assert.equal(row.limit.context, 1024000)
+  assert.equal(row.limit.context, 200000)
   assert.equal(row.limit.output, 64000)
   assert.equal(row.tool_call, true)
   assert.equal(row.capabilities.toolcall, true)

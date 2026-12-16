@@ -78,20 +78,24 @@ const MAX_LOGIN_WAIT_MS = 15 * 60 * 1000
 const STUDIO_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-// Studio Playground 的模型上限。Studio 自己的配置只给 max_tokens 上限（64000），
-// 上下文窗口取 StepCode 客户端模型表里的数字。
+// Studio 的 /studio/stream 请求体上限是 1 MiB；按实际代码/中文密度折算大约
+// 只能装 20 万 token，模型原生的 1M token 上下文在这条链路上用不到。对外按
+// 保守的 200k 标注，让客户端在插件被迫裁剪历史之前主动压缩。
+const STUDIO_EFFECTIVE_CONTEXT_TOKENS = 200000
+
+// Studio Playground 的输出上限（max_tokens 上限 64000）。
 const KNOWN_LIMITS = {
-  "step-5": { context: 1024000, output: 64000 },
-  "step-5-preview": { context: 1024000, output: 64000 },
-  "step-3.7-flash": { context: 262144, output: 64000 },
-  "step-3.5-flash-2603": { context: 262144, output: 64000 },
+  "step-5": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
+  "step-5-preview": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
+  "step-3.7-flash": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
+  "step-3.5-flash-2603": { context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000 },
 }
 
 const STATIC_MODELS = [
-  { id: "step-5", name: "Step 5", context: 1024000, output: 64000, reasoning: true },
-  { id: "step-5-preview", name: "Step 5 Preview", context: 1024000, output: 64000, reasoning: true },
-  { id: "step-3.7-flash", name: "Step 3.7 Flash", context: 262144, output: 64000, reasoning: true },
-  { id: "step-3.5-flash-2603", name: "Step 3.5 Flash", context: 262144, output: 64000, reasoning: true },
+  { id: "step-5", name: "Step 5", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
+  { id: "step-5-preview", name: "Step 5 Preview", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
+  { id: "step-3.7-flash", name: "Step 3.7 Flash", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
+  { id: "step-3.5-flash-2603", name: "Step 3.5 Flash", context: STUDIO_EFFECTIVE_CONTEXT_TOKENS, output: 64000, reasoning: true },
 ]
 
 function num(value) {
