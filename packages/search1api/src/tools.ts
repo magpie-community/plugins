@@ -17,6 +17,15 @@ export interface ArgumentsSchema {
   additionalProperties: false;
 }
 
+// "from 1 to 50", "of at least 1" or "": the bounds a number field has.
+function range(field: Schema) {
+  const { minimum: min, maximum: max } = field;
+  if (min !== undefined && max !== undefined) return ` from ${min} to ${max}`;
+  if (min !== undefined) return ` of at least ${min}`;
+  if (max !== undefined) return ` of at most ${max}`;
+  return "";
+}
+
 // Magpie forwards JSON Schema arguments unchanged, so validate on execute too.
 export function validate(schema: ArgumentsSchema, value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -47,13 +56,13 @@ export function validate(schema: ArgumentsSchema, value: unknown): Record<string
       if (typeof value !== "number" || !Number.isInteger(value) ||
           (field.minimum !== undefined && value < field.minimum) ||
           (field.maximum !== undefined && value > field.maximum))
-        throw new Error(`${key} must be an integer from ${field.minimum} to ${field.maximum}.`);
+        throw new Error(`${key} must be an integer${range(field)}.`);
       result[key] = value;
     } else if (field.type === "number") {
       if (typeof value !== "number" || !Number.isFinite(value) ||
           (field.minimum !== undefined && value < field.minimum) ||
           (field.maximum !== undefined && value > field.maximum))
-        throw new Error(`${key} must be a number from ${field.minimum} to ${field.maximum}.`);
+        throw new Error(`${key} must be a number${range(field)}.`);
       result[key] = value;
     } else if (field.type === "boolean") {
       if (typeof value !== "boolean") throw new Error(`${key} must be true or false.`);

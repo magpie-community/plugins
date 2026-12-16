@@ -56,6 +56,9 @@ export const CRAWL_DESCRIPTION =
   "Costs 1 credit, plus 2 when highlights are returned and 2 when a summary is returned.";
 
 export function crawlBody(args: Record<string, unknown>) {
+  // highlights cost 2 credits, so a blank query is refused before any request
+  if (typeof args.highlights === "string" && !args.highlights.trim())
+    throw new Error("highlights must not be blank.");
   const body: Record<string, unknown> = { url: args.url };
   const include = args.includeContent === true;
   if (args.highlights !== undefined)
@@ -232,10 +235,10 @@ export const deepcrawlProperties: Record<string, Schema> = {
 export const DEEPCRAWL_DESCRIPTION =
   "Read many pages of one website in a single task, such as a documentation section, when the user needs content from across a site rather than one page. " +
   "Finds the site's URLs through its sitemap, keeps those whose path matches the path rules, and returns up to maxPages pages with title, URL and Markdown text, plus page counts and the URLs that failed. " +
-  "Costs 20 credits per started task, however many pages it reads. Waits about 35 seconds; if the crawl is still running, the result holds a taskId, and calling deepcrawl again with that taskId collects the pages at no cost. " +
+  "Costs 20 credits per started task, however many pages it reads. Waits up to about 35 seconds; if the crawl is still running, the result holds a taskId, and calling deepcrawl again with that taskId collects the pages at no cost. " +
   "Use crawl for a single page and sitemap for a list of URLs without their content.";
 
-/** Mutable so tests can shorten it; magpie gives a tool call 55 seconds. */
+/** Mutable so tests can shorten it; magpie gives a tool call 55 seconds, and the deadline counts the starting POST too. */
 export const DEEPCRAWL_POLLING = { intervalMs: 2_000, timeoutMs: 35_000 };
 export const DEEPCRAWL_TEXT_LIMITS = { perPage: 8_000, total: 80_000 };
 const RUNNING = new Set(["queued", "waiting", "processing", "running", "unknown"]);
@@ -296,10 +299,15 @@ const sleep = (ms: number, signal: AbortSignal) =>
  * bodies are not read, like every other error body.
  */
 export async function deepcrawl(args: Record<string, unknown>, send: Send, signal: AbortSignal) {
+  // Measured from the start of the call: the POST that starts a crawl can
+  // itself take up to 30s, and the taskId of a started (paid) crawl has to
+  // reach the model before magpie's 55s limit cuts the call off.
+  const deadline = Date.now() + DEEPCRAWL_POLLING.timeoutMs;
   const resuming = typeof args.taskId === "string";
   let taskId: string;
   if (resuming) {
     taskId = (args.taskId as string).trim();
+    if (!taskId) throw new Error("taskId must not be blank.");
   } else {
     if (typeof args.url !== "string") throw new Error("url is required unless taskId is given.");
     const started = await send("deepcrawl", {
@@ -314,7 +322,6 @@ export async function deepcrawl(args: Record<string, unknown>, send: Send, signa
       throw new Error("Search1API deepcrawl did not return a task id.");
     taskId = started.taskId;
   }
-  const deadline = Date.now() + DEEPCRAWL_POLLING.timeoutMs;
   let wait = !resuming;
   while (true) {
     if (wait) {

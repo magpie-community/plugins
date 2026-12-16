@@ -124,3 +124,30 @@ test("deepcrawl hands back a taskId while running, and resuming an unknown or fa
   mode = "failed";
   await assert.rejects(f.plugin.tool.deepcrawl.execute({ taskId: "t1" }, context()), /failed: blocked/);
 });
+
+test("deepcrawl's deadline counts the starting POST, so a slow start still hands back its taskId", async (t) => {
+  DEEPCRAWL_POLLING.intervalMs = 5;
+  DEEPCRAWL_POLLING.timeoutMs = 30;
+  t.after(() => { DEEPCRAWL_POLLING.timeoutMs = 35_000; DEEPCRAWL_POLLING.intervalMs = 2_000; });
+  const f = await stub(t, async (call) => {
+    if (call.method === "POST") {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return json({ taskId: "slow" });
+    }
+    return json({ taskId: "slow", status: "processing" });
+  });
+  const out = JSON.parse(await f.plugin.tool.deepcrawl.execute({ url: "https://example.com" }, context()));
+  assert.equal(out.status, "running");
+  assert.equal(out.taskId, "slow");
+  assert.equal(f.calls.length, 1); // no status poll once the start used up the time
+});
+
+test("blank values that would cost credits or poll nothing are refused before any request", async (t) => {
+  const f = await stub(t, () => { throw new Error("must not fetch"); });
+  await assert.rejects(f.plugin.tool.deepcrawl.execute({ taskId: "   " }, context()), /taskId must not be blank/);
+  await assert.rejects(f.plugin.tool.crawl.execute({ url: "https://example.com", highlights: "  " }, context()), /highlights must not be blank/);
+  await assert.rejects(f.plugin.tool.social.execute({ platform: "x", endpoint: "trends", woeid: 0 }, context()),
+    (error) => error.message === "woeid must be an integer of at least 1.");
+  await assert.rejects(f.plugin.tool.search.execute({ query: "q", maxResults: 0 }, context()), /maxResults must be an integer from 1 to 50\./);
+  assert.equal(f.calls.length, 0);
+});
