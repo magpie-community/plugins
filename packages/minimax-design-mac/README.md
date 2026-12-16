@@ -30,6 +30,12 @@ Design 4.0's own validator accepts between 1 and 50 models per provider and reje
 
 ## Notes
 
+- **Pick an `auto/…` routing-group model first.** A bare provider model can be
+  restricted by that vendor's account: on this Mac `workbuddy-ai/deepseek-v4.1-flash`
+  answered HTTP 403 "WorkBuddy restricted this account for unusual activity",
+  which Design shows as its generic 自定义模型认证失败. The same menu's
+  `auto/deepseek-v4.1-flash` routing group gives a real 200 reply (see
+  E2E-VERIFICATION-2026-12-16.md). The default model was set to that group.
 - Quit Design before switching: a running Design writes its in-memory configuration back over the file. Restart Design after a change.
 - Design accepts the non-UUID entry id `user-custom-magpie` (verified on 3.0.17 and 4.0.23).
 - `~/Library/Application Support/@hilo/desktop/hub-config.json` is Electron's default userData path for the app's package name `@hilo/desktop`; confirmed on this Mac (`~/Library/Application Support/@hilo/desktop` exists and holds `hub-config.json`).
