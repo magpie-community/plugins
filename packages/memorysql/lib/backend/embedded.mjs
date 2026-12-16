@@ -2463,8 +2463,8 @@ Leave out anything you would not change. If nothing should change, answer {}.`
       if (!a || typeof a !== 'object' || Array.isArray(a)) {
         throw new Error(`模型输出的整理结果不符合约定：archive[${i}] 应为对象`)
       }
-      if (!Number.isFinite(Number(a.id))) {
-        throw new Error(`模型输出的整理结果不符合约定：archive[${i}].id 应为数字`)
+      if (!Number.isInteger(Number(a.id)) || Number(a.id) <= 0) {
+        throw new Error(`模型输出的整理结果不符合约定：archive[${i}].id 应为正整数`)
       }
       return a
     })
