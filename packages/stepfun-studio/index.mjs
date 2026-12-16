@@ -951,20 +951,33 @@ function parseXmlToolCall(raw) {
   }
   if (!name) return undefined
   let args = {}
+  let foundArgs = false
   const paramRe = /<parameter([^>\n]*)>\s*([\s\S]*?)\s*<\/parameter>/gi
   let m
   while ((m = paramRe.exec(raw))) {
-    const attr = m[1].toLowerCase()
+    const attrRaw = m[1].trim().replace(/^=/, "").replace(/^["']|["']$/g, "").trim()
+    const attr = attrRaw.toLowerCase()
+    const key = attr.split(/[\s=]/)[0]
     const value = m[2].trim()
-    if (attr.includes("arguments") || value.startsWith("{") || value.startsWith("[")) {
-      const parsed = tryParseJsonLoose(value)
-      if (parsed !== undefined) {
-        args = parsed
-        break
+    if (!value) continue
+    const parsedJson = tryParseJsonLoose(value)
+    if (key === "arguments" || key === "args") {
+      if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)) {
+        args = { ...args, ...parsedJson }
+        foundArgs = true
       }
+      continue
+    }
+    if (!key || key === "name") continue
+    if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson) && Object.prototype.hasOwnProperty.call(parsedJson, key)) {
+      args = { ...args, ...parsedJson }
+      foundArgs = true
+    } else {
+      args[attrRaw || key] = parsedJson !== undefined && value.startsWith("{") ? parsedJson : value
+      foundArgs = true
     }
   }
-  return { name, arguments: JSON.stringify(args ?? {}) }
+  return { name, arguments: JSON.stringify(foundArgs ? args : {}) }
 }
 
 function looksLikeToolJson(text, localTools) {

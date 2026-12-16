@@ -602,3 +602,20 @@ test("missing, malformed and non-tool JSON are handled without throwing", () => 
   assert.equal(_internal.estimateTokens(""), 0)
   assert.equal(_internal.normalizeLogin({}), undefined)
 })
+
+
+test("parseXmlToolCall collects separate parameter tags for Agent", () => {
+  const raw =
+    '<function=Agent>\n' +
+    '<parameter=description>\n定位票44实现入口\n</parameter>\n' +
+    '<parameter=prompt>\n只读探索并汇报\n</parameter>\n' +
+    '<parameter=subagent_type>\ngeneral-purpose\n</parameter>\n' +
+    '</function>'
+  const call = _internal.parseXmlToolCall(raw)
+  assert.equal(call.name, "Agent")
+  assert.deepEqual(JSON.parse(call.arguments), {
+    description: "定位票44实现入口",
+    prompt: "只读探索并汇报",
+    subagent_type: "general-purpose",
+  })
+})
