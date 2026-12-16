@@ -9,7 +9,7 @@
 Studio 的「专属创作额度」（订阅套餐附带的 40%）只走 Studio 自己的网页接口，与 StepPlan / 按量付费 API 是两套账。本插件复用你的 StepFun 账号 Oasis 会话，把 Studio Playground 的聊天流转换成 OpenAI 兼容的 `/chat/completions`：
 
 - **模型列表**：调用 `GetStudioPlaygroundConfig`，列出 Studio Playground 当前可用的模型（`step-5`、`step-5-preview`、`step-3.7-flash`、`step-3.5-flash-2603`）。
-- **流式对话 / 会话复用**：首轮新建 Studio 会话（`CreateConversation`），调用 `/api/stdhttp/v1/studio/stream` 拿 SSE，把 `text_delta` / `reasoning_delta` 转成 OpenAI `chat.completion.chunk`。同一对话的后续轮次按消息前缀匹配复用同一个 `conversation_id`，只发送新增的 user/tool 消息，历史由 Studio 服务端保存；因此多轮对话可以用到模型原生上下文窗口，而不是每轮把整段历史塞进 1 MiB 的请求体。会话缓存有 30 分钟 TTL 和 32 条上限，过期/淘汰/前缀不匹配时会删除旧会话并新建；请求中断时仍会 `StopRun` / `DeleteConversation`。
+- **流式对话 / 会话复用**：首轮新建 Studio 会话（`CreateConversation`），调用 `/api/stdhttp/v1/studio/stream` 拿 SSE，把 `text_delta` / `reasoning_delta` 转成 OpenAI `chat.completion.chunk`。同一对话的后续轮次按消息前缀匹配复用同一个 `conversation_id`，只发送新增的 user/tool 消息，历史由 Studio 服务端保存；因此多轮对话可以用到模型原生上下文窗口，而不是每轮把整段历史塞进 1 MiB 的请求体。会话缓存有 24 小时 TTL 和 32 条上限，过期/淘汰/前缀不匹配时会删除旧会话并新建；请求中断时仍会 `StopRun` / `DeleteConversation`。
 - **额度卡片**：读取 `QueryStudioRateLimit` 与 `GetStepPlanStatus`，显示：
   - `Studio 创作额度`：套餐的 Studio 创作额度（`credit_rate_limit.subscription_credit_left_rate`），月度重置。
   - `Studio 免费额度`：Studio 的免费额度（`free_rate`）；Studio 会先用这一份。
@@ -85,8 +85,8 @@ Studio 的 `/studio/stream` 单次请求体上限实测是 1 MiB，超过会直�
 
 会话复用的兜底：
 - 如果客户端压缩/编辑了历史、会话过期或被 Studio 删除，前缀匹配失败会删除旧会话并按全量历史新建；全量历史超过 1 MiB 时仍按 UTF-8 字节从最旧消息开始裁剪，并在 `content` 里标注省略条数；单条最新消息过大时保留头尾、截断中间。
-- 遇到 Studio 输入安全审查偶发 `502 INTERNAL: safety review failed` 时，自动把请求体降到 512 KiB 再重试一次。
-- 会话按账号缓存 30 分钟、最多 32 条；淘汰或过期的会话会异步删除。网关进程重启后缓存清空，之前遗留的 Studio 会话不会再被复用，可能在 Studio 侧保留到手动清理。
+- 遇到 Studio 输入安全审查偶发 `502 INTERNAL: safety review failed` 时，自动把请求体降到 256 KiB 再重试一次。
+- 会话按账号缓存 24 小时、最多 32 条；淘汰或过期的会话会异步删除。网关进程重启后缓存清空，之前遗留的 Studio 会话不会再被复用，可能在 Studio 侧保留到手动清理。
 
 ## 用量统计
 

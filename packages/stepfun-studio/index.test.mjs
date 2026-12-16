@@ -674,7 +674,7 @@ test("provider fetch retries safety review failures with a smaller payload", asy
     const firstBytes = Buffer.byteLength(JSON.stringify(streamBodies[0]))
     const secondBytes = Buffer.byteLength(JSON.stringify(streamBodies[1]))
     assert.ok(firstBytes <= 1024 * 1024)
-    assert.ok(secondBytes <= 512 * 1024)
+    assert.ok(secondBytes <= 256 * 1024)
     assert.ok(secondBytes < firstBytes)
     assert.match(streamBodies[1].chat.content, /LATEST_SAFETY$/)
     assert.match(streamBodies[1].chat.content, /OLDER CONVERSATION OMITTED/)
@@ -956,6 +956,43 @@ test("stateful reuse falls back to a fresh conversation when the stored conversa
     assert.match(state.streamBodies[2].chat.content, /CONVERSATION SO FAR/)
     assert.match(state.streamBodies[2].chat.content, /q1/)
     assert.match(state.streamBodies[2].chat.content, /q2/)
+  })
+})
+
+test("stateful cache expires old conversations after the TTL", async () => {
+  let current = 1_000_000
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock, now: () => current }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.equal(state.createCount, 1)
+
+    current += 24 * 60 * 60 * 1000 + 1
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(state.createCount, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c2")
+    assert.match(state.streamBodies[1].chat.content, /CONVERSATION SO FAR/)
+    assert.match(state.streamBodies[1].chat.content, /q1/)
+    assert.match(state.streamBodies[1].chat.content, /q2/)
+    assert.ok(state.deleteCount >= 1)
   })
 })
 

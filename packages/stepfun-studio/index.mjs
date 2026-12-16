@@ -68,7 +68,7 @@ const STUDIO_MAX_REQUEST_BODY_BYTES = 1024 * 1024
 const STUDIO_REQUEST_BODY_BUDGET_BYTES = STUDIO_MAX_REQUEST_BODY_BYTES - 8 * 1024
 // Studio 的输入安全审查在接近 1 MiB 的长请求上偶尔超时返回 INTERNAL
 // ("safety review failed")。遇到它时把请求体减半再试一次，避免整轮对话直接失败。
-const STUDIO_SAFETY_FALLBACK_BUDGET_BYTES = 512 * 1024 - 8 * 1024
+const STUDIO_SAFETY_FALLBACK_BUDGET_BYTES = 256 * 1024 - 8 * 1024
 const STUDIO_MIN_CONTENT_JSON_BYTES = 2 * 1024
 const POLL_MIN_MS = 1000
 const POLL_MAX_MS = 60 * 1000
@@ -1972,7 +1972,7 @@ async function chatCompletions(auth, body, signal) {
 
 
 const STATEFUL_MAX_ENTRIES = 32
-const STATEFUL_TTL_MS = 30 * 60 * 1000
+const STATEFUL_TTL_MS = 24 * 60 * 60 * 1000
 const statefulConversations = new Map()
 
 function statefulAccountKey(auth) {
