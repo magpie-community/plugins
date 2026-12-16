@@ -326,7 +326,8 @@ rl.on("line", (line) => {
       fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.${into ? "steer" : "queued"}`, JSON.stringify({ prompt, media: attachments, pid: process.pid }) + "\n")
       if (into) steered.push({ prompt, attachments })
       const shown = into ? (process.env.FAKE_TUI_NO_SEND ? "" : "\n  ⎿  Sending to agent...") : ""
-      out({ screen: `agy\n▸ ${prompt}${shown}\n  Press up to edit queued messages\n────\n>\n────\n  ${BUSY}` })
+      const queued = (into && steered.length ? steered.map((m) => m.prompt) : [prompt]).map((p) => `▸ ${p.split("\n")[0]}`).join("\n")
+      out({ screen: `agy\n${queued}${shown}\n  Press up to edit queued messages\n────\n>\n────\n  ${BUSY}` })
       return
     }
     // FAKE_TUI_INELIGIBLE: the message is taken to no turn, as agy 1.5.29

@@ -1267,6 +1267,50 @@ export function attached(screen) {
   return m ? Number(m[1]) : 0
 }
 
+// queuedCount is how many steered messages agy shows right above its input
+// box's "⎿  Sending to agent..." line (0 when none is being sent). Scoped to
+// the status area immediately above the input box so echoed tool output
+// mentioning "Sending to agent..." is never mistaken for a queued steer.
+export function queuedCount(screen) {
+  const lines = String(screen ?? "").split("\n")
+  let end = lines.length
+  let rules = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^[─━]{4,}/.test(lines[i].trim())) {
+      end = i
+      if (++rules === 2) break
+    }
+  }
+  let at = end - 1
+  while (at >= 0 && (!lines[at].trim() || lines[at].trim() === "Press up to edit queued messages")) at--
+  if (at < 0 || !/^⎿\s+Sending to agent\.\.\.$/.test(lines[at].trim())) return 0
+  let count = 0
+  for (let i = at - 1; i >= 0; i--) {
+    const t = lines[i].trim()
+    if (t.startsWith("▸ ")) count++
+    else if (!t || /^[─━]{4,}|Working\.\.\.|^[●○]/.test(t)) break
+    else if (!/^\s{2,}/.test(lines[i])) break
+  }
+  return count
+}
+
+function promptHasInput(screen) {
+  const lines = String(screen ?? "").split("\n")
+  let last = -1
+  let prev = -1
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^[─━]{4,}/.test(lines[i].trim())) {
+      if (last < 0) last = i
+      else {
+        prev = i
+        break
+      }
+    }
+  }
+  if (prev < 0) return false
+  return lines.slice(prev + 1, last).some((l) => /^>\s*\S/.test(l.trim()))
+}
+
 // ---- one turn in agy's TUI
 
 const claimed = new Set()
@@ -2840,8 +2884,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // before this one
       sent: "",
       thought: "",
-      // images extracted from earlier results of a serial tool batch, held
-      // until agy is waiting on the step's last call
+      // images or oversized text extracted from earlier results of a serial
+      // tool batch, held until agy is waiting on the step's last call
       heldSteers: [],
       ended: false,
       next: async (parallel) => {
@@ -2886,17 +2930,30 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // parked ones: calls its transcript lists for that step and the
       // client hasn't had, or calls already in from agy and not handed on
       holding: () => previousCalls.length > 0 || stops.some((s) => s.call),
-      // steer gives agy, while it waits on the caller's calls (ids), a
-      // message that joins the turn: the images their results have, which
-      // agy's MCP reply can't carry to the model (it offloads them to a file
-      // the model never reads, plugins#2265). The files are attached and
-      // the message sent while agy is busy, which the turn's settings
-      // (queuedMessages) make Send Immediately: agy gives it to the model
-      // after the calls' results, in the same conversation, so nothing
-      // before it is sent again (no new agy, no replay). True once agy has
-      // taken it; false, with nothing sent, the caller replays as before.
+      // steer gives agy, while it waits on the caller's calls (ids), one or
+      // more messages that join the turn: the images their results have
+      // (which agy offloads to a file the model never reads, plugins#2265),
+      // and any text over MCP_OUTPUT_BUDGET (which agy truncates in the
+      // middle and offloads to output.txt). The files are attached and each
+      // message (chunked at INPUT_BUDGET) is sent while agy is busy, which
+      // the turn's settings (queuedMessages) make Send Immediately: agy
+      // gives them to the model after the calls' results, in the same
+      // conversation, so nothing before it is sent again (no new agy, no
+      // replay). True once agy has taken every message; false, the caller
+      // closes this agy and replays as before.
       steer: async (text, media, ids) => {
-        if (ended || cleaning || !screen.includes(BUSY) || !ids.every((id) => pending.has(id))) return false
+        if (ended || cleaning || ready() || !ids.every((id) => pending.has(id))) return false
+        // Right after a previous steered step, agy's screen can briefly keep
+        // the old "Sending to agent..." frame (without BUSY) before redrawing.
+        if (!screen.includes(BUSY) || queuedCount(screen) > 0) {
+          try {
+            await waitFor("busy prompt", () => (screen.includes(BUSY) && queuedCount(screen) === 0) || ready() || !ids.every((id) => pending.has(id)), KEY_MS)
+          } catch {
+            return false
+          }
+          if (ended || cleaning || !screen.includes(BUSY) || queuedCount(screen) > 0 || !ids.every((id) => pending.has(id))) return false
+        }
+        const pieces = steerMessages(text)
         let files
         try {
           files = writeMedia(path.join(ws, "attachments", `steer-${++steers}`), media)
@@ -2904,16 +2961,26 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           return false
         }
         try {
-          let sent = 0
-          for (const paste of attachmentPastes(files)) {
-            send({ write: paste })
-            sent = Math.min(files.length, sent + PASTE_LINES)
-            await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
+          for (let i = 0; i < pieces.length; i++) {
+            if (ended || cleaning || !ids.every((id) => pending.has(id))) return false
+            if (i === 0 && files.length) {
+              let sent = 0
+              for (const paste of attachmentPastes(files)) {
+                send({ write: paste })
+                sent = Math.min(files.length, sent + PASTE_LINES)
+                await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
+              }
+            }
+            const safe = pieces[i].includes("\x1b[201~") ? pieces[i].replaceAll("\x1b[201~", "") : pieces[i]
+            for (const paste of textPastes(safe, ws)) send({ write: paste })
+            await waitFor("paste rendered", () => promptHasInput(screen) || !ids.every((id) => pending.has(id)), KEY_MS).catch((error) => {
+              if (error?.status !== 504) throw error
+            })
+            if (ended || cleaning || !ids.every((id) => pending.has(id))) return false
+            await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+            send({ write: "\r" })
+            await waitFor("message sent to the agent", () => queuedCount(screen) >= i + 1, KEY_MS)
           }
-          for (const paste of textPastes(text, ws)) send({ write: paste })
-          await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
-          send({ write: "\r" })
-          await waitFor("message sent to the agent", () => screen.includes(SENDING), KEY_MS)
         } catch {
           return false
         }
@@ -3447,29 +3514,68 @@ function contentBlocks(content) {
 // agy's turn (steerOf, the turn's steer).
 export const withImage = (content) => Array.isArray(content) && content.some((block) => block?.type === "image")
 
+// agy's McpToolConfig.MaxOutputBytes defaults to 10,240 bytes (checked on
+// agy 1.5.30 and 1.5.31): any MCP text reply whose blocks joined with "\n"
+// exceed this is saved to output.txt (a file agy's own read_file is blocked
+// from opening) and truncated in the middle before reaching the model.
+export const MCP_OUTPUT_BUDGET = 10_240
+
 // IMAGE_FOLLOWS stands in a result for each image it had, which the
 // message after it has attached (as agy-cli's does)
 export const IMAGE_FOLLOWS = "[The image this tool returned is attached to the next message.]"
 
-// steerOf splits MCP replies with images into the replies without them and
-// the message that gives agy the images: its text names each one's call
-// and where it was ("[Image 1]"), its media in that order. Null when an
-// image is of a type agy can't attach, or too big for it: the turn is then
-// replayed, as before, and the replay says why.
-export function steerOf(replies, calls = [], offset = 0) {
+// OUTPUT_FOLLOWS stands in a result whose text exceeds MCP_OUTPUT_BUDGET,
+// which follows whole in the next message via steer.
+export const OUTPUT_FOLLOWS = "[The output this tool returned is in the next message.]"
+
+const CONTINUES_FROM = "[continued from the previous message]\n"
+
+function replyTextBytes(content) {
+  if (typeof content === "string") return bytes(content)
+  if (!Array.isArray(content)) return 0
+  let total = 0
+  let texts = 0
+  for (const block of content) {
+    if (block?.type !== "text") continue
+    if (texts++) total += 1
+    total += bytes(String(block.text ?? ""))
+  }
+  return total
+}
+
+export const overMcpBudget = (content, budget = MCP_OUTPUT_BUDGET) => replyTextBytes(content) > budget
+
+// steerMessages splits a steered message into pieces agy takes whole
+// without truncating (<= INPUT_BUDGET UTF-8 bytes each).
+export function steerMessages(text, budget = INPUT_BUDGET) {
+  if (bytes(text) <= budget) return [text]
+  const pieces = chunks(text, budget - bytes(CONTINUES_FROM) - bytes(GOES_ON))
+  return pieces.map((c, i, all) => `${i > 0 ? CONTINUES_FROM : ""}${c}${i < all.length - 1 ? GOES_ON : ""}`)
+}
+
+// steerOf splits MCP replies that carry images or text over MCP_OUTPUT_BUDGET
+// into short MCP replies and the message that gives agy the images and/or full
+// output: its text names each one's call (with "[Image N]" where it had images
+// and the full text underneath when oversized), and its media in that order.
+// Null when an image is of a type agy can't attach, or too big for it: the
+// turn is then replayed, as before, and the replay says why.
+export function steerOf(replies, calls = [], offset = 0, budget = MCP_OUTPUT_BUDGET) {
   const media = []
   const lines = []
   const out = []
   for (const reply of replies) {
-    if (!withImage(reply.content)) {
+    const hasImg = withImage(reply.content)
+    if (!hasImg && !overMcpBudget(reply.content, budget)) {
       out.push(reply)
       continue
     }
     const marks = []
+    const textBlocks = []
     const content = []
-    for (const block of reply.content) {
+    for (const block of contentBlocks(reply.content)) {
       if (block?.type !== "image") {
         content.push(block)
+        if (block?.type === "text") textBlocks.push(String(block.text ?? ""))
         continue
       }
       const said = String(block.mimeType ?? "").toLowerCase()
@@ -3481,10 +3587,24 @@ export function steerOf(replies, calls = [], offset = 0) {
       content.push({ type: "text", text: IMAGE_FOLLOWS })
     }
     const name = calls.find((call) => call?.id === reply.id)?.name
-    lines.push(`[From the result of ${name ? `${name} (tool call ${reply.id})` : `tool call ${reply.id}`}:] ${marks.join(" ")}`)
-    out.push({ ...reply, content })
+    const header = `[From the result of ${name ? `${name} (tool call ${reply.id})` : `tool call ${reply.id}`}:]`
+    const label = marks.length ? `${header} ${marks.join(" ")}` : header
+    if (overMcpBudget(content, budget)) {
+      const body = textBlocks.join("\n")
+      lines.push(body ? `${label}\n${body}` : label)
+      out.push({
+        ...reply,
+        content: marks.length
+          ? [{ type: "text", text: OUTPUT_FOLLOWS }, { type: "text", text: IMAGE_FOLLOWS }]
+          : OUTPUT_FOLLOWS,
+      })
+    } else {
+      lines.push(label)
+      out.push({ ...reply, content })
+    }
   }
-  return { replies: out, text: lines.join("\n"), media }
+  const sep = lines.some((line) => line.includes("\n")) ? "\n\n" : "\n"
+  return { replies: out, text: lines.join(sep), media }
 }
 
 // The CLI helper replies to agy through MCP. Keep the tool's own output
@@ -5215,6 +5335,7 @@ export async function handle(home, input, init = {}) {
       const idOf = (cid) => (fallback ? fallback.idMap.get(cid) : cid)
       let replies
       let imaged = false
+      let oversized = false
       if (prefixMatches) {
         try {
           if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => idOf(message.tool_call_id) === id))) {
@@ -5228,6 +5349,7 @@ export async function handle(home, input, init = {}) {
               isError: message.is_error === true,
             }))
             if (replies.some((reply) => withImage(reply.content))) imaged = true
+            if (replies.some((reply) => overMcpBudget(reply.content))) oversized = true
           }
         } catch {
           // A fresh prompt can carry content the MCP reply cannot, such as video.
@@ -5236,30 +5358,35 @@ export async function handle(home, input, init = {}) {
       takeParked(key)
       const heldSteers = waiting.heldSteers ?? []
       const hasHeldSteer = heldSteers.length > 0
+      const hasHeldImage = heldSteers.some((item) => item.media.length > 0)
       const holdingMore = waiting.holding?.() === true
       let steeredNow = false
       let heldSteerNow = false
-      if (replies && (imaged || hasHeldSteer)) {
-        // the images go to agy in a message that joins its turn, the
-        // results without them (steer): the conversation goes on in the
-        // agy that has it, nothing before sent again. While agy still
-        // holds later calls of the same step (serial MCP calls handed
-        // over one by one), hold the images until the step's last call
-        // so Send Immediately does not interrupt agy before the later
-        // calls finish. One that can't is replayed in a new agy, as before.
+      if (replies && (imaged || oversized || hasHeldSteer)) {
+        // images (which agy offloads to a file the model never reads,
+        // plugins#2265) and text over MCP_OUTPUT_BUDGET (which agy truncates
+        // in the middle and offloads to output.txt) go to agy in a message
+        // that joins its turn, the MCP results carrying short placeholders
+        // instead (steer): the conversation goes on in the agy that has it,
+        // nothing before sent again. While agy still holds later calls of
+        // the same step (serial MCP calls handed over one by one), hold them
+        // until the step's last call so Send Immediately does not interrupt
+        // agy before the later calls finish. One that can't is replayed in a
+        // new agy, as before.
         const offset = heldSteers.reduce((n, item) => n + item.media.length, 0)
-        const steered = imaged ? steerOf(replies, entry.calls, offset) : { replies, text: "", media: [] }
+        const steered = (imaged || oversized) ? steerOf(replies, entry.calls, offset) : { replies, text: "", media: [] }
         if (!steered) {
           replies = undefined
         } else if (holdingMore) {
-          if (steered.media.length) {
+          if (steered.text || steered.media.length) {
             waiting.heldSteers = [...heldSteers, { text: steered.text, media: steered.media }]
             heldSteerNow = true
           }
           replies = steered.replies
         } else {
-          const parts = [...heldSteers, ...(steered.media.length ? [{ text: steered.text, media: steered.media }] : [])]
-          const text = parts.map((p) => p.text).join("\n")
+          const parts = [...heldSteers, ...(steered.text || steered.media.length ? [{ text: steered.text, media: steered.media }] : [])]
+          const texts = parts.map((p) => p.text).filter(Boolean)
+          const text = texts.join(texts.some((t) => t.includes("\n")) ? "\n\n" : "\n")
           const media = parts.flatMap((p) => p.media)
           waiting.watch(signal)
           if (await waiting.steer(text, media, steered.replies.map((r) => r.id))) {
@@ -5286,7 +5413,8 @@ export async function handle(home, input, init = {}) {
         // (plugins#2490, as agy-cli's).
         if (cut) waiting.historyCut = true
         waiting.watch(signal)
-        traceToolContinuation(id, "resumed", cut ? "history_cut" : steeredNow ? "image_steered" : heldSteerNow ? "image_held" : fallback ? "unnamed_call" : undefined, waiting.conversation())
+        const steerTag = imaged || hasHeldImage ? "image" : "output"
+        traceToolContinuation(id, "resumed", cut ? "history_cut" : steeredNow ? `${steerTag}_steered` : heldSteerNow ? `${steerTag}_held` : fallback ? "unnamed_call" : undefined, waiting.conversation())
         return respond(id, model, waiting, body)
       }
       traceToolContinuation(
@@ -5296,9 +5424,11 @@ export async function handle(home, input, init = {}) {
           ? "history_changed"
           : replies
             ? "tool_call_no_longer_pending"
-            : imaged || hasHeldSteer
+            : imaged || hasHeldImage
               ? "image_result"
-              : "unsupported_or_incomplete_tool_results",
+              : oversized || hasHeldSteer
+                ? "large_output"
+                : "unsupported_or_incomplete_tool_results",
       )
     } else {
       traceToolContinuation(id, "replay", "no_matching_parked_turn")

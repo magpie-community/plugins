@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -861,6 +861,54 @@ describe("a tool result's images, for the agy that waits on the call", () => {
     )
     expect(text).toBe("[From the result of read (tool call c2):] [Image 3]")
     expect(media.length).toBe(1)
+  })
+  test("overMcpBudget measures UTF-8 bytes including newline joins between text blocks", () => {
+    expect(overMcpBudget("a".repeat(MCP_OUTPUT_BUDGET))).toBe(false)
+    expect(overMcpBudget("a".repeat(MCP_OUTPUT_BUDGET + 1))).toBe(true)
+    // 3413 CJK chars = 10,239 bytes <= 10,240; 3414 = 10,242 bytes > 10,240
+    expect(overMcpBudget("中".repeat(3413))).toBe(false)
+    expect(overMcpBudget("中".repeat(3414))).toBe(true)
+    // agy joins multiple text blocks with "\n" (+1 byte)
+    expect(overMcpBudget([{ type: "text", text: "a".repeat(5120) }, { type: "text", text: "b".repeat(5119) }])).toBe(false)
+    expect(overMcpBudget([{ type: "text", text: "a".repeat(5120) }, { type: "text", text: "b".repeat(5120) }])).toBe(true)
+  })
+  test("steerOf moves text over MCP_OUTPUT_BUDGET out of MCP replies, alone or beside images", () => {
+    const big = `HEAD\n${"x".repeat(7500)}\nMIDDLE\n${"y".repeat(7544)}\nTAIL`
+    expect(Buffer.byteLength(big)).toBe(15062)
+    const data = PNG.toString("base64")
+    const { replies, text, media } = steerOf([
+      { id: "c1", content: big, isError: false },
+      { id: "c2", content: "small", isError: false },
+      { id: "c3", content: [{ type: "text", text: "z".repeat(MCP_OUTPUT_BUDGET) }, { type: "image", data, mimeType: "image/png" }], isError: true },
+    ], [{ id: "c1", name: "read" }, { id: "c3", name: "snap" }])
+    expect(replies).toEqual([
+      { id: "c1", content: OUTPUT_FOLLOWS, isError: false },
+      { id: "c2", content: "small", isError: false },
+      { id: "c3", content: [{ type: "text", text: OUTPUT_FOLLOWS }, { type: "text", text: IMAGE_FOLLOWS }], isError: true },
+    ])
+    expect(text).toBe(`[From the result of read (tool call c1):]\n${big}\n\n[From the result of snap (tool call c3):] [Image 1]\n${"z".repeat(MCP_OUTPUT_BUDGET)}`)
+    expect(media.length).toBe(1)
+  })
+  test("steerMessages keeps texts within INPUT_BUDGET whole and splits longer ones cleanly", () => {
+    expect(steerMessages("short")).toEqual(["short"])
+    const huge = "line\n".repeat(45_000) + "TAIL_MARKER"
+    const pieces = steerMessages(huge)
+    expect(pieces.length).toBeGreaterThan(1)
+    for (const piece of pieces) {
+      expect(Buffer.byteLength(piece)).toBeLessThanOrEqual(INPUT_BUDGET)
+      expect(piece.trim().length).toBeGreaterThan(0)
+    }
+    expect(pieces[0]).toEndWith("[continued in the next message]")
+    expect(pieces[1]).toStartWith("[continued from the previous message]\n")
+    expect(pieces.at(-1)).toContain("TAIL_MARKER")
+  })
+  test("queuedCount counts steered messages above Sending to agent... and ignores echoed text", () => {
+    expect(queuedCount("agy\n────\n>\n────\n  esc to cancel")).toBe(0)
+    expect(queuedCount("agy\n▸ first\n  Press up to edit queued messages")).toBe(0)
+    expect(queuedCount("Working...\n▸ first\n  ⎿  Sending to agent...\n────")).toBe(1)
+    expect(queuedCount("Working...\n▸ first\n▸ second\n  ⎿  Sending to agent...\n────")).toBe(2)
+    // Echoed tool output containing the literal string above Working... is not a live steer
+    expect(queuedCount('  export const SENDING = "Sending to agent..."\n  ⎿  Sending to agent...\n⣷  Working...\n────\n>\n────\n  esc to cancel')).toBe(0)
   })
 })
 
@@ -4781,6 +4829,110 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("a 15,062-byte tool result is steered whole in the waiting agy instead of truncated over MCP", async () => {
+    await withCall(async () => {
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      fs.rmSync(`${record}.queued`, { force: true })
+      const big = `HEAD_MARKER\n${"a".repeat(7500)}\nMIDDLE_MARKER\n${"b".repeat(7523)}\nTAIL_MARKER`
+      expect(Buffer.byteLength(big)).toBe(15062)
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const started = fs.readFileSync(`${record}.turn`, "utf8")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: big }] })
+      expect(res.status).toBe(200)
+      const answer = (await res.json()).choices[0]
+      expect(answer.finish_reason).toBe("stop")
+      expect(answer.message.content).toBe("the fake's answer after the tool")
+      const starts = fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(starts.length).toBe(1)
+      expect(fs.readFileSync(`${record}.turn`, "utf8")).toBe(started)
+      const result = JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))
+      expect(result).toEqual({ id: "call_fake1", content: OUTPUT_FOLLOWS, isError: false })
+      const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(steer).toEqual([{ prompt: `[From the result of read (tool call call_fake1):]\n${big}`, media: [], pid: starts[0].pid }])
+      expect(fs.existsSync(`${record}.queued`)).toBe(false)
+    })
+  }, 30_000)
+
+  test("a tool result larger than INPUT_BUDGET is steered across multiple messages in the same agy", async () => {
+    await withCall(async () => {
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      const huge = `HUGE_HEAD\n${"line of output text\n".repeat(10_000)}HUGE_MID\n${"more output lines!!\n".repeat(10_000)}HUGE_TAIL`
+      expect(Buffer.byteLength(huge)).toBeGreaterThan(INPUT_BUDGET)
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: huge }] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].finish_reason).toBe("stop")
+      expect(fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length).toBe(1)
+      const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(steer.length).toBeGreaterThan(1)
+      const joined = steer.map((s) => s.prompt).join("\n")
+      expect(joined).toContain("HUGE_HEAD")
+      expect(joined).toContain("HUGE_MID")
+      expect(joined).toContain("HUGE_TAIL")
+    })
+  }, 30_000)
+
+  test("serial tool calls with an oversized first result hold steering until the step's last call", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "big.txt" } },
+        { name: "read", arguments: { path: "small.txt" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      try {
+        const big = `BIG_HEAD\n${"x".repeat(15_000)}\nBIG_TAIL`
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        const m1 = [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: big }]
+        const second = (await (await call({ messages: m1 })).json()).choices[0]
+        expect(second.finish_reason).toBe("tool_calls")
+        expect(second.message.tool_calls.map((c) => c.id)).toEqual(["call_fake2"])
+        expect(fs.existsSync(`${record}.steer`)).toBe(false)
+
+        delete process.env.FAKE_TUI_CALL
+        const m2 = [...m1, second.message, { role: "tool", tool_call_id: "call_fake2", content: "tiny" }]
+        const last = (await (await call({ messages: m2 })).json()).choices[0]
+        expect(last.finish_reason).toBe("stop")
+        expect(fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length).toBe(1)
+        const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+        expect(steer.length).toBe(1)
+        expect(steer[0].prompt).toBe(`[From the result of read (tool call call_fake1):]\n${big}`)
+        expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake2", content: "tiny", isError: false })
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
+  test("an oversized tool result agy doesn't accept into its turn replays whole in a new agy", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_NO_SEND", "1")
+      fs.rmSync(`${record}.starts`, { force: true })
+      try {
+        const big = `REPLAY_HEAD\n${"m".repeat(7500)}\nREPLAY_MID\n${"n".repeat(7500)}\nREPLAY_TAIL`
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: big }] })
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].finish_reason).toBe("stop")
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+        expect(fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length).toBe(2)
+        const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+        expect(replay.prompt).toContain("REPLAY_HEAD")
+        expect(replay.prompt).toContain("REPLAY_MID")
+        expect(replay.prompt).toContain("REPLAY_TAIL")
+      } finally {
+        delete process.env.FAKE_TUI_NO_SEND
+      }
+    })
+  }, 30_000)
+
   test("multiple tool results are replayed with their user message instead of dropping a result", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
@@ -6108,6 +6260,17 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           const shots = (body.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.inlineData?.data === SHOT.toString("base64")).length
           return piece([{ text: shots === 2 ? "I see both screenshots." : `saw ${shots} screenshot(s)` }])
         }
+        if (offered.includes("mcp_tools_read") && all.includes("read two large files in a row")) {
+          const got = (body.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.functionResponse?.name === "mcp_tools_read")
+          if (got.length === 0 && !all.includes("call read")) {
+            return piece([{ text: "Reading first." }, { functionCall: { name: "mcp_tools_read", args: { path: "big-1.txt", toolSummary: "reading big-1.txt" } }, thoughtSignature: "c2ln" }])
+          }
+          if (got.length === 1 && !all.includes("call read")) {
+            return piece([{ text: "Reading second." }, { functionCall: { name: "mcp_tools_read", args: { path: "big-2.txt", toolSummary: "reading big-2.txt" } }, thoughtSignature: "c2ln" }])
+          }
+          const ok = ["HEAD_1", "MID_1", "TAIL_1", "HEAD_2", "MID_2", "TAIL_2"].every((m) => all.includes(m)) && !all.includes("truncated")
+          return piece([{ text: ok ? "Saw both large files whole." : "missing or truncated" }])
+        }
         // agy's own ask_question, called as a model calls it, and what the
         // user answered, as agy gives it back
         const lastText = JSON.stringify(body.contents?.at(-1) ?? {})
@@ -6671,6 +6834,44 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(pixels.length).toBe(2)
     expect(JSON.stringify(lastContents)).not.toContain("call read")
     expect(JSON.stringify(lastContents).split("read both screenshots together").length - 1).toBe(1)
+    expect(await emptied(brain)).toEqual([])
+  }, 120_000)
+
+  test("real agy delivers consecutive 15,062-byte tool results whole in one conversation without MCP middle truncation", async () => {
+    const makePayload = (n) => {
+      const head = `HEAD_${n}\n`
+      const mid = `\nMID_${n}\n`
+      const tail = `\nTAIL_${n}`
+      const pad = 15_062 - head.length - mid.length - tail.length
+      const left = Math.floor(pad / 2)
+      return head + "a".repeat(left) + mid + "b".repeat(pad - left) + tail
+    }
+    const payloads = [makePayload(1), makePayload(2)]
+    for (const p of payloads) expect(Buffer.byteLength(p)).toBe(15_062)
+    const messages = [{ role: "user", content: "read two large files in a row" }]
+    const tools = [{ type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }]
+    const call = () => handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "large-tool-outputs" },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", tools, messages }),
+      signal: AbortSignal.timeout(60_000),
+    })
+    let reply = await (await call()).json()
+    for (let step = 0; step < 2; step++) {
+      expect(reply.choices?.[0]?.finish_reason).toBe("tool_calls")
+      const msg = reply.choices[0].message
+      messages.push(msg, { role: "tool", tool_call_id: msg.tool_calls[0].id, content: payloads[step] })
+      reply = await (await call()).json()
+    }
+    expect(reply.error).toBeUndefined()
+    expect(reply.choices[0].message.content).toBe("Saw both large files whole.")
+    const all = JSON.stringify(lastContents)
+    const parts = lastContents.flatMap((c) => (c.parts ?? []).map((p) => ({ role: c.role, ...p })))
+    expect(parts.filter((p) => p.functionResponse?.name === "mcp_tools_read").length).toBe(2)
+    for (const marker of ["HEAD_1", "MID_1", "TAIL_1", "HEAD_2", "MID_2", "TAIL_2"]) expect(all).toContain(marker)
+    expect(all).not.toContain("truncated")
+    expect(all).not.toContain("call read")
+    expect(all.split("read two large files in a row").length - 1).toBe(1)
     expect(await emptied(brain)).toEqual([])
   }, 120_000)
 
