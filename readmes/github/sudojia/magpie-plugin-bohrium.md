@@ -1,20 +1,20 @@
 # 玻尔科学空间（Bohrium）Magpie / Agent2API 插件
 
-面向 **Agent2API（内置 Magpie 脚本宿主）** 与兼容 OpenCode v1 的 **Magpie** 的独立提供商插件，用于接入玻尔科学空间模型网关，并管理账号、API Key、模型目录、每日任务、余额用量、新手任务和邀请奖励进度。
+面向 **Agent2API（内置 Magpie 脚本宿主）** 与兼容 OpenCode v1 的 **Magpie** 的独立提供商插件，用于接入玻尔科学空间模型，并管理账号、模型目录、余额用量与活动进度。
 
 > 社区第三方插件，非玻尔官方产品。活动规则、奖励资格与到账结果以玻尔官方页面显示为准。
+>
+> **请务必低调使用**，那种跑去官方群贴脸开大、自以为是、装逼显摆的臭傻逼别装劳资的插件，滚远点。
 
 ## 功能
 
+- **桌面客户端模型通道**：使用玻尔网页会话令牌 `brmToken` 直接调用玻尔桌面客户端同款模型接口（`https://www.bohrium.com/bohrapi/v1/sigma-search/api/v1/scix/llm`），模型列表与对话均走该通道，OpenAI Chat Completions 协议。
 - **浏览器一键登录**：自动打开独立临时 Chrome/Edge 配置窗口，提供国内版（中文登录页，支持手机号/微信等）和国际版（英文登录页，支持 Google/邮箱等）两个入口；登录完成后读取 `brmToken` 并关闭窗口、清理临时目录。
-- **读取本机桌面端登录态**：在运行 Agent2API 的电脑上只读扫描已登录的玻尔桌面端 Cookie 与 Local Storage，自动校验会话并解析 API Key，不启动、不修改桌面端，也不向插件目录写文件。
-- **网页令牌 / Cookie 登录**：支持粘贴 `brmToken`、浏览器 Cookie、含 `brmToken` 的 JSON，或桌面端 `.cookies` 数组；支持自动续期、每日任务、余额与进度查询。
-- **纯 API Key 登录**：只用于模型调用，无法领取每日任务或查询网页端余额与任务进度。
-- **仅光子 API Key**：无可用 Key 时自动创建 `payment_method=photon_only` 的“仅光子”Key；已有 Key 不会重复创建。浏览器/网页令牌登录有多把 Key 时由你选择；本机桌面端登录会自动优先选择仅光子 Key，否则使用列表中的第一把。
-- **模型目录**：优先从模型网关动态读取，失败时回落到门户模型目录或内置目录。
-- **模型协议**：所有模型统一使用 OpenAI Chat Completions（`@ai-sdk/openai-compatible`，网关路径 `/chat/completions`），直接兼容 Agent2API 模型映射。
-- **每日任务**：自动领取 `club.bohrium.com` 当日未领取任务，并自动触发对应产品的真实体验链路（Web 端对话、客户端对话、文献上传解析并提问、学术写作提交、App 端对话），随后回读任务状态并如实显示进度。
-- **余额与用量**：显示光子余额、账户余额、光子包明细（剩余数量、合计、7 天内到期、最近到期日）、会员等级、近 24 小时用量、套餐信用值、每日任务、新手任务与邀请奖励进度。
+- **读取本机桌面端登录态**：在运行 Agent2API 的电脑上只读扫描已登录的玻尔桌面端 Cookie 与 Local Storage，自动校验会话并解析 `brmToken`，不启动、不修改桌面端，也不向插件目录写文件。
+- **网页令牌 / Cookie 登录**：支持粘贴 `brmToken`、浏览器 Cookie、含 `brmToken` 的 JSON，或桌面端 `.cookies` 数组；支持自动续期、余额与进度查询。
+- **模型目录**：优先读取桌面客户端模型目录（`/scix/llm/models?tag=shrimp-brain-v2`），失败时回落到内置目录；隐藏模型与仅支持非 Chat Completions 协议的模型会被过滤。
+- **模型协议**：所有模型统一使用 OpenAI Chat Completions（`@ai-sdk/openai-compatible`，路径 `/chat/completions`），直接兼容 Agent2API 模型映射；每个请求自动附带客户端执行上下文请求头。
+- **余额与用量**：主卡片直接显示光子余额、账户余额与近 24 小时用量；光子包明细（剩余数量、合计、7 天内到期、最近到期日）、会员等级、套餐信用值、新手任务与邀请奖励进度统一收在「额度详情」中查看。
 
 ## 安装
 
@@ -39,8 +39,7 @@ https://github.com/sudojia/magpie-plugin-bohrium
 1. 在插件账号页选择 **“玻尔科学空间浏览器登录（国内版）”** 或 **“玻尔科学空间浏览器登录（国际版）”**。
 2. 插件会用独立临时浏览器打开对应语言的玻尔官方登录页（`platform.bohrium.com/login`，`lang=zh-cn` 或 `lang=en-us`）；新用户完成注册，老用户直接登录。
 3. 登录成功后插件自动读取 `brmToken`。
-4. 账号没有 API Key 且开启自动创建时，插件会创建一个 **仅光子** Key；有多把 Key 时会在浏览器窗口内弹出选择层，建议选择“仅光子”。
-5. 选择完成后浏览器自动关闭，临时配置目录会被清理。
+4. 浏览器自动关闭，临时配置目录会被清理。
 
 ### 2. 读取本机玻尔桌面端登录态
 
@@ -49,93 +48,28 @@ https://github.com/sudojia/magpie-plugin-bohrium
 1. 先打开并登录玻尔科学空间桌面端。
 2. 在 Agent2API 账号页选择 **“读取本机玻尔桌面端登录态”**，无需填写字段。
 3. 插件只读扫描本机桌面端数据目录（Windows 默认 `%LOCALAPPDATA%\com.bohrium.scix\.cookies` 和 `EBWebView\Default\Local Storage\leveldb`，并兼容 `com.bohrium.sci`、`%APPDATA%\com.bohrium.scix` 等候选目录），按 JWT 有效期选择最新会话。
-4. 读取后会联网校验会话（必要时自动续期），并解析账号 API Key；没有 Key 且开启自动创建时会创建仅光子 Key；有多把 Key 时优先选择仅光子 Key，否则选择第一把。
+4. 读取后会联网校验会话（必要时自动续期），成功后保存 `brmToken` 用于客户端模型通道与余额查询。
 
-注意：读取的是**运行插件/网关的那台电脑**上的桌面端，不是浏览器打开 Agent2API 面板的电脑；如果 Agent2API 部署在远程服务器或容器里，请改用浏览器或网页令牌登录。需要手动指定某一把已有 Key 时，也请使用网页令牌 / Cookie 登录。
+注意：读取的是**运行插件/网关的那台电脑**上的桌面端，不是浏览器打开 Agent2API 面板的电脑；如果 Agent2API 部署在远程服务器或容器里，请改用浏览器或网页令牌登录。
 
 ### 3. 网页令牌 / Cookie
 
 适合直接粘贴浏览器会话：
 
-- 直接粘贴 `brmToken`（仅光子 Key 会自动读取/创建）；
+- 直接粘贴 `brmToken`；
 - 粘贴完整 Cookie 字符串（需包含 `brmToken=...`）；
-- 粘贴含 `brmToken` 的 JSON；
-- 在原始 Magpie 没有动态下拉框时，可同时填写 `preferredKeyId` 指定使用的 Key ID；
-- 可选填写 `manualApiKey` 直接指定 API Key（仍需有效的 `brmToken` 才能领取每日任务和查询进度）。
+- 粘贴含 `brmToken` 的 JSON。
 
-### 4. 纯 API Key
+## 模型通道说明
 
-只填写 API Key 即可调用模型。该模式不能领取每日任务，也无法查询光子余额、新手任务和邀请奖励；如需这些功能，请使用浏览器、本机桌面端或网页令牌登录。
-
-## API Key 与仅光子说明
-
-- 创建 Key 页面：[https://coding-plan.dp.tech/#access](https://coding-plan.dp.tech/#access)
-- 模型网关 Base URL：`https://open.bohrium.com/openapi/model-gateway/v1`
-- 自动创建时请求体固定使用 `payment_method: "photon_only"`，并按 `/portal-config` 动态附带当前条款版本。
-- 自动创建只在账号 **完全没有 Key** 时发生；已有 1 把 Key 时直接读取使用，不会偷偷新建。浏览器/网页令牌登录有多把 Key 时由你选择；本机桌面端登录会自动优先选择仅光子 Key，否则使用列表中的第一把。
-- 如不希望自动创建，可在插件开关中关闭 **“无可用 API Key 时自动创建仅光子 Key”**。
-
-## 模型协议与映射
-
-- 插件只提供 **OpenAI Chat Completions**：模型目录中的每个模型都使用 `@ai-sdk/openai-compatible`，请求固定发往模型网关的 `/chat/completions`。
-- 模型目录优先读取网关返回的 `protocols` 并按能力过滤：声明支持 `chat` 的模型会保留，只声明 `responses` 或 `messages` 的模型不会出现在目录中；未提供 `protocols` 的文本模型按 Chat Completions 处理。
-- 不再生成 `模型ID@responses`、`模型ID@messages` 或 `模型ID@chat` 别名，也不提供 Responses / Anthropic Messages 协议。
-- 在 Agent2API 中使用模型映射时，映射目标填写模型主 ID（例如 `deepseek-v4.1-flash-1214`）即可；所有请求都走 Chat Completions，不会进入原生协议直通路径。
-- 如果客户端或工具必须依赖原生 Responses 的服务端状态/工具能力（例如 `previous_response_id`），请不要通过本插件使用该能力。
-
-## 每日任务（club.bohrium.com）
-
-`auth.checkin` 会读取并领取属于 `bohrium-user-community` 的每日任务，然后对当日仍为「已领取待完成」任务自动执行对应体验：
-
-- **体验玻尔科学空间「Web 端」**：代发一条 Web 端科研对话并上报该次任务事件；
-- **体验玻尔科学空间「客户端」**：以桌面客户端标识代发一条对话并上报该次任务事件；
-- **体验玻尔「文献阅读」**：自动创建/复用「文献阅读」文件夹，上传一份内置示例 PDF（若服务端返回该文件已存在则直接复用，跳过上传），等待解析就绪后在阅读页发起一次提问并上报；
-- **体验玻尔「学术写作」**：代发一次写作任务并上报；
-- **体验玻尔科学空间「App 端」**：以 App 标识代发一条对话并上报。
-
-执行完后插件会轮询 `club.bohrium.com/api/plaza/tasks` 回读状态，直到全部完成或超时。如果某项自动完成失败（例如网络异常、服务端暂未计入、账号缺少身份字段），签到结果会如实列出「未完成：…」及失败原因；稍后手动再次触发签到即可重试。所有动作都走玻尔自身接口，不修改本地客户端、不伪造客户端登录，也不保证光子即时到账，最终以 `club.bohrium.com/#/daily` 页面为准。
-
-## 新手任务与 10,000 光子说明
-
-### 新手任务（7 项）
-
-新手任务面板显示 7 项真实站内操作，例如专业版问答、追问、保存到笔记、打开文献详情、收藏论文、分享对话等，奖励节点为 200 光子和 7 天 Plus 体验会员（共两档）。
-
-- 插件会在账号用量中显示当前完成进度。
-- 新手任务必须由你在玻尔网页或客户端中真实操作完成；模型网关调用不会替代这些站内操作，插件也不会调用内部接口伪造完成状态。
-
-### 下载客户端送 10,000 光子
-
-玻尔科学空间下载页写明：**新用户注册送 30 天 Plus 体验会员，首次登录客户端再领 10,000 光子**。
-
-- 该奖励要求实际下载并首次登录“玻尔·科学空间”客户端，由服务端按客户端登录行为核验。
-- 仅使用本插件或模型网关 API **不能**领取这份客户端下载奖励；插件不会伪装客户端登录或绕过活动规则。
-
-### 邀请有礼（最高 10,000 光子）
-
-邀请活动（`activityId=2`）的规则是：符合条件的受邀用户在邀请关系绑定后的 7×24 小时内，于玻尔科学空间网页端、桌面客户端或玻尔 App「任务」模式中完成真实提问：
-
-- 完成 1 次有效对话：邀请人与受邀人各得 5,000 光子；
-- 同一窗口累计完成 6 次有效对话：邀请人与受邀人再各得 5,000 光子；
-- 受邀请人是否可参与取决于新用户或 90 天未提问回流资格，并受邀请人 200 人奖励名额限制。
-
-这条邀请奖励可以在网页端完成，**不强制下载客户端**，但必须是玻尔站内真实提问；通过本插件直连模型网关的 API 请求不计入邀请进度。插件会在账号用量中显示受邀进度和已到账金额，但不会代刷对话。
-
-## 配置项
-
-在插件设置中通常无需修改：
-
-- `wwwUrl`：`https://www.bohrium.com`
-- `clubUrl`：`https://club.bohrium.com`
-- `portalUrl`：`https://coding-plan.dp.tech`
-- `baseUrl`：`https://open.bohrium.com/openapi/model-gateway/v1`
-- `sbCloudUrl`：`https://sb-cloud.dp.tech`（每日任务对话与事件上报服务地址）
-- `auto_create_key`：默认开启，仅在账号没有任何 API Key 时自动创建仅光子 Key
+- 插件默认使用桌面客户端通道：`https://www.bohrium.com/bohrapi/v1/sigma-search/api/v1/scix/llm`。
+- 模型列表请求：`GET /models?tag=shrimp-brain-v2`，使用 `Authorization: Bearer <brmToken>` 与 `x-scix-runtime: client`。
+- 对话请求：`POST /chat/completions?tag=shrimp-brain-v2`，除 Bearer 令牌外，插件会为每个请求生成 `x-scix-execution` 头（base64url 编码的执行上下文，`scenario: "local_agent"`，包含随机会话/运行/调用 UUID 与最后一条用户问题）。
+- 模型目录按客户端返回的 `api` 字段与 `hidden` 标记过滤：仅保留 `chat_completions` 且未隐藏的模型（例如 `dsflash-high`、`dspro-high`、`kimi-k3`、`kimi-k3.1-pro`、`glm-5.3f`、`glm-5.4`、`qwen4-max`、`standard`、`advanced`）。
 
 ## 隐私与运行说明
 
 - 插件不向自身目录写入任何运行时缓存；凭据由 Agent2API / Magpie 宿主保存。
-- 插件不会在日志、错误信息或界面中输出完整的 `brmToken` 或 API Key。
+- 插件不会在日志、错误信息或界面中输出完整的 `brmToken`。
 - 浏览器登录每次使用独立临时配置目录，并在完成、取消或超时后关闭浏览器、清理目录。
 - “读取本机玻尔桌面端登录态”只读运行插件的电脑上玻尔桌面端数据目录中的会话文件，不启动或修改桌面端，不上传本地文件，也不会把令牌写入插件目录。
-- 自动领取每日任务属于远端状态变更；若只想查看余额，不要手动触发签到操作。

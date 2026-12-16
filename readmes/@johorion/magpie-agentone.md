@@ -1,6 +1,6 @@
 # magpie-AgentOne
 
-AgentOne（agent-one.dev）的账号接上 magpie 之后，AgentOne Auto 这个模型就能直接选。
+把 AgentOne（agent-one.dev）的账号接进 magpie：登录后就能用它的 AgentOne Auto 模型。
 
 ## 功能
 

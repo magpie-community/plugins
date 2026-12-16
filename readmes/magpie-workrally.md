@@ -1,15 +1,24 @@
-# WorkRally
+# magpie-workrally
 
-WorkRally 的 magpie 供应商：纯 HTTP 接入，不常驻浏览器；支持浏览器登录与 cookie 导入，提供聊天、任务与积分额度。
+把 WorkRally 接入 magpie；运行期纯 HTTP，不启动常驻浏览器。
 
 ## 安装
 
-```sh
+```bash
 magpie plugin add github:Johorion/magpie-workrally
 ```
 
 ## 能力
 
-- 复用本机客户端登录态或浏览器登录，无需手动粘贴密钥
-- 实时模型目录：共 67 条（8 聊天 + 24 图像 + 30 视频 + 2 TTS + 3 嵌入）
-- 聊天 / 任务（视平台能力）与额度展示
+- 测试快照共 67 条（聊天 8、生图 24、视频 30、TTS 2、嵌入 3）；2026-12-16 live 为 69 条（视频 32，新增 kling 4.5、Pixverse-V7）。
+- 浏览器登录与从本机导入；多账号导出。
+- 套餐、每日免费积分与余额额度卡片。
+
+## 已知限制
+
+- 音色克隆与音乐生成不列（宿主无对应输出类型）。
+- 推理档位请求字段未实测；细节见 `docs/reverse/workrally/`。
+
+## 许可
+
+MIT

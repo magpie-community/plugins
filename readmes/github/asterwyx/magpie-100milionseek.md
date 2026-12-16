@@ -6,7 +6,7 @@
 magpie plugin add ./magpie-100milionseek
 ```
 
-在 Magpie 的 Providers 中选择 `100milionseek`，输入 API Key。插件通过 `GET /v1/models` 验证 Key、读取模型列表，并从同一响应的 `x-quota-*` 头读取每日 Token 额度和重置时间。额度于 UTC 00:00 重置，无需签到。
+在 Magpie 的 Providers 中选择 `100milionseek`，输入 API Key。插件通过 `GET /v1/models` 验证 Key、读取模型列表，并从同一响应的 `x-quota-*` 头读取一次性免费 Token 额度。每个新账户注册时一次性获得 100M 免费 Token，用完不再补充。
 
 模型能力与思考等级通过 `@opencode-ai/models` 从 models.dev 目录（`https://models.opencode.ai`）读取：`capabilities.input` / `output` / `reasoning` / `temperature`，以及 `deepseek-v4.1-flash-free` 的 `low` / `high` / `max` 三档思考等级都会写入 Magpie 的模型结构。`capabilities.toolcall` / `attachment` 是 OpenCode 的模型字段，Magpie 宿主的 `rowOf` 不读取，因此本插件不输出它们。插件不缓存目录数据，刷新频率由 Magpie 缓存模型列表的节奏控制。目录暂不可用时，插件仍按 `GET /v1/models` 返回上下文与输出上限，并保留已知模型的内置能力。
 
@@ -16,7 +16,7 @@ Magpie 使用账号的 Key 把 OpenAI 兼容聊天请求（含流式请求）发
 
 ## 免费模型与额度
 
-`deepseek-v4.1-flash-free` 只是不收费，它的调用仍计入每个账号每天 100,000,000 Token 的额度；判定接口每 Token 按 0.2 计。Magpie 的 `free` 标记表示“不消耗套餐额度”，所以插件不把该模型标成 `free: true`。
+`deepseek-v4.1-flash-free` 只是不收费，它的调用仍计入每个账号一次性 100,000,000 Token 的额度；判定接口每 Token 按 0.2 计。Magpie 的 `free` 标记表示“不消耗套餐额度”，所以插件不把该模型标成 `free: true`。
 
 ## 模型列表合并
 

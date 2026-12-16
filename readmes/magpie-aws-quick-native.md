@@ -42,9 +42,10 @@ This plugin replaces that convention with the channel the Quick desktop
 client itself uses. It registers a virtual QuickWay device whose tools are
 the client's OpenAI tools, connects a socket as that device, and lets Quick
 call them natively. Sign-in, accounts, usage and the text-convention fallback
-all stay upstream's: the published `magpie-aws-quick` package is a pinned
-dependency, its own loader runs unchanged, and only the fetch it returns is
-wrapped. Upstream updates can never overwrite the bridge.
+run on upstream's code: magpie-aws-quick 0.1.21 (MIT) is copied into `lib/`,
+with its entry as `lib/provider.mjs`. The plugin runs that loader and wraps
+the fetch it returns. There is no npm dependency, so an upstream release
+cannot overwrite the bridge.
 
 ```
 Codex / Claude Code / any magpie client
@@ -53,12 +54,12 @@ Codex / Claude Code / any magpie client
 magpie gateway (127.0.0.1:3425)
         |  OpenAI Chat Completions
         v
-this plugin = upstream loader + wrapped fetch
+this plugin = provider loader (lib/provider.mjs) + wrapped fetch
         |                              |
         |  client tools on a           |  images · no tools · non-direct
         |  browser-login session       |  sessions · setup failures
         v                              v
-native device-tool bridge        upstream text convention (unchanged)
+native device-tool bridge        text convention (lib/handler.mjs)
         |  register virtual QuickWay device (its tools = the client's tools)
         |  priming turn loads the device skill, then the user's words
         |  bidirectional WebSocket: native tool calls out, results back
@@ -86,35 +87,40 @@ Amazon Quick chat service (direct OAuth session)
 |---|---|
 | Native tools | Client tools run as real Quick device tool calls, not a text convention |
 | Instruction lift | AGENTS.md / CLAUDE.md and the environment block ride the application instruction channel |
-| Upstream intact | Sign-in, accounts, usage, thread reuse, quota routing and fallback stay upstream's |
+| Upstream code | Sign-in, accounts, usage, thread reuse, quota routing and fallback run on the copied magpie-aws-quick 0.1.21 code |
 | Neutral identity | Device names `QuickWay Client 1` through `4`; nothing vendor-bound names the gateway |
-| Client identity | surfaceType / appVersion read from the pinned upstream source at load time: one desktop client per OAuth session |
+| Client identity | surfaceType / appVersion read from this repo's `lib/handler.mjs` at load time: one desktop client per OAuth session |
 | Device slots | Deterministic per host and slot (at most 4); restart re-registers the same ids; a slot is reused only after its unregister settles |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
-| Kill switches | `nativeTools: false` or `AWS_QUICK_NATIVE=0`; removing the plugin hands serving back to upstream |
+| Usage limit | Quick's "You've reached your usage limit" reply and upstream quota errors return 429 `rate_limit_error`; the account cools down until its usage window resets, so the gateway moves to the next account at once |
+| Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |
+| Stream cutoffs | A turn cut off while only reasoning continues once on the same thread; after 4 minutes of thinking it fails with 422, which clients do not retry |
+| advanced on plans without it | Native path: an advanced turn refused with "Something went wrong" is retried once as smart on a fresh thread; when smart serves, that account is sent smart from then on. A smart retry that hits the usage limit still returns 429. The text-convention path already did this |
+| Kill switches | `nativeTools: false` or `AWS_QUICK_NATIVE=0`; without this plugin, upstream magpie-aws-quick can be used instead |
 
 ## How it hooks in
 
-- Provider id stays `aws-quick`. Accounts signed in through upstream are used
-  as they are; there is no second sign-in.
+- Provider id stays `aws-quick`. Accounts signed in through the upstream
+  plugin are used as they are (same session store and keys); there is no
+  second sign-in.
 - When two plugins name one provider id, the magpie host runs one: the later
-  loaded wins, or the user's pick (`prefer` in plugins.json). Installing this
-  plugin alongside upstream therefore takes over serving; removing it hands
-  serving back to upstream untouched.
+  loaded wins, or the user's pick (`prefer` in plugins.json). If upstream is
+  installed too, the two share `aws-quick` under this rule. Upstream can also
+  be used on its own instead of this plugin.
 - Requests with images, without tools, on non-direct sessions, or after a
-  bridge setup failure go to upstream's fetch unchanged.
+  bridge setup failure go to the text-convention handler in `lib/handler.mjs`
+  (this repo's copy of upstream's).
 
 ## Vendor-facing identity
 
 - Nothing sent to Amazon names the gateway. The device is registered under a
   neutral name (`QuickWay Client 1` … `QuickWay Client 4`), and the routing
   text refers to it by that name and id only.
-- The client identity (surfaceType / appVersion) is read from the installed
-  upstream plugin's source at load time, so this bridge presents the same
-  desktop client as the pinned upstream dependency on the same OAuth session.
-  The dependency is pinned to an exact version, so the identity moves when
-  this package bumps that dependency, and both paths then use the same copy.
-  The upstream `surfaceType` / `appVersion` options are honoured here too.
+- The client identity (surfaceType / appVersion) is read from this repo's own
+  `lib/handler.mjs` at load time. The bridge and the text-convention path read
+  the same file, so both present the same desktop client on the same OAuth
+  session. The upstream `surfaceType` / `appVersion` options are honoured
+  here too.
 - Device ids are deterministic per host and slot, built from the session
   store's per-host random `device_id`: two hosts on one account never compute
   the same ids. putOutpost upserts by id, so a gateway restart re-registers
@@ -124,8 +130,9 @@ Amazon Quick chat service (direct OAuth session)
 
 ```
 magpie-aws-quick-native/
-├── index.mjs           # plugin entry: runs upstream's loader, wraps its fetch
+├── index.mjs           # plugin entry: runs lib/provider.mjs's loader, wraps its fetch
 ├── lib/
+│   ├── provider.mjs + {handler,oauth,…}.mjs  # provider code from magpie-aws-quick 0.1.21
 │   ├── import.mjs      # bulk credential-JSON account import (auth.import)
 │   ├── native.mjs      # the device-tool bridge (slots, priming, socket, turns)
 │   ├── anthropic.mjs   # Anthropic Messages ⇄ Chat Completions translation
@@ -133,18 +140,18 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 53 node --test regression cases
+├── test/               # 85 node --test regression cases
 └── docs/               # project mark
 ```
 
 ## Requirements
 
 - **magpie** (the OpenCode plugin host).
-- An Amazon Quick account signed in through upstream's **browser OAuth**
+- An Amazon Quick account signed in through **browser OAuth**
   (`magpie login aws-quick`). The native bridge serves browser-login
-  sessions; desktop local-credential sessions keep upstream's handling.
+  sessions; desktop local-credential sessions take the text-convention path.
 - Node 22+ to run the tests and the isolated proxy. The plugin itself is
-  pure ESM; its only dependency is the pinned `magpie-aws-quick`.
+  pure ESM with no npm dependencies.
 
 ## Quick start
 
@@ -167,7 +174,10 @@ shapes per file:
 - the camelCase exporter JSON (`email`, `accessToken`, `refreshToken`,
   `clientId`, `clientSecret`, `issuerUrl`, `wsHost`, `accountId`, `region`, …);
 - one stored session record (`tokens`/`client` shape);
-- a whole `oauth-sessions.json` dump (`{accounts:{…}}`) — every record inside.
+- a whole `oauth-sessions.json` dump (`{accounts:{…}}`) — every record inside;
+- a JSON array of any of the above (e.g. a multi-account camelCase export,
+  `[{email, accessToken, …}, …]`) — every element is imported, and a bad
+  element fails on its own row.
 
 Each credential is checked with the vendor exactly as a sign-in is (a real OIDC
 refresh, which also rotates the refresh token and fills the account profile),
@@ -208,15 +218,24 @@ run on your machine as real Quick device tool calls.
 
 ## Configuration
 
-All upstream `magpie-aws-quick` options pass through unchanged. This plugin
+All upstream `magpie-aws-quick` 0.1.21 options keep working. This plugin
 adds:
 
 | Switch | Effect |
 |---|---|
-| `nativeTools: false` (plugin option) | Disable the bridge; every request goes upstream |
+| `nativeTools: false` (plugin option) | Disable the bridge; every request takes the text-convention path |
 | `AWS_QUICK_NATIVE=0` (env) | Same, from the environment |
 | `NATIVE_PRIME=0` (env) | Skip the priming turn; the request text carries the first-step note instead |
 | `NATIVE_DEBUG=1` (env) | Verbose bridge diagnostics |
+
+These upstream options also apply on the native path, with the same names and
+defaults:
+
+| Option | Effect |
+|---|---|
+| `streamContinuations` (default `1`) | A turn the server cuts off mid-stream ("Something went wrong" / `stream_truncated`) while the model has only reasoned is continued this many times on the same thread, anchored on the reasoning already captured; `0` turns it off. Once text or a tool call has reached the client, nothing is continued |
+| `thinkOnlyStallMs` (default `240000`) | Out of continuations, a reasoning-only cutoff after at least this much thinking fails as a non-retryable `422 invalid_request_error`; shorter ones keep the retryable `502` |
+| `clipArchive: true` (default off) | On a new thread, the turns the 64 KB frame cannot carry are written to a clip file (upstream's clip directory; `MAGPIE_QUICK_CLIP_DIR` overrides it) and the "N earlier message(s) omitted" marker becomes a note with the file path and the client tools that can read it. Off, the frame only counts the dropped turns. `clipArchiveUpload` is not used on the native path |
 
 Bridge log lines (priming outcome, setup failures, unregister failures) go to
 stderr by default; the magpie host pipes plugin stderr into its log. An
@@ -225,7 +244,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (53 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (85 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
@@ -235,8 +254,8 @@ What the suite locks:
   the returned fetch) registers a device and answers with a native response
   id; a text-convention fallback cannot pass this test.
 - No vendor-bound request (device registration, socket URL, any frame) names
-  the gateway; surface and app version on the wire equal the pinned
-  upstream's values, and the identity reader follows a bumped constant.
+  the gateway; surface and app version on the wire equal the values in
+  `lib/handler.mjs`, and the identity reader follows a bumped constant.
 - Two hosts on one account register different device ids; a restarted host
   with the same per-host device_id reuses its ids; a slot is only reused
   after its unregister settles (vendor-side registry replayed in order).
@@ -266,7 +285,7 @@ QUICK_SESSION_DIR=/path/to/copied-session-dir PORT=8742 node serve-isolated.mjs
 | `QUICK_SESSION_DIR` | Directory holding the copied `oauth-sessions.json` |
 | `QUICK_ACCOUNT_KEY` | Which account in the copy to serve (default: first) |
 | `PORT` / `HOST` | Listen address (default `127.0.0.1:8742`) |
-| `NATIVE=0` | Serve without the bridge (upstream path only) |
+| `NATIVE=0` | Serve without the bridge (text-convention path only) |
 | `DUMP_DIR` | Write each request body to a JSON file there |
 
 `probe-e2e.mjs` plays a scripted agent loop against that proxy: real tool
@@ -291,7 +310,9 @@ warranty (MIT).
 
 ## License
 
-MIT. The upstream dependency is MIT as well.
+MIT. Includes code from
+[magpie-aws-quick](https://github.com/httpdone/magpie-aws-quick) 0.1.21
+(MIT); its copyright notice is kept in LICENSE.
 
 ## Maintained By
 

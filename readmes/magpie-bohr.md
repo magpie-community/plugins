@@ -28,11 +28,14 @@ brmToken 是 180 天有效的 RS256 JWT（登录后种在 `.bohrium.com` 域）�
 ## 协议事实（逆向实锤）
 
 - 上游端点：`POST https://www.bohrium.com/bohrapi/v1/sigma-search/api/v1/scix/llm/chat/completions?tag=shrimp-brain-v2`
-- 鉴权：`Authorization: Bearer <brmToken>` + `X-Bohrium-Platform: web`（AccessKey 在此端点 401，只适用于 `open.bohrium.com/openapi/v1/*` 公开通道）
+- 鉴权与执行上下文（2026-12-16 真机验证）：`Authorization: Bearer <brmToken>` + `x-scix-runtime: scix_local` + `x-scix-execution: base64url(JSON)` + W3C `traceparent`。`x-scix-execution` 是桌面端客户端本地生成的无签名信封：`version:1`、`scenario:"local_agent"`、`storeId`（按账号稳定 UUID）、每请求新的 `rootSessionId`/`sessionId`/`callId`/`rootRunId`/`runId`、`purpose:"agent"`、`question:""` 等；`callId` 是上游幂等键，复用会 409。此前的 `X-Bohrium-Platform: web` 直连会被 `400 invalid request: execution context is required` 拒绝（issue #5），现已由上述请求头解除。
+- AccessKey 在此端点 401，只适用于 `open.bohrium.com/openapi/v1/*` 公开通道。
 - 请求/响应：标准 OpenAI chat completions；思考内容在 `reasoning_content`（插件双写为 `reasoning` 供 magpie 读取）
 - 流式：SSE；上游的心跳是 `: heartbeat` 注释行（插件按 SSE 语义跳过，不进消息流）
 - 错误：401 `{"code":401,"error":{"message":"unauthenticated"}}`；429 `{"allowed":false,"tier":"free","reason":"model_not_allowed",...}`
 - 实时模型目录：`GET /bohrapi/v1/sigma-search/api/v1/scix/llm/models?tag=shrimp-brain-v2`（同 JWT 鉴权；`presentation.usageMultiplier` = 光子倍率，显示在模型描述里）
+
+> 用量说明：2026-12-15 的「Sigma 模型调用未扣光子」仅为当时的历史观察；插件不假设免费，429 等余量错误会原样透传。
 
 ## 每日任务
 

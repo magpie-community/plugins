@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/LUMOGRESS/magpie-agent-Tianshu-harness/master/assets/hero-banner.jpg" alt="Magpie × Tianshu 4.1.54+ Bridge" width="100%" />
+<img src="https://raw.githubusercontent.com/LUMOGRESS/magpie-agent-Tianshu-harness/master/assets/hero-banner.jpg" alt="Magpie × Tianshu·Lyra Bridge" width="100%" />
 
 # 天枢 Tianshu × Magpie 插件
 
-**将天枢（Tianshu / rivet harness 4.1.54+）桌面端与 CLI 无缝桥接至 Magpie 网关**
+**将天枢（Tianshu·Lyra 1.0+，兼容 v4.1.54+ / rivet harness）桌面端与 CLI 无缝桥接至 Magpie 网关**
 
 *在 Magpie 中自由挑选模型 · 按订阅软件自动分渠道 · 原子同步与一键无损回滚*
 
@@ -12,7 +12,7 @@
   <a href="https://www.npmjs.com/package/magpie-agent-tianshu-harness">
     <img src="https://img.shields.io/npm/v/magpie-agent-tianshu-harness?color=4f7fff&label=npm&style=flat-square" alt="npm version" />
   </a>
-  <img src="https://img.shields.io/badge/Tianshu-%E2%89%A5%204.1.54-38bdf8?style=flat-square" alt="Tianshu 4.1.54+" />
+  <img src="https://img.shields.io/badge/Tianshu-Lyra%201.0%2B%20%7C%204.1.54%2B-38bdf8?style=flat-square" alt="Tianshu Lyra 1.0+ | 4.1.54+" />
   <img src="https://img.shields.io/badge/Node-%E2%89%A5%2020-34d399?style=flat-square" alt="Node 20+" />
   <img src="https://img.shields.io/badge/Dependencies-0-818cf8?style=flat-square" alt="Zero Dependencies" />
   <a href="https://github.com/LUMOGRESS/magpie-agent-Tianshu-harness/blob/master/LICENSE">
@@ -28,9 +28,9 @@
 
 ## 为什么需要双模块桥接？
 
-天枢在 **4.1.54+** 中升级了多端数据目录结构（Windows 桌面端便携目录 `TianshuData\.rivet`、桌面端 `launcher.json` 与平台默认目录）、引入了 `provider-keys.json` 缓存层与凭据迁移机制，并增强了本地回环/私网地址访问策略。传统单文件写入插件在 4.1.54+ 下会出现**路径不匹配、模型列表被旧缓存遮蔽、本地网关探测被拦截**等问题。
+天枢（自 **v4.1.54** 起并延续至 **Tianshu·Lyra 1.0+** 正式版）重构了多端数据目录结构（Windows 桌面端便携目录 `TianshuData\.rivet`、桌面端 `launcher.json` 与平台默认目录）、引入了 `provider-keys.json` 模型池缓存与凭据迁移机制，并强化了本地回环/私网地址安全策略。传统单文件写入插件在 Lyra 与 4.1.54+ 下会出现**路径不匹配、模型列表被旧缓存遮蔽、本地网关探测被拦截**等问题。
 
-本插件基于 Magpie 官方双模块规范全新重构，专为 **Tianshu 4.1.54+ 桌面端与 CLI** 打造，实现真正开箱即用的实时双向友好同步。
+本插件基于 Magpie 官方双模块规范全新打造，**全面适配 Tianshu·Lyra 1.0+ 与 4.1.54+ 桌面端及 CLI**；按订阅软件拆分的 `*-magpie` 渠道与 Lyra 1.0 重做的「二级模型选择窗口」及模型服务商工作台天然契合，实现开箱即用的实时双向友好同步。
 
 ---
 
@@ -40,7 +40,7 @@
 | :--- | :--- |
 | **全形态自动发现** | 同步覆盖 Windows 桌面便携模式 `TianshuData\.rivet`、macOS/Linux 桌面安装包探测、桌面端存储设置 `launcher.json`、`RIVET_HOME` 以及平台默认目录，**只装桌面端、没装 CLI 也能自动检出**。 |
 | **保留选模型 + 按软件分渠道 + 原生设置** | 在 Magpie **Agents** 页和 `magpie tianshu <model>` 均可直接选模型，并可在原生设置抽屉中切换分渠道/合并单渠道、排除前缀与自定义目录；默认按订阅前缀拆分为独立 `*-magpie` 渠道（支持中文前缀独立哈希隔离），绝不抢占用户手配的 `magpie` 键。 |
-| **彻底解决缓存遮蔽与私网拦截** | 联动刷新 `config.json` 与 `provider-keys.json`，严格保证 `provider.name === key` 并自动为本地回环 / 局域网网关注入 `endpointNetworkPolicy`；完整收敛 4.1.54 凭据迁移，不触发死循环重写。 |
+| **彻底解决缓存遮蔽与私网拦截** | 联动刷新 `config.json` 与 `provider-keys.json`，严格保证 `provider.name === key` 并自动为本地回环 / 局域网网关注入 `endpointNetworkPolicy`；完整收敛 `apiKey -> keyRef` 凭据迁移与网关密钥轮换，不触发死循环重写。 |
 | **完整多模态元数据 + 原子无损回滚** | 透传上下文窗口、钳制后 `maxTokens`、视觉 / 视频 / 生图（`supportsVision` / `supportsVideo` / `supportsImageGen`）、推理档位与每百万 token 定价；支持断电恢复日志、跨进程锁重试与一键体检 `doctor`；取消接入或停用插件时无损恢复原有配置。 |
 
 ---
@@ -54,8 +54,8 @@
 </p>
 
 1. **意图采集**：在 Magpie 选中或切换模型时，`tianshu.agent.js` 将网关地址、密钥、模型清单与选中模型写入 `~/.config/magpie-tianshu/connection.json`。
-2. **多根原子同步**：Magpie 内置的伴生桥接实时监听该控制文件，自动发现所有活跃的天枢 4.1.54+ 数据根并原子写入 `config.json`，同时清理陈旧的托管 `provider-keys.json` 快照，让天枢热加载立即可见最新模型。
-3. **迁移零循环**：天枢 4.1.54 加载后会将内联 `apiKey` 自动加密迁移至 `secrets.json`（改写为 `keyRef`）并重建 `provider-keys.json`；桥接层识别该收敛状态后保持 `up_to_date`，不再重复覆写磁盘。
+2. **多根原子同步**：Magpie 内置的伴生桥接实时监听该控制文件，自动发现所有活跃的天枢（Lyra / 4.1.54+）数据根并原子写入 `config.json`，同时清理陈旧的托管 `provider-keys.json` 快照，让天枢热加载立即可见最新模型。
+3. **迁移零循环**：天枢加载后会将内联 `apiKey` 自动加密迁移至 `secrets.json`（改写为 `keyRef`）并重建 `provider-keys.json`；桥接层识别该收敛状态后保持 `up_to_date`，不再重复覆写磁盘。
 
 ---
 
@@ -81,7 +81,7 @@ Magpie 聚合的多个订阅源会按模型前缀自动归类到独立渠道，�
 
 ### 1. 安装插件
 
-确认已安装 **Magpie** 与 **天枢 Tianshu 4.1.54+**（桌面端或 CLI 均可），运行：
+确认已安装 **Magpie** 与 **天枢（Tianshu·Lyra 1.0+ 或 4.1.54+ 桌面端/CLI）**，运行：
 
 ```bash
 magpie plugin add magpie-agent-tianshu-harness
@@ -96,7 +96,7 @@ magpie plugin add magpie-agent-tianshu-harness
 magpie models tianshu                  # 查看当前可选模型清单
 magpie tianshu provider-a/model-pro    # 选定默认模型并同步到天枢全部数据根
 magpie tianshu                         # 查看当前绑定状态
-magpie tianshu default                 # 断开接入并无损恢复天枢原有配置
+magpie tianshu default                 # 断开接入并无损恢复天枢原有配置（也可用 rivet / tianshu-lyra 别名）
 ```
 
 ### 3. 在天枢中使用
@@ -107,18 +107,18 @@ magpie tianshu default                 # 断开接入并无损恢复天枢原有
 
 ## 数据目录发现优先级
 
-插件严格复刻天枢 4.1.54+ 的配置定位顺序，同时兼容多安装并存：
+插件统一复刻 **Tianshu·Lyra 1.0+ / 4.1.54+** 的配置定位顺序，同时兼容多安装并存：
 
 | 优先级 | 来源 | 典型路径 |
 | :---: | :--- | :--- |
 | **1** | 插件显式覆写 | 环境变量 `MAGPIE_TIANSHU_CONFIG` / `MAGPIE_TIANSHU_HOMES` > Magpie 界面设置 `custom-homes`（支持多路径分隔） |
 | **2** | 天枢环境变量 | `RIVET_CONFIG_PATH` / `RIVET_HOME` |
-| **3** | 桌面端安装包自动发现 | Windows 便携 `<安装目录>\TianshuData\.rivet`（含中英文注册表扫描，排除受限 `Program Files`）；macOS `/Applications/Tianshu.app`；Linux 桌面二进制 / `.desktop` / Flatpak |
+| **3** | 桌面端安装包自动发现 | Windows 便携 `<安装目录>\TianshuData\.rivet`（含中英文注册表扫描，排除受限 `Program Files`）；macOS `Tianshu.app` / `Tianshu-Lyra.app`；Linux 桌面二进制 / AppImage / `.desktop` / Flatpak |
 | **4** | 桌面端存储设置 | `app.tianshu.desktop/launcher.json` 中配置的 `rivetHome` |
 | **5** | 平台默认目录 | Windows：`%LOCALAPPDATA%\.rivet` · macOS / Linux：`~/.rivet` |
 
 <details>
-<summary><strong>点击展开：写入天枢 <code>config.json</code> 的 4.1.54 标准结构示例</strong></summary>
+<summary><strong>点击展开：写入天枢 <code>config.json</code> 的标准结构示例</strong></summary>
 
 ```json
 {

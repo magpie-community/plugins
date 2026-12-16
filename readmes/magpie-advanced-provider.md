@@ -39,6 +39,7 @@ Magpie 的多供应商插件。对话超过设定条数时自动压缩上下文�
   - [供应商签到](#供应商签到)
   - [同供应商多地址与密钥 fallback](#同供应商多地址与密钥-fallback)
   - [会话密钥粘性](#会话密钥粘性)
+  - [接管路由](#接管路由)
   - [响应和上下文行为](#响应和上下文行为)
 - [开发](#开发)
 - [参与贡献](#参与贡献)
@@ -174,8 +175,8 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `enableWebSocket` | 保留并校验旧字段，仅 Responses；本机服务桥只提供 HTTP/SSE，不注册 WebSocket。 |
 | `http1Only` | 强制上游使用 HTTP/1.1，默认 `false`。 |
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true`。仅自签名证书的开发环境设为 `false`。 |
-| `icon` | 供应商图标 URL 或路径。省略时自动探测站点图标。 |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭。 |
+| `retry` | 上游瞬时失败重试：`maxRetries`（单账号）、`pool.sameKeyRetries` / `pool.switchKeyRetries`（账号池）、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。 |
 | `diagnostics` | 默认关闭。开启后服务标准错误输出 `[magpie-advanced-provider]` 请求结构、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。需要查看时先停止自动启动的服务，再在终端前台启动。 |
 
 - 默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
@@ -231,6 +232,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | --- | --- | --- |
 | Xingchi（星驰） | `xingchi` | 网页 refresh token |
 | Keyruo | `keyruo` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
+| iOSAI | `iosai` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
 | AgentRouter | `agentrouter-account` | JSON `{"username":"…","secret":"…"}` |
 | AnyRouter | `anyrouter` | JSON `{"username":"…","secret":"…"}` |
 | apikey.casa | `apikey-casa` | 网页 refresh token |
@@ -268,9 +270,23 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 预设核对 `@keyruobot` 的机器人 ID `9043183295`，发送 `/checkin`，只从新回复提取单个兑换码，固定向 `https://keyruo.com` 兑换。已签到但未返回兑换码时，请核对网页兑换记录。兑换结果不明时不重发，请从机器人对话取码并核对后手动兑换。
 
+#### iOSAI 签到兑换
+
+在账号或密钥池外层选择已登录的 Telegram 账号，另填 iOSAI 网页 refresh token。例如：
+
+```json
+{
+  "baseURL": "https://api.duduplus.cv/v1",
+  "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
+  "checkin": { "type": "preset", "preset": "iosai", "timeoutMs": 30000 }
+}
+```
+
+预设核对 `@iosiosai_bot` 的机器人 ID `9206466789`，发送 `/checkin`，只从新回复提取单个兑换码，固定向 `https://api.duduplus.cv` 兑换。已签到但未返回兑换码时，请核对网页兑换记录。兑换结果不明时不重发，请从机器人对话取码并核对后手动兑换。
+
 #### Telegram Accounts
 
-Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
+Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
 
 ```json
 {
@@ -282,9 +298,9 @@ Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一
 }
 ```
 
-1. 在 [my.telegram.org](https://my.telegram.org) 创建应用，将 API ID（1–2147483647 的整数）和 API Hash（32 个十六进制字符）填入「全局设置 → Telegram Accounts」。添加至少一个不重复的账号 ID；用小写字母、数字、`_` 和 `-`，以字母或数字开头。ID 是引用名，不是手机号。
+1. 在 [my.telegram.org](https://my.telegram.org) 创建应用，将 API ID（1–2147483647 的整数）和 API Hash（32 个十六进制字符）填入侧栏「Telegram Accounts」页面。添加至少一个不重复的账号 ID；用小写字母、数字、`_` 和 `-`，以字母或数字开头。ID 是引用名，不是手机号。
 2. 保存配置后即可登录；插件需重新加载以同步模型。若页面已失效，请刷新。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
-3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
+3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 和 iOSAI 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
 
 扫码登录和 Telegram 签到使用服务启动环境中的 `ALL_PROXY` / `all_proxy`、`HTTPS_PROXY` / `https_proxy`、`HTTP_PROXY` / `http_proxy`，按此顺序取首个非空值，支持 HTTP、HTTPS 和 SOCKS5。未设置时直连；无效代理或连接失败会报错。Magpie 内部的 `MAGPIE_*` 代理和 IPC 环境不传给独立服务。修改代理后重启服务及插件。本机内部 API 始终直连 `127.0.0.1`，不使用代理。
 
@@ -384,6 +400,25 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 - 地址和密钥须属于可互换的同一服务。网络断开或 5xx 时上游可能已执行请求，注意重复执行和计费风险。
 - fallback 顺序只保存在内存中，插件重载后按配置顺序重新开始。
 
+`retry` 可选配置（默认关闭，可继承自 `global` 或模板）：
+
+```jsonc
+"retry": {
+  "maxRetries": 2,
+  "initialDelayMs": 500,
+  "maxDelayMs": 30000,
+  "pool": { "sameKeyRetries": 1, "switchKeyRetries": 2 }
+}
+```
+
+- 作用于所有经过供应商路由的上游请求：推理、压缩/摘要、模型发现、图片/搜索和管理路由。
+- 网络异常、单次尝试超时、HTTP `408`、`429`、`5xx` 触发指数退避；其他 `4xx` 不原地重试。同一供应商内仍按现有 fallback 规则立即换 `baseURL` 或 key；收到 `2xx` 后不再重试，正文/SSE 中途错误也不重试。
+- 单账号（`key` 为单个密钥字符串或单密钥对象）使用 `maxRetries`（默认 `0`）：每次按当前 `baseURL` 顺序试完该 key 的全部地址，仍失败后等待并重新尝试该 key，最多额外重试指定次数。
+- 账号池使用 `pool.sameKeyRetries`（默认 `0`，每个被尝试的 key 原地重试次数）和 `pool.switchKeyRetries`（换到不同 key 的次数上限）。每个 key 最多尝试一次，换 key 次数受池内可用 key 数限制；`switchKeyRetries` 省略时保持尝试全部 key，设为 `0` 时只使用当前 key。非重试 `4xx` 不等待，仍立即换下一个 key，也计入换 key 次数。
+- 第 `n` 次重试前等待 `min(maxDelayMs, initialDelayMs × 2^(n-1))`；失败响应带有效 `Retry-After`（秒数或 HTTP-date）时优先使用该值，并受 `maxDelayMs` 约束。等待可被请求取消或静默超时中断，且不重置静默超时。
+- 同一 key 原地重试复用上游 session ID；换 key 沿用现有规则生成新 session ID；只有最终 `2xx` 才更新会话 key 绑定。
+- 重试与 fallback 都可能重复执行已到达上游的请求（如网络断开或 `5xx`），注意重复执行和计费风险。
+
 ### 会话密钥粘性
 
 默认开启。同一会话优先使用上次成功响应的密钥，不受其他请求影响。
@@ -393,6 +428,33 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 - 切换密钥时自动生成新的上游 sessionId，客户端会话标识不变。
 - 绑定只保存密钥摘要，不保存密钥原文；地址或密钥池变更后旧绑定失效。
 - 不固定 URL，也不阻止失败回退。
+
+### 接管路由
+
+`global.takeoverRouting.enabled` 为 `true` 时，插件只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号，由独立服务选择上游。配置只允许位于 `global`，不会被模板或供应商继承；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。
+
+```jsonc
+"global": {
+  "takeoverRouting": {
+    "enabled": true,
+    "provider": { "name": "高级供应商" },
+    "order": ["main", "backup"],
+    "metadata": {
+      "coder": { "protocol": "chat", "name": "统一编程模型", "tool_call": true }
+    }
+  }
+}
+```
+
+- 公开模型清单从所有启用供应商当前可用的模型别名取并集，不单独配置。省略 `models` 的供应商只贡献成功发现到的模型；某个供应商发现失败不影响其他供应商。账号的 `models.keys` 只限制该账号能否接模型，不改变公开清单。
+- `order` 只排序整个供应商；未列出的启用供应商按 `providers` 中的定义顺序追加，未知或重复条目忽略。配置页始终显示“路由管理”，顶部开关控制是否启用接管路由；可拖动、按钮或键盘调整顺序，并单独编辑公开供应商名称及按公开模型别名的元数据覆盖，关闭时这些设置保留但不接管。`metadata` 不决定模型是否存在；没有候选的覆盖保留但暂不生效。
+- 同一别名可以由协议不同、实际上游模型 ID 也不同的供应商提供。未覆盖的协议、名称、能力、模态、限额等取当前顺序最高候选的声明；覆盖按字段替换。每个公开模型用声明的协议和每模型 SDK 暴露给 Magpie。
+- 服务展开候选的顺序是：`order` 中的供应商、供应商账号配置顺序、账号池中的 key 顺序。一把具体 key 是一次尝试；同一把 key 内继续按现有规则尝试多个地址和重试。接管模式由路由层选择 key，账号池不再自行换 key。
+- 会话优先固定到上次成功终态响应的具体 key（供应商、账号、key 摘要和目标模型身份）。即使拖拽调整顺序，下次仍先试这把 key；它失败后继续按优先级尝试其他候选，成功后改绑。全部失败不改绑；删除 key、账号、供应商或改变目标模型身份会使旧绑定失效。无会话标识的请求不绑定。
+- 每次尝试都从规范会话重新生成目标请求并改写为目标模型 ID；公开协议和候选协议不同时，再转换请求、响应和流式事件。转换覆盖常见文本、图像输入、函数工具调用/结果、工具选择和生成参数。原生压缩端点、`alpha/search`、生图与文件管理以及无法无损表示的内置/托管工具、加密内容等不会跨协议模拟：在发出请求前可拒绝并尝试下一候选；已经返回 2xx 后按公开协议报错。上游自己的压缩、摘要和会话仍在目标协议里执行。
+- 接管会话层保存公开协议侧的历史和响应引用，因此 `previous_response_id` 等后续请求可以换供应商甚至换协议继续同一会话；非流式响应中的加密或仅原上游可理解的内容只允许同一来源、协议和目标使用，切换时不兼容的候选会被跳过。流式输出中的提供方专有加密签名不写入会话历史，依赖这些签名续接工具调用的模型在换路由后可能被上游拒绝。
+
+任一候选返回网络错误、非 2xx 或请求无法转换时，在尚未开始公开响应前尝试下一候选；一旦返回 2xx 或打开包括保活在内的流就停止切换，随后错误直接在流内返回。每个候选使用目标供应商自己的超时、重试和地址 fallback。失败尝试可能已在上游产生副作用，切换可能导致重复执行或计费；与地址/key fallback 的风险相同。公开模型、元数据覆盖、候选或注册形状变化会同步当前 Magpie；纯调度顺序调整在保存后即时生效。
 
 ### 响应和上下文行为
 

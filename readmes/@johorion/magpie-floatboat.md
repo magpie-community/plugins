@@ -1,15 +1,24 @@
-# Floatboat
+# magpie-Floatboat
 
-Floatboat 的 magpie 供应商：接入 Floatboat 桌面端背后的 New API 网关，支持浏览器登录或导入本机客户端会话，聊天走官方加密鉴权，模型目录随上游刷新。
+把 Floatboat 的模型网关接进 magpie。
 
 ## 安装
 
-```sh
+```bash
 magpie plugin add github:Johorion/magpie-Floatboat
 ```
 
 ## 能力
 
-- 复用本机客户端登录态或浏览器登录，无需手动粘贴密钥
-- 实时模型目录
-- 聊天 / 任务（视平台能力）与额度展示
+- 浏览器登录、从本机导入；多账号。
+- 模型目录 34 条（21 文本 + 4 图片 + 9 语音）；流式、工具调用、token 自动续期、额度卡片。
+- 非 2xx 原样返回；裸 401 不写标记头，402 加 `kept`，429 保留 `Retry-After`。
+
+## 已知限制
+
+- 图片与语音模型成功路径未实测（账号被上游封禁）；决策模型未接入。
+- 细节见 `docs/protocol.md`。
+
+## 许可
+
+MIT

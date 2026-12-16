@@ -21,12 +21,15 @@ magpie plugin add github:A11en4z/magpie-kimiwork-plus-public
 
 - 初次接入时，原生菜单跟随 Magpie 中对 Kimi 可见的模型和路由组。已保存过选模设置的安装会继续使用原设置。原生菜单条目需要模型的上下文窗口信息。
 - 内置网关和本机请求桥在 Magpie 换宿主时保持运行。新宿主接回网关后，Kimi Work 继续使用当前目录。短暂切换期间，尚未转发的请求可以等待。
-- 从 `.14`、`.15` 或 `.16` 升级到 `.17` 可直接在 Magpie 插件页更新，沿用同一本地状态目录；已同步的模型目录、主模型选择和路由组继续有效。
+- 更新内置后台版本前，请等待 Work 会话空闲。若设置页提示其他版本的后台仍在运行，请完全退出 Magpie 后重新打开。
 - 停用或卸载前，先在插件页切换到「Magpie 固定主模型」，等页面确认目录释放。直接停用时，部分安装可能在 Kimi Work 菜单残留已同步的条目。更多细节见[兼容性与已知限制](COMPATIBILITY.md)。
+- 「Kimi Work 模型」页面显示运行诊断：Magpie 网关、Kimi Desktop 与内核版本、KimiWork + 后台、可见与已导入模型数、一致性和最近同步时间，并提供重新同步、重启后台、恢复接入和导出诊断信息。
+- 原生菜单模式下，若同时启用其他声明 `kimi-desktop` Agent 的 Magpie Kimi 插件，本插件会暂停写入并提示冲突；固定模式下普通 Kimi 接入不受版本或插件冲突检查拦截。Kimi Desktop 版本在 3.2.30–3.2.33 且内核主版本为 1 时直接通过兼容检查；其他 Kimi Desktop 版本先执行运行时验证，验证失败或内核主版本不是 1 时会停止原生菜单写入并保留恢复入口。
+- 原生菜单中同名的模型会追加来源区分（路由组或供应方）；同一来源仍同名时追加完整模型 ID。已选模型从 Magpie 目录消失时，状态会列出缺失的模型 ID。
 
 ## 上游来源与许可证
 
 - **Magpie 社区 Kimi 插件**提供 `kimi-desktop` Agent、设置页和请求适配器。本项目以 `bfb0195` 为基线，保留 Magpie 社区贡献者的版权声明与 MIT 许可证。 [上游源码](https://github.com/magpie-community/plugins/tree/bfb019580a6920e3f50856c620a5d69c0ef7407a/packages/kimi-desktop) · [许可证](LICENSE)
-- **KimiWork +** 由 `wssz527` 开发，提供 Windows x64 原生目录同步所用的后台。插件随包分发 `v1.1.17`（源码提交 `cfb3c6f`）发布版中的原始 `gateway-daemon.exe`，并附带 MIT 许可证和第三方声明。 [上游发布版](https://github.com/wssz527/kimiwork-plus/releases/tag/v1.1.17) · [组件来源、校验值和声明](vendor/kimiwork-plus/README.md)
+- **KimiWork +** 由 `wssz527` 开发，提供 Windows x64 原生目录同步所用的后台。插件随包分发 `v1.1.24`（源码提交 `9d83201`）发布版中的原始 `gateway-daemon.exe`，并附带 MIT 许可证和第三方声明。 [上游发布版](https://github.com/wssz527/kimiwork-plus/releases/tag/v1.1.24) · [组件来源、校验值和声明](vendor/kimiwork-plus/README.md)
 
 [插件技术说明](TECHNICAL.md)

@@ -42,12 +42,14 @@
 | Settings page | Open/close the window, see its real state, pick a layout, set the reading interval, choose accounts and their order for the window, and manage the Claude Code status line. |
 | Account awareness | Disabled providers, keys, logins and subscription plugins are filtered out; new accounts can be included without reconfiguring everything. |
 | Today’s tokens | Optional: after each account’s quota, the total tokens used today (input + output), formatted as `389M`, `3.98M`, `39.8M` or `1.91B`. Toggle it in settings. |
-| Desk pet | An optional transparent companion window: five characters (Chubby Fish, Cool Cousin, Goku, Saitama, Gojo) and 14 actions — hops, dashes outside the HUD, peeks from behind it, spins, sleeps and waves. It scales with the panel. |
+| Desk pet | An optional transparent companion with six characters (Dafeiyu, Tom, Bugs Bunny, Droopy, Muscles Mouse, Reginald Fox), each with 18–24 action triggers — walking, running, leaping out of the window, peeking or hiding behind it, sleeping, waving, spinning, dancing and signature actions. There are 123 trigger keys in total, backed by 66 distinct animated clips; triggers that reuse a clean clip plus native window motion are marked as aliases in the manifest and attribution. Plays HEVC-alpha MOV in WKWebView and WebM in browsers. It scales with the HUD (small/medium/large), has a calm/normal/playful activity setting, and can be allowed or barred from leaving the window. The pet rotates continuously through its actions in shuffled rounds (actions play back-to-back, with an idle rest only after a full round; aliases that just replay the idle clip are skipped so it does not look like a reset), and clicking the character advances the same rotation immediately. Drag it to pick it up (it drops back onto the HUD), right-click for a native menu (switch character, quiet mode, random trick, hide), and it peeks curiously when fresh quota data arrives. |
 | About this machine | The settings page shows the plugin version, service and gateway ports, install/state paths, runtime, system, language and status-line mode, and copies a diagnostic block. |
 | Honest readings | Old readings, unknown timestamps, failed refreshes and offline fallbacks stay visibly marked and dated instead of being presented as fresh. |
 | Automatic vendor refresh | When the newest reading is older than the chosen interval (5/10/15/30 minutes, or off), the plugin asks Magpie to poll the vendors for quotas and usage — at most once a minute, and never while another refresh is running. |
 | Claude Code status line | Append quotas, replace only recognizable quota spans while preserving the rest of a HUD, create a fresh status line, or restore the original configuration. Falls back to the last successful read when the gateway is unreachable. |
 | Follows Magpie’s language | The window, settings page, launcher and native context menu follow Magpie’s language setting: English, Simplified Chinese, Traditional Chinese, Japanese, German. |
+
+> Desk-pet character assets and their licences are listed in [docs/pets/ATTRIBUTION.md](docs/pets/ATTRIBUTION.md). The chibi Dafeiyu comes from PC2005-cloud/dsh-pet (character CC BY-NC-SA 4.0, attribution/non-commercial); Tom, Bugs Bunny, Droopy, Muscles Mouse and Reginald Fox are publicly sourced copyrighted character clips for local demonstration only — not licensed for redistribution or commercial use.
 
 ### For OpenCode users
 
@@ -102,6 +104,7 @@ The settings page is served by the plugin itself at `http://127.0.0.1:3483/setti
 - **Window**: open/close, actual running state, layout, reading interval, automatic refresh, background and content opacity.
 - **Accounts**: choose which accounts appear and in what order; **auto-show every account** keeps new accounts included.
 - **Status line**: tick accounts, order them with ↑/↓, save a draft, then append / replace / create / restore.
+- **Desk pet** (its own card in settings): show/hide, six characters, size (small/medium/large), activity (calm/normal/playful), and whether it may leave the window's area.
 
 ![Settings page](https://raw.githubusercontent.com/biedongbin/magpie-quota-hud/main/docs/settings.png)
 
@@ -151,7 +154,8 @@ The floating window, settings page, browser launcher and the native right-click 
 ## Development
 
 - Runtime: Bun (Magpie’s plugin host) and Node.js ≥ 18 for the tests.
-- Tests: `TOKEN_HUD_SOURCE=/path/to/token-hud node --test test/*.test.mjs` — 106 tests covering the service, state, quotas, status line and native helper.
+- Tests: `TOKEN_HUD_SOURCE=/path/to/token-hud node --test test/*.test.mjs` — 113 tests covering the service, state, quotas, status line, desk-pet media/settings and native helper (112 pass / 1 skip in the standard local run).
+- Restart after a local plugin install: `scripts/restart-magpie.sh` (symlinked as `~/.local/bin/magpie-hud-restart`) writes a **one-shot** LaunchAgent, quits Magpie, stops the old float helper, relaunches Magpie and restores the Quota HUD window. Do not use `launchctl submit` for this; launchd re-runs submitted jobs and would restart Magpie in a loop. Log: `~/Library/Logs/magpie-hud-restart.log`.
 - Architecture, threat model and audit notes: [docs/architecture.md](https://raw.githubusercontent.com/biedongbin/magpie-quota-hud/main/docs/architecture.md).
 
 ## Release notes

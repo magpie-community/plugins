@@ -29,11 +29,12 @@ no install-time hook, so each install is one command; both are covered below.
   following live theme changes. UI text is set in Inter for Latin and
   思源黑体 (Noto Sans SC) for Chinese, both bundled under the SIL OFL.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
-- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with ten tools:
-  list and register projects, read a board, create/edit/delete tasks, add
-  comments, and three intent tools (`start_task`,
-  `request_confirmation`, `complete_task`) that move a task through the
-  workflow for agents. A stdio entry remains for command-only clients.
+- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with eleven
+  tools: list and register projects, read a board, create/edit/delete tasks,
+  add comments, and four intent tools (`start_task`,
+  `request_confirmation`, `confirm_task`, `complete_task`) that move a task
+  through the workflow for agents. A stdio entry remains for command-only
+  clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
   writes it into the agents you choose.
 - **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
@@ -262,9 +263,10 @@ an error asking for one.
 | `update_task` | Edit an existing task's title, description, or priority; there is no `status` argument |
 | `add_comment` | Append a comment to a task |
 | `delete_task` | Delete a task and its comments; use it when the user asks to drop a task |
-| `start_task` | Start work: To Do → In Progress (a no-op when already In Progress); a 待确认 task moves only with `userConfirmed: true`, after the user confirmed |
+| `start_task` | Start work: To Do → In Progress (a no-op when already In Progress); a 待确认 task is rejected and the error points at `confirm_task` — it no longer takes `userConfirmed` |
 | `request_confirmation` | Ask the human to decide: To Do/In Progress → 待确认; `question` is required and recorded as a comment |
-| `complete_task` | Finish delivered work: In Progress → the task is deleted; `summary` is optional and only echoed in the result; rejected from To Do ("start it first") and from 待确认 ("waiting for the user's confirmation") |
+| `confirm_task` | Apply the user's confirmation: 待确认 → To Do, only after the user actually answered the pending question (`userConfirmed: true` required, set only then); the optional `comment` records their answer; only applies to a task in 待确认 |
+| `complete_task` | Finish delivered work: In Progress → the task is deleted; `summary` is optional and only echoed in the result; rejected from To Do ("start it first") and from 待确认 (confirm it with `confirm_task`, then start it) |
 
 The columns are `confirm` (待确认, the first column: a blocking gate that needs
 a human decision before work can continue), `todo` (待办), and `in-progress`
@@ -277,23 +279,27 @@ them on the board.
 | You want | Call | Result |
 | --- | --- | --- |
 | begin work | `start_task` | 待办 → 进行中 (no-op if already there) |
-| resume after the user confirmed | `start_task` with `userConfirmed: true` | 待确认 → 进行中 |
+| apply the user's confirmation | `confirm_task` with `userConfirmed: true` | 待确认 → 待办; the optional `comment` records the user's answer |
 | ask for a decision | `request_confirmation` with `question` | 待办/进行中 → 待确认, the question recorded as a comment |
 | finish delivered work | `complete_task` | 进行中 → deleted |
 
 `confirm` is never a "done, please review/sign off" state, and completed work
 is deleted rather than parked somewhere; finished work never enters 待确认.
 Waiting in 待确认 does not lock the task: while it waits, its comments can be
-read, added, and deleted, and its title/description/priority can be edited
-(the agent may need to analyse the comments). Only the user's confirmation lets
-it leave, via `start_task` with `userConfirmed: true`; without that flag the
-call is an error.
+read and added, and its title/description/priority can be edited (the agent may
+need to analyse the comments). Only the user's confirmation lets it leave, via
+`confirm_task` with `userConfirmed: true`; the task returns to 待办, and
+`start_task` enters work again. `start_task` no longer takes `userConfirmed`:
+a 待确认 task is rejected with an error pointing at `confirm_task`, and a
+legacy `userConfirmed` argument returns a migration error.
 
 For example: `request_confirmation` with
 `{"project":"stock","taskId":"TASK-1","question":"Which date should we launch on?"}`,
-then after the user answers, `start_task` with
-`{"taskId":"TASK-1","userConfirmed":true}`, and when the work is delivered,
-`complete_task` with `{"taskId":"TASK-1","summary":"Shipped the launch post"}`.
+then after the user answers, `confirm_task` with
+`{"taskId":"TASK-1","userConfirmed":true,"comment":"Launch on the 20th"}`,
+then `start_task` with `{"taskId":"TASK-1"}` to resume work, and when the work
+is delivered, `complete_task` with
+`{"taskId":"TASK-1","summary":"Shipped the launch post"}`.
 
 Invalid input and missing tasks come back as MCP tool results with
 `isError: true`, not as protocol errors, so an agent can read and correct them.

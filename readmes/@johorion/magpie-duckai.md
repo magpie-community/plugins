@@ -1,23 +1,6 @@
 # magpie-DuckAI
 
-duck.ai 提供的是匿名对话，这个插件把它接到 magpie —— 注册和 API key 都不需要。
-
-## 功能
-
-- 6 个免登录对话模型，OpenAI 兼容，支持流式与多轮。
-- 支持一次生成一张图片。
-- 纯 Node，零依赖，不装浏览器。
-- 聊天里的图片和文件会转成文字说明，不上传附件。
-
-## 首次使用
-
-上游按出口网络做一次人机验证。在仓库根目录运行：
-
-```bash
-node scripts/trust.mjs
-```
-
-按提示解一次验证。换网络后需要重跑。
+把 DuckAI 接入 magpie。
 
 ## 安装
 
@@ -25,19 +8,16 @@ node scripts/trust.mjs
 magpie plugin add github:Johorion/magpie-DuckAI
 ```
 
-## 使用
+## 能力
 
-在 provider 列表里选择 Duck.ai，点「无需登录 · 直接启用」。
+- 6 个聊天模型 + 1 个生图模型；支持 `/v1/images/generations`。
+- 浏览器登录/令牌与本机导入；额度卡片。
 
-## 自检
+## 已知限制
 
-在仓库根目录运行：
+- 上游不支持客户端工具调用；错误与状态码按上游原文返回。
+- 细节见 `docs/protocol.md`。
 
-```bash
-node --test
-node scripts/check.mjs
-```
-
-## License
+## 许可
 
 MIT

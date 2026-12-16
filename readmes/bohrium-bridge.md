@@ -2,6 +2,12 @@
 
 将玻尔科学空间的模型网关接入 Magpie / OpenCode。供应商 ID 为 `bohrium`，模型调用使用个人 AccessKey，计费由玻尔按该密钥的付费方式结算。Magpie 每日任务使用独立的 Chrome 网页登录。
 
+## 如何选择玻尔插件
+
+使用个人 AccessKey 时选 `bohrium-bridge`（`bohrium`）。插件通过 `https://open.bohrium.com/openapi/model-gateway/v1` 获取密钥可用的模型，并按模型目录提供 Chat Completions、Responses 和 Anthropic Messages。付费方式取决于密钥设置。模型调用只需 AccessKey，另行登录 Chrome 可启用网页每日任务。
+
+使用玻尔账号登录 Sigma 桌面模型通道时选 [magpie-bohr](https://github.com/aqiu817/magpie-bohr)（`bohr`）。两个插件使用同一玻尔账号时，计入光子的操作可能消耗同一份余额，社区任务进度也属于该账号。
+
 ## 从 npm 安装
 
 在 Magpie 插件页添加 `npm:bohrium-bridge`，或在终端执行以下命令。登录时填写[玻尔模型网关](https://token.bohrium.com)的个人 AccessKey，确认密钥的付费方式后再调用模型。
@@ -81,5 +87,7 @@ Chrome 自行管理该目录下的网页登录，首次请确认选择了正确�
 - [Magpie 社区插件开发规范](https://github.com/magpie-community/plugins#writing-a-package)
 
 ## English
+
+Choose `bohrium-bridge` for the AccessKey-based Model Gateway, a per-key model catalog and native Chat Completions, Responses and Messages. The key's payment settings apply. [magpie-bohr](https://github.com/aqiu817/magpie-bohr) uses a Bohrium sign-in for the Sigma desktop channel. Both plugins can draw on the same account's photon balance and share its community task progress.
 
 Run `magpie plugin add npm:bohrium-bridge` and `magpie plugin login bohrium`. Choose a personal AccessKey from the [Bohrium Model Gateway](https://token.bohrium.com). The host stores the key. Select a model listed under `bohrium/`. For daily tasks, install Chrome and run `magpie quota action bohrium run_daily` to sign in to a dedicated browser profile. Tasks submit real web questions, writing requests and an optional user-provided PDF, which can consume photons. Turn on the plugin's daily check-in in Magpie to schedule subsequent runs.

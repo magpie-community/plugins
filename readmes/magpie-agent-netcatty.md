@@ -60,7 +60,10 @@ magpie plugin add github:Alexhang1314520/magpie-agent-netcatty
 2. **完全退出（`Cmd + Q`）并重新打开一次 Netcatty**：
    - 因 Netcatty 是 Electron 应用，运行期间会锁定其 Chromium `Local Storage/leveldb`；
    - 退出瞬间（~50ms 内），插件会自动将 **Magpie** 自定义供应商、当前模型与思考程度同步写入 Netcatty；
-   - 重新打开 Netcatty 后，在 **设置 → AI → 提供商** 即可看到 **Magpie**，在 Catty Agent 聊天框左下角即可看到当前模型、下拉切换全部 Magpie 模型，以及对应的思考程度芯片。
+   - 重新打开 Netcatty 后，在 **设置 → AI → 提供商** 即可看到 **Magpie**，点模型框右侧的刷新按钮（或打开 Catty Agent 聊天框的模型选择器）即可拉取并切换全部 Magpie 模型，以及看到对应的思考程度芯片。
+
+> **卸载前请先断开连接（Disconnect before uninstalling）**：
+> 如果在保持接入状态下直接删除本插件，Netcatty 中会保留指向 Magpie 网关的 `Magpie` 自定义供应商条目。卸载前请先在 Magpie 中关闭 Netcatty 接入开关（或运行 `magpie netcatty disconnect`），并退出一次 Netcatty 以自动无损还原原有 AI 配置；如已卸载，也可直接在 Netcatty → **设置 → AI → 提供商** 中手动删除 `Magpie` 条目。
 
 ---
 

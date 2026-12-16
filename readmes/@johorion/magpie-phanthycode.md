@@ -9,12 +9,12 @@
 - 浏览器 OAuth 登录，令牌过期自动续期
 - 也可从本机官方桌面端导入短效令牌（只读，不影响桌面端）
 - 模型目录跟随账号，登录后显示当前套餐可用的模型
-- 额度卡片显示积分、临期积分和套餐用量；每日签到自动领取
+- 额度卡片显示积分余额与套餐信息；每日签到自动领取
 
 ## 安装
 
 ```bash
-magpie plugin add github:baijiu666/magpie-PhanthyCode
+magpie plugin add github:Johorion/magpie-PhanthyCode
 ```
 
 ## 使用

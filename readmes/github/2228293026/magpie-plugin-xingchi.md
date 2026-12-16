@@ -249,7 +249,7 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude"}'
 magpie plugin options magpie-plugin-xingchi '{"userAgent":"claude-cli/2.1.327 (external, cli)"}'
 
 # Codex CLI（下面的版本号应和本机 `codex --version` 一致）
-magpie plugin options magpie-plugin-xingchi '{"userAgent":"codex_cli_rs/0.177.4"}'
+magpie plugin options magpie-plugin-xingchi '{"userAgent":"codex_cli_rs/0.178.0"}'
 ```
 
 可用预设：
@@ -266,16 +266,16 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"codex_cli_rs/0.177.4"
 | `roo` | `Roo-Code/3.0.0` |
 
 其他预设的客户端名和版本格式来自各客户端自己的 UA 构造方式。当前本机 Codex CLI 为
-`0.177.4`，可按 `codex --version` 的结果填写实际版本。
+`0.178.0`，可按 `codex --version` 的结果填写实际版本。
 
 不选时的行为：
 
 - 上游 agent 自带的 UA 若在白名单里就**原样保留**（例如 Claude Code 的
-  `claude-cli/2.1.327 (external, cli)` 或 Codex CLI 的 `codex_cli_rs/0.177.4`），网关看到的仍是真实客户端；
+  `claude-cli/2.1.327 (external, cli)` 或 Codex CLI 的 `codex_cli_rs/0.178.0`），网关看到的仍是真实客户端；
 - 否则替换成默认的 `opencode/2.5.0`，满足网关要求的最低版本；
 - 若选中的 UA 被网关 403 拒绝（`client_not_allowed`），插件自动用默认 UA 重试一次。
 - 若网关明确说明不支持无头批处理，插件不会换客户端身份重试；需改用其允许的交互式客户端。
-- `gpt-6.3-astra` 是例外：模型请求和工具能力探测固定使用 `codex_cli_rs/0.177.4`，不受入站 UA 或 `userAgent` 覆盖影响；这条路径不会再回退成 OpenCode。
+- 所有 `gpt-*` 和 `codex-*` 模型的请求与工具能力探测统一保留入站 Codex CLI UA；没有可识别的 Codex UA 时使用当前最新版 `codex_cli_rs/0.178.0`。这些路径不受 `userAgent` 覆盖影响，也不会回退成 OpenCode。GPT-6.2 Sol 在 2026-12-15 开始拒绝旧默认客户端身份。
 
 #### 默认 UA 会被单独拉黑
 
@@ -293,12 +293,11 @@ magpie plugin options magpie-plugin-xingchi '{"userAgent":"codex_cli_rs/0.177.4"
 都会 403。当前默认值已提到 `opencode/2.5.0`（见 issue #13 的实测定位）。
 自选 `userAgent` 时请挑一个当前实测可用的新版本，不要沿用旧版本号。
 
-#### GPT-6.3 Astra 的客户端身份
+#### GPT 与 Codex 模型的客户端身份
 
-网关对 `gpt-6.3-astra` 另有客户端身份校验。同一个请求只把 UA 换为
-`codex_cli_rs/0.177.4` 曾返回 200；插件因此对该模型的普通请求、分组请求和工具探测统一采用这条身份策略，忽略全局 UA 覆盖。模型列表接口没有具体模型 ID，仍使用通用 UA。
+网关会拒绝过期 Codex UA。插件对所有 `gpt-*` 和 `codex-*` 的普通请求、分组请求和工具探测统一采用当前 Codex CLI 身份。入站 UA 低于 `0.178.0` 时更新到该版本，较新版本原样保留。模型列表接口没有具体模型 ID，仍使用通用 UA。
 
-在当前本地 Magpie 路由中，仅更换请求方传入的 UA 仍得到 403；让插件按模型设置出站身份后，同一请求返回 200。若网关明确拒绝无头模式或账号环境，插件不会尝试通过冒充其他身份绕过限制。
+在当前本地 Magpie 路由中，GPT/Codex 模型由插件统一设置出站 Codex CLI 身份。若网关明确拒绝无头模式或账号环境，插件不会尝试通过冒充其他身份绕过限制。
 
 注意：`insufficient dedicated balance for this group` 也是 403，但那是分组专属额度为 0，
 换 UA 无解，与客户端门禁无关。
@@ -766,7 +765,7 @@ magpie usage --csv --provider xingchi --last 2h
 | `CONNECTION_RESET`、`CLIENT_DISCONNECTED` | 连接被重置 / 客户端自己断开 | v0.5.3 起连接级失败会在响应头之前自动重发一次；客户端断开不重发 |
 | `400` + `chat_completions_disabled` | 请求到达了星驰已停用的 Chat 接口，不能据此判定密钥无效 | [核对入口和协议](#2-responses-协议)。经 Magpie 时用 `magpie model apis xingchi` 检查；若只有 Responses 一个接口，保留 `auto` 即可 |
 | `403` + `insufficient dedicated balance for this group` | 该分组专属额度为 0 | 不是客户端问题，充值或换分组 |
-| `403` + `仅支持最新交互式官方编程客户端` | 客户端身份或交互模式被拒 | 普通模型先用真实且受支持的 UA；`gpt-6.3-astra` 已固定使用 Codex 身份。明确提示无头/身份缓存时，需满足网关的交互客户端限制，不能靠改 UA 解决 |
+| `403` + `仅支持最新交互式官方编程客户端` | 客户端身份或交互模式被拒 | 所有 `gpt-*` 与 `codex-*` 请求使用当前 Codex CLI UA；明确提示无头或账号环境时，仍需满足星驰的客户端限制 |
 | `404 MODEL_NOT_SUPPORTED_BY_GROUP`、`502 ACCOUNT_MODEL_UNAVAILABLE` | 清单里有、你这个分组不提供该模型 | 换有该模型的分组，或用别的模型 |
 | 记录里**查不到**这一笔 | 请求没到 Magpie | 问题在客户端或它的网络层 |
 

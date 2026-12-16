@@ -2,6 +2,16 @@
 
 在 Magpie 中管理 Z-API 账号，把已有 API Key 提供的模型接入 Claude Code、Codex 等客户端。插件由本仓库独立维护，通过 GitHub Releases 分发。
 
+## 用 Codex 选 Ultra
+
+账号已有 Z-API 第 48 组的 `gpt-6.3-astra` 时，选择这条线路，再在 Codex 的推理菜单选择 **Ultra**。新装且沿用默认窗口策略的 Magpie 会自动配置 872K，无需另建路由组或编辑配置文件。倍率以账号实际显示为准。其他组的同名模型按各自能力显示。
+
+首次同步会通过本机 Magpie 给这一条 Codex 线路设置窗口。已有自定义窗口或压缩策略时保留原值，可能仍提前压缩。插件不会替你选择付费档位、修改官方订阅或切换其他模型。[使用条件与撤销](docs/GUIDE.md#codex-的-ultra-和-872k) · [兼容性与实测](docs/CODEX-AUDIT.md)
+
+## 在 Codex 中使用 Claude
+
+选择账号可用的 Claude 线路即可。Magpie 将 Codex Responses 转成 Anthropic Messages，插件沿用 Claude 协议并复用连接。模型目录未提供窗口时默认 128K，具体能力与费用取决于中转线路。详见[协议和窗口说明](docs/GUIDE.md#codex-调用-claude)。
+
 ## 核心功能
 
 - **按账号选模型**。按模型名或线路搜索，勾选该账号要用的模型。可以单独停用某个 API，或恢复该账号的全部模型。
@@ -13,9 +23,9 @@
 
 ## 快速开始
 
-1. 下载并解压 `.tgz`，在 Magpie「插件 → 添加插件」中选择含 `package.json` 的 `package` 文件夹。[下载安装包](https://github.com/dreamees/magpie-zapi-plugin/releases)
+1. 下载并解压 `.zip` 或 `.tgz`，在 Magpie「插件 → 添加插件」中选择含 `package.json` 的 `package` 文件夹。[下载安装包](https://github.com/dreamees/magpie-zapi-plugin/releases)
 2. 打开「供应商 → Z-API」，选择「账号密码登录」或「打开浏览器登录」。新用户可以点击「立即注册」。[注册 Z-API](https://api.zicc.cc/register?aff=S6HWZVHQ8SGP)
-3. 登录后点「重新获取模型」，再到「Agent」页为 Claude Code 或 Codex 选择模型。如果目录为空，先在 Z-API 确认该账号已有可用的 API Key。
+3. 登录后等待自动同步。如果看不到新模型，点「重新获取模型」。到「Agent」页为 Claude Code 或 Codex 选择模型。如果目录为空，先在 Z-API 确认该账号已有可用的 API Key。
 
 ## 更多说明
 

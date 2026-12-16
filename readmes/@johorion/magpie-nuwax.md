@@ -1,15 +1,24 @@
-# 女娲 Nuwax（magpie）
+# magpie-nuwax
 
-女娲 Nuwax 的 magpie 供应商：纯 HTTP 接入 nuwax.com，支持浏览器登录、ticket 导入、智能体对话与额度查询。
+女娲 Nuwax 的 magpie 渠道插件，运行期纯 HTTP。
 
 ## 安装
 
-```sh
+```bash
 magpie plugin add github:Johorion/magpie-nuwax
 ```
 
 ## 能力
 
-- 纯 HTTP 接入，不启动桌面端进程
-- 浏览器登录 / ticket 导入
-- 智能体对话与额度查询
+- 浏览器登录（密码/验证码/扫码）与从本机导入。
+- 云端智能体会话聊天，流式/非流式。
+- 图片与视频输入；模型目录实时刷新；积分额度卡片与导出账号。
+
+## 已知限制
+
+- 上游不支持客户端工具调用；音频输入不支持。
+- 细节见 `docs/protocol.md`。
+
+## 许可
+
+MIT
