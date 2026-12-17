@@ -120,19 +120,21 @@ doubao auth status    # 想确认的话，这条能看出登没登上
 | --- | --- | --- | --- |
 | 自动 | 小额免费 | 256K | 免费 |
 | 豆包 2.1 Lite | 限时优惠 0.01x | 256K | 免费 |
-| DeepSeek V4.1 Flash | 限时优惠 0.01x | 300K | 免费 |
-| Kimi K3.1 Pro | 0.95x | 300K | 免费 |
-| Kimi K3.1 Pro 高速 | 1.44x | 300K | 免费 |
-| Kimi K3 | 1.48x | 300K | 免费 |
-| GLM 5.3 | 0.80x | 300K | 免费 |
-| GLM 5.3 Flash | 0.08x | 300K | 免费 |
-| DeepSeek V4 Pro | 0.46x | 300K | 免费 |
+| DeepSeek V4.1 Flash | 限时优惠 0.01x | 1M | 免费 |
+| Kimi K3.1 Pro | 0.95x | 1M | 免费 |
+| Kimi K3.1 Pro 高速 | 1.44x | 1M | 免费 |
+| Kimi K3 | 1.48x | 1M | 免费 |
+| GLM 5.3 | 0.80x | 1M | 免费 |
+| GLM 5.3 Flash | 0.08x | 1M | 免费 |
+| DeepSeek V4 Pro | 0.46x | 1M | 免费 |
 | Qwen 3.8 Flash | 0.05x | 300K | 订阅 |
-| Qwen 4 Max | 新上线 0.47x | 300K | 订阅 |
+| Qwen 4 Max | 新上线 0.47x | 1M | 订阅 |
 | Qwen 3.8 Max | 0.74x | 300K | 订阅 |
 | 豆包 2.1 Pro | 0.65x | 256K | 订阅（`need_upgrade`，当前不暴露） |
 
 前 9 个是内置基线，任何账号都能用。后面 4 个靠服务端下发——菜单按账号给，订阅账号能拿到，免费和飞书账号拿不到，就退回基线那 9 个。
+
+**一批模型已经开放 1M 上下文。** 豆包工作网页版给 `DeepSeek V4.1 Flash` / `V4 Pro`、`GLM 5.3` / `5.3 Flash` / `5.4`、`Kimi K3.1 Pro` / `Pro 高速` / `K3`、`Qwen 4 Max`、`MiMo V2.6 Flash` 的上下文选择器加了 256K / 300K / 1M 三档。切到 1M 时 `model_extra_params` 不变，只在 `model_config` 里多带一个 `memory_profile_key: "1m"`。插件照同样的形状发，同时把它们对 magpie 声明的 `limit.context` 扩到 1000000——不扩的话 agent 不会把超过 300K 的会话发进来。如果在线菜单下发了 `context_length_config.option_list` 且带 `1m`，以它为准（服务端收回档位就不会误发）；拿不到这份列表时才用内置的已知模型表兜底。
 
 **倍率越低越省额度。** `DeepSeek V4.1 Flash` 和 `豆包 2.1 Lite` 是 0.01x，跑同样的量只扣百分之一的额度，日常优先用这两个；`Kimi K3` 是 1.48x，一倍半的价。
 
@@ -272,9 +274,11 @@ POST /alice/ug/campaign/landing/checkin  {"scene":"pc_incentive_task_mvp_v3"}
 
 上游不提供缓存命中数据（`usage` 里没有 `cached_tokens`）。插件按「这一轮没重发的部分」估算一个值填给客户端，但豆包实际计费不看这个——它的额度是按次扣的。
 
-模型上下文里报的 `limit.context` 是账号实际窗口（DeepSeek 系 300K，豆包系 256K）。
+模型上下文里报的 `limit.context` 是账号实际窗口（2026-12 起 DeepSeek V4.1 Flash / V4 Pro、GLM 5.3 / 5.3 Flash / 5.4、Kimi K3 系、Qwen 4 Max、MiMo V2.6 Flash 已开放 1M，其余 256K/300K）。1M 档通过 `model_config.memory_profile_key: "1m"` 切换，和网页版选择器的请求形状一致；在线菜单的 `context_length_config` 优先，离线基线才用已知模型表判断。
 
 Linux 支持只在「粘贴 Cookie」这条路上验过。
+
+走网页接口的模型跑在豆包的云端沙箱里：服务端会告诉模型它在 `/home/user/Doubao/chats/<id>`（工作区 `/home/user/.super_doubao/super-doubao-runtime/workspace`），请求体里没有能覆盖这个路径的字段。模型可能因此声称读不到本地文件，甚至编造 `ls` 的结果——要碰本机文件就用 `acp-` 开头的模型（见上面 0.6.0-rc.1 的说明）。
 
 ## 路径
 

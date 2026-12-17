@@ -8,7 +8,7 @@
 
 ## 核心能力
 
-1. **Microsoft 365 Copilot 网页版桥接（Provider + 本地网关 `127.0.0.1:14330`）**
+1. **Microsoft 365 Copilot 网页版桥接（Provider + 本地网关 `127.0.0.1:14332`）**
    - 通过 Chromium CDP（默认 `29230`）驱动本机 Chrome / Edge 中的 `copilot.cloud.microsoft/chat/` 标签页，不抓取或重放 Microsoft Cookie。
    - 兼容 OpenAI Chat Completions（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）和 Anthropic Messages（`/v1/messages`），支持流式 SSE 与工具调用桥接（Tool Call Bridge）。
    - 支持按请求模型 ID 自动切换顶部 `#gptModeSwitcher` 模型档位（`copilot-web-auto`、`copilot-gpt-quick`、`copilot-gpt-deep`、`copilot-claude-sonnet`、`copilot-claude-opus`）。
@@ -20,6 +20,8 @@
 
 ## 3 步快速开始
 
+> 从旧版升级：网关默认端口由 `14330` 改为 `14332`，请同步更新外部客户端。独立启动时会迁移旧版保存的默认值；显式设置的 `PORT` 或 Magpie 端口选项仍优先。
+
 1. **安装插件**：
    ```bash
    magpie plugin add copilot-mcp-bridge
@@ -29,12 +31,12 @@
 2. **打开并登录 Copilot**：在 Magpie 侧边栏打开 **Copilot MCP Bridge**，点击 **「打开 Copilot 网页」**，在弹出的 Chrome / Edge 窗口中登录 `https://copilot.cloud.microsoft/chat/`。
 3. **开始使用**：
    - 在 Magpie 中直接选用 `copilot-mcp-bridge` 下的模型；
-   - 或在 Cherry Studio / Claude Code / Codex 中填入 OpenAI 地址 `http://127.0.0.1:14330/v1`（Anthropic 地址 `http://127.0.0.1:14330`）及控制台里的 `cmb_...` 访问密钥；
+   - 或在 Cherry Studio / Claude Code / Codex 中填入 OpenAI 地址 `http://127.0.0.1:14332/v1`（Anthropic 地址 `http://127.0.0.1:14332`）及控制台里的 `cmb_...` 访问密钥；
    - 如需把本地项目暴露给网页端 AI，在侧边栏切换到 **「工作区 MCP (Coding Tools)」** 标签页，填入目录、选好权限模式与认证方式，点击启动 Cloudflare 临时隧道并复制端点即可。
 
 ## 安全说明
 
-- 本地网关仅绑定 `127.0.0.1:14330`，校验 `Host` 与 `Origin`，拦截跨站请求；POST 接口强制要求 `application/json`；`/v1/*` 默认要求 `cmb_...` API Key；`/health` 不返回任何密钥或公网 MCP 地址。
+- 本地网关仅绑定 `127.0.0.1:14332`，校验 `Host` 与 `Origin`，拦截跨站请求；POST 接口强制要求 `application/json`；`/v1/*` 默认要求 `cmb_...` API Key；`/health` 不返回任何密钥或公网 MCP 地址。
 - 关闭插件选项 `local_proxy` 会立即停止本地网关、MCP 服务与 Cloudflare 隧道。
 - 工作区 MCP 工具与公网隧道均默认关闭；工作区路径经 `realpath` 严格校验，阻止 `..` 与符号链接越权。
 - 不读取 Magpie 登录库或其他应用的凭据文件。

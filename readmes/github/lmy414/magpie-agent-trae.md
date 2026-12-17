@@ -36,7 +36,7 @@
 
 ## 兼容性与双通道验证
 
-插件以只读方式扫描 Trae CN 的原生库，再用 AES-256-GCM 编码本地桥接令牌和空 SK。Windows 3.4.33 从 `harness.dll` 读取全部参数。旧版 Windows 还使用 `ai_agent.dll`。编码参数仅在运行时读取。
+插件以只读方式扫描 Trae CN 的原生库，再用 AES-256-GCM 编码本地桥接令牌和空 SK。Windows 3.4.33、3.4.37 和 3.4.38 从 `harness.dll` 读取全部参数。旧版 Windows 还使用 `ai_agent.dll`。编码参数仅在运行时读取。
 
 macOS 版 Trae CN 3.4.32 只需 `libharness.dylib`。旧版随附 `libai_agent.dylib` 时，插件会同时检查两个库。
 
@@ -57,6 +57,8 @@ macOS 版 Trae CN 3.4.32 只需 `libharness.dylib`。旧版随附 `libai_agent.d
 | Windows 3.4.25 | 2.3.108162 | 已验证 4 个现有模型的后台同步和 Trae 账户目录回读 |
 | Windows 3.4.28 | 2.3.110868 | 已核验双 DLL SHA-256、本地登录会话读取、4 个现有模型目录回读及 `ak` 密文解密 |
 | Windows 3.4.33 | 2.3.116726 | 已核验单 DLL SHA-256、原生编码结果、本地凭据解密及账户目录只读查询 |
+| Windows 3.4.37 | 2.3.118797 | 已核验单 DLL SHA-256、空目录验证、模型菜单和断线后重试 DeepSeek 对话 |
+| Windows 3.4.38 | 2.3.119685 | 已核验单 DLL SHA-256、账户目录和 DeepSeek 流式对话 |
 | macOS 3.4.20 | — | 审阅者验证模型新增和移除，确认客户端文件未改动，应用代码签名仍有效 |
 | macOS 3.4.28 | — | 已核验双 dylib SHA-256、凭据派生、4 个现有模型目录回读及一次对话请求 |
 | macOS 3.4.32 | — | 按 `libharness.dylib` 的 SHA-256 核验构建。自动化测试覆盖单库解析和严格模式下的安装识别 |
@@ -91,7 +93,7 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 先安装并登录 Trae CN，在 Magpie 中配置可用模型，然后从 GitHub Release 安装插件：
 
 ```sh
-magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"
+magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.6"
 ```
 
 ### 版本检查与手动升级
@@ -109,9 +111,9 @@ magpie-trae update           # 检查并交给 Magpie 安装最新 Release 标�
 
 | 方式 | 命令 | 用途 |
 | --- | --- | --- |
-| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"` | 默认方式，安装正式发布版本 |
+| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.6"` | 默认方式，安装正式发布版本 |
 | 跟踪主分支 | `magpie plugin add "github:lmy414/magpie-agent-trae"` | 跟随 `main` 分支，可配合 `magpie plugin update` 拉取最新提交 |
-| 离线包 | 下载 `magpie-agent-trae-0.4.5.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
+| 离线包 | 下载 `magpie-agent-trae-0.4.6.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
 
 发布页提供 `.tgz` 和 `SHA256SUMS.txt`：[Releases](https://github.com/lmy414/magpie-agent-trae/releases)
 
@@ -207,6 +209,12 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 ## 诊断与状态文件
 
 运行 `magpie-trae status` 查看桥接与同步状态，运行 `magpie-trae models` 查看模型。`~` 指当前用户主目录，Windows 上对应 `%USERPROFILE%`。
+
+如果 Trae 报 `4028`，请展开错误详情。`sync.state` 为 `synced` 只表示目录已同步。在 Trae 发消息前后各查一次 `http://127.0.0.1:3498/health`，对比 `received` 和 `lastInbound`。
+
+- `-102` 表示连接遭拒。确认 Magpie 在运行，且 Trae 使用的端口与插件一致。插件进程仍在运行时，监听意外关闭后会自动重试。若 `status` 仍报 `bridge_connection_refused`，请重启 Magpie。若报 `bridge_port_in_use`，请检查端口占用。
+- 如果 `received` 没有增加，请检查 Trae 所在环境能否访问本机桥接。远程环境的 `127.0.0.1` 指向该环境自身。
+- 如果本次请求返回 `401 local_auth_invalid`，请重新选择同步的模型。手动配置时使用 `magpie-trae setup` 输出的桥接标记。请勿将 Magpie 网关密钥填入 Trae。
 
 | 文件 | 位置 | 内容 |
 | --- | --- | --- |

@@ -5,8 +5,8 @@
 ## 功能特性
 
 - **三种登录方式**：
-  1. **浏览器登录 EMRank（推荐）**：点击后自动弹出独立 Chromium 内核窗口（支持 Chrome / Edge / Brave / Arc / Chromium / Vivaldi），支持 **LinuxDo 授权登录** 或 **账号密码登录**。登录成功后窗口自动关闭，自动读取现有可用 API Key（若无则创建 `magpie-auto` 密钥），并解锁余额看板与每日自动签到。
-  2. **粘贴 Session Cookie**：适合无桌面浏览器的服务器 / Docker 环境，粘贴 `__Host-gateway_session` 即可同样支持自动取 Key、查额度与签到。
+  1. **浏览器登录 EMRank（推荐）**：点击后以无调试端口的普通浏览器模式弹出独立 Chromium 窗口（支持 Chrome / Edge / Brave / Chromium / Vivaldi / Arc），避免触发 `navigator.webdriver` 导致 LinuxDo 的 Cloudflare 人机验证无限循环。支持 **LinuxDo 授权登录** 或 **账号密码登录**；登录成功后窗口自动关闭并在后台校验会话、读取现有可用 API Key（若无则创建 `magpie-auto` 密钥），解锁余额看板与每日自动签到。
+  2. **粘贴 Session Cookie**：适合无桌面浏览器的服务器 / Docker 环境，或当前网络/IP 下 Cloudflare 验证持续阻拦时，从日常默认浏览器登录后按 F12 复制 `__Host-gateway_session` 即可同样支持自动取 Key、查额度与签到。
   3. **仅使用 API Key**：仅填写 EMRank API Key，支持调用 `/v1/models`、`/v1/embeddings`、`/v1/rerank`、`/v1/decisions`。
 - **每日自动签到（`auth.checkin`）**：
   - 自动查询 `GET /api/account/check-ins` 状态（`ready` / `already_claimed` / `before_open`），可签到时自动携带 `X-Gateway-CSRF: 1` 调用 `POST /api/account/check-ins` 领取每日 Token 奖励。
@@ -35,7 +35,11 @@ magpie plugin add ./magpie-emrank-plugin
 
 ### 2. 登录 EMRank
 
-在 Magpie 界面点击 **EMRank** → 选择 **「浏览器登录 EMRank（推荐：自动取 Key、查额度与每日签到）」**，在弹出的窗口中用 LinuxDo 或账号密码登录即可，无需手动复制粘贴任何密钥或 Cookie。
+在 Magpie 界面点击 **EMRank** → 选择 **「浏览器登录 EMRank（推荐：持久化记住 LinuxDo 登录态、自动取 Key 与签到）」**，在弹出的窗口中按提示完成 Cloudflare 人机验证并用 LinuxDo 或账号密码登录即可，无需手动复制粘贴任何密钥或 Cookie。
+
+若遇以下情况：
+- 在 macOS 上手动关闭登录窗口但后台未立即结束，可按 `Cmd+Q` 完全退出该窗口；
+- 若当前网络/IP 环境导致 Cloudflare 验证持续要求重试，可关闭窗口并改用 **「粘贴 Session Cookie」**（在日常已登录 LinuxDo 的默认浏览器中打开 `https://emrank.tech` 并复制 `__Host-gateway_session`）。
 
 若自定义了便携版浏览器路径，可通过插件选项指定：
 

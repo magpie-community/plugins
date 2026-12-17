@@ -14,9 +14,13 @@
 
 首次同步会通过本机 Magpie 给这一条 Codex 线路设置窗口。已有自定义窗口或压缩策略时保留原值，可能仍提前压缩。插件不会替你选择付费档位、修改官方订阅或切换其他模型。[使用条件与撤销](docs/GUIDE.md#codex-的-ultra-和-872k) · [兼容性与实测](docs/CODEX-AUDIT.md)
 
+## 1M 长上下文
+
+在 Z-API 插件选项中分别打开 Claude 1M 和 GPT 1M，保存并获取模型。新会话按所选线路读取窗口。原 128K 目录在 Codex 按 95% 折算时会显示约 122K，1M 预设同样折算后约 950K。第 48 组的 Astra 仍保留 872K 与 Ultra。预设不会自动勾选其他模型、切换账号或取消上游限制。[支持的型号与分组](docs/GUIDE.md#支持-1m-的线路)
+
 ## 在 Codex 中使用 Claude
 
-选择账号可用的 Claude 线路即可。Magpie 将 Codex Responses 转成 Anthropic Messages，插件沿用 Claude 协议并复用连接。目录未注明窗口时默认 128K。第 6、38 组可为 Fable 5.2 与 Haiku 5.5 选用「Claude 1M · 长上下文预设」。该选项会提高客户端预算，实际接收长度和长文本费用由中转商决定。详见[协议和窗口说明](docs/GUIDE.md#codex-调用-claude)。
+选择账号可用的 Claude 线路即可。Magpie 将 Codex Responses 转成 Anthropic Messages，插件沿用 Claude 协议并复用连接。目录未注明窗口时默认 128K。第 6、38 组符合条件的 Opus、Sonnet、Fable、Haiku 可选用「Claude 1M · 长上下文预设」。该选项会提高客户端预算，实际接收长度和长文本费用由中转商决定。详见[协议和窗口说明](docs/GUIDE.md#codex-调用-claude)。
 
 ## 核心功能
 

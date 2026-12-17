@@ -14,7 +14,11 @@ A custom provider with Sail’s API URL and your key is enough for foreground ch
 - **Service tiers in routing groups.** Add Kimi ASAP and Kimi Flex as separate members with the same Sail credentials. Choose ASAP for interactive conversations or Flex for background work.
 - **Balance history.** The plugin retrieves the balance, and Magpie plots successive readings. When Sail supplies an organization or account identifier, the plugin passes it to Magpie so it can group keys for the same account.
 
-## Model pricing
+## Model discovery and pricing
+
+When Magpie refreshes the catalog, the plugin reads models, supported tiers and prices from Sail’s `/v1/models`. If a price is missing, it checks [Sail’s public pricing table](https://docs.sailresearch.com/pricing.md) without sending your API key. If the refresh fails, Magpie can keep the last successful list. The plugin includes a snapshot for offline use.
+
+Run `magpie provider refresh sail-research` to refresh manually. If a new model is missing from the picker, check which models Magpie exposes in the provider settings.
 
 Magpie’s model catalog shows Sail’s published rates for input, cached input and output in USD per million tokens. Pinned entries show the price for their tier. Unpinned entries show the configured default tier’s price; Flex-only models always show Flex pricing.
 
@@ -25,7 +29,7 @@ In tests with Kimi K3.1 Pro on Magpie 0.1.5629, the request ledger recorded the 
 Create an API key in the Sail console. Run these commands and enter the key at Magpie’s login prompt.
 
 ```sh
-magpie plugin add 'github:Toby-Shi-cloud/magpie-sail-research#v1.0.2'
+magpie plugin add 'github:Toby-Shi-cloud/magpie-sail-research#v1.1.0'
 magpie plugin login sail-research
 ```
 
@@ -43,6 +47,6 @@ magpie group add sail-mix models=sail-research/moonshotai/Kimi-K3.1-Pro:asap,sai
 
 **Flex stores the response at Sail.** To retrieve it by ID, the plugin sends `background: true` and `store: true`, overriding an explicit `store: false` from the client. If your data policy prohibits server-side response storage, avoid Flex, including unpinned models while Flex is the default. ASAP and Balanced forward `store: false` to Sail. Sail determines the actual retention policy.
 
-The plugin gets the current account’s key from Magpie’s credential interface and sends inference requests and balance queries to `https://api.sailresearch.com`. Inference requests include the messages, attachment content and tool arguments supplied to the model. The plugin rejects HTTP redirects. Its code does not send telemetry or write keys or conversations to files. Magpie manages its own credential storage and request history.
+The plugin gets the current account’s key from Magpie’s credential interface and sends model list queries, inference requests and balance queries to `https://api.sailresearch.com`. Inference requests include the messages, attachment content and tool arguments supplied to the model. The plugin rejects HTTP redirects. Its code does not send telemetry or write keys or conversations to files. Magpie manages its own credential storage and request history.
 
 [Request forwarding and tier selection](./provider.js) · [Authentication and balance queries](./api.js) · [Protocol middleware](./storage.middleware.js) · [MIT license](./LICENSE)
