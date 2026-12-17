@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
@@ -498,10 +498,70 @@ function kimiExecutable({platform=process.platform,env=process.env,home=os.homed
   if(!executable)throw Error('找不到 Kimi 桌面版可执行文件；请安装 Kimi，或设置 KIMI_DESKTOP_EXECUTABLE。');
   return executable;
 }
+// The cmd.exe escaping algorithm is adapted from node-cross-spawn:
+// https://github.com/moxystudio/node-cross-spawn/blob/master/lib/util/escape.js
+// Copyright (c) 2018 Made With MOXY Lda
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+const cmdMeta=/([()\][%!^"`<>&|;, *?])/g;
+function cmdArgument(value,doubleEscape) {
+  let argument=String(value);
+  if(/[\0\r\n]/.test(argument))throw new Error('a Windows command argument contains a line break or NUL');
+  argument=argument.replace(/(?=(\\+?)?)\1"/g,'$1$1\\"');
+  argument=argument.replace(/(?=(\\+?)?)\1$/,'$1$1');
+  argument=`"${argument}"`.replace(cmdMeta,'^$1');
+  // npm's cmd-shim adds a second cmd expansion pass when forwarding %*.
+  return doubleEscape?argument.replace(cmdMeta,'^$1'):argument;
+}
+// How Kimi is started. A .cmd or .bat on Windows goes through cmd.exe: Node
+// and Bun refuse to spawn one without a shell (EINVAL, since the
+// CVE-2024-27980 fix), and the executable may be one the user named in
+// KIMI_DESKTOP_EXECUTABLE (#2607).
+function kimiSpawnSpec(file,args,platform=process.platform,env=process.env) {
+  if(platform!=='win32'||!/\.(?:cmd|bat)$/i.test(file))return {file,args,options:{}};
+  if(/[\0\r\n]/.test(file))throw new Error('a Windows command path contains a line break or NUL');
+  const doubleEscape=/node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(file);
+  const command=[path.win32.normalize(file).replace(cmdMeta,'^$1'),...args.map(arg=>cmdArgument(arg,doubleEscape))].join(' ');
+  return {file:env.ComSpec||env.COMSPEC||env.comspec||'cmd.exe',
+    args:['/d','/v:off','/s','/c',`"${command}"`],
+    options:{windowsVerbatimArguments:true,windowsHide:true}};
+}
+// The children started through cmd.exe: the Kimi they started is their
+// child, so killing cmd.exe alone leaves it running and holding the profile
+// folder, and the profile cannot be removed.
+const viaCmd=new WeakSet();
 function spawnKimi(args) {
-  const child=spawn(kimiExecutable(),args,{shell:false,stdio:'ignore',detached:process.platform!=='win32'});
+  const executable=kimiExecutable();
+  const spec=kimiSpawnSpec(executable,args);
+  const child=spawn(spec.file,spec.args,{...spec.options,shell:false,stdio:'ignore',detached:process.platform!=='win32'});
+  if(spec.file!==executable)viaCmd.add(child);
   child.unref();
   return child;
+}
+// One taskkill /T ends the whole tree, as agy-cli does; a Kimi started
+// directly is killed as it is.
+function killKimi(child) {
+  if(process.platform==='win32'&&child?.pid&&viaCmd.has(child)) {
+    try{spawnSync('taskkill',['/T','/F','/PID',String(child.pid)],{stdio:'ignore',windowsHide:true});}catch{}
+    return;
+  }
+  try{child?.kill('SIGTERM');}catch{}
 }
 function waitFor(ms,signal) {
   return new Promise((resolve,reject)=>{
@@ -872,7 +932,7 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
           if(state!=='pending')return;
           state='failed';
           clearTimeout(abandoned);
-          try{child.kill('SIGTERM');}catch{}
+          killKimi(child);
           fs.rmSync(profileDir,{recursive:true,force:true});
         };
         const abandoned=setTimeout(()=>{if(!callbackStarted)cleanup();},profileLoginTimeoutMs);
@@ -1031,4 +1091,4 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
 }
 
 export default async function KimiWorkProvider(){return createPlugin();}
-export const _internal={createPlugin,fastSpeed,fastIds,xlContext,xlIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,readProfileSession,desktopFile,desktopFileIn,shareDir,userDataDir,modelRows,workConfigRows,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};
+export const _internal={createPlugin,fastSpeed,fastIds,xlContext,xlIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,readProfileSession,desktopFile,desktopFileIn,shareDir,userDataDir,modelRows,workConfigRows,kimiSpawnSpec,spawnKimi,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};
