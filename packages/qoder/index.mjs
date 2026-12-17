@@ -52,7 +52,7 @@ import { execFile } from "node:child_process"
 import { readFile, readdir, stat } from "node:fs/promises"
 import { STATUS_CODES } from "node:http"
 import { homedir, hostname } from "node:os"
-import { join, resolve } from "node:path"
+import { join, resolve, win32 } from "node:path"
 import { domainToASCII } from "node:url"
 
 const CHAT_PATH = "/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
@@ -3378,20 +3378,52 @@ function freePlan(env) {
 const freeNoCredits = (site) =>
   `${site.name} check-in: this account is on ${site.name}'s free plan, and since 2026-11-19 ${site.name} gives the daily credits only to ${site.freeCredits.who}, not to free accounts (${site.freeCredits.page}); installing ${site.name} won't change that`
 
+// The cmd.exe escaping is adapted from node-cross-spawn (MIT), as
+// packages/agy-cli/platform.mjs does it: cmd.exe's metacharacters escaped
+// with ^ in the command line it runs.
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g
+
+// cmdArgument quotes an argument for a program cmd.exe runs: the C
+// runtime's rules (backslashes before a quote doubled, the quote escaped),
+// then each cmd metacharacter escaped.
+function cmdArgument(value) {
+  let argument = String(value)
+  if (/[\0\r\n]/.test(argument)) throw new Error("a Windows command argument contains a line break or NUL")
+  argument = argument.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"')
+  argument = argument.replace(/(?=(\\+?)?)\1$/, "$1$1")
+  return `"${argument}"`.replace(CMD_META, "^$1")
+}
+
+// runtimeSpawnSpec: how the runtime-info helper is run. On Windows a .cmd
+// or .bat can't be spawned directly (Node and Bun answer EINVAL at once),
+// so it goes through cmd.exe, its path and args quoted for it (#2606).
+// Anywhere else, and for any other file, it is run as it is.
+function runtimeSpawnSpec(file, args, platform = process.platform, env = process.env) {
+  if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(file)) return { file, args, options: {} }
+  if (/[\0\r\n]/.test(file)) throw new Error("a Windows command path contains a line break or NUL")
+  const command = [win32.normalize(file).replace(CMD_META, "^$1"), ...args.map(cmdArgument)].join(" ")
+  return {
+    file: env.ComSpec || env.COMSPEC || env.comspec || "cmd.exe",
+    args: ["/d", "/v:off", "/s", "/c", `"${command}"`],
+    options: { windowsVerbatimArguments: true, windowsHide: true },
+  }
+}
+
 // Read the SDK identity as Qoder does: environment 3 is international, 0
 // Qoder CN; on Windows and macOS the uid goes over stdin, never into the
 // command line.
-async function campaignMachine(uid, runtime = RUNTIMES.qoder) {
+async function campaignMachine(uid, runtime = RUNTIMES.qoder, platform = process.platform) {
   if (!uid) throw new Error("Qoder check-in: device identity needs the account uid; sign in again")
-  const file = await campaignRuntime({ runtime })
-  const args = process.platform === "linux" ? [runtime.environment] : [runtime.environment, "--account-stdin"]
+  const file = await campaignRuntime({ runtime, platform })
+  const args = platform === "linux" ? [runtime.environment] : [runtime.environment, "--account-stdin"]
+  const spec = runtimeSpawnSpec(file, args, platform)
   const text = await new Promise((resolve, reject) => {
-    const child = execFile(file, args, { timeout: 20_000, windowsHide: true, maxBuffer: 1 << 20 }, (err, out) => {
+    const child = execFile(spec.file, spec.args, { timeout: 20_000, windowsHide: true, maxBuffer: 1 << 20, ...spec.options }, (err, out) => {
       if (err) reject(err)
       else resolve(out)
     })
     child.stdin?.on("error", () => {})
-    child.stdin?.end(process.platform === "linux" ? undefined : JSON.stringify({ account: uid }) + "\n")
+    child.stdin?.end(platform === "linux" ? undefined : JSON.stringify({ account: uid }) + "\n")
   }).catch(() => {
     throw new Error(`${runtime.name} check-in: could not read device identity; restart or update ${runtime.name}, or check ${runtime.override}`)
   })
@@ -5288,4 +5320,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
