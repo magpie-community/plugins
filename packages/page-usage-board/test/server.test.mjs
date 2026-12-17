@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openPage } from '../../../scripts/fake-page.mjs';
+import { freePort, listenFree } from '../../../scripts/free-port.mjs';
 
 // 所有路径都从本测试文件定位（root bun test 从仓库根跑时 cwd 不同也能工作）；
 // 子进程一律 -e + 绝对 URL 导入；端口一律临时申请，不用固定口。
@@ -115,17 +116,8 @@ async function waitFor(cond, ms = 3000) {
   }
 }
 
-// 申请一个当前空闲的端口：bind 0 → 记下端口 → 立刻关闭（测试进程间传递用）
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.once('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const p = s.address().port;
-      s.close(() => resolve(p));
-    });
-  });
-}
+// 端口：测试自己起的服务用 listenFree（端口归它自己，别人抢不走）；
+// 子进程要用的端口用 freePort（子进程自己会等这个口空出来）。
 
 let mainLog;
 before(async () => {
@@ -532,9 +524,8 @@ test('loopback bind with a public ALLOWED_HOSTS still gates the page (P1 regress
 test('waits for a dying occupier on the target port, then binds it', async () => {
   // 宿主重启竞态：上一代濒死实例短暂占着口——新实例必须等它退出后自己绑定，
   // 而不是复用一个马上要死的实例（复用会让页面 502）。
-  const p = await freePort();
   const occupier = net.createServer(() => {});
-  await new Promise((resolve, reject) => { occupier.once('error', reject); occupier.listen(p, '127.0.0.1', resolve); });
+  const p = await listenFree(occupier);
   const code = `
     import(${JSON.stringify(SERVER_URL)}).then(async (m) => {
       try {
@@ -574,12 +565,11 @@ test('reuses a live instance of the same build, never a different one', { timeou
     assert.equal(r.code, 0, `child exit ${r.code}: ${r.out.slice(0, 400)}`);
     assert.match(r.out, new RegExp(`RESOLVED-${p}`));
     // 异构建：伪装成同款服务但 build 不同 → 必须拒绝启动
-    const p2 = await freePort();
     const fake = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ service: 'magpie-usage-board', ok: true, build: 'deadbeefdeadbeef', version: '9.9.9' }));
     });
-    await new Promise((resolve) => fake.listen(p2, '127.0.0.1', resolve));
+    const p2 = await listenFree(fake);
     const r2 = await spawnChild(code, { ...baseEnv(), HOST: '127.0.0.1', PORT: String(p2) }, 20000);
     fake.close(() => {});
     assert.notEqual(r2.code, 0, 'a foreign build must not be accepted');

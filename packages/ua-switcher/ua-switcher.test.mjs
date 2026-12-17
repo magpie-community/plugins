@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test"
 import fs from "node:fs"
-import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import plugin, { _internal } from "./index.mjs"
 import * as paths from "./paths.mjs"
 import { resetMagpieDir } from "./paths.mjs"
+import { freePort, startOnPort } from "../../scripts/free-port.mjs"
 
 const ENV_KEYS = [
   "UA_SWITCHER_CONFIG",
@@ -14,17 +14,6 @@ const ENV_KEYS = [
 ]
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
 const tempDirs = []
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer()
-    srv.once("error", reject)
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address()
-      srv.close((err) => (err ? reject(err) : resolve(port)))
-    })
-  })
-}
 
 function makeEnv({ cfg = {}, providers = [], settings = null, pluginsJson = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ua-switcher-pkg-"))
@@ -167,12 +156,20 @@ test("preserves user headers on global switch, supports override, and restores o
 })
 
 test("options.port overrides persisted port and persistedPagePort recognizes community package", async () => {
-  const port1 = await freePort()
+  const port1 = await freePort();
   const env1 = makeEnv({ cfg: { port: 3426 } })
-  await plugin.server(
-    { client: { app: { log: async () => {} } }, directory: env1.dir },
-    { port: port1 },
-  )
+  // the port the plugin binds is one it was given a moment ago: another :0
+  // listener may have taken it, so the bind waits for it (plugins#2596)
+  await startOnPort(port1, async (port) => {
+    _internal.stop({ restore: false })
+    await plugin.server(
+      { client: { app: { log: async () => {} } }, directory: env1.dir },
+      { port },
+    )
+    if (globalThis.__uaSwitcherServer?.port !== port)
+      throw Object.assign(Error("the port was taken"), { code: "EADDRINUSE" })
+    return port
+  })
   expect(globalThis.__uaSwitcherServer.port).toBe(port1)
   const resp1 = await fetch(`http://127.0.0.1:${port1}/state`)
   expect(resp1.status).toBe(200)
@@ -180,7 +177,7 @@ test("options.port overrides persisted port and persistedPagePort recognizes com
 
   _internal.stop({ restore: false })
 
-  const port2 = await freePort()
+  const port2 = await freePort();
   const env2 = makeEnv({
     cfg: { port: 3426 },
     pluginsJson: {
@@ -189,10 +186,16 @@ test("options.port overrides persisted port and persistedPagePort recognizes com
       ],
     },
   })
-  await plugin.server(
-    { client: { app: { log: async () => {} } }, directory: env2.dir },
-    { port: port2 },
-  )
+  await startOnPort(port2, async (port) => {
+    _internal.stop({ restore: false })
+    await plugin.server(
+      { client: { app: { log: async () => {} } }, directory: env2.dir },
+      { port },
+    )
+    if (globalThis.__uaSwitcherServer?.port !== port)
+      throw Object.assign(Error("the port was taken"), { code: "EADDRINUSE" })
+    return port
+  })
   expect(_internal.persistedPagePort()).toEqual({
     found: true,
     port: port2,
