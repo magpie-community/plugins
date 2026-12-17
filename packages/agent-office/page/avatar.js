@@ -47,8 +47,8 @@
       : Object.keys(map).find((k) => normalize(k) === normalize(title))
     if (key === undefined) return null
     const v = map[key] ?? {}
-    const shape = typeof v.shape === "string" ? (ALIASES[v.shape] ?? v.shape) : ""
-    const clip = CLIPS[shape]
+    const shape = typeof v.shape === "string" ? (Object.hasOwn(ALIASES, v.shape) ? ALIASES[v.shape] : v.shape) : ""
+    const clip = Object.hasOwn(CLIPS, shape) ? CLIPS[shape] : undefined
     const color = typeof v.color === "string" && v.color.trim() ? v.color.trim() : ""
     if (!clip && !color) return null
     return { color, clip: clip ?? "", shape }

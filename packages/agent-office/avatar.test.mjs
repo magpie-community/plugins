@@ -34,6 +34,13 @@ test("an unknown shape without a color keeps the ordinary mark", () => {
   assert.equal(A.forTitle("My Agent"), null)
 })
 
+test("prototype shape names do not resolve to inherited clips", () => {
+  A.apply({ enabled: true, map: { "My Agent": { color: "#4D6BFE", shape: "toString" } } })
+  const look = A.forTitle("My Agent")
+  assert.equal(look.clip, "")
+  assert.equal(look.shape, "toString")
+})
+
 test("prototype keys are not treated as configured titles", () => {
   A.apply({ enabled: true, map: {} })
   assert.equal(A.forTitle("toString"), null)
