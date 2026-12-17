@@ -1,0 +1,67 @@
+{
+  "name": "@magpie-community/page-ssh-agents",
+  "version": "0.3.0",
+  "description": "Magpie page plugin: discover and manage coding agents on SSH servers from a Magpie Agents-style page",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "ssh",
+    "agents",
+    "wsl"
+  ],
+  "files": [
+    "index.mjs",
+    "lib",
+    "page",
+    "ui",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "main": "index.mjs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/ssh-agents"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/ssh-agents",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "engines": {
+    "bun": ">=1.4.2",
+    "magpie": ">=0.1.5054"
+  },
+  "magpie": {
+    "name": "SSH Agents",
+    "summary": {
+      "en": "Discover and manage coding agents on SSH servers from a Magpie Agents-style page",
+      "zh": "在仿 Magpie Agents 风格的页面中自动发现并管理 SSH 服务器上的 coding agent"
+    },
+    "page": {
+      "title": "SSH Agents",
+      "titles": {
+        "zh": "SSH 远端 Agent",
+        "zh-TW": "SSH 遠端 Agent"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3489,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 3489,
+      "gatewayKey": "",
+      "gatewayUrl": "",
+      "probeIntervalMin": 30
+    },
+    "permissions": [
+      "providers:list"
+    ]
+  }
+}
