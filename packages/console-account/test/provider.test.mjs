@@ -7,6 +7,11 @@ import { buildModels, finishDevice, makePlugin, refreshAuth, startDevice, usageW
 const nativeFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = nativeFetch })
 const catalog = (mode) => JSON.parse(readFileSync(new URL(`../catalog/${mode}.json`, import.meta.url), "utf8")).data
+const chatRow = (id, price = 1, mode = "go") => ({
+  id, type: "chat", limit: { context: 8192, output: 2048 },
+  cost: { text: { input: { price }, output: { price } } },
+  api: { "chat-completions": { base_url: `https://opencode.ai/inference/${mode === "go" ? "go/" : ""}openai/v1` } },
+})
 const auth = (access = "test-access", orgID = "org-z") => ({
   type: "oauth", access, refresh: "test-refresh", expires: Date.now() + 3600000,
   metadata: { email: "example@example.invalid", orgID, orgName: "Example" },
@@ -20,37 +25,46 @@ test("entry exports exactly two provider plugins", async () => {
 })
 
 test("Go catalog preserves all four native protocols and real limits", () => {
-  const models = buildModels(catalog("go"), "go")
-  assert.equal(Object.keys(models).length, 30)
-  assert.equal(models["deepseek-v4.1-flash"].api.npm, "@ai-sdk/openai-compatible")
-  assert.equal(models["gpt-6-luna"].api.npm, "@ai-sdk/openai")
-  assert.equal(models["minimax-m3"].api.npm, "@ai-sdk/anthropic")
-  assert.equal(models["gemini-4-argon"].api.npm, "@ai-sdk/google")
-  assert.equal(models["deepseek-v4.1-flash"].limit.context, 1000000)
-  assert.equal(models["deepseek-v4.1-flash"].capabilities.input.image, true)
+  const rows = catalog("go")
+  const models = buildModels(rows, "go")
+  const sdks = {
+    "chat-completions": "@ai-sdk/openai-compatible",
+    responses: "@ai-sdk/openai",
+    messages: "@ai-sdk/anthropic",
+    "generate-content": "@ai-sdk/google",
+  }
+  assert.deepEqual(Object.keys(models).sort(), rows.map((row) => row.id).sort())
+  assert.deepEqual(new Set(Object.values(models).map((m) => m.api.npm)), new Set(Object.values(sdks)))
+  assert.ok(Object.values(models).some((model) => model.capabilities.input.image))
+  for (const row of rows) {
+    const model = models[row.id]
+    assert.equal(model.api.npm, sdks[Object.keys(row.api)[0]])
+    assert.deepEqual(model.limit, row.limit)
+    assert.equal(model.capabilities.input.image, row.modalities.input.some((m) => m === "image" || m.startsWith("image/")))
+  }
 })
 
 test("Console filters restricted free models", () => {
-  const models = buildModels(catalog("console"), "console")
-  assert.ok(models["gpt-6-luna"])
-  assert.equal(models["big-pickle"], undefined)
-  assert.equal(models["mimo-v2.6-flash-free"], undefined)
+  const rows = catalog("console")
+  const models = buildModels(rows, "console")
+  const paid = rows.filter(({ cost: { text } }) => text.input.price > 0 || text.output.price > 0)
+  assert.ok(paid.length > 0)
+  assert.deepEqual(Object.keys(models).sort(), paid.map((row) => row.id).sort())
+
+  const offers = [chatRow("paid", 1, "console"), chatRow("trial", 0, "console"), chatRow("trial-free", 1, "console")]
+  assert.deepEqual(Object.keys(buildModels(offers, "console")), ["paid"])
 })
 
 test("empty authenticated workspace model config preserves the Go catalog", () => {
   const remote = JSON.parse(readFileSync(new URL("./fixtures/empty-console-config.json", import.meta.url), "utf8"))
-  const models = buildModels(catalog("go"), "go", remote)
-  assert.equal(Object.keys(models).length, 30)
-  assert.equal(models["gpt-6-luna"].api.npm, "@ai-sdk/openai")
-  assert.equal(models["minimax-m3"].api.npm, "@ai-sdk/anthropic")
+  const rows = catalog("go")
+  assert.deepEqual(buildModels(rows, "go", remote), buildModels(rows, "go"))
 })
 
 test("sparse model config keeps unmentioned models and respects explicit disables", () => {
-  const configured = { providers: { "opencode-go": { models: { "minimax-m3": { disabled: true } } } } }
-  const models = buildModels(catalog("go"), "go", configured)
-  assert.equal(Object.keys(models).length, 29)
-  assert.ok(models["deepseek-v4.1-flash"])
-  assert.equal(models["minimax-m3"], undefined)
+  const configured = { providers: { "opencode-go": { models: { hidden: { disabled: true } } } } }
+  const models = buildModels([chatRow("visible"), chatRow("hidden")], "go", configured)
+  assert.deepEqual(Object.keys(models), ["visible"])
 })
 
 test("device login uses the official JSON protocol and resolves relative URLs", async () => {
@@ -184,26 +198,26 @@ test("model discovery authenticates workspace config without treating it as a co
     return Response.json({ providers: { "opencode-go": { models: {} } } })
   }
   const models = await makePlugin("go").provider.models({ models: {} }, { auth: auth() })
-  assert.equal(Object.keys(models).length, 30)
-  assert.ok(models["deepseek-v4.1-flash"])
+  assert.deepEqual(Object.keys(models).sort(), catalog("go").map((row) => row.id).sort())
 })
 
 test("standalone discovery retains scoped configured models on transient failure", async () => {
   const plugin = makePlugin("go"), a = auth("account-a"), b = auth("account-b", "org-b")
-  let status = 200, disabled = "deepseek-v4.1-flash"
-  globalThis.fetch = async (url) => url.endsWith("/models") ? Response.json({ data: catalog("go") })
+  let status = 200, disabled = "first"
+  globalThis.fetch = async (url) => url.endsWith("/models") ? Response.json({ data: [chatRow("first"), chatRow("second")] })
     : status === 200 ? Response.json({ providers: { "opencode-go": { models: { [disabled]: { disabled: true } } } } }) : new Response(null, { status })
   const discover = (credential, signal) => plugin.provider.models({ models: {} }, { auth: credential, signal })
-  const first = await discover(a)
-  assert.equal(first[disabled], undefined)
-  first[Object.keys(first)[0]].name = "mutated"
-  disabled = "gpt-6-luna"
-  const second = await discover(b)
+  const aModels = await discover(a)
+  assert.deepEqual(Object.keys(aModels), ["second"])
+  aModels.second.name = "mutated"
+  disabled = "second"
+  const bModels = await discover(b)
+  assert.deepEqual(Object.keys(bModels), ["first"])
   status = 503
-  assert.deepEqual(await discover(b), second)
+  assert.deepEqual(await discover(b), bModels)
   const restored = await discover(a)
-  assert.equal(restored["deepseek-v4.1-flash"], undefined)
-  assert.notEqual(restored[Object.keys(restored)[0]].name, "mutated")
+  assert.equal(restored.first, undefined)
+  assert.equal(restored.second.name, "second")
   await assert.rejects(discover(auth("new-access")), /503/)
   await assert.rejects(discover({ ...a, metadata: { ...a.metadata, orgID: "other-org" } }), /503/)
   await assert.rejects(discover({ ...a, refresh: "new-refresh" }), /503/)
@@ -230,27 +244,27 @@ test("a late older discovery cannot replace the newer cached configuration", asy
   let count = 0, fail = false
   const config = (id) => Response.json({ providers: { "opencode-go": { models: { [id]: { disabled: true } } } } })
   globalThis.fetch = async (url) => {
-    if (url.endsWith("/models")) return Response.json({ data: catalog("go") })
+    if (url.endsWith("/models")) return Response.json({ data: [chatRow("first"), chatRow("second")] })
     if (fail) return new Response(null, { status: 503 })
     if (++count === 1) { started(); return olderConfig }
-    return config("gpt-6-luna")
+    return config("second")
   }
   const discover = () => plugin.provider.models({ models: {} }, { auth: credential })
   const older = discover()
   await waiting
   const newer = await discover()
-  release(config("deepseek-v4.1-flash"))
+  release(config("first"))
   await older
   fail = true
   const cached = await discover()
   assert.deepEqual(cached, newer)
-  assert.equal(cached["gpt-6-luna"], undefined)
-  assert.ok(cached["deepseek-v4.1-flash"])
+  assert.equal(cached.second, undefined)
+  assert.ok(cached.first)
 })
 
 test("fallback intersects approved IDs with the current catalog and uses current details", async () => {
   const plugin = makePlugin("go"), credential = auth()
-  let rows = catalog("go"), fail = false
+  let rows = [chatRow("removed"), chatRow("retained")], fail = false
   globalThis.fetch = async (url) => url.endsWith("/models") ? Response.json({ data: rows })
     : fail ? new Response(null, { status: 503 }) : Response.json({})
   const discover = () => plugin.provider.models({ models: {} }, { auth: credential })
@@ -516,7 +530,7 @@ test("Magpie refuses an expired credential after a failed host refresh without s
 })
 
 test("catalog rejects invalid prices, limits and encoded bases and tries a later safe protocol", async () => {
-  const good = catalog("go")[0]
+  const good = chatRow("good")
   const bad = [
     { ...good, id: "bad-limit", limit: { context: "huge", output: -2 } },
     { ...good, id: "bad-cost", cost: { text: { input: { price: -1 }, output: { price: "1" } } } },
@@ -575,11 +589,14 @@ test("device and token response reject unsafe fields and overflowing deadlines",
 
 test("Go subscription windows exclude confirmed free models and retain paid routing", async () => {
   const plugin = makePlugin("go", { magpie: {} })
-  const known = ["beam-free", "iceman-contributor-free", "longcat-2.5-free"]
-  const discovery = buildModels(catalog("go"), "go")
-  assert.deepEqual(Object.values(discovery).filter((m) => m.free).map((m) => m.id).sort(), known.slice().sort())
+  const rows = catalog("go")
+  const known = rows.filter(({ cost: { text } }) => text.input.price === 0 && text.output.price === 0)
+    .map((row) => row.id).sort()
+  const discovery = buildModels(rows, "go")
+  assert.ok(known.length < rows.length)
+  assert.deepEqual(Object.values(discovery).filter((m) => m.free).map((m) => m.id).sort(), known)
   globalThis.fetch = async (url) => {
-    if (url.endsWith("/models")) return Response.json({ data: catalog("go") })
+    if (url.endsWith("/models")) return Response.json({ data: rows })
     if (url.endsWith("/config")) return Response.json({})
     if (url.endsWith("/usage")) return Response.json({ usage: { rolling: { percent: 1 }, weekly: { percent: 2 }, monthly: { percent: 3 } } })
     return Response.json([])
@@ -588,26 +605,28 @@ test("Go subscription windows exclude confirmed free models and retain paid rout
   const result = await plugin.auth.usage(async () => auth())
   assert.equal(result.windows.length, 3)
   for (const window of result.windows) {
-    assert.deepEqual(window.notModels.slice().sort(), known.slice().sort())
-    assert.ok(!window.notModels.includes("deepseek-v4.1-flash"))
+    assert.deepEqual((window.notModels ?? []).slice().sort(), known)
   }
 })
 
 test("Go free-model exclusions follow the discovered workspace catalog", async () => {
   const plugin = makePlugin("go", { magpie: {} })
-  const rows = catalog("go").map((row) => row.id === "beam-free" ? { ...row, cost: { text: { input: { price: 1 }, output: { price: 1 } } } } : row)
+  let rows = [chatRow("promotion-free", 0), chatRow("sponsored", 0), chatRow("paid")]
   globalThis.fetch = async (url) => {
     if (url.endsWith("/models")) return Response.json({ data: rows })
     if (url.endsWith("/config")) return Response.json({})
     if (url.endsWith("/usage")) return Response.json({ usage: { weekly: { percent: 2 } } })
     return Response.json([])
   }
-  await plugin.provider.models({ models: {} }, { auth: auth() })
-  const result = await plugin.auth.usage(async () => auth())
-  assert.ok(!result.windows[0].notModels.includes("beam-free"))
-  assert.ok(result.windows[0].notModels.includes("longcat-2.5-free"))
+  const exclusions = async () => {
+    await plugin.provider.models({ models: {} }, { auth: auth() })
+    const result = await plugin.auth.usage(async () => auth())
+    return result.windows[0].notModels
+  }
+  assert.deepEqual(await exclusions(), ["promotion-free", "sponsored"])
+  rows = [chatRow("promotion-free", 1), chatRow("sponsored", 0), chatRow("paid")]
+  assert.deepEqual(await exclusions(), ["sponsored"])
 })
-
 
 test("package exposes the 2.x root and a legacy main entry", async () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
@@ -615,8 +634,8 @@ test("package exposes the 2.x root and a legacy main entry", async () => {
   const legacy = await import(new URL(pkg.main, new URL("../", import.meta.url)))
   assert.equal(typeof legacy.OpenCodeGoAccountPlugin, "function")
   assert.equal(typeof legacy.OpenCodeConsoleAccountPlugin, "function")
-  await assert.rejects(import("@magpie-community/opencode-console-account-auth/server"))
-  const modern = await import("@magpie-community/opencode-console-account-auth")
+  await assert.rejects(import(`${pkg.name}/server`))
+  const modern = await import(pkg.name)
   assert.equal(typeof modern.default.setup, "function")
   assert.ok(modern.default.id)
 })

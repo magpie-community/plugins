@@ -267,6 +267,32 @@ function applyOverrides(models, remote, spec) {
   return models
 }
 
+// Magpie uses one top-level flag for both temperature and top_p. Leave it
+// unset when the catalog is silent, and honor a refusal of either parameter.
+function sampling(capabilities) {
+  if (capabilities?.temperature === false || capabilities?.top_p === false) return { temperature: false }
+  return capabilities?.temperature === true ? { temperature: true } : {}
+}
+
+// Magpie reads the variant names; OpenCode also passes the settings to the
+// selected AI SDK. Only offer levels both the model and that SDK accept.
+function variants(protocol, reasoning) {
+  if (reasoning?.supported !== true || !Array.isArray(reasoning.effort)) return {}
+  const choices = {}
+  for (const effort of reasoning.effort) {
+    if (protocol === "messages") {
+      if (["low", "medium", "high", "xhigh", "max"].includes(effort)) choices[effort] = { effort }
+    } else if (protocol === "generate-content") {
+      if (["minimal", "low", "medium", "high", "xhigh"].includes(effort)) {
+        choices[effort] = { thinkingConfig: { thinkingLevel: effort, includeThoughts: true } }
+      }
+    } else if (["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(effort)) {
+      choices[effort] = { reasoningEffort: effort }
+    }
+  }
+  return choices
+}
+
 export function buildModels(rows, mode, remote) {
   const spec = specs[mode]
   const models = Object.create(null)
@@ -288,20 +314,22 @@ export function buildModels(rows, mode, remote) {
       } catch { continue }
     }
     if (!url) continue
+    const sample = sampling(row.capabilities)
     models[row.id] = {
       id: row.id, providerID: spec.id, name: typeof row.name === "string" && row.name.trim() ? row.name : row.id,
+      ...sample,
       ...(mode === "go" && text.input.price === 0 && text.output.price === 0 ? { free: true } : {}),
       api: { id: row.id, url, npm: SDK[protocol] },
       limit: { context: row.limit?.context ?? 0, output: row.limit?.output ?? 0, ...(row.limit?.input ? { input: row.limit.input } : {}) },
       capabilities: {
-        temperature: row.capabilities?.temperature === true,
+        ...sample,
         reasoning: row.capabilities?.reasoning?.supported === true,
         toolcall: row.capabilities?.tools?.supported === true,
         attachment: (Array.isArray(row.modalities?.input) ? row.modalities.input : []).some((m) => typeof m === "string" && m !== "text"),
         input: modalities(row.modalities?.input), output: modalities(row.modalities?.output), interleaved: false,
       },
       cost: { input: text?.input?.price ?? 0, output: text?.output?.price ?? 0, cache: { read: text?.input?.cache?.read ?? 0, ...(typeof text?.input?.cache?.write === "number" ? { write: text.input.cache.write } : {}) } },
-      options: {}, headers: {}, variants: {},
+      options: {}, headers: {}, variants: variants(protocol, row.capabilities?.reasoning),
     }
   }
   return applyOverrides(models, remote, spec)
@@ -381,11 +409,45 @@ export function makePlugin(mode, input = {}) {
     }
     return auth
   }
-  const workspaceFreeModels = new Map()
+  const credentialScope = (auth) => createHash("sha256").update(JSON.stringify([auth.access, auth.refresh, auth.metadata.orgID])).digest("hex")
+  const freeByAccount = new Map()
+  function quotaScope(auth) {
+    const { orgID, accountID } = auth.metadata
+    if (typeof accountID === "string" && accountID.trim()) return JSON.stringify([orgID, "account", accountID])
+    if (typeof auth.uid === "string" && auth.uid.trim()) return JSON.stringify([orgID, "uid", auth.uid])
+    return credentialScope(auth)
+  }
+  function beginListing(auth) {
+    const key = quotaScope(auth)
+    // Each request owns its own slot. A later request detaches the old slot,
+    // so a late response can never overwrite a newer list, even after eviction.
+    const slot = { ids: freeByAccount.get(key)?.ids }
+    freeByAccount.delete(key)
+    freeByAccount.set(key, slot)
+    if (freeByAccount.size > 32) freeByAccount.delete(freeByAccount.keys().next().value)
+    return slot
+  }
+  const activeListings = new Map()
+  function configuredModels(catalog, remote) {
+    if (!Array.isArray(catalog?.data)) throw new Error("OpenCode 模型列表格式不完整。")
+    // An empty public catalog is a failed read. A workspace may intentionally hide every model.
+    if (!catalog.data.length) throw new Error("OpenCode 暂时返回空模型目录，保留已有列表。")
+    validateConfig(remote, spec)
+    const models = buildModels(catalog.data, mode)
+    if (!Object.keys(models).length) throw new Error("OpenCode 模型目录格式无效，保留已有列表。")
+    return applyOverrides(models, remote, spec)
+  }
   const discoveryCache = new Map()
   let discoveryScope, discoveryAttempt = 0
   const bootstrap = buildModels(JSON.parse(readFileSync(new URL(`./catalog/${mode}.json`, import.meta.url), "utf8")).data, mode)
-  const bootstrapFreeModels = Object.values(bootstrap).filter((m) => m.free).map((m) => m.id)
+  const freeIDs = (models) => Object.keys(models).filter((id) => models[id]?.free === true)
+  const bootstrapFreeModels = freeIDs(bootstrap)
+  function exclusions(auth, provider) {
+    if (mode !== "go") return []
+    // Magpie passes this account's models, including an intentionally empty list.
+    if (!provider?.fellBack && object(provider?.models)) return freeIDs(provider.models)
+    return freeByAccount.get(quotaScope(auth))?.ids ?? bootstrapFreeModels
+  }
   return {
     async config(cfg) {
       cfg.provider ??= {}
@@ -394,6 +456,8 @@ export function makePlugin(mode, input = {}) {
         models: Object.fromEntries(Object.entries(bootstrap).map(([id, m]) => [id, {
           name: m.name, provider: { api: m.api.url, npm: m.api.npm }, limit: m.limit,
           ...(m.free ? { free: true } : {}),
+          ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
+          variants: m.variants,
           reasoning: m.capabilities.reasoning, tool_call: m.capabilities.toolcall,
           modalities: { input: KINDS.filter((k) => m.capabilities.input[k]), output: KINDS.filter((k) => m.capabilities.output[k]) },
         }])),
@@ -445,7 +509,7 @@ export function makePlugin(mode, input = {}) {
           },
         }
       },
-      async usage(getAuth, _context, { signal } = {}) {
+      async usage(getAuth, provider, { signal } = {}) {
         signal?.throwIfAborted()
         const auth = await current(getAuth)
         signal?.throwIfAborted()
@@ -463,8 +527,7 @@ export function makePlugin(mode, input = {}) {
         if (results[1].status === "fulfilled" && budgetValue === undefined) errors.push(new Error("当前工作区无法读取 Console 预算。"))
         if (budgetValue !== undefined && (!Array.isArray(budgetValue) || budgets.some(invalidBudget))) errors.push(new Error("OpenCode 预算信息格式无效。"))
         if (go !== undefined && invalidGoUsage(go)) errors.push(new Error("OpenCode Go 额度信息格式无效。"))
-        const freeModels = mode === "go" ? (workspaceFreeModels.get(auth.metadata.orgID) ?? bootstrapFreeModels) : []
-        const windows = usageWindows(go, budgets, spec.upstream, mode, freeModels)
+        const windows = usageWindows(go, budgets, spec.upstream, mode, exclusions(auth, provider))
         const balance = results[2].status === "fulfilled" ? billingBalance(results[2].value) : undefined
         const planDetails = results[3].status === "fulfilled" ? goPlan(results[3].value) : {}
         if (mode === "go" && !go && results[0].status === "fulfilled") errors.push(new Error("当前工作区没有可读取的 Go 订阅额度。"))
@@ -491,15 +554,36 @@ export function makePlugin(mode, input = {}) {
       async models(provider, { auth, signal } = {}) {
         if (auth?.type !== "oauth") { discoveryScope = undefined; discoveryAttempt++; return provider.models }
         auth = await current(async () => auth)
-        const scope = createHash("sha256").update(JSON.stringify([auth.access, auth.refresh, auth.metadata.orgID])).digest("hex")
+        const scope = credentialScope(auth)
         discoveryScope = scope
         const attempt = ++discoveryAttempt
         signal?.throwIfAborted()
+        const listing = mode === "go" ? beginListing(auth) : undefined
         const requests = [
           json(`${ORIGIN}${spec.root}/v1/models`, { signal }),
           json(`${CONSOLE}/api/v2/config`, { auth, signal }),
         ]
-        const results = input.magpie ? (await Promise.all(requests)).map((value) => ({ status: "fulfilled", value })) : await Promise.allSettled(requests)
+        if (input.magpie) {
+          // The host keeps the last reply it receives. While reads overlap, return
+          // the newest successful list for this account and these credentials.
+          const key = JSON.stringify([quotaScope(auth), scope])
+          const group = activeListings.get(key) ?? { pending: 0, latest: 0 }
+          activeListings.set(key, group)
+          group.pending++
+          try {
+            const [catalog, remote] = await Promise.all(requests)
+            signal?.throwIfAborted()
+            const configured = configuredModels(catalog, remote)
+            if (attempt < group.latest) return group.models
+            group.latest = attempt
+            group.models = configured
+            if (listing) listing.ids = freeIDs(configured)
+            return configured
+          } finally {
+            if (--group.pending === 0) activeListings.delete(key)
+          }
+        }
+        const results = await Promise.allSettled(requests)
         signal?.throwIfAborted()
         const failures = results.filter((r) => r.status === "rejected").map((r) => r.reason)
         if (failures.length) {
@@ -510,32 +594,20 @@ export function makePlugin(mode, input = {}) {
           const models = Array.isArray(catalog?.data) && catalog.data.length ? buildModels(catalog.data, mode) : undefined
           const validCatalog = models && Object.keys(models).length
           const currentAttempt = discoveryScope === scope && discoveryAttempt === attempt
-          if (!input.magpie && results[1].status === "rejected" && transient(results[1].reason) && validCatalog && currentAttempt && discoveryCache.has(scope)) {
+          if (results[1].status === "rejected" && transient(results[1].reason) && validCatalog && currentAttempt && discoveryCache.has(scope)) {
             const approved = discoveryCache.get(scope)
             for (const id of Object.keys(models)) if (!approved.has(id)) delete models[id]
             return models
           }
           throw authFailure ? results[1].reason : failures[0]
         }
-        const [catalog, remote] = results.map((r) => r.value)
-        if (!Array.isArray(catalog?.data)) throw new Error("OpenCode 模型列表格式不完整。")
-        // A transient empty public catalog must not replace the last good list.
-        // Magpie preserves its cached models when the discovery hook fails.
-        if (!catalog.data.length) throw new Error("OpenCode 暂时返回空模型目录，保留已有列表。")
-        validateConfig(remote, spec)
-        const models = buildModels(catalog.data, mode)
-        if (!Object.keys(models).length) throw new Error("OpenCode 模型目录格式无效，保留已有列表。")
-        const configured = applyOverrides(models, remote, spec)
-        if (!input.magpie && discoveryScope === scope && discoveryAttempt === attempt) {
+        const configured = configuredModels(results[0].value, results[1].value)
+        if (discoveryScope === scope && discoveryAttempt === attempt) {
           discoveryCache.delete(scope)
           discoveryCache.set(scope, new Set(Object.keys(configured)))
           if (discoveryCache.size > 8) discoveryCache.delete(discoveryCache.keys().next().value)
         }
-        if (mode === "go") {
-          workspaceFreeModels.delete(auth.metadata.orgID)
-          workspaceFreeModels.set(auth.metadata.orgID, Object.values(configured).filter((m) => m.free).map((m) => m.id))
-          if (workspaceFreeModels.size > 32) workspaceFreeModels.delete(workspaceFreeModels.keys().next().value)
-        }
+        if (listing) listing.ids = freeIDs(configured)
         return configured
       },
     },
