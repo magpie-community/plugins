@@ -1,11 +1,11 @@
 # magpie-lighthouse
 
-> `0.2.5` · provider id：`lighthouse`
+> `0.2.6` · provider id：`lighthouse`
 
 腾讯云 Lighthouse AI 的非官方 magpie / OpenCode 插件，支持扫码登录、自动续期和 9 个模型。与腾讯云官方无关。
 
 ```powershell
-magpie plugin add github:nircikt/magpie-lighthouse#0.2.5
+magpie plugin add github:nircikt/magpie-lighthouse#0.2.6
 magpie plugin login lighthouse
 magpie provider on lighthouse
 magpie provider test lighthouse
@@ -39,8 +39,20 @@ magpie provider test lighthouse
 
 Hy3、Hy4-preview 的官方配置已停用（权重 0），没有有效公开倍率，保留兼容模型但不标为零倍率。DeepSeek-V4-Flash、GLM-5.2 也已从官方选择器隐藏，表中保留配置公布的正倍率。
 
+## 已知边界
+
+- **非官方接口**：上游没有版本承诺，改版即可能失效；本插件只做协议翻译。
+- **额度**：Lighthouse 独立积分未公布，卡片显示“未公布独立额度”，OrcaTerm 月度积分仅作参考、不参与路由。
+- **图片**：仅部分模型支持（见模型表）；不支持的模型会主动丢图，不会把 `files` 发上去撞 400。
+- **工具**：上游不执行客户端工具。本插件**不做工具桥**，客户端传来的 `tools` 一律忽略；模型只会在正文里申请执行，由客户端决定。
+- **输出上限**：上游请求体没有 `max_tokens` 字段，客户端设置不会生效，`limit.output` 只是声明值。
+- **思考**：思考型模型默认开启；请求带 `reasoning_effort: "none"`（或 `thinking:false`）可关闭，其它请求不会回传 `reasoning_content`。
+- **限流**：同账号按 6 秒间隔排队（严格 10 次/分钟）；需要突发可设 `LIGHTHOUSE_BURST`，但会更容易 429。
+- **重试**：聊天 POST **不会自动重放**（避免双份计费/会话）；只有额度、倍率这类幂等读取会重试。
+- **登录页**：上游返回登录页时映射为 401 + 重新登录提示；其它 HTML 仍按 502 处理。
+
 ## 使用说明
 
-优先扫码登录。控制台 `uin + skey` 等同整个腾讯云控制台登录态；对话发送至腾讯云，凭据仅由 magpie 保存。部分模型支持图片，接口可能变化。
+优先扫码登录。控制台 `uin + skey` 等同整个腾讯云控制台登录态；对话发送至腾讯云，凭据仅由 magpie 保存。部分模型支持图片，接口可能变化。客户端传 `tools` 不会启用工具调用。
 
 开发：`node scripts/check.mjs`、`node --test --test-force-exit`。协议细节和环境变量见 [历史协议参考](docs/REFERENCE.md)，更新记录见 [CHANGELOG](CHANGELOG.md)。
