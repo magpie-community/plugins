@@ -26,13 +26,12 @@
 ## 安装
 
 ```powershell
-# 若之前装过社区版 github:R227BOUT/magpie-dumate，先在 Magpie「插件 → 已安装」里关掉它，
-# 避免两个插件都注册 provider id=dumate。
-magpie plugin add "E:\aiwork\插件\github\DuMate"
+# 在插件所在目录执行（也可把 . 换成插件目录路径）
+magpie plugin add .
 ```
 
-重启 Magpie 后，在 Providers 里选择 **百度搭子 DuMate** 登录。provider id 保持 `dumate`，
-因此 `plugin-auth.json` 里已存的账号（含之前登录成功的）会直接出现在账号列表，无需重登。
+重启 Magpie 后，在 Providers 里选择 **百度搭子 DuMate** 登录。已登录过的账号会保留在账号列表中，
+无需重复登录。
 
 ## 登录方式
 
@@ -42,6 +41,8 @@ magpie plugin add "E:\aiwork\插件\github\DuMate"
    该账号的 cookie——不用在客户端来回切换即可添加多账号。
 3. **百度账号浏览器登录（无需安装百度搭子）**：打开 `login.bce.baidu.com` 登录后，从 DevTools →
    Network 复制请求头里的 `Cookie` 整行（关键 Cookie 是 httpOnly，`document.cookie` 拿不到）。
+   添加第二个账号时，建议在**无痕窗口或另一个浏览器 profile** 里登录并复制，避免替换第一个账号
+   在浏览器里的会话（也方便以后重新复制）。
 4. **手动粘贴 Cookie 字符串**：同上，直接粘 `name=value; name2=value2`（需含 `bce-sessionid`）。
 
 ### 多账号说明
@@ -118,7 +119,7 @@ node --test test/core.test.mjs   # 或 node run-tests.mjs
 | --- | --- |
 | 找不到本机登录态 | 先登录百度搭子客户端，或改用浏览器 / 手动 Cookie 方式 |
 | 账号提示已失效 / 401 | 重新登录该账号（桌面端重新登录后重试，或浏览器 Cookie 方式） |
-| 两个账号只剩一个能用 | 用「方式 2 / 浏览器 / 手动」分别添加；本版已修复跨账号覆盖 |
+| 两个账号只剩一个能用 | 网关令牌失效会自动换新令牌重试一次，先直接再发一次；仍提示失效则该账号 Cookie 已过期，到无痕窗口重新登录并复制新 Cookie |
 | 图片 400 `prompt is required` | `generate_image` 需带 prompt；本插件图片接口要求非空 prompt |
 | 生图较慢（约 30s） | 正常：网关是异步 submit+poll，出图前会一直显示进行中 |
 | 生图失败 / 超时 / `invalid_model` | 多为登录态失效或账号无生图额度；重新登录后重试，详见「图片生成」 |

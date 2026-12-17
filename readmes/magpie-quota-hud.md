@@ -165,6 +165,7 @@ The floating window, settings page, browser launcher and the native right-click 
 
 ## Acknowledgments
 
+- [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) — upstream source of our Dafeiyu (大肥鱼) desk-pet clips. We use 20 of its 115 official transparent 640×360 clips (WebM, plus HEVC-alpha MOVs from the upstream [`assets-mov` release](https://github.com/PC2005-cloud/dsh-pet/releases/tag/assets-mov) where available; the 5 remaining MOVs were re-encoded and checked for alpha and frame count). The upstream code is MIT, and the chibi Dafeiyu character is CC BY-NC-SA 4.0 (attribution, non-commercial, share-alike). Exact clip mapping, revisions and licence details: [docs/pets/sources/dafeiyu.md](docs/pets/sources/dafeiyu.md) and [docs/pets/ATTRIBUTION.md](docs/pets/ATTRIBUTION.md). The standalone desktop-pet project is [Bai-Cute/big-blue-fish-desktop-pet](https://github.com/Bai-Cute/big-blue-fish-desktop-pet).
 - [Magpie](https://usemagpie.ai) — provider ecosystem, local gateway and the plugin host.
 - [Claude Code](https://claude.com/claude-code) — status-line integration.
 - [CCS](https://github.com/biedongbin/claude-code-session-manager) — README structure and the demo-video approach.

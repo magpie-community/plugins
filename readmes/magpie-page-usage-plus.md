@@ -1,12 +1,12 @@
-# 用量速览Pro · magpie-page-usage-plus
+# 用量速览Pro
+
+多渠道、多账号、多模型统一可视化看板，Token 花在哪、工具用了多少、费用多少、额度还剩多少，一目了然
 
 ![用量预览，展示 30 天用量、模型明细、调用趋势、用量占比、工具用量和年度 Token 热力图](docs/screenshots/usage-overview.png)
 
 ![渠道余额，展示订阅剩余比例与重置时间、API Key 原币余额、Tavily 积分和缺少读数的原因](docs/screenshots/channel-balances.png)
 
-*两张截图均由当前界面使用示例数据渲染。*
-
-在 Magpie 的一个侧栏入口查看 **调用、Token、费用和渠道剩余额度**。
+[用量预览截图](https://github.com/caigg188/magpie-page-usage-plus/blob/main/docs/screenshots/usage-overview.png) · [渠道余额截图](https://github.com/caigg188/magpie-page-usage-plus/blob/main/docs/screenshots/channel-balances.png)（均使用示例数据）
 
 ## 核心功能
 
@@ -49,13 +49,15 @@ magpie plugin add npm:magpie-page-usage-plus
 
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
-| `port` | `3486` | 插件的本地服务端口。端口占用时可换成其他空闲端口。 |
+| `port` | `3546` | 插件的本地服务端口。端口占用时可换成其他空闲端口。 |
 | `annualCacheDir` | 空字符串 | 年度日汇总的缓存目录。默认使用 `$XDG_CACHE_HOME/magpie-page-usage-plus`，未设置时使用 `~/.cache/magpie-page-usage-plus`。自定义路径须为绝对路径，父目录须已存在。 |
+
+从 0.1.9 起，默认端口改为 `3546`，避开 Agent Console 使用的 `3486`。已手动设置的端口继续生效。如果两个插件都指定了 `3486`，请将其中一个改为空闲端口。
 
 ## 开发
 
 - 在仓库根目录运行 `magpie plugin add "$PWD"`，可在 Magpie 中加载本地版本。
-- 运行 `npm start` 启动本地服务，可直接在浏览器查看界面。 [用量预览](http://127.0.0.1:3486/?lang=zh&theme=light)
+- 运行 `npm start` 启动本地服务，可直接在浏览器查看界面。 [用量预览](http://127.0.0.1:3546/?lang=zh&theme=light)
 - 运行 `npm test` 检查数据聚合和界面逻辑。
 
 [早期设计记录](DESIGN.md) · [维护者发版指南](docs/releasing.md)

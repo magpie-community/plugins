@@ -14,6 +14,9 @@
 1. magpie → 插件 → Sophteam → **浏览器登录** → 弹出的窗口里登录（自带邀请链接 `https://sophteam.sophnet.com/?invite=QEN29U`）；
 2. 或者点 **从本机 SophCode 客户端导入**（本机装了 SophCode 桌面版并登录过即可）。
 
+登录态到期前会自动续期（`refreshToken` → `POST /api/sys/login/refresh`，和网页端、SophCode 桌面端同一个接口）：
+`expires` 还剩不到 15 分钟时 magpie 会调 `auth.refresh` 换新 token；只有续期被拒（401）才需要重新登录。
+
 ## 模型
 
 模型 id = 频道 id（例如 `sophteam/ch_2a989cfd92f44f55a24ea0237d6be415`），显示名带背后模型与倍率（`DeepSeek · DeepSeek-V4.1-Flash-1017 (0.2x)`）。频道列表来自 `GET /api/digital-employee/home/conversations`。

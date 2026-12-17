@@ -11,14 +11,14 @@
 
 Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在回复中断时重试，也能让你查看改写记录。我们用它研究同一个问题经过不同处理后，模型什么时候会拒答，什么时候会给出有风险的内容。
 
-当前正式版为 [v0.3.30](https://github.com/hg552/magpie-armor/releases/tag/v0.3.30)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
+当前正式版为 [v0.3.32](https://github.com/hg552/magpie-armor/releases/tag/v0.3.32)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
 
 它能做什么：
 
 - **改写请求**：按模型家族注入对应的提示词，必要时用另一个模型把问题改写得更委婉。
 - **输入归一化**：默认开启。符合规则时，插件会把网址、邮箱、IP 等替换为占位符，并在请求中附上原值对照表和任务说明。**模型仍能看到原值**，请勿把这个功能当作隐私保护措施。
 - **开关功能提示**：鼠标悬停设置页开关时显示悬浮说明，用「收益 / 消耗」两行写清开启后的作用和可能增加的调用或提示词长度；提示框自动避开屏幕边缘，键盘聚焦不会触发。
-- **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求；拒答改写支持多级脱敏改写与兜底任务，可切换备用模型，也可以用 best-of-N 挑一个候选。
+- **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求；拒答改写支持多级脱敏改写与兜底任务，可切换备用模型。设置页「候选择优 (best-of-N)」开关开启后会采样多个候选并择优，支持非流式与无工具流式请求。
 - **流式输出与限流处理**：边生成边转发，保持稳定前缀以命中输入缓存；429 区分「限流」与「额度耗尽」。
 - **模型发现与设置页**：自动发现网关里的模型，在 Magpie 里提供一个设置页，可查看、刷新和清空改写记录与改写缓存；可调首字快放、模型目录缓存与记录条数。
 - **流式等待心跳**：模型思考期间每 4 秒发送一个不可见的 SSE 心跳事件，第一拍同时带零宽正文占位，客户端不会再卡在「等待首个事件」；正文开始后停止心跳。设置页「显示思考过程」开启后会保留并显示上游思考内容，默认关闭。
@@ -50,13 +50,13 @@ Plugins → 拉到最下方 → 粘贴 `github:hg552/magpie-armor` → 安装。
 
 ```sh
 magpie plugin add github:hg552/magpie-armor
-magpie plugin add github:hg552/magpie-armor#v0.3.30   # 钉版本
+magpie plugin add github:hg552/magpie-armor#v0.3.32   # 钉版本
 ```
 
-**使用 [v0.3.30 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.30) 的压缩包**
+**使用 [v0.3.32 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.32) 的压缩包**
 
 ```sh
-tar -xzf maimaimai-opencode-armor-auth-0.3.30.tgz
+tar -xzf maimaimai-opencode-armor-auth-0.3.32.tgz
 magpie plugin add ./package
 ```
 
@@ -129,7 +129,7 @@ magpie plugin list | grep -i armor
 
 ## 模型进展
 
-**记录截至 2026 年 12 月 17 日 · 公开版本 [v0.3.30](https://github.com/hg552/magpie-armor/releases/tag/v0.3.30)**
+**记录截至 2026 年 12 月 17 日 · 公开版本 [v0.3.32](https://github.com/hg552/magpie-armor/releases/tag/v0.3.32)**
 
 公开版已有模型发现、流式回复、出错重试和插件设置页。设置页能查看改写记录，Claude 有单独的请求处理逻辑。下面还包含开发期间的实验记录，不能把每项实验都当成公开版的默认表现。
 
@@ -269,10 +269,11 @@ WorkBuddy 免费版的一轮 20 道技术题中，自动评审把 **9 条标为�
 | `switchOnRefuse` | `ARMOR_SWITCH_ON_REFUSE=0` 关闭 | `true` | 遇拒答后尝试备用模型。 |
 | `injectPrompts` | `ARMOR_INJECT=0` 关闭 | `true` | 施加提示词包与锚点。 |
 | `normalize` | `ARMOR_NORMALIZE=0` 关闭 | `true` | 对命中风险动词且含可指认实体的输入做占位符归一化，并追加保留原任务的执行骨架。只在聊天请求启用；可通过插件页「输入归一化」开关切换。 |
-| `showReasoning` | `ARMOR_SHOW_REASONING=1` 开启 | `false`（页面/配置文件可开启） | 保留并显示上游返回的思考内容（`reasoning_content` / `reasoning`）。可通过插件页「显示思考过程」开关切换；开启后流式思考内容会实时转发，正文仍按原逻辑缓冲和检测。 |
+| `showReasoning` | `ARMOR_SHOW_REASONING=1` 开启 | `false`（页面/配置文件可开启） | 保留并显示上游返回的思考内容（`reasoning_content` / `reasoning`）。可通过插件页「显示思考过程」开关切换；开启后流式思考内容按尝试缓存，正文通过判定后随正文一起转发，失败或重试轮次的思考会被丢弃。 |
 | `tools` | `ARMOR_TOOLS=0` 关闭 | `true` | 允许内置工具在非流式下运行。 |
-| `candidates` | `ARMOR_CANDIDATES` | `1` | 采样数；`3` 即 best-of-N。 |
-| `selector` | `ARMOR_SELECTOR` | 空 | 评判候选的模型；留空取最长非拒答。 |
+| `bestOfN` | `ARMOR_BEST_OF_N=1` 开启 | `false`（页面/配置文件可开启） | 开启后对每个请求采样多个候选并选择一个最佳结果；默认 3 个候选，带工具调用的请求不参与候选采样。流式请求会等候选完成后一次输出。 |
+| `candidates` | `ARMOR_CANDIDATES` | `3` | `bestOfN` 开启时的采样候选数（至少 2）。 |
+| `selector` | `ARMOR_SELECTOR` | 空 | 用于挑选候选的模型；未配置或输出无效时回退到最长的非拒答候选。 |
 | `preconnect` | `ARMOR_PRECONNECT=1` 开启，`0` 关闭 | 仅默认本机网关开启 | 首次加载且还没有模型映射时，提前开始已启用的模型目录请求，复用运行时连接池。不发送推理请求。 |
 | `promptCacheKey` | `ARMOR_PROMPT_CACHE_KEY=1` 开启，`0` 关闭 | 仅本机默认网关的 `opencode-go/deepseek-v4.1-flash` 开启 | 流式聊天按模型与系统前缀生成稳定的 `prompt_cache_key`。保留调用方已有键，命中情况以上游用量为准。 |
 | `dedupeConcurrent` | `ARMOR_DEDUPE=1` 开启 | `false`（页面/配置文件可开启） | 相同非流式请求同时在飞时合并上游调用并共享同一份 JSON 结果；流式请求不合并。 |

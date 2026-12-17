@@ -4,15 +4,31 @@
 
 <p align="center">[English](README.md) | [简体中文](README.zh-CN.md) · **GitHub**: [DaBinBinah/cloudbase-bridge](https://github.com/DaBinBinah/cloudbase-bridge)</p>
 
-Use Tencent CloudBase models in [Magpie](https://usemagpie.ai) as an OpenAI-compatible provider, through an `aiProxy` cloud function you deploy yourself.
+In one sentence: use Tencent CloudBase models inside [Magpie](https://usemagpie.ai).
 
-> Community project: not affiliated with Magpie or Tencent Cloud, and not reviewed or curated by Magpie.
+You drop one small `aiProxy` cloud function into your own CloudBase environment. Magpie can then offer Hunyuan, DeepSeek and friends to AI clients as ordinary OpenAI-compatible models.
+
+> Community project: not affiliated with Magpie or Tencent Cloud, and not reviewed or curated by Magpie. The cloud function and API Key stay in your own accounts.
+
+## The short version
+
+It really is three steps:
+
+1. Download the latest [aiProxy function ZIP](https://github.com/DaBinBinah/cloudbase-bridge/releases/download/v0.2.15/aiProxy-unified-with-deps.zip) and upload it once in CloudBase.
+2. Install this plugin in Magpie and enter the environment ID and API Key.
+3. Pick a `cloudbase/...` model in Cherry Studio, DSH, or another agent.
+
+If you only need chat, you can stop there. Image input, image generation and thinking levels are optional; read those parts only when you need them.
 
 ## Optional thinking controls (0.2.12+)
 
-**Just chatting? No change is required**, even on plugin 0.2.4. When the chat request has no thinking fields, the bridge adds none. Disabling reasoning levels in Magpie leaves the choice to the model; it does **not** turn thinking off (`hy4-flash` defaults to high).
+**Just chatting? Skip this section.** When a chat request has no thinking fields, the bridge adds none and the model uses its own default behavior.
 
-To control thinking from DSH, update the plugin on the Magpie instance DSH uses, deploy the [unified `aiProxy` ZIP](https://github.com/DaBinBinah/cloudbase-bridge/releases/download/v0.2.12/aiProxy-unified-with-deps.zip), check that `{"action":"ping"}` returns `reasoningLevels`, and refresh models in Magpie. A preview function already advertising these levels does not need redeployment. Enable the levels users may choose in Magpie, then select one per conversation in DSH.
+**Want clients to choose a level?** Update the plugin first, then run `{"action":"ping"}` on `aiProxy`. If the result does not include `reasoningLevels`, deploy the latest [unified aiProxy ZIP](https://github.com/DaBinBinah/cloudbase-bridge/releases/download/v0.2.15/aiProxy-unified-with-deps.zip) and refresh models in Magpie.
+
+A Cherry Studio `REASONING_UNAVAILABLE` test failure usually means the `aiProxy` in that environment is still old, not that the key is wrong. Upgrade the function and try again; if you do not need thinking levels for now, turn off reasoning forwarding for that model in Magpie.
+
+Turning levels on in Magpie means users may choose them; it does not enable every level at once. In DSH, **Off** explicitly disables thinking and **High** requests it. The final answer can be the same — look for returned reasoning content. Turning forwarding off in Magpie sends no level at all; that is not the same as explicitly disabling a model's own default thinking.
 
 | Model | Available choices |
 |---|---|
@@ -20,7 +36,7 @@ To control thinking from DSH, update the plugin on the Magpie instance DSH uses,
 | `hy3` | Off, Low, High (upstream may use High with tools) |
 | `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017` | Off, Low, High, Max |
 
-DSH **Off** (`none` on the wire) explicitly disables thinking; **High** (`high`) requests it. The final answer can be the same. Some custom DSH profiles also send `none` for **Default**; disable level forwarding in Magpie if you need the upstream default. Image generation receives no reasoning controls.
+DSH **Off** (`none` on the wire) explicitly disables thinking; **High** (`high`) requests it. Some custom DSH profiles also send `none` for **Default**; disable level forwarding in Magpie if you need the upstream default. Image generation receives no reasoning controls.
 
 ![Growth-plan gift quota in the CloudBase console: 1B tokens + 100K image generations](docs/images/growth-plan-quota.png)
 
@@ -51,7 +67,7 @@ Availability and billing depend on the environment. Under the [official source r
 
 **DSH image generation (off by default, plugin 0.2.9+):** Chat-only users, including those on 0.2.4, don't need to change anything.
 
-1. **New installations need just one function.** Upload the [unified chat + image ZIP](https://github.com/DaBinBinah/cloudbase-bridge/releases/download/v0.2.12/aiProxy-unified-with-deps.zip) to the `aiProxy` event function (Node.js 20, `index.main`, disable automatic dependency installation; allow 600 seconds for images). Test with `{"action":"checkImage","prompt":"A banner, 2K, 5:2"}`: expect `requestedSize: "2560x1024"` and `modelCalled: false`. Without a ratio or resolution, images default to `1024x1024`.
+1. **New installations need just one function.** Upload the [unified chat + image ZIP](https://github.com/DaBinBinah/cloudbase-bridge/releases/download/v0.2.15/aiProxy-unified-with-deps.zip) to the `aiProxy` event function (Node.js 20, `index.main`, disable automatic dependency installation; allow 600 seconds for images). Test with `{"action":"checkImage","prompt":"A banner, 2K, 5:2"}`: expect `requestedSize: "2560x1024"` and `modelCalled: false`. Without a ratio or resolution, images default to `1024x1024`.
 2. Enable **Image generation** in the Magpie plugin options. In DSH select `cloudbase/hy-image-v3.5-preview` and send a text prompt.
 3. From 0.2.10, new DSH web replies show the image inline with an **打开原图** (open original) link. If you still get a bare URL, enable **Always show image previews** in Magpie and save. This requests Markdown for all image clients using that configuration, even without a DSH identifier. It doesn't change chat or previous replies. Leave it off for non-DSH clients expecting a bare HTTPS URL.
 
@@ -73,7 +89,7 @@ Download the image before the link expires. Each prompt requests a new image; hi
 
 ## Deploy aiProxy
 
-For chat **and** image generation, use the [unified ZIP](https://github.com/DaBinBinah/cloudbase-bridge/releases/download/v0.2.12/aiProxy-unified-with-deps.zip) above. **The following CLI deploys only chat and image input; do not run it over the unified ZIP.** [Chat function guide](cloudfunctions/aiProxy/README.md):
+For chat **and** image generation, use the unified ZIP above. **The following CLI deploys only chat and image input; do not run it over the unified ZIP.** [Chat function guide](cloudfunctions/aiProxy/README.md):
 
 ```bash
 cp cloudbaserc.example.json cloudbaserc.json   # set envId to yours
@@ -127,6 +143,8 @@ m plugin options cloudbase-bridge '{"gatewayBaseUrl":"http://127.0.0.1:8787"}'
 ## When something goes wrong
 
 Errors come back as OpenAI-style `{ error: { message, code } }`, and the message usually says what happened. The common ones: `FUNCTIONS_NOT_FOUND` (function not deployed, or wrong environment), `AI_CHANNEL_NOT_ALLOWED` (the function must call the model via the Node SDK), `AI_MODEL_NOT_SUPPORTED` (model not available in your environment), 401 `PERMISSION_DENIED` (wrong or wrong-type API Key), timeouts, and `EXCEED_TOKEN_QUOTA_LIMIT` (quota spent or expired). Fixes for each are in [`docs/troubleshooting.md`](docs/troubleshooting.md).
+
+Transient `429` responses use upstream `Retry-After` or, without it, local backoff. A 60-second hint is returned immediately; a client retry one second later gets a local `429` with about 59 seconds left, without another model call. Cooldowns apply to the same model and environment in one plugin process, not across Magpie instances. Local cooldown memory is bounded to 24 hours. The suggested concurrency for new accounts is `1`; this does not change the upstream limit. Rate-limit protection only needs a plugin update. Deploy `aiProxy` 1.3.3 separately for the DeepSeek text-recovery fixes.
 
 ## Known limitations
 

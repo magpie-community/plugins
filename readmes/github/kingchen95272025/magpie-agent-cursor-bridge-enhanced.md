@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.85`（本地增强版）
-- **适配范围**：Grok Build（Cursor）3.28.x ～ 3.34.19（已实测；3.34.19 已验证）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
+- **当前版本**：`0.2.86`（本地增强版）
+- **适配范围**：Grok Build（Cursor）3.28.x ～ 3.35.4（已适配 3.34.23 / 3.35.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎从对应 Release 资产按平台下载）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；引擎从 win32-x64 Release 资产按平台下载，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，引擎从 linux-<arch> Release 资产按平台下载；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
-- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.36`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.85`，也支持本机源码安装
+- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.37`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.86`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -73,6 +73,7 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | 首次安装 / 插件升级自动初始化并启动后台（无需手动点「启动」） | ✅ 0.2.84 |
 | 无供应商模型待机启动（引擎允许空模型目录并挂代理，后续配置模型自动热同步） | ✅ 0.2.84（引擎 0.2.35） |
 | 引擎发布体积优化与 gzip 压缩分发（无感知升级，CA / 配置不变） | ✅ 0.2.85（引擎 0.2.36） |
+| Grok Build 3.34.23 / 3.35.4 HTTP/1.1 模式 Agent WebSocket 兼容（「正在重新连接…」修复） | ✅ 0.2.86（引擎 0.2.37） |
 | 分层自检（代理 / 证书 / 网关 / 模型） | ✅ 0.2.27 |
 | 模型隐藏 / 搜索 / 单模型测试 | ✅ 0.2.27 |
 | 最近调用接口与错误视图 | ✅ 0.2.28 |
@@ -248,7 +249,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.85
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.86
 ```
 
 从 Magpie 插件页安装或升级后，插件宿主会在首次安装或版本变化时**自动执行初始化并启动后台服务**，无需先手动点「启动」；未配置供应商模型时原生引擎也会以「等待模型」就绪运行，之后在 Magpie 添加供应商并连接模型即可自动热同步。若自动初始化失败，控制台会显示失败原因，可点「启动」重试。也可以在终端手动运行一次包内初始化：
@@ -342,7 +343,7 @@ Magpie 的代理卡片内部是内置 UI，插件无法把控件插进那张卡�
 - **最近调用**：`GET /api/calls?limit=25&errors=1` 读取 `llm_calls` 最近 25/50/100 条，返回时间、模型、状态、耗时、token（入/出/总）与脱敏错误摘要；只读查询走 `created_at_ms` 索引，不扫描请求正文。控制台不展示该数据，需要时直接调接口。
 - **版本更新**：控制台「检查更新」每次点击都强制查询 GitHub latest Release（10 秒内重复点击复用结果），结果统一用弹窗展示——已是最新、发现新版本或检查失败，均不再走顶部信息条。弹窗以「当前版本 → 最新版本」对比显示，并带发布日期；发现新版本时点「立即升级并重启」，源码安装（origin 匹配本仓库）会执行 `git fetch` + `--ff-only` 合并 tag + `setup.command` 自动重启后台，失败原因显示在弹窗内，`--ff-only` 遇到本地改动冲突会拒绝合并而不是覆盖。其他安装方式提供 Release 页面入口。GitHub API 限流或不可达时自动回退到 Release 网页重定向取版本号，不消耗 API 配额；版本比对只看当前运行实例与 GitHub Release，不读取插件市场索引。
 - **分层自检**：同卡片中的「运行自检」依次检查插件版本、Magpie 连接、引擎 PID、代理端口、MITM 证书链路、网关目录，以及可选的极短模型请求（默认勾选，可能计费）。结果以检查表显示并给出失败层；它覆盖到模型层，Grok Build 的 Bidi/RunSSE 原生往返仍由构建侧的 `magpie_smoke` 示例覆盖。
-- **Grok Build 版本**：控制台读取本机 Grok Build 安装版本，与已实测范围 3.28.x–3.34.19 比较；超出范围显示「未验证」并提示先运行自检。
+- **Grok Build 版本**：控制台读取本机 Grok Build 安装版本，与已实测范围 3.28.x–3.35.4 比较；超出范围显示「未验证」并提示先运行自检。
 
 控制服务只监听 `127.0.0.1:3580`（可在引导页修改，约 2 秒切换），每次启动生成随机口令，并校验 `Host` 与 `Origin`。它由 Magpie 插件宿主拉起，**后台桥接停止时仍能点「启动」**。`magpie web`（浏览器远程）下无法访问本机环回地址，控制台不可用。顶部「刷新页面」右侧的 GitHub 链接通过本机默认浏览器打开本项目仓库；地址取自 `package.json` 的 `homepage` / `repository`，未配置时自动隐藏。
 
@@ -405,7 +406,8 @@ bash setup.command uninstall
 | 模型菜单为空 | 目录未同步 / Magpie 网关不可达 | 查 `status.json`、`engine.log`，确认 Magpie 在运行 |
 | 选 Magpie 模型后必然失败：`llm_calls` 是 49–63 ms 的 502（空响应体），Magpie `usage.jsonl` 零记录 | 引擎发往本机 Magpie（`127.0.0.1:3425`）的请求被系统代理（Clash/mihomo 等）劫走；Rust 客户端没有浏览器的隐式 loopback 例外 | 升级到 0.2.66+ 并**重启桥接**（引擎子进程只在启动时读取环境变量），引擎会带上 `NO_PROXY=127.0.0.1,localhost,::1`。仍复现时用 `RUST_LOG=debug` 启动引擎，检查是否出现 `proxy(...) intercepts 'http://127.0.0.1:3425/'` |
 | Grok Build 订阅的 Claude 等官方模型不在菜单里 | 「显示 Grok Build 官方模型」默认关闭，桥接只发布 Magpie 目录 | 控制台 → 可编辑参数 → 接管与集成 → 显示 Grok Build 官方模型 → 开启；引擎重启后**完全退出并重启 Grok Build**（仅重载窗口不够） |
-| 为什么 Grok Build 的请求是 HTTP/1.1？能改回 HTTP/2 吗 | 控制台「可编辑参数 → 运行与引擎 → 请求协议选择」默认「自动」：不改写 Cursor 两键、也不强制服务端配置，跟随 Grok Build 默认（3.34.19 实测为 HTTP/2）；需要兜底时可显式选择「HTTP/1.1（SSE）」。「HTTP/1.0（轮询）」走 `RunPoll`，旧版客户端不支持轮询时自动回退 HTTP/1.1 SSE。引擎 0.2.31 已支持 h2 双向流 `AgentService/Run`（含 gzip Connect 帧）、`RunPoll` 与上游 h2 透传 | 切换动态生效，无需手动重启：控制台写入设置键后扩展宿主热切换传输，桥接自动重载 `grok-agents` daemon（约 2–4 秒）；在 Grok Build 设置中切换 HTTP Compatibility Mode 也会被自动采纳并同步到控制台与后台，引擎始终跟随客户端、不因协议切换重启。控制台「请求协议」读取 3.34+ 结构化日志、`grok-agents` daemon 日志与旧版 Agent Host 网络日志，显示实际协议、原因与数据来源（两者不一致时以 daemon 启动参数为准） |
+| 为什么 Grok Build 的请求是 HTTP/1.1？能改回 HTTP/2 吗 | 控制台「可编辑参数 → 运行与引擎 → 请求协议选择」默认「自动」：不改写 Cursor 两键、也不强制服务端配置，跟随 Grok Build 默认（3.34+ 实测为 HTTP/2）；需要兜底时可显式选择「HTTP/1.1（SSE）」。「HTTP/1.0（轮询）」走 `RunPoll`，旧版客户端不支持轮询时自动回退 HTTP/1.1 SSE。引擎 0.2.31 已支持 h2 双向流 `AgentService/Run`（含 gzip Connect 帧）、`RunPoll` 与上游 h2 透传 | 切换动态生效，无需手动重启：控制台写入设置键后扩展宿主热切换传输，桥接自动重载 `grok-agents` daemon（约 2–4 秒）；在 Grok Build 设置中切换 HTTP Compatibility Mode 也会被自动采纳并同步到控制台与后台，引擎始终跟随客户端、不因协议切换重启。控制台「请求协议」读取 3.34+ 结构化日志、`grok-agents` daemon 日志与旧版 Agent Host 网络日志，显示实际协议、原因与数据来源（两者不一致时以 daemon 启动参数为准） |
+| 新版 Grok Build（3.34.23 / 3.35.4）一直停在「正在重新连接…」，Magpie 只看到被取消的 499 请求 | 客户端在 HTTP/1.1 兼容模式下把 `AgentService/Run` 改走 Agent WebSocket（`wss://api2.cursor.sh/agent/v1/run`），旧引擎未拦截，升级被转发到 Cursor 官方 | 升级到 0.2.86（引擎 0.2.37）；临时可把「请求协议选择」改为「HTTP/2」并重启引擎，完全退出并重开 Grok Build |
 | 开启「显示 Grok Build 官方模型」后仍只有 Magpie 模型 | Grok Build 未登录、官方目录请求失败或离线，已回退本地目录 | 确认 Grok Build 已登录且能正常使用官方模型；查看 `engine.log` 中的 `Cursor catalog upstream unavailable` / `merge failed` |
 | 官方模型与 Magpie 模型如何区分计费 | 官方模型无角标，按 Grok Build 订阅计费；Magpie 模型带 `MAGPIE` 角标，按 Magpie 计费 | 以菜单中是否带 `MAGPIE` 角标为准；不确定时先切到 Magpie 模型 |
 | 关闭官方模型后 Auto 消失 | 桥接目录模式会隐藏 Grok Build 内置 Auto | 属预期；需要 Auto 时开启「显示 Grok Build 官方模型」 |
@@ -593,7 +595,7 @@ Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveSh
 `scripts/build-native.sh` 做的事：
 
 ```text
-1. git clone --branch engine-0.2.36 --depth 1 kingchen95272025/cursor-byok-enhanced
+1. git clone --branch engine-0.2.37 --depth 1 kingchen95272025/cursor-byok-enhanced
 2. 校验 HEAD == dda2cd8ac675e4f9861f6e9a17846b83abd5211b
 3. cargo build --release --locked -p cursor-server --bin cursor-magpie-bridge
 4. 复制到 bin/，校验 --version 与 integrity.json 的 engineVersion 一致

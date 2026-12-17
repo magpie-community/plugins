@@ -2,9 +2,9 @@
 
 [中文说明](README.zh-CN.md)
 
-Magpie still reads Antigravity CLI (`agy`) sessions from its old directories. Orca now stores each agy chat under its own user-data slot, so those calls never reach the usage totals. This plugin parses those transcripts and `POST`s them to `/v1/magpie/usage/requests`.
+**Retired.** Magpie officially reads Orca `agy-sessions` since **v0.1.6258** (2026-12-12, commit `aa38dade`). Checked on 2026-12-17: Magpie v0.1.6649 still has that read, and Orca v1.4.312 did not change the slot path. This plugin no longer reports usage. The default run and `--once` do not POST. `--purge` edits `usage.jsonl` only when you run it.
 
-It only covers **agy**. Codex and Claude Code that Orca launches already land in Magpie from those CLIs' own session directories. This does not add a Sessions page, and it does not copy or hardlink anything into `~/.gemini`.
+Rows already reported stay in the log. Magpie does not merge them with the rows it now reads from the same transcripts, so totals can count twice until you quit Magpie and run `--purge`.
 
 ## Install and run
 
@@ -13,14 +13,15 @@ Requires Node 22 or Bun. Magpie's plugin host is Bun.
 ```bash
 git clone https://github.com/GalaxyEquality/orca-agy-usage.git
 cd orca-agy-usage
-node --experimental-sqlite index.js          # keep running: backfill, then watch
-node --experimental-sqlite index.js --once   # one scan, then exit
+node --experimental-sqlite index.js          # does not report; exits
+node --experimental-sqlite index.js --once   # same: no scan, no POST
+node --experimental-sqlite index.js --purge  # quit Magpie first; deletes this plugin's reported rows
 bun index.js
 magpie plugin add github:GalaxyEquality/orca-agy-usage
 magpie plugin add /absolute/path/to/orca-agy-usage
 ```
 
-As a plugin, the watcher starts when Magpie loads the package and stays on the host event loop. Logs go to stderr and to `~/.config/orca-agy-usage/orca-agy-usage.log` (`$XDG_CONFIG_HOME/orca-agy-usage/` when that is set). Nothing is written to stdout, because the plugin host uses stdout for its protocol.
+Loading the plugin does not start a watcher and does not POST. A log line explaining why goes to stderr and to `~/.config/orca-agy-usage/orca-agy-usage.log` (`$XDG_CONFIG_HOME/orca-agy-usage/` when that is set). Nothing is written to stdout, because the plugin host uses stdout for its protocol.
 
 The gateway URL is `http://127.0.0.1:3425`, or the port in `~/.config/magpie/settings.json` (`$XDG_CONFIG_HOME/magpie/settings.json`). `MAGPIE_ADDR` wins. `0.0.0.0` is posted to as `127.0.0.1`. Override the base with `ORCA_AGY_USAGE_URL`.
 
@@ -73,16 +74,14 @@ The Requests table's Requested and Served columns (`请求模型` and `实际模
 
 The plugin host's `magpie.usage()` records a plugin's own call to its vendor. It does not attribute an agy session, so this package does not use it.
 
-## When Magpie ships the fix
+## Official support
 
-[yetone/magpie#9420](https://github.com/yetone/magpie/issues/9420) is the reader gap. Today the agy reader does not mention `agy-sessions` (that string is only in Magpie tests). If the installed `magpie` binary contains `agy-sessions`, the plugin treats the built-in reader as covering the new directories, **stops POSTing**, and says why in the log.
+Magpie **>= v0.1.6258** (2026-12-12, commit `aa38dade`) reads `agy-sessions`. That read was still present in v0.1.6649 on 2026-12-17. Orca v1.4.312 did not change the slot path. This plugin therefore no longer reports. It does not edit `usage.jsonl` on its own.
 
-That check does **not** edit `usage.jsonl`. Reported rows stay. Magpie will not merge them with rows it later reads from the same transcripts, so the totals count twice until the reported rows are removed.
-
-After the Magpie you run actually contains that reader:
+Old reported rows can double-count with the file scan until you remove them:
 
 1. Quit Magpie so it is not appending to the log.
-2. Remove this plugin's rows, which also stops further POSTs:
+2. Remove this plugin's rows:
 
 ```bash
 node --experimental-sqlite index.js --purge
@@ -92,7 +91,7 @@ node --experimental-sqlite index.js --purge
 
 `--purge` rewrites `usage.jsonl` only by deleting lines that parse as JSON objects with `source` `"reported"` **and** an `rid` matching the pattern above. Every other line is copied through unchanged, including file-scan rows, other reported rows, and a trailing partial line that is not one of ours. If the file changes size while the command runs, it aborts and leaves the original in place. The default path is `~/.config/magpie/usage.jsonl` or `$XDG_CONFIG_HOME/magpie/usage.jsonl`. A portable Magpie keeps it in the `data` directory beside the binary (or beside a `.portable` marker). Set `ORCA_AGY_USAGE_LOG` if the file lives somewhere else, and `MAGPIE_BIN` if `magpie` is not on `PATH`.
 
-The command then writes `~/.config/orca-agy-usage/stopped`. While that file exists the plugin will not POST. Leave it in place after the official reader is on, or a later run will report the same steps again and overlap the file-scan rows. Deleting the marker is only for going back to this plugin before Magpie reads the new directories.
+The command then writes `~/.config/orca-agy-usage/stopped`. Reporting is already off without that file. Do not delete reported rows by hand while Magpie is running.
 
 ## Environment
 

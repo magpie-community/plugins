@@ -22,7 +22,7 @@ This independent package is derived from the Raccoon provider in [magpie-communi
 - 模型聊天、模型目录、Token 刷新、额度/账单查询和签到浏览器使用同一账号、同一 sticky 用户名。地区示例为 `Rand` 或 `US_DE_SG_BR`。
 - 代理连接或认证失败会明确报错，**不会静默回退直连**。选择 `off` 才恢复宿主原有的代理/直连行为。
 - 密码仅保存于本机插件选项；Playwright 的 `server` 不嵌账号密码，诊断、趋势 JSON 和公开状态不输出完整认证代理 URL。
-- Chromium 不支持带用户名密码的 SOCKS5。签到使用 `SOCKS5` 时，插件为该账号启动一个仅监听 `127.0.0.1` 随机端口的临时 HTTP 中继，把网页及 HTTPS `CONNECT` 隧道转发到同一认证 SOCKS5 会话；中继随浏览器关闭并释放连接。接口读取仍走原有 `proxy-agent`，不会经中继绕过失败封闭。
+- Chromium 不支持带用户名密码的 SOCKS5。签到及接口请求使用 `SOCKS5` 时，插件按账号认证 URL 缓存一个仅监听 `127.0.0.1` 随机端口的 HTTP 中继，把网页及 HTTPS `CONNECT` 隧道转发到同一认证 SOCKS5 会话。签到浏览器退出后释放自己的连接；接口中继由插件进程缓存复用，不再使用实测会中断握手的 Node SOCKS agent，也不会回退直连。
 - 按 Cliproxy 官方规则，同一 `sid` 只在设定时长内保持出口，到期会自动切换；它不是永久固定 IP。需要长期固定地址时应使用静态 ISP 产品。保存插件选项会重载插件宿主，但不会重启 Magpie 主进程。
 
 ## 自动签到与香港出口实测
@@ -44,7 +44,7 @@ The browser smoke test uses an existing Edge installation on Windows and Chrome 
 
 ## Features
 
-- **Per-account Cliproxy exits**: the plugin page configures HTTP(S) or SOCKS5 with a region and 1–120 minute sticky duration. A stable per-UID HMAC session id uses Cliproxy's official eight-character length and 57-character alphabet, and is shared by chat, catalog, token renewal, usage/billing reads and the claim browser. Chromium cannot authenticate SOCKS5 directly, so the claim worker creates an account-scoped HTTP relay on a random loopback port for that browser and closes it with all of its connections. API reads keep using `proxy-agent`. Proxy failures fail closed instead of silently using a direct connection; credentials stay out of the browser server URL, trend data and diagnostics. Sticky sessions are not a guarantee of a permanent IP.
+- **Per-account Cliproxy exits**: the plugin page configures HTTP(S) or SOCKS5 with a region and 1–120 minute sticky duration. A stable per-UID HMAC session id uses Cliproxy's official eight-character length and 57-character alphabet, and is shared by chat, catalog, token renewal, usage/billing reads and the claim browser. Chromium cannot authenticate SOCKS5 directly, so the plugin creates an account-scoped HTTP relay on a random loopback port for both API and browser traffic. Bun uses its native HTTP proxy transport to reach the relay; Node uses the local HTTP agent. Each relay authenticates to the same account's SOCKS5 session, and proxy failures fail closed instead of silently using a direct connection. Credentials stay out of the browser server URL, trend data and diagnostics. Sticky sessions are not a guarantee of a permanent IP.
 - **Sign-in methods**:
   1. Browser OAuth with automatic loopback return: confirm authorization in the browser; no desktop client or pasted code is needed.
   2. Manual callback URL / token fallback (paste `office-raccoon://auth/callback?code=...`, or raw JWT `access_token` / JSON token pair).
@@ -79,7 +79,7 @@ The browser smoke test uses an existing Edge installation on Windows and Chrome 
 
 `playwright-core` is installed with the package and drives an existing Edge or Chrome installation; no browser binary is downloaded. Windows defaults to headless Edge, other platforms to Chrome. Optional environment variables:
 
-With `RACCOON_MANUAL_CLAIM=1`, the card's **Verify & claim daily credits** action opens the plugin's small verification window directly; the default automatic-only mode has no button. If the official SDK reports a rejected verification, the same window stays open and shows **Retry verification**. A `1000201` retry keeps the current CAPTCHA instance and claim token; vendor refresh codes and expired tokens obtain a fresh token. Only success, closing the window, the overall timeout, or a non-retryable error ends the manual session. Consecutive expired-token responses are limited to one re-prepare, just as in the automatic flow. A startup failure after the manual browser process launches but before its page is ready gets one bounded retry after one second; later CAPTCHA/network/business errors do not use that startup retry. An explicit card click bypasses automatic backoff/circuit admission but still uses the single global browser queue.
+With `RACCOON_MANUAL_CLAIM=1`, the card's **验证并领取每日积分** action opens the plugin's small verification window directly; the default automatic-only mode has no button. If the official SDK reports a rejected verification, the same window stays open and shows **重试验证**. A `1000201` retry keeps the current CAPTCHA instance and claim token; vendor refresh codes and expired tokens obtain a fresh token. Only success, closing the window, the overall timeout, or a non-retryable error ends the manual session. Consecutive expired-token responses are limited to one re-prepare, just as in the automatic flow. A startup failure after the manual browser process launches but before its page is ready gets one bounded retry after one second; later CAPTCHA/network/business errors do not use that startup retry. An explicit card click bypasses automatic backoff/circuit admission but still uses the single global browser queue.
 
 - `RACCOON_AUTO_CLAIM=0`: disable automatic claiming and retain the manual card action.
 - `RACCOON_MANUAL_CLAIM=1`: enable the optional small user-verification window and manual card action after an explicit CAPTCHA rejection; both are off by default.

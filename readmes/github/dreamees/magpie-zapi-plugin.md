@@ -10,7 +10,7 @@
 
 ## 在 Codex 中使用 Claude
 
-选择账号可用的 Claude 线路即可。Magpie 将 Codex Responses 转成 Anthropic Messages，插件沿用 Claude 协议并复用连接。模型目录未提供窗口时默认 128K，具体能力与费用取决于中转线路。详见[协议和窗口说明](docs/GUIDE.md#codex-调用-claude)。
+选择账号可用的 Claude 线路即可。Magpie 将 Codex Responses 转成 Anthropic Messages，插件沿用 Claude 协议并复用连接。目录未注明窗口时默认 128K。第 6、38 组可为 Fable 5.2 与 Haiku 5.5 选用「Claude 1M · 长上下文预设」。该选项会提高客户端预算，实际接收长度和长文本费用由中转商决定。详见[协议和窗口说明](docs/GUIDE.md#codex-调用-claude)。
 
 ## 核心功能
 
